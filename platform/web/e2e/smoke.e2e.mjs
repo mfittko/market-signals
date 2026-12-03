@@ -2,7 +2,7 @@
 // desktop and a phone width, in light and dark, against a running console (next start) that
 // proxies /api/v1 to an isolated Go API. Engine-backed routes are answered from
 // fixtures/engine.json inside the browser, so no engine process runs. Label checks read the mode chip
-// on / and /runs and the execution text on the run page. One more check answers one
+// on / and /runs and the execution text, snapshot source and proposal text on the run page. One more check answers one
 // run detail with a malformed body and expects the compatibility error on the run page.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
@@ -79,11 +79,14 @@ const ENGINE = /^https?:\/\/[^/]+\/api\/v1\/(?:engine\/|instruments\/[^/]+\/(?:l
 const stubKey = (method, path) => `${method} ${path.replace(/^\/instruments\/[^/]+\//, '/instruments/*/')}`;
 
 const runPath = targets['/runs/[id]'];
-// the seeded flip run succeeded, so its detail page has a validation
+// the seeded flip run succeeded, so its detail page has a validation, an engine snapshot and the mock proposal
 const TEXT_CHECKS = [
   { path: '/', text: 'Shadow · agents advise, nothing is traded', exact: true },
   { path: '/runs', text: 'Shadow · agents advise, nothing is traded', exact: true },
   { path: runPath, text: 'not executed', exact: false },
+  // "engine" shows in many places; the frozen snapshot card ends its Taken line with the source
+  { path: runPath, text: /· engine$/, exact: false },
+  { path: runPath, text: 'follow the sell flip; stop beyond the supertrend line, target 1.5R', exact: false },
 ];
 
 mkdirSync(OUT, { recursive: true });

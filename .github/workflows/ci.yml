@@ -150,6 +150,8 @@ jobs:
           "$RUNNER_TEMP/ms-api" -seed > "$RUNNER_TEMP/api.log" 2>&1 &
           curl -fsS -o /dev/null --retry 30 --retry-connrefused --retry-delay 1 "$MS_API_URL/api/v1/health"
           "$RUNNER_TEMP/ms-worker" -id e2e-worker > "$RUNNER_TEMP/worker.log" 2>&1 &
+          # the workflow checks stop the worker through this file in their last scenario
+          echo $! > "$RUNNER_TEMP/worker.pid"
           echo "Go API on $MS_API_ADDR, worker started"
       # seed.sh must refuse every API but the lane's 18080 and every database but the lane's ms_e2e on
       # 15544 before its first write; the accepted lane values are proven by the Seed test data step
@@ -183,6 +185,12 @@ jobs:
         run: pnpm e2e
         env:
           E2E_OUT: ${{ runner.temp }}/console-e2e
+      # runs after the smoke: its last scenario stops the worker
+      - name: Operator workflows (WebKit)
+        run: pnpm e2e:workflows
+        env:
+          E2E_OUT: ${{ runner.temp }}/console-e2e
+          E2E_WORKER_PID_FILE: ${{ runner.temp }}/worker.pid
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
