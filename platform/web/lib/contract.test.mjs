@@ -186,6 +186,14 @@ test('a desk response parses and an unknown desk agent status or runtime fails c
   assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, 'instruments.0.agents.0.lastStatus');
 });
 
+test('a desk row keeps stale through parsing and a non-boolean stale fails closed', async () => {
+  const row = { symbol: 'WTICO/USD', slug: 'wtico-usd', name: 'WTI', market: 'commodities', granularities: ['M5'], live: true, stale: true, signals: 1, trades: 0, wins: 0, realized: 0, agents: [] };
+  stub({ instruments: [row] });
+  assert.equal((await api('/desk', undefined, deskSchema)).instruments[0].stale, true);
+  stub({ instruments: [{ ...row, stale: 'yes' }] });
+  assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, 'instruments.0.stale');
+});
+
 test('an error status keeps the api error, not a contract error', async () => {
   stub({ error: 'run not found', code: 'run_not_found' }, { status: 404, version: null });
   const e = await api('/runs/7', undefined, runDetailSchema).then(() => null, (err) => err);

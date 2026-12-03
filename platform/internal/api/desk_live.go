@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"sync"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/domain"
 )
 
 // The Desk shows how current the market data is now, not when the history was imported.
@@ -130,6 +132,7 @@ func (s *Server) fetchSignal(ctx context.Context, key, symbol, gran string) (*st
 
 // overlayLive replaces the imported freshness fields with the engine's, in parallel.
 // M5 is preferred when it is watched, otherwise the first watched granularity.
+// A live row is stale when its newest candle is more than three bars old.
 func (s *Server) overlayLive(ctx context.Context, rows []deskRow) {
 	feed := s.watchedFeed(ctx)
 	if len(feed) == 0 {
@@ -156,6 +159,10 @@ func (s *Server) overlayLive(ctx context.Context, rows []deskRow) {
 		go func(d *deskRow, gran string, through time.Time) {
 			defer wg.Done()
 			d.DataThrough, d.Live = &through, true
+			// a granularity that does not convert never marks the row stale
+			if bar, err := domain.GranularityDuration(gran); err == nil {
+				d.Stale = time.Since(through) > 3*bar
+			}
 			if sig, at := s.latestSignal(ctx, d.Symbol, gran); sig != nil {
 				d.LastSignal, d.LastSignalAt = sig, at
 			}

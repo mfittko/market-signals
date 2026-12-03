@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { api, describe, engineDecision, type Agent, type Health, type RunRow } from '@/lib/api';
 import { useLive } from '@/lib/live';
-import { Ago, Card, ComparisonPill, Stat, StatusPill, Loading } from '@/components/ui';
+import { Ago, Card, ComparisonPill, ModeChip, Stat, StatusPill, Loading } from '@/components/ui';
 import { AgentList } from '@/components/AgentList';
 import { pickAgentId } from '@/lib/agent-selection';
 import { buildMatch } from '@/lib/same-build';
@@ -61,7 +61,7 @@ export default function Home() {
       <div className="top">
         <div className="left">
           <h1>Runs</h1>
-          <span className="chip mode" title="Shadow mode: agents record what they would do, next to the old bot. They never place orders on your paper portfolio.">Paper only · agents advise, nothing is traded</span>
+          <ModeChip mode={health?.mode} />
         </div>
         <div className="chips">
           <span className={`chip ${health ? 'ok' : 'bad'}`}>Control plane</span>

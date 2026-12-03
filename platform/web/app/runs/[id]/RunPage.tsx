@@ -96,7 +96,7 @@ export default function RunPage() {
             {run.validation && (
               <div style={{ marginTop: 10 }}>
                 <span className={`pill ${run.validation.valid ? 'c-agree' : 's-failed'}`}>{run.validation.valid ? 'Passed deterministic checks' : 'Rejected by deterministic checks'}</span>
-                <span className="muted small"> · not executed · snapshot {run.validation.freshnessSeconds}s old at completion</span>
+                <span className="muted small"> · {run.validation.committed ? 'executed' : 'not executed'} · snapshot {run.validation.freshnessSeconds}s old at completion</span>
                 {run.validation.reasons?.length > 0 && <ul className="reasons">{run.validation.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
               </div>
             )}

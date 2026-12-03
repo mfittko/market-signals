@@ -38,6 +38,7 @@ type deskRow struct {
 	Realized     float64     `json:"realized"`
 	Agents       []deskAgent `json:"agents"`
 	Live         bool        `json:"live"`
+	Stale        bool        `json:"stale"`
 }
 
 func (s *Server) agentsByInstrument(r *http.Request) (map[string][]deskAgent, error) {

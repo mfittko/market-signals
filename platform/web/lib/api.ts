@@ -17,6 +17,9 @@ export type RunRow = Run & {
 // model-backed runtimes
 export const isModelAgent = (a: { runtime: string }) => a.runtime === 'llm' || a.runtime === 'claude-code';
 
+// Only a mode the console knows gets a label; anything else must not read as a safe or positive state.
+export const modeLabel = (mode?: string) => (mode === 'shadow' ? 'Shadow · agents advise, nothing is traded' : 'Mode unknown');
+
 export type Health = {
   ok: boolean;
   mode: string;
