@@ -1,57 +1,8 @@
-export type Tripwire = {
-  kind: string; level?: number; dir?: string; pct?: number; atr?: number; bars?: number; minProfitAtr?: number; minutes?: number;
-};
+import type { z } from 'zod';
+import { checkContract, type Decision, type DeskAgent, type Run } from './contract.ts';
 
-export type Decision = {
-  action: 'open' | 'close' | 'hold' | 'tighten_stop' | 'set_tripwires';
-  side?: 'long' | 'short';
-  notional?: number;
-  stop?: number;
-  target?: number | null;
-  positionId?: number;
-  reasoning?: string;
-  // wake actions on an open position
-  newStop?: number;
-  tripwires?: Tripwire[];
-};
-
-export type Validation = {
-  valid: boolean;
-  reasons: string[];
-  freshnessSeconds: number;
-  priceUsed: number;
-  committed: boolean;
-};
-
-export type Status =
-  | 'queued' | 'running' | 'waiting_for_event' | 'awaiting_approval'
-  | 'succeeded' | 'failed' | 'cancelled' | 'expired';
-
-export type Comparison = 'pending' | 'agree' | 'differ' | 'no_legacy';
-
-export type Run = {
-  id: number;
-  agentId: string;
-  snapshotId: number;
-  trigger: string;
-  status: Status;
-  attemptsMade: number;
-  maxAttempts: number;
-  followupsUsed: number;
-  cancelRequested: boolean;
-  waitReason?: string;
-  waitUntil?: string;
-  stopReason?: string;
-  proposal?: Decision;
-  validation?: Validation;
-  legacyDecision?: { decision?: Decision; executed?: unknown; error?: string | null } & Partial<Decision>;
-  strategy?: { name: string; version: number }; // the console strategy frozen at enqueue; absent when the engine's governs
-  comparison: Comparison;
-  usage: Record<string, number>;
-  createdAt: string;
-  updatedAt: string;
-  finishedAt?: string;
-};
+// The desk and run detail shapes are inferred from the runtime-checked schemas in contract.ts.
+export type { Agent, Attempt, Decision, DeskAgent, DeskRow, Run, RunDetail, RunEvent, Runtime, Status, Tripwire, Validation } from './contract.ts';
 
 export type RunRow = Run & {
   agentName: string;
@@ -63,53 +14,8 @@ export type RunRow = Run & {
   snapshotTakenAt: string;
 };
 
-export type Runtime = 'mock' | 'llm' | 'claude-code';
-
 // model-backed runtimes
 export const isModelAgent = (a: { runtime: string }) => a.runtime === 'llm' || a.runtime === 'claude-code';
-
-export type Agent = {
-  id: string;
-  name: string;
-  instrument: string;
-  granularity: string;
-  runtime: Runtime;
-  model?: string;
-  strategyName?: string;
-  allowedTools: string[];
-  budgets: Record<string, number>;
-  enabled: boolean;
-};
-
-export type Attempt = {
-  id: number;
-  runId: number;
-  attemptNo: number;
-  workerId: string;
-  status: string;
-  toolCalls: number;
-  startedAt: string;
-  endedAt?: string;
-  error?: string;
-  usage: Record<string, number>;
-};
-
-export type RunEvent = {
-  id: number;
-  runId: number;
-  attemptId?: number;
-  kind: string;
-  payload: Record<string, any>;
-  at: string;
-};
-
-export type RunDetail = {
-  run: Run;
-  agent: Agent;
-  snapshot: { id: number; idemKey: string; source: string; event: string; digest: string; takenAt: string; payload: Record<string, any> };
-  attempts: Attempt[];
-  events: RunEvent[];
-};
 
 export type Health = {
   ok: boolean;
@@ -131,11 +37,16 @@ export type Health = {
   degraded: { name: string; detail: string }[];
 };
 
-export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+// With a schema, a successful response must carry the supported contract version and parse, or the call
+// throws a ContractError. Without one, the body is returned unchecked.
+export async function api<S extends z.ZodType>(path: string, init: RequestInit | undefined, schema: S): Promise<z.output<S>>;
+export async function api<T>(path: string, init?: RequestInit): Promise<T>;
+export async function api(path: string, init?: RequestInit, schema?: z.ZodType): Promise<unknown> {
   const res = await fetch(`/api/v1${path}`, { ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) }, cache: 'no-store' });
-  const body = await res.json().catch(() => ({}));
+  let body: any = {}, isJson = true;
+  try { body = await res.json(); } catch { isJson = false; }
   if (!res.ok) throw Object.assign(new Error(body.error ? `${body.error}${body.hint ? `: ${body.hint}` : ''}` : `request failed (${res.status})`), { status: res.status, code: body.code, body });
-  return body as T;
+  return schema ? checkContract(schema, path, res.headers.get('X-MS-Contract'), body, isJson) : body;
 }
 
 // A failed api() call carries the response status, its machine-readable code and the parsed body.
@@ -157,19 +68,8 @@ export function describe(d?: Decision | null): string {
 export function engineDecision(r: Pick<Run, 'legacyDecision'>): Decision | undefined {
   const l = r.legacyDecision;
   if (!l) return undefined;
-  return (l.decision ?? (l.action ? (l as Decision) : undefined)) as Decision | undefined;
+  return l.decision ?? (l.action ? { ...l, action: l.action } : undefined);
 }
-
-export type DeskAgent = {
-  id: string; name: string; granularity: string; runtime: Runtime; strategy?: string; enabled: boolean; legacy: boolean;
-  lastRunId?: number; lastStatus?: Status; lastAt?: string;
-};
-
-export type DeskRow = {
-  symbol: string; slug: string; name: string; market: string; granularities: string[];
-  dataThrough?: string; live?: boolean; signals: number; lastSignal?: string; lastSignalAt?: string;
-  trades: number; wins: number; realized: number; agents: DeskAgent[];
-};
 
 export type InstrumentDetail = {
   symbol: string; slug: string; name: string; market: string; granularity: string;

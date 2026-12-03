@@ -198,6 +198,21 @@ is set. To run `docker compose` by hand, export the live file first with `set -a
 | Auth | loopback only, bearer tokens for worker and engine endpoints, origin guard on browser writes |
 | Go port of the portfolio engine | not built |
 
+## Console contract
+
+Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail and
+cancel responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
+inferred from the schemas. A successful response with another or no contract version, a body that is not JSON, a missing
+required field, or an unknown run status, agent runtime or `validation.committed` value shows a compatibility
+error that names the path. The recovery is to rebuild and restart the console and the api from one commit.
+Unknown extra fields and unknown display values such as `comparison` pass. Raise the version in `server.go`
+and in `contract.ts` together when a response shape changes incompatibly. Other endpoints are still read
+unchecked.
+
+OpenAPI and generated clients are not adopted. The console and the api build and deploy from one commit, so
+hand-written schemas for the checked shapes cost less than a spec file, a generator and a build step. Revisit
+this when a second consumer of the api appears or the checked shapes outgrow `contract.ts`.
+
 ## Import the legacy history
 
 `go run ./cmd/import` copies the SQLite history (candles, signals, trades, bot journal, account, strategies, chat,

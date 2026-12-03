@@ -1,0 +1,154 @@
+// Runtime-checked response contracts for the desk and run detail flow. Unknown extra fields pass;
+// required fields and the authority fields (run status, agent runtime, validation.committed) fail closed.
+import { z } from 'zod';
+
+// The api sends this in X-MS-Contract on every /api/v1 response.
+export const CONTRACT_VERSION = '1';
+
+// A pilot response this console cannot trust: wrong version, not JSON, or the wrong shape.
+export class ContractError extends Error {
+  path: string;
+  field: string;
+  constructor(path: string, field: string, detail: string) {
+    super(`The api answered ${path} in a form this console does not support (${field}: ${detail}). Rebuild and restart the console and the api from one commit.`);
+    this.name = 'ContractError';
+    this.path = path;
+    this.field = field;
+  }
+}
+
+export function checkContract<S extends z.ZodType>(schema: S, path: string, version: string | null, body: unknown, isJson: boolean): z.output<S> {
+  if (version !== CONTRACT_VERSION) {
+    throw new ContractError(path, 'X-MS-Contract', version == null ? 'no contract version' : `contract version ${version}, this console supports ${CONTRACT_VERSION}`);
+  }
+  if (!isJson) throw new ContractError(path, 'body', 'not JSON');
+  const r = schema.safeParse(body);
+  if (r.success) return r.data;
+  const issue = r.error.issues[0];
+  throw new ContractError(path, issue.path.map(String).join('.') || 'body', issue.message);
+}
+
+export const statusSchema = z.enum(['queued', 'running', 'waiting_for_event', 'awaiting_approval', 'succeeded', 'failed', 'cancelled', 'expired']);
+export const runtimeSchema = z.enum(['mock', 'llm', 'claude-code']);
+
+const tripwireSchema = z.object({
+  kind: z.string(), level: z.number().optional(), dir: z.string().optional(), pct: z.number().optional(), atr: z.number().optional(),
+  bars: z.number().optional(), minProfitAtr: z.number().optional(), minutes: z.number().optional(),
+});
+
+// action is display data: a rejected proposal with an unknown action is stored and must still show.
+export const decisionSchema = z.object({
+  action: z.string(),
+  side: z.string().optional(),
+  notional: z.number().optional(),
+  stop: z.number().optional(),
+  target: z.number().nullish(),
+  positionId: z.number().optional(),
+  reasoning: z.string().optional(),
+  // wake actions on an open position
+  newStop: z.number().optional(),
+  tripwires: z.array(tripwireSchema).optional(),
+});
+export type Decision = z.output<typeof decisionSchema>;
+
+export const validationSchema = z.object({
+  valid: z.boolean(), reasons: z.array(z.string()), freshnessSeconds: z.number(), priceUsed: z.number(), committed: z.boolean(),
+});
+
+// The engine stores its model's reply as sent, so a hold may carry null for fields it does not use.
+const withoutNulls = (v: unknown) =>
+  v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null)) : v;
+
+// The previous engine's decision, wrapped ({decision, executed, error}) or bare.
+const legacyDecisionSchema = z.preprocess(withoutNulls, decisionSchema.partial().extend({
+  decision: z.preprocess(withoutNulls, decisionSchema).optional(),
+  executed: z.unknown().optional(),
+  error: z.string().optional(),
+}));
+
+export const runSchema = z.object({
+  id: z.number(),
+  agentId: z.string(),
+  snapshotId: z.number(),
+  trigger: z.string(),
+  status: statusSchema,
+  attemptsMade: z.number(),
+  maxAttempts: z.number(),
+  followupsUsed: z.number(),
+  cancelRequested: z.boolean(),
+  waitReason: z.string().optional(),
+  waitUntil: z.string().optional(),
+  stopReason: z.string().optional(),
+  proposal: decisionSchema.optional(),
+  validation: validationSchema.optional(),
+  // display only: a stored engine reply with a malformed field shows as no engine decision, never a ContractError
+  legacyDecision: legacyDecisionSchema.nullish().catch(undefined),
+  // the console strategy frozen at enqueue; absent when the engine's governs
+  strategy: z.object({ name: z.string(), version: z.number() }).optional(),
+  comparison: z.string(),
+  usage: z.record(z.string(), z.number()),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  finishedAt: z.string().optional(),
+});
+
+export const agentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  instrument: z.string(),
+  granularity: z.string(),
+  runtime: runtimeSchema,
+  model: z.string().optional(),
+  strategyName: z.string().optional(),
+  allowedTools: z.array(z.string()),
+  budgets: z.record(z.string(), z.number()),
+  enabled: z.boolean(),
+});
+
+const attemptSchema = z.object({
+  id: z.number(), runId: z.number(), attemptNo: z.number(), workerId: z.string(), status: z.string(), toolCalls: z.number(),
+  startedAt: z.string(), endedAt: z.string().optional(), error: z.string().optional(), usage: z.record(z.string(), z.number()),
+});
+
+const runEventSchema = z.object({
+  id: z.number(), runId: z.number(), attemptId: z.number().optional(), kind: z.string(), payload: z.record(z.string(), z.any()), at: z.string(),
+});
+
+export const runDetailSchema = z.object({
+  run: runSchema,
+  agent: agentSchema,
+  snapshot: z.object({
+    id: z.number(), idemKey: z.string(), source: z.string(), event: z.string(), digest: z.string(), takenAt: z.string(),
+    payload: z.record(z.string(), z.any()),
+  }),
+  attempts: z.array(attemptSchema),
+  events: z.array(runEventSchema),
+});
+
+const deskAgentSchema = z.object({
+  id: z.string(), name: z.string(), granularity: z.string(), runtime: runtimeSchema, strategy: z.string().optional(),
+  enabled: z.boolean(), legacy: z.boolean(), lastRunId: z.number().optional(), lastStatus: statusSchema.optional(), lastAt: z.string().optional(),
+});
+
+const deskRowSchema = z.object({
+  symbol: z.string(), slug: z.string(), name: z.string(), market: z.string(), granularities: z.array(z.string()),
+  dataThrough: z.string().optional(), live: z.boolean().optional(), signals: z.number(), lastSignal: z.string().optional(),
+  lastSignalAt: z.string().optional(), trades: z.number(), wins: z.number(), realized: z.number(), agents: z.array(deskAgentSchema),
+});
+
+export const deskSchema = z.object({ instruments: z.array(deskRowSchema) });
+
+export type Status = z.output<typeof statusSchema>;
+export type Runtime = z.output<typeof runtimeSchema>;
+export type Tripwire = z.output<typeof tripwireSchema>;
+export type Validation = z.output<typeof validationSchema>;
+export type Run = z.output<typeof runSchema>;
+export type Agent = z.output<typeof agentSchema>;
+export type Attempt = z.output<typeof attemptSchema>;
+export type RunEvent = z.output<typeof runEventSchema>;
+export type RunDetail = z.output<typeof runDetailSchema>;
+export type DeskAgent = z.output<typeof deskAgentSchema>;
+export type DeskRow = z.output<typeof deskRowSchema>;
+
+// The cancel body is discarded; the call checks only the contract version and that the body is JSON.
+export const cancelSchema = z.unknown();
