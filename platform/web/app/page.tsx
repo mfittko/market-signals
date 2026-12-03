@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, money, type DeskRow } from '@/lib/api';
+import { ContractError, deskSchema } from '@/lib/contract';
 import { useLive } from '@/lib/live';
 import { BotBadge, useActiveBots } from '@/lib/bots';
 import { Ago, Card, Loading } from '@/components/ui';
@@ -81,7 +82,7 @@ export default function Desk() {
   const { tick } = useLive();
 
   useEffect(() => {
-    api<{ instruments: DeskRow[] }>('/desk').then((d) => { setRows(d.instruments); setError(null); }).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    api('/desk', undefined, deskSchema).then((d) => { setRows(d.instruments); setError(null); }).catch((e) => setError(e instanceof ContractError ? e.message : `Cannot reach the control plane: ${e instanceof Error ? e.message : String(e)}`));
   }, [tick]);
 
   const markets = useMemo(() => ['all', ...Array.from(new Set((rows ?? []).map((r) => r.market)))], [rows]);
@@ -138,7 +139,7 @@ export default function Desk() {
           </div>
           <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>
         </div></div>
-      {error && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>Cannot reach the control plane: {error}</div>}
+      {error && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{error}</div>}
       {!rows ? <Loading /> : <>
         <section aria-label="Favourites" style={{ marginBottom: 20 }}>
           <h2 className="small muted" style={{ margin: '0 0 8px' }}>Favourites</h2>

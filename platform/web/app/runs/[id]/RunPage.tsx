@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { api, describe, engineDecision, type Decision, type RunDetail, type RunEvent, type Tripwire } from '@/lib/api';
+import { cancelSchema, runDetailSchema } from '@/lib/contract';
 import { useLive } from '@/lib/live';
 import { Ago, Card, ComparisonPill, Json, StatusPill, Loading } from '@/components/ui';
 import { CandleChart, type Candle } from '@/components/CandleChart';
@@ -22,7 +23,7 @@ export default function RunPage() {
   const loadId = useRef(id);
   const load = useCallback(async () => {
     loadId.current = id;
-    try { const r = await api<RunDetail>(`/runs/${id}`); if (loadId.current !== id) return; setD(r); setError(null); } catch (e) { if (loadId.current === id) setError(e instanceof Error ? e.message : String(e)); }
+    try { const r = await api(`/runs/${id}`, undefined, runDetailSchema); if (loadId.current !== id) return; setD(r); setError(null); } catch (e) { if (loadId.current === id) setError(e instanceof Error ? e.message : String(e)); }
   }, [id]);
   useEffect(() => { void load(); }, [load, tick]);
   useEffect(() => {
@@ -58,7 +59,7 @@ export default function RunPage() {
           {run.cancelRequested && !terminal && <span className="cancel-note">Cancel requested, waiting for the worker to stop. </span>}
           <button className="danger" disabled={busy || terminal || run.cancelRequested} onClick={async () => {
             setBusy(true);
-            try { await api(`/runs/${run.id}/cancel`, { method: 'POST' }); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+            try { await api(`/runs/${run.id}/cancel`, { method: 'POST' }, cancelSchema); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
           }}>Cancel run</button>
         </div>
       </div>

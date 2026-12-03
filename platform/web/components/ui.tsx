@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Comparison, Status } from '@/lib/api';
+import type { Status } from '@/lib/api';
 import { useNow } from '@/lib/live';
 
 const STATUS_LABEL: Record<Status, string> = {
@@ -13,14 +13,15 @@ export function StatusPill({ status, cancelRequested }: { status: Status; cancel
   return <span className={`pill s-${status}`}>{label}</span>;
 }
 
-const CMP: Record<Comparison, [string, string]> = {
+// comparison is display data: an unknown value shows as a neutral pill
+const CMP: Record<string, [string, string]> = {
   agree: ['Agrees with engine', 'c-agree'],
   differ: ['Differs from engine', 'c-differ'],
   pending: ['Awaiting comparison', 'c-pending'],
   no_legacy: ['No engine decision', 'c-pending'],
 };
 
-export function ComparisonPill({ value, status }: { value: Comparison; status?: Status }) {
+export function ComparisonPill({ value, status }: { value: string; status?: Status }) {
   if (status === 'cancelled') return <span className="muted">–</span>;
   const [label, cls] = CMP[value] ?? [value, 'c-pending'];
   return <span className={`pill ${cls}`}>{label}</span>;

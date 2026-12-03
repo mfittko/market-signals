@@ -1,7 +1,8 @@
 // Route-family smoke of the built console. It drives every page under app/ in WebKit at a
 // desktop and a phone width, in light and dark, against a running console (next start) that
 // proxies /api/v1 to an isolated Go API. Engine-backed routes are answered from
-// fixtures/engine.json inside the browser, so no engine process runs.
+// fixtures/engine.json inside the browser, so no engine process runs. One more check answers one
+// run detail with a malformed body and expects the compatibility error on the run page.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -175,9 +176,23 @@ try {
       await context.close();
     }
   }
+  // Contract check: a malformed run detail for this one page shows the compatibility error, never the run.
+  const runPath = targets['/runs/[id]'];
+  const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
+  const page = await context.newPage();
+  await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ status: 200, headers: { 'X-MS-Contract': '1' }, json: { run: { id: 'not a number' } } }));
+  try {
+    await page.goto(BASE + runPath, { waitUntil: 'load' });
+    await page.getByRole('alert').filter({ hasText: 'Rebuild and restart the console and the api from one commit.' }).waitFor({ timeout: SETTLE_CAP_MS });
+    console.log(`ok   malformed run detail shows the compatibility error (${runPath})`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL malformed run detail shows the compatibility error (${runPath}): ${e.message}`);
+  }
+  await context.close();
 } finally {
   await browser.close();
 }
-const total = appRoutes.length * Object.keys(VIEWPORTS).length * THEMES.length;
+const total = appRoutes.length * Object.keys(VIEWPORTS).length * THEMES.length + 1;
 console.log(failed ? `${failed} of ${total} page checks failed; artifacts in ${OUT}` : `all ${total} page checks passed`);
 if (failed) process.exitCode = 1;
