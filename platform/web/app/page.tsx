@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, money, type DeskRow, type Health } from '@/lib/api';
 import { ContractError, deskSchema } from '@/lib/contract';
-import { useLive } from '@/lib/live';
+import { useLive, useNow } from '@/lib/live';
 import { BotBadge, useActiveBots } from '@/lib/bots';
 import { Ago, Card, Loading, ModeChip } from '@/components/ui';
 import { MiniCandles } from '@/components/MiniCandles';
@@ -80,13 +80,15 @@ export default function Desk() {
     refocus.current = null;
   }, [favs]);
   const { tick } = useLive();
+  // the server sets the stale label per /desk response, so refetch once a minute too: a stopped feed sends no run event
+  const now = useNow(60000);
   // the mode is constant for one api process, so one read on mount is enough; a failed read leaves "Mode unknown"
   const [health, setHealth] = useState<Health | null>(null);
   useEffect(() => { api<Health>('/health').then(setHealth).catch(() => setHealth(null)); }, []);
 
   useEffect(() => {
     api('/desk', undefined, deskSchema).then((d) => { setRows(d.instruments); setError(null); }).catch((e) => setError(e instanceof ContractError ? e.message : `Cannot reach the control plane: ${e instanceof Error ? e.message : String(e)}`));
-  }, [tick]);
+  }, [tick, now]);
 
   const markets = useMemo(() => ['all', ...Array.from(new Set((rows ?? []).map((r) => r.market)))], [rows]);
   const bots = useActiveBots();
