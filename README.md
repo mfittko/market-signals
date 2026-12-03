@@ -118,7 +118,7 @@ Console type check and unit tests:
 (cd platform/web && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test)
 ```
 
-Console route smoke. CI runs it in the `console-e2e` job: it builds the console, starts an isolated Go API and worker on database `ms_e2e`, seeds it with `platform/web/e2e/seed.sh` and runs `pnpm e2e`, which drives every page in WebKit at desktop and phone width, in light and dark.
+Console route smoke. CI runs it in the `console-e2e` job: it builds the console, starts an isolated Go API and worker on database `ms_e2e`, seeds it with `platform/web/e2e/seed.sh` and runs `pnpm e2e`, which drives every page in WebKit at desktop and phone width, in light and dark. The job then runs `pnpm e2e:workflows`, the four operator workflow scenarios. They need `E2E_WORKER_PID_FILE`, the file that holds the worker PID, because the last scenario stops the worker.
 
 Site build. It renders `site/content/*.md` into `_site/` (gitignored).
 

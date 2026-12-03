@@ -89,7 +89,8 @@ jobs:
         run: pnpm test
 
   console-e2e:
-    # Builds the console and drives every route family in WebKit against an isolated Go stack.
+    # Builds the console and drives every route family in WebKit against an isolated Go stack, then runs
+    # the operator workflow scenarios; the last scenario stops the worker.
     # Only test ports (Postgres 15544, API 18080, console 13000) and test tokens. MS_ENGINE_URL stays
     # unset and no provider key or notification token is set: the browser stubs the engine routes.
     runs-on: ubuntu-latest
