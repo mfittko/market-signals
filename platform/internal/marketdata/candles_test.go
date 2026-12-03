@@ -205,6 +205,15 @@ func TestUpsertIsIdempotentAndLastWins(t *testing.T) {
 		t.Errorf("batch with a repeated time wrote %d rows, want 2", n)
 	}
 	sameCandles(t, "repeated time", stored(t, pool), []Candle{bars[0], last})
+
+	// a batch with no complete bar sends NULL arrays, which unnest reads as no rows: nothing is written and no error
+	forming := Candle{Time: at(10), Open: 1, High: 1, Low: 1, Close: 1, Complete: false}
+	for name, batch := range map[string][]Candle{"forming only": {forming}, "empty": nil} {
+		if n := upsert(t, pool, batch); n != 0 {
+			t.Errorf("%s batch wrote %d rows, want 0", name, n)
+		}
+		sameCandles(t, name+" batch", stored(t, pool), []Candle{bars[0], last})
+	}
 }
 
 func TestUpsertFailedBatchWritesNothing(t *testing.T) {

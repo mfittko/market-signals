@@ -38,7 +38,9 @@ type row struct {
 // a row without a time or with a non-finite price is dropped, and a missing, null or empty volume is 0.
 // A body that does not decode into the expected shape (candles not an array, a row that is not an object,
 // mid that is not an object, a time or complete flag of the wrong type) or a time the engine never writes
-// fails the whole payload, where the engine would coerce or skip the value.
+// fails the whole payload, where the engine would coerce or skip the value. A JSON null in those positions is
+// treated as absent, as in the engine: null candles give no rows, a null row, time or mid drops the row, and a
+// null complete flag reads as false.
 func ParseCandles(body []byte) ([]Candle, error) {
 	var p struct {
 		Candles []row `json:"candles"`
