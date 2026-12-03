@@ -26,6 +26,10 @@ func TestOverlayLiveStale(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"feed": feed})
 	}))
 	defer fake.Close()
+	// the feed cache is keyed by engine URL, and a reused port could serve another test's feed
+	freshMu.Lock()
+	delete(feedByEng, fake.URL)
+	freshMu.Unlock()
 
 	s := &Server{eng: tools.NewEngine(fake.URL)}
 	rows := []deskRow{
