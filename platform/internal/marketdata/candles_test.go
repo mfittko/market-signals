@@ -1,0 +1,220 @@
+package marketdata
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mfittko/market-signals/platform/internal/testutil"
+)
+
+// nodeData is testdata/node.json, recorded from the Node engine by scripts/record-candle-testdata.mjs.
+type nodeData struct {
+	Payload json.RawMessage `json:"payload"`
+	Rows    []struct {
+		Time                           string
+		Open, High, Low, Close, Volume float64
+		Complete                       bool
+	} `json:"rows"`
+}
+
+func readNode(t *testing.T) (nodeData, []Candle) {
+	t.Helper()
+	b, err := os.ReadFile("testdata/node.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d nodeData
+	if err := json.Unmarshal(b, &d); err != nil {
+		t.Fatal(err)
+	}
+	want := make([]Candle, len(d.Rows))
+	for i, r := range d.Rows {
+		tm, err := time.Parse(time.RFC3339Nano, r.Time)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[i] = Candle{Time: tm, Open: r.Open, High: r.High, Low: r.Low, Close: r.Close, Volume: r.Volume, Complete: r.Complete}
+	}
+	return d, want
+}
+
+func sameCandles(t *testing.T, what string, got, want []Candle) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s: got %d rows, want %d:\n%+v\n%+v", what, len(got), len(want), got, want)
+	}
+	for i := range want {
+		g, w := got[i], want[i]
+		if !g.Time.Equal(w.Time) || g.Open != w.Open || g.High != w.High || g.Low != w.Low || g.Close != w.Close ||
+			g.Volume != w.Volume || g.Complete != w.Complete {
+			t.Errorf("%s row %d: got %+v, want %+v", what, i, g, w)
+		}
+	}
+}
+
+func complete(cs []Candle) []Candle {
+	var out []Candle
+	for _, c := range cs {
+		if c.Complete {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestParseMatchesNode(t *testing.T) {
+	d, want := readNode(t)
+	got, err := ParseCandles(d.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameCandles(t, "complete rows", complete(got), want)
+	// eight provider rows: the time-less and non-finite rows are dropped, the forming row is kept
+	if len(got) != 6 || got[5].Complete || !got[5].Time.Equal(time.Date(2026, 9, 30, 10, 25, 0, 0, time.UTC)) {
+		t.Errorf("want 6 rows ending with the forming 10:25 bar, got %+v", got)
+	}
+}
+
+func TestParseFollowsNodeNumberRules(t *testing.T) {
+	got, err := ParseCandles([]byte(`{"candles":[
+		{"time":"2026-09-30T10:00:00Z","mid":{"o":88.5,"h":" 89 ","l":null,"c":""},"complete":true},
+		{"time":"","mid":{"o":"1","h":"1","l":"1","c":"1"},"complete":true},
+		{"time":"2026-09-30T10:05:00Z","mid":{"o":"1","h":"1","l":"1"},"complete":true},
+		{"time":"2026-09-30T10:10:00Z","complete":true},
+		{"time":"2026-09-30T10:15:00Z","mid":{"o":"1","h":"Infinity","l":"1","c":"1"},"complete":true}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a number, a padded string, null and "" read as 88.5, 89, 0 and 0; an empty time, a missing price and
+	// an infinite price drop the row
+	sameCandles(t, "parsed", got, []Candle{{Time: time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC), Open: 88.5, High: 89, Complete: true}})
+
+	if got, err := ParseCandles([]byte(`{"instrument":"WTICO_USD"}`)); err != nil || len(got) != 0 {
+		t.Errorf("no candles: got %v, %v, want no rows", got, err)
+	}
+	for name, body := range map[string]string{
+		"invalid json":      `{"candles":[`,
+		"unreadable time":   `{"candles":[{"time":"30.09.2026","mid":{"o":"1","h":"1","l":"1","c":"1"},"complete":true}]}`,
+		"non-string time":   `{"candles":[{"time":5,"mid":{"o":"1","h":"1","l":"1","c":"1"},"complete":true}]}`,
+		"non-boolean state": `{"candles":[{"time":"2026-09-30T10:00:00Z","mid":{"o":"1","h":"1","l":"1","c":"1"},"complete":"yes"}]}`,
+	} {
+		if _, err := ParseCandles([]byte(body)); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+const (
+	testInstrument  = "TEST/MARKETDATA"
+	testGranularity = "M5"
+)
+
+// testPool returns the shared database with no candles of the test instrument. testutil.Pool does not truncate
+// candles, so the test removes its own rows before and after.
+func testPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool := testutil.Pool(t)
+	clean := func() {
+		if _, err := pool.Exec(context.Background(), `DELETE FROM candles WHERE instrument = $1`, testInstrument); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clean()
+	t.Cleanup(clean)
+	return pool
+}
+
+func stored(t *testing.T, pool *pgxpool.Pool) []Candle {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `SELECT time, open, high, low, close, volume FROM candles
+		WHERE instrument = $1 AND granularity = $2 ORDER BY time`, testInstrument, testGranularity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []Candle
+	for rows.Next() {
+		c := Candle{Complete: true}
+		if err := rows.Scan(&c.Time, &c.Open, &c.High, &c.Low, &c.Close, &c.Volume); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func upsert(t *testing.T, pool *pgxpool.Pool, cs []Candle) int {
+	t.Helper()
+	n, err := Upsert(context.Background(), pool, testInstrument, testGranularity, cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestUpsertStoresNodeRows(t *testing.T) {
+	pool := testPool(t)
+	d, want := readNode(t)
+	parsed, err := ParseCandles(d.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := upsert(t, pool, parsed); n != 4 {
+		t.Errorf("wrote %d rows, want 4", n)
+	}
+	// Node upserts row by row, so the repeated 10:20 bar ends with its later row; the forming bar is never stored
+	sameCandles(t, "stored", stored(t, pool), append(want[:3:3], want[4]))
+}
+
+func TestUpsertIsIdempotentAndLastWins(t *testing.T) {
+	pool := testPool(t)
+	at := func(m int) time.Time { return time.Date(2026, 9, 30, 10, m, 0, 0, time.UTC) }
+	bars := []Candle{
+		{Time: at(0), Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10, Complete: true},
+		{Time: at(5), Open: 1.5, High: 2, Low: 1, Close: 1.8, Volume: 11, Complete: true},
+	}
+	upsert(t, pool, bars)
+	if n := upsert(t, pool, bars); n != 2 {
+		t.Errorf("second store wrote %d rows, want 2", n)
+	}
+	sameCandles(t, "stored twice", stored(t, pool), bars)
+
+	changed := bars[1]
+	changed.Close = 1.9
+	upsert(t, pool, []Candle{changed})
+	sameCandles(t, "changed close", stored(t, pool), []Candle{bars[0], changed})
+
+	last := changed
+	last.Close, last.Volume = 1.7, 12
+	if n := upsert(t, pool, []Candle{changed, bars[0], last}); n != 2 {
+		t.Errorf("batch with a repeated time wrote %d rows, want 2", n)
+	}
+	sameCandles(t, "repeated time", stored(t, pool), []Candle{bars[0], last})
+}
+
+func TestUpsertFailedBatchWritesNothing(t *testing.T) {
+	pool := testPool(t)
+	at := func(m int) time.Time { return time.Date(2026, 9, 30, 10, m, 0, 0, time.UTC) }
+	kept := Candle{Time: at(0), Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10, Complete: true}
+	upsert(t, pool, []Candle{kept})
+
+	changed := kept
+	changed.Close = 1.9
+	// Go float fields cannot hold NULL, so the last row breaks the time column instead: Postgres rejects a
+	// timestamptz before 4713 BC
+	bad := Candle{Time: time.Date(-5000, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 1, Low: 1, Close: 1, Complete: true}
+	if _, err := Upsert(context.Background(), pool, testInstrument, testGranularity,
+		[]Candle{changed, {Time: at(5), Open: 1, High: 1, Low: 1, Close: 1, Complete: true}, bad}); err == nil {
+		t.Fatal("want an error for a time outside the timestamptz range")
+	}
+	sameCandles(t, "after the failed batch", stored(t, pool), []Candle{kept})
+}
