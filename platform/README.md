@@ -202,7 +202,7 @@ is set. To run `docker compose` by hand, export the live file first with `set -a
 
 Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail and
 cancel responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
-inferred from the schemas. A response with another or no contract version, a body that is not JSON, a missing
+inferred from the schemas. A successful response with another or no contract version, a body that is not JSON, a missing
 required field, or an unknown run status, agent runtime or `validation.committed` value shows a compatibility
 error that names the path. The recovery is to rebuild and restart the console and the api from one commit.
 Unknown extra fields and unknown display values such as `comparison` pass. Raise the version in `server.go`
