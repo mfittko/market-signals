@@ -53,6 +53,7 @@ func testPlane(addr string, rec *recorder, passes *atomic.Int32, served chan<- s
 		log:     slog.New(slog.DiscardHandler),
 		handler: http.NotFoundHandler(),
 		reaper:  loop("reaper"),
+		deliver: loop("deliver"),
 		monitor: loop("monitor"),
 		close:   func() { rec.add("pool closed") },
 		event: func(e string) {
@@ -103,7 +104,7 @@ func TestRunBindsThenStartsLoopsThenServes(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, testPlane(addr, &rec, &passes, served)) }()
 	awaitServe(t, served, done)
-	if got, want := rec.list()[:4], []string{"listen", "reaper", "monitor", "serve"}; !reflect.DeepEqual(got, want) {
+	if got, want := rec.list()[:5], []string{"listen", "reaper", "deliver", "monitor", "serve"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("startup order %q, want %q", got, want)
 	}
 	cancel()
@@ -256,7 +257,7 @@ func TestShutdownStopsLoopsBeforeThePoolClosesAndThePortIsReusable(t *testing.T)
 		}
 		ev := rec.list()
 		closed := slices.Index(ev, "pool closed")
-		for _, loop := range []string{"reaper returned", "monitor returned"} {
+		for _, loop := range []string{"reaper returned", "deliver returned", "monitor returned"} {
 			if j := slices.Index(ev, loop); j < 0 || closed < j {
 				t.Fatalf("%s must come before the pool closes: %q", loop, ev)
 			}

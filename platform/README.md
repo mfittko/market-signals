@@ -274,6 +274,22 @@ stays the live source until the Go store owns settings writes
   reply without CLI usage is recorded as estimated with 0 tokens. A binary that never starts writes no row. A
   row that cannot be written is logged and the reply is kept.
 
+## Alert delivery
+
+`internal/alert` delivers alert events. No Go code produces alerts yet; the Node engine keeps sending its own.
+
+- `alert.Enqueue` writes one `pending` row in `alert_deliveries` per enabled adapter, inside the producer's
+  transaction. The only adapter is Pushover, enabled by `PUSHOVER_ENABLED`. It reads `PUSHOVER_TOKEN` and
+  `PUSHOVER_USER` from the settings store on every send and never writes them to a log or an error.
+- The api runs the dispatcher every 2 s. Each send has a 5 s deadline. A failed send is retried after 10 s and
+  then 20 s, and the row ends `failed` after attempt 3. An alert more than 3 bars old ends `failed` with
+  `stale` and is not sent. A dispatcher that stops mid-send leaves the row due again after a 30 s lease, so
+  such an alert can be sent twice.
+- `GET /api/v1/alert-deliveries?alert=<id>` returns `adapter`, `status`, `attempts` and `lastError` per row
+  (404 for an unknown id). The id is `<instrument>|<timeframe>|<bar time RFC 3339 UTC>|<kind>`, URL-encoded.
+- Chart links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
+  loopback link, as the Node engine does.
+
 ## Strategy store
 
 `internal/strategy` holds the Go strategy rules. The engine stays the strategy writer until

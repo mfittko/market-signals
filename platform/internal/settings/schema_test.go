@@ -26,6 +26,8 @@ func TestCheck(t *testing.T) {
 		{FromAPI, "cycleMinutes", map[string]any{"5m": float64(5)}, "granularity"},
 		{FromAPI, "OPENAI_BASE_URL", "https://api.example.test/v1", ""},
 		{FromAPI, "OPENAI_BASE_URL", "https://u:p@api.example.test/v1", "credentials"},
+		{FromAPI, "consoleUrl", "http://127.0.0.1:3737", ""},
+		{FromAPI, "consoleUrl", "ftp://console.example", "http(s) URL"},
 		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "riskPct": float64(1)}}}, ""},
 		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": "yes"}}}, "enabled must be true"},
 		{FromAPI, "bot", map[string]any{"resetHalt": true}, "unknown key bot.resetHalt"},
