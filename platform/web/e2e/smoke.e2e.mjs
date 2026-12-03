@@ -21,6 +21,8 @@ const QUIET_MS = 500;
 const SETTLE_CAP_MS = 15000;
 const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
 const THEMES = ['light', 'dark'];
+// the recovery line of every contract error; an unstubbed page that shows it failed to parse an api response
+const CONTRACT_RECOVERY = 'Rebuild and restart the console and the api from one commit.';
 const fixture = JSON.parse(readFileSync(join(here, 'fixtures/engine.json'), 'utf8'));
 
 const getJSON = async (path) => {
@@ -137,7 +139,7 @@ try {
             if (inflight.size) quietSince = Date.now();
             await new Promise((ok) => setTimeout(ok, 50));
           }
-          const found = await page.evaluate(() => {
+          const found = await page.evaluate((recovery) => {
             const t = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
             // shortcut: a name heuristic (aria-label, labelledby, label, title, text, alt), not the full accname algorithm; switch to an axe run if it misses real cases
             const named = (el) => {
@@ -152,8 +154,9 @@ try {
             const unnamed = [...document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link]')]
               .filter((el) => el.checkVisibility() && !named(el))
               .map((el) => el.outerHTML.slice(0, 120));
-            return { unnamed, scrollWidth: document.documentElement.scrollWidth, innerWidth };
-          });
+            return { unnamed, scrollWidth: document.documentElement.scrollWidth, innerWidth, contractError: document.body.innerText.includes(recovery) };
+          }, CONTRACT_RECOVERY);
+          if (found.contractError) note(`contract error shown: the page did not parse an api response`);
           if (found.scrollWidth > found.innerWidth) note(`horizontal overflow: scrollWidth ${found.scrollWidth} > ${found.innerWidth}`);
           for (const u of found.unnamed) note(`control without an accessible name: ${u}`);
         } catch (e) {
@@ -183,10 +186,14 @@ try {
   await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ status: 200, headers: { 'X-MS-Contract': '1' }, json: { run: { id: 'not a number' } } }));
   try {
     await page.goto(BASE + runPath, { waitUntil: 'load' });
-    await page.getByRole('alert').filter({ hasText: 'Rebuild and restart the console and the api from one commit.' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByRole('alert').filter({ hasText: CONTRACT_RECOVERY }).waitFor({ timeout: SETTLE_CAP_MS });
     console.log(`ok   malformed run detail shows the compatibility error (${runPath})`);
   } catch (e) {
     failed++;
+    const shot = join(OUT, 'malformed_run_detail-desktop-light.png');
+    await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
+    const problems = [`compatibility error not shown: ${e.message}`];
+    appendFileSync(join(OUT, 'failures.jsonl'), JSON.stringify({ route: 'malformed run detail', path: runPath, theme: 'light', viewport: 'desktop', width: VIEWPORTS.desktop.width, problems, screenshot: shot }) + '\n');
     console.log(`FAIL malformed run detail shows the compatibility error (${runPath}): ${e.message}`);
   }
   await context.close();

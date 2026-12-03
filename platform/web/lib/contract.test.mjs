@@ -1,7 +1,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { api } from './api.ts';
-import { ContractError, deskSchema, runDetailSchema } from './contract.ts';
+import { ContractError, cancelSchema, deskSchema, runDetailSchema } from './contract.ts';
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -13,20 +13,28 @@ function stub(body, { version = '1', status = 200 } = {}) {
   globalThis.fetch = async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers });
 }
 
-// Only required fields, so the table test below can remove each one in turn.
+// Required fields plus three optional run objects (validation, proposal, strategy); the attempt and the
+// event hold only their required fields. The table test below removes each required field in turn.
+const OPTIONAL_RUN = ['validation', 'proposal', 'strategy'];
 const detail = () => ({
   run: {
     id: 7, agentId: 'a1', snapshotId: 3, trigger: 'event', status: 'succeeded', attemptsMade: 1, maxAttempts: 3,
     followupsUsed: 0, cancelRequested: false, comparison: 'agree', usage: { promptTokens: 10 },
     createdAt: '2026-12-03T10:00:00Z', updatedAt: '2026-12-03T10:01:00Z',
+    validation: { valid: true, reasons: [], freshnessSeconds: 4, priceUsed: 70.1, committed: false },
+    proposal: { action: 'hold' },
+    strategy: { name: 'trend', version: 2 },
   },
   agent: {
     id: 'a1', name: 'WTI scout', instrument: 'WTICO/USD', granularity: 'M5', runtime: 'llm',
     allowedTools: ['get_snapshot'], budgets: { maxToolCalls: 8 }, enabled: true,
   },
   snapshot: { id: 3, idemKey: 'k1', source: 'engine', event: 'flip', digest: 'd', takenAt: '2026-12-03T10:00:00Z', payload: { close: 1 } },
-  attempts: [],
-  events: [],
+  attempts: [{
+    id: 11, runId: 7, attemptNo: 1, workerId: 'w1', status: 'succeeded', toolCalls: 2, startedAt: '2026-12-03T10:00:01Z',
+    usage: { promptTokens: 10 },
+  }],
+  events: [{ id: 21, runId: 7, kind: 'tool_call', payload: { tool: 'get_snapshot' }, at: '2026-12-03T10:00:02Z' }],
 });
 
 async function contractError(promise) {
@@ -51,12 +59,18 @@ test('a non-JSON body on a pilot path is a ContractError', async () => {
 test('each missing required run detail field is a ContractError that names the field', async () => {
   const fields = [
     ...Object.keys(detail()).map((k) => [k]),
-    ...['run', 'agent', 'snapshot'].flatMap((part) => Object.keys(detail()[part]).map((k) => [part, k])),
+    ...Object.keys(detail().run).filter((k) => !OPTIONAL_RUN.includes(k)).map((k) => ['run', k]),
+    ...['agent', 'snapshot'].flatMap((part) => Object.keys(detail()[part]).map((k) => [part, k])),
+    ...['id', 'runId', 'attemptNo', 'workerId', 'status', 'toolCalls', 'startedAt', 'usage'].map((k) => ['attempts', '0', k]),
+    ...['id', 'runId', 'kind', 'payload', 'at'].map((k) => ['events', '0', k]),
+    ...['valid', 'reasons', 'freshnessSeconds', 'priceUsed', 'committed'].map((k) => ['run', 'validation', k]),
+    ['run', 'proposal', 'action'],
+    ...['name', 'version'].map((k) => ['run', 'strategy', k]),
   ];
   for (const path of fields) {
     const body = detail();
-    if (path.length === 1) delete body[path[0]];
-    else delete body[path[0]][path[1]];
+    const parent = path.slice(0, -1).reduce((o, k) => o[k], body);
+    delete parent[path.at(-1)];
     stub(body);
     const e = await contractError(api('/runs/7', undefined, runDetailSchema));
     assert.equal(e.field, path.join('.'));
@@ -138,11 +152,23 @@ test('a desk response parses and an unknown desk agent status or runtime fails c
 });
 
 test('an error status keeps the api error, not a contract error', async () => {
-  stub({ error: 'run not found' }, { status: 404, version: null });
+  stub({ error: 'run not found', code: 'run_not_found' }, { status: 404, version: null });
   const e = await api('/runs/7', undefined, runDetailSchema).then(() => null, (err) => err);
   assert.ok(!(e instanceof ContractError));
   assert.equal(e.status, 404);
   assert.equal(e.message, 'run not found');
+  assert.equal(e.code, 'run_not_found');
+  assert.deepEqual(e.body, { error: 'run not found', code: 'run_not_found' });
+});
+
+test('cancel with contract version 2 is a ContractError', async () => {
+  stub({ ok: true }, { version: '2' });
+  assert.equal((await contractError(api('/runs/7/cancel', { method: 'POST' }, cancelSchema))).field, 'X-MS-Contract');
+});
+
+test('a non-JSON 200 on cancel is a ContractError', async () => {
+  stub('<html>proxy error</html>');
+  assert.equal((await contractError(api('/runs/7/cancel', { method: 'POST' }, cancelSchema))).field, 'body');
 });
 
 test('a call without a schema keeps returning the body unchecked', async () => {

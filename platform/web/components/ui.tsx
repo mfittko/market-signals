@@ -23,7 +23,7 @@ const CMP: Record<string, [string, string]> = {
 
 export function ComparisonPill({ value, status }: { value: string; status?: Status }) {
   if (status === 'cancelled') return <span className="muted">–</span>;
-  const [label, cls] = CMP[value] ?? [value, 'c-pending'];
+  const [label, cls] = Object.hasOwn(CMP, value) ? CMP[value] : [value, 'c-pending'];
   return <span className={`pill ${cls}`}>{label}</span>;
 }
 
