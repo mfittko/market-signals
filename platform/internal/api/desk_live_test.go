@@ -22,6 +22,7 @@ func TestOverlayLiveStale(t *testing.T) {
 		feed := []map[string]string{
 			{"instrument": "OLD", "granularity": "M5", "lastCandleTime": now.Add(-16 * time.Minute).Format(time.RFC3339Nano)},
 			{"instrument": "NEW", "granularity": "M5", "lastCandleTime": now.Add(-14 * time.Minute).Format(time.RFC3339Nano)},
+			{"instrument": "DAILY", "granularity": "D", "lastCandleTime": now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)},
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"feed": feed})
 	}))
@@ -36,10 +37,12 @@ func TestOverlayLiveStale(t *testing.T) {
 		{Symbol: "OLD", Granularity: []string{"M5"}},
 		{Symbol: "NEW", Granularity: []string{"M5"}},
 		{Symbol: "IMPORTED", Granularity: []string{"M5"}},
+		// D does not convert to a bar length, so an old D candle never marks the row stale
+		{Symbol: "DAILY", Granularity: []string{"D"}},
 	}
 	s.overlayLive(context.Background(), rows)
 
-	want := []struct{ live, stale bool }{{true, true}, {true, false}, {false, false}}
+	want := []struct{ live, stale bool }{{true, true}, {true, false}, {false, false}, {true, false}}
 	for i, w := range want {
 		if rows[i].Live != w.live || rows[i].Stale != w.stale {
 			t.Errorf("%s: live=%v stale=%v, want live=%v stale=%v", rows[i].Symbol, rows[i].Live, rows[i].Stale, w.live, w.stale)
