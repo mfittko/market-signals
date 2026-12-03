@@ -3,10 +3,13 @@ package marketdata
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"math"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -86,13 +89,14 @@ func TestParseFollowsNodeNumberRules(t *testing.T) {
 		{"time":"","mid":{"o":"1","h":"1","l":"1","c":"1"},"complete":true},
 		{"time":"2026-09-30T10:05:00Z","mid":{"o":"1","h":"1","l":"1"},"complete":true},
 		{"time":"2026-09-30T10:10:00Z","complete":true},
-		{"time":"2026-09-30T10:15:00Z","mid":{"o":"1","h":"Infinity","l":"1","c":"1"},"complete":true}
+		{"time":"2026-09-30T10:15:00Z","mid":{"o":"1","h":"Infinity","l":"1","c":"1"},"complete":true},
+		{"time":"2026-09-30T10:20:00Z","mid":{"o":true,"h":"1","l":"1","c":"1"},"complete":true}
 	]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// a number, a padded string, null and "" read as 88.5, 89, 0 and 0; an empty time, a missing price and
-	// an infinite price drop the row
+	// a number, a padded string, null and "" read as 88.5, 89, 0 and 0; an empty time, a missing price,
+	// an infinite price and a boolean price drop the row
 	sameCandles(t, "parsed", got, []Candle{{Time: time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC), Open: 88.5, High: 89, Complete: true}})
 
 	if got, err := ParseCandles([]byte(`{"instrument":"WTICO_USD"}`)); err != nil || len(got) != 0 {
@@ -103,6 +107,8 @@ func TestParseFollowsNodeNumberRules(t *testing.T) {
 		"unreadable time":   `{"candles":[{"time":"30.09.2026","mid":{"o":"1","h":"1","l":"1","c":"1"},"complete":true}]}`,
 		"non-string time":   `{"candles":[{"time":5,"mid":{"o":"1","h":"1","l":"1","c":"1"},"complete":true}]}`,
 		"non-boolean state": `{"candles":[{"time":"2026-09-30T10:00:00Z","mid":{"o":"1","h":"1","l":"1","c":"1"},"complete":"yes"}]}`,
+		"candles object":    `{"candles":{}}`,
+		"non-object row":    `{"candles":[5]}`,
 	} {
 		if _, err := ParseCandles([]byte(body)); err == nil {
 			t.Errorf("%s: want an error", name)
@@ -209,12 +215,28 @@ func TestUpsertFailedBatchWritesNothing(t *testing.T) {
 
 	changed := kept
 	changed.Close = 1.9
-	// Go float fields cannot hold NULL, so the last row breaks the time column instead: Postgres rejects a
-	// timestamptz before 4713 BC
+	// Go float fields cannot hold NULL, so the last row carries a time Postgres refuses (before 4713 BC); the
+	// refusal fails the one statement, so no row of the batch is written
 	bad := Candle{Time: time.Date(-5000, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 1, Low: 1, Close: 1, Complete: true}
-	if _, err := Upsert(context.Background(), pool, testInstrument, testGranularity,
-		[]Candle{changed, {Time: at(5), Open: 1, High: 1, Low: 1, Close: 1, Complete: true}, bad}); err == nil {
-		t.Fatal("want an error for a time outside the timestamptz range")
+	_, err := Upsert(context.Background(), pool, testInstrument, testGranularity,
+		[]Candle{changed, {Time: at(5), Open: 1, High: 1, Low: 1, Close: 1, Complete: true}, bad})
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "22008" {
+		t.Fatalf("want timestamp out of range (22008), got %v", err)
 	}
 	sameCandles(t, "after the failed batch", stored(t, pool), []Candle{kept})
+}
+
+func TestUpsertStoresNonFiniteVolumeAsNull(t *testing.T) {
+	pool := testPool(t)
+	upsert(t, pool, []Candle{{Time: time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC), Open: 1, High: 1, Low: 1, Close: 1,
+		Volume: math.NaN(), Complete: true}})
+	var nulls int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM candles WHERE instrument = $1 AND volume IS NULL`,
+		testInstrument).Scan(&nulls); err != nil {
+		t.Fatal(err)
+	}
+	if nulls != 1 {
+		t.Errorf("want the NaN volume stored as NULL, got %d NULL rows", nulls)
+	}
 }

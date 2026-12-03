@@ -36,7 +36,9 @@ type row struct {
 
 // ParseCandles reads an FXEmpire OANDA candles payload the way the Node engine does: prices come from mid,
 // a row without a time or with a non-finite price is dropped, and a missing, null or empty volume is 0.
-// A time or complete flag of the wrong type, or a time the engine never writes, fails the whole payload.
+// A body that does not decode into the expected shape (candles not an array, a row that is not an object,
+// mid that is not an object, a time or complete flag of the wrong type) or a time the engine never writes
+// fails the whole payload, where the engine would coerce or skip the value.
 func ParseCandles(body []byte) ([]Candle, error) {
 	var p struct {
 		Candles []row `json:"candles"`
@@ -63,8 +65,9 @@ func ParseCandles(body []byte) ([]Candle, error) {
 	return out, nil
 }
 
-// num is JavaScript Number() for the JSON values a provider sends: a missing value is NaN, null and a blank
-// string are 0, and a string is read as a padded decimal.
+// num follows JavaScript Number() for the JSON values a provider sends: a missing value is NaN, null and a
+// blank string are 0, and a string is read as a padded decimal. Other forms follow Go syntax (no hex without
+// an exponent, underscores accepted, a boolean or array is NaN); the provider sends none of them.
 func num(raw json.RawMessage) float64 {
 	var v any
 	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil {
@@ -98,19 +101,28 @@ func finite(fs ...float64) bool {
 
 // Upsert writes the complete bars to candles and returns the number of rows written. A stored bar with the
 // same time is replaced. A time repeated in the batch keeps its last row, as the Node engine's per-row upsert
-// ends. The batch is one statement, so a failure writes no row of it.
+// ends. A non-finite volume is stored as NULL, as the engine's SQLite store binds NaN. The batch is one
+// statement, so a failure writes no row of it.
 func Upsert(ctx context.Context, pool *pgxpool.Pool, instrument, granularity string, candles []Candle) (int, error) {
+	// Postgres keeps microseconds, so two times inside one microsecond are the same row.
+	key := func(c Candle) time.Time { return c.Time.UTC().Truncate(time.Microsecond) }
 	last := map[time.Time]int{}
 	for i, c := range candles {
 		if c.Complete {
-			last[c.Time.UTC()] = i
+			last[key(c)] = i
 		}
 	}
 	var ts []time.Time
-	var o, h, l, cl, v []float64
+	var o, h, l, cl []float64
+	var v []*float64
 	for i, c := range candles {
-		if c.Complete && last[c.Time.UTC()] == i {
-			ts, o, h, l, cl, v = append(ts, c.Time), append(o, c.Open), append(h, c.High), append(l, c.Low), append(cl, c.Close), append(v, c.Volume)
+		if c.Complete && last[key(c)] == i {
+			ts, o, h, l, cl = append(ts, c.Time), append(o, c.Open), append(h, c.High), append(l, c.Low), append(cl, c.Close)
+			var vol *float64
+			if finite(c.Volume) {
+				vol = &c.Volume
+			}
+			v = append(v, vol)
 		}
 	}
 	tag, err := pool.Exec(ctx, `INSERT INTO candles (instrument, granularity, time, open, high, low, close, volume)
