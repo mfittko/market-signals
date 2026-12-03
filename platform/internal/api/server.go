@@ -112,7 +112,16 @@ func executableTime() *time.Time {
 	return &t
 }
 
-func (s *Server) Handler() http.Handler { return s.hostGuard(s.originGuard(s.mux)) }
+// contractVersion is the console contract version. Raise it when a response shape changes incompatibly.
+const contractVersion = "1"
+
+func (s *Server) Handler() http.Handler {
+	h := s.hostGuard(s.originGuard(s.mux))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-MS-Contract", contractVersion)
+		h.ServeHTTP(w, r)
+	})
+}
 
 // hostName strips the port from a Host header or an Origin host.
 func hostName(hostport string) string {
