@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { api } from './api.ts';
+import { api, describe, engineDecision } from './api.ts';
 import { ContractError, cancelSchema, deskSchema, runDetailSchema } from './contract.ts';
 
 const realFetch = globalThis.fetch;
@@ -111,6 +111,32 @@ test('a proposal with an unknown action parses, so a rejected proposal still sho
   body.run.proposal = { action: 'buy_everything', reasoning: 'r' };
   stub(body);
   assert.equal((await api('/runs/7', undefined, runDetailSchema)).run.proposal.action, 'buy_everything');
+});
+
+test('a legacy decision with a malformed field is a ContractError that names run.legacyDecision', async () => {
+  for (const legacy of [{ action: 'open', side: 'long', notional: '120' }, { decision: { action: 'open', notional: '120' }, executed: null, error: null }, { error: 5 }]) {
+    const body = detail();
+    body.run.legacyDecision = legacy;
+    stub(body);
+    assert.match((await contractError(api('/runs/7', undefined, runDetailSchema))).field, /^run\.legacyDecision\b/);
+  }
+});
+
+test('wrapped, bare and null-field legacy decisions parse into the engine decision', async () => {
+  const cases = [
+    [{ decision: { action: 'open', side: 'long', notional: 120, stop: 69, target: null }, executed: { id: 4 }, error: null }, 'open long 120.00'],
+    [{ action: 'close', positionId: 4, reasoning: 'r' }, 'close #4'],
+    [{ decision: { action: 'hold', side: null, notional: null, stop: null, target: null, positionId: null, reasoning: 'wait' }, executed: null, error: 'execution rejected: x' }, 'hold'],
+    [{ decision: null, executed: null, error: 'malformed decision' }, ''],
+  ];
+  for (const [legacy, shown] of cases) {
+    const body = detail();
+    body.run.legacyDecision = legacy;
+    stub(body);
+    const { run } = await api('/runs/7', undefined, runDetailSchema);
+    assert.equal(describe(engineDecision(run)), shown);
+    assert.equal(run.legacyDecision.error, legacy.error ?? undefined);
+  }
 });
 
 test('contract version 2 is a ContractError', async () => {

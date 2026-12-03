@@ -104,7 +104,7 @@ export default function RunPage() {
 
           <Card title="Engine decision" aside={<ComparisonPill value={run.comparison} status={run.status} />}>
             {engine ? <ProposalView p={engine} /> : <p className="muted">{run.comparison === 'no_legacy' ? 'This run did not come from an engine event, so there is nothing to compare.' : 'The engine has not reported a decision for this snapshot yet.'}</p>}
-            {run.legacyDecision && (run.legacyDecision as any).error && <p className="small" style={{ color: 'var(--bad)' }}>Engine error: {(run.legacyDecision as any).error}</p>}
+            {run.legacyDecision?.error && <p className="small" style={{ color: 'var(--bad)' }}>Engine error: {run.legacyDecision.error}</p>}
           </Card>
 
           <Card title="Attempts">

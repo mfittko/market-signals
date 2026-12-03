@@ -68,7 +68,7 @@ export function describe(d?: Decision | null): string {
 export function engineDecision(r: Pick<Run, 'legacyDecision'>): Decision | undefined {
   const l = r.legacyDecision;
   if (!l) return undefined;
-  return (l.decision ?? (l.action ? (l as Decision) : undefined)) as Decision | undefined;
+  return l.decision ?? (l.action ? { ...l, action: l.action } : undefined);
 }
 
 export type InstrumentDetail = {

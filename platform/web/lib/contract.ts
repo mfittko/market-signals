@@ -55,9 +55,16 @@ export const validationSchema = z.object({
   valid: z.boolean(), reasons: z.array(z.string()), freshnessSeconds: z.number(), priceUsed: z.number(), committed: z.boolean(),
 });
 
-// The previous engine's decision, wrapped ({decision, executed, error}) or bare. shortcut: display data checked only
-// as an object, so its fields stay unvalidated; give it a schema once anything but the run page reads it.
-type LegacyDecision = { decision?: Decision; executed?: unknown; error?: string | null } & Partial<Decision>;
+// The engine stores its model's reply as sent, so a hold may carry null for fields it does not use.
+const withoutNulls = (v: unknown) =>
+  v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null)) : v;
+
+// The previous engine's decision, wrapped ({decision, executed, error}) or bare.
+const legacyDecisionSchema = z.preprocess(withoutNulls, decisionSchema.partial().extend({
+  decision: z.preprocess(withoutNulls, decisionSchema).optional(),
+  executed: z.unknown().optional(),
+  error: z.string().optional(),
+}));
 
 export const runSchema = z.object({
   id: z.number(),
@@ -74,7 +81,7 @@ export const runSchema = z.object({
   stopReason: z.string().optional(),
   proposal: decisionSchema.optional(),
   validation: validationSchema.optional(),
-  legacyDecision: z.custom<LegacyDecision>((v) => typeof v === 'object' && v !== null).nullish(),
+  legacyDecision: legacyDecisionSchema.nullish(),
   // the console strategy frozen at enqueue; absent when the engine's governs
   strategy: z.object({ name: z.string(), version: z.number() }).optional(),
   comparison: z.string(),
