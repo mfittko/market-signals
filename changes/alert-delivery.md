@@ -1,0 +1,1 @@
+- Platform: Go can store an alert and deliver it to Pushover in the background, with up to 3 attempts, no send for an alert more than 3 bars old, a `consoleUrl` setting for the chart link, and the result per alert at `GET /api/v1/alert-deliveries?alert=<id>`; no Go code creates alerts yet (#277)

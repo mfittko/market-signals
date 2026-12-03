@@ -152,7 +152,7 @@ changes or delays a bot decision.
 | A worker that lost its lease cannot complete, heartbeat or overwrite | `queue_test.go`, `runtime_test.go` reassigned worker |
 | Duplicate completion is a no-op | `queue_test.go` duplicate completion |
 | An agent's `leaseSeconds` budget sets the lease at claim and heartbeat; without it the lease is 30 s | `queue_test.go` agent lease, `runtime_test.go` short lease |
-| A taken port fails before any reaper, monitor or pullback pass; shutdown ends open streams, lets in-flight requests finish and stops the loops before the pool closes | `cmd/api/main_test.go`, `api_test.go` stop streams |
+| A taken port fails before any reaper, alert dispatcher, monitor or pullback pass; shutdown ends open streams, lets in-flight requests finish and stops the loops before the pool closes | `cmd/api/main_test.go`, `api_test.go` stop streams |
 | Cancel discards a racing completion and leaves no proposal | `queue_test.go`, `runtime_test.go` cancel |
 | Tool allowlist and budget are enforced at execution, every denial audited | `queue_test.go`, `api_test.go` |
 | Instrument scope comes from the snapshot and ignores model arguments | `api_test.go` |
@@ -216,8 +216,8 @@ stays the live source until the Go store owns settings writes
 
 - `go run ./cmd/settings-import --settings ../data/settings.json` copies the file into the store. It reads
   `MS_DATABASE_URL` or `-db`. An unchanged file adds no revision. A changed file adds one revision that names only
-  the changed keys. Unknown or invalid keys keep their stored value. The import trims `OPENAI_BASE_URL`, and a
-  blank value clears the stored one. A refused `OPENAI_BASE_URL` keeps its stored value and removes
+  the changed keys. Unknown or invalid keys keep their stored value. The import trims `OPENAI_BASE_URL` and
+  `consoleUrl`, and a blank value clears the stored one. A refused `OPENAI_BASE_URL` keeps its stored value and removes
   `OPENAI_API_KEY` from the store (fail closed). A refused `OPENAI_API_KEY`, such as a number or an object, also
   removes the stored key. In both cases model calls report `not_configured` and no key goes to a stale endpoint
   or to official OpenAI. The report lists each refused key with the reason it was refused, never a
@@ -273,6 +273,23 @@ stays the live source until the Go store owns settings writes
   cost 0 and `priced_as` `claude-code`, so the daily cap ignores these rows and never refuses the runtime. A
   reply without CLI usage is recorded as estimated with 0 tokens. A binary that never starts writes no row. A
   row that cannot be written is logged and the reply is kept.
+
+## Alert delivery
+
+`internal/alert` delivers alert events. No Go code produces alerts yet; the Node engine keeps sending its own.
+
+- `alert.Enqueue` writes one `pending` row in `alert_deliveries` per enabled adapter, inside the producer's
+  transaction. The only adapter is Pushover, enabled by `PUSHOVER_ENABLED`. It reads `PUSHOVER_TOKEN` and
+  `PUSHOVER_USER` from the settings store on every send and never writes them to a log or an error.
+- The api runs the dispatcher every 2 s. Each send has a 5 s deadline. A failed send is retried after 10 s and
+  then 20 s, and the row ends `failed` after attempt 3. An alert more than 3 bars old ends `failed` with
+  `stale` and is not sent. A dispatcher that stops mid-send leaves the row due again after a 30 s lease, so
+  such an alert can be sent twice.
+- `GET /api/v1/alert-deliveries?alert=<id>` returns `{"alert": <id>, "deliveries": [{"adapter", "status",
+  "attempts", "lastError"}]}`, one entry per row. It answers 404 for an unknown id and 400 for a missing or blank
+  `alert` parameter. The id is `<instrument>|<timeframe>|<bar time RFC 3339 UTC>|<kind>`, URL-encoded.
+- Chart links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
+  loopback link, as the Node engine does.
 
 ## Strategy store
 

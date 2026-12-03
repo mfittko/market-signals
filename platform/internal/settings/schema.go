@@ -62,6 +62,7 @@ var schema = func() map[string]spec {
 		"filterMaxCompletionTokens": {check: integer(1, math.MaxInt32)},
 		"OPENAI_BASE_URL":           {check: baseURL},
 		"sttOpenaiBaseUrl":          {check: baseURL},
+		"consoleUrl":                {check: baseURL},
 		"bot":                       {check: bot},
 		"snapshotContext":           {check: boolean},
 		"info":                      {check: boolean},

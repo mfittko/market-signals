@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/api"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
@@ -111,6 +112,9 @@ func start(ctx context.Context, log *slog.Logger, addr, dburl, engine string, se
 	}
 	srv := api.New(cfg, st, log)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, close: pool.Close}
+	// after the stack lock, so one dispatcher sends per database
+	d := &alert.Dispatcher{Pool: pool, Adapters: []alert.Adapter{alert.NewPushover(pool)}, Log: log}
+	p.deliver = func(ctx context.Context) { d.Run(ctx, 2*time.Second) }
 	if engine != "" {
 		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine)}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 		p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
@@ -127,16 +131,17 @@ type plane struct {
 	log     *slog.Logger
 	handler http.Handler
 	reaper  func(context.Context) // blocks until its context ends
+	deliver func(context.Context) // the alert dispatcher; blocks until its context ends
 	monitor func(context.Context) // blocks until its context ends; nil without an engine
 	// pullback blocks until its context ends; nil unless MS_PULLBACK_JOURNAL and MS_PULLBACK_START are set
 	pullback func(context.Context)
 	// stopStreams ends the long-lived event streams when shutdown starts; nil when the handler has none.
 	stopStreams func()
 	close       func()       // runs after the loops returned
-	event       func(string) // records listen, reaper, monitor, pullback and serve in order; nil outside tests
+	event       func(string) // records listen, reaper, deliver, monitor, pullback and serve in order; nil outside tests
 }
 
-// run binds first, so a taken port fails before any reaper, monitor or pullback pass. It then starts the loops and
+// run binds first, so a taken port fails before any reaper, alert dispatcher, monitor or pullback pass. It then starts the loops and
 // serves until ctx ends or serving fails. Shutdown ends the event streams, stops accepting, lets in-flight
 // requests finish within the grace period, waits for the loops, then calls close.
 func run(ctx context.Context, p plane) error {
@@ -157,7 +162,7 @@ func run(ctx context.Context, p plane) error {
 	for _, l := range []struct {
 		name string
 		loop func(context.Context)
-	}{{"reaper", p.reaper}, {"monitor", p.monitor}, {"pullback", p.pullback}} {
+	}{{"reaper", p.reaper}, {"deliver", p.deliver}, {"monitor", p.monitor}, {"pullback", p.pullback}} {
 		if l.loop == nil {
 			continue
 		}
