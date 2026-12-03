@@ -194,7 +194,7 @@ try {
   // Label checks: the state labels show the server's values as words.
   {
     const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
-    for (const { path, text, exact } of TEXT_CHECKS) {
+    for (const [i, { path, text, exact }] of TEXT_CHECKS.entries()) {
       const page = await context.newPage();
       try {
         await page.goto(BASE + path, { waitUntil: 'load' });
@@ -202,7 +202,7 @@ try {
         console.log(`ok   ${path} shows "${text}"`);
       } catch (e) {
         failed++;
-        const shot = join(OUT, `label_${path.replace(/[^a-z0-9]+/gi, '_')}-desktop-light.png`);
+        const shot = join(OUT, `label_${i}_${path.replace(/[^a-z0-9]+/gi, '_')}-desktop-light.png`);
         await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
         appendFileSync(join(OUT, 'failures.jsonl'), JSON.stringify({ route: 'state label', path, theme: 'light', viewport: 'desktop', width: VIEWPORTS.desktop.width, problems: [`"${text}" not shown: ${e.message}`], screenshot: shot }) + '\n');
         console.log(`FAIL ${path} shows "${text}": ${e.message}`);
