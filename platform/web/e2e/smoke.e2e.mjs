@@ -1,7 +1,8 @@
 // Route-family smoke of the built console. It drives every page under app/ in WebKit at a
 // desktop and a phone width, in light and dark, against a running console (next start) that
 // proxies /api/v1 to an isolated Go API. Engine-backed routes are answered from
-// fixtures/engine.json inside the browser, so no engine process runs. One more check answers one
+// fixtures/engine.json inside the browser, so no engine process runs. Label checks read the mode chip
+// on / and /runs and the execution text on the run page. One more check answers one
 // run detail with a malformed body and expects the compatibility error on the run page.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
@@ -76,6 +77,14 @@ const targets = Object.fromEntries(await Promise.all(Object.entries(ROUTES).map(
 // engine-backed paths below /api/v1: the engine proxy and the instrument routes the API forwards to the engine
 const ENGINE = /^https?:\/\/[^/]+\/api\/v1\/(?:engine\/|instruments\/[^/]+\/(?:live|price|news)(?:\?|$))/;
 const stubKey = (method, path) => `${method} ${path.replace(/^\/instruments\/[^/]+\//, '/instruments/*/')}`;
+
+const runPath = targets['/runs/[id]'];
+// the seeded flip run succeeded, so its detail page has a validation
+const TEXT_CHECKS = [
+  { path: '/', text: 'Shadow · agents advise, nothing is traded', exact: true },
+  { path: '/runs', text: 'Shadow · agents advise, nothing is traded', exact: true },
+  { path: runPath, text: 'not executed', exact: false },
+];
 
 mkdirSync(OUT, { recursive: true });
 for (const f of readdirSync(OUT)) if (f === 'failures.jsonl' || f.endsWith('.png')) rmSync(join(OUT, f), { force: true });
@@ -179,8 +188,28 @@ try {
       await context.close();
     }
   }
+  // Label checks: the state labels show the server's values as words.
+  {
+    const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
+    for (const { path, text, exact } of TEXT_CHECKS) {
+      const page = await context.newPage();
+      try {
+        await page.goto(BASE + path, { waitUntil: 'load' });
+        await page.getByText(text, { exact }).first().waitFor({ timeout: SETTLE_CAP_MS });
+        console.log(`ok   ${path} shows "${text}"`);
+      } catch (e) {
+        failed++;
+        const shot = join(OUT, `label_${path.replace(/[^a-z0-9]+/gi, '_')}-desktop-light.png`);
+        await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
+        appendFileSync(join(OUT, 'failures.jsonl'), JSON.stringify({ route: 'state label', path, theme: 'light', viewport: 'desktop', width: VIEWPORTS.desktop.width, problems: [`"${text}" not shown: ${e.message}`], screenshot: shot }) + '\n');
+        console.log(`FAIL ${path} shows "${text}": ${e.message}`);
+      }
+      await page.close();
+    }
+    await context.close();
+  }
+
   // Contract check: a malformed run detail for this one page shows the compatibility error, never the run.
-  const runPath = targets['/runs/[id]'];
   const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
   const page = await context.newPage();
   await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ status: 200, headers: { 'X-MS-Contract': '1' }, json: { run: { id: 'not a number' } } }));
@@ -200,6 +229,6 @@ try {
 } finally {
   await browser.close();
 }
-const total = appRoutes.length * Object.keys(VIEWPORTS).length * THEMES.length + 1;
+const total = appRoutes.length * Object.keys(VIEWPORTS).length * THEMES.length + TEXT_CHECKS.length + 1;
 console.log(failed ? `${failed} of ${total} page checks failed; artifacts in ${OUT}` : `all ${total} page checks passed`);
 if (failed) process.exitCode = 1;

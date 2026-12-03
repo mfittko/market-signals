@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Status } from '@/lib/api';
+import { modeLabel, type Status } from '@/lib/api';
 import { useNow } from '@/lib/live';
 
 const STATUS_LABEL: Record<Status, string> = {
@@ -25,6 +25,13 @@ export function ComparisonPill({ value, status }: { value: string; status?: Stat
   if (status === 'cancelled') return <span className="muted">–</span>;
   const [label, cls] = Object.hasOwn(CMP, value) ? CMP[value] : [value, 'c-pending'];
   return <span className={`pill ${cls}`}>{label}</span>;
+}
+
+export function ModeChip({ mode }: { mode?: string }) {
+  const title = mode === 'shadow'
+    ? 'Shadow mode: agents record what they would do, next to the old bot. They never place orders on your paper portfolio.'
+    : 'The console cannot read the api mode. Check that the control plane is reachable on the Runs page, then reload.';
+  return <span className="chip mode" title={title}>{modeLabel(mode)}</span>;
 }
 
 export function Card({ title, aside, children, className = '' }: { title?: string; aside?: ReactNode; children: ReactNode; className?: string }) {

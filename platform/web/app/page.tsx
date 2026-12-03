@@ -1,11 +1,11 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, money, type DeskRow } from '@/lib/api';
+import { api, money, type DeskRow, type Health } from '@/lib/api';
 import { ContractError, deskSchema } from '@/lib/contract';
 import { useLive } from '@/lib/live';
 import { BotBadge, useActiveBots } from '@/lib/bots';
-import { Ago, Card, Loading } from '@/components/ui';
+import { Ago, Card, Loading, ModeChip } from '@/components/ui';
 import { MiniCandles } from '@/components/MiniCandles';
 
 const GRANS = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'];
@@ -80,6 +80,9 @@ export default function Desk() {
     refocus.current = null;
   }, [favs]);
   const { tick } = useLive();
+  // the mode is constant for one api process, so one read on mount is enough; a failed read leaves "Mode unknown"
+  const [health, setHealth] = useState<Health | null>(null);
+  useEffect(() => { api<Health>('/health').then(setHealth).catch(() => setHealth(null)); }, []);
 
   useEffect(() => {
     api('/desk', undefined, deskSchema).then((d) => { setRows(d.instruments); setError(null); }).catch((e) => setError(e instanceof ContractError ? e.message : `Cannot reach the control plane: ${e instanceof Error ? e.message : String(e)}`));
@@ -114,7 +117,7 @@ export default function Desk() {
         </div>
         <div className="small muted">
           {r.lastSignal ? <>Last signal <strong>{r.lastSignal}</strong> <Ago iso={r.lastSignalAt} /></> : 'No signals'}
-          {r.dataThrough && <> · {r.live ? "last candle" : "imported data through"} <Ago iso={r.dataThrough} /></>}
+          {r.dataThrough && <> · {r.live ? "last candle" : "imported data through"} <Ago iso={r.dataThrough} />{r.stale && <> · <strong>stale</strong></>}</>}
         </div>
         <div className="tools">
           {r.agents.length === 0 && <span className="muted small">No agents</span>}
@@ -130,7 +133,7 @@ export default function Desk() {
 
   return (
     <main className="wrap">
-      <div className="top"><div className="left"><h1>Desk</h1><span className="chip mode">Paper only · agents advise, nothing is traded</span>
+      <div className="top"><div className="left"><h1>Desk</h1><ModeChip mode={health?.mode} />
         {rows && trades > 0 && <Link href="/portfolio" className="small" title="Closed paper trades, including the previous bot versions">Realized <span className={total >= 0 ? 'good-t' : 'bad-t'}>{money(total)}</span> · {wins} of {trades} trades won</Link>}</div>
         <div className="left">
           <span className="small muted">Tiles</span>

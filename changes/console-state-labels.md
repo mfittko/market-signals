@@ -1,0 +1,1 @@
+- Console: the desk and runs page mode chip shows the api mode ("Shadow · agents advise, nothing is traded", or "Mode unknown" when the api is unreachable or reports another mode), run detail says "executed" or "not executed" from the validation, and a desk tile says "stale" when its live candle is more than three bars old (#283)

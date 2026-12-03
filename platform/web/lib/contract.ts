@@ -132,7 +132,7 @@ const deskAgentSchema = z.object({
 
 const deskRowSchema = z.object({
   symbol: z.string(), slug: z.string(), name: z.string(), market: z.string(), granularities: z.array(z.string()),
-  dataThrough: z.string().optional(), live: z.boolean().optional(), signals: z.number(), lastSignal: z.string().optional(),
+  dataThrough: z.string().optional(), live: z.boolean().optional(), stale: z.boolean().optional(), signals: z.number(), lastSignal: z.string().optional(),
   lastSignalAt: z.string().optional(), trades: z.number(), wins: z.number(), realized: z.number(), agents: z.array(deskAgentSchema),
 });
 
