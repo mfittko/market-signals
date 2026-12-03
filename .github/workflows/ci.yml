@@ -118,6 +118,8 @@ jobs:
       MS_API_ADDR: 127.0.0.1:18080
       # next.config.ts reads MS_API_URL when it loads, so the build and the start step see the same value
       MS_API_URL: http://127.0.0.1:18080
+      # the api refuses browser writes from any other origin; the workflow checks post from the console
+      MS_ALLOWED_ORIGINS: 127.0.0.1:13000
       MS_WORKER_TOKEN: e2e-worker-token
       MS_INGEST_TOKEN: e2e-ingest-token
       E2E_BASE_URL: http://127.0.0.1:13000
