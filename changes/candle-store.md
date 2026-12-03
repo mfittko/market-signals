@@ -1,0 +1,1 @@
+- Platform: Go can parse a provider candles payload and store its completed bars in Postgres the way the Node engine does, with repeated times keeping the last row; nothing calls it yet (#461)
