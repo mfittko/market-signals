@@ -141,7 +141,7 @@ type plane struct {
 	event       func(string) // records listen, reaper, deliver, monitor, pullback and serve in order; nil outside tests
 }
 
-// run binds first, so a taken port fails before any reaper, monitor or pullback pass. It then starts the loops and
+// run binds first, so a taken port fails before any reaper, alert dispatcher, monitor or pullback pass. It then starts the loops and
 // serves until ctx ends or serving fails. Shutdown ends the event streams, stops accepting, lets in-flight
 // requests finish within the grace period, waits for the loops, then calls close.
 func run(ctx context.Context, p plane) error {

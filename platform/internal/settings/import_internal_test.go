@@ -105,3 +105,11 @@ func TestImportPatchTrimsTheBaseURLAndGuardsTheKeyForEveryRefusedForm(t *testing
 		}
 	}
 }
+
+// The import trims consoleUrl like the engine, so a padded value that works in Node imports its trimmed form.
+func TestImportPatchTrimsTheConsoleURL(t *testing.T) {
+	patch, skipped := importPatch(map[string]any{"consoleUrl": " https://desk.example\n"})
+	if patch["consoleUrl"] != "https://desk.example" || len(skipped) != 0 {
+		t.Fatalf("got %#v, skipped %v", patch["consoleUrl"], skipped)
+	}
+}

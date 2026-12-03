@@ -76,7 +76,8 @@ func (d *Dispatcher) Tick(ctx context.Context) error {
 }
 
 // deliver sends one claimed row and writes its outcome. A stale row or an unknown timeframe ends failed
-// without a send. A failed send is retried 10 and then 20 seconds later, and ends failed at attempt 3.
+// without a send. A failed send is retried 10 and then 20 seconds later, and ends failed at attempt 3. A send
+// that fails after shutdown cancelled ctx is no outcome: the row stays pending under its lease, like a crash.
 func (d *Dispatcher) deliver(ctx context.Context, a Adapter, c *claimed, now time.Time) error {
 	late, err := stale(c.event, now)
 	switch {
@@ -86,6 +87,9 @@ func (d *Dispatcher) deliver(ctx context.Context, a Adapter, c *claimed, now tim
 	default:
 		if err = d.send(ctx, a, c.event); err == nil {
 			return finish(ctx, d.Pool, c, "sent", now, "")
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if c.attempts < maxAttempts {
 			d.Log.Warn("alert delivery attempt failed", "alert", c.alertID, "adapter", c.adapter, "attempt", c.attempts, "err", err)
@@ -97,17 +101,20 @@ func (d *Dispatcher) deliver(ctx context.Context, a Adapter, c *claimed, now tim
 }
 
 // send bounds one adapter call by the dispatcher deadline. It also returns at the deadline when the adapter
-// ignores ctx; that call's goroutine ends when the adapter returns.
+// ignores ctx; that call's goroutine ends when the adapter returns. A shutdown cancel reaches the adapter through
+// ctx, but send still waits, up to the deadline, for the adapter's own result, so a send that completed reports it.
 func (d *Dispatcher) send(ctx context.Context, a Adapter, ev Event) error {
 	ctx, cancel := context.WithTimeout(ctx, d.timeout())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- a.Send(ctx, ev) }()
+	deadline := time.NewTimer(d.timeout())
+	defer deadline.Stop()
 	select {
 	case err := <-done:
 		return err
-	case <-ctx.Done():
-		return ctx.Err()
+	case <-deadline.C:
+		return context.DeadlineExceeded
 	}
 }
 

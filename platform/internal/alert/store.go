@@ -73,8 +73,11 @@ func claim(ctx context.Context, pool *pgxpool.Pool, now time.Time, names []strin
 }
 
 // finish writes the outcome of one claim. The attempts fence makes it a no-op when the lease expired and
-// another claim took the row; that is not an error. An empty lastErr keeps the stored one.
+// another claim took the row; that is not an error. An empty lastErr keeps the stored one. The write ignores a
+// shutdown cancel of ctx, bounded by 5 seconds, so a send that completed records its outcome and is not sent again.
 func finish(ctx context.Context, pool *pgxpool.Pool, c *claimed, status string, next time.Time, lastErr string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	_, err := pool.Exec(ctx, `UPDATE alert_deliveries SET status = $4, next_attempt_at = $5, last_error = COALESCE(NULLIF($6, ''), last_error), updated_at = now()
 		WHERE alert_id = $1 AND adapter = $2 AND attempts = $3 AND status = 'pending'`, c.alertID, c.adapter, c.attempts, status, next, lastErr)
 	return err

@@ -213,8 +213,8 @@ func Import(ctx context.Context, pool *pgxpool.Pool, path string) (ImportReport,
 	return rep, err
 }
 
-// importPatch builds the import's write patch and the sorted list of refused keys. It trims OPENAI_BASE_URL, so a
-// blank value clears the stored one. A refused OPENAI_BASE_URL keeps its stored value and removes OPENAI_API_KEY
+// importPatch builds the import's write patch and the sorted list of refused keys. It trims OPENAI_BASE_URL and
+// consoleUrl, as the engine does, so a blank value clears the stored one. A refused OPENAI_BASE_URL keeps its stored value and removes OPENAI_API_KEY
 // from the store (fail closed), and so does a refused OPENAI_API_KEY, so the gateway reports not_configured.
 func importPatch(file map[string]any) (map[string]any, []string) {
 	patch, skipped := map[string]any{}, []string{}
@@ -225,8 +225,8 @@ func importPatch(file map[string]any) (map[string]any, []string) {
 	}
 	baseRefused, keyRefused := false, false
 	for k, v := range file {
-		if s, ok := v.(string); ok && k == "OPENAI_BASE_URL" {
-			v = strings.TrimSpace(s) // the resolution rule trims it: a padded URL imports and a blank one clears
+		if s, ok := v.(string); ok && (k == "OPENAI_BASE_URL" || k == "consoleUrl") {
+			v = strings.TrimSpace(s) // the engine trims both before use: a padded URL imports and a blank one clears
 		}
 		if err := Check(FromImport, k, v); err != nil {
 			skipped = append(skipped, err.Error())

@@ -12,8 +12,8 @@ const DefaultConsole = "http://127.0.0.1:3737"
 // DeepLink opens the console chart at the alert bar, in the consoleUrl shape of the engine's chartDeepLink:
 // <base>/instruments/<slug>?granularity=<g>&t=<time>, plus &kind=<kind> for kinds other than supertrend-flip.
 // base is the consoleUrl setting; the settings schema keeps it an http(s) URL.
-// url.QueryEscape equals encodeURIComponent for the instrument, timeframe, RFC 3339 time and kind shapes; it
-// differs only on spaces, which none of them carry.
+// url.QueryEscape differs from encodeURIComponent on spaces and on ! ' ( ) *, which QueryEscape escapes. The
+// current instruments, timeframes, RFC 3339 times and kinds contain none of those characters.
 func DeepLink(base, instrument, timeframe string, barTime time.Time, kind string) string {
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	if base == "" {

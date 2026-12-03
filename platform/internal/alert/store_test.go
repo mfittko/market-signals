@@ -3,6 +3,7 @@ package alert
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -57,13 +58,32 @@ func TestEnqueueWritesOnlyWithTheCallerTransaction(t *testing.T) {
 		t.Fatalf("a repeated event added a row: %d rows", n)
 	}
 
-	enablePushover(t, pool, "0")
-	other := ev
-	other.Kind = "volume-impulse"
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return Enqueue(ctx, tx, other) }); err != nil {
-		t.Fatal(err)
-	}
-	if n := count(); n != 1 {
-		t.Fatalf("a disabled adapter got a row: %d rows", n)
+	// PUSHOVER_ENABLED is on for true and "1", off for every other stored form
+	for i, c := range []struct {
+		on   any
+		rows int
+	}{{true, 1}, {"1", 1}, {"0", 0}, {false, 0}, {"", 0}} {
+		if c.on == "" {
+			// the settings schema refuses "", so only a hand edit stores it
+			if _, err := pool.Exec(ctx, `UPDATE settings SET value = '""' WHERE key = 'PUSHOVER_ENABLED'`); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			enablePushover(t, pool, c.on)
+		}
+		other := ev
+		other.Kind = fmt.Sprintf("form-%d", i)
+		before := count()
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return Enqueue(ctx, tx, other) }); err != nil {
+			t.Fatal(err)
+		}
+		if n := count() - before; n != c.rows {
+			t.Fatalf("PUSHOVER_ENABLED %#v: %d new rows, want %d", c.on, n, c.rows)
+		}
+		if c.rows == 1 {
+			if r := row(t, pool, other.ID(), PushoverName); r.status != "pending" {
+				t.Fatalf("PUSHOVER_ENABLED %#v: row %+v", c.on, r)
+			}
+		}
 	}
 }

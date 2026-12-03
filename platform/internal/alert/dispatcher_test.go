@@ -2,9 +2,11 @@ package alert
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,11 +31,12 @@ func (c *clock) now() time.Time      { c.mu.Lock(); defer c.mu.Unlock(); return 
 func (c *clock) add(d time.Duration) { c.mu.Lock(); defer c.mu.Unlock(); c.t = c.t.Add(d) }
 
 // fakeAdapter stands in for Pushover. It fails its first fail calls and, when block is set, blocks on it and
-// ignores ctx.
+// ignores ctx. When meet is set, the first call runs it before it returns.
 type fakeAdapter struct {
 	clk   *clock
 	fail  int
 	block chan struct{}
+	meet  func()
 	mu    sync.Mutex
 	calls []time.Time
 	ids   []string
@@ -47,6 +50,9 @@ func (f *fakeAdapter) Send(_ context.Context, ev Event) error {
 	f.ids = append(f.ids, ev.ID())
 	n := len(f.calls)
 	f.mu.Unlock()
+	if f.meet != nil && n == 1 {
+		f.meet()
+	}
 	if f.block != nil {
 		<-f.block
 	}
@@ -67,7 +73,22 @@ func testEvent(bar time.Time) Event {
 		DeepLink: DeepLink("", "WTICO/USD", "M5", bar, "supertrend-flip")}
 }
 
-func enablePushover(t *testing.T, pool *pgxpool.Pool, on string) {
+// shutdownAdapter cancels the dispatcher's parent ctx during its send, as an api shutdown does, then returns err.
+type shutdownAdapter struct {
+	cancel context.CancelFunc
+	err    error
+	calls  int
+}
+
+func (s *shutdownAdapter) Name() string { return PushoverName }
+
+func (s *shutdownAdapter) Send(context.Context, Event) error {
+	s.calls++
+	s.cancel()
+	return s.err
+}
+
+func enablePushover(t *testing.T, pool *pgxpool.Pool, on any) {
 	t.Helper()
 	if _, _, err := settings.Write(context.Background(), pool, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": on}, nil); err != nil {
 		t.Fatal(err)
@@ -141,14 +162,13 @@ func TestHangingAdapterDoesNotDelayEnqueueAndEndsAtTheDeadline(t *testing.T) {
 	f := &fakeAdapter{clk: clk, block: make(chan struct{})}
 	t.Cleanup(func() { close(f.block) })
 	ev := testEvent(clk.now())
-	start := time.Now()
 	enqueue(t, pool, ev)
-	if calls, _ := f.sent(); len(calls) != 0 || time.Since(start) > time.Second {
-		t.Fatalf("Enqueue called an adapter or waited: %d calls after %s", len(calls), time.Since(start))
+	if calls, _ := f.sent(); len(calls) != 0 {
+		t.Fatalf("Enqueue called an adapter %d times", len(calls))
 	}
 	d := dispatcher(pool, clk, f)
 	d.Timeout = 50 * time.Millisecond
-	start = time.Now()
+	start := time.Now()
 	tick(t, d)
 	if el := time.Since(start); el > 2*time.Second {
 		t.Fatalf("Tick took %s with a 50ms deadline", el)
@@ -213,6 +233,71 @@ func TestLateAlertIsFailedStaleWithoutSend(t *testing.T) {
 	}
 }
 
+// An alert whose age cannot be checked is never sent.
+func TestUnknownTimeframeIsFailedWithoutSend(t *testing.T) {
+	pool := testutil.Pool(t)
+	clk := newClock()
+	f := &fakeAdapter{clk: clk}
+	ev := testEvent(clk.now())
+	ev.Timeframe = "D"
+	enqueue(t, pool, ev)
+	tick(t, dispatcher(pool, clk, f))
+	if calls, _ := f.sent(); len(calls) != 0 {
+		t.Fatalf("an alert with an unknown timeframe was sent %d times", len(calls))
+	}
+	if r := row(t, pool, ev.ID(), PushoverName); r.status != "failed" || r.attempts != 1 {
+		t.Fatalf("row %+v", r)
+	}
+}
+
+// A send that shutdown cuts off at attempt 3 is no failure: nothing is logged as failed and the row stays pending.
+func TestShutdownDuringTheLastAttemptKeepsTheRowPending(t *testing.T) {
+	pool := testutil.Pool(t)
+	clk := newClock()
+	ev := testEvent(clk.now())
+	enqueue(t, pool, ev)
+	d := dispatcher(pool, clk, &fakeAdapter{clk: clk, fail: 100})
+	for _, step := range []time.Duration{0, 10 * time.Second} {
+		clk.add(step)
+		tick(t, d)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var log strings.Builder
+	d = dispatcher(pool, clk, &shutdownAdapter{cancel: cancel, err: errors.New("connection reset")})
+	d.Log = slog.New(slog.NewTextHandler(&log, nil))
+	clk.add(20 * time.Second)
+	if err := d.Tick(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Tick returned %v, want context.Canceled", err)
+	}
+	if strings.Contains(log.String(), "alert delivery") {
+		t.Fatalf("a shutdown was logged as a failed delivery: %s", log.String())
+	}
+	if r := row(t, pool, ev.ID(), PushoverName); r.status != "pending" || r.attempts != 3 {
+		t.Fatalf("row %+v", r)
+	}
+}
+
+// A send that completes as shutdown starts still records sent, so the restarted api does not send it again.
+func TestSendCompletedAtShutdownIsRecordedSent(t *testing.T) {
+	pool := testutil.Pool(t)
+	clk := newClock()
+	ev := testEvent(clk.now())
+	enqueue(t, pool, ev)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &shutdownAdapter{cancel: cancel}
+	if err := dispatcher(pool, clk, a).Tick(ctx); err == nil {
+		t.Fatal("Tick returned nil, want the next claim to fail on the cancelled ctx")
+	}
+	if a.calls != 1 {
+		t.Fatalf("%d sends, want 1", a.calls)
+	}
+	if r := row(t, pool, ev.ID(), PushoverName); r.status != "sent" || r.attempts != 1 {
+		t.Fatalf("row %+v", r)
+	}
+}
+
 func TestClaimedRowIsSentAfterTheLease(t *testing.T) {
 	pool := testutil.Pool(t)
 	ctx := context.Background()
@@ -250,7 +335,23 @@ func TestTwoDispatchersSendEachRowOnce(t *testing.T) {
 		enqueue(t, pool, ev)
 		want = append(want, ev.ID())
 	}
-	a, b := &fakeAdapter{clk: clk}, &fakeAdapter{clk: clk}
+	// The first send of each dispatcher waits until both hold a claim, so the two claims overlap in every run. The
+	// wait is bounded below the 5 s send deadline and fails the test on timeout.
+	var mu sync.Mutex
+	arrived, both := 0, make(chan struct{})
+	meet := func() {
+		mu.Lock()
+		if arrived++; arrived == 2 {
+			close(both)
+		}
+		mu.Unlock()
+		select {
+		case <-both:
+		case <-time.After(3 * time.Second):
+			t.Error("the two dispatchers never held claims at the same time")
+		}
+	}
+	a, b := &fakeAdapter{clk: clk, meet: meet}, &fakeAdapter{clk: clk, meet: meet}
 	var wg sync.WaitGroup
 	for _, f := range []*fakeAdapter{a, b} {
 		wg.Go(func() {
