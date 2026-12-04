@@ -112,7 +112,8 @@ scenario('failed live poll', async (page) => {
   // a page route wins over the context's engine fixture
   await page.route(LIVE, (route) => route.fulfill({ status: 502, json: { error: 'engine request failed' } }));
   await poll();
-  await see(label.filter({ hasText: 'engine not answering · last update' }), 'engine not answering · last update', 'console.log');
+  // 30 s: an interval poll already in flight before the route may still succeed; the next one fails
+  await see(label.filter({ hasText: 'engine not answering · last update' }), 'engine not answering · last update', 'console.log', 30000);
   await see(page.locator('.chart-card svg[role="img"]'), 'the chart', 'console.log');
   if (await page.getByText('Live data unavailable').count()) throw new Error(`${current}: "Live data unavailable" shown while the chart keeps the last live data`);
   await page.unroute(LIVE);

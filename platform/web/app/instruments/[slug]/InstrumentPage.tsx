@@ -78,7 +78,7 @@ function InstrumentView() {
         if (!dead) { setLive({ ...r, granularity: gran }); setLiveErr(null); }
       } catch (e) { if (!dead) setLiveErr(e instanceof Error ? e.message : String(e)); }
     };
-    setLive(null);
+    setLive(null); setLiveErr(null); // a new timeframe starts at "connecting", never at the old one's failure
     void pull();
     const t = setInterval(pull, POLL_MS);
     document.addEventListener('visibilitychange', pull);
@@ -139,7 +139,7 @@ function InstrumentView() {
         <span className="muted small chart-aside">
           {!live && !liveErr ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
-            ? <span style={{ color: 'var(--warn)' }}>engine not answering · last update {liveAt}</span>
+            ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>engine not answering · last update {liveAt}</span>
             : `live · updated ${liveAt}${price ? ` · spread ${price.spread}` : ''}`) : `imported history through ${d.candles.length ? when(d.candles[d.candles.length - 1].time) : "n/a"}${liveErr ? " · engine offline" : ""}`}
           {(live || liveErr) && lastFlip ? ` · ${lastFlip.signal} flip marked` : ''}
         </span>}>
