@@ -105,6 +105,25 @@ func TestConcurrentClaimsNeverDuplicate(t *testing.T) {
 	}
 }
 
+func TestClaimMatchesRuntimeAndTakesTheOldestRunAfterFirst(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a1")))
+	first := ingest(t, s, ctx).Runs[0].RunID
+	second := ingest(t, s, ctx).Runs[0].RunID
+	if c, err := s.Claim(ctx, "w1", []string{"llm"}); c != nil || err != nil {
+		t.Fatalf("a worker without the agent's runtime claims nothing: %+v %v", c, err)
+	}
+	// the later-ingested run is due earlier, so it is claimed first
+	exec(t, s, `UPDATE runs SET run_after=$2 WHERE id=$1`, first, ago(time.Minute))
+	exec(t, s, `UPDATE runs SET run_after=$2 WHERE id=$1`, second, ago(2*time.Minute))
+	if c := claim(t, s, ctx, "w1"); c == nil || c.Run.ID != second {
+		t.Fatalf("expected run %d with the oldest run_after, got %+v", second, c)
+	}
+	if c := claim(t, s, ctx, "w2"); c == nil || c.Run.ID != first {
+		t.Fatalf("expected run %d next, got %+v", first, c)
+	}
+}
+
 func TestStaleWorkerCannotResurrectAReassignedRun(t *testing.T) {
 	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
