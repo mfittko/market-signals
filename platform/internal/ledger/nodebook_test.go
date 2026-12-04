@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -53,7 +51,7 @@ func nodeBook(t *testing.T, cash float64, positions ...string) string {
 	return path
 }
 
-func importNode(t *testing.T, pool *pgxpool.Pool, path string, commit bool) *ImportReport {
+func importNode(t *testing.T, pool *sql.DB, path string, commit bool) *ImportReport {
 	t.Helper()
 	rep, err := ImportNode(ctx, pool, path, commit, t0)
 	if err != nil {
@@ -76,7 +74,7 @@ func hasDifference(rep *ImportReport, parts ...string) bool {
 }
 
 func TestImportNodeReconciles(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	rep := importNode(t, pool, nodeBook(t, 9850, cleanPositions...), true)
 	if !rep.OK() || !rep.Committed || !rep.AccountCreated || rep.Booked != 2 {
 		t.Fatalf("report %+v", rep)
@@ -92,7 +90,7 @@ func TestImportNodeReconciles(t *testing.T) {
 }
 
 func TestImportNodeDryRunChangesNothing(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	before := dump(t, pool)
 	rep := importNode(t, pool, nodeBook(t, 9850, cleanPositions...), false)
 	if rep.Committed || !rep.OK() || rep.Booked != 2 {
@@ -104,7 +102,7 @@ func TestImportNodeDryRunChangesNothing(t *testing.T) {
 }
 
 func TestImportNodeTwiceBooksNothingNew(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	path := nodeBook(t, 9850, cleanPositions...)
 	importNode(t, pool, path, true)
 	before := dump(t, pool)
@@ -119,7 +117,7 @@ func TestImportNodeTwiceBooksNothingNew(t *testing.T) {
 	if err := Close(ctx, pool, "c", 1, 101, "manual", t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE ledger_positions SET stop = 106 WHERE id = 2`); err != nil {
+	if _, err := pool.ExecContext(ctx, `UPDATE ledger_positions SET stop = 106 WHERE id = 2`); err != nil {
 		t.Fatal(err)
 	}
 	rep = importNode(t, pool, path, false)
@@ -130,7 +128,7 @@ func TestImportNodeTwiceBooksNothingNew(t *testing.T) {
 }
 
 func TestImportNodeRefusesNoStop(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	noStop := `(3, 'GOLD', 'long', 1000, 1, 1000, '2026-01-05T10:10:00.000Z', 10, 100, NULL, NULL, 1000, 'M5', NULL)`
 	rep := importNode(t, pool, nodeBook(t, 9750, append(cleanPositions, noStop)...), true)
 	if rep.Refused != 1 || rep.Booked != 2 {
@@ -144,7 +142,7 @@ func TestImportNodeRefusesNoStop(t *testing.T) {
 }
 
 func TestImportNodeRefusesTargetNotBeyondEntry(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	atEntry := `(4, 'WTI', 'long', 1000, 10, 100, '2026-01-05T10:00:00.000Z', 10, 100, 95, 100, 100, 'M5', NULL)`
 	rep := importNode(t, pool, nodeBook(t, 9900, atEntry), true)
 	if rep.Refused != 1 || rep.Booked != 0 || !hasDifference(rep, "node position 4 WTI long refused", "target does not lie beyond") {
@@ -166,7 +164,7 @@ func TestImportNodeShowsExistingAccountDifferences(t *testing.T) {
 }
 
 func TestImportNodeDebitsMarginIntoExistingAccount(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	importNode(t, pool, nodeBook(t, 9850, cleanPositions...), true)
 	// Node opens a third position: its cash drops by the margin 100, and equity stays 10015.
 	third := `(3, 'GOLD', 'long', 1000, 1, 1000, '2026-01-05T10:10:00.000Z', 10, 100, 990, NULL, 1000, 'M5', NULL)`
@@ -191,9 +189,9 @@ func TestImportNodeRefusesMarginAboveCash(t *testing.T) {
 }
 
 func TestImportNodeRefusesNewPositionIntoHaltedAccount(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	importNode(t, pool, nodeBook(t, 9850, cleanPositions...), true)
-	if _, err := pool.Exec(ctx, `UPDATE ledger_account SET halted = true WHERE id = 1`); err != nil {
+	if _, err := pool.ExecContext(ctx, `UPDATE ledger_account SET halted = true WHERE id = 1`); err != nil {
 		t.Fatal(err)
 	}
 	third := `(3, 'GOLD', 'long', 1000, 1, 1000, '2026-01-05T10:10:00.000Z', 10, 100, 990, NULL, 1000, 'M5', NULL)`
@@ -207,7 +205,7 @@ func TestImportNodeRefusesNewPositionIntoHaltedAccount(t *testing.T) {
 	}
 }
 
-// Runs without Postgres: the Node reader and each refusal rule.
+// Runs without a database: the Node reader and each refusal rule.
 func TestNodeBookReadAndRefusals(t *testing.T) {
 	row := func(id int, side, stop, target, entryTime string) string {
 		return "(" + strconv.Itoa(id) + ", 'WTI', '" + side + "', 1000, 10, 100, '" + entryTime + "', 10, 100, " + stop + ", " + target + ", 100, 'M5', NULL)"

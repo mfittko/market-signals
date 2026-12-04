@@ -3,6 +3,7 @@ package marketdata
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -10,9 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -29,7 +28,7 @@ const (
 	pause       = 250 * time.Millisecond
 )
 
-// Store is what the keeper reads and writes. PGStore is the Postgres one.
+// Store is what the keeper reads and writes. PGStore is the database one.
 type Store interface {
 	Settings(ctx context.Context) (map[string]any, error)
 	Pairs(ctx context.Context) ([]string, error) // stored and open-position "instrument|granularity" pairs
@@ -281,10 +280,9 @@ func barsForSpan(span, bar time.Duration) int {
 	return max(min(int((span+bar-1)/bar)+2, maxBars), 1)
 }
 
-// PGStore is the Postgres Store. DB reads the settings; Pool reads the candles.
+// PGStore is the database Store: it reads the settings and the candles from DB.
 type PGStore struct {
-	Pool *pgxpool.Pool
-	DB   *sql.DB
+	DB *sql.DB
 }
 
 func (s PGStore) Settings(ctx context.Context) (map[string]any, error) {
@@ -295,33 +293,51 @@ func (s PGStore) Settings(ctx context.Context) (map[string]any, error) {
 // Pairs adds the M1 and own pairs of every open shadow position to the stored pairs, so the monitor's store reads
 // stay fresh.
 func (s PGStore) Pairs(ctx context.Context) ([]string, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT instrument || '|' || granularity FROM candles
+	rows, err := s.DB.QueryContext(ctx, `SELECT instrument || '|' || granularity FROM candles
 		UNION SELECT instrument || '|M1' FROM shadow_positions WHERE status = 'open'
 		UNION SELECT instrument || '|' || granularity FROM shadow_positions WHERE status = 'open'`)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return collect[string](rows)
 }
 
 func (s PGStore) Newest(ctx context.Context, inst, gran string) (time.Time, bool, error) {
-	var t *time.Time
-	err := s.Pool.QueryRow(ctx, `SELECT max(time) FROM candles WHERE instrument = $1 AND granularity = $2`, inst, gran).Scan(&t)
-	if err != nil || t == nil {
+	var t time.Time
+	err := s.DB.QueryRowContext(ctx, `SELECT time FROM candles WHERE instrument = $1 AND granularity = $2
+		ORDER BY time DESC LIMIT 1`, inst, gran).Scan(&t)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
 		return time.Time{}, false, err
 	}
-	return *t, true, nil
+	return t, true, nil
 }
 
 func (s PGStore) Times(ctx context.Context, inst, gran string, from time.Time) ([]time.Time, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT time FROM candles WHERE instrument = $1 AND granularity = $2 AND time >= $3
-		ORDER BY time`, inst, gran, from)
+	rows, err := s.DB.QueryContext(ctx, `SELECT time FROM candles WHERE instrument = $1 AND granularity = $2 AND time >= $3
+		ORDER BY time`, inst, gran, db.TS(from))
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	return collect[time.Time](rows)
+}
+
+// collect scans one column of every row.
+func collect[T any](rows *sql.Rows) ([]T, error) {
+	defer rows.Close()
+	var out []T
+	for rows.Next() {
+		var v T
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 func (s PGStore) Upsert(ctx context.Context, inst, gran string, candles []Candle) (int, error) {
-	return Upsert(ctx, s.Pool, inst, gran, candles)
+	return Upsert(ctx, s.DB, inst, gran, candles)
 }

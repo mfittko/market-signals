@@ -3,16 +3,16 @@ package marketdata
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/legacy"
 )
 
@@ -104,10 +104,10 @@ func finite(fs ...float64) bool {
 
 // Upsert writes the complete bars to candles and returns the number of rows written. A stored bar with the
 // same time is replaced. A time repeated in the batch keeps its last row, as the Node engine's per-row upsert
-// ends. A non-finite volume is stored as NULL, as the engine's SQLite store binds NaN. The batch is one
-// statement, so a failure writes no row of it.
-func Upsert(ctx context.Context, pool *pgxpool.Pool, instrument, granularity string, candles []Candle) (int, error) {
-	// Postgres keeps microseconds, so two times inside one microsecond are the same row.
+// ends. A non-finite volume is stored as NULL, as the engine's SQLite store binds NaN. The batch is one write
+// transaction, so a failure writes no row of it.
+func Upsert(ctx context.Context, d *sql.DB, instrument, granularity string, candles []Candle) (int, error) {
+	// The store keeps microseconds, so two times inside one microsecond are the same row.
 	key := func(c Candle) time.Time { return c.Time.UTC().Truncate(time.Microsecond) }
 	last := map[time.Time]int{}
 	for i, c := range candles {
@@ -115,42 +115,63 @@ func Upsert(ctx context.Context, pool *pgxpool.Pool, instrument, granularity str
 			last[key(c)] = i
 		}
 	}
-	var ts []time.Time
-	var o, h, l, cl []float64
-	var v []*float64
-	for i, c := range candles {
-		if c.Complete && last[key(c)] == i {
-			ts, o, h, l, cl = append(ts, c.Time), append(o, c.Open), append(h, c.High), append(l, c.Low), append(cl, c.Close)
+	if len(last) == 0 {
+		return 0, nil
+	}
+	n := 0
+	err := db.Write(ctx, d, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO candles (instrument, granularity, time, open, high, low, close, volume)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (instrument, granularity, time) DO UPDATE SET
+			open = excluded.open, high = excluded.high, low = excluded.low, close = excluded.close, volume = excluded.volume`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for i, c := range candles {
+			if !c.Complete || last[key(c)] != i {
+				continue
+			}
 			var vol *float64
 			if finite(c.Volume) {
 				vol = &c.Volume
 			}
-			v = append(v, vol)
+			res, err := stmt.ExecContext(ctx, instrument, granularity, db.TS(c.Time), c.Open, c.High, c.Low, c.Close, vol)
+			if err != nil {
+				return err
+			}
+			k, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			n += int(k)
 		}
-	}
-	tag, err := pool.Exec(ctx, `INSERT INTO candles (instrument, granularity, time, open, high, low, close, volume)
-		SELECT $1::text, $2::text, * FROM unnest($3::timestamptz[], $4::float8[], $5::float8[], $6::float8[], $7::float8[], $8::float8[])
-		ON CONFLICT (instrument, granularity, time) DO UPDATE SET
-		open = excluded.open, high = excluded.high, low = excluded.low, close = excluded.close, volume = excluded.volume`,
-		instrument, granularity, ts, o, h, l, cl, v)
+		return nil
+	})
 	if err != nil {
 		return 0, fmt.Errorf("upsert candles: %w", err)
 	}
-	return int(tag.RowsAffected()), nil
+	return n, nil
 }
 
 // Recent returns the newest n stored bars of a combo, oldest first, in UTC. Stored bars are complete, and a NULL
 // volume reads as 0, as the engine's JSON null does.
-func Recent(ctx context.Context, pool *pgxpool.Pool, instrument, granularity string, n int) ([]Candle, error) {
-	rows, err := pool.Query(ctx, `SELECT time, open, high, low, close, COALESCE(volume, 0) FROM (SELECT * FROM candles
-		WHERE instrument = $1 AND granularity = $2 ORDER BY time DESC LIMIT $3) newest ORDER BY time`, instrument, granularity, n)
+func Recent(ctx context.Context, d *sql.DB, instrument, granularity string, n int) ([]Candle, error) {
+	rows, err := d.QueryContext(ctx, `SELECT time, open, high, low, close, COALESCE(volume, 0) FROM candles
+		WHERE instrument = $1 AND granularity = $2 ORDER BY time DESC LIMIT $3`, instrument, granularity, n)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Candle, error) {
+	defer rows.Close()
+	var out []Candle
+	for rows.Next() {
 		c := Candle{Complete: true}
-		err := r.Scan(&c.Time, &c.Open, &c.High, &c.Low, &c.Close, &c.Volume)
+		if err := rows.Scan(&c.Time, &c.Open, &c.High, &c.Low, &c.Close, &c.Volume); err != nil {
+			return nil, err
+		}
 		c.Time = c.Time.UTC()
-		return c, err
-	})
+		out = append(out, c)
+	}
+	slices.Reverse(out)
+	return out, rows.Err()
 }

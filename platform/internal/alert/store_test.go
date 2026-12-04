@@ -2,13 +2,13 @@ package alert
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -20,24 +20,24 @@ func TestEventIDUsesUTC(t *testing.T) {
 }
 
 func TestEnqueueWritesOnlyWithTheCallerTransaction(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	count := func() int {
 		var n int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM alert_deliveries`).Scan(&n); err != nil {
+		if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM alert_deliveries`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
 	ev := testEvent(time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC))
 	// PUSHOVER_ENABLED unset means off
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return Enqueue(ctx, tx, ev) }); err != nil || count() != 0 {
+	if err := db.Write(ctx, pool, func(tx *sql.Tx) error { return Enqueue(ctx, tx, ev) }); err != nil || count() != 0 {
 		t.Fatal(err, count())
 	}
 	enablePushover(t, pool, "1")
 
 	rollback := errors.New("caller rolls back")
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := db.Write(ctx, pool, func(tx *sql.Tx) error {
 		if err := Enqueue(ctx, tx, ev); err != nil {
 			return err
 		}
@@ -65,7 +65,7 @@ func TestEnqueueWritesOnlyWithTheCallerTransaction(t *testing.T) {
 	}{{true, 1}, {"1", 1}, {"0", 0}, {false, 0}, {"", 0}} {
 		if c.on == "" {
 			// the settings schema refuses "", so only a hand edit stores it
-			if _, err := pool.Exec(ctx, `UPDATE settings SET value = '""' WHERE key = 'PUSHOVER_ENABLED'`); err != nil {
+			if _, err := pool.ExecContext(ctx, `UPDATE settings SET value = '""' WHERE key = 'PUSHOVER_ENABLED'`); err != nil {
 				t.Fatal(err)
 			}
 		} else {
@@ -74,7 +74,7 @@ func TestEnqueueWritesOnlyWithTheCallerTransaction(t *testing.T) {
 		other := ev
 		other.Kind = fmt.Sprintf("form-%d", i)
 		before := count()
-		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return Enqueue(ctx, tx, other) }); err != nil {
+		if err := db.Write(ctx, pool, func(tx *sql.Tx) error { return Enqueue(ctx, tx, other) }); err != nil {
 			t.Fatal(err)
 		}
 		if n := count() - before; n != c.rows {

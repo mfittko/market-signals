@@ -5,14 +5,13 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-
-	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 func TestAlertDeliveriesReadsOneAlertByQueryID(t *testing.T) {
-	api := settingsServer(t)
+	hs, st := setup(t)
+	api := hs.URL + "/api/v1"
 	const id = "WTICO/USD|M5|2026-09-30T10:00:00Z|supertrend-flip"
-	if _, err := testutil.Pool(t).Exec(context.Background(), `INSERT INTO alert_deliveries (alert_id, adapter, event, status, attempts, last_error)
+	if _, err := st.DB.ExecContext(context.Background(), `INSERT INTO alert_deliveries (alert_id, adapter, event, status, attempts, last_error)
 		VALUES ($1, 'pushover', '{}', 'failed', 3, 'pushover: HTTP 400: bad'), ($1, 'browser', '{}', 'sent', 1, NULL)`, id); err != nil {
 		t.Fatal(err)
 	}

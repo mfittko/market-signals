@@ -1,14 +1,12 @@
 package ledger
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/mfittko/market-signals/platform/internal/db"
-	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 var m5 = "M5"
@@ -17,26 +15,26 @@ var m5 = "M5"
 func bar(i int) time.Time { return t0.Add(time.Duration(i) * 5 * time.Minute) }
 
 // candles replaces the stored WTI M5 candles with rows {i, open, high, low}, timed bar(i), and removes them after the test.
-func candles(t *testing.T, pool *pgxpool.Pool, rows ...[4]float64) {
+func candles(t *testing.T, pool *sql.DB, rows ...[4]float64) {
 	t.Helper()
 	const del = `DELETE FROM candles WHERE instrument = 'WTI' AND granularity = 'M5'`
-	if _, err := pool.Exec(ctx, del); err != nil {
+	if _, err := pool.ExecContext(ctx, del); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if _, err := pool.Exec(ctx, del); err != nil {
+		if _, err := pool.ExecContext(ctx, del); err != nil {
 			t.Error(err)
 		}
 	})
 	for _, r := range rows {
-		if _, err := pool.Exec(ctx, `INSERT INTO candles VALUES ('WTI', 'M5', $1, $2, $3, $4, $2, NULL)`,
-			bar(int(r[0])), r[1], r[2], r[3]); err != nil {
+		if _, err := pool.ExecContext(ctx, `INSERT INTO candles VALUES ('WTI', 'M5', $1, $2, $3, $4, $2, NULL)`,
+			db.TS(bar(int(r[0]))), r[1], r[2], r[3]); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
 
-func replay(t *testing.T, pool *pgxpool.Pool, key string, id int64, through time.Time) bool {
+func replay(t *testing.T, pool *sql.DB, key string, id int64, through time.Time) bool {
 	t.Helper()
 	closed, err := Replay(ctx, pool, key, id, through)
 	if err != nil {
@@ -45,18 +43,18 @@ func replay(t *testing.T, pool *pgxpool.Pool, key string, id int64, through time
 	return closed
 }
 
-func lastJudged(t *testing.T, pool *pgxpool.Pool, id int64) time.Time {
+func lastJudged(t *testing.T, pool *sql.DB, id int64) time.Time {
 	t.Helper()
 	var at time.Time
-	if err := pool.QueryRow(ctx, `SELECT last_judged_at FROM ledger_positions WHERE id = $1`, id).Scan(&at); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT last_judged_at FROM ledger_positions WHERE id = $1`, id).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
 	return at
 }
 
-func trade(t *testing.T, pool *pgxpool.Pool, id int64) (price float64, at time.Time, reason string) {
+func trade(t *testing.T, pool *sql.DB, id int64) (price float64, at time.Time, reason string) {
 	t.Helper()
-	if err := pool.QueryRow(ctx, `SELECT close_price, close_time, close_reason FROM ledger_trades WHERE position_id = $1`, id).
+	if err := pool.QueryRowContext(ctx, `SELECT close_price, close_time, close_reason FROM ledger_trades WHERE position_id = $1`, id).
 		Scan(&price, &at, &reason); err != nil {
 		t.Fatal(err)
 	}
@@ -97,8 +95,9 @@ func TestReplayFillsTheBarBetweenEvaluations(t *testing.T) {
 	}
 }
 
-// After a restart (a new connection pool) the stored last judged bar survives: bars already judged are not
-// judged again, even when a stored candle changed, and the first bar after it is judged.
+// After a restart the stored last judged bar survives: bars already judged are not judged again, even when a
+// stored candle changed, and the first bar after it is judged. Replay keeps no state outside the database, so
+// the restarted process reads through the same database.
 func TestReplayAfterRestart(t *testing.T) {
 	pool := setup(t, 10000)
 	id := mustOpen(t, pool, "o", OpenInput{Side: "short", Notional: 1000, Price: 100, Leverage: 10, Stop: 105, Target: f(90), Granularity: &m5})
@@ -107,15 +106,7 @@ func TestReplayAfterRestart(t *testing.T) {
 		t.Fatal("quiet bars closed the position")
 	}
 
-	url, err := testutil.DatabaseURL()
-	if err != nil {
-		t.Fatal(err)
-	}
-	restarted, err := db.Connect(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(restarted.Close)
+	restarted := pool
 	// Bar 1 is rewritten to touch the stop after it was judged; bar 2 is the first bar after the restart.
 	candles(t, restarted, [4]float64{0, 100, 102, 99}, [4]float64{1, 101, 106, 100}, [4]float64{2, 100, 101, 89})
 	if !lastJudged(t, restarted, id).Equal(bar(1)) {

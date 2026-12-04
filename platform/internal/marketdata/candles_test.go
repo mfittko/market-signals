@@ -2,15 +2,12 @@ package marketdata
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
-	"errors"
 	"math"
 	"os"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -121,24 +118,9 @@ const (
 	testGranularity = "M5"
 )
 
-// testPool returns the shared database with no candles of the test instrument. testutil.Pool does not truncate
-// candles, so the test removes its own rows before and after.
-func testPool(t *testing.T) *pgxpool.Pool {
+func stored(t *testing.T, pool *sql.DB) []Candle {
 	t.Helper()
-	pool := testutil.Pool(t)
-	clean := func() {
-		if _, err := pool.Exec(context.Background(), `DELETE FROM candles WHERE instrument = $1`, testInstrument); err != nil {
-			t.Fatal(err)
-		}
-	}
-	clean()
-	t.Cleanup(clean)
-	return pool
-}
-
-func stored(t *testing.T, pool *pgxpool.Pool) []Candle {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `SELECT time, open, high, low, close, volume FROM candles
+	rows, err := pool.QueryContext(context.Background(), `SELECT time, open, high, low, close, volume FROM candles
 		WHERE instrument = $1 AND granularity = $2 ORDER BY time`, testInstrument, testGranularity)
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +140,7 @@ func stored(t *testing.T, pool *pgxpool.Pool) []Candle {
 	return out
 }
 
-func upsert(t *testing.T, pool *pgxpool.Pool, cs []Candle) int {
+func upsert(t *testing.T, pool *sql.DB, cs []Candle) int {
 	t.Helper()
 	n, err := Upsert(context.Background(), pool, testInstrument, testGranularity, cs)
 	if err != nil {
@@ -168,7 +150,7 @@ func upsert(t *testing.T, pool *pgxpool.Pool, cs []Candle) int {
 }
 
 func TestUpsertStoresNodeRows(t *testing.T) {
-	pool := testPool(t)
+	pool := testutil.DB(t)
 	d, want := readNode(t)
 	parsed, err := ParseCandles(d.Payload)
 	if err != nil {
@@ -182,7 +164,7 @@ func TestUpsertStoresNodeRows(t *testing.T) {
 }
 
 func TestUpsertIsIdempotentAndLastWins(t *testing.T) {
-	pool := testPool(t)
+	pool := testutil.DB(t)
 	at := func(m int) time.Time { return time.Date(2026, 9, 30, 10, m, 0, 0, time.UTC) }
 	bars := []Candle{
 		{Time: at(0), Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10, Complete: true},
@@ -206,7 +188,7 @@ func TestUpsertIsIdempotentAndLastWins(t *testing.T) {
 	}
 	sameCandles(t, "repeated time", stored(t, pool), []Candle{bars[0], last})
 
-	// a batch with no complete bar sends NULL arrays, which unnest reads as no rows: nothing is written and no error
+	// a batch with no complete bar writes nothing and returns no error
 	forming := Candle{Time: at(10), Open: 1, High: 1, Low: 1, Close: 1, Complete: false}
 	for name, batch := range map[string][]Candle{"forming only": {forming}, "empty": nil} {
 		if n := upsert(t, pool, batch); n != 0 {
@@ -217,31 +199,29 @@ func TestUpsertIsIdempotentAndLastWins(t *testing.T) {
 }
 
 func TestUpsertFailedBatchWritesNothing(t *testing.T) {
-	pool := testPool(t)
+	pool := testutil.DB(t)
 	at := func(m int) time.Time { return time.Date(2026, 9, 30, 10, m, 0, 0, time.UTC) }
 	kept := Candle{Time: at(0), Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10, Complete: true}
 	upsert(t, pool, []Candle{kept})
 
 	changed := kept
 	changed.Close = 1.9
-	// Go float fields cannot hold NULL, so the last row carries a time Postgres refuses (before 4713 BC); the
-	// refusal fails the one statement, so no row of the batch is written
+	// Go float fields cannot hold NULL, so the last row carries a time the store refuses (a negative year); the
+	// refusal fails the one write transaction, so no row of the batch is written
 	bad := Candle{Time: time.Date(-5000, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 1, Low: 1, Close: 1, Complete: true}
-	_, err := Upsert(context.Background(), pool, testInstrument, testGranularity,
-		[]Candle{changed, {Time: at(5), Open: 1, High: 1, Low: 1, Close: 1, Complete: true}, bad})
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "22008" {
-		t.Fatalf("want timestamp out of range (22008), got %v", err)
+	if _, err := Upsert(context.Background(), pool, testInstrument, testGranularity,
+		[]Candle{changed, {Time: at(5), Open: 1, High: 1, Low: 1, Close: 1, Complete: true}, bad}); err == nil {
+		t.Fatal("want the refused time to fail the batch")
 	}
 	sameCandles(t, "after the failed batch", stored(t, pool), []Candle{kept})
 }
 
 func TestUpsertStoresNonFiniteVolumeAsNull(t *testing.T) {
-	pool := testPool(t)
+	pool := testutil.DB(t)
 	upsert(t, pool, []Candle{{Time: time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC), Open: 1, High: 1, Low: 1, Close: 1,
 		Volume: math.NaN(), Complete: true}})
 	var nulls int
-	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM candles WHERE instrument = $1 AND volume IS NULL`,
+	if err := pool.QueryRowContext(context.Background(), `SELECT count(*) FROM candles WHERE instrument = $1 AND volume IS NULL`,
 		testInstrument).Scan(&nulls); err != nil {
 		t.Fatal(err)
 	}

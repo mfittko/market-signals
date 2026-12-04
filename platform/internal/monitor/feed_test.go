@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/stdlib"
-
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -92,7 +90,7 @@ func TestFeedReadsOnlyCompletedValues(t *testing.T) {
 		t.Fatalf("flips %v impulses %v", m.Flips, m.Impulses)
 	}
 	if got := seen.list(); !slices.Equal(got, []string{"M1", "M5"}) {
-		t.Fatalf("a nil pool reads M1 from the engine: charts %v", got)
+		t.Fatalf("a nil DB reads M1 from the engine: charts %v", got)
 	}
 }
 
@@ -108,16 +106,8 @@ const storeInstrument = "TEST/MONITOR"
 // owner ("" leaves it unset) and returns a feed on the store with the stored bars.
 func storeFeed(t *testing.T, owner string, age time.Duration) (EngineFeed, *charts, []Bar) {
 	t.Helper()
-	pool := testutil.Pool(t)
-	sdb := stdlib.OpenDBFromPool(pool)
+	sdb := testutil.DB(t)
 	ctx := context.Background()
-	clean := func() {
-		if _, err := pool.Exec(ctx, `DELETE FROM candles WHERE instrument = $1`, storeInstrument); err != nil {
-			t.Fatal(err)
-		}
-	}
-	clean()
-	t.Cleanup(clean)
 	if owner != "" {
 		if _, _, err := settings.Write(ctx, sdb, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): owner}, nil); err != nil {
 			t.Fatal(err)
@@ -131,11 +121,11 @@ func storeFeed(t *testing.T, owner string, age time.Duration) (EngineFeed, *char
 		cs = append(cs, marketdata.Candle{Time: at, Open: p, High: p + 1, Low: p - 1, Close: p + 0.5, Volume: 5, Complete: true})
 		want = append(want, Bar{Time: at, Open: p, High: p + 1, Low: p - 1, Close: p + 0.5, Volume: 5})
 	}
-	if _, err := marketdata.Upsert(ctx, pool, storeInstrument, "M1", cs); err != nil {
+	if _, err := marketdata.Upsert(ctx, sdb, storeInstrument, "M1", cs); err != nil {
 		t.Fatal(err)
 	}
 	srv, seen := fakeEngine(t)
-	return EngineFeed{Eng: tools.NewEngine(srv.URL), Pool: pool, DB: sdb}, seen, want
+	return EngineFeed{Eng: tools.NewEngine(srv.URL), DB: sdb}, seen, want
 }
 
 func sameBars(t *testing.T, got, want []Bar) {
@@ -246,7 +236,7 @@ func TestFeedFallsBackToTheEngine(t *testing.T) {
 		{"stale store", "go", 4 * time.Minute, false, false},
 		{"flag unset", "", time.Minute, false, false},
 		{"empty store", "go", time.Minute, true, false},
-		{"no settings DB", "go", time.Minute, false, true},
+		{"no DB", "go", time.Minute, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, seen, _ := storeFeed(t, tc.owner, tc.age)
@@ -254,7 +244,7 @@ func TestFeedFallsBackToTheEngine(t *testing.T) {
 				f.DB = nil
 			}
 			if tc.empty {
-				if _, err := f.Pool.Exec(context.Background(), `DELETE FROM candles WHERE instrument = $1`, storeInstrument); err != nil {
+				if _, err := f.DB.ExecContext(context.Background(), `DELETE FROM candles WHERE instrument = $1`, storeInstrument); err != nil {
 					t.Fatal(err)
 				}
 			}
