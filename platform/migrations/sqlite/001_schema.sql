@@ -1,4 +1,4 @@
--- The squashed final state of the Postgres migrations 001 to 014 under platform/migrations.
+-- The squashed final state of the Postgres migrations 001 to 015 under platform/migrations.
 -- Times are UTC text 2006-01-02T15:04:05.000000Z, written with db.TS; each CHECK refuses any other form.
 -- JSON values and arrays are TEXT holding JSON. Booleans are INTEGER 0 or 1.
 

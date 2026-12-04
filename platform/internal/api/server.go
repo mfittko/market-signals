@@ -341,7 +341,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 			engine["error"] = err.Error()
 		}
 	}
-	spent, capUSD, err := spend.Today(ctx, s.st.Pool, time.Now())
+	spent, capUSD, err := spend.Today(ctx, s.st.DB, time.Now())
 	if err != nil {
 		s.fail500(w, err)
 		return

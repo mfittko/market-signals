@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/stdlib"
+
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -79,13 +81,14 @@ func TestPushoverSendErrorsCarryNoSecrets(t *testing.T) {
 
 func TestPushoverSecretsStayOutOfErrorsLogsAndStoredError(t *testing.T) {
 	pool := testutil.Pool(t)
+	sdb := stdlib.OpenDBFromPool(pool)
 	ctx := context.Background()
 	const token, user = "tok-SECRET-1", "usr-SECRET-2"
-	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": "1", "PUSHOVER_TOKEN": token, "PUSHOVER_USER": user}, nil); err != nil {
+	if _, _, err := settings.Write(ctx, sdb, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": "1", "PUSHOVER_TOKEN": token, "PUSHOVER_USER": user}, nil); err != nil {
 		t.Fatal(err)
 	}
 	srv, lastToken := echoServer(t)
-	p := NewPushover(pool)
+	p := NewPushover(sdb)
 	p.URL = srv.URL
 
 	clk := newClock()
@@ -108,7 +111,7 @@ func TestPushoverSecretsStayOutOfErrorsLogsAndStoredError(t *testing.T) {
 	}
 
 	// The adapter reads the store on every call.
-	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"PUSHOVER_TOKEN": "tok-NEW"}, nil); err != nil {
+	if _, _, err := settings.Write(ctx, sdb, settings.FromAPI, map[string]any{"PUSHOVER_TOKEN": "tok-NEW"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	_ = p.Send(ctx, ev)

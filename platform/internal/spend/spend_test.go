@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -57,20 +58,20 @@ func TestCapReached(t *testing.T) {
 }
 
 func TestMigrationChecks(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `INSERT INTO model_spend (call_site, provider, model, priced_as, prompt_tokens, completion_tokens, cost_usd)
+	if _, err := pool.ExecContext(ctx, `INSERT INTO model_spend (call_site, provider, model, priced_as, prompt_tokens, completion_tokens, cost_usd)
 		VALUES ('agent', 'p', 'm', 'm', 1, 2, 0.1)`); err != nil {
 		t.Fatalf("a valid row must insert: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO model_spend (call_site, provider, model, priced_as, prompt_tokens, completion_tokens, cost_usd)
+	if _, err := pool.ExecContext(ctx, `INSERT INTO model_spend (call_site, provider, model, priced_as, prompt_tokens, completion_tokens, cost_usd)
 		VALUES ('agent', 'p', 'm', 'm', -1, 2, 0.1)`); err == nil {
 		t.Fatal("a negative token count must be refused")
 	}
 }
 
 func TestRecordPricesAndStoresOneRow(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{
 		"llmModelPrices": map[string]any{"m": map[string]any{"inputPerMTok": float64(1), "outputPerMTok": float64(10)}},
@@ -86,7 +87,7 @@ func TestRecordPricesAndStoresOneRow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := pool.Query(ctx, `SELECT call_site, model, priced_as, cost_usd, estimated, run_id IS NULL FROM model_spend ORDER BY id`)
+	rows, err := pool.QueryContext(ctx, `SELECT call_site, model, priced_as, cost_usd, estimated, run_id IS NULL FROM model_spend ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +112,7 @@ func TestRecordPricesAndStoresOneRow(t *testing.T) {
 }
 
 func TestClaudeCodeRowsCostNothingAndStayOutsideTheCap(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	// the model has a price, so only the provider makes the row free
 	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{
@@ -124,7 +125,7 @@ func TestClaudeCodeRowsCostNothingAndStayOutsideTheCap(t *testing.T) {
 	}
 	var provider, as string
 	var cost float64
-	if err := pool.QueryRow(ctx, `SELECT provider, priced_as, cost_usd FROM model_spend`).Scan(&provider, &as, &cost); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT provider, priced_as, cost_usd FROM model_spend`).Scan(&provider, &as, &cost); err != nil {
 		t.Fatal(err)
 	}
 	if provider != "claude-code" || as != "claude-code" || cost != 0 {
@@ -137,15 +138,15 @@ func TestClaudeCodeRowsCostNothingAndStayOutsideTheCap(t *testing.T) {
 }
 
 func TestTodaySumsOnlyTheCurrentUTCDay(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	for _, r := range []struct {
 		at   string
 		cost float64
 	}{{"2026-11-26T23:59:59Z", 100}, {"2026-11-27T00:00:00Z", 1.25}, {"2026-11-27T23:59:59Z", 2}, {"2026-11-28T00:00:00Z", 50}} {
 		at, _ := time.Parse(time.RFC3339, r.at)
-		if _, err := pool.Exec(ctx, `INSERT INTO model_spend (at, call_site, provider, model, priced_as, prompt_tokens, completion_tokens, cost_usd)
-			VALUES ($1, 'agent', 'p', 'm', 'm', 0, 0, $2)`, at, r.cost); err != nil {
+		if _, err := pool.ExecContext(ctx, `INSERT INTO model_spend (at, call_site, provider, model, priced_as, prompt_tokens, completion_tokens, cost_usd)
+			VALUES ($1, 'agent', 'p', 'm', 'm', 0, 0, $2)`, db.TS(at), r.cost); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -159,5 +160,12 @@ func TestTodaySumsOnlyTheCurrentUTCDay(t *testing.T) {
 	spent, _, err = spend.Today(ctx, pool, time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC))
 	if err != nil || spent != 3.25 {
 		t.Fatalf("got %v %v, want 3.25", spent, err)
+	}
+	// the cap comes from the stored settings
+	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"llmDailyCapUsd": float64(12.5)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, capUSD, err = spend.Today(ctx, pool, now); err != nil || capUSD != 12.5 {
+		t.Fatalf("stored cap: got %v %v, want 12.5", capUSD, err)
 	}
 }

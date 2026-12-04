@@ -2,6 +2,7 @@ package settings
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mfittko/market-signals/platform/internal/db"
 )
 
 // ErrInvalid wraps every schema refusal, so a route can answer 400 instead of 500.
@@ -32,9 +32,6 @@ func (e StaleError) Error() string {
 	return fmt.Sprintf("the settings changed since they were loaded; the current revision is %d", e.Current)
 }
 
-// lockKey serializes settings writers, so the revision and the bot-pair rule see one state.
-const lockKey = 727347
-
 // Snapshot is the stored settings at one revision. Revision 0 means nothing is stored yet.
 type Snapshot struct {
 	Revision int64
@@ -42,39 +39,40 @@ type Snapshot struct {
 }
 
 type querier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// Load reads every stored key and the current revision from one snapshot, so a write that
-// commits during the read cannot pair the old revision with the new values.
-func Load(ctx context.Context, pool *pgxpool.Pool) (Snapshot, error) {
-	var snap Snapshot
-	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
-		snap, err = load(ctx, tx)
-		return err
-	})
-	return snap, err
+// Load reads every stored key and the current revision in one statement, which is one snapshot on SQLite and
+// Postgres, so a write that commits during the read cannot pair the old revision with the new values.
+func Load(ctx context.Context, d *sql.DB) (Snapshot, error) {
+	return load(ctx, d)
 }
 
 func load(ctx context.Context, q querier) (Snapshot, error) {
 	snap := Snapshot{Values: map[string]any{}}
-	if err := q.QueryRow(ctx, `SELECT COALESCE(max(revision), 0) FROM settings_revisions`).Scan(&snap.Revision); err != nil {
-		return snap, err
-	}
-	rows, err := q.Query(ctx, `SELECT key, value FROM settings`)
+	// The row with a NULL key carries the revision; every other row is one stored key.
+	rows, err := q.QueryContext(ctx, `SELECT NULL, NULL, COALESCE(max(revision), 0) FROM settings_revisions
+		UNION ALL SELECT key, value, NULL FROM settings`)
 	if err != nil {
 		return snap, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var k string
-		var v any
-		if err := rows.Scan(&k, &v); err != nil {
+		var k sql.NullString
+		var raw []byte
+		var rev sql.NullInt64
+		if err := rows.Scan(&k, &raw, &rev); err != nil {
 			return snap, err
 		}
-		snap.Values[k] = v
+		if !k.Valid {
+			snap.Revision = rev.Int64
+			continue
+		}
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return snap, fmt.Errorf("settings key %s: %w", k.String, err)
+		}
+		snap.Values[k.String] = v
 	}
 	return snap, rows.Err()
 }
@@ -98,17 +96,15 @@ func Masked(vals map[string]any) map[string]any {
 // its key; a cleared value deletes it and a secret sent as Mask keeps the stored one. Keys
 // whose value does not change are skipped, and a patch that changes nothing adds no revision.
 // A non-nil base must equal the current revision, else the write stores nothing and returns
-// StaleError. It returns the state after the write and the changed keys.
-func Write(ctx context.Context, pool *pgxpool.Pool, o Origin, patch map[string]any, base *int64) (Snapshot, []string, error) {
+// StaleError. It returns the state after the write and the changed keys. db.Write makes the
+// writes serial, so the revision check and the bot-pair rule see one state.
+func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base *int64) (Snapshot, []string, error) {
 	if err := CheckAll(o, patch); err != nil {
 		return Snapshot{}, nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
 	}
 	var out Snapshot
 	var changed []string
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockKey); err != nil {
-			return err
-		}
+	err := db.Write(ctx, d, func(tx *sql.Tx) error {
 		cur, err := load(ctx, tx)
 		if err != nil {
 			return err
@@ -146,20 +142,24 @@ func Write(ctx context.Context, pool *pgxpool.Pool, o Origin, patch map[string]a
 				return PairError{missing}
 			}
 		}
-		if err := tx.QueryRow(ctx, `INSERT INTO settings_revisions (source, keys) VALUES ($1, $2) RETURNING revision`,
-			string(o), changed).Scan(&out.Revision); err != nil {
+		keys, err := json.Marshal(changed)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `INSERT INTO settings_revisions (source, keys) VALUES ($1, $2) RETURNING revision`,
+			string(o), string(keys)).Scan(&out.Revision); err != nil {
 			return err
 		}
 		for _, k := range changed {
 			if v, ok := next[k]; ok {
-				// pgx sends a string or []byte argument as raw JSON text, so encode every value first.
+				// JSON is bound as a string: Postgres reads it into jsonb and SQLite stores it as text.
 				var raw []byte
 				if raw, err = json.Marshal(v); err == nil {
-					_, err = tx.Exec(ctx, `INSERT INTO settings (key, value, revision) VALUES ($1, $2, $3)
-						ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, revision = EXCLUDED.revision`, k, raw, out.Revision)
+					_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value, revision) VALUES ($1, $2, $3)
+						ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, revision = EXCLUDED.revision`, k, string(raw), out.Revision)
 				}
 			} else {
-				_, err = tx.Exec(ctx, `DELETE FROM settings WHERE key = $1`, k)
+				_, err = tx.ExecContext(ctx, `DELETE FROM settings WHERE key = $1`, k)
 			}
 			if err != nil {
 				return err
@@ -193,7 +193,7 @@ type ImportReport struct {
 // the file is deleted; a refused key keeps its stored value and is reported, except that a
 // refused OPENAI_BASE_URL or OPENAI_API_KEY removes OPENAI_API_KEY (see importPatch). Job owner flags are never
 // touched. Rerunning it on an unchanged file adds no revision.
-func Import(ctx context.Context, pool *pgxpool.Pool, path string) (ImportReport, error) {
+func Import(ctx context.Context, d *sql.DB, path string) (ImportReport, error) {
 	rep := ImportReport{Changed: []string{}, Skipped: []string{}, Notes: []string{}}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -208,7 +208,7 @@ func Import(ctx context.Context, pool *pgxpool.Pool, path string) (ImportReport,
 	}
 	patch, skipped := importPatch(file)
 	rep.Skipped = append(rep.Skipped, skipped...)
-	snap, changed, err := Write(ctx, pool, FromImport, patch, nil)
+	snap, changed, err := Write(ctx, d, FromImport, patch, nil)
 	rep.Revision, rep.Changed = snap.Revision, changed
 	return rep, err
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"math"
 	"net"
@@ -9,8 +10,6 @@ import (
 	"net/netip"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -23,7 +22,7 @@ import (
 const maxSettingsBody = 256 << 10
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
-	snap, err := settings.Load(r.Context(), s.st.Pool)
+	snap, err := settings.Load(r.Context(), s.st.DB)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -51,12 +50,12 @@ var (
 
 // CapAwareLLM is the per-call model config of the worker and the api's own gateway: the provider from the
 // settings and whether today's model spend reached the daily cap.
-func CapAwareLLM(ctx context.Context, pool *pgxpool.Pool) (runtime.ProviderConfig, error) {
-	base, key, model, ok, err := llmSettings(ctx, pool)
+func CapAwareLLM(ctx context.Context, d *sql.DB) (runtime.ProviderConfig, error) {
+	base, key, model, ok, err := llmSettings(ctx, d)
 	if err != nil {
 		return runtime.ProviderConfig{}, err
 	}
-	spent, capUSD, err := spendToday(ctx, pool, time.Now())
+	spent, capUSD, err := spendToday(ctx, d, time.Now())
 	if err != nil {
 		return runtime.ProviderConfig{}, err
 	}
@@ -64,9 +63,9 @@ func CapAwareLLM(ctx context.Context, pool *pgxpool.Pool) (runtime.ProviderConfi
 }
 
 // RecordSpend is the spend recorder of the worker route and the api's own gateway. The api prices the call.
-func RecordSpend(pool *pgxpool.Pool) func(context.Context, runtime.SpendCall) error {
+func RecordSpend(d *sql.DB) func(context.Context, runtime.SpendCall) error {
 	return func(ctx context.Context, c runtime.SpendCall) error {
-		return spend.Record(ctx, pool, spend.Call{CallSite: c.CallSite, Provider: c.Provider, Model: c.Model,
+		return spend.Record(ctx, d, spend.Call{CallSite: c.CallSite, Provider: c.Provider, Model: c.Model,
 			PromptTokens: c.PromptTokens, CompletionTokens: c.CompletionTokens, Estimated: c.Estimated, RunID: c.RunID})
 	}
 }
@@ -79,7 +78,7 @@ func (s *Server) llmConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	cfg, err := CapAwareLLM(r.Context(), s.st.Pool)
+	cfg, err := CapAwareLLM(r.Context(), s.st.DB)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -103,7 +102,7 @@ func (s *Server) recordSpend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "callSite is required without surrounding spaces, model is required and token counts must be >= 0"})
 		return
 	}
-	if err := RecordSpend(s.st.Pool)(r.Context(), c); err != nil {
+	if err := RecordSpend(s.st.DB)(r.Context(), c); err != nil {
 		s.fail500(w, err)
 		return
 	}
@@ -135,7 +134,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 // writeSettings stores patch and answers a refusal itself. ok is false when it answered.
 // A nil base skips the revision check; sent tells whether the caller named the base.
 func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request, o settings.Origin, patch map[string]any, base *int64, sent bool) (settings.Snapshot, []string, bool) {
-	snap, changed, err := settings.Write(r.Context(), s.st.Pool, o, patch, base)
+	snap, changed, err := settings.Write(r.Context(), s.st.DB, o, patch, base)
 	var pe settings.PairError
 	var stale settings.StaleError
 	switch {
@@ -170,7 +169,7 @@ func jobOwners(vals map[string]any) map[string]any {
 }
 
 func (s *Server) getJobOwners(w http.ResponseWriter, r *http.Request) {
-	snap, err := settings.Load(r.Context(), s.st.Pool)
+	snap, err := settings.Load(r.Context(), s.st.DB)
 	if err != nil {
 		s.fail500(w, err)
 		return

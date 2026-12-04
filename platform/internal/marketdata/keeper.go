@@ -2,6 +2,7 @@ package marketdata
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -280,11 +281,14 @@ func barsForSpan(span, bar time.Duration) int {
 	return max(min(int((span+bar-1)/bar)+2, maxBars), 1)
 }
 
-// PGStore is the Postgres Store.
-type PGStore struct{ Pool *pgxpool.Pool }
+// PGStore is the Postgres Store. DB reads the settings; Pool reads the candles.
+type PGStore struct {
+	Pool *pgxpool.Pool
+	DB   *sql.DB
+}
 
 func (s PGStore) Settings(ctx context.Context) (map[string]any, error) {
-	snap, err := settings.Load(ctx, s.Pool)
+	snap, err := settings.Load(ctx, s.DB)
 	return snap.Values, err
 }
 

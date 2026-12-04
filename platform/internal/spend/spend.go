@@ -5,10 +5,10 @@ package spend
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
@@ -78,8 +78,8 @@ type Call struct {
 
 // Record prices the call from the stored price table and inserts one row. A call with provider ClaudeCode is
 // stored at cost 0 with priced_as ClaudeCode, so the daily cap ignores it.
-func Record(ctx context.Context, pool *pgxpool.Pool, c Call) error {
-	snap, err := settings.Load(ctx, pool)
+func Record(ctx context.Context, d *sql.DB, c Call) error {
+	snap, err := settings.Load(ctx, d)
 	if err != nil {
 		return err
 	}
@@ -89,20 +89,24 @@ func Record(ctx context.Context, pool *pgxpool.Pool, c Call) error {
 	if c.Provider != ClaudeCode {
 		cost, as = Cost(prices, c.Model, c.PromptTokens, c.CompletionTokens)
 	}
-	_, err = pool.Exec(ctx, `INSERT INTO model_spend (call_site, provider, model, priced_as, prompt_tokens, completion_tokens, estimated, cost_usd, run_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT id FROM runs WHERE id = $9))`,
-		c.CallSite, c.Provider, c.Model, as, c.PromptTokens, c.CompletionTokens, c.Estimated, cost, c.RunID)
-	return err
+	// at keeps the database default
+	return db.Write(ctx, d, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO model_spend (call_site, provider, model, priced_as, prompt_tokens, completion_tokens, estimated, cost_usd, run_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT id FROM runs WHERE id = $9))`,
+			c.CallSite, c.Provider, c.Model, as, c.PromptTokens, c.CompletionTokens, c.Estimated, cost, c.RunID)
+		return err
+	})
 }
 
 // Today returns the spend of now's UTC calendar day and the effective daily cap.
-func Today(ctx context.Context, pool *pgxpool.Pool, now time.Time) (spentUSD, capUSD float64, err error) {
-	snap, err := settings.Load(ctx, pool)
+func Today(ctx context.Context, d *sql.DB, now time.Time) (spentUSD, capUSD float64, err error) {
+	snap, err := settings.Load(ctx, d)
 	if err != nil {
 		return 0, 0, err
 	}
 	_, capUSD = Config(snap.Values)
 	day := now.UTC().Truncate(24 * time.Hour)
-	err = pool.QueryRow(ctx, `SELECT COALESCE(sum(cost_usd), 0) FROM model_spend WHERE at >= $1 AND at < $2`, day, day.Add(24*time.Hour)).Scan(&spentUSD)
+	err = d.QueryRowContext(ctx, `SELECT COALESCE(sum(cost_usd), 0) FROM model_spend WHERE at >= $1 AND at < $2`,
+		db.TS(day), db.TS(day.Add(24*time.Hour))).Scan(&spentUSD)
 	return spentUSD, capUSD, err
 }

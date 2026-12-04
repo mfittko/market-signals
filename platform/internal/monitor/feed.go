@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"database/sql"
 	"net/url"
 	"time"
 
@@ -16,12 +17,13 @@ import (
 // EngineFeed reads the running engine with GET calls. A GET /api/chart has side effects on
 // the engine: when its stored candles are stale, the engine fetches live candles from its
 // upstream provider and upserts them into its SQLite before it answers. The monitor polls
-// M1 for every instrument with an open shadow position, so it drives that traffic. With a Pool, the M1 bars come
-// from the Go candle store instead while jobOwner.candles is go, the store is fresh and its newest bar reaches the
-// engine's newest completed candle of the position timeframe.
+// M1 for every instrument with an open shadow position, so it drives that traffic. With a Pool and a DB, the M1 bars
+// come from the Go candle store instead while jobOwner.candles is go, the store is fresh and its newest bar reaches
+// the engine's newest completed candle of the position timeframe.
 type EngineFeed struct {
 	Eng  *tools.Engine
-	Pool *pgxpool.Pool // nil reads every bar from the engine
+	Pool *pgxpool.Pool // reads the candles; nil reads every bar from the engine
+	DB   *sql.DB       // reads the settings; nil reads every bar from the engine
 }
 
 // storeFresh bounds the newest stored M1 bar's age: at 5 s past each minute the keeper fetches the tail once the
@@ -142,10 +144,10 @@ func (f EngineFeed) Market(ctx context.Context, instrument, granularity string) 
 // storeBars returns the newest stored M1 bars when Go owns candles and the newest opened within storeFresh, else
 // nil. A read error also returns nil, so the engine stays the fallback.
 func (f EngineFeed) storeBars(ctx context.Context, instrument string) []Bar {
-	if f.Pool == nil {
+	if f.Pool == nil || f.DB == nil {
 		return nil
 	}
-	snap, err := settings.Load(ctx, f.Pool)
+	snap, err := settings.Load(ctx, f.DB)
 	if err != nil || snap.Values[settings.JobOwnerKey("candles")] != "go" {
 		return nil
 	}

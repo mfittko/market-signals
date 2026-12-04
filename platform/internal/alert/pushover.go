@@ -2,6 +2,7 @@ package alert
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -10,8 +11,6 @@ import (
 	"net/url"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -29,10 +28,10 @@ type Pushover struct {
 
 // NewPushover reads PUSHOVER_TOKEN and PUSHOVER_USER from the settings store on every send, so a settings
 // change applies to the next send. It does not re-read PUSHOVER_ENABLED: a row enqueued while on is delivered.
-func NewPushover(pool *pgxpool.Pool) *Pushover {
+func NewPushover(d *sql.DB) *Pushover {
 	return &Pushover{URL: "https://api.pushover.net/1/messages.json", Client: http.DefaultClient,
 		Creds: func(ctx context.Context) (string, string, error) {
-			snap, err := settings.Load(ctx, pool)
+			snap, err := settings.Load(ctx, d)
 			if err != nil {
 				return "", "", err
 			}
