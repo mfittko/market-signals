@@ -82,6 +82,31 @@ func TestSQLiteStackLockRefusesASymlinkedLockFile(t *testing.T) {
 	}
 }
 
+func TestSQLiteStackLockRefusesASecondHolderThroughASymlinkedDatabase(t *testing.T) {
+	dbFile := filepath.Join(t.TempDir(), "live.db")
+	if err := os.WriteFile(dbFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "x.db")
+	if err := os.Symlink(dbFile, link); err != nil {
+		t.Fatal(err)
+	}
+	release, err := db.LockStack(dbFile, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	_, err = db.LockStack(link, "second")
+	if err == nil {
+		t.Fatal("LockStack through the symlink succeeded while the real path is held")
+	}
+	for _, want := range []string{link, fmt.Sprintf("pid %d", os.Getpid())} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q does not name %q", err, want)
+		}
+	}
+}
+
 func TestSQLiteStackLockRecoversAfterACrash(t *testing.T) {
 	if path := os.Getenv(stackLockChildEnv); path != "" {
 		release, err := db.LockStack(path, "child")

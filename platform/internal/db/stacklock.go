@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -15,8 +16,13 @@ import (
 // holder gets an error that names the first. release closes the file and with it the lock; the caller must keep
 // release and call it at shutdown, because a dropped release lets the GC close the file and free the lock.
 func LockStack(path, addr string) (release func(), err error) {
+	// SQLite opens a symlinked database through its target, so the lock sits next to the resolved file.
+	lockPath := path
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		lockPath = resolved
+	}
 	// O_NOFOLLOW: a symlinked lock file would let Truncate empty its target.
-	f, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
+	f, err := os.OpenFile(lockPath+".lock", os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		return nil, err
 	}
