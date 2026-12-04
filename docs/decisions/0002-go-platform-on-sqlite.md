@@ -16,7 +16,7 @@ The owner decided on 2026-12-04 that the stack is local and single-user. Running
 2. Every connection runs with `foreign_keys=ON`, `journal_mode=WAL`, a 10 second busy timeout and the default `synchronous=FULL`. Every write transaction starts with `BEGIN IMMEDIATE`, so writes are serial and need no row or advisory locks.
 3. The schema is one squashed file, `platform/migrations/sqlite/001_schema.sql`, in place of the Postgres migrations 001 to 013. Later changes are new numbered files. `PRAGMA user_version` records the applied number.
 4. Times are UTC text in the form `2006-01-02T15:04:05.000000Z`. A CHECK on every time column refuses any other form.
-5. One stack runs per database file. An `flock` on `<file>.lock` enforces it and records the holder's pid, address and start time.
+5. One stack runs per database file. A `flock` on `<file>.lock` enforces it and records the holder's pid, address and start time.
 
 ### Postgres-ready rule
 

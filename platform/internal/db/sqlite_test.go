@@ -172,6 +172,11 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 		}
 	}
 
+	// SQLite lets NULL into a TEXT PRIMARY KEY unless the column says NOT NULL; Postgres never does.
+	if _, err := d.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market) VALUES (NULL, 'x', 'x')`); err == nil {
+		t.Error("a NULL text primary key was accepted")
+	}
+
 	// The schema has no IF NOT EXISTS, so a second application would fail on the first CREATE TABLE.
 	if err := db.MigrateSQLite(ctx, d, migrations.SQLite); err != nil {
 		t.Fatalf("second run: %v", err)
@@ -245,6 +250,35 @@ func TestSQLiteWritesAreSerial(t *testing.T) {
 	}
 	if n != 400 {
 		t.Fatalf("counter = %d, want 400", n)
+	}
+}
+
+func TestSQLiteMigrateRefusesAGapOrADuplicate(t *testing.T) {
+	for name, files := range map[string]fstest.MapFS{
+		"gap":       {"001_a.sql": {Data: []byte(`SELECT 1`)}, "003_b.sql": {Data: []byte(`SELECT 1`)}},
+		"duplicate": {"001_a.sql": {Data: []byte(`SELECT 1`)}, "001_b.sql": {Data: []byte(`SELECT 1`)}},
+	} {
+		d := testutil.DB(t)
+		if err := db.MigrateSQLite(context.Background(), d, files); err == nil || !strings.Contains(err.Error(), "want number 2") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestSQLiteWriteReleasesTheLockWhenFnPanics(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.DB(t)
+	func() {
+		defer func() { _ = recover() }()
+		_ = db.Write(ctx, d, func(*sql.Tx) error { panic("boom") })
+	}()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := db.Write(ctx, d, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market) VALUES ('WTI', 'Oil', 'commodities')`)
+		return err
+	}); err != nil {
+		t.Fatalf("write after a panic: %v", err)
 	}
 }
 

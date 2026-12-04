@@ -37,8 +37,9 @@ func Write(ctx context.Context, d *sql.DB, fn func(*sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
+	// Rollback also runs when fn panics, so the write lock is never left held; after Commit it is a no-op.
+	defer tx.Rollback()
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	return tx.Commit()
@@ -57,10 +58,14 @@ func MigrateSQLite(ctx context.Context, d *sql.DB, files fs.FS) error {
 		return err
 	}
 	sort.Strings(names)
-	for _, name := range names {
+	for i, name := range names {
 		n, err := strconv.Atoi(strings.SplitN(name, "_", 2)[0])
 		if err != nil {
 			return fmt.Errorf("migration %s: the name must start with its number: %w", name, err)
+		}
+		// user_version holds one number, so a gap or a duplicate would skip a file without notice.
+		if n != i+1 {
+			return fmt.Errorf("migration %s: want number %d, the files must be numbered 1, 2, 3 without gaps", name, i+1)
 		}
 		sqlText, err := fs.ReadFile(files, name)
 		if err != nil {

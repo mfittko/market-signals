@@ -12,9 +12,11 @@ import (
 
 // LockStack takes an exclusive flock on <path>.lock so one stack runs per database file, and writes the holder's
 // pid, addr and start time into it. The OS drops the lock when the process ends, also when it is killed. A second
-// holder gets an error that names the first. release closes the file and with it the lock.
+// holder gets an error that names the first. release closes the file and with it the lock; the caller must keep
+// release and call it at shutdown, because a dropped release lets the GC close the file and free the lock.
 func LockStack(path, addr string) (release func(), err error) {
-	f, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o644)
+	// O_NOFOLLOW: a symlinked lock file would let Truncate empty its target.
+	f, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -24,7 +26,11 @@ func LockStack(path, addr string) (release func(), err error) {
 			return nil, fmt.Errorf("stack lock %s.lock: %w", path, err)
 		}
 		holder, _ := io.ReadAll(f)
-		return nil, fmt.Errorf("database %s is held by another stack: %s", path, strings.TrimSpace(string(holder)))
+		note := strings.TrimSpace(string(holder))
+		if note == "" {
+			note = "holder note not yet written"
+		}
+		return nil, fmt.Errorf("database %s is held by another stack: %s", path, note)
 	}
 	note := fmt.Sprintf("pid %d, address %s, started %s\n", os.Getpid(), addr, time.Now().UTC().Format(time.RFC3339))
 	if err := f.Truncate(0); err != nil {

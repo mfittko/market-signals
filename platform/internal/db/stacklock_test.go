@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -48,14 +49,49 @@ func TestSQLiteStackLockRefusesASecondHolder(t *testing.T) {
 	}
 }
 
+func TestSQLiteStackLockSaysWhenTheHolderNoteIsMissing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stack.db")
+	f, err := os.Create(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.LockStack(path, "second"); err == nil || !strings.Contains(err.Error(), "holder note not yet written") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSQLiteStackLockRefusesASymlinkedLockFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "stack.db")
+	if err := os.Symlink(target, path+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.LockStack(path, "x"); err == nil {
+		t.Fatal("LockStack followed the symlink")
+	}
+	if got, _ := os.ReadFile(target); string(got) != "keep" {
+		t.Fatalf("symlink target = %q, want it untouched", got)
+	}
+}
+
 func TestSQLiteStackLockRecoversAfterACrash(t *testing.T) {
 	if path := os.Getenv(stackLockChildEnv); path != "" {
-		if _, err := db.LockStack(path, "child"); err != nil {
+		release, err := db.LockStack(path, "child")
+		if err != nil {
 			fmt.Println(err)
 			os.Exit(1)
 		}
 		fmt.Println("ready")
 		time.Sleep(time.Minute) // the parent kills this process
+		release()
 		os.Exit(1)
 	}
 	path := filepath.Join(t.TempDir(), "stack.db")

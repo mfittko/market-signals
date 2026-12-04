@@ -10,7 +10,7 @@ CREATE TABLE fence (
 INSERT INTO fence (id, next) VALUES (1, 1);
 
 CREATE TABLE agents (
-  id            TEXT PRIMARY KEY,
+  id            TEXT NOT NULL PRIMARY KEY,
   name          TEXT NOT NULL,
   instrument    TEXT NOT NULL,
   granularity   TEXT NOT NULL,
@@ -126,7 +126,7 @@ CREATE TABLE run_events (
 CREATE INDEX run_events_run_idx ON run_events (run_id, id);
 
 CREATE TABLE workers (
-  id           TEXT PRIMARY KEY,
+  id           TEXT NOT NULL PRIMARY KEY,
   runtimes     TEXT NOT NULL,
   capabilities TEXT NOT NULL DEFAULT '{}',
   last_seen    TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
@@ -134,7 +134,7 @@ CREATE TABLE workers (
 );
 
 CREATE TABLE instruments (
-  symbol     TEXT PRIMARY KEY,
+  symbol     TEXT NOT NULL PRIMARY KEY,
   name       TEXT NOT NULL,
   market     TEXT NOT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
@@ -203,7 +203,7 @@ CREATE TABLE strategies (
 );
 
 CREATE TABLE trades (
-  source_key    TEXT PRIMARY KEY,
+  source_key    TEXT NOT NULL PRIMARY KEY,
   position_id   INTEGER NOT NULL,
   instrument    TEXT NOT NULL,
   granularity   TEXT,
@@ -225,7 +225,7 @@ CREATE TABLE trades (
 CREATE INDEX trades_instrument_idx ON trades (instrument, close_time);
 
 CREATE TABLE bot_journal (
-  source_key  TEXT PRIMARY KEY,
+  source_key  TEXT NOT NULL PRIMARY KEY,
   at          TIMESTAMP NOT NULL
     CHECK (at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
   action      TEXT NOT NULL,
@@ -246,7 +246,7 @@ CREATE TABLE portfolio_account (
 );
 
 CREATE TABLE chat_threads (
-  source_key  TEXT PRIMARY KEY,
+  source_key  TEXT NOT NULL PRIMARY KEY,
   title       TEXT NOT NULL,
   instrument  TEXT,
   granularity TEXT,
@@ -255,7 +255,7 @@ CREATE TABLE chat_threads (
 );
 
 CREATE TABLE chat_messages (
-  source_key TEXT PRIMARY KEY,
+  source_key TEXT NOT NULL PRIMARY KEY,
   thread_key TEXT NOT NULL REFERENCES chat_threads(source_key) ON DELETE CASCADE,
   role       TEXT NOT NULL,
   content    TEXT NOT NULL,
@@ -266,7 +266,7 @@ CREATE TABLE chat_messages (
 CREATE INDEX chat_messages_thread_idx ON chat_messages (thread_key, created_at);
 
 CREATE TABLE standing_rules (
-  source_key TEXT PRIMARY KEY,
+  source_key TEXT NOT NULL PRIMARY KEY,
   content    TEXT NOT NULL,
   weight     INTEGER NOT NULL,
   source     TEXT NOT NULL,
@@ -289,7 +289,7 @@ CREATE TABLE prompt_versions (
 );
 
 CREATE TABLE rechecks (
-  source_key     TEXT PRIMARY KEY,
+  source_key     TEXT NOT NULL PRIMARY KEY,
   instrument     TEXT NOT NULL,
   granularity    TEXT NOT NULL,
   signal_time    TIMESTAMP NOT NULL
@@ -380,7 +380,7 @@ CREATE TABLE settings_revisions (
 );
 
 CREATE TABLE settings (
-  key      TEXT PRIMARY KEY,
+  key      TEXT NOT NULL PRIMARY KEY,
   value    TEXT NOT NULL,
   revision INTEGER NOT NULL REFERENCES settings_revisions (revision)
 );
@@ -449,7 +449,7 @@ CREATE TABLE ledger_journal (
 );
 
 CREATE TABLE ledger_requests (
-  idempotency_key TEXT PRIMARY KEY,
+  idempotency_key TEXT NOT NULL PRIMARY KEY,
   op              TEXT NOT NULL,
   target_id       INTEGER,
   position_id     INTEGER,
