@@ -349,8 +349,9 @@ https://github.com/mfittko/market-signals/issues/365.
 
 - `go run ./cmd/strategies-import --sqlite ../data/candles.db` mirrors the engine strategy versions. It inserts only
   versions Postgres does not hold, with the engine flags and row id (`engine_id`). It also fills a missing `engine_id`
-  and moves the `engine_id` of a recreated version with the same prompt. Every engine version holds the same per-name
-  locks as a console save.
+  and moves the `engine_id` of a recreated version with the same prompt. It reads `MS_DATABASE_URL` or `-db` and takes
+  the control-plane stack lock first, so it refuses with exit 1 while an api runs on that database; console saves
+  run serially through db.Write inside the api.
 - On each run the mirror copies `active` and `archived` for the versions it took from the engine: rows with the engine's
   `engine_id` and a `created_by` other than `console`. An active one clears `active` on every other version of that
   name, a console version included. For these rows the engine wins until the ownership switch, so a run can undo a

@@ -118,10 +118,11 @@ func (s *Server) grillContext(ctx context.Context, name, mode, draft, brief stri
 	}
 	var n, wins int
 	var total, best, worst float64
-	if err := s.st.Pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE realized>0), COALESCE(sum(realized),0), COALESCE(max(realized),0), COALESCE(min(realized),0)
+	if err := s.st.DB.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE realized>0), COALESCE(sum(realized),0), COALESCE(max(realized),0), COALESCE(min(realized),0)
 		FROM trades WHERE strategy_name=$1`, name).Scan(&n, &wins, &total, &best, &worst); err == nil && n > 0 {
 		fmt.Fprintf(&sb, "Paper-trade record: %d closed trades, %d wins, net %.2f, best %.2f, worst %.2f.\n", n, wins, total, best, worst)
-		if rows, err := s.st.Pool.Query(ctx, `SELECT instrument, side, close_reason, count(*), round(sum(realized)::numeric,2)
+		// the %.2f below rounds the net
+		if rows, err := s.st.DB.QueryContext(ctx, `SELECT instrument, side, close_reason, count(*), sum(realized)
 			FROM trades WHERE strategy_name=$1 GROUP BY 1,2,3 ORDER BY 4 DESC, 1, 2, 3 LIMIT 12`, name); err == nil {
 			defer rows.Close()
 			sb.WriteString("Breakdown (instrument, side, close reason, trades, net):\n")

@@ -2,13 +2,16 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 )
 
@@ -171,13 +174,19 @@ func (s *Server) triageNews(ctx context.Context, symbol, name string, raw json.R
 	return out
 }
 
-// loadTriage fills the memory cache from the table for the given headlines.
+// loadTriage fills the memory cache from the table for the given headlines. titles must not be empty.
 func (s *Server) loadTriage(ctx context.Context, symbol string, titles []string) {
 	if s.st == nil {
 		return
 	}
-	rows, err := s.st.Pool.Query(ctx, `SELECT title, title_en, relevant, coalesce(url,''), summary, summarized_at IS NOT NULL
-		FROM news_triage WHERE instrument=$1 AND title = ANY($2)`, symbol, titles)
+	args := []any{symbol}
+	marks := make([]string, len(titles))
+	for i, h := range titles {
+		args = append(args, h)
+		marks[i] = "$" + strconv.Itoa(i+2)
+	}
+	rows, err := s.st.DB.QueryContext(ctx, `SELECT title, title_en, relevant, coalesce(url,''), summary, summarized_at IS NOT NULL
+		FROM news_triage WHERE instrument=$1 AND title IN (`+strings.Join(marks, ",")+`)`, args...)
 	if err != nil {
 		s.log.Warn("news triage load", "err", err)
 		return
@@ -202,13 +211,17 @@ func (s *Server) saveTriage(symbol, title string, r triage) {
 	}
 	var at any
 	if r.Summarized {
-		at = time.Now().UTC()
+		at = db.TS(time.Now())
 	}
-	_, err := s.st.Pool.Exec(context.Background(), `INSERT INTO news_triage (instrument, title, title_en, relevant, url, summary, summarized_at)
-		VALUES ($1,$2,$3,$4,nullif($5,''),$6,$7)
-		ON CONFLICT (instrument, title) DO UPDATE SET title_en=EXCLUDED.title_en, relevant=EXCLUDED.relevant,
-		url=coalesce(EXCLUDED.url, news_triage.url), summary=EXCLUDED.summary, summarized_at=coalesce(EXCLUDED.summarized_at, news_triage.summarized_at)`,
-		symbol, title, r.En, r.Relevant, r.URL, r.Summary, at)
+	ctx := context.Background()
+	err := db.Write(ctx, s.st.DB, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO news_triage (instrument, title, title_en, relevant, url, summary, summarized_at)
+			VALUES ($1,$2,$3,$4,nullif($5,''),$6,$7)
+			ON CONFLICT (instrument, title) DO UPDATE SET title_en=EXCLUDED.title_en, relevant=EXCLUDED.relevant,
+			url=coalesce(EXCLUDED.url, news_triage.url), summary=EXCLUDED.summary, summarized_at=coalesce(EXCLUDED.summarized_at, news_triage.summarized_at)`,
+			symbol, title, r.En, r.Relevant, r.URL, r.Summary, at)
+		return err
+	})
 	if err != nil {
 		s.log.Warn("news triage save", "err", err)
 	}

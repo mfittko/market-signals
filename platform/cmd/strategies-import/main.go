@@ -35,6 +35,13 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The api holds the stack lock for its whole life, so the import never migrates or writes beside a running api.
+	lock, err := db.HoldStackLock(ctx, *dburl, "ms-strategies-import")
+	if err != nil {
+		log.Error("refusing to import", "err", err)
+		os.Exit(1)
+	}
+	defer lock.Close(context.Background())
 	pool, err := db.Connect(ctx, *dburl)
 	if err != nil {
 		log.Error("database", "err", err)

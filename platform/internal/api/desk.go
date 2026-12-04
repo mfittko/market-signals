@@ -42,11 +42,11 @@ type deskRow struct {
 }
 
 func (s *Server) agentsByInstrument(r *http.Request) (map[string][]deskAgent, error) {
-	rows, err := s.st.Pool.Query(r.Context(), `
+	rows, err := s.st.DB.QueryContext(r.Context(), `
 		SELECT a.instrument, a.id, a.name, a.granularity, a.runtime, COALESCE(a.strategy_name,''), a.enabled, a.legacy_bot,
 		       lr.id, lr.status, lr.created_at
 		FROM agents a
-		LEFT JOIN LATERAL (SELECT id, status, created_at FROM runs WHERE agent_id=a.id ORDER BY id DESC LIMIT 1) lr ON true
+		LEFT JOIN runs lr ON lr.id = (SELECT max(id) FROM runs WHERE agent_id=a.id)
 		WHERE a.runtime <> 'mock'
 		ORDER BY a.instrument, a.granularity, a.runtime, a.id`)
 	if err != nil {
@@ -65,6 +65,18 @@ func (s *Server) agentsByInstrument(r *http.Request) (map[string][]deskAgent, er
 	return out, rows.Err()
 }
 
+// addGranularity adds one candle granularity of d and keeps the newest bar time over all of them.
+// An instrument without candles has one row with a nil granularity.
+func addGranularity(d *deskRow, gran *string, last *time.Time) {
+	if gran == nil {
+		return
+	}
+	d.Granularity = append(d.Granularity, *gran)
+	if last != nil && (d.DataThrough == nil || last.After(*d.DataThrough)) {
+		d.DataThrough = last
+	}
+}
+
 // desk lists every instrument with its data, track record and agents.
 func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 	ag, err := s.agentsByInstrument(r)
@@ -74,29 +86,28 @@ func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 	}
 	// The candle table is large. A skip scan visits each (instrument, granularity) once
 	// and reads its newest row from the primary key index, instead of every candle.
-	rows, err := s.st.Pool.Query(r.Context(), `
+	// It returns one row per instrument and granularity, and Go groups them per instrument.
+	// Each scanned time is a plain column, so SQLite reads it as a time.
+	rows, err := s.st.DB.QueryContext(r.Context(), `
 		WITH RECURSIVE g(instrument, gran) AS (
 		  SELECT i.symbol, (SELECT min(granularity) FROM candles c WHERE c.instrument=i.symbol) FROM instruments i
 		  UNION ALL
 		  SELECT g.instrument, (SELECT min(granularity) FROM candles c WHERE c.instrument=g.instrument AND c.granularity > g.gran)
 		  FROM g WHERE g.gran IS NOT NULL
-		), cs AS (
-		  SELECT instrument, array_agg(gran ORDER BY gran) AS grans,
-		    max((SELECT max(time) FROM candles c WHERE c.instrument=g.instrument AND c.granularity=g.gran)) AS last
-		  FROM g WHERE gran IS NOT NULL GROUP BY instrument
 		)
-		SELECT i.symbol, i.name, i.market,
-		  COALESCE(cs.grans, '{}'),
-		  cs.last,
+		SELECT i.symbol, i.name, i.market, g.gran, c.time,
 		  (SELECT count(*) FROM signals s WHERE s.instrument=i.symbol),
 		  ls.signal, ls.time,
 		  (SELECT count(*) FROM trades t WHERE t.instrument=i.symbol),
 		  (SELECT count(*) FROM trades t WHERE t.instrument=i.symbol AND t.realized>0),
 		  COALESCE((SELECT sum(realized) FROM trades t WHERE t.instrument=i.symbol),0)
 		FROM instruments i
-		LEFT JOIN cs ON cs.instrument=i.symbol
-		LEFT JOIN LATERAL (SELECT signal, time FROM signals s WHERE s.instrument=i.symbol ORDER BY time DESC, granularity, kind LIMIT 1) ls ON true
-		ORDER BY (SELECT count(*) FROM agents a WHERE a.instrument=i.symbol AND a.enabled) DESC, i.market, i.symbol`)
+		LEFT JOIN g ON g.instrument=i.symbol AND g.gran IS NOT NULL
+		LEFT JOIN candles c ON c.instrument=g.instrument AND c.granularity=g.gran
+		  AND c.time = (SELECT max(time) FROM candles m WHERE m.instrument=g.instrument AND m.granularity=g.gran)
+		LEFT JOIN signals ls ON ls.instrument=i.symbol AND (ls.time, ls.granularity, ls.kind) =
+		  (SELECT time, granularity, kind FROM signals s WHERE s.instrument=i.symbol ORDER BY time DESC, granularity, kind LIMIT 1)
+		ORDER BY (SELECT count(*) FROM agents a WHERE a.instrument=i.symbol AND a.enabled) DESC, i.market, i.symbol, g.gran`)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -105,10 +116,19 @@ func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 	out := []deskRow{}
 	for rows.Next() {
 		var d deskRow
-		if err := rows.Scan(&d.Symbol, &d.Name, &d.Market, &d.Granularity, &d.DataThrough, &d.Signals, &d.LastSignal, &d.LastSignalAt, &d.Trades, &d.Wins, &d.Realized); err != nil {
+		var gran *string
+		var last *time.Time
+		if err := rows.Scan(&d.Symbol, &d.Name, &d.Market, &gran, &last, &d.Signals, &d.LastSignal, &d.LastSignalAt, &d.Trades, &d.Wins, &d.Realized); err != nil {
 			s.fail500(w, err)
 			return
 		}
+		// the rows of one instrument are adjacent, because the order ends with its symbol and then the granularity
+		if n := len(out); n > 0 && out[n-1].Symbol == d.Symbol {
+			addGranularity(&out[n-1], gran, last)
+			continue
+		}
+		d.Granularity = []string{}
+		addGranularity(&d, gran, last)
 		d.Slug = slug(d.Symbol)
 		d.Agents = ag[d.Symbol]
 		if d.Agents == nil {
@@ -137,13 +157,17 @@ type histCandle struct {
 func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var symbol, name, market string
-	err := s.st.Pool.QueryRow(ctx, `SELECT symbol, name, market FROM instruments WHERE replace(lower(symbol),'/','-')=$1`, strings.ToLower(r.PathValue("slug"))).Scan(&symbol, &name, &market)
+	err := s.st.DB.QueryRowContext(ctx, `SELECT symbol, name, market FROM instruments WHERE replace(lower(symbol),'/','-')=$1`, strings.ToLower(r.PathValue("slug"))).Scan(&symbol, &name, &market)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown instrument"})
 		return
 	}
 	grans := []string{}
-	grows, err := s.st.Pool.Query(ctx, `SELECT granularity, count(*), max(time) FROM candles WHERE instrument=$1 GROUP BY 1 ORDER BY 2 DESC, 1`, symbol)
+	// the newest bar time comes from the joined row, a plain column, so SQLite reads it as a time
+	grows, err := s.st.DB.QueryContext(ctx, `SELECT g.granularity, g.n, l.time FROM
+		(SELECT granularity, count(*) AS n, max(time) AS last FROM candles WHERE instrument=$1 GROUP BY granularity) g
+		JOIN candles l ON l.instrument=$1 AND l.granularity=g.granularity AND l.time=g.last
+		ORDER BY g.n DESC, g.granularity`, symbol)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -187,7 +211,7 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	}
 	candles := []histCandle{}
 	if chosen != "" {
-		crow, err := s.st.Pool.Query(ctx, `SELECT time, open, high, low, close, COALESCE(volume,0) FROM
+		crow, err := s.st.DB.QueryContext(ctx, `SELECT time, open, high, low, close, COALESCE(volume,0) FROM
 			(SELECT * FROM candles WHERE instrument=$1 AND granularity=$2 ORDER BY time DESC LIMIT 120) x ORDER BY time`, symbol, chosen)
 		if err != nil {
 			s.fail500(w, err)
@@ -219,7 +243,7 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 		Reason      *string   `json:"reason"`
 	}
 	sigs := []sig{}
-	srow, err := s.st.Pool.Query(ctx, `SELECT granularity, time, kind, signal, price, verdict, reason FROM signals WHERE instrument=$1 ORDER BY time DESC, granularity, kind LIMIT 40`, symbol)
+	srow, err := s.st.DB.QueryContext(ctx, `SELECT granularity, time, kind, signal, price, verdict, reason FROM signals WHERE instrument=$1 ORDER BY time DESC, granularity, kind LIMIT 40`, symbol)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -280,7 +304,7 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 		StrategyHash *string   `json:"strategyHash"`
 	}
 	trades := []trade{}
-	trow, err := s.st.Pool.Query(ctx, `SELECT position_id, granularity, side, entry_price, entry_time, close_price, close_time, realized, close_reason, strategy_hash FROM trades WHERE instrument=$1 ORDER BY close_time DESC, source_key LIMIT 40`, symbol)
+	trow, err := s.st.DB.QueryContext(ctx, `SELECT position_id, granularity, side, entry_price, entry_time, close_price, close_time, realized, close_reason, strategy_hash FROM trades WHERE instrument=$1 ORDER BY close_time DESC, source_key LIMIT 40`, symbol)
 	if err != nil {
 		s.fail500(w, err)
 		return

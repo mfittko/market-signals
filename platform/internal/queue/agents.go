@@ -28,8 +28,8 @@ func jsonList(v []string) any {
 
 func upsertAgentTx(ctx context.Context, tx *sql.Tx, a Agent, b []byte, tools any) error {
 	if a.StrategyName != "" {
-		// An agent may only point at a strategy that has a live version. Archiving still runs outside db.Write;
-		// only the operator assigns and archives, so the check and an archive do not interleave in practice.
+		// An agent may only point at a strategy that has a live version. Archiving runs in db.Write too, and the
+		// strategy import holds the stack lock, so the check and an archive never interleave.
 		var live bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND NOT archived)`, a.StrategyName).Scan(&live); err != nil {
 			return err
