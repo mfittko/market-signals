@@ -81,8 +81,9 @@ func addGranularity(d *deskRow, gran *string, last *time.Time) {
 // and reads its newest row from the primary key index, instead of every candle.
 // It returns one row per instrument and granularity, and Go groups them per instrument.
 // Each scanned time is a plain column, so SQLite reads it as a time.
-// lt takes each instrument's newest signal time once, so no step sorts the whole signal table; among signals at
-// that time the lowest granularity and kind win. MATERIALIZED keeps Postgres from inlining lt into a per-row subplan.
+// ins computes the per-instrument values once per instrument instead of once per granularity row. MATERIALIZED
+// keeps Postgres from inlining them back into the per-row subplans. ins holds each instrument's newest signal time,
+// so no step sorts the whole signal table; among signals at that time the lowest granularity and kind win.
 const deskQuery = `
 		WITH RECURSIVE g(instrument, gran) AS (
 		  SELECT i.symbol, (SELECT min(granularity) FROM candles c WHERE c.instrument=i.symbol) FROM instruments i
@@ -90,24 +91,26 @@ const deskQuery = `
 		  SELECT g.instrument, (SELECT min(granularity) FROM candles c WHERE c.instrument=g.instrument AND c.granularity > g.gran)
 		  FROM g WHERE g.gran IS NOT NULL
 		),
-		lt AS MATERIALIZED (
-		  SELECT i.symbol AS instrument, (SELECT max(time) FROM signals s WHERE s.instrument=i.symbol) AS time FROM instruments i
+		ins AS MATERIALIZED (
+		  SELECT i.symbol AS instrument,
+		    (SELECT max(time) FROM signals s WHERE s.instrument=i.symbol) AS last_signal,
+		    (SELECT count(*) FROM signals s WHERE s.instrument=i.symbol) AS signals,
+		    (SELECT count(*) FROM trades t WHERE t.instrument=i.symbol) AS trades,
+		    (SELECT count(*) FROM trades t WHERE t.instrument=i.symbol AND t.realized>0) AS wins,
+		    COALESCE((SELECT sum(realized) FROM trades t WHERE t.instrument=i.symbol),0) AS realized,
+		    (SELECT count(*) FROM agents a WHERE a.instrument=i.symbol AND a.enabled) AS agents
+		  FROM instruments i
 		)
-		SELECT i.symbol, i.name, i.market, g.gran, c.time,
-		  (SELECT count(*) FROM signals s WHERE s.instrument=i.symbol),
-		  ls.signal, ls.time,
-		  (SELECT count(*) FROM trades t WHERE t.instrument=i.symbol),
-		  (SELECT count(*) FROM trades t WHERE t.instrument=i.symbol AND t.realized>0),
-		  COALESCE((SELECT sum(realized) FROM trades t WHERE t.instrument=i.symbol),0)
+		SELECT i.symbol, i.name, i.market, g.gran, c.time, ins.signals, ls.signal, ls.time, ins.trades, ins.wins, ins.realized
 		FROM instruments i
+		JOIN ins ON ins.instrument=i.symbol
 		LEFT JOIN g ON g.instrument=i.symbol AND g.gran IS NOT NULL
 		LEFT JOIN candles c ON c.instrument=g.instrument AND c.granularity=g.gran
 		  AND c.time = (SELECT max(time) FROM candles m WHERE m.instrument=g.instrument AND m.granularity=g.gran)
-		LEFT JOIN lt ON lt.instrument=i.symbol
-		LEFT JOIN signals ls ON ls.instrument=i.symbol AND ls.time=lt.time
+		LEFT JOIN signals ls ON ls.instrument=i.symbol AND ls.time=ins.last_signal
 		  AND NOT EXISTS (SELECT 1 FROM signals e WHERE e.instrument=ls.instrument AND e.time=ls.time
 		    AND (e.granularity, e.kind) < (ls.granularity, ls.kind))
-		ORDER BY (SELECT count(*) FROM agents a WHERE a.instrument=i.symbol AND a.enabled) DESC, i.market, i.symbol, g.gran`
+		ORDER BY ins.agents DESC, i.market, i.symbol, g.gran`
 
 // desk lists every instrument with its data, track record and agents.
 func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
