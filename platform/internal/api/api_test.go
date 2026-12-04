@@ -493,7 +493,7 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 	for _, q := range []string{
 		`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities'), ('XAU/USD','Gold','commodities'), ('XAG/USD','Silver','commodities')`,
 		`INSERT INTO candles VALUES ('WTICO/USD','M5','2026-01-01T10:00:00.000000Z',1,2,1,1.5,10), ('WTICO/USD','M5','2026-01-01T10:05:00.000000Z',1.5,2,1,1.6,NULL),
-		 ('XAU/USD','H1','2026-01-01T09:00:00.000000Z',1,2,1,1.5,10), ('XAU/USD','M5','2026-01-01T10:10:00.000000Z',1,2,1,1.5,10), ('XAU/USD','M5','2026-01-01T10:15:00.000000Z',1,2,1,1.5,10)`,
+		 ('XAU/USD','H1','2026-01-01T11:00:00.000000Z',1,2,1,1.5,10), ('XAU/USD','M5','2026-01-01T10:10:00.000000Z',1,2,1,1.5,10), ('XAU/USD','M5','2026-01-01T10:15:00.000000Z',1,2,1,1.5,10)`,
 		`INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('WTICO/USD','M5','2026-01-01T10:00:00.000000Z','supertrend-flip','sell'),
 		 ('XAU/USD','M5','2026-01-01T09:00:00.000000Z','supertrend-flip','sell'), ('XAU/USD','M5','2026-01-01T10:15:00.000000Z','supertrend-flip','sell'),
 		 ('XAU/USD','H1','2026-01-01T10:15:00.000000Z','supertrend-flip','buy')`,
@@ -552,10 +552,11 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 		t.Fatalf("silver has no history: %v", silver)
 	}
 	// gold has no engine data, so its freshness comes from the store: every granularity, the newest bar over all of
-	// them and the newest signal, where the granularity breaks a tie in time
+	// them and the newest signal, where the granularity breaks a tie in time. The newest bar is on H1, which sorts
+	// before M5, so the bar time of a later granularity must not replace a newer one.
 	gold := rows[2].(map[string]any)
 	grans, _ := gold["granularities"].([]any)
-	if gold["live"] == true || len(grans) != 2 || grans[0] != "H1" || grans[1] != "M5" || !sameTime(gold["dataThrough"], "2026-01-01T10:15:00Z") ||
+	if gold["live"] == true || len(grans) != 2 || grans[0] != "H1" || grans[1] != "M5" || !sameTime(gold["dataThrough"], "2026-01-01T11:00:00Z") ||
 		gold["signals"].(float64) != 3 || gold["lastSignal"] != "buy" || !sameTime(gold["lastSignalAt"], "2026-01-01T10:15:00Z") {
 		t.Fatalf("gold freshness must come from the store: %v", gold)
 	}
@@ -571,7 +572,7 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 	}
 	m5, h1 := gs[0].(map[string]any), gs[1].(map[string]any)
 	if m5["granularity"] != "M5" || m5["candles"] != float64(2) || !sameTime(m5["last"], "2026-01-01T10:15:00Z") ||
-		h1["granularity"] != "H1" || h1["candles"] != float64(1) || !sameTime(h1["last"], "2026-01-01T09:00:00Z") {
+		h1["granularity"] != "H1" || h1["candles"] != float64(1) || !sameTime(h1["last"], "2026-01-01T11:00:00Z") {
 		t.Fatalf("gold granularities: %v", gs)
 	}
 	// an alert link can name a granularity that was never imported; the response names the fallback so the page can follow it
