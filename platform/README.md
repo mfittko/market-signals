@@ -183,8 +183,9 @@ node --test test/control-plane.test.mjs                                         
 No database password is committed. The first development command creates the shared development password once
 (see above), and `scripts/dev.sh up` writes it into `platform/.dev/dev/env` (mode 600, gitignored) and sets the role `ms_dev` to it. The live `platform/.dev/env` holds `MS_DB_PASSWORD` for the role `ms`,
 which `dev.sh db` sets and Docker Compose reads. Each file holds `MS_DATABASE_URL`, which `cmd/api` and `cmd/import`
-require, and `MS_TEST_DATABASE_URL` for the Go tests. Tests skip without it, or fail when `MS_REQUIRE_DB=1` or `CI`
-is set. To run `docker compose` by hand, export the live file first with `set -a && . .dev/env`.
+require, and `MS_TEST_DATABASE_URL` for the Go tests that use Postgres. The alert, marketdata and ledger tests
+and `monitor/feed_test.go` run on SQLite and need no database; only their Postgres smoke tests need it. A Postgres
+test skips without it, or fails when `MS_REQUIRE_DB=1` or `CI` is set. To run `docker compose` by hand, export the live file first with `set -a && . .dev/env`.
 
 ## Deliberate simplifications
 
@@ -403,8 +404,9 @@ later slice of https://github.com/mfittko/market-signals/issues/343 switches the
 
 `go run ./cmd/ledger-import --book <node book SQLite file>` copies the Node paper book (account and open positions)
 into the ledger and prints a JSON reconciliation report: Node and Go cash, equity and open positions, and one line
-per difference. It reads a private copy of the file and writes nothing to it. Without `--commit` it is a dry run that
-rolls back; the report shows the would-be result. It exits 3 when the report lists a difference. With `--commit` the
+per difference. It takes the control-plane stack lock first, so it refuses with exit 1 while an api runs on that
+database, also for a dry run. It reads a private copy of the file and writes nothing to it. Without `--commit` it
+is a dry run that rolls back; the report shows the would-be result. It exits 3 when the report lists a difference. With `--commit` the
 import writes even when the report lists a difference, and the report's `committed` field shows the write. A new
 account takes the Node cash. Into an existing account, each newly booked position's margin is taken from Go cash, as
 Open does, and a position whose margin exceeds that cash is refused; a remaining cash difference shows in the report.

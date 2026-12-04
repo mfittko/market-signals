@@ -12,8 +12,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5/stdlib"
-
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -80,8 +78,7 @@ func TestPushoverSendErrorsCarryNoSecrets(t *testing.T) {
 }
 
 func TestPushoverSecretsStayOutOfErrorsLogsAndStoredError(t *testing.T) {
-	pool := testutil.Pool(t)
-	sdb := stdlib.OpenDBFromPool(pool)
+	sdb := testutil.DB(t)
 	ctx := context.Background()
 	const token, user = "tok-SECRET-1", "usr-SECRET-2"
 	if _, _, err := settings.Write(ctx, sdb, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": "1", "PUSHOVER_TOKEN": token, "PUSHOVER_USER": user}, nil); err != nil {
@@ -93,14 +90,14 @@ func TestPushoverSecretsStayOutOfErrorsLogsAndStoredError(t *testing.T) {
 
 	clk := newClock()
 	ev := testEvent(clk.now())
-	enqueue(t, pool, ev)
+	enqueue(t, sdb, ev)
 	var logs bytes.Buffer
-	d := &Dispatcher{Pool: pool, Adapters: []Adapter{p}, Log: slog.New(slog.NewTextHandler(&logs, nil)), Now: clk.now}
+	d := &Dispatcher{DB: sdb, Adapters: []Adapter{p}, Log: slog.New(slog.NewTextHandler(&logs, nil)), Now: clk.now}
 	if err := d.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
 	sendErr := p.Send(ctx, ev)
-	r := row(t, pool, ev.ID(), PushoverName)
+	r := row(t, sdb, ev.ID(), PushoverName)
 	for _, s := range []string{token, user} {
 		if sendErr == nil || strings.Contains(sendErr.Error(), s) || strings.Contains(logs.String(), s) || strings.Contains(r.lastError, s) {
 			t.Fatalf("secret %q leaked or no error: send %v, log %q, stored %q", s, sendErr, logs.String(), r.lastError)

@@ -3,6 +3,7 @@ package marketdata
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 // now is the fake clock of the keeper tests; bar(n) is n M5 bars after it.
@@ -581,9 +583,10 @@ func TestRunStopsDuringTheInterRequestPause(t *testing.T) {
 	}
 }
 
-func TestPGStoreReadsStoredBars(t *testing.T) {
-	pool := testPool(t)
-	s := PGStore{Pool: pool, DB: queue.New(pool).DB}
+func TestPGStoreReadsStoredBars(t *testing.T) { onBoth(t, pgStoreReadsStoredBars) }
+
+func pgStoreReadsStoredBars(t *testing.T, pool *sql.DB) {
+	s := PGStore{DB: pool}
 	ctx := context.Background()
 	if _, ok, err := s.Newest(ctx, testInstrument, testGranularity); err != nil || ok {
 		t.Fatalf("empty combo: ok %v, err %v", ok, err)
@@ -604,8 +607,9 @@ func TestPGStoreReadsStoredBars(t *testing.T) {
 	}
 }
 
-func TestRecentReturnsTheNewestBarsOldestFirst(t *testing.T) {
-	pool := testPool(t)
+func TestRecentReturnsTheNewestBarsOldestFirst(t *testing.T) { onBoth(t, recentReturnsTheNewestBars) }
+
+func recentReturnsTheNewestBars(t *testing.T, pool *sql.DB) {
 	at := func(m int) time.Time { return time.Date(2026, 9, 30, 10, m, 0, 0, time.UTC) }
 	var cs []Candle
 	for m := 0; m < 25; m += 5 {
@@ -626,9 +630,9 @@ func TestRecentReturnsTheNewestBarsOldestFirst(t *testing.T) {
 }
 
 func TestPGStorePairsCoverOpenPositions(t *testing.T) {
-	pool := testPool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
-	st := queue.New(pool)
+	st := queue.NewDB(pool)
 	if err := st.UpsertAgent(ctx, queue.Agent{ID: "k1", Name: "k1", Instrument: testInstrument, Granularity: "M5", Runtime: "mock",
 		AllowedTools: []string{"get_snapshot"}, Enabled: true}); err != nil {
 		t.Fatal(err)
@@ -646,7 +650,7 @@ func TestPGStorePairsCoverOpenPositions(t *testing.T) {
 	}
 	want := []string{testInstrument + "|M1", testInstrument + "|M5"}
 	has := func(p string) bool {
-		got, err := PGStore{Pool: pool}.Pairs(ctx)
+		got, err := PGStore{DB: pool}.Pairs(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -657,7 +661,7 @@ func TestPGStorePairsCoverOpenPositions(t *testing.T) {
 			t.Errorf("an open position adds %s", p)
 		}
 	}
-	if _, err := pool.Exec(ctx, `UPDATE shadow_positions SET status = 'closed' WHERE agent_id = 'k1'`); err != nil {
+	if _, err := pool.ExecContext(ctx, `UPDATE shadow_positions SET status = 'closed' WHERE agent_id = 'k1'`); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range want {

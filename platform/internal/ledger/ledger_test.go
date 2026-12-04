@@ -2,15 +2,16 @@ package ledger
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -21,16 +22,27 @@ var (
 
 func f(v float64) *float64 { return &v }
 
-func setup(t *testing.T, balance float64) *pgxpool.Pool {
+func setup(t *testing.T, balance float64) *sql.DB {
 	t.Helper()
-	pool := testutil.Pool(t)
+	return seed(t, testutil.DB(t), balance)
+}
+
+func seed(t *testing.T, pool *sql.DB, balance float64) *sql.DB {
+	t.Helper()
 	if err := Seed(ctx, pool, balance, t0); err != nil {
 		t.Fatal(err)
 	}
 	return pool
 }
 
-func mustOpen(t *testing.T, pool *pgxpool.Pool, key string, in OpenInput) int64 {
+// onBoth runs test on a ledger seeded with 10000, on SQLite and on Postgres, because production stays on Postgres
+// until the switch. testutil.Pool empties the ledger tables first.
+func onBoth(t *testing.T, test func(*testing.T, *sql.DB)) {
+	t.Run("sqlite", func(t *testing.T) { test(t, setup(t, 10000)) })
+	t.Run("postgres", func(t *testing.T) { test(t, seed(t, queue.New(testutil.Pool(t)).DB, 10000)) })
+}
+
+func mustOpen(t *testing.T, pool *sql.DB, key string, in OpenInput) int64 {
 	t.Helper()
 	if in.Instrument == "" {
 		in.Instrument = "WTI"
@@ -45,33 +57,59 @@ func mustOpen(t *testing.T, pool *pgxpool.Pool, key string, in OpenInput) int64 
 	return id
 }
 
-// dump renders every ledger table as JSON text, so two dumps compare the whole ledger.
-func dump(t *testing.T, pool *pgxpool.Pool) string {
+// dump renders every row of every ledger table as text, sorted per table, so two dumps compare the whole ledger.
+func dump(t *testing.T, pool *sql.DB) string {
 	t.Helper()
 	var out string
 	for _, tbl := range []string{"ledger_account", "ledger_positions", "ledger_trades", "ledger_journal", "ledger_requests"} {
-		var s string
-		if err := pool.QueryRow(ctx, `SELECT COALESCE(json_agg(t ORDER BY t::text), '[]')::text FROM `+tbl+` t`).Scan(&s); err != nil {
+		rows, err := pool.QueryContext(ctx, `SELECT * FROM `+tbl)
+		if err != nil {
 			t.Fatal(err)
 		}
-		out += tbl + s + "\n"
+		cols, err := rows.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			for i, v := range vals {
+				if b, ok := v.([]byte); ok {
+					vals[i] = string(b)
+				}
+			}
+			lines = append(lines, fmt.Sprintf("%v", vals))
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		rows.Close()
+		sort.Strings(lines)
+		out += tbl + "\n" + strings.Join(lines, "\n") + "\n"
 	}
 	return out
 }
 
-func count(t *testing.T, pool *pgxpool.Pool, sql string) int {
+func count(t *testing.T, pool *sql.DB, q string) int {
 	t.Helper()
 	var n int
-	if err := pool.QueryRow(ctx, sql).Scan(&n); err != nil {
+	if err := pool.QueryRowContext(ctx, q).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
 }
 
-func cash(t *testing.T, pool *pgxpool.Pool) float64 {
+func cash(t *testing.T, pool *sql.DB) float64 {
 	t.Helper()
 	var c float64
-	if err := pool.QueryRow(ctx, `SELECT cash FROM ledger_account`).Scan(&c); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT cash FROM ledger_account`).Scan(&c); err != nil {
 		t.Fatal(err)
 	}
 	return c
@@ -89,7 +127,7 @@ func TestInjectedErrorLeavesLedgerUnchanged(t *testing.T) {
 	beforeCommit = func(string) error { return injected }
 	t.Cleanup(func() { beforeCommit = nil })
 
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	before := dump(t, pool)
 	if err := Seed(ctx, pool, 10000, t0); !errors.Is(err, injected) || dump(t, pool) != before {
 		t.Fatalf("seed: err %v, or the ledger changed", err)
@@ -140,8 +178,9 @@ func TestInjectedErrorLeavesLedgerUnchanged(t *testing.T) {
 	}
 }
 
-func TestSameKeyBooksOnce(t *testing.T) {
-	pool := setup(t, 10000)
+func TestSameKeyBooksOnce(t *testing.T) { onBoth(t, sameKeyBooksOnce) }
+
+func sameKeyBooksOnce(t *testing.T, pool *sql.DB) {
 	in := OpenInput{Instrument: "WTI", Side: "long", Notional: 1000, Price: 100, Leverage: 10, Stop: 95}
 	a, b := mustOpen(t, pool, "open-a", in), mustOpen(t, pool, "open-a", in)
 	if a != b || count(t, pool, `SELECT count(*) FROM ledger_positions`) != 1 {
@@ -170,17 +209,16 @@ func TestSameKeyBooksOnce(t *testing.T) {
 	}
 }
 
-func TestSecondCloseRefusedByUniqueKey(t *testing.T) {
-	pool := setup(t, 10000)
+func TestSecondCloseRefusedByUniqueKey(t *testing.T) { onBoth(t, secondCloseRefused) }
+
+func secondCloseRefused(t *testing.T, pool *sql.DB) {
 	id := mustOpen(t, pool, "o", OpenInput{Notional: 1000, Price: 100, Leverage: 10, Stop: 95})
 	if err := Close(ctx, pool, "c1", id, 101, "manual", t0); err != nil {
 		t.Fatal(err)
 	}
 	c := cash(t, pool)
-	err := Close(ctx, pool, "c2", id, 102, "manual", t0)
-	var pe *pgconn.PgError
-	if !errors.Is(err, ErrClosed) || !errors.As(err, &pe) || pe.Code != "23505" {
-		t.Fatalf("second close: %v, want the unique violation", err)
+	if err := Close(ctx, pool, "c2", id, 102, "manual", t0); !errors.Is(err, ErrClosed) {
+		t.Fatalf("second close: %v, want ErrClosed", err)
 	}
 	if n := count(t, pool, `SELECT count(*) FROM ledger_trades`); n != 1 {
 		t.Fatalf("trades = %d, want 1", n)
@@ -263,7 +301,7 @@ func TestTrimmedInstrumentIsMarked(t *testing.T) {
 	}
 	var instrument string
 	var mark float64
-	if err := pool.QueryRow(ctx, `SELECT instrument, last_mark FROM ledger_positions WHERE id = $1`, id).Scan(&instrument, &mark); err != nil || instrument != "WTI" || mark != 102 {
+	if err := pool.QueryRowContext(ctx, `SELECT instrument, last_mark FROM ledger_positions WHERE id = $1`, id).Scan(&instrument, &mark); err != nil || instrument != "WTI" || mark != 102 {
 		t.Fatalf("instrument %q mark %v err %v", instrument, mark, err)
 	}
 }
@@ -384,7 +422,7 @@ func TestMoney(t *testing.T) {
 	start := cash(t, pool)
 	id = mustOpen(t, pool, "o2", OpenInput{Side: "short", Notional: 1000, Price: 100, Spread: 0.1, Leverage: 10, Stop: 105})
 	var entry float64
-	if err := pool.QueryRow(ctx, `SELECT entry_price FROM ledger_positions WHERE id = $1`, id).Scan(&entry); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT entry_price FROM ledger_positions WHERE id = $1`, id).Scan(&entry); err != nil {
 		t.Fatal(err)
 	}
 	near(t, "short entry_price", entry, 99.9)
@@ -394,13 +432,13 @@ func TestMoney(t *testing.T) {
 	}
 	var units, margin, notional float64
 	var parent int64
-	if err := pool.QueryRow(ctx, `SELECT units, margin, notional FROM ledger_positions WHERE id = $1`, id).Scan(&units, &margin, &notional); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT units, margin, notional FROM ledger_positions WHERE id = $1`, id).Scan(&units, &margin, &notional); err != nil {
 		t.Fatal(err)
 	}
 	near(t, "units", units, 6)
 	near(t, "margin", margin, 60)
 	near(t, "notional", notional, 600)
-	if err := pool.QueryRow(ctx, `SELECT p.parent_id FROM ledger_trades t JOIN ledger_positions p ON p.id = t.position_id WHERE t.position_id = $1`, child).Scan(&parent); err != nil || parent != id {
+	if err := pool.QueryRowContext(ctx, `SELECT p.parent_id FROM ledger_trades t JOIN ledger_positions p ON p.id = t.position_id WHERE t.position_id = $1`, child).Scan(&parent); err != nil || parent != id {
 		t.Fatalf("child trade: parent %d err %v", parent, err)
 	}
 	near(t, "cash after partial", cash(t, pool), start-100+40+(99.9-95)*4)
@@ -418,7 +456,7 @@ func TestMoney(t *testing.T) {
 	}
 	var price float64
 	var reason string
-	if err := pool.QueryRow(ctx, `SELECT close_price, close_reason FROM ledger_trades WHERE position_id = $1`, id).Scan(&price, &reason); err != nil || price != 95 || reason != "stop" {
+	if err := pool.QueryRowContext(ctx, `SELECT close_price, close_reason FROM ledger_trades WHERE position_id = $1`, id).Scan(&price, &reason); err != nil || price != 95 || reason != "stop" {
 		t.Fatalf("fill trade: %v %q %v", price, reason, err)
 	}
 }
@@ -458,7 +496,7 @@ func TestHaltClosesAtLastMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	var price float64
-	if err := pool.QueryRow(ctx, `SELECT close_price FROM ledger_trades WHERE position_id = $1 AND close_reason = 'halt'`, id).Scan(&price); err != nil || price != 102 {
+	if err := pool.QueryRowContext(ctx, `SELECT close_price FROM ledger_trades WHERE position_id = $1 AND close_reason = 'halt'`, id).Scan(&price); err != nil || price != 102 {
 		t.Fatalf("halt close: %v %v", price, err)
 	}
 	near(t, "cash", cash(t, pool), 10000+20)

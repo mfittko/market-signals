@@ -1,22 +1,23 @@
-// Package ledger is the Go paper ledger in Postgres. Every keyed operation (all but Seed)
-// runs in one transaction under a row lock on the account and records its idempotency key
+// Package ledger is the Go paper ledger in the control-plane database. Every keyed operation
+// (all but Seed) runs in one serial write transaction (db.Write) and records its idempotency key
 // with its target position, so a failed operation writes nothing and a repeated key books
-// nothing twice. Seed takes no key: it is idempotent through ON CONFLICT DO NOTHING on the
-// single account row. The money rules follow the Node ledger in scripts/portfolio.mjs.
+// nothing twice. The account read takes no row lock: cmd/ledger-import is the only ledger
+// writer and holds the stack lock, so no api writes beside it. Seed takes no key: it is
+// idempotent through ON CONFLICT DO NOTHING on the single account row. The money rules follow
+// the Node ledger in scripts/portfolio.mjs.
 package ledger
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/fill"
 )
@@ -87,20 +88,22 @@ func invalid(msg string) error { return fmt.Errorf("%w: %s", ErrInvalid, msg) }
 var errNoTime = invalid("operation time required")
 
 // Seed creates the account with startingBalance when it does not exist yet.
-func Seed(ctx context.Context, pool *pgxpool.Pool, startingBalance float64, at time.Time) error {
+func Seed(ctx context.Context, d *sql.DB, startingBalance float64, at time.Time) error {
 	if !positive(startingBalance) {
 		return invalid("starting balance must be > 0")
 	}
 	if at.IsZero() {
 		return errNoTime
 	}
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `INSERT INTO ledger_account (id, starting_balance, cash, created_at) VALUES (1, $1, $1, $2)
-			ON CONFLICT DO NOTHING`, startingBalance, at)
+	return db.Write(ctx, d, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `INSERT INTO ledger_account (id, starting_balance, cash, created_at) VALUES (1, $1, $1, $2)
+			ON CONFLICT DO NOTHING`, startingBalance, db.TS(at))
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 1 {
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 1 {
 			if err := journal(ctx, tx, at, "init", nil, "", "", map[string]any{"startingBalance": startingBalance}); err != nil {
 				return err
 			}
@@ -112,25 +115,25 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, startingBalance float64, at t
 // run applies body once per idempotency key. A known key replays the stored position id and writes nothing.
 // The key is bound to op and target (the requested position, nil for account-wide ops); a replay for another
 // op or target is refused.
-func run(ctx context.Context, pool *pgxpool.Pool, op, key string, target *int64, body func(tx pgx.Tx, halted bool) (*int64, error)) (*int64, error) {
+func run(ctx context.Context, d *sql.DB, op, key string, target *int64, body func(tx *sql.Tx, halted bool) (*int64, error)) (*int64, error) {
 	if strings.TrimSpace(key) == "" {
 		return nil, ErrNoKey
 	}
 	var out *int64
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err := db.Write(ctx, d, func(tx *sql.Tx) error {
 		var halted bool
-		err := tx.QueryRow(ctx, `SELECT halted FROM ledger_account WHERE id = 1 FOR UPDATE`).Scan(&halted)
-		if errors.Is(err, pgx.ErrNoRows) {
+		err := tx.QueryRowContext(ctx, `SELECT halted FROM ledger_account WHERE id = 1`).Scan(&halted)
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNoAccount
 		} else if err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO ledger_requests (idempotency_key, op, target_id) VALUES ($1, $2, $3)
+		err = tx.QueryRowContext(ctx, `INSERT INTO ledger_requests (idempotency_key, op, target_id) VALUES ($1, $2, $3)
 			ON CONFLICT DO NOTHING RETURNING true`, key, op, target).Scan(new(bool))
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			var stored string
 			var storedTarget *int64
-			if err := tx.QueryRow(ctx, `SELECT op, target_id, position_id FROM ledger_requests WHERE idempotency_key = $1`, key).Scan(&stored, &storedTarget, &out); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT op, target_id, position_id FROM ledger_requests WHERE idempotency_key = $1`, key).Scan(&stored, &storedTarget, &out); err != nil {
 				return err
 			}
 			if stored != op {
@@ -146,7 +149,7 @@ func run(ctx context.Context, pool *pgxpool.Pool, op, key string, target *int64,
 		if out, err = body(tx, halted); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE ledger_requests SET position_id = $2 WHERE idempotency_key = $1`, key, out); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE ledger_requests SET position_id = $2 WHERE idempotency_key = $1`, key, out); err != nil {
 			return err
 		}
 		return commitHook(op)
@@ -158,7 +161,7 @@ func run(ctx context.Context, pool *pgxpool.Pool, op, key string, target *int64,
 }
 
 // Open books a position and returns its id. A replayed key returns the same id.
-func Open(ctx context.Context, pool *pgxpool.Pool, key string, in OpenInput, at time.Time) (int64, error) {
+func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time) (int64, error) {
 	switch {
 	case strings.TrimSpace(in.Instrument) == "":
 		return 0, invalid("instrument required")
@@ -185,24 +188,26 @@ func Open(ctx context.Context, pool *pgxpool.Pool, key string, in OpenInput, at 
 		return 0, errNoTime
 	}
 	instrument := strings.TrimSpace(in.Instrument)
-	id, err := run(ctx, pool, "open", key, nil, func(tx pgx.Tx, halted bool) (*int64, error) {
+	id, err := run(ctx, d, "open", key, nil, func(tx *sql.Tx, halted bool) (*int64, error) {
 		if halted {
 			return nil, ErrHalted
 		}
 		margin := in.Notional / in.Leverage
-		tag, err := tx.Exec(ctx, `UPDATE ledger_account SET cash = cash - $1 WHERE id = 1 AND cash >= $1`, margin+in.Commission)
+		res, err := tx.ExecContext(ctx, `UPDATE ledger_account SET cash = cash - $1 WHERE id = 1 AND cash >= $1`, margin+in.Commission)
 		if err != nil {
 			return nil, err
 		}
-		if tag.RowsAffected() == 0 {
+		if n, err := res.RowsAffected(); err != nil {
+			return nil, err
+		} else if n == 0 {
 			return nil, invalid("insufficient cash for margin + commission")
 		}
 		entry := EntryPrice(in.Side, in.Price, in.Spread)
 		var id int64
-		if err := tx.QueryRow(ctx, `INSERT INTO ledger_positions (instrument, side, notional, units, entry_price, entry_time,
+		if err := tx.QueryRowContext(ctx, `INSERT INTO ledger_positions (instrument, side, notional, units, entry_price, entry_time,
 			leverage, margin, stop, target, last_mark, last_mark_at, granularity)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $6, $12) RETURNING id`,
-			instrument, in.Side, in.Notional, in.Notional/in.Price, entry, at, in.Leverage, margin, in.Stop, in.Target,
+			instrument, in.Side, in.Notional, in.Notional/in.Price, entry, db.TS(at), in.Leverage, margin, in.Stop, in.Target,
 			in.Price, in.Granularity).Scan(&id); err != nil {
 			return nil, err
 		}
@@ -216,14 +221,14 @@ func Open(ctx context.Context, pool *pgxpool.Pool, key string, in OpenInput, at 
 }
 
 // Close closes a position at price. A second close of the same position fails with ErrClosed.
-func Close(ctx context.Context, pool *pgxpool.Pool, key string, positionID int64, price float64, reason string, at time.Time) error {
+func Close(ctx context.Context, d *sql.DB, key string, positionID int64, price float64, reason string, at time.Time) error {
 	if !positive(price) || strings.TrimSpace(reason) == "" {
 		return invalid("close needs a price > 0 and a reason")
 	}
 	if at.IsZero() {
 		return errNoTime
 	}
-	_, err := run(ctx, pool, "close", key, &positionID, func(tx pgx.Tx, _ bool) (*int64, error) {
+	_, err := run(ctx, d, "close", key, &positionID, func(tx *sql.Tx, _ bool) (*int64, error) {
 		p, err := load(ctx, tx, positionID)
 		if err != nil {
 			return nil, err
@@ -235,14 +240,14 @@ func Close(ctx context.Context, pool *pgxpool.Pool, key string, positionID int64
 
 // ClosePartial closes units of a position. The closed part becomes a child position
 // (parent_id set) with proportional notional and margin, so each trade maps to one position.
-func ClosePartial(ctx context.Context, pool *pgxpool.Pool, key string, positionID int64, units, price float64, reason string, at time.Time) (int64, error) {
+func ClosePartial(ctx context.Context, d *sql.DB, key string, positionID int64, units, price float64, reason string, at time.Time) (int64, error) {
 	if !positive(price) || strings.TrimSpace(reason) == "" {
 		return 0, invalid("close needs a price > 0 and a reason")
 	}
 	if at.IsZero() {
 		return 0, errNoTime
 	}
-	id, err := run(ctx, pool, "close_partial", key, &positionID, func(tx pgx.Tx, _ bool) (*int64, error) {
+	id, err := run(ctx, d, "close_partial", key, &positionID, func(tx *sql.Tx, _ bool) (*int64, error) {
 		p, err := load(ctx, tx, positionID)
 		if err != nil {
 			return nil, err
@@ -256,13 +261,14 @@ func ClosePartial(ctx context.Context, pool *pgxpool.Pool, key string, positionI
 		frac := units / p.units
 		child := p
 		child.notional, child.units, child.margin = p.notional*frac, units, p.margin*frac
-		if err := tx.QueryRow(ctx, `INSERT INTO ledger_positions (instrument, side, notional, units, entry_price, entry_time,
+		if err := tx.QueryRowContext(ctx, `INSERT INTO ledger_positions (instrument, side, notional, units, entry_price, entry_time,
 			leverage, margin, stop, target, last_mark, last_mark_at, granularity, parent_id)
-			SELECT instrument, side, $2::float8, $3::float8, entry_price, entry_time, leverage, $4::float8, stop, target, last_mark, last_mark_at, granularity, id
+			SELECT instrument, side, CAST($2 AS DOUBLE PRECISION), CAST($3 AS DOUBLE PRECISION), entry_price, entry_time, leverage,
+			CAST($4 AS DOUBLE PRECISION), stop, target, last_mark, last_mark_at, granularity, id
 			FROM ledger_positions WHERE id = $1 RETURNING id`, p.id, child.notional, child.units, child.margin).Scan(&child.id); err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE ledger_positions SET units = units - $2, notional = notional - $3, margin = margin - $4 WHERE id = $1`,
+		if _, err := tx.ExecContext(ctx, `UPDATE ledger_positions SET units = units - $2, notional = notional - $3, margin = margin - $4 WHERE id = $1`,
 			p.id, child.units, child.notional, child.margin); err != nil {
 			return nil, err
 		}
@@ -275,11 +281,11 @@ func ClosePartial(ctx context.Context, pool *pgxpool.Pool, key string, positionI
 }
 
 // Fill closes the position when the bar reaches its stop or target, at the price fill.Check returns.
-func Fill(ctx context.Context, pool *pgxpool.Pool, key string, positionID int64, bar Bar) (bool, error) {
+func Fill(ctx context.Context, d *sql.DB, key string, positionID int64, bar Bar) (bool, error) {
 	if err := checkBar(bar); err != nil {
 		return false, err
 	}
-	id, err := run(ctx, pool, "fill", key, &positionID, func(tx pgx.Tx, _ bool) (*int64, error) {
+	id, err := run(ctx, d, "fill", key, &positionID, func(tx *sql.Tx, _ bool) (*int64, error) {
 		p, err := load(ctx, tx, positionID)
 		if err != nil {
 			return nil, err
@@ -318,11 +324,11 @@ func checkBar(bar Bar) error {
 // judged twice. A judged candle that fails the bar checks refuses the replay and writes nothing; bars after
 // the fill bar are not judged. A repeated key returns its stored result, so the key must name both the
 // position and through.
-func Replay(ctx context.Context, pool *pgxpool.Pool, key string, positionID int64, through time.Time) (bool, error) {
+func Replay(ctx context.Context, d *sql.DB, key string, positionID int64, through time.Time) (bool, error) {
 	if through.IsZero() {
 		return false, errNoTime
 	}
-	id, err := run(ctx, pool, "replay", key, &positionID, func(tx pgx.Tx, _ bool) (*int64, error) {
+	id, err := run(ctx, d, "replay", key, &positionID, func(tx *sql.Tx, _ bool) (*int64, error) {
 		p, err := load(ctx, tx, positionID)
 		if err != nil {
 			return nil, err
@@ -338,15 +344,7 @@ func Replay(ctx context.Context, pool *pgxpool.Pool, key string, positionID int6
 			return nil, invalid(err.Error())
 		}
 		// A bar starting after entry_time - length still runs at the entry time, so it contains the entry.
-		rows, err := tx.Query(ctx, `SELECT c.time, c.open, c.high, c.low FROM candles c JOIN ledger_positions p
-			ON c.instrument = p.instrument AND c.granularity = p.granularity
-			WHERE p.id = $1 AND c.time <= $2
-			AND (c.time > p.last_judged_at OR (p.last_judged_at IS NULL AND c.time > p.entry_time - make_interval(secs => $3)))
-			ORDER BY c.time`, p.id, through, length.Seconds())
-		if err != nil {
-			return nil, err
-		}
-		bars, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Bar])
+		bars, err := judgeBars(ctx, tx, p.id, db.TS(through), db.TS(p.entryTime.Add(-length)))
 		if err != nil || len(bars) == 0 {
 			return nil, err
 		}
@@ -368,20 +366,43 @@ func Replay(ctx context.Context, pool *pgxpool.Pool, key string, positionID int6
 				break
 			}
 		}
-		_, err = tx.Exec(ctx, `UPDATE ledger_positions SET last_judged_at = $2 WHERE id = $1`, p.id, judged)
+		_, err = tx.ExecContext(ctx, `UPDATE ledger_positions SET last_judged_at = $2 WHERE id = $1`, p.id, db.TS(judged))
 		return closed, err
 	})
 	return id != nil, err
 }
 
+// judgeBars reads the stored candles of the position after its last judged bar up to through, oldest first.
+// Before the first replay, it reads from the bar after firstAfter.
+func judgeBars(ctx context.Context, tx *sql.Tx, id int64, through, firstAfter string) ([]Bar, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT c.time, c.open, c.high, c.low FROM candles c JOIN ledger_positions p
+		ON c.instrument = p.instrument AND c.granularity = p.granularity
+		WHERE p.id = $1 AND c.time <= $2
+		AND (c.time > p.last_judged_at OR (p.last_judged_at IS NULL AND c.time > $3))
+		ORDER BY c.time`, id, through, firstAfter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var bars []Bar
+	for rows.Next() {
+		var b Bar
+		if err := rows.Scan(&b.Time, &b.Open, &b.High, &b.Low); err != nil {
+			return nil, err
+		}
+		bars = append(bars, b)
+	}
+	return bars, rows.Err()
+}
+
 // Mark sets the last mark of each open position whose instrument has a quote > 0. A position whose
 // loss reaches its margin closes with reason "margin". Equity <= 0 halts the account. Stops and targets
 // are judged by Fill and Replay.
-func Mark(ctx context.Context, pool *pgxpool.Pool, key string, quotes map[string]float64, at time.Time) error {
+func Mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64, at time.Time) error {
 	if at.IsZero() {
 		return errNoTime
 	}
-	_, err := run(ctx, pool, "mark", key, nil, func(tx pgx.Tx, halted bool) (*int64, error) {
+	_, err := run(ctx, d, "mark", key, nil, func(tx *sql.Tx, halted bool) (*int64, error) {
 		open, err := openPositions(ctx, tx)
 		if err != nil {
 			return nil, err
@@ -391,7 +412,7 @@ func Mark(ctx context.Context, pool *pgxpool.Pool, key string, quotes map[string
 			if !ok || !positive(q) {
 				continue
 			}
-			if _, err := tx.Exec(ctx, `UPDATE ledger_positions SET last_mark = $2, last_mark_at = $3 WHERE id = $1`, p.id, q, at); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE ledger_positions SET last_mark = $2, last_mark_at = $3 WHERE id = $1`, p.id, q, db.TS(at)); err != nil {
 				return nil, err
 			}
 			if unrealized(p.side, p.entry, p.units, q) <= -p.margin {
@@ -401,7 +422,7 @@ func Mark(ctx context.Context, pool *pgxpool.Pool, key string, quotes map[string
 			}
 		}
 		var equity float64
-		if err := tx.QueryRow(ctx, equitySQL).Scan(&equity); err != nil {
+		if err := tx.QueryRowContext(ctx, equitySQL).Scan(&equity); err != nil {
 			return nil, err
 		}
 		if equity <= 0 && !halted {
@@ -413,23 +434,23 @@ func Mark(ctx context.Context, pool *pgxpool.Pool, key string, quotes map[string
 }
 
 // Halt is the kill switch: it closes every open position at its last mark and halts the account.
-func Halt(ctx context.Context, pool *pgxpool.Pool, key, reason string, at time.Time) error {
+func Halt(ctx context.Context, d *sql.DB, key, reason string, at time.Time) error {
 	if at.IsZero() {
 		return errNoTime
 	}
-	_, err := run(ctx, pool, "halt", key, nil, func(tx pgx.Tx, _ bool) (*int64, error) {
+	_, err := run(ctx, d, "halt", key, nil, func(tx *sql.Tx, _ bool) (*int64, error) {
 		return nil, haltIn(ctx, tx, key, reason, at)
 	})
 	return err
 }
 
 // ResetHalt lets the account open positions again.
-func ResetHalt(ctx context.Context, pool *pgxpool.Pool, key string, at time.Time) error {
+func ResetHalt(ctx context.Context, d *sql.DB, key string, at time.Time) error {
 	if at.IsZero() {
 		return errNoTime
 	}
-	_, err := run(ctx, pool, "reset", key, nil, func(tx pgx.Tx, _ bool) (*int64, error) {
-		if _, err := tx.Exec(ctx, `UPDATE ledger_account SET halted = false WHERE id = 1`); err != nil {
+	_, err := run(ctx, d, "reset", key, nil, func(tx *sql.Tx, _ bool) (*int64, error) {
+		if _, err := tx.ExecContext(ctx, `UPDATE ledger_account SET halted = false WHERE id = 1`); err != nil {
 			return nil, err
 		}
 		return nil, journal(ctx, tx, at, "reset", nil, "", key, nil)
@@ -437,7 +458,7 @@ func ResetHalt(ctx context.Context, pool *pgxpool.Pool, key string, at time.Time
 	return err
 }
 
-func haltIn(ctx context.Context, tx pgx.Tx, key, reason string, at time.Time) error {
+func haltIn(ctx context.Context, tx *sql.Tx, key, reason string, at time.Time) error {
 	open, err := openPositions(ctx, tx)
 	if err != nil {
 		return err
@@ -447,29 +468,32 @@ func haltIn(ctx context.Context, tx pgx.Tx, key, reason string, at time.Time) er
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE ledger_account SET halted = true WHERE id = 1`); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE ledger_account SET halted = true WHERE id = 1`); err != nil {
 		return err
 	}
 	return journal(ctx, tx, at, "halt", nil, reason, key, nil)
 }
 
-// closeIn inserts the trade first, so the UNIQUE key on ledger_trades.position_id refuses a second close.
-func closeIn(ctx context.Context, tx pgx.Tx, key string, p position, price float64, reason string, at time.Time) error {
+// closeIn inserts the trade first; the UNIQUE key on ledger_trades.position_id turns a second close into no row,
+// which returns ErrClosed.
+func closeIn(ctx context.Context, tx *sql.Tx, key string, p position, price float64, reason string, at time.Time) error {
 	realized := unrealized(p.side, p.entry, p.units, price)
-	_, err := tx.Exec(ctx, `INSERT INTO ledger_trades (position_id, instrument, side, notional, units, entry_price, entry_time,
+	res, err := tx.ExecContext(ctx, `INSERT INTO ledger_trades (position_id, instrument, side, notional, units, entry_price, entry_time,
 		close_price, close_time, leverage, realized, close_reason, granularity)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-		p.id, p.instrument, p.side, p.notional, p.units, p.entry, p.entryTime, price, at, p.leverage, realized, reason, p.granularity)
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) && pe.Code == "23505" {
-		return fmt.Errorf("%w: %w", ErrClosed, err)
-	} else if err != nil {
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (position_id) DO NOTHING`,
+		p.id, p.instrument, p.side, p.notional, p.units, p.entry, db.TS(p.entryTime), price, db.TS(at), p.leverage, realized, reason, p.granularity)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE ledger_account SET cash = cash + $1 WHERE id = 1`, p.margin+realized); err != nil {
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrClosed
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE ledger_account SET cash = cash + $1 WHERE id = 1`, p.margin+realized); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE ledger_positions SET closed_at = $2 WHERE id = $1`, p.id, at); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE ledger_positions SET closed_at = $2 WHERE id = $1`, p.id, db.TS(at)); err != nil {
 		return err
 	}
 	return journal(ctx, tx, at, "close", &p.id, reason, key, map[string]any{"price": price, "realized": realized})
@@ -482,31 +506,50 @@ const equitySQL = `SELECT a.cash + COALESCE(sum(p.margin + CASE WHEN p.side = 'l
 
 const positionCols = `id, instrument, side, notional, units, entry_price, leverage, margin, stop, last_mark, target, entry_time, granularity, closed_at IS NOT NULL`
 
-func scanPosition(row pgx.Row) (position, error) {
+func scanPosition(row interface{ Scan(...any) error }) (position, error) {
 	var p position
 	err := row.Scan(&p.id, &p.instrument, &p.side, &p.notional, &p.units, &p.entry, &p.leverage, &p.margin, &p.stop,
 		&p.lastMark, &p.target, &p.entryTime, &p.granularity, &p.closed)
 	return p, err
 }
 
-func load(ctx context.Context, tx pgx.Tx, id int64) (position, error) {
-	p, err := scanPosition(tx.QueryRow(ctx, `SELECT `+positionCols+` FROM ledger_positions WHERE id = $1`, id))
-	if errors.Is(err, pgx.ErrNoRows) {
+func load(ctx context.Context, tx *sql.Tx, id int64) (position, error) {
+	p, err := scanPosition(tx.QueryRowContext(ctx, `SELECT `+positionCols+` FROM ledger_positions WHERE id = $1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
 		return p, invalid(fmt.Sprintf("unknown position %d", id))
 	}
 	return p, err
 }
 
-func openPositions(ctx context.Context, tx pgx.Tx) ([]position, error) {
-	rows, err := tx.Query(ctx, `SELECT `+positionCols+` FROM ledger_positions WHERE closed_at IS NULL ORDER BY id`)
+func openPositions(ctx context.Context, tx *sql.Tx) ([]position, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+positionCols+` FROM ledger_positions WHERE closed_at IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (position, error) { return scanPosition(r) })
+	defer rows.Close()
+	var out []position
+	for rows.Next() {
+		p, err := scanPosition(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
-func journal(ctx context.Context, tx pgx.Tx, at time.Time, action string, positionID *int64, reason, key string, detail map[string]any) error {
-	_, err := tx.Exec(ctx, `INSERT INTO ledger_journal (at, action, position_id, reason, context, idempotency_key)
-		VALUES ($1, $2, $3, NULLIF($4, ''), $5, NULLIF($6, ''))`, at, action, positionID, reason, detail, key)
+// journal binds detail as JSON text, or NULL when it is nil.
+func journal(ctx context.Context, tx *sql.Tx, at time.Time, action string, positionID *int64, reason, key string, detail map[string]any) error {
+	var ctxJSON *string
+	if detail != nil {
+		b, err := json.Marshal(detail)
+		if err != nil {
+			return err
+		}
+		s := string(b)
+		ctxJSON = &s
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO ledger_journal (at, action, position_id, reason, context, idempotency_key)
+		VALUES ($1, $2, $3, NULLIF($4, ''), $5, NULLIF($6, ''))`, db.TS(at), action, positionID, reason, ctxJSON, key)
 	return err
 }

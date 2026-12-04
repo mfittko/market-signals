@@ -2,19 +2,19 @@ package alert
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/stdlib"
-
+	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -89,19 +89,19 @@ func (s *shutdownAdapter) Send(context.Context, Event) error {
 	return s.err
 }
 
-func enablePushover(t *testing.T, pool *pgxpool.Pool, on any) {
+func enablePushover(t *testing.T, pool *sql.DB, on any) {
 	t.Helper()
-	if _, _, err := settings.Write(context.Background(), stdlib.OpenDBFromPool(pool), settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": on}, nil); err != nil {
+	if _, _, err := settings.Write(context.Background(), pool, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": on}, nil); err != nil {
 		t.Fatal(err)
 	}
 }
 
 // enqueue commits one Enqueue with Pushover enabled.
-func enqueue(t *testing.T, pool *pgxpool.Pool, ev Event) {
+func enqueue(t *testing.T, pool *sql.DB, ev Event) {
 	t.Helper()
 	ctx := context.Background()
 	enablePushover(t, pool, "1")
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return Enqueue(ctx, tx, ev) }); err != nil {
+	if err := db.Write(ctx, pool, func(tx *sql.Tx) error { return Enqueue(ctx, tx, ev) }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -112,18 +112,18 @@ type stored struct {
 	lastError string
 }
 
-func row(t *testing.T, pool *pgxpool.Pool, id, adapter string) stored {
+func row(t *testing.T, pool *sql.DB, id, adapter string) stored {
 	t.Helper()
 	var r stored
-	if err := pool.QueryRow(context.Background(), `SELECT status, attempts, COALESCE(last_error, '') FROM alert_deliveries
+	if err := pool.QueryRowContext(context.Background(), `SELECT status, attempts, COALESCE(last_error, '') FROM alert_deliveries
 		WHERE alert_id = $1 AND adapter = $2`, id, adapter).Scan(&r.status, &r.attempts, &r.lastError); err != nil {
 		t.Fatal(err)
 	}
 	return r
 }
 
-func dispatcher(pool *pgxpool.Pool, clk *clock, a Adapter) *Dispatcher {
-	return &Dispatcher{Pool: pool, Adapters: []Adapter{a}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: clk.now}
+func dispatcher(pool *sql.DB, clk *clock, a Adapter) *Dispatcher {
+	return &Dispatcher{DB: pool, Adapters: []Adapter{a}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: clk.now}
 }
 
 func tick(t *testing.T, d *Dispatcher) {
@@ -158,7 +158,7 @@ func TestHangingAdapterDoesNotDelayEnqueueAndEndsAtTheDeadline(t *testing.T) {
 	if got := (&Dispatcher{}).timeout(); got != 5*time.Second {
 		t.Fatalf("default deadline %s, want 5s", got)
 	}
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	clk := newClock()
 	f := &fakeAdapter{clk: clk, block: make(chan struct{})}
 	t.Cleanup(func() { close(f.block) })
@@ -179,8 +179,16 @@ func TestHangingAdapterDoesNotDelayEnqueueAndEndsAtTheDeadline(t *testing.T) {
 	}
 }
 
-func TestFailingAdapterIsRetriedAfter10And20Seconds(t *testing.T) {
-	pool := testutil.Pool(t)
+// onBoth runs test on SQLite and on Postgres, because production stays on Postgres until the switch.
+// testutil.Pool empties alert_deliveries and settings first.
+func onBoth(t *testing.T, test func(*testing.T, *sql.DB)) {
+	t.Run("sqlite", func(t *testing.T) { test(t, testutil.DB(t)) })
+	t.Run("postgres", func(t *testing.T) { test(t, queue.New(testutil.Pool(t)).DB) })
+}
+
+func TestFailingAdapterIsRetriedAfter10And20Seconds(t *testing.T) { onBoth(t, failingAdapterIsRetried) }
+
+func failingAdapterIsRetried(t *testing.T, pool *sql.DB) {
 	clk := newClock()
 	f := &fakeAdapter{clk: clk, fail: 2}
 	ev := testEvent(clk.now())
@@ -198,10 +206,14 @@ func TestFailingAdapterIsRetriedAfter10And20Seconds(t *testing.T) {
 	if r := row(t, pool, ev.ID(), PushoverName); r.status != "sent" || r.attempts != 3 || r.lastError != "fake failure 2" {
 		t.Fatalf("row %+v", r)
 	}
+	want := []Delivery{{Adapter: PushoverName, Status: "sent", Attempts: 3, LastError: "fake failure 2"}}
+	if got, err := Deliveries(context.Background(), pool, ev.ID()); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("deliveries %+v %v", got, err)
+	}
 }
 
 func TestAlwaysFailingAdapterEndsFailedAfterAttempt3(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	clk := newClock()
 	f := &fakeAdapter{clk: clk, fail: 100}
 	ev := testEvent(clk.now())
@@ -220,7 +232,7 @@ func TestAlwaysFailingAdapterEndsFailedAfterAttempt3(t *testing.T) {
 }
 
 func TestLateAlertIsFailedStaleWithoutSend(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	clk := newClock()
 	f := &fakeAdapter{clk: clk}
 	ev := testEvent(clk.now().Add(-15*time.Minute - time.Second))
@@ -236,7 +248,7 @@ func TestLateAlertIsFailedStaleWithoutSend(t *testing.T) {
 
 // An alert whose age cannot be checked is never sent.
 func TestUnknownTimeframeIsFailedWithoutSend(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	clk := newClock()
 	f := &fakeAdapter{clk: clk}
 	ev := testEvent(clk.now())
@@ -253,7 +265,7 @@ func TestUnknownTimeframeIsFailedWithoutSend(t *testing.T) {
 
 // A send that shutdown cuts off at attempt 3 is no failure: nothing is logged as failed and the row stays pending.
 func TestShutdownDuringTheLastAttemptKeepsTheRowPending(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	clk := newClock()
 	ev := testEvent(clk.now())
 	enqueue(t, pool, ev)
@@ -281,7 +293,7 @@ func TestShutdownDuringTheLastAttemptKeepsTheRowPending(t *testing.T) {
 
 // A send that completes as shutdown starts still records sent, so the restarted api does not send it again.
 func TestSendCompletedAtShutdownIsRecordedSent(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	clk := newClock()
 	ev := testEvent(clk.now())
 	enqueue(t, pool, ev)
@@ -300,7 +312,7 @@ func TestSendCompletedAtShutdownIsRecordedSent(t *testing.T) {
 }
 
 func TestClaimedRowIsSentAfterTheLease(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	clk := newClock()
 	f := &fakeAdapter{clk: clk}
@@ -327,7 +339,7 @@ func TestClaimedRowIsSentAfterTheLease(t *testing.T) {
 }
 
 func TestTwoDispatchersSendEachRowOnce(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	clk := newClock()
 	var want []string
 	for i := range 20 {

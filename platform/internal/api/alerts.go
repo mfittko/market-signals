@@ -15,7 +15,7 @@ func (s *Server) alertDeliveries(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "alert is required"})
 		return
 	}
-	ds, err := alert.Deliveries(r.Context(), s.st.Pool, id)
+	ds, err := alert.Deliveries(r.Context(), s.st.DB, id)
 	if err != nil {
 		s.fail500(w, err)
 		return

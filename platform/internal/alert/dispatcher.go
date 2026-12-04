@@ -2,11 +2,10 @@ package alert
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 )
@@ -17,7 +16,7 @@ const maxAttempts = 3
 // Dispatcher sends due delivery rows through their adapters. It runs in the api process, which holds the
 // stack lock, so one dispatcher runs per database; concurrent dispatchers still send each claim once.
 type Dispatcher struct {
-	Pool     *pgxpool.Pool
+	DB       *sql.DB
 	Adapters []Adapter
 	Log      *slog.Logger
 	Now      func() time.Time // nil means time.Now; tests inject a clock
@@ -65,7 +64,7 @@ func (d *Dispatcher) Tick(ctx context.Context) error {
 	}
 	for {
 		now := d.now()
-		c, err := claim(ctx, d.Pool, now, names)
+		c, err := claim(ctx, d.DB, now, names)
 		if err != nil || c == nil {
 			return err
 		}
@@ -86,18 +85,18 @@ func (d *Dispatcher) deliver(ctx context.Context, a Adapter, c *claimed, now tim
 		err = errors.New("stale")
 	default:
 		if err = d.send(ctx, a, c.event); err == nil {
-			return finish(ctx, d.Pool, c, "sent", now, "")
+			return finish(ctx, d.DB, c, "sent", now, "")
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if c.attempts < maxAttempts {
 			d.Log.Warn("alert delivery attempt failed", "alert", c.alertID, "adapter", c.adapter, "attempt", c.attempts, "err", err)
-			return finish(ctx, d.Pool, c, "pending", now.Add(10*time.Second<<(c.attempts-1)), err.Error())
+			return finish(ctx, d.DB, c, "pending", now.Add(10*time.Second<<(c.attempts-1)), err.Error())
 		}
 	}
 	d.Log.Error("alert delivery failed", "alert", c.alertID, "adapter", c.adapter, "attempt", c.attempts, "err", err)
-	return finish(ctx, d.Pool, c, "failed", now, err.Error())
+	return finish(ctx, d.DB, c, "failed", now, err.Error())
 }
 
 // send bounds one adapter call by the dispatcher deadline. It also returns at the deadline when the adapter
