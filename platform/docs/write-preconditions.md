@@ -7,7 +7,7 @@ A write to a versioned resource names the version it was based on. The control p
 - Name: `baseVersion`, an integer in the JSON request body.
 - Value: the highest version number of the resource that the caller loaded.
 - Token: the version number itself. There is no opaque etag.
-- The server compares `baseVersion` with the current highest version inside the write's transaction. A strategy write takes the strategy's advisory lock first; a settings write runs inside db.Write, which makes settings writes serial. A refused write stores nothing.
+- The server compares `baseVersion` with the current highest version inside the write's transaction. A strategy write and a settings write run inside db.Write, which makes the api's writes serial. The strategy and settings imports take the control-plane stack lock first, so they never write beside a running api. A refused write stores nothing.
 
 ## Statuses and codes
 

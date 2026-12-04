@@ -136,7 +136,7 @@ func (s *Server) news(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var name string
-	_ = s.st.Pool.QueryRow(r.Context(), `SELECT name FROM instruments WHERE symbol=$1`, symbol).Scan(&name)
+	_ = s.st.DB.QueryRowContext(r.Context(), `SELECT name FROM instruments WHERE symbol=$1`, symbol).Scan(&name)
 	w.Header().Set("content-type", "application/json")
 	_, _ = w.Write(s.triageNews(r.Context(), symbol, name, out))
 }
@@ -144,6 +144,6 @@ func (s *Server) news(w http.ResponseWriter, r *http.Request) {
 // symbolForSlug maps a URL slug such as wtico-usd to the instrument symbol.
 func (s *Server) symbolForSlug(ctx context.Context, slug string) (string, bool) {
 	var symbol string
-	err := s.st.Pool.QueryRow(ctx, `SELECT symbol FROM instruments WHERE replace(lower(symbol),'/','-')=$1`, strings.ToLower(slug)).Scan(&symbol)
+	err := s.st.DB.QueryRowContext(ctx, `SELECT symbol FROM instruments WHERE replace(lower(symbol),'/','-')=$1`, strings.ToLower(slug)).Scan(&symbol)
 	return symbol, err == nil
 }

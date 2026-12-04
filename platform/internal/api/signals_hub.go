@@ -125,7 +125,7 @@ func (s *Server) watchSignals() {
 
 // signalDigest fingerprints the engine's current signals for an instrument on every imported timeframe.
 func (s *Server) signalDigest(ctx context.Context, symbol string) (string, bool) {
-	rows, err := s.st.Pool.Query(ctx, `SELECT DISTINCT granularity FROM candles WHERE instrument=$1 ORDER BY 1`, symbol)
+	rows, err := s.st.DB.QueryContext(ctx, `SELECT DISTINCT granularity FROM candles WHERE instrument=$1 ORDER BY 1`, symbol)
 	if err != nil {
 		return "", false
 	}

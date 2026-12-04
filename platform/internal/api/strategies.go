@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,8 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
@@ -33,8 +33,8 @@ var errArchived = errors.New("strategy is archived")
 var errNameTaken = errors.New("strategy name differs only in case")
 
 // Every strategy write names the highest version the caller loaded (baseVersion).
-// The check runs in the write's transaction under the strategy lock, so a write
-// based on a stale view stores nothing. platform/docs/write-preconditions.md owns the convention.
+// The check runs in the write's transaction inside db.Write, which makes the api's writes
+// serial, so a write based on a stale view stores nothing. platform/docs/write-preconditions.md owns the convention.
 var errBaseRequired = errors.New("baseVersion is required")
 
 type staleBase struct{ current int }
@@ -42,10 +42,10 @@ type staleBase struct{ current int }
 func (e staleBase) Error() string { return "stale base version" }
 
 // checkBase reads the current highest version of name and compares it with base.
-// A nil base passes only while the name has no rows. Call it after the strategy lock.
-func checkBase(ctx context.Context, tx pgx.Tx, name string, base *int) (int, error) {
+// A nil base passes only while the name has no rows. Call it inside db.Write.
+func checkBase(ctx context.Context, tx *sql.Tx, name string, base *int) (int, error) {
 	var cur int
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(max(version),0) FROM strategies WHERE name=$1`, name).Scan(&cur); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(max(version),0) FROM strategies WHERE name=$1`, name).Scan(&cur); err != nil {
 		return 0, err
 	}
 	if base == nil {
@@ -101,14 +101,20 @@ type strategySummary struct {
 }
 
 func (s *Server) listStrategies(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.Pool.Query(r.Context(), `
-		SELECT st.name,
-		  max(st.version) FILTER (WHERE st.active AND NOT st.archived),
-		  count(*),
-		  (SELECT count(*) FROM agents a WHERE a.strategy_name = st.name),
-		  max(st.created_at), bool_and(st.archived)
-		FROM strategies st GROUP BY st.name
-		ORDER BY st.name`)
+	// the newest created_at comes from the joined row, a plain column, so SQLite reads it as a time;
+	// a strategy is archived when every version is
+	rows, err := s.st.DB.QueryContext(r.Context(), `
+		SELECT g.name, g.active_version, g.n,
+		  (SELECT count(*) FROM agents a WHERE a.strategy_name = g.name),
+		  l.created_at, g.archived
+		FROM (SELECT name,
+		    max(version) FILTER (WHERE active AND NOT archived) AS active_version,
+		    count(*) AS n,
+		    count(*) FILTER (WHERE NOT archived) = 0 AS archived
+		  FROM strategies GROUP BY name) g
+		JOIN strategies l ON l.name = g.name
+		  AND l.version = (SELECT version FROM strategies v WHERE v.name = g.name ORDER BY created_at DESC, version DESC LIMIT 1)
+		ORDER BY g.name`)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -140,7 +146,7 @@ type strategyVersion struct {
 
 func (s *Server) getStrategy(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	rows, err := s.st.Pool.Query(r.Context(),
+	rows, err := s.st.DB.QueryContext(r.Context(),
 		`SELECT version, prompt, active, created_by, created_at FROM strategies WHERE name=$1 ORDER BY version DESC`, name)
 	if err != nil {
 		s.fail500(w, err)
@@ -165,7 +171,7 @@ func (s *Server) getStrategy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scopes := []map[string]string{}
-	if sr, err := s.st.Pool.Query(r.Context(), `SELECT DISTINCT instrument, granularity FROM (
+	if sr, err := s.st.DB.QueryContext(r.Context(), `SELECT DISTINCT instrument, granularity FROM (
 			SELECT instrument, granularity FROM agents WHERE strategy_name=$1
 			UNION SELECT instrument, granularity FROM strategies WHERE name=$1 AND instrument IS NOT NULL AND granularity IS NOT NULL) x ORDER BY 1,2`, name); err == nil {
 		defer sr.Close()
@@ -223,44 +229,35 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var version int
-	err := pgx.BeginFunc(r.Context(), s.st.Pool, func(tx pgx.Tx) error {
-		// serialize creates of names that differ only in case, then saves of this one strategy
-		// so versions stay unique and one is active
-		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, "strategy-name:"+strings.ToLower(name)); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, "strategy:"+name); err != nil {
-			return err
-		}
-		var exact, folded int
-		if err := tx.QueryRow(r.Context(), `SELECT count(*) FILTER (WHERE name=$1), count(*) FROM strategies WHERE lower(name)=lower($1)`, name).Scan(&exact, &folded); err != nil {
+	// db.Write makes the api's writes serial, so versions stay unique, one is active and two names
+	// that differ only in case are never both created
+	err := db.Write(r.Context(), s.st.DB, func(tx *sql.Tx) error {
+		// archived means every version is archived, the same rule as the list and setArchived;
+		// an imported name with one archived old version stays editable
+		var exact, folded, live int
+		if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FILTER (WHERE name=$1), count(*), count(*) FILTER (WHERE name=$1 AND NOT archived)
+			FROM strategies WHERE lower(name)=lower($1)`, name).Scan(&exact, &folded, &live); err != nil {
 			return err
 		}
 		if exact == 0 && folded > 0 {
 			return errNameTaken
 		}
-		// archived means every version is archived, the same rule as the list and setArchived;
-		// an imported name with one archived old version stays editable
-		var archived bool
-		if err := tx.QueryRow(r.Context(), `SELECT COALESCE(bool_and(archived),false) FROM strategies WHERE name=$1`, name).Scan(&archived); err != nil {
-			return err
-		}
-		if archived {
+		if exact > 0 && live == 0 {
 			return errArchived
 		}
 		if _, err := checkBase(r.Context(), tx, name, b.BaseVersion); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), `UPDATE strategies SET active=false WHERE name=$1`, name); err != nil {
+		if _, err := tx.ExecContext(r.Context(), `UPDATE strategies SET active=false WHERE name=$1`, name); err != nil {
 			return err
 		}
-		return tx.QueryRow(r.Context(), `
+		return tx.QueryRowContext(r.Context(), `
 			INSERT INTO strategies (name,version,prompt,spec,instruments,created_by,created_at,active,archived,instrument,granularity,dedicated)
 			SELECT $1, COALESCE((SELECT max(version) FROM strategies WHERE name=$1),0)+1, $2,
-			  COALESCE($5::jsonb, p.spec), p.instruments, 'console', now(), true, false, COALESCE(p.instrument, NULLIF($3,'')), COALESCE(p.granularity, NULLIF($4,'')), COALESCE(p.dedicated, $3 <> '')
+			  COALESCE($5, p.spec), p.instruments, 'console', $6, true, false, COALESCE(p.instrument, NULLIF($3,'')), COALESCE(p.granularity, NULLIF($4,'')), COALESCE(p.dedicated, $3 <> '')
 			FROM (SELECT 1) one
-			LEFT JOIN LATERAL (SELECT * FROM strategies WHERE name=$1 ORDER BY version DESC LIMIT 1) p ON true
-			RETURNING version`, name, b.Prompt, b.Instrument, b.Granularity, spec).Scan(&version)
+			LEFT JOIN strategies p ON p.name=$1 AND p.version = (SELECT max(version) FROM strategies WHERE name=$1)
+			RETURNING version`, name, b.Prompt, b.Instrument, b.Granularity, spec, db.TS(time.Now())).Scan(&version)
 	})
 	if errors.Is(err, errArchived) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "this strategy is archived; restore it before editing"})
@@ -299,21 +296,18 @@ func (s *Server) activateVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var n, cur int
-	err := pgx.BeginFunc(r.Context(), s.st.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, "strategy:"+name); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM strategies WHERE name=$1 AND version=$2::int AND NOT archived`, name, ver).Scan(&n); err != nil || n == 0 {
+	err := db.Write(r.Context(), s.st.DB, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FROM strategies WHERE name=$1 AND version=$2 AND NOT archived`, name, ver).Scan(&n); err != nil || n == 0 {
 			return err
 		}
 		var err error
 		if cur, err = checkBase(r.Context(), tx, name, b.BaseVersion); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), `UPDATE strategies SET active=false WHERE name=$1`, name); err != nil {
+		if _, err := tx.ExecContext(r.Context(), `UPDATE strategies SET active=false WHERE name=$1`, name); err != nil {
 			return err
 		}
-		_, err = tx.Exec(r.Context(), `UPDATE strategies SET active=true WHERE name=$1 AND version=$2::int`, name, ver)
+		_, err = tx.ExecContext(r.Context(), `UPDATE strategies SET active=true WHERE name=$1 AND version=$2`, name, ver)
 		return err
 	})
 	if writePrecondition(w, err) {
@@ -352,11 +346,8 @@ func (s *Server) setArchived(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var agents, rows, cur int
-	err := pgx.BeginFunc(r.Context(), s.st.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, "strategy:"+name); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM strategies WHERE name=$1`, name).Scan(&rows); err != nil || rows == 0 {
+	err := db.Write(r.Context(), s.st.DB, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FROM strategies WHERE name=$1`, name).Scan(&rows); err != nil || rows == 0 {
 			return err
 		}
 		var err error
@@ -364,11 +355,11 @@ func (s *Server) setArchived(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if *b.Archived {
-			if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM agents WHERE strategy_name=$1`, name).Scan(&agents); err != nil || agents > 0 {
+			if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FROM agents WHERE strategy_name=$1`, name).Scan(&agents); err != nil || agents > 0 {
 				return err
 			}
 		}
-		_, err = tx.Exec(r.Context(), `UPDATE strategies SET archived=$2 WHERE name=$1`, name, *b.Archived)
+		_, err = tx.ExecContext(r.Context(), `UPDATE strategies SET archived=$2 WHERE name=$1`, name, *b.Archived)
 		return err
 	})
 	switch {

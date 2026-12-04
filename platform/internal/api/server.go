@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,8 +22,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mfittko/market-signals/platform/fixtures"
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
@@ -433,7 +434,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
-	rows, err := s.st.Pool.Query(r.Context(), `SELECT DISTINCT ON (agent_id) agent_id, id, status, created_at FROM runs ORDER BY agent_id, id DESC`)
+	rows, err := s.st.DB.QueryContext(r.Context(), `SELECT agent_id, id, status, created_at FROM runs WHERE id IN (SELECT max(id) FROM runs GROUP BY agent_id)`)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -528,15 +529,15 @@ func (s *Server) patchAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if b.Strategy != nil {
 		// an agent may only point at a strategy that has a live version
-		// the same per-strategy lock as archiving, so an assignment cannot slip in
+		// db.Write runs archiving serially too, so an assignment cannot slip in
 		// between the archive's "no agent uses it" check and its update
 		var updated int64
-		err := pgx.BeginFunc(r.Context(), s.st.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(hashtext($1))`, "strategy:"+*b.Strategy); err != nil {
+		err := db.Write(r.Context(), s.st.DB, func(tx *sql.Tx) error {
+			res, err := tx.ExecContext(r.Context(), `UPDATE agents SET strategy_name=NULLIF($1,'') WHERE id=$2 AND ($1='' OR EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND NOT archived))`, *b.Strategy, r.PathValue("id"))
+			if err != nil {
 				return err
 			}
-			tag, err := tx.Exec(r.Context(), `UPDATE agents SET strategy_name=NULLIF($1,'') WHERE id=$2 AND ($1='' OR EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND NOT archived))`, *b.Strategy, r.PathValue("id"))
-			updated = tag.RowsAffected()
+			updated, err = res.RowsAffected()
 			return err
 		})
 		if err != nil {

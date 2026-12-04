@@ -100,7 +100,7 @@ func (s *Server) autoGrill(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) loadHistory(ctx context.Context, instrument, gran string) ([]backtest.Candle, []backtest.Flip, time.Time, time.Time, error) {
 	var from, to time.Time
-	rows, err := s.st.Pool.Query(ctx, `SELECT time, open, high, low, close, COALESCE(volume,0) FROM candles WHERE instrument=$1 AND granularity=$2 ORDER BY time`, instrument, gran)
+	rows, err := s.st.DB.QueryContext(ctx, `SELECT time, open, high, low, close, COALESCE(volume,0) FROM candles WHERE instrument=$1 AND granularity=$2 ORDER BY time`, instrument, gran)
 	if err != nil {
 		return nil, nil, from, to, err
 	}
@@ -119,7 +119,7 @@ func (s *Server) loadHistory(ctx context.Context, instrument, gran string) ([]ba
 	if len(c) > 0 {
 		from, to = c[0].Time, c[len(c)-1].Time
 	}
-	frows, err := s.st.Pool.Query(ctx, `SELECT time, signal FROM signals WHERE instrument=$1 AND granularity=$2 AND kind='supertrend-flip' ORDER BY time`, instrument, gran)
+	frows, err := s.st.DB.QueryContext(ctx, `SELECT time, signal FROM signals WHERE instrument=$1 AND granularity=$2 AND kind='supertrend-flip' ORDER BY time`, instrument, gran)
 	if err != nil {
 		return nil, nil, from, to, err
 	}

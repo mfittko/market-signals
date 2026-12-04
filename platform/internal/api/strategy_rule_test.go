@@ -35,11 +35,8 @@ type ruleRig struct {
 
 func newRuleRig(t *testing.T) *ruleRig {
 	t.Helper()
-	st := queue.New(testutil.Pool(t))
+	st := queue.NewDB(testutil.DB(t))
 	ctx := context.Background()
-	if _, err := st.Pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
 	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: fakeEngine(t).URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
@@ -48,7 +45,7 @@ func newRuleRig(t *testing.T) *ruleRig {
 
 func (r *ruleRig) strategy(name string, version int, prompt string) {
 	r.t.Helper()
-	if _, err := r.st.Pool.Exec(r.ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ($1,$2,$3,'test',now(),true,false,false)`, name, version, prompt); err != nil {
+	if _, err := r.st.DB.ExecContext(r.ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ($1,$2,$3,'test','2026-01-01T00:00:00.000000Z',true,false,false)`, name, version, prompt); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -236,7 +233,7 @@ func TestALongStrategyPromptIsRefusedOnTheEnginePath(t *testing.T) {
 		t.Fatalf("an oversized payload with its strategy must be a 413 with a hint: %d %v", code, out)
 	}
 	var n int
-	if err := r.st.Pool.QueryRow(r.ctx, `SELECT count(*) FROM snapshots WHERE idem_key='e-5'`).Scan(&n); err != nil || n != 0 {
+	if err := r.st.DB.QueryRowContext(r.ctx, `SELECT count(*) FROM snapshots WHERE idem_key='e-5'`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("a refused event must store nothing: %d %v", n, err)
 	}
 }

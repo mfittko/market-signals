@@ -7,11 +7,13 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/tools"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
@@ -98,9 +101,36 @@ func fakeEngine(t *testing.T) *httptest.Server {
 	return s
 }
 
+type setupFunc func(*testing.T) (*httptest.Server, *queue.Store)
+
+// setup serves the api on a fresh SQLite store.
 func setup(t *testing.T) (*httptest.Server, *queue.Store) {
 	t.Helper()
+	return serve(t, queue.NewDB(testutil.DB(t)))
+}
+
+// setupPG serves the api on Postgres. It empties the tables testutil.Pool keeps, so a test starts as on SQLite.
+func setupPG(t *testing.T) (*httptest.Server, *queue.Store) {
+	t.Helper()
 	st := queue.New(testutil.Pool(t))
+	if _, err := st.Pool.Exec(context.Background(), `TRUNCATE strategies, instruments, candles, signals, trades, news_triage`); err != nil {
+		t.Fatal(err)
+	}
+	return serve(t, st)
+}
+
+// onBoth runs test on SQLite and on Postgres, because production stays on Postgres until the switch.
+func onBoth(t *testing.T, test func(*testing.T, setupFunc)) {
+	for _, e := range []struct {
+		name  string
+		setup setupFunc
+	}{{"sqlite", setup}, {"postgres", setupPG}} {
+		t.Run(e.name, func(t *testing.T) { test(t, e.setup) })
+	}
+}
+
+func serve(t *testing.T, st *queue.Store) (*httptest.Server, *queue.Store) {
+	t.Helper()
 	eng := fakeEngine(t)
 	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: eng.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	hs := httptest.NewServer(srv.Handler())
@@ -275,7 +305,7 @@ func TestStreamResumesFromLastEventID(t *testing.T) {
 
 // Shutdown calls StopStreams; an open stream then ends while the client still holds it.
 func TestStopStreamsEndsAnOpenStream(t *testing.T) {
-	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, queue.New(testutil.Pool(t)), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, queue.NewDB(testutil.DB(t)), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -293,8 +323,9 @@ func TestStopStreamsEndsAnOpenStream(t *testing.T) {
 	}
 }
 
+// It holds a transaction open while a second insert commits, which SQLite's serial writes would block, so it runs on Postgres.
 func TestStreamDeliversAnEventThatCommitsAfterAHigherID(t *testing.T) {
-	hs, st := setup(t)
+	hs, st := setupPG(t)
 	_, out := call(t, "POST", hs.URL+"/api/v1/runs", "", `{"agentId":"a1","source":"demo"}`, nil)
 	runID := int64(out["runs"].([]any)[0].(map[string]any)["runId"].(float64))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -356,12 +387,9 @@ func TestStreamDeliversAnEventThatCommitsAfterAHigherID(t *testing.T) {
 func TestOperatorRunKeepsALongStrategyPromptUnescapedAndRefusesAnOversizedOne(t *testing.T) {
 	hs, st := setup(t)
 	ctx := context.Background()
-	if _, err := st.Pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
 	put := func(name, prompt string) {
 		t.Helper()
-		if _, err := st.Pool.Exec(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ($1,1,$2,'test',now(),true,false,false)`, name, prompt); err != nil {
+		if _, err := st.DB.ExecContext(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ($1,1,$2,'test','2026-01-01T00:00:00.000000Z',true,false,false)`, name, prompt); err != nil {
 			t.Fatal(err)
 		}
 		if c, out := call(t, "PATCH", hs.URL+"/api/v1/agents/a1", "", `{"strategy":"`+name+`"}`, nil); c != 200 {
@@ -447,18 +475,33 @@ func TestChartCandlesPrefersSnapshotAndRejectsForeignMoments(t *testing.T) {
 	}
 }
 
+// sameTime reports whether v is an RFC 3339 time equal to want. Postgres answers in the local zone, SQLite in UTC.
+func sameTime(v any, want string) bool {
+	s, _ := v.(string)
+	got, err1 := time.Parse(time.RFC3339, s)
+	w, err2 := time.Parse(time.RFC3339, want)
+	return err1 == nil && err2 == nil && got.Equal(w)
+}
+
 func TestDeskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T) {
+	onBoth(t, deskSummarisesInstrumentsAndServesDetailBySlug)
+}
+
+func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFunc) {
 	hs, st := setup(t)
 	ctx := context.Background()
 	for _, q := range []string{
-		`TRUNCATE candles, signals, trades, instruments CASCADE`,
-		`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities'), ('XAU/USD','Gold','commodities')`,
-		`INSERT INTO candles VALUES ('WTICO/USD','M5','2026-01-01T10:00:00Z',1,2,1,1.5,10), ('WTICO/USD','M5','2026-01-01T10:05:00Z',1.5,2,1,1.6,NULL)`,
-		`INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('WTICO/USD','M5','2026-01-01T10:00:00Z','supertrend-flip','sell')`,
+		`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities'), ('XAU/USD','Gold','commodities'), ('XAG/USD','Silver','commodities')`,
+		`INSERT INTO candles VALUES ('WTICO/USD','M5','2026-01-01T10:00:00.000000Z',1,2,1,1.5,10), ('WTICO/USD','M5','2026-01-01T10:05:00.000000Z',1.5,2,1,1.6,NULL),
+		 ('XAU/USD','H1','2026-01-01T11:00:00.000000Z',1,2,1,1.5,10), ('XAU/USD','M5','2026-01-01T10:10:00.000000Z',1,2,1,1.5,10), ('XAU/USD','M5','2026-01-01T10:15:00.000000Z',1,2,1,1.5,10)`,
+		`INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('WTICO/USD','M5','2026-01-01T10:00:00.000000Z','supertrend-flip','sell'),
+		 ('XAU/USD','M5','2026-01-01T09:00:00.000000Z','supertrend-flip','sell'), ('XAU/USD','M5','2026-01-01T10:15:00.000000Z','supertrend-flip','sell'),
+		 ('XAU/USD','H1','2026-01-01T10:15:00.000000Z','supertrend-flip','buy')`,
 		`INSERT INTO trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason)
-		 VALUES ('t1',1,'WTICO/USD','long',100,1,1,now(),2,now(),20,5,'target'), ('t2',2,'WTICO/USD','long',100,1,1,now(),1,now(),20,-2,'stop')`,
+		 VALUES ('t1',1,'WTICO/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',2,'2026-01-01T01:00:00.000000Z',20,5,'target'),
+		 ('t2',2,'WTICO/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',1,'2026-01-01T02:00:00.000000Z',20,-2,'stop')`,
 	} {
-		if _, err := st.Pool.Exec(ctx, q); err != nil {
+		if _, err := st.DB.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -467,16 +510,25 @@ func TestDeskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T) {
 		AllowedTools: []string{"get_snapshot"}, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Ingest(ctx, queue.IngestInput{IdemKey: "desk1", Instrument: "WTICO/USD", Granularity: "M5", Event: "flip", Source: "demo", Payload: json.RawMessage(`{"close":1}`)}); err != nil {
-		t.Fatal(err)
+	var lastRun int64
+	for i, key := range []string{"desk1", "desk2"} {
+		res, err := st.Ingest(ctx, queue.IngestInput{IdemKey: key, Instrument: "WTICO/USD", Granularity: "M5", Event: "flip", Source: "demo", Payload: json.RawMessage(`{"close":` + strconv.Itoa(i+1) + `}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range res.Runs {
+			if r.AgentID == "a2" {
+				lastRun = r.RunID
+			}
+		}
 	}
 	code, body := call(t, "GET", hs.URL+"/api/v1/desk", "", "", nil)
 	if code != 200 {
 		t.Fatalf("desk: %d %v", code, body)
 	}
 	rows := body["instruments"].([]any)
-	if len(rows) != 2 {
-		t.Fatalf("two instruments, got %d", len(rows))
+	if len(rows) != 3 {
+		t.Fatalf("three instruments, got %d", len(rows))
 	}
 	wti := rows[0].(map[string]any) // the one with an enabled agent sorts first
 	if wti["symbol"] != "WTICO/USD" || wti["trades"].(float64) != 2 || wti["wins"].(float64) != 1 || wti["realized"].(float64) != 3 || wti["signals"].(float64) != 1 {
@@ -485,21 +537,43 @@ func TestDeskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T) {
 	if len(wti["agents"].([]any)) != 1 {
 		t.Fatalf("the agent must appear under its instrument: %v", wti["agents"])
 	}
-	// the console hands lastAt to new Date(), so it must be RFC 3339
-	lastAt, _ := wti["agents"].([]any)[0].(map[string]any)["lastAt"].(string)
-	if _, err := time.Parse(time.RFC3339, lastAt); err != nil {
-		t.Fatalf("lastAt must be RFC 3339: %q", lastAt)
+	// the agent row carries its newest run; the console hands lastAt to new Date(), so it must be RFC 3339
+	ag := wti["agents"].([]any)[0].(map[string]any)
+	lastAt, _ := ag["lastAt"].(string)
+	if _, err := time.Parse(time.RFC3339, lastAt); err != nil || ag["lastRunId"] != float64(lastRun) || ag["lastStatus"] != "queued" {
+		t.Fatalf("the agent must carry its newest run %d with an RFC 3339 lastAt: %v", lastRun, ag)
 	}
 	// freshness comes from the engine when it answers, and the newest signal wins whatever the order
 	if wti["live"] != true || wti["dataThrough"] != "2026-01-01T10:05:00Z" || wti["lastSignal"] != "sell" || wti["lastSignalAt"] != "2026-01-01T09:55:00Z" {
 		t.Fatalf("wti freshness must come from the engine: %v", wti)
 	}
-	if gold := rows[1].(map[string]any); gold["live"] == true {
-		t.Fatalf("gold has no engine data in this fixture, so it must not claim to be live: %v", gold)
+	// silver has no candles: no granularity and no data time
+	if silver := rows[1].(map[string]any); silver["symbol"] != "XAG/USD" || len(silver["granularities"].([]any)) != 0 || silver["dataThrough"] != nil || silver["lastSignal"] != nil {
+		t.Fatalf("silver has no history: %v", silver)
+	}
+	// gold has no engine data, so its freshness comes from the store: every granularity, the newest bar over all of
+	// them and the newest signal, where the granularity breaks a tie in time. The newest bar is on H1, which sorts
+	// before M5, so the bar time of a later granularity must not replace a newer one.
+	gold := rows[2].(map[string]any)
+	grans, _ := gold["granularities"].([]any)
+	if gold["live"] == true || len(grans) != 2 || grans[0] != "H1" || grans[1] != "M5" || !sameTime(gold["dataThrough"], "2026-01-01T11:00:00Z") ||
+		gold["signals"].(float64) != 3 || gold["lastSignal"] != "buy" || !sameTime(gold["lastSignalAt"], "2026-01-01T10:15:00Z") {
+		t.Fatalf("gold freshness must come from the store: %v", gold)
 	}
 	code, d := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity=M5", "", "", nil)
 	if code != 200 || len(d["candles"].([]any)) != 2 || len(d["trades"].([]any)) != 2 {
 		t.Fatalf("detail: %d %v", code, d)
+	}
+	// each granularity names its candle count and newest bar, the larger count first
+	code, d = call(t, "GET", hs.URL+"/api/v1/instruments/xau-usd", "", "", nil)
+	gs, _ := d["granularities"].([]any)
+	if code != 200 || len(gs) != 2 {
+		t.Fatalf("gold detail: %d %v", code, d)
+	}
+	m5, h1 := gs[0].(map[string]any), gs[1].(map[string]any)
+	if m5["granularity"] != "M5" || m5["candles"] != float64(2) || !sameTime(m5["last"], "2026-01-01T10:15:00Z") ||
+		h1["granularity"] != "H1" || h1["candles"] != float64(1) || !sameTime(h1["last"], "2026-01-01T11:00:00Z") {
+		t.Fatalf("gold granularities: %v", gs)
 	}
 	// an alert link can name a granularity that was never imported; the response names the fallback so the page can follow it
 	code, d = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity=M15", "", "", nil)
@@ -507,7 +581,7 @@ func TestDeskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T) {
 		t.Fatalf("a granularity with no imported candles must fall back to M5 and say so: %d %v", code, d)
 	}
 	// an instrument with no candles still names a real timeframe, so the chart does not wait forever
-	if code, d = call(t, "GET", hs.URL+"/api/v1/instruments/xau-usd?granularity=", "", "", nil); code != 200 || d["granularity"] != "M5" {
+	if code, d = call(t, "GET", hs.URL+"/api/v1/instruments/xag-usd?granularity=", "", "", nil); code != 200 || d["granularity"] != "M5" {
 		t.Fatalf("an instrument without candles must default to M5: %d %v", code, d)
 	}
 	if code, _ := call(t, "GET", hs.URL+"/api/v1/instruments/nope", "", "", nil); code != 404 {
@@ -518,7 +592,7 @@ func TestDeskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T) {
 func TestLiveAndNewsProxyTheEngineForOneInstrument(t *testing.T) {
 	hs, st := setup(t)
 	ctx := context.Background()
-	if _, err := st.Pool.Exec(ctx, `TRUNCATE instruments CASCADE; INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
 	}
 	code, live := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/live?granularity=M5", "", "", nil)
@@ -544,7 +618,7 @@ func TestLiveAndNewsProxyTheEngineForOneInstrument(t *testing.T) {
 func TestPriceProxiesTheEngineAndReportsEngineDown(t *testing.T) {
 	hs, st := setup(t)
 	ctx := context.Background()
-	if _, err := st.Pool.Exec(ctx, `TRUNCATE instruments CASCADE; INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
 	}
 	code, p := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/price", "", "", nil)
@@ -658,7 +732,7 @@ func TestEngineEventsGainIndicatorLevels(t *testing.T) {
 			t.Fatalf("ingest: %d %v", code, out)
 		}
 		var got string
-		if err := st.Pool.QueryRow(context.Background(), `SELECT payload->'indicators'->>'atr14' FROM snapshots WHERE idem_key=$1`, key).Scan(&got); err != nil {
+		if err := st.DB.QueryRowContext(context.Background(), `SELECT payload->'indicators'->>'atr14' FROM snapshots WHERE idem_key=$1`, key).Scan(&got); err != nil {
 			// a NULL means the key is absent
 			return ""
 		}
@@ -674,10 +748,11 @@ func TestEngineEventsGainIndicatorLevels(t *testing.T) {
 }
 
 func TestStrategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t *testing.T) {
+	onBoth(t, strategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace)
+}
+
+func strategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t *testing.T, setup setupFunc) {
 	hs, st := setup(t)
-	if _, err := st.Pool.Exec(context.Background(), `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
 	save := func(name string) int {
 		c, _ := call(t, "POST", hs.URL+"/api/v1/strategies/"+url.PathEscape(name)+"/versions", "", `{"prompt":"rules"}`, nil)
 		return c
@@ -700,19 +775,20 @@ func TestStrategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t *testing.T) 
 		t.Fatalf("an inner space is fine: %d", c)
 	}
 	var n int
-	if err := st.Pool.QueryRow(context.Background(), `SELECT count(DISTINCT name) FROM strategies`).Scan(&n); err != nil || n != 2 {
+	if err := st.DB.QueryRowContext(context.Background(), `SELECT count(DISTINCT name) FROM strategies`).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("strategies %d %v", n, err)
 	}
 }
 
 func TestStrategyVersionsSaveActivateAndAssign(t *testing.T) {
+	onBoth(t, strategyVersionsSaveActivateAndAssign)
+}
+
+func strategyVersionsSaveActivateAndAssign(t *testing.T, setup setupFunc) {
 	hs, st := setup(t)
 	ctx := context.Background()
-	if _, err := st.Pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Pool.Exec(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,instrument,granularity,dedicated)
-		VALUES ('Trend',1,'v1 rules','import',now(),true,false,'WTICO/USD','M5',true)`); err != nil {
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,instrument,granularity,dedicated)
+		VALUES ('Trend',1,'v1 rules','import','2026-01-01T00:00:00.000000Z',true,false,'WTICO/USD','M5',true)`); err != nil {
 		t.Fatal(err)
 	}
 	// an edit adds version 2, makes it the only active one and keeps the scope of v1
@@ -721,7 +797,7 @@ func TestStrategyVersionsSaveActivateAndAssign(t *testing.T) {
 	}
 	var active int
 	var inst string
-	if err := st.Pool.QueryRow(ctx, `SELECT version, instrument FROM strategies WHERE name='Trend' AND active`).Scan(&active, &inst); err != nil || active != 2 || inst != "WTICO/USD" {
+	if err := st.DB.QueryRowContext(ctx, `SELECT version, instrument FROM strategies WHERE name='Trend' AND active`).Scan(&active, &inst); err != nil || active != 2 || inst != "WTICO/USD" {
 		t.Fatalf("active=%d inst=%q err=%v", active, inst, err)
 	}
 	// rollback
@@ -729,7 +805,11 @@ func TestStrategyVersionsSaveActivateAndAssign(t *testing.T) {
 		t.Fatal(c)
 	}
 	var n int
-	_ = st.Pool.QueryRow(ctx, `SELECT count(*) FROM strategies WHERE name='Trend' AND active AND version=1`).Scan(&n)
+	_ = st.DB.QueryRowContext(ctx, `SELECT count(*) FROM strategies WHERE name='Trend' AND active`).Scan(&n)
+	if n != 1 {
+		t.Fatal("only one version may be active")
+	}
+	_ = st.DB.QueryRowContext(ctx, `SELECT count(*) FROM strategies WHERE name='Trend' AND active AND version=1`).Scan(&n)
 	if n != 1 {
 		t.Fatal("v1 should be active again")
 	}
@@ -753,6 +833,14 @@ func TestStrategyVersionsSaveActivateAndAssign(t *testing.T) {
 	if c, out := call(t, "GET", hs.URL+"/api/v1/strategies/Trend", "", "", nil); c != 200 || len(out["versions"].([]any)) != 2 {
 		t.Fatalf("history: %d %v", c, out)
 	}
+	// the list names the active version and the time of the newest version, the console save
+	_, out := call(t, "GET", hs.URL+"/api/v1/strategies", "", "", nil)
+	trend := out["strategies"].([]any)[1].(map[string]any)
+	at, _ := trend["updatedAt"].(string)
+	updated, err := time.Parse(time.RFC3339, at)
+	if trend["name"] != "Trend" || trend["versions"] != float64(2) || trend["activeVersion"] != float64(1) || err != nil || !updated.After(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("list: %v", trend)
+	}
 	// assign, and refuse an unknown strategy
 	if c, _ := call(t, "PATCH", hs.URL+"/api/v1/agents/a1", "", `{"strategy":"Fresh"}`, nil); c != 200 {
 		t.Fatal(c)
@@ -761,18 +849,18 @@ func TestStrategyVersionsSaveActivateAndAssign(t *testing.T) {
 		t.Fatal("unknown strategy must be refused")
 	}
 	var got string
-	_ = st.Pool.QueryRow(ctx, `SELECT strategy_name FROM agents WHERE id='a1'`).Scan(&got)
+	_ = st.DB.QueryRowContext(ctx, `SELECT strategy_name FROM agents WHERE id='a1'`).Scan(&got)
 	if got != "Fresh" {
 		t.Fatalf("agent strategy %q", got)
 	}
 }
 
 func TestArchiveIsBlockedWhileAssignedAndReversible(t *testing.T) {
-	hs, st := setup(t)
-	ctx := context.Background()
-	if _, err := st.Pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
+	onBoth(t, archiveIsBlockedWhileAssignedAndReversible)
+}
+
+func archiveIsBlockedWhileAssignedAndReversible(t *testing.T, setup setupFunc) {
+	hs, _ := setup(t)
 	for _, n := range []string{"Old", "Live"} {
 		if c, _ := call(t, "POST", hs.URL+"/api/v1/strategies/"+n+"/versions", "", `{"prompt":"x"}`, nil); c != 200 {
 			t.Fatal(c)
@@ -810,13 +898,19 @@ func TestArchiveIsBlockedWhileAssignedAndReversible(t *testing.T) {
 		t.Fatalf("creating an agent on a live strategy: %d", c)
 	}
 	_, out := call(t, "GET", hs.URL+"/api/v1/strategies", "", "", nil)
-	archived := map[string]bool{}
+	list := map[string]map[string]any{}
 	for _, s := range out["strategies"].([]any) {
 		m := s.(map[string]any)
-		archived[m["name"].(string)] = m["archived"].(bool)
+		list[m["name"].(string)] = m
 	}
-	if !archived["Old"] || archived["Live"] {
-		t.Fatalf("list: %v", archived)
+	old, live := list["Old"], list["Live"]
+	if old["archived"] != true || old["activeVersion"] != nil || live["archived"] != false || live["activeVersion"] != float64(1) ||
+		live["versions"] != float64(1) || live["agents"] != float64(2) {
+		t.Fatalf("list: %v", out["strategies"])
+	}
+	at, _ := live["updatedAt"].(string)
+	if _, err := time.Parse(time.RFC3339, at); err != nil {
+		t.Fatalf("updatedAt must be RFC 3339: %v", live)
 	}
 	// restore
 	if c, _ := call(t, "POST", hs.URL+"/api/v1/strategies/Old/archive", "", `{"archived":false,"baseVersion":1}`, nil); c != 200 {
@@ -828,16 +922,12 @@ func TestArchiveIsBlockedWhileAssignedAndReversible(t *testing.T) {
 }
 
 func TestGrillGroundsTheModelInTheTradeRecordAndRefusesBadInput(t *testing.T) {
-	st := queue.New(testutil.Pool(t))
+	st := queue.NewDB(testutil.DB(t))
 	ctx := context.Background()
-	for _, q := range []string{
-		`TRUNCATE trades, strategies`,
-		`INSERT INTO trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason,strategy_name)
-		 VALUES ('g1',1,'WTICO/USD','long',100,1,1,now(),2,now(),20,5,'target','Trend'), ('g2',2,'WTICO/USD','long',100,1,1,now(),1,now(),20,-2,'stop','Trend')`,
-	} {
-		if _, err := st.Pool.Exec(ctx, q); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason,strategy_name)
+		VALUES ('g1',1,'WTICO/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',2,'2026-01-01T01:00:00.000000Z',20,5,'target','Trend'),
+		('g2',2,'WTICO/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',1,'2026-01-01T02:00:00.000000Z',20,-2.004,'stop','Trend')`); err != nil {
+		t.Fatal(err)
 	}
 	var seen []map[string]any
 	var site string
@@ -863,7 +953,8 @@ func TestGrillGroundsTheModelInTheTradeRecordAndRefusesBadInput(t *testing.T) {
 		t.Fatalf("cap reached: %d %v", c, out)
 	}
 	ctxMsg := seen[1]["content"].(string)
-	if !strings.Contains(ctxMsg, "2 closed trades, 1 wins") || !strings.Contains(ctxMsg, "Enter on flips.") {
+	if !strings.Contains(ctxMsg, "2 closed trades, 1 wins, net 3.00") || !strings.Contains(ctxMsg, "Enter on flips.") ||
+		!strings.Contains(ctxMsg, "- WTICO/USD long stop: 1 trades, -2.00\n") || !strings.Contains(ctxMsg, "- WTICO/USD long target: 1 trades, 5.00\n") {
 		t.Fatalf("context lacks the record or the draft: %s", ctxMsg)
 	}
 	for _, bad := range []string{
@@ -894,7 +985,7 @@ func TestGrillGroundsTheModelInTheTradeRecordAndRefusesBadInput(t *testing.T) {
 		t.Fatal(c)
 	}
 	var in, gr string
-	if err := st.Pool.QueryRow(ctx, `SELECT instrument, granularity FROM strategies WHERE name='Scoped'`).Scan(&in, &gr); err != nil || in != "XAG/USD" || gr != "H1" {
+	if err := st.DB.QueryRowContext(ctx, `SELECT instrument, granularity FROM strategies WHERE name='Scoped'`).Scan(&in, &gr); err != nil || in != "XAG/USD" || gr != "H1" {
 		t.Fatalf("scope %q %q %v", in, gr, err)
 	}
 }
@@ -911,7 +1002,7 @@ func TestAgentRuntimeMustBeKnown(t *testing.T) {
 		}
 	}
 	var stored string
-	if err := st.Pool.QueryRow(context.Background(), `SELECT runtime FROM agents WHERE id='r1'`).Scan(&stored); err != nil || stored != "claude-code" {
+	if err := st.DB.QueryRowContext(context.Background(), `SELECT runtime FROM agents WHERE id='r1'`).Scan(&stored); err != nil || stored != "claude-code" {
 		t.Fatalf("stored runtime %q %v", stored, err)
 	}
 }
@@ -931,13 +1022,13 @@ func TestAgentBudgetsOutsideTheirBoundsAreRefused(t *testing.T) {
 		t.Fatalf("in-range budgets: %d %v", c, out)
 	}
 	var deadline int
-	if err := st.Pool.QueryRow(context.Background(), `SELECT (budgets->>'deadlineSeconds')::int FROM agents WHERE id='b1'`).Scan(&deadline); err != nil || deadline != 3600 {
+	if err := st.DB.QueryRowContext(context.Background(), `SELECT budgets->>'deadlineSeconds' FROM agents WHERE id='b1'`).Scan(&deadline); err != nil || deadline != 3600 {
 		t.Fatalf("stored deadline %d %v", deadline, err)
 	}
 }
 
 func TestGrillAcceptsATrimmedWindowAndLongCoachRepliesAsHistory(t *testing.T) {
-	st := queue.New(testutil.Pool(t))
+	st := queue.NewDB(testutil.DB(t))
 	var seen []map[string]any
 	srv := New(Config{WorkerToken: "w", IngestToken: "i", Complete: func(_ context.Context, m []map[string]any) (string, error) {
 		seen = m
@@ -1006,19 +1097,25 @@ func TestGrillTurnMarksTheOptionNamedInTheRecommendation(t *testing.T) {
 }
 
 func TestAutoGrillBacktestsFlipsAndNeedsEnoughHistory(t *testing.T) {
-	st := queue.New(testutil.Pool(t))
+	st := queue.NewDB(testutil.DB(t))
 	ctx := context.Background()
-	for _, q := range []string{
-		`TRUNCATE candles, signals`,
-		// a noisy uptrend: 600 five-minute bars
-		`INSERT INTO candles SELECT 'T/USD','M5', TIMESTAMPTZ '2026-01-01T00:00:00Z' + i*interval '5 minutes',
-		   100+i*0.05+sin(i)*0.5, 100+i*0.05+sin(i)*0.5+0.8, 100+i*0.05+sin(i)*0.5-0.8, 100+i*0.05+sin(i+1)*0.5, 100+(i%7)*10
-		 FROM generate_series(0,599) i`,
-		`INSERT INTO signals (instrument,granularity,time,kind,signal)
-		 SELECT 'T/USD','M5', TIMESTAMPTZ '2026-01-01T00:00:00Z' + i*interval '5 minutes','supertrend-flip', CASE WHEN i%2=0 THEN 'buy' ELSE 'sell' END
-		 FROM generate_series(50,560,6) i`,
-	} {
-		if _, err := st.Pool.Exec(ctx, q); err != nil {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	bar := func(i int) string { return db.TS(start.Add(time.Duration(i) * 5 * time.Minute)) }
+	// a noisy uptrend: 600 five-minute bars
+	for i := 0; i < 600; i++ {
+		f := float64(i)
+		mid := 100 + f*0.05 + math.Sin(f)*0.5
+		if _, err := st.DB.ExecContext(ctx, `INSERT INTO candles VALUES ('T/USD','M5',$1,$2,$3,$4,$5,$6)`,
+			bar(i), mid, mid+0.8, mid-0.8, 100+f*0.05+math.Sin(f+1)*0.5, float64(100+(i%7)*10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 50; i <= 560; i += 6 {
+		sig := "sell"
+		if i%2 == 0 {
+			sig = "buy"
+		}
+		if _, err := st.DB.ExecContext(ctx, `INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('T/USD','M5',$1,'supertrend-flip',$2)`, bar(i), sig); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1153,10 +1250,13 @@ func TestRunWithAnUnknownSourceIsRefused(t *testing.T) {
 }
 
 func TestAnImportedStrategyWithOneArchivedOldVersionStaysEditable(t *testing.T) {
+	onBoth(t, anImportedStrategyWithOneArchivedOldVersionStaysEditable)
+}
+
+func anImportedStrategyWithOneArchivedOldVersionStaysEditable(t *testing.T, setup setupFunc) {
 	hs, st := setup(t)
-	if _, err := st.Pool.Exec(context.Background(), `TRUNCATE strategies;
-		INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
-		  ('Mixed',1,'old','import',now(),false,true,false), ('Mixed',2,'live','import',now(),true,false,false)`); err != nil {
+	if _, err := st.DB.ExecContext(context.Background(), `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
+		  ('Mixed',1,'old','import','2026-01-01T00:00:00.000000Z',false,true,false), ('Mixed',2,'live','import','2026-01-01T00:00:00.000000Z',true,false,false)`); err != nil {
 		t.Fatal(err)
 	}
 	if c, out := call(t, "POST", hs.URL+"/api/v1/strategies/Mixed/versions", "", `{"prompt":"v3","baseVersion":2}`, nil); c != 200 || out["version"] != float64(3) {
@@ -1218,7 +1318,9 @@ func TestConsoleOriginOnOtherPortNeedsAnAllowlistEntry(t *testing.T) {
 }
 
 // The Runs page shows each agent's newest run, so the agent list must carry it.
-func TestAgentListCarriesTheNewestRun(t *testing.T) {
+func TestAgentListCarriesTheNewestRun(t *testing.T) { onBoth(t, agentListCarriesTheNewestRun) }
+
+func agentListCarriesTheNewestRun(t *testing.T, setup setupFunc) {
 	hs, _ := setup(t)
 	agents := func() []any {
 		c, out := call(t, "GET", hs.URL+"/api/v1/agents", "", "", nil)
@@ -1246,15 +1348,18 @@ func TestAgentListCarriesTheNewestRun(t *testing.T) {
 
 // The imported signal history stops at the import, so the instrument page asks the engine for each timeframe.
 func TestInstrumentSignalsKeepUpWithTheEngine(t *testing.T) {
-	st := queue.New(testutil.Pool(t))
+	onBoth(t, instrumentSignalsKeepUpWithTheEngine)
+}
+
+func instrumentSignalsKeepUpWithTheEngine(t *testing.T, setup setupFunc) {
+	_, st := setup(t)
 	ctx := context.Background()
 	for _, q := range []string{
-		`TRUNCATE candles, signals, trades, instruments CASCADE`,
 		`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`,
-		`INSERT INTO candles VALUES ('WTICO/USD','M5','2026-01-01T10:00:00Z',1,2,1,1.5,10), ('WTICO/USD','M1','2026-01-01T10:00:00Z',1,2,1,1.5,10)`,
-		`INSERT INTO signals (instrument,granularity,time,kind,signal,verdict) VALUES ('WTICO/USD','M5','2026-01-01T10:00:00Z','supertrend-flip','sell','suppress')`,
+		`INSERT INTO candles VALUES ('WTICO/USD','M5','2026-01-01T10:00:00.000000Z',1,2,1,1.5,10), ('WTICO/USD','M1','2026-01-01T10:00:00.000000Z',1,2,1,1.5,10)`,
+		`INSERT INTO signals (instrument,granularity,time,kind,signal,verdict) VALUES ('WTICO/USD','M5','2026-01-01T10:00:00.000000Z','supertrend-flip','sell','suppress')`,
 	} {
-		if _, err := st.Pool.Exec(ctx, q); err != nil {
+		if _, err := st.DB.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1318,14 +1423,13 @@ func TestParseTurnRejectsAnOverLongPromptInsteadOfClippingIt(t *testing.T) {
 
 // New engine signals reach the browser over the event stream, without the browser asking again.
 func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
-	st := queue.New(testutil.Pool(t))
+	st := queue.NewDB(testutil.DB(t))
 	ctx := context.Background()
 	for _, q := range []string{
-		`TRUNCATE candles, signals, trades, instruments CASCADE`,
 		`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities'), ('XAU/USD','Gold','commodities')`,
-		`INSERT INTO candles VALUES ('WTICO/USD','M5','2026-01-01T10:00:00Z',1,2,1,1.5,10), ('XAU/USD','M5','2026-01-01T10:00:00Z',1,2,1,1.5,10)`,
+		`INSERT INTO candles VALUES ('WTICO/USD','M5','2026-01-01T10:00:00.000000Z',1,2,1,1.5,10), ('XAU/USD','M5','2026-01-01T10:00:00.000000Z',1,2,1,1.5,10)`,
 	} {
-		if _, err := st.Pool.Exec(ctx, q); err != nil {
+		if _, err := st.DB.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1445,8 +1549,9 @@ func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 
 // A stream that connects while a lower id is still uncommitted starts its cursor above that id.
 // The commit that follows must still be sent.
+// Like the higher-id stream test, it runs on Postgres because it holds a write transaction open.
 func TestStreamDeliversALowerIDThatCommitsAfterTheStreamStarted(t *testing.T) {
-	hs, st := setup(t)
+	hs, st := setupPG(t)
 	_, out := call(t, "POST", hs.URL+"/api/v1/runs", "", `{"agentId":"a1","source":"demo"}`, nil)
 	runID := int64(out["runs"].([]any)[0].(map[string]any)["runId"].(float64))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1486,7 +1591,7 @@ func TestStreamDeliversALowerIDThatCommitsAfterTheStreamStarted(t *testing.T) {
 }
 
 func TestHealthReportsTheNewestMarkedBackup(t *testing.T) {
-	st := queue.New(testutil.Pool(t))
+	st := queue.NewDB(testutil.DB(t))
 	get := func(dir string) map[string]any {
 		t.Helper()
 		hs := httptest.NewServer(New(Config{BackupDir: dir}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
@@ -1533,7 +1638,7 @@ func TestHealthReportsTheNewestMarkedBackup(t *testing.T) {
 }
 
 func TestHealthReportsTheBuild(t *testing.T) {
-	st := queue.New(testutil.Pool(t))
+	st := queue.NewDB(testutil.DB(t))
 	// port 1 refuses the engine probe, so the health answer is degraded and must still be 200 and ok
 	hs := httptest.NewServer(New(Config{EngineURL: "http://127.0.0.1:1"}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
 	defer hs.Close()
@@ -1573,7 +1678,7 @@ func TestHealthReportsTheBuild(t *testing.T) {
 }
 
 func TestHealthReportsSpendAndMonitorLag(t *testing.T) {
-	st := queue.New(testutil.Pool(t))
+	st := queue.NewDB(testutil.DB(t))
 	get := func(lp *monitor.LastPass) map[string]any {
 		t.Helper()
 		hs := httptest.NewServer(New(Config{MonitorLastPass: lp}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
@@ -1628,15 +1733,16 @@ func TestBuildFieldsReadTheVCSStamp(t *testing.T) {
 }
 
 func TestStrategyWritesCheckTheBaseVersion(t *testing.T) {
+	onBoth(t, strategyWritesCheckTheBaseVersion)
+}
+
+func strategyWritesCheckTheBaseVersion(t *testing.T, setup setupFunc) {
 	hs, st := setup(t)
 	ctx := context.Background()
-	if _, err := st.Pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
 	u := hs.URL + "/api/v1/strategies/Trend"
 	rows := func() int {
 		var n int
-		if err := st.Pool.QueryRow(ctx, `SELECT count(*) FROM strategies WHERE name='Trend'`).Scan(&n); err != nil {
+		if err := st.DB.QueryRowContext(ctx, `SELECT count(*) FROM strategies WHERE name='Trend'`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -1672,9 +1778,8 @@ func TestStrategyWritesCheckTheBaseVersion(t *testing.T) {
 	if c, out := call(t, "POST", u+"/archive", "", `{"archived":true,"baseVersion":1}`, nil); c != 409 || out["code"] != "stale_base_version" {
 		t.Fatalf("stale archive: %d %v", c, out)
 	}
-	var active int
-	var archived bool
-	if err := st.Pool.QueryRow(ctx, `SELECT max(version) FILTER (WHERE active), bool_or(archived) FROM strategies WHERE name='Trend'`).Scan(&active, &archived); err != nil || active != 2 || archived {
+	var active, archived int
+	if err := st.DB.QueryRowContext(ctx, `SELECT max(version) FILTER (WHERE active), count(*) FILTER (WHERE archived) FROM strategies WHERE name='Trend'`).Scan(&active, &archived); err != nil || active != 2 || archived != 0 {
 		t.Fatalf("a stale write changed state: active=%d archived=%v err=%v", active, archived, err)
 	}
 	// on the current base they succeed and return the current version
@@ -1697,11 +1802,34 @@ func TestStrategyWritesCheckTheBaseVersion(t *testing.T) {
 	}
 }
 
-func TestStrategySaveValidatesTheSpec(t *testing.T) {
+// sameJSON reports whether a and b hold the same JSON value. Postgres stores jsonb in its own form.
+func sameJSON(a, b string) bool {
+	var x, y any
+	return json.Unmarshal([]byte(a), &x) == nil && json.Unmarshal([]byte(b), &y) == nil && reflect.DeepEqual(x, y)
+}
+
+func TestStrategySaveValidatesTheSpec(t *testing.T) { onBoth(t, strategySaveValidatesTheSpec) }
+
+func strategySaveValidatesTheSpec(t *testing.T, setup setupFunc) {
 	hs, st := setup(t)
 	ctx := context.Background()
-	if _, err := st.Pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
+	// specs lists the stored spec of every Trend version, oldest first
+	specs := func() []string {
+		t.Helper()
+		rows, err := st.DB.QueryContext(ctx, `SELECT spec FROM strategies WHERE name='Trend' ORDER BY version`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, s)
+		}
+		return out
 	}
 	u := hs.URL + "/api/v1/strategies/Trend/versions"
 	spec := `{"schema_version":1,"entry":{"minAxesAligned":2},"exit":{"stopAtr":1.5}}`
@@ -1709,9 +1837,8 @@ func TestStrategySaveValidatesTheSpec(t *testing.T) {
 	if c, out := call(t, "POST", u, "", `{"prompt":"v1","spec":{"schema_version":1,"entry":{"minAxesAligned":2},"exit":{"stopAtr":1,"stopATR":2}}}`, nil); c != 400 || !strings.Contains(out["error"].(string), "spec.exit.stopATR: unknown field") {
 		t.Fatalf("unknown field: %d %v", c, out)
 	}
-	var n int
-	if err := st.Pool.QueryRow(ctx, `SELECT count(*) FROM strategies`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("a refused spec stored a row: %d %v", n, err)
+	if n := len(specs()); n != 0 {
+		t.Fatalf("a refused spec stored a row: %d", n)
 	}
 	// a valid spec is stored, and a save without a spec carries the previous one over
 	if c, out := call(t, "POST", u, "", `{"prompt":"v1","spec":`+spec+`}`, nil); c != 200 {
@@ -1724,8 +1851,8 @@ func TestStrategySaveValidatesTheSpec(t *testing.T) {
 	if c, out := call(t, "POST", u, "", `{"prompt":"v3","baseVersion":2,"spec":null}`, nil); c != 200 {
 		t.Fatalf("save with spec null: %d %v", c, out)
 	}
-	if err := st.Pool.QueryRow(ctx, `SELECT count(*) FROM strategies WHERE name='Trend' AND spec = $1::jsonb`, spec).Scan(&n); err != nil || n != 3 {
-		t.Fatalf("stored specs: %d %v", n, err)
+	if got := specs(); len(got) != 3 || !sameJSON(got[0], spec) || !sameJSON(got[1], spec) || !sameJSON(got[2], spec) {
+		t.Fatalf("stored specs: %v", got)
 	}
 	// a NUL in a spec string answers 400 naming the field, not a 500 from the jsonb cast
 	if c, out := call(t, "POST", u, "", `{"prompt":"v4","baseVersion":3,"spec":{"schema_version":1,"entry":{"minAxesAligned":1,"require":{"impulse":"\u0000"}},"exit":{"stopAtr":1}}}`, nil); c != 400 || !strings.Contains(out["error"].(string), "spec.entry.require.impulse: a NUL character") {
@@ -1737,17 +1864,17 @@ func TestStrategySaveValidatesTheSpec(t *testing.T) {
 	if c, out := call(t, "POST", u, "", `{"prompt":"v4","baseVersion":3,"spec":`+dup+`}`, nil); c != 200 {
 		t.Fatalf("duplicate key with a lone surrogate: %d %v", c, out)
 	}
-	if err := st.Pool.QueryRow(ctx, `SELECT count(*) FROM strategies WHERE name='Trend' AND version=4 AND spec = $1::jsonb`,
-		`{"schema_version":1,"entry":{"minAxesAligned":1},"exit":{"stopAtr":1}}`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("stored spec is not the validated value: %d %v", n, err)
+	if got := specs(); len(got) != 4 || !sameJSON(got[3], `{"schema_version":1,"entry":{"minAxesAligned":1},"exit":{"stopAtr":1}}`) {
+		t.Fatalf("stored spec is not the validated value: %v", got)
 	}
 }
 
 func TestSimultaneousSavesOnOneBaseGiveOneSuccessAndOneConflict(t *testing.T) {
+	onBoth(t, simultaneousSavesOnOneBaseGiveOneSuccessAndOneConflict)
+}
+
+func simultaneousSavesOnOneBaseGiveOneSuccessAndOneConflict(t *testing.T, setup setupFunc) {
 	hs, st := setup(t)
-	if _, err := st.Pool.Exec(context.Background(), `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
 	u := hs.URL + "/api/v1/strategies/Race/versions"
 	if c, _ := call(t, "POST", u, "", `{"prompt":"v1"}`, nil); c != 200 {
 		t.Fatal(c)
@@ -1778,7 +1905,7 @@ func TestSimultaneousSavesOnOneBaseGiveOneSuccessAndOneConflict(t *testing.T) {
 		t.Fatalf("want one 200 and one 409, got %v", got)
 	}
 	var n int
-	if err := st.Pool.QueryRow(context.Background(), `SELECT count(*) FROM strategies WHERE name='Race'`).Scan(&n); err != nil || n != 2 {
+	if err := st.DB.QueryRowContext(context.Background(), `SELECT count(*) FROM strategies WHERE name='Race'`).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("rows %d %v", n, err)
 	}
 }

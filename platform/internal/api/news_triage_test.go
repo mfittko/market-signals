@@ -11,14 +11,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 type triagedDoc struct {
 	Hidden int `json:"hidden"`
 	Items  []struct {
-		Title, TitleOriginal string
-		Relevant             *bool
-		Pending              bool
+		Title, TitleOriginal, Summary string
+		Relevant                      *bool
+		Pending                       bool
 	} `json:"items"`
 }
 
@@ -133,6 +136,26 @@ func triageAndWait(t *testing.T, s *Server, raw json.RawMessage) {
 	t.Helper()
 	triageOnce(t, s, raw)
 	s.tri.wg.Wait()
+}
+
+func TestTriageRecordsSurviveRestart(t *testing.T) {
+	s, link, _ := summaryFixture(t, http.StatusOK, articlePage, func() (string, error) { return "**Oil up.**", nil })
+	s.st = queue.NewDB(testutil.DB(t))
+	raw := json.RawMessage(`{"ok":true,"items":[{"title":"Ölpreis steigt","url":"` + link + `"}]}`)
+	triageAndWait(t, s, raw) // classifies, summarizes and saves
+
+	calls := 0
+	fresh := &Server{log: s.log, st: s.st, tri: newNewsTriage()}
+	fresh.cfg.Complete = func(context.Context, []map[string]any) (string, error) { calls++; return "", errors.New("unexpected") }
+	got := triageOnce(t, fresh, raw)
+	fresh.tri.wg.Wait()
+	it := got.Items[0]
+	if calls != 0 || it.Pending || it.Title != "Oil rises" || it.TitleOriginal != "Ölpreis steigt" || it.Relevant == nil || !*it.Relevant || it.Summary != "**Oil up.**" {
+		t.Fatalf("stored record not read back: calls=%d item=%+v", calls, it)
+	}
+	if r := fresh.tri.seen[newsKey("WTICO/USD", "Ölpreis steigt")]; !r.Summarized || r.URL != link {
+		t.Fatalf("summary time or link not stored: %+v", r)
+	}
 }
 
 func TestSummaryModelErrorIsRetriedAfterBackoff(t *testing.T) {

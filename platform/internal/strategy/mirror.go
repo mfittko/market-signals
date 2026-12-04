@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -46,14 +45,8 @@ func Mirror(ctx context.Context, pool *pgxpool.Pool, sqlitePath string) (MirrorR
 	rep := MirrorReport{Source: len(rows), Clashes: []Clash{}, Recreated: []Clash{}}
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		clashed := map[string]bool{}
+		// the caller holds the stack lock, so no api writes strategies while the mirror runs
 		for _, s := range rows {
-			// the same locks in the same order as the console save, so a concurrent save waits
-			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "strategy-name:"+strings.ToLower(s.Name)); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "strategy:"+s.Name); err != nil {
-				return err
-			}
 			var clash bool
 			if err := tx.QueryRow(ctx, `SELECT
 				EXISTS (SELECT 1 FROM strategies WHERE name<>$1 AND lower(name)=lower($1) AND created_by='console')
