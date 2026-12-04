@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -36,8 +37,14 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	return d, nil
 }
 
+// writeMu makes writes serial on both engines without engine detection. It holds while one process writes the
+// queue; a second writing process would need the database to serialise it. fn must not call Write again.
+var writeMu sync.Mutex
+
 // Write runs fn in one write transaction. It commits when fn returns nil and rolls back otherwise.
 func Write(ctx context.Context, d *sql.DB, fn func(*sql.Tx) error) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err

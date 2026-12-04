@@ -1,8 +1,8 @@
--- The squashed final state of the Postgres migrations 001 to 013 under platform/migrations.
+-- The squashed final state of the Postgres migrations 001 to 014 under platform/migrations.
 -- Times are UTC text 2006-01-02T15:04:05.000000Z, written with db.TS; each CHECK refuses any other form.
 -- JSON values and arrays are TEXT holding JSON. Booleans are INTEGER 0 or 1.
 
--- attempts.fence takes `next` from this one row and increments it in the same write.
+-- Unused: a claim takes max(attempts.fence)+1 inside the serial write. A later slice drops this table.
 CREATE TABLE fence (
   id   INTEGER PRIMARY KEY CHECK (id = 1),
   next INTEGER NOT NULL

@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 )
 
@@ -152,36 +154,49 @@ func (s *Store) SavePosition(ctx context.Context, p Position) (float64, error) {
 // ClosePosition ends an open position. It reports whether this call closed it, so a
 // close racing a wake resolves once.
 func (s *Store) ClosePosition(ctx context.Context, id int64, price float64, at time.Time, reason string) (bool, error) {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	ok, err := closePositionTx(ctx, tx, id, price, at, reason)
-	if err != nil || !ok {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+	var ok bool
+	err := db.Write(ctx, s.DB, func(tx *sql.Tx) error {
+		var err error
+		ok, err = closePositionTx(ctx, tx, id, price, at, reason)
+		return err
+	})
+	return ok && err == nil, err
 }
 
-func closePositionTx(ctx context.Context, tx pgx.Tx, id int64, price float64, at time.Time, reason string) (bool, error) {
+// closePositionTx closes only a position that is still open: the guarded update decides, so a close racing a wake resolves once.
+func closePositionTx(ctx context.Context, tx *sql.Tx, id int64, price float64, at time.Time, reason string) (bool, error) {
 	var side string
 	var notional, entry float64
-	err := tx.QueryRow(ctx, `SELECT side, notional, entry_price FROM shadow_positions WHERE id=$1 AND status='open' FOR UPDATE`, id).Scan(&side, &notional, &entry)
-	if errors.Is(err, pgx.ErrNoRows) {
+	err := tx.QueryRowContext(ctx, `SELECT side, notional, entry_price FROM shadow_positions WHERE id=$1 AND status='open'`, id).Scan(&side, &notional, &entry)
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
 	realized := domain.PnL(side, notional, entry, price)
-	if _, err := tx.Exec(ctx, `UPDATE shadow_positions SET status='closed', exit_price=$2, exit_time=$3, exit_reason=$4, realized=$5 WHERE id=$1`, id, price, at, reason, realized); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE shadow_positions SET status='closed', exit_price=$2, exit_time=$3, exit_reason=$4, realized=$5 WHERE id=$1 AND status='open'`,
+		id, price, db.TS(at), reason, realized)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return false, err
 	}
 	return true, addPositionEvent(ctx, tx, id, "exit", map[string]any{"price": price, "reason": reason, "realized": realized})
 }
 
-func addPositionEvent(ctx context.Context, tx pgx.Tx, id int64, kind string, payload any) error {
+func addPositionEvent(ctx context.Context, tx *sql.Tx, id int64, kind string, payload any) error {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO position_events (position_id, kind, payload) VALUES ($1,$2,$3)`, id, kind, string(b))
+	return err
+}
+
+// shortcut: a pgx copy of addPositionEvent for the position writers that still run on pgx; drop it when they move to database/sql.
+func addPositionEventPgx(ctx context.Context, tx pgx.Tx, id int64, kind string, payload any) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -205,7 +220,7 @@ func (s *Store) RaiseAttention(ctx context.Context, id int64, kind string, paylo
 		if _, err := tx.Exec(ctx, `UPDATE shadow_positions SET needs_attention=true WHERE id=$1`, id); err != nil {
 			return err
 		}
-		return addPositionEvent(ctx, tx, id, kind, payload)
+		return addPositionEventPgx(ctx, tx, id, kind, payload)
 	})
 }
 
@@ -213,20 +228,20 @@ func (s *Store) RaiseAttention(ctx context.Context, id int64, kind string, paylo
 // for the same agent, or a repeat for the same run, is ignored by the unique indexes.
 // An ignored open from another run leaves an open_ignored event on the position the
 // agent already holds, so the audit trail explains the missing position.
-func openPositionTx(ctx context.Context, tx pgx.Tx, runID int64, a Agent, d domain.Decision, price float64, at time.Time) error {
+func openPositionTx(ctx context.Context, tx *sql.Tx, runID int64, a Agent, d domain.Decision, price float64, at time.Time) error {
 	plan := domain.Plan{}
 	if d.Plan != nil {
 		plan = *d.Plan
 	}
 	pb, _ := json.Marshal(plan)
 	var id int64
-	err := tx.QueryRow(ctx, `INSERT INTO shadow_positions (agent_id, run_id, instrument, granularity, side, notional, entry_price, entry_time, initial_stop, stop, target, plan, best)
+	err := tx.QueryRowContext(ctx, `INSERT INTO shadow_positions (agent_id, run_id, instrument, granularity, side, notional, entry_price, entry_time, initial_stop, stop, target, plan, best)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$7) ON CONFLICT DO NOTHING RETURNING id`,
-		a.ID, runID, a.Instrument, a.Granularity, d.Side, d.Notional, price, at, d.Stop, d.Target, pb).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
+		a.ID, runID, a.Instrument, a.Granularity, d.Side, d.Notional, price, db.TS(at), d.Stop, d.Target, string(pb)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
 		var held, heldRun int64
-		err := tx.QueryRow(ctx, `SELECT id, run_id FROM shadow_positions WHERE agent_id=$1 AND status='open'`, a.ID).Scan(&held, &heldRun)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && heldRun == runID) {
+		err := tx.QueryRowContext(ctx, `SELECT id, run_id FROM shadow_positions WHERE agent_id=$1 AND status='open'`, a.ID).Scan(&held, &heldRun)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && heldRun == runID) {
 			return nil // this run already opened its position
 		}
 		if err != nil {
@@ -244,12 +259,12 @@ func openPositionTx(ctx context.Context, tx pgx.Tx, runID int64, a Agent, d doma
 // applyWakeTx applies the result of a tripwire wake. The proposal was already
 // validated by ValidateWake. Each change is guarded again in SQL because the
 // monitor may have moved the stop or closed the position since the snapshot.
-func applyWakeTx(ctx context.Context, tx pgx.Tx, runID int64, w domain.WakePosition, d domain.Decision, price float64, at time.Time) error {
+func applyWakeTx(ctx context.Context, tx *sql.Tx, runID int64, w domain.WakePosition, d domain.Decision, price float64, at time.Time) error {
 	note := func(kind string, m map[string]any) error {
 		m["runId"], m["tripwire"] = runID, w.Alert
 		return addPositionEvent(ctx, tx, w.ID, kind, m)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE shadow_positions SET failed_wakes=0 WHERE id=$1`, w.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE shadow_positions SET failed_wakes=0 WHERE id=$1`, w.ID); err != nil {
 		return err
 	}
 	switch d.Action {
@@ -258,7 +273,7 @@ func applyWakeTx(ctx context.Context, tx pgx.Tx, runID int64, w domain.WakePosit
 		// completed bar's close up to date, so prefer it when it is fresh: a stale fill must not beat the market.
 		var last float64
 		var lastAt *time.Time
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(last_close,0), last_bar_time FROM shadow_positions WHERE id=$1`, w.ID).Scan(&last, &lastAt); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(last_close,0), last_bar_time FROM shadow_positions WHERE id=$1`, w.ID).Scan(&last, &lastAt); err != nil {
 			return err
 		}
 		if last > 0 && lastAt != nil && at.Sub(*lastAt) < 3*time.Minute {
@@ -272,22 +287,45 @@ func applyWakeTx(ctx context.Context, tx pgx.Tx, runID int64, w domain.WakePosit
 			return note("wake_ignored", map[string]any{"action": "close", "why": "the position was already closed"})
 		}
 	case "tighten_stop":
-		tag, err := tx.Exec(ctx, `UPDATE shadow_positions SET stop=$2 WHERE id=$1 AND status='open'
+		tag, err := tx.ExecContext(ctx, `UPDATE shadow_positions SET stop=$2 WHERE id=$1 AND status='open'
 			AND ((side='long' AND $2 > stop AND $2 < $3) OR (side='short' AND $2 < stop AND $2 > $3))`, w.ID, *d.NewStop, price)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
+		if n, err := tag.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
 			return note("wake_ignored", map[string]any{"action": "tighten_stop", "newStop": *d.NewStop, "why": "the stop already sits closer, or the position is closed"})
 		}
 		return note("tighten", map[string]any{"newStop": *d.NewStop, "reasoning": d.Reasoning})
 	case "set_tripwires":
-		tb, _ := json.Marshal(d.Tripwires)
-		tag, err := tx.Exec(ctx, `UPDATE shadow_positions SET plan=jsonb_set(jsonb_set(plan,'{tripwires}',$2::jsonb),'{tripwiresRev}',to_jsonb(COALESCE((plan->>'tripwiresRev')::int,0)+1)), last_fired='{}'::jsonb WHERE id=$1 AND status='open'`, w.ID, tb)
+		// replace the tripwires and bump the reset counter inside the plan, keeping every other plan key as stored
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, `SELECT plan FROM shadow_positions WHERE id=$1`, w.ID).Scan(&raw); err != nil {
+			return err
+		}
+		plan := map[string]json.RawMessage{}
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			return fmt.Errorf("position plan: %w", err)
+		}
+		if plan == nil {
+			return errors.New("position plan: stored plan is null")
+		}
+		var rev int
+		_ = json.Unmarshal(plan["tripwiresRev"], &rev)
+		plan["tripwires"], _ = json.Marshal(d.Tripwires)
+		plan["tripwiresRev"], _ = json.Marshal(rev + 1)
+		pb, err := json.Marshal(plan)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
+		tag, err := tx.ExecContext(ctx, `UPDATE shadow_positions SET plan=$2, last_fired='{}' WHERE id=$1 AND status='open'`, w.ID, string(pb))
+		if err != nil {
+			return err
+		}
+		if n, err := tag.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
 			return note("wake_ignored", map[string]any{"action": "set_tripwires", "why": "the position is closed"})
 		}
 		return note("tripwires", map[string]any{"tripwires": d.Tripwires, "reasoning": d.Reasoning})
@@ -332,7 +370,7 @@ func (s *Store) RecordWake(ctx context.Context, id, runID int64, payload map[str
 	if _, err := tx.Exec(ctx, `UPDATE shadow_positions SET wakes=wakes+1 WHERE id=$1`, id); err != nil {
 		return err
 	}
-	if err := addPositionEvent(ctx, tx, id, "wake", payload); err != nil {
+	if err := addPositionEventPgx(ctx, tx, id, "wake", payload); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -375,7 +413,7 @@ func (s *Store) ReconcileFailedWakes(ctx context.Context, id int64) (int, error)
 		return 0, err
 	}
 	for _, m := range misses {
-		if err := addPositionEvent(ctx, tx, id, "wake_failed", map[string]any{"wakeEvent": fmt.Sprint(m.event), "status": m.status, "note": "no answer; the stop stays in force"}); err != nil {
+		if err := addPositionEventPgx(ctx, tx, id, "wake_failed", map[string]any{"wakeEvent": fmt.Sprint(m.event), "status": m.status, "note": "no answer; the stop stays in force"}); err != nil {
 			return 0, err
 		}
 		var failed int
@@ -386,7 +424,7 @@ func (s *Store) ReconcileFailedWakes(ctx context.Context, id int64) (int, error)
 			if _, err := tx.Exec(ctx, `UPDATE shadow_positions SET needs_attention=true WHERE id=$1`, id); err != nil {
 				return 0, err
 			}
-			if err := addPositionEvent(ctx, tx, id, "attention", map[string]any{"why": fmt.Sprintf("%d wakes in a row got no answer", failed)}); err != nil {
+			if err := addPositionEventPgx(ctx, tx, id, "attention", map[string]any{"why": fmt.Sprintf("%d wakes in a row got no answer", failed)}); err != nil {
 				return 0, err
 			}
 		}

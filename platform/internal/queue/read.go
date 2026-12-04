@@ -44,7 +44,7 @@ func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]RunRow, error) {
 			&x.AgentName, &x.Runtime, &x.Instrument, &x.Granularity, &x.Event, &x.Source, &x.SnapTakenAt); err != nil {
 			return nil, err
 		}
-		x.Proposal, x.Validation, x.LegacyDecision, x.Usage, x.Strategy = prop, val, leg, usage, strat
+		x.Proposal, x.Validation, x.LegacyDecision, x.Usage, x.Strategy = prop, val, leg, usage, strategyRef(strat)
 		out = append(out, x)
 	}
 	return out, rows.Err()

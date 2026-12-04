@@ -10,7 +10,7 @@ import (
 )
 
 func TestIngestCapCountsTheClaimedPayloadOfAnAgentWithoutAConsoleStrategy(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	pre, suf := `{"engineStrategy":{"dbVersion":3,"name":"e","prompt":"`, `","version":"v"}}`
 	p := json.RawMessage(pre + strings.Repeat("x", MaxSnapshotBytes-20-len(pre)-len(suf)) + suf)
@@ -63,13 +63,11 @@ func TestIngestFreezesOnlyAnActiveUnarchivedStrategyVersion(t *testing.T) {
 		{"an archived active version next to a draft leaves the engine's strategy", [][2]bool{{true, true}, {false, false}}, ""},
 	}
 	for i, c := range cases {
-		s, ctx := fresh(t)
+		s, ctx := lite(t)
 		name := fmt.Sprintf("Draft-%d-%d", time.Now().UnixNano(), i)
 		for v, f := range c.versions {
-			if _, err := testPool.Exec(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ($1,$2,$3,'test',now(),$4,$5,false)`,
-				name, v+1, fmt.Sprintf("p%d", v+1), f[0], f[1]); err != nil {
-				t.Fatal(err)
-			}
+			exec(t, s, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ($1,$2,$3,'test',$4,$5,$6,false)`,
+				name, v+1, fmt.Sprintf("p%d", v+1), ago(0), f[0], f[1])
 		}
 		a := agent("a1")
 		a.StrategyName = name
@@ -78,8 +76,11 @@ func TestIngestFreezesOnlyAnActiveUnarchivedStrategyVersion(t *testing.T) {
 		if len(r.Runs) != 1 {
 			t.Fatalf("%s: runs %+v", c.name, r.Runs)
 		}
-		var got *string
-		must(t, testPool.QueryRow(ctx, `SELECT strategy->>'prompt' FROM runs WHERE id=$1`, r.Runs[0].RunID).Scan(&got))
+		var raw []byte
+		must(t, s.DB.QueryRowContext(ctx, `SELECT strategy FROM runs WHERE id=$1`, r.Runs[0].RunID).Scan(&raw))
+		var frozen struct{ Prompt *string }
+		_ = json.Unmarshal(raw, &frozen)
+		got := frozen.Prompt
 		if (got == nil) != (c.want == "") || (got != nil && *got != c.want) {
 			t.Errorf("%s: frozen prompt %v, want %q", c.name, got, c.want)
 		}
