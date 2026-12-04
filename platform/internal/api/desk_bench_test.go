@@ -59,13 +59,14 @@ func seedDeskAtLiveSize(tb testing.TB, db *sql.DB) {
 	insert("trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason)")
 }
 
-// TestDeskQueryPlanOnPostgres logs the Postgres plan of the desk query at live size. It is a measurement, not a
+// TestDeskQueryPlanOnPostgres logs the Postgres plan of the desk query at live size, after VACUUM ANALYZE. It is a measurement, not a
 // gate: CI runs it with -v so the plan is in the log.
 func TestDeskQueryPlanOnPostgres(t *testing.T) {
 	_, st := setupPG(t)
 	seedDeskAtLiveSize(t, st.DB)
 	ctx := context.Background()
-	if _, err := st.DB.ExecContext(ctx, "ANALYZE"); err != nil {
+	// VACUUM sets the visibility map that live tables have, so index-only scans show no heap fetches the live store skips.
+	if _, err := st.DB.ExecContext(ctx, "VACUUM ANALYZE instruments, candles, signals, trades, agents"); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := st.DB.QueryContext(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+deskQuery)
