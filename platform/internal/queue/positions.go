@@ -305,7 +305,12 @@ func applyWakeTx(ctx context.Context, tx *sql.Tx, runID int64, w domain.WakePosi
 			return err
 		}
 		plan := map[string]json.RawMessage{}
-		_ = json.Unmarshal(raw, &plan)
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			return fmt.Errorf("position plan: %w", err)
+		}
+		if plan == nil {
+			return errors.New("position plan: stored plan is null")
+		}
 		var rev int
 		_ = json.Unmarshal(plan["tripwiresRev"], &rev)
 		plan["tripwires"], _ = json.Marshal(d.Tripwires)

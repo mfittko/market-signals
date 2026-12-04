@@ -212,7 +212,7 @@ func TestToolGatewayEnforcesScopeAllowlistAndDropsProvisionalCandles(t *testing.
 			t.Errorf("%s must be forbidden, got %d", n, code)
 		}
 	}
-	// wrong fence: fence_seq is global and a fresh database hands out 1, so derive a value that cannot match
+	// wrong fence: a claim takes one more than the highest fence over all attempts, so derive a value that cannot match
 	code, _ = call(t, "POST", hs.URL+"/api/v1/runtime/tools/call", "w", `{"attemptId":`+jn(id)+`,"fence":`+jn(fence+1)+`,"name":"get_snapshot","args":{}}`, nil)
 	if code != 409 {
 		t.Fatalf("wrong fence: %d", code)

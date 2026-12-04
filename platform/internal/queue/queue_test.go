@@ -203,6 +203,28 @@ func TestCancelQueuedAndTerminal(t *testing.T) {
 	}
 }
 
+func TestCancelOfARunningAttemptIsAcknowledgedByTheWorker(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a1")))
+	runID := ingest(t, s, ctx).Runs[0].RunID
+	c := claim(t, s, ctx, "w1")
+
+	if status, err := s.Cancel(ctx, runID); err != nil || status != "cancel_requested" {
+		t.Fatalf("cancel: %v %s", err, status)
+	}
+	if cancel, err := s.AppendEvent(ctx, c.Attempt.ID, c.Attempt.Fence, "note", json.RawMessage(`{}`)); err != nil || !cancel {
+		t.Fatalf("the worker must be told to stop: %v cancel=%v", err, cancel)
+	}
+	must(t, s.AckCancel(ctx, c.Attempt.ID, c.Attempt.Fence))
+	must(t, s.AckCancel(ctx, c.Attempt.ID, c.Attempt.Fence)) // a duplicate ack changes nothing
+	if status, _ := runStatus(t, s, runID); status != "cancelled" {
+		t.Fatalf("run must end cancelled, got %s", status)
+	}
+	if err := s.AckCancel(ctx, c.Attempt.ID, c.Attempt.Fence+99); err == nil {
+		t.Fatal("a wrong fence must be refused")
+	}
+}
+
 func TestToolAllowlistAndBudgetAreEnforcedAtExecution(t *testing.T) {
 	s, ctx := lite(t)
 	a := agent("a1", "get_snapshot")
@@ -405,6 +427,45 @@ func TestCompleteOpensAPositionThatWakesCanChangeAndClose(t *testing.T) {
 		if n := count(t, s, `SELECT count(*) FROM position_events WHERE position_id=$1 AND kind=$2`, id, kind); n != 1 {
 			t.Fatalf("%s events: %d", kind, n)
 		}
+	}
+}
+
+// A stored plan that is not a JSON object fails the wake instead of losing plan keys.
+func TestSetTripwiresRefusesANullStoredPlan(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a1")))
+	runAs(t, s, ctx, "engine", entryPayload, openDecision())
+	var id int64
+	must(t, s.DB.QueryRowContext(ctx, `SELECT id FROM shadow_positions WHERE status='open'`).Scan(&id))
+	exec(t, s, `UPDATE shadow_positions SET plan='null' WHERE id=$1`, id)
+	_, err := s.Ingest(ctx, IngestInput{IdemKey: "null-plan", Instrument: "WTICO/USD", Granularity: "M5", Event: "flip", Source: "monitor", Trigger: "test", Payload: json.RawMessage(wakePayload(id, 98)), AgentID: "a1"})
+	must(t, err)
+	c := claim(t, s, ctx, "w")
+	d := domain.Decision{Action: "set_tripwires", PositionID: id, Tripwires: []domain.Tripwire{{Kind: "opposite_flip"}}}
+	if _, err := s.Complete(ctx, c.Attempt.ID, c.Attempt.Fence, CompleteInput{Proposal: &d}); err == nil || !strings.Contains(err.Error(), "position plan") {
+		t.Fatalf("a null plan must fail the wake: %v", err)
+	}
+}
+
+// Stored session notes that are not a JSON array fail the completion instead of being replaced.
+func TestCompleteRefusesNonArraySessionNotes(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a1")))
+	ingest(t, s, ctx)
+	c := claim(t, s, ctx, "w")
+	exec(t, s, `UPDATE sessions SET notes='{}'`)
+	if _, err := s.Complete(ctx, c.Attempt.ID, c.Attempt.Fence, CompleteInput{Proposal: hold()}); err == nil || !strings.Contains(err.Error(), "session notes") {
+		t.Fatalf("object notes must fail the completion: %v", err)
+	}
+}
+
+// A nil list binds SQL NULL, so the NOT NULL columns still refuse it.
+func TestNilListsAreRefused(t *testing.T) {
+	s, ctx := lite(t)
+	a := agent("a1")
+	a.AllowedTools = nil
+	if s.UpsertAgent(ctx, a) == nil || s.RegisterWorker(ctx, "w1", nil, nil) == nil {
+		t.Fatal("nil tools and nil runtimes must be refused")
 	}
 }
 

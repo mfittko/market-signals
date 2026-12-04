@@ -14,14 +14,19 @@ var ErrUnknownStrategy = errors.New("unknown or archived strategy")
 
 func (s *Store) UpsertAgent(ctx context.Context, a Agent) error {
 	b, _ := json.Marshal(a.Budgets.WithDefaults())
-	tools, err := json.Marshal(a.AllowedTools)
-	if err != nil {
-		return err
-	}
-	return db.Write(ctx, s.DB, func(tx *sql.Tx) error { return upsertAgentTx(ctx, tx, a, b, tools) })
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error { return upsertAgentTx(ctx, tx, a, b, jsonList(a.AllowedTools)) })
 }
 
-func upsertAgentTx(ctx context.Context, tx *sql.Tx, a Agent, b, tools []byte) error {
+// jsonList is the stored form of a list. A nil list binds SQL NULL, so the NOT NULL column refuses it.
+func jsonList(v []string) any {
+	if v == nil {
+		return nil
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func upsertAgentTx(ctx context.Context, tx *sql.Tx, a Agent, b []byte, tools any) error {
 	if a.StrategyName != "" {
 		// An agent may only point at a strategy that has a live version. Archiving still runs outside db.Write;
 		// only the operator assigns and archives, so the check and an archive do not interleave in practice.
@@ -37,7 +42,7 @@ func upsertAgentTx(ctx context.Context, tx *sql.Tx, a Agent, b, tools []byte) er
 		VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10)
 		ON CONFLICT (id) DO UPDATE SET name=$2, instrument=$3, granularity=$4, runtime=$5, model=NULLIF($6,''),
 		  strategy_name=NULLIF($7,''), allowed_tools=$8, budgets=$9, enabled=$10`,
-		a.ID, a.Name, a.Instrument, a.Granularity, a.Runtime, a.Model, a.StrategyName, string(tools), string(b), a.Enabled)
+		a.ID, a.Name, a.Instrument, a.Granularity, a.Runtime, a.Model, a.StrategyName, tools, string(b), a.Enabled)
 	if err != nil {
 		return err
 	}

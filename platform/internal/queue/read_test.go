@@ -75,28 +75,6 @@ func TestRunListDetailEventsAndStatsFollowARunThroughItsLife(t *testing.T) {
 	}
 }
 
-func TestCancelOfARunningAttemptIsAcknowledgedByTheWorker(t *testing.T) {
-	s, ctx := fresh(t)
-	must(t, s.UpsertAgent(ctx, agent("a1")))
-	runID := ingest(t, s, ctx).Runs[0].RunID
-	c := claim(t, s, ctx, "w1")
-
-	if status, err := s.Cancel(ctx, runID); err != nil || status != "cancel_requested" {
-		t.Fatalf("cancel: %v %s", err, status)
-	}
-	if cancel, err := s.AppendEvent(ctx, c.Attempt.ID, c.Attempt.Fence, "note", json.RawMessage(`{}`)); err != nil || !cancel {
-		t.Fatalf("the worker must be told to stop: %v cancel=%v", err, cancel)
-	}
-	must(t, s.AckCancel(ctx, c.Attempt.ID, c.Attempt.Fence))
-	must(t, s.AckCancel(ctx, c.Attempt.ID, c.Attempt.Fence)) // a duplicate ack changes nothing
-	if status, _ := runStatus(t, s, runID); status != "cancelled" {
-		t.Fatalf("run must end cancelled, got %s", status)
-	}
-	if err := s.AckCancel(ctx, c.Attempt.ID, c.Attempt.Fence+99); err == nil {
-		t.Fatal("a wrong fence must be refused")
-	}
-}
-
 func TestStatsReportQueueAgeLeasesAndCancelRequests(t *testing.T) {
 	s, ctx := fresh(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))

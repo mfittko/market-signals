@@ -53,13 +53,9 @@ func (s *Store) RegisterWorker(ctx context.Context, id string, runtimes []string
 	if len(caps) == 0 {
 		caps = json.RawMessage(`{}`)
 	}
-	rt, err := json.Marshal(runtimes)
-	if err != nil {
-		return err
-	}
 	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO workers (id,runtimes,capabilities,last_seen) VALUES ($1,$2,$3,$4)
-			ON CONFLICT (id) DO UPDATE SET runtimes=$2, capabilities=$3, last_seen=$4`, id, string(rt), string(caps), db.TS(txNow()))
+			ON CONFLICT (id) DO UPDATE SET runtimes=$2, capabilities=$3, last_seen=$4`, id, jsonList(runtimes), string(caps), db.TS(txNow()))
 		return err
 	})
 }
@@ -440,7 +436,11 @@ func (s *Store) touchSession(ctx context.Context, tx *sql.Tx, runID int64, note 
 		return err
 	}
 	var notes []json.RawMessage
-	_ = json.Unmarshal(raw, &notes)
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &notes); err != nil {
+			return fmt.Errorf("session notes: %w", err)
+		}
+	}
 	notes = append(notes, b)
 	if len(notes) > maxNotes {
 		notes = notes[len(notes)-maxNotes:]
