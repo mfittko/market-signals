@@ -88,8 +88,10 @@ func TestEnqueueWritesOnlyWithTheCallerTransaction(t *testing.T) {
 	}
 }
 
-func TestClaimWithNoAdapterChangesNoRow(t *testing.T) {
-	pool := testutil.DB(t)
+// Postgres refuses an empty IN list, so its run fails if the empty-names guard is removed.
+func TestClaimWithNoAdapterChangesNoRow(t *testing.T) { onBoth(t, claimWithNoAdapter) }
+
+func claimWithNoAdapter(t *testing.T, pool *sql.DB) {
 	clk := newClock()
 	ev := testEvent(clk.now())
 	enqueue(t, pool, ev)
