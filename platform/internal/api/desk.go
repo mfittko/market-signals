@@ -105,8 +105,9 @@ func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN g ON g.instrument=i.symbol AND g.gran IS NOT NULL
 		LEFT JOIN candles c ON c.instrument=g.instrument AND c.granularity=g.gran
 		  AND c.time = (SELECT max(time) FROM candles m WHERE m.instrument=g.instrument AND m.granularity=g.gran)
-		LEFT JOIN signals ls ON ls.instrument=i.symbol AND (ls.time, ls.granularity, ls.kind) =
-		  (SELECT time, granularity, kind FROM signals s WHERE s.instrument=i.symbol ORDER BY time DESC, granularity, kind LIMIT 1)
+		LEFT JOIN (SELECT instrument, signal, time,
+		    row_number() OVER (PARTITION BY instrument ORDER BY time DESC, granularity, kind) AS rn FROM signals) ls
+		  ON ls.instrument=i.symbol AND ls.rn=1
 		ORDER BY (SELECT count(*) FROM agents a WHERE a.instrument=i.symbol AND a.enabled) DESC, i.market, i.symbol, g.gran`)
 	if err != nil {
 		s.fail500(w, err)
