@@ -464,8 +464,17 @@ func TestNilListsAreRefused(t *testing.T) {
 	s, ctx := lite(t)
 	a := agent("a1")
 	a.AllowedTools = nil
-	if s.UpsertAgent(ctx, a) == nil || s.RegisterWorker(ctx, "w1", nil, nil) == nil {
-		t.Fatal("nil tools and nil runtimes must be refused")
+	for _, err := range []error{s.UpsertAgent(ctx, a), s.RegisterWorker(ctx, "w1", nil, nil)} {
+		if err == nil || !strings.Contains(err.Error(), "NOT NULL") {
+			t.Fatalf("nil tools and nil runtimes must hit NOT NULL, got %v", err)
+		}
+	}
+	// an empty list is a value, not a missing one
+	must(t, s.RegisterWorker(ctx, "w2", []string{}, nil))
+	var runtimes string
+	must(t, s.DB.QueryRowContext(ctx, `SELECT runtimes FROM workers WHERE id='w2'`).Scan(&runtimes))
+	if runtimes != "[]" {
+		t.Fatalf("empty runtimes stored as %q, want []", runtimes)
 	}
 }
 
