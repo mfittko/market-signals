@@ -33,7 +33,7 @@ func Enqueue(ctx context.Context, tx *sql.Tx, ev Event) error {
 }
 
 // enabledAdapters reads the on flags in the caller's transaction. PUSHOVER_ENABLED is on for true and "1",
-// the engine's isSettingOn rule; unset is off.
+// the engine's isSettingOn rule; unset and a value that is not JSON are off.
 func enabledAdapters(ctx context.Context, tx *sql.Tx) ([]string, error) {
 	var raw string
 	err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'PUSHOVER_ENABLED'`).Scan(&raw)
@@ -44,10 +44,7 @@ func enabledAdapters(ctx context.Context, tx *sql.Tx) ([]string, error) {
 		return nil, err
 	}
 	var on any
-	if err := json.Unmarshal([]byte(raw), &on); err != nil {
-		return nil, err
-	}
-	if on != true && on != "1" {
+	if err := json.Unmarshal([]byte(raw), &on); err != nil || (on != true && on != "1") {
 		return nil, nil
 	}
 	return []string{PushoverName}, nil

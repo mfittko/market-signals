@@ -61,11 +61,11 @@ func TestEnqueueWritesOnlyWithTheCallerTransaction(t *testing.T) {
 	// PUSHOVER_ENABLED is on for true and "1", off for every other stored form
 	for i, c := range []struct {
 		on   any
+		raw  string // a hand edit: the settings schema refuses "" and a value that is not JSON
 		rows int
-	}{{true, 1}, {"1", 1}, {"0", 0}, {false, 0}, {"", 0}} {
-		if c.on == "" {
-			// the settings schema refuses "", so only a hand edit stores it
-			if _, err := pool.ExecContext(ctx, `UPDATE settings SET value = '""' WHERE key = 'PUSHOVER_ENABLED'`); err != nil {
+	}{{true, "", 1}, {"1", "", 1}, {"0", "", 0}, {false, "", 0}, {nil, `""`, 0}, {nil, `not json`, 0}} {
+		if c.raw != "" {
+			if _, err := pool.ExecContext(ctx, `UPDATE settings SET value = $1 WHERE key = 'PUSHOVER_ENABLED'`, c.raw); err != nil {
 				t.Fatal(err)
 			}
 		} else {
@@ -78,12 +78,25 @@ func TestEnqueueWritesOnlyWithTheCallerTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 		if n := count() - before; n != c.rows {
-			t.Fatalf("PUSHOVER_ENABLED %#v: %d new rows, want %d", c.on, n, c.rows)
+			t.Fatalf("PUSHOVER_ENABLED %#v %s: %d new rows, want %d", c.on, c.raw, n, c.rows)
 		}
 		if c.rows == 1 {
 			if r := row(t, pool, other.ID(), PushoverName); r.status != "pending" {
 				t.Fatalf("PUSHOVER_ENABLED %#v: row %+v", c.on, r)
 			}
 		}
+	}
+}
+
+func TestClaimWithNoAdapterChangesNoRow(t *testing.T) {
+	pool := testutil.DB(t)
+	clk := newClock()
+	ev := testEvent(clk.now())
+	enqueue(t, pool, ev)
+	if c, err := claim(context.Background(), pool, clk.now(), nil); c != nil || err != nil {
+		t.Fatal(c, err)
+	}
+	if r := row(t, pool, ev.ID(), PushoverName); r.status != "pending" || r.attempts != 0 {
+		t.Fatalf("row %+v", r)
 	}
 }

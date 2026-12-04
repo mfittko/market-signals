@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -117,6 +118,23 @@ const (
 	testInstrument  = "TEST/MARKETDATA"
 	testGranularity = "M5"
 )
+
+// onBoth runs test on SQLite and on Postgres, because production stays on Postgres until the switch. testutil.Pool
+// does not empty candles, so the Postgres run removes the test instrument's rows before and after.
+func onBoth(t *testing.T, test func(*testing.T, *sql.DB)) {
+	t.Run("sqlite", func(t *testing.T) { test(t, testutil.DB(t)) })
+	t.Run("postgres", func(t *testing.T) {
+		d := queue.New(testutil.Pool(t)).DB
+		clean := func() {
+			if _, err := d.ExecContext(context.Background(), `DELETE FROM candles WHERE instrument = $1`, testInstrument); err != nil {
+				t.Fatal(err)
+			}
+		}
+		clean()
+		t.Cleanup(clean)
+		test(t, d)
+	})
+}
 
 func stored(t *testing.T, pool *sql.DB) []Candle {
 	t.Helper()

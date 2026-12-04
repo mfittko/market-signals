@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -23,11 +24,22 @@ func f(v float64) *float64 { return &v }
 
 func setup(t *testing.T, balance float64) *sql.DB {
 	t.Helper()
-	pool := testutil.DB(t)
+	return seed(t, testutil.DB(t), balance)
+}
+
+func seed(t *testing.T, pool *sql.DB, balance float64) *sql.DB {
+	t.Helper()
 	if err := Seed(ctx, pool, balance, t0); err != nil {
 		t.Fatal(err)
 	}
 	return pool
+}
+
+// onBoth runs test on a ledger seeded with 10000, on SQLite and on Postgres, because production stays on Postgres
+// until the switch. testutil.Pool empties the ledger tables first.
+func onBoth(t *testing.T, test func(*testing.T, *sql.DB)) {
+	t.Run("sqlite", func(t *testing.T) { test(t, setup(t, 10000)) })
+	t.Run("postgres", func(t *testing.T) { test(t, seed(t, queue.New(testutil.Pool(t)).DB, 10000)) })
 }
 
 func mustOpen(t *testing.T, pool *sql.DB, key string, in OpenInput) int64 {
@@ -166,8 +178,9 @@ func TestInjectedErrorLeavesLedgerUnchanged(t *testing.T) {
 	}
 }
 
-func TestSameKeyBooksOnce(t *testing.T) {
-	pool := setup(t, 10000)
+func TestSameKeyBooksOnce(t *testing.T) { onBoth(t, sameKeyBooksOnce) }
+
+func sameKeyBooksOnce(t *testing.T, pool *sql.DB) {
 	in := OpenInput{Instrument: "WTI", Side: "long", Notional: 1000, Price: 100, Leverage: 10, Stop: 95}
 	a, b := mustOpen(t, pool, "open-a", in), mustOpen(t, pool, "open-a", in)
 	if a != b || count(t, pool, `SELECT count(*) FROM ledger_positions`) != 1 {
@@ -196,8 +209,9 @@ func TestSameKeyBooksOnce(t *testing.T) {
 	}
 }
 
-func TestSecondCloseRefusedByUniqueKey(t *testing.T) {
-	pool := setup(t, 10000)
+func TestSecondCloseRefusedByUniqueKey(t *testing.T) { onBoth(t, secondCloseRefused) }
+
+func secondCloseRefused(t *testing.T, pool *sql.DB) {
 	id := mustOpen(t, pool, "o", OpenInput{Notional: 1000, Price: 100, Leverage: 10, Stop: 95})
 	if err := Close(ctx, pool, "c1", id, 101, "manual", t0); err != nil {
 		t.Fatal(err)

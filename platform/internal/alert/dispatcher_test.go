@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -177,8 +179,16 @@ func TestHangingAdapterDoesNotDelayEnqueueAndEndsAtTheDeadline(t *testing.T) {
 	}
 }
 
-func TestFailingAdapterIsRetriedAfter10And20Seconds(t *testing.T) {
-	pool := testutil.DB(t)
+// onBoth runs test on SQLite and on Postgres, because production stays on Postgres until the switch.
+// testutil.Pool empties alert_deliveries and settings first.
+func onBoth(t *testing.T, test func(*testing.T, *sql.DB)) {
+	t.Run("sqlite", func(t *testing.T) { test(t, testutil.DB(t)) })
+	t.Run("postgres", func(t *testing.T) { test(t, queue.New(testutil.Pool(t)).DB) })
+}
+
+func TestFailingAdapterIsRetriedAfter10And20Seconds(t *testing.T) { onBoth(t, failingAdapterIsRetried) }
+
+func failingAdapterIsRetried(t *testing.T, pool *sql.DB) {
 	clk := newClock()
 	f := &fakeAdapter{clk: clk, fail: 2}
 	ev := testEvent(clk.now())
@@ -195,6 +205,10 @@ func TestFailingAdapterIsRetriedAfter10And20Seconds(t *testing.T) {
 	}
 	if r := row(t, pool, ev.ID(), PushoverName); r.status != "sent" || r.attempts != 3 || r.lastError != "fake failure 2" {
 		t.Fatalf("row %+v", r)
+	}
+	want := []Delivery{{Adapter: PushoverName, Status: "sent", Attempts: 3, LastError: "fake failure 2"}}
+	if got, err := Deliveries(context.Background(), pool, ev.ID()); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("deliveries %+v %v", got, err)
 	}
 }
 

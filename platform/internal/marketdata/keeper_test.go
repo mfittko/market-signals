@@ -3,6 +3,7 @@ package marketdata
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -582,8 +583,9 @@ func TestRunStopsDuringTheInterRequestPause(t *testing.T) {
 	}
 }
 
-func TestPGStoreReadsStoredBars(t *testing.T) {
-	pool := testutil.DB(t)
+func TestPGStoreReadsStoredBars(t *testing.T) { onBoth(t, pgStoreReadsStoredBars) }
+
+func pgStoreReadsStoredBars(t *testing.T, pool *sql.DB) {
 	s := PGStore{DB: pool}
 	ctx := context.Background()
 	if _, ok, err := s.Newest(ctx, testInstrument, testGranularity); err != nil || ok {
@@ -605,8 +607,9 @@ func TestPGStoreReadsStoredBars(t *testing.T) {
 	}
 }
 
-func TestRecentReturnsTheNewestBarsOldestFirst(t *testing.T) {
-	pool := testutil.DB(t)
+func TestRecentReturnsTheNewestBarsOldestFirst(t *testing.T) { onBoth(t, recentReturnsTheNewestBars) }
+
+func recentReturnsTheNewestBars(t *testing.T, pool *sql.DB) {
 	at := func(m int) time.Time { return time.Date(2026, 9, 30, 10, m, 0, 0, time.UTC) }
 	var cs []Candle
 	for m := 0; m < 25; m += 5 {
