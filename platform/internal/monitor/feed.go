@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/tools"
@@ -16,7 +17,8 @@ import (
 // the engine: when its stored candles are stale, the engine fetches live candles from its
 // upstream provider and upserts them into its SQLite before it answers. The monitor polls
 // M1 for every instrument with an open shadow position, so it drives that traffic. With a Pool, the M1 bars come
-// from the Go candle store instead while jobOwner.candles is go and the store is fresh.
+// from the Go candle store instead while jobOwner.candles is go, the store is fresh and its newest bar reaches the
+// engine's newest completed candle of the position timeframe.
 type EngineFeed struct {
 	Eng  *tools.Engine
 	Pool *pgxpool.Pool // nil reads every bar from the engine
@@ -60,20 +62,43 @@ func parseTime(s string) time.Time {
 }
 
 // Market fetches M1 bars for fills and the position timeframe for flips, impulses and ATR.
-// Forming bars are dropped, so a rule never fires on a candle that can still change. With fresh store bars, the
-// engine M1 chart is read only for an M1 position's flips and quote; any other position takes its timeframe's quote.
+// Forming bars are dropped, so a rule never fires on a candle that can still change. With fresh store bars that
+// reach the timeframe's newest completed candle, the engine M1 chart is read only for an M1 position's flips and
+// quote; any other position takes its timeframe's quote.
 func (f EngineFeed) Market(ctx context.Context, instrument, granularity string) (Market, error) {
 	var m Market
-	m.Bars = f.storeBars(ctx, instrument)
-	fromStore := m.Bars != nil
+	chart := func(g string, out *chartResp) error {
+		return f.Eng.Get(ctx, "/api/chart", url.Values{"instrument": {instrument}, "granularity": {g}}, out)
+	}
+	store := f.storeBars(ctx, instrument)
 	var m1 chartResp
-	if !fromStore || granularity == "M1" {
-		if err := f.Eng.Get(ctx, "/api/chart", url.Values{"instrument": {instrument}, "granularity": {"M1"}}, &m1); err != nil {
+	if store == nil || granularity == "M1" {
+		if err := chart("M1", &m1); err != nil {
 			return m, err
 		}
-		m.Price = m1.Quote.Last
 	}
-	if !fromStore {
+	// the position's own timeframe carries the flips the agent traded on
+	tf := m1
+	if granularity != "M1" {
+		tf = chartResp{}
+		if err := chart(granularity, &tf); err != nil {
+			return m, err
+		}
+	}
+	// the Supertrend line and ATR are as of tf's newest completed candle; a store bar that ends before it
+	// would be judged with a value it could not have known, so this tick reads M1 from the engine
+	if store != nil && !reaches(store, tf, granularity) {
+		store = nil
+		if granularity != "M1" {
+			if err := chart("M1", &m1); err != nil {
+				return m, err
+			}
+		}
+	}
+	if store != nil {
+		m.Bars, m.Price = store, tf.Quote.Last
+	} else {
+		m.Price = m1.Quote.Last
 		for _, c := range m1.Candles {
 			if c.Complete != nil && !*c.Complete {
 				continue
@@ -83,18 +108,6 @@ func (f EngineFeed) Market(ctx context.Context, instrument, granularity string) 
 		SortBars(m.Bars)
 	}
 	m.AsOf = time.Now()
-
-	// the position's own timeframe carries the flips the agent traded on
-	tf := m1
-	if granularity != "M1" {
-		tf = chartResp{}
-		if err := f.Eng.Get(ctx, "/api/chart", url.Values{"instrument": {instrument}, "granularity": {granularity}}, &tf); err != nil {
-			return m, err
-		}
-		if fromStore {
-			m.Price = tf.Quote.Last
-		}
-	}
 	m.Supertrend = completedSupertrend(tf)
 	for _, s := range tf.Signals {
 		e := Event{Time: parseTime(s.Time)}
@@ -145,6 +158,22 @@ func (f EngineFeed) storeBars(ctx context.Context, instrument string) []Bar {
 		bars[i] = Bar{Time: c.Time, Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Volume: c.Volume}
 	}
 	return bars
+}
+
+// reaches reports whether the newest store bar ends no earlier than tf's newest completed candle. An unknown
+// granularity reports false, so the engine stays the fallback.
+func reaches(bars []Bar, tf chartResp, granularity string) bool {
+	d, err := domain.GranularityDuration(granularity)
+	if err != nil {
+		return false
+	}
+	var done time.Time
+	for _, c := range tf.Candles {
+		if c.Complete == nil || *c.Complete {
+			done = parseTime(c.Time)
+		}
+	}
+	return !bars[len(bars)-1].Time.Add(time.Minute).Before(done.Add(d))
 }
 
 // completedSupertrend returns the line as of the newest completed candle. The quote's value moves with

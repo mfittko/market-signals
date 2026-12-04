@@ -334,7 +334,9 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   opened within the last 3 minutes: at 5 s past each minute the keeper fetches the tail once the newest stored
   bar opened more than 2 bars ago, so a keeper that can fetch stays inside that window. The engine M1 chart is then read only for an M1 position's flips and
   quote; any other position takes its price from its own timeframe's chart. Otherwise (flag not `go`, a stale
-  store after a failed fetch or a closed market, or a store read error) the monitor reads M1 from the engine as
+  store after a failed fetch or a closed market, a store read error, or a newest stored bar that ends before the
+  engine's newest completed candle of the position timeframe, whose Supertrend line and ATR the tick applies) the
+  monitor reads M1 from the engine as
   before, silently, and returns to the store on the first tick the store is fresh again. Flips, impulses, the
   Supertrend line, ATR and halted stay on the engine.
 

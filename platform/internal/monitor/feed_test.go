@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -28,9 +29,17 @@ func (c *charts) list() []string {
 	return slices.Clone(c.seen)
 }
 
-// fakeEngine answers every chart with the same bars; the M1 quote is 1.7 and any other timeframe's quote is 2.7.
+// fakeEngine answers every chart with the same bars, the newest completed one opened at 2026-01-01T10:05Z.
 func fakeEngine(t *testing.T) (*httptest.Server, *charts) {
+	return fakeEngineAt(t, time.Date(2026, 1, 1, 10, 5, 0, 0, time.UTC))
+}
+
+// fakeEngineAt answers every chart with two completed bars, the newest opened at done, and a forming bar 5 min
+// later; the M1 quote is 1.7 and any other timeframe's quote is 2.7.
+func fakeEngineAt(t *testing.T, done time.Time) (*httptest.Server, *charts) {
 	t.Helper()
+	at := func(d time.Duration) string { return done.Add(d).Format(time.RFC3339) }
+	prev, next, cur := at(-5*time.Minute), at(5*time.Minute), at(0)
 	c := &charts{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/chart", func(w http.ResponseWriter, r *http.Request) {
@@ -42,14 +51,14 @@ func fakeEngine(t *testing.T) (*httptest.Server, *charts) {
 		if gran == "M1" {
 			last = 1.7
 		}
-		// the forming candle at 10:10 moved the quote's line to 999; the series is completed candles only
+		// the forming candle moved the quote's line to 999; the series is completed candles only
 		fmt.Fprintf(w, `{"candles":[
-		  {"time":"2026-01-01T10:00:00Z","open":1,"high":2,"low":1,"close":1.5,"volume":1,"complete":true},
-		  {"time":"2026-01-01T10:05:00Z","open":1,"high":2,"low":1,"close":1.6,"volume":1,"complete":true},
-		  {"time":"2026-01-01T10:10:00Z","open":1,"high":2,"low":1,"close":1.7,"volume":1,"complete":false}],
-		 "supertrend":[{"time":"2026-01-01T10:00:00Z","value":90},{"time":"2026-01-01T10:05:00Z","value":95}],
-		 "signals":[{"time":"2026-01-01T10:00:00Z","kind":"supertrend-flip","signal":"sell"},{"time":"2026-01-01T10:05:00Z","kind":"volume-impulse","signal":""}],
-		 "quote":{"last":%v,"supertrend":{"value":999}}}`, last)
+		  {"time":%[1]q,"open":1,"high":2,"low":1,"close":1.5,"volume":1,"complete":true},
+		  {"time":%[2]q,"open":1,"high":2,"low":1,"close":1.6,"volume":1,"complete":true},
+		  {"time":%[3]q,"open":1,"high":2,"low":1,"close":1.7,"volume":1,"complete":false}],
+		 "supertrend":[{"time":%[1]q,"value":90},{"time":%[2]q,"value":95}],
+		 "signals":[{"time":%[1]q,"kind":"supertrend-flip","signal":"sell"},{"time":%[2]q,"kind":"volume-impulse","signal":""}],
+		 "quote":{"last":%[4]v,"supertrend":{"value":999}}}`, prev, cur, next, last)
 	})
 	mux.HandleFunc("/api/indicators", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"ok":true,"indicators":{"atr14":0.42}}`)
@@ -166,6 +175,61 @@ func TestFeedKeepsAnM1PositionsFlipsAndQuoteOnStoreBars(t *testing.T) {
 	}
 	if m.Price != 1.7 || len(m.Flips) != 1 {
 		t.Fatalf("price and flips come from the M1 chart: %+v", m)
+	}
+}
+
+// A store that lags the engine by one bar would get the Supertrend line and ATR of a later candle, so the tick
+// reads M1 from the engine.
+func TestFeedReadsTheEngineWhenTheStoreLagsTheTimeframe(t *testing.T) {
+	for _, tc := range []struct {
+		granularity string
+		charts      []string
+	}{
+		{"M1", []string{"M1"}},
+		{"M5", []string{"M5", "M1"}},
+	} {
+		t.Run(tc.granularity, func(t *testing.T) {
+			f, _, stored := storeFeed(t, "go", time.Minute)
+			// the engine completed the bar after the newest stored one
+			srv, seen := fakeEngineAt(t, stored[len(stored)-1].Time.Add(time.Minute))
+			f.Eng = tools.NewEngine(srv.URL)
+			m, err := f.Market(context.Background(), storeInstrument, tc.granularity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := seen.list(); !slices.Equal(got, tc.charts) {
+				t.Fatalf("charts %v, want %v", got, tc.charts)
+			}
+			if len(m.Bars) != 2 || m.Bars[1].Close != 1.6 || m.Price != 1.7 || m.Supertrend != 95 {
+				t.Fatalf("bars and price come from the engine M1 chart: %+v", m)
+			}
+		})
+	}
+}
+
+func TestReachesComparesBarEnds(t *testing.T) {
+	var tf chartResp
+	if err := json.Unmarshal([]byte(`{"candles":[
+	  {"time":"2026-01-01T10:05:00Z","complete":true},{"time":"2026-01-01T10:10:00Z","complete":false}]}`), &tf); err != nil {
+		t.Fatal(err)
+	}
+	bar := func(hhmm string) []Bar {
+		at, _ := time.Parse(time.RFC3339, "2026-01-01T"+hhmm+":00Z")
+		return []Bar{{Time: at}}
+	}
+	for _, tc := range []struct {
+		newest, granularity string
+		want                bool
+	}{
+		{"10:09", "M5", true},  // both end at 10:10
+		{"10:08", "M5", false}, // the M5 line through 10:10 is ahead of a bar that ends at 10:09
+		{"10:05", "M1", true},  // equal ends
+		{"10:04", "M1", false}, // one bar behind
+		{"10:09", "D", false},  // an unknown granularity keeps the engine
+	} {
+		if got := reaches(bar(tc.newest), tf, tc.granularity); got != tc.want {
+			t.Fatalf("newest %s %s: reaches %v, want %v", tc.newest, tc.granularity, got, tc.want)
+		}
 	}
 }
 
