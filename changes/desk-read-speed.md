@@ -1,0 +1,1 @@
+- Platform: the desk reads fast again after the portable SQL port; a CI step logs the desk query plan on Postgres at live size, and a SQLite benchmark times the query (#483)

@@ -12,7 +12,7 @@ import (
 
 // DB returns a migrated SQLite database on a fresh file under t.TempDir. It needs no service, so tests may run in
 // parallel.
-func DB(t *testing.T) *sql.DB {
+func DB(t testing.TB) *sql.DB {
 	t.Helper()
 	ctx := context.Background()
 	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "test.db"))

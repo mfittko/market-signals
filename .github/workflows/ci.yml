@@ -63,6 +63,8 @@ jobs:
         run: go test -p 1 -race -count=1 ./...
       - name: Golden replays (named in the log)
         run: go test -p 1 -count=1 -v -run 'TestGolden' ./internal/monitor/ ./internal/strategy/
+      - name: Desk query plan on Postgres (a measurement, printed in the log)
+        run: go test -p 1 -count=1 -v -run 'TestDeskQueryPlanOnPostgres' ./internal/api/
 
   platform-console:
     runs-on: ubuntu-latest
