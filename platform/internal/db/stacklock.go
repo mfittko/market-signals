@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,10 +17,15 @@ import (
 // holder gets an error that names the first. release closes the file and with it the lock; the caller must keep
 // release and call it at shutdown, because a dropped release lets the GC close the file and free the lock.
 func LockStack(path, addr string) (release func(), err error) {
-	// SQLite opens a symlinked database through its target, so the lock sits next to the resolved file.
-	lockPath := path
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		lockPath = resolved
+	// SQLite opens a symlinked database through its target, so the lock sits next to the resolved file. Only a
+	// path that does not exist yet locks in place: a dangling symlink would move the lock once SQLite creates the
+	// target, and any other resolve error would hide where the database lives.
+	lockPath, resolveErr := filepath.EvalSymlinks(path)
+	if resolveErr != nil {
+		if _, lstatErr := os.Lstat(path); !errors.Is(resolveErr, fs.ErrNotExist) || !errors.Is(lstatErr, fs.ErrNotExist) {
+			return nil, fmt.Errorf("stack lock: resolve database path %s: %w", path, resolveErr)
+		}
+		lockPath = path
 	}
 	// O_NOFOLLOW: a symlinked lock file would let Truncate empty its target.
 	f, err := os.OpenFile(lockPath+".lock", os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
