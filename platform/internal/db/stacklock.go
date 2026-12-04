@@ -12,10 +12,11 @@ import (
 	"time"
 )
 
-// LockStack takes an exclusive flock on <path>.lock so one stack runs per database file, and writes the holder's
-// pid, addr and start time into it. The OS drops the lock when the process ends, also when it is killed. A second
-// holder gets an error that names the first. release closes the file and with it the lock; the caller must keep
-// release and call it at shutdown, because a dropped release lets the GC close the file and free the lock.
+// LockStack takes an exclusive flock on <resolved path>.lock, the symlink-resolved database path plus .lock, so one
+// stack runs per database file, and writes the holder's pid, addr and start time into it. The OS drops the lock when
+// the process ends, also when it is killed. A second holder gets an error that names the first. release closes the
+// file and with it the lock; the caller must keep release and call it at shutdown, because a dropped release lets the
+// GC close the file and free the lock.
 func LockStack(path, addr string) (release func(), err error) {
 	// SQLite opens a symlinked database through its target, so the lock sits next to the resolved file. Only a
 	// path that does not exist yet locks in place: a dangling symlink would move the lock once SQLite creates the
@@ -35,7 +36,7 @@ func LockStack(path, addr string) (release func(), err error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		defer f.Close()
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("stack lock %s.lock: %w", path, err)
+			return nil, fmt.Errorf("stack lock %s.lock: %w", lockPath, err)
 		}
 		holder, _ := io.ReadAll(f)
 		note := strings.TrimSpace(string(holder))

@@ -273,7 +273,9 @@ func TestSQLiteSnapshotsAreImmutable(t *testing.T) {
 		VALUES ('k', 'WTI', 'M5', 'signal', 'engine', '{}', 'x')`); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`UPDATE snapshots SET digest = 'y'`, `DELETE FROM snapshots`} {
+	for _, q := range []string{`UPDATE snapshots SET digest = 'y'`, `DELETE FROM snapshots`,
+		`REPLACE INTO snapshots (idem_key, instrument, granularity, event, source, payload, digest)
+			VALUES ('k', 'WTI', 'M5', 'signal', 'engine', '{}', 'y')`} {
 		if _, err := d.ExecContext(ctx, q); err == nil || !strings.Contains(err.Error(), "snapshots are immutable") {
 			t.Fatalf("%s: err = %v", q, err)
 		}
