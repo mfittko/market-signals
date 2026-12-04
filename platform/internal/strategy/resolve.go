@@ -2,13 +2,12 @@ package strategy
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"maps"
 	"math"
 	"slices"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // BotFor is the per-combo bot config, the shape resolveBotFor in scripts/bot.mjs returns.
@@ -153,16 +152,16 @@ func ResolvedStrategy(ctx context.Context, lk Lookup, b BotFor) (Active, bool, e
 	return lk.ActiveByName(ctx, *b.StrategyName)
 }
 
-// Querier is the read side of a pool or transaction.
+// Querier is the read side of a database or transaction.
 type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// Store is the Postgres Lookup.
+// Store is the database Lookup.
 type Store struct{ Q Querier }
 
 func found[T any](v T, err error) (T, bool, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return v, false, nil
 	}
 	return v, err == nil, err
@@ -171,13 +170,13 @@ func found[T any](v T, err error) (T, bool, error) {
 // ActiveName picks the first active row in engine order, as the engine's unordered SQLite read does.
 func (s Store) ActiveName(ctx context.Context) (string, bool, error) {
 	var n string
-	err := s.Q.QueryRow(ctx, `SELECT name FROM strategies WHERE active ORDER BY engine_id NULLS LAST, name, version LIMIT 1`).Scan(&n)
+	err := s.Q.QueryRowContext(ctx, `SELECT name FROM strategies WHERE active ORDER BY engine_id NULLS LAST, name, version LIMIT 1`).Scan(&n)
 	return found(n, err)
 }
 
 func (s Store) NameByEngineID(ctx context.Context, id int64) (string, bool, error) {
 	var n string
-	err := s.Q.QueryRow(ctx, `SELECT name FROM strategies WHERE engine_id=$1`, id).Scan(&n)
+	err := s.Q.QueryRowContext(ctx, `SELECT name FROM strategies WHERE engine_id=$1`, id).Scan(&n)
 	return found(n, err)
 }
 
@@ -186,6 +185,6 @@ func (s Store) NameByEngineID(ctx context.Context, id int64) (string, bool, erro
 // the engine's unordered read takes the first row in id order there, so the two differ only then.
 func (s Store) ActiveByName(ctx context.Context, name string) (Active, bool, error) {
 	var a Active
-	err := s.Q.QueryRow(ctx, `SELECT name, version, prompt FROM strategies WHERE name=$1 AND active ORDER BY version DESC LIMIT 1`, name).Scan(&a.Name, &a.Version, &a.Prompt)
+	err := s.Q.QueryRowContext(ctx, `SELECT name, version, prompt FROM strategies WHERE name=$1 AND active ORDER BY version DESC LIMIT 1`, name).Scan(&a.Name, &a.Version, &a.Prompt)
 	return found(a, err)
 }

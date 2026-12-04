@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 	"github.com/mfittko/market-signals/platform/migrations"
 )
@@ -52,7 +53,7 @@ func main() {
 		log.Error("migrate", "err", err)
 		os.Exit(1)
 	}
-	rep, err := strategy.Mirror(ctx, pool, *path)
+	rep, err := strategy.Mirror(ctx, queue.New(pool).DB, *path)
 	if err != nil {
 		log.Error("mirror", "err", err)
 		os.Exit(1)

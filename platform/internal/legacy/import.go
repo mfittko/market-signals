@@ -1,4 +1,4 @@
-// Package legacy imports the history of the SQLite engine into Postgres.
+// Package legacy imports the history of the SQLite engine into the platform store.
 //
 // The importer reads a private copy of the source file, writes everything in one
 // transaction and proves a list of invariants before it commits. A dry run
@@ -23,9 +23,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	_ "modernc.org/sqlite"
+
+	"github.com/mfittko/market-signals/platform/internal/db"
 )
 
 type Options struct {
@@ -71,7 +71,10 @@ func (r *Report) check(name string, ok bool, format string, a ...any) {
 	r.Invariants = append(r.Invariants, Check{Name: name, OK: ok, Detail: fmt.Sprintf(format, a...)})
 }
 
-func Run(ctx context.Context, pool *pgxpool.Pool, o Options) (*Report, error) {
+// errRollback rolls back a dry run or an import that failed an invariant.
+var errRollback = errors.New("legacy: rolled back")
+
+func Run(ctx context.Context, d *sql.DB, o Options) (*Report, error) {
 	if o.Log == nil {
 		o.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -81,15 +84,25 @@ func Run(ctx context.Context, pool *pgxpool.Pool, o Options) (*Report, error) {
 	}
 	defer cleanup()
 
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-
 	rep := &Report{DryRun: o.DryRun, Tables: map[string]TableReport{}}
-	im := &importer{ctx: ctx, tx: tx, src: src, rep: rep, log: o.Log}
+	err = db.Write(ctx, d, func(tx *sql.Tx) error {
+		return (&importer{ctx: ctx, tx: tx, src: src, rep: rep, log: o.Log}).run(o)
+	})
+	switch {
+	case errors.Is(err, errRollback):
+	case err != nil:
+		return nil, err
+	default:
+		rep.Committed = true
+	}
+	b, _ := json.Marshal(rep)
+	_, _ = d.ExecContext(ctx, `INSERT INTO import_runs (source, dry_run, report) VALUES ($1,$2,$3)`, filepath.Base(o.SQLitePath), o.DryRun, string(b))
+	return rep, nil
+}
 
+// run writes the whole import in tx and returns errRollback when it must not commit.
+func (im *importer) run(o Options) error {
+	rep := im.rep
 	steps := []struct {
 		name string
 		fn   func() error
@@ -109,36 +122,28 @@ func Run(ctx context.Context, pool *pgxpool.Pool, o Options) (*Report, error) {
 	for _, s := range steps {
 		start := time.Now()
 		if err := s.fn(); err != nil {
-			return nil, fmt.Errorf("import %s: %w", s.name, err)
+			return fmt.Errorf("import %s: %w", s.name, err)
 		}
 		o.Log.Info("imported", "step", s.name, "took", time.Since(start).Round(time.Millisecond))
 	}
 	if err := im.instrumentsAndAgents(o); err != nil {
-		return nil, fmt.Errorf("instruments and agents: %w", err)
+		return fmt.Errorf("instruments and agents: %w", err)
 	}
 	if err := im.invariants(o); err != nil {
-		return nil, fmt.Errorf("invariants: %w", err)
+		return fmt.Errorf("invariants: %w", err)
 	}
-
 	if o.DryRun || !rep.OK() {
 		if !o.DryRun {
 			rep.Notes = append(rep.Notes, "an invariant failed: nothing was committed")
 		}
-		_ = tx.Rollback(ctx)
-	} else {
-		if err := tx.Commit(ctx); err != nil {
-			return nil, err
-		}
-		rep.Committed = true
+		return errRollback
 	}
-	b, _ := json.Marshal(rep)
-	_, _ = pool.Exec(ctx, `INSERT INTO import_runs (source, dry_run, report) VALUES ($1,$2,$3)`, filepath.Base(o.SQLitePath), o.DryRun, b)
-	return rep, nil
+	return nil
 }
 
 type importer struct {
 	ctx context.Context
-	tx  pgx.Tx
+	tx  *sql.Tx
 	src *sql.DB
 	rep *Report
 	log *slog.Logger
@@ -199,7 +204,7 @@ func nullJSON(s sql.NullString) any {
 
 func (im *importer) count(table string) (int, error) {
 	var n int
-	err := im.tx.QueryRow(im.ctx, `SELECT count(*) FROM `+table).Scan(&n)
+	err := im.tx.QueryRowContext(im.ctx, `SELECT count(*) FROM `+table).Scan(&n)
 	return n, err
 }
 
@@ -224,47 +229,47 @@ func (im *importer) finish(name, dstTable, srcQuery string, inserted int) error 
 }
 
 func (im *importer) candles() error {
-	if _, err := im.tx.Exec(im.ctx, `CREATE TEMP TABLE _candles_stage (LIKE candles) ON COMMIT DROP`); err != nil {
+	stmt, err := im.tx.PrepareContext(im.ctx, `INSERT INTO candles (instrument, granularity, time, open, high, low, close, volume)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`)
+	if err != nil {
 		return err
 	}
+	defer stmt.Close()
 	rows, err := im.src.QueryContext(im.ctx, `SELECT instrument, granularity, time, open, high, low, close, volume FROM candles`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var bad int
-	src := pgx.CopyFromFunc(func() ([]any, error) {
-		for rows.Next() {
-			var inst, gran, ts string
-			var o, h, l, c float64
-			var v sql.NullFloat64
-			if err := rows.Scan(&inst, &gran, &ts, &o, &h, &l, &c, &v); err != nil {
-				return nil, err
-			}
-			t, err := ParseTime(ts)
-			if err != nil {
-				bad++
-				continue
-			}
-			var vol any
-			if v.Valid {
-				vol = v.Float64
-			}
-			return []any{inst, gran, t, o, h, l, c, vol}, nil
+	var bad, inserted int
+	for rows.Next() {
+		var inst, gran, ts string
+		var o, h, l, c float64
+		var v sql.NullFloat64
+		if err := rows.Scan(&inst, &gran, &ts, &o, &h, &l, &c, &v); err != nil {
+			return err
 		}
-		return nil, rows.Err()
-	})
-	if _, err := im.tx.CopyFrom(im.ctx, pgx.Identifier{"_candles_stage"}, []string{"instrument", "granularity", "time", "open", "high", "low", "close", "volume"}, src); err != nil {
-		return err
+		t, err := ParseTime(ts)
+		if err != nil {
+			bad++
+			continue
+		}
+		res, err := stmt.ExecContext(im.ctx, inst, gran, db.TS(t), o, h, l, c, nf(v))
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		inserted += int(n)
 	}
-	tag, err := im.tx.Exec(im.ctx, `INSERT INTO candles SELECT * FROM _candles_stage ON CONFLICT DO NOTHING`)
-	if err != nil {
+	if err := rows.Err(); err != nil {
 		return err
 	}
 	if bad > 0 {
 		im.rep.Notes = append(im.rep.Notes, fmt.Sprintf("candles: %d rows skipped for an unreadable time", bad))
 	}
-	return im.finish("candles", "candles", `SELECT count(*) FROM candles`, int(tag.RowsAffected()))
+	return im.finish("candles", "candles", `SELECT count(*) FROM candles`, inserted)
 }
 
 func (im *importer) signals() error {
@@ -273,7 +278,7 @@ func (im *importer) signals() error {
 		return err
 	}
 	defer rows.Close()
-	b := &pgx.Batch{}
+	b := &batch{}
 	for rows.Next() {
 		var inst, gran, ts, kind, sig string
 		var price, win sql.NullFloat64
@@ -288,7 +293,7 @@ func (im *importer) signals() error {
 		}
 		b.Queue(`INSERT INTO signals (instrument,granularity,time,kind,signal,price,win_rate,verdict,reason,notified)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
-			inst, gran, t, kind, sig, nf(price), nf(win), ns(verdict), ns(reason), notified != 0)
+			inst, gran, db.TS(t), kind, sig, nf(price), nf(win), ns(verdict), ns(reason), notified != 0)
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -306,7 +311,7 @@ func (im *importer) signalSnapshots() error {
 		return err
 	}
 	defer rows.Close()
-	b := &pgx.Batch{}
+	b := &batch{}
 	for rows.Next() {
 		var inst, gran, ts string
 		var ver int
@@ -321,7 +326,7 @@ func (im *importer) signalSnapshots() error {
 		}
 		b.Queue(`INSERT INTO signal_snapshots (instrument,granularity,time,schema_version,snapshot,filter_verdict,filter_model,filter_prompt_hash,filter_prompt_version,context)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
-			inst, gran, t, ver, nullJSON(sql.NullString{String: snap, Valid: true}), ns(fv), ns(fm), ns(fh), ns(fpv), nullJSON(ctxt))
+			inst, gran, db.TS(t), ver, nullJSON(sql.NullString{String: snap, Valid: true}), ns(fv), ns(fm), ns(fh), ns(fpv), nullJSON(ctxt))
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -348,7 +353,7 @@ const StrategyInsert = `INSERT INTO strategies (engine_id,name,version,prompt,sp
 	VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING`
 
 func (s EngineStrategy) Args() []any {
-	return []any{s.ID, s.Name, s.Version, s.Prompt, s.Spec, s.Instruments, s.CreatedBy, s.CreatedAt, s.Active, s.Archived, s.Instrument, s.Granularity, s.Dedicated}
+	return []any{s.ID, s.Name, s.Version, s.Prompt, s.Spec, s.Instruments, s.CreatedBy, db.TS(s.CreatedAt), s.Active, s.Archived, s.Instrument, s.Granularity, s.Dedicated}
 }
 
 // ReadStrategies reads every engine strategy from a snapshot of the SQLite file at path.
@@ -391,7 +396,7 @@ func (im *importer) strategies() error {
 	if err != nil {
 		return err
 	}
-	b := &pgx.Batch{}
+	b := &batch{}
 	for _, s := range rows {
 		b.Queue(StrategyInsert, s.Args()...)
 	}
@@ -462,7 +467,7 @@ func (im *importer) trades() error {
 		return err
 	}
 	defer rows.Close()
-	b := &pgx.Batch{}
+	b := &batch{}
 	for rows.Next() {
 		var id, pid int64
 		var inst, side, et, ct, reason string
@@ -489,7 +494,7 @@ func (im *importer) trades() error {
 		}
 		b.Queue(`INSERT INTO trades (source_key,position_id,instrument,granularity,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason,strategy_hash,strategy_name)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT DO NOTHING`,
-			fmt.Sprintf("trade:%d", id), pid, inst, ns(gran), side, notional, units, ep, entry, cp, closed, lev, realized, reason, h, sn)
+			fmt.Sprintf("trade:%d", id), pid, inst, ns(gran), side, notional, units, ep, db.TS(entry), cp, db.TS(closed), lev, realized, reason, h, sn)
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -507,7 +512,7 @@ func (im *importer) journal() error {
 		return err
 	}
 	defer rows.Close()
-	b := &pgx.Batch{}
+	b := &batch{}
 	for rows.Next() {
 		var id int64
 		var at, action string
@@ -525,7 +530,7 @@ func (im *importer) journal() error {
 			p = pid.Int64
 		}
 		b.Queue(`INSERT INTO bot_journal (source_key,at,action,position_id,reason,context) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-			fmt.Sprintf("journal:%d", id), t, action, p, ns(reason), nullJSON(c))
+			fmt.Sprintf("journal:%d", id), db.TS(t), action, p, ns(reason), nullJSON(c))
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -554,14 +559,18 @@ func (im *importer) portfolio() error {
 	}
 	var peak sql.NullFloat64
 	_ = im.src.QueryRowContext(im.ctx, `SELECT value FROM bot_state WHERE key='peak_equity'`).Scan(&peak)
-	tag, err := im.tx.Exec(im.ctx, `INSERT INTO portfolio_account (id,starting_balance,cash,halted,peak_equity,created_at) VALUES (1,$1,$2,$3,$4,$5)
+	res, err := im.tx.ExecContext(im.ctx, `INSERT INTO portfolio_account (id,starting_balance,cash,halted,peak_equity,created_at) VALUES (1,$1,$2,$3,$4,$5)
 		ON CONFLICT (id) DO UPDATE SET cash=EXCLUDED.cash, halted=EXCLUDED.halted, peak_equity=EXCLUDED.peak_equity
 		WHERE (portfolio_account.cash, portfolio_account.halted, portfolio_account.peak_equity) IS DISTINCT FROM (EXCLUDED.cash, EXCLUDED.halted, EXCLUDED.peak_equity)`,
-		start, cash, halted != 0, nf(peak), t)
+		start, cash, halted != 0, nf(peak), db.TS(t))
 	if err != nil {
 		return err
 	}
-	return im.finish("portfolio_account", "portfolio_account", `SELECT count(*) FROM portfolio`, int(tag.RowsAffected()))
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	return im.finish("portfolio_account", "portfolio_account", `SELECT count(*) FROM portfolio`, int(n))
 }
 
 func (im *importer) chat() error {
@@ -569,7 +578,7 @@ func (im *importer) chat() error {
 	if err != nil {
 		return err
 	}
-	b := &pgx.Batch{}
+	b := &batch{}
 	for rows.Next() {
 		var id int64
 		var title, created string
@@ -584,7 +593,7 @@ func (im *importer) chat() error {
 			return err
 		}
 		b.Queue(`INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
-			fmt.Sprintf("thread:%d", id), title, ns(inst), ns(gran), t)
+			fmt.Sprintf("thread:%d", id), title, ns(inst), ns(gran), db.TS(t))
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -603,7 +612,7 @@ func (im *importer) chat() error {
 		return err
 	}
 	defer mrows.Close()
-	mb := &pgx.Batch{}
+	mb := &batch{}
 	for mrows.Next() {
 		var id, tid int64
 		var role, content, created string
@@ -618,7 +627,7 @@ func (im *importer) chat() error {
 		// A message whose thread was deleted has no parent: the insert selects nothing.
 		mb.Queue(`INSERT INTO chat_messages (source_key,thread_key,role,content,context,created_at)
 			SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS (SELECT 1 FROM chat_threads WHERE source_key=$2) ON CONFLICT DO NOTHING`,
-			fmt.Sprintf("message:%d", id), fmt.Sprintf("thread:%d", tid), role, content, nullJSON(c), t)
+			fmt.Sprintf("message:%d", id), fmt.Sprintf("thread:%d", tid), role, content, nullJSON(c), db.TS(t))
 	}
 	if err := mrows.Err(); err != nil {
 		return err
@@ -636,7 +645,7 @@ func (im *importer) rules() error {
 		return err
 	}
 	defer rows.Close()
-	b := &pgx.Batch{}
+	b := &batch{}
 	for rows.Next() {
 		var id int64
 		var content, source, created, updated string
@@ -653,7 +662,7 @@ func (im *importer) rules() error {
 			return err
 		}
 		b.Queue(`INSERT INTO standing_rules (source_key,content,weight,source,archived,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
-			fmt.Sprintf("memory:%d", id), content, weight, source, archived != 0, ct, ut)
+			fmt.Sprintf("memory:%d", id), content, weight, source, archived != 0, db.TS(ct), db.TS(ut))
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -671,7 +680,7 @@ func (im *importer) prompts() error {
 		return err
 	}
 	defer rows.Close()
-	b := &pgx.Batch{}
+	b := &batch{}
 	for rows.Next() {
 		var gate, prompt, by, created string
 		var version, active int
@@ -683,7 +692,7 @@ func (im *importer) prompts() error {
 			return err
 		}
 		b.Queue(`INSERT INTO prompt_versions (gate,version,prompt,created_by,created_at,active) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-			gate, version, prompt, by, t, active != 0)
+			gate, version, prompt, by, db.TS(t), active != 0)
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -701,7 +710,7 @@ func (im *importer) rechecks() error {
 		return err
 	}
 	defer rows.Close()
-	b := &pgx.Batch{}
+	b := &batch{}
 	for rows.Next() {
 		var id int64
 		var inst, gran, st, at, verdict string
@@ -718,7 +727,7 @@ func (im *importer) rechecks() error {
 			return err
 		}
 		b.Queue(`INSERT INTO rechecks (source_key,instrument,granularity,signal_time,at,verdict,reason,prompt_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
-			fmt.Sprintf("recheck:%d", id), inst, gran, sig, t, verdict, ns(reason), ns(pv))
+			fmt.Sprintf("recheck:%d", id), inst, gran, db.TS(sig), db.TS(t), verdict, ns(reason), ns(pv))
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -730,21 +739,32 @@ func (im *importer) rechecks() error {
 	return im.finish("rechecks", "rechecks", `SELECT count(*) FROM signal_rechecks`, n)
 }
 
-// send runs a batch and returns how many rows were newly inserted.
-func (im *importer) send(b *pgx.Batch) (int, error) {
-	if b.Len() == 0 {
-		return 0, nil
-	}
+// batch holds the statements of one table until send runs them.
+type batch []struct {
+	sql  string
+	args []any
+}
+
+func (b *batch) Queue(sql string, args ...any) {
+	*b = append(*b, struct {
+		sql  string
+		args []any
+	}{sql, args})
+}
+
+// send runs a batch in the import transaction and returns how many rows were newly inserted.
+func (im *importer) send(b *batch) (int, error) {
 	total := 0
-	// keep each round trip bounded
-	res := im.tx.SendBatch(im.ctx, b)
-	defer res.Close()
-	for i := 0; i < b.Len(); i++ {
-		tag, err := res.Exec()
+	for _, s := range *b {
+		res, err := im.tx.ExecContext(im.ctx, s.sql, s.args...)
 		if err != nil {
 			return 0, err
 		}
-		total += int(tag.RowsAffected())
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		total += int(n)
 	}
 	return total, nil
 }
@@ -771,7 +791,7 @@ func (im *importer) instrumentsAndAgents(o Options) error {
 	} else {
 		im.rep.Notes = append(im.rep.Notes, "symbols file unreadable: "+err.Error())
 	}
-	rows, err := im.tx.Query(im.ctx, `SELECT DISTINCT instrument FROM candles UNION SELECT DISTINCT instrument FROM signals UNION SELECT DISTINCT instrument FROM trades ORDER BY 1`)
+	rows, err := im.tx.QueryContext(im.ctx, `SELECT DISTINCT instrument FROM candles UNION SELECT DISTINCT instrument FROM signals UNION SELECT DISTINCT instrument FROM trades ORDER BY 1`)
 	if err != nil {
 		return err
 	}
@@ -803,7 +823,7 @@ func (im *importer) instrumentsAndAgents(o Options) error {
 		if !ok {
 			n = [2]string{s, "unknown"}
 		}
-		if _, err := im.tx.Exec(im.ctx, `INSERT INTO instruments (symbol,name,market) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, s, n[0], n[1]); err != nil {
+		if _, err := im.tx.ExecContext(im.ctx, `INSERT INTO instruments (symbol,name,market) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, s, n[0], n[1]); err != nil {
 			return err
 		}
 		im.rep.Instruments = append(im.rep.Instruments, s)
@@ -833,7 +853,7 @@ func (im *importer) instrumentsAndAgents(o Options) error {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	tools := []string{"get_snapshot", "get_portfolio", "get_recent_candles", "get_recent_signals", "get_prediction", "schedule_followup"}
+	tools, _ := json.Marshal([]string{"get_snapshot", "get_portfolio", "get_recent_candles", "get_recent_signals", "get_prediction", "schedule_followup"})
 	for _, k := range keys {
 		bot := st.Bot.Bots[k]
 		parts := strings.Split(k, "|")
@@ -852,16 +872,18 @@ func (im *importer) instrumentsAndAgents(o Options) error {
 		for _, v := range []struct{ suffix, runtime string }{{"llm", "llm"}} {
 			id := base + "-" + v.suffix
 			on := false
-			tag, err := im.tx.Exec(im.ctx, `INSERT INTO agents (id,name,instrument,granularity,runtime,strategy_name,allowed_tools,enabled,legacy_bot)
+			res, err := im.tx.ExecContext(im.ctx, `INSERT INTO agents (id,name,instrument,granularity,runtime,strategy_name,allowed_tools,enabled,legacy_bot)
 				VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),$7,$8,true) ON CONFLICT (id) DO NOTHING`,
-				id, fmt.Sprintf("%s %s · %s", inst, gran, v.runtime), inst, gran, v.runtime, strat, tools, on)
+				id, fmt.Sprintf("%s %s · %s", inst, gran, v.runtime), inst, gran, v.runtime, strat, string(tools), on)
 			if err != nil {
 				return err
 			}
-			if _, err := im.tx.Exec(im.ctx, `INSERT INTO sessions (agent_id) VALUES ($1) ON CONFLICT (agent_id) DO NOTHING`, id); err != nil {
+			if _, err := im.tx.ExecContext(im.ctx, `INSERT INTO sessions (agent_id) VALUES ($1) ON CONFLICT (agent_id) DO NOTHING`, id); err != nil {
 				return err
 			}
-			if tag.RowsAffected() > 0 {
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n > 0 {
 				im.rep.Agents = append(im.rep.Agents, id)
 			}
 		}
@@ -901,7 +923,7 @@ func (im *importer) invariants(o Options) error {
 	srows.Close()
 	for _, s := range svs {
 		var same bool
-		if err := im.tx.QueryRow(ctx, `SELECT COALESCE(bool_or(prompt=$3), false) FROM strategies WHERE name=$1 AND version=$2`, s.name, s.version, s.prompt).Scan(&same); err != nil {
+		if err := im.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND version=$2 AND prompt=$3)`, s.name, s.version, s.prompt).Scan(&same); err != nil {
 			return err
 		}
 		if !same {
@@ -927,7 +949,7 @@ func (im *importer) invariants(o Options) error {
 	}
 	rows.Close()
 	dst := map[string]int{}
-	drows, err := im.tx.Query(ctx, `SELECT instrument||'|'||granularity, count(*) FROM candles GROUP BY 1`)
+	drows, err := im.tx.QueryContext(ctx, `SELECT instrument||'|'||granularity, count(*) FROM candles GROUP BY 1`)
 	if err != nil {
 		return err
 	}
@@ -955,15 +977,15 @@ func (im *importer) invariants(o Options) error {
 	// cannot be checked is a failed check, never a skip.
 	const cashCheck = "cash reconciles with realized profit"
 	var start, cash float64
-	err = im.tx.QueryRow(ctx, `SELECT starting_balance, cash FROM portfolio_account WHERE id=1`).Scan(&start, &cash)
+	err = im.tx.QueryRowContext(ctx, `SELECT starting_balance, cash FROM portfolio_account WHERE id=1`).Scan(&start, &cash)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows):
 		im.rep.check(cashCheck, false, "no portfolio account row to reconcile")
 	case err != nil:
 		return err
 	default:
 		var realized float64
-		if err := im.tx.QueryRow(ctx, `SELECT COALESCE(sum(realized),0) FROM trades`).Scan(&realized); err != nil {
+		if err := im.tx.QueryRowContext(ctx, `SELECT COALESCE(sum(realized),0) FROM trades`).Scan(&realized); err != nil {
 			return err
 		}
 		open, err := im.srcCount(`SELECT count(*) FROM positions`)
@@ -980,14 +1002,14 @@ func (im *importer) invariants(o Options) error {
 
 	// 4. each trade has its open entry in the journal
 	var orphan int
-	if err := im.tx.QueryRow(ctx, `SELECT count(*) FROM trades t WHERE NOT EXISTS (SELECT 1 FROM bot_journal j WHERE j.action='open' AND j.position_id=t.position_id)`).Scan(&orphan); err != nil {
+	if err := im.tx.QueryRowContext(ctx, `SELECT count(*) FROM trades t WHERE NOT EXISTS (SELECT 1 FROM bot_journal j WHERE j.action='open' AND j.position_id=t.position_id)`).Scan(&orphan); err != nil {
 		return err
 	}
 	im.rep.check("every trade has a journal open entry", orphan == 0, "%d trades without one", orphan)
 
 	// 5. each configured bot points at a strategy that exists and is active
 	var missing []string
-	arows, err := im.tx.Query(ctx, `SELECT DISTINCT strategy_name FROM agents WHERE legacy_bot AND strategy_name IS NOT NULL`)
+	arows, err := im.tx.QueryContext(ctx, `SELECT DISTINCT strategy_name FROM agents WHERE legacy_bot AND strategy_name IS NOT NULL`)
 	if err != nil {
 		return err
 	}
@@ -1003,7 +1025,7 @@ func (im *importer) invariants(o Options) error {
 	arows.Close()
 	for _, n := range names {
 		var ok bool
-		if err := im.tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND active AND NOT archived)`, n).Scan(&ok); err != nil {
+		if err := im.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND active AND NOT archived)`, n).Scan(&ok); err != nil {
 			return err
 		}
 		if !ok {
