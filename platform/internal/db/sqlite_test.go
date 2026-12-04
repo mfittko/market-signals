@@ -236,6 +236,20 @@ func TestSQLiteFailingMigrationLeavesNoPartialSchema(t *testing.T) {
 	}
 }
 
+// The queue SQL keeps Postgres placeholders. The driver must bind $N to argument N and share a reused $N.
+func TestSQLitePlaceholdersBindByNumber(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.DB(t)
+	if _, err := d.ExecContext(ctx, `CREATE TABLE p (a TEXT, b TEXT, c TEXT, n INTEGER);
+		INSERT INTO p VALUES ('x','y','x',1), ('y','x','y',2), ('x','y','y',3)`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := d.QueryRowContext(ctx, `SELECT n FROM p WHERE a=$1 AND b=$2 AND c=$1`, "x", "y").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("n = %d, err = %v, want row 1", n, err)
+	}
+}
+
 func TestSQLiteOpenUsesThePathLiterally(t *testing.T) {
 	ctx := context.Background()
 	// SQLite reports the resolved path, and the macOS temp dir sits behind a symlink.
@@ -283,8 +297,20 @@ func TestSQLiteSnapshotsAreImmutable(t *testing.T) {
 }
 
 func TestSQLiteWritesAreSerial(t *testing.T) {
+	t.Run("immediate transactions", func(t *testing.T) { checkSerialWrites(t, testutil.DB(t)) })
+	// Without BEGIN IMMEDIATE only the Write lock keeps the read-then-increment writes apart, as on Postgres.
+	t.Run("deferred transactions", func(t *testing.T) {
+		d, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "deferred.db")+"?_pragma=busy_timeout(10000)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { d.Close() })
+		checkSerialWrites(t, d)
+	})
+}
+
+func checkSerialWrites(t *testing.T, d *sql.DB) {
 	ctx := context.Background()
-	d := testutil.DB(t)
 	if _, err := d.ExecContext(ctx, `CREATE TABLE counter (n INTEGER NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
