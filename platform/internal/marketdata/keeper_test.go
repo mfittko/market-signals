@@ -3,9 +3,11 @@ package marketdata
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +17,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/queue"
 )
 
 // now is the fake clock of the keeper tests; bar(n) is n M5 bars after it.
@@ -593,5 +598,68 @@ func TestPGStoreReadsStoredBars(t *testing.T) {
 	}
 	if got, err := s.Pairs(ctx); err != nil || !slices.Contains(got, testInstrument+"|"+testGranularity) {
 		t.Errorf("pairs %v %v", got, err)
+	}
+}
+
+func TestRecentReturnsTheNewestBarsOldestFirst(t *testing.T) {
+	pool := testPool(t)
+	at := func(m int) time.Time { return time.Date(2026, 9, 30, 10, m, 0, 0, time.UTC) }
+	var cs []Candle
+	for m := 0; m < 25; m += 5 {
+		cs = append(cs, Candle{Time: at(m), Close: float64(m), Complete: true})
+	}
+	cs[3].Volume = math.NaN() // Upsert stores a NaN volume as NULL
+	upsert(t, pool, cs)
+	got, err := Recent(context.Background(), pool, testInstrument, testGranularity, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || !got[0].Time.Equal(at(10)) || !got[2].Time.Equal(at(20)) || got[1].Close != 15 || !got[0].Complete {
+		t.Fatalf("recent %+v, want 10:10, 10:15 and 10:20", got)
+	}
+	if got[1].Volume != 0 {
+		t.Fatalf("a NULL volume reads back as 0, got %v", got[1].Volume)
+	}
+}
+
+func TestPGStorePairsCoverOpenPositions(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	st := queue.New(pool)
+	if err := st.UpsertAgent(ctx, queue.Agent{ID: "k1", Name: "k1", Instrument: testInstrument, Granularity: "M5", Runtime: "mock",
+		AllowedTools: []string{"get_snapshot"}, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Ingest(ctx, queue.IngestInput{IdemKey: fmt.Sprintf("keeper-%d", time.Now().UnixNano()), Instrument: testInstrument, Granularity: "M5",
+		Event: "flip", Source: "engine", Trigger: "flip", Payload: json.RawMessage(`{"close":100,"quote":{"last":100},"portfolio":{"halted":false,"positions":[]}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := st.Claim(ctx, "w", []string{"mock"})
+	if err != nil || c == nil {
+		t.Fatal("claim", err)
+	}
+	if _, err := st.Complete(ctx, c.Attempt.ID, c.Attempt.Fence, queue.CompleteInput{Proposal: &domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 98}}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{testInstrument + "|M1", testInstrument + "|M5"}
+	has := func(p string) bool {
+		got, err := PGStore{Pool: pool}.Pairs(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(got, p)
+	}
+	for _, p := range want {
+		if !has(p) {
+			t.Errorf("an open position adds %s", p)
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE shadow_positions SET status = 'closed' WHERE agent_id = 'k1'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range want {
+		if has(p) {
+			t.Errorf("a closed position with no stored bars adds %s", p)
+		}
 	}
 }
