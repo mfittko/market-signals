@@ -19,7 +19,9 @@ const tsLayout = "2006-01-02T15:04:05.000000Z"
 // Open opens the SQLite file at path. Every connection gets the pragmas, and every write transaction starts with
 // BEGIN IMMEDIATE, so writes are serial. synchronous keeps its default, FULL, because the store holds the ledger.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
-	d, err := sql.Open("sqlite", "file:"+path+
+	// The DSN is a file: URI, so a raw '?', '#' or '%' in path would end or decode the file name.
+	uriPath := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(path)
+	d, err := sql.Open("sqlite", "file:"+uriPath+
 		"?_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_txlock=immediate")
 	if err != nil {
 		return nil, err

@@ -177,6 +177,21 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 		t.Error("a NULL text primary key was accepted")
 	}
 
+	// Constraints the Postgres migrations reached through DROP CONSTRAINT and type changes.
+	for _, c := range []struct {
+		q  string
+		ok bool
+	}{
+		{`INSERT INTO settings_revisions (source, keys) VALUES ('api', '[]')`, false},
+		{`INSERT INTO settings_revisions (source, keys) VALUES ('api', '["a"]')`, true},
+		{`INSERT INTO agents (id, name, instrument, granularity, runtime, allowed_tools) VALUES ('a1', 'a', 'WTI', 'M5', 'claude-code', '[]')`, true},
+		{`INSERT INTO snapshots (idem_key, instrument, granularity, event, source, payload, digest) VALUES ('m1', 'WTI', 'M5', 'signal', 'monitor', '{}', 'x')`, true},
+	} {
+		if _, err := d.ExecContext(ctx, c.q); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want accepted = %v", c.q, err, c.ok)
+		}
+	}
+
 	// The schema has no IF NOT EXISTS, so a second application would fail on the first CREATE TABLE.
 	if err := db.MigrateSQLite(ctx, d, migrations.SQLite); err != nil {
 		t.Fatalf("second run: %v", err)
@@ -195,6 +210,59 @@ func TestSQLiteMigrateRefusesAnUnnumberedFile(t *testing.T) {
 	err := db.MigrateSQLite(context.Background(), d, fstest.MapFS{"schema.sql": {Data: []byte(`SELECT 1`)}})
 	if err == nil || !strings.Contains(err.Error(), "must start with its number") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSQLiteFailingMigrationLeavesNoPartialSchema(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	files := fstest.MapFS{"001_a.sql": {Data: []byte(`CREATE TABLE t (x INTEGER); SELECT * FROM missing;`)}}
+	if err := db.MigrateSQLite(ctx, d, files); err == nil || !strings.Contains(err.Error(), "001_a.sql") {
+		t.Fatalf("err = %v", err)
+	}
+	var version, tables int
+	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name = 't'`).Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	if version != 0 || tables != 0 {
+		t.Fatalf("user_version = %d, table t count = %d, want 0 and 0", version, tables)
+	}
+}
+
+func TestSQLiteOpenUsesThePathLiterally(t *testing.T) {
+	ctx := context.Background()
+	// SQLite reports the resolved path, and the macOS temp dir sits behind a symlink.
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(tmp, "a#b%41?c")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "x.db")
+	d, err := db.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var seq, busy int
+	var schema, file string
+	if err := d.QueryRowContext(ctx, `PRAGMA database_list`).Scan(&seq, &schema, &file); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busy); err != nil {
+		t.Fatal(err)
+	}
+	if file != path || busy != 10000 {
+		t.Fatalf("database file = %q, busy_timeout = %d, want %q and 10000", file, busy, path)
 	}
 }
 
