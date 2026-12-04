@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 )
@@ -43,7 +41,7 @@ type Position struct {
 	Wakes          int            `json:"wakes"`
 	FailedWakes    int            `json:"failedWakes"`
 	NeedsAttention bool           `json:"needsAttention"`
-	planRaw        []byte         // the plan as loaded; SavePosition merges marks only while it is unchanged, so a Position not loaded by the store saves no marks
+	planRaw        []byte         // the plan as loaded; SavePosition writes marks only while it is unchanged, so a Position not loaded by the store saves no marks
 }
 
 type PositionEvent struct {
@@ -76,7 +74,7 @@ func (s *Store) ListPositions(ctx context.Context, status string, limit int) ([]
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT `+positionCols+` FROM shadow_positions WHERE ($1='' OR status=$1) ORDER BY (status='open') DESC, COALESCE(exit_time, entry_time) DESC, id DESC LIMIT $2`, status, limit)
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+positionCols+` FROM shadow_positions WHERE ($1='' OR status=$1) ORDER BY (status='open') DESC, COALESCE(exit_time, entry_time) DESC, id DESC LIMIT $2`, status, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +94,7 @@ func (s *Store) ListPositions(ctx context.Context, status string, limit int) ([]
 // strategy on an engine snapshot stored before engineStrategy existed. Nil when there is none.
 func (s *Store) EngineStrategy(ctx context.Context, runID int64) (json.RawMessage, error) {
 	var b []byte
-	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(sn.payload->'engineStrategy', CASE WHEN sn.source='engine' THEN sn.payload->'strategy' END)
+	err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(sn.payload->'engineStrategy', CASE WHEN sn.source='engine' THEN sn.payload->'strategy' END)
 		FROM runs r JOIN snapshots sn ON sn.id=r.snapshot_id WHERE r.id=$1`, runID).Scan(&b)
 	if err != nil || string(b) == "null" {
 		return nil, err
@@ -105,14 +103,14 @@ func (s *Store) EngineStrategy(ctx context.Context, runID int64) (json.RawMessag
 }
 
 func (s *Store) GetPosition(ctx context.Context, id int64) (*Position, []PositionEvent, error) {
-	p, err := scanPosition(s.Pool.QueryRow(ctx, `SELECT `+positionCols+` FROM shadow_positions WHERE id=$1`, id))
-	if errors.Is(err, pgx.ErrNoRows) {
+	p, err := scanPosition(s.DB.QueryRowContext(ctx, `SELECT `+positionCols+` FROM shadow_positions WHERE id=$1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT id, at, kind, payload FROM position_events WHERE position_id=$1 ORDER BY id`, id)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, at, kind, payload FROM position_events WHERE position_id=$1 ORDER BY id`, id)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -120,9 +118,11 @@ func (s *Store) GetPosition(ctx context.Context, id int64) (*Position, []Positio
 	ev := []PositionEvent{}
 	for rows.Next() {
 		var e PositionEvent
-		if err := rows.Scan(&e.ID, &e.At, &e.Kind, &e.Payload); err != nil {
+		var pl []byte
+		if err := rows.Scan(&e.ID, &e.At, &e.Kind, &pl); err != nil {
 			return nil, nil, err
 		}
+		e.Payload = pl
 		ev = append(ev, e)
 	}
 	return &p, ev, rows.Err()
@@ -131,21 +131,29 @@ func (s *Store) GetPosition(ctx context.Context, id int64) (*Position, []Positio
 // SavePosition stores the monitor's state after a bar and returns the stop now on record.
 // It touches only an open position. A wake may have tightened the stop or replaced the
 // tripwires while the monitor waited on the feed, so the write can only move the stop
-// closer to price and never writes the plan. It merges the cooldown marks only while the
-// stored plan still equals the plan the caller loaded. A tripwire replacement clears the
-// marks and bumps a reset counter inside the plan, so a save loaded before the reset keeps
-// the cleared marks, even for an identical replacement. A stale save also drops the marks
-// for wakes it enqueued after the reset, so such a tripwire can wake once more on a later
-// tick; the wake limits bound that extra wake. The caller adopts the returned
-// stop. A closed position returns 0.
+// closer to price and never writes the plan. It replaces the cooldown marks with the
+// caller's only while the stored plan still equals the plan the caller loaded; the caller
+// saves every mark it loaded. A tripwire replacement clears the marks and bumps a reset
+// counter inside the plan, so a save loaded before the reset keeps the stored marks, even
+// for an identical replacement. A stale save drops the marks for wakes it enqueued after
+// the reset, and a save racing another save drops the marks only the other save added, so
+// such a tripwire can wake once more on a later tick; the wake limits bound that extra
+// wake. The caller adopts the returned stop. A closed position returns 0.
 func (s *Store) SavePosition(ctx context.Context, p Position) (float64, error) {
 	fired, _ := json.Marshal(p.LastFired)
-	var stop float64
-	err := s.Pool.QueryRow(ctx, `UPDATE shadow_positions SET
-		  stop = CASE WHEN side='long' THEN GREATEST(stop,$2) ELSE LEAST(stop,$2) END,
-		  bars_held=$3, best=$4, last_close=$5, last_bar_time=$6, last_fired = CASE WHEN plan = $8::jsonb THEN last_fired || $7::jsonb ELSE last_fired END
-		WHERE id=$1 AND status='open' RETURNING stop`, p.ID, p.Stop, p.BarsHeld, p.Best, p.LastClose, p.LastBarTime, fired, p.planRaw).Scan(&stop)
-	if errors.Is(err, pgx.ErrNoRows) {
+	var bar any
+	if p.LastBarTime != nil {
+		bar = db.TS(*p.LastBarTime)
+	}
+	stop, err := inWrite(ctx, s.DB, func(tx *sql.Tx) (float64, error) {
+		var stop float64
+		err := tx.QueryRowContext(ctx, `UPDATE shadow_positions SET
+			  stop = CASE WHEN (side='long' AND $2>stop) OR (side='short' AND $2<stop) THEN $2 ELSE stop END,
+			  bars_held=$3, best=$4, last_close=$5, last_bar_time=$6, last_fired = CASE WHEN plan = $8 THEN $7 ELSE last_fired END
+			WHERE id=$1 AND status='open' RETURNING stop`, p.ID, p.Stop, p.BarsHeld, p.Best, p.LastClose, bar, string(fired), jsonArg(p.planRaw)).Scan(&stop)
+		return stop, err
+	})
+	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
 	return stop, err
@@ -195,32 +203,17 @@ func addPositionEvent(ctx context.Context, tx *sql.Tx, id int64, kind string, pa
 	return err
 }
 
-// shortcut: a pgx copy of addPositionEvent for the position writers that still run on pgx; drop it when they move to database/sql.
-func addPositionEventPgx(ctx context.Context, tx pgx.Tx, id int64, kind string, payload any) error {
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO position_events (position_id, kind, payload) VALUES ($1,$2,$3)`, id, kind, b)
-	return err
-}
-
 func (s *Store) AddPositionEvent(ctx context.Context, id int64, kind string, payload any) error {
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	_, err = s.Pool.Exec(ctx, `INSERT INTO position_events (position_id, kind, payload) VALUES ($1,$2,$3)`, id, kind, b)
-	return err
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error { return addPositionEvent(ctx, tx, id, kind, payload) })
 }
 
 // RaiseAttention records the event and asks the operator to look at the position.
 func (s *Store) RaiseAttention(ctx context.Context, id int64, kind string, payload any) error {
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE shadow_positions SET needs_attention=true WHERE id=$1`, id); err != nil {
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE shadow_positions SET needs_attention=true WHERE id=$1`, id); err != nil {
 			return err
 		}
-		return addPositionEventPgx(ctx, tx, id, kind, payload)
+		return addPositionEvent(ctx, tx, id, kind, payload)
 	})
 }
 
@@ -344,36 +337,30 @@ type WakeState struct {
 
 func (s *Store) WakeState(ctx context.Context, id int64, now time.Time) (WakeState, error) {
 	var w WakeState
-	err := s.Pool.QueryRow(ctx, `SELECT
-		EXISTS (SELECT 1 FROM position_events e JOIN runs r ON r.id=(e.payload->>'runId')::bigint
+	err := s.DB.QueryRowContext(ctx, `SELECT
+		EXISTS (SELECT 1 FROM position_events e JOIN runs r ON r.id=CAST(e.payload->>'runId' AS BIGINT)
 		        WHERE e.position_id=$1 AND e.kind='wake' AND r.status IN ('queued','running','waiting_for_event')),
-		(SELECT count(*) FROM position_events WHERE position_id=$1 AND kind='wake' AND at > $2::timestamptz - interval '24 hours'),
-		(SELECT failed_wakes FROM shadow_positions WHERE id=$1)`, id, now).Scan(&w.InFlight, &w.Last24h, &w.FailedRuns)
+		(SELECT count(*) FROM position_events WHERE position_id=$1 AND kind='wake' AND at > $2),
+		(SELECT failed_wakes FROM shadow_positions WHERE id=$1)`, id, db.TS(now.Add(-24*time.Hour))).Scan(&w.InFlight, &w.Last24h, &w.FailedRuns)
 	return w, err
 }
 
 // RecordWake notes that a wake run was enqueued for a position.
 func (s *Store) RecordWake(ctx context.Context, id, runID int64, payload map[string]any) error {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	var noted bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM position_events WHERE position_id=$1 AND kind='wake' AND (payload->>'runId')::bigint=$2)`, id, runID).Scan(&noted); err != nil {
-		return err
-	}
-	if noted {
-		return nil
-	}
-	payload["runId"] = runID
-	if _, err := tx.Exec(ctx, `UPDATE shadow_positions SET wakes=wakes+1 WHERE id=$1`, id); err != nil {
-		return err
-	}
-	if err := addPositionEventPgx(ctx, tx, id, "wake", payload); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
+		var noted bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM position_events WHERE position_id=$1 AND kind='wake' AND CAST(payload->>'runId' AS BIGINT)=$2)`, id, runID).Scan(&noted); err != nil {
+			return err
+		}
+		if noted {
+			return nil
+		}
+		payload["runId"] = runID
+		if _, err := tx.ExecContext(ctx, `UPDATE shadow_positions SET wakes=wakes+1 WHERE id=$1`, id); err != nil {
+			return err
+		}
+		return addPositionEvent(ctx, tx, id, "wake", payload)
+	})
 }
 
 // MaxFailedWakes is how many wakes in a row may fail before the operator is asked to look.
@@ -383,51 +370,48 @@ const MaxFailedWakes = 3
 // cancelled) exactly once each. The stop stays in force meanwhile. Enough failures in a row
 // raise the attention flag. It reports the number of newly counted failures.
 func (s *Store) ReconcileFailedWakes(ctx context.Context, id int64) (int, error) {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	rows, err := tx.Query(ctx, `SELECT e.id, r.status FROM position_events e JOIN runs r ON r.id=(e.payload->>'runId')::bigint
-		WHERE e.position_id=$1 AND e.kind='wake' AND r.status IN ('failed','expired','cancelled')
-		  AND NOT EXISTS (SELECT 1 FROM position_events f WHERE f.position_id=$1 AND f.kind='wake_failed' AND f.payload->>'wakeEvent'=e.id::text)
-		ORDER BY e.id`, id)
-	if err != nil {
-		return 0, err
-	}
-	type miss struct {
-		event  int64
-		status string
-	}
-	var misses []miss
-	for rows.Next() {
-		var m miss
-		if err := rows.Scan(&m.event, &m.status); err != nil {
-			rows.Close()
+	return inWrite(ctx, s.DB, func(tx *sql.Tx) (int, error) {
+		rows, err := tx.QueryContext(ctx, `SELECT e.id, r.status FROM position_events e JOIN runs r ON r.id=CAST(e.payload->>'runId' AS BIGINT)
+			WHERE e.position_id=$1 AND e.kind='wake' AND r.status IN ('failed','expired','cancelled')
+			  AND NOT EXISTS (SELECT 1 FROM position_events f WHERE f.position_id=$1 AND f.kind='wake_failed' AND f.payload->>'wakeEvent'=CAST(e.id AS TEXT))
+			ORDER BY e.id`, id)
+		if err != nil {
 			return 0, err
 		}
-		misses = append(misses, m)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	for _, m := range misses {
-		if err := addPositionEventPgx(ctx, tx, id, "wake_failed", map[string]any{"wakeEvent": fmt.Sprint(m.event), "status": m.status, "note": "no answer; the stop stays in force"}); err != nil {
-			return 0, err
+		type miss struct {
+			event  int64
+			status string
 		}
-		var failed int
-		if err := tx.QueryRow(ctx, `UPDATE shadow_positions SET failed_wakes=failed_wakes+1 WHERE id=$1 RETURNING failed_wakes`, id).Scan(&failed); err != nil {
-			return 0, err
-		}
-		if failed >= MaxFailedWakes {
-			if _, err := tx.Exec(ctx, `UPDATE shadow_positions SET needs_attention=true WHERE id=$1`, id); err != nil {
+		var misses []miss
+		for rows.Next() {
+			var m miss
+			if err := rows.Scan(&m.event, &m.status); err != nil {
+				rows.Close()
 				return 0, err
 			}
-			if err := addPositionEventPgx(ctx, tx, id, "attention", map[string]any{"why": fmt.Sprintf("%d wakes in a row got no answer", failed)}); err != nil {
+			misses = append(misses, m)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, err
+		}
+		for _, m := range misses {
+			if err := addPositionEvent(ctx, tx, id, "wake_failed", map[string]any{"wakeEvent": fmt.Sprint(m.event), "status": m.status, "note": "no answer; the stop stays in force"}); err != nil {
 				return 0, err
 			}
+			var failed int
+			if err := tx.QueryRowContext(ctx, `UPDATE shadow_positions SET failed_wakes=failed_wakes+1 WHERE id=$1 RETURNING failed_wakes`, id).Scan(&failed); err != nil {
+				return 0, err
+			}
+			if failed >= MaxFailedWakes {
+				if _, err := tx.ExecContext(ctx, `UPDATE shadow_positions SET needs_attention=true WHERE id=$1`, id); err != nil {
+					return 0, err
+				}
+				if err := addPositionEvent(ctx, tx, id, "attention", map[string]any{"why": fmt.Sprintf("%d wakes in a row got no answer", failed)}); err != nil {
+					return 0, err
+				}
+			}
 		}
-	}
-	return len(misses), tx.Commit(ctx)
+		return len(misses), nil
+	})
 }

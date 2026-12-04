@@ -2,8 +2,12 @@ package queue
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/db"
 )
 
 // RunRow is the list-view shape: a run joined to its agent and snapshot.
@@ -28,7 +32,7 @@ func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]RunRow, error) {
 	if f.Limit <= 0 || f.Limit > 200 {
 		f.Limit = 50
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT `+runCols+`, a.name, a.runtime, sn.instrument, sn.granularity, sn.event, sn.source, sn.taken_at
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+runCols+`, a.name, a.runtime, sn.instrument, sn.granularity, sn.event, sn.source, sn.taken_at
 		FROM runs r JOIN agents a ON a.id=r.agent_id JOIN snapshots sn ON sn.id=r.snapshot_id
 		WHERE ($1='' OR r.status=$1) AND ($2='' OR r.agent_id=$2) ORDER BY r.id DESC LIMIT $3`, f.Status, f.AgentID, f.Limit)
 	if err != nil {
@@ -61,19 +65,19 @@ type RunDetail struct {
 func (s *Store) GetRun(ctx context.Context, id int64) (*RunDetail, error) {
 	var d RunDetail
 	var err error
-	if d.Run, err = scanRun(s.Pool.QueryRow(ctx, `SELECT `+runCols+` FROM runs r WHERE r.id=$1`, id)); err != nil {
+	if d.Run, err = scanRun(s.DB.QueryRowContext(ctx, `SELECT `+runCols+` FROM runs r WHERE r.id=$1`, id)); err != nil {
 		return nil, ErrNotFound
 	}
 	if d.Agent, err = s.GetAgent(ctx, d.Run.AgentID); err != nil {
 		return nil, err
 	}
 	var payload []byte
-	if err := s.Pool.QueryRow(ctx, `SELECT id,idem_key,instrument,granularity,event,source,payload,digest,taken_at FROM snapshots WHERE id=$1`, d.Run.SnapshotID).
+	if err := s.DB.QueryRowContext(ctx, `SELECT id,idem_key,instrument,granularity,event,source,payload,digest,taken_at FROM snapshots WHERE id=$1`, d.Run.SnapshotID).
 		Scan(&d.Snapshot.ID, &d.Snapshot.IdemKey, &d.Snapshot.Instrument, &d.Snapshot.Granularity, &d.Snapshot.Event, &d.Snapshot.Source, &payload, &d.Snapshot.Digest, &d.Snapshot.TakenAt); err != nil {
 		return nil, err
 	}
 	d.Snapshot.Payload = payload
-	ar, err := s.Pool.Query(ctx, `SELECT id,run_id,attempt_no,worker_id,status,tool_calls,started_at,ended_at,lease_expires_at,COALESCE(error,''),usage FROM attempts WHERE run_id=$1 ORDER BY attempt_no`, id)
+	ar, err := s.DB.QueryContext(ctx, `SELECT id,run_id,attempt_no,worker_id,status,tool_calls,started_at,ended_at,lease_expires_at,COALESCE(error,''),usage FROM attempts WHERE run_id=$1 ORDER BY attempt_no`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -88,15 +92,19 @@ func (s *Store) GetRun(ctx context.Context, id int64) (*RunDetail, error) {
 		a.Usage = usage
 		d.Attempts = append(d.Attempts, a)
 	}
+	if err := ar.Err(); err != nil {
+		return nil, err
+	}
 	ar.Close()
-	if d.Events, err = s.eventsQuery(ctx, `WHERE run_id=$1 AND id > $2`, id, 0, 2000); err != nil {
+	if d.Events, err = s.eventsQuery(ctx, `WHERE run_id=$1 ORDER BY id LIMIT $2`, id, 2000); err != nil {
 		return nil, err
 	}
 	return &d, nil
 }
 
-func (s *Store) eventsQuery(ctx context.Context, where string, arg any, after int64, limit int) ([]Event, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT id,run_id,attempt_id,kind,payload,at FROM run_events `+where+` ORDER BY id LIMIT $3`, arg, after, limit)
+// eventsQuery reads run events; rest is the WHERE, ORDER BY and LIMIT with their own placeholders.
+func (s *Store) eventsQuery(ctx context.Context, rest string, args ...any) ([]Event, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,run_id,attempt_id,kind,payload,at FROM run_events `+rest, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +124,7 @@ func (s *Store) eventsQuery(ctx context.Context, where string, arg any, after in
 
 // EventsAfter is the durable catch-up read behind the live stream.
 func (s *Store) EventsAfter(ctx context.Context, after int64, limit int) ([]Event, error) {
-	return s.eventsQuery(ctx, `WHERE $1::bigint IS NOT NULL AND id > $2`, int64(0), after, limit)
+	return s.eventsQuery(ctx, `WHERE id > $1 ORDER BY id LIMIT $2`, after, limit)
 }
 
 type WorkerInfo struct {
@@ -150,7 +158,8 @@ type Leases struct {
 
 func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 	st := &Stats{ByStatus: map[string]int{}, Shadow: map[string]int{}, Workers: []WorkerInfo{}}
-	rows, err := s.Pool.Query(ctx, `SELECT status, count(*), count(*) FILTER (WHERE cancel_requested AND status NOT IN ('succeeded','failed','cancelled','expired'))
+	now := txNow()
+	rows, err := s.DB.QueryContext(ctx, `SELECT status, count(*), count(*) FILTER (WHERE cancel_requested AND status NOT IN ('succeeded','failed','cancelled','expired'))
 		FROM runs GROUP BY status`)
 	if err != nil {
 		return nil, err
@@ -165,16 +174,25 @@ func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 		st.ByStatus[k] = n
 		st.CancelRequested += c
 	}
-	rows.Close()
-	// both read partial indexes only: runs_claim_idx (status, run_after) and attempts_lease_idx (lease_expires_at)
-	if err := s.Pool.QueryRow(ctx, `SELECT
-		(SELECT COALESCE(EXTRACT(EPOCH FROM GREATEST(interval '0', now() - min(run_after))), 0)::float8 FROM runs WHERE status='queued' AND run_after<=now()),
-		count(*), count(*) FILTER (WHERE lease_expires_at > now() AND lease_expires_at <= now() + interval '15 seconds'),
-		count(*) FILTER (WHERE lease_expires_at <= now())
-		FROM attempts WHERE status='running'`).Scan(&st.OldestQueued, &st.Leases.Running, &st.Leases.ExpiringSoon, &st.Leases.Expired); err != nil {
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = s.Pool.Query(ctx, `SELECT comparison, count(*) FROM runs WHERE status IN ('succeeded','failed','expired') GROUP BY comparison`)
+	rows.Close()
+	// both read partial indexes only: runs_claim_idx (status, run_after) and attempts_lease_idx (lease_expires_at)
+	var oldest time.Time
+	err = s.DB.QueryRowContext(ctx, `SELECT run_after FROM runs WHERE status='queued' AND run_after<=$1 ORDER BY run_after LIMIT 1`, db.TS(now)).Scan(&oldest)
+	switch {
+	case err == nil:
+		st.OldestQueued = max(now.Sub(oldest).Seconds(), 0)
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, err
+	}
+	if err := s.DB.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE lease_expires_at > $1 AND lease_expires_at <= $2),
+		count(*) FILTER (WHERE lease_expires_at <= $1)
+		FROM attempts WHERE status='running'`, db.TS(now), db.TS(now.Add(15*time.Second))).Scan(&st.Leases.Running, &st.Leases.ExpiringSoon, &st.Leases.Expired); err != nil {
+		return nil, err
+	}
+	rows, err = s.DB.QueryContext(ctx, `SELECT comparison, count(*) FROM runs WHERE status IN ('succeeded','failed','expired') GROUP BY comparison`)
 	if err != nil {
 		return nil, err
 	}
@@ -187,26 +205,31 @@ func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 		}
 		st.Shadow[k] = n
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	rows.Close()
-	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM runs WHERE (validation->>'valid')::boolean = false`).Scan(&st.Invalid); err != nil {
+	if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE validation->'valid' = 'false'`).Scan(&st.Invalid); err != nil {
 		return nil, err
 	}
 	st.QueueDeep = st.ByStatus["queued"]
-	if err := s.Pool.QueryRow(ctx, `SELECT COALESCE(max(id),0) FROM run_events`).Scan(&st.LatestEvt); err != nil {
+	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(max(id),0) FROM run_events`).Scan(&st.LatestEvt); err != nil {
 		return nil, err
 	}
-	wr, err := s.Pool.Query(ctx, `SELECT id,runtimes,capabilities,last_seen,last_seen > now() - interval '15 seconds' FROM workers ORDER BY id`)
+	wr, err := s.DB.QueryContext(ctx, `SELECT id,runtimes,capabilities,last_seen FROM workers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer wr.Close()
 	for wr.Next() {
 		var w WorkerInfo
-		var c []byte
-		if err := wr.Scan(&w.ID, &w.Runtimes, &c, &w.LastSeen, &w.Online); err != nil {
+		var rt, c []byte
+		if err := wr.Scan(&w.ID, &rt, &c, &w.LastSeen); err != nil {
 			return nil, err
 		}
+		_ = json.Unmarshal(rt, &w.Runtimes)
 		w.Capabilities = c
+		w.Online = now.Sub(w.LastSeen) < 15*time.Second
 		st.Workers = append(st.Workers, w)
 	}
 	return st, wr.Err()

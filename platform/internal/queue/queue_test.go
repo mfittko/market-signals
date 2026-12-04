@@ -708,39 +708,32 @@ func TestClaimKeepsTheDefaultLeaseWithoutABudget(t *testing.T) {
 	}
 }
 
-// After the JSON column change the lists read back the same through the ported code and, on Postgres, through pgx.
+// The JSON list columns read back as the lists that were written.
 func TestListsSurviveTheJSONColumns(t *testing.T) {
-	for name, open := range map[string]func(*testing.T) (*Store, context.Context){"sqlite": lite, "postgres": fresh} {
-		t.Run(name, func(t *testing.T) {
-			s, ctx := open(t)
-			tools, runtimes := []string{"get_snapshot", "get_portfolio"}, []string{"mock", "llm"}
-			must(t, s.UpsertAgent(ctx, agent("a1", tools...)))
-			must(t, s.RegisterWorker(ctx, "w1", runtimes, nil))
-			ingest(t, s, ctx)
-			c, err := s.Claim(ctx, "w1", runtimes)
-			must(t, err)
-			if c == nil || !reflect.DeepEqual(c.Agent.AllowedTools, tools) {
-				t.Fatalf("claimed agent tools: %+v", c)
-			}
-			var raw []byte
-			must(t, s.DB.QueryRowContext(ctx, `SELECT runtimes FROM workers WHERE id='w1'`).Scan(&raw))
-			var got []string
-			if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, runtimes) {
-				t.Fatalf("worker runtimes: %s %v", raw, err)
-			}
-			if s.Pool == nil {
-				return
-			}
-			agents, err := s.ListAgents(ctx)
-			must(t, err)
-			if len(agents) != 1 || !reflect.DeepEqual(agents[0].AllowedTools, tools) {
-				t.Fatalf("ListAgents: %+v", agents)
-			}
-			st, err := s.Stats(ctx)
-			must(t, err)
-			if len(st.Workers) != 1 || !reflect.DeepEqual(st.Workers[0].Runtimes, runtimes) {
-				t.Fatalf("Stats workers: %+v", st.Workers)
-			}
-		})
+	s, ctx := lite(t)
+	tools, runtimes := []string{"get_snapshot", "get_portfolio"}, []string{"mock", "llm"}
+	must(t, s.UpsertAgent(ctx, agent("a1", tools...)))
+	must(t, s.RegisterWorker(ctx, "w1", runtimes, nil))
+	ingest(t, s, ctx)
+	c, err := s.Claim(ctx, "w1", runtimes)
+	must(t, err)
+	if c == nil || !reflect.DeepEqual(c.Agent.AllowedTools, tools) {
+		t.Fatalf("claimed agent tools: %+v", c)
+	}
+	var raw []byte
+	must(t, s.DB.QueryRowContext(ctx, `SELECT runtimes FROM workers WHERE id='w1'`).Scan(&raw))
+	var got []string
+	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, runtimes) {
+		t.Fatalf("worker runtimes: %s %v", raw, err)
+	}
+	agents, err := s.ListAgents(ctx)
+	must(t, err)
+	if len(agents) != 1 || !reflect.DeepEqual(agents[0].AllowedTools, tools) {
+		t.Fatalf("ListAgents: %+v", agents)
+	}
+	st, err := s.Stats(ctx)
+	must(t, err)
+	if len(st.Workers) != 1 || !reflect.DeepEqual(st.Workers[0].Runtimes, runtimes) {
+		t.Fatalf("Stats workers: %+v", st.Workers)
 	}
 }
