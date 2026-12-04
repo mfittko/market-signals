@@ -4,58 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
-	"github.com/mfittko/market-signals/platform/migrations"
 )
-
-// testPool is the Postgres test database, nil when Postgres is down and not required.
-var testPool *pgxpool.Pool
-
-// TestMain connects Postgres for the tests that still need it. Without it only those tests skip; the SQLite tests run.
-func TestMain(m *testing.M) {
-	ctx := context.Background()
-	url, err := testutil.DatabaseURL()
-	if err == nil {
-		testPool, err = db.Connect(ctx, url)
-	}
-	switch {
-	case err != nil && testutil.Required():
-		fmt.Println("FAIL: postgres unavailable and required (CI or MS_REQUIRE_DB=1):", err)
-		os.Exit(1)
-	case err != nil:
-		fmt.Println("SKIP Postgres tests: postgres unavailable (start it with scripts/dev.sh up, see platform/README.md):", err)
-	default:
-		if err := db.Migrate(ctx, testPool, migrations.FS); err != nil {
-			panic(err)
-		}
-	}
-	os.Exit(m.Run())
-}
-
-// fresh returns a Store on the cleared Postgres test database. It skips the test when Postgres is down.
-func fresh(t *testing.T) (*Store, context.Context) {
-	t.Helper()
-	if testPool == nil {
-		t.Skip("postgres unavailable")
-	}
-	ctx := context.Background()
-	if _, err := testPool.Exec(ctx, `TRUNCATE run_events, attempts, runs, sessions, agents, workers RESTART IDENTITY CASCADE`); err != nil {
-		t.Fatal(err)
-	}
-	// snapshots are immutable by trigger; clear them by disabling it for the cleanup only
-	if _, err := testPool.Exec(ctx, `ALTER TABLE snapshots DISABLE TRIGGER snapshots_no_update; TRUNCATE snapshots RESTART IDENTITY CASCADE; ALTER TABLE snapshots ENABLE TRIGGER snapshots_no_update`); err != nil {
-		t.Fatal(err)
-	}
-	return New(testPool), ctx
-}
 
 // lite returns a Store on a fresh, migrated SQLite database.
 func lite(t *testing.T) (*Store, context.Context) {

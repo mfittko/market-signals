@@ -1,4 +1,4 @@
-// Package queue is the Postgres-backed run queue: transactional enqueue,
+// Package queue is the SQL-backed run queue: transactional enqueue,
 // claims with expiring leases and fencing tokens, cancellation and expiry.
 package queue
 
@@ -35,7 +35,7 @@ var (
 	ErrTerminal = errors.New("run already finished")
 )
 
-// Store holds the pgx pool for the reads that still use it and DB for the portable writes.
+// Store runs every queue read and write on DB. Pool is the Postgres pool New wraps, for callers outside this package.
 type Store struct {
 	Pool *pgxpool.Pool
 	DB   *sql.DB

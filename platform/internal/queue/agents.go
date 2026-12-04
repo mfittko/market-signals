@@ -56,7 +56,7 @@ const agentCols = `id,name,instrument,granularity,runtime,COALESCE(model,''),COA
 
 type scanner interface{ Scan(dest ...any) error }
 
-// scanAgent reads allowed_tools as JSON text, so it serves pgx rows and database/sql rows on both engines.
+// scanAgent reads allowed_tools and budgets as JSON text, so it reads the same on both engines.
 func scanAgent(r scanner) (Agent, error) {
 	var a Agent
 	var tools, b []byte
@@ -70,7 +70,7 @@ func scanAgent(r scanner) (Agent, error) {
 }
 
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT `+agentCols+` FROM agents ORDER BY id`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+agentCols+` FROM agents ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +87,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 }
 
 func (s *Store) GetAgent(ctx context.Context, id string) (Agent, error) {
-	a, err := scanAgent(s.Pool.QueryRow(ctx, `SELECT `+agentCols+` FROM agents WHERE id=$1`, id))
+	a, err := scanAgent(s.DB.QueryRowContext(ctx, `SELECT `+agentCols+` FROM agents WHERE id=$1`, id))
 	if err != nil {
 		return a, ErrNotFound
 	}
@@ -95,12 +95,16 @@ func (s *Store) GetAgent(ctx context.Context, id string) (Agent, error) {
 }
 
 func (s *Store) SetEnabled(ctx context.Context, id string, enabled bool) error {
-	tag, err := s.Pool.Exec(ctx, `UPDATE agents SET enabled=$2 WHERE id=$1`, id, enabled)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE agents SET enabled=$2 WHERE id=$1`, id, enabled)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }

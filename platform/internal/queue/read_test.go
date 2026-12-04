@@ -2,35 +2,41 @@ package queue
 
 import (
 	"encoding/json"
+	"errors"
+	"reflect"
 	"testing"
+	"time"
 )
 
 func TestAgentsCanBeListedFetchedAndSwitched(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
-	must(t, s.UpsertAgent(ctx, agent("a2")))
+	must(t, s.UpsertAgent(ctx, agent("a2", "get_snapshot")))
 	list, err := s.ListAgents(ctx)
 	if err != nil || len(list) != 2 {
 		t.Fatalf("list: %v %d", err, len(list))
 	}
+	if !reflect.DeepEqual(list[1].AllowedTools, []string{"get_snapshot"}) {
+		t.Fatalf("listed tools: %+v", list[1].AllowedTools)
+	}
 	a, err := s.GetAgent(ctx, "a1")
-	if err != nil || a.ID != "a1" || !a.Enabled || len(a.AllowedTools) != 2 {
+	if err != nil || a.ID != "a1" || !a.Enabled || !reflect.DeepEqual(a.AllowedTools, []string{"get_snapshot", "get_portfolio"}) {
 		t.Fatalf("get: %v %+v", err, a)
 	}
 	must(t, s.SetEnabled(ctx, "a1", false))
 	if a, _ = s.GetAgent(ctx, "a1"); a.Enabled {
 		t.Fatal("the agent must be switched off")
 	}
-	if _, err := s.GetAgent(ctx, "nope"); err == nil {
-		t.Fatal("an unknown agent must be an error")
+	if _, err := s.GetAgent(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown agent must be ErrNotFound: %v", err)
 	}
-	if err := s.SetEnabled(ctx, "nope", true); err == nil {
-		t.Fatal("switching an unknown agent must be an error")
+	if err := s.SetEnabled(ctx, "nope", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("switching an unknown agent must be ErrNotFound: %v", err)
 	}
 }
 
 func TestRunListDetailEventsAndStatsFollowARunThroughItsLife(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	must(t, s.RegisterWorker(ctx, "w1", []string{"mock"}, json.RawMessage(`{"tools":true}`)))
 	r := ingest(t, s, ctx)
@@ -69,14 +75,27 @@ func TestRunListDetailEventsAndStatsFollowARunThroughItsLife(t *testing.T) {
 		t.Fatalf("nothing is newer than the last event: %d", len(rest))
 	}
 
+	// a stored JSON false counts as an invalid proposal; true does not
+	exec(t, s, `UPDATE runs SET validation='{"valid":false}' WHERE id=$1`, runID)
+	exec(t, s, `UPDATE runs SET validation='{"valid":true}' WHERE id=$1`, ingest(t, s, ctx).Runs[0].RunID)
+	// a worker silent for a minute is offline and keeps its runtimes
+	must(t, s.RegisterWorker(ctx, "w2", []string{"mock", "llm"}, nil))
+	exec(t, s, `UPDATE workers SET last_seen=$1 WHERE id='w2'`, ago(time.Minute))
+
 	st, err := s.Stats(ctx)
-	if err != nil || st.ByStatus["running"] != 1 || len(st.Workers) != 1 || !st.Workers[0].Online || st.LatestEvt == 0 {
+	if err != nil || st.ByStatus["running"] != 1 || len(st.Workers) != 2 || !st.Workers[0].Online || st.LatestEvt == 0 {
 		t.Fatalf("stats: %v %+v", err, st)
+	}
+	if st.Invalid != 1 {
+		t.Fatalf("invalidProposals %d, want 1", st.Invalid)
+	}
+	if w := st.Workers[1]; w.ID != "w2" || w.Online || !reflect.DeepEqual(w.Runtimes, []string{"mock", "llm"}) {
+		t.Fatalf("offline worker: %+v", w)
 	}
 }
 
 func TestStatsReportQueueAgeLeasesAndCancelRequests(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	var claims []*Claim
 	for range 4 {
@@ -87,10 +106,8 @@ func TestStatsReportQueueAgeLeasesAndCancelRequests(t *testing.T) {
 		}
 		claims = append(claims, c)
 	}
-	for i, at := range []string{"60 seconds", "5 seconds", "-1 second"} {
-		if _, err := testPool.Exec(ctx, `UPDATE attempts SET lease_expires_at = now() + $2::interval WHERE id=$1`, claims[i].Attempt.ID, at); err != nil {
-			t.Fatal(err)
-		}
+	for i, in := range []time.Duration{60 * time.Second, 5 * time.Second, -time.Second} {
+		exec(t, s, `UPDATE attempts SET lease_expires_at=$2 WHERE id=$1`, claims[i].Attempt.ID, ago(-in))
 	}
 	// a pending cancel counts; an acknowledged one ends the run and no longer does
 	for _, c := range claims[1:] {
@@ -101,10 +118,8 @@ func TestStatsReportQueueAgeLeasesAndCancelRequests(t *testing.T) {
 	must(t, s.AckCancel(ctx, claims[3].Attempt.ID, claims[3].Attempt.Fence))
 
 	due, backoff := ingest(t, s, ctx).Runs[0].RunID, ingest(t, s, ctx).Runs[0].RunID
-	for id, at := range map[int64]string{due: "-30 seconds", backoff: "60 seconds"} {
-		if _, err := testPool.Exec(ctx, `UPDATE runs SET run_after = now() + $2::interval, created_at = now() - interval '1 hour' WHERE id=$1`, id, at); err != nil {
-			t.Fatal(err)
-		}
+	for id, in := range map[int64]time.Duration{due: -30 * time.Second, backoff: 60 * time.Second} {
+		exec(t, s, `UPDATE runs SET run_after=$2, created_at=$3 WHERE id=$1`, id, ago(-in), ago(time.Hour))
 	}
 
 	st, err := s.Stats(ctx)
@@ -122,9 +137,7 @@ func TestStatsReportQueueAgeLeasesAndCancelRequests(t *testing.T) {
 	}
 
 	// nothing claimable: the age is 0
-	if _, err := testPool.Exec(ctx, `UPDATE runs SET run_after = now() + interval '60 seconds' WHERE id=$1`, due); err != nil {
-		t.Fatal(err)
-	}
+	exec(t, s, `UPDATE runs SET run_after=$2 WHERE id=$1`, due, ago(-60*time.Second))
 	if st, err = s.Stats(ctx); err != nil || st.OldestQueued != 0 {
 		t.Fatalf("no claimable run: %v %v", err, st.OldestQueued)
 	}

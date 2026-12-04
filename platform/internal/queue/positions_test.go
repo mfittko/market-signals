@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -43,7 +44,7 @@ const entryPayload = `{"close":100,"quote":{"last":100},"portfolio":{"halted":fa
 // A snapshot stored before engineStrategy existed carries the strategy under "strategy". Only an engine
 // snapshot's strategy is the engine's; an operator snapshot's is a console strategy and must not pass as it.
 func TestEngineStrategyReadsTheOldShapeOnlyFromAnEngineSnapshot(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	run := func(source string) int64 {
 		t.Helper()
@@ -68,7 +69,7 @@ func TestEngineStrategyReadsTheOldShapeOnlyFromAnEngineSnapshot(t *testing.T) {
 }
 
 func TestAcceptedEngineEntryOpensOneShadowPositionWithItsPlan(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	runAs(t, s, ctx, "engine", entryPayload, openDecision())
 	ps, err := s.ListPositions(ctx, "open", 10)
@@ -88,7 +89,7 @@ func TestAcceptedEngineEntryOpensOneShadowPositionWithItsPlan(t *testing.T) {
 }
 
 func TestAnOpenIgnoredForAHeldPositionLeavesAnEventOnIt(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	runAs(t, s, ctx, "engine", entryPayload, openDecision())
 	ps, err := s.ListPositions(ctx, "open", 10)
@@ -118,7 +119,7 @@ func TestAnOpenIgnoredForAHeldPositionLeavesAnEventOnIt(t *testing.T) {
 }
 
 func TestOnlyValidEngineEntriesOpenPositions(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	runAs(t, s, ctx, "operator", entryPayload, openDecision()) // a manual check executes nothing
 	bad := openDecision()
@@ -135,7 +136,7 @@ func wakePayload(id int64, stop float64) string {
 }
 
 func TestWakeMayTightenReplaceTripwiresOrCloseButNeverWiden(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	runAs(t, s, ctx, "engine", entryPayload, openDecision())
 	p := func() Position { ps, _ := s.ListPositions(ctx, "", 10); return ps[0] }
@@ -185,7 +186,7 @@ func TestWakeMayTightenReplaceTripwiresOrCloseButNeverWiden(t *testing.T) {
 }
 
 func TestClosePositionResolvesOnceAndSaveOnlyTouchesOpenPositions(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	runAs(t, s, ctx, "engine", entryPayload, openDecision())
 	ps, _ := s.ListPositions(ctx, "open", 1)
@@ -211,7 +212,7 @@ func TestClosePositionResolvesOnceAndSaveOnlyTouchesOpenPositions(t *testing.T) 
 }
 
 func TestThreeUnansweredWakesInARowRaiseAttentionAndAreCountedOnce(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	runAs(t, s, ctx, "engine", entryPayload, openDecision())
 	ps, _ := s.ListPositions(ctx, "open", 1)
@@ -221,9 +222,13 @@ func TestThreeUnansweredWakesInARowRaiseAttentionAndAreCountedOnce(t *testing.T)
 		r, err := s.Ingest(ctx, IngestInput{IdemKey: fmt.Sprintf("wf-%d-%d", time.Now().UnixNano(), seq), Instrument: "WTICO/USD", Granularity: "M5", Event: "tripwire",
 			Source: "monitor", Trigger: "tripwire:adverse_atr", Payload: json.RawMessage(wakePayload(id, 98)), AgentID: "a1"})
 		must(t, err)
+		// a repeated record for the same run counts once
 		must(t, s.RecordWake(ctx, id, r.Runs[0].RunID, map[string]any{"tripwire": "adverse_atr"}))
-		_, err = testPool.Exec(ctx, `UPDATE runs SET status='failed' WHERE id=$1`, r.Runs[0].RunID)
-		must(t, err)
+		must(t, s.RecordWake(ctx, id, r.Runs[0].RunID, map[string]any{"tripwire": "adverse_atr"}))
+		if ws, err := s.WakeState(ctx, id, time.Now()); err != nil || !ws.InFlight || ws.Last24h != i+1 {
+			t.Fatalf("a queued wake run is in flight: %v %+v", err, ws)
+		}
+		exec(t, s, `UPDATE runs SET status='failed' WHERE id=$1`, r.Runs[0].RunID)
 	}
 	n, err := s.ReconcileFailedWakes(ctx, id)
 	must(t, err)
@@ -237,13 +242,17 @@ func TestThreeUnansweredWakesInARowRaiseAttentionAndAreCountedOnce(t *testing.T)
 	for _, e := range ev {
 		kinds[e.Kind]++
 	}
-	if kinds["wake_failed"] != 3 || kinds["attention"] != 1 || kinds["wake"] != 3 {
-		t.Fatalf("%v", kinds)
+	if kinds["wake_failed"] != 3 || kinds["attention"] != 1 || kinds["wake"] != 3 || p.Wakes != 3 {
+		t.Fatalf("%v wakes=%d", kinds, p.Wakes)
 	}
 	ws, err := s.WakeState(ctx, id, time.Now())
 	must(t, err)
-	if ws.InFlight || ws.Last24h != 3 {
+	if ws.InFlight || ws.Last24h != 3 || ws.FailedRuns != 3 {
 		t.Fatalf("%+v", ws)
+	}
+	// wakes older than 24 hours leave the window
+	if ws, err = s.WakeState(ctx, id, time.Now().Add(25*time.Hour)); err != nil || ws.Last24h != 0 {
+		t.Fatalf("a day later: %v %+v", err, ws)
 	}
 	// any answered wake clears the failure streak
 	runAs(t, s, ctx, "monitor", wakePayload(id, 98), domain.Decision{Action: "hold", Reasoning: "fine"})
@@ -255,10 +264,21 @@ func TestThreeUnansweredWakesInARowRaiseAttentionAndAreCountedOnce(t *testing.T)
 // A wake can tighten the stop or replace the tripwires while the monitor waits on the feed.
 // The monitor's later save must never undo either.
 func TestMonitorSaveNeverWidensTheStopOrRewritesThePlan(t *testing.T) {
-	s, ctx := fresh(t)
+	short := openDecision()
+	short.Side, short.Stop, short.Target = "short", 102, fptr(94)
+	for _, d := range []domain.Decision{openDecision(), short} {
+		t.Run(d.Side, func(t *testing.T) { saveNeverWidensTheStop(t, d) })
+	}
+}
+
+func saveNeverWidensTheStop(t *testing.T, d domain.Decision) {
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
-	runAs(t, s, ctx, "engine", entryPayload, openDecision())
+	runAs(t, s, ctx, "engine", entryPayload, d)
 	ps, _ := s.ListPositions(ctx, "open", 1)
+	if len(ps) == 0 || ps[0].Side != d.Side {
+		t.Fatalf("want one open %s position, got %+v", d.Side, ps)
+	}
 	id := ps[0].ID
 	stale, _, _ := s.GetPosition(ctx, id) // what the monitor read at the start of its tick
 	long := stale.Side == "long"
@@ -267,8 +287,7 @@ func TestMonitorSaveNeverWidensTheStopOrRewritesThePlan(t *testing.T) {
 	if !long {
 		tighter = stale.Stop - 4
 	}
-	_, err := s.Pool.Exec(ctx, `UPDATE shadow_positions SET stop=$2, plan=jsonb_set(plan,'{tripwires}','[]'::jsonb), last_fired='{}' WHERE id=$1`, id, tighter)
-	must(t, err)
+	exec(t, s, `UPDATE shadow_positions SET stop=$2, plan=json_set(plan,'$.tripwires',json('[]')), last_fired='{"fresh":1}' WHERE id=$1`, id, tighter)
 
 	stale.BarsHeld, stale.LastClose = 7, stale.EntryPrice
 	stale.LastFired = map[string]int{"adverse_atr": 3}
@@ -281,56 +300,92 @@ func TestMonitorSaveNeverWidensTheStopOrRewritesThePlan(t *testing.T) {
 	if after.Stop != tighter || len(after.Plan.Tripwires) != 0 {
 		t.Fatalf("the wake's stop and tripwires must survive: %+v", after)
 	}
-	if after.BarsHeld != 7 || len(after.LastFired) != 0 {
-		t.Fatalf("the monitor's own progress must be saved, and no mark for replaced tripwires: %+v", after)
+	if after.BarsHeld != 7 || !reflect.DeepEqual(after.LastFired, map[string]int{"fresh": 1}) {
+		t.Fatalf("the monitor's own progress must be saved, and the marks stored for the new plan kept: %+v", after)
+	}
+	// a save only moves the stop toward price
+	after.Stop = tighter + 1
+	if !long {
+		after.Stop = tighter - 1
+	}
+	if got, err := s.SavePosition(ctx, *after); err != nil || got != after.Stop {
+		t.Fatalf("a tighter stop must be saved: %v %v", got, err)
 	}
 }
 
-// While the stored tripwires are the ones the monitor loaded, its save merges its cooldown marks as before.
+// While the stored tripwires are the ones the monitor loaded, its save stores its cooldown marks.
+// The monitor saves every mark it loaded, so the marks it did not touch stay.
 func TestMonitorSaveStoresMarksWhileTheTripwiresAreUnchanged(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	runAs(t, s, ctx, "engine", entryPayload, openDecision())
 	ps, _ := s.ListPositions(ctx, "open", 1)
 	id := ps[0].ID
-	_, err := s.Pool.Exec(ctx, `UPDATE shadow_positions SET last_fired='{"kept":1}' WHERE id=$1`, id)
-	must(t, err)
+	exec(t, s, `UPDATE shadow_positions SET last_fired='{"kept":1}' WHERE id=$1`, id)
 	q, _, _ := s.GetPosition(ctx, id)
-	q.BarsHeld, q.LastFired = 4, map[string]int{"adverse_atr": 4}
-	_, err = s.SavePosition(ctx, *q)
+	q.BarsHeld, q.LastFired["adverse_atr"] = 4, 4
+	_, err := s.SavePosition(ctx, *q)
 	must(t, err)
 	after, _, _ := s.GetPosition(ctx, id)
 	if after.BarsHeld != 4 || after.LastFired["adverse_atr"] != 4 || after.LastFired["kept"] != 1 {
-		t.Fatalf("the marks must merge into the stored ones: %+v", after.LastFired)
+		t.Fatalf("the saved marks must keep the loaded ones: %+v", after.LastFired)
+	}
+}
+
+// A set last bar time round-trips, and a nil one overwrites it with NULL. Nil marks store as no marks.
+func TestMonitorSaveStoresTheLastBarTimeOrNullAndNilMarksAsEmpty(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a1")))
+	runAs(t, s, ctx, "engine", entryPayload, openDecision())
+	ps, _ := s.ListPositions(ctx, "open", 1)
+	id := ps[0].ID
+	q, _, _ := s.GetPosition(ctx, id)
+	bar := time.Now().UTC().Truncate(time.Microsecond)
+	q.LastBarTime = &bar
+	_, err := s.SavePosition(ctx, *q)
+	must(t, err)
+	if q, _, _ = s.GetPosition(ctx, id); q.LastBarTime == nil || !q.LastBarTime.Equal(bar) {
+		t.Fatalf("last bar time %v, want %v", q.LastBarTime, bar)
+	}
+	q.LastBarTime, q.LastFired = nil, nil
+	_, err = s.SavePosition(ctx, *q)
+	must(t, err)
+	if q, _, _ = s.GetPosition(ctx, id); q.LastBarTime != nil {
+		t.Fatalf("a nil last bar time stores NULL: %v", q.LastBarTime)
+	}
+	if q.LastFired == nil || len(q.LastFired) != 0 {
+		t.Fatalf("nil marks must store as an empty object, got %v", q.LastFired)
 	}
 }
 
 // The session keeps the twenty newest notes, oldest first. A wrong sort once pinned the first notes forever.
 func TestSessionKeepsTheNewestTwentyNotesInOrder(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	for i := 0; i < 25; i++ {
 		runAs(t, s, ctx, "engine", entryPayload, domain.Hold("wait"))
 	}
-	var n int
-	var first, last int64
 	var maxRun int64
-	must(t, s.Pool.QueryRow(ctx, `SELECT max(id) FROM runs`).Scan(&maxRun))
-	must(t, s.Pool.QueryRow(ctx, `SELECT jsonb_array_length(notes), (notes->0->>'run')::bigint, (notes->-1->>'run')::bigint FROM sessions LIMIT 1`).Scan(&n, &first, &last))
-	if n != 20 || last != maxRun || first != maxRun-19 {
-		t.Fatalf("want 20 notes for runs %d..%d, got %d notes for %d..%d", maxRun-19, maxRun, n, first, last)
+	var raw []byte
+	must(t, s.DB.QueryRowContext(ctx, `SELECT max(id) FROM runs`).Scan(&maxRun))
+	must(t, s.DB.QueryRowContext(ctx, `SELECT notes FROM sessions LIMIT 1`).Scan(&raw))
+	var notes []struct {
+		Run int64 `json:"run"`
+	}
+	must(t, json.Unmarshal(raw, &notes))
+	if len(notes) != 20 || notes[19].Run != maxRun || notes[0].Run != maxRun-19 {
+		t.Fatalf("want 20 notes for runs %d..%d, got %s", maxRun-19, maxRun, raw)
 	}
 }
 
 // A woken close fills at the monitor's fresh bar close, not at a snapshot the model took minutes ago.
 func TestWakeCloseFillsAtTheFreshBarCloseWhenTheMonitorHasOne(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	runAs(t, s, ctx, "engine", entryPayload, openDecision())
 	ps, _ := s.ListPositions(ctx, "open", 1)
 	id := ps[0].ID
-	_, err := s.Pool.Exec(ctx, `UPDATE shadow_positions SET last_close=101, last_bar_time=$2 WHERE id=$1`, id, time.Now().UTC())
-	must(t, err)
+	exec(t, s, `UPDATE shadow_positions SET last_close=101, last_bar_time=$2 WHERE id=$1`, id, ago(0))
 	runAs(t, s, ctx, "monitor", wakePayload(id, 105), domain.Decision{Action: "close", PositionID: id})
 	q, _, _ := s.GetPosition(ctx, id)
 	if q.Status != "closed" || q.ExitPrice == nil || *q.ExitPrice != 101 {
@@ -340,14 +395,13 @@ func TestWakeCloseFillsAtTheFreshBarCloseWhenTheMonitorHasOne(t *testing.T) {
 
 // Follow-up wakes are not retries: a run that used its follow-ups still gets its retry budget.
 func TestFollowupsDoNotConsumeTheRetryBudget(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	_, err := s.Ingest(ctx, IngestInput{IdemKey: "fu-budget", Instrument: "WTICO/USD", Granularity: "M5", Event: "flip", Source: "engine", Trigger: "test", Payload: json.RawMessage(entryPayload), AgentID: "a1"})
 	must(t, err)
 	c := claim(t, s, ctx, "w")
 	must(t, err)
-	_, err = s.Pool.Exec(ctx, `UPDATE runs SET attempts_made=3, followups_used=2, max_attempts=3 WHERE id=$1`, c.Run.ID)
-	must(t, err)
+	exec(t, s, `UPDATE runs SET attempts_made=3, followups_used=2, max_attempts=3 WHERE id=$1`, c.Run.ID)
 	st, err := s.Fail(ctx, c.Attempt.ID, c.Attempt.Fence, "transient", true)
 	must(t, err)
 	if st != "queued" {
@@ -358,7 +412,7 @@ func TestFollowupsDoNotConsumeTheRetryBudget(t *testing.T) {
 // A wake key only counts when the monitor wrote the snapshot, and a wake only
 // acts on a position that belongs to the run's agent.
 func TestWakeNeedsTheMonitorSourceAndTheOwningAgent(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	must(t, s.UpsertAgent(ctx, agent("a2")))
 	runAs(t, s, ctx, "engine", entryPayload, openDecision())
@@ -388,7 +442,7 @@ func TestWakeNeedsTheMonitorSourceAndTheOwningAgent(t *testing.T) {
 }
 
 func TestARescopedAgentKeepsItsEntryOnTheSnapshotMarket(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	_, err := s.Ingest(ctx, IngestInput{IdemKey: fmt.Sprintf("rescope-%d", time.Now().UnixNano()), Instrument: "WTICO/USD", Granularity: "M5",
 		Event: "flip", Source: "engine", Trigger: "test", Payload: json.RawMessage(entryPayload), AgentID: "a1"})
@@ -398,8 +452,7 @@ func TestARescopedAgentKeepsItsEntryOnTheSnapshotMarket(t *testing.T) {
 		t.Fatal("nothing to claim")
 	}
 	// the operator moves the agent to another market while the attempt runs
-	_, err = s.Pool.Exec(ctx, `UPDATE agents SET instrument='XAU/USD', granularity='H1' WHERE id='a1'`)
-	must(t, err)
+	exec(t, s, `UPDATE agents SET instrument='XAU/USD', granularity='H1' WHERE id='a1'`)
 	p := openDecision()
 	_, err = s.Complete(ctx, c.Attempt.ID, c.Attempt.Fence, CompleteInput{Proposal: &p})
 	must(t, err)
@@ -413,7 +466,7 @@ func TestARescopedAgentKeepsItsEntryOnTheSnapshotMarket(t *testing.T) {
 // The agent decides from live data, after the snapshot was taken. The position starts when it decided, so the monitor
 // never judges a bar the agent had already read.
 func TestEntryStartsAtTheDecisionNotAtTheSnapshot(t *testing.T) {
-	s, ctx := fresh(t)
+	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
 	seq++
 	_, err := s.Ingest(ctx, IngestInput{IdemKey: fmt.Sprintf("late-%d-%d", time.Now().UnixNano(), seq), Instrument: "WTICO/USD", Granularity: "M5",
@@ -433,7 +486,7 @@ func TestEntryStartsAtTheDecisionNotAtTheSnapshot(t *testing.T) {
 		t.Fatalf("want one position, got %d", len(ps))
 	}
 	var taken time.Time
-	must(t, s.Pool.QueryRow(ctx, `SELECT taken_at FROM snapshots ORDER BY id DESC LIMIT 1`).Scan(&taken))
+	must(t, s.DB.QueryRowContext(ctx, `SELECT taken_at FROM snapshots ORDER BY id DESC LIMIT 1`).Scan(&taken))
 	if !ps[0].EntryTime.After(taken.Add(time.Second)) {
 		t.Fatalf("the entry must start when the agent decided (%s), not at the snapshot (%s)", ps[0].EntryTime, taken)
 	}
