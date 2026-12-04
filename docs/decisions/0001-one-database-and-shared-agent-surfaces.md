@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Proposed. Decision 1 is superseded by [0002](./0002-go-platform-on-sqlite.md) on 2026-12-04 (https://github.com/mfittko/market-signals/issues/467).
 
 ## Context
 

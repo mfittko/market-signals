@@ -1,0 +1,365 @@
+package db_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
+	"github.com/mfittko/market-signals/platform/migrations"
+)
+
+const tsGlob = `'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'`
+
+// schemaColumns is every table of the Postgres migrations 001 to 013 in its final state, plus fence for fence_seq.
+var schemaColumns = map[string][]string{
+	"fence":              {"id", "next"},
+	"agents":             {"id", "name", "instrument", "granularity", "runtime", "model", "strategy_name", "allowed_tools", "budgets", "enabled", "created_at", "legacy_bot"},
+	"sessions":           {"id", "agent_id", "notes", "created_at"},
+	"snapshots":          {"id", "idem_key", "instrument", "granularity", "event", "source", "payload", "digest", "taken_at"},
+	"runs":               {"id", "agent_id", "session_id", "snapshot_id", "trigger", "status", "attempts_made", "max_attempts", "followups_used", "cancel_requested", "run_after", "wait_reason", "wait_until", "stop_reason", "proposal", "validation", "legacy_decision", "comparison", "usage", "created_at", "updated_at", "finished_at", "strategy"},
+	"attempts":           {"id", "run_id", "attempt_no", "worker_id", "fence", "status", "lease_expires_at", "pending_wait", "tool_calls", "started_at", "ended_at", "error", "usage"},
+	"run_events":         {"id", "run_id", "attempt_id", "kind", "payload", "at"},
+	"workers":            {"id", "runtimes", "capabilities", "last_seen"},
+	"instruments":        {"symbol", "name", "market", "created_at"},
+	"candles":            {"instrument", "granularity", "time", "open", "high", "low", "close", "volume"},
+	"signals":            {"instrument", "granularity", "time", "kind", "signal", "price", "win_rate", "verdict", "reason", "notified"},
+	"signal_snapshots":   {"instrument", "granularity", "time", "schema_version", "snapshot", "filter_verdict", "filter_model", "filter_prompt_hash", "filter_prompt_version", "context"},
+	"strategies":         {"name", "version", "prompt", "spec", "instruments", "created_by", "created_at", "active", "archived", "instrument", "granularity", "dedicated", "engine_id"},
+	"trades":             {"source_key", "position_id", "instrument", "granularity", "side", "notional", "units", "entry_price", "entry_time", "close_price", "close_time", "leverage", "realized", "close_reason", "strategy_hash", "strategy_name"},
+	"bot_journal":        {"source_key", "at", "action", "position_id", "reason", "context"},
+	"portfolio_account":  {"id", "starting_balance", "cash", "halted", "peak_equity", "created_at"},
+	"chat_threads":       {"source_key", "title", "instrument", "granularity", "created_at"},
+	"chat_messages":      {"source_key", "thread_key", "role", "content", "context", "created_at"},
+	"standing_rules":     {"source_key", "content", "weight", "source", "archived", "created_at", "updated_at"},
+	"prompt_versions":    {"gate", "version", "prompt", "created_by", "created_at", "active"},
+	"rechecks":           {"source_key", "instrument", "granularity", "signal_time", "at", "verdict", "reason", "prompt_version"},
+	"import_runs":        {"id", "started_at", "source", "dry_run", "report"},
+	"shadow_positions":   {"id", "agent_id", "run_id", "instrument", "granularity", "side", "notional", "entry_price", "entry_time", "initial_stop", "stop", "target", "plan", "bars_held", "best", "last_close", "last_bar_time", "last_fired", "status", "exit_price", "exit_time", "exit_reason", "realized", "wakes", "failed_wakes", "needs_attention", "created_at"},
+	"position_events":    {"id", "position_id", "at", "kind", "payload"},
+	"news_triage":        {"instrument", "title", "title_en", "relevant", "url", "summary", "summarized_at", "created_at"},
+	"settings_revisions": {"revision", "source", "keys", "created_at"},
+	"settings":           {"key", "value", "revision"},
+	"ledger_account":     {"id", "starting_balance", "cash", "halted", "created_at"},
+	"ledger_positions":   {"id", "instrument", "side", "notional", "units", "entry_price", "entry_time", "leverage", "margin", "stop", "target", "last_mark", "last_mark_at", "granularity", "parent_id", "closed_at", "last_judged_at"},
+	"ledger_trades":      {"id", "position_id", "instrument", "side", "notional", "units", "entry_price", "entry_time", "close_price", "close_time", "leverage", "realized", "close_reason", "granularity"},
+	"ledger_journal":     {"id", "at", "action", "position_id", "reason", "context", "idempotency_key"},
+	"ledger_requests":    {"idempotency_key", "op", "target_id", "position_id", "created_at"},
+	"model_spend":        {"id", "at", "call_site", "provider", "model", "priced_as", "prompt_tokens", "completion_tokens", "estimated", "cost_usd", "run_id"},
+	"alert_deliveries":   {"alert_id", "adapter", "event", "status", "attempts", "next_attempt_at", "last_error", "created_at", "updated_at"},
+}
+
+// postgresTimeColumns is the count of timestamptz columns in the Postgres migrations 001 to 013.
+const postgresTimeColumns = 51
+
+func TestSQLiteConnectionsCarryThePragmas(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var conns []*sql.Conn
+	for range 3 {
+		c, err := d.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		conns = append(conns, c)
+	}
+	for i, c := range conns {
+		var fk, busy, syncMode int
+		var journal string
+		for q, dst := range map[string]any{
+			`PRAGMA foreign_keys`: &fk, `PRAGMA journal_mode`: &journal, `PRAGMA busy_timeout`: &busy, `PRAGMA synchronous`: &syncMode,
+		} {
+			if err := c.QueryRowContext(ctx, q).Scan(dst); err != nil {
+				t.Fatalf("conn %d %s: %v", i, q, err)
+			}
+		}
+		if fk != 1 || journal != "wal" || busy != 10000 || syncMode != 2 {
+			t.Fatalf("conn %d: foreign_keys=%d journal_mode=%s busy_timeout=%d synchronous=%d", i, fk, journal, busy, syncMode)
+		}
+	}
+}
+
+func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := db.MigrateSQLite(ctx, d, migrations.SQLite); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := d.QueryContext(ctx, `SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := map[string]string{}
+	for rows.Next() {
+		var name, ddl string
+		if err := rows.Scan(&name, &ddl); err != nil {
+			t.Fatal(err)
+		}
+		tables[name] = ddl
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	var got, want []string
+	for name := range tables {
+		got = append(got, name)
+	}
+	for name := range schemaColumns {
+		want = append(want, name)
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("tables:\n got %v\nwant %v", got, want)
+	}
+
+	timeColumns := 0
+	for table, wantCols := range schemaColumns {
+		var cols []string
+		crow, err := d.QueryContext(ctx, `SELECT name, type FROM pragma_table_info(?) ORDER BY cid`, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for crow.Next() {
+			var name, typ string
+			if err := crow.Scan(&name, &typ); err != nil {
+				t.Fatal(err)
+			}
+			cols = append(cols, name)
+			if typ == "TIMESTAMP" {
+				timeColumns++
+				if !strings.Contains(tables[table], "CHECK ("+name+" GLOB "+tsGlob+")") {
+					t.Errorf("%s.%s has no time-format CHECK", table, name)
+				}
+			}
+		}
+		crow.Close()
+		if !slices.Equal(cols, wantCols) {
+			t.Errorf("%s columns:\n got %v\nwant %v", table, cols, wantCols)
+		}
+	}
+	if timeColumns != postgresTimeColumns {
+		t.Errorf("TIMESTAMP columns: got %d, want %d", timeColumns, postgresTimeColumns)
+	}
+
+	for _, idx := range []string{"runs_claim_idx", "attempts_lease_idx", "shadow_positions_one_open"} {
+		var partial int
+		if err := d.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ? AND sql LIKE '% WHERE %'`, idx).Scan(&partial); err != nil {
+			t.Fatal(err)
+		}
+		if partial != 1 {
+			t.Errorf("partial index %s is missing", idx)
+		}
+	}
+
+	// The schema has no IF NOT EXISTS, so a second application would fail on the first CREATE TABLE.
+	if err := db.MigrateSQLite(ctx, d, migrations.SQLite); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	var version int
+	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 1 {
+		t.Fatalf("user_version = %d, want 1", version)
+	}
+}
+
+func TestSQLiteMigrateRefusesAnUnnumberedFile(t *testing.T) {
+	d := testutil.DB(t)
+	err := db.MigrateSQLite(context.Background(), d, fstest.MapFS{"schema.sql": {Data: []byte(`SELECT 1`)}})
+	if err == nil || !strings.Contains(err.Error(), "must start with its number") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSQLiteSnapshotsAreImmutable(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.DB(t)
+	if _, err := d.ExecContext(ctx, `INSERT INTO snapshots (idem_key, instrument, granularity, event, source, payload, digest)
+		VALUES ('k', 'WTI', 'M5', 'signal', 'engine', '{}', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`UPDATE snapshots SET digest = 'y'`, `DELETE FROM snapshots`} {
+		if _, err := d.ExecContext(ctx, q); err == nil || !strings.Contains(err.Error(), "snapshots are immutable") {
+			t.Fatalf("%s: err = %v", q, err)
+		}
+	}
+}
+
+func TestSQLiteWritesAreSerial(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.DB(t)
+	if _, err := d.ExecContext(ctx, `CREATE TABLE counter (n INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExecContext(ctx, `INSERT INTO counter (n) VALUES (0)`); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 400)
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				errs <- db.Write(ctx, d, func(tx *sql.Tx) error {
+					var n int
+					if err := tx.QueryRowContext(ctx, `SELECT n FROM counter`).Scan(&n); err != nil {
+						return err
+					}
+					_, err := tx.ExecContext(ctx, `UPDATE counter SET n = ?`, n+1)
+					return err
+				})
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := d.QueryRowContext(ctx, `SELECT n FROM counter`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 400 {
+		t.Fatalf("counter = %d, want 400", n)
+	}
+}
+
+func TestSQLiteWriteRollsBackOnError(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.DB(t)
+	boom := errors.New("boom")
+	err := db.Write(ctx, d, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market) VALUES ('WTI', 'Oil', 'commodities')`); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	var n int
+	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM instruments`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("rows after rollback = %d, want 0", n)
+	}
+}
+
+func TestSQLiteTimesHaveOneFormat(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.DB(t)
+	times := []time.Time{
+		time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 4, 9, 0, 0, 5_000_000, time.UTC),
+		time.Date(2026, 12, 4, 9, 0, 0, 4_999_000, time.UTC),
+		time.Date(2026, 12, 4, 9, 30, 0, 0, time.FixedZone("CET", 3600)), // 08:30 UTC
+	}
+	var texts []string
+	for _, tm := range times {
+		s := db.TS(tm)
+		if len(s) != 27 {
+			t.Fatalf("TS(%v) = %q, %d characters", tm, s, len(s))
+		}
+		texts = append(texts, s)
+	}
+	sortedByTime := slices.Clone(times)
+	slices.SortFunc(sortedByTime, func(a, b time.Time) int { return a.Compare(b) })
+	sortedByText := slices.Clone(texts)
+	sort.Strings(sortedByText)
+	for i := range sortedByTime {
+		if db.TS(sortedByTime[i]) != sortedByText[i] {
+			t.Fatalf("text order differs from time order at %d: %v vs %v", i, sortedByText, sortedByTime)
+		}
+	}
+
+	before := db.TS(time.Now().Truncate(time.Millisecond))
+	if _, err := d.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market) VALUES ('WTI', 'Oil', 'commodities')`); err != nil {
+		t.Fatal(err)
+	}
+	after := db.TS(time.Now())
+	var defaulted string
+	if err := d.QueryRowContext(ctx, `SELECT CAST(created_at AS TEXT) FROM instruments`).Scan(&defaulted); err != nil {
+		t.Fatal(err)
+	}
+	if len(defaulted) != 27 || defaulted < before || defaulted > after {
+		t.Fatalf("defaulted time %q, want 27 characters between %s and %s", defaulted, before, after)
+	}
+
+	_, err := d.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market, created_at) VALUES ('X', 'x', 'x', ?)`, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
+		t.Fatalf("raw time.Time bind: err = %v", err)
+	}
+
+	stored := time.Date(2026, 12, 4, 9, 30, 15, 123_456_000, time.UTC)
+	if _, err := d.ExecContext(ctx, `INSERT INTO news_triage (instrument, title, relevant, summarized_at) VALUES ('WTI', 'a', 1, ?), ('WTI', 'b', 0, NULL)`, db.TS(stored)); err != nil {
+		t.Fatal(err)
+	}
+	var plain time.Time
+	if err := d.QueryRowContext(ctx, `SELECT summarized_at FROM news_triage WHERE title = 'a'`).Scan(&plain); err != nil {
+		t.Fatal(err)
+	}
+	if !plain.Equal(stored) {
+		t.Fatalf("time.Time scan = %v, want %v", plain, stored)
+	}
+	var some, none sql.NullTime
+	if err := d.QueryRowContext(ctx, `SELECT summarized_at FROM news_triage WHERE title = 'a'`).Scan(&some); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRowContext(ctx, `SELECT summarized_at FROM news_triage WHERE title = 'b'`).Scan(&none); err != nil {
+		t.Fatal(err)
+	}
+	if !some.Valid || !some.Time.Equal(stored) || none.Valid {
+		t.Fatalf("sql.NullTime scans: %+v, %+v", some, none)
+	}
+}
+
+func TestSQLiteTestDBIsPerTestAndRunsWithoutAService(t *testing.T) {
+	t.Setenv("MS_TEST_DATABASE_URL", "")
+	os.Unsetenv("MS_TEST_DATABASE_URL")
+	var mu sync.Mutex
+	files := map[string]bool{}
+	t.Run("group", func(t *testing.T) {
+		for _, name := range []string{"a", "b"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				d := testutil.DB(t)
+				var seq int
+				var schema, file string
+				if err := d.QueryRow(`PRAGMA database_list`).Scan(&seq, &schema, &file); err != nil {
+					t.Fatal(err)
+				}
+				mu.Lock()
+				files[file] = true
+				mu.Unlock()
+			})
+		}
+	})
+	if len(files) != 2 {
+		t.Fatalf("database files = %v, want two separate files", files)
+	}
+}

@@ -1,0 +1,89 @@
+package db_test
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/db"
+)
+
+// stackLockChildEnv makes the test binary act as the crashing lock holder.
+const stackLockChildEnv = "MS_STACKLOCK_CHILD_PATH"
+
+func TestSQLiteStackLockRefusesASecondHolder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stack.db")
+	release, err := db.LockStack(path, "127.0.0.1:9001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.LockStack(path, "127.0.0.1:9002")
+	if err == nil {
+		t.Fatal("second LockStack succeeded")
+	}
+	for _, want := range []string{fmt.Sprintf("pid %d", os.Getpid()), "address 127.0.0.1:9001", "started "} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q does not name %q", err, want)
+		}
+	}
+	release()
+
+	release, err = db.LockStack(path, "127.0.0.1:9003")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	note, err := os.ReadFile(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(note), fmt.Sprintf("pid %d, address 127.0.0.1:9003, started ", os.Getpid())) {
+		t.Fatalf("lock file = %q", note)
+	}
+}
+
+func TestSQLiteStackLockRecoversAfterACrash(t *testing.T) {
+	if path := os.Getenv(stackLockChildEnv); path != "" {
+		if _, err := db.LockStack(path, "child"); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		fmt.Println("ready")
+		time.Sleep(time.Minute) // the parent kills this process
+		os.Exit(1)
+	}
+	path := filepath.Join(t.TempDir(), "stack.db")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSQLiteStackLockRecoversAfterACrash$")
+	child.Env = append(os.Environ(), stackLockChildEnv+"="+path)
+	out, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if line != "ready\n" {
+		t.Fatalf("child said %q (%v)", line, err)
+	}
+	if _, err := db.LockStack(path, "parent"); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("pid %d", child.Process.Pid)) {
+		t.Fatalf("LockStack while the child holds it: err = %v", err)
+	}
+	if err := child.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = child.Wait()
+	release, err := db.LockStack(path, "parent")
+	if err != nil {
+		t.Fatalf("LockStack after the holder was killed: %v", err)
+	}
+	release()
+}
