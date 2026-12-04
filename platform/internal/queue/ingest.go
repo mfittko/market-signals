@@ -72,14 +72,11 @@ func (s *Store) Ingest(ctx context.Context, in IngestInput) (IngestResult, error
 	if in.Trigger == "" {
 		in.Trigger = in.Event
 	}
-	err := db.Write(ctx, s.DB, func(tx *sql.Tx) error {
-		res = IngestResult{}
-		return s.ingestTx(ctx, tx, in, &res)
-	})
-	return res, err
+	return inWrite(ctx, s.DB, func(tx *sql.Tx) (IngestResult, error) { return s.ingestTx(ctx, tx, in) })
 }
 
-func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput, res *IngestResult) error {
+func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput) (IngestResult, error) {
+	var res IngestResult
 	// one clock for taken_at and run_after, so every later comparison uses the Go clock
 	now := db.TS(txNow())
 	err := tx.QueryRowContext(ctx, `INSERT INTO snapshots (idem_key,instrument,granularity,event,source,payload,digest,taken_at)
@@ -90,24 +87,24 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput, res *I
 		res.NewSnap = true
 	case errors.Is(err, sql.ErrNoRows):
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM snapshots WHERE idem_key=$1`, in.IdemKey).Scan(&res.SnapshotID); err != nil {
-			return err
+			return res, err
 		}
 		// a replayed key enqueues nothing: it returns the runs the first delivery created
 		rows, err := tx.QueryContext(ctx, `SELECT id, agent_id FROM runs WHERE snapshot_id=$1 AND ($2='' OR agent_id=$2) ORDER BY agent_id`, res.SnapshotID, in.AgentID)
 		if err != nil {
-			return err
+			return res, err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var ref RunRef
 			if err := rows.Scan(&ref.RunID, &ref.AgentID); err != nil {
-				return err
+				return res, err
 			}
 			res.Runs = append(res.Runs, ref)
 		}
-		return rows.Err()
+		return res, rows.Err()
 	default:
-		return err
+		return res, err
 	}
 
 	// Each run freezes its agent's console strategy now: the active, unarchived version of the assigned name.
@@ -119,7 +116,7 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput, res *I
 		WHERE (a.enabled OR $3<>'') AND a.instrument=$1 AND a.granularity=$2 AND ($3='' OR a.id=$3) ORDER BY a.id`,
 		in.Instrument, in.Granularity, in.AgentID)
 	if err != nil {
-		return err
+		return res, err
 	}
 	type target struct {
 		agent    string
@@ -135,26 +132,26 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput, res *I
 		var version *int
 		if err := rows.Scan(&t.agent, &b, &t.session, &name, &version, &prompt); err != nil {
 			rows.Close()
-			return err
+			return res, err
 		}
 		_ = json.Unmarshal(b, &t.budgets)
 		t.budgets = t.budgets.WithDefaults()
 		if name != nil {
 			if t.strategy, err = domain.EncodeSnapshot(map[string]any{"name": *name, "version": *version, "prompt": *prompt}); err != nil {
 				rows.Close()
-				return err
+				return res, err
 			}
 		}
 		targets = append(targets, t)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return res, err
 	}
 	for _, t := range targets {
 		// the cap counts exactly the payload the worker claims, so get_snapshot always returns whole JSON
 		if n := len(governed(in.Payload, t.strategy)); n > MaxSnapshotBytes {
-			return fmt.Errorf("%w: %d bytes with the strategy of agent %s, the limit is %d", ErrSnapshotTooLarge, n, t.agent, MaxSnapshotBytes)
+			return res, fmt.Errorf("%w: %d bytes with the strategy of agent %s, the limit is %d", ErrSnapshotTooLarge, n, t.agent, MaxSnapshotBytes)
 		}
 		var runID int64
 		err := tx.QueryRowContext(ctx, `INSERT INTO runs (agent_id,session_id,snapshot_id,trigger,max_attempts,strategy,run_after)
@@ -165,58 +162,55 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput, res *I
 		case err == nil:
 			ref.Created, ref.RunID = true, runID
 			if err := s.emit(ctx, tx, runID, nil, "queued", map[string]any{"trigger": in.Trigger, "snapshotId": res.SnapshotID, "source": in.Source}); err != nil {
-				return err
+				return res, err
 			}
 		case errors.Is(err, sql.ErrNoRows):
 			if err := tx.QueryRowContext(ctx, `SELECT id FROM runs WHERE agent_id=$1 AND snapshot_id=$2`, t.agent, res.SnapshotID).Scan(&ref.RunID); err != nil {
-				return err
+				return res, err
 			}
 		default:
-			return err
+			return res, err
 		}
 		res.Runs = append(res.Runs, ref)
 	}
-	return nil
+	return res, nil
 }
 
 // SetLegacy records the engine's own decision for a snapshot and refreshes the
 // shadow comparison on every run of that snapshot.
 func (s *Store) SetLegacy(ctx context.Context, idemKey string, legacy json.RawMessage) (int, error) {
-	var ids []int64
-	err := db.Write(ctx, s.DB, func(tx *sql.Tx) error {
-		ids = nil
-		var snapID int64
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM snapshots WHERE idem_key=$1`, idemKey).Scan(&snapID); err != nil {
-			return ErrNotFound
-		}
-		rows, err := tx.QueryContext(ctx, `UPDATE runs SET legacy_decision=$2, updated_at=$3 WHERE snapshot_id=$1 RETURNING id`, snapID, jsonArg(legacy), db.TS(txNow()))
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return err
-			}
-			ids = append(ids, id)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, id := range ids {
-			if err := s.recompute(ctx, tx, id); err != nil {
-				return err
-			}
-			if err := s.emit(ctx, tx, id, nil, "legacy_decision", json.RawMessage(legacy)); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	return inWrite(ctx, s.DB, func(tx *sql.Tx) (int, error) { return s.setLegacyTx(ctx, tx, idemKey, legacy) })
+}
+
+func (s *Store) setLegacyTx(ctx context.Context, tx *sql.Tx, idemKey string, legacy json.RawMessage) (int, error) {
+	var snapID int64
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM snapshots WHERE idem_key=$1`, idemKey).Scan(&snapID); err != nil {
+		return 0, ErrNotFound
+	}
+	rows, err := tx.QueryContext(ctx, `UPDATE runs SET legacy_decision=$2, updated_at=$3 WHERE snapshot_id=$1 RETURNING id`, snapID, jsonArg(legacy), db.TS(txNow()))
 	if err != nil {
 		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if err := s.recompute(ctx, tx, id); err != nil {
+			return 0, err
+		}
+		if err := s.emit(ctx, tx, id, nil, "legacy_decision", json.RawMessage(legacy)); err != nil {
+			return 0, err
+		}
 	}
 	return len(ids), nil
 }

@@ -18,29 +18,33 @@ func (s *Store) UpsertAgent(ctx context.Context, a Agent) error {
 	if err != nil {
 		return err
 	}
-	// An agent may only point at a strategy that has a live version. Archiving still runs outside db.Write;
-	// only the operator assigns and archives, so the check and an archive do not interleave in practice.
-	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
-		if a.StrategyName != "" {
-			var live bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND NOT archived)`, a.StrategyName).Scan(&live); err != nil {
-				return err
-			}
-			if !live {
-				return ErrUnknownStrategy
-			}
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO agents (id,name,instrument,granularity,runtime,model,strategy_name,allowed_tools,budgets,enabled)
-			VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10)
-			ON CONFLICT (id) DO UPDATE SET name=$2, instrument=$3, granularity=$4, runtime=$5, model=NULLIF($6,''),
-			  strategy_name=NULLIF($7,''), allowed_tools=$8, budgets=$9, enabled=$10`,
-			a.ID, a.Name, a.Instrument, a.Granularity, a.Runtime, a.Model, a.StrategyName, string(tools), string(b), a.Enabled)
-		if err != nil {
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error { return upsertAgentTx(ctx, tx, a, b, tools) })
+}
+
+func upsertAgentTx(ctx context.Context, tx *sql.Tx, a Agent, b, tools []byte) error {
+	if a.StrategyName != "" {
+		// An agent may only point at a strategy that has a live version. Archiving still runs outside db.Write;
+		// only the operator assigns and archives, so the check and an archive do not interleave in practice.
+		var live bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND NOT archived)`, a.StrategyName).Scan(&live); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO sessions (agent_id) VALUES ($1) ON CONFLICT (agent_id) DO NOTHING`, a.ID)
+		if !live {
+			return ErrUnknownStrategy
+		}
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO agents (id,name,instrument,granularity,runtime,model,strategy_name,allowed_tools,budgets,enabled)
+		VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10)
+		ON CONFLICT (id) DO UPDATE SET name=$2, instrument=$3, granularity=$4, runtime=$5, model=NULLIF($6,''),
+		  strategy_name=NULLIF($7,''), allowed_tools=$8, budgets=$9, enabled=$10`,
+		a.ID, a.Name, a.Instrument, a.Granularity, a.Runtime, a.Model, a.StrategyName, string(tools), string(b), a.Enabled)
+	if err != nil {
 		return err
-	})
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sessions (agent_id) VALUES ($1) ON CONFLICT (agent_id) DO NOTHING`, a.ID); err != nil {
+		return err
+	}
+	return nil
 }
 
 const agentCols = `id,name,instrument,granularity,runtime,COALESCE(model,''),COALESCE(strategy_name,''),allowed_tools,budgets,enabled`
