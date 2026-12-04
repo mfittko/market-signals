@@ -334,6 +334,7 @@ func TestLoadNeverPairsAnOldRevisionWithNewValues(t *testing.T) {
 	var mu sync.Mutex
 	var loads int
 	var bad []string
+	mid := map[int64]bool{} // revisions seen while the writer still ran, so the test proves loads overlapped writes
 	for range 4 {
 		wg.Add(1)
 		go func() {
@@ -352,6 +353,8 @@ func TestLoadNeverPairsAnOldRevisionWithNewValues(t *testing.T) {
 					bad = append(bad, err.Error())
 				} else if snap.Revision > 0 && port != float64(1000+snap.Revision) {
 					bad = append(bad, string(mustJSON(snap)))
+				} else if snap.Revision > 0 && snap.Revision < 50 {
+					mid[snap.Revision] = true
 				}
 				mu.Unlock()
 			}
@@ -365,6 +368,9 @@ func TestLoadNeverPairsAnOldRevisionWithNewValues(t *testing.T) {
 	}
 	if len(bad) > 0 {
 		t.Fatalf("%d of %d loads were inconsistent, first: %s", len(bad), loads, bad[0])
+	}
+	if len(mid) < 2 {
+		t.Fatalf("only %d of %d loads overlapped the writes", len(mid), loads)
 	}
 	if snap := load(t, pool); snap.Revision != 50 || snap.Values["port"] != float64(1050) {
 		t.Fatalf("final state: %+v", snap)

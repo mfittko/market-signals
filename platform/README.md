@@ -232,7 +232,8 @@ stays the live source until the Go store owns settings writes
 
 - `go run ./cmd/settings-import --settings ../data/settings.json` copies the file into the store. It reads
   `MS_DATABASE_URL` or `-db`. It takes the control-plane stack lock first, so it refuses with exit 1 while an api
-  runs on that database; the api imports the file itself at start when `MS_SETTINGS` is set. An unchanged file adds no revision. A changed file adds one revision that names only
+  runs on that database, and an api that starts during the import refuses to start until it ends; the api imports
+  the file itself at start when `MS_SETTINGS` is set. An unchanged file adds no revision. A changed file adds one revision that names only
   the changed keys. Unknown or invalid keys keep their stored value. The import trims `OPENAI_BASE_URL` and
   `consoleUrl`, and a blank value clears the stored one. A refused `OPENAI_BASE_URL` keeps its stored value and removes
   `OPENAI_API_KEY` from the store (fail closed). A refused `OPENAI_API_KEY`, such as a number or an object, also
