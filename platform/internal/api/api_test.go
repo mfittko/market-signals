@@ -496,7 +496,7 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 		 ('XAU/USD','H1','2026-01-01T11:00:00.000000Z',1,2,1,1.5,10), ('XAU/USD','M5','2026-01-01T10:10:00.000000Z',1,2,1,1.5,10), ('XAU/USD','M5','2026-01-01T10:15:00.000000Z',1,2,1,1.5,10)`,
 		`INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('WTICO/USD','M5','2026-01-01T10:00:00.000000Z','supertrend-flip','sell'),
 		 ('XAU/USD','M5','2026-01-01T09:00:00.000000Z','supertrend-flip','sell'), ('XAU/USD','M5','2026-01-01T10:15:00.000000Z','supertrend-flip','sell'),
-		 ('XAU/USD','H1','2026-01-01T10:15:00.000000Z','supertrend-flip','buy')`,
+		 ('XAU/USD','H1','2026-01-01T10:15:00.000000Z','supertrend-flip','buy'), ('XAU/USD','H1','2026-01-01T10:15:00.000000Z','a-flip','sell')`,
 		`INSERT INTO trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason)
 		 VALUES ('t1',1,'WTICO/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',2,'2026-01-01T01:00:00.000000Z',20,5,'target'),
 		 ('t2',2,'WTICO/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',1,'2026-01-01T02:00:00.000000Z',20,-2,'stop')`,
@@ -552,12 +552,13 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 		t.Fatalf("silver has no history: %v", silver)
 	}
 	// gold has no engine data, so its freshness comes from the store: every granularity, the newest bar over all of
-	// them and the newest signal, where the granularity breaks a tie in time. The newest bar is on H1, which sorts
-	// before M5, so the bar time of a later granularity must not replace a newer one.
+	// them and the newest signal, where the granularity and then the kind break a tie in time. The newest bar is on H1, which sorts
+	// before M5, so the bar time of a later granularity must not replace a newer one. Two kinds share H1 at 10:15, and
+	// only the lower kind may join: a second joined signal would list each granularity twice.
 	gold := rows[2].(map[string]any)
 	grans, _ := gold["granularities"].([]any)
 	if gold["live"] == true || len(grans) != 2 || grans[0] != "H1" || grans[1] != "M5" || !sameTime(gold["dataThrough"], "2026-01-01T11:00:00Z") ||
-		gold["signals"].(float64) != 3 || gold["lastSignal"] != "buy" || !sameTime(gold["lastSignalAt"], "2026-01-01T10:15:00Z") {
+		gold["signals"].(float64) != 4 || gold["lastSignal"] != "sell" || !sameTime(gold["lastSignalAt"], "2026-01-01T10:15:00Z") {
 		t.Fatalf("gold freshness must come from the store: %v", gold)
 	}
 	code, d := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity=M5", "", "", nil)
