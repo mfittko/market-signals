@@ -189,20 +189,10 @@ func testReimportFollowsNewTradesAndFlagsVersionClashes(t *testing.T, d *sql.DB)
 	}
 
 	// the live engine closes another trade: cash and realized profit both move
-	src, err := sql.Open("sqlite", opts.SQLitePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer src.Close()
-	for _, q := range []string{
+	alterSource(t, opts,
 		`INSERT INTO bot_journal VALUES (3,'2026-07-22T10:00:00.000Z','open',8,'go','{"strategyVersion":"abc123"}')`,
 		`INSERT INTO bot_trades VALUES (2,8,'WTICO/USD','long',1000,10,1.5,'2026-07-22T10:00:00.000Z',1.7,'2026-07-22T11:00:00.000Z',20,2.0,'target','M5')`,
-		`UPDATE portfolio SET cash=103`,
-	} {
-		if _, err := src.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
+		`UPDATE portfolio SET cash=103`)
 	if r := run(t, d, opts); !r.Committed {
 		t.Fatalf("a re-import after a new trade must reconcile and commit: %+v", r.Invariants)
 	}
@@ -217,6 +207,54 @@ func testReimportFollowsNewTradesAndFlagsVersionClashes(t *testing.T, d *sql.DB)
 	}
 	if c := run(t, d, opts); c.OK() || c.Committed {
 		t.Fatalf("a version clash must block the commit: %+v", c.Invariants)
+	}
+}
+
+// alterSource runs statements on the source file of a fixture.
+func alterSource(t *testing.T, o Options, qs ...string) {
+	t.Helper()
+	src, err := sql.Open("sqlite", o.SQLitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	for _, q := range qs {
+		if _, err := src.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAFailingStepReturnsAnErrorAndWritesNothing(t *testing.T) {
+	onBoth(t, testAFailingStepReturnsAnErrorAndWritesNothing)
+}
+
+func testAFailingStepReturnsAnErrorAndWritesNothing(t *testing.T, d *sql.DB) {
+	opts := fixture(t, 101)
+	// candles import first, then the signals step fails on the missing table
+	alterSource(t, opts, `DROP TABLE signals`)
+	if r, err := Run(ctx, d, opts); err == nil {
+		t.Fatalf("a failing step must return an error, not a quiet rollback: %+v", r)
+	}
+	if n := imported(t, d); n != 0 {
+		t.Fatalf("a failed import must leave nothing behind, found %d rows", n)
+	}
+}
+
+func TestAnUnreadableCandleTimeIsSkippedAndNoted(t *testing.T) {
+	onBoth(t, testAnUnreadableCandleTimeIsSkippedAndNoted)
+}
+
+func testAnUnreadableCandleTimeIsSkippedAndNoted(t *testing.T, d *sql.DB) {
+	opts := fixture(t, 101)
+	alterSource(t, opts, `INSERT INTO candles VALUES ('WTICO/USD','M5','garbage',1,1,1,1,1)`)
+	opts.DryRun = true
+	r := run(t, d, opts)
+	if got := r.Tables["candles"].Inserted; got != 3 {
+		t.Fatalf("the three readable candles must insert, got %d", got)
+	}
+	if !slices.Contains(r.Notes, "candles: 1 rows skipped for an unreadable time") {
+		t.Fatalf("the skip must be noted: %v", r.Notes)
 	}
 }
 
