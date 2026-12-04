@@ -23,7 +23,7 @@ const (
 	maxBars     = 2500             // the provider's measured per-request cap
 	freshBars   = 2                // a newest bar opened within 2 bars is fresh
 	gapBars     = 3                // a step wider than 3 bars is a gap
-	maxRepairs  = 3                // per combo per tick; the rest are seen next tick
+	maxRepairs  = 3                // per combo per tick; the rest stay unrepaired, as in Node
 	zeroBackoff = 30 * time.Minute // after a fetch with no complete row
 	pause       = 250 * time.Millisecond
 )
@@ -181,11 +181,11 @@ func (k *Keeper) probe(ctx context.Context, inst, gran string, bar time.Duration
 	if now.UTC().Minute()%15 != 1 {
 		return nil
 	}
-	rows, err := k.fetch(ctx, inst, gran, probeBars, time.Time{})
+	newest, ok, err := k.Store.Newest(ctx, inst, gran)
 	if err != nil {
 		return err
 	}
-	newest, ok, err := k.Store.Newest(ctx, inst, gran)
+	rows, err := k.fetch(ctx, inst, gran, probeBars, time.Time{})
 	if err != nil {
 		return err
 	}
