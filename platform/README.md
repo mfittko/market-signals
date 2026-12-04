@@ -320,7 +320,8 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   and the next tick retries.
 - A tail fetch with complete bars but none newer than the stored newest bar, and no bar opened within one bar
   length of now, marks the combo idle (closed market or stalled provider). An idle combo requests its last 5 bars
-  only on the ticks at minute 1 and 31. A bar opened within one bar length of now clears the mark.
+  only on the ticks at minute 1, 16, 31 and 46, and stores the complete bars it gets. A bar opened within one bar
+  length of now, or a complete bar that closed within one bar length of now, clears the mark.
 - The backoff and the idle marks live in memory, so a restart clears them. A restart then re-reads the newest
   stored bar per combo.
 - Both stacks fetch while the flag is `go`: Node does not read the flag. Turn Node's `keepFresh` setting off when

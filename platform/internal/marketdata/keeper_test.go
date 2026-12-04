@@ -234,7 +234,7 @@ func TestKeeperBacksOffAfterZeroCompleteRows(t *testing.T) {
 	}
 }
 
-func TestKeeperProbesAClosedMarketAtMinute1And31(t *testing.T) {
+func TestKeeperProbesAClosedMarketEveryQuarterHour(t *testing.T) {
 	fri := time.Date(2026, 10, 2, 20, 55, 0, 0, time.UTC)
 	reopen := time.Date(2026, 10, 4, 22, 0, 0, 0, time.UTC)
 	st := newStore(map[string]any{"watchers": "WTICO_USD"})
@@ -260,15 +260,45 @@ func TestKeeperProbesAClosedMarketAtMinute1And31(t *testing.T) {
 			got = append(got, clock.Format("15:04")+" "+q.Get("count")+" "+q.Get("from"))
 		}
 	}
-	// 21:02 marks the combo idle; the 21:31 probe sees only the old forming bar; the 22:01 probe sees the 22:00
-	// bar and clears the mark; the tails until 22:05 stay unmarked, and 22:05 stores the bar and repairs the gap
-	want := []string{"21:02 580 ", "21:31 5 ", "22:01 5 ", "22:02 592 ", "22:03 592 ", "22:04 592 ", "22:05 593 ",
-		"22:05 591 " + fri.Format("2006-01-02T15:04:05.000Z")}
+	// 21:02 marks the combo idle; an idle combo requests nothing but count 5 at minute 1, 16, 31 and 46; the
+	// probes until 21:46 see only the days-old forming bar; the 22:01 probe sees the 22:00 bar and clears the
+	// mark; the tails until 22:05 stay unmarked, and 22:05 stores the bar and repairs the gap
+	want := []string{"21:02 580 ", "21:16 5 ", "21:31 5 ", "21:46 5 ", "22:01 5 ", "22:02 592 ", "22:03 592 ",
+		"22:04 592 ", "22:05 593 ", "22:05 591 " + fri.Format("2006-01-02T15:04:05.000Z")}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("requests\n%q\nwant\n%q", got, want)
 	}
 	if !slices.ContainsFunc(st.bars["WTICO_USD|M5"], reopen.Equal) {
 		t.Errorf("the 22:00 bar was not stored: %v", st.bars)
+	}
+}
+
+func TestKeeperM1ProbeStoresTheBarThatClearsTheMark(t *testing.T) {
+	fri := time.Date(2026, 10, 2, 20, 59, 0, 0, time.UTC)
+	reopen := time.Date(2026, 10, 4, 21, 15, 0, 0, time.UTC)
+	st := newStore(map[string]any{"watchers": "WTICO_USD|M1"})
+	st.bars["WTICO_USD|M1"] = []time.Time{fri.Add(-time.Minute), fri}
+	clock := time.Date(2026, 10, 4, 21, 2, 5, 0, time.UTC)
+	k, p, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) {
+		if clock.Before(reopen) {
+			return http.StatusOK, payload([]time.Time{fri.Add(-time.Minute), fri}, fri.Add(time.Minute))
+		}
+		// no tick yet in the 21:16 bar, so the response holds no forming bar
+		return http.StatusOK, payload([]time.Time{fri, reopen}, time.Time{})
+	})
+	tick(t, k) // 21:02:05 marks the combo idle
+	clock = time.Date(2026, 10, 4, 21, 16, 5, 0, time.UTC)
+	before := len(p.queries())
+	tick(t, k)
+	qs := p.queries()[before:]
+	if len(qs) != 1 || qs[0].Get("count") != "5" {
+		t.Fatalf("21:16:05 requests %v, want one probe with count 5", qs)
+	}
+	if k.idle["WTICO_USD|M1"] {
+		t.Error("the 21:15 bar did not clear the mark")
+	}
+	if !slices.ContainsFunc(st.bars["WTICO_USD|M1"], reopen.Equal) {
+		t.Errorf("the probe did not store the complete 21:15 bar: %v", st.bars)
 	}
 }
 

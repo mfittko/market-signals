@@ -171,17 +171,26 @@ func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration)
 	return k.repairGaps(ctx, inst, gran, bar, newest.Add(-bar))
 }
 
-// probe asks an idle combo for its last bars only on the ticks at minute 1 and 31, as markets reopen on a whole
-// or half hour. A live bar clears the mark, and the next ticks fetch the tail as usual.
+// probe asks an idle combo for its last bars only on the ticks at minute 1, 16, 31 and 46, as markets reopen on a
+// quarter hour. It stores the complete bars, so a bar completed at the reopen is stored by minute 1 after its
+// close; it runs no gap scan and sets no backoff. A live bar, or a complete bar that closed within one bar of now,
+// clears the mark, and the next ticks fetch the tail as usual.
 func (k *Keeper) probe(ctx context.Context, inst, gran string, bar time.Duration, now time.Time) error {
-	if now.UTC().Minute()%30 != 1 {
+	if now.UTC().Minute()%15 != 1 {
 		return nil
 	}
 	rows, err := k.fetch(ctx, inst, gran, probeBars, time.Time{})
-	if err == nil && live(rows, now, bar) {
+	if err != nil {
+		return err
+	}
+	if _, err := k.Store.Upsert(ctx, inst, gran, rows); err != nil {
+		return err
+	}
+	// at 21:16:05 an M1 response may hold the 21:15 bar alone, 65 s old
+	if live(rows, now, bar) || slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete && now.Sub(c.Time) <= 2*bar }) {
 		delete(k.idle, inst+"|"+gran)
 	}
-	return err
+	return nil
 }
 
 // live reports whether a bar, complete or forming, opened within one bar of now.
