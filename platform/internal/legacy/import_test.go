@@ -3,10 +3,13 @@ package legacy
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -58,84 +61,131 @@ func fixture(t *testing.T, cash float64) Options {
 	return Options{SQLitePath: path, SettingsPath: settings, SymbolsPath: filepath.Join(dir, "none.json")}
 }
 
-func TestImportIsIdempotentAndChecksTheBooks(t *testing.T) {
-	pool := testutil.Pool(t)
-	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `TRUNCATE candles, signals, signal_snapshots, strategies, trades, bot_journal, portfolio_account, chat_threads, standing_rules, prompt_versions, rechecks, instruments CASCADE; DELETE FROM agents WHERE legacy_bot`); err != nil {
+var ctx = context.Background()
+
+// onBoth runs test on a fresh SQLite store and on the Postgres store emptied of the imported tables.
+func onBoth(t *testing.T, test func(*testing.T, *sql.DB)) {
+	t.Run("sqlite", func(t *testing.T) { test(t, testutil.DB(t)) })
+	t.Run("postgres", func(t *testing.T) {
+		pool := testutil.Pool(t)
+		if _, err := pool.Exec(ctx, `TRUNCATE candles, signals, signal_snapshots, strategies, trades, bot_journal, portfolio_account, chat_threads, standing_rules, prompt_versions, rechecks, instruments CASCADE; DELETE FROM agents WHERE legacy_bot`); err != nil {
+			t.Fatal(err)
+		}
+		test(t, queue.New(pool).DB)
+	})
+}
+
+func count(t *testing.T, d *sql.DB, q string) int {
+	t.Helper()
+	var n int
+	if err := d.QueryRowContext(ctx, q).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
+	return n
+}
 
-	// cash 102 does not equal start 100 + realized 1: the books do not reconcile, so nothing may commit
-	bad, err := Run(ctx, pool, fixture(t, 102))
+// imported counts the rows of every table the import writes.
+func imported(t *testing.T, d *sql.DB) int {
+	t.Helper()
+	n := count(t, d, `SELECT count(*) FROM agents WHERE legacy_bot`)
+	for _, tbl := range []string{"candles", "signals", "signal_snapshots", "strategies", "trades", "bot_journal", "portfolio_account",
+		"chat_threads", "chat_messages", "standing_rules", "prompt_versions", "rechecks", "instruments"} {
+		n += count(t, d, `SELECT count(*) FROM `+tbl)
+	}
+	return n
+}
+
+// run calls Run and checks that it recorded exactly one import_runs row with its dry-run flag.
+func run(t *testing.T, d *sql.DB, o Options) *Report {
+	t.Helper()
+	before := count(t, d, `SELECT count(*) FROM import_runs`)
+	r, err := Run(ctx, d, o)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var dry bool
+	if err := d.QueryRowContext(ctx, `SELECT dry_run FROM import_runs ORDER BY id DESC LIMIT 1`).Scan(&dry); err != nil || dry != o.DryRun {
+		t.Fatalf("import_runs dry_run %v %v, want %v", dry, err, o.DryRun)
+	}
+	if n := count(t, d, `SELECT count(*) FROM import_runs`); n != before+1 {
+		t.Fatalf("import_runs grew from %d to %d, want one row per run", before, n)
+	}
+	return r
+}
+
+func TestImportIsIdempotentAndChecksTheBooks(t *testing.T) {
+	onBoth(t, testImportIsIdempotentAndChecksTheBooks)
+}
+
+func testImportIsIdempotentAndChecksTheBooks(t *testing.T, d *sql.DB) {
+	// cash 102 does not equal start 100 + realized 1: the books do not reconcile, so nothing may commit
+	bad := run(t, d, fixture(t, 102))
 	if bad.OK() || bad.Committed {
 		t.Fatalf("a mismatch must block the commit: %+v", bad.Invariants)
 	}
-	var n int
-	pool.QueryRow(ctx, `SELECT count(*) FROM candles`).Scan(&n)
-	if n != 0 {
-		t.Fatalf("a blocked import must leave nothing behind, found %d candles", n)
+	if n := imported(t, d); n != 0 {
+		t.Fatalf("a blocked import must leave nothing behind, found %d rows", n)
 	}
 
 	opts := fixture(t, 101)
 	dry := opts
 	dry.DryRun = true
-	if r, err := Run(ctx, pool, dry); err != nil || !r.OK() || r.Committed {
-		t.Fatalf("dry run: %v %+v", err, r)
+	if r := run(t, d, dry); !r.OK() || r.Committed {
+		t.Fatalf("dry run: %+v", r)
 	}
-	pool.QueryRow(ctx, `SELECT count(*) FROM candles`).Scan(&n)
-	if n != 0 {
-		t.Fatal("a dry run must not write")
+	if n := imported(t, d); n != 0 {
+		t.Fatalf("a dry run must not write, found %d rows", n)
 	}
 
-	first, err := Run(ctx, pool, opts)
-	if err != nil || !first.Committed {
-		t.Fatalf("first import: %v %+v", err, first)
+	first := run(t, d, opts)
+	if !first.Committed {
+		t.Fatalf("first import: %+v", first)
 	}
 	if first.Tables["candles"].Inserted != 3 || first.Tables["chat_messages"].Source != 1 {
 		t.Fatalf("unexpected counts (the orphan message must be left out): %+v", first.Tables)
 	}
-	second, err := Run(ctx, pool, opts)
-	if err != nil || !second.Committed {
-		t.Fatalf("second import: %v", err)
-	}
-	for name, tr := range second.Tables {
-		if tr.Inserted != 0 {
-			t.Fatalf("re-run inserted %d rows into %s", tr.Inserted, name)
+	if second := run(t, d, opts); !second.Committed {
+		t.Fatalf("second import: %+v", second)
+	} else {
+		for name, tr := range second.Tables {
+			if tr.Inserted != 0 {
+				t.Fatalf("re-run inserted %d rows into %s", tr.Inserted, name)
+			}
 		}
 	}
-	var hash string
-	pool.QueryRow(ctx, `SELECT strategy_hash FROM trades`).Scan(&hash)
-	if hash != "abc123" {
-		t.Fatalf("trade must link to the strategy version recorded when it opened, got %q", hash)
+	var hash, sname string
+	if err := d.QueryRowContext(ctx, `SELECT strategy_hash, strategy_name FROM trades`).Scan(&hash, &sname); err != nil || hash != "abc123" {
+		t.Fatalf("trade must link to the strategy version recorded when it opened, got %q %v", hash, err)
 	}
-	var sname string
-	pool.QueryRow(ctx, `SELECT strategy_name FROM trades`).Scan(&sname)
 	if sname != "wti-s" {
 		t.Fatalf("trade must carry the strategy name from the decision entry, the grill looks it up by name; got %q", sname)
 	}
-	pool.QueryRow(ctx, `SELECT count(*) FROM agents WHERE legacy_bot`).Scan(&n)
-	if n != 1 {
+	if n := count(t, d, `SELECT count(*) FROM agents WHERE legacy_bot`); n != 1 {
 		t.Fatalf("one llm agent per bot, got %d", n)
 	}
 	var llmOn bool
-	pool.QueryRow(ctx, `SELECT enabled FROM agents WHERE id='legacy-wtico-usd-m5-llm'`).Scan(&llmOn)
+	var tools string
+	if err := d.QueryRowContext(ctx, `SELECT enabled, allowed_tools FROM agents WHERE id='legacy-wtico-usd-m5-llm'`).Scan(&llmOn, &tools); err != nil {
+		t.Fatal(err)
+	}
 	if llmOn {
 		t.Fatal("the LLM twin must start disabled so an import never spends money")
+	}
+	var list []string
+	want := []string{"get_snapshot", "get_portfolio", "get_recent_candles", "get_recent_signals", "get_prediction", "schedule_followup"}
+	if err := json.Unmarshal([]byte(tools), &list); err != nil || !slices.Equal(list, want) {
+		t.Fatalf("allowed_tools %q: %v", tools, err)
 	}
 }
 
 func TestReimportFollowsNewTradesAndFlagsVersionClashes(t *testing.T) {
-	pool := testutil.Pool(t)
-	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `TRUNCATE candles, signals, signal_snapshots, strategies, trades, bot_journal, portfolio_account, chat_threads, standing_rules, prompt_versions, rechecks, instruments CASCADE; DELETE FROM agents WHERE legacy_bot`); err != nil {
-		t.Fatal(err)
-	}
+	onBoth(t, testReimportFollowsNewTradesAndFlagsVersionClashes)
+}
+
+func testReimportFollowsNewTradesAndFlagsVersionClashes(t *testing.T, d *sql.DB) {
 	opts := fixture(t, 101)
-	if r, err := Run(ctx, pool, opts); err != nil || !r.Committed {
-		t.Fatalf("first import: %v %+v", err, r)
+	if r := run(t, d, opts); !r.Committed {
+		t.Fatalf("first import: %+v", r)
 	}
 
 	// the live engine closes another trade: cash and realized profit both move
@@ -153,25 +203,19 @@ func TestReimportFollowsNewTradesAndFlagsVersionClashes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r, err := Run(ctx, pool, opts)
-	if err != nil || !r.Committed {
-		t.Fatalf("a re-import after a new trade must reconcile and commit: %v %+v", err, r.Invariants)
+	if r := run(t, d, opts); !r.Committed {
+		t.Fatalf("a re-import after a new trade must reconcile and commit: %+v", r.Invariants)
 	}
 	var cash float64
-	pool.QueryRow(ctx, `SELECT cash FROM portfolio_account WHERE id=1`).Scan(&cash)
-	if cash != 103 {
-		t.Fatalf("cash must follow the source, got %v", cash)
+	if err := d.QueryRowContext(ctx, `SELECT cash FROM portfolio_account WHERE id=1`).Scan(&cash); err != nil || cash != 103 {
+		t.Fatalf("cash must follow the source, got %v %v", cash, err)
 	}
 
 	// a console edit that took the same name and number must be reported, not skipped silently
-	if _, err := pool.Exec(ctx, `UPDATE strategies SET prompt='console edit' WHERE name='wti-s' AND version=1`); err != nil {
+	if _, err := d.ExecContext(ctx, `UPDATE strategies SET prompt='console edit' WHERE name='wti-s' AND version=1`); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Run(ctx, pool, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.OK() || c.Committed {
+	if c := run(t, d, opts); c.OK() || c.Committed {
 		t.Fatalf("a version clash must block the commit: %+v", c.Invariants)
 	}
 }

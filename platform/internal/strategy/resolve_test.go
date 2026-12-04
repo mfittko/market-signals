@@ -2,13 +2,13 @@ package strategy
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
 	"testing"
 
 	"github.com/mfittko/market-signals/platform/internal/golden"
-	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 type resolveInput struct {
@@ -112,20 +112,21 @@ func TestGoldenResolve(t *testing.T) {
 	replayResolve(t, func(_ *testing.T, rows []row) Lookup { return memLookup(rows) })
 }
 
-// TestGoldenResolvePostgres replays the same cases through the Postgres Lookup.
-func TestGoldenResolvePostgres(t *testing.T) {
-	pool := testutil.Pool(t)
-	ctx := context.Background()
-	replayResolve(t, func(t *testing.T, rows []row) Lookup {
-		if _, err := pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range rows {
-			if _, err := pool.Exec(ctx, `INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated)
-				VALUES ($1,$2,$3,$4,'engine',now(),$5,$6,false)`, r.id, r.name, r.version, fmt.Sprintf("%s v%d rules", r.name, r.version), r.active, r.archived); err != nil {
+// TestGoldenResolveStore replays the same cases through the database Lookup on both engines.
+func TestGoldenResolveStore(t *testing.T) {
+	onBoth(t, func(t *testing.T, d *sql.DB) {
+		ctx := context.Background()
+		replayResolve(t, func(t *testing.T, rows []row) Lookup {
+			if _, err := d.ExecContext(ctx, `DELETE FROM strategies`); err != nil {
 				t.Fatal(err)
 			}
-		}
-		return Store{pool}
+			for _, r := range rows {
+				if _, err := d.ExecContext(ctx, `INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated)
+					VALUES ($1,$2,$3,$4,'engine',$5,$6,$7,false)`, r.id, r.name, r.version, fmt.Sprintf("%s v%d rules", r.name, r.version), created, r.active, r.archived); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return Store{d}
+		})
 	})
 }

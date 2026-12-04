@@ -1,4 +1,5 @@
-// Command import copies the legacy SQLite history into Postgres.
+// Command import copies the legacy SQLite history into Postgres. The api must be stopped, also for a dry run:
+// the import holds the stack lock and writes in one long transaction.
 //
 //	go run ./cmd/import --sqlite ../data/candles.db --settings ../data/settings.json           # dry run
 //	go run ./cmd/import --sqlite ../data/candles.db --settings ../data/settings.json --commit  # write
@@ -17,6 +18,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/legacy"
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/migrations"
 )
 
@@ -37,6 +39,13 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The api holds the stack lock for its whole life, so the import never migrates or writes beside a running api.
+	lock, err := db.HoldStackLock(ctx, dburl, "ms-import")
+	if err != nil {
+		log.Error("refusing to import", "err", err)
+		os.Exit(1)
+	}
+	defer lock.Close(context.Background())
 	pool, err := db.Connect(ctx, dburl)
 	if err != nil {
 		log.Error("database", "err", err)
@@ -47,7 +56,7 @@ func main() {
 		log.Error("migrate", "err", err)
 		os.Exit(1)
 	}
-	rep, err := legacy.Run(ctx, pool, legacy.Options{SQLitePath: *sqlite, SettingsPath: *settings, SymbolsPath: *symbols, DryRun: !*commit, Log: log})
+	rep, err := legacy.Run(ctx, queue.New(pool).DB, legacy.Options{SQLitePath: *sqlite, SettingsPath: *settings, SymbolsPath: *symbols, DryRun: !*commit, Log: log})
 	if err != nil {
 		log.Error("import", "err", err)
 		os.Exit(1)

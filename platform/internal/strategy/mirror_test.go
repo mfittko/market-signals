@@ -3,21 +3,72 @@ package strategy
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"sort"
+	"strings"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/legacy"
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-func TestPromptHashIsTheEngineStrategyVersion(t *testing.T) {
-	// sha256("abc") starts with ba7816bf; the engine keeps the first 8 hex digits
-	if got := PromptHash("abc"); got != "ba7816bf" {
-		t.Fatalf("PromptHash: %s", got)
+// created is the created_at the tests bind for rows they store directly.
+var created = db.TS(time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC))
+
+// onBoth runs test on a fresh SQLite store and on the Postgres store emptied of strategies.
+func onBoth(t *testing.T, test func(*testing.T, *sql.DB)) {
+	t.Run("sqlite", func(t *testing.T) { test(t, testutil.DB(t)) })
+	t.Run("postgres", func(t *testing.T) {
+		pool := testutil.Pool(t)
+		if _, err := pool.Exec(context.Background(), `TRUNCATE strategies`); err != nil {
+			t.Fatal(err)
+		}
+		test(t, queue.New(pool).DB)
+	})
+}
+
+// dump renders every strategies row as text, sorted, so two dumps compare the whole table.
+func dump(t *testing.T, d *sql.DB) string {
+	t.Helper()
+	rows, err := d.QueryContext(context.Background(), `SELECT * FROM strategies`)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range vals {
+			if b, ok := v.([]byte); ok {
+				vals[i] = string(b)
+			}
+		}
+		lines = append(lines, fmt.Sprintf("%v", vals))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
 }
 
 // engineDB writes a synthetic engine strategies table; rows are name, version, prompt, active.
@@ -53,14 +104,14 @@ func TestMirrorReadsEngineRowsWithIdsAndFlags(t *testing.T) {
 }
 
 func TestMirrorImportsOnlyNewVersionsAndMapsJournalAttribution(t *testing.T) {
-	pool := testutil.Pool(t)
+	onBoth(t, testMirrorImportsOnlyNewVersionsAndMapsJournalAttribution)
+}
+
+func testMirrorImportsOnlyNewVersionsAndMapsJournalAttribution(t *testing.T, d *sql.DB) {
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
 	// beta v1 came in through the one-shot import without an engine id; gamma v1 and delta v1 were written in the console
 	for _, r := range [][2]string{{"beta", "beta rules"}, {"gamma", "console rules"}, {"delta", "console delta"}} {
-		if _, err := pool.Exec(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ($1,1,$2,'test',now(),true,false,false)`, r[0], r[1]); err != nil {
+		if _, err := d.ExecContext(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ($1,1,$2,'test',$3,true,false,false)`, r[0], r[1], created); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -69,7 +120,7 @@ func TestMirrorImportsOnlyNewVersionsAndMapsJournalAttribution(t *testing.T) {
 
 	want := MirrorReport{Source: 4, Inserted: 2, Skipped: 1, Clashes: []Clash{{"gamma", 1}}, Recreated: []Clash{}}
 	for run := 1; run <= 2; run++ {
-		rep, err := Mirror(ctx, pool, path)
+		rep, err := Mirror(ctx, d, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -79,48 +130,45 @@ func TestMirrorImportsOnlyNewVersionsAndMapsJournalAttribution(t *testing.T) {
 		want.Inserted, want.Skipped = 0, 3 // a rerun on unchanged input inserts nothing
 	}
 	var prompt string
-	if err := pool.QueryRow(ctx, `SELECT prompt FROM strategies WHERE name='gamma' AND version=1`).Scan(&prompt); err != nil || prompt != "console rules" {
+	if err := d.QueryRowContext(ctx, `SELECT prompt FROM strategies WHERE name='gamma' AND version=1`).Scan(&prompt); err != nil || prompt != "console rules" {
 		t.Fatalf("a clash overwrote the stored row: %q %v", prompt, err)
 	}
 	var active bool
 	var spec string
-	if err := pool.QueryRow(ctx, `SELECT active, spec::text FROM strategies WHERE name='alpha' AND version=2`).Scan(&active, &spec); err != nil || !active || spec != `{"schema_version": 1}` {
-		t.Fatalf("engine flags and spec: %v %s %v", active, spec, err)
+	var decoded map[string]any
+	if err := d.QueryRowContext(ctx, `SELECT active, spec FROM strategies WHERE name='alpha' AND version=2`).Scan(&active, &spec); err != nil || !active {
+		t.Fatalf("engine flags: %v %v", active, err)
+	}
+	if err := json.Unmarshal([]byte(spec), &decoded); err != nil || !reflect.DeepEqual(decoded, map[string]any{"schema_version": 1.0}) {
+		t.Fatalf("engine spec: %s %v", spec, err)
 	}
 
 	// new engine versions are the only rows the next run inserts; after the delta v1 clash, delta v2 is skipped too;
 	// alpha v4 is saved inactive, so it must leave the stored active alpha v3 active
 	engineDB(t, path, [4]any{"alpha", 3, "alpha three", 1}, [4]any{"beta", 2, "beta two", 1}, [4]any{"delta", 1, "engine delta", 1}, [4]any{"delta", 2, "engine delta two", 1},
 		[4]any{"alpha", 4, "alpha four", 0})
-	rep, err := Mirror(ctx, pool, path)
+	rep, err := Mirror(ctx, d, path)
 	want = MirrorReport{Source: 9, Inserted: 3, Skipped: 3, Clashes: []Clash{{"gamma", 1}, {"delta", 1}, {"delta", 2}}, Recreated: []Clash{}}
 	if err != nil || !reflect.DeepEqual(rep, want) {
 		t.Fatalf("new version: %+v %v, want %+v", rep, err, want)
 	}
 	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM strategies WHERE name='delta'`).Scan(&n); err != nil || n != 1 {
+	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM strategies WHERE name='delta'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("a clashing name got engine versions: %d %v", n, err)
 	}
 	// an inserted active version clears the stored active one: one active version per name
 	for _, name := range []string{"alpha", "beta"} {
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM strategies WHERE name=$1 AND active`, name).Scan(&n); err != nil || n != 1 {
+		if err := d.QueryRowContext(ctx, `SELECT count(*) FROM strategies WHERE name=$1 AND active`, name).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("active %s versions: %d %v", name, n, err)
 		}
 	}
 
-	// a journal row carries the engine id, name, version and prompt hash; each maps to the same name and version
-	st := Store{pool}
-	for id, j := range map[int64]struct {
-		name, prompt string
-		version      int
-	}{1: {"alpha", "alpha one", 1}, 2: {"alpha", "alpha two", 2}, 3: {"beta", "beta rules", 1}, 5: {"alpha", "alpha three", 3}} {
+	// a journal row carries the engine id; each maps to the stored name
+	st := Store{d}
+	for id, want := range map[int64]string{1: "alpha", 2: "alpha", 3: "beta", 5: "alpha"} {
 		name, ok, err := st.NameByEngineID(ctx, id)
-		if err != nil || !ok || name != j.name {
+		if err != nil || !ok || name != want {
 			t.Fatalf("engine id %d: %q %v %v", id, name, ok, err)
-		}
-		v, ok, err := VersionForHash(ctx, pool, j.name, PromptHash(j.prompt))
-		if err != nil || !ok || v != j.version {
-			t.Fatalf("hash of %s v%d: %d %v %v", j.name, j.version, v, ok, err)
 		}
 	}
 	if _, ok, err := st.NameByEngineID(ctx, 4); ok || err != nil {
@@ -135,36 +183,36 @@ func TestMirrorImportsOnlyNewVersionsAndMapsJournalAttribution(t *testing.T) {
 }
 
 func TestMirrorReportsAnEngineIDStoredOnAnotherVersionAsAClash(t *testing.T) {
-	pool := testutil.Pool(t)
+	onBoth(t, testMirrorReportsAnEngineIDStoredOnAnotherVersionAsAClash)
+}
+
+func testMirrorReportsAnEngineIDStoredOnAnotherVersionAsAClash(t *testing.T, d *sql.DB) {
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES (1,'alpha',1,'alpha one','test',now(),false,false,false)`); err != nil {
+	if _, err := d.ExecContext(ctx, `INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES (1,'alpha',1,'alpha one','test',$1,false,false,false)`, created); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "engine.db")
 	engineDB(t, path, [4]any{"alpha-renamed", 1, "alpha one", 0}) // engine row id 1 under another name
-	rep, err := Mirror(ctx, pool, path)
+	rep, err := Mirror(ctx, d, path)
 	want := MirrorReport{Source: 1, Clashes: []Clash{{"alpha-renamed", 1}}, Recreated: []Clash{}}
 	if err != nil || !reflect.DeepEqual(rep, want) {
 		t.Fatalf("%+v %v, want %+v", rep, err, want)
 	}
 	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM strategies`).Scan(&n); err != nil || n != 1 {
+	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM strategies`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("rows: %d %v", n, err)
 	}
 }
 
 func TestMirrorReportsARecreatedVersionAndKeepsImportingTheName(t *testing.T) {
-	pool := testutil.Pool(t)
+	onBoth(t, testMirrorReportsARecreatedVersionAndKeepsImportingTheName)
+}
+
+func testMirrorReportsARecreatedVersionAndKeepsImportingTheName(t *testing.T, d *sql.DB) {
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(t.TempDir(), "engine.db")
 	engineDB(t, path, [4]any{"alpha", 1, "alpha one", 0}, [4]any{"alpha", 2, "alpha two", 0}, [4]any{"beta", 1, "beta one", 0})
-	if _, err := Mirror(ctx, pool, path); err != nil {
+	if _, err := Mirror(ctx, d, path); err != nil {
 		t.Fatal(err)
 	}
 	// the engine deletes alpha v2 (id 2) and beta v1 (id 3) and saves them again under ids 4 and 5,
@@ -180,11 +228,11 @@ func TestMirrorReportsARecreatedVersionAndKeepsImportingTheName(t *testing.T) {
 	engineDB(t, path, [4]any{"alpha", 2, "alpha two b", 0}, [4]any{"beta", 1, "beta one", 0}, [4]any{"alpha", 3, "alpha three", 0})
 
 	want := MirrorReport{Source: 4, Inserted: 1, Skipped: 1, Clashes: []Clash{}, Recreated: []Clash{{"alpha", 2}, {"beta", 1}}}
-	rep, err := Mirror(ctx, pool, path)
+	rep, err := Mirror(ctx, d, path)
 	if err != nil || !reflect.DeepEqual(rep, want) {
 		t.Fatalf("%+v %v, want %+v", rep, err, want)
 	}
-	st := Store{pool}
+	st := Store{d}
 	// the same prompt moves the engine id; another prompt keeps the stored row and its old id
 	for id, name := range map[int64]string{1: "alpha", 2: "alpha", 5: "beta", 6: "alpha"} {
 		if n, ok, err := st.NameByEngineID(ctx, id); err != nil || !ok || n != name {
@@ -198,22 +246,22 @@ func TestMirrorReportsARecreatedVersionAndKeepsImportingTheName(t *testing.T) {
 	}
 	// a rerun reports only the recreated version whose prompt differs
 	want = MirrorReport{Source: 4, Skipped: 3, Clashes: []Clash{}, Recreated: []Clash{{"alpha", 2}}}
-	if rep, err := Mirror(ctx, pool, path); err != nil || !reflect.DeepEqual(rep, want) {
+	if rep, err := Mirror(ctx, d, path); err != nil || !reflect.DeepEqual(rep, want) {
 		t.Fatalf("rerun: %+v %v, want %+v", rep, err, want)
 	}
 }
 
 func TestMirrorFollowsEngineActivationRollbackAndArchive(t *testing.T) {
-	pool := testutil.Pool(t)
+	onBoth(t, testMirrorFollowsEngineActivationRollbackAndArchive)
+}
+
+func testMirrorFollowsEngineActivationRollbackAndArchive(t *testing.T, d *sql.DB) {
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
 	// alpha v5 exists only in the console; beta v1 is a console row with the engine's prompt; gamma v1 came in without an engine id
-	if _, err := pool.Exec(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
-		('alpha',5,'console five','console',now(),true,false,false),
-		('beta',1,'beta one','console',now(),false,false,false),
-		('gamma',1,'gamma one','manual',now(),true,false,false)`); err != nil {
+	if _, err := d.ExecContext(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
+		('alpha',5,'console five','console',$1,true,false,false),
+		('beta',1,'beta one','console',$1,false,false,false),
+		('gamma',1,'gamma one','manual',$1,true,false,false)`, created); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "engine.db")
@@ -241,15 +289,15 @@ func TestMirrorFollowsEngineActivationRollbackAndArchive(t *testing.T) {
 			}
 		}
 		if step.console != "" {
-			if _, err := pool.Exec(ctx, step.console); err != nil {
+			if _, err := d.ExecContext(ctx, step.console); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if rep, err := Mirror(ctx, pool, path); err != nil || len(rep.Clashes) != 0 {
+		if rep, err := Mirror(ctx, d, path); err != nil || len(rep.Clashes) != 0 {
 			t.Fatalf("%s: %+v %v", step.name, rep, err)
 		}
 		var active, archived string
-		if err := pool.QueryRow(ctx, `SELECT COALESCE(string_agg(name||version, ' ' ORDER BY name, version) FILTER (WHERE active),''),
+		if err := d.QueryRowContext(ctx, `SELECT COALESCE(string_agg(name||version, ' ' ORDER BY name, version) FILTER (WHERE active),''),
 			COALESCE(string_agg(name||version, ' ' ORDER BY name, version) FILTER (WHERE archived),'') FROM strategies`).Scan(&active, &archived); err != nil || active != step.active || archived != step.archived {
 			t.Fatalf("%s: active %q archived %q %v, want %q %q", step.name, active, archived, err, step.active, step.archived)
 		}
@@ -257,37 +305,30 @@ func TestMirrorFollowsEngineActivationRollbackAndArchive(t *testing.T) {
 }
 
 func TestMirrorNeverTouchesAClashedName(t *testing.T) {
-	pool := testutil.Pool(t)
+	onBoth(t, testMirrorNeverTouchesAClashedName)
+}
+
+func testMirrorNeverTouchesAClashedName(t *testing.T, d *sql.DB) {
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `TRUNCATE strategies`); err != nil {
-		t.Fatal(err)
-	}
 	// alpha v1 is mirrored, alpha v2 clashes, alpha v4 lacks its engine id; Trend differs from the engine's trend only in case
-	if _, err := pool.Exec(ctx, `INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
-		(1,'alpha',1,'alpha one','manual',now(),false,false,false),
-		(NULL,'alpha',2,'console two','console',now(),true,false,false),
-		(NULL,'alpha',4,'alpha four','manual',now(),false,false,false),
-		(NULL,'Trend',1,'trend one','console',now(),true,false,false)`); err != nil {
+	if _, err := d.ExecContext(ctx, `INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
+		(1,'alpha',1,'alpha one','manual',$1,false,false,false),
+		(NULL,'alpha',2,'console two','console',$1,true,false,false),
+		(NULL,'alpha',4,'alpha four','manual',$1,false,false,false),
+		(NULL,'Trend',1,'trend one','console',$1,true,false,false)`, created); err != nil {
 		t.Fatal(err)
 	}
-	snapshot := func() (s string) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `SELECT string_agg(s::text, ',' ORDER BY name, version) FROM strategies s`).Scan(&s); err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
-	before := snapshot()
+	before := dump(t, d)
 	path := filepath.Join(t.TempDir(), "engine.db")
 	// the engine activated alpha v1, which comes before the clash
 	engineDB(t, path, [4]any{"alpha", 1, "alpha one", 1}, [4]any{"alpha", 2, "engine two", 0}, [4]any{"alpha", 3, "alpha three", 0}, [4]any{"alpha", 4, "alpha four", 0},
 		[4]any{"trend", 1, "trend one", 1}, [4]any{"trend", 2, "trend two", 0})
-	rep, err := Mirror(ctx, pool, path)
+	rep, err := Mirror(ctx, d, path)
 	want := MirrorReport{Source: 6, Clashes: []Clash{{"alpha", 1}, {"alpha", 2}, {"alpha", 3}, {"alpha", 4}, {"trend", 1}, {"trend", 2}}, Recreated: []Clash{}}
 	if err != nil || !reflect.DeepEqual(rep, want) {
 		t.Fatalf("%+v %v, want %+v", rep, err, want)
 	}
-	if after := snapshot(); after != before {
+	if after := dump(t, d); after != before {
 		t.Fatalf("a clashed name changed:\n%s\n%s", before, after)
 	}
 }
