@@ -21,7 +21,7 @@ import (
 
 const tsGlob = `'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'`
 
-// schemaColumns is every table of the Postgres migrations 001 to 013 in its final state, plus fence for fence_seq.
+// schemaColumns is every table of the Postgres migrations 001 to 014 in its final state, plus the unused fence table.
 var schemaColumns = map[string][]string{
 	"fence":              {"id", "next"},
 	"agents":             {"id", "name", "instrument", "granularity", "runtime", "model", "strategy_name", "allowed_tools", "budgets", "enabled", "created_at", "legacy_bot"},
@@ -59,7 +59,7 @@ var schemaColumns = map[string][]string{
 	"alert_deliveries":   {"alert_id", "adapter", "event", "status", "attempts", "next_attempt_at", "last_error", "created_at", "updated_at"},
 }
 
-// postgresTimeColumns is the count of timestamptz columns in the Postgres migrations 001 to 013.
+// postgresTimeColumns is the count of timestamptz columns in the Postgres migrations 001 to 014.
 const postgresTimeColumns = 51
 
 func TestSQLiteConnectionsCarryThePragmas(t *testing.T) {
