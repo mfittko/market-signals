@@ -141,6 +141,9 @@ func (s *Store) GetPosition(ctx context.Context, id int64) (*Position, []Positio
 // wake. The caller adopts the returned stop. A closed position returns 0.
 func (s *Store) SavePosition(ctx context.Context, p Position) (float64, error) {
 	fired, _ := json.Marshal(p.LastFired)
+	if p.LastFired == nil {
+		fired = []byte("{}") // the marks are replaced, and a stored null would load as a nil map the monitor writes into
+	}
 	var bar any
 	if p.LastBarTime != nil {
 		bar = db.TS(*p.LastBarTime)

@@ -264,10 +264,21 @@ func TestThreeUnansweredWakesInARowRaiseAttentionAndAreCountedOnce(t *testing.T)
 // A wake can tighten the stop or replace the tripwires while the monitor waits on the feed.
 // The monitor's later save must never undo either.
 func TestMonitorSaveNeverWidensTheStopOrRewritesThePlan(t *testing.T) {
+	short := openDecision()
+	short.Side, short.Stop, short.Target = "short", 102, fptr(94)
+	for _, d := range []domain.Decision{openDecision(), short} {
+		t.Run(d.Side, func(t *testing.T) { saveNeverWidensTheStop(t, d) })
+	}
+}
+
+func saveNeverWidensTheStop(t *testing.T, d domain.Decision) {
 	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))
-	runAs(t, s, ctx, "engine", entryPayload, openDecision())
+	runAs(t, s, ctx, "engine", entryPayload, d)
 	ps, _ := s.ListPositions(ctx, "open", 1)
+	if len(ps) == 0 || ps[0].Side != d.Side {
+		t.Fatalf("want one open %s position, got %+v", d.Side, ps)
+	}
 	id := ps[0].ID
 	stale, _, _ := s.GetPosition(ctx, id) // what the monitor read at the start of its tick
 	long := stale.Side == "long"
@@ -319,15 +330,31 @@ func TestMonitorSaveStoresMarksWhileTheTripwiresAreUnchanged(t *testing.T) {
 	if after.BarsHeld != 4 || after.LastFired["adverse_atr"] != 4 || after.LastFired["kept"] != 1 {
 		t.Fatalf("the saved marks must keep the loaded ones: %+v", after.LastFired)
 	}
-	if after.LastBarTime != nil {
-		t.Fatalf("a nil last bar time stores NULL: %v", after.LastBarTime)
-	}
+}
+
+// A set last bar time round-trips, and a nil one overwrites it with NULL. Nil marks store as no marks.
+func TestMonitorSaveStoresTheLastBarTimeOrNullAndNilMarksAsEmpty(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a1")))
+	runAs(t, s, ctx, "engine", entryPayload, openDecision())
+	ps, _ := s.ListPositions(ctx, "open", 1)
+	id := ps[0].ID
+	q, _, _ := s.GetPosition(ctx, id)
 	bar := time.Now().UTC().Truncate(time.Microsecond)
-	after.LastBarTime = &bar
-	_, err = s.SavePosition(ctx, *after)
+	q.LastBarTime = &bar
+	_, err := s.SavePosition(ctx, *q)
 	must(t, err)
 	if q, _, _ = s.GetPosition(ctx, id); q.LastBarTime == nil || !q.LastBarTime.Equal(bar) {
 		t.Fatalf("last bar time %v, want %v", q.LastBarTime, bar)
+	}
+	q.LastBarTime, q.LastFired = nil, nil
+	_, err = s.SavePosition(ctx, *q)
+	must(t, err)
+	if q, _, _ = s.GetPosition(ctx, id); q.LastBarTime != nil {
+		t.Fatalf("a nil last bar time stores NULL: %v", q.LastBarTime)
+	}
+	if q.LastFired == nil || len(q.LastFired) != 0 {
+		t.Fatalf("nil marks must store as an empty object, got %v", q.LastFired)
 	}
 }
 
