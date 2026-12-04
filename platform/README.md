@@ -152,7 +152,7 @@ changes or delays a bot decision.
 | A worker that lost its lease cannot complete, heartbeat or overwrite | `queue_test.go`, `runtime_test.go` reassigned worker |
 | Duplicate completion is a no-op | `queue_test.go` duplicate completion |
 | An agent's `leaseSeconds` budget sets the lease at claim and heartbeat; without it the lease is 30 s | `queue_test.go` agent lease, `runtime_test.go` short lease |
-| A taken port fails before any reaper, alert dispatcher, monitor or pullback pass; shutdown ends open streams, lets in-flight requests finish and stops the loops before the pool closes | `cmd/api/main_test.go`, `api_test.go` stop streams |
+| A taken port fails before any reaper, alert dispatcher, candle keeper, monitor or pullback pass; shutdown ends open streams, lets in-flight requests finish and stops the loops before the pool closes | `cmd/api/main_test.go`, `api_test.go` stop streams |
 | Cancel discards a racing completion and leaves no proposal | `queue_test.go`, `runtime_test.go` cancel |
 | Tool allowlist and budget are enforced at execution, every denial audited | `queue_test.go`, `api_test.go` |
 | Instrument scope comes from the snapshot and ignores model arguments | `api_test.go` |
@@ -305,6 +305,29 @@ stays the live source until the Go store owns settings writes
   `alert` parameter. The id is `<instrument>|<timeframe>|<bar time RFC 3339 UTC>|<kind>`, URL-encoded.
 - Chart links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
   loopback link, as the Node engine does.
+
+## Candle keeper
+
+`internal/marketdata` keeps the Postgres `candles` table fresh with the Node keep-fresh rules. The api runs it
+every minute, 5 s after the whole minute, so a completed bar is stored within its first minute. It fetches only
+while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes no request.
+
+- Combos are the `watchers` pairs, the `bot.bots` keys and every stored pair. A combo whose granularity is not
+  `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers` and `bot.bots` from the Postgres settings
+  store, so a console change reaches it at the next api start.
+- A combo with no stored bar seeds 500 bars. A combo whose newest bar opened more than 2 bars ago fetches the
+  missing bars plus 2, at most 2500, then repairs up to 3 gaps wider than 3 bars in the fetched window. A seed or
+  tail fetch with no complete bar backs the combo off for 30 min; a probe or a gap repair sets no backoff.
+  Requests are 250 ms apart. An error is logged per combo and the next tick retries.
+- A tail fetch with complete bars but none newer than the stored newest bar, and no bar opened within two bar
+  lengths of now, marks the combo idle (closed market or stalled provider). An idle combo requests its last 5 bars
+  only on the ticks at minute 1, 16, 31 and 46, and stores the complete bars it gets. A complete bar newer than
+  the stored newest bar, or a bar opened within two bar lengths of now, clears the mark, and that probe then
+  repairs up to 3 gaps from the newest bar stored before the probe on.
+- The backoff and the idle marks live in memory, so a restart clears them. A restart then re-reads the newest
+  stored bar per combo.
+- Both stacks fetch while the flag is `go`: Node does not read the flag. Turn Node's `keepFresh` setting off when
+  only Go should fetch.
 
 ## Strategy store
 

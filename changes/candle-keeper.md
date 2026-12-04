@@ -1,0 +1,1 @@
+- Platform: the Go api can keep the Postgres candles fresh with the Node keep-fresh rules (seed, tail fetch, gap repair, zero-row backoff) plus a closed-market probe every quarter hour (minute 1, 16, 31 and 46); it fetches only while the `jobOwner.candles` flag is `go`, so nothing changes until the operator sets it (#462)
