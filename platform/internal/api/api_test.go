@@ -1558,7 +1558,7 @@ func TestHealthReportsTheBuild(t *testing.T) {
 	}
 	// 1M output tokens of gpt-5.4-mini cost $4.50; a second call passes the $5 default cap
 	for range 2 {
-		if err := spend.Record(context.Background(), st.Pool, spend.Call{CallSite: "agent", Model: "gpt-5.4-mini", CompletionTokens: 1_000_000}); err != nil {
+		if err := spend.Record(context.Background(), st.DB, spend.Call{CallSite: "agent", Model: "gpt-5.4-mini", CompletionTokens: 1_000_000}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1586,7 +1586,7 @@ func TestHealthReportsSpendAndMonitorLag(t *testing.T) {
 	}
 	// 1M output tokens of gpt-5.4-mini cost $4.50 each; the default cap is $5
 	for range 2 {
-		if err := spend.Record(context.Background(), st.Pool, spend.Call{CallSite: "agent", Model: "gpt-5.4-mini", CompletionTokens: 1_000_000}); err != nil {
+		if err := spend.Record(context.Background(), st.DB, spend.Call{CallSite: "agent", Model: "gpt-5.4-mini", CompletionTokens: 1_000_000}); err != nil {
 			t.Fatal(err)
 		}
 	}

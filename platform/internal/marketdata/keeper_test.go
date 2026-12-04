@@ -583,10 +583,13 @@ func TestRunStopsDuringTheInterRequestPause(t *testing.T) {
 
 func TestPGStoreReadsStoredBars(t *testing.T) {
 	pool := testPool(t)
-	s := PGStore{Pool: pool}
+	s := PGStore{Pool: pool, DB: queue.New(pool).DB}
 	ctx := context.Background()
 	if _, ok, err := s.Newest(ctx, testInstrument, testGranularity); err != nil || ok {
 		t.Fatalf("empty combo: ok %v, err %v", ok, err)
+	}
+	if vals, err := s.Settings(ctx); err != nil || vals == nil {
+		t.Fatalf("settings: %v %v", vals, err)
 	}
 	at := func(m int) time.Time { return time.Date(2026, 9, 30, 10, m, 0, 0, time.UTC) }
 	upsert(t, pool, []Candle{{Time: at(0), Complete: true}, {Time: at(5), Complete: true}, {Time: at(10), Complete: true}})

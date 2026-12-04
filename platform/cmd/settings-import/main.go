@@ -14,6 +14,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/jackc/pgx/v5/stdlib"
+
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/migrations"
@@ -31,6 +33,13 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The api holds the stack lock for its whole life, so the import never migrates or writes beside a running api.
+	lock, err := db.HoldStackLock(ctx, dburl, "ms-settings-import")
+	if err != nil {
+		log.Error("refusing to import", "err", err)
+		os.Exit(1)
+	}
+	defer lock.Close(context.Background())
 	pool, err := db.Connect(ctx, dburl)
 	if err != nil {
 		log.Error("database", "err", err)
@@ -41,7 +50,7 @@ func main() {
 		log.Error("migrate", "err", err)
 		os.Exit(1)
 	}
-	rep, err := settings.Import(ctx, pool, *path)
+	rep, err := settings.Import(ctx, stdlib.OpenDBFromPool(pool), *path)
 	if err != nil {
 		log.Error("import", "err", err)
 		os.Exit(1)

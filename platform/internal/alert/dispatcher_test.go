@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -90,7 +91,7 @@ func (s *shutdownAdapter) Send(context.Context, Event) error {
 
 func enablePushover(t *testing.T, pool *pgxpool.Pool, on any) {
 	t.Helper()
-	if _, _, err := settings.Write(context.Background(), pool, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": on}, nil); err != nil {
+	if _, _, err := settings.Write(context.Background(), stdlib.OpenDBFromPool(pool), settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": on}, nil); err != nil {
 		t.Fatal(err)
 	}
 }

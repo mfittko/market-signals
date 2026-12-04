@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/stdlib"
+
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -107,6 +109,7 @@ const storeInstrument = "TEST/MONITOR"
 func storeFeed(t *testing.T, owner string, age time.Duration) (EngineFeed, *charts, []Bar) {
 	t.Helper()
 	pool := testutil.Pool(t)
+	sdb := stdlib.OpenDBFromPool(pool)
 	ctx := context.Background()
 	clean := func() {
 		if _, err := pool.Exec(ctx, `DELETE FROM candles WHERE instrument = $1`, storeInstrument); err != nil {
@@ -116,7 +119,7 @@ func storeFeed(t *testing.T, owner string, age time.Duration) (EngineFeed, *char
 	clean()
 	t.Cleanup(clean)
 	if owner != "" {
-		if _, _, err := settings.Write(ctx, pool, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): owner}, nil); err != nil {
+		if _, _, err := settings.Write(ctx, sdb, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): owner}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -132,7 +135,7 @@ func storeFeed(t *testing.T, owner string, age time.Duration) (EngineFeed, *char
 		t.Fatal(err)
 	}
 	srv, seen := fakeEngine(t)
-	return EngineFeed{Eng: tools.NewEngine(srv.URL), Pool: pool}, seen, want
+	return EngineFeed{Eng: tools.NewEngine(srv.URL), Pool: pool, DB: sdb}, seen, want
 }
 
 func sameBars(t *testing.T, got, want []Bar) {
@@ -235,17 +238,21 @@ func TestReachesComparesBarEnds(t *testing.T) {
 
 func TestFeedFallsBackToTheEngine(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		owner string
-		age   time.Duration
-		empty bool
+		name        string
+		owner       string
+		age         time.Duration
+		empty, noDB bool
 	}{
-		{"stale store", "go", 4 * time.Minute, false},
-		{"flag unset", "", time.Minute, false},
-		{"empty store", "go", time.Minute, true},
+		{"stale store", "go", 4 * time.Minute, false, false},
+		{"flag unset", "", time.Minute, false, false},
+		{"empty store", "go", time.Minute, true, false},
+		{"no settings DB", "go", time.Minute, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, seen, _ := storeFeed(t, tc.owner, tc.age)
+			if tc.noDB {
+				f.DB = nil
+			}
 			if tc.empty {
 				if _, err := f.Pool.Exec(context.Background(), `DELETE FROM candles WHERE instrument = $1`, storeInstrument); err != nil {
 					t.Fatal(err)

@@ -15,7 +15,7 @@ import (
 )
 
 func TestStartupImportResetsTheStoreToTheFileAndKeepsJobOwners(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"port": float64(9999), "model": "store-only"}, nil); err != nil {
 		t.Fatal(err)

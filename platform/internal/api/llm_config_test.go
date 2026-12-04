@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -15,8 +16,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
@@ -206,11 +205,11 @@ func TestAPISourceRefusesAtTheCap(t *testing.T) {
 	defer provider.Close()
 	prevLLM, prevToday := llmSettings, spendToday
 	t.Cleanup(func() { llmSettings, spendToday = prevLLM, prevToday })
-	llmSettings = func(context.Context, *pgxpool.Pool) (string, string, string, bool, error) {
+	llmSettings = func(context.Context, *sql.DB) (string, string, string, bool, error) {
 		return provider.URL, "sk-test-fake", "m", true, nil
 	}
 	spent := 4.99
-	spendToday = func(context.Context, *pgxpool.Pool, time.Time) (float64, float64, error) { return spent, 5, nil }
+	spendToday = func(context.Context, *sql.DB, time.Time) (float64, float64, error) { return spent, 5, nil }
 	cfg, err := CapAwareLLM(context.Background(), nil)
 	if err != nil || cfg.CapReached || !cfg.Configured {
 		t.Fatalf("below the cap: %+v %v", cfg, err)
@@ -225,7 +224,7 @@ func TestAPISourceRefusesAtTheCap(t *testing.T) {
 		t.Fatalf("at the cap: %v, %d requests", err, hits.Load())
 	}
 	// a failed spend read fails the config read
-	spendToday = func(context.Context, *pgxpool.Pool, time.Time) (float64, float64, error) {
+	spendToday = func(context.Context, *sql.DB, time.Time) (float64, float64, error) {
 		return 0, 0, errors.New("db down")
 	}
 	if _, err := CapAwareLLM(context.Background(), nil); err == nil {
@@ -254,9 +253,9 @@ func TestNewsCallSites(t *testing.T) {
 }
 
 func TestLLMConfigReturnsTheProviderFieldsAndCapState(t *testing.T) {
-	pool := testutil.Pool(t)
+	st := queue.New(testutil.Pool(t))
 	var log bytes.Buffer
-	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, queue.New(pool), slog.New(slog.NewTextHandler(&log, nil)))
+	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, st, slog.New(slog.NewTextHandler(&log, nil)))
 	get := func() (http.Header, map[string]any) {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -275,7 +274,7 @@ func TestLLMConfigReturnsTheProviderFieldsAndCapState(t *testing.T) {
 	if h.Get("Cache-Control") != "no-store" || out["configured"] != false || out["apiKey"] != "" || out["baseUrl"] != "" || out["model"] != "" {
 		t.Fatalf("unconfigured: %v %v", h, out)
 	}
-	if _, _, err := settings.Write(context.Background(), pool, settings.FromAPI, map[string]any{
+	if _, _, err := settings.Write(context.Background(), st.DB, settings.FromAPI, map[string]any{
 		"OPENAI_API_KEY": "sk-test-SECRET", "ANTHROPIC_API_KEY": "sk-test-ANTHROPIC", "provider": "openai", "model": "gpt-test",
 	}, nil); err != nil {
 		t.Fatal(err)
@@ -292,7 +291,7 @@ func TestLLMConfigReturnsTheProviderFieldsAndCapState(t *testing.T) {
 	}
 	// 1M output tokens of gpt-5.4-mini cost $4.50; a second call passes the $5 default cap
 	for range 2 {
-		if err := spend.Record(context.Background(), pool, spend.Call{CallSite: "agent", Model: "gpt-5.4-mini", CompletionTokens: 1_000_000}); err != nil {
+		if err := spend.Record(context.Background(), st.DB, spend.Call{CallSite: "agent", Model: "gpt-5.4-mini", CompletionTokens: 1_000_000}); err != nil {
 			t.Fatal(err)
 		}
 	}

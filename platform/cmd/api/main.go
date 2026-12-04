@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,8 +19,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/api"
@@ -94,10 +93,10 @@ func start(ctx context.Context, log *slog.Logger, addr, dburl, engine string, se
 			os.Exit(1)
 		}
 	}()
-	if path := os.Getenv("MS_SETTINGS"); path != "" {
-		importSettings(ctx, pool, path, log)
-	}
 	st := queue.New(pool)
+	if path := os.Getenv("MS_SETTINGS"); path != "" {
+		importSettings(ctx, st.DB, path, log)
+	}
 	if seed {
 		if err := seedAgents(ctx, st); err != nil {
 			return fmt.Errorf("seed: %w", err)
@@ -105,8 +104,8 @@ func start(ctx context.Context, log *slog.Logger, addr, dburl, engine string, se
 	}
 	cfg := api.Config{WorkerToken: worker, IngestToken: ingest, EngineURL: engine, AllowedOrigins: parseOrigins(env("MS_ALLOWED_ORIGINS", "localhost:3000,127.0.0.1:3000")), BackupDir: os.Getenv("MS_BACKUP_DIR"), OperatorToken: os.Getenv("MS_OPERATOR_TOKEN")}
 	maxTok, _ := strconv.Atoi(os.Getenv("MS_LLM_MAX_TOKENS"))
-	gw := runtime.NewGateway(storeSource(pool), log)
-	gw.Record = api.RecordSpend(pool)
+	gw := runtime.NewGateway(storeSource(st.DB), log)
+	gw.Record = api.RecordSpend(st.DB)
 	cfg.Complete, cfg.ModelConfigured = (&runtime.LLM{GW: gw, MaxTokens: maxTok}).Complete, gw.Configured
 	if engine != "" {
 		cfg.MonitorLastPass = &monitor.LastPass{}
@@ -114,12 +113,12 @@ func start(ctx context.Context, log *slog.Logger, addr, dburl, engine string, se
 	srv := api.New(cfg, st, log)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, close: pool.Close}
 	// after the stack lock, so one dispatcher sends per database
-	d := &alert.Dispatcher{Pool: pool, Adapters: []alert.Adapter{alert.NewPushover(pool)}, Log: log}
+	d := &alert.Dispatcher{Pool: pool, Adapters: []alert.Adapter{alert.NewPushover(st.DB)}, Log: log}
 	p.deliver = func(ctx context.Context) { d.Run(ctx, 2*time.Second) }
 	// after the stack lock, so one keeper fetches per database; it idles unless jobOwner.candles is go
-	p.candles = (&marketdata.Keeper{Store: marketdata.PGStore{Pool: pool}, Client: &http.Client{Timeout: 25 * time.Second}, Log: log}).Run
+	p.candles = (&marketdata.Keeper{Store: marketdata.PGStore{Pool: pool, DB: st.DB}, Client: &http.Client{Timeout: 25 * time.Second}, Log: log}).Run
 	if engine != "" {
-		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), Pool: pool}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
+		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), Pool: pool, DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 		p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
 	}
 	// after the stack lock, so one api writes the journal
@@ -252,8 +251,8 @@ func pullbackLoop(getenv func(string) string, specPath string, log *slog.Logger)
 // importSettings mirrors the settings file into the store, so a console edit of the file reaches Go at the
 // next api start. The mirror resets every schema key to the file and leaves the job owner flags alone. A
 // failed import is logged and the stored values stay.
-func importSettings(ctx context.Context, pool *pgxpool.Pool, path string, log *slog.Logger) {
-	rep, err := settings.Import(ctx, pool, path)
+func importSettings(ctx context.Context, d *sql.DB, path string, log *slog.Logger) {
+	rep, err := settings.Import(ctx, d, path)
 	if err != nil {
 		log.Error("settings import failed; the stored settings stay", "file", path, "err", err)
 		return
@@ -263,8 +262,8 @@ func importSettings(ctx context.Context, pool *pgxpool.Pool, path string, log *s
 
 // storeSource is the control plane's model config source: it reads the settings store and today's model spend
 // on every call, so grill, autogrill and news triage are refused at the daily cap too.
-func storeSource(pool *pgxpool.Pool) runtime.ConfigSource {
-	return func(ctx context.Context) (runtime.ProviderConfig, error) { return api.CapAwareLLM(ctx, pool) }
+func storeSource(d *sql.DB) runtime.ConfigSource {
+	return func(ctx context.Context) (runtime.ProviderConfig, error) { return api.CapAwareLLM(ctx, d) }
 }
 
 func seedAgents(ctx context.Context, st *queue.Store) error {

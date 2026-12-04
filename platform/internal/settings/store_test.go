@@ -2,15 +2,15 @@ package settings_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -25,7 +25,7 @@ func writeFile(t *testing.T, path string, v map[string]any) {
 	}
 }
 
-func load(t *testing.T, pool *pgxpool.Pool) settings.Snapshot {
+func load(t *testing.T, pool *sql.DB) settings.Snapshot {
 	t.Helper()
 	snap, err := settings.Load(context.Background(), pool)
 	if err != nil {
@@ -34,20 +34,27 @@ func load(t *testing.T, pool *pgxpool.Pool) settings.Snapshot {
 	return snap
 }
 
-func revisionKeys(t *testing.T, pool *pgxpool.Pool) [][]string {
+func revisionKeys(t *testing.T, pool *sql.DB) [][]string {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `SELECT keys FROM settings_revisions ORDER BY revision`)
+	rows, err := pool.Query(`SELECT keys FROM settings_revisions ORDER BY revision`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	var out [][]string
 	for rows.Next() {
+		var raw []byte
 		var k []string
-		if err := rows.Scan(&k); err != nil {
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &k); err != nil {
 			t.Fatal(err)
 		}
 		out = append(out, k)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	return out
 }
@@ -62,7 +69,7 @@ func fileSettings() map[string]any {
 }
 
 func TestImportIsIdempotentAndImportsOnlyChanges(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "settings.json")
 	file := fileSettings()
@@ -118,7 +125,7 @@ func TestImportIsIdempotentAndImportsOnlyChanges(t *testing.T) {
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
 func TestImportRefusesAFileThatIsNotAJSONObject(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "settings.json")
 	writeFile(t, path, fileSettings())
@@ -142,7 +149,7 @@ func TestImportRefusesAFileThatIsNotAJSONObject(t *testing.T) {
 }
 
 func TestImportReportsAWideFileMode(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	path := filepath.Join(t.TempDir(), "settings.json")
 	writeFile(t, path, map[string]any{"port": 1})
 	if err := os.Chmod(path, 0o644); err != nil {
@@ -155,7 +162,7 @@ func TestImportReportsAWideFileMode(t *testing.T) {
 }
 
 func TestRefusedWriteChangesNothing(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"port": float64(8787)}, nil); err != nil {
 		t.Fatal(err)
@@ -177,8 +184,23 @@ func TestRefusedWriteChangesNothing(t *testing.T) {
 	}
 }
 
+// The SQLite value column has no JSON check, so Load is the only guard against a non-JSON value.
+func TestLoadNamesTheKeyOfANonJSONValue(t *testing.T) {
+	pool := testutil.DB(t)
+	ctx := context.Background()
+	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"port": float64(8787)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(ctx, `UPDATE settings SET value = 'not json' WHERE key = 'port'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.Load(ctx, pool); err == nil || !strings.Contains(err.Error(), "settings key port") {
+		t.Fatalf("got %v, want an error naming the key port", err)
+	}
+}
+
 func TestMaskedSecretKeepsStoredValue(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"OPENAI_API_KEY": "sk-fake"}, nil); err != nil {
 		t.Fatal(err)
@@ -190,7 +212,7 @@ func TestMaskedSecretKeepsStoredValue(t *testing.T) {
 }
 
 func TestBotWithoutWatcherPairIsRefusedInTheTransaction(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5"}, nil); err != nil {
 		t.Fatal(err)
@@ -215,7 +237,7 @@ func TestBotWithoutWatcherPairIsRefusedInTheTransaction(t *testing.T) {
 }
 
 func TestInstrumentChangeUnderAFallbackWatchedBotIsRefused(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	// No watchers: the engine watches instrument|granularity, so the bot's pair is XAU/USD|H1.
 	seed := map[string]any{
@@ -237,7 +259,7 @@ func TestInstrumentChangeUnderAFallbackWatchedBotIsRefused(t *testing.T) {
 }
 
 func TestImportKeepsTheStoredValueOfARefusedKey(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "settings.json")
 	writeFile(t, path, map[string]any{"port": 8787})
@@ -255,7 +277,7 @@ func TestImportKeepsTheStoredValueOfARefusedKey(t *testing.T) {
 }
 
 func TestImportKeepsJobOwnerFlags(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	if _, _, err := settings.Write(ctx, pool, settings.FromOperator, map[string]any{"jobOwner.news": "go"}, nil); err != nil {
 		t.Fatal(err)
@@ -272,7 +294,7 @@ func TestImportKeepsJobOwnerFlags(t *testing.T) {
 }
 
 func TestSameBaseConcurrentWritesGiveOneSuccess(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.DB(t)
 	ctx := context.Background()
 	snap, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"port": float64(8787)}, nil)
 	if err != nil {
@@ -300,5 +322,72 @@ func TestSameBaseConcurrentWritesGiveOneSuccess(t *testing.T) {
 	}
 	if ok != 1 || stale != 1 || load(t, pool).Revision != base+1 {
 		t.Fatalf("ok=%d stale=%d", ok, stale)
+	}
+}
+
+// Load reads the revision and the values in one statement, so a load during a write never pairs an old
+// revision with new values.
+func TestLoadNeverPairsAnOldRevisionWithNewValues(t *testing.T) {
+	pool := testutil.DB(t)
+	ctx := context.Background()
+	done := make(chan struct{})
+	errs := make(chan error, 1)
+	go func() {
+		defer close(done)
+		for n := 1; n <= 50; n++ {
+			snap, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"port": float64(1000 + n)}, nil)
+			if err == nil && snap.Revision != int64(n) {
+				err = errors.New("a write did not add exactly one revision")
+			}
+			if err != nil {
+				errs <- err
+				return
+			}
+		}
+	}()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var loads int
+	var bad []string
+	mid := map[int64]bool{} // revisions seen while the writer still ran, so the test proves loads overlapped writes
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				snap, err := settings.Load(ctx, pool)
+				mu.Lock()
+				loads++
+				port, _ := snap.Values["port"].(float64)
+				if err != nil {
+					bad = append(bad, err.Error())
+				} else if snap.Revision > 0 && port != float64(1000+snap.Revision) {
+					bad = append(bad, string(mustJSON(snap)))
+				} else if snap.Revision > 0 && snap.Revision < 50 {
+					mid[snap.Revision] = true
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	select {
+	case err := <-errs:
+		t.Fatal(err)
+	default:
+	}
+	if len(bad) > 0 {
+		t.Fatalf("%d of %d loads were inconsistent, first: %s", len(bad), loads, bad[0])
+	}
+	if len(mid) < 2 {
+		t.Fatalf("only %d of %d loads overlapped the writes", len(mid), loads)
+	}
+	if snap := load(t, pool); snap.Revision != 50 || snap.Values["port"] != float64(1050) {
+		t.Fatalf("final state: %+v", snap)
 	}
 }

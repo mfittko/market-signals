@@ -2,10 +2,9 @@ package settings
 
 import (
 	"context"
+	"database/sql"
 	"slices"
 	"strings"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // OpenAIBaseURL is the fixed base URL of the official openai flavor.
@@ -50,8 +49,8 @@ func OpenAIProvider(vals map[string]any) (baseURL, apiKey, model string, ok bool
 }
 
 // LLM reads the stored settings and resolves the OpenAI-shaped provider from them. It reads on every call.
-func LLM(ctx context.Context, pool *pgxpool.Pool) (baseURL, apiKey, model string, ok bool, err error) {
-	snap, err := Load(ctx, pool)
+func LLM(ctx context.Context, d *sql.DB) (baseURL, apiKey, model string, ok bool, err error) {
+	snap, err := Load(ctx, d)
 	if err != nil {
 		return "", "", "", false, err
 	}
