@@ -313,7 +313,8 @@ every minute, 5 s after the whole minute, so a completed bar is stored within it
 while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes no request.
 
 - Combos are the `watchers` pairs, the `bot.bots` keys and every stored pair. A combo whose granularity is not
-  `M<n>` or `H<n>` (D included) is skipped.
+  `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers` and `bot.bots` from the Postgres settings
+  store, so a console change reaches it at the next api start.
 - A combo with no stored bar seeds 500 bars. A combo whose newest bar opened more than 2 bars ago fetches the
   missing bars plus 2, at most 2500, then repairs up to 3 gaps wider than 3 bars in the fetched window. A seed or
   tail fetch with no complete bar backs the combo off for 30 min; a probe or a gap repair sets no backoff.
