@@ -3,6 +3,7 @@ package marketdata
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -27,6 +28,7 @@ type fakeStore struct {
 	bars    map[string][]time.Time
 	batches map[string][][]string
 	stored  chan struct{} // receives after each Upsert when set
+	err     error         // the next Settings call returns it once
 }
 
 // newStore returns a store whose settings are vals with Go owning candles.
@@ -43,7 +45,11 @@ func stamps(ts []time.Time) []string {
 	return out
 }
 
-func (s *fakeStore) Settings(context.Context) (map[string]any, error) { return s.vals, nil }
+func (s *fakeStore) Settings(context.Context) (map[string]any, error) {
+	err := s.err
+	s.err = nil
+	return s.vals, err
+}
 
 func (s *fakeStore) Pairs(context.Context) ([]string, error) {
 	var out []string
@@ -351,6 +357,44 @@ func TestKeeperProbeThatClearsTheMarkRepairsTheHole(t *testing.T) {
 	}
 }
 
+func TestKeeperProbeThatStoresNewerOldBarsClearsTheMarkAndRepairsTheHole(t *testing.T) {
+	at := func(m int) time.Time {
+		return time.Date(2026, 10, 4, 20, 0, 0, 0, time.UTC).Add(time.Duration(m) * time.Minute)
+	}
+	span := func(from, to int) []time.Time {
+		var out []time.Time
+		for m := from; m <= to; m++ {
+			out = append(out, at(m))
+		}
+		return out
+	}
+	st := newStore(map[string]any{"watchers": "WTICO_USD|M1"})
+	st.bars["WTICO_USD|M1"] = []time.Time{at(49), at(50)}
+	clock := at(76).Add(5 * time.Second)
+	k, p, _ := newKeeper(t, st, &clock, func(q url.Values) (int, string) {
+		if q.Has("from") {
+			return http.StatusOK, payload(span(51, 65), time.Time{})
+		}
+		// a thin feed: complete bars newer than the stored 20:50, none opened within two bars of 21:16:05
+		return http.StatusOK, payload(span(65, 69), time.Time{})
+	})
+	k.backoff, k.idle = map[string]time.Time{}, map[string]bool{"WTICO_USD|M1": true}
+	tick(t, k)
+	var got []string
+	for _, q := range p.queries() {
+		got = append(got, q.Get("count")+" "+q.Get("from"))
+	}
+	if want := []string{"5 ", "17 " + at(50).Format("2006-01-02T15:04:05.000Z")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("requests %q, want %q: the probe, then the repair from the pre-probe newest bar", got, want)
+	}
+	if k.idle["WTICO_USD|M1"] {
+		t.Error("newer complete bars did not clear the mark")
+	}
+	if got := st.bars["WTICO_USD|M1"]; !reflect.DeepEqual(stamps(got), stamps(span(49, 69))) {
+		t.Errorf("stored %v, want 20:49..21:09 with no hole", stamps(got))
+	}
+}
+
 func TestKeeperProbeWithADaysOldFormingBarStoresAndRepairsNothing(t *testing.T) {
 	st := newStore(map[string]any{"watchers": "WTICO_USD"})
 	st.bars["WTICO_USD|M5"] = []time.Time{bar(-1100), bar(-1000)} // a stored gap
@@ -475,6 +519,35 @@ func TestKeeperCombosComeFromSettingsAndTheStore(t *testing.T) {
 	}
 	if want := []string{"BCO_USD|M5", "NAS100_USD|M15", "SPX500_USD|M1", "WTICO_USD|M5", "XAU_USD|H1"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("combos %q, want %q", got, want)
+	}
+}
+
+func TestKeeperTickReturnsASettingsErrorAndRunKeepsTicking(t *testing.T) {
+	st := newStore(map[string]any{"watchers": "WTICO_USD"})
+	st.stored = make(chan struct{}, 1)
+	readErr := errors.New("settings read failed")
+	st.err = readErr
+	clock := now.Add(5*time.Second - time.Millisecond) // every tick is 1 ms away
+	k, p, log := newKeeper(t, st, &clock, func(url.Values) (int, string) { return http.StatusOK, payload([]time.Time{bar(-1)}, now) })
+	if err := k.Tick(context.Background()); !errors.Is(err, readErr) || len(p.queries()) != 0 {
+		t.Fatalf("Tick returned %v with %d requests, want the settings error and no request", err, len(p.queries()))
+	}
+	st.err = readErr
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { k.Run(ctx); close(done) }()
+	select {
+	case <-st.stored:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run made no request on the tick after the failed one")
+	}
+	cancel()
+	<-done
+	if n := len(p.queries()); n != 1 {
+		t.Errorf("%d requests, want 1", n)
+	}
+	if !strings.Contains(log.String(), "candle keeper tick failed") {
+		t.Errorf("the failed tick was not logged: %s", log)
 	}
 }
 

@@ -24,7 +24,7 @@ const (
 	freshBars   = 2                // a newest bar opened within 2 bars is fresh
 	gapBars     = 3                // a step wider than 3 bars is a gap
 	maxRepairs  = 3                // per combo per tick; the rest stay unrepaired, as in Node
-	zeroBackoff = 30 * time.Minute // after a fetch with no complete row
+	zeroBackoff = 30 * time.Minute // after a seed or tail fetch with no complete row; a probe or repair sets none
 	pause       = 250 * time.Millisecond
 )
 
@@ -174,9 +174,10 @@ func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration,
 
 // probe asks an idle combo for its last bars only on the ticks at minute 1, 16, 31 and 46, as markets reopen on a
 // quarter hour. It stores the complete bars, so a bar completed at the reopen is stored by minute 1 after its
-// close; it sets no backoff. A bar opened within two bars of now clears the mark; the probe then repairs the gaps
-// from the stored newest bar on, and the next ticks fetch the tail as usual. A probe that keeps the mark runs no
-// gap scan.
+// close; it sets no backoff. A complete bar newer than the stored newest bar, or a bar opened within two bars of
+// now, clears the mark, as in keep; the probe then repairs the gaps from the pre-probe newest bar on, so the hole
+// before the stored probe bars is scanned, and the next ticks fetch the tail as usual. A probe that keeps the mark
+// runs no gap scan.
 func (k *Keeper) probe(ctx context.Context, inst, gran string, bar time.Duration, now time.Time) error {
 	if now.UTC().Minute()%15 != 1 {
 		return nil
@@ -194,7 +195,7 @@ func (k *Keeper) probe(ctx context.Context, inst, gran string, bar time.Duration
 			return err
 		}
 	}
-	if !live(rows, now, 2*bar) {
+	if !slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete && c.Time.After(newest) }) && !live(rows, now, 2*bar) {
 		return nil
 	}
 	delete(k.idle, inst+"|"+gran)

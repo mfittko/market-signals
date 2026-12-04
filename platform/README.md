@@ -315,13 +315,14 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
 - Combos are the `watchers` pairs, the `bot.bots` keys and every stored pair. A combo whose granularity is not
   `M<n>` or `H<n>` (D included) is skipped.
 - A combo with no stored bar seeds 500 bars. A combo whose newest bar opened more than 2 bars ago fetches the
-  missing bars plus 2, at most 2500, then repairs up to 3 gaps wider than 3 bars in the fetched window. A fetch
-  with no complete bar backs the combo off for 30 min. Requests are 250 ms apart. An error is logged per combo
-  and the next tick retries.
+  missing bars plus 2, at most 2500, then repairs up to 3 gaps wider than 3 bars in the fetched window. A seed or
+  tail fetch with no complete bar backs the combo off for 30 min; a probe or a gap repair sets no backoff.
+  Requests are 250 ms apart. An error is logged per combo and the next tick retries.
 - A tail fetch with complete bars but none newer than the stored newest bar, and no bar opened within two bar
   lengths of now, marks the combo idle (closed market or stalled provider). An idle combo requests its last 5 bars
-  only on the ticks at minute 1, 16, 31 and 46, and stores the complete bars it gets. A bar opened within two bar
-  lengths of now clears the mark, and that probe then repairs up to 3 gaps from the stored newest bar on.
+  only on the ticks at minute 1, 16, 31 and 46, and stores the complete bars it gets. A complete bar newer than
+  the stored newest bar, or a bar opened within two bar lengths of now, clears the mark, and that probe then
+  repairs up to 3 gaps from the newest bar stored before the probe on.
 - The backoff and the idle marks live in memory, so a restart clears them. A restart then re-reads the newest
   stored bar per combo.
 - Both stacks fetch while the flag is `go`: Node does not read the flag. Turn Node's `keepFresh` setting off when
