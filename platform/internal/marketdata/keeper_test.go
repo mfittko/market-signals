@@ -291,14 +291,96 @@ func TestKeeperM1ProbeStoresTheBarThatClearsTheMark(t *testing.T) {
 	before := len(p.queries())
 	tick(t, k)
 	qs := p.queries()[before:]
-	if len(qs) != 1 || qs[0].Get("count") != "5" {
-		t.Fatalf("21:16:05 requests %v, want one probe with count 5", qs)
+	if len(qs) != 2 || qs[0].Get("count") != "5" || qs[1].Get("from") != fri.Format("2006-01-02T15:04:05.000Z") {
+		t.Fatalf("21:16:05 requests %v, want a probe with count 5, then the repair from the Friday bar", qs)
 	}
 	if k.idle["WTICO_USD|M1"] {
 		t.Error("the 21:15 bar did not clear the mark")
 	}
 	if !slices.ContainsFunc(st.bars["WTICO_USD|M1"], reopen.Equal) {
 		t.Errorf("the probe did not store the complete 21:15 bar: %v", st.bars)
+	}
+}
+
+func TestKeeperKeepsAnOpenM1ComboWhoseNewBarIsStillForming(t *testing.T) {
+	st := newStore(map[string]any{"watchers": "WTICO_USD|M1"})
+	st.bars["WTICO_USD|M1"] = []time.Time{now.Add(5 * time.Minute)}
+	clock := now.Add(10*time.Minute + 5*time.Second)
+	// the 12:09 bar has had no tick since it opened 65 s ago, so it is still forming and no bar is newer than 12:05
+	k, p, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) {
+		return http.StatusOK, payload([]time.Time{now.Add(5 * time.Minute)}, now.Add(9*time.Minute))
+	})
+	tick(t, k)
+	if k.idle["WTICO_USD|M1"] {
+		t.Fatal("an open market with a forming bar 65 s old was marked idle")
+	}
+	clock = clock.Add(time.Minute)
+	tick(t, k)
+	if n := len(p.queries()); n != 2 {
+		t.Errorf("%d requests after two ticks, want 2", n)
+	}
+}
+
+func TestKeeperProbeThatClearsTheMarkRepairsTheHole(t *testing.T) {
+	fri := time.Date(2026, 10, 2, 20, 59, 0, 0, time.UTC)
+	at := func(m int) time.Time { return time.Date(2026, 10, 4, 22, m, 0, 0, time.UTC) }
+	st := newStore(map[string]any{"watchers": "WTICO_USD|M1"})
+	st.bars["WTICO_USD|M1"] = []time.Time{fri.Add(-time.Minute), fri}
+	clock := time.Date(2026, 10, 4, 22, 16, 5, 0, time.UTC)
+	k, p, _ := newKeeper(t, st, &clock, func(q url.Values) (int, string) {
+		if q.Has("from") {
+			return http.StatusOK, payload([]time.Time{fri, at(10), at(11), at(12)}, time.Time{})
+		}
+		return http.StatusOK, payload([]time.Time{at(12), at(13), at(14), at(15)}, at(16))
+	})
+	k.backoff, k.idle = map[string]time.Time{}, map[string]bool{"WTICO_USD|M1": true}
+	tick(t, k)
+	var got []string
+	for _, q := range p.queries() {
+		got = append(got, q.Get("count")+" "+q.Get("from"))
+	}
+	if want := []string{"5 ", "2500 " + fri.Format("2006-01-02T15:04:05.000Z")}; !reflect.DeepEqual(got, want) {
+		t.Errorf("requests %q, want %q", got, want)
+	}
+	if k.idle["WTICO_USD|M1"] {
+		t.Error("the probe did not clear the mark")
+	}
+	want := []time.Time{fri.Add(-time.Minute), fri, at(10), at(11), at(12), at(13), at(14), at(15)}
+	if got := st.bars["WTICO_USD|M1"]; !reflect.DeepEqual(stamps(got), stamps(want)) {
+		t.Errorf("stored %v, want %v", stamps(got), stamps(want))
+	}
+}
+
+func TestKeeperProbeWithADaysOldFormingBarStoresAndRepairsNothing(t *testing.T) {
+	st := newStore(map[string]any{"watchers": "WTICO_USD"})
+	st.bars["WTICO_USD|M5"] = []time.Time{bar(-1100), bar(-1000)} // a stored gap
+	clock := now.Add(time.Minute + 5*time.Second)
+	k, p, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) { return http.StatusOK, payload(nil, bar(-999)) })
+	k.backoff, k.idle = map[string]time.Time{}, map[string]bool{"WTICO_USD|M5": true}
+	tick(t, k)
+	clock = clock.Add(15 * time.Minute)
+	tick(t, k)
+	var got []string
+	for _, q := range p.queries() {
+		got = append(got, q.Get("count")+" "+q.Get("from"))
+	}
+	if want := []string{"5 ", "5 "}; !reflect.DeepEqual(got, want) {
+		t.Errorf("requests %q, want %q: no repair, and no backoff stops the next probe", got, want)
+	}
+	if len(st.batches) != 0 || !k.idle["WTICO_USD|M5"] {
+		t.Errorf("stored %v, idle %v: want nothing stored and the mark kept", st.batches, k.idle)
+	}
+}
+
+func TestKeeperReadsTheClockOncePerTick(t *testing.T) {
+	st := newStore(map[string]any{"watchers": "FIRST,SECOND"})
+	clock := now.Add(time.Minute + 5*time.Second)
+	k, p, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) { return http.StatusOK, payload(nil, bar(-999)) })
+	k.Now = func() time.Time { clock = clock.Add(time.Minute); return clock.Add(-time.Minute) }
+	k.backoff, k.idle = map[string]time.Time{}, map[string]bool{"FIRST|M5": true, "SECOND|M5": true}
+	tick(t, k)
+	if n := len(p.queries()); n != 2 {
+		t.Errorf("%d requests, want a probe for both combos at minute 1", n)
 	}
 }
 
@@ -315,7 +397,8 @@ func TestNextTickIs5SecondsAfterAWholeMinute(t *testing.T) {
 
 func TestKeeperRepairsGapsInTheFetchedWindow(t *testing.T) {
 	st := newStore(map[string]any{"watchers": "WTICO_USD,SEED"})
-	st.bars["WTICO_USD|M5"] = []time.Time{bar(-31), bar(-30)}
+	// the -40..-31 gap lies before the scan start, the pre-fetch newest minus one bar, so it is not repaired
+	st.bars["WTICO_USD|M5"] = []time.Time{bar(-40), bar(-31), bar(-30)}
 	clock := now
 	// the tail opens five 5-bar gaps after the stored newest bar: -30..-25, -25..-20, -20..-15, -15..-10, -10..-5
 	tail := []time.Time{bar(-25), bar(-20), bar(-15), bar(-10), bar(-5)}
@@ -404,7 +487,11 @@ func TestRunStopsDuringTheInterRequestPause(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { k.Run(ctx); close(done) }()
-	<-st.stored
+	select {
+	case <-st.stored:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first combo was not stored")
+	}
 	cancel()
 	select {
 	case <-done:

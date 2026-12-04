@@ -39,7 +39,8 @@ type Store interface {
 
 // Keeper keeps the stored candles of every watched, bot and stored combo fresh with the Node keep-fresh rules,
 // while jobOwner.candles is go. It runs in the api process, which holds the stack lock, so one keeper fetches
-// per database. Its backoff and idle marks live in memory, so a restart clears them.
+// per database. Its backoff and idle marks live in memory, so a restart clears them. Log must be non-nil, and Tick
+// is not safe for concurrent use; Run calls it from one goroutine.
 type Keeper struct {
 	Store   Store
 	Client  *http.Client
@@ -95,6 +96,7 @@ func (k *Keeper) Tick(ctx context.Context) error {
 		k.backoff, k.idle = map[string]time.Time{}, map[string]bool{}
 	}
 	k.requested = false
+	now := k.now()
 	for _, combo := range combos(vals, stored) {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -104,8 +106,8 @@ func (k *Keeper) Tick(ctx context.Context) error {
 		if err != nil || inst == "" {
 			continue
 		}
-		if err := k.keep(ctx, inst, gran, bar); err != nil && ctx.Err() == nil {
-			k.Log.Error("candle fetch failed", "combo", combo, "err", err)
+		if err := k.keep(ctx, inst, gran, bar, now); err != nil && ctx.Err() == nil {
+			k.Log.Error("candle keep failed", "combo", combo, "err", err)
 		}
 	}
 	return nil
@@ -131,10 +133,10 @@ func combos(vals map[string]any, stored []string) []string {
 }
 
 // keep seeds a combo with no stored bar, or fetches the tail of a stale one and repairs the gaps in it. A tail
-// with complete bars but none newer than the stored newest and no live bar marks the combo idle: its market is
-// closed or the provider stalled.
-func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration) error {
-	key, now := inst+"|"+gran, k.now()
+// with complete bars but none newer than the stored newest and no bar opened within two bars of now marks the combo
+// idle: its market is closed or the provider stalled.
+func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration, now time.Time) error {
+	key := inst + "|" + gran
 	if now.Before(k.backoff[key]) {
 		return nil
 	}
@@ -160,11 +162,10 @@ func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration)
 		k.backoff[key] = now.Add(zeroBackoff)
 		return nil
 	}
-	delete(k.backoff, key)
 	if _, err := k.Store.Upsert(ctx, inst, gran, rows); err != nil || !ok {
 		return err // a seed has no earlier window to scan
 	}
-	if !slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete && c.Time.After(newest) }) && !live(rows, now, bar) {
+	if !slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete && c.Time.After(newest) }) && !live(rows, now, 2*bar) {
 		k.idle[key] = true
 		return nil
 	}
@@ -173,8 +174,9 @@ func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration)
 
 // probe asks an idle combo for its last bars only on the ticks at minute 1, 16, 31 and 46, as markets reopen on a
 // quarter hour. It stores the complete bars, so a bar completed at the reopen is stored by minute 1 after its
-// close; it runs no gap scan and sets no backoff. A live bar, or a complete bar that closed within one bar of now,
-// clears the mark, and the next ticks fetch the tail as usual.
+// close; it sets no backoff. A bar opened within two bars of now clears the mark; the probe then repairs the gaps
+// from the stored newest bar on, and the next ticks fetch the tail as usual. A probe that keeps the mark runs no
+// gap scan.
 func (k *Keeper) probe(ctx context.Context, inst, gran string, bar time.Duration, now time.Time) error {
 	if now.UTC().Minute()%15 != 1 {
 		return nil
@@ -183,19 +185,28 @@ func (k *Keeper) probe(ctx context.Context, inst, gran string, bar time.Duration
 	if err != nil {
 		return err
 	}
-	if _, err := k.Store.Upsert(ctx, inst, gran, rows); err != nil {
+	newest, ok, err := k.Store.Newest(ctx, inst, gran)
+	if err != nil {
 		return err
 	}
-	// at 21:16:05 an M1 response may hold the 21:15 bar alone, 65 s old
-	if live(rows, now, bar) || slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete && now.Sub(c.Time) <= 2*bar }) {
-		delete(k.idle, inst+"|"+gran)
+	if slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete }) {
+		if _, err := k.Store.Upsert(ctx, inst, gran, rows); err != nil {
+			return err
+		}
 	}
-	return nil
+	if !live(rows, now, 2*bar) {
+		return nil
+	}
+	delete(k.idle, inst+"|"+gran)
+	if !ok {
+		return nil
+	}
+	return k.repairGaps(ctx, inst, gran, bar, newest.Add(-bar))
 }
 
-// live reports whether a bar, complete or forming, opened within one bar of now.
-func live(rows []Candle, now time.Time, bar time.Duration) bool {
-	return slices.ContainsFunc(rows, func(c Candle) bool { return now.Sub(c.Time) <= bar })
+// live reports whether a bar, complete or forming, opened within window of now.
+func live(rows []Candle, now time.Time, window time.Duration) bool {
+	return slices.ContainsFunc(rows, func(c Candle) bool { return now.Sub(c.Time) <= window })
 }
 
 // repairGaps refetches up to maxRepairs gaps among the stored bars from from on. A failed repair is logged.
