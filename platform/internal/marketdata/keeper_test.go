@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -607,6 +608,7 @@ func TestRecentReturnsTheNewestBarsOldestFirst(t *testing.T) {
 	for m := 0; m < 25; m += 5 {
 		cs = append(cs, Candle{Time: at(m), Close: float64(m), Complete: true})
 	}
+	cs[3].Volume = math.NaN() // Upsert stores a NaN volume as NULL
 	upsert(t, pool, cs)
 	got, err := Recent(context.Background(), pool, testInstrument, testGranularity, 3)
 	if err != nil {
@@ -614,6 +616,9 @@ func TestRecentReturnsTheNewestBarsOldestFirst(t *testing.T) {
 	}
 	if len(got) != 3 || !got[0].Time.Equal(at(10)) || !got[2].Time.Equal(at(20)) || got[1].Close != 15 || !got[0].Complete {
 		t.Fatalf("recent %+v, want 10:10, 10:15 and 10:20", got)
+	}
+	if got[1].Volume != 0 {
+		t.Fatalf("a NULL volume reads back as 0, got %v", got[1].Volume)
 	}
 }
 

@@ -174,12 +174,19 @@ func TestFeedFallsBackToTheEngine(t *testing.T) {
 		name  string
 		owner string
 		age   time.Duration
+		empty bool
 	}{
-		{"stale store", "go", 4 * time.Minute},
-		{"flag unset", "", time.Minute},
+		{"stale store", "go", 4 * time.Minute, false},
+		{"flag unset", "", time.Minute, false},
+		{"empty store", "go", time.Minute, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, seen, _ := storeFeed(t, tc.owner, tc.age)
+			if tc.empty {
+				if _, err := f.Pool.Exec(context.Background(), `DELETE FROM candles WHERE instrument = $1`, storeInstrument); err != nil {
+					t.Fatal(err)
+				}
+			}
 			m, err := f.Market(context.Background(), storeInstrument, "M5")
 			if err != nil {
 				t.Fatal(err)

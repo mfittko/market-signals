@@ -22,8 +22,8 @@ type EngineFeed struct {
 	Pool *pgxpool.Pool // nil reads every bar from the engine
 }
 
-// storeFresh bounds the newest stored M1 bar's age: the keeper refetches a bar 2 bars old at 5 s past each minute,
-// so a keeper that can fetch keeps it within about 2 min 5 s plus its sweep.
+// storeFresh bounds the newest stored M1 bar's age: at 5 s past each minute the keeper fetches the tail once the
+// newest stored bar opened more than 2 bars ago, so a keeper that can fetch keeps it within about 2 min 5 s plus its sweep.
 const storeFresh = 3 * time.Minute
 
 type chartResp struct {
