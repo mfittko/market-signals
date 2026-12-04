@@ -89,7 +89,7 @@ func TestCancelOfARunningAttemptIsAcknowledgedByTheWorker(t *testing.T) {
 	}
 	must(t, s.AckCancel(ctx, c.Attempt.ID, c.Attempt.Fence))
 	must(t, s.AckCancel(ctx, c.Attempt.ID, c.Attempt.Fence)) // a duplicate ack changes nothing
-	if status, _ := runStatus(t, runID); status != "cancelled" {
+	if status, _ := runStatus(t, s, runID); status != "cancelled" {
 		t.Fatalf("run must end cancelled, got %s", status)
 	}
 	if err := s.AckCancel(ctx, c.Attempt.ID, c.Attempt.Fence+99); err == nil {

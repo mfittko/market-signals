@@ -3,12 +3,14 @@
 package queue
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // MaxSnapshotBytes caps a frozen snapshot when it is created, so reading it back
@@ -33,9 +35,17 @@ var (
 	ErrTerminal = errors.New("run already finished")
 )
 
-type Store struct{ Pool *pgxpool.Pool }
+// Store holds the pgx pool for the reads that still use it and DB for the portable writes.
+type Store struct {
+	Pool *pgxpool.Pool
+	DB   *sql.DB
+}
 
-func New(pool *pgxpool.Pool) *Store { return &Store{Pool: pool} }
+// New wraps a Postgres pool; DB shares the pool's connections.
+func New(pool *pgxpool.Pool) *Store { return &Store{Pool: pool, DB: stdlib.OpenDBFromPool(pool)} }
+
+// NewDB builds a Store on DB only, for the portable code paths on SQLite.
+func NewDB(d *sql.DB) *Store { return &Store{DB: d} }
 
 // Budgets bounds one agent. Zero values fall back to Defaults.
 type Budgets struct {

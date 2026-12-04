@@ -1,0 +1,1 @@
+- Platform: the run queue lifecycle (claim, heartbeat, events, tool checks, waits, complete, fail, cancel and reap) writes through one portable SQL path that runs on SQLite and Postgres, with serial writes, one Go clock per write and JSON lists for agent tools and worker runtimes; production stays on Postgres and the lifecycle tests run on SQLite (#469)
