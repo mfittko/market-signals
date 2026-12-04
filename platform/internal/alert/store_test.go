@@ -102,3 +102,37 @@ func claimWithNoAdapter(t *testing.T, pool *sql.DB) {
 		t.Fatalf("row %+v", r)
 	}
 }
+
+// Neither insert order nor alert_id order matches the due order, so the test fails if ORDER BY is dropped.
+func TestClaimTakesTheOldestDueRowFirst(t *testing.T) { onBoth(t, claimTakesTheOldestDueRowFirst) }
+
+func claimTakesTheOldestDueRowFirst(t *testing.T, pool *sql.DB) {
+	ctx := context.Background()
+	clk := newClock()
+	now := clk.now()
+	var want []string
+	for _, c := range []struct {
+		kind string
+		due  time.Duration
+	}{{"kind-m", -10 * time.Second}, {"kind-a", -10 * time.Second}, {"kind-z", -60 * time.Second}} {
+		ev := testEvent(now)
+		ev.Kind = c.kind
+		enqueue(t, pool, ev)
+		if _, err := pool.ExecContext(ctx, `UPDATE alert_deliveries SET next_attempt_at = $1 WHERE alert_id = $2`,
+			db.TS(now.Add(c.due)), ev.ID()); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, ev.ID())
+	}
+	// the oldest row first, then the tie on next_attempt_at broken by alert_id
+	want = []string{want[2], want[1], want[0]}
+	for i, id := range want {
+		c, err := claim(ctx, pool, now, []string{PushoverName})
+		if err != nil || c == nil || c.alertID != id {
+			t.Fatalf("claim %d: %+v %v, want %s", i, c, err, id)
+		}
+	}
+	if c, err := claim(ctx, pool, now, []string{PushoverName}); c != nil || err != nil {
+		t.Fatal("a leased row was claimed again:", c, err)
+	}
+}
