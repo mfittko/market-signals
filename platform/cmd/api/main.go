@@ -119,7 +119,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dburl, engine string, se
 	// after the stack lock, so one keeper fetches per database; it idles unless jobOwner.candles is go
 	p.candles = (&marketdata.Keeper{Store: marketdata.PGStore{Pool: pool}, Client: &http.Client{Timeout: 25 * time.Second}, Log: log}).Run
 	if engine != "" {
-		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine)}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
+		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), Pool: pool}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 		p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
 	}
 	// after the stack lock, so one api writes the journal

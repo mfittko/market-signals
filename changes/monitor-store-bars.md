@@ -1,0 +1,1 @@
+- Platform: while the `jobOwner.candles` flag is `go`, the position monitor reads its M1 bars from the Go candle store when the newest stored bar is under 3 minutes old and falls back to the engine otherwise; the candle keeper also keeps the M1 and own timeframe bars of every open shadow position fresh (#463)

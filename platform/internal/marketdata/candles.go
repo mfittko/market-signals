@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mfittko/market-signals/platform/internal/legacy"
@@ -136,4 +137,20 @@ func Upsert(ctx context.Context, pool *pgxpool.Pool, instrument, granularity str
 		return 0, fmt.Errorf("upsert candles: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
+}
+
+// Recent returns the newest n stored bars of a combo, oldest first, in UTC. Stored bars are complete, and a NULL
+// volume reads as 0, as the engine's JSON null does.
+func Recent(ctx context.Context, pool *pgxpool.Pool, instrument, granularity string, n int) ([]Candle, error) {
+	rows, err := pool.Query(ctx, `SELECT time, open, high, low, close, COALESCE(volume, 0) FROM (SELECT * FROM candles
+		WHERE instrument = $1 AND granularity = $2 ORDER BY time DESC LIMIT $3) newest ORDER BY time`, instrument, granularity, n)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Candle, error) {
+		c := Candle{Complete: true}
+		err := r.Scan(&c.Time, &c.Open, &c.High, &c.Low, &c.Close, &c.Volume)
+		c.Time = c.Time.UTC()
+		return c, err
+	})
 }

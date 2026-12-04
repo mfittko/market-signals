@@ -31,14 +31,14 @@ const (
 // Store is what the keeper reads and writes. PGStore is the Postgres one.
 type Store interface {
 	Settings(ctx context.Context) (map[string]any, error)
-	Pairs(ctx context.Context) ([]string, error) // stored "instrument|granularity" pairs
+	Pairs(ctx context.Context) ([]string, error) // stored and open-position "instrument|granularity" pairs
 	Newest(ctx context.Context, instrument, granularity string) (time.Time, bool, error)
 	Times(ctx context.Context, instrument, granularity string, from time.Time) ([]time.Time, error)
 	Upsert(ctx context.Context, instrument, granularity string, candles []Candle) (int, error)
 }
 
-// Keeper keeps the stored candles of every watched, bot and stored combo fresh with the Node keep-fresh rules,
-// while jobOwner.candles is go. It runs in the api process, which holds the stack lock, so one keeper fetches
+// Keeper keeps the stored candles of every watched, bot, stored and open-position combo fresh with the Node
+// keep-fresh rules, while jobOwner.candles is go. It runs in the api process, which holds the stack lock, so one keeper fetches
 // per database. Its backoff and idle marks live in memory, so a restart clears them. Log must be non-nil, and Tick
 // is not safe for concurrent use; Run calls it from one goroutine.
 type Keeper struct {
@@ -113,7 +113,7 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	return nil
 }
 
-// combos is the sorted set of watcher pairs, bot.bots keys and stored pairs.
+// combos is the sorted set of watcher pairs, bot.bots keys and the store's pairs.
 func combos(vals map[string]any, stored []string) []string {
 	set := map[string]bool{}
 	if w, ok := vals["watchers"].(string); ok {
@@ -288,8 +288,12 @@ func (s PGStore) Settings(ctx context.Context) (map[string]any, error) {
 	return snap.Values, err
 }
 
+// Pairs adds the M1 and own pairs of every open shadow position to the stored pairs, so the monitor's store reads
+// stay fresh.
 func (s PGStore) Pairs(ctx context.Context) ([]string, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT instrument || '|' || granularity FROM candles`)
+	rows, err := s.Pool.Query(ctx, `SELECT instrument || '|' || granularity FROM candles
+		UNION SELECT instrument || '|M1' FROM shadow_positions WHERE status = 'open'
+		UNION SELECT instrument || '|' || granularity FROM shadow_positions WHERE status = 'open'`)
 	if err != nil {
 		return nil, err
 	}
