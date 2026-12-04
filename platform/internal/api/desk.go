@@ -77,18 +77,11 @@ func addGranularity(d *deskRow, gran *string, last *time.Time) {
 	}
 }
 
-// desk lists every instrument with its data, track record and agents.
-func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
-	ag, err := s.agentsByInstrument(r)
-	if err != nil {
-		s.fail500(w, err)
-		return
-	}
-	// The candle table is large. A skip scan visits each (instrument, granularity) once
-	// and reads its newest row from the primary key index, instead of every candle.
-	// It returns one row per instrument and granularity, and Go groups them per instrument.
-	// Each scanned time is a plain column, so SQLite reads it as a time.
-	rows, err := s.st.DB.QueryContext(r.Context(), `
+// deskQuery reads the desk. The candle table is large. A skip scan visits each (instrument, granularity) once
+// and reads its newest row from the primary key index, instead of every candle.
+// It returns one row per instrument and granularity, and Go groups them per instrument.
+// Each scanned time is a plain column, so SQLite reads it as a time.
+const deskQuery = `
 		WITH RECURSIVE g(instrument, gran) AS (
 		  SELECT i.symbol, (SELECT min(granularity) FROM candles c WHERE c.instrument=i.symbol) FROM instruments i
 		  UNION ALL
@@ -108,7 +101,16 @@ func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN (SELECT instrument, signal, time,
 		    row_number() OVER (PARTITION BY instrument ORDER BY time DESC, granularity, kind) AS rn FROM signals) ls
 		  ON ls.instrument=i.symbol AND ls.rn=1
-		ORDER BY (SELECT count(*) FROM agents a WHERE a.instrument=i.symbol AND a.enabled) DESC, i.market, i.symbol, g.gran`)
+		ORDER BY (SELECT count(*) FROM agents a WHERE a.instrument=i.symbol AND a.enabled) DESC, i.market, i.symbol, g.gran`
+
+// desk lists every instrument with its data, track record and agents.
+func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
+	ag, err := s.agentsByInstrument(r)
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	rows, err := s.st.DB.QueryContext(r.Context(), deskQuery)
 	if err != nil {
 		s.fail500(w, err)
 		return
