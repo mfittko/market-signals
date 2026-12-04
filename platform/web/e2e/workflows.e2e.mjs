@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, stream recovery, and worker offline. Engine-backed routes are answered from
+// cancels, stream recovery, a failed live poll, and worker offline. Engine-backed routes are answered from
 // fixtures/engine.json inside the browser. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
 // but 127.0.0.1 fails its scenario, so E2E_BASE_URL must use 127.0.0.1.
@@ -100,6 +100,24 @@ scenario('stream recovery', async (page) => {
   }
   await page.unroute(STREAM);
   await see(page.locator('.chip', { hasText: /^Live$/ }), 'Live', 'api.log');
+});
+
+scenario('failed live poll', async (page) => {
+  const LIVE = /\/api\/v1\/instruments\/[^/]+\/live(?:\?|$)/;
+  // the page polls at once on visibilitychange, so no 15 s wait
+  const poll = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  const label = page.locator('.chart-aside');
+  await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+  await see(label.filter({ hasText: 'live · updated' }), 'live · updated', 'console.log');
+  // a page route wins over the context's engine fixture
+  await page.route(LIVE, (route) => route.fulfill({ status: 502, json: { error: 'engine request failed' } }));
+  await poll();
+  await see(label.filter({ hasText: 'engine not answering · last update' }), 'engine not answering · last update', 'console.log');
+  await see(page.locator('.chart-card svg[role="img"]'), 'the chart', 'console.log');
+  if (await page.getByText('Live data unavailable').count()) throw new Error(`${current}: "Live data unavailable" shown while the chart keeps the last live data`);
+  await page.unroute(LIVE);
+  await poll();
+  await see(label.filter({ hasText: 'live · updated' }), 'live · updated', 'console.log');
 });
 
 // last: nothing restarts the worker

@@ -66,7 +66,8 @@ function InstrumentView() {
   }, [slug, gran]);
   useEffect(() => { void load(); }, [load, tick]);
 
-  // Live candles from the engine every 15s while the tab is visible. On failure the chart keeps the imported history.
+  // Live candles from the engine every 15s while the tab is visible. On failure the chart keeps its last data
+  // (the last live candles, or the imported history when no live poll has succeeded yet).
   useEffect(() => {
     if (!gran) return;
     let dead = false;
@@ -118,6 +119,7 @@ function InstrumentView() {
   const candles = live?.candles.length ? withPrice(live.candles, price, live.granularity, pollRange) : d.candles;
   const signals = live?.signals.length ? live.signals : d.signals;
   const lastFlip = [...signals].find((s) => s.granularity === d.granularity && candles.some((c) => c.time === s.time));
+  const liveAt = live && new Date(live.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 
   return (
     <main className="wrap">
@@ -135,7 +137,10 @@ function InstrumentView() {
         <div className="grid">
       <Card title={`Chart · ${d.granularity}`} className="chart-card" aside={
         <span className="muted small chart-aside">
-          {!live && !liveErr ? 'connecting to live data…' : live ? `live · updated ${new Date(live.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}${price ? ` · spread ${price.spread}` : ''}` : `imported history through ${d.candles.length ? when(d.candles[d.candles.length - 1].time) : "n/a"}${liveErr ? " · engine offline" : ""}`}
+          {!live && !liveErr ? 'connecting to live data…' : live ? (liveErr
+            // the last poll failed: the chart still shows the last live data, so say so instead of "live"
+            ? <span style={{ color: 'var(--warn)' }}>engine not answering · last update {liveAt}</span>
+            : `live · updated ${liveAt}${price ? ` · spread ${price.spread}` : ''}`) : `imported history through ${d.candles.length ? when(d.candles[d.candles.length - 1].time) : "n/a"}${liveErr ? " · engine offline" : ""}`}
           {(live || liveErr) && lastFlip ? ` · ${lastFlip.signal} flip marked` : ''}
         </span>}>
         {!live && !liveErr ? (
@@ -147,7 +152,7 @@ function InstrumentView() {
             trades={d.trades.filter((t) => !t.granularity || t.granularity === d.granularity)}
             news={relevantNews.map((n) => ({ time: n.time, title: n.title, source: n.source, escalation: n.escalation, impact: n.tone }))} />
         ) : <div className="empty">No candles for this granularity.</div>}
-        {liveErr && <p className="small muted" role="status">Live data unavailable: {liveErr}. Showing imported history.</p>}
+        {liveErr && !live && <p className="small muted" role="status">Live data unavailable: {liveErr}. Showing imported history.</p>}
       </Card>
 
           <Card>

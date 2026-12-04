@@ -1,0 +1,1 @@
+- Console: when a live chart poll fails, the instrument chart label reads "engine not answering · last update HH:MM:SS" in amber instead of "live", and the next good poll restores it (#485)
