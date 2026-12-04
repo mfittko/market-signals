@@ -184,6 +184,21 @@ func TestRefusedWriteChangesNothing(t *testing.T) {
 	}
 }
 
+// The SQLite value column has no JSON check, so Load is the only guard against a non-JSON value.
+func TestLoadNamesTheKeyOfANonJSONValue(t *testing.T) {
+	pool := testutil.DB(t)
+	ctx := context.Background()
+	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"port": float64(8787)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(ctx, `UPDATE settings SET value = 'not json' WHERE key = 'port'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.Load(ctx, pool); err == nil || !strings.Contains(err.Error(), "settings key port") {
+		t.Fatalf("got %v, want an error naming the key port", err)
+	}
+}
+
 func TestMaskedSecretKeepsStoredValue(t *testing.T) {
 	pool := testutil.DB(t)
 	ctx := context.Background()

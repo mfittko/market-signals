@@ -7,7 +7,7 @@ A write to a versioned resource names the version it was based on. The control p
 - Name: `baseVersion`, an integer in the JSON request body.
 - Value: the highest version number of the resource that the caller loaded.
 - Token: the version number itself. There is no opaque etag.
-- The server compares `baseVersion` with the current highest version inside the write's transaction, after it takes the resource's advisory lock. A refused write stores nothing.
+- The server compares `baseVersion` with the current highest version inside the write's transaction. A strategy write takes the strategy's advisory lock first; a settings write runs inside db.Write, which makes settings writes serial. A refused write stores nothing.
 
 ## Statuses and codes
 
@@ -59,7 +59,7 @@ Settings are one resource with one revision counter, so the settings route uses 
 | `baseRevision` is missing and the current revision is 0 | `200` (creates revision 1) | none |
 | `baseRevision` is not an integer from 0 to 2^53-1 | `400` | `invalid_setting` |
 
-The store compares the base inside the write transaction, after the settings advisory lock, so of two saves with the same base that both change a value, exactly one succeeds. A save that changes nothing keeps the revision. A refused write stores nothing, even when its patch would change nothing. The `stale_base_revision` body names the current revision in `currentRevision`. The strategy route uses `currentVersion` for the same value. A successful write returns `{"ok": true, "revision": <n>, "changed": [...], "settings": {...}}`.
+The store compares the base inside db.Write, which makes settings writes serial, so of two saves with the same base that both change a value, exactly one succeeds. A save that changes nothing keeps the revision. A refused write stores nothing, even when its patch would change nothing. The `stale_base_revision` body names the current revision in `currentRevision`. The strategy route uses `currentVersion` for the same value. A successful write returns `{"ok": true, "revision": <n>, "changed": [...], "settings": {...}}`.
 
 The settings import and the operator job-owner route take no base revision. A job-owner change still raises the revision, so a console tab that loaded settings before it gets `409` on its next save.
 
