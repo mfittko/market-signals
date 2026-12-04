@@ -1,0 +1,1 @@
+- Platform: Go can open a SQLite database with WAL, foreign keys and serial write transactions, apply one squashed schema of all Postgres tables with a CHECK on every time column, hold a one-stack-per-file lock, and give each test its own migrated file; nothing uses it yet, and ADR 0002 records the move from Postgres (#468)
