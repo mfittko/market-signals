@@ -2,6 +2,7 @@
 # Back up everything that would be painful to lose:
 #   - the console database (Postgres): agents, strategies, runs, imported history, advisory positions
 #   - the engine's SQLite files (candles, signals) and its settings and notes
+#   - the console's SQLite file platform/.dev/ms.db, when it exists (restore-sqlite does not restore it)
 #
 #   scripts/backup.sh [dest-dir]      dump into <dest-dir>/<timestamp>/ (default: <main checkout>/tmp/backups)
 #   (a folder is marked and kept only after its dump verifies; a failed run removes its folder)
@@ -58,15 +59,16 @@ backup() {
   # a failed run leaves no folder behind; the path is expanded now because bash 3.2 (/bin/bash) drops locals before EXIT
   trap "rm -rf -- $(printf '%q' "$out")" EXIT
   docker exec "$PG" pg_dump -U ms -d ms --format=custom --no-owner > "$out/console.pgdump"
-  for f in candles.db signals.db; do
-    [ -f "$MAIN/data/$f" ] || continue
-    sqlite3 -cmd ".timeout $BUSY_TIMEOUT_MS" "$MAIN/data/$f" ".backup '$out/$f'" || die "the SQLite copy failed: $MAIN/data/$f"
+  # platform/.dev/ms.db is the console's SQLite file; it exists only once the live stack runs on SQLite
+  for src in "$MAIN/data/candles.db" "$MAIN/data/signals.db" "$MAIN/platform/.dev/ms.db"; do
+    [ -f "$src" ] || continue
+    sqlite3 -cmd ".timeout $BUSY_TIMEOUT_MS" "$src" ".backup '$out/$(basename "$src")'" || die "the SQLite copy failed: $src"
   done
   for f in settings.json notes.md; do [ -f "$MAIN/data/$f" ] && command cp -p "$MAIN/data/$f" "$out/$f"; done
   chmod 600 "$out"/*
   # prove the dump is readable before trusting it
   docker exec -i "$PG" pg_restore --list < "$out/console.pgdump" >/dev/null || die "the Postgres dump is not readable: $out"
-  for f in candles.db signals.db; do
+  for f in candles.db signals.db ms.db; do
     [ -f "$out/$f" ] || continue
     [ "$(sqlite3 "$out/$f" 'pragma integrity_check')" = ok ] || die "the SQLite copy failed its integrity check: $out/$f"
   done

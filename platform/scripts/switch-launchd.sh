@@ -2,11 +2,13 @@
 # Install the live Market Signals setup under launchd: the engine from this checkout, and the console stack
 # (control plane, worker, web) as three KeepAlive jobs, plus a daily backup job, a daily log rotation job and a five-minute watchdog job. Also retires the old five-minute watcher, which duplicates
 # the server's own watcher cycle. Every step is idempotent: run `up` again after a pull to rebuild and reload, once
-# platform/.dev/ms.db holds agents (copied in slice 8); until then `up` refuses.
+# platform/.dev/ms.db holds agents; until then `up` refuses. To copy the live data: stop the api and worker, load
+# MS_DATABASE_URL from the platform env file, then run `go run ./cmd/pg2sqlite -to .dev/ms.db` from platform/.
 #
 #   scripts/switch-launchd.sh status     show what launchd runs and from where (read-only)
 #   MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up   install or update the live setup; main checkout only (asks first; -y skips the question);
-#                                        refuses until platform/.dev/ms.db holds agents (copied in slice 8)
+#                                        refuses until platform/.dev/ms.db holds agents (stop the api and worker, load MS_DATABASE_URL
+#                                        from the platform env file, then run `go run ./cmd/pg2sqlite -to .dev/ms.db` from platform/)
 #   scripts/switch-launchd.sh rollback [--with-watcher]   remove the console jobs, the daily jobs, the watchdog job and consoleUrl, restore the original server plist and the main checkout;
 #                                        the old five-minute watcher stays off unless you add --with-watcher
 #
@@ -224,8 +226,8 @@ up() {
   # The new api opens the SQLite file, so a deploy before the live data is copied in would serve an empty store.
   # The test is the file alone: an absent file is never created here, and no docker answer is needed.
   local agents=""
-  [ -f "$PLAT/.dev/ms.db" ] && agents="$(sqlite3 "$PLAT/.dev/ms.db" 'SELECT count(*) FROM agents' 2>/dev/null || true)"
-  [[ "$agents" =~ ^[0-9]+$ ]] && [ "$agents" -gt 0 ] || die "copy the live data first (slice 8): $PLAT/.dev/ms.db holds no agents"
+  [ -f "$PLAT/.dev/ms.db" ] && agents="$(sqlite3 -init /dev/null -batch -noheader -list "$PLAT/.dev/ms.db" 'SELECT count(*) FROM agents' 2>/dev/null || true)"
+  [[ "$agents" =~ ^[0-9]+$ ]] && [ "$agents" -gt 0 ] || die "copy the live data first: stop the api and worker, load MS_DATABASE_URL from the platform env file, then run go run ./cmd/pg2sqlite -to .dev/ms.db from platform/: $PLAT/.dev/ms.db holds no agents"
   command -v jq >/dev/null || die "jq is required"
   [ -f "$LA/$SRV.plist" ] || [ -f "$BK/$SRV.plist" ] || die "no $SRV plist found"
   [ -f "$WT/scripts/signal-server.mjs" ] || die "worktree has no engine scripts"
