@@ -33,7 +33,8 @@ Revisit this decision when a server or multi-user deployment has a date. Opt-in 
 ## Consequences
 
 - The Postgres migrations, pgx and the Postgres stack lock stay until the port's command wiring slice removes them.
+- pgx returns for `platform/cmd/pg2sqlite` only, the one-time copy of the live Postgres data. Slice 7c deletes `cmd/pg2sqlite`, pgx and the `switch-launchd.sh up` guard after the soak.
 - Tests need no database service. Each test gets a migrated file under its own temporary directory and may run in parallel.
 - A long write transaction, such as a large import, holds the only write lock and stalls the api for its duration.
 - TEXT compares JSON by bytes, where `jsonb` compared by content. Plan and digest comparisons need a canonical form.
-- The live data moves to the SQLite file once, in the last slice of the epic.
+- The live data moves to the SQLite file once, through `cmd/pg2sqlite`, before slice 7c.

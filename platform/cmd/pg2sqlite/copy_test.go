@@ -215,6 +215,23 @@ func TestCopyExitsOneOnAForeignKeyCheckRow(t *testing.T) {
 	}
 }
 
+func TestCopyKeepsATargetThatAppearedDuringTheCopy(t *testing.T) {
+	to := filepath.Join(t.TempDir(), "ms.db")
+	setAfterCopy(t, func(context.Context, *sql.Tx, *sql.DB) error {
+		return os.WriteFile(to, []byte("keep"), 0o600)
+	})
+	code, _, errOut := runCopy(t, source(t), to)
+	if code != 1 {
+		t.Errorf("exit %d, stderr %q", code, errOut)
+	}
+	if b, err := os.ReadFile(to); err != nil || string(b) != "keep" {
+		t.Errorf("the target changed: %d bytes, %v", len(b), err)
+	}
+	if _, err := os.Stat(to + ".partial"); err != nil {
+		t.Errorf("a refused move must keep %s.partial: %v", to, err)
+	}
+}
+
 func TestCopyRefusesAnExistingTargetBeforeItReadsTheURL(t *testing.T) {
 	for _, suffix := range []string{"", "-wal", "-shm", ".partial", ".partial-wal", ".partial-shm"} {
 		t.Run("ms.db"+suffix, func(t *testing.T) {
