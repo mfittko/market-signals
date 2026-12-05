@@ -14,43 +14,29 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/jackc/pgx/v5/stdlib"
-
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/settings"
-	"github.com/mfittko/market-signals/platform/migrations"
 )
 
 func main() {
 	path := flag.String("settings", "../data/settings.json", "legacy settings.json to mirror (read only)")
-	dbURL := db.URLFlag(flag.CommandLine, "postgres URL (default $MS_DATABASE_URL)")
+	dbPath := flag.String("db", os.Getenv("MS_DB_PATH"), "SQLite database file (default $MS_DB_PATH)")
 	flag.Parse()
-	dburl := dbURL()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if dburl == "" {
-		log.Error("MS_DATABASE_URL or -db must be set")
+	if *dbPath == "" {
+		log.Error("MS_DB_PATH or -db must name the SQLite database file")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// The api holds the stack lock for its whole life, so the import never migrates or writes beside a running api.
-	lock, err := db.HoldStackLock(ctx, dburl, "ms-settings-import")
+	d, release, err := db.OpenStack(ctx, *dbPath, "ms-settings-import")
 	if err != nil {
 		log.Error("refusing to import", "err", err)
 		os.Exit(1)
 	}
-	defer lock.Close(context.Background())
-	pool, err := db.Connect(ctx, dburl)
-	if err != nil {
-		log.Error("database", "err", err)
-		os.Exit(1)
-	}
-	defer pool.Close()
-	if err := db.Migrate(ctx, pool, migrations.FS); err != nil {
-		log.Error("migrate", "err", err)
-		os.Exit(1)
-	}
-	rep, err := settings.Import(ctx, stdlib.OpenDBFromPool(pool), *path)
+	defer release()
+	rep, err := settings.Import(ctx, d, *path)
 	if err != nil {
 		log.Error("import", "err", err)
 		os.Exit(1)

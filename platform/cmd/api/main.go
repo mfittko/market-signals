@@ -30,7 +30,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/tools"
-	"github.com/mfittko/market-signals/platform/migrations"
 )
 
 func env(k, d string) string {
@@ -42,15 +41,14 @@ func env(k, d string) string {
 
 func main() {
 	addr := flag.String("addr", env("MS_API_ADDR", "127.0.0.1:8080"), "listen address (keep it on loopback)")
-	dbURL := db.URLFlag(flag.CommandLine, "postgres URL (default $MS_DATABASE_URL; scripts/dev.sh writes it to .dev/env, or .dev/dev/env for the development stack)")
+	dbPath := flag.String("db", os.Getenv("MS_DB_PATH"), "SQLite database file (default $MS_DB_PATH)")
 	engine := flag.String("engine", env("MS_ENGINE_URL", ""), "engine base URL for read tools and operator snapshots, e.g. http://127.0.0.1:4123")
 	seed := flag.Bool("seed", false, "create the default demo agents when missing")
 	flag.Parse()
-	dburl := dbURL()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if dburl == "" {
-		log.Error("MS_DATABASE_URL or -db must be set (scripts/dev.sh writes it to .dev/env, or .dev/dev/env for the development stack)")
+	if *dbPath == "" {
+		log.Error("MS_DB_PATH or -db must name the SQLite database file")
 		os.Exit(2)
 	}
 	worker, ingest := os.Getenv("MS_WORKER_TOKEN"), os.Getenv("MS_INGEST_TOKEN")
@@ -59,9 +57,9 @@ func main() {
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := start(ctx, log, *addr, dburl, *engine, *seed, worker, ingest)
+	err := start(ctx, log, *addr, *dbPath, *engine, *seed, worker, ingest)
 	stop()
-	// start has returned, so its deferred cleanup (pool close) already ran.
+	// start has returned, so its deferred cleanup (database close, lock release) already ran.
 	if err != nil {
 		log.Error("exiting", "err", err)
 		os.Exit(1)
@@ -69,31 +67,16 @@ func main() {
 }
 
 // start prepares the database and the server, then hands both to run.
-func start(ctx context.Context, log *slog.Logger, addr, dburl, engine string, seed bool, worker, ingest string) error {
-	pool, err := db.Connect(ctx, dburl)
-	if err != nil {
-		return fmt.Errorf("database: %w", err)
-	}
-	// covers the returns before run; run closes the pool itself after its loops stop, and pool.Close is idempotent.
-	defer pool.Close()
-	if err := db.Migrate(ctx, pool, migrations.FS); err != nil {
-		return fmt.Errorf("migrate: %w", err)
-	}
+func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, seed bool, worker, ingest string) error {
 	// One control plane per database: a second reaper and monitor would duplicate or reap the first one's runs.
-	// The connection stays open until the process ends; os.Exit and kill -9 both end the session and the lock.
-	lock, err := db.HoldStackLock(ctx, dburl, "ms-api "+addr)
+	// The OS frees the stack lock when the process ends, also on os.Exit and kill -9.
+	store, release, err := db.OpenStack(ctx, dbPath, "ms-api "+addr)
 	if err != nil {
 		return fmt.Errorf("refusing to start: %w", err)
 	}
-	// A lost lock session (Postgres restart, dropped connection) would let a second control plane start beside this
-	// one, so exit; the supervisor restarts the process, which retakes the lock or refuses.
-	go func() {
-		if err := db.WatchStackLock(ctx, lock, 5*time.Second); err != nil {
-			log.Error("exiting: stack lock lost", "err", err)
-			os.Exit(1)
-		}
-	}()
-	st := queue.New(pool)
+	// covers the returns before run; run calls release itself after its loops stop, and a second call does nothing.
+	defer release()
+	st := queue.NewDB(store)
 	if path := os.Getenv("MS_SETTINGS"); path != "" {
 		importSettings(ctx, st.DB, path, log)
 	}
@@ -111,7 +94,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dburl, engine string, se
 		cfg.MonitorLastPass = &monitor.LastPass{}
 	}
 	srv := api.New(cfg, st, log)
-	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, close: pool.Close}
+	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, close: release}
 	// after the stack lock, so one dispatcher sends per database
 	d := &alert.Dispatcher{DB: st.DB, Adapters: []alert.Adapter{alert.NewPushover(st.DB)}, Log: log}
 	p.deliver = func(ctx context.Context) { d.Run(ctx, 2*time.Second) }

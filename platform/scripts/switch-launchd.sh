@@ -219,6 +219,11 @@ up() {
   [ "${MS_ALLOW_LIVE_SWITCH:-}" = 1 ] || die "up repoints the live server; set MS_ALLOW_LIVE_SWITCH=1 to confirm this is an operator decision"
   # install_console runs dev.sh db, which refuses outside the main checkout; refuse here before anything changes
   [ "$WT" = "$MAIN" ] || die "up runs only in the main checkout $MAIN"
+  # The new api opens the SQLite file, so a deploy before the live data is copied in would serve an empty store.
+  # The test is the file alone: an absent file is never created here, and no docker answer is needed.
+  local agents=""
+  [ -f "$PLAT/.dev/ms.db" ] && agents="$(sqlite3 "$PLAT/.dev/ms.db" 'SELECT count(*) FROM agents' 2>/dev/null || true)"
+  [[ "$agents" =~ ^[0-9]+$ ]] && [ "$agents" -gt 0 ] || die "copy the live data first (slice 8): $PLAT/.dev/ms.db holds no agents"
   command -v jq >/dev/null || die "jq is required"
   [ -f "$LA/$SRV.plist" ] || [ -f "$BK/$SRV.plist" ] || die "no $SRV plist found"
   [ -f "$WT/scripts/signal-server.mjs" ] || die "worktree has no engine scripts"

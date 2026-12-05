@@ -82,7 +82,7 @@ func addGranularity(d *deskRow, gran *string, last *time.Time) {
 // It returns one row per instrument and granularity, and Go groups them per instrument.
 // Each scanned time is a plain column, so SQLite reads it as a time.
 // ins computes the per-instrument values once per instrument instead of once per granularity row. MATERIALIZED
-// keeps Postgres from inlining them back into the per-row subplans. ins holds each instrument's newest signal time,
+// keeps SQLite from inlining them back into the per-row subqueries. ins holds each instrument's newest signal time,
 // so no step sorts the whole signal table; among signals at that time the lowest granularity and kind win.
 const deskQuery = `
 		WITH RECURSIVE g(instrument, gran) AS (

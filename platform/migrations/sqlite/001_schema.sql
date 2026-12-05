@@ -1,13 +1,7 @@
--- The squashed final state of the Postgres migrations 001 to 015 under platform/migrations.
+-- The squashed final state of the earlier Postgres migrations 001 to 015.
 -- Times are UTC text 2006-01-02T15:04:05.000000Z, written with db.TS; each CHECK refuses any other form.
--- JSON values and arrays are TEXT holding JSON. Booleans are INTEGER 0 or 1.
-
--- Unused: a claim takes max(attempts.fence)+1 inside the serial write. A later slice drops this table.
-CREATE TABLE fence (
-  id   INTEGER PRIMARY KEY CHECK (id = 1),
-  next INTEGER NOT NULL
-);
-INSERT INTO fence (id, next) VALUES (1, 1);
+-- JSON values and arrays are TEXT holding valid JSON; each CHECK refuses a BLOB, which SQLite may read as binary
+-- JSON, and any invalid text. Booleans are INTEGER 0 or 1.
 
 CREATE TABLE agents (
   id            TEXT NOT NULL PRIMARY KEY,
@@ -17,8 +11,8 @@ CREATE TABLE agents (
   runtime       TEXT NOT NULL CHECK (runtime IN ('mock', 'llm', 'claude-code')),
   model         TEXT,
   strategy_name TEXT,
-  allowed_tools TEXT NOT NULL,
-  budgets       TEXT NOT NULL DEFAULT '{}',
+  allowed_tools TEXT NOT NULL CHECK (typeof(allowed_tools) <> 'blob' AND json_valid(allowed_tools)),
+  budgets       TEXT NOT NULL DEFAULT '{}' CHECK (typeof(budgets) <> 'blob' AND json_valid(budgets)),
   enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
   created_at    TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
     CHECK (created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
@@ -28,7 +22,7 @@ CREATE TABLE agents (
 CREATE TABLE sessions (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   agent_id   TEXT NOT NULL UNIQUE REFERENCES agents(id) ON DELETE CASCADE,
-  notes      TEXT NOT NULL DEFAULT '[]',
+  notes      TEXT NOT NULL DEFAULT '[]' CHECK (typeof(notes) <> 'blob' AND json_valid(notes)),
   created_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
     CHECK (created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z')
 );
@@ -40,7 +34,7 @@ CREATE TABLE snapshots (
   granularity TEXT NOT NULL,
   event       TEXT NOT NULL,
   source      TEXT NOT NULL CHECK (source IN ('engine', 'operator', 'demo', 'monitor')),
-  payload     TEXT NOT NULL,
+  payload     TEXT NOT NULL CHECK (typeof(payload) <> 'blob' AND json_valid(payload)),
   digest      TEXT NOT NULL,
   taken_at    TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
     CHECK (taken_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z')
@@ -75,18 +69,18 @@ CREATE TABLE runs (
   wait_until       TIMESTAMP
     CHECK (wait_until GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
   stop_reason      TEXT,
-  proposal         TEXT,
-  validation       TEXT,
-  legacy_decision  TEXT,
+  proposal         TEXT CHECK (typeof(proposal) <> 'blob' AND json_valid(proposal)),
+  validation       TEXT CHECK (typeof(validation) <> 'blob' AND json_valid(validation)),
+  legacy_decision  TEXT CHECK (typeof(legacy_decision) <> 'blob' AND json_valid(legacy_decision)),
   comparison       TEXT NOT NULL DEFAULT 'pending' CHECK (comparison IN ('pending', 'agree', 'differ', 'no_legacy')),
-  usage            TEXT NOT NULL DEFAULT '{}',
+  usage            TEXT NOT NULL DEFAULT '{}' CHECK (typeof(usage) <> 'blob' AND json_valid(usage)),
   created_at       TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
     CHECK (created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
   updated_at       TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
     CHECK (updated_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
   finished_at      TIMESTAMP
     CHECK (finished_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
-  strategy         TEXT,
+  strategy         TEXT CHECK (typeof(strategy) <> 'blob' AND json_valid(strategy)),
   UNIQUE (agent_id, snapshot_id)
 );
 CREATE INDEX runs_claim_idx ON runs (status, run_after) WHERE status IN ('queued', 'waiting_for_event');
@@ -102,14 +96,14 @@ CREATE TABLE attempts (
     ('running', 'succeeded', 'waiting', 'failed', 'cancelled', 'expired')),
   lease_expires_at TIMESTAMP NOT NULL
     CHECK (lease_expires_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
-  pending_wait     TEXT,
+  pending_wait     TEXT CHECK (typeof(pending_wait) <> 'blob' AND json_valid(pending_wait)),
   tool_calls       INTEGER NOT NULL DEFAULT 0,
   started_at       TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
     CHECK (started_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
   ended_at         TIMESTAMP
     CHECK (ended_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
   error            TEXT,
-  usage            TEXT NOT NULL DEFAULT '{}',
+  usage            TEXT NOT NULL DEFAULT '{}' CHECK (typeof(usage) <> 'blob' AND json_valid(usage)),
   UNIQUE (run_id, attempt_no)
 );
 CREATE INDEX attempts_lease_idx ON attempts (lease_expires_at) WHERE status = 'running';
@@ -119,7 +113,7 @@ CREATE TABLE run_events (
   run_id     INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   attempt_id INTEGER REFERENCES attempts(id) ON DELETE SET NULL,
   kind       TEXT NOT NULL,
-  payload    TEXT NOT NULL DEFAULT '{}',
+  payload    TEXT NOT NULL DEFAULT '{}' CHECK (typeof(payload) <> 'blob' AND json_valid(payload)),
   at         TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
     CHECK (at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z')
 );
@@ -127,8 +121,8 @@ CREATE INDEX run_events_run_idx ON run_events (run_id, id);
 
 CREATE TABLE workers (
   id           TEXT NOT NULL PRIMARY KEY,
-  runtimes     TEXT NOT NULL,
-  capabilities TEXT NOT NULL DEFAULT '{}',
+  runtimes     TEXT NOT NULL CHECK (typeof(runtimes) <> 'blob' AND json_valid(runtimes)),
+  capabilities TEXT NOT NULL DEFAULT '{}' CHECK (typeof(capabilities) <> 'blob' AND json_valid(capabilities)),
   last_seen    TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
     CHECK (last_seen GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z')
 );
@@ -175,12 +169,12 @@ CREATE TABLE signal_snapshots (
   time                  TIMESTAMP NOT NULL
     CHECK (time GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
   schema_version        INTEGER NOT NULL,
-  snapshot              TEXT NOT NULL,
+  snapshot              TEXT NOT NULL CHECK (typeof(snapshot) <> 'blob' AND json_valid(snapshot)),
   filter_verdict        TEXT,
   filter_model          TEXT,
   filter_prompt_hash    TEXT,
   filter_prompt_version TEXT,
-  context               TEXT,
+  context               TEXT CHECK (typeof(context) <> 'blob' AND json_valid(context)),
   PRIMARY KEY (instrument, granularity, time)
 );
 
@@ -188,7 +182,7 @@ CREATE TABLE strategies (
   name        TEXT NOT NULL,
   version     INTEGER NOT NULL,
   prompt      TEXT NOT NULL,
-  spec        TEXT,
+  spec        TEXT CHECK (typeof(spec) <> 'blob' AND json_valid(spec)),
   instruments TEXT,
   created_by  TEXT NOT NULL,
   created_at  TIMESTAMP NOT NULL
@@ -231,7 +225,7 @@ CREATE TABLE bot_journal (
   action      TEXT NOT NULL,
   position_id INTEGER,
   reason      TEXT,
-  context     TEXT
+  context     TEXT CHECK (typeof(context) <> 'blob' AND json_valid(context))
 );
 CREATE INDEX bot_journal_at_idx ON bot_journal (at);
 
@@ -259,7 +253,7 @@ CREATE TABLE chat_messages (
   thread_key TEXT NOT NULL REFERENCES chat_threads(source_key) ON DELETE CASCADE,
   role       TEXT NOT NULL,
   content    TEXT NOT NULL,
-  context    TEXT,
+  context    TEXT CHECK (typeof(context) <> 'blob' AND json_valid(context)),
   created_at TIMESTAMP NOT NULL
     CHECK (created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z')
 );
@@ -307,7 +301,7 @@ CREATE TABLE import_runs (
     CHECK (started_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
   source     TEXT NOT NULL,
   dry_run    INTEGER NOT NULL CHECK (dry_run IN (0, 1)),
-  report     TEXT NOT NULL
+  report     TEXT NOT NULL CHECK (typeof(report) <> 'blob' AND json_valid(report))
 );
 
 CREATE TABLE shadow_positions (
@@ -324,13 +318,13 @@ CREATE TABLE shadow_positions (
   initial_stop    REAL NOT NULL,
   stop            REAL NOT NULL,
   target          REAL,
-  plan            TEXT NOT NULL DEFAULT '{}',
+  plan            TEXT NOT NULL DEFAULT '{}' CHECK (typeof(plan) <> 'blob' AND json_valid(plan)),
   bars_held       INTEGER NOT NULL DEFAULT 0,
   best            REAL,
   last_close      REAL,
   last_bar_time   TIMESTAMP
     CHECK (last_bar_time GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
-  last_fired      TEXT NOT NULL DEFAULT '{}',
+  last_fired      TEXT NOT NULL DEFAULT '{}' CHECK (typeof(last_fired) <> 'blob' AND json_valid(last_fired)),
   status          TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
   exit_price      REAL,
   exit_time       TIMESTAMP
@@ -353,7 +347,7 @@ CREATE TABLE position_events (
   at          TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
     CHECK (at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
   kind        TEXT NOT NULL, -- opened | trail | exit | wake | wake_skipped | wake_failed | wake_hold | wake_ignored | tighten | tripwires | attention | feed_gap | open_ignored
-  payload     TEXT NOT NULL DEFAULT '{}'
+  payload     TEXT NOT NULL DEFAULT '{}' CHECK (typeof(payload) <> 'blob' AND json_valid(payload))
 );
 CREATE INDEX position_events_position ON position_events (position_id, id);
 
@@ -374,14 +368,14 @@ CREATE TABLE news_triage (
 CREATE TABLE settings_revisions (
   revision   INTEGER PRIMARY KEY AUTOINCREMENT,
   source     TEXT NOT NULL CHECK (source IN ('import', 'api', 'operator')),
-  keys       TEXT NOT NULL CHECK (json_array_length(keys) > 0),
+  keys       TEXT NOT NULL CHECK (typeof(keys) <> 'blob' AND json_valid(keys)) CHECK (json_array_length(keys) > 0),
   created_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))
     CHECK (created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z')
 );
 
 CREATE TABLE settings (
   key      TEXT NOT NULL PRIMARY KEY,
-  value    TEXT NOT NULL,
+  value    TEXT NOT NULL CHECK (typeof(value) <> 'blob' AND json_valid(value)),
   revision INTEGER NOT NULL REFERENCES settings_revisions (revision)
 );
 
@@ -444,7 +438,7 @@ CREATE TABLE ledger_journal (
   action          TEXT NOT NULL,
   position_id     INTEGER,
   reason          TEXT,
-  context         TEXT,
+  context         TEXT CHECK (typeof(context) <> 'blob' AND json_valid(context)),
   idempotency_key TEXT
 );
 
@@ -476,7 +470,7 @@ CREATE INDEX model_spend_at_idx ON model_spend (at);
 CREATE TABLE alert_deliveries (
   alert_id        TEXT NOT NULL CHECK (alert_id <> ''),
   adapter         TEXT NOT NULL CHECK (adapter <> ''),
-  event           TEXT NOT NULL,
+  event           TEXT NOT NULL CHECK (typeof(event) <> 'blob' AND json_valid(event)),
   status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
   attempts        INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   next_attempt_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000Z','now'))

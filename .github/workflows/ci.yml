@@ -29,37 +29,17 @@ jobs:
     runs-on: ubuntu-latest
     # green runs take under 1.5 min; 5 min bounds a hang
     timeout-minutes: 5
-    # Only the stack-lock test in internal/db still needs a real Postgres; MS_REQUIRE_DB
-    # makes it fail when the service is unreachable.
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: ms
-          # throwaway service container for one job; trust auth means no credential is committed
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: ms_test
-        ports:
-          - 5544:5432
-        options: >-
-          --health-cmd "pg_isready -U ms -d ms_test"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 30
+    # every test opens its own SQLite file, so the job needs no database service
     defaults:
       run:
         working-directory: platform
-    env:
-      MS_TEST_DATABASE_URL: postgres://ms@127.0.0.1:5544/ms_test
-      # a missing database fails the job instead of skipping the stack-lock test
-      MS_REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: platform/go.mod
           cache-dependency-path: platform/go.sum
-      - name: Go tests (race detector; only the stack-lock test in internal/db uses the Postgres service)
+      - name: Go tests (race detector, SQLite only)
         run: go test -p 1 -race -count=1 ./...
       - name: Golden replays (named in the log)
         run: go test -p 1 -count=1 -v -run 'TestGolden' ./internal/monitor/ ./internal/strategy/
@@ -91,31 +71,17 @@ jobs:
   console-e2e:
     # Builds the console and drives every route family in WebKit against an isolated Go stack, then runs
     # the operator workflow scenarios; the last scenario stops the worker.
-    # Only test ports (Postgres 15544, API 18080, console 13000) and test tokens. MS_ENGINE_URL stays
-    # unset and no provider key or notification token is set: the browser stubs the engine routes.
+    # Only a test database file (/tmp/ms-console-e2e.db), test ports (API 18080, console 13000) and test
+    # tokens. MS_ENGINE_URL stays unset and no provider key or notification token is set: the browser stubs
+    # the engine routes.
     runs-on: ubuntu-latest
     # green runs take 3 to 5 min; a WebKit install hang ran for 40+ min and must fail instead
     timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: ms
-          # throwaway service container for one job; trust auth means no credential is committed
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: ms_e2e
-        ports:
-          - 15544:5432
-        options: >-
-          --health-cmd "pg_isready -U ms -d ms_e2e"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 30
     defaults:
       run:
         working-directory: platform/web
     env:
-      MS_DATABASE_URL: postgres://ms@127.0.0.1:15544/ms_e2e
+      MS_DB_PATH: /tmp/ms-console-e2e.db
       MS_API_ADDR: 127.0.0.1:18080
       # next.config.ts reads MS_API_URL when it loads, so the build and the start step see the same value
       MS_API_URL: http://127.0.0.1:18080
@@ -156,8 +122,8 @@ jobs:
           # the workflow checks stop the worker through this file in their last scenario
           echo $! > "$RUNNER_TEMP/worker.pid"
           echo "Go API on $MS_API_ADDR, worker started"
-      # seed.sh must refuse every API but the lane's 18080 and every database but the lane's ms_e2e on
-      # 15544 before its first write; the accepted lane values are proven by the Seed test data step
+      # seed.sh must refuse every API but the lane's 18080 and every database file but the lane's
+      # /tmp/ms-console-e2e.db before its first write; the accepted lane values are proven by the Seed test data step
       - name: Seed refuses a non-lane database or API
         run: |
           refuses() { # expected message, then env arguments for one seed.sh run
@@ -165,18 +131,17 @@ jobs:
             if env "$@" ./e2e/seed.sh 2> "$RUNNER_TEMP/seed-refusal.log"; then echo "seed.sh accepted $*"; exit 1; fi
             grep -q "$msg" "$RUNNER_TEMP/seed-refusal.log" || { echo "seed.sh did not refuse $* with: $msg"; exit 1; }
           }
-          db='MS_DATABASE_URL must be the console-e2e test database'
+          db='MS_DB_PATH must be the console-e2e test database'
           api='MS_API_URL must be unset or the console-e2e API'
-          for url in "" postgres://ms@127.0.0.1:5544/ms postgres://ms@127.0.0.1:15544/ms postgres://ms@127.0.0.1:5544/ms_e2e \
-            'postgres://ms@prodhost:5432/ms?application_name=x@127.0.0.1:15544/ms_e2e'; do
-            refuses "$db" MS_DATABASE_URL="$url"
+          for path in "" ms-console-e2e.db /tmp/../tmp/ms-console-e2e.db /tmp/ms-console-e2e.db/ platform/.dev/ms.db; do
+            refuses "$db" MS_DB_PATH="$path"
           done
           for url in http://127.0.0.1:8080 http://localhost:8080 http://127.0.0.1:18080.evil http://example.com; do
             refuses "$api" MS_API_URL="$url"
           done
           # an unset or empty MS_API_URL passes the API guard, so the run stops at the database guard
-          refuses "$db" -u MS_API_URL MS_DATABASE_URL=postgres://ms@127.0.0.1:5544/ms
-          refuses "$db" MS_API_URL= MS_DATABASE_URL=postgres://ms@127.0.0.1:5544/ms
+          refuses "$db" -u MS_API_URL MS_DB_PATH=platform/.dev/ms.db
+          refuses "$db" MS_API_URL= MS_DB_PATH=platform/.dev/ms.db
       - name: Seed test data
         run: ./e2e/seed.sh
       - name: Start console (next start)

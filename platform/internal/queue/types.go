@@ -8,9 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // MaxSnapshotBytes caps a frozen snapshot when it is created, so reading it back
@@ -35,16 +32,12 @@ var (
 	ErrTerminal = errors.New("run already finished")
 )
 
-// Store runs every queue read and write on DB. Pool is the Postgres pool New wraps, for callers outside this package.
+// Store runs every queue read and write on DB.
 type Store struct {
-	Pool *pgxpool.Pool
-	DB   *sql.DB
+	DB *sql.DB
 }
 
-// New wraps a Postgres pool; DB shares the pool's connections.
-func New(pool *pgxpool.Pool) *Store { return &Store{Pool: pool, DB: stdlib.OpenDBFromPool(pool)} }
-
-// NewDB builds a Store on DB only, for the portable code paths on SQLite.
+// NewDB builds a Store on the SQLite database d.
 func NewDB(d *sql.DB) *Store { return &Store{DB: d} }
 
 // Budgets bounds one agent. Zero values fall back to Defaults.

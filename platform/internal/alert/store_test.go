@@ -61,9 +61,9 @@ func TestEnqueueWritesOnlyWithTheCallerTransaction(t *testing.T) {
 	// PUSHOVER_ENABLED is on for true and "1", off for every other stored form
 	for i, c := range []struct {
 		on   any
-		raw  string // a hand edit: the settings schema refuses "" and a value that is not JSON
+		raw  string // a hand edit: the settings schema refuses ""
 		rows int
-	}{{true, "", 1}, {"1", "", 1}, {"0", "", 0}, {false, "", 0}, {nil, `""`, 0}, {nil, `not json`, 0}} {
+	}{{true, "", 1}, {"1", "", 1}, {"0", "", 0}, {false, "", 0}, {nil, `""`, 0}} {
 		if c.raw != "" {
 			if _, err := pool.ExecContext(ctx, `UPDATE settings SET value = $1 WHERE key = 'PUSHOVER_ENABLED'`, c.raw); err != nil {
 				t.Fatal(err)

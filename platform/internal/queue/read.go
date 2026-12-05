@@ -178,7 +178,6 @@ func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 		return nil, err
 	}
 	rows.Close()
-	// on Postgres both read partial indexes only: runs_claim_idx (status, run_after) and attempts_lease_idx (lease_expires_at)
 	var oldest time.Time
 	err = s.DB.QueryRowContext(ctx, `SELECT run_after FROM runs WHERE status='queued' AND run_after<=$1 ORDER BY run_after LIMIT 1`, db.TS(now)).Scan(&oldest)
 	switch {
