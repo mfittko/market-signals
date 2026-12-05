@@ -1088,6 +1088,10 @@ test('switch-launchd.sh up accepts a SQLite file with agents when the owner\'s ~
     writeFileSync(join(dir, 'home', '.sqliterc'), rc);
     mkdirSync(join(xdg, 'sqlite3'));
     writeFileSync(join(xdg, 'sqlite3', 'sqliterc'), rc);
+    // the rc file must reach a plain sqlite3 call, or the guard assertion below proves nothing
+    const plain = spawnSync('sqlite3', [join(main, 'platform', '.dev', 'ms.db'), 'SELECT count(*) FROM agents'],
+      { env: { ...process.env, HOME: join(dir, 'home'), XDG_CONFIG_HOME: xdg }, encoding: 'utf8' });
+    assert.notEqual(plain.stdout.trim(), '1');
     const r = run(main, 'switch-launchd.sh', 'up', '-y');
     assert.notEqual(r.status, 0); // the scratch HOME has no server plist, so up stops at the next check
     assert.doesNotMatch(r.stderr, /copy the live data first/);

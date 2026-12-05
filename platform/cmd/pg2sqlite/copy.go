@@ -109,7 +109,7 @@ func copyDB(ctx context.Context, src *sql.DB, seq seqSQL, to string, out io.Writ
 	if err := os.Remove(partial); err != nil {
 		return fmt.Errorf("the copy is complete at %s, but %s could not be removed: %w", to, partial, err)
 	}
-	os.Remove(partial + ".lock") // the stack lock file is empty of data; a leftover one blocks nothing
+	os.Remove(partial + ".lock") // the lock file holds only the holder note; a leftover one blocks nothing
 	return nil
 }
 
