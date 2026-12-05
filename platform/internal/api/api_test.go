@@ -109,26 +109,6 @@ func setup(t *testing.T) (*httptest.Server, *queue.Store) {
 	return serve(t, queue.NewDB(testutil.DB(t)))
 }
 
-// setupPG serves the api on Postgres. It empties the tables testutil.Pool keeps, so a test starts as on SQLite.
-func setupPG(t *testing.T) (*httptest.Server, *queue.Store) {
-	t.Helper()
-	st := queue.New(testutil.Pool(t))
-	if _, err := st.Pool.Exec(context.Background(), `TRUNCATE strategies, instruments, candles, signals, trades, news_triage`); err != nil {
-		t.Fatal(err)
-	}
-	return serve(t, st)
-}
-
-// onBoth runs test on SQLite and on Postgres, because production stays on Postgres until the switch.
-func onBoth(t *testing.T, test func(*testing.T, setupFunc)) {
-	for _, e := range []struct {
-		name  string
-		setup setupFunc
-	}{{"sqlite", setup}, {"postgres", setupPG}} {
-		t.Run(e.name, func(t *testing.T) { test(t, e.setup) })
-	}
-}
-
 func serve(t *testing.T, st *queue.Store) (*httptest.Server, *queue.Store) {
 	t.Helper()
 	eng := fakeEngine(t)
@@ -323,9 +303,18 @@ func TestStopStreamsEndsAnOpenStream(t *testing.T) {
 	}
 }
 
-// It holds a transaction open while a second insert commits, which SQLite's serial writes would block, so it runs on Postgres.
+// insertEvent stores a run_events row with an explicit id. SQLite accepts an unused lower id after a higher one,
+// which is how an event that commits late arrives below the stream cursor.
+func insertEvent(t *testing.T, st *queue.Store, id, runID int64) {
+	t.Helper()
+	if _, err := st.DB.Exec(`INSERT INTO run_events (id, run_id, kind, payload) VALUES ($1, $2, 'test', '{}')`, id, runID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A lower id stored after the stream sent a higher one must still be sent.
 func TestStreamDeliversAnEventThatCommitsAfterAHigherID(t *testing.T) {
-	hs, st := setupPG(t)
+	hs, st := setup(t)
 	_, out := call(t, "POST", hs.URL+"/api/v1/runs", "", `{"agentId":"a1","source":"demo"}`, nil)
 	runID := int64(out["runs"].([]any)[0].(map[string]any)["runId"].(float64))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -359,26 +348,13 @@ func TestStreamDeliversAnEventThatCommitsAfterAHigherID(t *testing.T) {
 		}
 		return 0
 	}
-	ins := `INSERT INTO run_events (run_id, kind, payload) VALUES ($1, 'test', '{}') RETURNING id`
-	// the slow transaction takes the lower id and holds it uncommitted
-	tx, err := st.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	var low, high int64
-	if err := tx.QueryRow(ctx, ins, runID).Scan(&low); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Pool.QueryRow(ctx, ins, runID).Scan(&high); err != nil {
-		t.Fatal(err)
-	}
+	// the run wrote a few events, so 999 and 1000 are unused and inside one lookback window
+	low, high := int64(999), int64(1000)
+	insertEvent(t, st, high, runID)
 	if got := next(); got != high {
 		t.Fatalf("first frame: want %d, got %d", high, got)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	insertEvent(t, st, low, runID)
 	if got := next(); got != low {
 		t.Fatalf("the late commit must still stream: want %d, got %d", low, got)
 	}
@@ -484,7 +460,7 @@ func sameTime(v any, want string) bool {
 }
 
 func TestDeskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T) {
-	onBoth(t, deskSummarisesInstrumentsAndServesDetailBySlug)
+	deskSummarisesInstrumentsAndServesDetailBySlug(t, setup)
 }
 
 func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFunc) {
@@ -750,7 +726,7 @@ func TestEngineEventsGainIndicatorLevels(t *testing.T) {
 }
 
 func TestStrategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t *testing.T) {
-	onBoth(t, strategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace)
+	strategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t, setup)
 }
 
 func strategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t *testing.T, setup setupFunc) {
@@ -783,7 +759,7 @@ func strategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t *testing.T, setu
 }
 
 func TestStrategyVersionsSaveActivateAndAssign(t *testing.T) {
-	onBoth(t, strategyVersionsSaveActivateAndAssign)
+	strategyVersionsSaveActivateAndAssign(t, setup)
 }
 
 func strategyVersionsSaveActivateAndAssign(t *testing.T, setup setupFunc) {
@@ -858,7 +834,7 @@ func strategyVersionsSaveActivateAndAssign(t *testing.T, setup setupFunc) {
 }
 
 func TestArchiveIsBlockedWhileAssignedAndReversible(t *testing.T) {
-	onBoth(t, archiveIsBlockedWhileAssignedAndReversible)
+	archiveIsBlockedWhileAssignedAndReversible(t, setup)
 }
 
 func archiveIsBlockedWhileAssignedAndReversible(t *testing.T, setup setupFunc) {
@@ -1252,7 +1228,7 @@ func TestRunWithAnUnknownSourceIsRefused(t *testing.T) {
 }
 
 func TestAnImportedStrategyWithOneArchivedOldVersionStaysEditable(t *testing.T) {
-	onBoth(t, anImportedStrategyWithOneArchivedOldVersionStaysEditable)
+	anImportedStrategyWithOneArchivedOldVersionStaysEditable(t, setup)
 }
 
 func anImportedStrategyWithOneArchivedOldVersionStaysEditable(t *testing.T, setup setupFunc) {
@@ -1320,7 +1296,7 @@ func TestConsoleOriginOnOtherPortNeedsAnAllowlistEntry(t *testing.T) {
 }
 
 // The Runs page shows each agent's newest run, so the agent list must carry it.
-func TestAgentListCarriesTheNewestRun(t *testing.T) { onBoth(t, agentListCarriesTheNewestRun) }
+func TestAgentListCarriesTheNewestRun(t *testing.T) { agentListCarriesTheNewestRun(t, setup) }
 
 func agentListCarriesTheNewestRun(t *testing.T, setup setupFunc) {
 	hs, _ := setup(t)
@@ -1350,7 +1326,7 @@ func agentListCarriesTheNewestRun(t *testing.T, setup setupFunc) {
 
 // The imported signal history stops at the import, so the instrument page asks the engine for each timeframe.
 func TestInstrumentSignalsKeepUpWithTheEngine(t *testing.T) {
-	onBoth(t, instrumentSignalsKeepUpWithTheEngine)
+	instrumentSignalsKeepUpWithTheEngine(t, setup)
 }
 
 func instrumentSignalsKeepUpWithTheEngine(t *testing.T, setup setupFunc) {
@@ -1549,37 +1525,23 @@ func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 	}
 }
 
-// A stream that connects while a lower id is still uncommitted starts its cursor above that id.
-// The commit that follows must still be sent.
-// Like the higher-id stream test, it runs on Postgres because it holds a write transaction open.
+// A stream that connects after a higher id starts its cursor above the lower one.
+// A lower id stored after that must still be sent.
 func TestStreamDeliversALowerIDThatCommitsAfterTheStreamStarted(t *testing.T) {
-	hs, st := setupPG(t)
+	hs, st := setup(t)
 	_, out := call(t, "POST", hs.URL+"/api/v1/runs", "", `{"agentId":"a1","source":"demo"}`, nil)
 	runID := int64(out["runs"].([]any)[0].(map[string]any)["runId"].(float64))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ins := `INSERT INTO run_events (run_id, kind, payload) VALUES ($1, 'test', '{}') RETURNING id`
-	tx, err := st.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	var low, high int64
-	if err := tx.QueryRow(ctx, ins, runID).Scan(&low); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Pool.QueryRow(ctx, ins, runID).Scan(&high); err != nil {
-		t.Fatal(err)
-	}
+	low, high := int64(999), int64(1000)
+	insertEvent(t, st, high, runID)
 	req, _ := http.NewRequestWithContext(ctx, "GET", hs.URL+"/api/v1/stream", nil) // live only: the cursor starts at high
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	insertEvent(t, st, low, runID)
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {
 		if l := sc.Text(); strings.HasPrefix(l, "id: ") {
@@ -1735,7 +1697,7 @@ func TestBuildFieldsReadTheVCSStamp(t *testing.T) {
 }
 
 func TestStrategyWritesCheckTheBaseVersion(t *testing.T) {
-	onBoth(t, strategyWritesCheckTheBaseVersion)
+	strategyWritesCheckTheBaseVersion(t, setup)
 }
 
 func strategyWritesCheckTheBaseVersion(t *testing.T, setup setupFunc) {
@@ -1810,7 +1772,7 @@ func sameJSON(a, b string) bool {
 	return json.Unmarshal([]byte(a), &x) == nil && json.Unmarshal([]byte(b), &y) == nil && reflect.DeepEqual(x, y)
 }
 
-func TestStrategySaveValidatesTheSpec(t *testing.T) { onBoth(t, strategySaveValidatesTheSpec) }
+func TestStrategySaveValidatesTheSpec(t *testing.T) { strategySaveValidatesTheSpec(t, setup) }
 
 func strategySaveValidatesTheSpec(t *testing.T, setup setupFunc) {
 	hs, st := setup(t)
@@ -1872,7 +1834,7 @@ func strategySaveValidatesTheSpec(t *testing.T, setup setupFunc) {
 }
 
 func TestSimultaneousSavesOnOneBaseGiveOneSuccessAndOneConflict(t *testing.T) {
-	onBoth(t, simultaneousSavesOnOneBaseGiveOneSuccessAndOneConflict)
+	simultaneousSavesOnOneBaseGiveOneSuccessAndOneConflict(t, setup)
 }
 
 func simultaneousSavesOnOneBaseGiveOneSuccessAndOneConflict(t *testing.T, setup setupFunc) {

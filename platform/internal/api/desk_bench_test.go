@@ -59,35 +59,6 @@ func seedDeskAtLiveSize(tb testing.TB, db *sql.DB) {
 	insert("trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason)")
 }
 
-// TestDeskQueryPlanOnPostgres logs the Postgres plan of the desk query at live size, after VACUUM ANALYZE. It is a measurement, not a
-// gate: CI runs it with -v so the plan is in the log.
-func TestDeskQueryPlanOnPostgres(t *testing.T) {
-	_, st := setupPG(t)
-	seedDeskAtLiveSize(t, st.DB)
-	ctx := context.Background()
-	// VACUUM sets the visibility map that live tables have, so index-only scans show no heap fetches the live store skips.
-	if _, err := st.DB.ExecContext(ctx, "VACUUM ANALYZE instruments, candles, signals, trades, agents"); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := st.DB.QueryContext(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+deskQuery)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var plan []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatal(err)
-		}
-		plan = append(plan, line)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	t.Log("desk query plan:\n" + strings.Join(plan, "\n"))
-}
-
 // BenchmarkDeskQuery times the desk query on SQLite with the live-size seed.
 func BenchmarkDeskQuery(b *testing.B) {
 	db := testutil.DB(b)

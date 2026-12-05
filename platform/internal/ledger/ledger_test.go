@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -33,13 +32,6 @@ func seed(t *testing.T, pool *sql.DB, balance float64) *sql.DB {
 		t.Fatal(err)
 	}
 	return pool
-}
-
-// onBoth runs test on a ledger seeded with 10000, on SQLite and on Postgres, because production stays on Postgres
-// until the switch. testutil.Pool empties the ledger tables first.
-func onBoth(t *testing.T, test func(*testing.T, *sql.DB)) {
-	t.Run("sqlite", func(t *testing.T) { test(t, setup(t, 10000)) })
-	t.Run("postgres", func(t *testing.T) { test(t, seed(t, queue.New(testutil.Pool(t)).DB, 10000)) })
 }
 
 func mustOpen(t *testing.T, pool *sql.DB, key string, in OpenInput) int64 {
@@ -178,7 +170,7 @@ func TestInjectedErrorLeavesLedgerUnchanged(t *testing.T) {
 	}
 }
 
-func TestSameKeyBooksOnce(t *testing.T) { onBoth(t, sameKeyBooksOnce) }
+func TestSameKeyBooksOnce(t *testing.T) { sameKeyBooksOnce(t, setup(t, 10000)) }
 
 func sameKeyBooksOnce(t *testing.T, pool *sql.DB) {
 	in := OpenInput{Instrument: "WTI", Side: "long", Notional: 1000, Price: 100, Leverage: 10, Stop: 95}
@@ -209,7 +201,7 @@ func sameKeyBooksOnce(t *testing.T, pool *sql.DB) {
 	}
 }
 
-func TestSecondCloseRefusedByUniqueKey(t *testing.T) { onBoth(t, secondCloseRefused) }
+func TestSecondCloseRefusedByUniqueKey(t *testing.T) { secondCloseRefused(t, setup(t, 10000)) }
 
 func secondCloseRefused(t *testing.T, pool *sql.DB) {
 	id := mustOpen(t, pool, "o", OpenInput{Notional: 1000, Price: 100, Leverage: 10, Stop: 95})

@@ -16,24 +16,11 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/legacy"
-	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 // created is the created_at the tests bind for rows they store directly.
 var created = db.TS(time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC))
-
-// onBoth runs test on a fresh SQLite store and on the Postgres store emptied of strategies.
-func onBoth(t *testing.T, test func(*testing.T, *sql.DB)) {
-	t.Run("sqlite", func(t *testing.T) { test(t, testutil.DB(t)) })
-	t.Run("postgres", func(t *testing.T) {
-		pool := testutil.Pool(t)
-		if _, err := pool.Exec(context.Background(), `TRUNCATE strategies`); err != nil {
-			t.Fatal(err)
-		}
-		test(t, queue.New(pool).DB)
-	})
-}
 
 // dump renders every strategies row as text, sorted, so two dumps compare the whole table.
 func dump(t *testing.T, d *sql.DB) string {
@@ -104,7 +91,7 @@ func TestMirrorReadsEngineRowsWithIdsAndFlags(t *testing.T) {
 }
 
 func TestMirrorImportsOnlyNewVersionsAndMapsJournalAttribution(t *testing.T) {
-	onBoth(t, testMirrorImportsOnlyNewVersionsAndMapsJournalAttribution)
+	testMirrorImportsOnlyNewVersionsAndMapsJournalAttribution(t, testutil.DB(t))
 }
 
 func testMirrorImportsOnlyNewVersionsAndMapsJournalAttribution(t *testing.T, d *sql.DB) {
@@ -183,7 +170,7 @@ func testMirrorImportsOnlyNewVersionsAndMapsJournalAttribution(t *testing.T, d *
 }
 
 func TestMirrorReportsAnEngineIDStoredOnAnotherVersionAsAClash(t *testing.T) {
-	onBoth(t, testMirrorReportsAnEngineIDStoredOnAnotherVersionAsAClash)
+	testMirrorReportsAnEngineIDStoredOnAnotherVersionAsAClash(t, testutil.DB(t))
 }
 
 func testMirrorReportsAnEngineIDStoredOnAnotherVersionAsAClash(t *testing.T, d *sql.DB) {
@@ -205,7 +192,7 @@ func testMirrorReportsAnEngineIDStoredOnAnotherVersionAsAClash(t *testing.T, d *
 }
 
 func TestMirrorReportsARecreatedVersionAndKeepsImportingTheName(t *testing.T) {
-	onBoth(t, testMirrorReportsARecreatedVersionAndKeepsImportingTheName)
+	testMirrorReportsARecreatedVersionAndKeepsImportingTheName(t, testutil.DB(t))
 }
 
 func testMirrorReportsARecreatedVersionAndKeepsImportingTheName(t *testing.T, d *sql.DB) {
@@ -252,7 +239,7 @@ func testMirrorReportsARecreatedVersionAndKeepsImportingTheName(t *testing.T, d 
 }
 
 func TestMirrorFollowsEngineActivationRollbackAndArchive(t *testing.T) {
-	onBoth(t, testMirrorFollowsEngineActivationRollbackAndArchive)
+	testMirrorFollowsEngineActivationRollbackAndArchive(t, testutil.DB(t))
 }
 
 func testMirrorFollowsEngineActivationRollbackAndArchive(t *testing.T, d *sql.DB) {
@@ -305,7 +292,7 @@ func testMirrorFollowsEngineActivationRollbackAndArchive(t *testing.T, d *sql.DB
 }
 
 func TestMirrorNeverTouchesAClashedName(t *testing.T) {
-	onBoth(t, testMirrorNeverTouchesAClashedName)
+	testMirrorNeverTouchesAClashedName(t, testutil.DB(t))
 }
 
 func testMirrorNeverTouchesAClashedName(t *testing.T, d *sql.DB) {

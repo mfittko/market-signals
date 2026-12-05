@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -34,9 +35,8 @@ type rig struct {
 
 func newRig(t *testing.T, plan *domain.Plan) *rig {
 	t.Helper()
-	pool := testutil.Pool(t)
 	ctx := context.Background()
-	st := queue.New(pool)
+	st := queue.NewDB(testutil.DB(t))
 	if err := st.UpsertAgent(ctx, queue.Agent{ID: "a1", Name: "a1", Instrument: "WTICO/USD", Granularity: "M5", Runtime: "mock",
 		AllowedTools: []string{"get_snapshot"}, Enabled: true}); err != nil {
 		t.Fatal(err)
@@ -55,8 +55,8 @@ func newRig(t *testing.T, plan *domain.Plan) *rig {
 	if _, err := st.Complete(ctx, c.Attempt.ID, c.Attempt.Fence, queue.CompleteInput{Proposal: &domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 98, Target: &tgt, Plan: plan}}); err != nil {
 		t.Fatal(err)
 	}
-	// base follows the stored entry time, which is the database clock: a host clock
-	// near a minute boundary could put the first bar before the entry
+	// base follows the stored entry time, so a test that starts near a minute
+	// boundary cannot put the first bar before the entry
 	ps, err := st.ListPositions(ctx, "open", 1)
 	if err != nil || len(ps) == 0 {
 		t.Fatal("no open position", err)
@@ -102,7 +102,7 @@ func (r *rig) events() map[string]int {
 
 func (r *rig) wakeRuns() int {
 	var n int
-	if err := r.st.Pool.QueryRow(r.ctx, `SELECT count(*) FROM runs r JOIN snapshots s ON s.id=r.snapshot_id WHERE s.source='monitor'`).Scan(&n); err != nil {
+	if err := r.st.DB.QueryRowContext(r.ctx, `SELECT count(*) FROM runs r JOIN snapshots s ON s.id=r.snapshot_id WHERE s.source='monitor'`).Scan(&n); err != nil {
 		r.t.Fatal(err)
 	}
 	return n
@@ -196,7 +196,7 @@ func TestTripwireWakesTheAgentOnceAndInFlightWakesBlockTheNext(t *testing.T) {
 		t.Fatalf("one wake expected: runs=%d wakes=%d", r.wakeRuns(), r.pos().Wakes)
 	}
 	var trig, payload string
-	if err := r.st.Pool.QueryRow(r.ctx, `SELECT ru.trigger, s.payload::text FROM runs ru JOIN snapshots s ON s.id=ru.snapshot_id WHERE s.source='monitor'`).Scan(&trig, &payload); err != nil {
+	if err := r.st.DB.QueryRowContext(r.ctx, `SELECT ru.trigger, s.payload FROM runs ru JOIN snapshots s ON s.id=ru.snapshot_id WHERE s.source='monitor'`).Scan(&trig, &payload); err != nil {
 		t.Fatal(err)
 	}
 	var pl map[string]any
@@ -354,7 +354,7 @@ func TestAWindowThatNoLongerReachesTheLastBarIsAFeedGap(t *testing.T) {
 func (r *rig) setGranularity(g string) {
 	r.t.Helper()
 	for _, q := range []string{`UPDATE agents SET granularity=$1 WHERE id='a1'`, `UPDATE shadow_positions SET granularity=$1 WHERE agent_id='a1'`} {
-		if _, err := r.st.Pool.Exec(r.ctx, q, g); err != nil {
+		if _, err := r.st.DB.ExecContext(r.ctx, q, g); err != nil {
 			r.t.Fatal(err)
 		}
 	}
@@ -388,8 +388,8 @@ func TestAWakeOverTheSizeCapAsksForAttentionAndIsNotRetried(t *testing.T) {
 	r.feed.m.ATR = 1
 	// each control byte escapes to six, so the frozen strategy alone is over the cap
 	name := fmt.Sprintf("Long-%d", time.Now().UnixNano())
-	if _, err := r.st.Pool.Exec(r.ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ($1,1,$2,'test',now(),true,false,false)`,
-		name, strings.Repeat("\x01", queue.MaxSnapshotBytes/6+1)); err != nil {
+	if _, err := r.st.DB.ExecContext(r.ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ($1,1,$2,'test',$3,true,false,false)`,
+		name, strings.Repeat("\x01", queue.MaxSnapshotBytes/6+1), db.TS(time.Now())); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.st.UpsertAgent(r.ctx, queue.Agent{ID: "a1", Name: "a1", Instrument: "WTICO/USD", Granularity: "M5", Runtime: "mock", StrategyName: name,
@@ -413,10 +413,10 @@ func TestAWakeThatCouldNotBeEnqueuedIsRetriedOnTheNextTick(t *testing.T) {
 	r := newRig(t, &domain.Plan{Tripwires: []domain.Tripwire{{Kind: "adverse_atr", ATR: 1.5}}})
 	r.feed.m.ATR = 1
 	broken := true
-	// invalid JSON makes the enqueue fail
+	// an empty payload makes the enqueue fail
 	r.svc.Enrich = func(_ context.Context, _ queue.Agent, raw json.RawMessage) (json.RawMessage, error) {
 		if broken {
-			return json.RawMessage("not json"), nil
+			return json.RawMessage{}, nil
 		}
 		return raw, nil
 	}
@@ -485,7 +485,7 @@ func TestAStaleSaveDoesNotPutAReplacedTripwireOnCooldown(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rev int
-	if err := r.st.Pool.QueryRow(r.ctx, `SELECT (plan->>'tripwiresRev')::int FROM shadow_positions WHERE id=$1`, between.ID).Scan(&rev); err != nil || rev != 2 {
+	if err := r.st.DB.QueryRowContext(r.ctx, `SELECT plan->>'tripwiresRev' FROM shadow_positions WHERE id=$1`, between.ID).Scan(&rev); err != nil || rev != 2 {
 		t.Fatalf("two replacements must leave the reset counter at 2: rev=%d err=%v", rev, err)
 	}
 	if _, err := r.st.SavePosition(r.ctx, between); err != nil {

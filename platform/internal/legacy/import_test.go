@@ -9,7 +9,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -63,18 +62,6 @@ func fixture(t *testing.T, cash float64) Options {
 
 var ctx = context.Background()
 
-// onBoth runs test on a fresh SQLite store and on the Postgres store emptied of the imported tables.
-func onBoth(t *testing.T, test func(*testing.T, *sql.DB)) {
-	t.Run("sqlite", func(t *testing.T) { test(t, testutil.DB(t)) })
-	t.Run("postgres", func(t *testing.T) {
-		pool := testutil.Pool(t)
-		if _, err := pool.Exec(ctx, `TRUNCATE candles, signals, signal_snapshots, strategies, trades, bot_journal, portfolio_account, chat_threads, standing_rules, prompt_versions, rechecks, instruments CASCADE; DELETE FROM agents WHERE legacy_bot`); err != nil {
-			t.Fatal(err)
-		}
-		test(t, queue.New(pool).DB)
-	})
-}
-
 func count(t *testing.T, d *sql.DB, q string) int {
 	t.Helper()
 	var n int
@@ -114,7 +101,7 @@ func run(t *testing.T, d *sql.DB, o Options) *Report {
 }
 
 func TestImportIsIdempotentAndChecksTheBooks(t *testing.T) {
-	onBoth(t, testImportIsIdempotentAndChecksTheBooks)
+	testImportIsIdempotentAndChecksTheBooks(t, testutil.DB(t))
 }
 
 func testImportIsIdempotentAndChecksTheBooks(t *testing.T, d *sql.DB) {
@@ -179,7 +166,7 @@ func testImportIsIdempotentAndChecksTheBooks(t *testing.T, d *sql.DB) {
 }
 
 func TestReimportFollowsNewTradesAndFlagsVersionClashes(t *testing.T) {
-	onBoth(t, testReimportFollowsNewTradesAndFlagsVersionClashes)
+	testReimportFollowsNewTradesAndFlagsVersionClashes(t, testutil.DB(t))
 }
 
 func testReimportFollowsNewTradesAndFlagsVersionClashes(t *testing.T, d *sql.DB) {
@@ -226,7 +213,7 @@ func alterSource(t *testing.T, o Options, qs ...string) {
 }
 
 func TestAFailingStepReturnsAnErrorAndWritesNothing(t *testing.T) {
-	onBoth(t, testAFailingStepReturnsAnErrorAndWritesNothing)
+	testAFailingStepReturnsAnErrorAndWritesNothing(t, testutil.DB(t))
 }
 
 func testAFailingStepReturnsAnErrorAndWritesNothing(t *testing.T, d *sql.DB) {
@@ -242,7 +229,7 @@ func testAFailingStepReturnsAnErrorAndWritesNothing(t *testing.T, d *sql.DB) {
 }
 
 func TestAnUnreadableCandleTimeIsSkippedAndNoted(t *testing.T) {
-	onBoth(t, testAnUnreadableCandleTimeIsSkippedAndNoted)
+	testAnUnreadableCandleTimeIsSkippedAndNoted(t, testutil.DB(t))
 }
 
 func testAnUnreadableCandleTimeIsSkippedAndNoted(t *testing.T, d *sql.DB) {

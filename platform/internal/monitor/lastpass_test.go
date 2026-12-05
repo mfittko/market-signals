@@ -27,7 +27,7 @@ func TestLastPassAgeTracksAMissedPass(t *testing.T) {
 }
 
 func TestRunMarksOnlyACleanPass(t *testing.T) {
-	st := queue.New(testutil.Pool(t))
+	st := queue.NewDB(testutil.DB(t))
 	fake := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	svc := &Service{Store: st, Feed: &fakeFeed{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return fake }, LastPass: &LastPass{}}
 

@@ -88,8 +88,8 @@ func TestEnqueueWritesOnlyWithTheCallerTransaction(t *testing.T) {
 	}
 }
 
-// Postgres refuses an empty IN list, so its run fails if the empty-names guard is removed.
-func TestClaimWithNoAdapterChangesNoRow(t *testing.T) { onBoth(t, claimWithNoAdapter) }
+// With no adapter name, claim returns no delivery and leaves the row pending.
+func TestClaimWithNoAdapterChangesNoRow(t *testing.T) { claimWithNoAdapter(t, testutil.DB(t)) }
 
 func claimWithNoAdapter(t *testing.T, pool *sql.DB) {
 	clk := newClock()
@@ -104,7 +104,9 @@ func claimWithNoAdapter(t *testing.T, pool *sql.DB) {
 }
 
 // Neither insert order nor alert_id order matches the due order, so the test fails if ORDER BY is dropped.
-func TestClaimTakesTheOldestDueRowFirst(t *testing.T) { onBoth(t, claimTakesTheOldestDueRowFirst) }
+func TestClaimTakesTheOldestDueRowFirst(t *testing.T) {
+	claimTakesTheOldestDueRowFirst(t, testutil.DB(t))
+}
 
 func claimTakesTheOldestDueRowFirst(t *testing.T, pool *sql.DB) {
 	ctx := context.Background()

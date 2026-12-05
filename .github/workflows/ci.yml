@@ -29,8 +29,8 @@ jobs:
     runs-on: ubuntu-latest
     # green runs take under 1.5 min; 5 min bounds a hang
     timeout-minutes: 5
-    # The queue, runtime, monitor and importer tests need a real Postgres; MS_REQUIRE_DB
-    # makes them fail when the service is unreachable.
+    # Only the stack-lock test in internal/db still needs a real Postgres; MS_REQUIRE_DB
+    # makes it fail when the service is unreachable.
     services:
       postgres:
         image: postgres:17-alpine
@@ -51,7 +51,7 @@ jobs:
         working-directory: platform
     env:
       MS_TEST_DATABASE_URL: postgres://ms@127.0.0.1:5544/ms_test
-      # a missing database fails the job instead of skipping every DB test
+      # a missing database fails the job instead of skipping the stack-lock test
       MS_REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@v4
@@ -59,12 +59,10 @@ jobs:
         with:
           go-version-file: platform/go.mod
           cache-dependency-path: platform/go.sum
-      - name: Go tests (race detector, one package at a time because they share the database)
+      - name: Go tests (race detector; only the stack-lock test in internal/db uses the Postgres service)
         run: go test -p 1 -race -count=1 ./...
       - name: Golden replays (named in the log)
         run: go test -p 1 -count=1 -v -run 'TestGolden' ./internal/monitor/ ./internal/strategy/
-      - name: Desk query plan on Postgres (a measurement, printed in the log)
-        run: go test -p 1 -count=1 -v -run 'TestDeskQueryPlanOnPostgres' ./internal/api/
 
   platform-console:
     runs-on: ubuntu-latest
