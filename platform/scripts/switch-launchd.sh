@@ -225,7 +225,7 @@ up() {
   # The test is the file alone: an absent file is never created here, and no docker answer is needed.
   local agents=""
   [ -f "$PLAT/.dev/ms.db" ] && agents="$(sqlite3 -init /dev/null -batch -noheader -list "$PLAT/.dev/ms.db" 'SELECT count(*) FROM agents' 2>/dev/null || true)"
-  [[ "$agents" =~ ^[0-9]+$ ]] && [ "$agents" -gt 0 ] || die "copy the live data first (in $PLAT: MS_DATABASE_URL=<postgres url> go run ./cmd/pg2sqlite -to .dev/ms.db): $PLAT/.dev/ms.db holds no agents"
+  [[ "$agents" =~ ^[0-9]+$ ]] && [ "$agents" -gt 0 ] || die "copy the live data first: follow the live switch runbook (stop the api and worker, load MS_DATABASE_URL from the platform env file, run cmd/pg2sqlite): $PLAT/.dev/ms.db holds no agents"
   command -v jq >/dev/null || die "jq is required"
   [ -f "$LA/$SRV.plist" ] || [ -f "$BK/$SRV.plist" ] || die "no $SRV plist found"
   [ -f "$WT/scripts/signal-server.mjs" ] || die "worktree has no engine scripts"

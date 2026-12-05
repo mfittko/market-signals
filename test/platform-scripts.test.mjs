@@ -1033,7 +1033,8 @@ test('switch-launchd.sh up accepts the main checkout by its physical path and th
       const r = run(checkout, 'switch-launchd.sh', 'up', '-y');
       assert.notEqual(r.status, 0); // the scratch main checkout has no SQLite file, so up stops at the next check
       assert.ok(!r.stderr.includes('runs only in the main checkout'), r.stderr);
-      assert.match(r.stderr, /copy the live data first \(in .*: MS_DATABASE_URL=<postgres url> go run \.\/cmd\/pg2sqlite -to \.dev\/ms\.db\)/);
+      assert.match(r.stderr, /copy the live data first: follow the live switch runbook \(stop the api and worker, load MS_DATABASE_URL from the platform env file, run cmd\/pg2sqlite\)/);
+      assert.ok(!r.stderr.includes('<postgres url>'), r.stderr);
     }
     const w = run(wt, 'switch-launchd.sh', 'up', '-y');
     assert.ok(w.stderr.includes(`up runs only in the main checkout ${main}`), w.stderr);
@@ -1051,13 +1052,13 @@ test('switch-launchd.sh up refuses until the live SQLite file holds agents, and 
     // no file, and a file without agents: refused before status or any change
     let r = up();
     assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /copy the live data first \(in .*: MS_DATABASE_URL=<postgres url> go run \.\/cmd\/pg2sqlite -to \.dev\/ms\.db\)/);
+    assert.match(r.stderr, /copy the live data first: follow the live switch runbook \(stop the api and worker, load MS_DATABASE_URL from the platform env file, run cmd\/pg2sqlite\)/);
     assert.equal(existsSync(dbFile), false, 'the check must not create the file');
     mkdirSync(join(main, 'platform', '.dev'));
     sqlite('CREATE TABLE agents (id TEXT)');
     r = up();
     assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /copy the live data first \(in .*: MS_DATABASE_URL=<postgres url> go run \.\/cmd\/pg2sqlite -to \.dev\/ms\.db\)/);
+    assert.match(r.stderr, /copy the live data first: follow the live switch runbook \(stop the api and worker, load MS_DATABASE_URL from the platform env file, run cmd\/pg2sqlite\)/);
     assert.equal(docker(), '');
     assert.equal(existsSync(join(dir, 'launchctl.log')), false);
     assert.equal(existsSync(join(dir, 'home')), false);
