@@ -23,7 +23,7 @@ const tsGlob = `'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9
 
 // schemaColumns is every table of the Postgres migrations 001 to 015 in its final state.
 var schemaColumns = map[string][]string{
-	"agents":            {"id", "name", "instrument", "granularity", "runtime", "model", "strategy_name", "allowed_tools", "budgets", "enabled", "created_at", "legacy_bot"},
+	"agents":             {"id", "name", "instrument", "granularity", "runtime", "model", "strategy_name", "allowed_tools", "budgets", "enabled", "created_at", "legacy_bot"},
 	"sessions":           {"id", "agent_id", "notes", "created_at"},
 	"snapshots":          {"id", "idem_key", "instrument", "granularity", "event", "source", "payload", "digest", "taken_at"},
 	"runs":               {"id", "agent_id", "session_id", "snapshot_id", "trigger", "status", "attempts_made", "max_attempts", "followups_used", "cancel_requested", "run_after", "wait_reason", "wait_until", "stop_reason", "proposal", "validation", "legacy_decision", "comparison", "usage", "created_at", "updated_at", "finished_at", "strategy"},

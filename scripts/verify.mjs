@@ -23,7 +23,7 @@ const hasCmd = (cmd) => spawnSync(cmd, ["--version"], { stdio: "ignore" }).statu
 if (!process.env.CI) {
   if (existsSync(join(root, "platform/web/node_modules")) && hasCmd("npx")) steps.push(["console typecheck", "npx", ["tsc", "--noEmit"], join(root, "platform/web"), process.env]);
   else console.log("skip console typecheck: platform/web dependencies not installed");
-  // ponytail: DB-backed Go tests skip without MS_TEST_DATABASE_URL; CI runs them against Postgres.
+  // every Go test opens its own temporary SQLite file, so no database service is needed.
   if (hasCmd("go")) steps.push(["go tests", "go", ["test", "-p", "1", "./..."], join(root, "platform"), process.env]);
   else console.log("skip go tests: go not installed");
 }

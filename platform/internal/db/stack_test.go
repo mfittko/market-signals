@@ -72,3 +72,25 @@ func TestOpenStackFreesTheLockWhenOpenFails(t *testing.T) {
 	}
 	release()
 }
+
+func TestOpenStackFreesTheLockWhenTheSchemaFails(t *testing.T) {
+	ctx := context.Background()
+	// a file at user_version 0 that already has an agents table makes the schema's CREATE TABLE agents fail
+	path := filepath.Join(t.TempDir(), "ms.db")
+	d, err := db.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExecContext(ctx, `CREATE TABLE agents (x)`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if _, _, err := db.OpenStack(ctx, path, "ms-api"); err == nil || !strings.Contains(err.Error(), "migrate") {
+		t.Fatalf("OpenStack on a conflicting schema: err %v, want a migrate error", err)
+	}
+	release, err := db.LockStack(path, "ms-api")
+	if err != nil {
+		t.Fatalf("lock still held after a failed migration: %v", err)
+	}
+	release()
+}
