@@ -14,7 +14,7 @@ import (
 
 func settingsServer(t *testing.T) string {
 	t.Helper()
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", OperatorToken: "op"}, queue.New(testutil.Pool(t)), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := New(Config{WorkerToken: "w", IngestToken: "i", OperatorToken: "op"}, queue.NewDB(testutil.DB(t)), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	return hs.URL + "/api/v1"

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -74,14 +73,7 @@ func hasDifference(rep *ImportReport, parts ...string) bool {
 	return false
 }
 
-// onBothEmpty runs test on an empty ledger, on SQLite and on Postgres, because cmd/ledger-import runs ImportNode
-// on Postgres in production. testutil.Pool empties the ledger tables first.
-func onBothEmpty(t *testing.T, test func(*testing.T, *sql.DB)) {
-	t.Run("sqlite", func(t *testing.T) { test(t, testutil.DB(t)) })
-	t.Run("postgres", func(t *testing.T) { test(t, queue.New(testutil.Pool(t)).DB) })
-}
-
-func TestImportNodeReconciles(t *testing.T) { onBothEmpty(t, importNodeReconciles) }
+func TestImportNodeReconciles(t *testing.T) { importNodeReconciles(t, testutil.DB(t)) }
 
 func importNodeReconciles(t *testing.T, pool *sql.DB) {
 	rep := importNode(t, pool, nodeBook(t, 9850, cleanPositions...), true)
@@ -98,7 +90,9 @@ func importNodeReconciles(t *testing.T, pool *sql.DB) {
 	}
 }
 
-func TestImportNodeDryRunChangesNothing(t *testing.T) { onBothEmpty(t, importNodeDryRunChangesNothing) }
+func TestImportNodeDryRunChangesNothing(t *testing.T) {
+	importNodeDryRunChangesNothing(t, testutil.DB(t))
+}
 
 func importNodeDryRunChangesNothing(t *testing.T, pool *sql.DB) {
 	before := dump(t, pool)

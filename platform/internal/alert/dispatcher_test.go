@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
-	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -179,14 +178,9 @@ func TestHangingAdapterDoesNotDelayEnqueueAndEndsAtTheDeadline(t *testing.T) {
 	}
 }
 
-// onBoth runs test on SQLite and on Postgres, because production stays on Postgres until the switch.
-// testutil.Pool empties alert_deliveries and settings first.
-func onBoth(t *testing.T, test func(*testing.T, *sql.DB)) {
-	t.Run("sqlite", func(t *testing.T) { test(t, testutil.DB(t)) })
-	t.Run("postgres", func(t *testing.T) { test(t, queue.New(testutil.Pool(t)).DB) })
+func TestFailingAdapterIsRetriedAfter10And20Seconds(t *testing.T) {
+	failingAdapterIsRetried(t, testutil.DB(t))
 }
-
-func TestFailingAdapterIsRetriedAfter10And20Seconds(t *testing.T) { onBoth(t, failingAdapterIsRetried) }
 
 func failingAdapterIsRetried(t *testing.T, pool *sql.DB) {
 	clk := newClock()

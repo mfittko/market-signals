@@ -162,8 +162,8 @@ func TestSpendRouteRefusesAnInvalidBody(t *testing.T) {
 }
 
 func TestSpendRouteStoresAPricedRow(t *testing.T) {
-	pool := testutil.Pool(t)
-	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, queue.New(pool), slog.New(slog.DiscardHandler))
+	d := testutil.DB(t)
+	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, queue.NewDB(d), slog.New(slog.DiscardHandler))
 	// the body's cost field is ignored and run 99 names no run, so the row has a NULL run id
 	body := `{"callSite":"agent","provider":"http://p/v1/chat/completions","model":"glm-5","promptTokens":1000000,"completionTokens":1000000,"runId":99,"costUsd":0}`
 	rec := httptest.NewRecorder()
@@ -174,7 +174,7 @@ func TestSpendRouteStoresAPricedRow(t *testing.T) {
 	var site, as string
 	var cost float64
 	var noRun bool
-	if err := pool.QueryRow(context.Background(), `SELECT call_site, priced_as, cost_usd, run_id IS NULL FROM model_spend`).Scan(&site, &as, &cost, &noRun); err != nil {
+	if err := d.QueryRowContext(context.Background(), `SELECT call_site, priced_as, cost_usd, run_id IS NULL FROM model_spend`).Scan(&site, &as, &cost, &noRun); err != nil {
 		t.Fatal(err)
 	}
 	if site != "agent" || as != "glm-5" || math.Abs(cost-4.2) > 1e-9 || !noRun {
@@ -189,7 +189,7 @@ func TestSpendRouteStoresAPricedRow(t *testing.T) {
 			t.Fatalf("%q: got %d %s", model, rec.Code, rec.Body)
 		}
 		var n int
-		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM model_spend WHERE model = $1 AND priced_as = '*max*'`, model).Scan(&n); err != nil {
+		if err := d.QueryRowContext(context.Background(), `SELECT count(*) FROM model_spend WHERE model = $1 AND priced_as = '*max*'`, model).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n != 1 {
@@ -253,7 +253,7 @@ func TestNewsCallSites(t *testing.T) {
 }
 
 func TestLLMConfigReturnsTheProviderFieldsAndCapState(t *testing.T) {
-	st := queue.New(testutil.Pool(t))
+	st := queue.NewDB(testutil.DB(t))
 	var log bytes.Buffer
 	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, st, slog.New(slog.NewTextHandler(&log, nil)))
 	get := func() (http.Header, map[string]any) {

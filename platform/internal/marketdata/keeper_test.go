@@ -583,7 +583,7 @@ func TestRunStopsDuringTheInterRequestPause(t *testing.T) {
 	}
 }
 
-func TestPGStoreReadsStoredBars(t *testing.T) { onBoth(t, pgStoreReadsStoredBars) }
+func TestPGStoreReadsStoredBars(t *testing.T) { pgStoreReadsStoredBars(t, testutil.DB(t)) }
 
 func pgStoreReadsStoredBars(t *testing.T, pool *sql.DB) {
 	s := PGStore{DB: pool}
@@ -607,7 +607,9 @@ func pgStoreReadsStoredBars(t *testing.T, pool *sql.DB) {
 	}
 }
 
-func TestRecentReturnsTheNewestBarsOldestFirst(t *testing.T) { onBoth(t, recentReturnsTheNewestBars) }
+func TestRecentReturnsTheNewestBarsOldestFirst(t *testing.T) {
+	recentReturnsTheNewestBars(t, testutil.DB(t))
+}
 
 func recentReturnsTheNewestBars(t *testing.T, pool *sql.DB) {
 	at := func(m int) time.Time { return time.Date(2026, 9, 30, 10, m, 0, 0, time.UTC) }

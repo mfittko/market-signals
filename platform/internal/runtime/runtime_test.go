@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/api"
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -200,7 +201,7 @@ func TestLLMProviderErrorIsAnErrorNotADecision(t *testing.T) {
 	}
 }
 
-// --- worker end to end against the real API and Postgres ---------------------
+// --- worker end to end against the real API and SQLite -----------------------
 
 type env struct {
 	st  *queue.Store
@@ -211,7 +212,7 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	st := queue.New(testutil.Pool(t))
+	st := queue.NewDB(testutil.DB(t))
 	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"portfolio":{"equity":10000,"cash":10000,"halted":false,"positions":[]}}`)
 	}))
@@ -375,13 +376,13 @@ func TestReassignedWorkerCannotOverwriteTheNewOwnersResult(t *testing.T) {
 	go w.Run(ctx)
 	<-slow.started
 	// the slow worker loses its lease; the reaper hands the run to a healthy worker
-	if _, err := e.st.Pool.Exec(e.ctx, `UPDATE attempts SET lease_expires_at = now() - interval '1 second'`); err != nil {
+	if _, err := e.st.DB.ExecContext(e.ctx, `UPDATE attempts SET lease_expires_at = $1`, db.TS(time.Now().Add(-time.Second))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.st.Reap(e.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.st.Pool.Exec(e.ctx, `UPDATE runs SET run_after = now()`); err != nil {
+	if _, err := e.st.DB.ExecContext(e.ctx, `UPDATE runs SET run_after = $1`, db.TS(time.Now())); err != nil {
 		t.Fatal(err)
 	}
 	c, err := e.st.Claim(e.ctx, "w2", []string{"mock"})
@@ -417,11 +418,11 @@ func TestReassignedWorkerCannotOverwriteTheNewOwnersResult(t *testing.T) {
 
 func TestProviderFailureRetriesThenRecordsAHold(t *testing.T) {
 	e := newEnv(t)
-	if _, err := e.st.Pool.Exec(e.ctx, `UPDATE agents SET budgets = '{"maxAttempts":2}'::jsonb`); err != nil {
+	if _, err := e.st.DB.ExecContext(e.ctx, `UPDATE agents SET budgets = '{"maxAttempts":2}'`); err != nil {
 		t.Fatal(err)
 	}
 	id := e.ingest(t, "k1")
-	if _, err := e.st.Pool.Exec(e.ctx, `UPDATE runs SET max_attempts=2`); err != nil {
+	if _, err := e.st.DB.ExecContext(e.ctx, `UPDATE runs SET max_attempts=2`); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(e.ctx)
@@ -429,7 +430,7 @@ func TestProviderFailureRetriesThenRecordsAHold(t *testing.T) {
 	go e.worker(failing{}).Run(ctx)
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) { // skip the retry backoff
-		_, _ = e.st.Pool.Exec(e.ctx, `UPDATE runs SET run_after = now() WHERE status='queued'`)
+		_, _ = e.st.DB.ExecContext(e.ctx, `UPDATE runs SET run_after = $1 WHERE status='queued'`, db.TS(time.Now()))
 		if d, _ := e.st.GetRun(e.ctx, id); d != nil && d.Run.Status == "failed" {
 			var p struct{ Action string }
 			_ = json.Unmarshal(d.Run.Proposal, &p)
@@ -469,9 +470,11 @@ func TestShortLeaseIsKeptAliveByHeartbeatsAndReapedWhenTheyStop(t *testing.T) {
 	// Poll so a slow beat commit does not fail the test; the deadline stays inside the 5 s lease.
 	var span float64
 	for deadline := time.Now().Add(4500 * time.Millisecond); ; {
-		if err := e.st.Pool.QueryRow(e.ctx, `SELECT EXTRACT(EPOCH FROM lease_expires_at - started_at)::float8 FROM attempts WHERE status='running'`).Scan(&span); err != nil {
+		var lease, started time.Time
+		if err := e.st.DB.QueryRowContext(e.ctx, `SELECT lease_expires_at, started_at FROM attempts WHERE status='running'`).Scan(&lease, &started); err != nil {
 			t.Fatal(err)
 		}
+		span = lease.Sub(started).Seconds()
 		if span >= 7 {
 			break
 		}
@@ -492,7 +495,7 @@ func TestShortLeaseIsKeptAliveByHeartbeatsAndReapedWhenTheyStop(t *testing.T) {
 	if res, err := e.st.Reap(e.ctx); err != nil || res.Expired != 0 {
 		t.Fatalf("reap inside the lease: %+v %v", res, err)
 	}
-	// Reap compares against the database clock, so poll it instead of sleeping on the host clock.
+	// Reap reads the clock inside its write transaction, so poll it instead of sleeping a fixed time.
 	for deadline := c.Attempt.LeaseUntil.Add(5 * time.Second); ; {
 		res, err := e.st.Reap(e.ctx)
 		if err != nil {
@@ -507,7 +510,7 @@ func TestShortLeaseIsKeptAliveByHeartbeatsAndReapedWhenTheyStop(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	var status string
-	if err := e.st.Pool.QueryRow(e.ctx, `SELECT status FROM attempts WHERE id=$1`, c.Attempt.ID).Scan(&status); err != nil || status != "expired" {
+	if err := e.st.DB.QueryRowContext(e.ctx, `SELECT status FROM attempts WHERE id=$1`, c.Attempt.ID).Scan(&status); err != nil || status != "expired" {
 		t.Fatalf("stalled attempt status %q %v", status, err)
 	}
 }
