@@ -1,4 +1,4 @@
-// Package settings is the typed settings store in Postgres. Each key has one schema
+// Package settings is the typed settings store in the SQLite database. Each key has one schema
 // entry, secrets are masked on read, and every change adds a revision. The legacy
 // settings.json stays the live source: Import mirrors it one way and can rerun.
 package settings
@@ -30,7 +30,7 @@ const (
 // Mask replaces each stored secret on read. A write that sends Mask keeps the stored secret.
 const Mask = "•••"
 
-// JobKinds each have exactly one owner, "node" or "go". The flags exist only in Postgres.
+// JobKinds each have exactly one owner, "node" or "go". The flags exist only in the settings store.
 var JobKinds = []string{"candles", "alerts", "bot", "news"}
 
 // JobOwnerKey is the settings key of one job kind's owner flag.

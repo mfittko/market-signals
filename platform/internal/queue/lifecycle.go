@@ -16,7 +16,7 @@ import (
 // txNow is the one clock reading of a write transaction. Stored times keep microseconds on both engines.
 func txNow() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
 
-// jsonArg binds JSON as text, so SQLite stores TEXT and Postgres parses jsonb; nil stays NULL.
+// jsonArg binds JSON as text, because a JSON column's CHECK refuses a BLOB; nil stays NULL.
 func jsonArg(b []byte) any {
 	if b == nil {
 		return nil
@@ -164,8 +164,8 @@ func (s *Store) claimTx(ctx context.Context, tx *sql.Tx, workerID string, runtim
 // strategy, or the engine's when the run has none, so one prompt governs entry and
 // management. engineStrategy stays beside it as a reference without its prompt. Ingest
 // checks the cap on this same output, so the claimed payload stays inside it. Every object
-// payload is re-encoded compactly, because the jsonb column text that Claim reads carries
-// spaces the compact ingest payload does not.
+// payload is re-encoded compactly, so the claimed payload has one form whatever spacing the
+// stored column text carries.
 func governed(payload, frozen []byte) []byte {
 	var m map[string]any
 	if json.Unmarshal(payload, &m) != nil || m == nil {

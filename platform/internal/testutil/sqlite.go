@@ -1,3 +1,4 @@
+// Package testutil gives tests a migrated database: DB gives each test its own SQLite file.
 package testutil
 
 import (

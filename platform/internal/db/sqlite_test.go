@@ -21,9 +21,8 @@ import (
 
 const tsGlob = `'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'`
 
-// schemaColumns is every table of the Postgres migrations 001 to 015 in its final state, plus the unused fence table.
+// schemaColumns is every table of the Postgres migrations 001 to 015 in its final state.
 var schemaColumns = map[string][]string{
-	"fence":              {"id", "next"},
 	"agents":             {"id", "name", "instrument", "granularity", "runtime", "model", "strategy_name", "allowed_tools", "budgets", "enabled", "created_at", "legacy_bot"},
 	"sessions":           {"id", "agent_id", "notes", "created_at"},
 	"snapshots":          {"id", "idem_key", "instrument", "granularity", "event", "source", "payload", "digest", "taken_at"},
@@ -296,6 +295,57 @@ func TestSQLiteSnapshotsAreImmutable(t *testing.T) {
 	}
 }
 
+// jsonColumns is every column that holds a JSON value or array.
+var jsonColumns = [][2]string{
+	{"agents", "allowed_tools"}, {"agents", "budgets"}, {"sessions", "notes"}, {"snapshots", "payload"},
+	{"runs", "proposal"}, {"runs", "validation"}, {"runs", "legacy_decision"}, {"runs", "usage"}, {"runs", "strategy"},
+	{"attempts", "pending_wait"}, {"attempts", "usage"}, {"run_events", "payload"}, {"workers", "runtimes"},
+	{"workers", "capabilities"}, {"signal_snapshots", "snapshot"}, {"signal_snapshots", "context"}, {"strategies", "spec"},
+	{"bot_journal", "context"}, {"chat_messages", "context"}, {"import_runs", "report"}, {"shadow_positions", "plan"},
+	{"shadow_positions", "last_fired"}, {"position_events", "payload"}, {"settings_revisions", "keys"},
+	{"settings", "value"}, {"ledger_journal", "context"}, {"alert_deliveries", "event"},
+}
+
+func TestSQLiteJSONColumnsRefuseInvalidJSONAndBlobs(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.DB(t)
+	if len(jsonColumns) != 27 {
+		t.Fatalf("jsonColumns lists %d columns, want 27", len(jsonColumns))
+	}
+	for _, c := range jsonColumns {
+		var ddl string
+		if err := d.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?`, c[0]).Scan(&ddl); err != nil {
+			t.Fatalf("%s: %v", c[0], err)
+		}
+		if want := "CHECK (typeof(" + c[1] + ") <> 'blob' AND json_valid(" + c[1] + "))"; !strings.Contains(ddl, want) {
+			t.Errorf("%s.%s has no %s", c[0], c[1], want)
+		}
+	}
+
+	for _, q := range []string{
+		`INSERT INTO agents (id, name, instrument, granularity, runtime, allowed_tools) VALUES ('a1', 'a', 'WTI', 'M5', 'mock', '[]')`,
+		`INSERT INTO sessions (agent_id) VALUES ('a1')`,
+		`INSERT INTO snapshots (idem_key, instrument, granularity, event, source, payload, digest) VALUES ('k', 'WTI', 'M5', 'flip', 'engine', '{}', 'x')`,
+		`INSERT INTO runs (agent_id, session_id, snapshot_id, trigger, proposal) VALUES ('a1', 1, 1, 'flip', NULL)`,
+	} {
+		if _, err := d.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	var nullProposal bool
+	if err := d.QueryRowContext(ctx, `SELECT proposal IS NULL FROM runs WHERE id = 1`).Scan(&nullProposal); err != nil || !nullProposal {
+		t.Fatalf("a NULL runs.proposal: stored as NULL = %v, err = %v", nullProposal, err)
+	}
+
+	insertEvent := `INSERT INTO run_events (run_id, kind, payload) VALUES (1, 'x', ?)`
+	if _, err := d.ExecContext(ctx, insertEvent, []byte(`{"a":1}`)); err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
+		t.Fatalf("a []byte bind into run_events.payload: err = %v, want a CHECK error", err)
+	}
+	if _, err := d.ExecContext(ctx, insertEvent, `{"a":1}`); err != nil {
+		t.Fatalf("a string bind into run_events.payload: %v", err)
+	}
+}
+
 func TestSQLiteWritesAreSerial(t *testing.T) {
 	t.Run("immediate transactions", func(t *testing.T) { checkSerialWrites(t, testutil.DB(t)) })
 	// Without BEGIN IMMEDIATE only the Write lock keeps the read-then-increment writes apart, as on Postgres.
@@ -469,8 +519,6 @@ func TestSQLiteTimesHaveOneFormat(t *testing.T) {
 }
 
 func TestSQLiteTestDBIsPerTestAndRunsWithoutAService(t *testing.T) {
-	t.Setenv("MS_TEST_DATABASE_URL", "")
-	os.Unsetenv("MS_TEST_DATABASE_URL")
 	var mu sync.Mutex
 	files := map[string]bool{}
 	t.Run("group", func(t *testing.T) {

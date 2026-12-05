@@ -258,8 +258,9 @@ run() {
   load_env
   case "${1:-}" in
     api) cd "$ROOT"
-      # the api imports the settings file into the store at start; the model calls read the store
-      MS_SETTINGS="$(settings_file)" MS_ALLOWED_ORIGINS="$(api_origins)" \
+      # the api imports the settings file into the store at start; the model calls read the store.
+      # The database path goes in as an env var only: a prebuilt api that predates it ignores the variable.
+      MS_DB_PATH="$RUN/ms.db" MS_SETTINGS="$(settings_file)" MS_ALLOWED_ORIGINS="$(api_origins)" \
         MS_ENGINE_URL="${MS_ENGINE_URL:-http://127.0.0.1:8787}" exec "$RUN/bin/api" ;;
     worker) cd "$ROOT"; exec "$RUN/bin/worker" ;;
     web) cd "$ROOT/web"
@@ -298,7 +299,7 @@ up() {
   # starts; the api logs "control plane listening" only after its listen succeeded. An api that was already up needs
   # no proof: alive() already showed it is this checkout's.
   if ! alive api; then
-    MS_SETTINGS="$(settings_file)" MS_ENGINE_URL="$engine" start api "$ROOT" "$RUN/bin/api"
+    MS_DB_PATH="$RUN/ms.db" MS_SETTINGS="$(settings_file)" MS_ENGINE_URL="$engine" start api "$ROOT" "$RUN/bin/api"
     wait_listening api "control plane" "control plane listening" 8081 "$MS_API_URL/api/v1/health" 20
   fi
   wait_http "$MS_API_URL/api/v1/health" "control plane" 20

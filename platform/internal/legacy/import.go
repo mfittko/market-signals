@@ -921,6 +921,9 @@ func (im *importer) invariants(o Options) error {
 		svs = append(svs, s)
 	}
 	srows.Close()
+	if err := srows.Err(); err != nil {
+		return err
+	}
 	for _, s := range svs {
 		var same bool
 		if err := im.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND version=$2 AND prompt=$3)`, s.name, s.version, s.prompt).Scan(&same); err != nil {
@@ -948,6 +951,9 @@ func (im *importer) invariants(o Options) error {
 		src[k] = n
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	dst := map[string]int{}
 	drows, err := im.tx.QueryContext(ctx, `SELECT instrument||'|'||granularity, count(*) FROM candles GROUP BY 1`)
 	if err != nil {
@@ -963,6 +969,9 @@ func (im *importer) invariants(o Options) error {
 		dst[k] = n
 	}
 	drows.Close()
+	if err := drows.Err(); err != nil {
+		return err
+	}
 	var short []string
 	for k, n := range src {
 		if dst[k] < n {
@@ -1023,6 +1032,9 @@ func (im *importer) invariants(o Options) error {
 		names = append(names, n)
 	}
 	arows.Close()
+	if err := arows.Err(); err != nil {
+		return err
+	}
 	for _, n := range names {
 		var ok bool
 		if err := im.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND active AND NOT archived)`, n).Scan(&ok); err != nil {

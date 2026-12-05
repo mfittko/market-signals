@@ -46,8 +46,7 @@ func ValidateSpec(raw json.RawMessage) error {
 
 // NormalizeSpec validates raw like ValidateSpec and returns the validated value re-encoded.
 // Store these bytes, never raw: the decoder keeps the last of duplicate keys and turns a lone
-// surrogate or invalid UTF-8 into U+FFFD, so raw can hold a value that was never checked and
-// that Postgres jsonb rejects.
+// surrogate or invalid UTF-8 into U+FFFD, so raw can hold a value that was never checked.
 func NormalizeSpec(raw json.RawMessage) (json.RawMessage, error) {
 	if t := bytes.TrimLeft(raw, " \t\r\n"); len(t) == 0 || t[0] != '{' {
 		return nil, fmt.Errorf("%w: spec must be an object", ErrInvalidSpec)
@@ -149,7 +148,7 @@ func NormalizeSpec(raw json.RawMessage) (json.RawMessage, error) {
 }
 
 // scanStrings rejects raw dates and instrument symbols in any string, keys included, so a spec stays anonymous.
-// It also rejects a NUL character, which Postgres jsonb cannot store.
+// It also rejects a NUL character, so a stored spec never carries one.
 func scanStrings(v any, path string, add func(string, ...any)) {
 	switch x := v.(type) {
 	case string:

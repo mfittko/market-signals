@@ -655,7 +655,8 @@ const devUpFixture = (dir, { api, web, curl } = {}) => {
   const stay = 'for _ in $(seq 1 30); do sleep 1; done';
   const svc = `echo "$(basename "$0")|$MS_API_ADDR|$MS_API_URL|\${MS_DATABASE_URL##*/}" >>"$STUB_OUT"; ${stay}`;
   stub(join(dir, 'svc'), svc);
-  stub(join(dir, 'api'), api ?? `echo 'level=INFO msg="control plane listening"'; ${svc}`);
+  // the api also records its database path and its argument count, so a test sees the path arrive as an env var only
+  stub(join(dir, 'api'), api ?? `echo 'level=INFO msg="control plane listening"'; echo "$MS_DB_PATH|$#" >"$STUB_API_DB"; ${svc}`);
   stub(join(bin, 'go'), 'while [ "$1" != -o ]; do shift; done; mkdir -p "$2"; cp "$STUB_API" "$2/api"; cp "$STUB_SVC" "$2/worker"');
   // the last field holds every secret the console must not inherit, so it is empty for the web line
   stub(join(bin, 'pnpm'), web ?? `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|\${MS_DATABASE_URL##*/}|\${MS_DEV_DB_PASSWORD:-}\${MS_WORKER_TOKEN:-}\${MS_INGEST_TOKEN:-}" >>"$STUB_OUT"; ${stay}`);
@@ -666,7 +667,7 @@ const devUpFixture = (dir, { api, web, curl } = {}) => {
   const run = join(plat, '.dev', 'dev');
   const env = { PATH: `${bin}:${process.env.PATH}`, STUB_OUT: out, STUB_SVC: join(dir, 'svc'), STUB_API: join(dir, 'api'), STUB_CURL: join(dir, 'curl.log'),
     STUB_DOCKER: join(dir, 'docker.log'), STUB_API_PID: join(run, 'api.pid'), STUB_WEB_PID: join(run, 'web.pid'),
-    MS_RUN_DIR: '', MS_API_ADDR: '', MS_API_URL: '', MS_SETTINGS: join(dir, 'none.json'), MS_ENGINE_URL: 'http://engine.invalid', XDG_CONFIG_HOME: join(dir, 'xdg') };
+    STUB_API_DB: join(dir, 'api-db.log'), MS_DB_PATH: '', MS_RUN_DIR: '', MS_API_ADDR: '', MS_API_URL: '', MS_SETTINGS: join(dir, 'none.json'), MS_ENGINE_URL: 'http://engine.invalid', XDG_CONFIG_HOME: join(dir, 'xdg') };
   const up = () => spawnSync('bash', [join(plat, 'scripts', 'dev.sh'), 'up'], { env: { ...process.env, ...env }, encoding: 'utf8' });
   const stop = () => {
     for (const p of ['api', 'worker', 'web']) {
@@ -691,6 +692,8 @@ test('dev.sh up runs the development stack: run directory .dev/dev, role and dat
       'web|127.0.0.1:8081|http://127.0.0.1:8081||',
       'worker|127.0.0.1:8081|http://127.0.0.1:8081|ms_dev',
     ]);
+    // the SQLite path reaches the api as an env var, never as an argument
+    assert.equal(readFileSync(env.STUB_API_DB, 'utf8'), `${join(plat, '.dev', 'dev', 'ms.db')}|0\n`);
     const curls = readFileSync(env.STUB_CURL, 'utf8');
     assert.match(curls, /http:\/\/127\.0\.0\.1:8081\/api\/v1\/health/);
     assert.match(curls, /http:\/\/127\.0\.0\.1:3000\/api\/v1\/health/);
@@ -925,9 +928,9 @@ const liveCheckouts = () => {
   mkdirSync(bin); mkdirSync(join(main, 'platform', 'scripts'), { recursive: true });
   for (const f of ['dev.sh', 'api-origins.sh', 'main-root.sh', 'switch-launchd.sh']) writeFileSync(join(main, 'platform', 'scripts', f), readFileSync(join('platform/scripts', f)), { mode: 0o755 });
   writeFileSync(join(bin, 'docker'), '#!/bin/sh\necho "$*" >>"$STUB_DOCKER"; case "$*" in *"psql -q"*) cat >>"$STUB_DOCKER" ;; esac\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\necho "$*" >>"$STUB_LAUNCHCTL"; exit 1\n', { mode: 0o755 });
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
-  Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, STUB_DOCKER: log, DOCKER_HOST: 'unix:///nonexistent', MS_RUN_DIR: '', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+  Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, STUB_DOCKER: log, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), DOCKER_HOST: 'unix:///nonexistent', MS_RUN_DIR: '', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
   const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main, env, encoding: 'utf8' }).status, 0);
   git('init', '-q'); git('add', '.'); git('commit', '-qm', 'x'); git('worktree', 'add', '-q', wt);
   const run = (checkout, ...args) => spawnSync('bash', [join(checkout, 'platform', 'scripts', args[0]), ...args.slice(1)], { env: { ...env, ...(args[0] === 'switch-launchd.sh' && { MS_ALLOW_LIVE_SWITCH: '1' }) }, encoding: 'utf8' });
@@ -966,6 +969,23 @@ test('dev.sh db in the main checkout writes the live env file and sets the role 
   }
 });
 
+// KeepAlive runs this line with a prebuilt api that may predate the SQLite path, so the path must arrive as an env var
+// only: an argument would reach an old binary as a database URL.
+test('dev.sh run api in the main checkout passes the live SQLite path as MS_DB_PATH and no argument, and calls no docker', () => {
+  const { dir, main, run, docker } = liveCheckouts();
+  try {
+    const record = join(dir, 'api-db.log');
+    mkdirSync(join(main, 'platform', '.dev', 'bin'), { recursive: true });
+    writeFileSync(join(main, 'platform', '.dev', 'bin', 'api'), `#!/bin/sh\necho "$MS_DB_PATH|$#" >'${record}'\n`, { mode: 0o755 });
+    const r = run(main, 'dev.sh', 'run', 'api');
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readFileSync(record, 'utf8'), `${join(main, 'platform', '.dev', 'ms.db')}|0\n`);
+    assert.equal(docker(), '');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('switch-launchd.sh up accepts the main checkout by its physical path and through a symlink, and refuses a worktree', () => {
   const { dir, main, wt, run } = liveCheckouts();
   try {
@@ -973,12 +993,42 @@ test('switch-launchd.sh up accepts the main checkout by its physical path and th
     symlinkSync(main, link);
     for (const checkout of [main, link]) {
       const r = run(checkout, 'switch-launchd.sh', 'up', '-y');
-      assert.notEqual(r.status, 0); // the scratch HOME has no server plist, so up stops at the next check
+      assert.notEqual(r.status, 0); // the scratch main checkout has no SQLite file, so up stops at the next check
       assert.ok(!r.stderr.includes('runs only in the main checkout'), r.stderr);
-      assert.match(r.stderr, /jq is required|plist found/);
+      assert.match(r.stderr, /copy the live data first \(slice 8\)/);
     }
     const w = run(wt, 'switch-launchd.sh', 'up', '-y');
     assert.ok(w.stderr.includes(`up runs only in the main checkout ${main}`), w.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('switch-launchd.sh up refuses until the live SQLite file holds agents, and calls no docker or launchctl and writes no plist', () => {
+  const { dir, main, run, docker } = liveCheckouts();
+  try {
+    const dbFile = join(main, 'platform', '.dev', 'ms.db');
+    const sqlite = (sql) => assert.equal(spawnSync('sqlite3', [dbFile, sql], { encoding: 'utf8' }).status, 0);
+    const up = () => run(main, 'switch-launchd.sh', 'up', '-y');
+    // no file, and a file without agents: refused before status or any change
+    let r = up();
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /copy the live data first \(slice 8\)/);
+    assert.equal(existsSync(dbFile), false, 'the check must not create the file');
+    mkdirSync(join(main, 'platform', '.dev'));
+    sqlite('CREATE TABLE agents (id TEXT)');
+    r = up();
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /copy the live data first \(slice 8\)/);
+    assert.equal(docker(), '');
+    assert.equal(existsSync(join(dir, 'launchctl.log')), false);
+    assert.equal(existsSync(join(dir, 'home')), false);
+    // with an agent the check passes, and up stops at the next check: the scratch HOME has no server plist
+    sqlite(`INSERT INTO agents VALUES ('a1')`);
+    r = up();
+    assert.notEqual(r.status, 0);
+    assert.doesNotMatch(r.stderr, /copy the live data first/);
+    assert.match(r.stderr, /jq is required|plist found/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

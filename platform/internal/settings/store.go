@@ -42,8 +42,8 @@ type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// Load reads every stored key and the current revision in one statement, which is one snapshot on SQLite and
-// Postgres, so a write that commits during the read cannot pair the old revision with the new values.
+// Load reads every stored key and the current revision in one statement, which is one snapshot on SQLite,
+// so a write that commits during the read cannot pair the old revision with the new values.
 func Load(ctx context.Context, d *sql.DB) (Snapshot, error) {
 	return load(ctx, d)
 }
@@ -152,7 +152,7 @@ func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base 
 		}
 		for _, k := range changed {
 			if v, ok := next[k]; ok {
-				// JSON is bound as a string: Postgres reads it into jsonb and SQLite stores it as text.
+				// JSON is bound as a string, because the value column's CHECK refuses a BLOB.
 				var raw []byte
 				if raw, err = json.Marshal(v); err == nil {
 					_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value, revision) VALUES ($1, $2, $3)

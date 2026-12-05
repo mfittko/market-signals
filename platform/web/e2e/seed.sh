@@ -2,7 +2,7 @@
 # Seeds the isolated console-e2e stack with one instrument, one demo run and one shadow position.
 # It uses the same API calls as platform/scripts/smoke.sh and the deterministic mock agent, so it
 # needs no model, no provider key and no network. Before its first write it refuses any API but the
-# lane's 18080 and any database but the lane's ms_e2e on 15544, compared exactly.
+# lane's 18080 and any database file but the lane's /tmp/ms-console-e2e.db, compared exactly.
 set -euo pipefail
 : "${MS_INGEST_TOKEN:?set MS_INGEST_TOKEN}"
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -11,8 +11,8 @@ case "${MS_API_URL:-}" in
   *) fail "MS_API_URL must be unset or the console-e2e API (http://127.0.0.1:18080)" ;;
 esac
 API="http://127.0.0.1:18080/api/v1"
-[ "${MS_DATABASE_URL:-}" = "postgres://ms@127.0.0.1:15544/ms_e2e" ] \
-  || fail "MS_DATABASE_URL must be the console-e2e test database (postgres://ms@127.0.0.1:15544/ms_e2e)"
+[ "${MS_DB_PATH:-}" = "/tmp/ms-console-e2e.db" ] \
+  || fail "MS_DB_PATH must be the console-e2e test database (/tmp/ms-console-e2e.db)"
 
 wait_status() { # run_id status seconds
   local s=""
@@ -25,7 +25,7 @@ wait_status() { # run_id status seconds
 }
 
 # instruments come only from the legacy importer, so the private test instrument is inserted directly
-psql "$MS_DATABASE_URL" -qc "INSERT INTO instruments (symbol,name,market) VALUES ('SMOKE/TEST','Smoke test','test') ON CONFLICT DO NOTHING"
+sqlite3 -cmd '.timeout 10000' "$MS_DB_PATH" "INSERT INTO instruments (symbol,name,market) VALUES ('SMOKE/TEST','Smoke test','test') ON CONFLICT DO NOTHING"
 
 curl -fsS -XPOST "$API/agents" -d '{"id":"smoke-mock","name":"Smoke test (deterministic mock)","instrument":"SMOKE/TEST","granularity":"M5","runtime":"mock",
   "allowedTools":["get_snapshot","get_portfolio","get_recent_candles","get_recent_signals","schedule_followup"],"enabled":true}' >/dev/null
