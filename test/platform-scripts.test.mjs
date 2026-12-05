@@ -287,6 +287,44 @@ test('backup waits for a locked SQLite database, and a lock past the timeout fai
   }
 });
 
+test('backup copies platform/.dev/ms.db and checks its integrity when the file exists, and leaves the folder as before without it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-backup-msdb-'));
+  try {
+    const { main, run } = backupFixture(dir);
+    // this stand-in sqlite3 logs each call and reports ms.db copies with STUB_MSDB_CHECK (ok by default)
+    writeFileSync(join(dir, 'bin', 'sqlite3'), `#!/bin/sh\necho "$*" >>"$STUB_SQLITE_LOG"\n[ "$1" = -cmd ] && shift 2; case "$2" in .backup*) cp "$1" "$(echo "$2" | sed "s/^.backup '//; s/'$//")" ;; pragma*) case "$1" in */ms.db) echo "\${STUB_MSDB_CHECK:-ok}" ;; *) echo ok ;; esac ;; esac\n`, { mode: 0o755 });
+    const log = join(dir, 'sqlite.log');
+    const root = join(dir, 'root');
+    mkdirSync(root);
+    const folderOf = (stdout) => stdout.match(/backup written to (\S+)/)[1];
+
+    // without the file: the folder holds what it held before this change
+    let r = run(`backup "${root}"`, { STUB_SQLITE_LOG: log });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(readdirSync(folderOf(r.stdout)).sort(), ['.ms-backup', 'candles.db', 'console.pgdump', 'signals.db']);
+    assert.doesNotMatch(readFileSync(log, 'utf8'), /ms\.db/);
+    rmSync(root, { recursive: true }); mkdirSync(root);
+
+    mkdirSync(join(main, 'platform', '.dev'), { recursive: true });
+    writeFileSync(join(main, 'platform', '.dev', 'ms.db'), 'console data');
+    r = run(`backup "${root}"`, { STUB_SQLITE_LOG: log });
+    assert.equal(r.status, 0, r.stderr);
+    const folder = folderOf(r.stdout);
+    assert.deepEqual(readdirSync(folder).sort(), ['.ms-backup', 'candles.db', 'console.pgdump', 'ms.db', 'signals.db']);
+    assert.equal(readFileSync(join(folder, 'ms.db'), 'utf8'), 'console data');
+    assert.ok(readFileSync(log, 'utf8').includes(`${join(folder, 'ms.db')} pragma integrity_check`));
+    rmSync(root, { recursive: true }); mkdirSync(root);
+
+    // a copy that fails its integrity check fails the run, names the file and leaves no folder
+    r = run(`backup "${root}"`, { STUB_SQLITE_LOG: log, STUB_MSDB_CHECK: 'corrupt' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /the SQLite copy failed its integrity check: .*\/ms\.db/);
+    assert.deepEqual(readdirSync(root), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('restore-sqlite needs the marker, stops the engine for the copy, starts it again, and keeps a pre-restore copy', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-restore-sqlite-'));
   try {
@@ -922,7 +960,7 @@ test('dev_db with no Postgres container refuses and names scripts/dev.sh db', ()
 // A scratch git repo with the platform scripts committed, and a linked worktree of it. The stand-in docker logs every
 // call and launchctl fails; DOCKER_HOST points nowhere, so even a missed stand-in could not reach a real Docker daemon. GIT_* variables
 // from a calling hook would point git at the real repo, so they are dropped.
-const liveCheckouts = () => {
+const liveCheckouts = (extraEnv = {}) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-livecheckout-')));
   const bin = join(dir, 'bin'), main = join(dir, 'main'), wt = join(dir, 'wt'), log = join(dir, 'docker.log');
   mkdirSync(bin); mkdirSync(join(main, 'platform', 'scripts'), { recursive: true });
@@ -930,7 +968,7 @@ const liveCheckouts = () => {
   writeFileSync(join(bin, 'docker'), '#!/bin/sh\necho "$*" >>"$STUB_DOCKER"; case "$*" in *"psql -q"*) cat >>"$STUB_DOCKER" ;; esac\n', { mode: 0o755 });
   writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\necho "$*" >>"$STUB_LAUNCHCTL"; exit 1\n', { mode: 0o755 });
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
-  Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, STUB_DOCKER: log, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), DOCKER_HOST: 'unix:///nonexistent', MS_RUN_DIR: '', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+  Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, STUB_DOCKER: log, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), DOCKER_HOST: 'unix:///nonexistent', MS_RUN_DIR: '', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }, extraEnv);
   const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main, env, encoding: 'utf8' }).status, 0);
   git('init', '-q'); git('add', '.'); git('commit', '-qm', 'x'); git('worktree', 'add', '-q', wt);
   const run = (checkout, ...args) => spawnSync('bash', [join(checkout, 'platform', 'scripts', args[0]), ...args.slice(1)], { env: { ...env, ...(args[0] === 'switch-launchd.sh' && { MS_ALLOW_LIVE_SWITCH: '1' }) }, encoding: 'utf8' });
@@ -1031,6 +1069,32 @@ test('switch-launchd.sh up refuses until the live SQLite file holds agents, and 
     assert.match(r.stderr, /jq is required|plist found/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// sqlite3 finds the home directory through the password database before $HOME, so the rc file also goes into
+// $XDG_CONFIG_HOME/sqlite3/sqliterc, which sqlite3 3.44 and later read first; without -init the guard would see
+// "count(*)" headers there.
+test('switch-launchd.sh up accepts a SQLite file with agents when the owner\'s ~/.sqliterc turns headers on', () => {
+  const xdg = mkdtempSync(join(tmpdir(), 'ms-sqliterc-'));
+  const { dir, main, run } = liveCheckouts({ XDG_CONFIG_HOME: xdg });
+  try {
+    mkdirSync(join(main, 'platform', '.dev'));
+    const db = new DatabaseSync(join(main, 'platform', '.dev', 'ms.db'));
+    db.exec(`CREATE TABLE agents (id TEXT); INSERT INTO agents VALUES ('a1')`);
+    db.close();
+    const rc = '.headers on\n.mode column\n';
+    mkdirSync(join(dir, 'home'));
+    writeFileSync(join(dir, 'home', '.sqliterc'), rc);
+    mkdirSync(join(xdg, 'sqlite3'));
+    writeFileSync(join(xdg, 'sqlite3', 'sqliterc'), rc);
+    const r = run(main, 'switch-launchd.sh', 'up', '-y');
+    assert.notEqual(r.status, 0); // the scratch HOME has no server plist, so up stops at the next check
+    assert.doesNotMatch(r.stderr, /copy the live data first/);
+    assert.match(r.stderr, /jq is required|plist found/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(xdg, { recursive: true, force: true });
   }
 });
 
