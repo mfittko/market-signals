@@ -969,6 +969,23 @@ test('dev.sh db in the main checkout writes the live env file and sets the role 
   }
 });
 
+// KeepAlive runs this line with a prebuilt api that may predate the SQLite path, so the path must arrive as an env var
+// only: an argument would reach an old binary as a database URL.
+test('dev.sh run api in the main checkout passes the live SQLite path as MS_DB_PATH and no argument, and calls no docker', () => {
+  const { dir, main, run, docker } = liveCheckouts();
+  try {
+    const record = join(dir, 'api-db.log');
+    mkdirSync(join(main, 'platform', '.dev', 'bin'), { recursive: true });
+    writeFileSync(join(main, 'platform', '.dev', 'bin', 'api'), `#!/bin/sh\necho "$MS_DB_PATH|$#" >'${record}'\n`, { mode: 0o755 });
+    const r = run(main, 'dev.sh', 'run', 'api');
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readFileSync(record, 'utf8'), `${join(main, 'platform', '.dev', 'ms.db')}|0\n`);
+    assert.equal(docker(), '');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('switch-launchd.sh up accepts the main checkout by its physical path and through a symlink, and refuses a worktree', () => {
   const { dir, main, wt, run } = liveCheckouts();
   try {

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Install the live Market Signals setup under launchd: the engine from this checkout, and the console stack
 # (control plane, worker, web) as three KeepAlive jobs, plus a daily backup job, a daily log rotation job and a five-minute watchdog job. Also retires the old five-minute watcher, which duplicates
-# the server's own watcher cycle. Every step is idempotent: run `up` again after a pull to rebuild and reload.
+# the server's own watcher cycle. Every step is idempotent: run `up` again after a pull to rebuild and reload, once
+# platform/.dev/ms.db holds agents (copied in slice 8); until then `up` refuses.
 #
 #   scripts/switch-launchd.sh status     show what launchd runs and from where (read-only)
-#   MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up   install or update the live setup; main checkout only (asks first; -y skips the question)
+#   MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up   install or update the live setup; main checkout only (asks first; -y skips the question);
+#                                        refuses until platform/.dev/ms.db holds agents (copied in slice 8)
 #   scripts/switch-launchd.sh rollback [--with-watcher]   remove the console jobs, the daily jobs, the watchdog job and consoleUrl, restore the original server plist and the main checkout;
 #                                        the old five-minute watcher stays off unless you add --with-watcher
 #
