@@ -336,8 +336,8 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   the stored newest bar, or a bar opened within two bar lengths of now, clears the mark, and that probe then
   repairs up to 3 gaps from the newest bar stored before the probe on.
 - The backoff, idle and probe error marks live in memory, so a restart clears them. A restart then re-reads the
-  newest stored bar per combo. A tick with the flag not `go` also clears the marks, so a combo is fetched on the
-  first tick after the flag returns to `go`.
+  newest stored bar per combo. A tick with the flag not `go` also clears the marks, so a stale or idle combo is
+  fetched on the first tick after the flag returns to `go`.
 - While the flag is `go`, `/api/v1/health` lists `feed_unreachable` in `degraded` when a combo's fetch or store
   failed or the combo is in backoff in the last sweep, when an idle combo's last probe failed (until a probe
   succeeds), or when the last sweep that finished while the flag was `go`
@@ -389,9 +389,10 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   opened less than 2 bars ago and the store holds at least 120 bars of it, the engine chart window. The candles are
   the newest 30 bars; `asOf` and `close` come from the newest. The Supertrend line and the axis gate are over the
   newest 120 bars, so the axis gate has no regime or H1 vote, as on the engine. The indicators are
-  `indicator.Summary` over the newest 300 bars, labelled `store` with `indicatorsAsOf`. The flip is the newest
+  `indicator.Summary` over up to 300 newest bars, labelled `store` with `indicatorsAsOf`. The flip is the newest
   Supertrend flip row of the timeframe, stored or from the engine's read-only signal rows, with its verdict and its
-  age in store bars; outcome fields are not carried. The quote is the live mid, provisional, or the newest close,
+  age in bars over the newest 120 bars; outcome fields are not carried. The engine rows are its 40 newest signal
+  rows of the timeframe, so a flip older than those comes from the stored rows. The quote is the live mid, provisional, or the newest close,
   not provisional, when the price read fails. `engineStrategy.name` is the active version of the bot's strategy from
   the settings and strategy stores, which can lag a console edit until the next api start. The snapshot then makes
   no engine chart or indicators call. The portfolio (required) and the decision context (optional) still come from

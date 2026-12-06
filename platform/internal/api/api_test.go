@@ -287,7 +287,8 @@ func sameValue(got, want any) bool {
 func TestOperatorSnapshotReadsTheStoreWhenGoOwnsCandles(t *testing.T) {
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
-	newest := time.Now().UTC().Truncate(5 * time.Minute).Add(-5 * time.Minute)
+	// the newest bar opens in the current slot, so it stays under the 2-bar freshness limit for the whole test
+	newest := time.Now().UTC().Truncate(5 * time.Minute)
 	cs := storeBars(t, st, 300, newest)
 	if _, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5",
 		"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "trend-rider"}}}}, nil); err != nil {
@@ -370,7 +371,7 @@ func TestOperatorSnapshotReadsTheStoreWhenGoOwnsCandles(t *testing.T) {
 
 func TestOperatorSnapshotFallsBackToTheEngine(t *testing.T) {
 	ctx := context.Background()
-	fresh := time.Now().UTC().Truncate(5 * time.Minute).Add(-5 * time.Minute)
+	fresh := time.Now().UTC().Truncate(5 * time.Minute)
 	for _, tc := range []struct {
 		name   string
 		owner  string
@@ -404,28 +405,108 @@ func TestOperatorSnapshotFallsBackToTheEngine(t *testing.T) {
 			}
 		})
 	}
-	t.Run("price error", func(t *testing.T) {
-		st := queue.NewDB(testutil.DB(t))
-		cs := storeBars(t, st, 300, fresh)
-		if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
-			t.Fatal(err)
-		}
-		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) }))
-		t.Cleanup(up.Close)
-		s := New(Config{EngineURL: fakeEngine(t).URL, PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var p map[string]any
-		_ = json.Unmarshal(out, &p)
-		if q, _ := p["quote"].(map[string]any); q["last"] != cs[299].Close || q["provisional"] != false {
-			t.Fatalf("without a live price the quote is the newest close, not provisional: %v", q)
-		}
-		if _, has := p["engineStrategy"]; has {
-			t.Fatalf("no bot gives no engineStrategy: %v", p["engineStrategy"])
-		}
+}
+
+// storeSnapshot stores 300 fresh M5 bars with the candles flag at go, runs the operator snapshot against engine
+// and the pricing fake up, and returns the decoded snapshot and the stored bars.
+func storeSnapshot(t *testing.T, engine, up http.Handler, seed func(st *queue.Store, cs []marketdata.Candle)) (map[string]any, []marketdata.Candle) {
+	t.Helper()
+	ctx := context.Background()
+	st := queue.NewDB(testutil.DB(t))
+	cs := storeBars(t, st, 300, time.Now().UTC().Truncate(5*time.Minute))
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if seed != nil {
+		seed(st, cs)
+	}
+	eng, pr := httptest.NewServer(engine), httptest.NewServer(up)
+	t.Cleanup(eng.Close)
+	t.Cleanup(pr.Close)
+	s := New(Config{EngineURL: eng.URL, PricingURL: pr.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p map[string]any
+	if err := json.Unmarshal(out, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p, cs
+}
+
+func TestOperatorSnapshotStorePathWithoutALivePrice(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	inner := fakeEngine(t).Config.Handler
+	eng := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		inner.ServeHTTP(w, r)
 	})
+	down := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
+	p, cs := storeSnapshot(t, eng, down, nil)
+	if q, _ := p["quote"].(map[string]any); q["last"] != cs[299].Close || q["provisional"] != false {
+		t.Errorf("without a live price the quote is the newest close, not provisional: %v", q)
+	}
+	if _, has := p["engineStrategy"]; has {
+		t.Errorf("no bot gives no engineStrategy: %v", p["engineStrategy"])
+	}
+	// the fake engine's signal rows carry no kind, so none is a flip
+	if _, has := p["flip"]; has {
+		t.Errorf("no flip row gives no flip: %v", p["flip"])
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.Contains(paths, "/api/chart") {
+		t.Errorf("the store path reads no engine chart: %v", paths)
+	}
+}
+
+func TestOperatorSnapshotStoreFlip(t *testing.T) {
+	stamp := func(c marketdata.Candle) string { return c.Time.Format("2006-01-02T15:04:05.000000Z") }
+	for _, tc := range []struct {
+		name    string
+		stored  int    // index of the stored flip row in the bars
+		verdict any    // the stored verdict; nil stores NULL
+		engine  string // the engine's signal rows; %[1]s is the time of bar 297 and %[2]s of bar 299, RFC3339
+		want    map[string]any
+	}{
+		{"stored row is the newest", 297, nil, `[{"time":%[2]q,"granularity":"M5","signal":"buy"}]`,
+			map[string]any{"signal": "sell", "verdict": nil, "reason": nil, "barsAgo": float64(2), "fresh": true}},
+		{"engine row wins on the same bar", 297, "block", `[{"time":%[1]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy","verdict":"allow","reason":"aligned"}]`,
+			map[string]any{"signal": "buy", "verdict": "allow", "reason": "aligned", "barsAgo": float64(2), "fresh": true}},
+		{"age counts the engine chart window", 100, nil, `[]`,
+			map[string]any{"signal": "sell", "verdict": nil, "barsAgo": float64(120), "fresh": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var times [2]string
+			eng := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/portfolio":
+					io.WriteString(w, `{"portfolio":{"equity":1000,"cash":900,"halted":false,"positions":[]}}`)
+				case "/api/signals":
+					fmt.Fprintf(w, `{"signals":`+tc.engine+`}`, times[0], times[1])
+				default:
+					io.WriteString(w, `{}`)
+				}
+			})
+			down := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
+			p, _ := storeSnapshot(t, eng, down, func(st *queue.Store, cs []marketdata.Candle) {
+				times = [2]string{cs[297].Time.Format(time.RFC3339), cs[299].Time.Format(time.RFC3339)}
+				if _, err := st.DB.ExecContext(context.Background(), `INSERT INTO signals (instrument,granularity,time,kind,signal,verdict) VALUES ('WTICO/USD','M5',$1,'supertrend-flip','sell',$2)`, stamp(cs[tc.stored]), tc.verdict); err != nil {
+					t.Fatal(err)
+				}
+			})
+			fl, _ := p["flip"].(map[string]any)
+			for k, v := range tc.want {
+				if fl[k] != v {
+					t.Errorf("flip %s = %v, want %v: %v", k, fl[k], v, fl)
+				}
+			}
+		})
+	}
 }
 
 func TestStreamResumesFromLastEventID(t *testing.T) {

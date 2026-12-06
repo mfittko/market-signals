@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -93,9 +94,9 @@ func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.
 		f.Indicators = sum
 	}
 	if fl := s.newestFlip(ctx, a); fl != nil {
-		// a flip's age is measured in store bars since it printed; both times are in the engine form
+		// a flip's age is measured in bars of the engine chart window since it printed; both times are in the engine form
 		barsAgo := 0
-		for _, b := range bars {
+		for _, b := range win {
 			if b.Time > fl["time"].(string) {
 				barsAgo++
 			}
@@ -123,6 +124,9 @@ func (s *Server) newestFlip(ctx context.Context, a queue.Agent) map[string]any {
 	err := s.st.DB.QueryRowContext(ctx, `SELECT time, signal, price, verdict, reason FROM signals
 		WHERE instrument=$1 AND granularity=$2 AND kind='supertrend-flip' ORDER BY time DESC LIMIT 1`, a.Instrument, a.Granularity).
 		Scan(&at, &row.Signal, &row.Price, &row.Verdict, &row.Reason)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		s.log.Warn("operator snapshot stored flip", "err", err) // the engine rows still answer
+	}
 	found := err == nil
 	for _, e := range s.engineSignals(ctx, a.Instrument, []string{a.Granularity}, 0) {
 		t, err := time.Parse(time.RFC3339Nano, e.Time)
