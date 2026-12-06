@@ -1,0 +1,1 @@
+- Platform: while the `jobOwner.candles` flag is `go`, the control-plane health lists `feed_unreachable` in `degraded` when the Go candle keeper cannot fetch or store a combo or has not finished a sweep for over 5 minutes, and `feed_age` when a combo whose market is open falls more than 3 bars behind; the watchdog notifies and clears both like its other conditions (#502)
