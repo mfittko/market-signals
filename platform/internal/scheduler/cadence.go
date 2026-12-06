@@ -38,8 +38,11 @@ func Cadence(vals map[string]any, gran string) int {
 	return max(1, min(5, k))
 }
 
-// jsNumber is JavaScript Number for the JSON values a setting holds; ok is false where Number gives NaN or 0.
-// shortcut: no "0x5", "0o5", "0b101" or one-element array coercion, add it if legacy Node-written settings hold one.
+// jsNumber is JavaScript Number for the JSON values a setting holds. ok is false only for bool false, a string that
+// ParseFloat rejects, or a value that is not a number, bool or string; Cadence rejects 0, NaN and out-of-range numbers.
+// shortcut: no "0x5", "0o5", "0b101" or one-element array coercion, and ParseFloat accepts digit separators ("1_0")
+// and hex floats ("0x1p3") that Number rejects. The settings schema rejects string cycleMinutes on write, so only a
+// legacy or directly written row reaches these; align them if such a row appears.
 func jsNumber(v any) (float64, bool) {
 	switch x := v.(type) {
 	case float64:

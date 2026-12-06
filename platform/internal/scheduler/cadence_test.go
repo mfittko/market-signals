@@ -26,6 +26,7 @@ func TestCadenceMatchesNode(t *testing.T) {
 		{"H1 clamps to 5", nil, "H1", 5},
 		{"D is unknown, a 5 minute bar", nil, "D", 5},
 		{"M0 clamps to 1", nil, "M0", 1},
+		{"overlong M digits clamp to 5", nil, "M99999999999999999999", 5},
 		{"override 7", cycle("M15", 7.0), "M15", 7},
 		{"override 0 is the default", cycle("M15", 0.0), "M15", 5},
 		{"override -1 is the default", cycle("M15", -1.0), "M15", 5},

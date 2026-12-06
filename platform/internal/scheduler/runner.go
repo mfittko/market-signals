@@ -67,7 +67,8 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 }
 
-// Wait returns when every cycle that Tick started has returned.
+// Wait returns when every cycle that Tick started has returned. Wait must not run concurrently with Run or Tick; a
+// Run caller waits for Run to return instead.
 func (r *Runner) Wait() { r.wg.Wait() }
 
 // nextTick is a copy of the candle keeper's: the first time after now that is 5 s past a whole minute.
@@ -98,7 +99,9 @@ func (r *Runner) Tick(ctx context.Context, now time.Time) error {
 		n := Cadence(snap.Values, gran)
 		buckets, err := r.due(ctx, gran, n, now)
 		if err != nil {
-			r.Log.Error("cycle cursor read failed", "granularity", gran, "err", err)
+			if ctx.Err() == nil {
+				r.Log.Error("cycle cursor read failed", "granularity", gran, "err", err)
+			}
 			if first == nil {
 				first = err
 			}
