@@ -35,6 +35,7 @@ func TestCadenceMatchesNode(t *testing.T) {
 		{"override \"\" is the default", cycle("M15", ""), "M15", 5},
 		{"numeric string \"5\"", cycle("M1", "5"), "M1", 5},
 		{"true is 1", cycle("M15", true), "M15", 1},
+		{"override above the Duration range is the default", cycle("M15", float64(maxCadence+1)), "M15", 5},
 		{"another granularity's override", cycle("M5", 7.0), "M15", 5},
 	} {
 		if got := Cadence(c.vals, c.gran); got != c.want {
@@ -95,6 +96,7 @@ func TestGranularitiesMatchNode(t *testing.T) {
 		{"distinct watcher granularities, sorted, a bare symbol is M5",
 			map[string]any{"watchers": "WTICO/USD|M5, XAU/USD|M15, BCO/USD|M5, SPX"}, []string{"M15", "M5"}},
 		{"a watcher with no instrument is dropped", map[string]any{"watchers": " |H4, WTICO/USD|M1"}, []string{"M1"}},
+		{"a third part is ignored", map[string]any{"watchers": "WTICO/USD| M1 |x"}, []string{"M1"}},
 		{"empty watchers with a settings granularity", map[string]any{"watchers": "", "granularity": "H1"}, []string{"H1"}},
 		{"empty watchers without a settings granularity", map[string]any{"watchers": " , "}, []string{"M5"}},
 		{"no settings", nil, []string{"M5"}},

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -176,7 +177,9 @@ func TestDeadlineCancelsTheCycleAndRecordsIt(t *testing.T) {
 	ctx := context.Background()
 	d := testutil.DB(t)
 	var cause error
+	runs := 0
 	wait := Hook{Name: "wait", Run: func(ctx context.Context, _ Cycle) error {
+		runs++
 		<-ctx.Done()
 		cause = ctx.Err()
 		return cause
@@ -190,6 +193,10 @@ func TestDeadlineCancelsTheCycleAndRecordsIt(t *testing.T) {
 	}
 	if c := readCursor(t, d, "M5"); c.bucket != k || !c.finished || c.outcome != "deadline" {
 		t.Fatalf("cursor %+v, want bucket k finished with deadline", c)
+	}
+	mustTick(t, r, ctx, tick(k).Add(time.Minute))
+	if runs != 1 {
+		t.Fatalf("hook ran %d times, want a deadline bucket not rerun", runs)
 	}
 }
 
@@ -207,6 +214,71 @@ func TestFailingHookDoesNotStopTheOthers(t *testing.T) {
 	}
 	if c := readCursor(t, d, "M5"); !c.finished || c.outcome != "hook_error" || c.detail != "fail,crash" {
 		t.Fatalf("cursor %+v, want hook_error naming fail,crash", c)
+	}
+	mustTick(t, r, ctx, tick(k).Add(time.Minute))
+	if got := rec.buckets(); len(got) != 1 {
+		t.Fatalf("buckets %v, want a hook_error bucket not rerun", got)
+	}
+}
+
+// watch stores a watcher list, which sets the granularities the runner cycles.
+func watch(t *testing.T, d *sql.DB, watchers string) {
+	t.Helper()
+	if _, _, err := settings.Write(context.Background(), d, settings.FromAPI, map[string]any{"watchers": watchers}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBadCursorDoesNotStopTheOtherGranularities(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.DB(t)
+	watch(t, d, "A|M1,B|M5")
+	seed(t, d, "M1", 1, Bucket(tick(k), 1), true)
+	if _, err := d.Exec(`UPDATE cycle_cursor SET bucket = 'x' WHERE granularity = 'M1'`); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	r, log := newRunner(d, rec.hook())
+
+	err := r.Tick(ctx, tick(k))
+	r.Wait()
+	if err == nil {
+		t.Fatal("Tick returned no error for the M1 cursor")
+	}
+	if got := rec.buckets(); !slices.Equal(got, []int64{k}) {
+		t.Fatalf("buckets %v, want the M5 bucket k", got)
+	}
+	if !strings.Contains(log.String(), "granularity=M1") {
+		t.Fatalf("log %q does not name M1", log.String())
+	}
+}
+
+func TestCoDueGranularitiesRunConcurrently(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.DB(t)
+	watch(t, d, "A|M1,B|M5")
+	m1, m5 := make(chan struct{}), make(chan struct{})
+	// Each granularity signals, then waits for the other: both pass only when both cycles are in flight at once.
+	meet := Hook{Name: "meet", Run: func(_ context.Context, c Cycle) error {
+		mine, other := m1, m5
+		if c.Granularity == "M5" {
+			mine, other = m5, m1
+		}
+		close(mine)
+		select {
+		case <-other:
+			return nil
+		case <-time.After(5 * time.Second):
+			return errors.New("the other granularity never ran")
+		}
+	}}
+	r, _ := newRunner(d, meet)
+
+	mustTick(t, r, ctx, tick(k))
+	for _, g := range []string{"M1", "M5"} {
+		if c := readCursor(t, d, g); !c.finished || c.outcome != "ok" {
+			t.Fatalf("%s cursor %+v, want finished ok", g, c)
+		}
 	}
 }
 

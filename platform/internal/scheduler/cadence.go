@@ -17,11 +17,14 @@ import (
 // barShape is the Node granularityMs rule, looser than domain.GranularityDuration: it also takes M0 and M05.
 var barShape = regexp.MustCompile(`^([MH])(\d+)$`)
 
+// maxCadence is the largest cadence in minutes whose time.Duration does not overflow.
+const maxCadence = math.MaxInt64 / int64(time.Minute)
+
 // Cadence is the cycle length in minutes of gran: cycleMinutes[gran] when JavaScript Number makes it an integer of
-// at least 1, else the bar length in minutes clamped to 1..5. An unknown granularity has a 5 minute bar.
+// 1..maxCadence, else the bar length in minutes clamped to 1..5. An unknown granularity has a 5 minute bar.
 func Cadence(vals map[string]any, gran string) int {
 	m, _ := vals["cycleMinutes"].(map[string]any)
-	if n, ok := jsNumber(m[gran]); ok && n >= 1 && n <= math.MaxInt32 && n == math.Trunc(n) {
+	if n, ok := jsNumber(m[gran]); ok && n >= 1 && n <= float64(maxCadence) && n == math.Trunc(n) {
 		return int(n)
 	}
 	b := barShape.FindStringSubmatch(gran)
@@ -36,6 +39,7 @@ func Cadence(vals map[string]any, gran string) int {
 }
 
 // jsNumber is JavaScript Number for the JSON values a setting holds; ok is false where Number gives NaN or 0.
+// shortcut: no "0x5", "0o5", "0b101" or one-element array coercion, add it if legacy Node-written settings hold one.
 func jsNumber(v any) (float64, bool) {
 	switch x := v.(type) {
 	case float64:
@@ -74,7 +78,8 @@ func Granularities(vals map[string]any) []string {
 	set := map[string]bool{}
 	for p := range settings.PairSet(w) {
 		if inst, gran, _ := strings.Cut(p, "|"); inst != "" {
-			set[gran] = true
+			gran, _, _ = strings.Cut(gran, "|") // Node takes the second part of "A|M5|x"
+			set[strings.TrimSpace(gran)] = true
 		}
 	}
 	if len(set) == 0 {

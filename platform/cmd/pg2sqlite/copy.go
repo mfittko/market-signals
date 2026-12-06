@@ -24,7 +24,8 @@ var wantMigrations = []string{
 }
 
 // wantTables is the number of tables 001_schema.sql creates, the tables Postgres has; fewer means a schema this copier
-// does not know. The later SQLite migrations add SQLite-only tables, which the copy leaves empty.
+// does not know. The later SQLite migrations add SQLite-only tables, which the copy leaves empty. A later migration
+// must not drop and recreate a 001_schema.sql table: the copier takes the first wantTables tables in creation order.
 const wantTables = 33
 
 // seqSQL returns a query on the source that yields the last id the key sequence of table.col handed out.
@@ -139,7 +140,7 @@ func targetTables(ctx context.Context, dst *sql.DB) ([]table, error) {
 	if len(tables) < wantTables {
 		return nil, fmt.Errorf("the SQLite schema has %d tables, want at least %d", len(tables), wantTables)
 	}
-	tables = tables[:wantTables] // creation order puts the 001_schema.sql tables first
+	tables = tables[:wantTables] // creation order puts the 001_schema.sql tables first while no later migration recreates one
 
 	for i := range tables {
 		t := &tables[i]

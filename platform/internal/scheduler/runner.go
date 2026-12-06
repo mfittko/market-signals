@@ -26,7 +26,8 @@ type Cycle struct {
 }
 
 // Hook is one step of a cycle. Run gets the cycle deadline in ctx and must return when ctx ends; the runner waits
-// for it, so a hook that ignores ctx holds its granularity.
+// for it, so a hook that ignores ctx holds its granularity. A bucket may run again after a crash, a stop or a failed
+// finish write, so Run must be idempotent per granularity and bucket.
 type Hook struct {
 	Name string
 	Run  func(ctx context.Context, c Cycle) error
@@ -79,12 +80,14 @@ func nextTick(now time.Time) time.Time {
 }
 
 // Tick starts, for each granularity that is not in flight, a goroutine that runs its due buckets oldest first, and
-// returns without waiting for them. It returns a settings or cursor read error.
+// returns without waiting for them. It returns a settings read error, or the first cursor read error after it has
+// tried every granularity.
 func (r *Runner) Tick(ctx context.Context, now time.Time) error {
 	snap, err := settings.Load(ctx, r.DB)
 	if err != nil {
 		return err
 	}
+	var first error
 	for _, gran := range Granularities(snap.Values) {
 		r.mu.Lock()
 		busy := r.inFlight[gran]
@@ -95,7 +98,11 @@ func (r *Runner) Tick(ctx context.Context, now time.Time) error {
 		n := Cadence(snap.Values, gran)
 		buckets, err := r.due(ctx, gran, n, now)
 		if err != nil {
-			return err
+			r.Log.Error("cycle cursor read failed", "granularity", gran, "err", err)
+			if first == nil {
+				first = err
+			}
+			continue
 		}
 		if len(buckets) == 0 {
 			continue
@@ -123,7 +130,7 @@ func (r *Runner) Tick(ctx context.Context, now time.Time) error {
 			}
 		}()
 	}
-	return nil
+	return first
 }
 
 // due lists the buckets of gran to run at now, oldest first.
