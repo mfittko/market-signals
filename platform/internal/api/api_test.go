@@ -2576,12 +2576,20 @@ func firstRunID(out map[string]any) float64 {
 func TestLateEngineEventIsStoredWithoutRuns(t *testing.T) {
 	hs, st := setup(t)
 	asOf := time.Now().UTC().Add(-16 * time.Minute).Format(marketdata.EngineTime)
-	code, out := postEvent(t, hs, "late", `{"asOf":"`+asOf+`","close":1}`)
+	payload := `{"asOf":"` + asOf + `","close":1}`
+	code, out := postEvent(t, hs, "late", payload)
 	if code != 202 || out["newSnapshot"] != true || out["runs"] != nil {
 		t.Fatalf("a late event answers 202 with no runs: %d %v", code, out)
 	}
 	if p := decodedPayload(t, st, "late"); p["late"] != true {
 		t.Fatalf("the stored snapshot must carry late: true: %v", p)
+	}
+	var dg string
+	if err := st.DB.QueryRowContext(context.Background(), `SELECT digest FROM snapshots WHERE idem_key='late'`).Scan(&dg); err != nil {
+		t.Fatal(err)
+	}
+	if want := queue.Digest(engineEventSnapshot("WTICO/USD", "M5", "flip", json.RawMessage(payload))); dg != want {
+		t.Fatalf("the stored digest must hash the producer payload without the late label: %s, want %s", dg, want)
 	}
 	var runs int
 	if err := st.DB.QueryRowContext(context.Background(), `SELECT count(*) FROM runs`).Scan(&runs); err != nil || runs != 0 {
