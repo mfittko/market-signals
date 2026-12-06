@@ -372,10 +372,16 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   timeframe, whose Supertrend line and ATR the tick applies) the monitor reads M1 from the engine as before,
   silently, and returns to the store on the first tick the store is fresh again. On this path flips, impulses, the
   Supertrend line, ATR and halted stay on the engine.
-- The indicator levels added to engine event snapshots and position monitor wakes, and the `get_recent_candles`
-  agent tool, also read the store while the flag is `go` and the newest stored bar of the granularity opened less
-  than 2 bars ago. The indicator levels are then `indicator.Summary` over the newest 300 stored bars, and
-  `get_recent_candles` answers from the store with `provisionalDropped` 0. Otherwise both read the engine as before.
+- The indicator levels added to position monitor wakes, and the `get_recent_candles` agent tool, also read the
+  store while the flag is `go` and the newest stored bar of the granularity opened less than 2 bars ago. The
+  indicator levels are then `indicator.Summary` over the newest 300 stored bars, and `get_recent_candles` answers
+  from the store with `provisionalDropped` 0. Otherwise both read the engine as before.
+- The indicator levels added to an engine event snapshot are `indicator.Summary` over the 300 stored bars up to the
+  event's `asOf` bar, whatever the flag, when the store holds 300 bars up to `asOf` and its newest one opened at
+  `asOf`. Otherwise they are the engine's current levels.
+- Every enriched snapshot labels its indicators with `indicatorsSource`: `store` with `indicatorsAsOf` (the newest
+  bar used), `engine-current` with `indicatorsObservedAt` (the read time, which may be later than the event), or
+  `missing` when neither source answers. A snapshot that already has indicators stays unchanged and unlabelled.
 - The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar while
   the flag is `go`, and the engine health call is not made. A watched pair with no stored bar keeps its imported
   time.

@@ -55,7 +55,7 @@ Be conservative: hold when the setup is unclear. A stop is REQUIRED on open.
 The notional is the position size in account currency. It must not exceed portfolio.equity in the snapshot; a larger notional is rejected.
 If the price comes from a forming (provisional) candle, prefer schedule_followup over acting on it.
 Your reply MUST end with exactly one JSON object and no prose after it:
-{"action":"open"|"close"|"hold","side":"long"|"short","notional":<number>,"stop":<number>,"target":<number|null>,"positionId":<number, close only>,"reasoning":"<max 200 chars>","plan":<exit plan, open only, see below>}` + planDoc
+{"action":"open"|"close"|"hold","side":"long"|"short","notional":<number>,"stop":<number>,"target":<number|null>,"positionId":<number, close only>,"reasoning":"<max 200 chars>","plan":<exit plan, open only, see below>}` + planDoc + indicatorsDoc
 
 func (l *LLM) Run(ctx context.Context, in Input) (*Output, error) {
 	ctx = WithCall(ctx, "agent", in.Claim.Run.ID)
