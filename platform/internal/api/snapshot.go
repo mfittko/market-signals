@@ -9,6 +9,8 @@ import (
 
 	"github.com/mfittko/market-signals/platform/fixtures"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
@@ -185,9 +187,9 @@ func chartCandles(ctx context.Context, eng *tools.Engine, instrument, granularit
 	return out, "engine", "", nil
 }
 
-// withIndicators adds the engine's indicator levels to a snapshot that lacks them.
-// Complete-candle values hold until the bar closes, so a fetch moments after the
-// event matches the moment it describes. A failure leaves the payload unchanged.
+// withIndicators adds the indicator levels to a snapshot that lacks them: the summary of the stored bars when
+// Go owns the newest closed bar, else the engine's. Complete-candle values hold until the bar closes, so a fetch
+// moments after the event matches the moment it describes. A failure leaves the payload unchanged.
 func (s *Server) withIndicators(ctx context.Context, instrument, granularity string, payload json.RawMessage) json.RawMessage {
 	var m map[string]any
 	if json.Unmarshal(payload, &m) != nil || m == nil { // a null payload has no map to extend
@@ -196,18 +198,40 @@ func (s *Server) withIndicators(ctx context.Context, instrument, granularity str
 	if _, has := m["indicators"]; has {
 		return payload
 	}
-	var ind struct {
-		Indicators map[string]any `json:"indicators"`
+	if sum := s.storeSummary(ctx, instrument, granularity); sum != nil {
+		m["indicators"] = sum
+	} else {
+		var ind struct {
+			Indicators map[string]any `json:"indicators"`
+		}
+		q := url.Values{"instrument": {instrument}, "granularity": {granularity}}
+		if err := s.eng.Get(ctx, "/api/indicators", q, &ind); err != nil || ind.Indicators == nil {
+			return payload
+		}
+		m["indicators"] = ind.Indicators
 	}
-	q := url.Values{"instrument": {instrument}, "granularity": {granularity}}
-	if err := s.eng.Get(ctx, "/api/indicators", q, &ind); err != nil || ind.Indicators == nil {
-		return payload
-	}
-	m["indicators"] = ind.Indicators
 	if out, err := domain.EncodeSnapshot(m); err == nil {
 		return out
 	}
 	return payload
+}
+
+// storeSummary is the indicator summary of the newest 300 stored bars, the engine's window, when the store holds the
+// newest closed bar under Go ownership, else nil. For the keeper's few seconds after each close the store lacks
+// that bar, so the engine answers.
+func (s *Server) storeSummary(ctx context.Context, instrument, granularity string) *indicator.SummaryResult {
+	if s.st == nil {
+		return nil
+	}
+	cs := marketdata.Owned(ctx, s.st.DB, instrument, granularity, 300, 2)
+	if cs == nil {
+		return nil
+	}
+	bars := make([]indicator.Candle, len(cs))
+	for i, c := range cs {
+		bars[i] = indicator.Candle{Time: c.Time.Format(marketdata.EngineTime), Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Volume: c.Volume}
+	}
+	return indicator.Summary(bars)
 }
 
 // WakeEnricher gives the position monitor the same indicator context an entry

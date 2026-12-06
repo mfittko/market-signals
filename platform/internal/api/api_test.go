@@ -18,13 +18,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -399,6 +403,56 @@ func TestWithIndicatorsKeepsSymbolsUnescaped(t *testing.T) {
 	out := s.withIndicators(context.Background(), "WTICO/USD", "M5", json.RawMessage(`{"strategy":{"prompt":"close > EMA & ADX < 25"}}`))
 	if !strings.Contains(string(out), "close > EMA & ADX < 25") || !strings.Contains(string(out), `"atr14"`) {
 		t.Fatalf("the indicator pass must add indicators and keep <, > and & as written: %s", out)
+	}
+}
+
+func TestWithIndicatorsReadsTheStoreWhenGoOwnsTheNewestBar(t *testing.T) {
+	ctx := context.Background()
+	st := queue.NewDB(testutil.DB(t))
+	var calls atomic.Int32
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/indicators" {
+			calls.Add(1)
+		}
+		w.Write([]byte(`{"indicators":{"atr14":9}}`))
+	}))
+	t.Cleanup(eng.Close)
+	// 20 stored M5 bars, the newest opened 1 bar ago
+	newest := time.Now().UTC().Truncate(5 * time.Minute).Add(-5 * time.Minute)
+	var cs []marketdata.Candle
+	var bars []indicator.Candle
+	for i := 19; i >= 0; i-- {
+		at, p := newest.Add(-time.Duration(i)*5*time.Minute), 70+float64(i%7)/10
+		cs = append(cs, marketdata.Candle{Time: at, Open: p, High: p + 0.3, Low: p - 0.2, Close: p + 0.1, Volume: float64(10 + i), Complete: true})
+		bars = append(bars, indicator.Candle{Time: at.Format(marketdata.EngineTime), Open: p, High: p + 0.3, Low: p - 0.2, Close: p + 0.1, Volume: float64(10 + i)})
+	}
+	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M5", cs); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{st: st, eng: tools.NewEngine(eng.URL)}
+
+	out := s.withIndicators(ctx, "WTICO/USD", "M5", json.RawMessage(`{"close":1}`))
+	if calls.Load() != 1 || !strings.Contains(string(out), `"atr14":9`) {
+		t.Fatalf("with the flag unset the engine answers: %d calls, %s", calls.Load(), out)
+	}
+
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	out = s.withIndicators(ctx, "WTICO/USD", "M5", json.RawMessage(`{"close":1}`))
+	sum := indicator.Summary(bars)
+	want, err := json.Marshal(sum)
+	if sum == nil || err != nil {
+		t.Fatal("the summary of 20 bars:", err)
+	}
+	var got struct {
+		Indicators json.RawMessage `json:"indicators"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil || string(got.Indicators) != string(want) {
+		t.Fatalf("indicators must be the store summary:\n got %s\nwant %s", got.Indicators, want)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("an owned store needs no engine call: %d calls", calls.Load())
 	}
 }
 
