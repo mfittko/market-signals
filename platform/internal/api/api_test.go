@@ -1006,13 +1006,14 @@ func TestEngineEventIndicatorsFallBackToTheEngineWithALabel(t *testing.T) {
 		"no bar at asOf yet":         event("WTICO/USD", last.Add(5*time.Minute).Format(marketdata.EngineTime)),
 		"asOf between two bar opens": event("WTICO/USD", last.Add(time.Minute).Format(marketdata.EngineTime)),
 		"an asOf the parser refuses": event("WTICO/USD", "x"),
+		"a null asOf":                readLabelled(t, s.withIndicators(ctx, "WTICO/USD", "M5", json.RawMessage(`{"asOf":null,"close":1}`))),
 	} {
 		observed, err := time.Parse(time.RFC3339, got.ObservedAt)
 		if got.Source != "engine-current" || err != nil || observed.Location() != time.UTC || got.AsOf != "" || !strings.HasPrefix(string(got.Indicators), `{"atr14":`) {
 			t.Errorf("%s: want the engine's indicators labelled engine-current with a read time: %+v", name, got)
 		}
 	}
-	if calls.Load() != 4 {
+	if calls.Load() != 5 {
 		t.Fatalf("each fallback reads the engine once: %d calls", calls.Load())
 	}
 
@@ -1035,8 +1036,8 @@ func TestWakeIndicatorsAreLabelledByTheirSource(t *testing.T) {
 		}
 		return readLabelled(t, out)
 	}
-	// the newest stored bar opened 1 bar ago
-	newest := time.Now().UTC().Truncate(5 * time.Minute).Add(-5 * time.Minute)
+	// the newest stored bar opened 5 to 6 minutes ago, well inside the 2-bar window
+	newest := time.Now().UTC().Truncate(time.Minute).Add(-5 * time.Minute)
 	cs, bars := m5Bars(newest, 20, 0)
 	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M5", cs); err != nil {
 		t.Fatal(err)
