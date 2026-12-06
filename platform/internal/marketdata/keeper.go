@@ -136,8 +136,8 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	return nil
 }
 
-// combos is the sorted set of watcher pairs, bot.bots keys and the store's pairs.
-func combos(vals map[string]any, stored []string) []string {
+// WatchedPairs is the set of watcher pairs and bot.bots keys as "instrument|granularity"; a bare symbol is M5.
+func WatchedPairs(vals map[string]any) map[string]bool {
 	set := map[string]bool{}
 	if w, ok := vals["watchers"].(string); ok {
 		maps.Copy(set, settings.PairSet(w))
@@ -149,6 +149,12 @@ func combos(vals map[string]any, stored []string) []string {
 			}
 		}
 	}
+	return set
+}
+
+// combos is the sorted set of the watched pairs and the store's pairs.
+func combos(vals map[string]any, stored []string) []string {
+	set := WatchedPairs(vals)
 	for _, p := range stored {
 		set[p] = true
 	}
