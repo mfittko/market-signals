@@ -19,9 +19,9 @@ type Impulse struct {
 // Precondition: period >= 1, as the engine's impulse settings guarantee; a negative period panics.
 func Impulses(candles []Candle, mult float64, period, cooldown int) []Impulse {
 	out := []Impulse{}
-	lastHit := -cooldown - 1
+	hit, lastHit := false, 0
 	for i := period + 1; i < len(candles); i++ {
-		if i-lastHit <= cooldown {
+		if hit && i-lastHit <= cooldown {
 			continue
 		}
 		var sum float64
@@ -39,7 +39,7 @@ func Impulses(candles []Candle, mult float64, period, cooldown int) []Impulse {
 			d = "down"
 		}
 		out = append(out, Impulse{bar.Time, d, toFixed(bar.Volume/avg, 2), bar.Close})
-		lastHit = i
+		hit, lastHit = true, i
 	}
 	return out
 }
