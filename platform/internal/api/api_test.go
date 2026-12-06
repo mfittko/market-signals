@@ -2337,6 +2337,13 @@ func TestHealthReportsAFailingCycleHookOnlyWhileCyclesRun(t *testing.T) {
 	if got := cycleNames(false); len(got) != 0 {
 		t.Fatalf("no cycles run: %v, want no cycle condition", got)
 	}
+	// a failed cycle read keeps health answering 200 and reports no cycle condition
+	if _, err := st.DB.Exec(`UPDATE cycle_cursor SET minutes = 'x'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := cycleNames(true); len(got) != 0 {
+		t.Fatalf("cycle read error: %v, want no cycle condition", got)
+	}
 }
 
 func TestBuildFieldsReadTheVCSStamp(t *testing.T) {
