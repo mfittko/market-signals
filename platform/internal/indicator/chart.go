@@ -16,6 +16,7 @@ type Impulse struct {
 // Impulses scans every bar from index period+1: the bar and the one before it each carry volume
 // at least mult times the mean volume of the period bars before the pair and share a nonzero body
 // direction. A hit within cooldown bars of the previous hit is skipped. Callers pass completed bars.
+// Precondition: period >= 1, as the engine's impulse settings guarantee; a negative period panics.
 func Impulses(candles []Candle, mult float64, period, cooldown int) []Impulse {
 	out := []Impulse{}
 	lastHit := -cooldown - 1
@@ -72,7 +73,8 @@ type QuoteST struct {
 
 // Quote runs over every bar it gets, the forming tail included, and is nil for no bars.
 // change1hPct compares with the first bar at or after the last bar's time minus 60 minutes,
-// change24hPct with the first bar. The day covers bars on the last bar's UTC date.
+// change24hPct with the first bar. The day covers bars whose time starts with the last bar's
+// date prefix (its first 10 characters), as the engine matches it.
 // Precondition, as for Summary: prices are finite and nonzero.
 func Quote(candles []Candle) *QuoteResult {
 	if len(candles) == 0 {
