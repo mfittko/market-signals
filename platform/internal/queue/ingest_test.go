@@ -74,3 +74,19 @@ func TestIngestNoRunsStoresTheSnapshotOnly(t *testing.T) {
 		t.Fatalf("runs: %v %d", err, runs)
 	}
 }
+
+func TestIngestNoRunsReplayReturnsTheFirstRuns(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a1")))
+	send := func(noRuns bool) (IngestResult, error) {
+		return s.Ingest(ctx, IngestInput{IdemKey: "e1", Instrument: "WTICO/USD", Granularity: "M5", Event: "flip", Source: "engine", Payload: payload(), NoRuns: noRuns})
+	}
+	first, err := send(false)
+	if err != nil || len(first.Runs) != 1 {
+		t.Fatalf("first delivery: %v %+v", err, first)
+	}
+	again, err := send(true)
+	if err != nil || again.NewSnap || !reflect.DeepEqual(again.Runs, []RunRef{{RunID: first.Runs[0].RunID, AgentID: "a1"}}) {
+		t.Fatalf("a NoRuns replay of an on-time key must return the first runs: %v %+v", err, again)
+	}
+}

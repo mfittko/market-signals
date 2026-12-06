@@ -211,8 +211,8 @@ func engineChart(ctx context.Context, eng *tools.Engine, a queue.Agent) (domain.
 
 // engineEventSnapshot maps the Node engine's payload into the shared shape: the
 // fields under context move to top level and its strategy becomes engineStrategy.
-// Fields outside the shared set stay as the engine sent them. A payload that is not
-// a JSON object is returned unchanged.
+// Fields outside the shared set stay as the engine sent them, except late: only the
+// ingest route sets that label. A payload that is not a JSON object is returned unchanged.
 func engineEventSnapshot(instrument, granularity, event string, payload json.RawMessage) json.RawMessage {
 	var n map[string]any
 	if json.Unmarshal(payload, &n) != nil || n == nil {
@@ -226,7 +226,7 @@ func engineEventSnapshot(instrument, granularity, event string, payload json.Raw
 		AxisGate: c["axisGate"], TraderMemories: c["traderMemories"], Sentinel: c["sentinel"],
 	})
 	for k, v := range n {
-		if _, set := snap[k]; !set && k != "context" && k != "strategy" {
+		if _, set := snap[k]; !set && k != "context" && k != "strategy" && k != "late" {
 			snap[k] = v
 		}
 	}

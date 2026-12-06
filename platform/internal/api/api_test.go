@@ -2600,7 +2600,11 @@ func TestLateEngineEventIsStoredWithoutRuns(t *testing.T) {
 func TestOnTimeEngineEventRunsAsToday(t *testing.T) {
 	hs, st := setup(t)
 	asOf := time.Now().UTC().Add(-6 * time.Minute).Format(marketdata.EngineTime)
-	for key, payload := range map[string]string{"on-time": `{"asOf":"` + asOf + `","close":1}`, "null-asof": `{"asOf":null,"close":1}`} {
+	for key, payload := range map[string]string{
+		"on-time":       `{"asOf":"` + asOf + `","close":1}`,
+		"null-asof":     `{"asOf":null,"close":1}`,
+		"producer-late": `{"asOf":"` + asOf + `","close":1,"late":true}`,
+	} {
 		if code, out := postEvent(t, hs, key, payload); code != 202 || firstRunID(out) == 0 {
 			t.Fatalf("%s: the agent's run must be enqueued: %d %v", key, code, out)
 		}
