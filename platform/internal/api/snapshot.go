@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/fixtures"
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/legacy"
@@ -94,7 +95,7 @@ func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.
 	if sum := indicator.Summary(bars); sum != nil {
 		f.Indicators = sum
 	}
-	if fl := s.newestFlip(ctx, a); fl != nil {
+	if fl := s.newestFlip(ctx, a, cs[len(cs)-1].Time); fl != nil {
 		// a flip's age is measured in bars of the engine chart window since it printed; both times are in the engine form
 		barsAgo := 0
 		for _, b := range win {
@@ -117,13 +118,15 @@ func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.
 }
 
 // newestFlip is the newest supertrend flip of the agent's timeframe from the stored rows and the engine's current
-// rows, merged as the instrument page merges them: the engine's row wins for the same bar. It is nil without a row.
-// Outcome fields are not carried.
-func (s *Server) newestFlip(ctx context.Context, a queue.Agent) map[string]any {
+// rows, merged as the instrument page merges them: the engine's row wins for the same bar. Only rows at or before
+// until, the newest stored bar, count, so a flip printed after the store's window cannot pair with its older candles.
+// It is nil without a row. Outcome fields are not carried.
+func (s *Server) newestFlip(ctx context.Context, a queue.Agent, until time.Time) map[string]any {
 	var at time.Time
 	var row liveSignal
 	err := s.st.DB.QueryRowContext(ctx, `SELECT time, signal, price, verdict, reason FROM signals
-		WHERE instrument=$1 AND granularity=$2 AND kind='supertrend-flip' ORDER BY time DESC LIMIT 1`, a.Instrument, a.Granularity).
+		WHERE instrument=$1 AND granularity=$2 AND kind='supertrend-flip' AND time <= $3 ORDER BY time DESC LIMIT 1`,
+		a.Instrument, a.Granularity, db.TS(until)).
 		Scan(&at, &row.Signal, &row.Price, &row.Verdict, &row.Reason)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		s.log.Warn("operator snapshot stored flip", "err", err) // the engine rows still answer
@@ -131,7 +134,7 @@ func (s *Server) newestFlip(ctx context.Context, a queue.Agent) map[string]any {
 	found := err == nil
 	for _, e := range s.engineSignals(ctx, a.Instrument, []string{a.Granularity}, 0) {
 		t, err := time.Parse(time.RFC3339Nano, e.Time)
-		if err != nil || e.Kind != "supertrend-flip" || found && t.Before(at) {
+		if err != nil || e.Kind != "supertrend-flip" || t.After(until) || found && t.Before(at) {
 			continue
 		}
 		at, row, found = t, e, true

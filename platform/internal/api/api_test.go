@@ -465,12 +465,11 @@ func TestOperatorSnapshotStorePathWithoutALivePrice(t *testing.T) {
 }
 
 func TestOperatorSnapshotStoreFlip(t *testing.T) {
-	stamp := func(c marketdata.Candle) string { return c.Time.Format("2006-01-02T15:04:05.000000Z") }
 	for _, tc := range []struct {
 		name    string
-		stored  int    // index of the stored flip row in the bars
+		stored  int    // bar index of the stored flip row; 299 is the newest stored bar, 300 the bar after it
 		verdict any    // the stored verdict; nil stores NULL
-		engine  string // the engine's signal rows; %[1]s is the time of bar 297 and %[2]s of bar 290, RFC3339
+		engine  string // the engine's signal rows; %[1]s..%[4]s are the times of bars 297, 290, 299 and 300, RFC3339
 		want    map[string]any
 	}{
 		{"stored row is the newest", 297, nil, `[{"time":%[2]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
@@ -479,23 +478,30 @@ func TestOperatorSnapshotStoreFlip(t *testing.T) {
 			map[string]any{"signal": "buy", "verdict": "allow", "reason": "aligned", "barsAgo": float64(2), "fresh": true}},
 		{"age counts the engine chart window", 100, nil, `[]`,
 			map[string]any{"signal": "sell", "verdict": nil, "barsAgo": float64(120), "fresh": false}},
+		{"engine row on the newest bar counts", 297, nil, `[{"time":%[3]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
+			map[string]any{"signal": "buy", "barsAgo": float64(0), "fresh": true}},
+		{"engine row after the newest bar is skipped", 297, nil, `[{"time":%[4]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
+			map[string]any{"signal": "sell", "barsAgo": float64(2), "fresh": true}},
+		{"stored row after the newest bar is skipped", 300, nil, `[{"time":%[2]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
+			map[string]any{"signal": "buy", "barsAgo": float64(9), "fresh": false}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var times [2]string
+			var times [4]string
 			eng := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/portfolio":
 					io.WriteString(w, `{"portfolio":{"equity":1000,"cash":900,"halted":false,"positions":[]}}`)
 				case "/api/signals":
-					fmt.Fprintf(w, `{"signals":`+tc.engine+`}`, times[0], times[1])
+					fmt.Fprintf(w, `{"signals":`+tc.engine+`}`, times[0], times[1], times[2], times[3])
 				default:
 					io.WriteString(w, `{}`)
 				}
 			})
 			down := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
 			p, _ := storeSnapshot(t, eng, down, func(st *queue.Store, cs []marketdata.Candle) {
-				times = [2]string{cs[297].Time.Format(time.RFC3339), cs[290].Time.Format(time.RFC3339)}
-				if _, err := st.DB.ExecContext(context.Background(), `INSERT INTO signals (instrument,granularity,time,kind,signal,verdict) VALUES ('WTICO/USD','M5',$1,'supertrend-flip','sell',$2)`, stamp(cs[tc.stored]), tc.verdict); err != nil {
+				bar := func(i int) time.Time { return cs[0].Time.Add(time.Duration(i) * 5 * time.Minute) }
+				times = [4]string{bar(297).Format(time.RFC3339), bar(290).Format(time.RFC3339), bar(299).Format(time.RFC3339), bar(300).Format(time.RFC3339)}
+				if _, err := st.DB.ExecContext(context.Background(), `INSERT INTO signals (instrument,granularity,time,kind,signal,verdict) VALUES ('WTICO/USD','M5',$1,'supertrend-flip','sell',$2)`, db.TS(bar(tc.stored)), tc.verdict); err != nil {
 					t.Fatal(err)
 				}
 			})
