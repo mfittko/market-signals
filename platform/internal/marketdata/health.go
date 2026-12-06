@@ -9,7 +9,7 @@ import (
 type FeedSnapshot struct {
 	At      time.Time // when the tick ended
 	Owned   bool      // jobOwner.candles was go; the keeper swept only then
-	Failing []string  // combos whose keep or probe step failed or that are in backoff, in combos order
+	Failing []string  // combos whose keep or last probe step failed or that are in backoff, in combos order
 	Stale   []string  // combos not idle whose newest bar opened more than 3 bars before the tick, in combos order
 }
 

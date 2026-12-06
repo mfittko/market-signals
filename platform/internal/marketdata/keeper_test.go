@@ -424,6 +424,40 @@ func TestKeeperProbeWithADaysOldFormingBarStoresAndRepairsNothing(t *testing.T) 
 	}
 }
 
+func TestKeeperKeepsAnIdleComboFailingUntilAProbeSucceeds(t *testing.T) {
+	st := newStore(map[string]any{"watchers": "WTICO_USD"})
+	st.bars["WTICO_USD|M5"] = []time.Time{bar(-1000)}
+	clock := now.Add(time.Minute + 5*time.Second)
+	down := true
+	k, p, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) {
+		if down {
+			return http.StatusServiceUnavailable, ""
+		}
+		return http.StatusOK, payload(nil, bar(-999))
+	})
+	k.backoff, k.idle = map[string]time.Time{}, map[string]bool{"WTICO_USD|M5": true}
+	k.Health = &FeedHealth{}
+	for _, step := range []struct {
+		at      time.Duration // after 12:01:05
+		up      bool
+		failing []string
+	}{
+		{0, false, []string{"WTICO_USD|M5"}},           // the probe fails
+		{time.Minute, false, []string{"WTICO_USD|M5"}}, // no probe, the mark holds
+		{15 * time.Minute, true, nil},                  // the probe succeeds and keeps the combo idle
+		{16 * time.Minute, true, nil},                  // no probe, nothing marked
+	} {
+		clock, down = now.Add(time.Minute+5*time.Second+step.at), !step.up
+		tick(t, k)
+		if got := k.Health.Load(); got == nil || !reflect.DeepEqual(got.Failing, step.failing) {
+			t.Errorf("+%s: snapshot %+v, want failing %v", step.at, got, step.failing)
+		}
+	}
+	if n := len(p.queries()); n != 2 {
+		t.Errorf("%d requests, want the two probes only", n)
+	}
+}
+
 func TestKeeperReadsTheClockOncePerTick(t *testing.T) {
 	st := newStore(map[string]any{"watchers": "FIRST,SECOND"})
 	clock := now.Add(time.Minute + 5*time.Second)

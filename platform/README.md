@@ -332,10 +332,11 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   only on the ticks at minute 1, 16, 31 and 46, and stores the complete bars it gets. A complete bar newer than
   the stored newest bar, or a bar opened within two bar lengths of now, clears the mark, and that probe then
   repairs up to 3 gaps from the newest bar stored before the probe on.
-- The backoff and the idle marks live in memory, so a restart clears them. A restart then re-reads the newest
-  stored bar per combo.
+- The backoff, idle and probe error marks live in memory, so a restart clears them. A restart then re-reads the
+  newest stored bar per combo.
 - While the flag is `go`, `/api/v1/health` lists `feed_unreachable` in `degraded` when a combo's fetch or store
-  failed or the combo is in backoff in the last sweep, or when the last sweep that finished while the flag was `go`
+  failed or the combo is in backoff in the last sweep, when an idle combo's last probe failed (until a probe
+  succeeds), or when the last sweep that finished while the flag was `go`
   is more than 5 minutes old. It lists `feed_age` when a combo that is not idle has a newest bar, stored or fetched,
   that opened more than 3 bars before the tick. A failed gap repair counts for neither. After a restart or a change
   of the flag to `go`, health reports neither until the first sweep under the flag finishes. The watchdog pushes and

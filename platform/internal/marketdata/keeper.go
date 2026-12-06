@@ -40,7 +40,7 @@ type Store interface {
 
 // Keeper keeps the stored candles of every watched, bot, stored and open-position combo fresh with the Node
 // keep-fresh rules, while jobOwner.candles is go. It runs in the api process, which holds the stack lock, so one keeper fetches
-// per database. Its backoff and idle marks live in memory, so a restart clears them. Log must be non-nil, and Tick
+// per database. Its backoff, idle and probe error marks live in memory, so a restart clears them. Log must be non-nil, and Tick
 // is not safe for concurrent use; Run calls it from one goroutine.
 type Keeper struct {
 	Store   Store
@@ -51,9 +51,10 @@ type Keeper struct {
 	Pause   time.Duration    // between requests; 0 means 250 ms
 	Health  *FeedHealth      // receives a snapshot per tick; nil allowed
 
-	backoff   map[string]time.Time // combo to the end of its zero-row backoff
-	idle      map[string]bool      // combos whose market looks closed
-	requested bool                 // a request went out in this tick
+	backoff    map[string]time.Time // combo to the end of its zero-row backoff
+	idle       map[string]bool      // combos whose market looks closed
+	probeError map[string]bool      // idle combos whose last probe failed; failing until a probe succeeds
+	requested  bool                 // a request went out in this tick
 }
 
 // Run ticks 5 s after every whole minute until ctx ends.
@@ -102,6 +103,9 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	if k.backoff == nil {
 		k.backoff, k.idle = map[string]time.Time{}, map[string]bool{}
 	}
+	if k.probeError == nil {
+		k.probeError = map[string]bool{}
+	}
 	k.requested = false
 	now := k.now()
 	var failing, stale []string
@@ -119,7 +123,7 @@ func (k *Keeper) Tick(ctx context.Context) error {
 			k.Log.Error("candle keep failed", "combo", combo, "err", err)
 		}
 		switch {
-		case err != nil || now.Before(k.backoff[combo]):
+		case err != nil || now.Before(k.backoff[combo]) || k.probeError[combo]:
 			failing = append(failing, combo)
 		case !k.idle[combo] && now.Sub(newest) > staleBars*bar:
 			stale = append(stale, combo)
@@ -203,11 +207,20 @@ func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration,
 // close; it sets no backoff. A complete bar newer than the stored newest bar, or a bar opened within two bars of
 // now, clears the mark, as in keep; the probe then repairs the gaps from the pre-probe newest bar on, so the hole
 // before the stored probe bars is scanned, and the next ticks fetch the tail as usual. A probe that keeps the mark
-// runs no gap scan. It returns the newest bar time after the step, as keep does.
-func (k *Keeper) probe(ctx context.Context, inst, gran string, bar time.Duration, now time.Time) (time.Time, error) {
+// runs no gap scan. It returns the newest bar time after the step, as keep does. A probe that fails while the combo
+// stays idle sets its probe error mark, which keeps the combo failing on the non-probe ticks; any other probe clears it.
+func (k *Keeper) probe(ctx context.Context, inst, gran string, bar time.Duration, now time.Time) (_ time.Time, err error) {
 	if now.UTC().Minute()%15 != 1 {
 		return time.Time{}, nil
 	}
+	key := inst + "|" + gran
+	defer func() {
+		if err != nil && k.idle[key] {
+			k.probeError[key] = true
+		} else {
+			delete(k.probeError, key)
+		}
+	}()
 	newest, ok, err := k.Store.Newest(ctx, inst, gran)
 	if err != nil {
 		return time.Time{}, err
@@ -225,7 +238,7 @@ func (k *Keeper) probe(ctx context.Context, inst, gran string, bar time.Duration
 	if !slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete && c.Time.After(newest) }) && !live(rows, now, 2*bar) {
 		return after, nil
 	}
-	delete(k.idle, inst+"|"+gran)
+	delete(k.idle, key)
 	if !ok {
 		return after, nil
 	}
