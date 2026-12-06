@@ -49,7 +49,7 @@ node scripts/golden-fixtures.mjs           # verify: exit 1 when the engine outp
 node scripts/golden-fixtures.mjs --write   # re-record after an intended engine change
 ```
 
-Review the fixture diff like any other change: it is the behaviour change. `npm test` runs `test/golden.test.mjs`, which replays every indicators, portfolio and strategies case. The monitor cases replay in Go through `TestGoldenReplay`, the strategies cases also through `TestGoldenResolve`. The `indicators` cases also replay in Go through `TestGoldenIndicators` (`platform/internal/indicator`) for the keys `atr14`, `rsi14`, `ema20`, `macd`, `bollinger`, `vwap`, `volumeRatio20`, `supertrend`, `flips`, `adx14`, `resampleM15` and `htfM15`. The `summary` cases replay in Go through `TestGoldenSummary` (function `Summary`), which sets `Forming` from `complete: false` and fails when fewer than five `summary` cases exist.
+Review the fixture diff like any other change: it is the behaviour change. `npm test` runs `test/golden.test.mjs`, which replays every indicators, portfolio and strategies case. The monitor cases replay in Go through `TestGoldenReplay`, the strategies cases also through `TestGoldenResolve`. The `indicators` cases also replay in Go through `TestGoldenIndicators` (`platform/internal/indicator`) for the keys `atr14`, `rsi14`, `ema20`, `macd`, `bollinger`, `vwap`, `volumeRatio20`, `supertrend`, `flips`, `adx14`, `resampleM15` and `htfM15`. The `summary` cases replay in Go through `TestGoldenSummary` (function `Summary`), which sets `Forming` from `complete: false` and fails unless the `summary` cases replay exactly the series `walk240`, `walk100`, `flat40`, `short5` and `cross20`.
 
 The monitor fixtures are recorded from Go:
 

@@ -191,7 +191,7 @@ func TestGoldenSummary(t *testing.T) {
 	}
 }
 
-// TestSummaryThresholds pins the bar counts where the summary and its EMA50 start.
+// TestSummaryThresholds pins the bar counts where the summary, its EMA50 and its EMA200 start.
 func TestSummaryThresholds(t *testing.T) {
 	series, _ := loadSummaries(t)
 	walk := series["walk100"]
@@ -206,6 +206,13 @@ func TestSummaryThresholds(t *testing.T) {
 	}
 	if s := Summary(walk[:50]); s == nil || s.EMA.EMA50 == nil {
 		t.Errorf("50 bars: want a summary with EMA50, got %+v", s)
+	}
+	long := series["walk240"]
+	if s := Summary(long[:199]); s == nil || s.EMA.EMA200 != nil {
+		t.Errorf("199 bars: want a summary with nil EMA200, got %+v", s)
+	}
+	if s := Summary(long[:200]); s == nil || s.EMA.EMA200 == nil {
+		t.Errorf("200 bars: want a summary with EMA200, got %+v", s)
 	}
 }
 
