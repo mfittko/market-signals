@@ -344,6 +344,10 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   monitor reads M1 from the engine as
   before, silently, and returns to the store on the first tick the store is fresh again. Flips, impulses, the
   Supertrend line, ATR and halted stay on the engine.
+- The indicator levels added to engine event snapshots and position monitor wakes, and the `get_recent_candles`
+  agent tool, also read the store while the flag is `go` and the newest stored bar of the granularity opened less
+  than 2 bars ago. The indicator levels are then `indicator.Summary` over the newest 300 stored bars, and
+  `get_recent_candles` answers from the store with `provisionalDropped` 0. Otherwise both read the engine as before.
 
 ## Strategy store
 

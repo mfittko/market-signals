@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 )
 
@@ -244,21 +245,30 @@ func Exec(ctx context.Context, eng *Engine, st *queue.Store, attemptID, fence in
 		return bound(map[string]any{"equity": raw.Portfolio.Equity, "cash": raw.Portfolio.Cash, "halted": raw.Portfolio.Halted, "unrealized": raw.Portfolio.Unreal, "positions": ps})
 	case "get_recent_candles":
 		n := clampInt(args, "count", 30, 1, 120)
-		var raw struct {
-			Candles []map[string]any `json:"candles"`
-		}
-		q := url.Values{"instrument": {tc.Snapshot.Instrument}, "granularity": {tc.Snapshot.Granularity}}
-		if err := eng.Get(ctx, "/api/chart", q, &raw); err != nil {
-			return "", err
-		}
 		done := []map[string]any{}
 		dropped := 0
-		for _, c := range raw.Candles {
-			if !Formed(c) {
-				dropped++
-				continue
+		var owned []marketdata.Candle
+		if st != nil { // window 2: the store holds the newest closed bar, else the engine answers
+			owned = marketdata.Owned(ctx, st.DB, tc.Snapshot.Instrument, tc.Snapshot.Granularity, n, 2)
+		}
+		for _, c := range owned {
+			done = append(done, map[string]any{"time": c.Time.Format(marketdata.EngineTime), "open": c.Open, "high": c.High, "low": c.Low, "close": c.Close, "volume": c.Volume})
+		}
+		if owned == nil {
+			var raw struct {
+				Candles []map[string]any `json:"candles"`
 			}
-			done = append(done, map[string]any{"time": c["time"], "open": c["open"], "high": c["high"], "low": c["low"], "close": c["close"], "volume": c["volume"]})
+			q := url.Values{"instrument": {tc.Snapshot.Instrument}, "granularity": {tc.Snapshot.Granularity}}
+			if err := eng.Get(ctx, "/api/chart", q, &raw); err != nil {
+				return "", err
+			}
+			for _, c := range raw.Candles {
+				if !Formed(c) {
+					dropped++
+					continue
+				}
+				done = append(done, map[string]any{"time": c["time"], "open": c["open"], "high": c["high"], "low": c["low"], "close": c["close"], "volume": c["volume"]})
+			}
 		}
 		if len(done) > n {
 			done = done[len(done)-n:]
