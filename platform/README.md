@@ -145,11 +145,24 @@ Each bot deliberation sends one immutable snapshot before the decision and the e
 The console then shows whether the agent agreed. Delivery failures are swallowed, so an absent control plane never
 changes or delays a bot decision.
 
+An engine event is late when Go receives it more than 2 bars after its bar closed: `asOf` names the newest complete
+bar by its open time, so the event is late once the receive time is past `asOf` + 3 bar durations. The rule is the
+same for flips, impulses and reviews. A null or unparsable `asOf`, or a granularity that is not `M<n>` or `H<n>`, is
+never late. A late event is stored with `late: true`, its receipt time is the snapshot's `taken_at`, and it enqueues
+no agent run: the answer is 202 with `runs` null. Health counts late engine events of the last 24 hours in
+`stats.lateEvents24h`.
+
+The snapshot digest of an engine event hashes the producer payload before enrichment and the late label. A known
+event key sent again with the same producer payload returns the first delivery's runs; a different producer payload
+answers 409. Position monitor wakes re-ingest their key with a fresh price, so their replays skip the digest check.
+
 ## Guarantees and where they are tested
 
 | Guarantee | Test |
 |---|---|
 | Same event key enqueues nothing new; snapshot and runs commit together | `queue_test.go` ingest idempotency |
+| A late engine event is stored with `late: true` and enqueues no run; the limit is 3 bars after `asOf` | `api_test.go` `TestLateEngineEventIsStoredWithoutRuns`, `TestLateEventBoundaryIsThreeBars` |
+| A known engine key with another producer payload answers 409; a wake replay keeps its first runs | `api_test.go` `TestChangedEnginePayloadAnswers409`, `ingest_test.go` `TestIngestMonitorReplayWithAnotherPayloadKeepsTheFirstRuns` |
 | Snapshots cannot be updated or deleted | `queue_test.go` immutability |
 | Concurrent workers never claim the same run | `queue_test.go` concurrent claims |
 | A worker that lost its lease cannot complete, heartbeat or overwrite | `queue_test.go`, `runtime_test.go` reassigned worker |
