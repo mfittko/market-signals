@@ -630,6 +630,69 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 	}
 }
 
+// A timeframe watched after the import is listed before its first candle, and its seed by the keeper shows on the
+// next read; a watched timeframe without candles never becomes the default tab.
+func TestInstrumentListsAWatchedTimeframeBeforeItsFirstCandle(t *testing.T) {
+	hs, st := setup(t)
+	ctx := context.Background()
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI','commodities'), ('XAU/USD','Gold','commodities')`); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	for _, s := range []struct{ inst, gran string }{{"WTICO/USD", "M5"}, {"XAU/USD", "H1"}} {
+		if _, err := marketdata.Upsert(ctx, st.DB, s.inst, s.gran, []marketdata.Candle{{Time: at, Complete: true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,WTICO/USD|H1,XAU/USD"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	grans := func(d map[string]any) map[string]map[string]any {
+		out := map[string]map[string]any{}
+		for _, g := range d["granularities"].([]any) {
+			out[g.(map[string]any)["granularity"].(string)] = g.(map[string]any)
+		}
+		return out
+	}
+	code, d := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd", "", "", nil)
+	if h1, ok := grans(d)["H1"]; code != 200 || d["granularity"] != "M5" || !ok || h1["candles"] != float64(0) || h1["last"] != nil {
+		t.Fatalf("a watched H1 without candles must be listed with 0 candles and no last bar: %d %v", code, d)
+	}
+	if gs := d["granularities"].([]any); gs[0].(map[string]any)["granularity"] != "M5" {
+		t.Fatalf("stored granularities come first: %v", gs)
+	}
+	if code, d = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity=H1", "", "", nil); code != 200 || d["granularity"] != "H1" || len(d["candles"].([]any)) != 0 {
+		t.Fatalf("the watched H1 opens on its empty state: %d %v", code, d)
+	}
+	if code, d = call(t, "GET", hs.URL+"/api/v1/instruments/xau-usd", "", "", nil); code != 200 || d["granularity"] != "H1" || grans(d)["M5"]["candles"] != float64(0) {
+		t.Fatalf("a watched M5 without candles must not become the default tab: %d %v", code, d)
+	}
+
+	// the keeper seeds the watched H1 on its first sweep under the flag
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 1, 1, 12, 30, 0, 0, time.UTC)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("granularity") != "H1" {
+			io.WriteString(w, `{"candles":[]}`)
+			return
+		}
+		io.WriteString(w, `{"candles":[{"time":"2026-01-01T10:00:00Z","mid":{"o":"1","h":"1","l":"1","c":"1"},"volume":1,"complete":true},`+
+			`{"time":"2026-01-01T11:00:00Z","mid":{"o":"1","h":"1","l":"1","c":"1"},"volume":1,"complete":true}]}`)
+	}))
+	t.Cleanup(up.Close)
+	k := &marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Client: up.Client(), BaseURL: up.URL, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now: func() time.Time { return now }, Pause: time.Nanosecond}
+	if err := k.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	code, d = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity=H1", "", "", nil)
+	if h1 := grans(d)["H1"]; code != 200 || h1["candles"] != float64(2) || !sameTime(h1["last"], "2026-01-01T11:00:00Z") || len(d["candles"].([]any)) != 2 {
+		t.Fatalf("the seeded H1 must list its candles: %d %v", code, d)
+	}
+}
+
 func TestLiveAndNewsProxyTheEngineForOneInstrument(t *testing.T) {
 	hs, st := setup(t)
 	ctx := context.Background()

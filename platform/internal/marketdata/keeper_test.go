@@ -656,6 +656,20 @@ func TestKeeperCombosComeFromSettingsAndTheStore(t *testing.T) {
 	}
 }
 
+func TestWatchedPairsAreTheWatchersAndTheNormalisedBotKeys(t *testing.T) {
+	got := WatchedPairs(map[string]any{
+		"watchers": " WTICO/USD|M5, BCO/USD ,XAU/USD|H1",
+		"bot":      map[string]any{"bots": map[string]any{"NAS100/USD| M15": map[string]any{}, "SPX500/USD": map[string]any{}}},
+	})
+	want := map[string]bool{"WTICO/USD|M5": true, "BCO/USD|M5": true, "XAU/USD|H1": true, "NAS100/USD|M15": true, "SPX500/USD|M5": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("watched %v, want %v", got, want)
+	}
+	if got := WatchedPairs(map[string]any{}); len(got) != 0 {
+		t.Errorf("no settings watch nothing: %v", got)
+	}
+}
+
 func TestKeeperTickReturnsASettingsErrorAndRunKeepsTicking(t *testing.T) {
 	st := newStore(map[string]any{"watchers": "WTICO_USD"})
 	st.stored = make(chan struct{}, 1)

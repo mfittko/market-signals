@@ -11,7 +11,8 @@ import (
 
 // The Desk shows how current the market data is now, not when the history was imported.
 // It asks the engine two cheap questions: one health call lists the newest candle of every
-// watched pair, and one small signals call per instrument gives its latest flip. The full
+// watched pair, unless Go owns candles and the store holds it, and one small signals call per
+// instrument gives its latest flip. The full
 // chart payload (about 50 KB and half a second per instrument) is left to the instrument page.
 
 const freshTTL = 10 * time.Second
@@ -130,11 +131,10 @@ func (s *Server) fetchSignal(ctx context.Context, key, symbol, gran string) (*st
 	return c.signal, c.sigAt
 }
 
-// overlayLive replaces the imported freshness fields with the engine's, in parallel.
-// M5 is preferred when it is watched, otherwise the first watched granularity.
-// A live row is stale when its newest candle is more than three bars old.
-func (s *Server) overlayLive(ctx context.Context, rows []deskRow) {
-	feed := s.watchedFeed(ctx)
+// overlayLive replaces the imported freshness fields with feed, the newest candle time per watched pair, and asks
+// the engine for each live row's latest signal, in parallel. M5 is preferred when it is watched, otherwise the first
+// watched granularity. A live row is stale when its newest candle is more than three bars old.
+func (s *Server) overlayLive(ctx context.Context, rows []deskRow, feed map[string]time.Time) {
 	if len(feed) == 0 {
 		return
 	}
