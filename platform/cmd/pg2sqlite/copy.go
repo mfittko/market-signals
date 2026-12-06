@@ -23,7 +23,8 @@ var wantMigrations = []string{
 	"014_json_lists.sql", "015_settings_keys_json.sql",
 }
 
-// wantTables is the number of tables the SQLite schema creates; any other count means a schema this copier does not know.
+// wantTables is the number of tables 001_schema.sql creates, the tables Postgres has; fewer means a schema this copier
+// does not know. The later SQLite migrations add SQLite-only tables, which the copy leaves empty.
 const wantTables = 33
 
 // seqSQL returns a query on the source that yields the last id the key sequence of table.col handed out.
@@ -135,9 +136,11 @@ func targetTables(ctx context.Context, dst *sql.DB) ([]table, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(tables) != wantTables {
-		return nil, fmt.Errorf("the SQLite schema has %d tables, want %d", len(tables), wantTables)
+	if len(tables) < wantTables {
+		return nil, fmt.Errorf("the SQLite schema has %d tables, want at least %d", len(tables), wantTables)
 	}
+	tables = tables[:wantTables] // creation order puts the 001_schema.sql tables first
+
 	for i := range tables {
 		t := &tables[i]
 		rows, err := dst.QueryContext(ctx, `SELECT name, type, pk FROM pragma_table_info(?) ORDER BY cid`, t.name)

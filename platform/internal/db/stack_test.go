@@ -54,8 +54,8 @@ func TestOpenStackMigratesHoldsTheLockAndReopensWithoutMigratingAgain(t *testing
 	if err := d.QueryRowContext(ctx, `SELECT count(*) FROM instruments`).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 || rows != 1 {
-		t.Fatalf("reopen: user_version %d, instruments %d; want 1 and 1", version, rows)
+	if version != 2 || rows != 1 {
+		t.Fatalf("reopen: user_version %d, instruments %d; want 2 and 1", version, rows)
 	}
 }
 
