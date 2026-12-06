@@ -42,7 +42,7 @@ jobs:
       - name: Go tests (race detector, SQLite only)
         run: go test -p 1 -race -count=1 ./...
       - name: Golden replays (named in the log)
-        run: go test -p 1 -count=1 -v -run 'TestGolden' ./internal/monitor/ ./internal/strategy/
+        run: go test -p 1 -count=1 -v -run 'TestGolden' ./internal/monitor/ ./internal/strategy/ ./internal/indicator/
 
   platform-console:
     runs-on: ubuntu-latest

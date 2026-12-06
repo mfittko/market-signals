@@ -1,0 +1,1 @@
+- Platform: Go package `internal/indicator` computes ATR, RSI, EMA, MACD, Bollinger, VWAP and the volume ratio in the Node engine's operation order, and `TestGoldenIndicators` replays the `walk100`, `flat40` and `short5` cases of `test/golden/indicators.json` for those keys; no caller uses it yet (#352)
