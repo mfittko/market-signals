@@ -69,6 +69,7 @@ func TestDegradedFeed(t *testing.T) {
 		{"not owned", &marketdata.FeedSnapshot{Failing: []string{"BCO_USD|M5"}, Stale: []string{"BCO_USD|M5"}}, time.Hour, []degradedCondition{}},
 		{"no snapshot", nil, 0, []degradedCondition{}},
 		{"clean owned", clean, time.Minute, []degradedCondition{}},
+		{"snapshot exactly 5 minutes old", clean, 5 * time.Minute, []degradedCondition{}},
 	} {
 		if got := degradedConditions(false, false, nil, nil, 0, 5, c.feed, c.age); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
