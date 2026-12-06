@@ -90,6 +90,27 @@ func TestVWAPResetsOnTheDateAndHoldsTheTypicalPriceWithoutVolume(t *testing.T) {
 	}
 }
 
+func TestEMAAndMACDOnAnEmptySeriesAreEmpty(t *testing.T) {
+	if e := EMA(nil, 20); len(e) != 0 {
+		t.Errorf("ema of nothing: %v", e)
+	}
+	if m := MACD(nil); len(m.Line) != 0 || len(m.Signal) != 0 || len(m.Hist) != 0 {
+		t.Errorf("macd of nothing: %+v", m)
+	}
+}
+
+func TestVWAPOnAShortTimeHoldsTheTypicalPrice(t *testing.T) {
+	got := VWAP([]Candle{
+		{Time: "", High: 2, Low: 1, Close: 1.5, Volume: 1},
+		{Time: "2026", High: 4, Low: 2, Close: 3, Volume: 0}, // new prefix resets, no volume: typical 3
+	})
+	for i, want := range []float64{1.5, 3} {
+		if !golden.Close(got[i], want) {
+			t.Errorf("vwap[%d] = %v, want %v", i, got[i], want)
+		}
+	}
+}
+
 func TestVolumeRatioNeedsAFullWindowAndAPositiveMean(t *testing.T) {
 	if _, ok := VolumeRatio(closesOf(make([]float64, 20)...), 20); ok {
 		t.Error("20 bars gave a ratio for period 20")
