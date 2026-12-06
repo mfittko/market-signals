@@ -29,7 +29,7 @@ type Cycle struct {
 // for it, so a hook that ignores ctx holds its granularity. A bucket may run again after a crash, a stop or a failed
 // finish write, so Run must be idempotent per granularity and bucket.
 type Hook struct {
-	Name string
+	Name string // a non-empty code constant without a comma; health splits the stored names on commas
 	Run  func(ctx context.Context, c Cycle) error
 }
 
@@ -172,12 +172,13 @@ func (r *Runner) due(ctx context.Context, gran string, n int, now time.Time) ([]
 }
 
 // cycle runs every hook for c and records the outcome. It returns false when the next bucket must wait for a later
-// tick: a cursor write failed or ctx ended.
+// tick: a cursor write failed or ctx ended. The start write keeps outcome and detail, so they always describe the
+// last finished cycle while the next one runs.
 func (r *Runner) cycle(ctx context.Context, c Cycle) bool {
 	err := db.Write(ctx, r.DB, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO cycle_cursor (granularity, minutes, bucket, started_at) VALUES (?, ?, ?, ?)
 			ON CONFLICT (granularity) DO UPDATE SET minutes = excluded.minutes, bucket = excluded.bucket,
-			started_at = excluded.started_at, finished_at = NULL, outcome = NULL, detail = NULL`,
+			started_at = excluded.started_at, finished_at = NULL`,
 			c.Granularity, c.Minutes, c.Bucket, db.TS(r.now()))
 		return err
 	})

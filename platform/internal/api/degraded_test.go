@@ -1,12 +1,14 @@
 package api
 
 import (
+	"math"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/scheduler"
 )
 
 func TestDegradedConditions(t *testing.T) {
@@ -29,7 +31,7 @@ func TestDegradedConditions(t *testing.T) {
 			[]queue.Agent{agent("zeta", true), agent("llm", true), agent("zeta", true), agent("rules", true)}, missing("no online worker offers runtime llm, zeta")},
 	}
 	for _, c := range cases {
-		if got := degradedConditions(c.configured, c.reachable, c.workers, c.agents, 0, 5, nil, 0); !reflect.DeepEqual(got, c.want) {
+		if got := degradedConditions(c.configured, c.reachable, c.workers, c.agents, 0, 5, nil, 0, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -44,7 +46,7 @@ func TestDegradedModelCapReached(t *testing.T) {
 		{5, 5, []degradedCondition{{"model_cap_reached", "model spend $5.00 of the $5.00 daily cap; model calls are refused until 00:00 UTC"}}},
 		{7.5, 5, []degradedCondition{{"model_cap_reached", "model spend $7.50 of the $5.00 daily cap; model calls are refused until 00:00 UTC"}}},
 	} {
-		if got := degradedConditions(false, false, nil, nil, c.spent, c.capUSD, nil, 0); !reflect.DeepEqual(got, c.want) {
+		if got := degradedConditions(false, false, nil, nil, c.spent, c.capUSD, nil, 0, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("spent %v of %v: got %v, want %v", c.spent, c.capUSD, got, c.want)
 		}
 	}
@@ -71,7 +73,65 @@ func TestDegradedFeed(t *testing.T) {
 		{"clean owned", clean, time.Minute, []degradedCondition{}},
 		{"snapshot exactly 5 minutes old", clean, 5 * time.Minute, []degradedCondition{}},
 	} {
-		if got := degradedConditions(false, false, nil, nil, 0, 5, c.feed, c.age); !reflect.DeepEqual(got, c.want) {
+		if got := degradedConditions(false, false, nil, nil, 0, 5, c.feed, c.age, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestDegradedCycles(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	// row is a finished M5 cycle at the current cadence that started age ago.
+	row := func(gran string, age time.Duration) scheduler.CycleState {
+		return scheduler.CycleState{Granularity: gran, Minutes: 5, Cadence: 5, StartedAt: now.Add(-age), Finished: true, Outcome: "ok"}
+	}
+	with := func(s scheduler.CycleState, f func(*scheduler.CycleState)) scheduler.CycleState { f(&s); return s }
+	deadline := func(s *scheduler.CycleState) { s.Outcome = "deadline" }
+	unfinished := func(s *scheduler.CycleState) { s.Finished = false }
+	const passed = "M5: the last cycle passed its deadline"
+	const late = "M5: no cycle started or finished on time"
+	for _, c := range []struct {
+		name string
+		rows []scheduler.CycleState
+		want []degradedCondition
+	}{
+		{"deadline", []scheduler.CycleState{with(row("M5", time.Minute), deadline)}, []degradedCondition{{"cycle_deadline", passed}}},
+		{"hook error with names", []scheduler.CycleState{with(row("M5", time.Minute), func(s *scheduler.CycleState) {
+			s.Outcome, s.Detail = "hook_error", "fail,crash"
+		})}, []degradedCondition{{"cycle_hook_error", "M5: a cycle hook failed (crash, fail)"}}},
+		{"hook_error with no stored names", []scheduler.CycleState{with(row("M5", time.Minute), func(s *scheduler.CycleState) {
+			s.Outcome, s.Detail = "hook_error", ","
+		})}, []degradedCondition{{"cycle_hook_error", "M5: a cycle hook failed"}}},
+		{"ok inside its window", []scheduler.CycleState{row("M5", 12*time.Minute+59*time.Second)}, []degradedCondition{}},
+		{"31 minutes, 60 min 30 s after the start", []scheduler.CycleState{with(row("M31", 60*time.Minute+30*time.Second), func(s *scheduler.CycleState) {
+			s.Minutes, s.Cadence = 31, 31
+		})}, []degradedCondition{}},
+		{"just over 2 x minutes + 2", []scheduler.CycleState{row("M5", 13*time.Minute)}, []degradedCondition{{"cycle_overdue", late}}},
+		{"unfinished inside minutes + 1 after a deadline", []scheduler.CycleState{with(with(row("M5", 6*time.Minute+59*time.Second), deadline), unfinished)},
+			[]degradedCondition{{"cycle_deadline", passed}}},
+		{"unfinished past minutes + 1", []scheduler.CycleState{with(row("M5", 7*time.Minute), unfinished)}, []degradedCondition{{"cycle_overdue", late}}},
+		{"stored 1, cadence 60, 30 min after the start", []scheduler.CycleState{with(row("M1", 30*time.Minute), func(s *scheduler.CycleState) {
+			s.Minutes, s.Cadence = 1, 60
+		})}, []degradedCondition{}},
+		{"stored 1, cadence 60, past 2 x minutes + cadence + 2", []scheduler.CycleState{with(row("M1", 65*time.Minute), func(s *scheduler.CycleState) {
+			s.Minutes, s.Cadence = 1, 60
+		})}, []degradedCondition{{"cycle_overdue", "M1: no cycle started or finished on time"}}},
+		{"started in the future", []scheduler.CycleState{with(row("M5", -time.Hour), unfinished)}, []degradedCondition{}},
+		{"minutes at the schema maximum", []scheduler.CycleState{with(row("M5", 1000*time.Hour), func(s *scheduler.CycleState) {
+			s.Minutes, s.Cadence = math.MaxInt32, math.MaxInt32-1
+		})}, []degradedCondition{}},
+		{"two granularities, one condition each, sorted", []scheduler.CycleState{
+			with(with(row("M5", 20*time.Minute), deadline), func(s *scheduler.CycleState) { s.Outcome, s.Detail = "hook_error", "b,a" }),
+			with(row("M1", 20*time.Minute), func(s *scheduler.CycleState) { s.Outcome, s.Detail = "hook_error", "a" }),
+			with(row("H1", 2*time.Minute), deadline),
+			with(row("M15", 2*time.Minute), deadline),
+		}, []degradedCondition{
+			{"cycle_deadline", "H1, M15: the last cycle passed its deadline"},
+			{"cycle_hook_error", "M1, M5: a cycle hook failed (a, b)"},
+			{"cycle_overdue", "M1, M5: no cycle started or finished on time"},
+		}},
+	} {
+		if got := degradedConditions(false, false, nil, nil, 0, 5, nil, 0, c.rows, now); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}

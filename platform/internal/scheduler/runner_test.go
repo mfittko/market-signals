@@ -200,6 +200,37 @@ func TestDeadlineCancelsTheCycleAndRecordsIt(t *testing.T) {
 	}
 }
 
+func TestStartKeepsTheLastOutcomeUntilACycleFinishesOK(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.DB(t)
+	var during cursor
+	var readErr error
+	hook := Hook{Name: "wait", Run: func(ctx context.Context, c Cycle) error {
+		if c.Bucket == k {
+			<-ctx.Done() // runs past the deadline
+			return ctx.Err()
+		}
+		readErr = d.QueryRow(`SELECT finished_at IS NOT NULL, COALESCE(outcome, '') FROM cycle_cursor WHERE granularity = 'M5'`).
+			Scan(&during.finished, &during.outcome)
+		return nil
+	}}
+	r, _ := newRunner(d, hook)
+	r.deadline = 20 * time.Millisecond
+
+	mustTick(t, r, ctx, tick(k))
+	r.deadline = time.Minute
+	mustTick(t, r, ctx, tick(k+1))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if during.finished || during.outcome != "deadline" {
+		t.Fatalf("cursor during the next cycle %+v, want unfinished with outcome deadline", during)
+	}
+	if c := readCursor(t, d, "M5"); c.bucket != k+1 || !c.finished || c.outcome != "ok" {
+		t.Fatalf("cursor %+v, want bucket k+1 finished ok", c)
+	}
+}
+
 func TestFailingHookDoesNotStopTheOthers(t *testing.T) {
 	ctx := context.Background()
 	d := testutil.DB(t)
