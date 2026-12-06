@@ -221,21 +221,22 @@ func HTF(candles []Candle, from, to string, period int, mult float64) *HTFResult
 		return nil
 	}
 	last := bars[len(bars)-1]
-	return &HTFResult{last.Trend, toFixed4(last.Value), len(coarse)}
+	return &HTFResult{last.Trend, toFixed(last.Value, 4), len(coarse)}
 }
 
-// toFixed4 rounds like JavaScript Number(v.toFixed(4)): to 4 decimals on the exact binary value,
+// toFixed rounds like JavaScript Number(v.toFixed(d)): to d decimals on the exact binary value,
 // an exact tie away from zero. NaN and infinities return unchanged, as in JavaScript.
-func toFixed4(v float64) float64 {
+func toFixed(v float64, d int) float64 {
 	if v == 0 {
-		return 0 // JavaScript (-0).toFixed(4) is "0.0000"
+		return 0 // JavaScript (-0).toFixed(d) has no minus sign
 	}
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return v // big.Rat.SetFloat64 gives nil for these
 	}
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(d)), nil)
 	r := new(big.Rat).SetFloat64(math.Abs(v))
-	r.Add(r.Mul(r, big.NewRat(10000, 1)), big.NewRat(1, 2))
+	r.Add(r.Mul(r, new(big.Rat).SetInt(scale)), big.NewRat(1, 2))
 	n := new(big.Int).Quo(r.Num(), r.Denom())
-	f, _ := new(big.Rat).SetFrac(n, big.NewInt(10000)).Float64()
+	f, _ := new(big.Rat).SetFrac(n, scale).Float64()
 	return math.Copysign(f, v)
 }

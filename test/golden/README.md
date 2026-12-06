@@ -4,7 +4,7 @@ Recorded inputs and expected outputs of the Node engine and, for the monitor are
 
 ## Files
 
-- `indicators.json`: Supertrend, ATR, ADX, RSI, EMA, MACD, Bollinger, VWAP, volume ratio, resampling, higher-timeframe Supertrend and the axis snapshot.
+- `indicators.json`: Supertrend, ATR, ADX, RSI, EMA, MACD, Bollinger, VWAP, volume ratio, resampling, higher-timeframe Supertrend, the axis snapshot and the indicator summary (`indicatorSummary` in `scripts/lib/indicator-summary.mjs`).
 - `portfolio.json`: scenarios for sizing, fills (rules in [the fill spec](../../docs/fill-spec.md)), mark-to-market exits, halts, the drawdown kill-switch, the halt reset, attribution and the strategy scoreboard.
 - `monitor.json`: position monitor scenarios (fills, trailing, time stop, kill switch, invalidation, tripwires and their cooldown), recorded from Go.
 - `strategies.json`: per-combo bot resolution (`resolveBotFor` and `resolvedStrategy` in `scripts/bot.mjs`), recorded from Node and replayed in Go (`platform/internal/strategy`). An input is `{ "kind": "resolve", instrument, granularity, settings, rows }`. A row is `[name, version, active, archived]`, its prompt is `<name> v<version> rules` and its engine id is its 1-based position. `expected` is `{ botFor, resolved }`, where `resolved` is `{ name, version }` or `null`.
@@ -17,9 +17,9 @@ Every file is plain JSON:
 { "version": 1, "area": "indicators" | "portfolio" | "strategies" | "monitor", "series": { "<name>": [candle, ...] }, "cases": [ { "name", "input", "expected" } ] }
 ```
 
-- `series` exists only in `indicators.json`. A candle is `{ time, open, high, low, close, volume, complete }`. Times are ISO-8601 UTC.
-- `input.kind` is `indicators`, `axis-snapshot`, `scenario`, in `strategies.json` `resolve`, or, in `monitor.json`, `step`.
-- `indicators` and `axis-snapshot` inputs name a `series`. Their expected values are the engine outputs; `null` marks a warm-up slot; `{ "error": "<message>" }` marks a thrown error.
+- `series` exists only in `indicators.json`. A candle is `{ time, open, high, low, close, volume, complete }`. Times are ISO-8601 UTC. `complete: false` marks a forming bar; only the last bar of `cross20` has it, and that series crosses UTC midnight.
+- `input.kind` is `indicators`, `axis-snapshot`, `summary`, `scenario`, in `strategies.json` `resolve`, or, in `monitor.json`, `step`.
+- `indicators`, `axis-snapshot` and `summary` inputs name a `series`. Their expected values are the engine outputs; `null` marks a warm-up slot; `{ "error": "<message>" }` marks a thrown error. A `summary` expected value is `indicatorSummary(series)` with the default swing of 20, or `null` with fewer than 15 completed bars.
 - A `scenario` has `config` (`bot` settings, inline `spreads`, optional `allocationPct`), an optional `settings` object for `runBot`, and ordered `steps`. Step ops: `open`, `close`, `fills`, `mark`, `journal`, `journalRaw`, `runBot`, `resetHalt`, `attribution`. `expected.steps` holds one result per step. `expected.final` holds the portfolio state after the last step. Wall-clock fields (timestamps) are not recorded.
 - The age-based stale path of `markToMarket` depends on the wall clock and never fires in these scenarios. The unusable-quote stale path is recorded.
 - All prices and instruments are synthetic (`SYNTH/USD`, `B/USD`, `C/USD`, `D/USD`, `OTHER/USD`). Nothing is recorded from live data.
@@ -49,7 +49,7 @@ node scripts/golden-fixtures.mjs           # verify: exit 1 when the engine outp
 node scripts/golden-fixtures.mjs --write   # re-record after an intended engine change
 ```
 
-Review the fixture diff like any other change: it is the behaviour change. `npm test` runs `test/golden.test.mjs`, which replays every indicators, portfolio and strategies case. The monitor cases replay in Go through `TestGoldenReplay`, the strategies cases also through `TestGoldenResolve`. The `indicators` cases also replay in Go through `TestGoldenIndicators` (`platform/internal/indicator`) for the keys `atr14`, `rsi14`, `ema20`, `macd`, `bollinger`, `vwap`, `volumeRatio20`, `supertrend`, `flips`, `adx14`, `resampleM15` and `htfM15`.
+Review the fixture diff like any other change: it is the behaviour change. `npm test` runs `test/golden.test.mjs`, which replays every indicators, portfolio and strategies case. The monitor cases replay in Go through `TestGoldenReplay`, the strategies cases also through `TestGoldenResolve`. The `indicators` cases also replay in Go through `TestGoldenIndicators` (`platform/internal/indicator`) for the keys `atr14`, `rsi14`, `ema20`, `macd`, `bollinger`, `vwap`, `volumeRatio20`, `supertrend`, `flips`, `adx14`, `resampleM15` and `htfM15`. The `summary` cases replay in Go through `TestGoldenSummary` (function `Summary`), which sets `Forming` from `complete: false` and fails unless the `summary` cases replay exactly the series `walk240`, `walk100`, `flat40`, `short5` and `cross20`.
 
 The monitor fixtures are recorded from Go:
 

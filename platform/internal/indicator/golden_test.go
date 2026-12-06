@@ -126,6 +126,96 @@ func result(candles []Candle, emaPeriod int) map[string]any {
 	}
 }
 
+// loadSummaries returns the series of indicators.json, a bar with complete false marked Forming, and its summary cases.
+func loadSummaries(t *testing.T) (map[string][]Candle, []indicatorsCase) {
+	t.Helper()
+	data, err := os.ReadFile(goldenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := golden.Decode(data, "indicators")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Series map[string][]struct {
+			Candle
+			Complete *bool `json:"complete"`
+		}
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	series := map[string][]Candle{}
+	for name, bars := range s.Series {
+		for _, b := range bars {
+			b.Candle.Forming = b.Complete != nil && !*b.Complete
+			series[name] = append(series[name], b.Candle)
+		}
+	}
+	var cases []indicatorsCase
+	for _, c := range f.Cases {
+		var in struct{ Kind, Series string }
+		if err := json.Unmarshal(c.Input, &in); err != nil {
+			t.Fatal(err)
+		}
+		if in.Kind == "summary" {
+			cases = append(cases, indicatorsCase{c.Name, in.Series, c.Expected})
+		}
+	}
+	return series, cases
+}
+
+func TestGoldenSummary(t *testing.T) {
+	series, cases := loadSummaries(t)
+	replayed := map[string]bool{}
+	for _, c := range cases {
+		candles, ok := series[c.series]
+		if !ok {
+			t.Fatalf("%s: unknown series %q", c.name, c.series)
+		}
+		if err := golden.Match(Summary(candles), c.want); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		replayed[c.series] = true
+	}
+	// A dropped case would leave its branch unchecked; an extra one has no reviewed branch.
+	want := []string{"walk240", "walk100", "flat40", "short5", "cross20"}
+	for _, s := range want {
+		if !replayed[s] {
+			t.Errorf("no summary case replays %s", s)
+		}
+	}
+	if len(replayed) != len(want) {
+		t.Errorf("summary cases replay %v, want exactly %v", replayed, want)
+	}
+}
+
+// TestSummaryThresholds pins the bar counts where the summary, its EMA50 and its EMA200 start.
+func TestSummaryThresholds(t *testing.T) {
+	series, _ := loadSummaries(t)
+	walk := series["walk100"]
+	if Summary(walk[:14]) != nil {
+		t.Error("14 bars: want nil summary")
+	}
+	if Summary(walk[:15]) == nil {
+		t.Error("15 bars: want a summary")
+	}
+	if s := Summary(walk[:49]); s == nil || s.EMA.EMA50 != nil {
+		t.Errorf("49 bars: want a summary with nil EMA50, got %+v", s)
+	}
+	if s := Summary(walk[:50]); s == nil || s.EMA.EMA50 == nil {
+		t.Errorf("50 bars: want a summary with EMA50, got %+v", s)
+	}
+	long := series["walk240"]
+	if s := Summary(long[:199]); s == nil || s.EMA.EMA200 != nil {
+		t.Errorf("199 bars: want a summary with nil EMA200, got %+v", s)
+	}
+	if s := Summary(long[:200]); s == nil || s.EMA.EMA200 == nil {
+		t.Errorf("200 bars: want a summary with EMA200, got %+v", s)
+	}
+}
+
 func TestGoldenIndicators(t *testing.T) {
 	series, cases := loadIndicators(t)
 	replayed := map[string]bool{}

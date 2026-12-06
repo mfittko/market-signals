@@ -167,36 +167,47 @@ func TestADXCountsARangeWithNoDirectionalMovementAsZeroDX(t *testing.T) {
 	}
 }
 
-func TestToFixed4ReturnsNonFiniteValuesUnchanged(t *testing.T) {
-	if got := toFixed4(math.NaN()); !math.IsNaN(got) {
-		t.Errorf("NaN: got %v", got)
-	}
-	for _, v := range []float64{math.Inf(1), math.Inf(-1)} {
-		if got := toFixed4(v); got != v {
-			t.Errorf("%v: got %v", v, got)
+// precisions are the decimals the summary and HTF round to.
+var precisions = []int{1, 2, 3, 4, 5}
+
+func TestToFixedReturnsNonFiniteValuesUnchanged(t *testing.T) {
+	for _, d := range precisions {
+		if got := toFixed(math.NaN(), d); !math.IsNaN(got) {
+			t.Errorf("d=%d NaN: got %v", d, got)
+		}
+		for _, v := range []float64{math.Inf(1), math.Inf(-1)} {
+			if got := toFixed(v, d); got != v {
+				t.Errorf("d=%d %v: got %v", d, v, got)
+			}
 		}
 	}
 }
 
-func TestToFixed4RoundsExactTiesAwayFromZero(t *testing.T) {
-	if got := toFixed4(0.03125); got != 0.0313 {
-		t.Errorf("0.03125: got %v", got)
-	}
-	if got := toFixed4(-0.03125); got != -0.0313 {
-		t.Errorf("-0.03125: got %v", got)
-	}
-	if got := toFixed4(math.Copysign(0, -1)); math.Signbit(got) {
-		t.Errorf("-0: got %v, want +0", got)
-	}
-	for k := 0; k <= 200000; k++ {
-		v := float64(k) / 100000
-		scaled := new(big.Rat).Mul(new(big.Rat).SetFloat64(v), big.NewRat(10000, 1))
-		if !scaled.IsInt() && new(big.Rat).Add(scaled, scaled).IsInt() {
-			continue // an exact binary tie, where FormatFloat rounds to even
+func TestToFixedRoundsExactTiesAwayFromZero(t *testing.T) {
+	// Each tie is exact in binary: FormatFloat would round it to even.
+	ties := map[int][2]float64{1: {0.25, 0.3}, 2: {0.125, 0.13}, 3: {0.0625, 0.063}, 4: {0.03125, 0.0313}, 5: {0.015625, 0.01563}}
+	for _, d := range precisions {
+		tie := ties[d]
+		if got := toFixed(tie[0], d); got != tie[1] {
+			t.Errorf("d=%d %v: got %v, want %v", d, tie[0], got, tie[1])
 		}
-		want, _ := strconv.ParseFloat(strconv.FormatFloat(v, 'f', 4, 64), 64)
-		if got := toFixed4(v); got != want {
-			t.Fatalf("%v: got %v, want %v", v, got, want)
+		if got := toFixed(-tie[0], d); got != -tie[1] {
+			t.Errorf("d=%d %v: got %v, want %v", d, -tie[0], got, -tie[1])
+		}
+		if got := toFixed(math.Copysign(0, -1), d); math.Signbit(got) {
+			t.Errorf("d=%d -0: got %v, want +0", d, got)
+		}
+		scale := new(big.Rat).SetFrac(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(d)), nil), big.NewInt(1))
+		for k := 0; k <= 200000; k++ {
+			v := float64(k) / math.Pow10(d+1) // one digit past d, so each d gets values near its half-unit
+			scaled := new(big.Rat).Mul(new(big.Rat).SetFloat64(v), scale)
+			if !scaled.IsInt() && new(big.Rat).Add(scaled, scaled).IsInt() {
+				continue // an exact binary tie, checked above
+			}
+			want, _ := strconv.ParseFloat(strconv.FormatFloat(v, 'f', d, 64), 64)
+			if got := toFixed(v, d); got != want {
+				t.Fatalf("d=%d %v: got %v, want %v", d, v, got, want)
+			}
 		}
 	}
 }

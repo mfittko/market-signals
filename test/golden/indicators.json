@@ -3474,6 +3474,188 @@
     "volume": 320,
     "complete": true
    }
+  ],
+  "cross20": [
+   {
+    "time": "2026-01-05T23:15:00.000Z",
+    "open": 80,
+    "high": 80.22,
+    "low": 79.82,
+    "close": 80.06,
+    "volume": 631,
+    "complete": true
+   },
+   {
+    "time": "2026-01-05T23:20:00.000Z",
+    "open": 80.06,
+    "high": 80.55,
+    "low": 80.04,
+    "close": 80.39,
+    "volume": 577,
+    "complete": true
+   },
+   {
+    "time": "2026-01-05T23:25:00.000Z",
+    "open": 80.39,
+    "high": 80.66,
+    "low": 80.25,
+    "close": 80.53,
+    "volume": 859,
+    "complete": true
+   },
+   {
+    "time": "2026-01-05T23:30:00.000Z",
+    "open": 80.53,
+    "high": 80.73,
+    "low": 80.31,
+    "close": 80.51,
+    "volume": 244,
+    "complete": true
+   },
+   {
+    "time": "2026-01-05T23:35:00.000Z",
+    "open": 80.51,
+    "high": 80.59,
+    "low": 80.19,
+    "close": 80.3,
+    "volume": 439,
+    "complete": true
+   },
+   {
+    "time": "2026-01-05T23:40:00.000Z",
+    "open": 80.3,
+    "high": 80.46,
+    "low": 80.13,
+    "close": 80.42,
+    "volume": 618,
+    "complete": true
+   },
+   {
+    "time": "2026-01-05T23:45:00.000Z",
+    "open": 80.42,
+    "high": 80.67,
+    "low": 80.16,
+    "close": 80.41,
+    "volume": 791,
+    "complete": true
+   },
+   {
+    "time": "2026-01-05T23:50:00.000Z",
+    "open": 80.41,
+    "high": 80.59,
+    "low": 80.23,
+    "close": 80.31,
+    "volume": 150,
+    "complete": true
+   },
+   {
+    "time": "2026-01-05T23:55:00.000Z",
+    "open": 80.31,
+    "high": 80.85,
+    "low": 80.22,
+    "close": 80.55,
+    "volume": 231,
+    "complete": true
+   },
+   {
+    "time": "2026-01-06T00:00:00.000Z",
+    "open": 80.55,
+    "high": 80.9,
+    "low": 80.39,
+    "close": 80.8,
+    "volume": 619,
+    "complete": true
+   },
+   {
+    "time": "2026-01-06T00:05:00.000Z",
+    "open": 80.8,
+    "high": 81.17,
+    "low": 80.54,
+    "close": 81.12,
+    "volume": 838,
+    "complete": true
+   },
+   {
+    "time": "2026-01-06T00:10:00.000Z",
+    "open": 81.12,
+    "high": 81.13,
+    "low": 81.06,
+    "close": 81.08,
+    "volume": 857,
+    "complete": true
+   },
+   {
+    "time": "2026-01-06T00:15:00.000Z",
+    "open": 81.08,
+    "high": 81.29,
+    "low": 81,
+    "close": 81.13,
+    "volume": 551,
+    "complete": true
+   },
+   {
+    "time": "2026-01-06T00:20:00.000Z",
+    "open": 81.13,
+    "high": 81.39,
+    "low": 80.94,
+    "close": 81.37,
+    "volume": 140,
+    "complete": true
+   },
+   {
+    "time": "2026-01-06T00:25:00.000Z",
+    "open": 81.37,
+    "high": 81.56,
+    "low": 81.07,
+    "close": 81.37,
+    "volume": 485,
+    "complete": true
+   },
+   {
+    "time": "2026-01-06T00:30:00.000Z",
+    "open": 81.37,
+    "high": 81.5,
+    "low": 81.36,
+    "close": 81.4,
+    "volume": 760,
+    "complete": true
+   },
+   {
+    "time": "2026-01-06T00:35:00.000Z",
+    "open": 81.4,
+    "high": 81.62,
+    "low": 81.29,
+    "close": 81.38,
+    "volume": 599,
+    "complete": true
+   },
+   {
+    "time": "2026-01-06T00:40:00.000Z",
+    "open": 81.38,
+    "high": 81.63,
+    "low": 81.26,
+    "close": 81.31,
+    "volume": 206,
+    "complete": true
+   },
+   {
+    "time": "2026-01-06T00:45:00.000Z",
+    "open": 81.31,
+    "high": 81.65,
+    "low": 81.27,
+    "close": 81.46,
+    "volume": 432,
+    "complete": true
+   },
+   {
+    "time": "2026-01-06T00:50:00.000Z",
+    "open": 81.46,
+    "high": 81.74,
+    "low": 81.16,
+    "close": 81.42,
+    "volume": 666,
+    "complete": false
+   }
   ]
  },
  "cases": [
@@ -4796,6 +4978,178 @@
     "flip": "buy"
    },
    "expected": null
+  },
+  {
+   "name": "summary-walk240-ema200",
+   "input": {
+    "kind": "summary",
+    "series": "walk240"
+   },
+   "expected": {
+    "asOf": "2026-01-05T19:55:00.000Z",
+    "close": 80.35,
+    "atr14": 0.4992,
+    "atrPct": 0.621,
+    "barRangeAtr": 1.12,
+    "rsi14": 49,
+    "ema": {
+     "ema20": 80.3028,
+     "ema50": 80.7049,
+     "ema200": 80.8588
+    },
+    "bollinger": {
+     "upper": 80.8225,
+     "lower": 79.7535,
+     "pctB": 0.56
+    },
+    "macdHist": 0.05484,
+    "vwap": 80.6642,
+    "volume": {
+     "last": 320,
+     "ratio20": 0.57
+    },
+    "extremes": {
+     "window": 20,
+     "high": 80.91,
+     "low": 79.55,
+     "barsSinceHigh": 17,
+     "barsSinceLow": 8,
+     "highAtr": 1.12,
+     "lowAtr": 1.6,
+     "dayHigh": 83.54,
+     "dayLow": 77.38
+    }
+   }
+  },
+  {
+   "name": "summary-walk100-ema200-null",
+   "input": {
+    "kind": "summary",
+    "series": "walk100"
+   },
+   "expected": {
+    "asOf": "2026-01-05T08:15:00.000Z",
+    "close": 80.63,
+    "atr14": 0.4129,
+    "atrPct": 0.512,
+    "barRangeAtr": 0.68,
+    "rsi14": 41.3,
+    "ema": {
+     "ema20": 80.9653,
+     "ema50": 80.9127,
+     "ema200": null
+    },
+    "bollinger": {
+     "upper": 81.8041,
+     "lower": 80.5659,
+     "pctB": 0.05
+    },
+    "macdHist": -0.11718,
+    "vwap": 81.1905,
+    "volume": {
+     "last": 161,
+     "ratio20": 0.35
+    },
+    "extremes": {
+     "window": 20,
+     "high": 81.91,
+     "low": 80.51,
+     "barsSinceHigh": 13,
+     "barsSinceLow": 0,
+     "highAtr": 3.1,
+     "lowAtr": 0.29,
+     "dayHigh": 83.67,
+     "dayLow": 79.18
+    }
+   }
+  },
+  {
+   "name": "summary-flat40-zero-atr",
+   "input": {
+    "kind": "summary",
+    "series": "flat40"
+   },
+   "expected": {
+    "asOf": "2026-01-05T03:15:00.000Z",
+    "close": 50,
+    "atr14": 0,
+    "atrPct": null,
+    "barRangeAtr": null,
+    "rsi14": 50,
+    "ema": {
+     "ema20": 50,
+     "ema50": null,
+     "ema200": null
+    },
+    "bollinger": {
+     "upper": 50,
+     "lower": 50,
+     "pctB": null
+    },
+    "macdHist": 0,
+    "vwap": 50,
+    "volume": {
+     "last": 100,
+     "ratio20": 1
+    },
+    "extremes": {
+     "window": 20,
+     "high": 50,
+     "low": 50,
+     "barsSinceHigh": 0,
+     "barsSinceLow": 0,
+     "highAtr": null,
+     "lowAtr": 0,
+     "dayHigh": 50,
+     "dayLow": 50
+    }
+   }
+  },
+  {
+   "name": "summary-short5-too-few-bars",
+   "input": {
+    "kind": "summary",
+    "series": "short5"
+   },
+   "expected": null
+  },
+  {
+   "name": "summary-cross20-forming-bar-and-day-split",
+   "input": {
+    "kind": "summary",
+    "series": "cross20"
+   },
+   "expected": {
+    "asOf": "2026-01-06T00:45:00.000Z",
+    "close": 81.46,
+    "atr14": 0.3992,
+    "atrPct": 0.49,
+    "barRangeAtr": 0.95,
+    "rsi14": 79.7,
+    "ema": {
+     "ema20": 80.9102,
+     "ema50": null,
+     "ema200": null
+    },
+    "bollinger": null,
+    "macdHist": 0.05964,
+    "vwap": 81.177,
+    "volume": {
+     "last": 432,
+     "ratio20": null
+    },
+    "extremes": {
+     "window": 19,
+     "high": 81.65,
+     "low": 79.82,
+     "barsSinceHigh": 0,
+     "barsSinceLow": 18,
+     "highAtr": 0.48,
+     "lowAtr": 4.11,
+     "dayHigh": 81.65,
+     "dayLow": 80.39
+    }
+   }
   }
  ]
 }
