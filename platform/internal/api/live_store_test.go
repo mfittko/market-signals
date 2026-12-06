@@ -350,6 +350,31 @@ func TestLiveStoreDropsATailBarWithoutAPositivePrice(t *testing.T) {
 	}
 }
 
+func TestLiveStoreReadsANonFiniteTailVolumeAsZero(t *testing.T) {
+	for _, tc := range []struct {
+		name, volume string
+		want         float64
+	}{
+		{"a string number", `"12"`, 12},
+		{"a number", `12`, 12},
+		{"not a number", `"abc"`, 0},
+		{"out of range", `1e999`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newStoreEnv(t)
+			stored, _, forming := m5Store(t, e)
+			e.upRaw = `{"candles":[{"time":"` + forming.Time.Format(marketdata.EngineTime) + `","complete":false,"volume":` + tc.volume + `,` +
+				`"mid":{"o":"70.8","h":"71.2","l":"70.7","c":"70.9"}}]}`
+
+			a := e.live(t, "M5") // fails on an undecodable body
+			last := a.Candles[len(a.Candles)-1]
+			if a.Source != "store" || len(a.Candles) != len(stored)+1 || last.Complete || last.Volume != tc.want {
+				t.Fatalf("a forming bar with volume %s is last with volume %v: %s, %d candles, last %+v", tc.volume, tc.want, a.Source, len(a.Candles), last)
+			}
+		})
+	}
+}
+
 func TestLiveStoreFreshServerReadsTheTailOnItsFirstCall(t *testing.T) {
 	e := newStoreEnv(t)
 	m5Store(t, e)

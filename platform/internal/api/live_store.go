@@ -92,6 +92,13 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 	tail = slices.DeleteFunc(tail, func(c marketdata.Candle) bool {
 		return !(c.Open > 0 && c.High > 0 && c.Low > 0 && c.Close > 0)
 	})
+	// a non-numeric or out-of-range provider volume parses as NaN, which the JSON answer cannot carry: read it as 0,
+	// as a stored NULL volume reads back
+	for i := range tail {
+		if math.IsNaN(tail[i].Volume) || math.IsInf(tail[i].Volume, 0) {
+			tail[i].Volume = 0
+		}
+	}
 	slices.SortFunc(tail, func(a, b marketdata.Candle) int { return a.Time.Compare(b.Time) })
 	last := stored[len(stored)-1].Time
 	var merged []marketdata.Candle
