@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -585,8 +586,8 @@ func TestFeedHoldsBackUntilBothStoresHoldTheClose(t *testing.T) {
 		f, seen := goStore(t, "go", closed.Add(10*time.Second))
 		put(t, f, "M1", series(30, time.Minute, closed))
 		put(t, f, "M5", series(150, 5*time.Minute, closed.Add(-5*time.Minute)))
-		if _, err := f.Market(context.Background(), storeInstrument, "M5"); err == nil {
-			t.Fatal("10 s after the close the missing M5 bar must skip the tick")
+		if _, err := f.Market(context.Background(), storeInstrument, "M5"); !errors.Is(err, ErrHeldBack) {
+			t.Fatalf("10 s after the close the missing M5 bar must skip the tick: %v", err)
 		}
 		if got := seen.list(); len(got) != 0 {
 			t.Fatalf("a held tick calls no engine path: %v", got)
@@ -605,8 +606,8 @@ func TestFeedHoldsBackUntilBothStoresHoldTheClose(t *testing.T) {
 		f, seen := goStore(t, "go", closed.Add(10*time.Second))
 		put(t, f, "M1", series(30, time.Minute, closed.Add(-time.Minute)))
 		put(t, f, "M5", series(150, 5*time.Minute, closed))
-		if _, err := f.Market(context.Background(), storeInstrument, "M5"); err == nil {
-			t.Fatal("10 s after the close the missing M1 bar must skip the tick")
+		if _, err := f.Market(context.Background(), storeInstrument, "M5"); !errors.Is(err, ErrHeldBack) {
+			t.Fatalf("10 s after the close the missing M1 bar must skip the tick: %v", err)
 		}
 		if got := seen.list(); len(got) != 0 {
 			t.Fatalf("a held tick calls no engine path: %v", got)
@@ -617,8 +618,8 @@ func TestFeedHoldsBackUntilBothStoresHoldTheClose(t *testing.T) {
 		f, seen := goStore(t, "go", closed.Add(10*time.Second))
 		put(t, f, "M1", series(30, time.Minute, closed))
 		put(t, f, "M5", series(150, 5*time.Minute, closed.Add(-time.Hour)))
-		if _, err := f.Market(context.Background(), storeInstrument, "M5"); err == nil {
-			t.Fatal("10 s after the first close after a gap the missing M5 bar must skip the tick")
+		if _, err := f.Market(context.Background(), storeInstrument, "M5"); !errors.Is(err, ErrHeldBack) {
+			t.Fatalf("10 s after the first close after a gap the missing M5 bar must skip the tick: %v", err)
 		}
 		if got := seen.list(); len(got) != 0 {
 			t.Fatalf("a held tick calls no engine path: %v", got)
@@ -631,6 +632,17 @@ func TestFeedHoldsBackUntilBothStoresHoldTheClose(t *testing.T) {
 		}
 		if got := seen.list(); len(got) == 0 {
 			t.Fatal("past the hold-back the engine path runs")
+		}
+	})
+	t.Run("flag unset", func(t *testing.T) {
+		f, seen := goStore(t, "", closed.Add(10*time.Second))
+		put(t, f, "M1", series(30, time.Minute, closed))
+		put(t, f, "M5", series(150, 5*time.Minute, closed.Add(-5*time.Minute)))
+		if _, err := f.Market(context.Background(), storeInstrument, "M5"); err != nil {
+			t.Fatalf("without the go flag there is no hold-back: %v", err)
+		}
+		if got := seen.list(); !slices.Contains(got, "/api/chart M5") {
+			t.Fatalf("without the go flag the engine path runs: %v", got)
 		}
 	})
 	t.Run("exactly 60 s after the close", func(t *testing.T) {

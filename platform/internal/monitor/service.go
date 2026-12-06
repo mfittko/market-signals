@@ -131,7 +131,11 @@ func (s *Service) Tick(ctx context.Context) error {
 		if !ok {
 			mk, err := s.Feed.Market(ctx, p.Instrument, p.Granularity)
 			if err != nil {
-				s.Log.Warn("monitor feed", "instrument", p.Instrument, "err", err)
+				lvl := slog.LevelWarn
+				if errors.Is(err, ErrHeldBack) { // the normal wait for the keeper
+					lvl = slog.LevelDebug
+				}
+				s.Log.Log(ctx, lvl, "monitor feed", "instrument", p.Instrument, "err", err)
 				failed[key] = true
 				continue
 			}
