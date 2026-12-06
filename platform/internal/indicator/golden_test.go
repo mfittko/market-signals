@@ -126,6 +126,63 @@ func result(candles []Candle, emaPeriod int) map[string]any {
 	}
 }
 
+// loadSummaries returns the series of indicators.json, a bar with complete false marked Forming, and its summary cases.
+func loadSummaries(t *testing.T) (map[string][]Candle, []indicatorsCase) {
+	t.Helper()
+	data, err := os.ReadFile(goldenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := golden.Decode(data, "indicators")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Series map[string][]struct {
+			Candle
+			Complete *bool `json:"complete"`
+		}
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	series := map[string][]Candle{}
+	for name, bars := range s.Series {
+		for _, b := range bars {
+			b.Candle.Forming = b.Complete != nil && !*b.Complete
+			series[name] = append(series[name], b.Candle)
+		}
+	}
+	var cases []indicatorsCase
+	for _, c := range f.Cases {
+		var in struct{ Kind, Series string }
+		if err := json.Unmarshal(c.Input, &in); err != nil {
+			t.Fatal(err)
+		}
+		if in.Kind == "summary" {
+			cases = append(cases, indicatorsCase{c.Name, in.Series, c.Expected})
+		}
+	}
+	return series, cases
+}
+
+func TestGoldenSummary(t *testing.T) {
+	series, cases := loadSummaries(t)
+	for _, c := range cases {
+		candles, ok := series[c.series]
+		if !ok {
+			t.Fatalf("%s: unknown series %q", c.name, c.series)
+		}
+		if err := golden.Match(Summary(candles), c.want); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	// walk240, walk100, flat40, short5 and cross20: a dropped case would leave its branch unchecked.
+	if len(cases) < 5 {
+		t.Errorf("replayed %d summary cases, want at least 5", len(cases))
+	}
+}
+
 func TestGoldenIndicators(t *testing.T) {
 	series, cases := loadIndicators(t)
 	replayed := map[string]bool{}

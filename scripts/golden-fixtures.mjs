@@ -17,6 +17,7 @@ import {
   ema, rsi, macd, bollinger, vwap, atr, adx, volumeRatio, resampleCandles, htfSupertrend,
 } from './indicators.mjs';
 import { axisSnapshot } from './axis-snapshot.mjs';
+import { indicatorSummary } from './lib/indicator-summary.mjs';
 import {
   botConfig, openPosition, closePosition, markToMarket, portfolioView,
 } from './portfolio.mjs';
@@ -75,7 +76,14 @@ const SERIES = {
   walk240: walk({ seed: 7, bars: 240 }),
   flat40: flat(40),
   short5: walk({ seed: 3, bars: 5 }),
+  cross20: formingLast(walk({ seed: 11, bars: 20, t0: Date.parse('2026-01-05T23:15:00Z') })),
 };
+
+// 19 completed bars across UTC midnight, then a forming bar the summary must skip.
+function formingLast(candles) {
+  candles[candles.length - 1].complete = false;
+  return candles;
+}
 
 // --- indicator replay ---------------------------------------------------------
 
@@ -330,7 +338,11 @@ async function replayScenario(input) {
 // --- public replay + build ----------------------------------------------------
 
 export async function replayCase(area, input, series) {
-  if (area === 'indicators') return input.kind === 'axis-snapshot' ? replaySnapshot(input, series) : replayIndicators(input, series);
+  if (area === 'indicators') {
+    if (input.kind === 'axis-snapshot') return replaySnapshot(input, series);
+    if (input.kind === 'summary') return round(indicatorSummary(series[input.series]));
+    return replayIndicators(input, series);
+  }
   if (area === 'portfolio') return replayScenario(input);
   if (area === 'strategies') return replayStrategies(input);
   throw new Error(`unknown area: ${area}`);
@@ -344,6 +356,11 @@ const INDICATOR_CASES = [
   { name: 'axis-snapshot-buy-flip', input: { kind: 'axis-snapshot', series: 'walk240', flip: 'buy' } },
   { name: 'axis-snapshot-sell-flip', input: { kind: 'axis-snapshot', series: 'walk240', flip: 'sell' } },
   { name: 'axis-snapshot-too-few-candles', input: { kind: 'axis-snapshot', series: 'short5', flip: 'buy' } },
+  { name: 'summary-walk240-ema200', input: { kind: 'summary', series: 'walk240' } },
+  { name: 'summary-walk100-ema200-null', input: { kind: 'summary', series: 'walk100' } },
+  { name: 'summary-flat40-zero-atr', input: { kind: 'summary', series: 'flat40' } },
+  { name: 'summary-short5-too-few-bars', input: { kind: 'summary', series: 'short5' } },
+  { name: 'summary-cross20-forming-bar-and-day-split', input: { kind: 'summary', series: 'cross20' } },
 ];
 
 // --- per-combo strategy resolution ---------------------------------------------
