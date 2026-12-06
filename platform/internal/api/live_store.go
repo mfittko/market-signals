@@ -86,7 +86,9 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 	if stored == nil {
 		return nil, nil
 	}
-	tail := s.tails.get(ctx, symbol, gran)
+	// the merge needs the tail oldest first; sort a copy, since concurrent viewers share the cached slice
+	tail := slices.Clone(s.tails.get(ctx, symbol, gran))
+	slices.SortFunc(tail, func(a, b marketdata.Candle) int { return a.Time.Compare(b.Time) })
 	last := stored[len(stored)-1].Time
 	var merged []marketdata.Candle
 	for _, f := range tail {

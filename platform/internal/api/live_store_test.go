@@ -150,6 +150,7 @@ func TestLiveAnswersFromTheStoreWithTheMergedAndFormingBars(t *testing.T) {
 	e := newStoreEnv(t)
 	stored, missing, forming := m5Store(t, e)
 	storeSignal(t, e.st.DB, "M5", stored[20].Time, "buy")
+	storeSignal(t, e.st.DB, "M5", stored[25].Time, "buy")                 // the engine overlay row for this bar and kind wins
 	storeSignal(t, e.st.DB, "M5", stored[0].Time.Add(-time.Hour), "sell") // before the first candle
 	storeSignal(t, e.st.DB, "H1", stored[22].Time, "sell")                // another timeframe
 	e.engSignals = []map[string]any{
@@ -222,6 +223,64 @@ func TestLiveStoreCachesTheTailForEightSecondsAndAFailureToo(t *testing.T) {
 		if a.Source != "store" || len(a.Candles) != len(stored) || a.Candles[len(a.Candles)-1].Time != stored[len(stored)-1].Time.Format(marketdata.EngineTime) {
 			t.Fatalf("without a tail the stored bars still answer: %s %d candles", a.Source, len(a.Candles))
 		}
+	}
+}
+
+func TestLiveStoreCancelledCallerStillCachesTheTail(t *testing.T) {
+	e := newStoreEnv(t)
+	stored, _, _ := m5Store(t, e)
+	clock := time.Now()
+	e.srv.tails.now = func() time.Time { return clock }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := e.srv.tails.get(ctx, "WTICO/USD", "M5"); len(got) != 3 || e.upCalls.Load() != 1 {
+		t.Fatalf("a cancelled caller still reads the provider: %d bars, %d requests", len(got), e.upCalls.Load())
+	}
+	clock = clock.Add(8 * time.Second)
+	if a := e.live(t, "M5"); e.upCalls.Load() != 1 || len(a.Candles) != len(stored)+2 {
+		t.Fatalf("the next call within 8 s serves the cached bars: %d requests, %d candles", e.upCalls.Load(), len(a.Candles))
+	}
+}
+
+func TestLiveStoreClipsTheSupertrendInputToTheWindow(t *testing.T) {
+	e := newStoreEnv(t)
+	e.own(t)
+	now := time.Now().UTC().Truncate(5 * time.Minute)
+	stored := e.bars(t, "M5", 5*time.Minute, liveWindow, now.Add(-10*time.Minute))
+	missing := marketdata.Candle{Time: now.Add(-5 * time.Minute), Open: 70.5, High: 70.9, Low: 70.4, Close: 70.8, Volume: 7, Complete: true}
+	forming := marketdata.Candle{Time: now, Open: 70.8, High: 71.2, Low: 70.7, Close: 71.1, Volume: 2}
+	e.upBars = []marketdata.Candle{missing, forming}
+
+	a := e.live(t, "M5")
+	n := len(a.Candles)
+	if a.Source != "store" || n != liveWindow || a.Candles[0].Time != stored[2].Time.Format(marketdata.EngineTime) || a.Candles[n-1].Complete || a.Candles[n-2].Time != missing.Time.Format(marketdata.EngineTime) {
+		t.Fatalf("479 complete candles and the forming one: %s, %d candles, first %s, last %+v", a.Source, n, a.Candles[0].Time, a.Candles[n-1])
+	}
+	done := append(append([]marketdata.Candle{}, stored[1:]...), missing)
+	if got, w := string(a.Supertrend), mustJSON(t, indicator.SupertrendSeries(engineBars(done))); got != w {
+		t.Fatalf("supertrend over the newest 480 complete bars:\n got %s\nwant %s", got, w)
+	}
+}
+
+func TestLiveStoreMergesATailThatArrivesNewestFirst(t *testing.T) {
+	e := newStoreEnv(t)
+	e.own(t)
+	now := time.Now().UTC().Truncate(5 * time.Minute)
+	stored := e.bars(t, "M5", 5*time.Minute, 30, now.Add(-10*time.Minute))
+	// the fake marks the current slot closed, so two closed bars are missing while the store stays fresh
+	first := marketdata.Candle{Time: now.Add(-5 * time.Minute), Open: 70.5, High: 70.9, Low: 70.4, Close: 70.8, Volume: 7, Complete: true}
+	second := marketdata.Candle{Time: now, Open: 70.8, High: 71.2, Low: 70.7, Close: 71.1, Volume: 2, Complete: true}
+	e.upBars = []marketdata.Candle{second, first}
+
+	a := e.live(t, "M5")
+	var got []string
+	for _, c := range a.Candles[len(a.Candles)-3:] {
+		got = append(got, c.Time)
+	}
+	want := []string{stored[len(stored)-1].Time.Format(marketdata.EngineTime), first.Time.Format(marketdata.EngineTime), second.Time.Format(marketdata.EngineTime)}
+	if a.Source != "store" || len(a.Candles) != len(stored)+2 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("both missing closed bars are merged, oldest first: %s, %d candles, newest %v", a.Source, len(a.Candles), got)
 	}
 }
 
