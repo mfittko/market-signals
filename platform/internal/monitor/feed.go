@@ -8,6 +8,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
@@ -16,10 +17,12 @@ import (
 // upstream provider and upserts them into its SQLite before it answers. The monitor polls
 // M1 for every instrument with an open shadow position, so it drives that traffic. With a DB, the M1 bars
 // come from the Go candle store instead while jobOwner.candles is go, the store is fresh and its newest bar reaches
-// the engine's newest completed candle of the position timeframe.
+// the engine's newest completed candle of the position timeframe. When the store also holds the position
+// timeframe, Market takes every value but the kill switch from the store (see storeMarket).
 type EngineFeed struct {
 	Eng *tools.Engine
-	DB  *sql.DB // reads the settings and the candles; nil reads every bar from the engine
+	DB  *sql.DB          // reads the settings and the candles; nil reads every bar from the engine
+	Now func() time.Time // the hold-back clock; nil is time.Now
 }
 
 type chartResp struct {
@@ -60,6 +63,16 @@ func parseTime(s string) time.Time {
 // reach the timeframe's newest completed candle, the engine M1 chart is read only for an M1 position's flips and
 // quote; any other position takes its timeframe's quote.
 func (f EngineFeed) Market(ctx context.Context, instrument, granularity string) (Market, error) {
+	if f.DB != nil {
+		if snap, err := settings.Load(ctx, f.DB); err == nil && snap.Values[settings.JobOwnerKey("candles")] == "go" {
+			if err := f.holdBack(ctx, instrument, granularity); err != nil {
+				return Market{}, err
+			}
+			if m, ok, err := f.storeMarket(ctx, instrument, granularity, snap.Values); ok {
+				return m, err
+			}
+		}
+	}
 	var m Market
 	chart := func(g string, out *chartResp) error {
 		return f.Eng.Get(ctx, "/api/chart", url.Values{"instrument": {instrument}, "granularity": {g}}, out)
@@ -141,6 +154,10 @@ func (f EngineFeed) storeBars(ctx context.Context, instrument string) []Bar {
 	if cs == nil {
 		return nil
 	}
+	return toBars(cs)
+}
+
+func toBars(cs []marketdata.Candle) []Bar {
 	bars := make([]Bar, len(cs))
 	for i, c := range cs {
 		bars[i] = Bar{Time: c.Time, Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Volume: c.Volume}
