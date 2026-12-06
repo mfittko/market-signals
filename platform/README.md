@@ -356,6 +356,9 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   agent tool, also read the store while the flag is `go` and the newest stored bar of the granularity opened less
   than 2 bars ago. The indicator levels are then `indicator.Summary` over the newest 300 stored bars, and
   `get_recent_candles` answers from the store with `provisionalDropped` 0. Otherwise both read the engine as before.
+- The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar while
+  the flag is `go`, and the engine health call is not made. A watched pair with no stored bar keeps its imported
+  time.
 
 ## Strategy store
 

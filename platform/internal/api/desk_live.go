@@ -11,9 +11,10 @@ import (
 
 // The Desk shows how current the market data is now, not when the history was imported.
 // It asks the engine two cheap questions: one health call lists the newest candle of every
-// watched pair, unless Go owns candles and the store holds it, and one small signals call per
-// instrument gives its latest flip. The full
-// chart payload (about 50 KB and half a second per instrument) is left to the instrument page.
+// watched pair, and one small signals call per instrument gives its latest flip. While Go owns
+// candles, the newest stored bar of each watched pair replaces the health call.
+// The full chart payload (about 50 KB and half a second per instrument) is left to the
+// instrument page.
 
 const freshTTL = 10 * time.Second
 

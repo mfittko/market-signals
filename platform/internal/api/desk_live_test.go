@@ -78,7 +78,8 @@ func TestDeskFreshnessReadsTheStoreWhenGoOwnsCandles(t *testing.T) {
 	hs := httptest.NewServer(New(Config{EngineURL: eng.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
 	defer hs.Close()
 	if _, err := st.DB.ExecContext(ctx, `INSERT INTO instruments (symbol,name,market) VALUES
-		('WTICO/USD','WTI','commodities'), ('BCO/USD','Brent','commodities'), ('XAU/USD','Gold','commodities')`); err != nil {
+		('WTICO/USD','WTI','commodities'), ('BCO/USD','Brent','commodities'), ('XAU/USD','Gold','commodities'),
+		('XAG/USD','Silver','commodities')`); err != nil {
 		t.Fatal(err)
 	}
 	newest := time.Now().UTC().Truncate(time.Minute)
@@ -88,7 +89,12 @@ func TestDeskFreshnessReadsTheStoreWhenGoOwnsCandles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,BCO/USD"}, nil); err != nil {
+	// XAG/USD is watched on M5 but the store holds only H1 bars
+	silverH1 := newest.Truncate(time.Hour)
+	if _, err := marketdata.Upsert(ctx, st.DB, "XAG/USD", "H1", []marketdata.Candle{{Time: silverH1.Add(-time.Hour), Complete: true}, {Time: silverH1, Complete: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,BCO/USD,XAG/USD|M5"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	desk := func() map[string]map[string]any {
@@ -118,6 +124,7 @@ func TestDeskFreshnessReadsTheStoreWhenGoOwnsCandles(t *testing.T) {
 		"WTICO/USD": {newest.Add(-5 * time.Minute), true, false},
 		"BCO/USD":   {newest.Add(-20 * time.Minute), true, true}, // a bare watcher is M5; 4 bars old is stale
 		"XAU/USD":   {newest, false, false},                      // stored but unwatched: the imported time, not live
+		"XAG/USD":   {silverH1, false, false},                    // watched M5 with no stored M5 bar: the imported time, not live
 	} {
 		r := rows[sym]
 		if r["live"] != w.live || r["stale"] != w.stale || !sameTime(r["dataThrough"], w.through.Format(time.RFC3339)) {
