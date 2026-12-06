@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -87,11 +88,22 @@ func TestPriceRefusesAQuoteWithoutBidOrAsk(t *testing.T) {
 		quoteBody(`"1"`, `"abc"`),
 		`{"prices":[{"asks":[{"price":"1"}]}]}`,
 		`{"prices":[]}`,
+		// JavaScript toFixed throws above 100 digits
+		quoteBody(`"1.`+strings.Repeat("0", 101)+`"`, `"1"`),
+		// a payload of the wrong shape is no quote
+		`{"prices":{}}`,
+		`{"prices":"x"}`,
+		`{"prices":[{"bids":{}}]}`,
+		`[]`,
 	} {
 		srv, _ := pricingUpstream(t, func(int32) string { return body })
 		if _, err := (&PriceSource{URL: srv.URL}).Price(context.Background(), "X"); err == nil || err.Error() != "pricing returned no bid/ask" {
 			t.Errorf("%s: want the no bid/ask error, got %v", body, err)
 		}
+	}
+	srvBad, _ := pricingUpstream(t, func(int32) string { return `{"prices":` })
+	if _, err := (&PriceSource{URL: srvBad.URL}).Price(context.Background(), "X"); err == nil || !strings.HasPrefix(err.Error(), "pricing payload: ") {
+		t.Errorf("malformed JSON must stay a payload error, got %v", err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
 	defer srv.Close()
@@ -153,14 +165,27 @@ func TestPriceCachesOneSecondFromTheResultAndRetriesAFailure(t *testing.T) {
 	}
 }
 
+// joinSignal closes waiting when Price first asks for Done, which it does only once it waits on a load.
+type joinSignal struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *joinSignal) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
 func TestPriceSharesOneLoadAndACancelledCallerFailsAlone(t *testing.T) {
 	var n atomic.Int32
-	arrived := make(chan struct{}, 1)
+	arrived, release := make(chan struct{}, 1), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n.Add(1)
 		arrived <- struct{}{}
-		select { // hold the load open so the second caller joins it
-		case <-time.After(200 * time.Millisecond):
+		select { // hold the load open until both callers have joined it
+		case <-release:
+		case <-time.After(10 * time.Second): // only so a broken build cannot hang the test
 		case <-r.Context().Done():
 			return
 		}
@@ -170,19 +195,22 @@ func TestPriceSharesOneLoadAndACancelledCallerFailsAlone(t *testing.T) {
 	_, now := fixedClock()
 	src := &PriceSource{URL: srv.URL, Now: now}
 	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	var firstErr, secondErr error
-	var second Price
-	wg.Add(1)
-	go func() { defer wg.Done(); _, firstErr = src.Price(ctx, "X") }() // starts the load
+	first := make(chan error, 1)
+	go func() { _, err := src.Price(ctx, "X"); first <- err }() // starts the load
 	<-arrived
+	var wg sync.WaitGroup
+	var secondErr error
+	var second Price
+	joined := &joinSignal{Context: context.Background(), waiting: make(chan struct{})}
 	wg.Add(1)
-	go func() { defer wg.Done(); second, secondErr = src.Price(context.Background(), "X") }()
+	go func() { defer wg.Done(); second, secondErr = src.Price(joined, "X") }()
+	<-joined.waiting // the second caller waits on the pending load, so it cannot read a cached result
 	cancel()
-	wg.Wait()
-	if !errors.Is(firstErr, context.Canceled) {
-		t.Errorf("the cancelled caller must return its context error, got %v", firstErr)
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Errorf("the cancelled caller must return its context error, got %v", err)
 	}
+	close(release)
+	wg.Wait()
 	if secondErr != nil || second.Mid != 1 {
 		t.Errorf("the other caller must get the price, got %+v, %v", second, secondErr)
 	}

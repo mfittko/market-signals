@@ -143,6 +143,9 @@ func (s *PriceSource) fetch(ctx context.Context, instrument string) (Price, erro
 	}
 	// a quote is a few hundred bytes; a longer body is cut and then fails to parse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
+		if typeErr := (*json.UnmarshalTypeError)(nil); errors.As(err, &typeErr) {
+			return Price{}, errNoBidAsk // valid JSON of the wrong shape carries no quote
+		}
 		return Price{}, fmt.Errorf("pricing payload: %w", err)
 	}
 	if len(body.Prices) == 0 {
@@ -159,6 +162,9 @@ func (s *PriceSource) fetch(ctx context.Context, instrument string) (Price, erro
 	_, bidFrac, _ := strings.Cut(bidS, ".")
 	_, askFrac, _ := strings.Cut(askS, ".")
 	dp := max(len(bidFrac), len(askFrac))
+	if dp > 100 { // JavaScript toFixed throws above 100 digits
+		return Price{}, errNoBidAsk
+	}
 	return Price{OK: true, Instrument: instrument, Time: q.Time, Bid: bid, Ask: ask,
 		Mid: indicator.ToFixed((bid+ask)/2, dp), Spread: indicator.ToFixed(ask-bid, dp)}, nil
 }
