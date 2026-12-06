@@ -25,6 +25,7 @@ import (
 	"github.com/mfittko/market-signals/platform/fixtures"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/spend"
@@ -52,6 +53,8 @@ type Config struct {
 	ModelConfigured func(ctx context.Context) (bool, error)
 	// MonitorLastPass is the monitor loop's last clean pass, which health reports. Nil when no monitor runs.
 	MonitorLastPass *monitor.LastPass
+	// FeedHealth is the candle keeper's newest sweep, which health reports. Nil when no keeper runs.
+	FeedHealth *marketdata.FeedHealth
 }
 
 type Server struct {
@@ -347,7 +350,12 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
-	degraded := degradedConditions(s.cfg.EngineURL != "", reachable, stats.Workers, agents, spent, capUSD)
+	feed := s.cfg.FeedHealth.Load()
+	var feedAge time.Duration
+	if feed != nil {
+		feedAge = time.Since(feed.At)
+	}
+	degraded := degradedConditions(s.cfg.EngineURL != "", reachable, stats.Workers, agents, spent, capUSD, feed, feedAge)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uptimeSeconds": int(time.Since(s.boot).Seconds()), "engine": engine, "stats": stats, "mode": "shadow", "backup": backupStatus(s.cfg.BackupDir, time.Now()), "build": s.bld, "degraded": degraded,
 		"monitor": map[string]any{"intervalSeconds": monitor.Interval.Seconds(), "lastPassAgeSeconds": s.cfg.MonitorLastPass.AgeSeconds(time.Now())},
 		"spend":   map[string]any{"todayUsd": spent, "capUsd": capUSD}})
@@ -361,8 +369,10 @@ type degradedCondition struct {
 }
 
 // degradedConditions lists the active pipeline problems, at most one entry per name. It reads no clock and no database.
-// spentUSD and capUSD are the current UTC day's model spend and the daily cap.
-func degradedConditions(engineConfigured, engineReachable bool, workers []queue.WorkerInfo, agents []queue.Agent, spentUSD, capUSD float64) []degradedCondition {
+// spentUSD and capUSD are the current UTC day's model spend and the daily cap. feed is the candle keeper's newest
+// snapshot, nil before the first one, and feedAge its age; they count only while the snapshot says Go owns candles.
+func degradedConditions(engineConfigured, engineReachable bool, workers []queue.WorkerInfo, agents []queue.Agent, spentUSD, capUSD float64,
+	feed *marketdata.FeedSnapshot, feedAge time.Duration) []degradedCondition {
 	out := []degradedCondition{}
 	if engineConfigured && !engineReachable {
 		out = append(out, degradedCondition{"engine_unreachable", "the control plane cannot reach the engine"})
@@ -388,6 +398,22 @@ func degradedConditions(engineConfigured, engineReachable bool, workers []queue.
 	if spend.CapReached(spentUSD, capUSD) {
 		out = append(out, degradedCondition{"model_cap_reached",
 			fmt.Sprintf("model spend $%.2f of the $%.2f daily cap; model calls are refused until 00:00 UTC", spentUSD, capUSD)})
+	}
+	if feed != nil && feed.Owned {
+		// a sweep slowed past 5 minutes by provider timeouts is an outage too
+		var why []string
+		if len(feed.Failing) > 0 {
+			why = append(why, "the candle keeper could not fetch or store "+strings.Join(feed.Failing, ", "))
+		}
+		if feedAge > 5*time.Minute {
+			why = append(why, "the candle keeper has not finished a sweep for over 5 minutes")
+		}
+		if len(why) > 0 {
+			out = append(out, degradedCondition{"feed_unreachable", strings.Join(why, "; ")})
+		}
+		if len(feed.Stale) > 0 {
+			out = append(out, degradedCondition{"feed_age", "stored candles are more than 3 bars behind for " + strings.Join(feed.Stale, ", ")})
+		}
 	}
 	return out
 }

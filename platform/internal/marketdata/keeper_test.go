@@ -509,6 +509,65 @@ func TestKeeperGoesOnAfterAFailedCombo(t *testing.T) {
 	}
 }
 
+func TestKeeperRecordsItsSweep(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		stored         time.Time // WTICO_USD's stored newest bar; BAD has none and fails unless clean
+		answer         string    // WTICO_USD's tail
+		failing, stale []string
+	}{
+		{"clean", bar(-10), payload(bars(-9, -1), now), nil, nil},
+		{"provider error", bar(-10), payload(bars(-9, -1), now), []string{"BAD|M5"}, nil},
+		{"backoff", bar(-10), payload(nil, now), []string{"BAD|M5", "WTICO_USD|M5"}, nil},
+		{"newer complete bars more than 3 bars old", bar(-20), payload(bars(-10, -5), time.Time{}), []string{"BAD|M5"}, []string{"WTICO_USD|M5"}},
+		{"reopen with an old complete bar and a current forming bar", bar(-1000), payload([]time.Time{bar(-1000)}, now), []string{"BAD|M5"}, nil},
+		{"idle", bar(-1000), payload([]time.Time{bar(-1000)}, bar(-999)), []string{"BAD|M5"}, nil},
+	} {
+		st := newStore(map[string]any{"watchers": "WTICO_USD,BAD"})
+		st.bars["WTICO_USD|M5"] = []time.Time{c.stored}
+		clock := now
+		k, _, _ := newKeeper(t, st, &clock, func(q url.Values) (int, string) {
+			if q.Get("instrument") == "BAD" && c.name != "clean" {
+				return http.StatusInternalServerError, ""
+			}
+			if q.Get("instrument") == "BAD" || q.Has("from") {
+				return http.StatusOK, payload(bars(-9, -1), now)
+			}
+			return http.StatusOK, c.answer
+		})
+		k.Health = &FeedHealth{}
+		tick(t, k)
+		want := FeedSnapshot{At: now, Owned: true, Failing: c.failing, Stale: c.stale}
+		if got := k.Health.Load(); got == nil || !reflect.DeepEqual(*got, want) {
+			t.Errorf("%s: snapshot %+v, want %+v", c.name, got, want)
+		}
+	}
+}
+
+func TestKeeperHealthOnASettingsErrorAndWithoutTheFlag(t *testing.T) {
+	st := newStore(map[string]any{"watchers": "WTICO_USD"})
+	clock := now
+	k, _, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) { return http.StatusOK, payload(bars(-9, -1), now) })
+	k.Health = &FeedHealth{}
+	tick(t, k)
+	first := k.Health.Load()
+	clock = now.Add(time.Minute)
+	st.err = errors.New("settings read failed")
+	if err := k.Tick(context.Background()); err == nil || k.Health.Load() != first {
+		t.Fatalf("a settings read error must keep the previous snapshot: %v, %+v", err, k.Health.Load())
+	}
+	delete(st.vals, "jobOwner.candles")
+	tick(t, k)
+	if got := k.Health.Load(); !reflect.DeepEqual(*got, FeedSnapshot{At: clock}) {
+		t.Errorf("flag unset: snapshot %+v, want not owned", got)
+	}
+	var none *FeedHealth
+	none.Store(FeedSnapshot{Owned: true})
+	if none.Load() != nil || (&FeedHealth{}).Load() != nil {
+		t.Error("a nil or empty FeedHealth must report nothing")
+	}
+}
+
 func TestKeeperCombosComeFromSettingsAndTheStore(t *testing.T) {
 	st := newStore(map[string]any{
 		"watchers": " WTICO_USD|M5, BCO_USD ,XAU_USD|H1,XAU_USD|D,WTICO_USD| M5",
