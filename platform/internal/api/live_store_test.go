@@ -33,6 +33,7 @@ type storeEnv struct {
 	upCalls    atomic.Int32 // candle provider requests
 	upFail     atomic.Bool  // the provider answers 500 while set
 	upBars     []marketdata.Candle
+	upRaw      string           // when set, the provider sends this body instead of upBars
 	engSignals []map[string]any // the engine's /api/signals rows
 }
 
@@ -55,6 +56,10 @@ func newStoreEnv(t *testing.T) *storeEnv {
 		e.upCalls.Add(1)
 		if e.upFail.Load() || r.URL.Query().Get("count") != "3" {
 			http.Error(w, "down", 500)
+			return
+		}
+		if e.upRaw != "" {
+			io.WriteString(w, e.upRaw)
 			return
 		}
 		rows := []map[string]any{}
@@ -133,12 +138,16 @@ func storeSignal(t *testing.T, d *sql.DB, gran string, at time.Time, signal stri
 	}
 }
 
+// testNow anchors stored bars at a fixed offset before the real clock, never at a bar slot start, so a slot
+// boundary during a test moves neither the store's freshness age nor the day-ago base off their margins.
+func testNow() time.Time { return time.Now().UTC().Truncate(time.Second) }
+
 // m5Store owns candles and stores 300 fresh M5 bars, more than a day, that lack the newest closed bar; the
 // provider sends the newest stored bar, the missing one complete and the forming one.
 func m5Store(t *testing.T, e *storeEnv) (stored []marketdata.Candle, missing, forming marketdata.Candle) {
 	t.Helper()
 	e.own(t)
-	now := time.Now().UTC().Truncate(5 * time.Minute)
+	now := testNow()
 	stored = e.bars(t, "M5", 5*time.Minute, 300, now.Add(-10*time.Minute))
 	missing = marketdata.Candle{Time: now.Add(-5 * time.Minute), Open: 70.5, High: 70.9, Low: 70.4, Close: 70.8, Volume: 7, Complete: true}
 	forming = marketdata.Candle{Time: now, Open: 70.8, High: 71.2, Low: 70.7, Close: 71.1, Volume: 2}
@@ -246,7 +255,7 @@ func TestLiveStoreCancelledCallerStillCachesTheTail(t *testing.T) {
 func TestLiveStoreClipsTheSupertrendInputToTheWindow(t *testing.T) {
 	e := newStoreEnv(t)
 	e.own(t)
-	now := time.Now().UTC().Truncate(5 * time.Minute)
+	now := testNow()
 	stored := e.bars(t, "M5", 5*time.Minute, liveWindow, now.Add(-10*time.Minute))
 	missing := marketdata.Candle{Time: now.Add(-5 * time.Minute), Open: 70.5, High: 70.9, Low: 70.4, Close: 70.8, Volume: 7, Complete: true}
 	forming := marketdata.Candle{Time: now, Open: 70.8, High: 71.2, Low: 70.7, Close: 71.1, Volume: 2}
@@ -266,7 +275,7 @@ func TestLiveStoreClipsTheSupertrendInputToTheWindow(t *testing.T) {
 func TestLiveStoreMergesATailThatArrivesNewestFirst(t *testing.T) {
 	e := newStoreEnv(t)
 	e.own(t)
-	now := time.Now().UTC().Truncate(5 * time.Minute)
+	now := testNow()
 	stored := e.bars(t, "M5", 5*time.Minute, 30, now.Add(-10*time.Minute))
 	// the fake marks the current slot closed, so two closed bars are missing while the store stays fresh
 	first := marketdata.Candle{Time: now.Add(-5 * time.Minute), Open: 70.5, High: 70.9, Low: 70.4, Close: 70.8, Volume: 7, Complete: true}
@@ -281,6 +290,63 @@ func TestLiveStoreMergesATailThatArrivesNewestFirst(t *testing.T) {
 	want := []string{stored[len(stored)-1].Time.Format(marketdata.EngineTime), first.Time.Format(marketdata.EngineTime), second.Time.Format(marketdata.EngineTime)}
 	if a.Source != "store" || len(a.Candles) != len(stored)+2 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("both missing closed bars are merged, oldest first: %s, %d candles, newest %v", a.Source, len(a.Candles), got)
+	}
+}
+
+func TestLiveStoreSkipsAFormingBarThatIsNotNewerThanTheStore(t *testing.T) {
+	e := newStoreEnv(t)
+	stored, _, _ := m5Store(t, e)
+	newest := stored[len(stored)-1]
+	e.upBars = []marketdata.Candle{{Time: newest.Time, Open: 70.8, High: 71.2, Low: 70.7, Close: 71.1, Volume: 2}}
+
+	a := e.live(t, "M5")
+	last := a.Candles[len(a.Candles)-1]
+	if a.Source != "store" || len(a.Candles) != len(stored) || last.Time != newest.Time.Format(marketdata.EngineTime) || !last.Complete || last.Close != newest.Close {
+		t.Fatalf("the answer ends with the newest stored bar, complete: %s, %d candles, last %+v", a.Source, len(a.Candles), last)
+	}
+	for _, c := range a.Candles {
+		if !c.Complete {
+			t.Fatalf("no forming candle: %+v", c)
+		}
+	}
+	// the forming bar is not the quote's newest bar or the change24hPct numerator either
+	q := indicator.Quote(engineBars(stored[len(stored)-288:]))
+	if c := marketdata.Change24h(context.Background(), e.st.DB, "WTICO/USD", nil, time.Now()); c != nil {
+		q.Change24hPct = c
+	}
+	if got, w := string(a.Quote), mustJSON(t, q); got != w {
+		t.Fatalf("quote over the stored bars only:\n got %s\nwant %s", got, w)
+	}
+}
+
+func TestLiveStoreDropsATailBarWithoutAPositivePrice(t *testing.T) {
+	for _, tc := range []struct {
+		name, close string
+		kept        bool
+	}{
+		{"a price", `"70.9"`, true},
+		{"null", `null`, false},
+		{"blank", `""`, false},
+		{"zero", `"0"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newStoreEnv(t)
+			stored, _, forming := m5Store(t, e)
+			e.upRaw = `{"candles":[{"time":"` + forming.Time.Format(marketdata.EngineTime) + `","complete":false,"volume":2,` +
+				`"mid":{"o":"70.8","h":"71.2","l":"70.7","c":` + tc.close + `}}]}`
+
+			a := e.live(t, "M5") // fails on an undecodable body
+			last := a.Candles[len(a.Candles)-1]
+			if tc.kept {
+				if a.Source != "store" || len(a.Candles) != len(stored)+1 || last.Complete || last.Close != 70.9 {
+					t.Fatalf("a priced forming bar is last: %s, %d candles, last %+v", a.Source, len(a.Candles), last)
+				}
+				return
+			}
+			if a.Source != "store" || len(a.Candles) != len(stored) || !last.Complete {
+				t.Fatalf("a forming bar with close %s is dropped: %s, %d candles, last %+v", tc.close, a.Source, len(a.Candles), last)
+			}
+		})
 	}
 }
 
@@ -302,7 +368,7 @@ func TestLiveStoreFreshServerReadsTheTailOnItsFirstCall(t *testing.T) {
 func TestLiveStoreM1QuoteReadsADayOfBars(t *testing.T) {
 	e := newStoreEnv(t)
 	e.own(t)
-	now := time.Now().UTC().Truncate(time.Minute)
+	now := testNow()
 	stored := e.bars(t, "M1", time.Minute, 1500, now.Add(-time.Minute))
 	forming := marketdata.Candle{Time: now, Open: 71, High: 71.4, Low: 70.9, Close: 71.2, Volume: 3}
 	e.upBars = []marketdata.Candle{forming}
@@ -328,7 +394,7 @@ func TestLiveStoreM1QuoteReadsADayOfBars(t *testing.T) {
 
 func TestLiveFallsBackToTheEngineWithoutAFreshOwnedStore(t *testing.T) {
 	e := newStoreEnv(t)
-	now := time.Now().UTC().Truncate(5 * time.Minute)
+	now := testNow()
 	e.bars(t, "M5", 5*time.Minute, 30, now.Add(-10*time.Minute))
 	if a := e.live(t, "M5"); a.Source != "engine" || e.chartCalls.Load() != 1 || len(a.Candles) != 1 || !a.Candles[0].Complete {
 		t.Fatalf("with the flag unset the engine answers: %+v, %d chart calls", a, e.chartCalls.Load())
@@ -348,7 +414,7 @@ func TestLiveFallsBackToTheEngineWithoutAFreshOwnedStore(t *testing.T) {
 func TestChartCandlesReadsTheStoreWhenGoOwnsIt(t *testing.T) {
 	ctx := context.Background()
 	e := newStoreEnv(t)
-	now := time.Now().UTC().Truncate(5 * time.Minute)
+	now := testNow()
 	stored := e.bars(t, "M5", 5*time.Minute, 70, now.Add(-5*time.Minute))
 	eng := tools.NewEngine(e.srv.cfg.EngineURL)
 
@@ -402,7 +468,7 @@ func TestLiveAndRunChartOnTheStoreWriteNothing(t *testing.T) {
 	e := newStoreEnv(t)
 	e.own(t)
 	// the run chart owns the store at 2 bars, so the newest closed bar is stored here
-	now := time.Now().UTC().Truncate(5 * time.Minute)
+	now := testNow()
 	stored := e.bars(t, "M5", 5*time.Minute, 30, now.Add(-5*time.Minute))
 	e.upBars = []marketdata.Candle{{Time: now, Open: 70.8, High: 71.2, Low: 70.7, Close: 71.1, Volume: 2}}
 	storeSignal(t, e.st.DB, "M5", stored[20].Time, "buy")

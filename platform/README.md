@@ -98,8 +98,10 @@ In the console:
    serves it (see Candle keeper), it reads only the engine portfolio. On the engine path it polls M1 charts every
    15 seconds for each instrument with an open shadow position (while stored M1 bars are fresh it reads them and
    polls the M1 chart only for an M1 position, and each position polls its timeframe chart). Tool calls and snapshots
-   read charts too. The live route and the run chart read charts only on their engine path: while the Go store
-   is fresh and Go owns candles, they answer from it and add the forming bar from one cached provider read. The console proxy also forwards a fixed allowlist of engine
+   read charts too. The live route and the run chart read charts only on their engine path while Go owns candles
+   (see Candle keeper): the live route answers from the store while its newest bar opened less than 3 bars ago and
+   adds the forming bar from one cached provider read, and the run chart answers the newest 60 stored complete
+   bars while the newest opened less than 2 bars ago, with no provider read. The console proxy also forwards a fixed allowlist of engine
    writes: `POST /settings`, `POST /chat`, `DELETE /threads` and `POST /predict` (one paid TypeSafe call that
    stores an advisory prediction), plus the read `GET /predictions`. A settings write may carry only
    the keys the console Settings page edits (model, watchers, alerts, signal filter, news, and the prediction
@@ -379,6 +381,11 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
 - The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar while
   the flag is `go`, and the engine health call is not made. A watched pair with no stored bar keeps its imported
   time.
+- `/api/v1/instruments/{slug}/live` and the run chart answer from the store with `source` `store` while the flag
+  is `go` and the newest stored bar opened less than 3 bars ago (live) or 2 bars ago (run chart). The live route
+  adds the closed bars the keeper has not stored yet and the forming bar from one provider read of the newest 3
+  bars, kept in memory for 8 s per instrument and timeframe and never stored. The run chart answers the newest 60
+  stored complete bars and reads no provider. Otherwise both read the engine as before.
 
 ## Strategy store
 

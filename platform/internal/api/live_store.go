@@ -88,6 +88,10 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 	}
 	// the merge needs the tail oldest first; sort a copy, since concurrent viewers share the cached slice
 	tail := slices.Clone(s.tails.get(ctx, symbol, gran))
+	// a null, blank or zero provider price parses as 0, and the quote divides by prices: drop such a bar
+	tail = slices.DeleteFunc(tail, func(c marketdata.Candle) bool {
+		return !(c.Open > 0 && c.High > 0 && c.Low > 0 && c.Close > 0)
+	})
 	slices.SortFunc(tail, func(a, b marketdata.Candle) int { return a.Time.Compare(b.Time) })
 	last := stored[len(stored)-1].Time
 	var merged []marketdata.Candle

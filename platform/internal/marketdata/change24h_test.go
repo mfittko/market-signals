@@ -70,6 +70,25 @@ func TestChange24hRejectsABaseOlderThan26Hours(t *testing.T) {
 	wantPct(t, Change24h(ctx, e, changeInstrument, nil, now), 20)
 }
 
+func TestChange24hYoungStoreBaseIsTheOldestBar(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
+	d := testutil.DB(t)
+	// less than a day of history: no bar at or before now minus 24 h, so the oldest later bar is the base
+	storeCloses(t, d, "M5", at{now.Add(-10 * time.Hour), 50}, at{now.Add(-5 * time.Hour), 55}, at{now.Add(-10 * time.Minute), 60})
+	wantPct(t, Change24h(ctx, d, changeInstrument, nil, now), 20) // (60-50)/50
+}
+
+func TestChange24hRejectsANonPositiveBaseClose(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
+	d := testutil.DB(t)
+	storeCloses(t, d, "M5", at{now.Add(-24 * time.Hour), 0}, at{now.Add(-10 * time.Minute), 60})
+	if got := Change24h(ctx, d, changeInstrument, nil, now); got != nil {
+		t.Fatalf("a base close of 0 must leave the quote's own value: %v", *got)
+	}
+}
+
 func TestChange24hWithoutM5UsesTheTimeframeOfTheNewestRow(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
