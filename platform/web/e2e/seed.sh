@@ -38,7 +38,8 @@ KEY="e2e-flip-1"
 # the snapshot carries its own candles, so the run chart renders without asking the engine
 C='{"time":"2026-11-20T11:4%s:00Z","open":93.4,"high":93.7,"low":92.9,"close":93.1,"volume":100}'
 CANDLES="$(printf "$C,$C,$C,$C,$C" 0 1 2 3 4)"
-PAYLOAD='{"asOf":"2026-11-20T11:44:00Z","candles":['"$CANDLES"'],"close":93.02,"quote":{"last":93.02},"trend":"down","supertrend":93.6,"flip":{"signal":"sell","price":93.02},"portfolio":{"equity":10000,"cash":10000,"halted":false,"positions":[]}}'
+# asOf is the current minute: the ingest route enqueues no run for an event older than 3 bars
+PAYLOAD='{"asOf":"'"$(date -u +%Y-%m-%dT%H:%M:00Z)"'","candles":['"$CANDLES"'],"close":93.02,"quote":{"last":93.02},"trend":"down","supertrend":93.6,"flip":{"signal":"sell","price":93.02},"portfolio":{"equity":10000,"cash":10000,"halted":false,"positions":[]}}'
 E="$(curl -fsS -XPOST "$API/events" -H "Authorization: Bearer $MS_INGEST_TOKEN" \
   -d "{\"idempotencyKey\":\"$KEY\",\"instrument\":\"SMOKE/TEST\",\"granularity\":\"M5\",\"event\":\"flip\",\"payload\":$PAYLOAD}" \
   | jq -r '.runs[] | select(.agentId=="smoke-mock") | .runId')"
