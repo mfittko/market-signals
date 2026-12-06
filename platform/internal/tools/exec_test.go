@@ -8,8 +8,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 func toolEnv(t *testing.T) (*Engine, *queue.ToolContext, *[]string) {
@@ -142,6 +146,58 @@ func TestRecentCandlesStayValidJSONWithTheNewestBarAtTheMaximumCount(t *testing.
 	}
 	if last := c.Candles[len(c.Candles)-1]["time"]; !strings.HasSuffix(last.(string), "#199") {
 		t.Fatalf("newest candle must be kept, got %v", last)
+	}
+}
+
+// ownedStore stores 3 M5 bars of WTICO/USD, the newest opened age bars ago, with Go owning candles.
+func ownedStore(t *testing.T, age int) (*queue.Store, []marketdata.Candle) {
+	t.Helper()
+	ctx := context.Background()
+	st := queue.NewDB(testutil.DB(t))
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	newest := time.Now().UTC().Truncate(time.Minute).Add(-time.Duration(age) * 5 * time.Minute)
+	var cs []marketdata.Candle
+	for i := 2; i >= 0; i-- {
+		p := float64(70 + i)
+		cs = append(cs, marketdata.Candle{Time: newest.Add(-time.Duration(i) * 5 * time.Minute), Open: p, High: p + 1, Low: p - 1, Close: p + 0.5, Volume: float64(10 + i), Complete: true})
+	}
+	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M5", cs); err != nil {
+		t.Fatal(err)
+	}
+	return st, cs
+}
+
+func TestRecentCandlesReadTheStoreWhenGoOwnsTheNewestBar(t *testing.T) {
+	eng, tc, seen := toolEnv(t)
+	st, cs := ownedStore(t, 1)
+	out, err := Exec(context.Background(), eng, st, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Candles            []map[string]any `json:"candles"`
+		ProvisionalDropped int              `json:"provisionalDropped"`
+	}
+	if err := json.Unmarshal([]byte(out), &c); err != nil || len(c.Candles) != 2 || c.ProvisionalDropped != 0 {
+		t.Fatalf("the 2 newest store bars and nothing dropped: %v %s", err, out)
+	}
+	for i, b := range cs[1:] {
+		want := map[string]any{"time": b.Time.Format("2006-01-02T15:04:05.000000000Z"), "open": b.Open, "high": b.High, "low": b.Low, "close": b.Close, "volume": b.Volume}
+		if fmt.Sprint(c.Candles[i]) != fmt.Sprint(want) {
+			t.Fatalf("bar %d: %v, want %v", i, c.Candles[i], want)
+		}
+	}
+	if len(*seen) != 0 {
+		t.Fatalf("an owned store needs no engine chart: %v", *seen)
+	}
+
+	// the newest stored bar opened 2 bars ago: the store lacks the newest closed bar, so the engine answers
+	st, _ = ownedStore(t, 2)
+	out, err = Exec(context.Background(), eng, st, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
+	if err != nil || !strings.Contains(out, `"time":"t2"`) || len(*seen) != 1 {
+		t.Fatalf("a lagging store falls back to the engine: %v %s %v", err, out, *seen)
 	}
 }
 

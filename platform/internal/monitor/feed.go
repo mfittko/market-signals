@@ -8,7 +8,6 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
@@ -22,10 +21,6 @@ type EngineFeed struct {
 	Eng *tools.Engine
 	DB  *sql.DB // reads the settings and the candles; nil reads every bar from the engine
 }
-
-// storeFresh bounds the newest stored M1 bar's age: at 5 s past each minute the keeper fetches the tail once the
-// newest stored bar opened more than 2 bars ago, so a keeper that can fetch keeps it within about 2 min 5 s plus its sweep.
-const storeFresh = 3 * time.Minute
 
 type chartResp struct {
 	Candles []struct {
@@ -138,18 +133,12 @@ func (f EngineFeed) Market(ctx context.Context, instrument, granularity string) 
 	return m, nil
 }
 
-// storeBars returns the newest stored M1 bars when Go owns candles and the newest opened within storeFresh, else
-// nil. A read error also returns nil, so the engine stays the fallback.
+// storeBars returns the newest stored M1 bars when Go owns candles and the newest opened within 3 bars, else nil.
+// At 5 s past each minute the keeper fetches the tail once the newest stored bar opened more than 2 bars ago, so a
+// keeper that can fetch keeps it within about 2 min 5 s plus its sweep.
 func (f EngineFeed) storeBars(ctx context.Context, instrument string) []Bar {
-	if f.DB == nil {
-		return nil
-	}
-	snap, err := settings.Load(ctx, f.DB)
-	if err != nil || snap.Values[settings.JobOwnerKey("candles")] != "go" {
-		return nil
-	}
-	cs, err := marketdata.Recent(ctx, f.DB, instrument, "M1", 500) // the keeper's seed size
-	if err != nil || len(cs) == 0 || time.Since(cs[len(cs)-1].Time) > storeFresh {
+	cs := marketdata.Owned(ctx, f.DB, instrument, "M1", 500, 3) // the keeper's seed size
+	if cs == nil {
 		return nil
 	}
 	bars := make([]Bar, len(cs))
