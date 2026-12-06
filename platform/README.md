@@ -94,9 +94,11 @@ In the console:
    always calls `POST /api/predict` with `reuse: true`. The engine makes a paid provider call only when no valid
    stored prediction exists. The GET calls have side effects: when the
    engine's stored candles are stale, a chart GET makes the engine fetch live candles from its upstream provider
-   and upsert them into its SQLite. The position monitor polls M1 charts every 15 seconds for each instrument
-   with an open shadow position (while stored M1 bars are fresh it reads them and polls the M1 chart only for an
-   M1 position; each position still polls its timeframe chart, see Candle keeper), and tool calls, snapshots and the live route read charts too. The console proxy also forwards a fixed allowlist of engine
+   and upsert them into its SQLite. The position monitor polls charts only on its engine path: while the Go store
+   serves it (see Candle keeper), it reads only the engine portfolio. On the engine path it polls M1 charts every
+   15 seconds for each instrument with an open shadow position (while stored M1 bars are fresh it reads them and
+   polls the M1 chart only for an M1 position, and each position polls its timeframe chart). Tool calls, snapshots
+   and the live route read charts too. The console proxy also forwards a fixed allowlist of engine
    writes: `POST /settings`, `POST /chat`, `DELETE /threads` and `POST /predict` (one paid TypeSafe call that
    stores an advisory prediction), plus the read `GET /predictions`. A settings write may carry only
    the keys the console Settings page edits (model, watchers, alerts, signal filter, news, and the prediction
@@ -343,14 +345,31 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   clears both like its other conditions.
 - Both stacks fetch while the flag is `go`: Node does not read the flag. Turn Node's `keepFresh` setting off when
   only Go should fetch.
-- The position monitor reads its M1 bars from the store while the flag is `go` and the newest stored M1 bar
-  opened within the last 3 minutes: at 5 s past each minute the keeper fetches the tail once the newest stored
-  bar opened more than 2 bars ago, so a keeper that can fetch stays inside that window. The engine M1 chart is then read only for an M1 position's flips and
-  quote; any other position takes its price from its own timeframe's chart. Otherwise (flag not `go`, a stale
-  store after a failed fetch or a closed market, a store read error, or a newest stored bar that ends before the
-  engine's newest completed candle of the position timeframe, whose Supertrend line and ATR the tick applies) the
-  monitor reads M1 from the engine as
-  before, silently, and returns to the store on the first tick the store is fresh again. Flips, impulses, the
+- The position monitor reads everything but the kill switch from the store while the flag is `go`, the newest
+  stored M1 bar opened within the last 3 minutes (2 for an M1 position), the newest stored bar of the position
+  timeframe opened less than 2 bars ago, the store holds at least 120 bars of that timeframe, and the newest M1 bar
+  ends no earlier than the newest timeframe bar. The bars are the stored M1 bars and the price is the newest M1
+  close. The Supertrend line is the last point of `indicator.SupertrendSeries` over the newest 120 timeframe bars
+  and ATR is the `indicator.Summary` `atr14` over the newest 300, the engine chart and indicator windows. Flips
+  (Supertrend 10, 3) and volume impulses scan every stored timeframe bar, up to 500, so a fresh flip that the engine
+  never recorded still wakes the agent. The impulse knobs `impulseVolMult`, `impulseVolWindow` and
+  `impulseCooldownBars` come from the settings store; a knob that is absent, not a number or out of Node's range
+  falls back to 2, 20 or 10. The monitor then makes no engine chart or indicators call. The kill switch still comes
+  from the engine `/api/portfolio`, because Node owns the bot, and a failed portfolio read skips the tick.
+- The keeper stores a closed bar a few seconds after the minute, one combo after the other. While the flag is
+  `go` and the M1 or the timeframe store lacks only the bar that closed less than 60 s ago, the monitor skips the
+  tick, and a later tick reads both stores with that bar. After a session gap the newest stored M1 bar marks the
+  first timeframe close, so the tick also skips while the timeframe store lacks that bar. An M1 position has no
+  such mark for its first bar after a gap and reads the engine path for it. Shadow fills are priced from bar OHLC, so the delay
+  changes no fill.
+- Otherwise the monitor reads the engine as before: its M1 bars come from the store while the flag is `go` and
+  the newest stored M1 bar opened within the last 3 minutes (at 5 s past each minute the keeper fetches the tail
+  once the newest stored bar opened more than 2 bars ago, so a keeper that can fetch stays inside that window).
+  The engine M1 chart is then read only for an M1 position's flips and quote; any other position takes its price
+  from its own timeframe's chart. Otherwise (flag not `go`, a stale store after a failed fetch or a closed market,
+  a store read error, or a newest stored bar that ends before the engine's newest completed candle of the position
+  timeframe, whose Supertrend line and ATR the tick applies) the monitor reads M1 from the engine as before,
+  silently, and returns to the store on the first tick the store is fresh again. On this path flips, impulses, the
   Supertrend line, ATR and halted stay on the engine.
 - The indicator levels added to engine event snapshots and position monitor wakes, and the `get_recent_candles`
   agent tool, also read the store while the flag is `go` and the newest stored bar of the granularity opened less
