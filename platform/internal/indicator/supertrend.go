@@ -221,12 +221,12 @@ func HTF(candles []Candle, from, to string, period int, mult float64) *HTFResult
 		return nil
 	}
 	last := bars[len(bars)-1]
-	return &HTFResult{last.Trend, toFixed(last.Value, 4), len(coarse)}
+	return &HTFResult{last.Trend, ToFixed(last.Value, 4), len(coarse)}
 }
 
-// toFixed rounds like JavaScript Number(v.toFixed(d)): to d decimals on the exact binary value,
+// ToFixed rounds like JavaScript Number(v.toFixed(d)): to d decimals on the exact binary value,
 // an exact tie away from zero. NaN and infinities return unchanged, as in JavaScript.
-func toFixed(v float64, d int) float64 {
+func ToFixed(v float64, d int) float64 {
 	if v == 0 {
 		return 0 // JavaScript (-0).toFixed(d) has no minus sign
 	}

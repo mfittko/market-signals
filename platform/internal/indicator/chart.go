@@ -38,7 +38,7 @@ func Impulses(candles []Candle, mult float64, period, cooldown int) []Impulse {
 		if dir < 0 {
 			d = "down"
 		}
-		out = append(out, Impulse{bar.Time, d, toFixed(bar.Volume/avg, 2), bar.Close})
+		out = append(out, Impulse{bar.Time, d, ToFixed(bar.Volume/avg, 2), bar.Close})
 		hit, lastHit = true, i
 	}
 	return out
@@ -85,7 +85,7 @@ func Quote(candles []Candle) *QuoteResult {
 		if ref.Close == 0 || math.IsNaN(ref.Close) {
 			return nil
 		}
-		v := toFixed((last.Close-ref.Close)/ref.Close*100, 2)
+		v := ToFixed((last.Close-ref.Close)/ref.Close*100, 2)
 		return &v
 	}
 	hourAgo := candles[0]
@@ -113,7 +113,7 @@ func Quote(candles []Candle) *QuoteResult {
 	if len(candles) >= 15 {
 		if bars, err := Supertrend(candles, 10, 3); err == nil {
 			cur := bars[len(bars)-1]
-			q.Supertrend = &QuoteST{toFixed(cur.Value, 4), cur.Trend, toFixed((last.Close-cur.Value)/last.Close*100, 2)}
+			q.Supertrend = &QuoteST{ToFixed(cur.Value, 4), cur.Trend, ToFixed((last.Close-cur.Value)/last.Close*100, 2)}
 		}
 	}
 	return q
@@ -138,7 +138,7 @@ func SupertrendSeries(candles []Candle) []STPoint {
 	}
 	for i, b := range bars {
 		if b.Valid {
-			out = append(out, STPoint{candles[i].Time, toFixed(b.Value, 4), b.Trend})
+			out = append(out, STPoint{candles[i].Time, ToFixed(b.Value, 4), b.Trend})
 		}
 	}
 	return out

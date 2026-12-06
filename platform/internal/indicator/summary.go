@@ -63,12 +63,12 @@ func lastOf(xs []float64) float64 {
 	return math.NaN()
 }
 
-// rounded is toFixed, nil for a non-finite value.
+// rounded is ToFixed, nil for a non-finite value.
 func rounded(v float64, d int) *float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return nil
 	}
-	r := toFixed(v, d)
+	r := ToFixed(v, d)
 	return &r
 }
 
@@ -102,11 +102,11 @@ func Summary(candles []Candle) *SummaryResult {
 	s := &SummaryResult{
 		AsOf:     bar.Time,
 		Close:    bar.Close,
-		ATR14:    toFixed(atr, 4),
-		RSI14:    toFixed(lastOf(RSI(closes, 14)), 1),
-		EMA:      SummaryEMA{EMA20: toFixed(lastOf(EMA(closes, 20)), 4)},
-		MACDHist: toFixed(lastOf(MACD(closes).Hist), 5),
-		VWAP:     toFixed(lastOf(VWAP(done)), 4),
+		ATR14:    ToFixed(atr, 4),
+		RSI14:    ToFixed(lastOf(RSI(closes, 14)), 1),
+		EMA:      SummaryEMA{EMA20: ToFixed(lastOf(EMA(closes, 20)), 4)},
+		MACDHist: ToFixed(lastOf(MACD(closes).Hist), 5),
+		VWAP:     ToFixed(lastOf(VWAP(done)), 4),
 		Volume:   SummaryVolume{Last: bar.Volume},
 	}
 	if atr > 0 {
@@ -121,7 +121,7 @@ func Summary(candles []Candle) *SummaryResult {
 	}
 	b := Bollinger(closes)
 	if up, dn := lastOf(b.Upper), lastOf(b.Lower); !math.IsNaN(up) && !math.IsNaN(dn) {
-		s.Bollinger = &SummaryBands{toFixed(up, 4), toFixed(dn, 4), rounded((bar.Close-dn)/(up-dn), 2)}
+		s.Bollinger = &SummaryBands{ToFixed(up, 4), ToFixed(dn, 4), rounded((bar.Close-dn)/(up-dn), 2)}
 	}
 	if v, ok := VolumeRatio(done, 20); ok {
 		s.Volume.Ratio20 = rounded(v, 2)
@@ -142,7 +142,7 @@ func Summary(candles []Candle) *SummaryResult {
 	x.BarsSinceHigh, x.BarsSinceLow = len(win)-1-hiAt, len(win)-1-loAt
 	x.HighATR = rounded(per(x.High), 2)
 	if l := per(x.Low); !math.IsNaN(l) {
-		x.LowATR = toFixed(-l, 2) // Node rounds -null to 0, so LowATR stays 0 without a positive ATR
+		x.LowATR = ToFixed(-l, 2) // Node rounds -null to 0, so LowATR stays 0 without a positive ATR
 	}
 	day := bar.Time[:min(10, len(bar.Time))]
 	for _, c := range done {
