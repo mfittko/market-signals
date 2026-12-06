@@ -67,6 +67,8 @@ func TestPriceMatchesNode(t *testing.T) {
 		// numbers print the JavaScript way, so 1 has no decimals and the 1.25 tie rounds away from zero
 		{quoteBody(`1`, `1.5`), 1.3, 0.5, 1, 1.5, false},
 		{`{"prices":[{"bids":[{"price":"2"}],"asks":[{"price":"2"}]}]}`, 2, 0, 2, 2, true},
+		// the engine reads only the first level, so a malformed later level is ignored
+		{`{"prices":[{"bids":[{"price":"1.12"},5],"asks":[{"price":"1.13"}]}]}`, 1.13, 0.01, 1.12, 1.13, true},
 	} {
 		srv, _ := pricingUpstream(t, func(int32) string { return c.body })
 		p, err := (&PriceSource{URL: srv.URL}).Price(context.Background(), "X")
