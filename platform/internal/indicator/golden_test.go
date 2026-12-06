@@ -11,8 +11,9 @@ import (
 
 const goldenFile = "../../../test/golden/indicators.json"
 
-// sliceA lists the recorded keys this package computes; the Supertrend, ADX and resample keys are not ported here.
-var sliceA = []string{"atr14", "rsi14", "ema20", "macd", "bollinger", "vwap", "volumeRatio20"}
+// replayedKeys lists the recorded keys this package computes.
+var replayedKeys = []string{"atr14", "rsi14", "ema20", "macd", "bollinger", "vwap", "volumeRatio20",
+	"supertrend", "flips", "adx14", "resampleM15", "htfM15"}
 
 type indicatorsCase struct {
 	name   string
@@ -20,7 +21,7 @@ type indicatorsCase struct {
 	want   json.RawMessage
 }
 
-// loadIndicators returns the series of indicators.json and its indicators cases, each expected value cut to sliceA.
+// loadIndicators returns the series of indicators.json and its indicators cases, each expected value cut to replayedKeys.
 func loadIndicators(t *testing.T) (map[string][]Candle, []indicatorsCase) {
 	t.Helper()
 	data, err := os.ReadFile(goldenFile)
@@ -49,7 +50,7 @@ func loadIndicators(t *testing.T) (map[string][]Candle, []indicatorsCase) {
 			t.Fatal(err)
 		}
 		want := map[string]json.RawMessage{}
-		for _, k := range sliceA {
+		for _, k := range replayedKeys {
 			v, ok := exp[k]
 			if !ok {
 				t.Fatalf("%s: no recorded %s", c.Name, k)
@@ -76,7 +77,22 @@ func nullable(xs []float64) []any {
 	return out
 }
 
-// result builds the recorded shape of the slice A keys.
+// supertrendKeys builds the recorded supertrend and flips: an error is {error} with null flips, a warm-up bar null.
+func supertrendKeys(candles []Candle, mult float64) (st, flips any) {
+	bars, err := Supertrend(candles, 10, mult)
+	if err != nil {
+		return map[string]any{"error": err.Error()}, nil
+	}
+	out := make([]any, len(bars))
+	for i, b := range bars {
+		if b.Valid {
+			out[i] = map[string]any{"trend": b.Trend, "supertrend": b.Value, "atr": b.ATR}
+		}
+	}
+	return out, Flips(candles, bars)
+}
+
+// result builds the recorded shape of the replayed keys.
 func result(candles []Candle, emaPeriod int) map[string]any {
 	closes := make([]float64, len(candles))
 	for i, c := range candles {
@@ -88,7 +104,18 @@ func result(candles []Candle, emaPeriod int) map[string]any {
 	if v, ok := VolumeRatio(candles, 20); ok {
 		vr = v
 	}
+	st, flips := supertrendKeys(candles, 3)
+	buckets := []any{}
+	for _, b := range Resample(candles, "M5", "M15") {
+		buckets = append(buckets, map[string]any{"time": b.Time, "open": b.Open, "high": b.High, "low": b.Low,
+			"close": b.Close, "volume": b.Volume, "complete": !b.Forming})
+	}
 	return map[string]any{
+		"supertrend":    st,
+		"flips":         flips,
+		"adx14":         nullable(ADX(candles, 14)),
+		"resampleM15":   buckets,
+		"htfM15":        HTF(candles, "M5", "M15", 10, 3),
 		"atr14":         nullable(ATR(candles, 14)),
 		"rsi14":         nullable(RSI(closes, 14)),
 		"ema20":         nullable(EMA(closes, emaPeriod)),
