@@ -255,7 +255,8 @@ stays the live source until the Go store owns settings writes
   (`docs/write-preconditions.md`).
 - Job owner flags (`candles`, `alerts`, `bot`, `news`, each `node` or `go`, default `node`) exist only in Postgres.
   `GET` and `PUT /api/v1/operator/job-owners` read and set them with `Authorization: Bearer $MS_OPERATOR_TOKEN`.
-  Without `MS_OPERATOR_TOKEN` the operator routes answer 401.
+  Without `MS_OPERATOR_TOKEN` the operator routes answer 401. The steps to switch each job kind are in
+  [docs/job-owners.md](../docs/job-owners.md).
 - Startup import: when `MS_SETTINGS` is set, the api imports that file into the store after the migration and
   before it serves, and logs the import report (`settings imported` with the changed and skipped keys, never a
   value). A failed import is logged and the stored values stay. It applies the `cmd/settings-import` rules above,
