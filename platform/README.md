@@ -97,8 +97,9 @@ In the console:
    and upsert them into its SQLite. The position monitor polls charts only on its engine path: while the Go store
    serves it (see Candle keeper), it reads only the engine portfolio. On the engine path it polls M1 charts every
    15 seconds for each instrument with an open shadow position (while stored M1 bars are fresh it reads them and
-   polls the M1 chart only for an M1 position, and each position polls its timeframe chart). Tool calls, snapshots
-   and the live route read charts too. The console proxy also forwards a fixed allowlist of engine
+   polls the M1 chart only for an M1 position, and each position polls its timeframe chart). Tool calls and snapshots
+   read charts too. The live route and the run chart read charts only on their engine path: while the Go store
+   is fresh and Go owns candles, they answer from it and add the forming bar from one cached provider read. The console proxy also forwards a fixed allowlist of engine
    writes: `POST /settings`, `POST /chat`, `DELETE /threads` and `POST /predict` (one paid TypeSafe call that
    stores an advisory prediction), plus the read `GET /predictions`. A settings write may carry only
    the keys the console Settings page edits (model, watchers, alerts, signal filter, news, and the prediction
