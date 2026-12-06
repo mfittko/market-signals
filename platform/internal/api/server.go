@@ -25,6 +25,7 @@ import (
 	"github.com/mfittko/market-signals/platform/fixtures"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/spend"
@@ -40,6 +41,7 @@ type Config struct {
 	// OperatorToken guards the operator routes (job owner flags). Empty disables them.
 	OperatorToken  string
 	EngineURL      string
+	PricingURL     string // the live price provider; "" means marketdata.PricingEndpoint, tests point it at a fake
 	AllowedOrigins []string
 	// BackupDir is the root of the daily backups; health reports the newest one. Empty when unset.
 	BackupDir string
@@ -65,6 +67,8 @@ type Server struct {
 	bld  map[string]any
 	hub  *sigHub
 	tri  *newsTriage
+	// prices answers the price route; one source per server, so every viewer shares its cache.
+	prices *marketdata.PriceSource
 	// streamsDone closes once at shutdown and ends every open event stream; other requests keep their context.
 	streamsDone chan struct{}
 	stopOnce    sync.Once
@@ -73,6 +77,7 @@ type Server struct {
 func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
 	eng := tools.NewEngine(cfg.EngineURL)
 	s := &Server{cfg: cfg, st: st, eng: eng, gw: &tools.Gateway{Store: st, Engine: eng}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
+	s.prices = &marketdata.PriceSource{URL: cfg.PricingURL}
 	bi, _ := debug.ReadBuildInfo()
 	s.bld = buildFields(bi, executableTime())
 	s.routes()

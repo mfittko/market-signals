@@ -101,21 +101,20 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// price proxies the engine's near-live bid/ask for one instrument. The console
-// polls it while the Desk or the instrument page is visible.
+// price answers the near-live bid/ask for one instrument from the price provider, with no engine call. The
+// console polls it while the Desk or the instrument page is visible.
 func (s *Server) price(w http.ResponseWriter, r *http.Request) {
 	symbol, ok := s.lookupSymbol(r)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown instrument"})
 		return
 	}
-	var out json.RawMessage
-	if err := s.eng.GetCached(r.Context(), time.Second, "/api/price", url.Values{"instrument": {symbol}}, &out); err != nil {
+	p, err := s.prices.Price(r.Context(), symbol)
+	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	w.Header().Set("content-type", "application/json")
-	_, _ = w.Write(out)
+	writeJSON(w, http.StatusOK, p)
 }
 
 // news proxies the engine's cached headlines for one instrument.

@@ -33,6 +33,9 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
+// enginePriceCalls counts the requests any fake engine gets on /api/price.
+var enginePriceCalls atomic.Int32
+
 func fakeEngine(t *testing.T) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -75,10 +78,7 @@ func fakeEngine(t *testing.T) *httptest.Server {
 		io.WriteString(w, `{"ok":true,"items":[{"title":"Tanker hit","source":"gdelt","time":"2026-01-01T10:00:00Z","escalation":true}]}`)
 	})
 	mux.HandleFunc("/api/price", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("instrument") != "WTICO/USD" {
-			http.Error(w, "wrong scope", 400)
-			return
-		}
+		enginePriceCalls.Add(1) // the price route reads the provider, so nothing may reach this
 		io.WriteString(w, `{"ok":true,"instrument":"WTICO/USD","time":"2026-01-01T10:05:01Z","bid":93.1,"ask":93.13,"mid":93.115,"spread":0.03}`)
 	})
 	mux.HandleFunc("/api/indicators", func(w http.ResponseWriter, r *http.Request) {
@@ -656,26 +656,55 @@ func TestLiveAndNewsProxyTheEngineForOneInstrument(t *testing.T) {
 	}
 }
 
-func TestPriceProxiesTheEngineAndReportsEngineDown(t *testing.T) {
-	hs, st := setup(t)
-	ctx := context.Background()
-	if _, err := st.DB.ExecContext(ctx, `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
+func TestPriceAnswersFromTheProviderWithoutTheEngine(t *testing.T) {
+	st := queue.NewDB(testutil.DB(t))
+	if _, err := st.DB.ExecContext(context.Background(), `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
 	}
-	code, p := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/price", "", "", nil)
-	if code != 200 || p["mid"] != 93.115 || p["spread"] != 0.03 {
-		t.Fatalf("price: %d %v", code, p)
+	// price serves the api against a fake provider that answers status and body, and returns the route's answer.
+	price := func(slug string, status int, body string) (int, map[string]any) {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("instruments") != "WTICO/USD" {
+				http.Error(w, "wrong instrument", 400)
+				return
+			}
+			w.WriteHeader(status)
+			io.WriteString(w, body)
+		}))
+		t.Cleanup(up.Close)
+		srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: fakeEngine(t).URL, PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		hs := httptest.NewServer(srv.Handler())
+		t.Cleanup(hs.Close)
+		return call(t, "GET", hs.URL+"/api/v1/instruments/"+slug+"/price", "", "", nil)
 	}
-	if code, _ := call(t, "GET", hs.URL+"/api/v1/instruments/nope/price", "", "", nil); code != 404 {
-		t.Fatalf("unknown instrument must be 404, got %d", code)
+	before := enginePriceCalls.Load()
+	code, p := price("wtico-usd", 200, `{"prices":[{"time":"2026-01-01T10:05:01Z","bids":[{"price":"1.12"}],"asks":[{"price":"1.13"}]}]}`)
+	want := map[string]any{"ok": true, "instrument": "WTICO/USD", "time": "2026-01-01T10:05:01Z", "bid": 1.12, "ask": 1.13, "mid": 1.13, "prevMid": nil, "spread": 0.01}
+	if code != 200 || !reflect.DeepEqual(p, want) {
+		t.Fatalf("price: %d %v, want %v", code, p, want)
 	}
-	down := httptest.NewServer(http.NotFoundHandler())
-	down.Close() // nothing listens on this URL any more
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: down.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	hs2 := httptest.NewServer(srv.Handler())
-	t.Cleanup(hs2.Close)
-	if code, body := call(t, "GET", hs2.URL+"/api/v1/instruments/wtico-usd/price", "", "", nil); code != 502 || body["error"] == nil {
-		t.Fatalf("engine down must be 502 with an error: %d %v", code, body)
+	if n := enginePriceCalls.Load() - before; n != 0 {
+		t.Errorf("the price route must not call the engine, it made %d calls", n)
+	}
+	if code, p := price("wtico-usd", 200, `{"prices":[{"bids":[{"price":"2"}],"asks":[{"price":"2"}]}]}`); code != 200 || !reflect.DeepEqual(p,
+		map[string]any{"ok": true, "instrument": "WTICO/USD", "time": nil, "bid": 2.0, "ask": 2.0, "mid": 2.0, "prevMid": nil, "spread": 0.0}) {
+		t.Errorf("a quote without a time must answer time null: %d %v", code, p)
+	}
+	if code, _ := price("nope", 200, "{}"); code != 404 {
+		t.Errorf("unknown instrument must be 404, got %d", code)
+	}
+	for _, c := range []struct {
+		status    int
+		body, err string
+	}{
+		{500, "", "pricing HTTP 500"},
+		{200, `{"prices":[{"asks":[{"price":"1.13"}]}]}`, "pricing returned no bid/ask"},
+		{200, `{"prices":[{"bids":[{"price":""}],"asks":[{"price":"1.13"}]}]}`, "pricing returned no bid/ask"},
+		{200, `{"prices":[{"bids":[{"price":"1.12"}],"asks":[{"price":"Infinity"}]}]}`, "pricing returned no bid/ask"},
+	} {
+		if code, body := price("wtico-usd", c.status, c.body); code != 502 || !reflect.DeepEqual(body, map[string]any{"error": c.err}) {
+			t.Errorf("%d %s: want 502 with %q, got %d %v", c.status, c.body, c.err, code, body)
+		}
 	}
 }
 
