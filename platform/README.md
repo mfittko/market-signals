@@ -408,6 +408,20 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
 `internal/scheduler` runs the decision cycle per granularity with the Node keep-fresh cadence and keeps one
 row per granularity in the table that migration 002 adds, as its cursor and health record. No hook is registered and nothing starts it yet.
 
+- A cycle start clears only the finish time. The row keeps the outcome of the last finished cycle until the
+  next cycle finishes.
+- When the api runs the runner (`Config.Cycles`), `/api/v1/health` reads the rows of the watched granularities
+  and lists these conditions in `degraded`. Each condition names its granularities.
+  - `cycle_deadline`: the last finished cycle passed its deadline.
+  - `cycle_hook_error`: a hook of the last finished cycle failed. The detail names the hooks.
+  - `cycle_overdue`: no cycle started for more than 2n + 2 whole minutes, where n is the cadence of the last
+    cycle. After a cadence change the limit grows by the new cadence. A cycle that has not finished n + 1 whole
+    minutes after its start also counts.
+- A condition clears when the next cycle finishes `ok`. A watched granularity with no row raises nothing. A failed
+  read is logged and raises nothing. The watchdog pushes and clears these conditions like its other conditions.
+- The higher-timeframe ladder refresh of the Node watcher has no Go hook. Go computes higher timeframes from the
+  base bars.
+
 ## Strategy store
 
 `internal/strategy` holds the Go strategy rules. The engine stays the strategy writer until

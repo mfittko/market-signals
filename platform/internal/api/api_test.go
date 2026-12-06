@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 	"io"
@@ -30,6 +31,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
+	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -2298,6 +2300,42 @@ func TestHealthReportsAFailingCandleKeeper(t *testing.T) {
 	want := []any{map[string]any{"name": "feed_unreachable", "detail": "the candle keeper could not fetch or store WTICO_USD|M5"}}
 	if code != 200 || !reflect.DeepEqual(out["degraded"], want) {
 		t.Fatalf("health %d degraded %v, want %v", code, out["degraded"], want)
+	}
+}
+
+func TestHealthReportsAFailingCycleHookOnlyWhileCyclesRun(t *testing.T) {
+	ctx := context.Background()
+	st := queue.NewDB(testutil.DB(t))
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO_USD|M1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	fail := scheduler.Hook{Name: "fail", Run: func(context.Context, scheduler.Cycle) error { return errors.New("boom") }}
+	r := &scheduler.Runner{DB: st.DB, Hooks: []scheduler.Hook{fail}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := r.Tick(ctx, time.Now()); err != nil { // every minute is in phase for a 1 minute cadence
+		t.Fatal(err)
+	}
+	r.Wait()
+	cycleNames := func(cycles bool) []string {
+		t.Helper()
+		hs := httptest.NewServer(New(Config{Cycles: cycles}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+		defer hs.Close()
+		code, out := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
+		if code != 200 {
+			t.Fatalf("health: %d", code)
+		}
+		var names []string
+		for _, c := range out["degraded"].([]any) {
+			if c := c.(map[string]any); strings.HasPrefix(c["name"].(string), "cycle_") {
+				names = append(names, c["name"].(string)+": "+c["detail"].(string))
+			}
+		}
+		return names
+	}
+	if got, want := cycleNames(true), []string{"cycle_hook_error: M1: a cycle hook failed (fail)"}; !slices.Equal(got, want) {
+		t.Fatalf("cycles run: %v, want %v", got, want)
+	}
+	if got := cycleNames(false); len(got) != 0 {
+		t.Fatalf("no cycles run: %v, want no cycle condition", got)
 	}
 }
 
