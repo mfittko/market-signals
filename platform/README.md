@@ -403,6 +403,11 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   the flag is `go`, and the engine health call is not made. A watched pair with no stored bar keeps its imported
   time.
 
+## Cycle runner
+
+`internal/scheduler` runs the decision cycle per granularity with the Node keep-fresh cadence and keeps one
+row per granularity in the table that migration 002 adds, as its cursor and health record. No hook is registered and nothing starts it yet.
+
 ## Strategy store
 
 `internal/strategy` holds the Go strategy rules. The engine stays the strategy writer until

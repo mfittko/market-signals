@@ -1,0 +1,1 @@
+- Platform: Go has a decision-cycle runner with the Node keep-fresh cadence per granularity, a stored cursor that catches up missed buckets (the newest 12 at most), a deadline per cycle and hooks that fail alone; no hook is registered and nothing starts it yet, so nothing changes at runtime (#517)
