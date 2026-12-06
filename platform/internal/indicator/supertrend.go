@@ -141,16 +141,21 @@ func ADX(candles []Candle, period int) []float64 {
 var granularityRe = regexp.MustCompile(`^([MH])(\d+)$`)
 
 // granularityMs reads M<n> as minutes and H<n> as hours; anything else is 5 minutes.
+// It is 0 when the duration does not fit in an int64.
 func granularityMs(g string) int64 {
 	m := granularityRe.FindStringSubmatch(g)
 	if m == nil {
 		return 300000
 	}
-	n, _ := strconv.ParseInt(m[2], 10, 64)
+	unit := int64(60000)
 	if m[1] == "H" {
-		return n * 3600000
+		unit = 3600000
 	}
-	return n * 60000
+	n, err := strconv.ParseInt(m[2], 10, 64)
+	if err != nil || n > math.MaxInt64/unit {
+		return 0
+	}
+	return n * unit
 }
 
 // Resample buckets completed bars by the target duration from the Unix epoch.
@@ -158,6 +163,9 @@ func granularityMs(g string) int64 {
 // is forming when it ends after the end of the last completed source bar.
 func Resample(candles []Candle, from, to string) []Candle {
 	toMs, fromMs := granularityMs(to), granularityMs(from)
+	if toMs <= 0 || fromMs <= 0 {
+		return nil // deliberate divergence: Node throws on a zero duration
+	}
 	buckets := map[int64]*Candle{}
 	var keys []int64
 	var lastSrc int64
@@ -218,6 +226,9 @@ func HTF(candles []Candle, from, to string, period int, mult float64) *HTFResult
 // toFixed4 rounds like JavaScript Number(v.toFixed(4)): to 4 decimals on the exact binary value,
 // an exact tie away from zero. v must be finite.
 func toFixed4(v float64) float64 {
+	if v == 0 {
+		return 0 // JavaScript (-0).toFixed(4) is "0.0000"
+	}
 	r := new(big.Rat).SetFloat64(math.Abs(v))
 	r.Add(r.Mul(r, big.NewRat(10000, 1)), big.NewRat(1, 2))
 	n := new(big.Int).Quo(r.Num(), r.Denom())

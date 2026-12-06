@@ -35,7 +35,7 @@ func TestResampleSkipsFormingBarsAndFlagsTheTrailingBucketByTheLastCompletedBar(
 		bar("2026-01-05T00:05:00Z", 12, 2, false),
 		bar("2026-01-05T00:10:00Z", 11, 3, false),
 		bar("2026-01-05T00:15:00Z", 20, 4, false),
-		bar("not a time", 500, 50, false),
+		bar("not a time", 500, 50, false), // deliberate divergence: Node throws on an unparseable time, Go skips the bar
 		bar("2026-01-05T00:20:00Z", 21, 5, false),
 		bar("2026-01-05T00:25:00Z", 999, 100, true),
 	}, "M5", "M15")
@@ -63,10 +63,77 @@ func TestResampleUnknownGranularityMeansFiveMinutes(t *testing.T) {
 	if len(got) != 3 || got[1].Time != "2026-01-05T00:05:00.000Z" || got[2].Forming {
 		t.Fatalf("got %+v, want three complete 5-minute buckets", got)
 	}
-	for g, want := range map[string]int64{"M15": 900000, "H4": 14400000, "M": 300000, "D1": 300000, "M-5": 300000} {
+	for g, want := range map[string]int64{"M15": 900000, "H4": 14400000, "M": 300000, "D1": 300000, "M-5": 300000,
+		"M0": 0, "H9223372036854775807": 0, "M99999999999999999999": 0} {
 		if got := granularityMs(g); got != want {
 			t.Errorf("granularityMs(%q) = %d, want %d", g, got, want)
 		}
+	}
+}
+
+func TestResampleToAZeroDurationIsNil(t *testing.T) {
+	if got := Resample([]Candle{bar("2026-01-05T00:00:00Z", 10, 1, false)}, "M5", "M0"); got != nil {
+		t.Fatalf("got %+v, want nil", got)
+	}
+}
+
+func TestResampleUnsortedInputFlagsTheTrailingBucketByTheLastCompletedBarInInputOrder(t *testing.T) {
+	// the latest bar ends at 00:15 and would complete the bucket; the last bar in input order ends at 00:10
+	got := Resample([]Candle{
+		bar("2026-01-05T00:10:00Z", 12, 1, false),
+		bar("2026-01-05T00:00:00Z", 10, 2, false),
+		bar("2026-01-05T00:05:00Z", 11, 3, false),
+	}, "M5", "M15")
+	want := Candle{Time: "2026-01-05T00:00:00.000Z", Open: 12, High: 13, Low: 9, Close: 11, Volume: 6, Forming: true}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("got %+v, want [%+v]", got, want)
+	}
+}
+
+func TestSupertrendNeedsPeriodPlusTwoBars(t *testing.T) {
+	candles := make([]Candle, 5)
+	for i := range candles {
+		candles[i] = bar("2026-01-05T00:00:00Z", 10, 1, false)
+	}
+	if _, err := Supertrend(candles[:4], 3, 3); err == nil || err.Error() != "need at least 5 candles, got 4" {
+		t.Errorf("4 bars: got %v", err)
+	}
+	if bars, err := Supertrend(candles, 3, 3); err != nil || len(bars) != 5 {
+		t.Errorf("5 bars: got %v, %v", bars, err)
+	}
+}
+
+func TestSupertrendTiesAtABandKeepTheTrendAndTheBand(t *testing.T) {
+	// The range is always 2 and each bar's range holds the previous close, so the ATR is exactly 2;
+	// with multiplier 0.5 the basic bands are the bar's high and low.
+	hlc := [][3]float64{{12, 10, 11}, {12, 10, 11}, {12, 10, 11}, {12, 10, 10}, {11, 9, 10}, {10, 8, 8}, {10, 8, 10}, {11, 9, 9}}
+	candles := make([]Candle, len(hlc))
+	for i, p := range hlc {
+		candles[i] = Candle{Time: "2026-01-05T00:00:00Z", High: p[0], Low: p[1], Close: p[2]}
+	}
+	want := []struct {
+		trend string
+		value float64
+	}{
+		2: {"up", 10},
+		3: {"up", 10},
+		4: {"up", 10},   // prevClose 10 equals the lower band 10: the band stays 10, a reset gives 9
+		5: {"down", 10}, // close 8 is below the lower band 10
+		6: {"down", 10}, // close 10 equals the upper band 10: the trend stays down
+		7: {"down", 10}, // prevClose 10 equals the upper band 10: the band stays 10, a reset gives 11
+	}
+	bars, err := Supertrend(candles, 2, 0.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 2; i < len(want); i++ {
+		b := bars[i]
+		if !b.Valid || b.ATR != 2 || b.Trend != want[i].trend || b.Value != want[i].value {
+			t.Errorf("bar %d: got %+v, want %s %v with ATR 2", i, b, want[i].trend, want[i].value)
+		}
+	}
+	if bars[0].Valid || bars[1].Valid {
+		t.Errorf("warm-up bars are valid: %+v", bars[:2])
 	}
 }
 
@@ -89,6 +156,9 @@ func TestToFixed4RoundsExactTiesAwayFromZero(t *testing.T) {
 	}
 	if got := toFixed4(-0.03125); got != -0.0313 {
 		t.Errorf("-0.03125: got %v", got)
+	}
+	if got := toFixed4(math.Copysign(0, -1)); math.Signbit(got) {
+		t.Errorf("-0: got %v, want +0", got)
 	}
 	for k := 0; k <= 200000; k++ {
 		v := float64(k) / 100000

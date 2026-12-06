@@ -6,6 +6,7 @@ import "math"
 
 // Candle is one OHLCV bar. Time is ISO-8601 UTC, as the engine writes it.
 // Forming marks a bar that is not complete yet; the zero value is a completed bar.
+// The caller sets Forming from the engine's `complete === false || partial === true`; JSON decoding never sets it.
 type Candle struct {
 	Time    string  `json:"time"`
 	Open    float64 `json:"open"`
