@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -15,6 +16,9 @@ import (
 // holdBackFor is how long after a bar close Market waits for the keeper to store that bar before it falls back to
 // the engine. The keeper stores a closed bar a few seconds after the minute, one combo after the other.
 const holdBackFor = 60 * time.Second
+
+// ErrHeldBack marks a Market error that only waits for the keeper to store a closed bar.
+var ErrHeldBack = errors.New("held back")
 
 func (f EngineFeed) now() time.Time {
 	if f.Now != nil {
@@ -42,7 +46,7 @@ func (f EngineFeed) holdBack(ctx context.Context, instrument, granularity string
 		newest[g] = cs[0].Time
 		// the close of the bar after the newest stored one
 		if closed := cs[0].Time.Add(2 * d); recent(closed) {
-			return fmt.Errorf("%s %s bar that closed at %s is not stored yet", instrument, g, closed.Format(time.RFC3339))
+			return fmt.Errorf("%w: %s %s bar that closed at %s is not stored yet", ErrHeldBack, instrument, g, closed.Format(time.RFC3339))
 		}
 	}
 	// After a session gap the newest timeframe bar predates the gap, so the check above misses the first close after
@@ -52,7 +56,7 @@ func (f EngineFeed) holdBack(ctx context.Context, instrument, granularity string
 	tf, ok := newest[granularity]
 	if d, err := domain.GranularityDuration(granularity); err == nil && granularity != "M1" && ok1 && ok {
 		if closed := m1.Add(time.Minute); closed.After(tf.Add(d)) && closed.Sub(tf)%d == 0 && recent(closed) {
-			return fmt.Errorf("%s %s bar that closed at %s is not stored yet", instrument, granularity, closed.Format(time.RFC3339))
+			return fmt.Errorf("%w: %s %s bar that closed at %s is not stored yet", ErrHeldBack, instrument, granularity, closed.Format(time.RFC3339))
 		}
 	}
 	return nil

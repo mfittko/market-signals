@@ -639,7 +639,7 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 		src = "demo"
 		payload, err = demoSnapshot(agent)
 	default:
-		payload, err = operatorSnapshot(r.Context(), s.eng, agent)
+		payload, err = s.operatorSnapshot(r.Context(), agent)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "hint": "start the engine or trigger a demo run"})
