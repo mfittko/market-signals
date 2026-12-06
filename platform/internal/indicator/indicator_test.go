@@ -77,12 +77,13 @@ func TestVWAPResetsOnTheDateAndHoldsTheTypicalPriceWithoutVolume(t *testing.T) {
 		return Candle{Time: time, Open: c, High: h, Low: l, Close: c, Volume: v}
 	}
 	got := VWAP([]Candle{
-		bar("2026-01-05T23:50:00.000Z", 12, 9, 9, 0),   // typical 10, no volume yet
-		bar("2026-01-05T23:55:00.000Z", 21, 18, 21, 5), // typical 20
-		bar("2026-01-06T00:00:00.000Z", 33, 27, 30, 0), // new date, no volume: typical 30
-		bar("2026-01-06T00:05:00.000Z", 42, 39, 39, 5), // typical 40, only this day counts
+		bar("2026-01-05T23:50:00.000Z", 12, 9, 9, 0),    // typical 10, no volume yet
+		bar("2026-01-05T23:55:00.000Z", 21, 18, 21, 5),  // typical 20
+		bar("2026-01-05T23:58:00.000Z", 42, 39, 39, 15), // typical 40, same date: (20*5+40*15)/20
+		bar("2026-01-06T00:00:00.000Z", 33, 27, 30, 0),  // new date, no volume: typical 30
+		bar("2026-01-06T00:05:00.000Z", 42, 39, 39, 5),  // typical 40, only this day counts
 	})
-	for i, want := range []float64{10, 20, 30, 40} {
+	for i, want := range []float64{10, 20, 35, 30, 40} {
 		if !golden.Close(got[i], want) {
 			t.Errorf("vwap[%d] = %v, want %v", i, got[i], want)
 		}
@@ -104,8 +105,13 @@ func TestVolumeRatioNeedsAFullWindowAndAPositiveMean(t *testing.T) {
 }
 
 func TestBollingerWidthIsEmptyAtAZeroMid(t *testing.T) {
-	b := Bollinger(make([]float64, 20))
-	if b.Mid[19] != 0 || b.Upper[19] != 0 || b.Lower[19] != 0 || !math.IsNaN(b.Width[19]) {
+	// mean exactly 0 with sd 1, so an unguarded width would be +Inf
+	closes := make([]float64, 20)
+	for i := range closes {
+		closes[i] = float64(2*(i%2) - 1)
+	}
+	b := Bollinger(closes)
+	if b.Mid[19] != 0 || b.Upper[19] != 2 || b.Lower[19] != -2 || !math.IsNaN(b.Width[19]) {
 		t.Errorf("mid %v upper %v lower %v width %v", b.Mid[19], b.Upper[19], b.Lower[19], b.Width[19])
 	}
 	if !math.IsNaN(b.Mid[18]) {
