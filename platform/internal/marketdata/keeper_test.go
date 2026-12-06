@@ -458,6 +458,33 @@ func TestKeeperKeepsAnIdleComboFailingUntilAProbeSucceeds(t *testing.T) {
 	}
 }
 
+// A period without the go flag drops the marks, so the combo is fetched on the next minute and not failing.
+func TestKeeperDropsItsMarksWhenTheFlagIsNotGo(t *testing.T) {
+	st := newStore(map[string]any{"watchers": "WTICO_USD"})
+	st.bars["WTICO_USD|M5"] = []time.Time{bar(-1000)}
+	clock := now.Add(time.Minute + 5*time.Second)
+	down := true
+	k, p, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) {
+		if down {
+			return http.StatusServiceUnavailable, ""
+		}
+		return http.StatusOK, payload([]time.Time{bar(-1)}, bar(0))
+	})
+	k.backoff, k.idle = map[string]time.Time{}, map[string]bool{"WTICO_USD|M5": true}
+	k.Health = &FeedHealth{}
+	tick(t, k) // 12:01:05: the probe fails
+	clock, st.vals["jobOwner.candles"] = clock.Add(time.Minute), "node"
+	tick(t, k) // 12:02:05: the flag is not go
+	clock, st.vals["jobOwner.candles"], down = clock.Add(time.Minute), "go", false
+	tick(t, k) // 12:03:05: no probe minute
+	if n := len(p.queries()); n < 2 {
+		t.Errorf("%d requests, want the failed probe and a fetch at 12:03:05", n)
+	}
+	if got := k.Health.Load(); got == nil || len(got.Failing) != 0 {
+		t.Errorf("snapshot %+v, want nothing failing", got)
+	}
+}
+
 func TestKeeperReadsTheClockOncePerTick(t *testing.T) {
 	st := newStore(map[string]any{"watchers": "FIRST,SECOND"})
 	clock := now.Add(time.Minute + 5*time.Second)

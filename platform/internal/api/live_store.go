@@ -130,7 +130,7 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 		candles[i] = liveCandle{Time: c.Time.Format(marketdata.EngineTime), Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Volume: c.Volume, Complete: c.Complete}
 	}
 	// the window drops at most done[0], which lies in the Supertrend warm-up, so every point falls on a candle
-	st := indicator.SupertrendSeries(engineBars(done))
+	st := indicator.SupertrendSeries(indicatorBars(done))
 
 	// the quote covers the newest day of stored bars, which for M1 is more than the window holds
 	dur, _ := domain.GranularityDuration(gran) // Owned has accepted the granularity
@@ -150,7 +150,7 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 			recent = append(recent, c)
 		}
 	}
-	q := indicator.Quote(engineBars(recent))
+	q := indicator.Quote(indicatorBars(recent))
 	if c := marketdata.Change24h(ctx, s.st.DB, symbol, forming, time.Now()); c != nil {
 		q.Change24hPct = c
 	}
@@ -163,15 +163,6 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 		"source": "store", "symbol": symbol, "granularity": gran, "fetchedAt": time.Now().UTC().Format(time.RFC3339),
 		"candles": candles, "supertrend": st, "signals": sigs, "quote": q,
 	}, nil
-}
-
-// engineBars gives the indicator ports their input, with times in the engine form.
-func engineBars(cs []marketdata.Candle) []indicator.Candle {
-	out := make([]indicator.Candle, len(cs))
-	for i, c := range cs {
-		out[i] = indicator.Candle{Time: c.Time.Format(marketdata.EngineTime), Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Volume: c.Volume}
-	}
-	return out
 }
 
 // storeSignals is the timeframe's stored signals plus the engine overlay from one bar time on, newest first, in

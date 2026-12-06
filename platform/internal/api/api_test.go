@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 	"io"
 	"log/slog"
@@ -15,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +31,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
+	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -258,6 +262,258 @@ func TestOperatorSnapshotFromEngineExcludesTheFormingCandleAndLabelsFlipAge(t *t
 	}
 	if fl := p["flip"].(map[string]any); fl["barsAgo"].(float64) != 1 || fl["fresh"] != true {
 		t.Fatalf("flip age: %v", fl)
+	}
+}
+
+// storeBars stores n fresh M5 bars of WTICO/USD, the newest opened at newest, and returns them.
+func storeBars(t *testing.T, st *queue.Store, n int, newest time.Time) []marketdata.Candle {
+	t.Helper()
+	cs := make([]marketdata.Candle, n)
+	for i := range cs {
+		p := 70 + 2*math.Sin(float64(i)/7)
+		cs[i] = marketdata.Candle{Time: newest.Add(-time.Duration(n-1-i) * 5 * time.Minute), Open: p, High: p + 0.3, Low: p - 0.3, Close: p + 0.1, Volume: 10, Complete: true}
+	}
+	if _, err := marketdata.Upsert(context.Background(), st.DB, "WTICO/USD", "M5", cs); err != nil {
+		t.Fatal(err)
+	}
+	return cs
+}
+
+// sameValue reports whether got and want encode to the same JSON value.
+func sameValue(got, want any) bool {
+	g, _ := json.Marshal(got)
+	w, _ := json.Marshal(want)
+	return sameJSON(string(g), string(w))
+}
+
+func TestOperatorSnapshotReadsTheStoreWhenGoOwnsCandles(t *testing.T) {
+	ctx := context.Background()
+	st := queue.NewDB(testutil.DB(t))
+	// the newest bar opens in the current slot, so it stays under the 2-bar freshness limit for the whole test
+	newest := time.Now().UTC().Truncate(5 * time.Minute)
+	cs := storeBars(t, st, 300, newest)
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5",
+		"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "trend-rider"}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ('trend-rider',2,'p','test','2026-01-01T00:00:00.000000Z',true,false,false)`); err != nil {
+		t.Fatal(err)
+	}
+	// an older stored flip; the engine's newer row wins
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('WTICO/USD','M5',$1,'supertrend-flip','sell')`, cs[250].Time.Format("2006-01-02T15:04:05.000000Z")); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var paths []string
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/api/portfolio":
+			io.WriteString(w, `{"portfolio":{"equity":1000,"cash":900,"halted":false,"positions":[]}}`)
+		case "/api/signals":
+			fmt.Fprintf(w, `{"signals":[{"time":%q,"granularity":"M5","kind":"supertrend-flip","signal":"buy","price":70.5,"verdict":"allow","reason":"aligned"}]}`, cs[297].Time.Format(time.RFC3339))
+		default:
+			io.WriteString(w, `{}`)
+		}
+	}))
+	t.Cleanup(eng.Close)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"prices":[{"bids":[{"price":"71.10"}],"asks":[{"price":"71.14"}]}]}`)
+	}))
+	t.Cleanup(up.Close)
+	s := New(Config{EngineURL: eng.URL, PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p map[string]any
+	if err := json.Unmarshal(out, &p); err != nil {
+		t.Fatal(err)
+	}
+	bars := indicatorBars(cs)
+	last := bars[299]
+	if !sameValue(p["candles"], bars[270:]) || p["asOf"] != last.Time || p["close"] != last.Close {
+		t.Errorf("candles, asOf and close must be the newest 30 store bars: asOf %v close %v", p["asOf"], p["close"])
+	}
+	fl, _ := p["flip"].(map[string]any)
+	if fl["signal"] != "buy" || fl["verdict"] != "allow" || fl["reason"] != "aligned" || fl["price"] != 70.5 || fl["barsAgo"] != float64(2) || fl["fresh"] != true {
+		t.Errorf("flip must be the engine row with its age in store bars: %v", fl)
+	}
+	stp := indicator.SupertrendSeries(bars[180:])
+	if p["supertrend"] != stp[len(stp)-1].Value || p["trend"] != stp[len(stp)-1].Trend {
+		t.Errorf("supertrend %v %v, want %v", p["supertrend"], p["trend"], stp[len(stp)-1])
+	}
+	if !sameValue(p["axisGate"], indicator.AxisSnapshot(bars[180:], "WTICO/USD", "M5", "")) {
+		t.Errorf("axisGate must be the 120-bar AxisSnapshot with no flip: %v", p["axisGate"])
+	}
+	if q, _ := p["quote"].(map[string]any); q["last"] != 71.12 || q["provisional"] != true {
+		t.Errorf("quote must be the live mid, provisional: %v", q)
+	}
+	if !sameValue(p["indicators"], indicator.Summary(bars)) || p["indicatorsSource"] != "store" || p["indicatorsAsOf"] != last.Time {
+		t.Errorf("indicators must be the labelled store summary: %v %v", p["indicatorsSource"], p["indicatorsAsOf"])
+	}
+	if es, _ := p["engineStrategy"].(map[string]any); es["name"] != "trend-rider" {
+		t.Errorf("engineStrategy: %v", p["engineStrategy"])
+	}
+	if pf, _ := p["portfolio"].(map[string]any); pf["equity"] != float64(1000) {
+		t.Errorf("portfolio stays on the engine: %v", p["portfolio"])
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.Contains(paths, "/api/chart") || slices.Contains(paths, "/api/indicators") {
+		t.Errorf("the store path reads no engine chart or indicators: %v", paths)
+	}
+}
+
+func TestOperatorSnapshotFallsBackToTheEngine(t *testing.T) {
+	ctx := context.Background()
+	fresh := time.Now().UTC().Truncate(5 * time.Minute)
+	for _, tc := range []struct {
+		name   string
+		owner  string
+		bars   int
+		newest time.Time
+	}{
+		{"flag unset", "", 300, fresh},
+		{"stale store", "go", 300, fresh.Add(-time.Hour)},
+		{"fewer than 120 bars", "go", 119, fresh},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := queue.NewDB(testutil.DB(t))
+			storeBars(t, st, tc.bars, tc.newest)
+			if tc.owner != "" {
+				if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): tc.owner}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := New(Config{EngineURL: fakeEngine(t).URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var p map[string]any
+			_ = json.Unmarshal(out, &p)
+			if p["asOf"] != "2026-01-01T10:00:00Z" || p["close"] != 1.5 || p["indicatorsSource"] != nil {
+				t.Fatalf("the engine builds the snapshot: %v", p)
+			}
+			if es, _ := p["engineStrategy"].(map[string]any); es["name"] != "s1" {
+				t.Fatalf("engineStrategy comes from the engine chart: %v", p["engineStrategy"])
+			}
+		})
+	}
+}
+
+// storeSnapshot stores 300 fresh M5 bars with the candles flag at go, runs the operator snapshot against engine
+// and the pricing fake up, and returns the decoded snapshot and the stored bars.
+func storeSnapshot(t *testing.T, engine, up http.Handler, seed func(st *queue.Store, cs []marketdata.Candle)) (map[string]any, []marketdata.Candle) {
+	t.Helper()
+	ctx := context.Background()
+	st := queue.NewDB(testutil.DB(t))
+	cs := storeBars(t, st, 300, time.Now().UTC().Truncate(5*time.Minute))
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if seed != nil {
+		seed(st, cs)
+	}
+	eng, pr := httptest.NewServer(engine), httptest.NewServer(up)
+	t.Cleanup(eng.Close)
+	t.Cleanup(pr.Close)
+	s := New(Config{EngineURL: eng.URL, PricingURL: pr.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p map[string]any
+	if err := json.Unmarshal(out, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p, cs
+}
+
+func TestOperatorSnapshotStorePathWithoutALivePrice(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	inner := fakeEngine(t).Config.Handler
+	eng := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		inner.ServeHTTP(w, r)
+	})
+	down := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
+	p, cs := storeSnapshot(t, eng, down, nil)
+	if q, _ := p["quote"].(map[string]any); q["last"] != cs[299].Close || q["provisional"] != false {
+		t.Errorf("without a live price the quote is the newest close, not provisional: %v", q)
+	}
+	if _, has := p["engineStrategy"]; has {
+		t.Errorf("no bot gives no engineStrategy: %v", p["engineStrategy"])
+	}
+	// the fake engine's signal rows carry no kind, so none is a flip
+	if _, has := p["flip"]; has {
+		t.Errorf("no flip row gives no flip: %v", p["flip"])
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.Contains(paths, "/api/chart") {
+		t.Errorf("the store path reads no engine chart: %v", paths)
+	}
+}
+
+func TestOperatorSnapshotStoreFlip(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stored  int    // bar index of the stored flip row; 299 is the newest stored bar, 300 the bar after it
+		verdict any    // the stored verdict; nil stores NULL
+		engine  string // the engine's signal rows; %[1]s..%[4]s are the times of bars 297, 290, 299 and 300, RFC3339
+		want    map[string]any
+	}{
+		{"stored row is the newest", 297, nil, `[{"time":%[2]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
+			map[string]any{"signal": "sell", "verdict": nil, "reason": nil, "barsAgo": float64(2), "fresh": true}},
+		{"engine row wins on the same bar", 297, "block", `[{"time":%[1]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy","verdict":"allow","reason":"aligned"}]`,
+			map[string]any{"signal": "buy", "verdict": "allow", "reason": "aligned", "barsAgo": float64(2), "fresh": true}},
+		{"age counts the engine chart window", 100, nil, `[]`,
+			map[string]any{"signal": "sell", "verdict": nil, "barsAgo": float64(120), "fresh": false}},
+		{"engine row on the newest bar counts", 297, nil, `[{"time":%[3]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
+			map[string]any{"signal": "buy", "barsAgo": float64(0), "fresh": true}},
+		{"engine row after the newest bar is skipped", 297, nil, `[{"time":%[4]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
+			map[string]any{"signal": "sell", "barsAgo": float64(2), "fresh": true}},
+		{"stored row after the newest bar is skipped", 300, nil, `[{"time":%[2]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
+			map[string]any{"signal": "buy", "barsAgo": float64(9), "fresh": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var times [4]string
+			eng := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/portfolio":
+					io.WriteString(w, `{"portfolio":{"equity":1000,"cash":900,"halted":false,"positions":[]}}`)
+				case "/api/signals":
+					fmt.Fprintf(w, `{"signals":`+tc.engine+`}`, times[0], times[1], times[2], times[3])
+				default:
+					io.WriteString(w, `{}`)
+				}
+			})
+			down := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
+			p, _ := storeSnapshot(t, eng, down, func(st *queue.Store, cs []marketdata.Candle) {
+				bar := func(i int) time.Time { return cs[0].Time.Add(time.Duration(i) * 5 * time.Minute) }
+				times = [4]string{bar(297).Format(time.RFC3339), bar(290).Format(time.RFC3339), bar(299).Format(time.RFC3339), bar(300).Format(time.RFC3339)}
+				if _, err := st.DB.ExecContext(context.Background(), `INSERT INTO signals (instrument,granularity,time,kind,signal,verdict) VALUES ('WTICO/USD','M5',$1,'supertrend-flip','sell',$2)`, db.TS(bar(tc.stored)), tc.verdict); err != nil {
+					t.Fatal(err)
+				}
+			})
+			fl, _ := p["flip"].(map[string]any)
+			for k, v := range tc.want {
+				if fl[k] != v {
+					t.Errorf("flip %s = %v, want %v: %v", k, fl[k], v, fl)
+				}
+			}
+		})
 	}
 }
 
@@ -880,6 +1136,198 @@ func TestEngineEventsGainIndicatorLevels(t *testing.T) {
 	// numbers the engine already supplied are never overwritten
 	if got := send("ind-2", `{"indicators":{"atr14":7}}`); got != "7" {
 		t.Fatalf("existing indicators must stay, got %q", got)
+	}
+}
+
+// countingIndicators serves /api/indicators with a different atr14 on each call, or a 500 while fail is set.
+func countingIndicators(t *testing.T) (string, *atomic.Int32, *atomic.Bool) {
+	calls, fail := new(atomic.Int32), new(atomic.Bool)
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/indicators" {
+			http.NotFound(w, r)
+			return
+		}
+		n := calls.Add(1)
+		if fail.Load() {
+			http.Error(w, "down", 500)
+			return
+		}
+		io.WriteString(w, `{"indicators":{"atr14":`+strconv.Itoa(int(n))+`}}`)
+	}))
+	t.Cleanup(eng.Close)
+	return eng.URL, calls, fail
+}
+
+// m5Bars returns n M5 bars ending at last, oldest first, in the store's form and in the indicator form.
+func m5Bars(last time.Time, n int, shift float64) ([]marketdata.Candle, []indicator.Candle) {
+	var cs []marketdata.Candle
+	var bars []indicator.Candle
+	for i := n - 1; i >= 0; i-- {
+		at, p := last.Add(-time.Duration(i)*5*time.Minute), shift+70+float64(i%7)/10+float64(i)/100
+		cs = append(cs, marketdata.Candle{Time: at, Open: p, High: p + 0.3, Low: p - 0.2, Close: p + 0.1, Volume: float64(10 + i%5), Complete: true})
+		bars = append(bars, indicator.Candle{Time: at.Format(marketdata.EngineTime), Open: p, High: p + 0.3, Low: p - 0.2, Close: p + 0.1, Volume: float64(10 + i%5)})
+	}
+	return cs, bars
+}
+
+// labelled is the indicator part of an enriched snapshot.
+type labelled struct {
+	Indicators json.RawMessage `json:"indicators"`
+	Source     string          `json:"indicatorsSource"`
+	AsOf       string          `json:"indicatorsAsOf"`
+	ObservedAt string          `json:"indicatorsObservedAt"`
+}
+
+func readLabelled(t *testing.T, payload []byte) labelled {
+	t.Helper()
+	var l labelled
+	if err := json.Unmarshal(payload, &l); err != nil {
+		t.Fatalf("%v: %s", err, payload)
+	}
+	return l
+}
+
+func TestEngineEventIndicatorsArePointInTimeFromTheStore(t *testing.T) {
+	ctx := context.Background()
+	st := queue.NewDB(testutil.DB(t))
+	engURL, calls, _ := countingIndicators(t)
+	srv := New(Config{IngestToken: "i", EngineURL: engURL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(hs.Close)
+	if err := st.UpsertAgent(ctx, queue.Agent{ID: "a1", Name: "a1", Instrument: "WTICO/USD", Granularity: "M5", Runtime: "mock", AllowedTools: []string{"get_snapshot"}, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	// jobOwner.candles stays unset: a full window ending at asOf is correct whoever stored it
+	last := time.Date(2026, 3, 2, 14, 0, 0, 0, time.UTC)
+	cs, bars := m5Bars(last, 300, 0)
+	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M5", cs); err != nil {
+		t.Fatal(err)
+	}
+	asOf := last.Format(marketdata.EngineTime)
+	payload := `{"asOf":"` + asOf + `","close":1}`
+	deliver := func(key string) labelled {
+		body := `{"idempotencyKey":"` + key + `","instrument":"WTICO/USD","granularity":"M5","event":"flip","payload":` + payload + `}`
+		if code, out := call(t, "POST", hs.URL+"/api/v1/events", "i", body, nil); code != 202 {
+			t.Fatalf("ingest: %d %v", code, out)
+		}
+		var raw string
+		if err := st.DB.QueryRowContext(ctx, `SELECT payload FROM snapshots WHERE idem_key=$1`, key).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return readLabelled(t, []byte(raw))
+	}
+	a := deliver("pit-a")
+	// the next 10 bars close before the replay arrives
+	later, _ := m5Bars(last.Add(50*time.Minute), 10, 5)
+	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M5", later); err != nil {
+		t.Fatal(err)
+	}
+	b := deliver("pit-b")
+
+	want, err := json.Marshal(indicator.Summary(bars))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []labelled{a, b} {
+		if got.Source != "store" || got.AsOf != asOf || got.ObservedAt != "" {
+			t.Fatalf("the store path must be labelled with the event's bar: %+v", got)
+		}
+		if string(got.Indicators) != string(want) {
+			t.Fatalf("indicators must be the summary of the 300 bars up to asOf:\n got %s\nwant %s", got.Indicators, want)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("a full store window needs no engine call: %d calls", calls.Load())
+	}
+}
+
+func TestEngineEventIndicatorsFallBackToTheEngineWithALabel(t *testing.T) {
+	ctx := context.Background()
+	st := queue.NewDB(testutil.DB(t))
+	engURL, calls, fail := countingIndicators(t)
+	s := &Server{st: st, eng: tools.NewEngine(engURL)}
+	last := time.Date(2026, 3, 2, 14, 0, 0, 0, time.UTC)
+	cs, _ := m5Bars(last, 300, 0)
+	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M5", cs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := marketdata.Upsert(ctx, st.DB, "BCO/USD", "M5", cs[1:]); err != nil {
+		t.Fatal(err)
+	}
+	event := func(instrument, asOf string) labelled {
+		return readLabelled(t, s.withIndicators(ctx, instrument, "M5", json.RawMessage(`{"asOf":"`+asOf+`","close":1}`)))
+	}
+	for name, got := range map[string]labelled{
+		"299 bars up to asOf":        event("BCO/USD", last.Format(marketdata.EngineTime)),
+		"no bar at asOf yet":         event("WTICO/USD", last.Add(5*time.Minute).Format(marketdata.EngineTime)),
+		"asOf between two bar opens": event("WTICO/USD", last.Add(time.Minute).Format(marketdata.EngineTime)),
+		"an asOf the parser refuses": event("WTICO/USD", "x"),
+		"a null asOf":                readLabelled(t, s.withIndicators(ctx, "WTICO/USD", "M5", json.RawMessage(`{"asOf":null,"close":1}`))),
+	} {
+		observed, err := time.Parse(time.RFC3339, got.ObservedAt)
+		if got.Source != "engine-current" || err != nil || observed.Location() != time.UTC || got.AsOf != "" || !strings.HasPrefix(string(got.Indicators), `{"atr14":`) {
+			t.Errorf("%s: want the engine's indicators labelled engine-current with a read time: %+v", name, got)
+		}
+	}
+	if calls.Load() != 5 {
+		t.Fatalf("each fallback reads the engine once: %d calls", calls.Load())
+	}
+
+	fail.Store(true)
+	if got := event("BCO/USD", last.Format(marketdata.EngineTime)); got.Source != "missing" || got.Indicators != nil || got.ObservedAt != "" {
+		t.Fatalf("with neither source the snapshot says indicators are missing: %+v", got)
+	}
+}
+
+func TestWakeIndicatorsAreLabelledByTheirSource(t *testing.T) {
+	ctx := context.Background()
+	st := queue.NewDB(testutil.DB(t))
+	engURL, _, fail := countingIndicators(t)
+	s := &Server{st: st, eng: tools.NewEngine(engURL)}
+	enrich := s.WakeEnricher()
+	wake := func() labelled {
+		out, err := enrich(ctx, queue.Agent{Instrument: "WTICO/USD", Granularity: "M5"}, json.RawMessage(`{"event":"tripwire","close":1}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return readLabelled(t, out)
+	}
+	// the newest stored bar opened 5 to 6 minutes ago, well inside the 2-bar window
+	newest := time.Now().UTC().Truncate(time.Minute).Add(-5 * time.Minute)
+	cs, bars := m5Bars(newest, 20, 0)
+	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M5", cs); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := wake(); got.Source != "engine-current" || got.ObservedAt == "" || got.AsOf != "" || got.Indicators == nil {
+		t.Fatalf("without Go ownership a wake reads the engine, labelled engine-current: %+v", got)
+	}
+	fail.Store(true)
+	if got := wake(); got.Source != "missing" || got.Indicators != nil {
+		t.Fatalf("with neither source a wake says indicators are missing: %+v", got)
+	}
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(indicator.Summary(bars))
+	if got := wake(); got.Source != "store" || got.AsOf != newest.Format(marketdata.EngineTime) || got.ObservedAt != "" || string(got.Indicators) != string(want) {
+		t.Fatalf("an owned fresh store gives the wake its summary, labelled with the newest bar: %+v", got)
+	}
+}
+
+func TestExistingIndicatorsStayByteForByte(t *testing.T) {
+	engURL, calls, _ := countingIndicators(t)
+	s := &Server{st: queue.NewDB(testutil.DB(t)), eng: tools.NewEngine(engURL)}
+	for _, in := range []string{
+		`{"z":1,"indicators":{"atr14":7},"asOf":"2026-03-02T14:00:00.000000000Z"}`,
+		`{"z":1, "indicators": null}`,
+	} {
+		if out := s.withIndicators(context.Background(), "WTICO/USD", "M5", json.RawMessage(in)); string(out) != in {
+			t.Errorf("a payload with indicators must stay as sent:\n got %s\nwant %s", out, in)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("existing indicators need no engine call: %d calls", calls.Load())
 	}
 }
 
@@ -1828,7 +2276,7 @@ func TestHealthReportsSpendAndMonitorLag(t *testing.T) {
 			t.Fatalf("stats.leases.%s missing: %v", k, stats)
 		}
 	}
-	for _, k := range []string{"oldestQueuedSeconds", "cancelRequested"} {
+	for _, k := range []string{"oldestQueuedSeconds", "cancelRequested", "lateEvents24h"} {
 		if _, ok := stats[k]; !ok {
 			t.Fatalf("stats.%s missing: %v", k, stats)
 		}
@@ -1852,6 +2300,42 @@ func TestHealthReportsAFailingCandleKeeper(t *testing.T) {
 	want := []any{map[string]any{"name": "feed_unreachable", "detail": "the candle keeper could not fetch or store WTICO_USD|M5"}}
 	if code != 200 || !reflect.DeepEqual(out["degraded"], want) {
 		t.Fatalf("health %d degraded %v, want %v", code, out["degraded"], want)
+	}
+}
+
+func TestHealthReportsAFailingCycleHookOnlyWhileCyclesRun(t *testing.T) {
+	ctx := context.Background()
+	st := queue.NewDB(testutil.DB(t))
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO_USD|M1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	fail := scheduler.Hook{Name: "fail", Run: func(context.Context, scheduler.Cycle) error { return errors.New("boom") }}
+	r := &scheduler.Runner{DB: st.DB, Hooks: []scheduler.Hook{fail}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := r.Tick(ctx, time.Now()); err != nil { // every minute is in phase for a 1 minute cadence
+		t.Fatal(err)
+	}
+	r.Wait()
+	cycleNames := func(cycles bool) []string {
+		t.Helper()
+		hs := httptest.NewServer(New(Config{Cycles: cycles}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+		defer hs.Close()
+		code, out := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
+		if code != 200 {
+			t.Fatalf("health: %d", code)
+		}
+		var names []string
+		for _, c := range out["degraded"].([]any) {
+			if c := c.(map[string]any); strings.HasPrefix(c["name"].(string), "cycle_") {
+				names = append(names, c["name"].(string)+": "+c["detail"].(string))
+			}
+		}
+		return names
+	}
+	if got, want := cycleNames(true), []string{"cycle_hook_error: M1: a cycle hook failed (fail)"}; !slices.Equal(got, want) {
+		t.Fatalf("cycles run: %v, want %v", got, want)
+	}
+	if got := cycleNames(false); len(got) != 0 {
+		t.Fatalf("no cycles run: %v, want no cycle condition", got)
 	}
 }
 
@@ -2051,5 +2535,149 @@ func TestAgentLeaseOutsideFiveToSixHundredIsRefused(t *testing.T) {
 		if c, out := call(t, "POST", hs.URL+"/api/v1/agents", "", body, nil); c != 400 || !strings.Contains(out["error"].(string), "between 5 and 600") {
 			t.Fatalf("leaseSeconds %s: %d %v", lease, c, out)
 		}
+	}
+}
+
+// postEvent sends one WTICO/USD M5 flip with the given producer payload to the engine ingest route.
+func postEvent(t *testing.T, hs *httptest.Server, key, payload string) (int, map[string]any) {
+	t.Helper()
+	return call(t, "POST", hs.URL+"/api/v1/events", "i", `{"idempotencyKey":"`+key+`","instrument":"WTICO/USD","granularity":"M5","event":"flip","payload":`+payload+`}`, nil)
+}
+
+// storedPayload is the stored snapshot payload of key, as text.
+func storedPayload(t *testing.T, st *queue.Store, key string) string {
+	t.Helper()
+	var raw string
+	if err := st.DB.QueryRowContext(context.Background(), `SELECT payload FROM snapshots WHERE idem_key=$1`, key).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func decodedPayload(t *testing.T, st *queue.Store, key string) map[string]any {
+	t.Helper()
+	var p map[string]any
+	if err := json.Unmarshal([]byte(storedPayload(t, st, key)), &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// firstRunID is the run id of the only run in an ingest answer, or 0.
+func firstRunID(out map[string]any) float64 {
+	runs, _ := out["runs"].([]any)
+	if len(runs) != 1 {
+		return 0
+	}
+	id, _ := runs[0].(map[string]any)["runId"].(float64)
+	return id
+}
+
+func TestLateEngineEventIsStoredWithoutRuns(t *testing.T) {
+	hs, st := setup(t)
+	asOf := time.Now().UTC().Add(-16 * time.Minute).Format(marketdata.EngineTime)
+	payload := `{"asOf":"` + asOf + `","close":1}`
+	code, out := postEvent(t, hs, "late", payload)
+	if code != 202 || out["newSnapshot"] != true || out["runs"] != nil {
+		t.Fatalf("a late event answers 202 with no runs: %d %v", code, out)
+	}
+	if p := decodedPayload(t, st, "late"); p["late"] != true {
+		t.Fatalf("the stored snapshot must carry late: true: %v", p)
+	}
+	var dg string
+	if err := st.DB.QueryRowContext(context.Background(), `SELECT digest FROM snapshots WHERE idem_key='late'`).Scan(&dg); err != nil {
+		t.Fatal(err)
+	}
+	if want := queue.Digest(engineEventSnapshot("WTICO/USD", "M5", "flip", json.RawMessage(payload))); dg != want {
+		t.Fatalf("the stored digest must hash the producer payload without the late label: %s, want %s", dg, want)
+	}
+	var runs int
+	if err := st.DB.QueryRowContext(context.Background(), `SELECT count(*) FROM runs`).Scan(&runs); err != nil || runs != 0 {
+		t.Fatalf("runs table: %v %d, want empty", err, runs)
+	}
+}
+
+func TestOnTimeEngineEventRunsAsToday(t *testing.T) {
+	hs, st := setup(t)
+	asOf := time.Now().UTC().Add(-6 * time.Minute).Format(marketdata.EngineTime)
+	for key, payload := range map[string]string{
+		"on-time":       `{"asOf":"` + asOf + `","close":1}`,
+		"null-asof":     `{"asOf":null,"close":1}`,
+		"producer-late": `{"asOf":"` + asOf + `","close":1,"late":true}`,
+	} {
+		if code, out := postEvent(t, hs, key, payload); code != 202 || firstRunID(out) == 0 {
+			t.Fatalf("%s: the agent's run must be enqueued: %d %v", key, code, out)
+		}
+		if p := decodedPayload(t, st, key); p["late"] != nil {
+			t.Fatalf("%s: an on-time snapshot has no late key: %v", key, p)
+		}
+	}
+}
+
+func TestLateEventBoundaryIsThreeBars(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) string { return now.Add(-d).Format(marketdata.EngineTime) }
+	for _, c := range []struct {
+		name string
+		asOf any
+		gran string
+		late bool
+	}{
+		{"M1 exactly 3 bars", at(3 * time.Minute), "M1", false},
+		{"M1 3 bars plus 1 s", at(3*time.Minute + time.Second), "M1", true},
+		{"M5 exactly 3 bars", at(15 * time.Minute), "M5", false},
+		{"M5 3 bars plus 1 s", at(15*time.Minute + time.Second), "M5", true},
+		{"H1 exactly 3 bars", at(3 * time.Hour), "H1", false},
+		{"H1 3 bars plus 1 s", at(3*time.Hour + time.Second), "H1", true},
+		{"RFC 3339 form", now.Add(-time.Hour).Format(time.RFC3339), "M5", true},
+		{"null asOf", nil, "M5", false},
+		{"unparsable asOf", "yesterday", "M5", false},
+		{"non-string asOf", 1.7e9, "M5", false},
+		{"refused granularity", at(72 * time.Hour), "D", false},
+	} {
+		if got := lateEvent(c.asOf, c.gran, now); got != c.late {
+			t.Errorf("%s: lateEvent = %v, want %v", c.name, got, c.late)
+		}
+	}
+}
+
+func TestChangedEnginePayloadAnswers409(t *testing.T) {
+	hs, st := setup(t)
+	if code, out := postEvent(t, hs, "k1", `{"close":1}`); code != 202 {
+		t.Fatalf("first delivery: %d %v", code, out)
+	}
+	before := storedPayload(t, st, "k1")
+	code, out := postEvent(t, hs, "k1", `{"close":2}`)
+	if code != 409 || out["error"] != queue.ErrDigestConflict.Error() {
+		t.Fatalf("a changed producer payload under a known key: %d %v, want 409", code, out)
+	}
+	if after := storedPayload(t, st, "k1"); after != before {
+		t.Fatalf("the stored row must stay: %s", after)
+	}
+}
+
+func TestEngineReplayWithNewStoreBarsKeepsTheFirstRuns(t *testing.T) {
+	hs, st := setup(t)
+	last := time.Now().UTC().Truncate(5 * time.Minute).Add(-5 * time.Minute)
+	body := `{"asOf":"` + last.Format(marketdata.EngineTime) + `","close":1}`
+	code, first := postEvent(t, hs, "k1", body)
+	if code != 202 || firstRunID(first) == 0 {
+		t.Fatalf("first delivery: %d %v", code, first)
+	}
+	before := storedPayload(t, st, "k1")
+	if l := readLabelled(t, []byte(before)); l.Source != "engine-current" {
+		t.Fatalf("an empty store labels the first delivery engine-current: %+v", l)
+	}
+	// with 300 bars through asOf a replay enriches from the store, so only the producer digest can match
+	cs, _ := m5Bars(last, 300, 0)
+	if _, err := marketdata.Upsert(context.Background(), st.DB, "WTICO/USD", "M5", cs); err != nil {
+		t.Fatal(err)
+	}
+	code, again := postEvent(t, hs, "k1", body)
+	if code != 202 || again["newSnapshot"] != false || firstRunID(again) != firstRunID(first) {
+		t.Fatalf("the replay must answer 202 with the first runs: %d %v", code, again)
+	}
+	if after := storedPayload(t, st, "k1"); after != before {
+		t.Fatalf("the stored row must stay: %s", after)
 	}
 }

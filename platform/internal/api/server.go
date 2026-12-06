@@ -25,9 +25,11 @@ import (
 	"github.com/mfittko/market-signals/platform/fixtures"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/legacy"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
@@ -57,6 +59,8 @@ type Config struct {
 	MonitorLastPass *monitor.LastPass
 	// FeedHealth is the candle keeper's newest sweep, which health reports. Nil when no keeper runs.
 	FeedHealth *marketdata.FeedHealth
+	// Cycles is true when this process runs the cycle runner; only then does health report cycle conditions.
+	Cycles bool
 }
 
 type Server struct {
@@ -363,7 +367,14 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if feed != nil {
 		feedAge = time.Since(feed.At)
 	}
-	degraded := degradedConditions(s.cfg.EngineURL != "", reachable, stats.Workers, agents, spent, capUSD, feed, feedAge)
+	var cycles []scheduler.CycleState
+	if s.cfg.Cycles {
+		// a failed read reports no cycle condition instead of failing the whole health answer
+		if cycles, err = scheduler.Health(ctx, s.st.DB); err != nil {
+			s.log.Error("cycle health read failed", "err", err)
+		}
+	}
+	degraded := degradedConditions(s.cfg.EngineURL != "", reachable, stats.Workers, agents, spent, capUSD, feed, feedAge, cycles, time.Now())
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uptimeSeconds": int(time.Since(s.boot).Seconds()), "engine": engine, "stats": stats, "mode": "shadow", "backup": backupStatus(s.cfg.BackupDir, time.Now()), "build": s.bld, "degraded": degraded,
 		"monitor": map[string]any{"intervalSeconds": monitor.Interval.Seconds(), "lastPassAgeSeconds": s.cfg.MonitorLastPass.AgeSeconds(time.Now())},
 		"spend":   map[string]any{"todayUsd": spent, "capUsd": capUSD}})
@@ -379,8 +390,9 @@ type degradedCondition struct {
 // degradedConditions lists the active pipeline problems, at most one entry per name. It reads no clock and no database.
 // spentUSD and capUSD are the current UTC day's model spend and the daily cap. feed is the candle keeper's newest
 // snapshot, nil before the first one, and feedAge its age; they count only while the snapshot says Go owns candles.
+// cycles are the cycle runner's cursor rows, nil when this process runs no cycles, and now is the time to age them at.
 func degradedConditions(engineConfigured, engineReachable bool, workers []queue.WorkerInfo, agents []queue.Agent, spentUSD, capUSD float64,
-	feed *marketdata.FeedSnapshot, feedAge time.Duration) []degradedCondition {
+	feed *marketdata.FeedSnapshot, feedAge time.Duration, cycles []scheduler.CycleState, now time.Time) []degradedCondition {
 	out := []degradedCondition{}
 	if engineConfigured && !engineReachable {
 		out = append(out, degradedCondition{"engine_unreachable", "the control plane cannot reach the engine"})
@@ -421,6 +433,51 @@ func degradedConditions(engineConfigured, engineReachable bool, workers []queue.
 		}
 		if len(feed.Stale) > 0 {
 			out = append(out, degradedCondition{"feed_age", "stored candles are more than 3 bars behind for " + strings.Join(feed.Stale, ", ")})
+		}
+	}
+	var passed, failed, late, hooks []string
+	for _, c := range cycles {
+		switch c.Outcome {
+		case "deadline":
+			passed = append(passed, c.Granularity)
+		case "hook_error":
+			failed = append(failed, c.Granularity)
+			for _, h := range strings.Split(c.Detail, ",") {
+				if h != "" && !slices.Contains(hooks, h) {
+					hooks = append(hooks, h)
+				}
+			}
+		}
+		// Whole minutes as int64, so a cadence near the schema maximum cannot overflow. The longest normal gap
+		// between two starts is under 2 x minutes; 2 more cover tick jitter and write waits. After a cadence
+		// change the new cadence waits up to its own length for an in-phase minute. An unfinished cycle past
+		// minutes + 1 outlived its deadline by over a minute. A start in the future has age 0.
+		age := max(int64(now.Sub(c.StartedAt)/time.Minute), 0)
+		m, limit := int64(c.Minutes), 2*int64(c.Minutes)+2
+		if c.Cadence != c.Minutes {
+			limit += int64(c.Cadence)
+		}
+		if age > limit || (!c.Finished && age > m+1) {
+			late = append(late, c.Granularity)
+		}
+	}
+	slices.Sort(hooks)
+	hookFailed := "a cycle hook failed"
+	if len(hooks) > 0 {
+		hookFailed += " (" + strings.Join(hooks, ", ") + ")"
+	}
+	for _, k := range []struct {
+		name  string
+		grans []string
+		what  string
+	}{
+		{"cycle_deadline", passed, "the last cycle passed its deadline"},
+		{"cycle_hook_error", failed, hookFailed},
+		{"cycle_overdue", late, "no cycle started or finished on time"},
+	} {
+		if len(k.grans) > 0 {
+			slices.Sort(k.grans)
+			out = append(out, degradedCondition{k.name, strings.Join(k.grans, ", ") + ": " + k.what})
 		}
 	}
 	return out
@@ -643,7 +700,7 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 		src = "demo"
 		payload, err = demoSnapshot(agent)
 	default:
-		payload, err = operatorSnapshot(r.Context(), s.eng, agent)
+		payload, err = s.operatorSnapshot(r.Context(), agent)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "hint": "start the engine or trigger a demo run"})
@@ -808,10 +865,25 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b, 512<<10) {
 		return
 	}
-	payload := s.withIndicators(r.Context(), b.Instrument, b.Granularity, engineEventSnapshot(b.Instrument, b.Granularity, b.Event, b.Payload))
-	res, err := s.st.Ingest(r.Context(), queue.IngestInput{IdemKey: b.IdempotencyKey, Instrument: b.Instrument, Granularity: b.Granularity, Event: b.Event, Source: "engine", Payload: payload})
+	now := time.Now()
+	snap := engineEventSnapshot(b.Instrument, b.Granularity, b.Event, b.Payload)
+	// the digest covers the producer payload only, so a replay with other enrichment still matches
+	in := queue.IngestInput{IdemKey: b.IdempotencyKey, Instrument: b.Instrument, Granularity: b.Granularity, Event: b.Event, Source: "engine", Digest: queue.Digest(snap)}
+	var m map[string]any
+	if json.Unmarshal(snap, &m) == nil && lateEvent(m["asOf"], b.Granularity, now) {
+		m["late"], in.NoRuns = true, true
+		if out, err := domain.EncodeSnapshot(m); err == nil {
+			snap = out
+		}
+	}
+	in.Payload = s.withIndicators(r.Context(), b.Instrument, b.Granularity, snap)
+	res, err := s.st.Ingest(r.Context(), in)
 	if errors.Is(err, queue.ErrSnapshotTooLarge) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": err.Error(), "hint": snapshotTooLargeHint})
+		return
+	}
+	if errors.Is(err, queue.ErrDigestConflict) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": queue.ErrDigestConflict.Error()})
 		return
 	}
 	if err != nil {
@@ -819,6 +891,25 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, res)
+}
+
+// lateEvent reports whether an engine event arrived more than 2 bars after its bar closed: asOf is the open of the
+// newest complete bar, so its close is asOf + 1 bar and the limit is asOf + 3 bars. An asOf or granularity that does
+// not parse is not late.
+func lateEvent(asOf any, granularity string, now time.Time) bool {
+	str, ok := asOf.(string)
+	if !ok {
+		return false
+	}
+	at, err := legacy.ParseTime(str)
+	if err != nil {
+		return false
+	}
+	bar, err := domain.GranularityDuration(granularity)
+	if err != nil {
+		return false
+	}
+	return now.After(at.Add(3 * bar))
 }
 
 func (s *Server) legacy(w http.ResponseWriter, r *http.Request) {

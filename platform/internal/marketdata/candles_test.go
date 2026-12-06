@@ -229,3 +229,35 @@ func TestUpsertStoresNonFiniteVolumeAsNull(t *testing.T) {
 		t.Errorf("want the NaN volume stored as NULL, got %d NULL rows", nulls)
 	}
 }
+
+func TestThroughReturnsTheNewestBarsAtOrBeforeAsOf(t *testing.T) {
+	pool := testutil.DB(t)
+	ctx := context.Background()
+	at := func(m int) time.Time { return time.Date(2026, 9, 30, 10, m, 0, 0, time.UTC) }
+	var cs []Candle
+	for m := 0; m < 25; m += 5 {
+		cs = append(cs, Candle{Time: at(m), Close: float64(m), Complete: true})
+	}
+	upsert(t, pool, cs)
+	for _, c := range []struct {
+		asOf  time.Time
+		n     int
+		first time.Time
+		last  time.Time
+	}{
+		{at(15), 3, at(5), at(15)}, // the bar at asOf is included, later bars are not
+		{at(12), 3, at(0), at(10)}, // asOf between bars ends at the bar before it
+		{at(5), 3, at(0), at(5)},   // fewer than n bars up to asOf
+	} {
+		got, err := Through(ctx, pool, testInstrument, testGranularity, c.asOf, c.n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) == 0 || !got[0].Time.Equal(c.first) || !got[len(got)-1].Time.Equal(c.last) || !got[0].Complete {
+			t.Errorf("through %s: %+v, want %s to %s oldest first", c.asOf.Format(time.Kitchen), got, c.first, c.last)
+		}
+	}
+	if got, err := Through(ctx, pool, testInstrument, testGranularity, at(0).Add(-time.Second), 3); err != nil || len(got) != 0 {
+		t.Errorf("before the first bar: %+v %v, want none", got, err)
+	}
+}

@@ -21,7 +21,8 @@ import (
 
 const tsGlob = `'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'`
 
-// schemaColumns is every table of the Postgres migrations 001 to 015 in its final state.
+// schemaColumns is every table of the Postgres migrations 001 to 015 in its final state, then the tables of the
+// later SQLite migrations.
 var schemaColumns = map[string][]string{
 	"agents":             {"id", "name", "instrument", "granularity", "runtime", "model", "strategy_name", "allowed_tools", "budgets", "enabled", "created_at", "legacy_bot"},
 	"sessions":           {"id", "agent_id", "notes", "created_at"},
@@ -56,10 +57,11 @@ var schemaColumns = map[string][]string{
 	"ledger_requests":    {"idempotency_key", "op", "target_id", "position_id", "created_at"},
 	"model_spend":        {"id", "at", "call_site", "provider", "model", "priced_as", "prompt_tokens", "completion_tokens", "estimated", "cost_usd", "run_id"},
 	"alert_deliveries":   {"alert_id", "adapter", "event", "status", "attempts", "next_attempt_at", "last_error", "created_at", "updated_at"},
+	"cycle_cursor":       {"granularity", "minutes", "bucket", "started_at", "finished_at", "outcome", "detail"},
 }
 
-// postgresTimeColumns is the count of timestamptz columns in the Postgres migrations 001 to 015.
-const postgresTimeColumns = 51
+// wantTimeColumns is the 51 timestamptz columns of the Postgres migrations 001 to 015 plus the 2 of SQLite migration 002.
+const wantTimeColumns = 53
 
 func TestSQLiteConnectionsCarryThePragmas(t *testing.T) {
 	ctx := context.Background()
@@ -157,8 +159,8 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 			t.Errorf("%s columns:\n got %v\nwant %v", table, cols, wantCols)
 		}
 	}
-	if timeColumns != postgresTimeColumns {
-		t.Errorf("TIMESTAMP columns: got %d, want %d", timeColumns, postgresTimeColumns)
+	if timeColumns != wantTimeColumns {
+		t.Errorf("TIMESTAMP columns: got %d, want %d", timeColumns, wantTimeColumns)
 	}
 
 	for _, idx := range []string{"runs_claim_idx", "attempts_lease_idx", "shadow_positions_one_open"} {
@@ -199,8 +201,8 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 {
-		t.Fatalf("user_version = %d, want 1", version)
+	if version != 2 {
+		t.Fatalf("user_version = %d, want 2", version)
 	}
 }
 

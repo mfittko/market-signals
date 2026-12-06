@@ -147,6 +147,8 @@ type Stats struct {
 	Leases       Leases  `json:"leases"`
 	// CancelRequested counts unfinished runs whose cancel the worker has not acknowledged yet.
 	CancelRequested int `json:"cancelRequested"`
+	// LateEvents24h counts engine events stored in the last 24 h with the late label; they enqueued no run.
+	LateEvents24h int `json:"lateEvents24h"`
 }
 
 // Leases counts running attempts by lease state.
@@ -209,6 +211,10 @@ func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 	}
 	rows.Close()
 	if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE validation->'valid' = 'false'`).Scan(&st.Invalid); err != nil {
+		return nil, err
+	}
+	if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM snapshots WHERE source='engine' AND taken_at > $1 AND payload->'late' = 'true'`,
+		db.TS(now.Add(-24*time.Hour))).Scan(&st.LateEvents24h); err != nil {
 		return nil, err
 	}
 	st.QueueDeep = st.ByStatus["queued"]

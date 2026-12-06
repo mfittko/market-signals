@@ -186,6 +186,24 @@ func TestFeedErrorLeavesThePositionUntouchedAndCatchesUpLater(t *testing.T) {
 	}
 }
 
+// A hold-back is the normal wait for the keeper, so it logs at Debug; other feed errors stay at Warn.
+func TestHeldBackFeedLogsAtDebug(t *testing.T) {
+	r := newRig(t, &domain.Plan{})
+	var buf strings.Builder
+	r.svc.Log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	r.feed.err = fmt.Errorf("WTICO/USD M5 bar not stored yet: %w", ErrHeldBack)
+	r.tick()
+	if got := buf.String(); !strings.Contains(got, "level=DEBUG") || !strings.Contains(got, "monitor feed") {
+		t.Fatalf("a hold-back logs the monitor feed line at Debug: %s", got)
+	}
+	buf.Reset()
+	r.feed.err = errors.New("engine down")
+	r.tick()
+	if got := buf.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "monitor feed") {
+		t.Fatalf("another feed error stays at Warn: %s", got)
+	}
+}
+
 func TestTripwireWakesTheAgentOnceAndInFlightWakesBlockTheNext(t *testing.T) {
 	r := newRig(t, &domain.Plan{Tripwires: []domain.Tripwire{{Kind: "adverse_atr", ATR: 1.5}}})
 	r.feed.m.ATR = 1

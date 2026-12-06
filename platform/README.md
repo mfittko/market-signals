@@ -148,11 +148,24 @@ Each bot deliberation sends one immutable snapshot before the decision and the e
 The console then shows whether the agent agreed. Delivery failures are swallowed, so an absent control plane never
 changes or delays a bot decision.
 
+An engine event is late when Go receives it more than 2 bars after its bar closed: `asOf` names the newest complete
+bar by its open time, so the event is late once the receive time is past `asOf` + 3 bar durations. The rule is the
+same for flips, impulses and reviews. A null or unparsable `asOf`, or a granularity that is not `M<n>` or `H<n>`, is
+never late. A late event is stored with `late: true`, its receipt time is the snapshot's `taken_at`, and it enqueues
+no agent run: the answer is 202 with `runs` null. Health counts late engine events of the last 24 hours in
+`stats.lateEvents24h`.
+
+The snapshot digest of an engine event hashes the producer payload before enrichment and the late label. A known
+event key sent again with the same producer payload returns the first delivery's runs; a different producer payload
+answers 409. Position monitor wakes re-ingest their key with a fresh price, so their replays skip the digest check.
+
 ## Guarantees and where they are tested
 
 | Guarantee | Test |
 |---|---|
 | Same event key enqueues nothing new; snapshot and runs commit together | `queue_test.go` ingest idempotency |
+| A late engine event is stored with `late: true` and enqueues no run; the limit is 3 bars after `asOf` | `api_test.go` `TestLateEngineEventIsStoredWithoutRuns`, `TestLateEventBoundaryIsThreeBars` |
+| A known engine key with another producer payload answers 409; a wake replay keeps its first runs | `api_test.go` `TestChangedEnginePayloadAnswers409`, `ingest_test.go` `TestIngestMonitorReplayWithAnotherPayloadKeepsTheFirstRuns` |
 | Snapshots cannot be updated or deleted | `queue_test.go` immutability |
 | Concurrent workers never claim the same run | `queue_test.go` concurrent claims |
 | A worker that lost its lease cannot complete, heartbeat or overwrite | `queue_test.go`, `runtime_test.go` reassigned worker |
@@ -339,7 +352,8 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   the stored newest bar, or a bar opened within two bar lengths of now, clears the mark, and that probe then
   repairs up to 3 gaps from the newest bar stored before the probe on.
 - The backoff, idle and probe error marks live in memory, so a restart clears them. A restart then re-reads the
-  newest stored bar per combo.
+  newest stored bar per combo. A tick with the flag not `go` also clears the marks, so a stale or idle combo is
+  fetched on the first tick after the flag returns to `go`.
 - While the flag is `go`, `/api/v1/health` lists `feed_unreachable` in `degraded` when a combo's fetch or store
   failed or the combo is in backoff in the last sweep, when an idle combo's last probe failed (until a probe
   succeeds), or when the last sweep that finished while the flag was `go`
@@ -364,7 +378,9 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   `go` and the M1 or the timeframe store lacks only the bar that closed less than 60 s ago, the monitor skips the
   tick, and a later tick reads both stores with that bar. After a session gap the newest stored M1 bar marks the
   first timeframe close, so the tick also skips while the timeframe store lacks that bar. An M1 position has no
-  such mark for its first bar after a gap and reads the engine path for it. Shadow fills are priced from bar OHLC, so the delay
+  such mark for its first bar after a gap and reads the engine path for it. A timeframe store that lags by more than
+  that one bar also skips for up to 60 s after each timeframe close, then the tick reads the engine path. A skipped
+  tick logs `monitor feed` at Debug; other feed errors log at Warn. Shadow fills are priced from bar OHLC, so the delay
   changes no fill.
 - Otherwise the monitor reads the engine as before: its M1 bars come from the store while the flag is `go` and
   the newest stored M1 bar opened within the last 3 minutes (at 5 s past each minute the keeper fetches the tail
@@ -375,10 +391,30 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   timeframe, whose Supertrend line and ATR the tick applies) the monitor reads M1 from the engine as before,
   silently, and returns to the store on the first tick the store is fresh again. On this path flips, impulses, the
   Supertrend line, ATR and halted stay on the engine.
-- The indicator levels added to engine event snapshots and position monitor wakes, and the `get_recent_candles`
-  agent tool, also read the store while the flag is `go` and the newest stored bar of the granularity opened less
-  than 2 bars ago. The indicator levels are then `indicator.Summary` over the newest 300 stored bars, and
-  `get_recent_candles` answers from the store with `provisionalDropped` 0. Otherwise both read the engine as before.
+- The indicator levels added to position monitor wakes, and the `get_recent_candles` agent tool, also read the
+  store while the flag is `go` and the newest stored bar of the granularity opened less than 2 bars ago. The
+  indicator levels are then `indicator.Summary` over the newest 300 stored bars, and `get_recent_candles` answers
+  from the store with `provisionalDropped` 0. Otherwise both read the engine as before.
+- The indicator levels added to an engine event snapshot are `indicator.Summary` over the 300 stored bars up to the
+  event's `asOf` bar, whatever the flag, when the store holds 300 bars up to `asOf` and its newest one opened at
+  `asOf`. Otherwise they are the engine's current levels.
+- Every enriched snapshot labels its indicators with `indicatorsSource`: `store` with `indicatorsAsOf` (the newest
+  bar used), `engine-current` with `indicatorsObservedAt` (the read time, which may be later than the event), or
+  `missing` when neither source answers. A snapshot that already has indicators stays unchanged and unlabelled.
+- An operator run snapshot reads the store while the flag is `go`, the newest stored bar of the agent's timeframe
+  opened less than 2 bars ago and the store holds at least 120 bars of it, the engine chart window. The candles are
+  the newest 30 bars; `asOf` and `close` come from the newest. The Supertrend line and the axis gate are over the
+  newest 120 bars, so the axis gate has no regime or H1 vote, as on the engine. The indicators are
+  `indicator.Summary` over up to 300 newest bars, labelled `store` with `indicatorsAsOf`. The flip is the newest
+  Supertrend flip row of the timeframe, stored or from the engine's read-only signal rows, with its verdict and its
+  age in bars over the newest 120 bars; outcome fields are not carried. The engine rows are its 40 newest signal
+  rows of the timeframe, so a flip older than those comes from the stored rows. The quote is the live mid with
+  `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
+  `engineStrategy.name` is the active version of the bot's strategy from the settings and strategy stores, which can
+  lag a console edit until the next api start. `engineStrategy` is absent when no bot strategy resolves; the engine
+  path writes a null name in that case. The snapshot then makes
+  no engine chart or indicators call. The portfolio (required) and the decision context (optional) still come from
+  the engine, because Node owns the bot. Otherwise the engine builds the snapshot as before.
 - The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar while
   the flag is `go`, and the engine health call is not made. A watched pair with no stored bar keeps its imported
   time.
@@ -387,6 +423,26 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   adds the closed bars the keeper has not stored yet and the forming bar from one provider read of the newest 3
   bars, kept in memory for 8 s per instrument and timeframe and never stored. The run chart answers the newest 60
   stored complete bars and reads no provider. Otherwise both read the engine as before.
+
+## Cycle runner
+
+`internal/scheduler` runs the decision cycle per granularity with the Node keep-fresh cadence and keeps one
+row per granularity in the table that migration 002 adds, as its cursor and health record. No hook is registered and nothing starts it yet.
+
+- A cycle start clears only the finish time. The row keeps the outcome of the last finished cycle until the
+  next cycle finishes.
+- When the api runs the runner (`Config.Cycles`), `/api/v1/health` reads the rows of the watched granularities
+  and lists these conditions in `degraded`. Each condition names its granularities.
+  - `cycle_deadline`: the last finished cycle passed its deadline.
+  - `cycle_hook_error`: a hook of the last finished cycle failed. The detail names the hooks.
+  - `cycle_overdue`: no cycle started for more than 2n + 2 whole minutes, where n is the cadence of the last
+    cycle. After a cadence change the limit grows by the new cadence. A cycle that has not finished more than n + 1
+    whole minutes after its start also counts.
+- `cycle_deadline` and `cycle_hook_error` last until the next cycle finishes with another outcome. `cycle_overdue`
+  clears when a cycle starts and finishes on time. A watched granularity with no row raises nothing. A failed
+  read is logged and raises nothing. The watchdog pushes and clears these conditions like its other conditions.
+- The higher-timeframe ladder refresh of the Node watcher has no Go hook. Go computes higher timeframes from the
+  base bars.
 
 ## Strategy store
 

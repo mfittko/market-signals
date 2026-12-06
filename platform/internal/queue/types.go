@@ -18,6 +18,8 @@ const MaxSnapshotBytes = 96000
 var (
 	// ErrSnapshotTooLarge refuses a snapshot over MaxSnapshotBytes.
 	ErrSnapshotTooLarge = errors.New("snapshot payload is over the size limit")
+	// ErrDigestConflict refuses an engine event whose key is stored with another producer payload.
+	ErrDigestConflict = errors.New("idempotency key already used with a different payload")
 	// ErrStale rejects a worker whose attempt was reassigned, expired or finished.
 	ErrStale = errors.New("stale attempt: fence mismatch, lease expired or attempt no longer running")
 	// ErrCancelled tells a worker the operator cancelled the run.

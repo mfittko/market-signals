@@ -180,11 +180,11 @@ func TestLiveAnswersFromTheStoreWithTheMergedAndFormingBars(t *testing.T) {
 	if !reflect.DeepEqual(a.Candles, want) {
 		t.Fatalf("candles: the stored bars, the merged bar and the forming bar last\n got %+v\nwant %+v", a.Candles, want)
 	}
-	if got, w := string(a.Supertrend), mustJSON(t, indicator.SupertrendSeries(engineBars(done))); got != w || len(a.Supertrend) < 10 {
+	if got, w := string(a.Supertrend), mustJSON(t, indicator.SupertrendSeries(indicatorBars(done))); got != w || len(a.Supertrend) < 10 {
 		t.Fatalf("supertrend over the complete bars:\n got %s\nwant %s", got, w)
 	}
 	// the quote runs over the newest day of stored bars (288 at M5), the merged bar and the forming bar
-	q := indicator.Quote(engineBars(append(append(append([]marketdata.Candle{}, stored[len(stored)-288:]...), missing), forming)))
+	q := indicator.Quote(indicatorBars(append(append(append([]marketdata.Candle{}, stored[len(stored)-288:]...), missing), forming)))
 	c := marketdata.Change24h(context.Background(), e.st.DB, "WTICO/USD", &forming, time.Now())
 	if c == nil || *c == *q.Change24hPct {
 		t.Fatalf("the store's day-ago base must differ from the quote's first bar here: %v %v", c, *q.Change24hPct)
@@ -267,7 +267,7 @@ func TestLiveStoreClipsTheSupertrendInputToTheWindow(t *testing.T) {
 		t.Fatalf("479 complete candles and the forming one: %s, %d candles, first %s, last %+v", a.Source, n, a.Candles[0].Time, a.Candles[n-1])
 	}
 	done := append(append([]marketdata.Candle{}, stored[1:]...), missing)
-	if got, w := string(a.Supertrend), mustJSON(t, indicator.SupertrendSeries(engineBars(done))); got != w {
+	if got, w := string(a.Supertrend), mustJSON(t, indicator.SupertrendSeries(indicatorBars(done))); got != w {
 		t.Fatalf("supertrend over the newest 480 complete bars:\n got %s\nwant %s", got, w)
 	}
 }
@@ -310,7 +310,7 @@ func TestLiveStoreSkipsAFormingBarThatIsNotNewerThanTheStore(t *testing.T) {
 		}
 	}
 	// the forming bar is not the quote's newest bar or the change24hPct numerator either
-	q := indicator.Quote(engineBars(stored[len(stored)-288:]))
+	q := indicator.Quote(indicatorBars(stored[len(stored)-288:]))
 	if c := marketdata.Change24h(context.Background(), e.st.DB, "WTICO/USD", nil, time.Now()); c != nil {
 		q.Change24hPct = c
 	}
@@ -402,8 +402,8 @@ func TestLiveStoreM1QuoteReadsADayOfBars(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := e.live(t, "M1")
-	want := indicator.Quote(engineBars(append(append([]marketdata.Candle{}, stored[len(stored)-1440:]...), forming)))
-	window := indicator.Quote(engineBars(append(append([]marketdata.Candle{}, stored[len(stored)-liveWindow:]...), forming)))
+	want := indicator.Quote(indicatorBars(append(append([]marketdata.Candle{}, stored[len(stored)-1440:]...), forming)))
+	window := indicator.Quote(indicatorBars(append(append([]marketdata.Candle{}, stored[len(stored)-liveWindow:]...), forming)))
 	if a.Source != "store" || *want.Change24hPct == *window.Change24hPct {
 		t.Fatalf("source %s; the day and window quotes must differ: %v %v", a.Source, *want.Change24hPct, *window.Change24hPct)
 	}

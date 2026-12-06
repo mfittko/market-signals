@@ -40,7 +40,7 @@ type Store interface {
 
 // Keeper keeps the stored candles of every watched, bot, stored and open-position combo fresh with the Node
 // keep-fresh rules, while jobOwner.candles is go. It runs in the api process, which holds the stack lock, so one keeper fetches
-// per database. Its backoff, idle and probe error marks live in memory, so a restart clears them. Log must be non-nil, and Tick
+// per database. Its backoff, idle and probe error marks live in memory, so a restart clears them; a tick without the go flag clears them too. Log must be non-nil, and Tick
 // is not safe for concurrent use; Run calls it from one goroutine.
 type Keeper struct {
 	Store   Store
@@ -93,6 +93,8 @@ func (k *Keeper) Tick(ctx context.Context) error {
 		return err
 	}
 	if vals[settings.JobOwnerKey("candles")] != "go" {
+		// marks from an earlier go period would delay the first fetch and hide the combo once go returns
+		k.backoff, k.idle, k.probeError = nil, nil, nil
 		k.Health.Store(FeedSnapshot{At: k.now()})
 		return nil
 	}

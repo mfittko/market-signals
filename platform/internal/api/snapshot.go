@@ -9,10 +9,14 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/fixtures"
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/legacy"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/strategy"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
@@ -26,10 +30,125 @@ func demoSnapshot(a queue.Agent) (json.RawMessage, error) {
 	return json.Marshal(m)
 }
 
-// operatorSnapshot freezes the engine's current view for one agent. Only
-// COMPLETE candles enter the snapshot; the forming candle is excluded and the
-// quote is labelled so it can never pass as a completed-bar price.
-func operatorSnapshot(ctx context.Context, eng *tools.Engine, a queue.Agent) (json.RawMessage, error) {
+// operatorSnapshot freezes the current view for one agent. Only COMPLETE candles enter the snapshot; the forming
+// candle is excluded and the quote is labelled so it can never pass as a completed-bar price. When Go owns a fresh
+// store with at least 120 bars (the engine chart window), the chart fields and the indicators come from the store;
+// otherwise from the engine. The portfolio (required) and the decision context (optional) come from the engine on
+// both paths, because Node owns the bot.
+func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawMessage, error) {
+	var f domain.SnapshotFields
+	cs := marketdata.Owned(ctx, s.st.DB, a.Instrument, a.Granularity, 300, 2)
+	store := len(cs) >= 120
+	if store {
+		f = s.storeChart(ctx, a, cs)
+	} else {
+		var err error
+		if f, err = engineChart(ctx, s.eng, a); err != nil {
+			return nil, err
+		}
+	}
+	f.Instrument, f.Granularity, f.Event = a.Instrument, a.Granularity, "operator"
+	var pf struct {
+		Portfolio map[string]any `json:"portfolio"`
+	}
+	if err := s.eng.Get(ctx, "/api/portfolio", nil, &pf); err != nil {
+		return nil, err
+	}
+	f.Portfolio = map[string]any{
+		"equity": pf.Portfolio["equity"], "cash": pf.Portfolio["cash"], "halted": pf.Portfolio["halted"], "positions": pf.Portfolio["positions"],
+	}
+	// advisory context the old bot also saw; a failure only omits it
+	var dc struct {
+		TraderMemories any `json:"traderMemories"`
+		Sentinel       any `json:"sentinel"`
+	}
+	if err := s.eng.Get(ctx, "/api/decision-context", url.Values{"instrument": {a.Instrument}}, &dc); err == nil {
+		f.TraderMemories, f.Sentinel = dc.TraderMemories, dc.Sentinel
+	}
+	snap := domain.Snapshot(f)
+	if store && f.Indicators != nil {
+		snap["indicatorsSource"], snap["indicatorsAsOf"] = "store", f.AsOf
+	}
+	snap["capturedAt"] = time.Now().UTC().Format(time.RFC3339)
+	return domain.EncodeSnapshot(snap)
+}
+
+// storeChart builds the chart fields from cs, the newest stored bars, at least 120: the newest 30 bars, the
+// Supertrend and the axis gate over the newest 120 (the engine chart window, so the axis gate has no regime or H1
+// vote), the indicator summary over all of cs, the live mid as a provisional quote, the newest flip row, and the
+// name of the active version of the bot's strategy. EngineStrategy stays unset when no bot strategy resolves. A
+// failed price read quotes the newest close with provisional false.
+func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.Candle) domain.SnapshotFields {
+	bars := indicatorBars(cs)
+	last, win := bars[len(bars)-1], bars[len(bars)-120:]
+	f := domain.SnapshotFields{
+		AsOf: last.Time, Close: last.Close, Candles: bars[len(bars)-30:],
+		Quote:    map[string]any{"last": last.Close, "provisional": false},
+		AxisGate: indicator.AxisSnapshot(win, a.Instrument, a.Granularity, ""),
+	}
+	if p, err := s.prices.Price(ctx, a.Instrument); err == nil {
+		f.Quote = map[string]any{"last": p.Mid, "provisional": true}
+	}
+	if st := indicator.SupertrendSeries(win); len(st) > 0 {
+		f.Supertrend, f.Trend = st[len(st)-1].Value, st[len(st)-1].Trend
+	}
+	if sum := indicator.Summary(bars); sum != nil {
+		f.Indicators = sum
+	}
+	if fl := s.newestFlip(ctx, a, cs[len(cs)-1].Time); fl != nil {
+		// a flip's age is measured in bars of the engine chart window since it printed; both times are in the engine form
+		barsAgo := 0
+		for _, b := range win {
+			if b.Time > fl["time"].(string) {
+				barsAgo++
+			}
+		}
+		fl["barsAgo"], fl["fresh"] = barsAgo, barsAgo <= 3
+		f.Flip = fl
+	}
+	if snap, err := settings.Load(ctx, s.st.DB); err == nil {
+		lk := strategy.Store{Q: s.st.DB}
+		if b, err := strategy.ResolveBotFor(ctx, snap.Values, a.Instrument, a.Granularity, lk); err == nil {
+			if act, ok, err := strategy.ResolvedStrategy(ctx, lk, b); err == nil && ok {
+				f.EngineStrategy = map[string]any{"name": act.Name}
+			}
+		}
+	}
+	return f
+}
+
+// newestFlip is the newest supertrend flip of the agent's timeframe from the stored rows and the engine's current
+// rows, merged as the instrument page merges them: the engine's row wins for the same bar. Only rows at or before
+// until, the newest stored bar, count, so a flip printed after the store's window cannot pair with its older candles.
+// It is nil without a row. Outcome fields are not carried.
+func (s *Server) newestFlip(ctx context.Context, a queue.Agent, until time.Time) map[string]any {
+	var at time.Time
+	var row liveSignal
+	err := s.st.DB.QueryRowContext(ctx, `SELECT time, signal, price, verdict, reason FROM signals
+		WHERE instrument=$1 AND granularity=$2 AND kind='supertrend-flip' AND time <= $3 ORDER BY time DESC LIMIT 1`,
+		a.Instrument, a.Granularity, db.TS(until)).
+		Scan(&at, &row.Signal, &row.Price, &row.Verdict, &row.Reason)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		s.log.Warn("operator snapshot stored flip", "err", err) // the engine rows still answer
+	}
+	found := err == nil
+	for _, e := range s.engineSignals(ctx, a.Instrument, []string{a.Granularity}, 0) {
+		t, err := time.Parse(time.RFC3339Nano, e.Time)
+		if err != nil || e.Kind != "supertrend-flip" || t.After(until) || found && t.Before(at) {
+			continue
+		}
+		at, row, found = t, e, true
+	}
+	if !found {
+		return nil
+	}
+	return map[string]any{"time": at.UTC().Format(marketdata.EngineTime), "kind": "supertrend-flip", "signal": row.Signal,
+		"price": row.Price, "verdict": row.Verdict, "reason": row.Reason}
+}
+
+// engineChart builds the chart fields from the engine's chart window and its indicators.
+func engineChart(ctx context.Context, eng *tools.Engine, a queue.Agent) (domain.SnapshotFields, error) {
+	q := url.Values{"instrument": {a.Instrument}, "granularity": {a.Granularity}}
 	var chart struct {
 		Candles    []map[string]any `json:"candles"`
 		Signal     map[string]any   `json:"signal"`
@@ -41,15 +160,8 @@ func operatorSnapshot(ctx context.Context, eng *tools.Engine, a queue.Agent) (js
 		Quote    map[string]any `json:"quote"`
 		BotState map[string]any `json:"botState"`
 	}
-	q := url.Values{"instrument": {a.Instrument}, "granularity": {a.Granularity}}
 	if err := eng.Get(ctx, "/api/chart", q, &chart); err != nil {
-		return nil, err
-	}
-	var pf struct {
-		Portfolio map[string]any `json:"portfolio"`
-	}
-	if err := eng.Get(ctx, "/api/portfolio", nil, &pf); err != nil {
-		return nil, err
+		return domain.SnapshotFields{}, err
 	}
 	done := []map[string]any{}
 	for _, c := range chart.Candles {
@@ -58,7 +170,7 @@ func operatorSnapshot(ctx context.Context, eng *tools.Engine, a queue.Agent) (js
 		}
 	}
 	if len(done) == 0 {
-		return nil, errors.New("engine returned no complete candles")
+		return domain.SnapshotFields{}, errors.New("engine returned no complete candles")
 	}
 	last := done[len(done)-1]
 	// a flip's age is measured in complete bars since it printed
@@ -75,13 +187,9 @@ func operatorSnapshot(ctx context.Context, eng *tools.Engine, a queue.Agent) (js
 		done = done[len(done)-30:]
 	}
 	f := domain.SnapshotFields{
-		Instrument: a.Instrument, Granularity: a.Granularity, Event: "operator",
 		AsOf: last["time"], Close: last["close"], Candles: done,
-		Quote: map[string]any{"last": chart.Quote["last"], "provisional": chart.Quote["partial"]},
-		Flip:  chart.Signal,
-		Portfolio: map[string]any{
-			"equity": pf.Portfolio["equity"], "cash": pf.Portfolio["cash"], "halted": pf.Portfolio["halted"], "positions": pf.Portfolio["positions"],
-		},
+		Quote:          map[string]any{"last": chart.Quote["last"], "provisional": chart.Quote["partial"]},
+		Flip:           chart.Signal,
 		AxisGate:       chart.AxisGate,
 		EngineStrategy: map[string]any{"name": chart.BotState["strategyRef"]},
 	}
@@ -95,26 +203,16 @@ func operatorSnapshot(ctx context.Context, eng *tools.Engine, a queue.Agent) (js
 	if err := eng.Get(ctx, "/api/indicators", q, &ind); err == nil {
 		f.Indicators = ind.Indicators
 	}
-	// advisory context the old bot also saw; a failure only omits it
-	var dc struct {
-		TraderMemories any `json:"traderMemories"`
-		Sentinel       any `json:"sentinel"`
-	}
-	if err := eng.Get(ctx, "/api/decision-context", url.Values{"instrument": {a.Instrument}}, &dc); err == nil {
-		f.TraderMemories, f.Sentinel = dc.TraderMemories, dc.Sentinel
-	}
 	if n := len(chart.Supertrend); n > 0 {
 		f.Supertrend, f.Trend = chart.Supertrend[n-1].Value, chart.Supertrend[n-1].Trend
 	}
-	snap := domain.Snapshot(f)
-	snap["capturedAt"] = time.Now().UTC().Format(time.RFC3339)
-	return domain.EncodeSnapshot(snap)
+	return f, nil
 }
 
 // engineEventSnapshot maps the Node engine's payload into the shared shape: the
 // fields under context move to top level and its strategy becomes engineStrategy.
-// Fields outside the shared set stay as the engine sent them. A payload that is not
-// a JSON object is returned unchanged.
+// Fields outside the shared set stay as the engine sent them, except late: only the
+// ingest route sets that label. A payload that is not a JSON object is returned unchanged.
 func engineEventSnapshot(instrument, granularity, event string, payload json.RawMessage) json.RawMessage {
 	var n map[string]any
 	if json.Unmarshal(payload, &n) != nil || n == nil {
@@ -128,7 +226,7 @@ func engineEventSnapshot(instrument, granularity, event string, payload json.Raw
 		AxisGate: c["axisGate"], TraderMemories: c["traderMemories"], Sentinel: c["sentinel"],
 	})
 	for k, v := range n {
-		if _, set := snap[k]; !set && k != "context" && k != "strategy" {
+		if _, set := snap[k]; !set && k != "context" && k != "strategy" && k != "late" {
 			snap[k] = v
 		}
 	}
@@ -197,9 +295,10 @@ func chartCandles(ctx context.Context, d *sql.DB, eng *tools.Engine, instrument,
 	return out, source, "", nil
 }
 
-// withIndicators adds the indicator levels to a snapshot that lacks them: the summary of the stored bars when
-// Go owns the newest closed bar, else the engine's. Complete-candle values hold until the bar closes, so a fetch
-// moments after the event matches the moment it describes. A failure leaves the payload unchanged.
+// withIndicators adds the indicator levels to a snapshot that lacks them and labels their source:
+// indicatorsSource "store" with indicatorsAsOf, the open time of the newest stored bar used; else the engine's
+// current levels, "engine-current" with indicatorsObservedAt, the read time, which may be later than the event;
+// else "missing" with no levels. A payload that already has indicators stays unchanged and unlabelled.
 func (s *Server) withIndicators(ctx context.Context, instrument, granularity string, payload json.RawMessage) json.RawMessage {
 	var m map[string]any
 	if json.Unmarshal(payload, &m) != nil || m == nil { // a null payload has no map to extend
@@ -208,17 +307,18 @@ func (s *Server) withIndicators(ctx context.Context, instrument, granularity str
 	if _, has := m["indicators"]; has {
 		return payload
 	}
-	if sum := s.storeSummary(ctx, instrument, granularity); sum != nil {
-		m["indicators"] = sum
+	if sum, at := s.storeSummary(ctx, instrument, granularity, m); sum != nil {
+		m["indicators"], m["indicatorsSource"], m["indicatorsAsOf"] = sum, "store", at
 	} else {
 		var ind struct {
 			Indicators map[string]any `json:"indicators"`
 		}
 		q := url.Values{"instrument": {instrument}, "granularity": {granularity}}
 		if err := s.eng.Get(ctx, "/api/indicators", q, &ind); err != nil || ind.Indicators == nil {
-			return payload
+			m["indicatorsSource"] = "missing"
+		} else {
+			m["indicators"], m["indicatorsSource"], m["indicatorsObservedAt"] = ind.Indicators, "engine-current", time.Now().UTC().Format(time.RFC3339)
 		}
-		m["indicators"] = ind.Indicators
 	}
 	if out, err := domain.EncodeSnapshot(m); err == nil {
 		return out
@@ -226,18 +326,42 @@ func (s *Server) withIndicators(ctx context.Context, instrument, granularity str
 	return payload
 }
 
-// storeSummary is the indicator summary of the newest 300 stored bars, the engine's window, when the store holds the
-// newest closed bar under Go ownership, else nil. For the keeper's few seconds after each close the store lacks
-// that bar, so the engine answers.
-func (s *Server) storeSummary(ctx context.Context, instrument, granularity string) *indicator.SummaryResult {
+// storeSummary is the indicator summary of 300 stored bars, the engine's window, and the newest bar's time, or nil.
+// An engine event carries asOf, the open time of its newest complete bar: its window ends exactly at that bar,
+// whoever stored it, so a late or replayed delivery gets the same numbers. A wake carries no asOf and reads at
+// capture time: the newest stored bars when Go owns a fresh store. For the keeper's few seconds after each close
+// the store lacks the newest bar, so the engine answers.
+func (s *Server) storeSummary(ctx context.Context, instrument, granularity string, m map[string]any) (*indicator.SummaryResult, string) {
 	if s.st == nil {
-		return nil
+		return nil, ""
 	}
-	cs := marketdata.Owned(ctx, s.st.DB, instrument, granularity, 300, 2)
-	if cs == nil {
-		return nil
+	var cs []marketdata.Candle
+	if v, event := m["asOf"]; event {
+		str, _ := v.(string)
+		at, err := legacy.ParseTime(str)
+		if err != nil {
+			return nil, ""
+		}
+		got, err := marketdata.Through(ctx, s.st.DB, instrument, granularity, at, 300)
+		// the store keeps microseconds
+		if err != nil || len(got) != 300 || !got[299].Time.Equal(at.Truncate(time.Microsecond)) {
+			return nil, ""
+		}
+		cs = got
+	} else if cs = marketdata.Owned(ctx, s.st.DB, instrument, granularity, 300, 2); cs == nil {
+		return nil, ""
 	}
-	return indicator.Summary(engineBars(cs))
+	bars := indicatorBars(cs)
+	return indicator.Summary(bars), bars[len(bars)-1].Time
+}
+
+// indicatorBars converts stored bars to the engine candle shape, the time in the engine form.
+func indicatorBars(cs []marketdata.Candle) []indicator.Candle {
+	bars := make([]indicator.Candle, len(cs))
+	for i, c := range cs {
+		bars[i] = indicator.Candle{Time: c.Time.Format(marketdata.EngineTime), Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Volume: c.Volume}
+	}
+	return bars
 }
 
 // WakeEnricher gives the position monitor the same indicator context an entry
