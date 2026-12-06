@@ -5,13 +5,15 @@ package indicator
 import "math"
 
 // Candle is one OHLCV bar. Time is ISO-8601 UTC, as the engine writes it.
+// Forming marks a bar that is not complete yet; the zero value is a completed bar.
 type Candle struct {
-	Time   string  `json:"time"`
-	Open   float64 `json:"open"`
-	High   float64 `json:"high"`
-	Low    float64 `json:"low"`
-	Close  float64 `json:"close"`
-	Volume float64 `json:"volume"`
+	Time    string  `json:"time"`
+	Open    float64 `json:"open"`
+	High    float64 `json:"high"`
+	Low     float64 `json:"low"`
+	Close   float64 `json:"close"`
+	Volume  float64 `json:"volume"`
+	Forming bool    `json:"-"`
 }
 
 func empty(n int) []float64 {
@@ -157,7 +159,8 @@ func ATR(candles []Candle, period int) []float64 {
 	}
 	out[period] = sum / p
 	for i := period + 1; i < len(candles); i++ {
-		out[i] = (out[i-1]*(p-1) + tr(i)) / p
+		// float64() keeps arm64 from fusing the multiply-add; Node rounds the product first.
+		out[i] = (float64(out[i-1]*(p-1)) + tr(i)) / p
 	}
 	return out
 }
