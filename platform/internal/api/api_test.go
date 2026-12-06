@@ -1777,6 +1777,18 @@ func TestHealthReportsSpendAndMonitorLag(t *testing.T) {
 	}
 }
 
+func TestHealthReportsAFailingCandleKeeper(t *testing.T) {
+	feed := &marketdata.FeedHealth{}
+	feed.Store(marketdata.FeedSnapshot{At: time.Now(), Owned: true, Failing: []string{"WTICO_USD|M5"}})
+	hs := httptest.NewServer(New(Config{FeedHealth: feed}, queue.NewDB(testutil.DB(t)), slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	defer hs.Close()
+	code, out := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
+	want := []any{map[string]any{"name": "feed_unreachable", "detail": "the candle keeper could not fetch or store WTICO_USD|M5"}}
+	if code != 200 || !reflect.DeepEqual(out["degraded"], want) {
+		t.Fatalf("health %d degraded %v, want %v", code, out["degraded"], want)
+	}
+}
+
 func TestBuildFieldsReadTheVCSStamp(t *testing.T) {
 	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	got := buildFields(&debug.BuildInfo{Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: "abc123"}, {Key: "vcs.modified", Value: "true"}}}, &at)
