@@ -157,7 +157,7 @@ func ownedStore(t *testing.T, age int) (*queue.Store, []marketdata.Candle) {
 	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	newest := time.Now().UTC().Truncate(5 * time.Minute).Add(-time.Duration(age) * 5 * time.Minute)
+	newest := time.Now().UTC().Truncate(time.Minute).Add(-time.Duration(age) * 5 * time.Minute)
 	var cs []marketdata.Candle
 	for i := 2; i >= 0; i-- {
 		p := float64(70 + i)

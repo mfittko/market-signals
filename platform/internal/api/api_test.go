@@ -418,7 +418,7 @@ func TestWithIndicatorsReadsTheStoreWhenGoOwnsTheNewestBar(t *testing.T) {
 	}))
 	t.Cleanup(eng.Close)
 	// 20 stored M5 bars, the newest opened 1 bar ago
-	newest := time.Now().UTC().Truncate(5 * time.Minute).Add(-5 * time.Minute)
+	newest := time.Now().UTC().Truncate(time.Minute).Add(-5 * time.Minute)
 	var cs []marketdata.Candle
 	var bars []indicator.Candle
 	for i := 19; i >= 0; i-- {
@@ -453,6 +453,15 @@ func TestWithIndicatorsReadsTheStoreWhenGoOwnsTheNewestBar(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("an owned store needs no engine call: %d calls", calls.Load())
+	}
+
+	// owned but below the summary's 15 completed bars: the engine answers
+	if _, err := marketdata.Upsert(ctx, st.DB, "BCO/USD", "M5", cs[10:]); err != nil {
+		t.Fatal(err)
+	}
+	out = s.withIndicators(ctx, "BCO/USD", "M5", json.RawMessage(`{"close":1}`))
+	if calls.Load() != 2 || !strings.Contains(string(out), `"atr14":9`) {
+		t.Fatalf("a short store falls back to the engine: %d calls, %s", calls.Load(), out)
 	}
 }
 

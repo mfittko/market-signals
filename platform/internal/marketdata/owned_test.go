@@ -52,6 +52,8 @@ func TestOwnedReadsTheStoreWhenGoOwnsAFreshBar(t *testing.T) {
 
 func TestOwnedIsNilUnlessGoOwnsAFreshStore(t *testing.T) {
 	ctx := context.Background()
+	closed := ownedDB(t, "go", 1)
+	closed.Close()
 	for name, tc := range map[string]struct {
 		d           *sql.DB
 		instrument  string
@@ -63,6 +65,7 @@ func TestOwnedIsNilUnlessGoOwnsAFreshStore(t *testing.T) {
 		"empty store":         {ownedDB(t, "go", 1), "TEST/NONE", "M5"},
 		"unknown granularity": {ownedDB(t, "go", 1), ownedInstrument, "X7"},
 		"nil db":              {nil, ownedInstrument, "M5"},
+		"failed read":         {closed, ownedInstrument, "M5"},
 	} {
 		if got := Owned(ctx, tc.d, tc.instrument, tc.granularity, 500, 3); got != nil {
 			t.Errorf("%s: want nil, got %+v", name, got)
