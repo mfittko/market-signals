@@ -1,0 +1,1 @@
+- Platform: Go stores an engine event that arrives more than 2 bars after its `asOf` bar closed with `late: true` and enqueues no agent run, health counts these in `stats.lateEvents24h`, and a known engine event key sent with a different producer payload answers 409 (#522)

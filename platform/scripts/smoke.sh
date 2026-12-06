@@ -58,7 +58,7 @@ curl -fsS "$API/runs/$E" | jq -e '.run.comparison=="agree"' >/dev/null || fail "
 ok "engine event ingested; agent and engine agree (run $E)"
 
 curl -fsS -XPOST "$API/events" -H "Authorization: Bearer $MS_INGEST_TOKEN" \
-  -d "{\"idempotencyKey\":\"$KEY\",\"instrument\":\"SMOKE/TEST\",\"granularity\":\"M5\",\"event\":\"flip\",\"payload\":{\"close\":1}}" \
+  -d "{\"idempotencyKey\":\"$KEY\",\"instrument\":\"SMOKE/TEST\",\"granularity\":\"M5\",\"event\":\"flip\",\"payload\":$PAYLOAD}" \
   | jq -e '.newSnapshot|not' >/dev/null || fail "replay created a new snapshot"
 ok "replaying the same event key is idempotent"
 

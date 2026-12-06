@@ -25,6 +25,7 @@ import (
 	"github.com/mfittko/market-signals/platform/fixtures"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/legacy"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
@@ -860,10 +861,25 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b, 512<<10) {
 		return
 	}
-	payload := s.withIndicators(r.Context(), b.Instrument, b.Granularity, engineEventSnapshot(b.Instrument, b.Granularity, b.Event, b.Payload))
-	res, err := s.st.Ingest(r.Context(), queue.IngestInput{IdemKey: b.IdempotencyKey, Instrument: b.Instrument, Granularity: b.Granularity, Event: b.Event, Source: "engine", Payload: payload})
+	now := time.Now()
+	snap := engineEventSnapshot(b.Instrument, b.Granularity, b.Event, b.Payload)
+	// the digest covers the producer payload only, so a replay with other enrichment still matches
+	in := queue.IngestInput{IdemKey: b.IdempotencyKey, Instrument: b.Instrument, Granularity: b.Granularity, Event: b.Event, Source: "engine", Digest: queue.Digest(snap)}
+	var m map[string]any
+	if json.Unmarshal(snap, &m) == nil && lateEvent(m["asOf"], b.Granularity, now) {
+		m["late"], in.NoRuns = true, true
+		if out, err := domain.EncodeSnapshot(m); err == nil {
+			snap = out
+		}
+	}
+	in.Payload = s.withIndicators(r.Context(), b.Instrument, b.Granularity, snap)
+	res, err := s.st.Ingest(r.Context(), in)
 	if errors.Is(err, queue.ErrSnapshotTooLarge) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": err.Error(), "hint": snapshotTooLargeHint})
+		return
+	}
+	if errors.Is(err, queue.ErrDigestConflict) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": queue.ErrDigestConflict.Error()})
 		return
 	}
 	if err != nil {
@@ -871,6 +887,25 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, res)
+}
+
+// lateEvent reports whether an engine event arrived more than 2 bars after its bar closed: asOf is the open of the
+// newest complete bar, so its close is asOf + 1 bar and the limit is asOf + 3 bars. An asOf or granularity that does
+// not parse is not late.
+func lateEvent(asOf any, granularity string, now time.Time) bool {
+	str, ok := asOf.(string)
+	if !ok {
+		return false
+	}
+	at, err := legacy.ParseTime(str)
+	if err != nil {
+		return false
+	}
+	bar, err := domain.GranularityDuration(granularity)
+	if err != nil {
+		return false
+	}
+	return now.After(at.Add(3 * bar))
 }
 
 func (s *Server) legacy(w http.ResponseWriter, r *http.Request) {

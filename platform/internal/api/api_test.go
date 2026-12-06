@@ -2276,7 +2276,7 @@ func TestHealthReportsSpendAndMonitorLag(t *testing.T) {
 			t.Fatalf("stats.leases.%s missing: %v", k, stats)
 		}
 	}
-	for _, k := range []string{"oldestQueuedSeconds", "cancelRequested"} {
+	for _, k := range []string{"oldestQueuedSeconds", "cancelRequested", "lateEvents24h"} {
 		if _, ok := stats[k]; !ok {
 			t.Fatalf("stats.%s missing: %v", k, stats)
 		}
@@ -2535,5 +2535,149 @@ func TestAgentLeaseOutsideFiveToSixHundredIsRefused(t *testing.T) {
 		if c, out := call(t, "POST", hs.URL+"/api/v1/agents", "", body, nil); c != 400 || !strings.Contains(out["error"].(string), "between 5 and 600") {
 			t.Fatalf("leaseSeconds %s: %d %v", lease, c, out)
 		}
+	}
+}
+
+// postEvent sends one WTICO/USD M5 flip with the given producer payload to the engine ingest route.
+func postEvent(t *testing.T, hs *httptest.Server, key, payload string) (int, map[string]any) {
+	t.Helper()
+	return call(t, "POST", hs.URL+"/api/v1/events", "i", `{"idempotencyKey":"`+key+`","instrument":"WTICO/USD","granularity":"M5","event":"flip","payload":`+payload+`}`, nil)
+}
+
+// storedPayload is the stored snapshot payload of key, as text.
+func storedPayload(t *testing.T, st *queue.Store, key string) string {
+	t.Helper()
+	var raw string
+	if err := st.DB.QueryRowContext(context.Background(), `SELECT payload FROM snapshots WHERE idem_key=$1`, key).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func decodedPayload(t *testing.T, st *queue.Store, key string) map[string]any {
+	t.Helper()
+	var p map[string]any
+	if err := json.Unmarshal([]byte(storedPayload(t, st, key)), &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// firstRunID is the run id of the only run in an ingest answer, or 0.
+func firstRunID(out map[string]any) float64 {
+	runs, _ := out["runs"].([]any)
+	if len(runs) != 1 {
+		return 0
+	}
+	id, _ := runs[0].(map[string]any)["runId"].(float64)
+	return id
+}
+
+func TestLateEngineEventIsStoredWithoutRuns(t *testing.T) {
+	hs, st := setup(t)
+	asOf := time.Now().UTC().Add(-16 * time.Minute).Format(marketdata.EngineTime)
+	payload := `{"asOf":"` + asOf + `","close":1}`
+	code, out := postEvent(t, hs, "late", payload)
+	if code != 202 || out["newSnapshot"] != true || out["runs"] != nil {
+		t.Fatalf("a late event answers 202 with no runs: %d %v", code, out)
+	}
+	if p := decodedPayload(t, st, "late"); p["late"] != true {
+		t.Fatalf("the stored snapshot must carry late: true: %v", p)
+	}
+	var dg string
+	if err := st.DB.QueryRowContext(context.Background(), `SELECT digest FROM snapshots WHERE idem_key='late'`).Scan(&dg); err != nil {
+		t.Fatal(err)
+	}
+	if want := queue.Digest(engineEventSnapshot("WTICO/USD", "M5", "flip", json.RawMessage(payload))); dg != want {
+		t.Fatalf("the stored digest must hash the producer payload without the late label: %s, want %s", dg, want)
+	}
+	var runs int
+	if err := st.DB.QueryRowContext(context.Background(), `SELECT count(*) FROM runs`).Scan(&runs); err != nil || runs != 0 {
+		t.Fatalf("runs table: %v %d, want empty", err, runs)
+	}
+}
+
+func TestOnTimeEngineEventRunsAsToday(t *testing.T) {
+	hs, st := setup(t)
+	asOf := time.Now().UTC().Add(-6 * time.Minute).Format(marketdata.EngineTime)
+	for key, payload := range map[string]string{
+		"on-time":       `{"asOf":"` + asOf + `","close":1}`,
+		"null-asof":     `{"asOf":null,"close":1}`,
+		"producer-late": `{"asOf":"` + asOf + `","close":1,"late":true}`,
+	} {
+		if code, out := postEvent(t, hs, key, payload); code != 202 || firstRunID(out) == 0 {
+			t.Fatalf("%s: the agent's run must be enqueued: %d %v", key, code, out)
+		}
+		if p := decodedPayload(t, st, key); p["late"] != nil {
+			t.Fatalf("%s: an on-time snapshot has no late key: %v", key, p)
+		}
+	}
+}
+
+func TestLateEventBoundaryIsThreeBars(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) string { return now.Add(-d).Format(marketdata.EngineTime) }
+	for _, c := range []struct {
+		name string
+		asOf any
+		gran string
+		late bool
+	}{
+		{"M1 exactly 3 bars", at(3 * time.Minute), "M1", false},
+		{"M1 3 bars plus 1 s", at(3*time.Minute + time.Second), "M1", true},
+		{"M5 exactly 3 bars", at(15 * time.Minute), "M5", false},
+		{"M5 3 bars plus 1 s", at(15*time.Minute + time.Second), "M5", true},
+		{"H1 exactly 3 bars", at(3 * time.Hour), "H1", false},
+		{"H1 3 bars plus 1 s", at(3*time.Hour + time.Second), "H1", true},
+		{"RFC 3339 form", now.Add(-time.Hour).Format(time.RFC3339), "M5", true},
+		{"null asOf", nil, "M5", false},
+		{"unparsable asOf", "yesterday", "M5", false},
+		{"non-string asOf", 1.7e9, "M5", false},
+		{"refused granularity", at(72 * time.Hour), "D", false},
+	} {
+		if got := lateEvent(c.asOf, c.gran, now); got != c.late {
+			t.Errorf("%s: lateEvent = %v, want %v", c.name, got, c.late)
+		}
+	}
+}
+
+func TestChangedEnginePayloadAnswers409(t *testing.T) {
+	hs, st := setup(t)
+	if code, out := postEvent(t, hs, "k1", `{"close":1}`); code != 202 {
+		t.Fatalf("first delivery: %d %v", code, out)
+	}
+	before := storedPayload(t, st, "k1")
+	code, out := postEvent(t, hs, "k1", `{"close":2}`)
+	if code != 409 || out["error"] != queue.ErrDigestConflict.Error() {
+		t.Fatalf("a changed producer payload under a known key: %d %v, want 409", code, out)
+	}
+	if after := storedPayload(t, st, "k1"); after != before {
+		t.Fatalf("the stored row must stay: %s", after)
+	}
+}
+
+func TestEngineReplayWithNewStoreBarsKeepsTheFirstRuns(t *testing.T) {
+	hs, st := setup(t)
+	last := time.Now().UTC().Truncate(5 * time.Minute).Add(-5 * time.Minute)
+	body := `{"asOf":"` + last.Format(marketdata.EngineTime) + `","close":1}`
+	code, first := postEvent(t, hs, "k1", body)
+	if code != 202 || firstRunID(first) == 0 {
+		t.Fatalf("first delivery: %d %v", code, first)
+	}
+	before := storedPayload(t, st, "k1")
+	if l := readLabelled(t, []byte(before)); l.Source != "engine-current" {
+		t.Fatalf("an empty store labels the first delivery engine-current: %+v", l)
+	}
+	// with 300 bars through asOf a replay enriches from the store, so only the producer digest can match
+	cs, _ := m5Bars(last, 300, 0)
+	if _, err := marketdata.Upsert(context.Background(), st.DB, "WTICO/USD", "M5", cs); err != nil {
+		t.Fatal(err)
+	}
+	code, again := postEvent(t, hs, "k1", body)
+	if code != 202 || again["newSnapshot"] != false || firstRunID(again) != firstRunID(first) {
+		t.Fatalf("the replay must answer 202 with the first runs: %d %v", code, again)
+	}
+	if after := storedPayload(t, st, "k1"); after != before {
+		t.Fatalf("the stored row must stay: %s", after)
 	}
 }

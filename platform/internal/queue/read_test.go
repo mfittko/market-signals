@@ -142,3 +142,19 @@ func TestStatsReportQueueAgeLeasesAndCancelRequests(t *testing.T) {
 		t.Fatalf("no claimable run: %v %v", err, st.OldestQueued)
 	}
 }
+
+func TestStatsCountsLateEngineEventsOfTheLast24Hours(t *testing.T) {
+	s, ctx := lite(t)
+	for key, body := range map[string]string{"late-1": `{"late":true}`, "late-2": `{"close":1,"late":true}`, "on-time": `{"close":1}`} {
+		if _, err := s.Ingest(ctx, IngestInput{IdemKey: key, Instrument: "WTICO/USD", Granularity: "M5", Event: "flip", Source: "engine", Payload: json.RawMessage(body)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a late engine event older than 24 h and a late-labelled wake do not count
+	exec(t, s, `INSERT INTO snapshots (idem_key,instrument,granularity,event,source,payload,digest,taken_at) VALUES ('old','WTICO/USD','M5','flip','engine','{"late":true}','x',$1)`, ago(25*time.Hour))
+	exec(t, s, `INSERT INTO snapshots (idem_key,instrument,granularity,event,source,payload,digest) VALUES ('wake','WTICO/USD','M5','tripwire','monitor','{"late":true}','x')`)
+	st, err := s.Stats(ctx)
+	if err != nil || st.LateEvents24h != 2 {
+		t.Fatalf("lateEvents24h: %v %d, want 2", err, st.LateEvents24h)
+	}
+}

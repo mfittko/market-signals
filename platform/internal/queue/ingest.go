@@ -23,6 +23,10 @@ type IngestInput struct {
 	Trigger     string // free-form: flip, impulse, review, operator, demo
 	Payload     json.RawMessage
 	AgentID     string // optional: restrict to one agent
+	// NoRuns stores the snapshot and enqueues no run, AgentID included. A replayed key still returns the first runs.
+	NoRuns bool
+	// Digest, when set, is stored instead of Digest(Payload). The engine route hashes the producer payload before enrichment.
+	Digest string
 }
 
 type RunRef struct {
@@ -37,7 +41,8 @@ type IngestResult struct {
 	Runs       []RunRef `json:"runs"`
 }
 
-func digest(payload json.RawMessage) string {
+// Digest is the SHA-256 of the canonical JSON form of payload, or of the raw bytes when they are not JSON.
+func Digest(payload json.RawMessage) string {
 	var v any
 	if json.Unmarshal(payload, &v) == nil {
 		if b, err := json.Marshal(v); err == nil { // map keys are sorted: canonical
@@ -79,15 +84,24 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput) (Inges
 	var res IngestResult
 	// one clock for taken_at and run_after, so every later comparison uses the Go clock
 	now := db.TS(txNow())
+	dg := in.Digest
+	if dg == "" {
+		dg = Digest(in.Payload)
+	}
 	err := tx.QueryRowContext(ctx, `INSERT INTO snapshots (idem_key,instrument,granularity,event,source,payload,digest,taken_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (idem_key) DO NOTHING RETURNING id`,
-		in.IdemKey, in.Instrument, in.Granularity, in.Event, in.Source, string(in.Payload), digest(in.Payload), now).Scan(&res.SnapshotID)
+		in.IdemKey, in.Instrument, in.Granularity, in.Event, in.Source, string(in.Payload), dg, now).Scan(&res.SnapshotID)
 	switch {
 	case err == nil:
 		res.NewSnap = true
 	case errors.Is(err, sql.ErrNoRows):
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM snapshots WHERE idem_key=$1`, in.IdemKey).Scan(&res.SnapshotID); err != nil {
+		var stored string
+		if err := tx.QueryRowContext(ctx, `SELECT id, digest FROM snapshots WHERE idem_key=$1`, in.IdemKey).Scan(&res.SnapshotID, &stored); err != nil {
 			return res, err
+		}
+		// an engine key names one producer payload; monitor wakes re-ingest their key with a fresh price
+		if in.Source == "engine" && stored != dg {
+			return res, ErrDigestConflict
 		}
 		// a replayed key enqueues nothing: it returns the runs the first delivery created
 		rows, err := tx.QueryContext(ctx, `SELECT id, agent_id FROM runs WHERE snapshot_id=$1 AND ($2='' OR agent_id=$2) ORDER BY agent_id`, res.SnapshotID, in.AgentID)
@@ -105,6 +119,9 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput) (Inges
 		return res, rows.Err()
 	default:
 		return res, err
+	}
+	if in.NoRuns {
+		return res, nil
 	}
 
 	// Each run freezes its agent's console strategy now: the active, unarchived version of the assigned name.

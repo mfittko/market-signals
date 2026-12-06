@@ -60,7 +60,9 @@ func (r *ruleRig) agent(id, strategy string) {
 
 func (r *ruleRig) event(key string) (int, map[string]any) {
 	r.t.Helper()
-	return call(r.t, "POST", r.hs.URL+"/api/v1/events", "i", `{"idempotencyKey":"`+key+`","instrument":"WTICO/USD","granularity":"M5","event":"flip","payload":`+nodeEvent+`}`, nil)
+	// a current asOf keeps the event on time, so it enqueues runs
+	payload := strings.Replace(nodeEvent, `"asOf":"2026-01-01T10:00:00Z"`, `"asOf":"`+time.Now().UTC().Format(time.RFC3339)+`"`, 1)
+	return call(r.t, "POST", r.hs.URL+"/api/v1/events", "i", `{"idempotencyKey":"`+key+`","instrument":"WTICO/USD","granularity":"M5","event":"flip","payload":`+payload+`}`, nil)
 }
 
 // claim takes the next queued run and returns it with the payload the worker sees.
