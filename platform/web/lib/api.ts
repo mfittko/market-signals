@@ -76,7 +76,7 @@ export function engineDecision(r: Pick<Run, 'legacyDecision'>): Decision | undef
 
 export type InstrumentDetail = {
   symbol: string; slug: string; name: string; market: string; granularity: string;
-  granularities: { granularity: string; candles: number; last: string }[];
+  granularities: { granularity: string; candles: number; last: string | null }[];
   candles: { time: string; open: number; high: number; low: number; close: number; volume: number }[];
   signals: { granularity: string; time: string; kind: string; signal: string; price?: number; verdict?: string; reason?: string }[];
   trades: { positionId: number; granularity?: string; side: 'long' | 'short'; entryPrice: number; entryTime: string; closePrice: number; closeTime: string; realized: number; closeReason: string; strategyHash?: string }[];

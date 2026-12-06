@@ -1,10 +1,15 @@
 package api
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 // slug turns a symbol into a URL-safe id: WTICO/USD becomes wtico-usd.
@@ -126,6 +131,7 @@ func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	out := []deskRow{}
+	stored := map[string]time.Time{} // "SYMBOL|GRAN" -> newest stored bar
 	for rows.Next() {
 		var d deskRow
 		var gran *string
@@ -133,6 +139,9 @@ func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&d.Symbol, &d.Name, &d.Market, &gran, &last, &d.Signals, &d.LastSignal, &d.LastSignalAt, &d.Trades, &d.Wins, &d.Realized); err != nil {
 			s.fail500(w, err)
 			return
+		}
+		if gran != nil && last != nil {
+			stored[d.Symbol+"|"+*gran] = *last
 		}
 		// the rows of one instrument are adjacent, because the order ends with its symbol and then the granularity
 		if n := len(out); n > 0 && out[n-1].Symbol == d.Symbol {
@@ -152,7 +161,24 @@ func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
-	s.overlayLive(r.Context(), out)
+	snap, err := settings.Load(r.Context(), s.st.DB)
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	// when Go keeps the candles, the store is as fresh as the engine feed, restricted to the watched pairs (watchers and bot keys)
+	var feed map[string]time.Time
+	if snap.Values[settings.JobOwnerKey("candles")] == "go" {
+		feed = map[string]time.Time{}
+		for p := range marketdata.WatchedPairs(snap.Values) {
+			if t, ok := stored[p]; ok {
+				feed[p] = t
+			}
+		}
+	} else {
+		feed = s.watchedFeed(r.Context())
+	}
+	s.overlayLive(r.Context(), out, feed)
 	writeJSON(w, http.StatusOK, map[string]any{"instruments": out})
 }
 
@@ -185,9 +211,9 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type gran struct {
-		Granularity string    `json:"granularity"`
-		Candles     int       `json:"candles"`
-		Last        time.Time `json:"last"`
+		Granularity string     `json:"granularity"`
+		Candles     int        `json:"candles"`
+		Last        *time.Time `json:"last"`
 	}
 	gs := []gran{}
 	for grows.Next() {
@@ -205,21 +231,28 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
-
-	chosen := r.URL.Query().Get("granularity")
-	found := false
-	for _, g := range grans {
-		found = found || g == chosen
+	snap, err := settings.Load(ctx, s.st.DB)
+	if err != nil {
+		s.fail500(w, err)
+		return
 	}
-	if !found && len(grans) > 0 {
-		chosen = grans[0]
-		if contains(grans, "M5") {
-			chosen = "M5"
+	// a watched timeframe without candles is listed after the stored ones, so it shows before its first bar;
+	// a watcher with an empty timeframe names no tab
+	nStored := len(grans)
+	for _, p := range slices.Sorted(maps.Keys(marketdata.WatchedPairs(snap.Values))) {
+		if inst, g, _ := strings.Cut(p, "|"); inst == symbol && g != "" && !contains(grans, g) {
+			gs = append(gs, gran{Granularity: g})
+			grans = append(grans, g)
 		}
 	}
 
-	if len(grans) == 0 {
-		chosen = "M5" // no candles yet: name a real timeframe so the page can draw its empty state
+	// a watched timeframe without candles is chosen only when requested; the default is a stored one, M5 first
+	chosen := r.URL.Query().Get("granularity")
+	if !contains(grans, chosen) {
+		chosen = "M5" // with no candles yet, name a real timeframe so the page can draw its empty state
+		if nStored > 0 && !contains(grans[:nStored], "M5") {
+			chosen = grans[0]
+		}
 	}
 	candles := []histCandle{}
 	if chosen != "" {
