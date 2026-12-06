@@ -157,8 +157,23 @@ func Upsert(ctx context.Context, d *sql.DB, instrument, granularity string, cand
 // Recent returns the newest n stored bars of a combo, oldest first, in UTC. Stored bars are complete, and a NULL
 // volume reads as 0, as the engine's JSON null does.
 func Recent(ctx context.Context, d *sql.DB, instrument, granularity string, n int) ([]Candle, error) {
-	rows, err := d.QueryContext(ctx, `SELECT time, open, high, low, close, COALESCE(volume, 0) FROM candles
-		WHERE instrument = $1 AND granularity = $2 ORDER BY time DESC LIMIT $3`, instrument, granularity, n)
+	return newest(ctx, d, instrument, granularity, nil, n)
+}
+
+// Through returns the newest n stored bars of a combo that opened at or before asOf, oldest first, as Recent does.
+func Through(ctx context.Context, d *sql.DB, instrument, granularity string, asOf time.Time, n int) ([]Candle, error) {
+	return newest(ctx, d, instrument, granularity, &asOf, n)
+}
+
+// newest is the one query behind Recent and Through; a nil asOf leaves the time unbounded. Stored times are
+// fixed-width text, so the text bound is a time bound.
+func newest(ctx context.Context, d *sql.DB, instrument, granularity string, asOf *time.Time, n int) ([]Candle, error) {
+	q, args := `SELECT time, open, high, low, close, COALESCE(volume, 0) FROM candles
+		WHERE instrument = $1 AND granularity = $2`, []any{instrument, granularity}
+	if asOf != nil {
+		q, args = q+` AND time <= $3`, append(args, db.TS(*asOf))
+	}
+	rows, err := d.QueryContext(ctx, q+fmt.Sprintf(` ORDER BY time DESC LIMIT $%d`, len(args)+1), append(args, n)...)
 	if err != nil {
 		return nil, err
 	}

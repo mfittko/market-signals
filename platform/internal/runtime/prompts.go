@@ -11,6 +11,10 @@ const tripwireDoc = `Tripwires are declarative wake conditions, at most 8. Bars 
 {"kind":"impulse"}  a volume impulse prints
 {"kind":"feed_stale","minutes":10}  no new complete bar for that long`
 
+// indicatorsDoc is appended to the entry and wake prompts: it says how old the snapshot's indicators are.
+const indicatorsDoc = `
+The snapshot's indicatorsSource says when its indicators were computed: "store" values are as of the bar that opened at indicatorsAsOf; "engine-current" values were read at indicatorsObservedAt and may be later than the event; "missing" means no indicators were available. Indicators without a label were captured with the snapshot.`
+
 // planDoc is appended to the entry prompt so an open carries an exit plan.
 const planDoc = `
 When you open, add an exit plan next to the stop: "plan":{"invalidation":<price, optional>,"trail":{"kind":"atr","mult":2}|{"kind":"supertrend"},"maxBars":<int, optional time stop in one-minute bars>,"tripwires":[...]}.
@@ -25,4 +29,4 @@ You may only: hold, close the position, tighten the stop toward price, or replac
 Prefer hold while the thesis is intact. Close when the reason for the entry is gone. Tighten the stop to lock in profit or cut risk; the new stop must stay on the losing side of the current price. When unsure, hold: the stop stays in force.
 Your reply MUST end with exactly one JSON object and no prose after it:
 {"action":"hold"|"close"|"tighten_stop"|"set_tripwires","positionId":<id from the wake>,"newStop":<price, tighten_stop only>,"tripwires":[...set_tripwires only, replaces all],"reasoning":"<max 200 chars>"}
-` + tripwireDoc
+` + tripwireDoc + indicatorsDoc

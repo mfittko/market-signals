@@ -7,6 +7,14 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 )
 
+func TestBothPromptsExplainTheIndicatorLabels(t *testing.T) {
+	for _, must := range []string{`"store"`, `"engine-current"`, `"missing"`, "indicatorsAsOf", "indicatorsObservedAt"} {
+		if !strings.Contains(systemPrompt, must) || !strings.Contains(wakeSystem, must) {
+			t.Errorf("the entry and wake prompts must both explain %s", must)
+		}
+	}
+}
+
 func TestWakePromptIsNarrowAndEntryPromptAsksForAPlan(t *testing.T) {
 	for _, must := range []string{"hold, close the position, tighten the stop toward price", "cannot open a trade", "adverse_atr"} {
 		if !strings.Contains(wakeSystem, must) {
