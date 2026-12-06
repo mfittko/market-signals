@@ -413,6 +413,69 @@ func TestFeedServesTheMonitorFromTheStore(t *testing.T) {
 	sameEvents(t, "impulses", m.Impulses, imps)
 }
 
+// Bars older than the engine's windows must not move the line or ATR. A steep fall leaves the full series in a
+// downtrend, and 10 bars of huge range lift the full ATR; both lie before the newest 300 bars.
+func TestFeedWindowsTheLineAndATR(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	end := now.Add(-20 * time.Second)
+	f, _ := goStore(t, "go", now)
+	put(t, f, "M1", series(30, time.Minute, end))
+	tf := make([]marketdata.Candle, 430)
+	prev := 1000.0
+	for i := range tf {
+		c, spread := 1000-5*float64(i), 0.3 // a steep fall
+		if i >= 120 {
+			c = 400 + 0.5*float64(i%2*2-1) // flat noise
+		}
+		if i >= 120 && i < 130 {
+			spread = 1e10 // ranges only the full ATR sees
+		}
+		tf[i] = marketdata.Candle{Time: end.Add(-time.Duration(len(tf)-i) * 5 * time.Minute), Open: prev, High: max(prev, c) + spread, Low: min(prev, c) - spread, Close: c, Volume: 10, Complete: true}
+		prev = c
+	}
+	put(t, f, "M5", tf)
+	m, err := f.Market(context.Background(), storeInstrument, "M5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := indicatorCandles(tf)
+	line := func(cs []indicator.Candle) float64 { st := indicator.SupertrendSeries(cs); return st[len(st)-1].Value }
+	if want, full := line(cs[len(cs)-120:]), line(cs); m.Supertrend != want || want == full {
+		t.Fatalf("supertrend %v, want %v over the newest 120 bars, distinct from %v over all bars", m.Supertrend, want, full)
+	}
+	if want, full := indicator.Summary(cs[len(cs)-300:]).ATR14, indicator.Summary(cs).ATR14; m.ATR != want || want == full {
+		t.Fatalf("atr %v, want %v over the newest 300 bars, distinct from %v over all bars", m.ATR, want, full)
+	}
+}
+
+// The M1 store gate allows 2 bars for an M1 position. The hold-back clock runs 40 s ahead of the real clock, so the
+// hold-back has passed while the newest bar, opened 2 min 30 s ago, is inside a 3-bar window but outside 2.
+func TestFeedReadsTheEngineForAnM1PositionPastTwoBars(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	f, seen := goStore(t, "go", now.Add(40*time.Second))
+	put(t, f, "M1", series(150, time.Minute, now.Add(-90*time.Second)))
+	if _, err := f.Market(context.Background(), storeInstrument, "M1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen.list(); !slices.Contains(got, "/api/chart M1") {
+		t.Fatalf("an M1 store past 2 bars takes the engine path: %v", got)
+	}
+}
+
+func TestFeedServesExactly120TimeframeBarsFromTheStore(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	end := now.Add(-20 * time.Second)
+	f, seen := goStore(t, "go", now)
+	put(t, f, "M1", series(30, time.Minute, end))
+	put(t, f, "M5", series(120, 5*time.Minute, end))
+	if _, err := f.Market(context.Background(), storeInstrument, "M5"); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen.list(); !slices.Equal(got, []string{"/api/portfolio "}) {
+		t.Fatalf("120 timeframe bars run the store branch: %v", got)
+	}
+}
+
 func TestFeedServesAnM1PositionFromTheM1Store(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	f, seen := goStore(t, "go", now)
@@ -504,6 +567,8 @@ func TestImpulseKnobsFallBackPerKnob(t *testing.T) {
 		{"out of range", map[string]any{"impulseVolMult": 0.9, "impulseVolWindow": 0.0, "impulseCooldownBars": -1.0}, 2, 20, 10},
 		{"not integers", map[string]any{"impulseVolMult": 2.5, "impulseVolWindow": 20.5, "impulseCooldownBars": 1.5}, 2.5, 20, 10},
 		{"huge", map[string]any{"impulseVolWindow": 1e300, "impulseCooldownBars": 1e300}, 2, 1e9, 1e9},
+		{"+Inf", map[string]any{"impulseVolWindow": math.Inf(1), "impulseCooldownBars": math.Inf(1)}, 2, 20, 10},
+		{"-Inf", map[string]any{"impulseVolWindow": math.Inf(-1), "impulseCooldownBars": math.Inf(-1)}, 2, 20, 10},
 	} {
 		mult, period, cooldown := impulseKnobs(tc.vals)
 		if mult != tc.mult || period != tc.period || cooldown != tc.cooldown {
@@ -545,6 +610,14 @@ func TestFeedHoldsBackUntilBothStoresHoldTheClose(t *testing.T) {
 		}
 		if got := seen.list(); len(got) != 0 {
 			t.Fatalf("a held tick calls no engine path: %v", got)
+		}
+	})
+	t.Run("exactly 60 s after the close", func(t *testing.T) {
+		f, _ := goStore(t, "go", closed.Add(60*time.Second))
+		put(t, f, "M1", series(30, time.Minute, closed.Add(time.Minute)))
+		put(t, f, "M5", series(150, 5*time.Minute, closed.Add(-5*time.Minute)))
+		if _, err := f.Market(context.Background(), storeInstrument, "M5"); err != nil {
+			t.Fatalf("the hold-back ends at 60 s after the close: %v", err)
 		}
 	})
 }

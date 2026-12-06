@@ -108,11 +108,12 @@ func impulseKnobs(vals map[string]any) (mult float64, period, cooldown int) {
 	if x, ok := vals["impulseVolMult"].(float64); ok && x >= 1 && !math.IsInf(x, 0) {
 		mult = x
 	}
-	// a value past 1e9 acts as Node's: no stored window is that long
-	if x, ok := vals["impulseVolWindow"].(float64); ok && x >= 1 && x == math.Trunc(x) {
+	// a finite value past 1e9 acts as Node's: no stored window is that long. Infinity falls back, because Node's
+	// Number.isInteger rejects it.
+	if x, ok := vals["impulseVolWindow"].(float64); ok && x >= 1 && x == math.Trunc(x) && !math.IsInf(x, 0) {
 		period = int(min(x, 1e9))
 	}
-	if x, ok := vals["impulseCooldownBars"].(float64); ok && x >= 0 && x == math.Trunc(x) {
+	if x, ok := vals["impulseCooldownBars"].(float64); ok && x >= 0 && x == math.Trunc(x) && !math.IsInf(x, 0) {
 		cooldown = int(min(x, 1e9))
 	}
 	return mult, period, cooldown

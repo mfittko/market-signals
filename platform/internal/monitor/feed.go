@@ -22,7 +22,7 @@ import (
 type EngineFeed struct {
 	Eng *tools.Engine
 	DB  *sql.DB          // reads the settings and the candles; nil reads every bar from the engine
-	Now func() time.Time // the hold-back clock; nil is time.Now
+	Now func() time.Time // the hold-back clock; nil is time.Now. The store gate (marketdata.Owned) still uses the real clock.
 }
 
 type chartResp struct {
@@ -61,7 +61,8 @@ func parseTime(s string) time.Time {
 // Market fetches M1 bars for fills and the position timeframe for flips, impulses and ATR.
 // Forming bars are dropped, so a rule never fires on a candle that can still change. With fresh store bars that
 // reach the timeframe's newest completed candle, the engine M1 chart is read only for an M1 position's flips and
-// quote; any other position takes its timeframe's quote.
+// quote; any other position takes its timeframe's quote. With the go flag, Market first holds back while a store
+// lacks the bar that closed less than 60 s ago, then answers from storeMarket when its gate passes.
 func (f EngineFeed) Market(ctx context.Context, instrument, granularity string) (Market, error) {
 	if f.DB != nil {
 		if snap, err := settings.Load(ctx, f.DB); err == nil && snap.Values[settings.JobOwnerKey("candles")] == "go" {
