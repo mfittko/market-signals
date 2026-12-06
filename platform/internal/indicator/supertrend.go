@@ -111,7 +111,7 @@ func ADX(candles []Candle, period int) []float64 {
 			minusS = minusS - minusS/p + minus
 		}
 		if i >= period && trS > 0 {
-			pdi, mdi := plusS/trS*100, minusS/trS*100
+			pdi, mdi := float64(plusS/trS*100), float64(minusS/trS*100)
 			dx[i] = 0
 			if pdi+mdi > 0 {
 				dx[i] = math.Abs(pdi-mdi) / (pdi + mdi) * 100
@@ -161,10 +161,11 @@ func granularityMs(g string) int64 {
 // Resample buckets completed bars by the target duration from the Unix epoch.
 // Forming bars and bars with an unparseable time never enter a bucket. The last bucket
 // is forming when it ends after the end of the last completed source bar.
+// It returns nil when either duration is zero or does not fit in an int64.
 func Resample(candles []Candle, from, to string) []Candle {
 	toMs, fromMs := granularityMs(to), granularityMs(from)
 	if toMs <= 0 || fromMs <= 0 {
-		return nil // deliberate divergence: Node throws on a zero duration
+		return nil // deliberate divergence: Node throws only on a zero target duration
 	}
 	buckets := map[int64]*Candle{}
 	var keys []int64
@@ -224,10 +225,13 @@ func HTF(candles []Candle, from, to string, period int, mult float64) *HTFResult
 }
 
 // toFixed4 rounds like JavaScript Number(v.toFixed(4)): to 4 decimals on the exact binary value,
-// an exact tie away from zero. v must be finite.
+// an exact tie away from zero. NaN and infinities return unchanged, as in JavaScript.
 func toFixed4(v float64) float64 {
 	if v == 0 {
 		return 0 // JavaScript (-0).toFixed(4) is "0.0000"
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return v // big.Rat.SetFloat64 gives nil for these
 	}
 	r := new(big.Rat).SetFloat64(math.Abs(v))
 	r.Add(r.Mul(r, big.NewRat(10000, 1)), big.NewRat(1, 2))

@@ -77,6 +77,13 @@ func TestResampleToAZeroDurationIsNil(t *testing.T) {
 	}
 }
 
+func TestResampleWithNoCompletedBarIsEmpty(t *testing.T) {
+	got := Resample([]Candle{bar("2026-01-05T00:00:00Z", 10, 1, true)}, "M5", "M15")
+	if got == nil || len(got) != 0 {
+		t.Fatalf("got %#v, want an empty non-nil slice", got)
+	}
+}
+
 func TestResampleUnsortedInputFlagsTheTrailingBucketByTheLastCompletedBarInInputOrder(t *testing.T) {
 	// the latest bar ends at 00:15 and would complete the bucket; the last bar in input order ends at 00:10
 	got := Resample([]Candle{
@@ -147,6 +154,27 @@ func TestADXIsEmptyUpToTwicePeriodBars(t *testing.T) {
 	}
 	if out := ADX(candles, 14); math.IsNaN(out[28]) || !allNaN(out[:28]) {
 		t.Errorf("29 bars: got %v, want only the last slot set", out)
+	}
+}
+
+func TestADXCountsARangeWithNoDirectionalMovementAsZeroDX(t *testing.T) {
+	candles := make([]Candle, 29)
+	for i := range candles {
+		candles[i] = Candle{Time: "2026-01-05T00:00:00Z", High: 11, Low: 9, Close: 10}
+	}
+	if out := ADX(candles, 14); out[28] != 0 {
+		t.Errorf("got %v, want 0", out[28])
+	}
+}
+
+func TestToFixed4ReturnsNonFiniteValuesUnchanged(t *testing.T) {
+	if got := toFixed4(math.NaN()); !math.IsNaN(got) {
+		t.Errorf("NaN: got %v", got)
+	}
+	for _, v := range []float64{math.Inf(1), math.Inf(-1)} {
+		if got := toFixed4(v); got != v {
+			t.Errorf("%v: got %v", v, got)
+		}
 	}
 }
 
