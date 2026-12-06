@@ -635,7 +635,7 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 func TestInstrumentListsAWatchedTimeframeBeforeItsFirstCandle(t *testing.T) {
 	hs, st := setup(t)
 	ctx := context.Background()
-	if _, err := st.DB.ExecContext(ctx, `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI','commodities'), ('XAU/USD','Gold','commodities')`); err != nil {
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI','commodities'), ('XAU/USD','Gold','commodities'), ('BCO/USD','Brent','commodities')`); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
@@ -644,7 +644,7 @@ func TestInstrumentListsAWatchedTimeframeBeforeItsFirstCandle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,WTICO/USD|H1,XAU/USD"}, nil); err != nil {
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,WTICO/USD|H1,XAU/USD,BCO/USD|H1,BCO/USD|"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	grans := func(d map[string]any) map[string]map[string]any {
@@ -666,6 +666,9 @@ func TestInstrumentListsAWatchedTimeframeBeforeItsFirstCandle(t *testing.T) {
 	}
 	if code, d = call(t, "GET", hs.URL+"/api/v1/instruments/xau-usd", "", "", nil); code != 200 || d["granularity"] != "H1" || grans(d)["M5"]["candles"] != float64(0) {
 		t.Fatalf("a watched M5 without candles must not become the default tab: %d %v", code, d)
+	}
+	if code, d = call(t, "GET", hs.URL+"/api/v1/instruments/bco-usd", "", "", nil); code != 200 || d["granularity"] != "M5" || len(grans(d)) != 1 || grans(d)["H1"] == nil {
+		t.Fatalf("with no stored timeframe the default stays M5, the watched H1 is listed, and an empty timeframe names no tab: %d %v", code, d)
 	}
 
 	// the keeper seeds the watched H1 on its first sweep under the flag
