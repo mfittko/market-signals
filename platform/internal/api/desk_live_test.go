@@ -116,6 +116,10 @@ func TestDeskFreshnessReadsTheStoreWhenGoOwnsCandles(t *testing.T) {
 	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// the flag-unset call filled the feed cache; a warm cache would hide an engine health call
+	freshMu.Lock()
+	delete(feedByEng, eng.URL)
+	freshMu.Unlock()
 	rows := desk()
 	for sym, w := range map[string]struct {
 		through     time.Time
