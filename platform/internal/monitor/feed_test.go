@@ -612,6 +612,27 @@ func TestFeedHoldsBackUntilBothStoresHoldTheClose(t *testing.T) {
 			t.Fatalf("a held tick calls no engine path: %v", got)
 		}
 	})
+	t.Run("M5 bar missing after a session gap", func(t *testing.T) {
+		// the newest stored M5 bar closed an hour before the first M5 close after the gap
+		f, seen := goStore(t, "go", closed.Add(10*time.Second))
+		put(t, f, "M1", series(30, time.Minute, closed))
+		put(t, f, "M5", series(150, 5*time.Minute, closed.Add(-time.Hour)))
+		if _, err := f.Market(context.Background(), storeInstrument, "M5"); err == nil {
+			t.Fatal("10 s after the first close after a gap the missing M5 bar must skip the tick")
+		}
+		if got := seen.list(); len(got) != 0 {
+			t.Fatalf("a held tick calls no engine path: %v", got)
+		}
+		// the next M1 bar ends off the M5 grid, so no close is missing and the engine path runs
+		put(t, f, "M1", series(1, time.Minute, closed.Add(time.Minute)))
+		f.Now = func() time.Time { return closed.Add(70 * time.Second) }
+		if _, err := f.Market(context.Background(), storeInstrument, "M5"); err != nil {
+			t.Fatal(err)
+		}
+		if got := seen.list(); len(got) == 0 {
+			t.Fatal("past the hold-back the engine path runs")
+		}
+	})
 	t.Run("exactly 60 s after the close", func(t *testing.T) {
 		f, _ := goStore(t, "go", closed.Add(60*time.Second))
 		put(t, f, "M1", series(30, time.Minute, closed.Add(time.Minute)))

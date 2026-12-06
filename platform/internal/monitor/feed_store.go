@@ -28,6 +28,8 @@ func (f EngineFeed) now() time.Time {
 // further is stale; the gate in storeMarket then picks the engine. The caller checks the go flag.
 func (f EngineFeed) holdBack(ctx context.Context, instrument, granularity string) error {
 	now := f.now()
+	recent := func(closed time.Time) bool { return !closed.After(now) && now.Sub(closed) < holdBackFor }
+	newest := map[string]time.Time{}
 	for _, g := range slices.Compact([]string{"M1", granularity}) {
 		d, err := domain.GranularityDuration(g)
 		if err != nil {
@@ -37,9 +39,20 @@ func (f EngineFeed) holdBack(ctx context.Context, instrument, granularity string
 		if err != nil || len(cs) == 0 {
 			continue
 		}
+		newest[g] = cs[0].Time
 		// the close of the bar after the newest stored one
-		if closed := cs[0].Time.Add(2 * d); !closed.After(now) && now.Sub(closed) < holdBackFor {
+		if closed := cs[0].Time.Add(2 * d); recent(closed) {
 			return fmt.Errorf("%s %s bar that closed at %s is not stored yet", instrument, g, closed.Format(time.RFC3339))
+		}
+	}
+	// After a session gap the newest timeframe bar predates the gap, so the check above misses the first close after
+	// it. The newest M1 bar marks that close when it ends on the timeframe grid past the newest timeframe bar. A
+	// timeframe store that lags further also holds here for up to holdBackFor after each close, then reads the engine.
+	m1, ok1 := newest["M1"]
+	tf, ok := newest[granularity]
+	if d, err := domain.GranularityDuration(granularity); err == nil && granularity != "M1" && ok1 && ok {
+		if closed := m1.Add(time.Minute); closed.After(tf.Add(d)) && closed.Sub(tf)%d == 0 && recent(closed) {
+			return fmt.Errorf("%s %s bar that closed at %s is not stored yet", instrument, granularity, closed.Format(time.RFC3339))
 		}
 	}
 	return nil

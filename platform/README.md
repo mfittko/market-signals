@@ -94,9 +94,11 @@ In the console:
    always calls `POST /api/predict` with `reuse: true`. The engine makes a paid provider call only when no valid
    stored prediction exists. The GET calls have side effects: when the
    engine's stored candles are stale, a chart GET makes the engine fetch live candles from its upstream provider
-   and upsert them into its SQLite. The position monitor polls M1 charts every 15 seconds for each instrument
-   with an open shadow position (while stored M1 bars are fresh it reads them and polls the M1 chart only for an
-   M1 position; each position still polls its timeframe chart, see Candle keeper), and tool calls, snapshots and the live route read charts too. The console proxy also forwards a fixed allowlist of engine
+   and upsert them into its SQLite. The position monitor polls charts only on its engine path: while the Go store
+   serves it (see Candle keeper), it reads only the engine portfolio. On the engine path it polls M1 charts every
+   15 seconds for each instrument with an open shadow position (while stored M1 bars are fresh it reads them and
+   polls the M1 chart only for an M1 position, and each position polls its timeframe chart). Tool calls, snapshots
+   and the live route read charts too. The console proxy also forwards a fixed allowlist of engine
    writes: `POST /settings`, `POST /chat`, `DELETE /threads` and `POST /predict` (one paid TypeSafe call that
    stores an advisory prediction), plus the read `GET /predictions`. A settings write may carry only
    the keys the console Settings page edits (model, watchers, alerts, signal filter, news, and the prediction
@@ -356,7 +358,9 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   from the engine `/api/portfolio`, because Node owns the bot, and a failed portfolio read skips the tick.
 - The keeper stores a closed bar a few seconds after the minute, one combo after the other. While the flag is
   `go` and the M1 or the timeframe store lacks only the bar that closed less than 60 s ago, the monitor skips the
-  tick, and a later tick reads both stores with that bar. Shadow fills are priced from bar OHLC, so the delay
+  tick, and a later tick reads both stores with that bar. After a session gap the newest stored M1 bar marks the
+  first timeframe close, so the tick also skips while the timeframe store lacks that bar. An M1 position has no
+  such mark for its first bar after a gap and reads the engine path for it. Shadow fills are priced from bar OHLC, so the delay
   changes no fill.
 - Otherwise the monitor reads the engine as before: its M1 bars come from the store while the flag is `go` and
   the newest stored M1 bar opened within the last 3 minutes (at 5 s past each minute the keeper fetches the tail
