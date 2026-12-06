@@ -125,6 +125,9 @@ func (k *Keeper) Tick(ctx context.Context) error {
 			stale = append(stale, combo)
 		}
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	k.Health.Store(FeedSnapshot{At: k.now(), Owned: true, Failing: failing, Stale: stale})
 	return nil
 }
