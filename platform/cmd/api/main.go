@@ -93,13 +93,14 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	if engine != "" {
 		cfg.MonitorLastPass = &monitor.LastPass{}
 	}
+	cfg.FeedHealth = &marketdata.FeedHealth{}
 	srv := api.New(cfg, st, log)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, close: release}
 	// after the stack lock, so one dispatcher sends per database
 	d := &alert.Dispatcher{DB: st.DB, Adapters: []alert.Adapter{alert.NewPushover(st.DB)}, Log: log}
 	p.deliver = func(ctx context.Context) { d.Run(ctx, 2*time.Second) }
 	// after the stack lock, so one keeper fetches per database; it idles unless jobOwner.candles is go
-	p.candles = (&marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Client: &http.Client{Timeout: 25 * time.Second}, Log: log}).Run
+	p.candles = (&marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Client: &http.Client{Timeout: 25 * time.Second}, Log: log, Health: cfg.FeedHealth}).Run
 	if engine != "" {
 		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 		p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }

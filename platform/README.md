@@ -327,12 +327,20 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   tail fetch with no complete bar backs the combo off for 30 min; a probe or a gap repair sets no backoff.
   Requests are 250 ms apart. An error is logged per combo and the next tick retries.
 - A tail fetch with complete bars but none newer than the stored newest bar, and no bar opened within two bar
-  lengths of now, marks the combo idle (closed market or stalled provider). An idle combo requests its last 5 bars
+  lengths of now, marks the combo idle (closed market or stalled provider). A seed with no bar opened within two
+  bar lengths of now marks it idle as well. An idle combo requests its last 5 bars
   only on the ticks at minute 1, 16, 31 and 46, and stores the complete bars it gets. A complete bar newer than
   the stored newest bar, or a bar opened within two bar lengths of now, clears the mark, and that probe then
   repairs up to 3 gaps from the newest bar stored before the probe on.
-- The backoff and the idle marks live in memory, so a restart clears them. A restart then re-reads the newest
-  stored bar per combo.
+- The backoff, idle and probe error marks live in memory, so a restart clears them. A restart then re-reads the
+  newest stored bar per combo.
+- While the flag is `go`, `/api/v1/health` lists `feed_unreachable` in `degraded` when a combo's fetch or store
+  failed or the combo is in backoff in the last sweep, when an idle combo's last probe failed (until a probe
+  succeeds), or when the last sweep that finished while the flag was `go`
+  is more than 5 minutes old. It lists `feed_age` when a combo that is not idle has a newest bar, stored or fetched,
+  that opened more than 3 bars before the tick. A failed gap repair counts for neither. After a restart or a change
+  of the flag to `go`, health reports neither until the first sweep under the flag finishes. The watchdog pushes and
+  clears both like its other conditions.
 - Both stacks fetch while the flag is `go`: Node does not read the flag. Turn Node's `keepFresh` setting off when
   only Go should fetch.
 - The position monitor reads its M1 bars from the store while the flag is `go` and the newest stored M1 bar

@@ -23,6 +23,7 @@ const (
 	maxBars     = 2500             // the provider's measured per-request cap
 	freshBars   = 2                // a newest bar opened within 2 bars is fresh
 	gapBars     = 3                // a step wider than 3 bars is a gap
+	staleBars   = 3                // a combo whose newest bar opened more than 3 bars before the tick is stale
 	maxRepairs  = 3                // per combo per tick; the rest stay unrepaired, as in Node
 	zeroBackoff = 30 * time.Minute // after a seed or tail fetch with no complete row; a probe or repair sets none
 	pause       = 250 * time.Millisecond
@@ -39,7 +40,7 @@ type Store interface {
 
 // Keeper keeps the stored candles of every watched, bot, stored and open-position combo fresh with the Node
 // keep-fresh rules, while jobOwner.candles is go. It runs in the api process, which holds the stack lock, so one keeper fetches
-// per database. Its backoff and idle marks live in memory, so a restart clears them. Log must be non-nil, and Tick
+// per database. Its backoff, idle and probe error marks live in memory, so a restart clears them. Log must be non-nil, and Tick
 // is not safe for concurrent use; Run calls it from one goroutine.
 type Keeper struct {
 	Store   Store
@@ -48,10 +49,12 @@ type Keeper struct {
 	BaseURL string           // "" means Endpoint; tests point it at a fake provider
 	Now     func() time.Time // nil means time.Now
 	Pause   time.Duration    // between requests; 0 means 250 ms
+	Health  *FeedHealth      // receives a snapshot per tick; nil allowed
 
-	backoff   map[string]time.Time // combo to the end of its zero-row backoff
-	idle      map[string]bool      // combos whose market looks closed
-	requested bool                 // a request went out in this tick
+	backoff    map[string]time.Time // combo to the end of its zero-row backoff
+	idle       map[string]bool      // combos whose market looks closed
+	probeError map[string]bool      // idle combos whose last probe failed; failing until a probe succeeds
+	requested  bool                 // a request went out in this tick
 }
 
 // Run ticks 5 s after every whole minute until ctx ends.
@@ -82,11 +85,16 @@ func nextTick(now time.Time) time.Time {
 }
 
 // Tick sweeps every combo once when Go owns candles. It returns a settings or stored-pairs read error. A combo's
-// own fetch, parse or store error is logged and sets no backoff, so the next tick retries it.
+// own fetch, parse or store error is logged and sets no backoff, so the next tick retries it. A finished sweep, or
+// a flag that is not go, stores a snapshot in Health; a read error or a cancelled sweep stores none.
 func (k *Keeper) Tick(ctx context.Context) error {
 	vals, err := k.Store.Settings(ctx)
-	if err != nil || vals[settings.JobOwnerKey("candles")] != "go" {
+	if err != nil {
 		return err
+	}
+	if vals[settings.JobOwnerKey("candles")] != "go" {
+		k.Health.Store(FeedSnapshot{At: k.now()})
+		return nil
 	}
 	stored, err := k.Store.Pairs(ctx)
 	if err != nil {
@@ -95,8 +103,12 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	if k.backoff == nil {
 		k.backoff, k.idle = map[string]time.Time{}, map[string]bool{}
 	}
+	if k.probeError == nil {
+		k.probeError = map[string]bool{}
+	}
 	k.requested = false
 	now := k.now()
+	var failing, stale []string
 	for _, combo := range combos(vals, stored) {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -106,10 +118,21 @@ func (k *Keeper) Tick(ctx context.Context) error {
 		if err != nil || inst == "" {
 			continue
 		}
-		if err := k.keep(ctx, inst, gran, bar, now); err != nil && ctx.Err() == nil {
+		newest, err := k.keep(ctx, inst, gran, bar, now)
+		if err != nil && ctx.Err() == nil {
 			k.Log.Error("candle keep failed", "combo", combo, "err", err)
 		}
+		switch {
+		case err != nil || now.Before(k.backoff[combo]) || k.probeError[combo]:
+			failing = append(failing, combo)
+		case !k.idle[combo] && now.Sub(newest) > staleBars*bar:
+			stale = append(stale, combo)
+		}
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	k.Health.Store(FeedSnapshot{At: k.now(), Owned: true, Failing: failing, Stale: stale})
 	return nil
 }
 
@@ -134,42 +157,49 @@ func combos(vals map[string]any, stored []string) []string {
 
 // keep seeds a combo with no stored bar, or fetches the tail of a stale one and repairs the gaps in it. A tail
 // with complete bars but none newer than the stored newest and no bar opened within two bars of now marks the combo
-// idle: its market is closed or the provider stalled.
-func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration, now time.Time) error {
+// idle: its market is closed or the provider stalled. A seed with no bar opened within two bars of now marks it idle
+// too. It returns the newest bar time after the step: the larger of the stored newest bar and the newest row
+// fetched, complete or forming; zero when it read nothing.
+func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration, now time.Time) (time.Time, error) {
 	key := inst + "|" + gran
 	if now.Before(k.backoff[key]) {
-		return nil
+		return time.Time{}, nil
 	}
 	if k.idle[key] {
 		return k.probe(ctx, inst, gran, bar, now)
 	}
 	newest, ok, err := k.Store.Newest(ctx, inst, gran)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	count := seedBars
 	if ok {
 		if now.Sub(newest) <= freshBars*bar {
-			return nil
+			return newest, nil
 		}
 		count = barsForSpan(now.Sub(newest), bar)
 	}
 	rows, err := k.fetch(ctx, inst, gran, count, time.Time{})
 	if err != nil {
-		return err
+		return newest, err
 	}
+	after := newestRow(newest, rows)
 	if !slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete }) {
 		k.backoff[key] = now.Add(zeroBackoff)
-		return nil
+		return after, nil
 	}
-	if _, err := k.Store.Upsert(ctx, inst, gran, rows); err != nil || !ok {
-		return err // a seed has no earlier window to scan
+	if _, err := k.Store.Upsert(ctx, inst, gran, rows); err != nil {
+		return after, err
+	}
+	if !ok { // a seed has no earlier window to scan
+		k.idle[key] = !live(rows, now, 2*bar)
+		return after, nil
 	}
 	if !slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete && c.Time.After(newest) }) && !live(rows, now, 2*bar) {
 		k.idle[key] = true
-		return nil
+		return after, nil
 	}
-	return k.repairGaps(ctx, inst, gran, bar, newest.Add(-bar))
+	return after, k.repairGaps(ctx, inst, gran, bar, newest.Add(-bar))
 }
 
 // probe asks an idle combo for its last bars only on the ticks at minute 1, 16, 31 and 46, as markets reopen on a
@@ -177,32 +207,52 @@ func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration,
 // close; it sets no backoff. A complete bar newer than the stored newest bar, or a bar opened within two bars of
 // now, clears the mark, as in keep; the probe then repairs the gaps from the pre-probe newest bar on, so the hole
 // before the stored probe bars is scanned, and the next ticks fetch the tail as usual. A probe that keeps the mark
-// runs no gap scan.
-func (k *Keeper) probe(ctx context.Context, inst, gran string, bar time.Duration, now time.Time) error {
+// runs no gap scan. It returns the newest bar time after the step, as keep does. A probe that fails while the combo
+// stays idle sets its probe error mark, which keeps the combo failing on the non-probe ticks; any other probe clears it.
+func (k *Keeper) probe(ctx context.Context, inst, gran string, bar time.Duration, now time.Time) (_ time.Time, err error) {
 	if now.UTC().Minute()%15 != 1 {
-		return nil
+		return time.Time{}, nil
 	}
+	key := inst + "|" + gran
+	defer func() {
+		if err != nil && k.idle[key] {
+			k.probeError[key] = true
+		} else {
+			delete(k.probeError, key)
+		}
+	}()
 	newest, ok, err := k.Store.Newest(ctx, inst, gran)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	rows, err := k.fetch(ctx, inst, gran, probeBars, time.Time{})
 	if err != nil {
-		return err
+		return newest, err
 	}
+	after := newestRow(newest, rows)
 	if slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete }) {
 		if _, err := k.Store.Upsert(ctx, inst, gran, rows); err != nil {
-			return err
+			return after, err
 		}
 	}
 	if !slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete && c.Time.After(newest) }) && !live(rows, now, 2*bar) {
-		return nil
+		return after, nil
 	}
-	delete(k.idle, inst+"|"+gran)
+	delete(k.idle, key)
 	if !ok {
-		return nil
+		return after, nil
 	}
-	return k.repairGaps(ctx, inst, gran, bar, newest.Add(-bar))
+	return after, k.repairGaps(ctx, inst, gran, bar, newest.Add(-bar))
+}
+
+// newestRow is the later of newest and the newest row's open time.
+func newestRow(newest time.Time, rows []Candle) time.Time {
+	for _, c := range rows {
+		if c.Time.After(newest) {
+			newest = c.Time
+		}
+	}
+	return newest
 }
 
 // live reports whether a bar, complete or forming, opened within window of now.

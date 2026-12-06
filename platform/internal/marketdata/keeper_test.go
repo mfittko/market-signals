@@ -36,6 +36,7 @@ type fakeStore struct {
 	batches map[string][][]string
 	stored  chan struct{} // receives after each Upsert when set
 	err     error         // the next Settings call returns it once
+	pairErr error         // every Pairs call returns it
 }
 
 // newStore returns a store whose settings are vals with Go owning candles.
@@ -63,7 +64,7 @@ func (s *fakeStore) Pairs(context.Context) ([]string, error) {
 	for k := range s.bars {
 		out = append(out, k)
 	}
-	return out, nil
+	return out, s.pairErr
 }
 
 func (s *fakeStore) Newest(_ context.Context, inst, gran string) (time.Time, bool, error) {
@@ -423,6 +424,40 @@ func TestKeeperProbeWithADaysOldFormingBarStoresAndRepairsNothing(t *testing.T) 
 	}
 }
 
+func TestKeeperKeepsAnIdleComboFailingUntilAProbeSucceeds(t *testing.T) {
+	st := newStore(map[string]any{"watchers": "WTICO_USD"})
+	st.bars["WTICO_USD|M5"] = []time.Time{bar(-1000)}
+	clock := now.Add(time.Minute + 5*time.Second)
+	down := true
+	k, p, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) {
+		if down {
+			return http.StatusServiceUnavailable, ""
+		}
+		return http.StatusOK, payload(nil, bar(-999))
+	})
+	k.backoff, k.idle = map[string]time.Time{}, map[string]bool{"WTICO_USD|M5": true}
+	k.Health = &FeedHealth{}
+	for _, step := range []struct {
+		at      time.Duration // after 12:01:05
+		up      bool
+		failing []string
+	}{
+		{0, false, []string{"WTICO_USD|M5"}},           // the probe fails
+		{time.Minute, false, []string{"WTICO_USD|M5"}}, // no probe, the mark holds
+		{15 * time.Minute, true, nil},                  // the probe succeeds and keeps the combo idle
+		{16 * time.Minute, true, nil},                  // no probe, nothing marked
+	} {
+		clock, down = now.Add(time.Minute+5*time.Second+step.at), !step.up
+		tick(t, k)
+		if got := k.Health.Load(); got == nil || !reflect.DeepEqual(got.Failing, step.failing) {
+			t.Errorf("+%s: snapshot %+v, want failing %v", step.at, got, step.failing)
+		}
+	}
+	if n := len(p.queries()); n != 2 {
+		t.Errorf("%d requests, want the two probes only", n)
+	}
+}
+
 func TestKeeperReadsTheClockOncePerTick(t *testing.T) {
 	st := newStore(map[string]any{"watchers": "FIRST,SECOND"})
 	clock := now.Add(time.Minute + 5*time.Second)
@@ -506,6 +541,98 @@ func TestKeeperGoesOnAfterAFailedCombo(t *testing.T) {
 	tick(t, k)
 	if n := len(p.queries()); n != 3 {
 		t.Errorf("%d requests after two ticks, want 3: an error sets no backoff", n)
+	}
+}
+
+func TestKeeperRecordsItsSweep(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		stored         time.Time // WTICO_USD's stored newest bar, none when zero; BAD has none and fails unless clean
+		answer         string    // WTICO_USD's tail
+		failing, stale []string
+	}{
+		{"clean", bar(-10), payload(bars(-9, -1), now), nil, nil},
+		{"provider error", bar(-10), payload(bars(-9, -1), now), []string{"BAD|M5"}, nil},
+		{"backoff", bar(-10), payload(nil, now), []string{"BAD|M5", "WTICO_USD|M5"}, nil},
+		{"newer complete bars more than 3 bars old", bar(-20), payload(bars(-10, -5), time.Time{}), []string{"BAD|M5"}, []string{"WTICO_USD|M5"}},
+		{"newest bar exactly 3 bars old", bar(-4), payload([]time.Time{bar(-3)}, time.Time{}), []string{"BAD|M5"}, nil},
+		{"reopen with an old complete bar and a current forming bar", bar(-1000), payload([]time.Time{bar(-1000)}, now), []string{"BAD|M5"}, nil},
+		{"idle", bar(-1000), payload([]time.Time{bar(-1000)}, bar(-999)), []string{"BAD|M5"}, nil},
+		{"seed with only old complete bars", time.Time{}, payload(bars(-1010, -1000), time.Time{}), []string{"BAD|M5"}, nil},
+	} {
+		st := newStore(map[string]any{"watchers": "WTICO_USD,BAD"})
+		if !c.stored.IsZero() {
+			st.bars["WTICO_USD|M5"] = []time.Time{c.stored}
+		}
+		// an unknown granularity and an empty instrument are skipped: neither failing nor stale
+		st.bars["WTICO_USD|X9"] = []time.Time{bar(-1000)}
+		st.bars["|M5"] = []time.Time{bar(-1000)}
+		clock := now
+		k, _, _ := newKeeper(t, st, &clock, func(q url.Values) (int, string) {
+			if q.Get("instrument") == "BAD" && c.name != "clean" {
+				return http.StatusInternalServerError, ""
+			}
+			if q.Get("instrument") == "BAD" || q.Has("from") {
+				return http.StatusOK, payload(bars(-9, -1), now)
+			}
+			return http.StatusOK, c.answer
+		})
+		k.Health = &FeedHealth{}
+		tick(t, k)
+		want := FeedSnapshot{At: now, Owned: true, Failing: c.failing, Stale: c.stale}
+		if got := k.Health.Load(); got == nil || !reflect.DeepEqual(*got, want) {
+			t.Errorf("%s: snapshot %+v, want %+v", c.name, got, want)
+		}
+	}
+}
+
+func TestKeeperHealthOnASettingsErrorAndWithoutTheFlag(t *testing.T) {
+	st := newStore(map[string]any{"watchers": "WTICO_USD"})
+	clock := now
+	k, _, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) { return http.StatusOK, payload(bars(-9, -1), now) })
+	k.Health = &FeedHealth{}
+	tick(t, k)
+	first := k.Health.Load()
+	clock = now.Add(time.Minute)
+	st.err = errors.New("settings read failed")
+	if err := k.Tick(context.Background()); err == nil || k.Health.Load() != first {
+		t.Fatalf("a settings read error must keep the previous snapshot: %v, %+v", err, k.Health.Load())
+	}
+	st.pairErr = errors.New("pairs read failed")
+	if err := k.Tick(context.Background()); err == nil || k.Health.Load() != first {
+		t.Fatalf("a pairs read error must keep the previous snapshot: %v, %+v", err, k.Health.Load())
+	}
+	st.pairErr = nil
+	delete(st.vals, "jobOwner.candles")
+	tick(t, k)
+	if got := k.Health.Load(); got == nil || !reflect.DeepEqual(*got, FeedSnapshot{At: clock}) {
+		t.Errorf("flag unset: snapshot %+v, want not owned", got)
+	}
+	var none *FeedHealth
+	none.Store(FeedSnapshot{Owned: true})
+	if none.Load() != nil || (&FeedHealth{}).Load() != nil {
+		t.Error("a nil or empty FeedHealth must report nothing")
+	}
+}
+
+func TestKeeperStoresNoSnapshotWhenCancelledDuringTheLastCombo(t *testing.T) {
+	st := newStore(map[string]any{"watchers": "FIRST,LAST"})
+	clock := now
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	k, p, _ := newKeeper(t, st, &clock, func(q url.Values) (int, string) {
+		if q.Get("instrument") == "LAST" {
+			cancel()
+		}
+		return http.StatusOK, payload([]time.Time{bar(-1)}, now)
+	})
+	k.Health = &FeedHealth{}
+	err := k.Tick(ctx)
+	if !errors.Is(err, context.Canceled) || k.Health.Load() != nil {
+		t.Errorf("Tick returned %v with snapshot %+v, want context.Canceled and no snapshot", err, k.Health.Load())
+	}
+	if n := len(p.queries()); n != 2 {
+		t.Errorf("%d requests, want 2: the cancel came during the last combo", n)
 	}
 }
 
