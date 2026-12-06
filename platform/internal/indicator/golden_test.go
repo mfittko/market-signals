@@ -19,6 +19,7 @@ type indicatorsCase struct {
 	name   string
 	series string
 	want   json.RawMessage
+	flip   string // axis-snapshot input; "" is no flip
 }
 
 // loadIndicators returns the series of indicators.json and its indicators cases, each expected value cut to replayedKeys.
@@ -61,7 +62,7 @@ func loadIndicators(t *testing.T) (map[string][]Candle, []indicatorsCase) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cases = append(cases, indicatorsCase{c.Name, in.Series, raw})
+		cases = append(cases, indicatorsCase{c.Name, in.Series, raw, ""})
 	}
 	return s.Series, cases
 }
@@ -126,8 +127,8 @@ func result(candles []Candle, emaPeriod int) map[string]any {
 	}
 }
 
-// loadSummaries returns the series of indicators.json, a bar with complete false marked Forming, and its summary cases.
-func loadSummaries(t *testing.T) (map[string][]Candle, []indicatorsCase) {
+// loadCases returns the series of indicators.json, a bar with complete false marked Forming, and its cases of one kind.
+func loadCases(t *testing.T, kind string) (map[string][]Candle, []indicatorsCase) {
 	t.Helper()
 	data, err := os.ReadFile(goldenFile)
 	if err != nil {
@@ -155,19 +156,58 @@ func loadSummaries(t *testing.T) (map[string][]Candle, []indicatorsCase) {
 	}
 	var cases []indicatorsCase
 	for _, c := range f.Cases {
-		var in struct{ Kind, Series string }
+		var in struct{ Kind, Series, Flip string }
 		if err := json.Unmarshal(c.Input, &in); err != nil {
 			t.Fatal(err)
 		}
-		if in.Kind == "summary" {
-			cases = append(cases, indicatorsCase{c.Name, in.Series, c.Expected})
+		if in.Kind == kind {
+			cases = append(cases, indicatorsCase{c.Name, in.Series, c.Expected, in.Flip})
 		}
 	}
 	return series, cases
 }
 
+// replayKind matches every case of kind against run and fails unless exactly want cases replay,
+// so a dropped case cannot leave its branch unchecked.
+func replayKind(t *testing.T, kind string, want int, run func(candles []Candle, c indicatorsCase) any) {
+	t.Helper()
+	series, cases := loadCases(t, kind)
+	for _, c := range cases {
+		candles, ok := series[c.series]
+		if !ok {
+			t.Fatalf("%s: unknown series %q", c.name, c.series)
+		}
+		if err := golden.Match(run(candles, c), c.want); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	if len(cases) != want {
+		t.Errorf("%s: replayed %d cases, want %d", kind, len(cases), want)
+	}
+}
+
+func TestGoldenAxisSnapshot(t *testing.T) {
+	replayKind(t, "axis-snapshot", 5, func(candles []Candle, c indicatorsCase) any {
+		return AxisSnapshot(candles, "SYNTH/USD", "M5", c.flip)
+	})
+}
+
+func TestGoldenImpulses(t *testing.T) {
+	replayKind(t, "impulses", 2, func(candles []Candle, _ indicatorsCase) any {
+		return Impulses(candles, 2, 20, 10)
+	})
+}
+
+func TestGoldenQuote(t *testing.T) {
+	replayKind(t, "quote", 3, func(candles []Candle, _ indicatorsCase) any { return Quote(candles) })
+}
+
+func TestGoldenSupertrendSeries(t *testing.T) {
+	replayKind(t, "st-series", 3, func(candles []Candle, _ indicatorsCase) any { return SupertrendSeries(candles) })
+}
+
 func TestGoldenSummary(t *testing.T) {
-	series, cases := loadSummaries(t)
+	series, cases := loadCases(t, "summary")
 	replayed := map[string]bool{}
 	for _, c := range cases {
 		candles, ok := series[c.series]
@@ -193,7 +233,7 @@ func TestGoldenSummary(t *testing.T) {
 
 // TestSummaryThresholds pins the bar counts where the summary, its EMA50 and its EMA200 start.
 func TestSummaryThresholds(t *testing.T) {
-	series, _ := loadSummaries(t)
+	series, _ := loadCases(t, "summary")
 	walk := series["walk100"]
 	if Summary(walk[:14]) != nil {
 		t.Error("14 bars: want nil summary")

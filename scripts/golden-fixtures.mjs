@@ -12,12 +12,13 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { computeSupertrend, detectFlips, withDb } from './supertrend.mjs';
+import { computeSupertrend, detectFlips, detectHistoricalImpulses, withDb } from './supertrend.mjs';
 import {
   ema, rsi, macd, bollinger, vwap, atr, adx, volumeRatio, resampleCandles, htfSupertrend,
 } from './indicators.mjs';
 import { axisSnapshot } from './axis-snapshot.mjs';
 import { indicatorSummary } from './lib/indicator-summary.mjs';
+import { buildQuote, supertrendSeries } from './lib/chart-maths.mjs';
 import {
   botConfig, openPosition, closePosition, markToMarket, portfolioView,
 } from './portfolio.mjs';
@@ -77,7 +78,20 @@ const SERIES = {
   flat40: flat(40),
   short5: walk({ seed: 3, bars: 5 }),
   cross20: formingLast(walk({ seed: 11, bars: 20, t0: Date.parse('2026-01-05T23:15:00Z') })),
+  impulse60: volumeImpulses(walk({ seed: 5, bars: 60 })),
 };
+
+// High-volume bar pairs: an up impulse at 31, none at 34 (inside the cooldown), a down impulse at 51.
+function volumeImpulses(candles) {
+  for (const [i, body] of [[30, 0.5], [31, 0.5], [33, 0.5], [34, 0.5], [50, -0.5], [51, -0.5]]) {
+    const c = candles[i];
+    c.volume = 5000;
+    c.close = c.open + body;
+    c.high = Math.max(c.high, c.open, c.close);
+    c.low = Math.min(c.low, c.open, c.close);
+  }
+  return candles;
+}
 
 // 19 completed bars across UTC midnight, then a forming bar the summary must skip.
 function formingLast(candles) {
@@ -341,6 +355,9 @@ export async function replayCase(area, input, series) {
   if (area === 'indicators') {
     if (input.kind === 'axis-snapshot') return replaySnapshot(input, series);
     if (input.kind === 'summary') return round(indicatorSummary(series[input.series]));
+    if (input.kind === 'impulses') return round(detectHistoricalImpulses(series[input.series]));
+    if (input.kind === 'quote') return round(buildQuote(series[input.series]));
+    if (input.kind === 'st-series') return round(supertrendSeries(series[input.series]));
     return replayIndicators(input, series);
   }
   if (area === 'portfolio') return replayScenario(input);
@@ -361,6 +378,15 @@ const INDICATOR_CASES = [
   { name: 'summary-flat40-zero-atr', input: { kind: 'summary', series: 'flat40' } },
   { name: 'summary-short5-too-few-bars', input: { kind: 'summary', series: 'short5' } },
   { name: 'summary-cross20-forming-bar-and-day-split', input: { kind: 'summary', series: 'cross20' } },
+  { name: 'axis-snapshot-flat40-zero-atr', input: { kind: 'axis-snapshot', series: 'flat40', flip: 'buy' } },
+  { name: 'impulses-impulse60-cooldown-and-down', input: { kind: 'impulses', series: 'impulse60' } },
+  { name: 'impulses-walk100-none', input: { kind: 'impulses', series: 'walk100' } },
+  { name: 'quote-walk100', input: { kind: 'quote', series: 'walk100' } },
+  { name: 'quote-cross20-forming-bar-and-day-split', input: { kind: 'quote', series: 'cross20' } },
+  { name: 'quote-short5-no-supertrend', input: { kind: 'quote', series: 'short5' } },
+  { name: 'st-series-walk100', input: { kind: 'st-series', series: 'walk100' } },
+  { name: 'st-series-flat40', input: { kind: 'st-series', series: 'flat40' } },
+  { name: 'st-series-short5-empty', input: { kind: 'st-series', series: 'short5' } },
 ];
 
 // --- per-combo strategy resolution ---------------------------------------------
