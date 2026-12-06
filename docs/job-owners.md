@@ -7,7 +7,8 @@ changes Node code.
 ## How the flags work
 
 - The flag of a job kind is the settings key `jobOwner.<kind>`. The flags live in the Go settings store only. The
-  settings import leaves them alone (`platform/internal/settings/schema.go:33-37`, `:98-99`).
+  settings import leaves them alone (`platform/internal/settings/schema.go:33-37`, `:98-99`,
+  `platform/internal/settings/store.go:219-224`).
 - An unset flag reads as `node`, so a Go job ships disabled (`platform/internal/api/settings.go:159-169`).
 - `GET` and `PUT /api/v1/operator/job-owners` read and set the flags. Both routes need the operator token
   (`platform/internal/api/server.go:230-231`). Read the current owners:
@@ -16,8 +17,11 @@ changes Node code.
   curl -s -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/job-owners
   ```
 
+  The response is `{"revision": <n>, "owners": {"candles": "node", "alerts": "node", "bot": "node", "news": "node"}}`.
+  The `PUT` response also carries `owners`.
+
   Set one owner. The body names the job kind and its new owner. An unknown kind or a value other than `node` or
-  `go` is refused:
+  `go` is refused. `null` or an empty string clears the flag, which then reads as `node`:
 
   ```sh
   curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: application/json" \
@@ -42,36 +46,40 @@ Go reader: the candle keeper, `marketdata.Owned`, the position monitor's store b
    (`scripts/keep-fresh.mjs:279`).
 3. Shadow overlap: the Node HTF refresh and the Node watcher cycle's own candle fetches still run. Both stacks may
    fetch the same candles upstream. The stores are separate, so the duplicate reads are accepted.
-4. Verify: `GET` the job owners and check `"candles": "go"`. Then read `GET http://<api-host>/api/v1/health`. While
-   Go owns candles, the `degraded` list shows `feed_unreachable` when the keeper cannot fetch or store a combo, and
-   `feed_age` when stored candles are more than 3 bars behind. A list without these two entries means the keeper
-   keeps the store fresh.
-5. Revert: `PUT` the body `{"candles": "node"}`, then set `keepFresh` back to `true` in the Node settings. The keeper
+4. Verify: `GET` the job owners and check that `owners.candles` is `go`. Then wait two minutes, so the keeper
+   finishes one sweep as owner. It ticks 5 s after each whole minute. Before that sweep the health route ignores the
+   keeper. Then read `GET http://<api-host>/api/v1/health`. The `degraded` list shows `feed_unreachable` when the
+   keeper cannot fetch or store a combo, or when it has not finished a sweep for over 5 minutes. It shows `feed_age`
+   when stored candles are more than 3 bars behind. A list without these two entries, read after that wait, means the
+   keeper keeps the store fresh.
+5. Revert: set `keepFresh` back to `true` in the Node settings, then `PUT` the body `{"candles": "node"}`. The keeper
    idles on its next tick.
 
 ## alerts
 
-Go reader: none yet. No Go alert job exists. The Go Pushover dispatcher delivers only rows that Go enqueued, and
-`PUSHOVER_ENABLED` gates it.
+Go reader: none yet. No Go alert job exists. The Go Pushover dispatcher delivers only rows that Go enqueued.
+`PUSHOVER_ENABLED` decides at enqueue time whether a row gets a Pushover delivery
+(`platform/internal/alert/store.go:37-49`).
 
 1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. Until a Go alert job ships, this changes no behavior.
 2. Node switch: none. Do not empty the Node watcher list to stop Node alerts. An empty list falls back to the default
    combo, and the Go candle keeper reads the same `watchers` key. Node alerts stop with the engine stop.
 3. Shadow overlap: none today. Once a Go alert job ships, Node and Go both alert on the same flips until the engine
    stops.
-4. Verify: `GET` the job owners and check `"alerts": "go"`.
+4. Verify: `GET` the job owners and check that `owners.alerts` is `go`.
 5. Revert: `PUT` the body `{"alerts": "node"}`.
 
 ## bot
 
 Go reader: none yet. No Go bot job exists.
 
-1. Set the Go flag: `PUT` the body `{"bot": "go"}`. Until a Go bot job ships, this changes no behavior.
+1. Set the Go flag: `PUT` the body `{"bot": "go"}`, after step 2 has disabled every Node combo. Until a Go bot job
+   ships, this changes no behavior.
 2. Node switch: the per-combo bot enable. Set `enabled` to `false` on each combo entry under `bot.bots` in the Node
    settings. A disabled combo skips its deliberation (`scripts/bot.mjs:339`).
 3. Shadow overlap: none today. Once a Go bot job ships, a combo that is enabled in Node and owned by Go deliberates and
    trades in both stacks. Turn off the Node combo before you set the flag to `go`.
-4. Verify: `GET` the job owners and check `"bot": "go"`. Check in the Node settings that each entry under
+4. Verify: `GET` the job owners and check that `owners.bot` is `go`. Check in the Node settings that each entry under
    `bot.bots` has `enabled` set to `false`.
 5. Revert: `PUT` the body `{"bot": "node"}`, then set `enabled` back to `true` on each Node combo.
 
@@ -80,9 +88,9 @@ Go reader: none yet. No Go bot job exists.
 Go reader: none yet. No Go news job exists.
 
 1. Set the Go flag: `PUT` the body `{"news": "go"}`. Until a Go news job ships, this changes no behavior.
-2. Node switch: none for the whole job. The `NEWSAPI_AI_BACKGROUND` setting stops only the paid background poll
-   (`scripts/news.mjs:299`). The free sources still poll each cycle, and the decision-point refresh stays on. Node
-   news stops with the engine stop.
+2. Node switch: none for the whole job. `NEWSAPI_AI_BACKGROUND` and `GNEWS_BACKGROUND`, both off by default, gate
+   only the background polls of the two metered providers (`scripts/news.mjs:299`, `:308-318`). The free sources
+   still poll each cycle, and the decision-point refresh stays on. Node news stops with the engine stop.
 3. Shadow overlap: none today. Once a Go news job ships, both stacks poll the free sources until the engine stops.
-4. Verify: `GET` the job owners and check `"news": "go"`.
+4. Verify: `GET` the job owners and check that `owners.news` is `go`.
 5. Revert: `PUT` the body `{"news": "node"}`.
