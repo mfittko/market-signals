@@ -1,0 +1,87 @@
+// Package scheduler runs the per-granularity decision cycle: the Node keep-fresh cadence, a stored cursor per
+// granularity, a deadline per cycle and hooks that fail alone.
+package scheduler
+
+import (
+	"maps"
+	"math"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/settings"
+)
+
+// barShape is the Node granularityMs rule, looser than domain.GranularityDuration: it also takes M0 and M05.
+var barShape = regexp.MustCompile(`^([MH])(\d+)$`)
+
+// Cadence is the cycle length in minutes of gran: cycleMinutes[gran] when JavaScript Number makes it an integer of
+// at least 1, else the bar length in minutes clamped to 1..5. An unknown granularity has a 5 minute bar.
+func Cadence(vals map[string]any, gran string) int {
+	m, _ := vals["cycleMinutes"].(map[string]any)
+	if n, ok := jsNumber(m[gran]); ok && n >= 1 && n <= math.MaxInt32 && n == math.Trunc(n) {
+		return int(n)
+	}
+	b := barShape.FindStringSubmatch(gran)
+	if b == nil {
+		return 5
+	}
+	k, err := strconv.Atoi(b[2])
+	if err != nil || (b[1] == "H" && k > 0) { // too long to parse, or at least an hour: clamps to 5
+		return 5
+	}
+	return max(1, min(5, k))
+}
+
+// jsNumber is JavaScript Number for the JSON values a setting holds; ok is false where Number gives NaN or 0.
+func jsNumber(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case bool:
+		return 1, x
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		return f, err == nil
+	}
+	return 0, false
+}
+
+// Bucket is floor(epoch ms / n minutes), the Node cycleBucketFor.
+func Bucket(now time.Time, n int) int64 {
+	return now.UnixMilli() / (int64(n) * 60000)
+}
+
+// InPhase is the first whole minute of bucket b whose UTC minute of the hour m meets m % n == 1 % n. The bool is
+// false when the bucket holds no such minute; Node never runs that bucket.
+func InPhase(b int64, n int) (time.Time, bool) {
+	start := b * int64(n)
+	// The minute of the hour repeats every 60 minutes, so later minutes of a long bucket add nothing.
+	for i := range int64(min(n, 60)) {
+		if int((start+i)%60)%n == 1%n {
+			return time.Unix((start+i)*60, 0).UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// Granularities is the sorted distinct granularities of the watchers. With no watcher it is the settings
+// granularity, else M5. Bot keys add none.
+func Granularities(vals map[string]any) []string {
+	w, _ := vals["watchers"].(string)
+	set := map[string]bool{}
+	for p := range settings.PairSet(w) {
+		if inst, gran, _ := strings.Cut(p, "|"); inst != "" {
+			set[gran] = true
+		}
+	}
+	if len(set) == 0 {
+		if g, ok := vals["granularity"].(string); ok {
+			return []string{g}
+		}
+		return []string{"M5"}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
