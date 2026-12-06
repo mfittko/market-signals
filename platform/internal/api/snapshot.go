@@ -75,7 +75,8 @@ func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawM
 // storeChart builds the chart fields from cs, the newest stored bars, at least 120: the newest 30 bars, the
 // Supertrend and the axis gate over the newest 120 (the engine chart window, so the axis gate has no regime or H1
 // vote), the indicator summary over all of cs, the live mid as a provisional quote, the newest flip row, and the
-// name of the active version of the bot's strategy. A failed price read quotes the newest close, not provisional.
+// name of the active version of the bot's strategy. EngineStrategy stays unset when no bot strategy resolves. A
+// failed price read quotes the newest close with provisional false.
 func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.Candle) domain.SnapshotFields {
 	bars := indicatorBars(cs)
 	last, win := bars[len(bars)-1], bars[len(bars)-120:]

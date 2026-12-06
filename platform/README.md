@@ -392,9 +392,11 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   `indicator.Summary` over up to 300 newest bars, labelled `store` with `indicatorsAsOf`. The flip is the newest
   Supertrend flip row of the timeframe, stored or from the engine's read-only signal rows, with its verdict and its
   age in bars over the newest 120 bars; outcome fields are not carried. The engine rows are its 40 newest signal
-  rows of the timeframe, so a flip older than those comes from the stored rows. The quote is the live mid, provisional, or the newest close,
-  not provisional, when the price read fails. `engineStrategy.name` is the active version of the bot's strategy from
-  the settings and strategy stores, which can lag a console edit until the next api start. The snapshot then makes
+  rows of the timeframe, so a flip older than those comes from the stored rows. The quote is the live mid with
+  `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
+  `engineStrategy.name` is the active version of the bot's strategy from the settings and strategy stores, which can
+  lag a console edit until the next api start. `engineStrategy` is absent when no bot strategy resolves; the engine
+  path writes a null name in that case. The snapshot then makes
   no engine chart or indicators call. The portfolio (required) and the decision context (optional) still come from
   the engine, because Node owns the bot. Otherwise the engine builds the snapshot as before.
 - The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar while
