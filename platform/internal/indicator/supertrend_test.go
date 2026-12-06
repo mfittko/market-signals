@@ -172,11 +172,11 @@ var precisions = []int{1, 2, 3, 4, 5}
 
 func TestToFixedReturnsNonFiniteValuesUnchanged(t *testing.T) {
 	for _, d := range precisions {
-		if got := toFixed(math.NaN(), d); !math.IsNaN(got) {
+		if got := ToFixed(math.NaN(), d); !math.IsNaN(got) {
 			t.Errorf("d=%d NaN: got %v", d, got)
 		}
 		for _, v := range []float64{math.Inf(1), math.Inf(-1)} {
-			if got := toFixed(v, d); got != v {
+			if got := ToFixed(v, d); got != v {
 				t.Errorf("d=%d %v: got %v", d, v, got)
 			}
 		}
@@ -188,13 +188,13 @@ func TestToFixedRoundsExactTiesAwayFromZero(t *testing.T) {
 	ties := map[int][2]float64{1: {0.25, 0.3}, 2: {0.125, 0.13}, 3: {0.0625, 0.063}, 4: {0.03125, 0.0313}, 5: {0.015625, 0.01563}}
 	for _, d := range precisions {
 		tie := ties[d]
-		if got := toFixed(tie[0], d); got != tie[1] {
+		if got := ToFixed(tie[0], d); got != tie[1] {
 			t.Errorf("d=%d %v: got %v, want %v", d, tie[0], got, tie[1])
 		}
-		if got := toFixed(-tie[0], d); got != -tie[1] {
+		if got := ToFixed(-tie[0], d); got != -tie[1] {
 			t.Errorf("d=%d %v: got %v, want %v", d, -tie[0], got, -tie[1])
 		}
-		if got := toFixed(math.Copysign(0, -1), d); math.Signbit(got) {
+		if got := ToFixed(math.Copysign(0, -1), d); math.Signbit(got) {
 			t.Errorf("d=%d -0: got %v, want +0", d, got)
 		}
 		scale := new(big.Rat).SetFrac(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(d)), nil), big.NewInt(1))
@@ -205,7 +205,7 @@ func TestToFixedRoundsExactTiesAwayFromZero(t *testing.T) {
 				continue // an exact binary tie, checked above
 			}
 			want, _ := strconv.ParseFloat(strconv.FormatFloat(v, 'f', d, 64), 64)
-			if got := toFixed(v, d); got != want {
+			if got := ToFixed(v, d); got != want {
 				t.Fatalf("d=%d %v: got %v, want %v", d, v, got, want)
 			}
 		}
