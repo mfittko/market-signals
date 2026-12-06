@@ -513,7 +513,7 @@ func TestKeeperGoesOnAfterAFailedCombo(t *testing.T) {
 func TestKeeperRecordsItsSweep(t *testing.T) {
 	for _, c := range []struct {
 		name           string
-		stored         time.Time // WTICO_USD's stored newest bar; BAD has none and fails unless clean
+		stored         time.Time // WTICO_USD's stored newest bar, none when zero; BAD has none and fails unless clean
 		answer         string    // WTICO_USD's tail
 		failing, stale []string
 	}{
@@ -524,9 +524,12 @@ func TestKeeperRecordsItsSweep(t *testing.T) {
 		{"newest bar exactly 3 bars old", bar(-4), payload([]time.Time{bar(-3)}, time.Time{}), []string{"BAD|M5"}, nil},
 		{"reopen with an old complete bar and a current forming bar", bar(-1000), payload([]time.Time{bar(-1000)}, now), []string{"BAD|M5"}, nil},
 		{"idle", bar(-1000), payload([]time.Time{bar(-1000)}, bar(-999)), []string{"BAD|M5"}, nil},
+		{"seed with only old complete bars", time.Time{}, payload(bars(-1010, -1000), time.Time{}), []string{"BAD|M5"}, nil},
 	} {
 		st := newStore(map[string]any{"watchers": "WTICO_USD,BAD"})
-		st.bars["WTICO_USD|M5"] = []time.Time{c.stored}
+		if !c.stored.IsZero() {
+			st.bars["WTICO_USD|M5"] = []time.Time{c.stored}
+		}
 		// an unknown granularity and an empty instrument are skipped: neither failing nor stale
 		st.bars["WTICO_USD|X9"] = []time.Time{bar(-1000)}
 		st.bars["|M5"] = []time.Time{bar(-1000)}

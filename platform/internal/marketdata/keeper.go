@@ -153,8 +153,9 @@ func combos(vals map[string]any, stored []string) []string {
 
 // keep seeds a combo with no stored bar, or fetches the tail of a stale one and repairs the gaps in it. A tail
 // with complete bars but none newer than the stored newest and no bar opened within two bars of now marks the combo
-// idle: its market is closed or the provider stalled. It returns the newest bar time after the step: the larger of
-// the stored newest bar and the newest row fetched, complete or forming; zero when it read nothing.
+// idle: its market is closed or the provider stalled. A seed with no bar opened within two bars of now marks it idle
+// too. It returns the newest bar time after the step: the larger of the stored newest bar and the newest row
+// fetched, complete or forming; zero when it read nothing.
 func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration, now time.Time) (time.Time, error) {
 	key := inst + "|" + gran
 	if now.Before(k.backoff[key]) {
@@ -183,8 +184,12 @@ func (k *Keeper) keep(ctx context.Context, inst, gran string, bar time.Duration,
 		k.backoff[key] = now.Add(zeroBackoff)
 		return after, nil
 	}
-	if _, err := k.Store.Upsert(ctx, inst, gran, rows); err != nil || !ok {
-		return after, err // a seed has no earlier window to scan
+	if _, err := k.Store.Upsert(ctx, inst, gran, rows); err != nil {
+		return after, err
+	}
+	if !ok { // a seed has no earlier window to scan
+		k.idle[key] = !live(rows, now, 2*bar)
+		return after, nil
 	}
 	if !slices.ContainsFunc(rows, func(c Candle) bool { return c.Complete && c.Time.After(newest) }) && !live(rows, now, 2*bar) {
 		k.idle[key] = true
