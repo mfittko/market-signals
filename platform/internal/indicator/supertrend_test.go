@@ -199,7 +199,7 @@ func TestToFixedRoundsExactTiesAwayFromZero(t *testing.T) {
 		}
 		scale := new(big.Rat).SetFrac(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(d)), nil), big.NewInt(1))
 		for k := 0; k <= 200000; k++ {
-			v := float64(k) / 100000
+			v := float64(k) / math.Pow10(d+1) // one digit past d, so each d gets values near its half-unit
 			scaled := new(big.Rat).Mul(new(big.Rat).SetFloat64(v), scale)
 			if !scaled.IsInt() && new(big.Rat).Add(scaled, scaled).IsInt() {
 				continue // an exact binary tie, checked above

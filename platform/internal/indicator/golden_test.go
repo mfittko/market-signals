@@ -168,6 +168,7 @@ func loadSummaries(t *testing.T) (map[string][]Candle, []indicatorsCase) {
 
 func TestGoldenSummary(t *testing.T) {
 	series, cases := loadSummaries(t)
+	replayed := map[string]bool{}
 	for _, c := range cases {
 		candles, ok := series[c.series]
 		if !ok {
@@ -176,10 +177,35 @@ func TestGoldenSummary(t *testing.T) {
 		if err := golden.Match(Summary(candles), c.want); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
+		replayed[c.series] = true
 	}
-	// walk240, walk100, flat40, short5 and cross20: a dropped case would leave its branch unchecked.
-	if len(cases) < 5 {
-		t.Errorf("replayed %d summary cases, want at least 5", len(cases))
+	// A dropped case would leave its branch unchecked; an extra one has no reviewed branch.
+	want := []string{"walk240", "walk100", "flat40", "short5", "cross20"}
+	for _, s := range want {
+		if !replayed[s] {
+			t.Errorf("no summary case replays %s", s)
+		}
+	}
+	if len(replayed) != len(want) {
+		t.Errorf("summary cases replay %v, want exactly %v", replayed, want)
+	}
+}
+
+// TestSummaryThresholds pins the bar counts where the summary and its EMA50 start.
+func TestSummaryThresholds(t *testing.T) {
+	series, _ := loadSummaries(t)
+	walk := series["walk100"]
+	if Summary(walk[:14]) != nil {
+		t.Error("14 bars: want nil summary")
+	}
+	if Summary(walk[:15]) == nil {
+		t.Error("15 bars: want a summary")
+	}
+	if s := Summary(walk[:49]); s == nil || s.EMA.EMA50 != nil {
+		t.Errorf("49 bars: want a summary with nil EMA50, got %+v", s)
+	}
+	if s := Summary(walk[:50]); s == nil || s.EMA.EMA50 == nil {
+		t.Errorf("50 bars: want a summary with EMA50, got %+v", s)
 	}
 }
 

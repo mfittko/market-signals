@@ -6,7 +6,8 @@ import "math"
 const summarySwing = 20
 
 // SummaryResult is the engine indicator summary (scripts/lib/indicator-summary.mjs) with its default swing of 20.
-// The JSON keys are the Node keys. A pointer is nil exactly where Node writes null.
+// The JSON keys are the Node keys. For finite candles a pointer is nil where Node writes null;
+// Volume.Last is 0 where Node writes null for a bar without volume.
 type SummaryResult struct {
 	AsOf        string          `json:"asOf"`
 	Close       float64         `json:"close"`
@@ -73,6 +74,7 @@ func rounded(v float64, d int) *float64 {
 
 // Summary reads completed bars only and is nil with fewer than 15 of them.
 // Every ratio keeps Node's operation order, so the rounded digits match.
+// Precondition: prices and volume are finite; a non-finite value can make json.Marshal fail and the result differ from Node.
 func Summary(candles []Candle) *SummaryResult {
 	var done []Candle
 	for _, c := range candles {
