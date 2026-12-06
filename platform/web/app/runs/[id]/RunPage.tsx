@@ -67,7 +67,7 @@ export default function RunPage() {
       <p className="muted" style={{ marginTop: -6 }}>{governedBy(run.strategy, snapshot.payload)}</p>
       {run.stopReason && <p className="muted" style={{ marginTop: -6 }}>Stop reason: {run.stopReason}</p>}
 
-      <Card title="Chart" aside={chart && chart.source !== 'none' && <span className="muted small">{chart.source === 'snapshot' ? 'candles frozen in the snapshot' : 'live engine window, not frozen'}</span>} className="chart-card">
+      <Card title="Chart" aside={chart && chart.source !== 'none' && <span className="muted small">{chart.source === 'snapshot' ? 'candles frozen in the snapshot' : 'live window, not frozen'}</span>} className="chart-card">
         {chart?.reason ? <p className="muted">No chart: {chart.reason}.</p> : chart ? (
           <CandleChart candles={chart.candles} asOf={snapshot.payload.asOf} price={snapshot.payload.quote?.last ?? snapshot.payload.close}
             flip={snapshot.payload.flip} agent={run.proposal} engine={engine} />

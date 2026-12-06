@@ -42,6 +42,7 @@ type Config struct {
 	OperatorToken  string
 	EngineURL      string
 	PricingURL     string // the live price provider; "" means marketdata.PricingEndpoint, tests point it at a fake
+	CandlesURL     string // the candle provider for the live forming bar; "" means marketdata.Endpoint, tests point it at a fake
 	AllowedOrigins []string
 	// BackupDir is the root of the daily backups; health reports the newest one. Empty when unset.
 	BackupDir string
@@ -71,6 +72,8 @@ type Server struct {
 	tri  *newsTriage
 	// prices answers the price route; one source per server, so every viewer shares its cache.
 	prices *marketdata.PriceSource
+	// tails holds the live route's forming bars; one cache per server, shared by every viewer.
+	tails tailCache
 	// streamsDone closes once at shutdown and ends every open event stream; other requests keep their context.
 	streamsDone chan struct{}
 	stopOnce    sync.Once
@@ -80,6 +83,7 @@ func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
 	eng := tools.NewEngine(cfg.EngineURL)
 	s := &Server{cfg: cfg, st: st, eng: eng, gw: &tools.Gateway{Store: st, Engine: eng}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
 	s.prices = &marketdata.PriceSource{URL: cfg.PricingURL}
+	s.tails.url = cfg.CandlesURL
 	bi, _ := debug.ReadBuildInfo()
 	s.bld = buildFields(bi, executableTime())
 	s.routes()
@@ -977,7 +981,7 @@ func (s *Server) runChart(w http.ResponseWriter, r *http.Request) {
 		s.runtimeErr(w, err)
 		return
 	}
-	candles, source, reason, err := chartCandles(r.Context(), s.eng, d.Snapshot.Instrument, d.Snapshot.Granularity, d.Snapshot.Payload)
+	candles, source, reason, err := chartCandles(r.Context(), s.st.DB, s.eng, d.Snapshot.Instrument, d.Snapshot.Granularity, d.Snapshot.Payload)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "hint": "the engine is not reachable and this snapshot holds no candles"})
 		return
