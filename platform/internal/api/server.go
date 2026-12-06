@@ -457,13 +457,17 @@ func degradedConditions(engineConfigured, engineReachable bool, workers []queue.
 		}
 	}
 	slices.Sort(hooks)
+	hookFailed := "a cycle hook failed"
+	if len(hooks) > 0 {
+		hookFailed += " (" + strings.Join(hooks, ", ") + ")"
+	}
 	for _, k := range []struct {
 		name  string
 		grans []string
 		what  string
 	}{
 		{"cycle_deadline", passed, "the last cycle passed its deadline"},
-		{"cycle_hook_error", failed, "a cycle hook failed (" + strings.Join(hooks, ", ") + ")"},
+		{"cycle_hook_error", failed, hookFailed},
 		{"cycle_overdue", late, "no cycle started or finished on time"},
 	} {
 		if len(k.grans) > 0 {

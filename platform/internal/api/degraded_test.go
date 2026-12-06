@@ -99,6 +99,9 @@ func TestDegradedCycles(t *testing.T) {
 		{"hook error with names", []scheduler.CycleState{with(row("M5", time.Minute), func(s *scheduler.CycleState) {
 			s.Outcome, s.Detail = "hook_error", "fail,crash"
 		})}, []degradedCondition{{"cycle_hook_error", "M5: a cycle hook failed (crash, fail)"}}},
+		{"hook_error with no stored names", []scheduler.CycleState{with(row("M5", time.Minute), func(s *scheduler.CycleState) {
+			s.Outcome, s.Detail = "hook_error", ","
+		})}, []degradedCondition{{"cycle_hook_error", "M5: a cycle hook failed"}}},
 		{"ok inside its window", []scheduler.CycleState{row("M5", 12*time.Minute+59*time.Second)}, []degradedCondition{}},
 		{"31 minutes, 60 min 30 s after the start", []scheduler.CycleState{with(row("M31", 60*time.Minute+30*time.Second), func(s *scheduler.CycleState) {
 			s.Minutes, s.Cadence = 31, 31

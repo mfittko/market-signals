@@ -415,9 +415,10 @@ row per granularity in the table that migration 002 adds, as its cursor and heal
   - `cycle_deadline`: the last finished cycle passed its deadline.
   - `cycle_hook_error`: a hook of the last finished cycle failed. The detail names the hooks.
   - `cycle_overdue`: no cycle started for more than 2n + 2 whole minutes, where n is the cadence of the last
-    cycle. After a cadence change the limit grows by the new cadence. A cycle that has not finished n + 1 whole
-    minutes after its start also counts.
-- A condition clears when the next cycle finishes `ok`. A watched granularity with no row raises nothing. A failed
+    cycle. After a cadence change the limit grows by the new cadence. A cycle that has not finished more than n + 1
+    whole minutes after its start also counts.
+- `cycle_deadline` and `cycle_hook_error` last until the next cycle finishes with another outcome. `cycle_overdue`
+  clears when a cycle starts and finishes on time. A watched granularity with no row raises nothing. A failed
   read is logged and raises nothing. The watchdog pushes and clears these conditions like its other conditions.
 - The higher-timeframe ladder refresh of the Node watcher has no Go hook. Go computes higher timeframes from the
   base bars.
