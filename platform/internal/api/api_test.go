@@ -757,15 +757,15 @@ func TestChartCandlesPrefersSnapshotAndRejectsForeignMoments(t *testing.T) {
 	ctx := context.Background()
 
 	frozen := `{"asOf":"2020-01-01T00:00:00Z","candles":[` + strings.Repeat(`{"time":"2020-01-01T00:00:00Z","open":1,"high":2,"low":1,"close":1,"volume":1},`, 4) + `{"time":"2020-01-01T00:05:00Z","open":1,"high":2,"low":1,"close":1,"volume":1}]}`
-	if c, src, _, err := chartCandles(ctx, eng, "WTICO/USD", "M5", json.RawMessage(frozen)); err != nil || src != "snapshot" || len(c) != 5 {
+	if c, src, _, err := chartCandles(ctx, nil, eng, "WTICO/USD", "M5", json.RawMessage(frozen)); err != nil || src != "snapshot" || len(c) != 5 {
 		t.Fatalf("frozen candles must win: %v %s %d", err, src, len(c))
 	}
 	// no frozen candles, asOf inside the engine window: falls back to the live window
-	if _, src, _, err := chartCandles(ctx, eng, "WTICO/USD", "M5", json.RawMessage(`{"asOf":"2026-01-01T10:00:00Z"}`)); err != nil || src != "engine" {
+	if _, src, _, err := chartCandles(ctx, nil, eng, "WTICO/USD", "M5", json.RawMessage(`{"asOf":"2026-01-01T10:00:00Z"}`)); err != nil || src != "engine" {
 		t.Fatalf("in-window fallback: %v %s", err, src)
 	}
 	// no frozen candles and a moment the live window does not cover: no candles and a reason
-	if c, _, reason, err := chartCandles(ctx, eng, "WTICO/USD", "M5", json.RawMessage(`{"asOf":"2020-01-01T00:00:00Z"}`)); err != nil || len(c) != 0 || reason == "" {
+	if c, _, reason, err := chartCandles(ctx, nil, eng, "WTICO/USD", "M5", json.RawMessage(`{"asOf":"2020-01-01T00:00:00Z"}`)); err != nil || len(c) != 0 || reason == "" {
 		t.Fatalf("a foreign moment must not be drawn over live candles: %v %d %q", err, len(c), reason)
 	}
 }

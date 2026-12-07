@@ -247,10 +247,11 @@ type chartCandle struct {
 }
 
 // chartCandles returns complete candles only. It prefers the frozen copy in the
-// snapshot; without one it reads the engine's current window, labelled as live.
-// When the snapshot's time lies outside that window it returns no candles and a
-// reason; the error is kept for an unreachable engine.
-func chartCandles(ctx context.Context, eng *tools.Engine, instrument, granularity string, payload json.RawMessage) ([]chartCandle, string, string, error) {
+// snapshot; without one it reads the current window, labelled as live: the newest
+// 60 stored bars when Go owns a fresh store, else the engine's. When the snapshot's
+// time lies outside that window it returns no candles and a reason; the error is
+// kept for an unreachable engine.
+func chartCandles(ctx context.Context, d *sql.DB, eng *tools.Engine, instrument, granularity string, payload json.RawMessage) ([]chartCandle, string, string, error) {
 	var snap struct {
 		AsOf    string        `json:"asOf"`
 		Candles []chartCandle `json:"candles"`
@@ -258,32 +259,40 @@ func chartCandles(ctx context.Context, eng *tools.Engine, instrument, granularit
 	if json.Unmarshal(payload, &snap) == nil && len(snap.Candles) >= 5 {
 		return snap.Candles, "snapshot", "", nil
 	}
-	var raw struct {
-		Candles []struct {
-			chartCandle
-			Complete *bool `json:"complete"`
-			Partial  bool  `json:"partial"`
-		} `json:"candles"`
-	}
-	q := url.Values{"instrument": {instrument}, "granularity": {granularity}}
-	if err := eng.Get(ctx, "/api/chart", q, &raw); err != nil {
-		return nil, "", "", err
-	}
 	out := []chartCandle{}
-	for _, c := range raw.Candles {
-		if (c.Complete == nil || *c.Complete) && !c.Partial {
-			out = append(out, c.chartCandle)
+	source := "store"
+	if cs := marketdata.Owned(ctx, d, instrument, granularity, 60, 2); cs != nil {
+		for _, c := range cs {
+			out = append(out, chartCandle{Time: c.Time.Format(marketdata.EngineTime), Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Volume: c.Volume})
 		}
-	}
-	if len(out) > 60 {
-		out = out[len(out)-60:]
+	} else {
+		source = "engine"
+		var raw struct {
+			Candles []struct {
+				chartCandle
+				Complete *bool `json:"complete"`
+				Partial  bool  `json:"partial"`
+			} `json:"candles"`
+		}
+		q := url.Values{"instrument": {instrument}, "granularity": {granularity}}
+		if err := eng.Get(ctx, "/api/chart", q, &raw); err != nil {
+			return nil, "", "", err
+		}
+		for _, c := range raw.Candles {
+			if (c.Complete == nil || *c.Complete) && !c.Partial {
+				out = append(out, c.chartCandle)
+			}
+		}
+		if len(out) > 60 {
+			out = out[len(out)-60:]
+		}
 	}
 	// A snapshot without candles (the bundled demo) refers to a moment the live
 	// window may not cover. Drawing its levels over unrelated candles misleads.
 	if snap.AsOf != "" && (len(out) == 0 || snap.AsOf < out[0].Time || snap.AsOf > out[len(out)-1].Time) {
-		return []chartCandle{}, "none", "this snapshot's time is outside the engine's current candle window and the snapshot holds no candles", nil
+		return []chartCandle{}, "none", "this snapshot's time is outside the current candle window and the snapshot holds no candles", nil
 	}
-	return out, "engine", "", nil
+	return out, source, "", nil
 }
 
 // withIndicators adds the indicator levels to a snapshot that lacks them and labels their source:

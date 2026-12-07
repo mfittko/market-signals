@@ -38,9 +38,10 @@ type liveSignal struct {
 	Reason      *string  `json:"reason"`
 }
 
-// live returns the engine's current chart window for one instrument: candles
-// with the forming one flagged, the Supertrend line, signals and the quote.
-// The console polls it. It is read-only here; the engine owns the data.
+// live returns the current chart window for one instrument: candles with the
+// forming one flagged, the Supertrend line, signals and the quote. The console
+// polls it. A fresh Go-owned store answers; otherwise the engine does. Both
+// paths are read-only here.
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	symbol, ok := s.lookupSymbol(r)
 	if !ok {
@@ -50,6 +51,13 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	gran := r.URL.Query().Get("granularity")
 	if gran == "" {
 		gran = "M5"
+	}
+	if out, err := s.liveFromStore(r.Context(), symbol, gran); err != nil {
+		s.fail500(w, err)
+		return
+	} else if out != nil {
+		writeJSON(w, http.StatusOK, out)
+		return
 	}
 	var raw struct {
 		Candles []struct {
