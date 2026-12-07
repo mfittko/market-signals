@@ -136,7 +136,7 @@ To open the launchd console over Tailscale and let push links reach it:
 - Add the tailnet host to `MS_ALLOWED_ORIGINS` in the live env file and keep the loopback entries, for example
   `localhost:3737,127.0.0.1:3737,<host>.ts.net:<port>`. Restart the API job.
 - Set `consoleUrl` in `data/settings.json` to `https://<host>.ts.net:<port>`, so push links open the console. No
-  settings page can write this key. `switch-launchd.sh up` keeps a set value; `rollback` removes it.
+  settings page can write this key. `switch-launchd.sh up` keeps it and replaces only an unset or `http://127.0.0.1` loopback value; `rollback` removes it.
 - When `<port>` is 443, write the host without a port in both places (`<host>.ts.net` and `https://<host>.ts.net`):
   a browser leaves the default port out of the `Origin` header.
 
