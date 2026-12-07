@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,9 @@ import (
 // enginePriceCalls counts the requests any fake engine gets on /api/price.
 var enginePriceCalls atomic.Int32
 
+// engineNewsCalls counts the requests any fake engine gets on /api/news.
+var engineNewsCalls atomic.Int32
+
 func fakeEngine(t *testing.T) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -75,6 +79,7 @@ func fakeEngine(t *testing.T) *httptest.Server {
 		json.NewEncoder(w).Encode(map[string]any{"portfolio": map[string]any{"equity": 1000, "cash": 900, "halted": false, "positions": []any{}}})
 	})
 	mux.HandleFunc("/api/news", func(w http.ResponseWriter, r *http.Request) {
+		engineNewsCalls.Add(1)
 		if r.URL.Query().Get("instrument") != "WTICO/USD" {
 			http.Error(w, "wrong scope", 400)
 			return
@@ -973,8 +978,100 @@ func TestLiveAndNewsProxyTheEngineForOneInstrument(t *testing.T) {
 	if code != 200 || len(news["items"].([]any)) != 1 {
 		t.Fatalf("news: %d %v", code, news)
 	}
+
+	// with Go owning news the route reads the store: dated rows only, in the engine shape, and no engine call
+	now := time.Now()
+	ms := func(ago time.Duration) string { return now.Add(-ago).UTC().Format("2006-01-02T15:04:05.000Z") }
+	seedNews(t, st.DB, now, []storedRow{
+		{"WTICO/USD", "gdelt", "gdelt", "Tanker seized", time.Hour, " https://n.example/a ", ptrF(-3.5), 1},
+		{"WTICO/USD", "google-news", "", "Pipeline shut", 2 * time.Hour, "javascript:x", nil, 0},
+		{"WTICO/USD", "oilprice", "oilprice", "Old story", 30 * time.Hour, "https://n.example/old", nil, 0},
+		{"WTICO/USD", "poll-marker", "", "poll marker: WTICO/USD", -1, "local://news-poll-marker/WTICO/USD", nil, 0},
+		{"XAU/USD", "gdelt", "gdelt", "Gold story", time.Hour, "https://n.example/gold", nil, 0},
+	})
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("news"): "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := engineNewsCalls.Load()
+	want := []any{
+		map[string]any{"title": "Tanker seized", "source": "gdelt", "provider": "gdelt", "time": ms(time.Hour), "tone": -3.5, "escalation": true, "url": "https://n.example/a"},
+		map[string]any{"title": "Pipeline shut", "source": "google-news", "provider": nil, "time": ms(2 * time.Hour), "tone": nil, "escalation": false, "url": nil},
+	}
+	code, news = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news", "", "", nil)
+	if code != 200 || !reflect.DeepEqual(news["items"], want) || news["hours"] != float64(24) {
+		t.Fatalf("stored news: %d %v\nwant items %v", code, news, want)
+	}
+	if code, news = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news?hours=48", "", "", nil); code != 200 || len(news["items"].([]any)) != 3 {
+		t.Fatalf("48 hours of stored news must add the old story: %d %v", code, news)
+	}
+	if n := engineNewsCalls.Load() - before; n != 0 {
+		t.Fatalf("the engine got %d news calls while Go owns news", n)
+	}
+
 	if code, _ := call(t, "GET", hs.URL+"/api/v1/instruments/nope/live", "", "", nil); code != 404 {
 		t.Fatalf("unknown instrument must be 404, got %d", code)
+	}
+}
+
+// storedRow is one news row; an empty provider stores NULL and a negative ago stores a NULL time.
+type storedRow struct {
+	instrument, source, provider, title string
+	ago                                 time.Duration
+	url                                 string
+	tone                                *float64
+	escalation                          int
+}
+
+func seedNews(t *testing.T, d *sql.DB, now time.Time, rows []storedRow) {
+	t.Helper()
+	for _, r := range rows {
+		var provider, tm any
+		if r.provider != "" {
+			provider = r.provider
+		}
+		if r.ago >= 0 {
+			tm = db.TS(now.Add(-r.ago))
+		}
+		if _, err := d.Exec(`INSERT INTO news (instrument, source, title, time, url, tone, escalation, fetched_at, provider)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.instrument, r.source, r.title, tm, r.url, r.tone, r.escalation, db.TS(now), provider); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func ptrF(v float64) *float64 { return &v }
+
+func TestNewsDigestFollowsTheStoreWithoutASwitchBlip(t *testing.T) {
+	st := queue.NewDB(testutil.DB(t))
+	ctx := context.Background()
+	now := time.Now()
+	ms := func(ago time.Duration) string { return now.Add(-ago).UTC().Format("2006-01-02T15:04:05.000Z") }
+	seedNews(t, st.DB, now, []storedRow{
+		{"WTICO/USD", "gdelt", "gdelt", "Tanker seized", time.Hour, "https://n.example/a", nil, 1},
+		{"WTICO/USD", "google-news", "google-news", "Pipeline shut", 2 * time.Hour, "https://n.example/b", nil, 0},
+	})
+	// the engine's copy of the same rows, in its millisecond time form
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"ok":true,"items":[{"title":"Tanker seized","source":"gdelt","time":%q,"escalation":true},`+
+			`{"title":"Pipeline shut","source":"google-news","time":%q,"escalation":false}]}`, ms(time.Hour), ms(2*time.Hour))
+	}))
+	t.Cleanup(eng.Close)
+	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: eng.URL}, st, slog.New(slog.DiscardHandler))
+	fromEngine, ok := srv.newsDigest(ctx, "WTICO/USD")
+	if !ok {
+		t.Fatal("the engine digest failed")
+	}
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("news"): "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	eng.Close() // from here on only the store may answer
+	fromStore, ok := srv.newsDigest(ctx, "WTICO/USD")
+	if !ok || fromStore != fromEngine {
+		t.Fatalf("the store digest %q (%t) must equal the engine digest %q", fromStore, ok, fromEngine)
+	}
+	seedNews(t, st.DB, now, []storedRow{{"WTICO/USD", "oilprice", "oilprice", "Refinery fire", 10 * time.Minute, "https://n.example/c", nil, 0}})
+	if newer, ok := srv.newsDigest(ctx, "WTICO/USD"); !ok || newer == fromStore {
+		t.Fatalf("a new stored headline must change the digest: %q (%t)", newer, ok)
 	}
 }
 

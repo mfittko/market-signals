@@ -125,7 +125,8 @@ func (s *Server) price(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
-// news proxies the engine's cached headlines for one instrument.
+// news answers the headlines for one instrument from the Go store when Go owns news; otherwise it proxies the
+// engine's cached copy.
 func (s *Server) news(w http.ResponseWriter, r *http.Request) {
 	symbol, ok := s.lookupSymbol(r)
 	if !ok {
@@ -137,8 +138,15 @@ func (s *Server) news(w http.ResponseWriter, r *http.Request) {
 		hours = n
 	}
 	var out json.RawMessage
+	stored, owned, err := s.storedNews(r.Context(), symbol, hours, 60)
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
 	q := url.Values{"instrument": {symbol}, "hours": {strconv.Itoa(hours)}, "limit": {"60"}}
-	if err := s.eng.GetCached(r.Context(), newsTTL, "/api/news", q, &out); err != nil {
+	if owned {
+		out, _ = json.Marshal(map[string]any{"ok": true, "instrument": symbol, "hours": hours, "items": stored}) // these types always marshal
+	} else if err := s.eng.GetCached(r.Context(), newsTTL, "/api/news", q, &out); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "hint": "the engine is not reachable, so news cannot be read"})
 		return
 	}

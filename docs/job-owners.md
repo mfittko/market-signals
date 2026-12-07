@@ -85,12 +85,13 @@ Go reader: none yet. No Go bot job exists.
 
 ## news
 
-Go reader: none yet. No Go news job exists.
+Go reader: the news poller, the instrument news route and the news notice. Import the Node news first, as the
+platform README describes under "News poll".
 
-1. Set the Go flag: `PUT` the body `{"news": "go"}`. Until a Go news job ships, this changes no behavior.
+1. Set the Go flag: `PUT` the body `{"news": "go"}`.
 2. Node switch: none for the whole job. `NEWSAPI_AI_BACKGROUND` and `GNEWS_BACKGROUND`, both off by default, gate
    only the background polls of the two metered providers (`scripts/news.mjs:299`, `:308-318`). The free sources
    still poll each cycle, and the decision-point refresh stays on. Node news stops with the engine stop.
-3. Shadow overlap: none today. Once a Go news job ships, both stacks poll the free sources until the engine stops.
+3. Shadow overlap: both stacks poll the free sources until the engine stops. The stores are separate.
 4. Verify: `GET` the job owners and check that `owners.news` is `go`.
 5. Revert: `PUT` the body `{"news": "node"}`.
