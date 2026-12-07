@@ -12,7 +12,7 @@
 #   scripts/dev.sh db      start Postgres and set the live role password (switch-launchd.sh calls it)
 #   scripts/dev.sh run api|worker|web   one live service in the foreground, for a supervisor such as launchd
 # Environment: MS_ENGINE_URL (default: the engine on 127.0.0.1:8787 when reachable). The control plane reads it with
-#              GETs, but a chart GET can make the engine fetch upstream candles and upsert them into its SQLite;
+#              GETs; its only candle read left is /api/indicators, for engine events and wakes;
 #              the console proxy also forwards POST /settings, POST /chat and DELETE /threads.
 #              MS_SETTINGS (engine settings.json; the control plane imports it into the settings store at start,
 #              and every model call reads its provider from the store; the worker reads it from the control plane).

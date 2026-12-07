@@ -7,14 +7,19 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
+	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 type fakeFeed struct {
@@ -308,6 +313,66 @@ func TestStaleFeedWakesOnceThenWaitsForBarsAgain(t *testing.T) {
 	r.tick()
 	if r.wakeRuns() != 1 {
 		t.Fatalf("a stale feed wakes the agent once: %d", r.wakeRuns())
+	}
+}
+
+// A stale store holds every position: no bar is judged, no gap is raised, the engine is not called, and a
+// feed_stale tripwire past its minutes still wakes the agent with the newest stored bar.
+func TestStaleStoreHoldsThePositionAndFiresFeedStale(t *testing.T) {
+	r := newRig(t, &domain.Plan{Tripwires: []domain.Tripwire{{Kind: "feed_stale", Minutes: 10}}})
+	var calls atomic.Int32
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); http.Error(w, "no engine", 500) }))
+	t.Cleanup(eng.Close)
+	r.svc.Feed = EngineFeed{Eng: tools.NewEngine(eng.URL), DB: r.st.DB}
+	// a fresh M1 bar after the entry, with no M5 store, so the store gate fails; judged, it would fill the stop at 98
+	// and raise feed_gap
+	at := r.base.Add(2 * time.Minute)
+	if _, err := marketdata.Upsert(r.ctx, r.st.DB, "WTICO/USD", "M1", []marketdata.Candle{{Time: at, Open: 99, High: 99, Low: 97, Close: 97.5, Complete: true}}); err != nil {
+		t.Fatal(err)
+	}
+	before := r.pos()
+	r.tick()
+	p := r.pos()
+	if p.Status != "open" || p.BarsHeld != before.BarsHeld || p.LastBarTime != nil || p.Stop != before.Stop || p.NeedsAttention {
+		t.Fatalf("a stale store changes no position: %+v", p)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("a stale store calls no engine: %d calls", calls.Load())
+	}
+	var trig, payload string
+	if err := r.st.DB.QueryRowContext(r.ctx, `SELECT ru.trigger, s.payload FROM runs ru JOIN snapshots s ON s.id=ru.snapshot_id WHERE s.source='monitor'`).Scan(&trig, &payload); err != nil {
+		t.Fatal(err)
+	}
+	var pl map[string]any
+	_ = json.Unmarshal([]byte(payload), &pl)
+	if pf, _ := pl["portfolio"].(map[string]any); trig != "tripwire:feed_stale" || pl["close"] != 97.5 || pf["halted"] != nil {
+		t.Fatalf("feed_stale wakes with the newest stored close and no kill switch: %q %s", trig, payload)
+	}
+}
+
+// A stale market with a fresh M1 store judges no bar, so feed_stale counts from the last judged bar (here the entry),
+// not from the fresh M1 bar, and still fires past its minutes.
+func TestStaleMarketWithAFreshM1StoreFiresFeedStale(t *testing.T) {
+	r := newRig(t, &domain.Plan{Tripwires: []domain.Tripwire{{Kind: "feed_stale", Minutes: 10}}})
+	var calls atomic.Int32
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); http.Error(w, "no engine", 500) }))
+	t.Cleanup(eng.Close)
+	r.svc.Feed = EngineFeed{Eng: tools.NewEngine(eng.URL), DB: r.st.DB}
+	// the M1 bar is one minute old at the injected clock; with no M5 store the timeframe gate fails
+	if _, err := marketdata.Upsert(r.ctx, r.st.DB, "WTICO/USD", "M1", []marketdata.Candle{{Time: r.base.Add(28 * time.Minute), Open: 99, High: 99, Low: 97, Close: 97.5, Complete: true}}); err != nil {
+		t.Fatal(err)
+	}
+	before := r.pos()
+	r.tick()
+	p := r.pos()
+	if p.Status != "open" || p.BarsHeld != before.BarsHeld || p.LastBarTime != nil || p.Stop != before.Stop || p.NeedsAttention {
+		t.Fatalf("a stale market changes no position: %+v", p)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("a stale market calls no engine: %d calls", calls.Load())
+	}
+	if r.wakeRuns() != 1 {
+		t.Fatalf("feed_stale fires 30 minutes after the entry although M1 is fresh: %d wakes", r.wakeRuns())
 	}
 }
 

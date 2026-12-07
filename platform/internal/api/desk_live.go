@@ -10,19 +10,11 @@ import (
 )
 
 // The Desk shows how current the market data is now, not when the history was imported.
-// It asks the engine two cheap questions: one health call lists the newest candle of every
-// watched pair, and one small signals call per instrument gives its latest flip. While Go owns
-// candles, the newest stored bar of each watched pair replaces the health call.
-// The full chart payload (about 50 KB and half a second per instrument) is left to the
+// The newest stored bar of each watched pair gives its freshness, and one small engine
+// signals call per instrument gives its latest flip. The full chart payload is left to the
 // instrument page.
 
 const freshTTL = 10 * time.Second
-
-type feedCache struct {
-	at         time.Time
-	m          map[string]time.Time // "SYMBOL|GRAN" -> newest candle time
-	refreshing bool
-}
 
 type sigCache struct {
 	at     time.Time
@@ -31,64 +23,9 @@ type sigCache struct {
 }
 
 var (
-	freshMu   sync.Mutex
-	feedByEng = map[string]feedCache{}
-	sigByKey  = map[string]sigCache{}
+	freshMu  sync.Mutex
+	sigByKey = map[string]sigCache{}
 )
-
-// watchedFeed returns the newest candle time per watched pair. Unwatched pairs are
-// absent: the engine keeps no fresher data for them than the imported history.
-// Past its ttl the last answer is still returned at once and refreshed in the
-// background, so a slow engine call never holds up a page load.
-func (s *Server) watchedFeed(ctx context.Context) map[string]time.Time {
-	freshMu.Lock()
-	c, ok := feedByEng[s.eng.BaseURL]
-	if ok && time.Since(c.at) < freshTTL {
-		freshMu.Unlock()
-		return c.m
-	}
-	if ok {
-		if !c.refreshing {
-			c.refreshing = true
-			feedByEng[s.eng.BaseURL] = c
-			go func() { s.storeFeed(context.Background()) }()
-		}
-		freshMu.Unlock()
-		return c.m
-	}
-	freshMu.Unlock()
-	return s.storeFeed(ctx)
-}
-
-func (s *Server) storeFeed(ctx context.Context) map[string]time.Time {
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	var raw struct {
-		Feed []struct {
-			Instrument     string `json:"instrument"`
-			Granularity    string `json:"granularity"`
-			LastCandleTime string `json:"lastCandleTime"`
-		} `json:"feed"`
-	}
-	if err := s.eng.Get(cctx, "/api/health", nil, &raw); err != nil {
-		freshMu.Lock()
-		defer freshMu.Unlock()
-		c := feedByEng[s.eng.BaseURL]
-		c.refreshing = false
-		feedByEng[s.eng.BaseURL] = c
-		return c.m
-	}
-	m := map[string]time.Time{}
-	for _, f := range raw.Feed {
-		if t, err := time.Parse(time.RFC3339Nano, f.LastCandleTime); err == nil {
-			m[f.Instrument+"|"+f.Granularity] = t
-		}
-	}
-	freshMu.Lock()
-	feedByEng[s.eng.BaseURL] = feedCache{at: time.Now(), m: m}
-	freshMu.Unlock()
-	return m
-}
 
 // latestSignal reads the newest flip for one instrument and granularity.
 func (s *Server) latestSignal(ctx context.Context, symbol, gran string) (*string, *time.Time) {

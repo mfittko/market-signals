@@ -75,16 +75,13 @@ func (c *tailCache) get(ctx context.Context, instrument, granularity string) []m
 	return bars
 }
 
-// liveFromStore answers the live window from the Go candle store when Go owns candles and the newest stored bar
-// opened less than 3 bars ago, else nil. It writes nothing: closed bars the keeper has not stored yet and the
-// forming bar come from the cached provider read and are only merged into the answer.
+// liveFromStore answers the live window from the Go candle store when the newest stored bar opened less than 3 bars
+// ago, else marketdata.Stale. It writes nothing: closed bars the keeper has not stored yet and the forming bar come
+// from the cached provider read and are only merged into the answer.
 func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[string]any, error) {
-	if s.st == nil {
-		return nil, nil
-	}
 	stored := marketdata.Owned(ctx, s.st.DB, symbol, gran, liveWindow, 3)
 	if stored == nil {
-		return nil, nil
+		return nil, marketdata.Stale(symbol, gran)
 	}
 	// the merge needs the tail oldest first; sort a copy, since concurrent viewers share the cached slice
 	tail := slices.Clone(s.tails.get(ctx, symbol, gran))

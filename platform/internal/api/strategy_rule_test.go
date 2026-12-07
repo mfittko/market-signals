@@ -14,6 +14,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -37,7 +38,8 @@ func newRuleRig(t *testing.T) *ruleRig {
 	t.Helper()
 	st := queue.NewDB(testutil.DB(t))
 	ctx := context.Background()
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: fakeEngine(t).URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	eng := fakeEngine(t).URL
+	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: eng, PricingURL: eng + "/no-pricing"}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	return &ruleRig{t: t, ctx: ctx, hs: hs, st: st, srv: srv}
@@ -212,7 +214,13 @@ func TestAnAgentWithoutAConsoleStrategyKeepsTheEnginesOnEveryPath(t *testing.T) 
 	if entry["engineStrategy"] == nil || wake["engineStrategy"] == nil {
 		t.Fatal("engineStrategy must be recorded on both runs")
 	}
-	// the operator path labels the engine's bot strategy the same way
+	// the operator path labels the engine's bot strategy the same way: the bot key resolves to s1 on a fresh store
+	storeBars(t, r.st, 300, time.Now().UTC().Truncate(5*time.Minute))
+	r.strategy("s1", 1, "bot rules")
+	if _, _, err := settings.Write(r.ctx, r.st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5",
+		"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "s1"}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if code, out := call(t, "POST", r.hs.URL+"/api/v1/runs", "", `{"agentId":"a1","source":"engine"}`, nil); code != 202 {
 		t.Fatalf("operator run: %d %v", code, out)
 	}

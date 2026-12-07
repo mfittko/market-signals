@@ -54,8 +54,7 @@ func Definitions() []Def {
 	}
 }
 
-// Engine reads the deterministic engine's HTTP API with GET calls. A chart GET can make the
-// engine fetch upstream candles and store them in its SQLite.
+// Engine reads the deterministic engine's HTTP API with GET calls.
 type Engine struct {
 	BaseURL string
 	Client  *http.Client
@@ -186,15 +185,6 @@ func boundTo(v any, max int) (string, error) {
 	return string(b), nil
 }
 
-// Formed reports whether an engine chart candle is a closed bar. Stored history
-// carries no complete field; only the forming tail is marked complete:false or
-// partial:true.
-func Formed(c map[string]any) bool {
-	complete, set := c["complete"].(bool)
-	partial, _ := c["partial"].(bool)
-	return (!set || complete) && !partial
-}
-
 func clampInt(args json.RawMessage, key string, def, lo, hi int) int {
 	var m map[string]any
 	_ = json.Unmarshal(args, &m)
@@ -245,37 +235,20 @@ func Exec(ctx context.Context, eng *Engine, st *queue.Store, attemptID, fence in
 		return bound(map[string]any{"equity": raw.Portfolio.Equity, "cash": raw.Portfolio.Cash, "halted": raw.Portfolio.Halted, "unrealized": raw.Portfolio.Unreal, "positions": ps})
 	case "get_recent_candles":
 		n := clampInt(args, "count", 30, 1, 120)
-		done := []map[string]any{}
-		dropped := 0
 		var owned []marketdata.Candle
-		if st != nil { // window 2: the store holds the newest closed bar, else the engine answers
-			owned = marketdata.Owned(ctx, st.DB, tc.Snapshot.Instrument, tc.Snapshot.Granularity, n, 2)
-		}
-		for _, c := range owned {
-			done = append(done, map[string]any{"time": c.Time.Format(marketdata.EngineTime), "open": c.Open, "high": c.High, "low": c.Low, "close": c.Close, "volume": c.Volume})
+		if st != nil { // window 3: the keeper stores a closed bar a few seconds after its close
+			owned = marketdata.Owned(ctx, st.DB, tc.Snapshot.Instrument, tc.Snapshot.Granularity, n, 3)
 		}
 		if owned == nil {
-			var raw struct {
-				Candles []map[string]any `json:"candles"`
-			}
-			q := url.Values{"instrument": {tc.Snapshot.Instrument}, "granularity": {tc.Snapshot.Granularity}}
-			if err := eng.Get(ctx, "/api/chart", q, &raw); err != nil {
-				return "", err
-			}
-			for _, c := range raw.Candles {
-				if !Formed(c) {
-					dropped++
-					continue
-				}
-				done = append(done, map[string]any{"time": c["time"], "open": c["open"], "high": c["high"], "low": c["low"], "close": c["close"], "volume": c["volume"]})
-			}
+			return "", marketdata.Stale(tc.Snapshot.Instrument, tc.Snapshot.Granularity)
 		}
-		if len(done) > n {
-			done = done[len(done)-n:]
+		done := make([]map[string]any, len(owned))
+		for i, c := range owned {
+			done[i] = map[string]any{"time": c.Time.Format(marketdata.EngineTime), "open": c.Open, "high": c.High, "low": c.Low, "close": c.Close, "volume": c.Volume}
 		}
 		// drop the oldest bars until the whole answer fits, so it stays valid JSON and keeps the newest bars
 		for {
-			out, err := boundTo(map[string]any{"instrument": tc.Snapshot.Instrument, "granularity": tc.Snapshot.Granularity, "candles": done, "provisionalDropped": dropped}, 1<<30)
+			out, err := boundTo(map[string]any{"instrument": tc.Snapshot.Instrument, "granularity": tc.Snapshot.Granularity, "candles": done}, 1<<30)
 			if err != nil || len(out) <= MaxOutputBytes || len(done) <= 1 {
 				return out, err
 			}

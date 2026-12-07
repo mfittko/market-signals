@@ -13,8 +13,8 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
 
-// holdBackFor is how long after a bar close Market waits for the keeper to store that bar before it falls back to
-// the engine. The keeper stores a closed bar a few seconds after the minute, one combo after the other.
+// holdBackFor is how long after a bar close Market waits for the keeper to store that bar before it answers a stale
+// market. The keeper stores a closed bar a few seconds after the minute, one combo after the other.
 const holdBackFor = 60 * time.Second
 
 // ErrHeldBack marks a Market error that only waits for the keeper to store a closed bar.
@@ -29,7 +29,7 @@ func (f EngineFeed) now() time.Time {
 
 // holdBack returns an error while the M1 or the position timeframe store lacks exactly the bar that closed less than
 // holdBackFor ago, so the tick skips and a later tick reads both stores with that bar. A store that is empty or lags
-// further is stale; the gate in storeMarket then picks the engine. The caller checks the go flag.
+// further is stale; the gate in storeMarket then fails.
 func (f EngineFeed) holdBack(ctx context.Context, instrument, granularity string) error {
 	now := f.now()
 	recent := func(closed time.Time) bool { return !closed.After(now) && now.Sub(closed) < holdBackFor }
@@ -51,7 +51,7 @@ func (f EngineFeed) holdBack(ctx context.Context, instrument, granularity string
 	}
 	// After a session gap the newest timeframe bar predates the gap, so the check above misses the first close after
 	// it. The newest M1 bar marks that close when it ends on the timeframe grid past the newest timeframe bar. A
-	// timeframe store that lags further also holds here for up to holdBackFor after each close, then reads the engine.
+	// timeframe store that lags further also holds here for up to holdBackFor after each close, then is stale.
 	m1, ok1 := newest["M1"]
 	tf, ok := newest[granularity]
 	if d, err := domain.GranularityDuration(granularity); err == nil && granularity != "M1" && ok1 && ok {
@@ -64,8 +64,8 @@ func (f EngineFeed) holdBack(ctx context.Context, instrument, granularity string
 
 // storeMarket answers from the Go store when it holds fresh M1 bars, the newest closed bar of the position timeframe
 // and at least 120 timeframe bars, and the newest M1 bar ends no earlier than the newest timeframe bar. ok is false
-// otherwise, and the engine answers. In the store branch only the kill switch comes from the engine, because Node
-// owns the bot; a failed portfolio read fails Market, so no bar is judged without it.
+// otherwise, and Market answers a stale market. Only the kill switch comes from the engine, because Node owns the
+// bot; a failed portfolio read fails Market, so no bar is judged without it.
 func (f EngineFeed) storeMarket(ctx context.Context, instrument, granularity string, vals map[string]any) (m Market, ok bool, err error) {
 	window := 3
 	if granularity == "M1" {

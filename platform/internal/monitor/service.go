@@ -25,6 +25,7 @@ type Market struct {
 	Impulses   []Event   // volume impulses on the position's timeframe
 	Price      float64   // last quote, for a wake snapshot
 	AsOf       time.Time // when the feed answered
+	Stale      bool      // the store is stale: Bars holds at most the newest stored M1 bar, and no position moves
 }
 
 type Event struct {
@@ -32,7 +33,7 @@ type Event struct {
 	Dir  int // +1 buy, -1 sell; 0 for an impulse
 }
 
-// Feed supplies market data. The engine is the production source; tests use a fake.
+// Feed supplies market data. EngineFeed on the Go candle store is the production source; tests use a fake.
 type Feed interface {
 	Market(ctx context.Context, instrument, granularity string) (Market, error)
 }
@@ -170,7 +171,7 @@ func (s *Service) advance(ctx context.Context, q queue.Position, m *Market) erro
 		newest = m.Bars[n-1].Time
 		// the feed serves a fixed window of recent bars; when its oldest bar is later than the next
 		// bar this position needs, the bars in between were never judged against the exit plan
-		if m.Bars[0].Time.After(prevBar.Add(time.Minute)) {
+		if !m.Stale && m.Bars[0].Time.After(prevBar.Add(time.Minute)) {
 			if err := s.Store.RaiseAttention(ctx, q.ID, "feed_gap", map[string]any{"from": prevBar, "to": m.Bars[0].Time,
 				"note": "bars in this span were not judged; the exit plan applies from the next available bar"}); err != nil {
 				return err
@@ -186,8 +187,9 @@ func (s *Service) advance(ctx context.Context, q queue.Position, m *Market) erro
 		}
 	}
 	for _, b := range m.Bars {
-		// the first bar to judge opens at or after the entry, so no bar is judged against a stop it could not have known
-		if (!lastBar.IsZero() && !b.Time.After(lastBar)) || (lastBar.IsZero() && b.Time.Before(q.EntryTime)) {
+		// the first bar to judge opens at or after the entry, so no bar is judged against a stop it could not have known;
+		// a stale market judges no bar
+		if m.Stale || (!lastBar.IsZero() && !b.Time.After(lastBar)) || (lastBar.IsZero() && b.Time.Before(q.EntryTime)) {
 			continue
 		}
 		newBars++
@@ -265,9 +267,17 @@ func (s *Service) advance(ctx context.Context, q queue.Position, m *Market) erro
 			}
 		}
 	}
-	// a silent feed still matters: feed_stale tripwires look at the age of the newest complete bar
+	// a silent feed still matters: feed_stale tripwires look at the age of the newest complete bar. A stale market
+	// judges no bar even while M1 stays fresh, so there the age runs from the last judged bar, else the entry.
 	if newBars == 0 && len(m.Bars) > 0 {
-		age := s.now().Sub(m.Bars[len(m.Bars)-1].Time.Add(time.Minute)).Minutes()
+		since := m.Bars[len(m.Bars)-1].Time.Add(time.Minute)
+		if m.Stale {
+			since = prevBar.Add(time.Minute)
+			if lastBar.IsZero() {
+				since = q.EntryTime
+			}
+		}
+		age := s.now().Sub(since).Minutes()
 		for _, tw := range pos.Plan.Tripwires {
 			if tw.Kind != "feed_stale" || age < float64(tw.Minutes) {
 				continue
@@ -321,7 +331,10 @@ func (s *Service) wake(ctx context.Context, q queue.Position, tw domain.Tripwire
 	}
 	f := domain.SnapshotFields{
 		Instrument: q.Instrument, Granularity: q.Granularity, Event: "tripwire",
-		Close: price, Quote: map[string]any{"last": price}, Portfolio: map[string]any{"halted": m.Halted},
+		Close: price, Quote: map[string]any{"last": price},
+	}
+	if !m.Stale { // a stale market never read the kill switch
+		f.Portfolio = map[string]any{"halted": m.Halted}
 	}
 	// the engine's strategy the position opened under, so an agent without a console strategy manages under it too
 	// a failed lookup retries on a later tick: the wake key would freeze a snapshot without it for this bar

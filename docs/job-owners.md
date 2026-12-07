@@ -9,7 +9,8 @@ changes Node code.
 - The flag of a job kind is the settings key `jobOwner.<kind>`. The flags live in the Go settings store only. The
   settings import leaves them alone (`platform/internal/settings/schema.go:33-37`, `:98-99`,
   `platform/internal/settings/store.go:219-224`).
-- An unset flag reads as `node`, so a Go job ships disabled (`platform/internal/api/settings.go:159-169`).
+- An unset flag reads as `node`, so a Go alerts, bot or news job ships disabled
+  (`platform/internal/api/settings.go:159-169`). Candles ignore the flag; see [candles](#candles).
 - `GET` and `PUT /api/v1/operator/job-owners` read and set the flags. Both routes need the operator token
   (`platform/internal/api/server.go:230-231`). Read the current owners:
 
@@ -25,35 +26,37 @@ changes Node code.
 
   ```sh
   curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: application/json" \
-    -d '{"candles": "go"}' http://<api-host>/api/v1/operator/job-owners
+    -d '{"news": "go"}' http://<api-host>/api/v1/operator/job-owners
   ```
 
 - One Go api runs per database file. At start the api takes a file lock next to the database, and a second api on
   the same file refuses to start (`platform/cmd/api/main.go:71-76`, `platform/internal/db/stacklock.go:15-20`). This
   lock is the single-instance guarantee for every Go job. No job kind needs its own lease.
-- A new Go job must read its `jobOwner.<kind>` flag and idle unless the flag is `go`. The candle keeper does this on
-  every tick (`platform/internal/marketdata/keeper.go:95-98`).
+- A new Go job must read its `jobOwner.<kind>` flag and idle unless the flag is `go`. The news poller does this on
+  every tick (`platform/internal/news/poller.go:78`).
 - The Node and Go stores are separate SQLite files. Two stacks that run the same job write no shared row.
 - Stopping the engine LaunchAgent stops every Node job at once. Alerts and news have no Node off switch and move to Go
   with the engine stop in https://github.com/mfittko/market-signals/issues/366.
 
 ## candles
 
-Go reader: the candle keeper, `marketdata.Owned`, the position monitor's store branch and the Desk freshness.
+Go reader: none. Go owns candles in every stack: the candle keeper always runs, and every Go candle, chart,
+indicator and quote read uses the Go store, with the stale-store error when the store cannot answer. The
+`jobOwner.candles` key stays in the schema until the flag plumbing goes with the Node retirement in
+https://github.com/mfittko/market-signals/issues/366.
 
-1. Set the Go flag: `PUT` the body `{"candles": "go"}`.
+1. Go flag: none needed. A `PUT` of `{"candles": ...}` is still accepted and changes no behavior.
 2. Node switch: set `keepFresh` to `false` in the Node settings. This stops the Node keep-fresh sweep
    (`scripts/keep-fresh.mjs:279`).
 3. Shadow overlap: the Node HTF refresh and the Node watcher cycle's own candle fetches still run. Both stacks may
    fetch the same candles upstream. The stores are separate, so the duplicate reads are accepted.
-4. Verify: `GET` the job owners and check that `owners.candles` is `go`. Then wait two minutes, so the keeper
-   finishes one sweep as owner. It ticks 5 s after each whole minute. Before that sweep the health route ignores the
-   keeper. Then read `GET http://<api-host>/api/v1/health`. The `degraded` list shows `feed_unreachable` when the
-   keeper cannot fetch or store a combo, or when it has not finished a sweep for over 5 minutes. It shows `feed_age`
-   when stored candles are more than 3 bars behind. A list without these two entries, read after that wait, means the
-   keeper keeps the store fresh.
-5. Revert: set `keepFresh` back to `true` in the Node settings, then `PUT` the body `{"candles": "node"}`. The keeper
-   idles on its next tick.
+4. Verify: wait two minutes after the api start, so the keeper finishes one sweep. It ticks 5 s after each whole
+   minute. Before that sweep the health route ignores the keeper. Then read `GET http://<api-host>/api/v1/health`.
+   The `degraded` list shows `feed_unreachable` when the keeper cannot fetch or store a combo, or when it has not
+   finished a sweep for over 5 minutes. It shows `feed_age` when stored candles are more than 3 bars behind. A list
+   without these two entries, read after that wait, means the keeper keeps the store fresh.
+5. Revert: none in Go. Setting `keepFresh` back to `true` in the Node settings restarts the Node sweep for the Node
+   bot, watcher and alert filter.
 
 ## alerts
 

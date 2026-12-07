@@ -389,7 +389,7 @@ type degradedCondition struct {
 
 // degradedConditions lists the active pipeline problems, at most one entry per name. It reads no clock and no database.
 // spentUSD and capUSD are the current UTC day's model spend and the daily cap. feed is the candle keeper's newest
-// snapshot, nil before the first one, and feedAge its age; they count only while the snapshot says Go owns candles.
+// snapshot, nil before the first one, and feedAge its age; they count whenever a snapshot exists.
 // cycles are the cycle runner's cursor rows, nil when this process runs no cycles, and now is the time to age them at.
 func degradedConditions(engineConfigured, engineReachable bool, workers []queue.WorkerInfo, agents []queue.Agent, spentUSD, capUSD float64,
 	feed *marketdata.FeedSnapshot, feedAge time.Duration, cycles []scheduler.CycleState, now time.Time) []degradedCondition {
@@ -419,7 +419,7 @@ func degradedConditions(engineConfigured, engineReachable bool, workers []queue.
 		out = append(out, degradedCondition{"model_cap_reached",
 			fmt.Sprintf("model spend $%.2f of the $%.2f daily cap; model calls are refused until 00:00 UTC", spentUSD, capUSD)})
 	}
-	if feed != nil && feed.Owned {
+	if feed != nil {
 		// a sweep slowed past 5 minutes by provider timeouts is an outage too
 		var why []string
 		if len(feed.Failing) > 0 {
@@ -701,6 +701,10 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 		payload, err = demoSnapshot(agent)
 	default:
 		payload, err = s.operatorSnapshot(r.Context(), agent)
+	}
+	if errors.Is(err, marketdata.ErrStale) {
+		s.failRead(w, err)
+		return
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "hint": "start the engine or trigger a demo run"})
@@ -1072,9 +1076,9 @@ func (s *Server) runChart(w http.ResponseWriter, r *http.Request) {
 		s.runtimeErr(w, err)
 		return
 	}
-	candles, source, reason, err := chartCandles(r.Context(), s.st.DB, s.eng, d.Snapshot.Instrument, d.Snapshot.Granularity, d.Snapshot.Payload)
+	candles, source, reason, err := chartCandles(r.Context(), s.st.DB, d.Snapshot.Instrument, d.Snapshot.Granularity, d.Snapshot.Payload)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "hint": "the engine is not reachable and this snapshot holds no candles"})
+		s.failRead(w, err)
 		return
 	}
 	out := map[string]any{"candles": candles, "source": source}
