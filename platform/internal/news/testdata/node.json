@@ -1,0 +1,742 @@
+{
+  "fixtures": [
+    {
+      "file": "sentinel_google_news.xml",
+      "source": "google-news",
+      "items": [
+        {
+          "source": "google-news",
+          "title": "Houthi tanker attack near Hormuz sparks crude oil surge",
+          "timeIso": "2026-07-23T09:00:00.000Z",
+          "summary": "Houthi tanker attack near Hormuz sparks crude oil surge Reuters",
+          "url": "https://news.example.com/houthi-tanker-attack",
+          "tone": null,
+          "themes": null,
+          "escalation": true
+        },
+        {
+          "source": "google-news",
+          "title": "Oil prices steady amid summer demand outlook",
+          "timeIso": "2026-07-23T07:30:00.000Z",
+          "summary": "Oil prices steady amid summer demand outlook",
+          "url": "https://news.example.com/oil-steady",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        }
+      ]
+    },
+    {
+      "file": "sentinel_aljazeera.xml",
+      "source": "al-jazeera",
+      "items": [
+        {
+          "source": "al-jazeera",
+          "title": "Tensions rise in the Gulf after tanker seizure reported",
+          "timeIso": "2026-07-23T08:15:00.000Z",
+          "summary": "Regional officials confirmed a tanker seizure near the strait.",
+          "url": "https://aljazeera.example.com/gulf-tanker-seizure",
+          "tone": null,
+          "themes": null,
+          "escalation": true
+        }
+      ]
+    },
+    {
+      "file": "sentinel_oilprice.xml",
+      "source": "oilprice",
+      "items": [
+        {
+          "source": "oilprice",
+          "title": "Saudi Arabia’s OPEC cut & the “new normal”",
+          "timeIso": "2026-11-03T14:05:00.000Z",
+          "summary": "Riyadh extends its cut. Read more",
+          "url": "https://oilprice.com/Energy/Crude-Oil/Saudi-Cut.html?utm_source=rss&amp;utm_medium=feed",
+          "tone": null,
+          "themes": null,
+          "escalation": true
+        },
+        {
+          "source": "oilprice",
+          "title": "Drone strike hits refinery in the Gulf",
+          "timeIso": "2026-11-03T14:05:00.000Z",
+          "summary": "Firefighters work overnight & into the morning",
+          "url": "https://oilprice.com/Geopolitics/Drone-Strike.html",
+          "tone": null,
+          "themes": null,
+          "escalation": true
+        },
+        {
+          "source": "oilprice",
+          "title": "Shale producers award new contracts",
+          "timeIso": "2026-11-03T05:40:00.000Z",
+          "summary": "Producers warn of tighter budgets &AMP; unknown &foo; entities.",
+          "url": "https://oilprice.com/Energy/Shale-Award.html",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "oilprice",
+          "title": "European gas storage falls",
+          "timeIso": null,
+          "summary": null,
+          "url": "https://oilprice.com/Energy/Gas-Storage.html",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        }
+      ]
+    },
+    {
+      "file": "sentinel_yahoo.xml",
+      "source": "yahoo",
+      "items": [
+        {
+          "source": "yahoo",
+          "title": "Crude futures rise on inventory draw & \"tight\" market",
+          "timeIso": "2026-12-07T13:30:00.000Z",
+          "summary": "Crude futures rose after the weekly inventory report showed a larger draw than analysts expected, and traders weighed the outlook for demand into the winter months. Refiners ran at higher rates as margins improved, while exports climbed to the highest level in three months. Analysts said the balance points to a tighter market into the first quarter, although the outlook for demand growth remains uncertain as economic data softens. Some traders noted that hedge funds added to long positions for a",
+          "url": "https://finance.yahoo.com/news/crude-futures-rise-133000123.html",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "yahoo",
+          "title": "",
+          "timeIso": "2026-12-07T09:00:00.000Z",
+          "summary": "Brokers' notes on the week ahead.",
+          "url": "https://finance.yahoo.com/news/week-ahead-090000456.html",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "yahoo",
+          "title": "Markets weigh new sanctions on exporters",
+          "timeIso": null,
+          "summary": "Sanctions talk resurfaces.",
+          "url": "https://finance.yahoo.com/news/sanctions-talk-080000789.html",
+          "tone": null,
+          "themes": null,
+          "escalation": true
+        }
+      ]
+    },
+    {
+      "file": "sentinel_atom.xml",
+      "source": "atom",
+      "items": [
+        {
+          "source": "atom",
+          "title": "Tanker <em>seized</em> near Hormuz",
+          "timeIso": "2026-12-07T08:30:00.000Z",
+          "summary": "Hello world",
+          "url": "https://atom.example.com/tanker?id=7&amp;src=atom",
+          "tone": null,
+          "themes": null,
+          "escalation": true
+        },
+        {
+          "source": "atom",
+          "title": "Fed minutes: rates on hold",
+          "timeIso": "2026-12-07T08:00:00.123Z",
+          "summary": "Policy makers kept rates unchanged.",
+          "url": "https://atom.example.com/fed-minutes",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "atom",
+          "title": "Untimed entry",
+          "timeIso": null,
+          "summary": null,
+          "url": "https://atom.example.com/untimed",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        }
+      ]
+    },
+    {
+      "file": "sentinel_gdelt.json",
+      "source": "gdelt",
+      "items": [
+        {
+          "source": "gdelt",
+          "title": "Houthi tanker attack near Hormuz sparks crude oil surge",
+          "timeIso": "2026-07-23T09:05:00.000Z",
+          "summary": null,
+          "url": "https://news.example.com/houthi-tanker-attack",
+          "tone": -8.2,
+          "themes": [
+            "ARMEDCONFLICT",
+            "MARITIME_INCIDENT",
+            "ECON_OILPRICE"
+          ],
+          "escalation": true
+        },
+        {
+          "source": "gdelt",
+          "title": "OPEC+ holds output steady after quarterly review",
+          "timeIso": "2026-07-23T06:00:00.000Z",
+          "summary": null,
+          "url": "https://news.example.com/opec-meeting-recap",
+          "tone": 0.4,
+          "themes": [
+            "ECON_OILPRICE"
+          ],
+          "escalation": false
+        }
+      ]
+    }
+  ],
+  "escalation": [
+    {
+      "title": "Report: attack news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Report: strike news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Report: sanction news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Report: embargo news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Report: hormuz news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Report: tanker news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Report: missile news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Report: drone news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Report: escalat news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Report: war news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Report: opec cut news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Report: supply disruption news",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Workers strike at the port",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Exporter strikes a deal",
+      "summary": null,
+      "tone": null,
+      "want": false
+    },
+    {
+      "title": "Trade war fears",
+      "summary": null,
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "CEO wins an award",
+      "summary": null,
+      "tone": null,
+      "want": false
+    },
+    {
+      "title": "Analysts warn of a glut",
+      "summary": null,
+      "tone": null,
+      "want": false
+    },
+    {
+      "title": "Quiet session",
+      "summary": "Talk of an EMBARGO grows",
+      "tone": null,
+      "want": true
+    },
+    {
+      "title": "Quiet session",
+      "summary": null,
+      "tone": -5.1,
+      "want": true
+    },
+    {
+      "title": "Quiet session",
+      "summary": null,
+      "tone": -4.9,
+      "want": false
+    },
+    {
+      "title": "Quiet session",
+      "summary": null,
+      "tone": -5,
+      "want": false
+    }
+  ],
+  "merges": [
+    {
+      "name": "rules",
+      "now": "2026-07-23T12:00:00.000Z",
+      "bodies": {
+        "google-news": "<rss><channel><item><title>Tanker hit near Hormuz - Reuters</title><link>https://n.example/dup</link><pubDate>Thu, 23 Jul 2026 11:00:00 GMT</pubDate><description></description></item>\n<item><title>Fed holds rates</title><link>https://n.example/undated-1</link><description></description></item>\n<item><title>Edge of the window</title><link>https://n.example/edge</link><pubDate>Thu, 23 Jul 2026 00:00:00 GMT</pubDate><description></description></item>\n<item><title>Old story</title><link>https://n.example/old</link><pubDate>Wed, 22 Jul 2026 23:59:59 GMT</pubDate><description></description></item></channel></rss>",
+        "gdelt": "{\"articles\":[{\"url\":\"https://n.example/gdelt-1\",\"title\":\"Tanker hit near Hormuz\",\"seendate\":\"20260723T110500Z\",\"tone\":-6.5,\"themes\":\"MARITIME_INCIDENT;\"},{\"url\":\"https://n.example/dup\",\"title\":\"Another headline on the same url\",\"seendate\":\"20260723T100000Z\"},{\"url\":\"https://n.example/eq-a\",\"title\":\"Equal time A\",\"seendate\":\"20260723T090000Z\",\"themes\":\"\"}]}",
+        "al-jazeera": "<rss><channel><item><title>Equal time B</title><link>https://n.example/eq-b</link><pubDate>Thu, 23 Jul 2026 09:00:00 GMT</pubDate><description></description></item>\n<item><title>Undated two</title><link>https://n.example/undated-2</link><description></description></item></channel></rss>",
+        "oilprice": "<rss><channel><item><title>Old story, retold</title><link>https://n.example/old</link><pubDate>Thu, 23 Jul 2026 08:00:00 GMT</pubDate><description></description></item>\n<item><title>OPEC cut talk</title><link>https://n.example/opec</link><pubDate>Thu, 23 Jul 2026 10:30:00 GMT</pubDate><description></description></item></channel></rss>",
+        "yahoo": "<rss><channel><item><title>Stocks rally - Yahoo Finance</title><link>https://n.example/stocks</link><pubDate>Thu, 23 Jul 2026 07:00:00 GMT</pubDate><description></description></item></channel></rss>"
+      },
+      "items": [
+        {
+          "source": "google-news",
+          "title": "Tanker hit near Hormuz - Reuters",
+          "timeIso": "2026-07-23T11:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/dup",
+          "tone": null,
+          "themes": null,
+          "escalation": true
+        },
+        {
+          "source": "oilprice",
+          "title": "OPEC cut talk",
+          "timeIso": "2026-07-23T10:30:00.000Z",
+          "summary": null,
+          "url": "https://n.example/opec",
+          "tone": null,
+          "themes": null,
+          "escalation": true
+        },
+        {
+          "source": "gdelt",
+          "title": "Equal time A",
+          "timeIso": "2026-07-23T09:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/eq-a",
+          "tone": null,
+          "themes": [],
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "Equal time B",
+          "timeIso": "2026-07-23T09:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/eq-b",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "oilprice",
+          "title": "Old story, retold",
+          "timeIso": "2026-07-23T08:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/old",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "yahoo",
+          "title": "Stocks rally - Yahoo Finance",
+          "timeIso": "2026-07-23T07:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/stocks",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "Edge of the window",
+          "timeIso": "2026-07-23T00:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/edge",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "Fed holds rates",
+          "timeIso": null,
+          "summary": null,
+          "url": "https://n.example/undated-1",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "Undated two",
+          "timeIso": null,
+          "summary": null,
+          "url": "https://n.example/undated-2",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        }
+      ]
+    },
+    {
+      "name": "cap",
+      "now": "2026-07-23T12:00:00.000Z",
+      "bodies": {
+        "google-news": "<rss><channel><item><title>google-news story 0</title><link>https://n.example/google-news/0</link><pubDate>Thu, 23 Jul 2026 12:00:00 GMT</pubDate><description></description></item>\n<item><title>google-news story 1</title><link>https://n.example/google-news/1</link><pubDate>Thu, 23 Jul 2026 07:40:00 GMT</pubDate><description></description></item>\n<item><title>google-news story 2</title><link>https://n.example/google-news/2</link><pubDate>Thu, 23 Jul 2026 03:20:00 GMT</pubDate><description></description></item>\n<item><title>google-news story 3</title><link>https://n.example/google-news/3</link><pubDate>Thu, 23 Jul 2026 09:00:00 GMT</pubDate><description></description></item>\n<item><title>google-news story 4</title><link>https://n.example/google-news/4</link><pubDate>Thu, 23 Jul 2026 04:40:00 GMT</pubDate><description></description></item>\n<item><title>google-news story 5</title><link>https://n.example/google-news/5</link><pubDate>Thu, 23 Jul 2026 10:20:00 GMT</pubDate><description></description></item>\n<item><title>google-news story 6</title><link>https://n.example/google-news/6</link><pubDate>Thu, 23 Jul 2026 06:00:00 GMT</pubDate><description></description></item>\n<item><title>google-news story 7</title><link>https://n.example/google-news/7</link><pubDate>Thu, 23 Jul 2026 11:40:00 GMT</pubDate><description></description></item>\n<item><title>google-news story 8</title><link>https://n.example/google-news/8</link><pubDate>Thu, 23 Jul 2026 07:20:00 GMT</pubDate><description></description></item>\n<item><title>google-news story 9</title><link>https://n.example/google-news/9</link><pubDate>Thu, 23 Jul 2026 03:00:00 GMT</pubDate><description></description></item>\n<item><title>google-news story 10</title><link>https://n.example/google-news/10</link><pubDate>Thu, 23 Jul 2026 08:40:00 GMT</pubDate><description></description></item>\n<item><title>google-news story 11</title><link>https://n.example/google-news/11</link><pubDate>Thu, 23 Jul 2026 04:20:00 GMT</pubDate><description></description></item></channel></rss>",
+        "gdelt": "{\"articles\":[{\"url\":\"https://n.example/gdelt/0\",\"title\":\"gdelt story 0\",\"seendate\":\"20260723T100000Z\"},{\"url\":\"https://n.example/gdelt/1\",\"title\":\"gdelt story 1\",\"seendate\":\"20260723T054000Z\"},{\"url\":\"https://n.example/gdelt/2\",\"title\":\"gdelt story 2\",\"seendate\":\"20260723T112000Z\"},{\"url\":\"https://n.example/gdelt/3\",\"title\":\"gdelt story 3\",\"seendate\":\"20260723T070000Z\"},{\"url\":\"https://n.example/gdelt/4\",\"title\":\"gdelt story 4\",\"seendate\":\"20260723T024000Z\"},{\"url\":\"https://n.example/gdelt/5\",\"title\":\"gdelt story 5\",\"seendate\":\"20260723T082000Z\"},{\"url\":\"https://n.example/gdelt/6\",\"title\":\"gdelt story 6\",\"seendate\":\"20260723T040000Z\"},{\"url\":\"https://n.example/gdelt/7\",\"title\":\"gdelt story 7\",\"seendate\":\"20260723T094000Z\"}]}",
+        "al-jazeera": "<rss><channel><item><title>al-jazeera story 0</title><link>https://n.example/al-jazeera/0</link><pubDate>Thu, 23 Jul 2026 05:20:00 GMT</pubDate><description></description></item>\n<item><title>al-jazeera story 1</title><link>https://n.example/al-jazeera/1</link><pubDate>Thu, 23 Jul 2026 11:00:00 GMT</pubDate><description></description></item>\n<item><title>al-jazeera story 2</title><link>https://n.example/al-jazeera/2</link><pubDate>Thu, 23 Jul 2026 06:40:00 GMT</pubDate><description></description></item>\n<item><title>al-jazeera story 3</title><link>https://n.example/al-jazeera/3</link><pubDate>Thu, 23 Jul 2026 02:20:00 GMT</pubDate><description></description></item>\n<item><title>al-jazeera story 4</title><link>https://n.example/al-jazeera/4</link><pubDate>Thu, 23 Jul 2026 08:00:00 GMT</pubDate><description></description></item>\n<item><title>al-jazeera story 5</title><link>https://n.example/al-jazeera/5</link><pubDate>Thu, 23 Jul 2026 03:40:00 GMT</pubDate><description></description></item>\n<item><title>al-jazeera story 6</title><link>https://n.example/al-jazeera/6</link><pubDate>Thu, 23 Jul 2026 09:20:00 GMT</pubDate><description></description></item>\n<item><title>al-jazeera story 7</title><link>https://n.example/al-jazeera/7</link><pubDate>Thu, 23 Jul 2026 05:00:00 GMT</pubDate><description></description></item></channel></rss>",
+        "oilprice": "<rss><channel><item><title>oilprice story 0</title><link>https://n.example/oilprice/0</link><pubDate>Thu, 23 Jul 2026 10:40:00 GMT</pubDate><description></description></item>\n<item><title>oilprice story 1</title><link>https://n.example/oilprice/1</link><pubDate>Thu, 23 Jul 2026 06:20:00 GMT</pubDate><description></description></item>\n<item><title>oilprice story 2</title><link>https://n.example/oilprice/2</link><pubDate>Thu, 23 Jul 2026 12:00:00 GMT</pubDate><description></description></item>\n<item><title>oilprice story 3</title><link>https://n.example/oilprice/3</link><pubDate>Thu, 23 Jul 2026 07:40:00 GMT</pubDate><description></description></item>\n<item><title>oilprice story 4</title><link>https://n.example/oilprice/4</link><pubDate>Thu, 23 Jul 2026 03:20:00 GMT</pubDate><description></description></item></channel></rss>",
+        "yahoo": "<rss><channel><item><title>yahoo story 0</title><link>https://n.example/yahoo/0</link><pubDate>Thu, 23 Jul 2026 09:00:00 GMT</pubDate><description></description></item>\n<item><title>yahoo story 1</title><link>https://n.example/yahoo/1</link><pubDate>Thu, 23 Jul 2026 04:40:00 GMT</pubDate><description></description></item>\n<item><title>yahoo story 2</title><link>https://n.example/yahoo/2</link><pubDate>Thu, 23 Jul 2026 10:20:00 GMT</pubDate><description></description></item>\n<item><title>yahoo story 3</title><link>https://n.example/yahoo/3</link><pubDate>Thu, 23 Jul 2026 06:00:00 GMT</pubDate><description></description></item></channel></rss>"
+      },
+      "items": [
+        {
+          "source": "google-news",
+          "title": "google-news story 0",
+          "timeIso": "2026-07-23T12:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/google-news/0",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "oilprice",
+          "title": "oilprice story 2",
+          "timeIso": "2026-07-23T12:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/oilprice/2",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "google-news story 7",
+          "timeIso": "2026-07-23T11:40:00.000Z",
+          "summary": null,
+          "url": "https://n.example/google-news/7",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "gdelt",
+          "title": "gdelt story 2",
+          "timeIso": "2026-07-23T11:20:00.000Z",
+          "summary": null,
+          "url": "https://n.example/gdelt/2",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "al-jazeera story 1",
+          "timeIso": "2026-07-23T11:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/al-jazeera/1",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "oilprice",
+          "title": "oilprice story 0",
+          "timeIso": "2026-07-23T10:40:00.000Z",
+          "summary": null,
+          "url": "https://n.example/oilprice/0",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "google-news story 5",
+          "timeIso": "2026-07-23T10:20:00.000Z",
+          "summary": null,
+          "url": "https://n.example/google-news/5",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "yahoo",
+          "title": "yahoo story 2",
+          "timeIso": "2026-07-23T10:20:00.000Z",
+          "summary": null,
+          "url": "https://n.example/yahoo/2",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "gdelt",
+          "title": "gdelt story 0",
+          "timeIso": "2026-07-23T10:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/gdelt/0",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "gdelt",
+          "title": "gdelt story 7",
+          "timeIso": "2026-07-23T09:40:00.000Z",
+          "summary": null,
+          "url": "https://n.example/gdelt/7",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "al-jazeera story 6",
+          "timeIso": "2026-07-23T09:20:00.000Z",
+          "summary": null,
+          "url": "https://n.example/al-jazeera/6",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "google-news story 3",
+          "timeIso": "2026-07-23T09:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/google-news/3",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "yahoo",
+          "title": "yahoo story 0",
+          "timeIso": "2026-07-23T09:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/yahoo/0",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "gdelt",
+          "title": "gdelt story 5",
+          "timeIso": "2026-07-23T08:20:00.000Z",
+          "summary": null,
+          "url": "https://n.example/gdelt/5",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "al-jazeera story 4",
+          "timeIso": "2026-07-23T08:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/al-jazeera/4",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "google-news story 1",
+          "timeIso": "2026-07-23T07:40:00.000Z",
+          "summary": null,
+          "url": "https://n.example/google-news/1",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "oilprice",
+          "title": "oilprice story 3",
+          "timeIso": "2026-07-23T07:40:00.000Z",
+          "summary": null,
+          "url": "https://n.example/oilprice/3",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "google-news story 8",
+          "timeIso": "2026-07-23T07:20:00.000Z",
+          "summary": null,
+          "url": "https://n.example/google-news/8",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "gdelt",
+          "title": "gdelt story 3",
+          "timeIso": "2026-07-23T07:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/gdelt/3",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "al-jazeera story 2",
+          "timeIso": "2026-07-23T06:40:00.000Z",
+          "summary": null,
+          "url": "https://n.example/al-jazeera/2",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "oilprice",
+          "title": "oilprice story 1",
+          "timeIso": "2026-07-23T06:20:00.000Z",
+          "summary": null,
+          "url": "https://n.example/oilprice/1",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "google-news story 6",
+          "timeIso": "2026-07-23T06:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/google-news/6",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "yahoo",
+          "title": "yahoo story 3",
+          "timeIso": "2026-07-23T06:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/yahoo/3",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "gdelt",
+          "title": "gdelt story 1",
+          "timeIso": "2026-07-23T05:40:00.000Z",
+          "summary": null,
+          "url": "https://n.example/gdelt/1",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "al-jazeera story 0",
+          "timeIso": "2026-07-23T05:20:00.000Z",
+          "summary": null,
+          "url": "https://n.example/al-jazeera/0",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "al-jazeera story 7",
+          "timeIso": "2026-07-23T05:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/al-jazeera/7",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "google-news story 4",
+          "timeIso": "2026-07-23T04:40:00.000Z",
+          "summary": null,
+          "url": "https://n.example/google-news/4",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "yahoo",
+          "title": "yahoo story 1",
+          "timeIso": "2026-07-23T04:40:00.000Z",
+          "summary": null,
+          "url": "https://n.example/yahoo/1",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "gdelt",
+          "title": "gdelt story 6",
+          "timeIso": "2026-07-23T04:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/gdelt/6",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "al-jazeera story 5",
+          "timeIso": "2026-07-23T03:40:00.000Z",
+          "summary": null,
+          "url": "https://n.example/al-jazeera/5",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        }
+      ]
+    }
+  ]
+}
