@@ -236,8 +236,8 @@ func Exec(ctx context.Context, eng *Engine, st *queue.Store, attemptID, fence in
 	case "get_recent_candles":
 		n := clampInt(args, "count", 30, 1, 120)
 		var owned []marketdata.Candle
-		if st != nil { // window 2: the store holds the newest closed bar
-			owned = marketdata.Owned(ctx, st.DB, tc.Snapshot.Instrument, tc.Snapshot.Granularity, n, 2)
+		if st != nil { // window 3: the keeper stores a closed bar a few seconds after its close
+			owned = marketdata.Owned(ctx, st.DB, tc.Snapshot.Instrument, tc.Snapshot.Granularity, n, 3)
 		}
 		if owned == nil {
 			return "", marketdata.Stale(tc.Snapshot.Instrument, tc.Snapshot.Granularity)

@@ -206,9 +206,10 @@ type chartCandle struct {
 }
 
 // chartCandles returns complete candles only. It prefers the frozen copy in the
-// snapshot; without one it reads the newest 60 stored bars of a fresh store,
-// labelled as live, else it returns marketdata.Stale. When the snapshot's time
-// lies outside that window it returns no candles and a reason.
+// snapshot; without one it reads the newest 60 stored bars, labelled as live,
+// when the newest stored bar opened less than 3 bars ago, so the keeper's few
+// seconds after each close still answer; else it returns marketdata.Stale. When
+// the snapshot's time lies outside that window it returns no candles and a reason.
 func chartCandles(ctx context.Context, d *sql.DB, instrument, granularity string, payload json.RawMessage) ([]chartCandle, string, string, error) {
 	var snap struct {
 		AsOf    string        `json:"asOf"`
@@ -217,7 +218,7 @@ func chartCandles(ctx context.Context, d *sql.DB, instrument, granularity string
 	if json.Unmarshal(payload, &snap) == nil && len(snap.Candles) >= 5 {
 		return snap.Candles, "snapshot", "", nil
 	}
-	cs := marketdata.Owned(ctx, d, instrument, granularity, 60, 2)
+	cs := marketdata.Owned(ctx, d, instrument, granularity, 60, 3)
 	if cs == nil {
 		return nil, "", "", marketdata.Stale(instrument, granularity)
 	}

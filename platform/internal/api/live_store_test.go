@@ -497,6 +497,26 @@ func TestChartCandlesReadsTheStore(t *testing.T) {
 	}
 }
 
+func TestChartCandlesAnswerWhileTheKeeperStoresTheNewestClosedBar(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		newest time.Duration
+		fresh  bool
+	}{"opened 2 to 3 bars ago": {-10 * time.Minute, true}, "opened 3 bars ago": {-15 * time.Minute, false}} {
+		t.Run(name, func(t *testing.T) {
+			e := newStoreEnv(t)
+			stored := e.bars(t, "M5", 5*time.Minute, 60, testNow().Add(c.newest))
+			got, src, _, err := chartCandles(ctx, e.st.DB, "WTICO/USD", "M5", json.RawMessage(`{}`))
+			if c.fresh && (err != nil || src != "store" || len(got) != 60 || got[59].Time != stored[59].Time.Format(marketdata.EngineTime)) {
+				t.Fatalf("a store one bar behind still answers: %v %s %d", err, src, len(got))
+			}
+			if !c.fresh && !errors.Is(err, marketdata.ErrStale) {
+				t.Fatalf("a store more than one bar behind answers stale: %v", err)
+			}
+		})
+	}
+}
+
 // rows lists every row of a table as text, in key order.
 func rows(t *testing.T, d *sql.DB, table string) []string {
 	t.Helper()

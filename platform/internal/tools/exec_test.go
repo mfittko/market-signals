@@ -172,10 +172,20 @@ func TestRecentCandlesReadTheStoreWhenItHoldsTheNewestBar(t *testing.T) {
 	}
 }
 
+func TestRecentCandlesAnswerWhileTheKeeperStoresTheNewestClosedBar(t *testing.T) {
+	eng, tc, _ := toolEnv(t)
+	// the newest stored bar opened 2 to 3 bars ago: the keeper has not stored the bar that just closed
+	st, cs := ownedStore(t, 2, 3)
+	out, err := Exec(context.Background(), eng, st, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
+	if err != nil || !strings.Contains(out, cs[2].Time.Format(marketdata.EngineTime)) {
+		t.Fatalf("a store one bar behind still answers: %v %s", err, out)
+	}
+}
+
 func TestRecentCandlesAnswerStaleWithoutAFreshStore(t *testing.T) {
 	eng, tc, seen := toolEnv(t)
-	// the newest stored bar opened 2 bars ago: the store lacks the newest closed bar
-	st, _ := ownedStore(t, 2, 3)
+	// the newest stored bar opened 3 bars ago: the store lacks more than the bar that just closed
+	st, _ := ownedStore(t, 3, 3)
 	for name, s := range map[string]*queue.Store{"lagging store": st, "no store": nil} {
 		out, err := Exec(context.Background(), eng, s, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
 		if !errors.Is(err, marketdata.ErrStale) || err.Error() != "the candle store is stale for WTICO/USD M5" || out != "" {

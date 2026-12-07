@@ -393,10 +393,12 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   store gives no bar, so no `feed_stale` fires for it; the keeper's health covers that case. The monitor returns to
   the store on the first tick the store is fresh again and then judges the stored bars it has not seen. The monitor needs the
   database; without one every tick fails.
-- The indicator levels added to position monitor wakes, and the `get_recent_candles` agent tool, read the store
-  while the newest stored bar of the granularity opened less than 2 bars ago. The indicator levels are then
-  `indicator.Summary` over the newest 300 stored bars; otherwise a wake takes the engine's current levels.
-  `get_recent_candles` answers the stored bars; otherwise the tool returns the stale-store error to the model.
+- The indicator levels added to position monitor wakes read the store while the newest stored bar of the
+  granularity opened less than 2 bars ago. The indicator levels are then `indicator.Summary` over the newest 300
+  stored bars; otherwise a wake takes the engine's current levels.
+- The `get_recent_candles` agent tool reads the store while the newest stored bar of the granularity opened less
+  than 3 bars ago, so the keeper's few seconds after each close still answer. It answers the stored bars; otherwise
+  the tool returns the stale-store error to the model.
 - The indicator levels added to an engine event snapshot are `indicator.Summary` over the 300 stored bars up to the
   event's `asOf` bar, whatever the flag, when the store holds 300 bars up to `asOf` and its newest one opened at
   `asOf`. Otherwise they are the engine's current levels.
@@ -422,7 +424,7 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
 - The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar, and
   the engine health call is not made. A watched pair with no stored bar keeps its imported time.
 - `/api/v1/instruments/{slug}/live` and the run chart answer from the store with `source` `store` while the newest
-  stored bar opened less than 3 bars ago (live) or 2 bars ago (run chart). The live route adds the closed bars the
+  stored bar opened less than 3 bars ago. The live route adds the closed bars the
   keeper has not stored yet and the forming bar from one provider read of the newest 3 bars, kept in memory for 8 s
   per instrument and timeframe and never stored. The run chart prefers the snapshot's own candles (5 or more), else
   it answers the newest 60 stored complete bars and reads no provider. Otherwise both answer 503 with the
