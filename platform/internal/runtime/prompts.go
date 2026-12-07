@@ -13,7 +13,7 @@ const tripwireDoc = `Tripwires are declarative wake conditions, at most 8. Bars 
 
 // indicatorsDoc is appended to the entry and wake prompts: it says how old the snapshot's indicators are.
 const indicatorsDoc = `
-The snapshot's indicatorsSource says when its indicators were computed: "store" values are as of the bar that opened at indicatorsAsOf; "engine-current" values were read at indicatorsObservedAt and may be later than the event; "missing" means no indicators were available. Indicators without a label were captured with the snapshot.`
+The snapshot's indicatorsSource says when its indicators were computed: "store" values are as of the bar that opened at indicatorsAsOf; "engine-current" values were read at indicatorsObservedAt and may be later than the event; "missing" means no indicators were available. Indicators without a label were captured with the snapshot. contextStatus "complete" means the indicators describe the moment of the event; "missing" means they are absent or were read after the event.`
 
 // planDoc is appended to the entry prompt so an open carries an exit plan.
 const planDoc = `
