@@ -98,7 +98,7 @@ func (s *Server) watchSignals() {
 			for kind, digest := range map[string]func(context.Context, string) (string, bool){"signal": s.signalDigest, "news": s.newsDigest} {
 				d, ok := digest(ctx, sym)
 				if !ok {
-					continue // the engine did not answer; keep the old baseline
+					continue // the source did not answer; keep the old baseline
 				}
 				key := kind + "|" + sym
 				if prev, seen := last[key]; seen && prev != d {
@@ -122,7 +122,7 @@ func (s *Server) watchSignals() {
 	}
 }
 
-// signalDigest fingerprints the engine's current signals for an instrument on every imported timeframe.
+// signalDigest fingerprints the current signals (the engine's, or the Go store's when Go owns alerts) for an instrument on every imported timeframe.
 func (s *Server) signalDigest(ctx context.Context, symbol string) (string, bool) {
 	rows, err := s.st.DB.QueryContext(ctx, `SELECT DISTINCT granularity FROM candles WHERE instrument=$1 ORDER BY 1`, symbol)
 	if err != nil {

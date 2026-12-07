@@ -6,12 +6,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 )
 
 // The Desk shows how current the market data is now, not when the history was imported.
 // The newest stored bar of each watched pair gives its freshness, and one small engine
-// signals call per instrument gives its latest flip. The full chart payload is left to the
+// signals call per instrument gives its latest flip, or the Go store when Go owns alerts. The full chart payload is left to the
 // instrument page.
 
 const freshTTL = 10 * time.Second
@@ -53,11 +54,18 @@ func (s *Server) fetchSignal(ctx context.Context, key, symbol, gran string) (*st
 	var raw struct {
 		Signals []liveSignal `json:"signals"`
 	}
-	if err := s.eng.Get(cctx, "/api/signals", url.Values{"instrument": {symbol}, "granularity": {gran}, "limit": {"1"}}, &raw); err != nil {
+	// when Go owns alerts the newest stored row answers; a failed read gives no signal, as an engine error does
+	var err error
+	if alert.GoOwnsAlerts(cctx, s.st.DB) {
+		raw.Signals, err = s.storedRecentSignals(cctx, symbol, gran, 1)
+	} else {
+		err = s.eng.Get(cctx, "/api/signals", url.Values{"instrument": {symbol}, "granularity": {gran}, "limit": {"1"}}, &raw)
+	}
+	if err != nil {
 		return nil, nil
 	}
 	c := sigCache{at: time.Now()}
-	// take the newest by time, so the engine's ordering does not matter
+	// take the newest by time, so the source's ordering does not matter
 	for i := range raw.Signals {
 		if t, err := time.Parse(time.RFC3339Nano, raw.Signals[i].Time); err == nil && (c.sigAt == nil || t.After(*c.sigAt)) {
 			c.signal, c.sigAt = &raw.Signals[i].Signal, &t
@@ -70,7 +78,7 @@ func (s *Server) fetchSignal(ctx context.Context, key, symbol, gran string) (*st
 }
 
 // overlayLive replaces the imported freshness fields with feed, the newest candle time per watched pair, and asks
-// the engine for each live row's latest signal, in parallel. M5 is preferred when it is watched, otherwise the first
+// the signal source (the engine, or the Go store when Go owns alerts) for each live row's latest signal, in parallel. M5 is preferred when it is watched, otherwise the first
 // watched granularity. A live row is stale when its newest candle is more than three bars old.
 func (s *Server) overlayLive(ctx context.Context, rows []deskRow, feed map[string]time.Time) {
 	if len(feed) == 0 {

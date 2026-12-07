@@ -1,0 +1,1 @@
+- Platform: when Go owns alerts, the Go signal reads (`/live`, the Desk row, the instrument page `GET /api/v1/instruments/{slug}`, the operator snapshot flip, the event stream and the agent tool `get_recent_signals`) take their current rows from the Go store instead of the Node engine; the tool adds the engine's outcome fields (#539)

@@ -24,7 +24,7 @@ func TestOverlayLiveStale(t *testing.T) {
 	defer fake.Close()
 	feed := map[string]time.Time{"OLD|M5": now.Add(-16 * time.Minute), "NEW|M5": now.Add(-14 * time.Minute), "DAILY|D": now.Add(-30 * 24 * time.Hour)}
 
-	s := &Server{eng: tools.NewEngine(fake.URL)}
+	s := &Server{st: queue.NewDB(testutil.DB(t)), eng: tools.NewEngine(fake.URL)}
 	rows := []deskRow{
 		{Symbol: "OLD", Granularity: []string{"M5"}},
 		{Symbol: "NEW", Granularity: []string{"M5"}},

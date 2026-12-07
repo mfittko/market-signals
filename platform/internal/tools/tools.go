@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 )
@@ -256,6 +257,22 @@ func Exec(ctx context.Context, eng *Engine, st *queue.Store, attemptID, fence in
 		}
 	case "get_recent_signals":
 		n := clampInt(args, "limit", 10, 1, 20)
+		if st != nil && alert.GoOwnsAlerts(ctx, st.DB) {
+			rows, err := alert.RecentSignals(ctx, st.DB, tc.Snapshot.Instrument, tc.Snapshot.Granularity, n)
+			if err == nil {
+				err = alert.WithOutcomes(ctx, st.DB, rows)
+			}
+			if err != nil {
+				return "", err
+			}
+			out := make([]map[string]any, len(rows))
+			for i, r := range rows {
+				out[i] = map[string]any{"instrument": r.Instrument, "granularity": r.Granularity, "time": r.Time.UTC().Format(marketdata.EngineTime),
+					"kind": r.Kind, "signal": r.Signal, "price": r.Price, "win_rate": r.WinRate, "verdict": r.Verdict, "reason": r.Reason,
+					"notified": r.Notified, "outcomePct": r.OutcomePct, "adverseOutcomePct": r.AdverseOutcomePct, "adverseOpen": r.AdverseOpen}
+			}
+			return bound(map[string]any{"signals": out})
+		}
 		var raw struct {
 			Signals []map[string]any `json:"signals"`
 		}
