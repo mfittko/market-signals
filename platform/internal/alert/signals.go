@@ -70,6 +70,9 @@ func WithOutcomes(ctx context.Context, d *sql.DB, rows []Signal) error {
 		}
 		ret := func(p float64) *float64 {
 			v := math.Round(dir*(p-*s.Price) / *s.Price * 100 * 1000) / 1000
+			if v == 0 {
+				v = 0 // JSON writes a negative zero as -0, the engine writes 0
+			}
 			return &v
 		}
 		var c float64

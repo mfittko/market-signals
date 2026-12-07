@@ -2,6 +2,7 @@ package alert
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -97,5 +98,22 @@ func TestGoOwnsAlertsReadsTheFlag(t *testing.T) {
 		if GoOwnsAlerts(ctx, d) != want {
 			t.Fatalf("%s: want %v", owner, want)
 		}
+	}
+}
+
+// A sell whose comparison close equals its price has a zero return, never a negative zero, which JSON would write as -0.
+func TestWithOutcomesWritesZeroNotNegativeZero(t *testing.T) {
+	d := testutil.DB(t)
+	at := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	if _, err := d.Exec(`INSERT INTO candles VALUES ('WTICO/USD','M1',$1,1,1,1,70,1)`, db.TS(at.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	rows := []Signal{{Instrument: "WTICO/USD", Granularity: "M1", Time: at, Kind: "volume-impulse", Signal: "sell", Price: new(float64)}}
+	*rows[0].Price = 70
+	if err := WithOutcomes(context.Background(), d, rows); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := json.Marshal(rows[0].AdverseOutcomePct); err != nil || string(b) != "0" {
+		t.Fatalf("got %s %v", b, err)
 	}
 }
