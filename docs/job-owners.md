@@ -27,7 +27,7 @@ changes Node code.
 
   ```sh
   curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: application/json" \
-    -d '{"news": "go"}' http://<api-host>/api/v1/operator/job-owners
+    -d '{"alerts": "go"}' http://<api-host>/api/v1/operator/job-owners
   ```
 
 - One Go api runs per database file. At start the api takes a file lock next to the database, and a second api on

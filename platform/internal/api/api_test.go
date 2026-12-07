@@ -1062,18 +1062,27 @@ func TestNewsContextMatchesTheEngine(t *testing.T) {
 		rows      []storedRow
 		footnotes any // nil leaves the setting unset
 		want      string
+		sql       string // runs after the seed when set
 	}{
-		{"no rows inside 24 hours", rows(1)[7:], nil, "null"},
-		{"footnotes unset", rows(1), nil, node(true, true)},
-		{"footnotes true", rows(1), true, node(true, true)},
-		{`footnotes "1"`, rows(1), "1", node(true, true)},
-		{`footnotes "0"`, rows(1), "0", node(true, false)},
-		{"footnotes false", rows(1), false, node(true, false)},
-		{"escalation outside the newest 5", rows(0), nil, node(false, true)},
+		{"no rows inside 24 hours", rows(1)[7:], nil, "null", ""},
+		{"footnotes unset", rows(1), nil, node(true, true), ""},
+		{"footnotes true", rows(1), true, node(true, true), ""},
+		{`footnotes "1"`, rows(1), "1", node(true, true), ""},
+		{`footnotes "0"`, rows(1), "0", node(true, false), ""},
+		{"footnotes false", rows(1), false, node(true, false), ""},
+		{"escalation outside the newest 5", rows(0), nil, node(false, true), ""},
+		// Two keeps no provider key when its provider is stored empty instead of NULL
+		{"empty provider", rows(1), nil, node(true, true), `UPDATE news SET provider = '' WHERE title = 'Two'`},
+		{"settings do not read", rows(1), nil, "null", `DROP TABLE settings`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := queue.NewDB(testutil.DB(t))
 			seedNews(t, st.DB, now, tc.rows)
+			if tc.sql != "" {
+				if _, err := st.DB.Exec(tc.sql); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.footnotes != nil {
 				if _, _, err := settings.Write(context.Background(), st.DB, settings.FromAPI, map[string]any{"sentinelSourceFootnotes": tc.footnotes}, nil); err != nil {
 					t.Fatal(err)
@@ -1082,7 +1091,7 @@ func TestNewsContextMatchesTheEngine(t *testing.T) {
 			srv := New(Config{WorkerToken: "w", IngestToken: "i"}, st, slog.New(slog.DiscardHandler))
 			got := srv.newsContext(context.Background(), "WTICO/USD")
 			if tc.want == "null" && got != nil {
-				t.Fatalf("no rows must give a literal nil, got %#v", got)
+				t.Fatalf("want a literal nil, got %#v", got)
 			}
 			if g, _ := json.Marshal(got); !sameJSON(string(g), tc.want) {
 				t.Fatalf("newsContext = %s\nwant %s", g, tc.want)

@@ -360,7 +360,7 @@ func (s *Server) summarize(ctx context.Context, symbol, name, title, link string
 		}
 		return "", err
 	}
-	user := fmt.Sprintf("Instrument: %s (%s).\n", symbol, name) + runtime.Untrusted("Headline and article", "Headline: "+title+"\nArticle text:\n"+text)
+	user := fmt.Sprintf("Instrument: %s (%s).\n", symbol, name) + runtime.Untrusted("Headline and article", "Headline: "+oneLine(title)+"\nArticle text:\n"+text)
 	reply, err := s.cfg.Complete(runtime.WithCall(ctx, "news_summary", 0), []map[string]any{{"role": "system", "content": summarySystem}, {"role": "user", "content": user}})
 	if err != nil {
 		return "", err
@@ -372,13 +372,17 @@ func (s *Server) summarize(ctx context.Context, symbol, name, title, link string
 	return reply, nil
 }
 
+// oneLine flattens every Unicode line break and space run in a headline to one space, so a headline
+// stays one prompt line.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
 func (s *Server) classifyHeadlines(ctx context.Context, symbol, name string, titles []string) (map[int]triage, error) {
 	lines := make([]string, len(titles))
 	for i, t := range titles {
 		if r := []rune(t); len(r) > 300 {
 			t = string(r[:300])
 		}
-		lines[i] = fmt.Sprintf("%d. %s", i, strings.NewReplacer("\r", " ", "\n", " ").Replace(t)) // one line per headline
+		lines[i] = fmt.Sprintf("%d. %s", i, oneLine(t)) // one line per headline
 	}
 	user := fmt.Sprintf("Instrument: %s (%s).\n", symbol, name) + runtime.Untrusted("Headlines", strings.Join(lines, "\n"))
 	reply, err := s.cfg.Complete(runtime.WithCall(ctx, "news_triage", 0), []map[string]any{{"role": "system", "content": triageSystem}, {"role": "user", "content": user}})

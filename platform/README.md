@@ -432,7 +432,7 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
 
 ## News poll
 
-`internal/news` polls the free news sources into the `news` table whatever the job owner flag `jobOwner.news`. The
+`internal/news` polls the free news sources into the `news` table whatever the value of the job owner flag `jobOwner.news`. The
 api ticks it one minute after the previous tick returned.
 
 - Instruments are the instruments of the `watchers` pairs and the `bot.bots` keys that have a query in
