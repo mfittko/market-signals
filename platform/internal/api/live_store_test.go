@@ -620,6 +620,16 @@ func TestSignalReadsFollowTheAlertsOwner(t *testing.T) {
 				if d, ok := e.srv.signalDigest(ctx, "WTICO/USD"); !ok || d == after {
 					t.Fatalf("a new stored row changes the digest: %s", d)
 				}
+				// a failed store read keeps the digest baseline and gives no Desk signal
+				if _, err := e.st.DB.ExecContext(ctx, `DROP TABLE signals`); err != nil {
+					t.Fatal(err)
+				}
+				if d, ok := e.srv.signalDigest(ctx, "WTICO/USD"); ok {
+					t.Fatalf("a failed store read reports ok: %s", d)
+				}
+				if sig, at := e.srv.fetchSignal(ctx, t.Name()+"/failed", "WTICO/USD", "M5"); sig != nil || at != nil {
+					t.Fatalf("a failed store read gives a Desk signal: %v %v", sig, at)
+				}
 			}
 			if n := e.sigCalls.Load(); (n == 0) != (owner == "go") {
 				t.Fatalf("engine /api/signals calls: %d", n)

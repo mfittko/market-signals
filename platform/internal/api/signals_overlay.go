@@ -62,8 +62,8 @@ func (s *Server) fetchEngineSignals(ctx context.Context, symbol string, grans []
 	return out, all
 }
 
-// engineSignals is the cached read for the instrument page. A timeframe the engine cannot answer contributes
-// nothing, and the imported rows still show.
+// engineSignals is the current-rows read for the instrument page: the engine's cached rows, or the Go store's rows
+// when Go owns alerts. A timeframe that cannot be read contributes nothing, and the imported rows still show.
 func (s *Server) engineSignals(ctx context.Context, symbol string, grans []string, ttl time.Duration) []liveSignal {
 	out, _ := s.fetchEngineSignals(ctx, symbol, grans, ttl)
 	return out

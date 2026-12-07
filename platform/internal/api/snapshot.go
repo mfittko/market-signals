@@ -139,9 +139,10 @@ func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.
 	return f
 }
 
-// newestFlip is the newest supertrend flip of the agent's timeframe from the stored rows and the engine's current
-// rows, merged as the instrument page merges them: the engine's row wins for the same bar. Only rows at or before
-// until, the newest stored bar, count, so a flip printed after the store's window cannot pair with its older candles.
+// newestFlip is the newest supertrend flip of the agent's timeframe from the stored rows and the current rows (the
+// engine's, or the Go store's when Go owns alerts), merged as the instrument page merges them: the current row wins
+// for the same bar. Only rows at or before until, the newest stored bar, count, so a flip printed after the store's
+// window cannot pair with its older candles.
 // It is nil without a row. Outcome fields are not carried.
 func (s *Server) newestFlip(ctx context.Context, a queue.Agent, until time.Time) map[string]any {
 	var at time.Time
@@ -151,7 +152,7 @@ func (s *Server) newestFlip(ctx context.Context, a queue.Agent, until time.Time)
 		a.Instrument, a.Granularity, db.TS(until)).
 		Scan(&at, &row.Signal, &row.Price, &row.Verdict, &row.Reason)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		s.log.Warn("operator snapshot stored flip", "err", err) // the engine rows still answer
+		s.log.Warn("operator snapshot stored flip", "err", err) // the current rows still answer
 	}
 	found := err == nil
 	for _, e := range s.engineSignals(ctx, a.Instrument, []string{a.Granularity}, 0) {

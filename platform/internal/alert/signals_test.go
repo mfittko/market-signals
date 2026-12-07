@@ -99,6 +99,19 @@ func TestGoOwnsAlertsReadsTheFlag(t *testing.T) {
 			t.Fatalf("%s: want %v", owner, want)
 		}
 	}
+	// with the flag go, a settings read error counts as node
+	if _, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !GoOwnsAlerts(ctx, d) {
+		t.Fatal("go: want true")
+	}
+	if _, err := d.ExecContext(ctx, `DROP TABLE settings`); err != nil {
+		t.Fatal(err)
+	}
+	if GoOwnsAlerts(ctx, d) {
+		t.Fatal("a settings read error is node")
+	}
 }
 
 // A sell whose comparison close equals its price has a zero return, never a negative zero, which JSON would write as -0.

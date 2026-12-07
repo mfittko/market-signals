@@ -60,8 +60,9 @@ https://github.com/mfittko/market-signals/issues/366.
 
 ## alerts
 
-Go reader: the Go signal reads. With the flag `go`, `/live`, the Desk row, the operator snapshot's flip, the event
-stream and the agent tool `get_recent_signals` read the Go `signals` table and stop asking the engine
+Go reader: the Go signal reads. With the flag `go`, `/live`, the Desk row, the instrument page
+(`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream and the agent tool
+`get_recent_signals` read the Go `signals` table and stop asking the engine
 (`platform/internal/alert/signals.go`). No Go alert job writes that table yet, so it holds only imported rows. The Go
 Pushover dispatcher delivers only rows that Go enqueued. `PUSHOVER_ENABLED` decides at enqueue time whether a row gets
 a Pushover delivery (`platform/internal/alert/store.go:37-49`).

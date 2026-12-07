@@ -162,8 +162,9 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 	}, nil
 }
 
-// storeSignals is the timeframe's stored signals plus the engine overlay from one bar time on, newest first, in
-// the engine time form so the console matches each to its candle. The engine's row wins for the same bar and kind.
+// storeSignals is the timeframe's stored signals plus the current rows (the engine's, or the Go store's when Go owns
+// alerts) from one bar time on, newest first, in the engine time form so the console matches each to its candle.
+// The current row wins for the same bar and kind.
 func (s *Server) storeSignals(ctx context.Context, symbol, gran string, from time.Time) ([]liveSignal, error) {
 	byKey := map[string]liveSignal{}
 	rs, err := s.st.DB.QueryContext(ctx, `SELECT time, kind, signal, price, verdict, reason FROM signals
