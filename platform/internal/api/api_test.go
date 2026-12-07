@@ -51,12 +51,8 @@ func fakeEngine(t *testing.T) *httptest.Server {
 		json.NewEncoder(w).Encode(map[string]any{"portfolio": map[string]any{"equity": 1000, "cash": 900, "halted": false, "positions": []any{}}})
 	})
 	mux.HandleFunc("/api/news", func(w http.ResponseWriter, r *http.Request) {
-		engineNewsCalls.Add(1)
-		if r.URL.Query().Get("instrument") != "WTICO/USD" {
-			http.Error(w, "wrong scope", 400)
-			return
-		}
-		io.WriteString(w, `{"ok":true,"items":[{"title":"Tanker hit","source":"gdelt","time":"2026-01-01T10:00:00Z","escalation":true}]}`)
+		engineNewsCalls.Add(1) // news reads the store, so nothing may reach this
+		http.Error(w, "news is read from the store", http.StatusGone)
 	})
 	mux.HandleFunc("/api/price", func(w http.ResponseWriter, r *http.Request) {
 		enginePriceCalls.Add(1) // the price route reads the provider, so nothing may reach this
@@ -257,6 +253,8 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 	if _, err := st.DB.ExecContext(ctx, `INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('WTICO/USD','M5',$1,'supertrend-flip','sell')`, cs[250].Time.Format("2006-01-02T15:04:05.000000Z")); err != nil {
 		t.Fatal(err)
 	}
+	newsAt := time.Now()
+	seedNews(t, st.DB, newsAt, []storedRow{{"WTICO/USD", "gdelt", "gdelt", "Tanker seized", time.Hour, "https://n.example/a", nil, 1}})
 	var mu sync.Mutex
 	var paths []string
 	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -268,6 +266,8 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 			io.WriteString(w, `{"portfolio":{"equity":1000,"cash":900,"halted":false,"positions":[]}}`)
 		case "/api/signals":
 			fmt.Fprintf(w, `{"signals":[{"time":%q,"granularity":"M5","kind":"supertrend-flip","signal":"buy","price":70.5,"verdict":"allow","reason":"aligned"}]}`, cs[297].Time.Format(time.RFC3339))
+		case "/api/decision-context":
+			io.WriteString(w, `{"ok":true,"traderMemories":"keep stops wide","sentinel":{"escalation":false,"headlines":[],"asOf":"from the engine"}}`)
 		default:
 			io.WriteString(w, `{}`)
 		}
@@ -315,6 +315,13 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 	if pf, _ := p["portfolio"].(map[string]any); pf["equity"] != float64(1000) {
 		t.Errorf("portfolio stays on the engine: %v", p["portfolio"])
 	}
+	if p["traderMemories"] != "keep stops wide" {
+		t.Errorf("traderMemories stay on the engine: %v", p["traderMemories"])
+	}
+	at := newsAt.Add(-time.Hour).UTC().Format("2006-01-02T15:04:05.000Z")
+	if sn, _ := p["sentinel"].(map[string]any); sn["asOf"] != at || sn["escalation"] != true || len(sn["headlines"].([]any)) != 1 {
+		t.Errorf("the sentinel must come from the store: %v", p["sentinel"])
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if slices.Contains(paths, "/api/chart") || slices.Contains(paths, "/api/indicators") {
@@ -345,6 +352,29 @@ func storeSnapshot(t *testing.T, engine, up http.Handler, seed func(st *queue.St
 		t.Fatal(err)
 	}
 	return p, cs
+}
+
+// A failed decision-context call omits only traderMemories; the sentinel still comes from the store.
+func TestOperatorSnapshotKeepsTheStoreSentinelWhenTheEngineContextFails(t *testing.T) {
+	inner := fakeEngine(t).Config.Handler
+	eng := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/decision-context" {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+	down := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
+	p, _ := storeSnapshot(t, eng, down, func(st *queue.Store, _ []marketdata.Candle) {
+		seedNews(t, st.DB, time.Now(), []storedRow{{"WTICO/USD", "gdelt", "gdelt", "Tanker seized", time.Hour, "https://n.example/a", nil, 0}})
+	})
+	if _, ok := p["traderMemories"]; ok {
+		t.Errorf("a failed engine call must omit traderMemories: %v", p["traderMemories"])
+	}
+	sn, _ := p["sentinel"].(map[string]any)
+	if hs, _ := sn["headlines"].([]any); len(hs) != 1 || hs[0].(map[string]any)["title"] != "Tanker seized" {
+		t.Errorf("the store sentinel must stay: %v", p["sentinel"])
+	}
 }
 
 func TestOperatorSnapshotStorePathWithoutALivePrice(t *testing.T) {
@@ -857,12 +887,14 @@ func TestNewsForOneInstrument(t *testing.T) {
 	if _, err := st.DB.ExecContext(ctx, `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
 	}
+	// without the jobOwner.news setting the route reads the store; an empty store is 200 with no items
+	before := engineNewsCalls.Load()
 	code, news := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news", "", "", nil)
-	if code != 200 || len(news["items"].([]any)) != 1 {
-		t.Fatalf("news: %d %v", code, news)
+	if items, ok := news["items"].([]any); code != 200 || !ok || len(items) != 0 {
+		t.Fatalf("an empty store must answer 200 with no items: %d %v", code, news)
 	}
 
-	// with Go owning news the route reads the store: dated rows only, in the engine shape, and no engine call
+	// dated rows only, in the engine shape, and no engine call
 	now := time.Now()
 	ms := func(ago time.Duration) string { return now.Add(-ago).UTC().Format("2006-01-02T15:04:05.000Z") }
 	seedNews(t, st.DB, now, []storedRow{
@@ -873,10 +905,6 @@ func TestNewsForOneInstrument(t *testing.T) {
 		{"WTICO/USD", "poll-marker", "", "poll marker: WTICO/USD", -1, "local://news-poll-marker/WTICO/USD", nil, 0},
 		{"XAU/USD", "gdelt", "gdelt", "Gold story", time.Hour, "https://n.example/gold", nil, 0},
 	})
-	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("news"): "go"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	before := engineNewsCalls.Load()
 	want := []any{
 		map[string]any{"title": "Tanker seized", "source": "gdelt", "provider": "gdelt", "time": ms(time.Hour), "tone": -3.5, "escalation": true, "url": "https://n.example/a"},
 		map[string]any{"title": "Pipeline shut", "source": "google-news", "provider": nil, "time": ms(2 * time.Hour), "tone": nil, "escalation": false, "url": nil},
@@ -890,14 +918,14 @@ func TestNewsForOneInstrument(t *testing.T) {
 		t.Fatalf("48 hours of stored news must add the old story: %d %v", code, news)
 	}
 	if n := engineNewsCalls.Load() - before; n != 0 {
-		t.Fatalf("the engine got %d news calls while Go owns news", n)
+		t.Fatalf("the engine got %d news calls", n)
 	}
 
 	if code, _ := call(t, "GET", hs.URL+"/api/v1/instruments/nope/live", "", "", nil); code != 404 {
 		t.Fatalf("unknown instrument must be 404, got %d", code)
 	}
 
-	// a failed store read while Go owns news is a 500, never the engine's copy or an empty list
+	// a failed store read is a 500, never the engine's copy or an empty list
 	if _, err := st.DB.ExecContext(ctx, `DROP TABLE news`); err != nil {
 		t.Fatal(err)
 	}
@@ -960,33 +988,26 @@ func seedNews(t *testing.T, d *sql.DB, now time.Time, rows []storedRow) {
 
 func ptrF(v float64) *float64 { return &v }
 
-func TestNewsDigestFollowsTheStoreWithoutASwitchBlip(t *testing.T) {
+// The digest reads the store without the jobOwner.news setting and without an engine.
+func TestNewsDigestFollowsTheStore(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
 	ctx := context.Background()
 	now := time.Now()
-	ms := func(ago time.Duration) string { return now.Add(-ago).UTC().Format("2006-01-02T15:04:05.000Z") }
+	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, st, slog.New(slog.DiscardHandler))
+	empty, ok := srv.newsDigest(ctx, "WTICO/USD")
+	if !ok {
+		t.Fatal("an empty store must give a digest")
+	}
 	seedNews(t, st.DB, now, []storedRow{
 		{"WTICO/USD", "gdelt", "gdelt", "Tanker seized", time.Hour, "https://n.example/a", nil, 1},
 		{"WTICO/USD", "google-news", "google-news", "Pipeline shut", 2 * time.Hour, "https://n.example/b", nil, 0},
 	})
-	// the engine's copy of the same rows, in its millisecond time form
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"ok":true,"items":[{"title":"Tanker seized","source":"gdelt","time":%q,"escalation":true},`+
-			`{"title":"Pipeline shut","source":"google-news","time":%q,"escalation":false}]}`, ms(time.Hour), ms(2*time.Hour))
-	}))
-	t.Cleanup(eng.Close)
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: eng.URL}, st, slog.New(slog.DiscardHandler))
-	fromEngine, ok := srv.newsDigest(ctx, "WTICO/USD")
-	if !ok {
-		t.Fatal("the engine digest failed")
-	}
-	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("news"): "go"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	eng.Close() // from here on only the store may answer
 	fromStore, ok := srv.newsDigest(ctx, "WTICO/USD")
-	if !ok || fromStore != fromEngine {
-		t.Fatalf("the store digest %q (%t) must equal the engine digest %q", fromStore, ok, fromEngine)
+	if !ok || fromStore == empty {
+		t.Fatalf("stored headlines must change the digest: %q (%t)", fromStore, ok)
+	}
+	if again, _ := srv.newsDigest(ctx, "WTICO/USD"); again != fromStore {
+		t.Fatalf("the same rows must give the same digest: %q, %q", again, fromStore)
 	}
 	seedNews(t, st.DB, now, []storedRow{{"WTICO/USD", "oilprice", "oilprice", "Refinery fire", 10 * time.Minute, "https://n.example/c", nil, 0}})
 	if newer, ok := srv.newsDigest(ctx, "WTICO/USD"); !ok || newer == fromStore {
@@ -1000,14 +1021,82 @@ func TestNewsDigestFollowsTheStoreWithoutASwitchBlip(t *testing.T) {
 	}
 }
 
-func TestStoredNewsFallsBackToTheEngineWhenTheSettingsDoNotLoad(t *testing.T) {
-	st := queue.NewDB(testutil.DB(t))
-	if _, err := st.DB.Exec(`DROP TABLE settings`); err != nil {
-		t.Fatal(err)
+// newsContext against the engine's newsContextFor on the same rows, in its millisecond time form.
+func TestNewsContextMatchesTheEngine(t *testing.T) {
+	now := time.Now()
+	ms := func(ago time.Duration) string { return now.Add(-ago).UTC().Format("2006-01-02T15:04:05.000Z") }
+	// seven dated rows inside 24 hours; Six, outside the newest 5, escalates, and Four escalates when four is 1
+	rows := func(four int) []storedRow {
+		return []storedRow{
+			{"WTICO/USD", "gdelt", "gdelt", "One", time.Hour, " https://n.example/1 ", nil, 0},
+			{"WTICO/USD", "google-news", "", "Two", 2 * time.Hour, "javascript:x", nil, 0},
+			{"WTICO/USD", "oilprice", "oilprice", "Three", 3 * time.Hour, "https://n.example/3", nil, 0},
+			{"WTICO/USD", "gdelt", "gdelt", "Four", 4 * time.Hour, "https://n.example/4", ptrF(-2), four},
+			{"WTICO/USD", "yahoo", "yahoo", "Five", 5 * time.Hour, "https://n.example/5 x", nil, 0},
+			{"WTICO/USD", "gdelt", "gdelt", "Six", 6 * time.Hour, "https://n.example/6", nil, 1},
+			{"WTICO/USD", "gdelt", "gdelt", "Seven", 7 * time.Hour, "https://n.example/7", nil, 0},
+			{"WTICO/USD", "gdelt", "gdelt", "Stale", 30 * time.Hour, "https://n.example/8", nil, 1},
+			{"WTICO/USD", "poll-marker", "", "poll marker: WTICO/USD", -1, "local://news-poll-marker/WTICO/USD", nil, 0},
+			{"XAU/USD", "gdelt", "gdelt", "Gold", time.Hour, "https://n.example/9", nil, 1},
+		}
 	}
-	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, st, slog.New(slog.DiscardHandler))
-	if items, ok, err := srv.storedNews(context.Background(), "WTICO/USD", 24, 60); items != nil || ok || err != nil {
-		t.Fatalf("storedNews = %v, %t, %v; want nil, false, nil", items, ok, err)
+	// the engine's block for rows, with or without the provider footnotes
+	node := func(escalation, footnotes bool) string {
+		p := func(provider string) string {
+			if !footnotes {
+				return ""
+			}
+			return `,"provider":"` + provider + `"`
+		}
+		return fmt.Sprintf(`{"escalation":%t,"headlines":[`+
+			`{"title":"One","source":"gdelt","time":%q,"url":"https://n.example/1"%s},`+
+			`{"title":"Two","source":"google-news","time":%q},`+
+			`{"title":"Three","source":"oilprice","time":%q,"url":"https://n.example/3"%s},`+
+			`{"title":"Four","source":"gdelt","time":%q,"url":"https://n.example/4"%s},`+
+			`{"title":"Five","source":"yahoo","time":%q%s}],"asOf":%q}`,
+			escalation, ms(time.Hour), p("gdelt"), ms(2*time.Hour), ms(3*time.Hour), p("oilprice"), ms(4*time.Hour), p("gdelt"),
+			ms(5*time.Hour), p("yahoo"), ms(time.Hour))
+	}
+	for _, tc := range []struct {
+		name      string
+		rows      []storedRow
+		footnotes any // nil leaves the setting unset
+		want      string
+		sql       string // runs after the seed when set
+	}{
+		{"no rows inside 24 hours", rows(1)[7:], nil, "null", ""},
+		{"footnotes unset", rows(1), nil, node(true, true), ""},
+		{"footnotes true", rows(1), true, node(true, true), ""},
+		{`footnotes "1"`, rows(1), "1", node(true, true), ""},
+		{`footnotes "0"`, rows(1), "0", node(true, false), ""},
+		{"footnotes false", rows(1), false, node(true, false), ""},
+		{"escalation outside the newest 5", rows(0), nil, node(false, true), ""},
+		// Two keeps no provider key when its provider is stored empty instead of NULL
+		{"empty provider", rows(1), nil, node(true, true), `UPDATE news SET provider = '' WHERE title = 'Two'`},
+		{"settings do not read", rows(1), nil, "null", `DROP TABLE settings`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := queue.NewDB(testutil.DB(t))
+			seedNews(t, st.DB, now, tc.rows)
+			if tc.sql != "" {
+				if _, err := st.DB.Exec(tc.sql); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.footnotes != nil {
+				if _, _, err := settings.Write(context.Background(), st.DB, settings.FromAPI, map[string]any{"sentinelSourceFootnotes": tc.footnotes}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			srv := New(Config{WorkerToken: "w", IngestToken: "i"}, st, slog.New(slog.DiscardHandler))
+			got := srv.newsContext(context.Background(), "WTICO/USD")
+			if tc.want == "null" && got != nil {
+				t.Fatalf("want a literal nil, got %#v", got)
+			}
+			if g, _ := json.Marshal(got); !sameJSON(string(g), tc.want) {
+				t.Fatalf("newsContext = %s\nwant %s", g, tc.want)
+			}
+		})
 	}
 }
 
@@ -2196,8 +2285,10 @@ func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	now := time.Now()
+	seedNews(t, st.DB, now, []storedRow{{"WTICO/USD", "gdelt", "gdelt", "Tanker hit", time.Hour, "https://n.example/a", nil, 0}})
 	var mu sync.Mutex
-	verdict, headline := "suppress", "Tanker hit"
+	verdict := "suppress"
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/signals", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -2208,16 +2299,6 @@ func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 			return
 		}
 		io.WriteString(w, `{"signals":[{"granularity":"M5","time":"2026-01-01T10:00:00Z","kind":"supertrend-flip","signal":"sell","verdict":"`+v+`"}]}`)
-	})
-	mux.HandleFunc("/api/news", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		h := headline
-		mu.Unlock()
-		if r.URL.Query().Get("instrument") != "WTICO/USD" {
-			io.WriteString(w, `{"ok":true,"items":[]}`)
-			return
-		}
-		io.WriteString(w, `{"ok":true,"items":[{"title":"`+h+`","time":"2026-01-01T10:00:00Z"}]}`)
 	})
 	eng := httptest.NewServer(mux)
 	t.Cleanup(eng.Close)
@@ -2267,10 +2348,8 @@ func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the watching browser was not told about the change")
 	}
-	// a new headline is announced as news, and only to the browser watching that instrument
-	mu.Lock()
-	headline = "Pipeline restart"
-	mu.Unlock()
+	// a new stored headline is announced as news, and only to the browser watching that instrument
+	seedNews(t, st.DB, now, []storedRow{{"WTICO/USD", "gdelt", "gdelt", "Pipeline restart", time.Minute, "https://n.example/b", nil, 0}})
 	select {
 	case e := <-wti:
 		if e != "event: news" {
@@ -2278,14 +2357,6 @@ func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the watching browser was not told about the new headline")
-	}
-	// the page refetches through the cache, so the hub must have refreshed the copy it reads
-	var cachedNews struct {
-		Items []struct{ Title string } `json:"items"`
-	}
-	nq := url.Values{"instrument": {"WTICO/USD"}, "hours": {"72"}, "limit": {"60"}}
-	if err := srv.eng.GetCached(context.Background(), time.Hour, "/api/news", nq, &cachedNews); err != nil || len(cachedNews.Items) != 1 || cachedNews.Items[0].Title != "Pipeline restart" {
-		t.Fatalf("the cached news must hold the announced headline: %v %+v", err, cachedNews)
 	}
 	select {
 	case e := <-gold:

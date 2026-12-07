@@ -418,8 +418,9 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
   `engineStrategy.name` is the active version of the bot's strategy from the settings and strategy stores, which can
   lag a console edit until the next api start. `engineStrategy` is absent when no bot strategy resolves. The
-  snapshot makes no engine chart or indicators call. The portfolio (required) and the decision context (optional)
-  still come from the engine, because Node owns the bot. Otherwise the run answers 503 with the stale-store error
+  snapshot makes no engine chart or indicators call. The portfolio (required) and the trader memories (optional)
+  still come from the engine, because Node owns the bot; the sentinel block (optional) comes from the Go store.
+  Otherwise the run answers 503 with the stale-store error
   and the hint `check the keeper in health`.
 - The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar, and
   the engine health call is not made. A watched pair with no stored bar keeps its imported time.
@@ -432,8 +433,8 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
 
 ## News poll
 
-`internal/news` polls the free news sources into the `news` table while the job owner flag `jobOwner.news` is
-`go`; unset or `node`, it makes no request. The api ticks it one minute after the previous tick returned.
+`internal/news` polls the free news sources into the `news` table whatever the value of the job owner flag `jobOwner.news`. The
+api ticks it one minute after the previous tick returned.
 
 - Instruments are the instruments of the `watchers` pairs and the `bot.bots` keys that have a query in
   `config/news-queries.json`, in sorted order. Nothing is polled when nothing is watched.
@@ -441,12 +442,16 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   row. A tick fetches the first 4 due instruments with one GDELT throttle and a 15 s timeout per source, stores the
   items and upserts the instrument's poll marker (`source` `poll-marker`, no `time`). The marker advances also when
   every source fails. A store error is logged and the tick goes on with the next instrument.
-- `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store while
-  the flag is `go`, in the engine's item shape with a millisecond `time`. Otherwise both read the engine as before.
+- `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store, in
+  the engine's item shape with a millisecond `time`. An empty store answers 200 with no items; a failed store read
+  answers 500.
+- The operator run builds its `sentinel` block from the store: the newest 5 dated rows of the last 24 hours, in the
+  shape of the engine's `newsContextFor`, and no `sentinel` key without rows. `traderMemories` still come from the
+  engine's `/api/decision-context`; each failure omits only its own field.
 - Node does not read the flag, so both stacks poll the free sources until the engine stops.
 
-To switch: stop the api, run `go run ./cmd/import -news` as a dry run, then again with `-commit`, start the api,
-check that the api log has no `news poll off` line, and `PUT /api/v1/operator/job-owners` with the body `{"news": "go"}`.
+To import the Node news into a new store: stop the api, run `go run ./cmd/import -news` as a dry run, then again
+with `-commit`, start the api, and check that the api log has no `news poll off` line.
 
 ## Cycle runner
 

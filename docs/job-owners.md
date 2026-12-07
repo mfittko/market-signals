@@ -9,8 +9,9 @@ changes Node code.
 - The flag of a job kind is the settings key `jobOwner.<kind>`. The flags live in the Go settings store only. The
   settings import leaves them alone (`platform/internal/settings/schema.go:33-37`, `:98-99`,
   `platform/internal/settings/store.go:219-224`).
-- An unset flag reads as `node`, so a Go alerts, bot or news job ships disabled
-  (`platform/internal/api/settings.go:159-169`). Candles ignore the flag; see [candles](#candles).
+- An unset flag reads as `node`, so a Go alerts or bot job ships disabled
+  (`platform/internal/api/settings.go:159-169`). Candles and news ignore the flag; see [candles](#candles) and
+  [news](#news).
 - `GET` and `PUT /api/v1/operator/job-owners` read and set the flags. Both routes need the operator token
   (`platform/internal/api/server.go:230-231`). Read the current owners:
 
@@ -26,14 +27,13 @@ changes Node code.
 
   ```sh
   curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: application/json" \
-    -d '{"news": "go"}' http://<api-host>/api/v1/operator/job-owners
+    -d '{"alerts": "go"}' http://<api-host>/api/v1/operator/job-owners
   ```
 
 - One Go api runs per database file. At start the api takes a file lock next to the database, and a second api on
   the same file refuses to start (`platform/cmd/api/main.go:71-76`, `platform/internal/db/stacklock.go:15-20`). This
   lock is the single-instance guarantee for every Go job. No job kind needs its own lease.
-- A new Go job must read its `jobOwner.<kind>` flag and idle unless the flag is `go`. The news poller does this on
-  every tick (`platform/internal/news/poller.go:78`).
+- A new Go alerts or bot job must read its `jobOwner.<kind>` flag and idle unless the flag is `go`.
 - The Node and Go stores are separate SQLite files. Two stacks that run the same job write no shared row.
 - Stopping the engine LaunchAgent stops every Node job at once. Alerts and news have no Node off switch and move to Go
   with the engine stop in https://github.com/mfittko/market-signals/issues/366.
@@ -88,13 +88,15 @@ Go reader: none yet. No Go bot job exists.
 
 ## news
 
-Go reader: the news poller, the instrument news route and the news notice. Import the Node news first, as the
-platform README describes under "News poll".
+Go reader: none. Go owns news in every stack: the news poller always runs, and the instrument news route, the news
+notice and the operator run's `sentinel` block read the Go store. The `jobOwner.news` key stays in the schema until
+the flag plumbing goes with the Node retirement in https://github.com/mfittko/market-signals/issues/366. Import the
+Node news into a new store first, as the platform README describes under "News poll".
 
-1. Set the Go flag: `PUT` the body `{"news": "go"}`.
+1. Go flag: none needed. A `PUT` of `{"news": ...}` is still accepted and changes no behavior.
 2. Node switch: none for the whole job. `NEWSAPI_AI_BACKGROUND` and `GNEWS_BACKGROUND`, both off by default, gate
    only the background polls of the two metered providers (`scripts/news.mjs:299`, `:308-318`). The free sources
    still poll each cycle, and the decision-point refresh stays on. Node news stops with the engine stop.
 3. Shadow overlap: both stacks poll the free sources until the engine stops. The stores are separate.
-4. Verify: `GET` the job owners and check that `owners.news` is `go`.
-5. Revert: `PUT` the body `{"news": "node"}`.
+4. Verify: read `GET http://<api-host>/api/v1/instruments/<slug>/news` and check that it lists recent headlines.
+5. Revert: none in Go. The Node bot and alert filter keep reading the Node news store.

@@ -20,7 +20,7 @@ import (
 
 var pollNow = time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
 
-// fakePoll is a poller on a fresh database with jobOwner.news set to owner and watchers stored. Every google-news
+// fakePoll is a poller on a fresh database with watchers stored and no jobOwner.news setting. Every google-news
 // request is recorded by its query, and answers one item per query; the other sources fail unless fail is false.
 type fakePoll struct {
 	p    *Poller
@@ -31,14 +31,10 @@ type fakePoll struct {
 	fail bool     // every source answers 500
 }
 
-func newFakePoll(t *testing.T, owner, watchers string, queries map[string]Query) *fakePoll {
+func newFakePoll(t *testing.T, watchers string, queries map[string]Query) *fakePoll {
 	t.Helper()
 	f := &fakePoll{d: testutil.DB(t)}
-	ctx := context.Background()
-	if _, _, err := settings.Write(ctx, f.d, settings.FromAPI, map[string]any{"watchers": watchers}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := settings.Write(ctx, f.d, settings.FromOperator, map[string]any{settings.JobOwnerKey("news"): owner}, nil); err != nil {
+	if _, _, err := settings.Write(context.Background(), f.d, settings.FromAPI, map[string]any{"watchers": watchers}, nil); err != nil {
 		t.Fatal(err)
 	}
 	s := sources(t, func(source string, w http.ResponseWriter, r *http.Request) {
@@ -97,23 +93,9 @@ func queriesFor(instruments ...string) map[string]Query {
 	return out
 }
 
-func TestPollIdlesWhileNodeOwnsNews(t *testing.T) {
-	f := newFakePoll(t, "node", "A/USD", queriesFor("A/USD"))
-	if err := f.p.Tick(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if n, _ := f.requests(); n != 0 {
-		t.Errorf("%d source requests, want none", n)
-	}
-	var count int
-	if err := f.d.QueryRow(`SELECT COUNT(*) FROM news`).Scan(&count); err != nil || count != 0 {
-		t.Errorf("%d news rows (%v), want none", count, err)
-	}
-}
-
 func TestPollFetchesTheFirstFourDueInstrumentsInSortedOrder(t *testing.T) {
 	// 0/USD sorts first and is watched without a query; A/USD is watched on two timeframes
-	f := newFakePoll(t, "go", "F/USD|M5,B/USD,A/USD|H1,A/USD|M5,C/USD,D/USD,E/USD,0/USD",
+	f := newFakePoll(t, "F/USD|M5,B/USD,A/USD|H1,A/USD|M5,C/USD,D/USD,E/USD,0/USD",
 		queriesFor("A/USD", "B/USD", "C/USD", "D/USD", "E/USD", "F/USD"))
 	seed := func(instrument string, age time.Duration) {
 		if _, err := f.d.Exec(`INSERT INTO news (instrument, source, title, url, fetched_at) VALUES (?, 'gdelt', 'Old', ?, ?)`,
@@ -133,7 +115,7 @@ func TestPollFetchesTheFirstFourDueInstrumentsInSortedOrder(t *testing.T) {
 
 func TestPollStoresItemsAndOneMarkerPerInstrument(t *testing.T) {
 	ctx := context.Background()
-	f := newFakePoll(t, "go", "A/USD", queriesFor("A/USD"))
+	f := newFakePoll(t, "A/USD", queriesFor("A/USD"))
 	if err := f.p.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +157,7 @@ func TestPollStoresItemsAndOneMarkerPerInstrument(t *testing.T) {
 }
 
 func TestPollGoesOnPastAFailingInstrument(t *testing.T) {
-	f := newFakePoll(t, "go", "A/USD,B/USD,C/USD", queriesFor("A/USD", "B/USD", "C/USD"))
+	f := newFakePoll(t, "A/USD,B/USD,C/USD", queriesFor("A/USD", "B/USD", "C/USD"))
 	if _, err := f.d.Exec(`CREATE TRIGGER fail_b BEFORE INSERT ON news WHEN NEW.instrument = 'B/USD' AND NEW.source <> 'poll-marker'
 		BEGIN SELECT RAISE(ABORT, 'store refused'); END`); err != nil {
 		t.Fatal(err)

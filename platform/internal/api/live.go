@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -87,8 +86,7 @@ func (s *Server) price(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
-// news answers the headlines for one instrument from the Go store when Go owns news; otherwise it proxies the
-// engine's cached copy.
+// news answers the headlines for one instrument from the Go store; a failed store read is a 500.
 func (s *Server) news(w http.ResponseWriter, r *http.Request) {
 	symbol, ok := s.lookupSymbol(r)
 	if !ok {
@@ -99,19 +97,12 @@ func (s *Server) news(w http.ResponseWriter, r *http.Request) {
 	if n, err := strconv.Atoi(r.URL.Query().Get("hours")); err == nil && n >= 1 && n <= 336 {
 		hours = n
 	}
-	var out json.RawMessage
-	stored, owned, err := s.storedNews(r.Context(), symbol, hours, 60)
+	stored, err := s.storedNews(r.Context(), symbol, hours, 60)
 	if err != nil {
 		s.fail500(w, err)
 		return
 	}
-	q := url.Values{"instrument": {symbol}, "hours": {strconv.Itoa(hours)}, "limit": {"60"}}
-	if owned {
-		out, _ = json.Marshal(map[string]any{"ok": true, "instrument": symbol, "hours": hours, "items": stored}) // these types always marshal
-	} else if err := s.eng.GetCached(r.Context(), newsTTL, "/api/news", q, &out); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "hint": "the engine is not reachable, so news cannot be read"})
-		return
-	}
+	out, _ := json.Marshal(map[string]any{"ok": true, "instrument": symbol, "hours": hours, "items": stored}) // these types always marshal
 	var name string
 	_ = s.st.DB.QueryRowContext(r.Context(), `SELECT name FROM instruments WHERE symbol=$1`, symbol).Scan(&name)
 	w.Header().Set("content-type", "application/json")
