@@ -1,0 +1,1 @@
+- Ops: `switch-launchd.sh up` sets `consoleUrl` only when it is unset or holds a `http://127.0.0.1` loopback URL an earlier `up` wrote, so an owner-set console URL (for example the console over Tailscale) survives every deploy and push links keep opening it, and a changed `MS_CONSOLE_PORT` still moves the loopback link (#526)
