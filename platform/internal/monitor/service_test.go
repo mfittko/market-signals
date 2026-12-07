@@ -350,6 +350,32 @@ func TestStaleStoreHoldsThePositionAndFiresFeedStale(t *testing.T) {
 	}
 }
 
+// A stale market with a fresh M1 store judges no bar, so feed_stale counts from the last judged bar (here the entry),
+// not from the fresh M1 bar, and still fires past its minutes.
+func TestStaleMarketWithAFreshM1StoreFiresFeedStale(t *testing.T) {
+	r := newRig(t, &domain.Plan{Tripwires: []domain.Tripwire{{Kind: "feed_stale", Minutes: 10}}})
+	var calls atomic.Int32
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); http.Error(w, "no engine", 500) }))
+	t.Cleanup(eng.Close)
+	r.svc.Feed = EngineFeed{Eng: tools.NewEngine(eng.URL), DB: r.st.DB}
+	// the M1 bar is one minute old at the injected clock; with no M5 store the timeframe gate fails
+	if _, err := marketdata.Upsert(r.ctx, r.st.DB, "WTICO/USD", "M1", []marketdata.Candle{{Time: r.base.Add(28 * time.Minute), Open: 99, High: 99, Low: 97, Close: 97.5, Complete: true}}); err != nil {
+		t.Fatal(err)
+	}
+	before := r.pos()
+	r.tick()
+	p := r.pos()
+	if p.Status != "open" || p.BarsHeld != before.BarsHeld || p.LastBarTime != nil || p.Stop != before.Stop || p.NeedsAttention {
+		t.Fatalf("a stale market changes no position: %+v", p)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("a stale market calls no engine: %d calls", calls.Load())
+	}
+	if r.wakeRuns() != 1 {
+		t.Fatalf("feed_stale fires 30 minutes after the entry although M1 is fresh: %d wakes", r.wakeRuns())
+	}
+}
+
 func TestFlipOnAnyEngineGranularityIsKnownWhenItsCandleCloses(t *testing.T) {
 	r := newRig(t, &domain.Plan{Tripwires: []domain.Tripwire{{Kind: "opposite_flip"}}})
 	r.setGranularity("H2")

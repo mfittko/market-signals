@@ -389,7 +389,7 @@ type degradedCondition struct {
 
 // degradedConditions lists the active pipeline problems, at most one entry per name. It reads no clock and no database.
 // spentUSD and capUSD are the current UTC day's model spend and the daily cap. feed is the candle keeper's newest
-// snapshot, nil before the first one, and feedAge its age; they count only while the snapshot says Go owns candles.
+// snapshot, nil before the first one, and feedAge its age; they count whenever a snapshot exists.
 // cycles are the cycle runner's cursor rows, nil when this process runs no cycles, and now is the time to age them at.
 func degradedConditions(engineConfigured, engineReachable bool, workers []queue.WorkerInfo, agents []queue.Agent, spentUSD, capUSD float64,
 	feed *marketdata.FeedSnapshot, feedAge time.Duration, cycles []scheduler.CycleState, now time.Time) []degradedCondition {

@@ -17,7 +17,7 @@ Every JSON-object snapshot the Go API stores carries an envelope. The envelope s
 | Source | Indicators | `contextStatus` |
 |---|---|---|
 | Engine event (`source = 'engine'`) | Sent by the engine, or added by the receiver: the summary of the 300 stored bars up to `asOf`, else the engine's current levels, else none. An event without a parsable `asOf` reads no store bar. | `complete` for indicators sent without a label, for a `store` label and for indicators sent with a producer `store` label. `missing` for `engine-current` (a read after the event), for `missing`, for null indicators (a `store` label included) and for any other producer label. |
-| Monitor wake (`source = 'monitor'`) | Added by the receiver: the summary of the newest bars of a fresh store Go owns, else the engine's current levels, else none. | `complete` for `store` and `engine-current`: a wake reads at its own event time. `missing` for `missing`. |
+| Monitor wake (`source = 'monitor'`) | Added by the receiver: the summary of the newest bars of a fresh store, else the engine's current levels, else none. | `complete` for `store` and `engine-current`: a wake reads at its own event time. `missing` for `missing`. |
 | Operator trigger (`source = 'operator'`) | The store summary (labelled `store`). A store without a fresh window of 120 bars refuses the run with the stale-store error, so no snapshot is stored. | `complete` when it holds indicators, `missing` otherwise. |
 | Demo run (`source = 'demo'`) | None. | `missing`. |
 

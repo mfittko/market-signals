@@ -88,7 +88,7 @@ In the console:
    on a stack without an LLM key. `scripts/smoke.sh` registers the private mock agent `smoke-mock` (instrument `SMOKE/TEST`, so no real agent is touched) and runs it. After
    that, start more mock runs through the API:
    `curl -XPOST http://127.0.0.1:3000/api/v1/runs -d '{"agentId":"smoke-mock","source":"demo"}'`. The `"source":"demo"` field uses
-   the bundled fixture instead of the engine. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and reads the portfolio from the engine,
+   the bundled fixture and reads neither the candle store nor the engine. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and reads the portfolio from the engine,
    so the engine must be reachable. The launcher connects to `127.0.0.1:8787` when it is up, or to `MS_ENGINE_URL`.
 2. The control plane reads the engine with GET calls. The one exception is the agent `get_prediction` tool, which
    always calls `POST /api/predict` with `reuse: true`. The engine makes a paid provider call only when no valid
@@ -341,7 +341,7 @@ stays the live source until the Go store owns settings writes
 every minute, 5 s after the whole minute, so a completed bar is stored within its first minute. It fetches
 whatever the job owner flag `jobOwner.candles` says; no Go code reads that key. Every candle read in the api, the
 agent tools and the position monitor comes from the store. A read the store cannot answer (the pair is not kept,
-the granularity is unknown, or the newest bar is too old) gets the stale-store error
+the granularity is unknown, the newest bar is too old, or the store read fails) gets the stale-store error
 `the candle store is stale for <instrument> <granularity>` (`marketdata.ErrStale`).
 
 - Combos are the `watchers` pairs, the `bot.bots` keys, every stored pair, and the M1 and own pair of every open
@@ -388,7 +388,8 @@ the granularity is unknown, or the newest bar is too old) gets the stale-store e
 - Otherwise the store is stale for the position (a failed fetch, a closed market, a pair the keeper does not keep,
   or fewer than 120 timeframe bars), and the monitor holds: it judges no bar, so no stop, target, trail, kill switch
   or time stop moves the position, and it raises no `feed_gap`. A `feed_stale` tripwire still fires once the
-  newest stored M1 bar is older than its minutes; its wake carries that bar's close and no `halted`. An empty M1
+  position's last judged bar (else its entry) is older than its minutes, even while the M1 store stays fresh; its
+  wake carries the newest stored M1 bar's close and no `halted`. An empty M1
   store gives no bar, so no `feed_stale` fires for it; the keeper's health covers that case. The monitor returns to
   the store on the first tick the store is fresh again and then judges the stored bars it has not seen. The monitor needs the
   database; without one every tick fails.

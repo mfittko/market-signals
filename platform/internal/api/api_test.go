@@ -851,7 +851,7 @@ func TestInstrumentListsAWatchedTimeframeBeforeItsFirstCandle(t *testing.T) {
 }
 
 // The live route itself is covered on the store in live_store_test.go; this test needs no candle provider.
-func TestLiveAndNewsForOneInstrument(t *testing.T) {
+func TestNewsForOneInstrument(t *testing.T) {
 	hs, st := setup(t)
 	ctx := context.Background()
 	if _, err := st.DB.ExecContext(ctx, `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {

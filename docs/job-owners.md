@@ -9,7 +9,8 @@ changes Node code.
 - The flag of a job kind is the settings key `jobOwner.<kind>`. The flags live in the Go settings store only. The
   settings import leaves them alone (`platform/internal/settings/schema.go:33-37`, `:98-99`,
   `platform/internal/settings/store.go:219-224`).
-- An unset flag reads as `node`, so a Go job ships disabled (`platform/internal/api/settings.go:159-169`).
+- An unset flag reads as `node`, so a Go alerts, bot or news job ships disabled
+  (`platform/internal/api/settings.go:159-169`). Candles ignore the flag; see [candles](#candles).
 - `GET` and `PUT /api/v1/operator/job-owners` read and set the flags. Both routes need the operator token
   (`platform/internal/api/server.go:230-231`). Read the current owners:
 
@@ -25,7 +26,7 @@ changes Node code.
 
   ```sh
   curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: application/json" \
-    -d '{"candles": "go"}' http://<api-host>/api/v1/operator/job-owners
+    -d '{"news": "go"}' http://<api-host>/api/v1/operator/job-owners
   ```
 
 - One Go api runs per database file. At start the api takes a file lock next to the database, and a second api on

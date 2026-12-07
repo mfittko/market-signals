@@ -267,9 +267,17 @@ func (s *Service) advance(ctx context.Context, q queue.Position, m *Market) erro
 			}
 		}
 	}
-	// a silent feed still matters: feed_stale tripwires look at the age of the newest complete bar
+	// a silent feed still matters: feed_stale tripwires look at the age of the newest complete bar. A stale market
+	// judges no bar even while M1 stays fresh, so there the age runs from the last judged bar, else the entry.
 	if newBars == 0 && len(m.Bars) > 0 {
-		age := s.now().Sub(m.Bars[len(m.Bars)-1].Time.Add(time.Minute)).Minutes()
+		since := m.Bars[len(m.Bars)-1].Time.Add(time.Minute)
+		if m.Stale {
+			since = prevBar.Add(time.Minute)
+			if lastBar.IsZero() {
+				since = q.EntryTime
+			}
+		}
+		age := s.now().Sub(since).Minutes()
 		for _, tw := range pos.Plan.Tripwires {
 			if tw.Kind != "feed_stale" || age < float64(tw.Minutes) {
 				continue
