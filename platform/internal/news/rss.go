@@ -2,7 +2,9 @@ package news
 
 import (
 	"encoding/json"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,24 +59,33 @@ func rssItems(source, xml string) []Item {
 	return items
 }
 
-// gdeltItems reads a GDELT DOC artlist reply. A tone that is not a number stays NULL.
+// gdeltItems reads a GDELT DOC artlist reply. It reads the fields one by one, as Node does, so one odd article does not
+// lose the reply: a url, title or seendate that is not a string reads as "", and a reply without an articles list has
+// no items. A tone stays NULL unless it is a number or a numeric string; Node reads a JSON null tone as 0.
+// shortcut: the string tone is read by ParseFloat, which differs from Node Number() on "" (Node 0) and hex; upgrade if
+// GDELT ever sends tones as strings.
 func gdeltItems(body []byte) ([]Item, error) {
-	var doc struct {
-		Articles []struct {
-			URL, Title, Seendate string
-			Tone, Themes         any
-		}
-	}
+	var doc any
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return nil, err
 	}
-	items := make([]Item, 0, len(doc.Articles))
-	for _, a := range doc.Articles {
-		it := Item{Source: "gdelt", Title: a.Title, Time: parseTime(a.Seendate), URL: a.URL}
-		if tone, ok := a.Tone.(float64); ok {
+	root, _ := doc.(map[string]any)
+	articles, _ := root["articles"].([]any)
+	items := make([]Item, 0, len(articles))
+	for _, v := range articles {
+		a, _ := v.(map[string]any)
+		str := func(k string) string { s, _ := a[k].(string); return s }
+		it := Item{Source: "gdelt", Title: str("title"), Time: parseTime(str("seendate")), URL: str("url")}
+		tone, ok := a["tone"].(float64)
+		if s, isStr := a["tone"].(string); isStr {
+			var err error
+			tone, err = strconv.ParseFloat(jsTrim(s), 64)
+			ok = err == nil && !math.IsInf(tone, 0) && !math.IsNaN(tone)
+		}
+		if ok {
 			it.Tone = &tone
 		}
-		if themes, ok := a.Themes.(string); ok {
+		if themes, ok := a["themes"].(string); ok {
 			it.Themes = []string{}
 			for _, th := range strings.Split(themes, ";") {
 				if th = jsTrim(th); th != "" {
@@ -88,18 +99,24 @@ func gdeltItems(body []byte) ([]Item, error) {
 	return items, nil
 }
 
-// parseTime reads the feed time forms the Node date parser reads: RFC 3339, the GDELT form, and RFC 1123 with a
-// one- or two-digit day and a numeric zone or a known zone name. Anything else is the zero time, stored as NULL.
+// parseTime reads the feed time forms the Node date parser reads: RFC 3339, the GDELT form, and RFC 1123 with or
+// without the weekday, a one- or two-digit day and a numeric zone or a known zone name. Anything else is the zero
+// time, stored as NULL.
+// shortcut: Date.parse also reads RFC 1123 without seconds, with a "+00:00" offset, with a full weekday name or a
+// lowercase zone name, and a date-only ISO date; Go stores those as undated. Upgrade when a polled feed sends one.
 func parseTime(s string) time.Time {
-	for _, layout := range []string{time.RFC3339, "20060102T150405Z", "Mon, 2 Jan 2006 15:04:05 -0700"} {
+	rfc1123 := []string{"Mon, 2 Jan 2006 15:04:05", "2 Jan 2006 15:04:05"}
+	for _, layout := range []string{time.RFC3339, "20060102T150405Z", rfc1123[0] + " -0700", rfc1123[1] + " -0700"} {
 		if t, err := time.Parse(layout, s); err == nil {
 			return t.Truncate(time.Millisecond)
 		}
 	}
 	if i := strings.LastIndexByte(s, ' '); i > 0 {
 		if h, ok := zones[s[i+1:]]; ok {
-			if t, err := time.ParseInLocation("Mon, 2 Jan 2006 15:04:05", s[:i], time.FixedZone(s[i+1:], h*3600)); err == nil {
-				return t.Truncate(time.Millisecond)
+			for _, layout := range rfc1123 {
+				if t, err := time.ParseInLocation(layout, s[:i], time.FixedZone(s[i+1:], h*3600)); err == nil {
+					return t.Truncate(time.Millisecond)
+				}
 			}
 		}
 	}

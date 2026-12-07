@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -156,17 +157,17 @@ func TestFetchIsolatesFailingAndSlowSources(t *testing.T) {
 	s := sources(t, func(source string, w http.ResponseWriter, r *http.Request) {
 		switch source {
 		case "google-news":
-			note("q=%s ua=%t;", r.URL.Query().Get("q"), strings.Contains(r.UserAgent(), "Chrome/"))
+			note("%s ua=%t;", r.URL.RawQuery, strings.Contains(r.UserAgent(), "Chrome/"))
 			w.WriteHeader(http.StatusInternalServerError)
 		case "gdelt":
-			note("query=%s accept=%s;", r.URL.Query().Get("query"), r.Header.Get("Accept"))
+			note("%s accept=%s;", r.URL.RawQuery, r.Header.Get("Accept"))
 			select {
 			case <-r.Context().Done():
 			case <-time.After(5 * time.Second):
 			}
 		default:
 			if source == "yahoo" {
-				note("s=%s;", r.URL.Query().Get("s"))
+				note("yahoo %s;", r.URL.RawQuery)
 			}
 			time.Sleep(delay[source])
 			fmt.Fprintf(w, `<rss><item><title>%[1]s item</title><link>https://n.example/%[1]s</link>`+
@@ -190,7 +191,10 @@ func TestFetchIsolatesFailingAndSlowSources(t *testing.T) {
 	if want := []string{"al-jazeera", "oilprice", "yahoo"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("sources %v, want %v", got, want)
 	}
-	for _, want := range []string{"q=" + query + " ua=true;", "query=" + query + " accept=application/json;", "s=^GSPC;"} {
+	// The query is escaped as Node encodeURIComponent escapes it: a space as %20, parentheses kept.
+	const escaped = "(S%26P%20500%20OR%20oil)"
+	for _, want := range []string{"q=" + escaped + "&hl=en-US&gl=US&ceid=US:en ua=true;",
+		"query=" + escaped + "&mode=artlist&format=json&timespan=12h&sort=datedesc accept=application/json;", "yahoo s=%5EGSPC&region=US&lang=en-US;"} {
 		if !strings.Contains(seen(), want) {
 			t.Errorf("requests %q lack %q", seen(), want)
 		}
@@ -207,7 +211,7 @@ func TestFetchIsolatesFailingAndSlowSources(t *testing.T) {
 			t.Error("a query without a Yahoo symbol returned a Yahoo item")
 		}
 	}
-	if strings.Contains(strings.TrimPrefix(seen(), before), "s=") {
+	if strings.Contains(strings.TrimPrefix(seen(), before), "yahoo ") {
 		t.Error("a query without a Yahoo symbol asked Yahoo")
 	}
 }
@@ -245,6 +249,71 @@ func TestGDELTTimeoutStartsAfterTheWait(t *testing.T) {
 	// The wait (300 ms) plus the reply (200 ms) exceed the 400 ms timeout; the reply alone does not.
 	if items := s.Fetch(context.Background(), Query{Query: "oil"}, 400*time.Millisecond, th); len(items) != 2 {
 		t.Errorf("%d items, want the 2 GDELT items", len(items))
+	}
+}
+
+func TestFetchWindowEndsAtTheCall(t *testing.T) {
+	var mu sync.Mutex
+	clock := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
+	s := sources(t, func(source string, w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		clock = clock.Add(time.Minute) // the clock moves while the sources answer
+		mu.Unlock()
+		if source == "oilprice" {
+			fmt.Fprint(w, `<rss><item><title>Edge</title><link>https://n.example/edge</link><pubDate>Thu, 23 Jul 2026 00:00:00 GMT</pubDate></item></rss>`)
+		}
+	})
+	s.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	if items := s.Fetch(context.Background(), Query{Query: "oil"}, time.Second, nil); len(items) != 1 {
+		t.Errorf("%d items, want the item 12 h before the call", len(items))
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestGDELTReadsOddArticles(t *testing.T) {
+	items, err := gdeltItems([]byte(`{"articles":[
+		{"url":5,"title":"Odd url","seendate":"20260723T090500Z","tone":"-6"},
+		{"url":"https://n.example/b","title":["x"],"seendate":20260723,"tone":null},
+		"not an object",
+		{"url":"https://n.example/c","title":"Text tone","tone":"abc","themes":"A; B;"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameItems(t, "odd articles", items, []nodeItem{
+		{Source: "gdelt", Title: "Odd url", TimeIso: ptr("2026-07-23T09:05:00.000Z"), Tone: ptr(-6.0), Escalation: true},
+		{Source: "gdelt", URL: ptr("https://n.example/b")},
+		{Source: "gdelt"},
+		{Source: "gdelt", Title: "Text tone", URL: ptr("https://n.example/c"), Themes: []string{"A", "B"}},
+	})
+	for _, body := range []string{`{}`, `{"articles":{}}`, `[1]`, `null`} {
+		if items, err := gdeltItems([]byte(body)); err != nil || len(items) != 0 {
+			t.Errorf("%s: %d items, %v; want none and no error", body, len(items), err)
+		}
+	}
+	for _, body := range []string{``, `not json`} {
+		if _, err := gdeltItems([]byte(body)); err == nil {
+			t.Errorf("%q: no error", body)
+		}
+	}
+}
+
+func TestFetchReadsBodiesAsNodeText(t *testing.T) {
+	s := sources(t, func(source string, w http.ResponseWriter, r *http.Request) {
+		switch source {
+		case "gdelt":
+			fmt.Fprint(w, "\xEF\xBB\xBF"+`{"articles":[{"url":"https://n.example/g","title":"After a BOM"}]}`)
+		case "oilprice":
+			fmt.Fprint(w, "<rss><item><title>Bad \xff\xfe bytes</title><link>https://n.example/o</link></item></rss>")
+		}
+	})
+	s.Now = func() time.Time { return time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC) }
+	var got []string
+	for _, it := range s.Fetch(context.Background(), Query{Query: "oil"}, time.Second, nil) {
+		got = append(got, it.Title)
+	}
+	if want := []string{"After a BOM", "Bad " + string(utf8.RuneError) + " bytes"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("titles %q, want %q", got, want)
 	}
 }
 

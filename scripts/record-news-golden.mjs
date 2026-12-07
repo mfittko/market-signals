@@ -50,8 +50,10 @@ const hostSource = {
   'news.google.com': 'google-news', 'api.gdeltproject.org': 'gdelt', 'www.aljazeera.com': 'al-jazeera', 'oilprice.com': 'oilprice', 'feeds.finance.yahoo.com': 'yahoo',
 };
 
+// A source given as a string is sent as that body, unchanged.
 async function merge(name, nowIso, sources) {
-  const bodies = Object.fromEntries(Object.entries(sources).map(([s, items]) => [s, s === 'gdelt' ? gdeltBody(items) : rssBody(items)]));
+  const bodies = Object.fromEntries(Object.entries(sources).map(([s, items]) => [s,
+    typeof items === 'string' ? items : s === 'gdelt' ? gdeltBody(items) : rssBody(items)]));
   const fetcher = async (url) => {
     const body = bodies[hostSource[new URL(url).hostname]];
     return body == null ? { ok: false, status: 404 } : { ok: true, status: 200, text: async () => body };
@@ -92,4 +94,20 @@ const cap = await merge('cap', now, Object.fromEntries(Object.entries(counts).ma
   title: `${source} story ${j}`, url: `https://n.example/${source}/${j}`, time: new Date(Date.parse(now) - ((n++ * 13) % 30) * 1200000).toISOString(),
 }))])));
 
-writeFileSync(new URL('../platform/internal/news/testdata/node.json', import.meta.url), `${JSON.stringify({ fixtures, escalation: escalationCases, merges: [rules, cap] }, null, 2)}\n`);
+// Malformed replies: a failing source adds nothing, the others stay.
+const edges = await merge('edges', now, {
+  'google-news': '<rss><item><title>Unclosed first</title><item><title>Inner</title><link>https://n.example/inner</link></item>'
+    + '<item><title>No link</title><pubDate>Thu, 23 Jul 2026 11:00:00 GMT</pubDate></item>'
+    + '<item><title>No weekday, offset</title><link>https://n.example/no-weekday</link><pubDate>23 Jul 2026 10:00:00 +0000</pubDate></item>'
+    + '<item><title>No weekday, zone</title><link>https://n.example/no-weekday-zone</link><pubDate>23 Jul 2026 09:30:00 EDT</pubDate></item>'
+    + '<item><title>Unclosed last</title><link>https://n.example/unclosed</link></channel></rss>',
+  gdelt: 'Your query was too short or too long.',
+  'al-jazeera': '',
+  oilprice: [{ title: 'OPEC cut talk', url: 'https://n.example/opec', time: at('10:30:00') }],
+});
+const noArticles = await merge('gdelt-no-articles', now, {
+  gdelt: '{"status":"no results"}',
+  oilprice: [{ title: 'OPEC cut talk', url: 'https://n.example/opec', time: at('10:30:00') }],
+});
+
+writeFileSync(new URL('../platform/internal/news/testdata/node.json', import.meta.url), `${JSON.stringify({ fixtures, escalation: escalationCases, merges: [rules, cap, edges, noArticles] }, null, 2)}\n`);

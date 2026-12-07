@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -94,19 +96,28 @@ func or(s, live string) string {
 	return s
 }
 
+// uriComponent escapes v as JS encodeURIComponent does. QueryEscape writes a space as "+" and escapes the five marks
+// encodeURIComponent keeps; a literal "%" or "+" in v is escaped first, so each replacement undoes exactly one of those.
+var uriComponent = strings.NewReplacer("+", "%20", "%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*")
+
 // Fetch asks every source in parallel, each with its own timeout, which for GDELT starts after gdelt.Wait. A failing
 // source logs and adds nothing. It returns the items of the last 12 hours and the undated ones, deduped, newest first,
-// at most 30. gdelt nil means no throttle.
+// at most 30. gdelt nil means no throttle. The window ends at the time of the call, as in Node.
 func (s *Sources) Fetch(ctx context.Context, q Query, timeout time.Duration, gdelt *Throttle) []Item {
+	now := time.Now()
+	if s.Now != nil {
+		now = s.Now()
+	}
 	type source struct{ name, url string }
+	enc := func(v string) string { return uriComponent.Replace(url.QueryEscape(v)) }
 	list := []source{
-		{"google-news", or(s.GoogleNews, googleNewsURL) + "?q=" + url.QueryEscape(q.Query) + "&hl=en-US&gl=US&ceid=US:en"},
-		{"gdelt", or(s.GDELT, gdeltURL) + "?query=" + url.QueryEscape(q.Query) + "&mode=artlist&format=json&timespan=12h&sort=datedesc"},
+		{"google-news", or(s.GoogleNews, googleNewsURL) + "?q=" + enc(q.Query) + "&hl=en-US&gl=US&ceid=US:en"},
+		{"gdelt", or(s.GDELT, gdeltURL) + "?query=" + enc(q.Query) + "&mode=artlist&format=json&timespan=12h&sort=datedesc"},
 		{"al-jazeera", or(s.AlJazeera, alJazeeraURL)},
 		{"oilprice", or(s.OilPrice, oilPriceURL)},
 	}
 	if q.YahooSymbol != "" {
-		list = append(list, source{"yahoo", or(s.Yahoo, yahooURL) + "?s=" + url.QueryEscape(q.YahooSymbol) + "&region=US&lang=en-US"})
+		list = append(list, source{"yahoo", or(s.Yahoo, yahooURL) + "?s=" + enc(q.YahooSymbol) + "&region=US&lang=en-US"})
 	}
 	results := make([][]Item, len(list))
 	var wg sync.WaitGroup
@@ -124,10 +135,6 @@ func (s *Sources) Fetch(ctx context.Context, q Query, timeout time.Duration, gde
 		})
 	}
 	wg.Wait()
-	now := time.Now()
-	if s.Now != nil {
-		now = s.Now()
-	}
 	return merge(slices.Concat(results...), now)
 }
 
@@ -156,10 +163,13 @@ func (s *Sources) get(ctx context.Context, name, u string, timeout time.Duration
 	if err != nil {
 		return nil, err
 	}
+	// As Node res.text(): drop a BOM and replace bad UTF-8. shortcut: a run of bad bytes collapses to one U+FFFD where
+	// Node writes one per maximal bad sequence; upgrade if a feed sends bad bytes inside a url or title we dedupe on.
+	text := strings.TrimPrefix(strings.ToValidUTF8(string(body), string(utf8.RuneError)), string(rune(0xFEFF)))
 	if name == "gdelt" {
-		return gdeltItems(body)
+		return gdeltItems([]byte(text))
 	}
-	return rssItems(name, string(body)), nil
+	return rssItems(name, text), nil
 }
 
 // merge keeps the items inside the window (edge included) and the undated ones, keeps the first item per url and per

@@ -737,6 +737,88 @@
           "escalation": false
         }
       ]
+    },
+    {
+      "name": "edges",
+      "now": "2026-07-23T12:00:00.000Z",
+      "bodies": {
+        "google-news": "<rss><item><title>Unclosed first</title><item><title>Inner</title><link>https://n.example/inner</link></item><item><title>No link</title><pubDate>Thu, 23 Jul 2026 11:00:00 GMT</pubDate></item><item><title>No weekday, offset</title><link>https://n.example/no-weekday</link><pubDate>23 Jul 2026 10:00:00 +0000</pubDate></item><item><title>No weekday, zone</title><link>https://n.example/no-weekday-zone</link><pubDate>23 Jul 2026 09:30:00 EDT</pubDate></item><item><title>Unclosed last</title><link>https://n.example/unclosed</link></channel></rss>",
+        "gdelt": "Your query was too short or too long.",
+        "al-jazeera": "",
+        "oilprice": "<rss><channel><item><title>OPEC cut talk</title><link>https://n.example/opec</link><pubDate>Thu, 23 Jul 2026 10:30:00 GMT</pubDate><description></description></item></channel></rss>"
+      },
+      "items": [
+        {
+          "source": "google-news",
+          "title": "No weekday, zone",
+          "timeIso": "2026-07-23T13:30:00.000Z",
+          "summary": null,
+          "url": "https://n.example/no-weekday-zone",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "No link",
+          "timeIso": "2026-07-23T11:00:00.000Z",
+          "summary": null,
+          "url": null,
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "oilprice",
+          "title": "OPEC cut talk",
+          "timeIso": "2026-07-23T10:30:00.000Z",
+          "summary": null,
+          "url": "https://n.example/opec",
+          "tone": null,
+          "themes": null,
+          "escalation": true
+        },
+        {
+          "source": "google-news",
+          "title": "No weekday, offset",
+          "timeIso": "2026-07-23T10:00:00.000Z",
+          "summary": null,
+          "url": "https://n.example/no-weekday",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "Unclosed first",
+          "timeIso": null,
+          "summary": null,
+          "url": "https://n.example/inner",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        }
+      ]
+    },
+    {
+      "name": "gdelt-no-articles",
+      "now": "2026-07-23T12:00:00.000Z",
+      "bodies": {
+        "gdelt": "{\"status\":\"no results\"}",
+        "oilprice": "<rss><channel><item><title>OPEC cut talk</title><link>https://n.example/opec</link><pubDate>Thu, 23 Jul 2026 10:30:00 GMT</pubDate><description></description></item></channel></rss>"
+      },
+      "items": [
+        {
+          "source": "oilprice",
+          "title": "OPEC cut talk",
+          "timeIso": "2026-07-23T10:30:00.000Z",
+          "summary": null,
+          "url": "https://n.example/opec",
+          "tone": null,
+          "themes": null,
+          "escalation": true
+        }
+      ]
     }
   ]
 }
