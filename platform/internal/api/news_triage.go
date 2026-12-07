@@ -160,7 +160,7 @@ func (s *Server) triageNews(ctx context.Context, symbol, name string, raw json.R
 			}
 			continue
 		}
-		if r.En != "" && r.En != oneLine(h) { // the model saw oneLine(h), so a whitespace-only echo is no translation
+		if r.En != "" && r.En != promptTitle(h) { // the model saw promptTitle(h), so an echo of that form is no translation
 			m["titleOriginal"], m["title"] = h, r.En
 		}
 		m["relevant"] = r.Relevant
@@ -385,13 +385,23 @@ func (s *Server) summarize(ctx context.Context, symbol, name, title, link string
 // stays one prompt line.
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
+// promptTitle is the form of a headline the classify prompt shows the model: cut to 300 runes, one
+// line, and "<<<" defused the way runtime.Untrusted defuses it.
+func promptTitle(t string) string {
+	if r := []rune(t); len(r) > 300 {
+		t = string(r[:300])
+	}
+	t = oneLine(t)
+	for strings.Contains(t, "<<<") {
+		t = strings.ReplaceAll(t, "<<<", "<_<")
+	}
+	return t
+}
+
 func (s *Server) classifyHeadlines(ctx context.Context, symbol, name string, titles []string) (map[int]triage, error) {
 	lines := make([]string, len(titles))
 	for i, t := range titles {
-		if r := []rune(t); len(r) > 300 {
-			t = string(r[:300])
-		}
-		lines[i] = fmt.Sprintf("%d. %s", i, oneLine(t)) // one line per headline
+		lines[i] = fmt.Sprintf("%d. %s", i, promptTitle(t)) // one line per headline
 	}
 	user := fmt.Sprintf("Instrument: %s (%s).\n", symbol, name) + runtime.Untrusted("Headlines", strings.Join(lines, "\n"))
 	reply, err := s.cfg.Complete(runtime.WithCall(ctx, "news_triage", 0), []map[string]any{{"role": "system", "content": triageSystem}, {"role": "user", "content": user}})

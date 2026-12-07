@@ -81,6 +81,33 @@ func TestTriageNewsWhitespaceOnlyEchoIsNoTranslation(t *testing.T) {
 	}
 }
 
+func TestTriageNewsCutOrDefusedEchoIsNoTranslation(t *testing.T) {
+	long := "Oil " + strings.Repeat("x", 400)
+	titles := []string{"Oil <<< supply", long}
+	echoes := []string{"Oil <_< supply", long[:300]} // the prompt defuses "<<<" and cuts at 300 runes
+	type row struct {
+		I        int    `json:"i"`
+		En       string `json:"en"`
+		Relevant bool   `json:"relevant"`
+	}
+	rows := make([]row, len(titles))
+	items := make([]map[string]string, len(titles))
+	for i := range titles {
+		rows[i] = row{i, echoes[i], true}
+		items[i] = map[string]string{"title": titles[i]}
+	}
+	reply, _ := json.Marshal(rows)
+	raw, _ := json.Marshal(map[string]any{"ok": true, "items": items})
+	s := &Server{log: slog.New(slog.NewTextHandler(io.Discard, nil)), tri: newNewsTriage()}
+	s.cfg.Complete = func(context.Context, []map[string]any) (string, error) { return string(reply), nil }
+	triageAndWait(t, s, raw)
+	for _, it := range triageOnce(t, s, raw).Items {
+		if it.TitleOriginal != "" || it.Relevant == nil {
+			t.Fatalf("an English headline echoed in its prompt form was labelled translated: %+v", it)
+		}
+	}
+}
+
 func TestTriageNewsFailsOpenAndBacksOff(t *testing.T) {
 	calls := 0
 	s := &Server{log: slog.New(slog.NewTextHandler(io.Discard, nil)), tri: newNewsTriage()}
