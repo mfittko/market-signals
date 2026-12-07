@@ -3,12 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
 
 // lookupSymbol resolves a URL slug to its instrument symbol.
@@ -38,10 +39,8 @@ type liveSignal struct {
 	Reason      *string  `json:"reason"`
 }
 
-// live returns the current chart window for one instrument: candles with the
-// forming one flagged, the Supertrend line, signals and the quote. The console
-// polls it. A fresh Go-owned store answers; otherwise the engine does. Both
-// paths are read-only here.
+// live returns the current chart window for one instrument from the Go candle store: candles with the forming one
+// flagged, the Supertrend line, signals and the quote. The console polls it. It is read-only here.
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	symbol, ok := s.lookupSymbol(r)
 	if !ok {
@@ -52,62 +51,25 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	if gran == "" {
 		gran = "M5"
 	}
-	if out, err := s.liveFromStore(r.Context(), symbol, gran); err != nil {
-		s.fail500(w, err)
-		return
-	} else if out != nil {
-		writeJSON(w, http.StatusOK, out)
+	out, err := s.liveFromStore(r.Context(), symbol, gran)
+	if err != nil {
+		s.failRead(w, err)
 		return
 	}
-	var raw struct {
-		Candles []struct {
-			liveCandle
-			CompleteP *bool `json:"complete"`
-		} `json:"candles"`
-		Supertrend []struct {
-			Time  string  `json:"time"`
-			Value float64 `json:"value"`
-			Trend string  `json:"trend"`
-		} `json:"supertrend"`
-		Signals []liveSignal   `json:"signals"`
-		Quote   map[string]any `json:"quote"`
-	}
-	// liveWindow candles leave the chart room to zoom out beyond the ~120 that fit a laptop width
-	q := url.Values{"instrument": {symbol}, "granularity": {gran}, "count": {strconv.Itoa(liveWindow)}}
-	if err := s.eng.GetCached(r.Context(), 5*time.Second, "/api/chart", q, &raw); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "hint": "the engine is not reachable; showing imported history only"})
-		return
-	}
-	candles := make([]liveCandle, 0, len(raw.Candles))
-	for _, c := range raw.Candles {
-		c.liveCandle.Complete = c.CompleteP == nil || *c.CompleteP // complete unless the engine says otherwise
-		candles = append(candles, c.liveCandle)
-	}
-	if len(candles) > liveWindow {
-		candles = candles[len(candles)-liveWindow:]
-	}
-	first := ""
-	if len(candles) > 0 {
-		first = candles[0].Time
-	}
-	st := make([]map[string]any, 0, len(raw.Supertrend))
-	for _, p := range raw.Supertrend {
-		if p.Time >= first {
-			st = append(st, map[string]any{"time": p.Time, "value": p.Value, "trend": p.Trend})
-		}
-	}
-	sigs := make([]liveSignal, 0, len(raw.Signals))
-	for _, g := range raw.Signals {
-		if g.Time >= first {
-			sigs = append(sigs, g)
-		}
-	}
-	sort.SliceStable(sigs, func(i, j int) bool { return sigs[i].Time > sigs[j].Time }) // newest first, whatever order the engine used
-	writeJSON(w, http.StatusOK, map[string]any{
-		"source": "engine", "symbol": symbol, "granularity": gran, "fetchedAt": time.Now().UTC().Format(time.RFC3339),
-		"candles": candles, "supertrend": st, "signals": sigs, "quote": raw.Quote,
-	})
+	writeJSON(w, http.StatusOK, out)
 }
+
+// failRead answers a candle read error: 503 with a hint for a stale store, else 500.
+func (s *Server) failRead(w http.ResponseWriter, err error) {
+	if errors.Is(err, marketdata.ErrStale) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "hint": staleHint})
+		return
+	}
+	s.fail500(w, err)
+}
+
+// staleHint points the operator at the keeper's health conditions.
+const staleHint = "check the keeper in health"
 
 // price answers the near-live bid/ask for one instrument from the price provider, with no engine call. The
 // console polls it while the Desk or the instrument page is visible.

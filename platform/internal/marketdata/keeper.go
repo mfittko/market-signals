@@ -39,8 +39,8 @@ type Store interface {
 }
 
 // Keeper keeps the stored candles of every watched, bot, stored and open-position combo fresh with the Node
-// keep-fresh rules, while jobOwner.candles is go. It runs in the api process, which holds the stack lock, so one keeper fetches
-// per database. Its backoff, idle and probe error marks live in memory, so a restart clears them; a tick without the go flag clears them too. Log must be non-nil, and Tick
+// keep-fresh rules. It runs in the api process, which holds the stack lock, so one keeper fetches
+// per database. Its backoff, idle and probe error marks live in memory, so a restart clears them. Log must be non-nil, and Tick
 // is not safe for concurrent use; Run calls it from one goroutine.
 type Keeper struct {
 	Store   Store
@@ -84,19 +84,13 @@ func nextTick(now time.Time) time.Time {
 	return t
 }
 
-// Tick sweeps every combo once when Go owns candles. It returns a settings or stored-pairs read error. A combo's
-// own fetch, parse or store error is logged and sets no backoff, so the next tick retries it. A finished sweep, or
-// a flag that is not go, stores a snapshot in Health; a read error or a cancelled sweep stores none.
+// Tick sweeps every combo once. It returns a settings or stored-pairs read error. A combo's own fetch, parse or
+// store error is logged and sets no backoff, so the next tick retries it. A finished sweep stores a snapshot in
+// Health; a read error or a cancelled sweep stores none.
 func (k *Keeper) Tick(ctx context.Context) error {
 	vals, err := k.Store.Settings(ctx)
 	if err != nil {
 		return err
-	}
-	if vals[settings.JobOwnerKey("candles")] != "go" {
-		// marks from an earlier go period would delay the first fetch and hide the combo once go returns
-		k.backoff, k.idle, k.probeError = nil, nil, nil
-		k.Health.Store(FeedSnapshot{At: k.now()})
-		return nil
 	}
 	stored, err := k.Store.Pairs(ctx)
 	if err != nil {
@@ -134,7 +128,7 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	k.Health.Store(FeedSnapshot{At: k.now(), Owned: true, Failing: failing, Stale: stale})
+	k.Health.Store(FeedSnapshot{At: k.now(), Failing: failing, Stale: stale})
 	return nil
 }
 

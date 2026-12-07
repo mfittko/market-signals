@@ -53,8 +53,8 @@ func TestDegradedModelCapReached(t *testing.T) {
 }
 
 func TestDegradedFeed(t *testing.T) {
-	failing := &marketdata.FeedSnapshot{Owned: true, Failing: []string{"BCO_USD|M5", "WTICO_USD|M1"}}
-	clean := &marketdata.FeedSnapshot{Owned: true}
+	failing := &marketdata.FeedSnapshot{Failing: []string{"BCO_USD|M5", "WTICO_USD|M1"}}
+	clean := &marketdata.FeedSnapshot{}
 	const fetch = "the candle keeper could not fetch or store BCO_USD|M5, WTICO_USD|M1"
 	const sweep = "the candle keeper has not finished a sweep for over 5 minutes"
 	for _, c := range []struct {
@@ -66,11 +66,10 @@ func TestDegradedFeed(t *testing.T) {
 		{"failing combos", failing, time.Minute, []degradedCondition{{"feed_unreachable", fetch}}},
 		{"old snapshot", clean, 6 * time.Minute, []degradedCondition{{"feed_unreachable", sweep}}},
 		{"both", failing, 6 * time.Minute, []degradedCondition{{"feed_unreachable", fetch + "; " + sweep}}},
-		{"stale combos", &marketdata.FeedSnapshot{Owned: true, Stale: []string{"WTICO_USD|M5", "XAU_USD|H1"}}, time.Minute,
+		{"stale combos", &marketdata.FeedSnapshot{Stale: []string{"WTICO_USD|M5", "XAU_USD|H1"}}, time.Minute,
 			[]degradedCondition{{"feed_age", "stored candles are more than 3 bars behind for WTICO_USD|M5, XAU_USD|H1"}}},
-		{"not owned", &marketdata.FeedSnapshot{Failing: []string{"BCO_USD|M5"}, Stale: []string{"BCO_USD|M5"}}, time.Hour, []degradedCondition{}},
 		{"no snapshot", nil, 0, []degradedCondition{}},
-		{"clean owned", clean, time.Minute, []degradedCondition{}},
+		{"clean", clean, time.Minute, []degradedCondition{}},
 		{"snapshot exactly 5 minutes old", clean, 5 * time.Minute, []degradedCondition{}},
 	} {
 		if got := degradedConditions(false, false, nil, nil, 0, 5, c.feed, c.age, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {

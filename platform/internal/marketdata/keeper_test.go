@@ -39,9 +39,8 @@ type fakeStore struct {
 	pairErr error         // every Pairs call returns it
 }
 
-// newStore returns a store whose settings are vals with Go owning candles.
+// newStore returns a store whose settings are vals.
 func newStore(vals map[string]any) *fakeStore {
-	vals["jobOwner.candles"] = "go"
 	return &fakeStore{vals: vals, bars: map[string][]time.Time{}, batches: map[string][][]string{}}
 }
 
@@ -195,18 +194,17 @@ func TestFetchMatchesNodeRequest(t *testing.T) {
 	}
 }
 
-func TestKeeperRunsOnlyWhenGoOwnsCandles(t *testing.T) {
-	for owner, want := range map[string]int{"": 0, "node": 0, "go": 1} {
+func TestKeeperSweepsWhateverTheCandleOwnerFlag(t *testing.T) {
+	for _, owner := range []string{"", "node", "go"} {
 		st := newStore(map[string]any{"watchers": "WTICO_USD|M5"})
-		st.vals["jobOwner.candles"] = owner
-		if owner == "" {
-			delete(st.vals, "jobOwner.candles")
+		if owner != "" {
+			st.vals["jobOwner.candles"] = owner
 		}
 		clock := now
 		k, p, _ := newKeeper(t, st, &clock, empty)
 		tick(t, k)
-		if n := len(p.queries()); n != want {
-			t.Errorf("owner %v: %d requests, want %d", owner, n, want)
+		if n := len(p.queries()); n != 1 {
+			t.Errorf("owner %q: %d requests, want 1", owner, n)
 		}
 	}
 }
@@ -458,33 +456,6 @@ func TestKeeperKeepsAnIdleComboFailingUntilAProbeSucceeds(t *testing.T) {
 	}
 }
 
-// A period without the go flag drops the marks, so the combo is fetched on the next minute and not failing.
-func TestKeeperDropsItsMarksWhenTheFlagIsNotGo(t *testing.T) {
-	st := newStore(map[string]any{"watchers": "WTICO_USD"})
-	st.bars["WTICO_USD|M5"] = []time.Time{bar(-1000)}
-	clock := now.Add(time.Minute + 5*time.Second)
-	down := true
-	k, p, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) {
-		if down {
-			return http.StatusServiceUnavailable, ""
-		}
-		return http.StatusOK, payload([]time.Time{bar(-1)}, bar(0))
-	})
-	k.backoff, k.idle = map[string]time.Time{}, map[string]bool{"WTICO_USD|M5": true}
-	k.Health = &FeedHealth{}
-	tick(t, k) // 12:01:05: the probe fails
-	clock, st.vals["jobOwner.candles"] = clock.Add(time.Minute), "node"
-	tick(t, k) // 12:02:05: the flag is not go
-	clock, st.vals["jobOwner.candles"], down = clock.Add(time.Minute), "go", false
-	tick(t, k) // 12:03:05: no probe minute
-	if n := len(p.queries()); n < 2 {
-		t.Errorf("%d requests, want the failed probe and a fetch at 12:03:05", n)
-	}
-	if got := k.Health.Load(); got == nil || len(got.Failing) != 0 {
-		t.Errorf("snapshot %+v, want nothing failing", got)
-	}
-}
-
 func TestKeeperReadsTheClockOncePerTick(t *testing.T) {
 	st := newStore(map[string]any{"watchers": "FIRST,SECOND"})
 	clock := now.Add(time.Minute + 5*time.Second)
@@ -606,14 +577,14 @@ func TestKeeperRecordsItsSweep(t *testing.T) {
 		})
 		k.Health = &FeedHealth{}
 		tick(t, k)
-		want := FeedSnapshot{At: now, Owned: true, Failing: c.failing, Stale: c.stale}
+		want := FeedSnapshot{At: now, Failing: c.failing, Stale: c.stale}
 		if got := k.Health.Load(); got == nil || !reflect.DeepEqual(*got, want) {
 			t.Errorf("%s: snapshot %+v, want %+v", c.name, got, want)
 		}
 	}
 }
 
-func TestKeeperHealthOnASettingsErrorAndWithoutTheFlag(t *testing.T) {
+func TestKeeperHealthOnAReadError(t *testing.T) {
 	st := newStore(map[string]any{"watchers": "WTICO_USD"})
 	clock := now
 	k, _, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) { return http.StatusOK, payload(bars(-9, -1), now) })
@@ -629,14 +600,8 @@ func TestKeeperHealthOnASettingsErrorAndWithoutTheFlag(t *testing.T) {
 	if err := k.Tick(context.Background()); err == nil || k.Health.Load() != first {
 		t.Fatalf("a pairs read error must keep the previous snapshot: %v, %+v", err, k.Health.Load())
 	}
-	st.pairErr = nil
-	delete(st.vals, "jobOwner.candles")
-	tick(t, k)
-	if got := k.Health.Load(); got == nil || !reflect.DeepEqual(*got, FeedSnapshot{At: clock}) {
-		t.Errorf("flag unset: snapshot %+v, want not owned", got)
-	}
 	var none *FeedHealth
-	none.Store(FeedSnapshot{Owned: true})
+	none.Store(FeedSnapshot{At: now})
 	if none.Load() != nil || (&FeedHealth{}).Load() != nil {
 		t.Error("a nil or empty FeedHealth must report nothing")
 	}

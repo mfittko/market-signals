@@ -100,7 +100,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	// after the stack lock, so one dispatcher sends per database
 	d := &alert.Dispatcher{DB: st.DB, Adapters: []alert.Adapter{alert.NewPushover(st.DB)}, Log: log}
 	p.deliver = func(ctx context.Context) { d.Run(ctx, 2*time.Second) }
-	// after the stack lock, so one keeper fetches per database; it idles unless jobOwner.candles is go
+	// after the stack lock, so one keeper fetches per database
 	client := &http.Client{Timeout: 25 * time.Second}
 	p.candles = (&marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Client: client, Log: log, Health: cfg.FeedHealth}).Run
 	// after the stack lock, so one poller writes news per database; it idles unless jobOwner.news is go

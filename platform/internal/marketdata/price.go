@@ -32,7 +32,7 @@ type Price struct {
 	Spread     float64  `json:"spread"`
 }
 
-// PriceSource answers live quotes the way the Node engine's livePriceSource does. Each instrument has one cache
+// PriceSource answers live quotes from the price provider. Each instrument has one cache
 // entry: callers share the pending load, a result is reused for 1 s from when it arrives, and a failure is not
 // kept. Loads of one instrument never overlap, so the move history stays in request order. Nothing is
 // persisted, so a new source starts with no cache and no history. The zero value is ready to use.

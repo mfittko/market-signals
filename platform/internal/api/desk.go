@@ -166,17 +166,12 @@ func (s *Server) desk(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
-	// when Go keeps the candles, the store is as fresh as the engine feed, restricted to the watched pairs (watchers and bot keys)
-	var feed map[string]time.Time
-	if snap.Values[settings.JobOwnerKey("candles")] == "go" {
-		feed = map[string]time.Time{}
-		for p := range marketdata.WatchedPairs(snap.Values) {
-			if t, ok := stored[p]; ok {
-				feed[p] = t
-			}
+	// the store's newest bar per watched pair (watchers and bot keys)
+	feed := map[string]time.Time{}
+	for p := range marketdata.WatchedPairs(snap.Values) {
+		if t, ok := stored[p]; ok {
+			feed[p] = t
 		}
-	} else {
-		feed = s.watchedFeed(r.Context())
 	}
 	s.overlayLive(r.Context(), out, feed)
 	writeJSON(w, http.StatusOK, map[string]any{"instruments": out})

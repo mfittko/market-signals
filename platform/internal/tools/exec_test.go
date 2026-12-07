@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -23,13 +23,9 @@ func toolEnv(t *testing.T) (*Engine, *queue.ToolContext, *[]string) {
 	mux.HandleFunc("/api/portfolio", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"portfolio":{"equity":1000,"cash":900,"halted":false,"unrealized":5,"positions":[{"id":3,"instrument":"WTICO/USD","side":"long","secret":"drop me"}]}}`))
 	})
-	mux.HandleFunc("/api/chart", func(w http.ResponseWriter, r *http.Request) {
-		seen = append(seen, r.URL.Query().Get("instrument")+"|"+r.URL.Query().Get("granularity"))
-		// stored history carries no complete field, as the engine serves it
-		w.Write([]byte(`{"candles":[
-			{"time":"t1","open":1,"high":2,"low":1,"close":1.5,"volume":10},
-			{"time":"t2","open":1.5,"high":2,"low":1,"close":1.6,"volume":11},
-			{"time":"t3","open":1.6,"high":2,"low":1,"close":1.7,"volume":5,"complete":false,"partial":true}]}`))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.Path) // any other engine read
+		http.NotFound(w, r)
 	})
 	mux.HandleFunc("/api/signals", func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, "signals limit="+r.URL.Query().Get("limit"))
@@ -52,25 +48,22 @@ func TestReadToolsAreScopedToTheSnapshotAndTrimTheirOutput(t *testing.T) {
 	}
 
 	// the model asks for another instrument; the snapshot's scope wins
-	out, err = Exec(ctx, eng, nil, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":1,"instrument":"XAU/USD"}`))
+	st, cs := ownedStore(t, 1, 3)
+	out, err = Exec(ctx, eng, st, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":1,"instrument":"XAU/USD"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var c struct {
-		Candles            []map[string]any `json:"candles"`
-		ProvisionalDropped int              `json:"provisionalDropped"`
+		Candles []map[string]any `json:"candles"`
 	}
-	if err := json.Unmarshal([]byte(out), &c); err != nil || len(c.Candles) != 1 || c.Candles[0]["time"] != "t2" || c.ProvisionalDropped != 1 {
-		t.Fatalf("only the newest complete candle, and the forming one dropped: %v %+v", err, c)
-	}
-	if (*seen)[0] != "WTICO/USD|M5" {
-		t.Fatalf("scope must come from the snapshot, got %v", *seen)
+	if err := json.Unmarshal([]byte(out), &c); err != nil || len(c.Candles) != 1 || c.Candles[0]["close"] != cs[2].Close || !strings.Contains(out, `"instrument":"WTICO/USD"`) {
+		t.Fatalf("only the newest stored WTICO/USD bar: %v %s", err, out)
 	}
 
 	if _, err := Exec(ctx, eng, nil, 0, 0, tc, "get_recent_signals", json.RawMessage(`{"limit":500}`)); err != nil {
 		t.Fatal(err)
 	}
-	if (*seen)[1] != "signals limit=20" {
+	if (*seen)[0] != "signals limit=20" {
 		t.Fatalf("the limit must be clamped to 20, got %v", *seen)
 	}
 }
@@ -121,47 +114,33 @@ func TestClampIntAndDefinitions(t *testing.T) {
 }
 
 func TestRecentCandlesStayValidJSONWithTheNewestBarAtTheMaximumCount(t *testing.T) {
-	var sb strings.Builder
-	sb.WriteString(`{"candles":[`)
-	for i := 0; i < 200; i++ {
-		if i > 0 {
-			sb.WriteString(",")
-		}
-		fmt.Fprintf(&sb, `{"time":"2026-01-01T09:00:00.123456789Z#%03d","open":71.123456,"high":72.123456,"low":70.123456,"close":71.5,"volume":123456}`, i)
-	}
-	sb.WriteString(`]}`)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(sb.String())) }))
-	defer srv.Close()
-	tc := &queue.ToolContext{}
-	tc.Snapshot.Instrument, tc.Snapshot.Granularity = "WTICO/USD", "M5"
-	out, err := Exec(context.Background(), NewEngine(srv.URL), nil, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":120}`))
+	eng, tc, _ := toolEnv(t)
+	st, cs := ownedStore(t, 1, 200)
+	out, err := Exec(context.Background(), eng, st, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":120}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var c struct {
 		Candles []map[string]any `json:"candles"`
 	}
-	if err := json.Unmarshal([]byte(out), &c); err != nil || len(c.Candles) == 0 {
-		t.Fatalf("output must be valid JSON with candles: %v %.80s", err, out)
+	if err := json.Unmarshal([]byte(out), &c); err != nil || len(c.Candles) == 0 || len(c.Candles) >= 120 || len(out) > MaxOutputBytes {
+		t.Fatalf("output must be valid JSON with fewer than 120 candles within the limit: %v %d %.80s", err, len(c.Candles), out)
 	}
-	if last := c.Candles[len(c.Candles)-1]["time"]; !strings.HasSuffix(last.(string), "#199") {
+	if last := c.Candles[len(c.Candles)-1]["time"]; last != cs[199].Time.Format(marketdata.EngineTime) {
 		t.Fatalf("newest candle must be kept, got %v", last)
 	}
 }
 
-// ownedStore stores 3 M5 bars of WTICO/USD, the newest opened age bars ago, with Go owning candles.
-func ownedStore(t *testing.T, age int) (*queue.Store, []marketdata.Candle) {
+// ownedStore stores n M5 bars of WTICO/USD, the newest opened age bars ago.
+func ownedStore(t *testing.T, age, n int) (*queue.Store, []marketdata.Candle) {
 	t.Helper()
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
-	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
-		t.Fatal(err)
-	}
 	newest := time.Now().UTC().Truncate(time.Minute).Add(-time.Duration(age) * 5 * time.Minute)
 	var cs []marketdata.Candle
-	for i := 2; i >= 0; i-- {
-		p := float64(70 + i)
-		cs = append(cs, marketdata.Candle{Time: newest.Add(-time.Duration(i) * 5 * time.Minute), Open: p, High: p + 1, Low: p - 1, Close: p + 0.5, Volume: float64(10 + i), Complete: true})
+	for i := n - 1; i >= 0; i-- {
+		p := 70.123456 + float64(i)
+		cs = append(cs, marketdata.Candle{Time: newest.Add(-time.Duration(i) * 5 * time.Minute), Open: p, High: p + 1, Low: p - 1, Close: p + 0.5, Volume: float64(123456 + i), Complete: true})
 	}
 	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M5", cs); err != nil {
 		t.Fatal(err)
@@ -169,19 +148,18 @@ func ownedStore(t *testing.T, age int) (*queue.Store, []marketdata.Candle) {
 	return st, cs
 }
 
-func TestRecentCandlesReadTheStoreWhenGoOwnsTheNewestBar(t *testing.T) {
+func TestRecentCandlesReadTheStoreWhenItHoldsTheNewestBar(t *testing.T) {
 	eng, tc, seen := toolEnv(t)
-	st, cs := ownedStore(t, 1)
+	st, cs := ownedStore(t, 1, 3)
 	out, err := Exec(context.Background(), eng, st, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var c struct {
-		Candles            []map[string]any `json:"candles"`
-		ProvisionalDropped int              `json:"provisionalDropped"`
+		Candles []map[string]any `json:"candles"`
 	}
-	if err := json.Unmarshal([]byte(out), &c); err != nil || len(c.Candles) != 2 || c.ProvisionalDropped != 0 {
-		t.Fatalf("the 2 newest store bars and nothing dropped: %v %s", err, out)
+	if err := json.Unmarshal([]byte(out), &c); err != nil || len(c.Candles) != 2 || strings.Contains(out, "provisionalDropped") {
+		t.Fatalf("the 2 newest store bars: %v %s", err, out)
 	}
 	for i, b := range cs[1:] {
 		want := map[string]any{"time": b.Time.Format("2006-01-02T15:04:05.000000000Z"), "open": b.Open, "high": b.High, "low": b.Low, "close": b.Close, "volume": b.Volume}
@@ -190,14 +168,22 @@ func TestRecentCandlesReadTheStoreWhenGoOwnsTheNewestBar(t *testing.T) {
 		}
 	}
 	if len(*seen) != 0 {
-		t.Fatalf("an owned store needs no engine chart: %v", *seen)
+		t.Fatalf("a fresh store needs no engine read: %v", *seen)
 	}
+}
 
-	// the newest stored bar opened 2 bars ago: the store lacks the newest closed bar, so the engine answers
-	st, _ = ownedStore(t, 2)
-	out, err = Exec(context.Background(), eng, st, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
-	if err != nil || !strings.Contains(out, `"time":"t2"`) || len(*seen) != 1 {
-		t.Fatalf("a lagging store falls back to the engine: %v %s %v", err, out, *seen)
+func TestRecentCandlesAnswerStaleWithoutAFreshStore(t *testing.T) {
+	eng, tc, seen := toolEnv(t)
+	// the newest stored bar opened 2 bars ago: the store lacks the newest closed bar
+	st, _ := ownedStore(t, 2, 3)
+	for name, s := range map[string]*queue.Store{"lagging store": st, "no store": nil} {
+		out, err := Exec(context.Background(), eng, s, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
+		if !errors.Is(err, marketdata.ErrStale) || err.Error() != "the candle store is stale for WTICO/USD M5" || out != "" {
+			t.Fatalf("%s: %v %q", name, err, out)
+		}
+	}
+	if len(*seen) != 0 {
+		t.Fatalf("a stale store reads no engine chart: %v", *seen)
 	}
 }
 

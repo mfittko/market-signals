@@ -3,6 +3,7 @@ package marketdata
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -34,41 +35,48 @@ func ownedDB(t *testing.T, owner string, age int) *sql.DB {
 	return d
 }
 
-func TestOwnedReadsTheStoreWhenGoOwnsAFreshBar(t *testing.T) {
+func TestOwnedReadsAFreshStoreWhateverTheCandleOwnerFlag(t *testing.T) {
 	ctx := context.Background()
-	d := ownedDB(t, "go", 1)
-	if got := Owned(ctx, d, ownedInstrument, "M5", 2, 2); len(got) != 2 || !got[0].Time.Before(got[1].Time) {
-		t.Fatalf("the 2 newest bars, oldest first: %+v", got)
+	for _, owner := range []string{"", "node", "go"} {
+		d := ownedDB(t, owner, 1)
+		if got := Owned(ctx, d, ownedInstrument, "M5", 2, 2); len(got) != 2 || !got[0].Time.Before(got[1].Time) {
+			t.Fatalf("owner %q: the 2 newest bars, oldest first: %+v", owner, got)
+		}
 	}
-	// a bar opened exactly 2 bars ago (plus the minute truncation) is owned at window 3 and not at window 2
-	d = ownedDB(t, "go", 2)
+	// a bar opened exactly 2 bars ago (plus the minute truncation) is fresh at window 3 and not at window 2
+	d := ownedDB(t, "", 2)
 	if got := Owned(ctx, d, ownedInstrument, "M5", 500, 3); len(got) != 3 {
-		t.Fatalf("window 3 owns a bar opened 2 bars ago: %+v", got)
+		t.Fatalf("window 3 reads a bar opened 2 bars ago: %+v", got)
 	}
 	if got := Owned(ctx, d, ownedInstrument, "M5", 500, 2); got != nil {
-		t.Fatalf("window 2 does not own a bar opened 2 bars ago: %+v", got)
+		t.Fatalf("window 2 does not read a bar opened 2 bars ago: %+v", got)
 	}
 }
 
-func TestOwnedIsNilUnlessGoOwnsAFreshStore(t *testing.T) {
+func TestOwnedIsNilWithoutAFreshStore(t *testing.T) {
 	ctx := context.Background()
-	closed := ownedDB(t, "go", 1)
+	closed := ownedDB(t, "", 1)
 	closed.Close()
 	for name, tc := range map[string]struct {
 		d           *sql.DB
 		instrument  string
 		granularity string
 	}{
-		"flag unset":          {ownedDB(t, "", 1), ownedInstrument, "M5"},
-		"flag node":           {ownedDB(t, "node", 1), ownedInstrument, "M5"},
-		"older than window":   {ownedDB(t, "go", 3), ownedInstrument, "M5"},
-		"empty store":         {ownedDB(t, "go", 1), "TEST/NONE", "M5"},
-		"unknown granularity": {ownedDB(t, "go", 1), ownedInstrument, "X7"},
+		"older than window":   {ownedDB(t, "", 3), ownedInstrument, "M5"},
+		"empty store":         {ownedDB(t, "", 1), "TEST/NONE", "M5"},
+		"unknown granularity": {ownedDB(t, "", 1), ownedInstrument, "X7"},
 		"nil db":              {nil, ownedInstrument, "M5"},
 		"failed read":         {closed, ownedInstrument, "M5"},
 	} {
 		if got := Owned(ctx, tc.d, tc.instrument, tc.granularity, 500, 3); got != nil {
 			t.Errorf("%s: want nil, got %+v", name, got)
 		}
+	}
+}
+
+func TestStaleNamesThePairAndWrapsErrStale(t *testing.T) {
+	err := Stale("WTICO/USD", "M5")
+	if !errors.Is(err, ErrStale) || err.Error() != "the candle store is stale for WTICO/USD M5" {
+		t.Fatalf("got %v", err)
 	}
 }

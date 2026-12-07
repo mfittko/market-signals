@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,9 +20,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
-	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 // storeEnv is a server on a fresh store with a fake engine and a fake candle provider, both counting requests.
@@ -77,13 +76,6 @@ func newStoreEnv(t *testing.T) *storeEnv {
 	e.hs = httptest.NewServer(e.srv.Handler())
 	t.Cleanup(e.hs.Close)
 	return e
-}
-
-func (e *storeEnv) own(t *testing.T) {
-	t.Helper()
-	if _, _, err := settings.Write(context.Background(), e.st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): "go"}, nil); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // bars stores n WTICO/USD bars of granularity step, the newest opening at newest, and returns them oldest first.
@@ -142,11 +134,10 @@ func storeSignal(t *testing.T, d *sql.DB, gran string, at time.Time, signal stri
 // boundary during a test moves neither the store's freshness age nor the day-ago base off their margins.
 func testNow() time.Time { return time.Now().UTC().Truncate(time.Second) }
 
-// m5Store owns candles and stores 300 fresh M5 bars, more than a day, that lack the newest closed bar; the
+// m5Store stores 300 fresh M5 bars, more than a day, that lack the newest closed bar; the
 // provider sends the newest stored bar, the missing one complete and the forming one.
 func m5Store(t *testing.T, e *storeEnv) (stored []marketdata.Candle, missing, forming marketdata.Candle) {
 	t.Helper()
-	e.own(t)
 	now := testNow()
 	stored = e.bars(t, "M5", 5*time.Minute, 300, now.Add(-10*time.Minute))
 	missing = marketdata.Candle{Time: now.Add(-5 * time.Minute), Open: 70.5, High: 70.9, Low: 70.4, Close: 70.8, Volume: 7, Complete: true}
@@ -254,7 +245,6 @@ func TestLiveStoreCancelledCallerStillCachesTheTail(t *testing.T) {
 
 func TestLiveStoreClipsTheSupertrendInputToTheWindow(t *testing.T) {
 	e := newStoreEnv(t)
-	e.own(t)
 	now := testNow()
 	stored := e.bars(t, "M5", 5*time.Minute, liveWindow, now.Add(-10*time.Minute))
 	missing := marketdata.Candle{Time: now.Add(-5 * time.Minute), Open: 70.5, High: 70.9, Low: 70.4, Close: 70.8, Volume: 7, Complete: true}
@@ -274,7 +264,6 @@ func TestLiveStoreClipsTheSupertrendInputToTheWindow(t *testing.T) {
 
 func TestLiveStoreMergesATailThatArrivesNewestFirst(t *testing.T) {
 	e := newStoreEnv(t)
-	e.own(t)
 	now := testNow()
 	stored := e.bars(t, "M5", 5*time.Minute, 30, now.Add(-10*time.Minute))
 	// the fake marks the current slot closed, so two closed bars are missing while the store stays fresh
@@ -392,7 +381,6 @@ func TestLiveStoreFreshServerReadsTheTailOnItsFirstCall(t *testing.T) {
 
 func TestLiveStoreM1QuoteReadsADayOfBars(t *testing.T) {
 	e := newStoreEnv(t)
-	e.own(t)
 	now := testNow()
 	stored := e.bars(t, "M1", time.Minute, 1500, now.Add(-time.Minute))
 	forming := marketdata.Candle{Time: now, Open: 71, High: 71.4, Low: 70.9, Close: 71.2, Volume: 3}
@@ -417,46 +405,93 @@ func TestLiveStoreM1QuoteReadsADayOfBars(t *testing.T) {
 	}
 }
 
-func TestLiveFallsBackToTheEngineWithoutAFreshOwnedStore(t *testing.T) {
-	e := newStoreEnv(t)
-	now := testNow()
-	e.bars(t, "M5", 5*time.Minute, 30, now.Add(-10*time.Minute))
-	if a := e.live(t, "M5"); a.Source != "engine" || e.chartCalls.Load() != 1 || len(a.Candles) != 1 || !a.Candles[0].Complete {
-		t.Fatalf("with the flag unset the engine answers: %+v, %d chart calls", a, e.chartCalls.Load())
-	}
-
-	old := newStoreEnv(t)
-	old.own(t)
-	old.bars(t, "M5", 5*time.Minute, 30, now.Add(-20*time.Minute)) // the newest bar opened 4 bars ago
-	if a := old.live(t, "M5"); a.Source != "engine" || old.chartCalls.Load() != 1 {
-		t.Fatalf("a store older than 3 bars falls back to the engine: %s, %d chart calls", a.Source, old.chartCalls.Load())
-	}
-	if e.upCalls.Load()+old.upCalls.Load() != 0 {
-		t.Fatalf("the engine path reads no tail: %d requests", e.upCalls.Load()+old.upCalls.Load())
+// wantStale checks the stale-store answer for WTICO/USD at gran.
+func wantStale(t *testing.T, what string, code int, out map[string]any, gran string) {
+	t.Helper()
+	if code != http.StatusServiceUnavailable || out["error"] != "the candle store is stale for WTICO/USD "+gran || out["hint"] != "check the keeper in health" {
+		t.Fatalf("%s: %d %v, want the stale-store error", what, code, out)
 	}
 }
 
-func TestChartCandlesReadsTheStoreWhenGoOwnsIt(t *testing.T) {
+func TestLiveAnswersStaleWithoutAFreshStore(t *testing.T) {
+	e := newStoreEnv(t)
+	e.bars(t, "M5", 5*time.Minute, 30, testNow().Add(-20*time.Minute)) // the newest bar opened 4 bars ago
+	// an old store, a pair the keeper does not keep and an unknown granularity
+	for _, gran := range []string{"M5", "M15", "X7"} {
+		code, out := call(t, "GET", e.hs.URL+"/api/v1/instruments/wtico-usd/live?granularity="+gran, "", "", nil)
+		wantStale(t, "live "+gran, code, out, gran)
+	}
+	if e.chartCalls.Load()+e.upCalls.Load() != 0 {
+		t.Fatalf("a stale store calls neither the engine nor the provider: %d chart, %d tail", e.chartCalls.Load(), e.upCalls.Load())
+	}
+}
+
+func TestLiveAnswersFromAFreshStoreWithTheCandleFlagUnset(t *testing.T) {
+	e := newStoreEnv(t)
+	e.bars(t, "M5", 5*time.Minute, 30, testNow().Add(-5*time.Minute))
+	if a := e.live(t, "M5"); a.Source != "store" || len(a.Candles) != 30 || e.chartCalls.Load() != 0 {
+		t.Fatalf("the store answers whatever the flag: %s, %d candles, %d chart calls", a.Source, len(a.Candles), e.chartCalls.Load())
+	}
+}
+
+// candleAgent registers the mock agent a1 on WTICO/USD M5.
+func (e *storeEnv) candleAgent(t *testing.T) {
+	t.Helper()
+	if err := e.st.UpsertAgent(context.Background(), queue.Agent{ID: "a1", Name: "a1", Instrument: "WTICO/USD", Granularity: "M5", Runtime: "mock", AllowedTools: []string{}, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunChartAnswersStaleWithoutAFreshStore(t *testing.T) {
+	e := newStoreEnv(t)
+	e.candleAgent(t)
+	e.bars(t, "M5", 5*time.Minute, 30, testNow().Add(-time.Hour))
+	a, err := e.st.Ingest(context.Background(), queue.IngestInput{IdemKey: "s1", Instrument: "WTICO/USD", Granularity: "M5", Event: "flip", Source: "demo",
+		Payload: json.RawMessage(`{"close":1}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := call(t, "GET", e.hs.URL+"/api/v1/runs/"+jn(float64(a.Runs[0].RunID))+"/chart", "", "", nil)
+	wantStale(t, "run chart", code, out, "M5")
+	if e.chartCalls.Load() != 0 {
+		t.Fatalf("a stale store reads no engine chart: %d calls", e.chartCalls.Load())
+	}
+}
+
+func TestOperatorRunAnswersStaleWithoutAFreshStore(t *testing.T) {
+	for name, newest := range map[string]time.Duration{"old store": -time.Hour, "fresh store under 120 bars": -5 * time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			e := newStoreEnv(t)
+			e.candleAgent(t)
+			e.bars(t, "M5", 5*time.Minute, 30, testNow().Add(newest))
+			code, out := call(t, "POST", e.hs.URL+"/api/v1/runs", "", `{"agentId":"a1","source":"engine"}`, nil)
+			wantStale(t, "operator run", code, out, "M5")
+			if e.chartCalls.Load() != 0 {
+				t.Fatalf("a stale store reads no engine chart: %d calls", e.chartCalls.Load())
+			}
+		})
+	}
+}
+
+func TestChartCandlesReadsTheStore(t *testing.T) {
 	ctx := context.Background()
 	e := newStoreEnv(t)
 	now := testNow()
 	stored := e.bars(t, "M5", 5*time.Minute, 70, now.Add(-5*time.Minute))
-	eng := tools.NewEngine(e.srv.cfg.EngineURL)
 
-	if _, src, _, err := chartCandles(ctx, e.st.DB, eng, "WTICO/USD", "M5", json.RawMessage(`{}`)); err != nil || src != "engine" || e.chartCalls.Load() != 1 {
-		t.Fatalf("with the flag unset the engine answers: %v %s %d", err, src, e.chartCalls.Load())
+	if _, _, _, err := chartCandles(ctx, e.st.DB, "WTICO/USD", "M15", json.RawMessage(`{}`)); !errors.Is(err, marketdata.ErrStale) {
+		t.Fatalf("a pair without stored bars answers stale: %v", err)
 	}
-	e.own(t)
 	asOf := `{"asOf":"` + stored[65].Time.Format(marketdata.EngineTime) + `"}`
-	c, src, _, err := chartCandles(ctx, e.st.DB, eng, "WTICO/USD", "M5", json.RawMessage(asOf))
-	if err != nil || src != "store" || len(c) != 60 || e.chartCalls.Load() != 1 {
+	c, src, _, err := chartCandles(ctx, e.st.DB, "WTICO/USD", "M5", json.RawMessage(asOf))
+	if err != nil || src != "store" || len(c) != 60 || e.chartCalls.Load() != 0 {
 		t.Fatalf("the newest 60 stored bars with no engine call: %v %s %d %d", err, src, len(c), e.chartCalls.Load())
 	}
 	if c[0].Time != stored[10].Time.Format(marketdata.EngineTime) || c[59].Close != stored[69].Close {
 		t.Fatalf("the window runs from the 60th newest bar to the newest: %+v %+v", c[0], c[59])
 	}
 	outside := `{"asOf":"` + stored[5].Time.Format(marketdata.EngineTime) + `"}`
-	c, src, reason, err := chartCandles(ctx, e.st.DB, eng, "WTICO/USD", "M5", json.RawMessage(outside))
+	c, src, reason, err := chartCandles(ctx, e.st.DB, "WTICO/USD", "M5", json.RawMessage(outside))
 	if err != nil || src != "none" || len(c) != 0 || !strings.Contains(reason, "current candle window") {
 		t.Fatalf("an asOf outside the stored window answers none: %v %s %d %q", err, src, len(c), reason)
 	}
@@ -491,7 +526,6 @@ func rows(t *testing.T, d *sql.DB, table string) []string {
 
 func TestLiveAndRunChartOnTheStoreWriteNothing(t *testing.T) {
 	e := newStoreEnv(t)
-	e.own(t)
 	// the run chart owns the store at 2 bars, so the newest closed bar is stored here
 	now := testNow()
 	stored := e.bars(t, "M5", 5*time.Minute, 30, now.Add(-5*time.Minute))
