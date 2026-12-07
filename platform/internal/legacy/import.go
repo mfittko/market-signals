@@ -777,14 +777,19 @@ func (im *importer) newsObservations() error {
 }
 
 // newsState replaces a stored row only when Node used more requests or holds a later disable window, and keeps
-// the higher count either way, so a re-import never lowers a budget count. A later Node window replaces the
-// stored one: the import cannot tell a window Node opened from one Go opened.
+// the higher count either way, so a re-import never lowers a budget count. Only a later Node window replaces the
+// stored window and reason, so a re-import never closes or shortens a window: the import cannot tell a window
+// Node opened from one Go opened.
 func (im *importer) newsState() error {
 	n, err := im.copyRows(`SELECT provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used FROM news_provider_state`,
 		`INSERT INTO news_provider_state (provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used)
 		VALUES (?,?,?,?,?,?,?) ON CONFLICT (provider, instrument) DO UPDATE SET
-			last_attempt_at = excluded.last_attempt_at, last_success_at = excluded.last_success_at, disabled_reason = excluded.disabled_reason,
-			disabled_until = excluded.disabled_until, requests_used = max(excluded.requests_used, news_provider_state.requests_used)
+			last_attempt_at = excluded.last_attempt_at, last_success_at = excluded.last_success_at,
+			disabled_reason = CASE WHEN COALESCE(excluded.disabled_until, '') > COALESCE(news_provider_state.disabled_until, '')
+				THEN excluded.disabled_reason ELSE news_provider_state.disabled_reason END,
+			disabled_until = CASE WHEN COALESCE(excluded.disabled_until, '') > COALESCE(news_provider_state.disabled_until, '')
+				THEN excluded.disabled_until ELSE news_provider_state.disabled_until END,
+			requests_used = max(excluded.requests_used, news_provider_state.requests_used)
 		WHERE excluded.requests_used > news_provider_state.requests_used
 			OR COALESCE(excluded.disabled_until, '') > COALESCE(news_provider_state.disabled_until, '')`, 2, 3, 5)
 	if err != nil {

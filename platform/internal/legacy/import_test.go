@@ -369,6 +369,22 @@ func TestNewsReimportNeverLowersACountOrClosesAWindow(t *testing.T) {
 	if !slices.Contains(r.Notes, "news budget newsapi-ai: 400 requests used") {
 		t.Fatalf("the budget note must follow the stored count: %v", r.Notes)
 	}
+
+	alterSource(t, opts,
+		// a higher count with a NULL window, and a higher count with an earlier window: the count arrives, the stored window stays
+		`UPDATE news_provider_state SET requests_used=10, disabled_reason=NULL, disabled_until=NULL WHERE provider='gnews'`,
+		`UPDATE news_provider_state SET requests_used=3, disabled_reason='earlier', disabled_until='2098-01-01T00:00:00.000Z' WHERE instrument='*'`)
+	if r := run(t, d, opts); !r.Committed || r.Tables["news_provider_state"].Inserted != 2 {
+		t.Fatalf("both higher counts must replace their rows: %+v", r)
+	}
+	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE provider='gnews' AND requests_used=10
+		AND disabled_reason='quota' AND disabled_until='2099-02-01T00:00:00.000000Z'`); n != 1 {
+		t.Fatal("a higher source count with a NULL source window must keep the stored window and reason")
+	}
+	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE instrument='*' AND requests_used=3
+		AND disabled_reason='rate limited HTTP 429' AND disabled_until='2099-01-01T00:00:00.000000Z'`); n != 1 {
+		t.Fatal("a higher source count with an earlier source window must keep the stored window and reason")
+	}
 }
 
 func TestNewsOnlyTouchesNothingElse(t *testing.T) {
