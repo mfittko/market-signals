@@ -432,8 +432,8 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
 
 ## News poll
 
-`internal/news` polls the free news sources into the `news` table while the job owner flag `jobOwner.news` is
-`go`; unset or `node`, it makes no request. The api ticks it one minute after the previous tick returned.
+`internal/news` polls the free news sources into the `news` table whatever the job owner flag `jobOwner.news`. The
+api ticks it one minute after the previous tick returned.
 
 - Instruments are the instruments of the `watchers` pairs and the `bot.bots` keys that have a query in
   `config/news-queries.json`, in sorted order. Nothing is polled when nothing is watched.
@@ -441,12 +441,16 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   row. A tick fetches the first 4 due instruments with one GDELT throttle and a 15 s timeout per source, stores the
   items and upserts the instrument's poll marker (`source` `poll-marker`, no `time`). The marker advances also when
   every source fails. A store error is logged and the tick goes on with the next instrument.
-- `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store while
-  the flag is `go`, in the engine's item shape with a millisecond `time`. Otherwise both read the engine as before.
+- `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store, in
+  the engine's item shape with a millisecond `time`. An empty store answers 200 with no items; a failed store read
+  answers 500.
+- The operator run builds its `sentinel` block from the store: the newest 5 dated rows of the last 24 hours, in the
+  shape of the engine's `newsContextFor`, and no `sentinel` key without rows. `traderMemories` still come from the
+  engine's `/api/decision-context`; each failure omits only its own field.
 - Node does not read the flag, so both stacks poll the free sources until the engine stops.
 
-To switch: stop the api, run `go run ./cmd/import -news` as a dry run, then again with `-commit`, start the api,
-check that the api log has no `news poll off` line, and `PUT /api/v1/operator/job-owners` with the body `{"news": "go"}`.
+To import the Node news into a new store: stop the api, run `go run ./cmd/import -news` as a dry run, then again
+with `-commit`, start the api, and check that the api log has no `news poll off` line.
 
 ## Cycle runner
 
