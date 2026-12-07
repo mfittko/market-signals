@@ -168,8 +168,8 @@ func (s *Server) newsDigest(ctx context.Context, symbol string) (string, bool) {
 		return "", false
 	}
 	out.Items = stored
-	q := url.Values{"instrument": {symbol}, "hours": {"72"}, "limit": {"60"}}
 	if !owned {
+		q := url.Values{"instrument": {symbol}, "hours": {"72"}, "limit": {"60"}}
 		if err := s.eng.GetCached(ctx, 0, "/api/news", q, &out); err != nil { // zero ttl: ask the engine and refresh the copy the page reads
 			return "", false
 		}

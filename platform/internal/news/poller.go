@@ -103,6 +103,9 @@ func (p *Poller) Tick(ctx context.Context) error {
 			return ctx.Err()
 		}
 		items := p.Sources.Fetch(ctx, p.Queries[inst], sourceTimeout, gdelt)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if _, err := Store(ctx, p.DB, inst, items, now); err != nil {
 			p.Log.Error("news store failed", "instrument", inst, "err", err)
 			continue

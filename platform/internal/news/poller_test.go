@@ -112,8 +112,8 @@ func TestPollIdlesWhileNodeOwnsNews(t *testing.T) {
 }
 
 func TestPollFetchesTheFirstFourDueInstrumentsInSortedOrder(t *testing.T) {
-	// G/USD is watched without a query; A/USD is watched on two timeframes
-	f := newFakePoll(t, "go", "F/USD|M5,B/USD,A/USD|H1,A/USD|M5,C/USD,D/USD,E/USD,G/USD",
+	// 0/USD sorts first and is watched without a query; A/USD is watched on two timeframes
+	f := newFakePoll(t, "go", "F/USD|M5,B/USD,A/USD|H1,A/USD|M5,C/USD,D/USD,E/USD,0/USD",
 		queriesFor("A/USD", "B/USD", "C/USD", "D/USD", "E/USD", "F/USD"))
 	seed := func(instrument string, age time.Duration) {
 		if _, err := f.d.Exec(`INSERT INTO news (instrument, source, title, url, fetched_at) VALUES (?, 'gdelt', 'Old', ?, ?)`,
@@ -176,7 +176,7 @@ func TestPollStoresItemsAndOneMarkerPerInstrument(t *testing.T) {
 
 func TestPollGoesOnPastAFailingInstrument(t *testing.T) {
 	f := newFakePoll(t, "go", "A/USD,B/USD,C/USD", queriesFor("A/USD", "B/USD", "C/USD"))
-	if _, err := f.d.Exec(`CREATE TRIGGER fail_b BEFORE INSERT ON news WHEN NEW.instrument = 'B/USD'
+	if _, err := f.d.Exec(`CREATE TRIGGER fail_b BEFORE INSERT ON news WHEN NEW.instrument = 'B/USD' AND NEW.source <> 'poll-marker'
 		BEGIN SELECT RAISE(ABORT, 'store refused'); END`); err != nil {
 		t.Fatal(err)
 	}

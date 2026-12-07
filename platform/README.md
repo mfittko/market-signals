@@ -453,7 +453,7 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
 - Node does not read the flag, so both stacks poll the free sources until the engine stops.
 
 To switch: stop the api, run `go run ./cmd/import -news` as a dry run, then again with `-commit`, start the api,
-and `PUT /api/v1/operator/job-owners` with the body `{"news": "go"}`.
+check that the api log has no `news poll off` line, and `PUT /api/v1/operator/job-owners` with the body `{"news": "go"}`.
 
 ## Cycle runner
 

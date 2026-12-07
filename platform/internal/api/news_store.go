@@ -26,11 +26,11 @@ type newsItem struct {
 var webURL = regexp.MustCompile(`(?i)^https?://\S+$`)
 
 // storedNews returns the newest limit dated headlines of symbol from the last hours in the Go store when
-// jobOwner.news is go. ok false means Node owns news, so the caller asks the engine.
+// jobOwner.news is go. ok false means Node owns news or the settings did not load, so the caller asks the engine.
 func (s *Server) storedNews(ctx context.Context, symbol string, hours, limit int) (items []newsItem, ok bool, err error) {
 	snap, err := settings.Load(ctx, s.st.DB)
 	if err != nil || snap.Values[settings.JobOwnerKey("news")] != "go" {
-		return nil, false, err
+		return nil, false, nil
 	}
 	rows, err := s.st.DB.QueryContext(ctx, `SELECT title, source, provider, time, url, tone, escalation FROM news
 		WHERE instrument = ? AND time IS NOT NULL AND time >= ? ORDER BY time DESC LIMIT ?`,

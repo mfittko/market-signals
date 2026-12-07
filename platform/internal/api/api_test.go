@@ -1075,6 +1075,17 @@ func TestNewsDigestFollowsTheStoreWithoutASwitchBlip(t *testing.T) {
 	}
 }
 
+func TestStoredNewsFallsBackToTheEngineWhenTheSettingsDoNotLoad(t *testing.T) {
+	st := queue.NewDB(testutil.DB(t))
+	if _, err := st.DB.Exec(`DROP TABLE settings`); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, st, slog.New(slog.DiscardHandler))
+	if items, ok, err := srv.storedNews(context.Background(), "WTICO/USD", 24, 60); items != nil || ok || err != nil {
+		t.Fatalf("storedNews = %v, %t, %v; want nil, false, nil", items, ok, err)
+	}
+}
+
 func TestPriceAnswersFromTheProviderWithoutTheEngine(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
 	if _, err := st.DB.ExecContext(context.Background(), `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
