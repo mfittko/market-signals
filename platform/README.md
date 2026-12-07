@@ -88,20 +88,13 @@ In the console:
    on a stack without an LLM key. `scripts/smoke.sh` registers the private mock agent `smoke-mock` (instrument `SMOKE/TEST`, so no real agent is touched) and runs it. After
    that, start more mock runs through the API:
    `curl -XPOST http://127.0.0.1:3000/api/v1/runs -d '{"agentId":"smoke-mock","source":"demo"}'`. The `"source":"demo"` field uses
-   the bundled fixture instead of the engine. `smoke-mock` has no engine candles, so the same request without `"source":"demo"` returns 502. To freeze what the engine sees, register a mock agent on a real engine instrument first. A run without `"source":"demo"` freezes what the engine sees now,
+   the bundled fixture instead of the engine. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and reads the portfolio from the engine,
    so the engine must be reachable. The launcher connects to `127.0.0.1:8787` when it is up, or to `MS_ENGINE_URL`.
 2. The control plane reads the engine with GET calls. The one exception is the agent `get_prediction` tool, which
    always calls `POST /api/predict` with `reuse: true`. The engine makes a paid provider call only when no valid
-   stored prediction exists. The GET calls have side effects: when the
-   engine's stored candles are stale, a chart GET makes the engine fetch live candles from its upstream provider
-   and upsert them into its SQLite. The position monitor polls charts only on its engine path: while the Go store
-   serves it (see Candle keeper), it reads only the engine portfolio. On the engine path it polls M1 charts every
-   15 seconds for each instrument with an open shadow position (while stored M1 bars are fresh it reads them and
-   polls the M1 chart only for an M1 position, and each position polls its timeframe chart). Tool calls and snapshots
-   read charts too. The live route and the run chart read charts only on their engine path while Go owns candles
-   (see Candle keeper): the live route answers from the store while its newest bar opened less than 3 bars ago and
-   adds the forming bar from one cached provider read, and the run chart answers the newest 60 stored complete
-   bars while the newest opened less than 2 bars ago, with no provider read. The console proxy also forwards a fixed allowlist of engine
+   stored prediction exists. Candles, charts, indicators and quotes come from the Go candle store (see Candle
+   keeper); the control plane reads no engine chart. The one engine candle read left is `/api/indicators` for an
+   engine event or a monitor wake whose bars the store does not hold yet. The console proxy also forwards a fixed allowlist of engine
    writes: `POST /settings`, `POST /chat`, `DELETE /threads` and `POST /predict` (one paid TypeSafe call that
    stores an advisory prediction), plus the read `GET /predictions`. A settings write may carry only
    the keys the console Settings page edits (model, watchers, alerts, signal filter, news, and the prediction
@@ -345,8 +338,11 @@ stays the live source until the Go store owns settings writes
 ## Candle keeper
 
 `internal/marketdata` keeps the Postgres `candles` table fresh with the Node keep-fresh rules. The api runs it
-every minute, 5 s after the whole minute, so a completed bar is stored within its first minute. It fetches only
-while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes no request.
+every minute, 5 s after the whole minute, so a completed bar is stored within its first minute. It fetches
+whatever the job owner flag `jobOwner.candles` says; no Go code reads that key. Every candle read in the api, the
+agent tools and the position monitor comes from the store. A read the store cannot answer (the pair is not kept,
+the granularity is unknown, or the newest bar is too old) gets the stale-store error
+`the candle store is stale for <instrument> <granularity>` (`marketdata.ErrStale`).
 
 - Combos are the `watchers` pairs, the `bot.bots` keys, every stored pair, and the M1 and own pair of every open
   shadow position. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
@@ -363,18 +359,15 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   the stored newest bar, or a bar opened within two bar lengths of now, clears the mark, and that probe then
   repairs up to 3 gaps from the newest bar stored before the probe on.
 - The backoff, idle and probe error marks live in memory, so a restart clears them. A restart then re-reads the
-  newest stored bar per combo. A tick with the flag not `go` also clears the marks, so a stale or idle combo is
-  fetched on the first tick after the flag returns to `go`.
-- While the flag is `go`, `/api/v1/health` lists `feed_unreachable` in `degraded` when a combo's fetch or store
-  failed or the combo is in backoff in the last sweep, when an idle combo's last probe failed (until a probe
-  succeeds), or when the last sweep that finished while the flag was `go`
-  is more than 5 minutes old. It lists `feed_age` when a combo that is not idle has a newest bar, stored or fetched,
-  that opened more than 3 bars before the tick. A failed gap repair counts for neither. After a restart or a change
-  of the flag to `go`, health reports neither until the first sweep under the flag finishes. The watchdog pushes and
-  clears both like its other conditions.
-- Both stacks fetch while the flag is `go`: Node does not read the flag. Turn Node's `keepFresh` setting off when
-  only Go should fetch.
-- The position monitor reads everything but the kill switch from the store while the flag is `go`, the newest
+  newest stored bar per combo.
+- `/api/v1/health` lists `feed_unreachable` in `degraded` when a combo's fetch or store failed or the combo is in
+  backoff in the last sweep, when an idle combo's last probe failed (until a probe succeeds), or when the last
+  finished sweep is more than 5 minutes old. It lists `feed_age` when a combo that is not idle has a newest bar,
+  stored or fetched, that opened more than 3 bars before the tick. A failed gap repair counts for neither. After a
+  restart, health reports neither until the first sweep finishes. The watchdog pushes and clears both like its
+  other conditions.
+- Both stacks fetch: Node does not read the flag. Turn Node's `keepFresh` setting off when only Go should fetch.
+- The position monitor reads everything but the kill switch from the store while the newest
   stored M1 bar opened within the last 3 minutes (2 for an M1 position), the newest stored bar of the position
   timeframe opened less than 2 bars ago, the store holds at least 120 bars of that timeframe, and the newest M1 bar
   ends no earlier than the newest timeframe bar. The bars are the stored M1 bars and the price is the newest M1
@@ -385,27 +378,24 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   `impulseCooldownBars` come from the settings store; a knob that is absent, not a number or out of Node's range
   falls back to 2, 20 or 10. The monitor then makes no engine chart or indicators call. The kill switch still comes
   from the engine `/api/portfolio`, because Node owns the bot, and a failed portfolio read skips the tick.
-- The keeper stores a closed bar a few seconds after the minute, one combo after the other. While the flag is
-  `go` and the M1 or the timeframe store lacks only the bar that closed less than 60 s ago, the monitor skips the
-  tick, and a later tick reads both stores with that bar. After a session gap the newest stored M1 bar marks the
-  first timeframe close, so the tick also skips while the timeframe store lacks that bar. An M1 position has no
-  such mark for its first bar after a gap and reads the engine path for it. A timeframe store that lags by more than
-  that one bar also skips for up to 60 s after each timeframe close, then the tick reads the engine path. A skipped
-  tick logs `monitor feed` at Debug; other feed errors log at Warn. Shadow fills are priced from bar OHLC, so the delay
-  changes no fill.
-- Otherwise the monitor reads the engine as before: its M1 bars come from the store while the flag is `go` and
-  the newest stored M1 bar opened within the last 3 minutes (at 5 s past each minute the keeper fetches the tail
-  once the newest stored bar opened more than 2 bars ago, so a keeper that can fetch stays inside that window).
-  The engine M1 chart is then read only for an M1 position's flips and quote; any other position takes its price
-  from its own timeframe's chart. Otherwise (flag not `go`, a stale store after a failed fetch or a closed market,
-  a store read error, or a newest stored bar that ends before the engine's newest completed candle of the position
-  timeframe, whose Supertrend line and ATR the tick applies) the monitor reads M1 from the engine as before,
-  silently, and returns to the store on the first tick the store is fresh again. On this path flips, impulses, the
-  Supertrend line, ATR and halted stay on the engine.
-- The indicator levels added to position monitor wakes, and the `get_recent_candles` agent tool, also read the
-  store while the flag is `go` and the newest stored bar of the granularity opened less than 2 bars ago. The
-  indicator levels are then `indicator.Summary` over the newest 300 stored bars, and `get_recent_candles` answers
-  from the store with `provisionalDropped` 0. Otherwise both read the engine as before.
+- The keeper stores a closed bar a few seconds after the minute, one combo after the other. While the M1 or the
+  timeframe store lacks only the bar that closed less than 60 s ago, the monitor skips the tick, and a later tick
+  reads both stores with that bar. After a session gap the newest stored M1 bar marks the first timeframe close, so
+  the tick also skips while the timeframe store lacks that bar. An M1 position has no such mark for its first bar
+  after a gap and is held as stale for it. A timeframe store that lags by more than that one bar also skips for up
+  to 60 s after each timeframe close, then the tick is stale. A skipped tick logs `monitor feed` at Debug; other
+  feed errors log at Warn. Shadow fills are priced from bar OHLC, so the delay changes no fill.
+- Otherwise the store is stale for the position (a failed fetch, a closed market, a pair the keeper does not keep,
+  or fewer than 120 timeframe bars), and the monitor holds: it judges no bar, so no stop, target, trail, kill switch
+  or time stop moves the position, and it raises no `feed_gap`. A `feed_stale` tripwire still fires once the
+  newest stored M1 bar is older than its minutes; its wake carries that bar's close and no `halted`. An empty M1
+  store gives no bar, so no `feed_stale` fires for it; the keeper's health covers that case. The monitor returns to
+  the store on the first tick the store is fresh again and then judges the stored bars it has not seen. The monitor needs the
+  database; without one every tick fails.
+- The indicator levels added to position monitor wakes, and the `get_recent_candles` agent tool, read the store
+  while the newest stored bar of the granularity opened less than 2 bars ago. The indicator levels are then
+  `indicator.Summary` over the newest 300 stored bars; otherwise a wake takes the engine's current levels.
+  `get_recent_candles` answers the stored bars; otherwise the tool returns the stale-store error to the model.
 - The indicator levels added to an engine event snapshot are `indicator.Summary` over the 300 stored bars up to the
   event's `asOf` bar, whatever the flag, when the store holds 300 bars up to `asOf` and its newest one opened at
   `asOf`. Otherwise they are the engine's current levels.
@@ -414,8 +404,8 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   `missing` when neither source answers. A snapshot that already has indicators keeps them unlabelled. Every
   JSON-object snapshot also carries `envelopeVersion` and `contextStatus`, described in
   [docs/snapshot-envelope.md](docs/snapshot-envelope.md).
-- An operator run snapshot reads the store while the flag is `go`, the newest stored bar of the agent's timeframe
-  opened less than 2 bars ago and the store holds at least 120 bars of it, the engine chart window. The candles are
+- An operator run snapshot reads the store while the newest stored bar of the agent's timeframe opened less than
+  2 bars ago and the store holds at least 120 bars of it, the engine chart window. The candles are
   the newest 30 bars; `asOf` and `close` come from the newest. The Supertrend line and the axis gate are over the
   newest 120 bars, so the axis gate has no regime or H1 vote, as on the engine. The indicators are
   `indicator.Summary` over up to 300 newest bars, labelled `store` with `indicatorsAsOf`. The flip is the newest
@@ -424,18 +414,18 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   rows of the timeframe, so a flip older than those comes from the stored rows. The quote is the live mid with
   `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
   `engineStrategy.name` is the active version of the bot's strategy from the settings and strategy stores, which can
-  lag a console edit until the next api start. `engineStrategy` is absent when no bot strategy resolves; the engine
-  path writes a null name in that case. The snapshot then makes
-  no engine chart or indicators call. The portfolio (required) and the decision context (optional) still come from
-  the engine, because Node owns the bot. Otherwise the engine builds the snapshot as before.
-- The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar while
-  the flag is `go`, and the engine health call is not made. A watched pair with no stored bar keeps its imported
-  time.
-- `/api/v1/instruments/{slug}/live` and the run chart answer from the store with `source` `store` while the flag
-  is `go` and the newest stored bar opened less than 3 bars ago (live) or 2 bars ago (run chart). The live route
-  adds the closed bars the keeper has not stored yet and the forming bar from one provider read of the newest 3
-  bars, kept in memory for 8 s per instrument and timeframe and never stored. The run chart answers the newest 60
-  stored complete bars and reads no provider. Otherwise both read the engine as before.
+  lag a console edit until the next api start. `engineStrategy` is absent when no bot strategy resolves. The
+  snapshot makes no engine chart or indicators call. The portfolio (required) and the decision context (optional)
+  still come from the engine, because Node owns the bot. Otherwise the run answers 503 with the stale-store error
+  and the hint `check the keeper in health`.
+- The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar, and
+  the engine health call is not made. A watched pair with no stored bar keeps its imported time.
+- `/api/v1/instruments/{slug}/live` and the run chart answer from the store with `source` `store` while the newest
+  stored bar opened less than 3 bars ago (live) or 2 bars ago (run chart). The live route adds the closed bars the
+  keeper has not stored yet and the forming bar from one provider read of the newest 3 bars, kept in memory for 8 s
+  per instrument and timeframe and never stored. The run chart prefers the snapshot's own candles (5 or more), else
+  it answers the newest 60 stored complete bars and reads no provider. Otherwise both answer 503 with the
+  stale-store error and the hint `check the keeper in health`.
 
 ## News poll
 
