@@ -1,0 +1,53 @@
+# Snapshot envelope
+
+Every JSON-object snapshot the Go API stores carries an envelope. The envelope says which version of this document the snapshot follows and whether its context was knowable at the event. Version 1 covers what the Go receiver can state. The Go producer adds its own fields (event, captured and available times, producer-captured indicators) to the same envelope later.
+
+## Fields
+
+| Field | Value |
+|---|---|
+| `envelopeVersion` | `1` |
+| `contextStatus` | `complete` when the snapshot's indicators describe the moment of its event; `missing` when they are absent or were read after the event |
+| `indicatorsSource` | `store`, `engine-current` or `missing` when the receiver added the indicators; absent, or the producer's own label, when the indicators came with the snapshot; an operator snapshot labels only its store path |
+| `indicatorsAsOf` | with `store`: the open time of the newest stored bar used |
+| `indicatorsObservedAt` | with `engine-current`: the time the receiver read the engine's current indicators |
+
+## Per source
+
+| Source | Indicators | `contextStatus` |
+|---|---|---|
+| Engine event (`source = 'engine'`) | Sent by the engine, or added by the receiver: the summary of the 300 stored bars up to `asOf`, else the engine's current levels, else none. An event without a parsable `asOf` reads no store bar. | `complete` for indicators sent without a label, for a `store` label and for indicators sent with a producer `store` label. `missing` for `engine-current` (a read after the event), for `missing`, for null indicators (a `store` label included) and for any other producer label. |
+| Monitor wake (`source = 'monitor'`) | Added by the receiver: the summary of the newest bars of a fresh store Go owns, else the engine's current levels, else none. | `complete` for `store` and `engine-current`: a wake reads at its own event time. `missing` for `missing`. |
+| Operator trigger (`source = 'operator'`) | The store summary (labelled `store`) or the engine's indicators (unlabelled). A failed engine read or no store summary leaves none. | `complete` when it holds indicators, `missing` otherwise. |
+| Demo run (`source = 'demo'`) | None. | `missing`. |
+
+The sources keep their own fields. The operator and demo snapshots carry `capturedAt`; an engine event can carry `late`. Field parity between the sources is not a goal.
+
+A payload that is not a JSON object, or is `null`, is stored as received, without an envelope. When the receiver cannot encode an enriched engine event or monitor wake (a NaN or an infinity in a store summary), it drops the indicators and their time and stores `indicatorsSource: missing` with `contextStatus: missing`.
+
+The receiver takes an engine event's digest before it adds the `late` label, the indicators and the envelope, so a replay with other enrichment still matches.
+
+## Rows stored before version 1
+
+A snapshot stored before the envelope has no `envelopeVersion`. Stored rows are never rewritten. A monitor started without an enricher stores its wakes without the envelope.
+
+## Counts by instrument and day
+
+The query counts engine snapshots by instrument and UTC day of receipt. `complete` and `missing` count snapshots with that `contextStatus`, late ones included; `snapshots - complete - missing` is the rows without an envelope. `late` counts snapshots stored with `late: true`, as the health stats do. `failed_runs` counts the failed runs of these snapshots. The store is SQLite.
+
+```sql
+SELECT s.instrument,
+       substr(s.taken_at, 1, 10) AS day,
+       count(DISTINCT s.id) AS snapshots,
+       count(DISTINCT CASE WHEN s.payload->>'contextStatus' = 'complete' THEN s.id END) AS complete,
+       count(DISTINCT CASE WHEN s.payload->>'contextStatus' = 'missing' THEN s.id END) AS missing,
+       count(DISTINCT CASE WHEN s.payload->'late' = 'true' THEN s.id END) AS late,
+       count(CASE WHEN r.status = 'failed' THEN r.id END) AS failed_runs
+FROM snapshots s
+LEFT JOIN runs r ON r.snapshot_id = s.id
+WHERE s.source = 'engine'
+GROUP BY s.instrument, day
+ORDER BY day, s.instrument
+```
+
+`TestSnapshotEnvelopeCountsQuery` in `platform/internal/api` runs this block on a test database.

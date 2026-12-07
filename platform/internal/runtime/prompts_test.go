@@ -8,7 +8,7 @@ import (
 )
 
 func TestBothPromptsExplainTheIndicatorLabels(t *testing.T) {
-	for _, must := range []string{`"store"`, `"engine-current"`, `"missing"`, "indicatorsAsOf", "indicatorsObservedAt"} {
+	for _, must := range []string{`"store"`, `"engine-current"`, `"missing"`, "indicatorsAsOf", "indicatorsObservedAt", "contextStatus"} {
 		if !strings.Contains(systemPrompt, must) || !strings.Contains(wakeSystem, must) {
 			t.Errorf("the entry and wake prompts must both explain %s", must)
 		}

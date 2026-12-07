@@ -410,7 +410,9 @@ while the job owner flag `jobOwner.candles` is `go`; unset or `node`, it makes n
   `asOf`. Otherwise they are the engine's current levels.
 - Every enriched snapshot labels its indicators with `indicatorsSource`: `store` with `indicatorsAsOf` (the newest
   bar used), `engine-current` with `indicatorsObservedAt` (the read time, which may be later than the event), or
-  `missing` when neither source answers. A snapshot that already has indicators stays unchanged and unlabelled.
+  `missing` when neither source answers. A snapshot that already has indicators keeps them unlabelled. Every
+  JSON-object snapshot also carries `envelopeVersion` and `contextStatus`, described in
+  [docs/snapshot-envelope.md](docs/snapshot-envelope.md).
 - An operator run snapshot reads the store while the flag is `go`, the newest stored bar of the agent's timeframe
   opened less than 2 bars ago and the store holds at least 120 bars of it, the engine chart window. The candles are
   the newest 30 bars; `asOf` and `close` come from the newest. The Supertrend line and the axis gate are over the

@@ -27,7 +27,31 @@ func demoSnapshot(a queue.Agent) (json.RawMessage, error) {
 	}
 	m["instrument"], m["granularity"] = a.Instrument, a.Granularity
 	m["capturedAt"] = time.Now().UTC().Format(time.RFC3339)
+	envelope(m, "missing") // the demo carries no indicators
 	return json.Marshal(m)
+}
+
+// envelope labels a JSON-object snapshot with the envelope version it follows and contextStatus: "complete" when its
+// indicators describe the event's own moment, "missing" when they are absent or were read after the event.
+func envelope(m map[string]any, status string) {
+	m["envelopeVersion"], m["contextStatus"] = 1, status
+}
+
+// contextStatus is the status of an engine event or a monitor wake. Indicators without a label were captured with the
+// snapshot. "engine-current" is a read at receive time: after an engine event, but at a wake's own event time.
+func contextStatus(m map[string]any, engineEvent bool) string {
+	if m["indicators"] == nil {
+		return "missing"
+	}
+	switch m["indicatorsSource"] {
+	case nil, "store":
+		return "complete"
+	case "engine-current":
+		if !engineEvent {
+			return "complete"
+		}
+	}
+	return "missing"
 }
 
 // operatorSnapshot freezes the current view for one agent. Only COMPLETE candles enter the snapshot; the forming
@@ -70,6 +94,11 @@ func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawM
 		snap["indicatorsSource"], snap["indicatorsAsOf"] = "store", f.AsOf
 	}
 	snap["capturedAt"] = time.Now().UTC().Format(time.RFC3339)
+	status := "missing"
+	if f.Indicators != nil {
+		status = "complete"
+	}
+	envelope(snap, status)
 	return domain.EncodeSnapshot(snap)
 }
 
@@ -298,16 +327,19 @@ func chartCandles(ctx context.Context, d *sql.DB, eng *tools.Engine, instrument,
 // withIndicators adds the indicator levels to a snapshot that lacks them and labels their source:
 // indicatorsSource "store" with indicatorsAsOf, the open time of the newest stored bar used; else the engine's
 // current levels, "engine-current" with indicatorsObservedAt, the read time, which may be later than the event;
-// else "missing" with no levels. A payload that already has indicators stays unchanged and unlabelled.
-func (s *Server) withIndicators(ctx context.Context, instrument, granularity string, payload json.RawMessage) json.RawMessage {
+// else "missing" with no levels. A payload that already has an indicators key keeps it unlabelled. Every JSON-object
+// payload gains the envelope with its contextStatus; any other payload is returned as received. engineEvent tells an
+// engine event, which reads the store at its asOf, from a monitor wake, which reads at capture time.
+func (s *Server) withIndicators(ctx context.Context, instrument, granularity string, payload json.RawMessage, engineEvent bool) json.RawMessage {
 	var m map[string]any
 	if json.Unmarshal(payload, &m) != nil || m == nil { // a null payload has no map to extend
 		return payload
 	}
 	if _, has := m["indicators"]; has {
-		return payload
+		envelope(m, contextStatus(m, engineEvent))
+		return encodeEnriched(m, payload)
 	}
-	if sum, at := s.storeSummary(ctx, instrument, granularity, m); sum != nil {
+	if sum, at := s.storeSummary(ctx, instrument, granularity, m, engineEvent); sum != nil {
 		m["indicators"], m["indicatorsSource"], m["indicatorsAsOf"] = sum, "store", at
 	} else {
 		var ind struct {
@@ -320,6 +352,21 @@ func (s *Server) withIndicators(ctx context.Context, instrument, granularity str
 			m["indicators"], m["indicatorsSource"], m["indicatorsObservedAt"] = ind.Indicators, "engine-current", time.Now().UTC().Format(time.RFC3339)
 		}
 	}
+	envelope(m, contextStatus(m, engineEvent))
+	return encodeEnriched(m, payload)
+}
+
+// encodeEnriched encodes an enriched snapshot. A value the encoder refuses (a NaN or an infinity in a store summary)
+// drops the indicators and labels them missing; the rest came from JSON, so the second encode succeeds.
+func encodeEnriched(m map[string]any, payload json.RawMessage) json.RawMessage {
+	if out, err := domain.EncodeSnapshot(m); err == nil {
+		return out
+	}
+	delete(m, "indicators")
+	delete(m, "indicatorsAsOf")
+	delete(m, "indicatorsObservedAt")
+	m["indicatorsSource"] = "missing"
+	envelope(m, "missing")
 	if out, err := domain.EncodeSnapshot(m); err == nil {
 		return out
 	}
@@ -327,17 +374,17 @@ func (s *Server) withIndicators(ctx context.Context, instrument, granularity str
 }
 
 // storeSummary is the indicator summary of 300 stored bars, the engine's window, and the newest bar's time, or nil.
-// An engine event carries asOf, the open time of its newest complete bar: its window ends exactly at that bar,
-// whoever stored it, so a late or replayed delivery gets the same numbers. A wake carries no asOf and reads at
-// capture time: the newest stored bars when Go owns a fresh store. For the keeper's few seconds after each close
-// the store lacks the newest bar, so the engine answers.
-func (s *Server) storeSummary(ctx context.Context, instrument, granularity string, m map[string]any) (*indicator.SummaryResult, string) {
+// An engine event reads the bars up to its asOf, the open time of its newest complete bar: its window ends exactly at
+// that bar, whoever stored it, so a late or replayed delivery gets the same numbers. An engine event without a
+// parsable asOf reads no store bar. A wake reads at capture time: the newest stored bars when Go owns a fresh store.
+// For the keeper's few seconds after each close the store lacks the newest bar, so the engine answers.
+func (s *Server) storeSummary(ctx context.Context, instrument, granularity string, m map[string]any, engineEvent bool) (*indicator.SummaryResult, string) {
 	if s.st == nil {
 		return nil, ""
 	}
 	var cs []marketdata.Candle
-	if v, event := m["asOf"]; event {
-		str, _ := v.(string)
+	if engineEvent {
+		str, _ := m["asOf"].(string)
 		at, err := legacy.ParseTime(str)
 		if err != nil {
 			return nil, ""
@@ -369,6 +416,6 @@ func indicatorBars(cs []marketdata.Candle) []indicator.Candle {
 // strategy comes from the run, which the queue freezes at enqueue time.
 func (s *Server) WakeEnricher() func(context.Context, queue.Agent, json.RawMessage) (json.RawMessage, error) {
 	return func(ctx context.Context, a queue.Agent, p json.RawMessage) (json.RawMessage, error) {
-		return s.withIndicators(ctx, a.Instrument, a.Granularity, p), nil
+		return s.withIndicators(ctx, a.Instrument, a.Granularity, p, false), nil
 	}
 }
