@@ -1451,8 +1451,11 @@ func TestSnapshotEnvelopeCountsQuery(t *testing.T) {
 		t.Fatal("the document holds no sql block")
 	}
 	st := queue.NewDB(testutil.DB(t))
-	if err := st.UpsertAgent(ctx, queue.Agent{ID: "a1", Name: "a1", Instrument: "WTICO/USD", Granularity: "M5", Runtime: "mock", AllowedTools: []string{"get_snapshot"}, Enabled: true}); err != nil {
-		t.Fatal(err)
+	// two agents give each on-time snapshot two runs, so the join multiplies its rows
+	for _, id := range []string{"a1", "a2"} {
+		if err := st.UpsertAgent(ctx, queue.Agent{ID: id, Name: id, Instrument: "WTICO/USD", Granularity: "M5", Runtime: "mock", AllowedTools: []string{"get_snapshot"}, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ingest := func(key, payload string, noRuns bool) queue.IngestResult {
 		res, err := st.Ingest(ctx, queue.IngestInput{IdemKey: key, Instrument: "WTICO/USD", Granularity: "M5", Event: "flip", Source: "engine", Payload: json.RawMessage(payload), NoRuns: noRuns})
@@ -1488,7 +1491,12 @@ func TestSnapshotEnvelopeCountsQuery(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	want := []row{{"WTICO/USD", time.Now().UTC().Format(time.DateOnly), 3, 2, 1, 1, 1}}
+	// the stored receipt day, so a run across UTC midnight still compares one day
+	var day string
+	if err := st.DB.QueryRowContext(ctx, `SELECT substr(min(taken_at), 1, 10) FROM snapshots`).Scan(&day); err != nil {
+		t.Fatal(err)
+	}
+	want := []row{{"WTICO/USD", day, 3, 2, 1, 1, 1}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("counts:\n got %+v\nwant %+v", got, want)
 	}
