@@ -38,9 +38,8 @@ func LoadQueries(path string) (map[string]Query, error) {
 	return q, nil
 }
 
-// Poller fetches the free sources for the watched instruments with the Node staleness rule while jobOwner.news is
-// go. It runs in the api process, which holds the stack lock, so one poller writes per database. Log must be
-// non-nil.
+// Poller fetches the free sources for the watched instruments with the Node staleness rule. It runs in the api
+// process, which holds the stack lock, so one poller writes per database. Log must be non-nil.
 type Poller struct {
 	DB      *sql.DB
 	Sources *Sources
@@ -66,7 +65,7 @@ func (p *Poller) Run(ctx context.Context) {
 	}
 }
 
-// Tick polls the first 4 due instruments, in sorted order, when Go owns news. An instrument is due when its newest
+// Tick polls the first 4 due instruments, in sorted order. An instrument is due when its newest
 // row, poll marker included, was fetched more than 8 minutes ago or it has no row. Each one is fetched, stored and
 // marked; a store error is logged, skips the marker and the tick goes on. It returns a settings or staleness read
 // error, or the context error when ctx ends.
@@ -74,9 +73,6 @@ func (p *Poller) Tick(ctx context.Context) error {
 	snap, err := settings.Load(ctx, p.DB)
 	if err != nil {
 		return err
-	}
-	if snap.Values[settings.JobOwnerKey("news")] != "go" {
-		return nil
 	}
 	now := time.Now()
 	if p.Now != nil {

@@ -103,7 +103,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	// after the stack lock, so one keeper fetches per database
 	client := &http.Client{Timeout: 25 * time.Second}
 	p.candles = (&marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Client: client, Log: log, Health: cfg.FeedHealth}).Run
-	// after the stack lock, so one poller writes news per database; it idles unless jobOwner.news is go
+	// after the stack lock, so one poller writes news per database
 	if queries, err := news.LoadQueries(newsQueries); err != nil {
 		log.Error("news poll off: the queries file does not load", "err", err)
 	} else {

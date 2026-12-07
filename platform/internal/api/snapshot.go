@@ -56,8 +56,8 @@ func contextStatus(m map[string]any, engineEvent bool) string {
 // operatorSnapshot freezes the current view for one agent. Only COMPLETE candles enter the snapshot; the forming
 // candle is excluded and the quote is labelled so it can never pass as a completed-bar price. The chart fields and
 // the indicators come from a fresh store with at least 120 bars (the engine chart window); otherwise it returns
-// marketdata.Stale. The portfolio (required) and the decision context (optional) come from the engine, because Node
-// owns the bot.
+// marketdata.Stale. The portfolio (required) and the trader memories (optional) come from the engine, because Node
+// owns the bot; the sentinel news block (optional) comes from the Go store.
 func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawMessage, error) {
 	cs := marketdata.Owned(ctx, s.st.DB, a.Instrument, a.Granularity, 300, 2)
 	if len(cs) < 120 {
@@ -74,14 +74,14 @@ func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawM
 	f.Portfolio = map[string]any{
 		"equity": pf.Portfolio["equity"], "cash": pf.Portfolio["cash"], "halted": pf.Portfolio["halted"], "positions": pf.Portfolio["positions"],
 	}
-	// advisory context the old bot also saw; a failure only omits it
+	// advisory context the old bot also saw; a failure omits only its own field
 	var dc struct {
 		TraderMemories any `json:"traderMemories"`
-		Sentinel       any `json:"sentinel"`
 	}
 	if err := s.eng.Get(ctx, "/api/decision-context", url.Values{"instrument": {a.Instrument}}, &dc); err == nil {
-		f.TraderMemories, f.Sentinel = dc.TraderMemories, dc.Sentinel
+		f.TraderMemories = dc.TraderMemories
 	}
+	f.Sentinel = s.newsContext(ctx, a.Instrument)
 	snap := domain.Snapshot(f)
 	if f.Indicators != nil {
 		snap["indicatorsSource"], snap["indicatorsAsOf"] = "store", f.AsOf

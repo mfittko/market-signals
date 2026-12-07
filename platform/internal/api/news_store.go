@@ -10,7 +10,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
-// newsItem is one headline in the engine's /api/news shape.
+// newsItem is one headline in the shape the instrument news route answers.
 type newsItem struct {
 	Title      string   `json:"title"`
 	Source     string   `json:"source"`
@@ -37,21 +37,16 @@ func webURL(raw string) *string {
 	return &m[1]
 }
 
-// storedNews returns the newest limit dated headlines of symbol from the last hours in the Go store when
-// jobOwner.news is go. ok false means Node owns news or the settings did not load, so the caller asks the engine.
-func (s *Server) storedNews(ctx context.Context, symbol string, hours, limit int) (items []newsItem, ok bool, err error) {
-	snap, err := settings.Load(ctx, s.st.DB)
-	if err != nil || snap.Values[settings.JobOwnerKey("news")] != "go" {
-		return nil, false, nil
-	}
+// storedNews returns the newest limit dated headlines of symbol from the last hours in the Go store.
+func (s *Server) storedNews(ctx context.Context, symbol string, hours, limit int) ([]newsItem, error) {
 	rows, err := s.st.DB.QueryContext(ctx, `SELECT title, source, provider, time, url, tone, escalation FROM news
 		WHERE instrument = ? AND time IS NOT NULL AND time >= ? ORDER BY time DESC LIMIT ?`,
 		symbol, db.TS(time.Now().Add(-time.Duration(hours)*time.Hour)), limit)
 	if err != nil {
-		return nil, true, err
+		return nil, err
 	}
 	defer rows.Close()
-	items = []newsItem{}
+	items := []newsItem{}
 	for rows.Next() {
 		var it newsItem
 		var provider sql.NullString
@@ -59,7 +54,7 @@ func (s *Server) storedNews(ctx context.Context, symbol string, hours, limit int
 		var url string
 		var tone sql.NullFloat64
 		if err := rows.Scan(&it.Title, &it.Source, &provider, &tm, &url, &tone, &it.Escalation); err != nil {
-			return nil, true, err
+			return nil, err
 		}
 		it.Time = tm.UTC().Format("2006-01-02T15:04:05.000Z")
 		if provider.Valid {
@@ -71,5 +66,41 @@ func (s *Server) storedNews(ctx context.Context, symbol string, hours, limit int
 		it.URL = webURL(url)
 		items = append(items, it)
 	}
-	return items, true, rows.Err()
+	return items, rows.Err()
+}
+
+// newsContext is the sentinel block the bot sees, in the shape of the engine's newsContextFor: the newest 5
+// headlines of the last 24 hours. It returns a literal nil without rows or when the store or the settings do not
+// read, so the snapshot has no sentinel key. A headline carries its provider only when the sentinelSourceFootnotes
+// setting is on (absent, true or "1") and the provider is not empty.
+func (s *Server) newsContext(ctx context.Context, instrument string) any {
+	items, err := s.storedNews(ctx, instrument, 24, 5)
+	if err != nil {
+		s.log.Warn("sentinel news read", "instrument", instrument, "err", err)
+		return nil
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	snap, err := settings.Load(ctx, s.st.DB)
+	if err != nil {
+		s.log.Warn("sentinel settings read", "instrument", instrument, "err", err)
+		return nil
+	}
+	fn, set := snap.Values["sentinelSourceFootnotes"]
+	footnotes := !set || fn == true || fn == "1"
+	escalation := false
+	headlines := make([]map[string]any, len(items))
+	for i, it := range items {
+		escalation = escalation || it.Escalation
+		h := map[string]any{"title": it.Title, "source": it.Source, "time": it.Time}
+		if it.URL != nil {
+			h["url"] = *it.URL
+		}
+		if footnotes && it.Provider != nil && *it.Provider != "" {
+			h["provider"] = *it.Provider
+		}
+		headlines[i] = h
+	}
+	return map[string]any{"escalation": escalation, "headlines": headlines, "asOf": items[0].Time}
 }
