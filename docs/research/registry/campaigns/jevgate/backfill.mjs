@@ -66,9 +66,12 @@ const callFields = (p, error = null) => ({
   latencyMs: p?.latencyMs ?? null, supertrend: p?.state?.supertrend ?? null, error,
 });
 
-export async function run({ db: dbPath, settings: settingsPath, out, pilot = false, fetchFn, predict = jevPredict, minIntervalMs = 500, log = () => {} }) {
+export async function run({ db: dbPath, settings: settingsPath, out, pilot = false, fetchFn, predict = jevPredict, minIntervalMs = 500, now = Date.now(), log = () => {} }) {
+  // the full run freezes the population and the outcome fields (oppTime, cutClose, open) at write time
+  const startAfter = Date.parse(CUT) + 60000;
+  if (!pilot && now < startAfter) throw new Error(`the full run starts after the cut, at ${new Date(startAfter).toISOString()}; no call made`);
   const settings = readSettings(settingsPath);
-  if (!String(settings.TYPESAFE_API_KEY ?? '').trim()) throw new Error('TYPESAFE_API_KEY is empty in the settings; no call made');
+  if (!String(settings.TYPESAFE_API_KEY ?? '').trim()) throw new Error(`TYPESAFE_API_KEY is empty in ${settingsPath}; no call made`);
 
   // The output file is the only state: a line with both calls answered or a
   // data reason is final; anything else (an error, a torn line) is redone.
@@ -100,11 +103,14 @@ export async function run({ db: dbPath, settings: settingsPath, out, pilot = fal
       errorsInARow++;
       stats.errors++;
       return callFields(null, err.message);
+    } finally {
+      lastCall = Date.now(); // a slow or retried call still paces the next one
     }
   };
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
+    db.exec('PRAGMA busy_timeout = 5000');
     const all = db.prepare(`SELECT instrument, granularity, time, signal, price, verdict, reason FROM signals
       WHERE ${FLIP_KIND_PREDICATE} AND verdict IN ('alert','suppress') AND time >= ? AND time <= ?
       ORDER BY instrument, granularity, time`).all(FROM, CUT);

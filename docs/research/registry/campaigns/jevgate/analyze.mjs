@@ -19,8 +19,8 @@ const nearestRank = (sorted, p) => sorted[Math.ceil((p / 100) * sorted.length) -
 export function prepare(l) {
   const closed = l.oppTime != null && Date.parse(l.oppTime) <= Date.parse(CUT);
   const exit = closed ? l.oppPrice : l.cutClose;
-  const ret = (entry) => (l.dir * (exit - entry)) / entry * 100;
-  const noRecheckTrade = l.oppTime != null && Date.parse(l.oppTime) <= Date.parse(l.nextTime);
+  const ret = (entry) => (l.dir * ((exit ?? NaN) - entry)) / entry * 100; // a null price gives a non-finite return
+  const noRecheckTrade = Date.parse(l.nextTime) > Date.parse(CUT) || (l.oppTime != null && Date.parse(l.oppTime) <= Date.parse(l.nextTime));
   return {
     ...l,
     day: new Date(l.time).toISOString().slice(0, 10),
@@ -90,7 +90,8 @@ function compare(items, resamples) {
 }
 
 export function analyze(lines, { resamples = RESAMPLES } = {}) {
-  const usable = lines.filter((l) => !l.dataReason && answered(l.flipCall) && answered(l.nextCall)).map(prepare);
+  const prepared = lines.filter((l) => !l.dataReason && answered(l.flipCall) && answered(l.nextCall)).map(prepare);
+  const usable = prepared.filter((f) => Number.isFinite(f.ret) && (f.recheckRet == null || Number.isFinite(f.recheckRet)));
   const dev = usable.filter((f) => f.dev);
   const hold = usable.filter((f) => !f.dev);
   const judged = hold.filter((f) => !f.failOpen); // comparisons 1 and 3 drop the fail-open alerts
@@ -98,6 +99,7 @@ export function analyze(lines, { resamples = RESAMPLES } = {}) {
     lines: lines.length, usable: usable.length, dev: dev.length, holdout: hold.length,
     dataReason: lines.filter((l) => l.dataReason).length,
     unanswered: lines.filter((l) => !l.dataReason && !(answered(l.flipCall) && answered(l.nextCall))).length,
+    nonFinite: prepared.length - usable.length,
     failOpenHoldout: hold.length - judged.length,
   };
   const items = (xs, a, b, r = (f) => f.ret) => xs.map((f) => ({ day: f.day, r: r(f), open: f.open, a: a(f), b: b(f) }));
@@ -117,7 +119,7 @@ export function analyze(lines, { resamples = RESAMPLES } = {}) {
   const gateWins = above0(comparisons.gate) && above0(comparisons.gateVsFilter);
   return {
     counts, thresholds: Ts, tStar, comparisons,
-    decision: { gate: gateWins, recheck: gateWins && above0(comparisons.recheck) },
+    decision: { undecided: tStar == null, gate: gateWins, recheck: gateWins && above0(comparisons.recheck) },
   };
 }
 

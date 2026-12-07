@@ -40,13 +40,16 @@ function fixture(flips, settings = { TYPESAFE_API_KEY: 'k' }) {
   return { db, settings: join(dir, 'settings.json'), out: join(dir, 'out.jsonl') };
 }
 const readOut = (out) => (existsSync(out) ? readFileSync(out, 'utf8') : '').split('\n').filter(Boolean).map((s) => { try { return JSON.parse(s); } catch { return null; } });
-const opts = (fx, fetchFn, extra = {}) => ({ ...fx, fetchFn, minIntervalMs: 0, ...extra });
+const AFTER_CUT = Date.parse('2026-12-08T01:00:00Z');
+const opts = (fx, fetchFn, extra = {}) => ({ ...fx, fetchFn, minIntervalMs: 0, now: AFTER_CUT, ...extra });
 
 test('two calls per flip: the flip bar, then the next stored bar across a weekend gap, with the live window size', async () => {
   const fx = fixture([
     { time: bars[449].time, signal: 'buy', price: bars[449].close, verdict: 'suppress', reason: 'late' },
     { time: bars[455].time, signal: 'sell', verdict: null }, // next opposite flip, any verdict, outside the population
     { time: bars[452].time, signal: 'sell', kind: 'impulse' }, // impulse row: neither population nor opposite flip
+    { time: '2026-07-21T23:55:00.000000000Z' }, // before the population start
+    { time: '2026-12-08T00:00:00.000000000Z' }, // after the cut
   ]);
   const seen = [];
   const calls = [];
@@ -60,6 +63,7 @@ test('two calls per flip: the flip bar, then the next stored bar across a weeken
   assert.equal(seen[1].length, 400);
   assert.equal(seen[1].at(-1).time, bars[450].time, 'second call ends on the next stored bar after the gap');
   assert.ok(seen.every((w) => !w.some((c) => 'partial' in c)), 'complete bars only');
+  assert.equal(readOut(fx.out).length, 1, 'flips before 2026-07-22 or after the cut are outside the population');
   const [line] = readOut(fx.out);
   assert.deepEqual(Object.keys(line).sort(), ['cutClose', 'dataReason', 'dir', 'flipCall', 'granularity', 'instrument', 'key', 'nextCall', 'nextClose',
     'nextTime', 'open', 'oppPrice', 'oppTime', 'price', 'reason', 'signal', 'time', 'verdict'].sort());
@@ -129,8 +133,42 @@ test('20 service errors in a row stop the run', async () => {
 test('an empty API key stops before the first call', async () => {
   const fx = fixture([{ time: bars[420].time }], { TYPESAFE_API_KEY: ' ' });
   const calls = [];
-  await assert.rejects(run(opts(fx, fakeFetch(calls))), /TYPESAFE_API_KEY/);
+  await assert.rejects(run(opts(fx, fakeFetch(calls))), (err) => err.message.includes('TYPESAFE_API_KEY') && err.message.includes(fx.settings));
   assert.equal(calls.length, 0);
+});
+
+test('the full run refuses to start before the cut; the pilot runs', async () => {
+  const fx = fixture([{ time: bars[420].time }]);
+  const calls = [];
+  await assert.rejects(run(opts(fx, fakeFetch(calls), { now: Date.parse('2026-12-07T23:59:30Z') })), /2026-12-08T00:00:00\.000Z/);
+  assert.equal(calls.length, 0);
+  assert.equal(existsSync(fx.out), false);
+  await run(opts(fx, fakeFetch(calls), { pilot: true, now: T0 }));
+  assert.equal(calls.length, 2);
+});
+
+test('the pilot writes only the drawn flips to the given out file', async () => {
+  // 160 M5 flips: the draw takes 150; all have a short window, so no call is made
+  const times = bars.slice(0, 160).map((b) => b.time);
+  const fx = fixture(times.map((time) => ({ time })));
+  const calls = [];
+  await run(opts(fx, fakeFetch(calls), { pilot: true }));
+  const drawn = pilotDraw(times.map((time) => ({ instrument: I, granularity: 'M5', time }))).map((f) => `${I}|M5|${f.time}`);
+  assert.equal(drawn.length, 150);
+  assert.deepEqual(readOut(fx.out).map((l) => l.key), drawn);
+  assert.equal(calls.length, 0);
+});
+
+test('pacing: a call that settles late still delays the next call', async () => {
+  const fx = fixture([{ time: bars[420].time }]);
+  const starts = [];
+  const predict = async (s, input, o) => {
+    starts.push(Date.now());
+    if (starts.length === 1) await new Promise((r) => setTimeout(r, 120)); // a slow first call (a retried 429)
+    return jevPredict(s, input, o);
+  };
+  await run(opts(fx, fakeFetch([]), { predict, minIntervalMs: 100 }));
+  assert.ok(starts[1] - starts[0] >= 120 + 90, `second call started ${starts[1] - starts[0]} ms after the first`);
 });
 
 test('a run stopped by a crash resumes: the torn line is redone, only missing flips are called', async () => {
@@ -227,6 +265,7 @@ test('prepare: the split, the cut, the recheck entry and exclusion, the fail-ope
   approx(open.ret, -1);
   approx(prepare(line({ time: '2026-11-02T10:00:00Z', signal: 'sell', dir: -1, oppPrice: 99, nextClose: 98 })).recheckRet, (99 - 98) / 98 * -100);
   assert.equal(prepare(line({ time: '2026-11-02T10:00:00Z', oppTime: '2026-11-02T10:05:00Z' })).recheckRet, null, 'opposite flip at the next bar');
+  assert.equal(prepare(line({ time: '2026-12-07T23:55:00Z', nextTime: '2026-12-08T00:00:00Z', oppTime: null, oppPrice: null })).recheckRet, null, 'next bar after the cut');
   assert.equal(prepare(line({ time: '2026-11-02T10:00:00Z', reason: 'filter error: timeout' })).failOpen, true);
   assert.equal(prepare(line({ time: '2026-11-02T10:00:00Z', verdict: 'suppress', reason: 'filter error: x' })).failOpen, false);
 });
@@ -269,7 +308,7 @@ test('analyze: the four holdout comparisons, the fail-open exclusion, open trade
   approx(c.recheck.a.mean, 100 / 98);
   approx(c.recheck.b.mean, -1);
   assert.equal(c.recheck.a.n + c.recheck.b.n, 12, 'E has no recheck trade');
-  assert.deepEqual(r.decision, { gate: false, recheck: false });
+  assert.deepEqual(r.decision, { undecided: false, gate: false, recheck: false });
 });
 
 test('analyze: no threshold with 100 passes leaves the gate undecided', () => {
@@ -277,5 +316,18 @@ test('analyze: no threshold with 100 passes leaves the gate undecided', () => {
   assert.equal(r.tStar, null);
   assert.equal(r.comparisons.gate, undefined);
   assert.ok(r.comparisons.llmFilter);
-  assert.deepEqual(r.decision, { gate: false, recheck: false });
+  assert.deepEqual(r.decision, { undecided: true, gate: false, recheck: false });
+});
+
+test('analyze: a line with a null price or exit price is dropped and counted', () => {
+  const r = analyze([
+    line({ time: '2026-11-02T10:00:00Z' }),
+    line({ time: '2026-11-02T11:00:00Z', price: null }),
+    line({ time: '2026-11-02T12:00:00Z', oppPrice: null }),
+    line({ time: '2026-11-02T13:00:00Z', nextClose: null }),
+  ]);
+  assert.equal(r.counts.nonFinite, 3);
+  assert.equal(r.counts.usable, 1);
+  assert.equal(r.comparisons.llmFilter.a.n, 1);
+  assert.ok(Number.isFinite(r.comparisons.llmFilter.a.mean));
 });
