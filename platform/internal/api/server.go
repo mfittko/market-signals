@@ -876,7 +876,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 			snap = out
 		}
 	}
-	in.Payload = s.withIndicators(r.Context(), b.Instrument, b.Granularity, snap)
+	in.Payload = s.withIndicators(r.Context(), b.Instrument, b.Granularity, snap, true)
 	res, err := s.st.Ingest(r.Context(), in)
 	if errors.Is(err, queue.ErrSnapshotTooLarge) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": err.Error(), "hint": snapshotTooLargeHint})
