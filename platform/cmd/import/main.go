@@ -7,7 +7,7 @@
 //
 // --news copies only news, news_provider_observations and news_provider_state and checks only the row counts, so
 // the portfolio, the agents and every other table stay as they are. The provider budgets and disable windows move
-// with it; a re-run never lowers a stored budget count or closes a stored disable window.
+// with it; a re-run never lowers a stored budget count, and only a later Node disable window replaces a stored one.
 package main
 
 import (

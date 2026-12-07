@@ -142,7 +142,7 @@ func testImportIsIdempotentAndChecksTheBooks(t *testing.T, d *sql.DB) {
 	if !first.Committed {
 		t.Fatalf("first import: %+v", first)
 	}
-	if first.Tables["candles"].Inserted != 3 || first.Tables["chat_messages"].Source != 1 {
+	if first.Tables["candles"].Inserted != 3 || first.Tables["chat_messages"].Source != 1 || first.Tables["news"].Inserted != 2 {
 		t.Fatalf("unexpected counts (the orphan message must be left out): %+v", first.Tables)
 	}
 	if second := run(t, d, opts); !second.Committed {
@@ -342,22 +342,28 @@ func TestNewsReimportNeverLowersACountOrClosesAWindow(t *testing.T) {
 		t.Fatalf("first news import: %+v", r)
 	}
 	alterSource(t, opts,
-		`UPDATE news_provider_state SET requests_used=2 WHERE provider='gnews'`,
+		// a later window with a lower count: the window arrives, the stored count stays
+		`UPDATE news_provider_state SET requests_used=2, disabled_reason='quota', disabled_until='2099-02-01T00:00:00.000Z' WHERE provider='gnews'`,
 		`UPDATE news_provider_state SET disabled_reason=NULL, disabled_until=NULL WHERE instrument='*'`,
 		`UPDATE news_provider_state SET requests_used=400, last_attempt_at='2026-07-23T00:00:00.000Z' WHERE provider='newsapi-ai' AND instrument='WTICO/USD'`)
 	r := run(t, d, opts)
-	if !r.Committed || r.Tables["news_provider_state"].Inserted != 1 {
-		t.Fatalf("only the higher count may replace its row: %+v", r)
+	if !r.Committed || r.Tables["news_provider_state"].Inserted != 2 {
+		t.Fatalf("only the higher count and the later window may replace their rows: %+v", r)
 	}
 	var used int
 	if err := d.QueryRowContext(ctx, `SELECT requests_used FROM news_provider_state WHERE provider='gnews'`).Scan(&used); err != nil || used != 5 {
 		t.Fatalf("a lower source count must keep the stored 5, got %d %v", used, err)
 	}
+	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE provider='gnews'
+		AND disabled_reason='quota' AND disabled_until='2099-02-01T00:00:00.000000Z'`); n != 1 {
+		t.Fatal("a later source window must replace the stored one")
+	}
 	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE provider='newsapi-ai' AND instrument='WTICO/USD'
 		AND requests_used=400 AND last_attempt_at='2026-07-23T00:00:00.000000Z'`); n != 1 {
 		t.Fatal("a higher source count must replace the row")
 	}
-	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE instrument='*' AND disabled_until='2099-01-01T00:00:00.000000Z'`); n != 1 {
+	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE instrument='*'
+		AND disabled_reason='rate limited HTTP 429' AND disabled_until='2099-01-01T00:00:00.000000Z'`); n != 1 {
 		t.Fatal("a NULL source window with the same count must leave the stored window open")
 	}
 	if !slices.Contains(r.Notes, "news budget newsapi-ai: 400 requests used") {
