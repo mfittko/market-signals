@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Yahoo! Finance: CL=F News</title>
+    <item>
+      <description>Crude futures rose after the weekly inventory report showed a larger draw than analysts expected, and traders weighed the outlook for demand into the winter months. Refiners ran at higher rates as margins improved, while exports climbed to the highest level in three months. Analysts said the balance points to a tighter market into the first quarter, although the outlook for demand growth remains uncertain as economic data softens. Some traders noted that hedge funds added to long positions for a second week. The report also showed gasoline stocks falling and distillate stocks rising slightly.</description>
+      <guid isPermaLink="false">a1b2c3</guid>
+      <link>https://finance.yahoo.com/news/crude-futures-rise-133000123.html</link>
+      <pubDate>Mon, 07 Dec 2026 13:30:00 +0000</pubDate>
+      <title>Crude futures rise on inventory draw &amp; &quot;tight&quot; market</title>
+    </item>
+    <item>
+      <description>Brokers&apos; notes on the week ahead.</description>
+      <guid isPermaLink="false">d4e5f6</guid>
+      <link>https://finance.yahoo.com/news/week-ahead-090000456.html</link>
+      <pubDate>Mon, 07 Dec 2026 09:00:00 GMT</pubDate>
+      <title></title>
+    </item>
+    <item>
+      <description>Sanctions talk resurfaces.</description>
+      <guid isPermaLink="false">g7h8i9</guid>
+      <link>https://finance.yahoo.com/news/sanctions-talk-080000789.html</link>
+      <title>Markets weigh new sanctions on exporters</title>
+    </item>
+  </channel>
+</rss>

@@ -1,0 +1,9 @@
+{
+  "WTICO/USD": { "query": "(oil OR crude OR OPEC OR Iran OR Houthi OR Hormuz OR tanker OR \"supply disruption\")", "yahooSymbol": "CL=F" },
+  "BCO/USD": { "query": "(oil OR crude OR OPEC OR Iran OR Houthi OR Hormuz OR tanker OR \"supply disruption\")", "yahooSymbol": "BZ=F" },
+  "XAU/USD": { "query": "(gold OR safe haven OR Fed OR Federal Reserve OR inflation OR rate cut OR rate hike OR dollar)", "yahooSymbol": "GC=F" },
+  "XAG/USD": { "query": "(silver OR safe haven OR Fed OR inflation OR industrial demand)", "yahooSymbol": "SI=F" },
+  "XPT/USD": { "query": "(platinum OR palladium OR auto catalyst OR mining supply)", "yahooSymbol": "PL=F" },
+  "NATGAS/USD": { "query": "(natural gas OR LNG OR gas pipeline OR gas supply OR Freeport LNG OR Nord Stream)", "yahooSymbol": "NG=F" },
+  "SPX500/USD": { "query": "(S&P 500 OR stock market OR Fed OR Federal Reserve OR rate cut OR rate hike OR recession OR tariff)", "yahooSymbol": "^GSPC" }
+}

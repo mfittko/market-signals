@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Example Atom feed</title>
+  <link href="https://atom.example.com/"/>
+  <entry>
+    <title type="html">Tanker &lt;em&gt;seized&lt;/em&gt; near Hormuz</title>
+    <link rel="alternate" type="text/html" href="https://atom.example.com/tanker?id=7&amp;src=atom"/>
+    <id>urn:uuid:1</id>
+    <published>2026-12-07T09:30:00+01:00</published>
+    <updated>2026-12-07T10:00:00+01:00</updated>
+    <summary type="html">&lt;p&gt;Hello&amp;nbsp;&lt;strong&gt;world&lt;/strong&gt;&lt;/p&gt;</summary>
+  </entry>
+  <entry>
+    <title><![CDATA[Fed minutes: rates on hold]]></title>
+    <link href='https://atom.example.com/fed-minutes'/>
+    <id>urn:uuid:2</id>
+    <updated>2026-12-07T08:00:00.123456Z</updated>
+    <content type="html"><![CDATA[<div>Policy makers <span>kept</span> rates unchanged.</div>]]></content>
+  </entry>
+  <entry>
+    <title>Untimed entry</title>
+    <link>https://atom.example.com/untimed</link>
+    <updated>not a date</updated>
+  </entry>
+</feed>
