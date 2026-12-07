@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -227,5 +229,38 @@ func TestGetPredictionPostsTheSnapshotPairWithReuseAndPassesEngineErrors(t *test
 	off = true
 	if _, err := Exec(context.Background(), NewEngine(srv.URL), nil, 0, 0, tc, "get_prediction", nil); err == nil || err.Error() != "Predictions are off" {
 		t.Fatalf("engine refusal must pass through: %v", err)
+	}
+}
+
+// With jobOwner.alerts = go the tool answers the stored rows with their outcomes and makes no engine call; with
+// the flag unset it asks the engine.
+func TestRecentSignalsFollowTheAlertsOwner(t *testing.T) {
+	eng, tc, seen := toolEnv(t)
+	ctx := context.Background()
+	st, cs := ownedStore(t, 0, 8)
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO signals (instrument, granularity, time, kind, signal, price, notified) VALUES ('WTICO/USD','M5',$1,'supertrend-flip','buy',$2,1)`,
+		db.TS(cs[1].Time), 100); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := Exec(ctx, eng, st, 0, 0, tc, "get_recent_signals", nil)
+	if err != nil || len(*seen) != 1 || (*seen)[0] != "signals limit=10" || !strings.Contains(out, `"t1"`) {
+		t.Fatalf("unset asks the engine: %v %v %s", err, *seen, out)
+	}
+
+	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	out, err = Exec(ctx, eng, st, 0, 0, tc, "get_recent_signals", nil)
+	var got struct {
+		Signals []map[string]any `json:"signals"`
+	}
+	if err != nil || len(*seen) != 1 || json.Unmarshal([]byte(out), &got) != nil || len(got.Signals) != 1 {
+		t.Fatalf("go reads the store and makes no engine call: %v %v %s", err, *seen, out)
+	}
+	s := got.Signals[0]
+	if s["time"] != cs[1].Time.UTC().Format(marketdata.EngineTime) || s["kind"] != "supertrend-flip" || s["notified"] != 1.0 || s["win_rate"] != nil ||
+		s["outcomePct"] != -29.377 || s["adverseOpen"] != true || s["adverseOutcomePct"] != -29.377 || s["instrument"] != "WTICO/USD" {
+		t.Fatalf("the stored row with its outcomes: %s", out)
 	}
 }

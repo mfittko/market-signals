@@ -5,17 +5,35 @@ import (
 	"net/url"
 	"sync"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/alert"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
 
 // The imported signal history stops at the import. The instrument page also asks the engine for its current
 // signals (at most 40 per timeframe), one small call per timeframe, so the list keeps up with new flips and verdicts.
+// When Go owns alerts the current signals are the Go store's rows instead, and the engine is not asked.
 
 // fetchEngineSignals returns the engine's newest signals for every timeframe of an instrument, and whether every
 // timeframe answered. A ttl of zero always asks the engine and refreshes the cached copy. The whole fan-out gets 3 seconds, so a slow engine cannot
-// stall the caller.
+// stall the caller. When Go owns alerts each timeframe's rows come from the store; the ttl and the engine cache are
+// not used, and a timeframe whose read fails makes the second result false.
 func (s *Server) fetchEngineSignals(ctx context.Context, symbol string, grans []string, ttl time.Duration) ([]liveSignal, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	if alert.GoOwnsAlerts(ctx, s.st.DB) {
+		var out []liveSignal
+		all := true
+		for _, gran := range grans {
+			rows, err := s.storedRecentSignals(ctx, symbol, gran, 40)
+			if err != nil {
+				all = false
+				continue
+			}
+			out = append(out, rows...)
+		}
+		return out, all
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var out []liveSignal
@@ -55,4 +73,18 @@ func (s *Server) engineSignals(ctx context.Context, symbol string, grans []strin
 // whichever source it came from.
 func signalKey(gran string, t time.Time, kind string) string {
 	return gran + "|" + t.UTC().Format(time.RFC3339Nano) + "|" + kind
+}
+
+// storedRecentSignals is the Go store's newest limit signals of one timeframe in the engine's row form.
+func (s *Server) storedRecentSignals(ctx context.Context, symbol, gran string, limit int) ([]liveSignal, error) {
+	rows, err := alert.RecentSignals(ctx, s.st.DB, symbol, gran, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]liveSignal, len(rows))
+	for i, r := range rows {
+		out[i] = liveSignal{Time: r.Time.UTC().Format(marketdata.EngineTime), Granularity: gran, Kind: r.Kind, Signal: r.Signal,
+			Price: r.Price, Verdict: r.Verdict, Reason: r.Reason}
+	}
+	return out, nil
 }
