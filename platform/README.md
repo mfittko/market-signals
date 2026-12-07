@@ -247,13 +247,14 @@ this when a second consumer of the api appears or the checked shapes outgrow `co
 ## Import the legacy history
 
 `go run ./cmd/import` copies the SQLite history (candles, signals, trades, bot journal, account, strategies, chat,
-standing rules, prompt versions and rechecks) and the bot map into
+standing rules, prompt versions, rechecks, news, news provider state and news provider observations) and the bot map into
 Postgres in one transaction. Without `-commit` it is a dry run that rolls back. It commits only when every
 invariant holds, including that cash reconciles with realized profit. Open positions in the source fail that
 check, so close them first. It reads the database from `MS_DATABASE_URL` or `-db`, so export `.dev/dev/env` first
 to fill the development database `ms_dev` from a disposable copy of the engine SQLite file. It takes the
 control-plane stack lock first, so it refuses with exit 1 while an api runs on that database, also for a dry run.
-`go run ./cmd/import -h` lists the flags.
+`-news` copies only the three news tables and checks only their row counts; it leaves the portfolio, the agents
+and every other table as they are. `go run ./cmd/import -h` lists the flags.
 
 ## Settings store
 

@@ -3,6 +3,11 @@
 //
 //	go run ./cmd/import --sqlite ../data/candles.db --settings ../data/settings.json           # dry run
 //	go run ./cmd/import --sqlite ../data/candles.db --settings ../data/settings.json --commit  # write
+//	go run ./cmd/import --sqlite ../data/candles.db --news --commit                            # write the news tables only
+//
+// --news copies only news, news_provider_observations and news_provider_state and checks only the row counts, so
+// the portfolio, the agents and every other table stay as they are. The provider budgets and disable windows move
+// with it; a re-run never lowers a stored budget count, and only a later Node disable window replaces a stored one.
 package main
 
 import (
@@ -26,6 +31,7 @@ func main() {
 	symbols := flag.String("symbols", "../config/candle-symbols.json", "validated candle symbols")
 	dbPath := flag.String("db", os.Getenv("MS_DB_PATH"), "SQLite database file (default $MS_DB_PATH)")
 	commit := flag.Bool("commit", false, "write the import. Without it the run rolls back.")
+	newsOnly := flag.Bool("news", false, "import only the news tables and check only their row counts")
 	asJSON := flag.Bool("json", false, "print the full report as JSON")
 	flag.Parse()
 
@@ -43,7 +49,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer release()
-	rep, err := legacy.Run(ctx, d, legacy.Options{SQLitePath: *sqlite, SettingsPath: *settings, SymbolsPath: *symbols, DryRun: !*commit, Log: log})
+	rep, err := legacy.Run(ctx, d, legacy.Options{SQLitePath: *sqlite, SettingsPath: *settings, SymbolsPath: *symbols, DryRun: !*commit, NewsOnly: *newsOnly, Log: log})
 	if err != nil {
 		log.Error("import", "err", err)
 		os.Exit(1)
@@ -70,10 +76,10 @@ func print(r *legacy.Report) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	fmt.Printf("\n%-20s %10s %10s %12s\n", "table", "source", "inserted", "destination")
+	fmt.Printf("\n%-26s %10s %10s %12s\n", "table", "source", "inserted", "destination")
 	for _, n := range names {
 		t := r.Tables[n]
-		fmt.Printf("%-20s %10d %10d %12d\n", n, t.Source, t.Inserted, t.Destination)
+		fmt.Printf("%-26s %10d %10d %12d\n", n, t.Source, t.Inserted, t.Destination)
 	}
 	fmt.Printf("\ninstruments: %d, agents created: %d\n", len(r.Instruments), len(r.Agents))
 	fmt.Println("\ninvariants")

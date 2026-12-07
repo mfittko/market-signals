@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -27,6 +29,9 @@ CREATE TABLE chat_messages (id INTEGER PRIMARY KEY, thread_id INTEGER, role TEXT
 CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, weight INTEGER, source TEXT, created_at TEXT, updated_at TEXT, archived INTEGER);
 CREATE TABLE gate_prompts (id INTEGER PRIMARY KEY, gate TEXT, version INTEGER, prompt TEXT, created_by TEXT, created_at TEXT, active INTEGER);
 CREATE TABLE signal_rechecks (id INTEGER PRIMARY KEY, signal_time TEXT, instrument TEXT, granularity TEXT, at TEXT, verdict TEXT, reason TEXT, prompt_version TEXT);
+CREATE TABLE news (instrument TEXT NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, time TEXT, summary TEXT, url TEXT NOT NULL, tone REAL, themes TEXT, escalation INTEGER NOT NULL DEFAULT 0, fetched_at TEXT NOT NULL, provider TEXT, UNIQUE(instrument, url));
+CREATE TABLE news_provider_state (provider TEXT NOT NULL, instrument TEXT NOT NULL, last_attempt_at TEXT, last_success_at TEXT, disabled_reason TEXT, disabled_until TEXT, requests_used INTEGER NOT NULL DEFAULT 0, cursor_news TEXT, PRIMARY KEY (provider, instrument));
+CREATE TABLE news_provider_observations (instrument TEXT NOT NULL, provider TEXT NOT NULL, provider_item_id TEXT NOT NULL, canonical_url TEXT, normalized_title TEXT, publisher TEXT, source_uri TEXT, event_uri TEXT, published_at TEXT, first_seen_at TEXT NOT NULL, is_duplicate INTEGER, sentiment REAL, PRIMARY KEY (instrument, provider, provider_item_id));
 
 INSERT INTO candles VALUES ('WTICO/USD','M5','2026-07-22T07:40:00.000000000Z',1,2,1,1.5,10),('WTICO/USD','M5','2026-07-22T07:45:00.000000000Z',1.5,2,1,1.6,NULL),('XAU/USD','M5','2026-07-22T07:40:00.000000000Z',9,9,9,9,1);
 INSERT INTO signals VALUES ('WTICO/USD','M5','2026-07-22T07:40:00.000Z','sell',1.5,0.5,'valid','x',1,'supertrend-flip');
@@ -36,6 +41,14 @@ INSERT INTO bot_trades VALUES (1,7,'WTICO/USD','long',1000,10,1.5,'2026-07-22T08
 INSERT INTO portfolio VALUES (1,100,101,0,'2026-07-01T00:00:00.000Z');
 INSERT INTO chat_threads VALUES (1,'t','2026-07-01T00:00:00.000Z',NULL,NULL);
 INSERT INTO chat_messages VALUES (1,1,'user','hi',NULL,'2026-07-01T00:00:00.000Z'),(2,99,'user','orphan',NULL,'2026-07-01T00:00:00.000Z');
+INSERT INTO news VALUES ('WTICO/USD','reuters','Oil rises','2026-07-22T07:40:00.000Z','s','https://a/1',NULL,NULL,1,'2026-07-22T07:41:00.000Z','newsapi-ai'),
+  ('WTICO/USD','gdelt','No time',NULL,NULL,'https://a/2',NULL,NULL,0,'2026-07-22T07:42:00.000Z',NULL),
+  ('WTICO/USD','poll-marker','marker',NULL,NULL,'poll-marker:WTICO/USD',NULL,NULL,0,'2026-07-22T07:43:00.000Z',NULL);
+INSERT INTO news_provider_state VALUES ('newsapi-ai','WTICO/USD','2026-07-22T07:40:00.000Z','2026-07-22T07:40:00.000Z',NULL,NULL,300,NULL),
+  ('newsapi-ai','*',NULL,NULL,'rate limited HTTP 429','2099-01-01T00:00:00.000Z',0,NULL),
+  ('gnews','WTICO/USD','2026-07-22T07:40:00.000Z',NULL,NULL,NULL,5,NULL);
+INSERT INTO news_provider_observations VALUES ('WTICO/USD','newsapi-ai','item-1','https://a/1','oil rises','reuters',NULL,NULL,'2026-07-22T07:40:00.000Z','2026-07-22T07:41:00.000Z',0,0.2),
+  ('WTICO/USD','gdelt','https://a/2','https://a/2','no time','gdelt',NULL,NULL,NULL,'2026-07-22T07:42:00.000Z',NULL,NULL);
 `
 
 func fixture(t *testing.T, cash float64) Options {
@@ -76,7 +89,8 @@ func imported(t *testing.T, d *sql.DB) int {
 	t.Helper()
 	n := count(t, d, `SELECT count(*) FROM agents WHERE legacy_bot`)
 	for _, tbl := range []string{"candles", "signals", "signal_snapshots", "strategies", "trades", "bot_journal", "portfolio_account",
-		"chat_threads", "chat_messages", "standing_rules", "prompt_versions", "rechecks", "instruments"} {
+		"chat_threads", "chat_messages", "standing_rules", "prompt_versions", "rechecks", "instruments",
+		"news", "news_provider_observations", "news_provider_state"} {
 		n += count(t, d, `SELECT count(*) FROM `+tbl)
 	}
 	return n
@@ -128,7 +142,7 @@ func testImportIsIdempotentAndChecksTheBooks(t *testing.T, d *sql.DB) {
 	if !first.Committed {
 		t.Fatalf("first import: %+v", first)
 	}
-	if first.Tables["candles"].Inserted != 3 || first.Tables["chat_messages"].Source != 1 {
+	if first.Tables["candles"].Inserted != 3 || first.Tables["chat_messages"].Source != 1 || first.Tables["news"].Inserted != 2 {
 		t.Fatalf("unexpected counts (the orphan message must be left out): %+v", first.Tables)
 	}
 	if second := run(t, d, opts); !second.Committed {
@@ -242,6 +256,171 @@ func testAnUnreadableCandleTimeIsSkippedAndNoted(t *testing.T, d *sql.DB) {
 	}
 	if !slices.Contains(r.Notes, "candles: 1 rows skipped for an unreadable time") {
 		t.Fatalf("the skip must be noted: %v", r.Notes)
+	}
+}
+
+// newsRows renders the three news tables in key order, so two imports can be compared row by row.
+func newsRows(t *testing.T, d *sql.DB) []string {
+	t.Helper()
+	var out []string
+	for _, tbl := range []string{"news", "news_provider_observations", "news_provider_state"} {
+		rows, err := d.QueryContext(ctx, `SELECT * FROM `+tbl+` ORDER BY 1, 2, 3`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := rows.Columns()
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		for rows.Next() {
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, tbl+fmt.Sprint(vals...))
+		}
+		rows.Close()
+	}
+	return out
+}
+
+func newsOnly(t *testing.T) Options {
+	t.Helper()
+	o := fixture(t, 101)
+	o.NewsOnly = true
+	return o
+}
+
+func TestNewsImportIsIdempotentAndCarriesBudgetsAndWindows(t *testing.T) {
+	d := testutil.DB(t)
+	opts := newsOnly(t)
+	first := run(t, d, opts)
+	if !first.Committed {
+		t.Fatalf("first news import: %+v", first)
+	}
+	want := newsRows(t, d)
+	// Node keeps the first sighting; a changed source value must not move the stored one either
+	alterSource(t, opts, `UPDATE news_provider_observations SET first_seen_at='2026-08-01T00:00:00.000Z'`)
+	second := run(t, d, opts)
+	if !second.Committed {
+		t.Fatalf("second news import: %+v", second)
+	}
+	for name, tr := range second.Tables {
+		if tr.Inserted != 0 {
+			t.Fatalf("re-run inserted %d rows into %s", tr.Inserted, name)
+		}
+	}
+	if got := newsRows(t, d); !slices.Equal(got, want) {
+		t.Fatalf("a second import changed the rows:\n got %v\nwant %v", got, want)
+	}
+	if n := count(t, d, `SELECT count(*) FROM news_provider_observations WHERE provider_item_id='item-1' AND first_seen_at='2026-07-22T07:41:00.000000Z'`); n != 1 {
+		t.Fatal("first_seen_at must keep the first value")
+	}
+
+	if n := count(t, d, `SELECT count(*) FROM news WHERE source='poll-marker'`); n != 0 {
+		t.Fatalf("poll markers must not arrive, found %d", n)
+	}
+	if n := count(t, d, `SELECT count(*) FROM news WHERE url='https://a/2' AND time IS NULL`); n != 1 {
+		t.Fatal("a news row without a time must arrive with a NULL time")
+	}
+	for _, note := range []string{"news budget gnews: 5 requests used", "news budget newsapi-ai: 300 requests used"} {
+		if !slices.Contains(first.Notes, note) {
+			t.Fatalf("missing note %q in %v", note, first.Notes)
+		}
+	}
+	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE provider='newsapi-ai' AND instrument='*'
+		AND disabled_reason='rate limited HTTP 429' AND disabled_until='2099-01-01T00:00:00.000000Z'`); n != 1 {
+		t.Fatal("the key-wide disable window must arrive with the same instant and reason")
+	}
+}
+
+func TestNewsReimportNeverLowersACountOrClosesAWindow(t *testing.T) {
+	d := testutil.DB(t)
+	opts := newsOnly(t)
+	if r := run(t, d, opts); !r.Committed {
+		t.Fatalf("first news import: %+v", r)
+	}
+	alterSource(t, opts,
+		// a later window with a lower count: the window arrives, the stored count stays
+		`UPDATE news_provider_state SET requests_used=2, disabled_reason='quota', disabled_until='2099-02-01T00:00:00.000Z' WHERE provider='gnews'`,
+		`UPDATE news_provider_state SET disabled_reason=NULL, disabled_until=NULL WHERE instrument='*'`,
+		`UPDATE news_provider_state SET requests_used=400, last_attempt_at='2026-07-23T00:00:00.000Z' WHERE provider='newsapi-ai' AND instrument='WTICO/USD'`)
+	r := run(t, d, opts)
+	if !r.Committed || r.Tables["news_provider_state"].Inserted != 2 {
+		t.Fatalf("only the higher count and the later window may replace their rows: %+v", r)
+	}
+	var used int
+	if err := d.QueryRowContext(ctx, `SELECT requests_used FROM news_provider_state WHERE provider='gnews'`).Scan(&used); err != nil || used != 5 {
+		t.Fatalf("a lower source count must keep the stored 5, got %d %v", used, err)
+	}
+	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE provider='gnews'
+		AND disabled_reason='quota' AND disabled_until='2099-02-01T00:00:00.000000Z'`); n != 1 {
+		t.Fatal("a later source window must replace the stored one")
+	}
+	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE provider='newsapi-ai' AND instrument='WTICO/USD'
+		AND requests_used=400 AND last_attempt_at='2026-07-23T00:00:00.000000Z'`); n != 1 {
+		t.Fatal("a higher source count must replace the row")
+	}
+	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE instrument='*'
+		AND disabled_reason='rate limited HTTP 429' AND disabled_until='2099-01-01T00:00:00.000000Z'`); n != 1 {
+		t.Fatal("a NULL source window with the same count must leave the stored window open")
+	}
+	if !slices.Contains(r.Notes, "news budget newsapi-ai: 400 requests used") {
+		t.Fatalf("the budget note must follow the stored count: %v", r.Notes)
+	}
+
+	alterSource(t, opts,
+		// a higher count with a NULL window, and a higher count with an earlier window: the count arrives, the stored window stays
+		`UPDATE news_provider_state SET requests_used=10, disabled_reason=NULL, disabled_until=NULL WHERE provider='gnews'`,
+		`UPDATE news_provider_state SET requests_used=3, disabled_reason='earlier', disabled_until='2098-01-01T00:00:00.000Z' WHERE instrument='*'`)
+	if r := run(t, d, opts); !r.Committed || r.Tables["news_provider_state"].Inserted != 2 {
+		t.Fatalf("both higher counts must replace their rows: %+v", r)
+	}
+	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE provider='gnews' AND requests_used=10
+		AND disabled_reason='quota' AND disabled_until='2099-02-01T00:00:00.000000Z'`); n != 1 {
+		t.Fatal("a higher source count with a NULL source window must keep the stored window and reason")
+	}
+	if n := count(t, d, `SELECT count(*) FROM news_provider_state WHERE instrument='*' AND requests_used=3
+		AND disabled_reason='rate limited HTTP 429' AND disabled_until='2099-01-01T00:00:00.000000Z'`); n != 1 {
+		t.Fatal("a higher source count with an earlier source window must keep the stored window and reason")
+	}
+}
+
+func TestNewsOnlyTouchesNothingElse(t *testing.T) {
+	d := testutil.DB(t)
+	if _, err := d.ExecContext(ctx, `INSERT INTO portfolio_account (id, starting_balance, cash, halted, peak_equity, created_at)
+		VALUES (1, 500, 450, 0, NULL, '2026-07-01T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	opts := newsOnly(t)
+	// an open Node position fails the full import's cash check; the news mode does not run it
+	alterSource(t, opts, `INSERT INTO positions VALUES (1)`)
+	r := run(t, d, opts)
+	if !r.Committed {
+		t.Fatalf("news import: %+v", r.Invariants)
+	}
+	var cash float64
+	if err := d.QueryRowContext(ctx, `SELECT cash FROM portfolio_account WHERE id=1`).Scan(&cash); err != nil || cash != 450 {
+		t.Fatalf("portfolio_account must stay unchanged, cash %v %v", cash, err)
+	}
+	if n := count(t, d, `SELECT count(*) FROM agents`) + count(t, d, `SELECT count(*) FROM candles`); n != 0 {
+		t.Fatalf("the news mode wrote %d agent or candle rows", n)
+	}
+	if n := count(t, d, `SELECT count(*) FROM news`); n != 2 {
+		t.Fatalf("news rows %d, want 2", n)
+	}
+}
+
+func TestAnUnreadableNewsTimeBlocksTheCommit(t *testing.T) {
+	d := testutil.DB(t)
+	opts := newsOnly(t)
+	alterSource(t, opts, `INSERT INTO news VALUES ('WTICO/USD','x','bad','garbage',NULL,'https://a/3',NULL,NULL,0,'2026-07-22T07:44:00.000Z',NULL)`)
+	if r, err := Run(ctx, d, opts); err == nil || !strings.Contains(err.Error(), "import news:") {
+		t.Fatalf("an unreadable time must fail the news step: %v %+v", err, r)
+	}
+	if n := count(t, d, `SELECT count(*) FROM news`); n != 0 {
+		t.Fatalf("a failed import must leave no news rows, found %d", n)
 	}
 }
 

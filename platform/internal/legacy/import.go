@@ -33,6 +33,7 @@ type Options struct {
 	SettingsPath string // legacy settings.json; only the bot map is read
 	SymbolsPath  string // config/candle-symbols.json
 	DryRun       bool
+	NewsOnly     bool // run only the news steps and the row-count invariant
 	Log          *slog.Logger
 }
 
@@ -103,10 +104,16 @@ func Run(ctx context.Context, d *sql.DB, o Options) (*Report, error) {
 // run writes the whole import in tx and returns errRollback when it must not commit.
 func (im *importer) run(o Options) error {
 	rep := im.rep
-	steps := []struct {
+	type step struct {
 		name string
 		fn   func() error
-	}{
+	}
+	news := []step{
+		{"news", im.news},
+		{"news_provider_observations", im.newsObservations},
+		{"news_provider_state", im.newsState},
+	}
+	steps := []step{
 		{"candles", im.candles},
 		{"signals", im.signals},
 		{"signal_snapshots", im.signalSnapshots},
@@ -119,6 +126,11 @@ func (im *importer) run(o Options) error {
 		{"prompt_versions", im.prompts},
 		{"rechecks", im.rechecks},
 	}
+	if o.NewsOnly {
+		steps = news
+	} else {
+		steps = append(steps, news...)
+	}
 	for _, s := range steps {
 		start := time.Now()
 		if err := s.fn(); err != nil {
@@ -126,8 +138,10 @@ func (im *importer) run(o Options) error {
 		}
 		o.Log.Info("imported", "step", s.name, "took", time.Since(start).Round(time.Millisecond))
 	}
-	if err := im.instrumentsAndAgents(o); err != nil {
-		return fmt.Errorf("instruments and agents: %w", err)
+	if !o.NewsOnly {
+		if err := im.instrumentsAndAgents(o); err != nil {
+			return fmt.Errorf("instruments and agents: %w", err)
+		}
 	}
 	if err := im.invariants(o); err != nil {
 		return fmt.Errorf("invariants: %w", err)
@@ -739,6 +753,117 @@ func (im *importer) rechecks() error {
 	return im.finish("rechecks", "rechecks", `SELECT count(*) FROM signal_rechecks`, n)
 }
 
+// news skips the Node poll markers: they throttle the Node poller only.
+func (im *importer) news() error {
+	const srcWhere = ` FROM news WHERE source <> 'poll-marker'`
+	n, err := im.copyRows(`SELECT instrument, source, title, time, summary, url, tone, themes, escalation, fetched_at, provider`+srcWhere,
+		`INSERT INTO news (instrument, source, title, time, summary, url, tone, themes, escalation, fetched_at, provider)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (instrument, url) DO NOTHING`, 3, 9)
+	if err != nil {
+		return err
+	}
+	return im.finish("news", "news", `SELECT count(*)`+srcWhere, n)
+}
+
+// newsObservations keeps the stored first_seen_at, so a re-import never moves a first sighting.
+func (im *importer) newsObservations() error {
+	n, err := im.copyRows(`SELECT instrument, provider, provider_item_id, canonical_url, normalized_title, publisher, source_uri, event_uri, published_at, first_seen_at, is_duplicate, sentiment FROM news_provider_observations`,
+		`INSERT INTO news_provider_observations (instrument, provider, provider_item_id, canonical_url, normalized_title, publisher, source_uri, event_uri, published_at, first_seen_at, is_duplicate, sentiment)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, 8, 9)
+	if err != nil {
+		return err
+	}
+	return im.finish("news_provider_observations", "news_provider_observations", `SELECT count(*) FROM news_provider_observations`, n)
+}
+
+// newsState replaces a stored row only when Node used more requests or holds a later disable window, and keeps
+// the higher count either way, so a re-import never lowers a budget count. Only a later Node window replaces the
+// stored window and reason, so a re-import never closes or shortens a window: the import cannot tell a window
+// Node opened from one Go opened.
+func (im *importer) newsState() error {
+	n, err := im.copyRows(`SELECT provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used FROM news_provider_state`,
+		`INSERT INTO news_provider_state (provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used)
+		VALUES (?,?,?,?,?,?,?) ON CONFLICT (provider, instrument) DO UPDATE SET
+			last_attempt_at = excluded.last_attempt_at, last_success_at = excluded.last_success_at,
+			disabled_reason = CASE WHEN COALESCE(excluded.disabled_until, '') > COALESCE(news_provider_state.disabled_until, '')
+				THEN excluded.disabled_reason ELSE news_provider_state.disabled_reason END,
+			disabled_until = CASE WHEN COALESCE(excluded.disabled_until, '') > COALESCE(news_provider_state.disabled_until, '')
+				THEN excluded.disabled_until ELSE news_provider_state.disabled_until END,
+			requests_used = max(excluded.requests_used, news_provider_state.requests_used)
+		WHERE excluded.requests_used > news_provider_state.requests_used
+			OR COALESCE(excluded.disabled_until, '') > COALESCE(news_provider_state.disabled_until, '')`, 2, 3, 5)
+	if err != nil {
+		return err
+	}
+	rows, err := im.tx.QueryContext(im.ctx, `SELECT provider, sum(requests_used) FROM news_provider_state GROUP BY provider ORDER BY provider`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		var used int
+		if err := rows.Scan(&p, &used); err != nil {
+			return err
+		}
+		im.rep.Notes = append(im.rep.Notes, fmt.Sprintf("news budget %s: %d requests used", p, used))
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return im.finish("news_provider_state", "news_provider_state", `SELECT count(*) FROM news_provider_state`, n)
+}
+
+// copyRows streams srcQuery through the prepared insert and returns the rows it changed. The columns at
+// timeCols move from the Node time form to db.TS; NULL stays NULL and an unreadable time fails the step.
+func (im *importer) copyRows(srcQuery, insert string, timeCols ...int) (int, error) {
+	stmt, err := im.tx.PrepareContext(im.ctx, insert)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+	rows, err := im.src.QueryContext(im.ctx, srcQuery)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return 0, err
+	}
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	changed := 0
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return 0, err
+		}
+		for _, i := range timeCols {
+			if vals[i] == nil {
+				continue
+			}
+			t, err := ParseTime(fmt.Sprint(vals[i]))
+			if err != nil {
+				return 0, fmt.Errorf("%s: %w", cols[i], err)
+			}
+			vals[i] = db.TS(t)
+		}
+		res, err := stmt.ExecContext(im.ctx, vals...)
+		if err != nil {
+			return 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		changed += int(n)
+	}
+	return changed, rows.Err()
+}
+
 // batch holds the statements of one table until send runs them.
 type batch []struct {
 	sql  string
@@ -898,6 +1023,9 @@ func (im *importer) invariants(o Options) error {
 	for _, name := range slices.Sorted(maps.Keys(im.rep.Tables)) {
 		t := im.rep.Tables[name]
 		im.rep.check("rows:"+name, t.Destination >= t.Source, "source %d, destination %d, newly inserted %d", t.Source, t.Destination, t.Inserted)
+	}
+	if o.NewsOnly {
+		return nil
 	}
 
 	// 1b. a console-authored version with the same name and number would make the
