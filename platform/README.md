@@ -130,6 +130,14 @@ default is `localhost:3000,127.0.0.1:3000`. Each entry is `host:port` (`console.
 (`http://console.lan:3000`). The control plane drops the scheme and any path, so both forms name the same host.
 `dev.sh run api`, which the launchd jobs use, defaults `MS_ALLOWED_ORIGINS` to `localhost` and `127.0.0.1` on `MS_CONSOLE_PORT` (3737 by default) only, so a dev server on port 3000 is not trusted, when the variable is unset.
 
+To open the launchd console over Tailscale and let push links reach it:
+
+- Serve the console on the tailnet: `tailscale serve --bg --https=<port> http://127.0.0.1:3737`.
+- Add the tailnet host to `MS_ALLOWED_ORIGINS` in the API job's env file and keep the loopback entries, for example
+  `localhost:3737,127.0.0.1:3737,<host>.ts.net:<port>`. Restart the API job.
+- Set `consoleUrl` in `data/settings.json` to `https://<host>.ts.net:<port>`, so push links open the console. No
+  settings page can write this key. `switch-launchd.sh up` keeps a set value; `rollback` removes it.
+
 The mock agent schedules a 15 second follow-up when the price comes from a forming candle. Start a mock run through the API without `"source":"demo"` to see
 the run wait, release the worker and resume as a second attempt.
 

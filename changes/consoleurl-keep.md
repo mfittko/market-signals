@@ -1,0 +1,1 @@
+- Ops: `switch-launchd.sh up` sets `consoleUrl` only when it is unset, so an owner-set console URL (for example the console over Tailscale) survives every deploy and push links keep opening it (#526)

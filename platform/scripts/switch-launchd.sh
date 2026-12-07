@@ -149,7 +149,7 @@ PLIST
 
 console_health() { curl -fsS -m 3 "http://127.0.0.1:$PORT/api/v1/health" >/dev/null 2>&1; }
 
-# Alert links open the new console once settings.json carries consoleUrl. Writing the same value again changes nothing.
+# Alert links open the new console once settings.json carries consoleUrl. up sets it only when it is unset and keeps an owner-set value.
 edit_settings() { # jq filter args...
   local tmp; tmp="$(mktemp "$SETTINGS.XXXXXX")"
   jq "$@" "$SETTINGS" >"$tmp" || { rm -f "$tmp"; return 1; }
@@ -237,7 +237,7 @@ up() {
   echo "  2. keep $MAIN/data as it is (this is the main checkout)"
   echo "  3. point $SRV at $WT and reload it"
   echo "  4. stop and disable $WATCH (the old five-minute watcher)"
-  echo "  5. set consoleUrl in $SETTINGS, so alerts open the new console"
+  echo "  5. set consoleUrl in $SETTINGS when it is unset, so alerts open the new console; an owner-set value is kept"
   echo "  6. build the console stack and run it as three launchd jobs on port $PORT (replaces the dev.sh processes);"
   echo "     a failed build, a console that does not answer on port $PORT within 60 seconds, a console that serves"
   echo "     another commit than HEAD, or a deploy that stops before that check restores the previous build"
@@ -260,7 +260,7 @@ up() {
   if loaded "$WATCH"; then launchctl bootout "gui/$UID_/$WATCH"; fi
   [ -f "$LA/$WATCH.plist" ] && command mv "$LA/$WATCH.plist" "$BK/$WATCH.plist.disabled"
 
-  edit_settings --arg u "http://127.0.0.1:$PORT" '.consoleUrl = $u' || die "could not edit $SETTINGS"
+  edit_settings --arg u "http://127.0.0.1:$PORT" '.consoleUrl |= (if ((. // "") | tostring | test("^\\s*$")) then $u else . end)' || die "could not edit $SETTINGS"
 
   # a changed plist only takes effect after a full unload and load; kickstart alone would keep the old directory
   unload "$SRV"
