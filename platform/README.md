@@ -418,8 +418,9 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
   `engineStrategy.name` is the active version of the bot's strategy from the settings and strategy stores, which can
   lag a console edit until the next api start. `engineStrategy` is absent when no bot strategy resolves. The
-  snapshot makes no engine chart or indicators call. The portfolio (required) and the decision context (optional)
-  still come from the engine, because Node owns the bot. Otherwise the run answers 503 with the stale-store error
+  snapshot makes no engine chart or indicators call. The portfolio (required) and the trader memories (optional)
+  still come from the engine, because Node owns the bot; the sentinel block (optional) comes from the Go store.
+  Otherwise the run answers 503 with the stale-store error
   and the hint `check the keeper in health`.
 - The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar, and
   the engine health call is not made. A watched pair with no stored bar keeps its imported time.

@@ -67,6 +67,20 @@ func TestTriageNewsAnswersAtOnceThenTranslatesAndHides(t *testing.T) {
 	}
 }
 
+func TestTriageNewsWhitespaceOnlyEchoIsNoTranslation(t *testing.T) {
+	s := &Server{log: slog.New(slog.NewTextHandler(io.Discard, nil)), tri: newNewsTriage()}
+	s.cfg.Complete = func(context.Context, []map[string]any) (string, error) {
+		return `[{"i":0,"en":"Oil rises","relevant":true},{"i":1,"en":"Gold falls","relevant":true}]`, nil
+	}
+	raw := json.RawMessage(`{"ok":true,"items":[{"title":"Oil  rises"},{"title":"Gold falls"}]}`)
+	triageAndWait(t, s, raw)
+	for _, it := range triageOnce(t, s, raw).Items {
+		if it.TitleOriginal != "" || it.Relevant == nil {
+			t.Fatalf("an English headline with extra whitespace was labelled translated: %+v", it)
+		}
+	}
+}
+
 func TestTriageNewsFailsOpenAndBacksOff(t *testing.T) {
 	calls := 0
 	s := &Server{log: slog.New(slog.NewTextHandler(io.Discard, nil)), tri: newNewsTriage()}
@@ -294,5 +308,22 @@ func TestSummaryAfterAClearStoresItsFullRecord(t *testing.T) {
 	want := triage{En: "Oil rises", Relevant: true, URL: link, Summary: "**Oil up.**", Summarized: true}
 	if r := s.tri.seen[newsKey("WTICO/USD", "Oil rises")]; r != want {
 		t.Fatalf("record = %+v, want %+v", r, want)
+	}
+}
+
+func TestRepeatClassifyKeepsAStoredSummary(t *testing.T) {
+	s := &Server{log: slog.New(slog.NewTextHandler(io.Discard, nil)), tri: newNewsTriage(), st: queue.NewDB(testutil.DB(t))}
+	key := newsKey("WTICO/USD", "Oil rises")
+	s.store("WTICO/USD", "Oil rises", triage{En: "Oil rises", Relevant: true, URL: "https://x/a", Summary: "**Oil up.**", Summarized: true})
+	s.tri.seen = map[string]triage{}                                                               // a clear of seen
+	s.store("WTICO/USD", "Oil rises", triage{En: "Oil rises", Relevant: true, URL: "https://x/a"}) // the repeat classify
+	want := triage{En: "Oil rises", Relevant: true, URL: "https://x/a", Summary: "**Oil up.**", Summarized: true}
+	if r := s.tri.seen[key]; r != want {
+		t.Fatalf("in-memory record = %+v, want %+v", r, want)
+	}
+	fresh := &Server{log: s.log, st: s.st, tri: newNewsTriage()}
+	fresh.loadTriage(context.Background(), "WTICO/USD", []string{"Oil rises"})
+	if r := fresh.tri.seen[key]; r != want {
+		t.Fatalf("stored record = %+v, want %+v", r, want)
 	}
 }

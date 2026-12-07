@@ -26,7 +26,8 @@ type triage struct {
 
 // newsTriage keeps the records in memory in front of the news_triage table. Past maxSeen records triageNews clears
 // seen and sumFailed, and later reads reload from the table. A clear by another request between the load and the
-// lookup in triageNews costs one repeat classify batch.
+// lookup in triageNews costs one repeat classify batch, which can change the stored English title and relevance.
+// The repeat keeps a stored summary and its finished attempt (see saveTriage), so it starts no new summary.
 type newsTriage struct {
 	mu        sync.Mutex
 	seen      map[string]triage
@@ -159,7 +160,7 @@ func (s *Server) triageNews(ctx context.Context, symbol, name string, raw json.R
 			}
 			continue
 		}
-		if r.En != "" && r.En != h {
+		if r.En != "" && r.En != oneLine(h) { // the model saw oneLine(h), so a whitespace-only echo is no translation
 			m["titleOriginal"], m["title"] = h, r.En
 		}
 		m["relevant"] = r.Relevant
@@ -209,34 +210,42 @@ func (s *Server) loadTriage(ctx context.Context, symbol string, titles []string)
 	}
 }
 
-// saveTriage writes one record. A failed write only costs a repeat model call later.
-func (s *Server) saveTriage(symbol, title string, r triage) {
+// saveTriage writes one record and returns it with the stored summary state. A record with no finished summary
+// attempt keeps the stored summary, so a repeat classify cannot blank it. A failed write returns r and only costs a
+// repeat model call later.
+func (s *Server) saveTriage(symbol, title string, r triage) triage {
 	if s.st == nil {
-		return
+		return r
 	}
 	var at any
 	if r.Summarized {
 		at = db.TS(time.Now())
 	}
 	ctx := context.Background()
+	out := r
 	err := db.Write(ctx, s.st.DB, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO news_triage (instrument, title, title_en, relevant, url, summary, summarized_at)
+		return tx.QueryRowContext(ctx, `INSERT INTO news_triage (instrument, title, title_en, relevant, url, summary, summarized_at)
 			VALUES ($1,$2,$3,$4,nullif($5,''),$6,$7)
 			ON CONFLICT (instrument, title) DO UPDATE SET title_en=EXCLUDED.title_en, relevant=EXCLUDED.relevant,
-			url=coalesce(EXCLUDED.url, news_triage.url), summary=EXCLUDED.summary, summarized_at=coalesce(EXCLUDED.summarized_at, news_triage.summarized_at)`,
-			symbol, title, r.En, r.Relevant, r.URL, r.Summary, at)
-		return err
+			url=coalesce(EXCLUDED.url, news_triage.url),
+			summary=CASE WHEN EXCLUDED.summarized_at IS NULL THEN news_triage.summary ELSE EXCLUDED.summary END,
+			summarized_at=coalesce(EXCLUDED.summarized_at, news_triage.summarized_at)
+			RETURNING summary, summarized_at IS NOT NULL`,
+			symbol, title, r.En, r.Relevant, r.URL, r.Summary, at).Scan(&out.Summary, &out.Summarized)
 	})
 	if err != nil {
 		s.log.Warn("news triage save", "err", err)
+		return r
 	}
+	return out
 }
 
+// store saves r and puts the stored row in seen, so the summary step skips a headline whose attempt finished.
 func (s *Server) store(symbol, title string, r triage) {
+	r = s.saveTriage(symbol, title, r)
 	s.tri.mu.Lock()
 	s.tri.seen[newsKey(symbol, title)] = r
 	s.tri.mu.Unlock()
-	s.saveTriage(symbol, title, r)
 }
 
 // runTriage classifies new headlines, notifies the page, then summarizes the relevant ones.
