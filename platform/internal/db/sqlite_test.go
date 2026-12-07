@@ -58,10 +58,16 @@ var schemaColumns = map[string][]string{
 	"model_spend":        {"id", "at", "call_site", "provider", "model", "priced_as", "prompt_tokens", "completion_tokens", "estimated", "cost_usd", "run_id"},
 	"alert_deliveries":   {"alert_id", "adapter", "event", "status", "attempts", "next_attempt_at", "last_error", "created_at", "updated_at"},
 	"cycle_cursor":       {"granularity", "minutes", "bucket", "started_at", "finished_at", "outcome", "detail"},
+
+	// SQLite migration 003
+	"news":                       {"instrument", "source", "title", "time", "summary", "url", "tone", "themes", "escalation", "fetched_at", "provider"},
+	"news_provider_state":        {"provider", "instrument", "last_attempt_at", "last_success_at", "disabled_reason", "disabled_until", "requests_used"},
+	"news_provider_observations": {"instrument", "provider", "provider_item_id", "canonical_url", "normalized_title", "publisher", "source_uri", "event_uri", "published_at", "first_seen_at", "is_duplicate", "sentiment"},
 }
 
-// wantTimeColumns is the 51 timestamptz columns of the Postgres migrations 001 to 015 plus the 2 of SQLite migration 002.
-const wantTimeColumns = 53
+// wantTimeColumns is the 51 timestamptz columns of the Postgres migrations 001 to 015 plus the 2 of SQLite migration 002
+// and the 7 of SQLite migration 003.
+const wantTimeColumns = 60
 
 func TestSQLiteConnectionsCarryThePragmas(t *testing.T) {
 	ctx := context.Background()
@@ -201,8 +207,8 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 {
-		t.Fatalf("user_version = %d, want 2", version)
+	if version != 3 {
+		t.Fatalf("user_version = %d, want 3", version)
 	}
 }
 
