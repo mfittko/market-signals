@@ -1,0 +1,55 @@
+{
+ "created": "2026-12-07T16:21:55+0100",
+ "title": "jevgate: does a gate on the Jev prediction separate good flip alerts from bad ones better than the LLM filter, and does a one-bar recheck add value (issue 541)",
+ "issue": "https://github.com/mfittko/market-signals/issues/541",
+ "before_registration": "No outcome computed. The pilot reports call counts, errors, latency and the answer mix only.",
+ "data": {
+  "database": "data/candles.db (Node database), opened read-only: signals (supertrend-flip rows) and candles",
+  "export_at_registration": "tmp/research-export/signals-to-2026-12-07.csv, sha256 62e6c771268b4786943111529ed49cda17c9f92988883f7f05e5a34348b7bcc8: 12,263 flips with verdict alert or suppress from 2026-07-22 to 2026-12-07 (2,634 alert, 9,629 suppress; M1 6,810, M5 5,153, M15 243, H1 57)",
+  "predictions": "jevPredict (scripts/jev.mjs) unchanged, endpoint model jev-latest, on the closed flip bar and on the next stored bar, each with the live window of max(400, ceil(13 h / bar)) complete stored candles ending on that bar",
+  "output": "tmp/research-export/jevgate-backfill.jsonl (pilot: tmp/research-export/jevgate-pilot.jsonl), one JSON line per flip"
+ },
+ "preregistration": {
+  "population": "Flips with verdict alert or suppress, all pairs, 2026-07-22 to 2026-12-07. Comparisons 1 and 3 drop the fail-open alerts (reason starting 'filter error') and report their count.",
+  "direction_match": "long for a buy flip, short for a sell flip.",
+  "gate": "G(T): a flip passes when the flip-bar answer matches its direction and confidence >= T. A null confidence passes T = 0 only.",
+  "thresholds": "T = 0 and the 25th, 50th and 75th nearest-rank percentile of confidence among matching answers in the development split, pooled over timeframes. T* is the threshold with the highest mean return of passed flips in the development split, among thresholds that pass at least 100 flips there; a tie goes to the lower T. If no threshold passes 100 flips, the gate is undecided and slice 3 ports the LLM filter.",
+  "recheck": "R(T*): a flip that fails G(T*) on its bar passes when the next-bar answer meets G(T*); its entry is the next bar's close. Flips whose next opposite flip is at or before the next bar have no recheck trade.",
+  "return": "Per flip: dir * (exit - entry) / entry * 100; entry the flip price (or the next-bar close for a recheck); exit the price of the next opposite flip at or before 2026-12-07T23:59Z, else the close at that cut with the trade marked open. Gross, before spread.",
+  "split": "By flip time: development 2026-07-22 to 2026-10-31; holdout 2026-11-01 to 2026-12-07, used once.",
+  "statistics": "Day-block bootstrap over UTC dates, 10,000 resamples, seed 541, 95% intervals; a resample with an empty group is redrawn.",
+  "comparisons_on_holdout": [
+   "1. LLM filter: mean return of alert minus suppress flips.",
+   "2. Gate: mean return of G(T*) passed minus rejected flips.",
+   "3. Gate against filter: mean return of G(T*) passed minus alert flips.",
+   "4. Recheck: mean return of the flips R(T*) adds minus the flips R(T*) still rejects."
+  ],
+  "open_trades": "Each comparison reports the open-trade count, and a sensitivity row repeats it without open trades.",
+  "decision_rule": "The gate replaces the LLM filter in slice 3 when comparisons 2 and 3 both have intervals above 0. The recheck joins when comparison 4's interval is above 0. Otherwise slice 3 ports the LLM filter as is. Comparison 1 is reported either way.",
+  "known_risk": "If Jev was trained on data that covers these weeks, the backfill overstates it; the holdout is the latest weeks, and the result names the risk."
+ },
+ "pilot": "300 flips stratified by timeframe with seed 541: all 57 H1, the rest split evenly over M1, M5 and M15, M15 capped at its count. The full run calls the pilot flips again and writes its own file.",
+ "backfill": {
+  "calls": "Two per flip (flip bar and next bar), whatever the first answer; full run up to 24,526 calls.",
+  "data_reasons": "Final and written: short_window (fewer than the window size of stored candles), no_flip_bar (no stored candle whose time text equals the flip's time text), no_next_bar. No call is made for them.",
+  "service_errors": "Written with the error and redone on the next run. A rerun skips only lines with both calls answered or a data reason.",
+  "pace": "At most 2 calls per second. A 401 stops the run at once; 20 service errors in a row stop it."
+ },
+ "implementation": {
+  "usable_flips": "The analysis uses the flips with both calls answered and no data reason, for all four comparisons; it reports the counts of data-reason and unanswered lines. The last line per flip wins.",
+  "recheck_groups": "Comparison 4 takes the holdout flips that fail G(T*) and have a recheck trade; both groups use the recheck entry (next-bar close).",
+  "recheck_decision": "The recheck joins only when the gate replaces the LLM filter, since otherwise the LLM filter is ported as is.",
+  "bootstrap": "Each comparison row draws its resamples from a fresh seed-541 generator (mulberry32); the interval bounds are the 2.5th and 97.5th nearest-rank percentiles of the resampled differences.",
+  "decision_row": "The decision reads the main row of each comparison; the rows without open trades are sensitivity rows."
+ },
+ "commands": {
+  "pilot": "node docs/research/registry/campaigns/jevgate/backfill.mjs --pilot",
+  "full": "node docs/research/registry/campaigns/jevgate/backfill.mjs",
+  "analysis": "node docs/research/registry/campaigns/jevgate/analyze.mjs",
+  "note": "Run from the repository root of the main checkout. Defaults: --db data/candles.db, --settings data/settings.json, --out tmp/research-export/jevgate-backfill.jsonl (pilot: jevgate-pilot.jsonl); analyze.mjs --in tmp/research-export/jevgate-backfill.jsonl. All default paths resolve from the repository root."
+ },
+ "code_sha256": {
+  "backfill.mjs": "caa38bb448b7323afec0c9dd96fb0efa91be046ee9e8c33054dda5644334c9e9",
+  "analyze.mjs": "7b39a40b0f39ce85e13789c1138c1136502c33cb813f049e1b685ccaaaf4a74e"
+ }
+}
