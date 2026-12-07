@@ -70,6 +70,10 @@ const rules = await merge('rules', now, {
     { title: 'Fed holds rates', url: 'https://n.example/undated-1' },
     { title: 'Edge of the window', url: 'https://n.example/edge', time: at('00:00:00') },
     { title: 'Old story', url: 'https://n.example/old', time: at('23:59:59', '22') },
+    // Suffixes normTitle keeps: 31 UTF-16 units, 5 words, and one with ':'. Each has a bare twin in al-jazeera.
+    { title: 'Pipeline restarts - Northern Hemisphere Energy Wire', url: 'https://n.example/long-suffix', time: at('08:10:00') },
+    { title: 'Refinery output climbs - Oil and Gas News Today', url: 'https://n.example/five-words', time: at('08:20:00') },
+    { title: 'Oil rises - Analysts say: more', url: 'https://n.example/colon', time: at('08:30:00') },
   ],
   gdelt: [
     { title: 'Tanker hit near Hormuz', url: 'https://n.example/gdelt-1', time: at('11:05:00'), tone: -6.5, themes: 'MARITIME_INCIDENT;' },
@@ -79,6 +83,9 @@ const rules = await merge('rules', now, {
   'al-jazeera': [
     { title: 'Equal time B', url: 'https://n.example/eq-b', time: at('09:00:00') },
     { title: 'Undated two', url: 'https://n.example/undated-2' },
+    { title: 'Pipeline restarts', url: 'https://n.example/long-suffix-twin', time: at('08:15:00') },
+    { title: 'Refinery output climbs', url: 'https://n.example/five-words-twin', time: at('08:25:00') },
+    { title: 'Oil rises', url: 'https://n.example/colon-twin', time: at('08:35:00') },
   ],
   oilprice: [
     { title: 'Old story, retold', url: 'https://n.example/old', time: at('08:00:00') },

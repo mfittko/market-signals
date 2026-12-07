@@ -101,21 +101,28 @@ func gdeltItems(body []byte) ([]Item, error) {
 
 // parseTime reads the feed time forms the Node date parser reads: RFC 3339, the GDELT form, and RFC 1123 with or
 // without the weekday, a one- or two-digit day and a numeric zone or a known zone name. Anything else is the zero
-// time, stored as NULL.
+// time, stored as NULL. A time whose UTC year is outside 0000-9999 is the zero time too: the news.time CHECK refuses
+// it and would roll back the whole Store batch. Node stores the extended-year string.
 // shortcut: Date.parse also reads RFC 1123 without seconds, with a "+00:00" offset, with a full weekday name or a
 // lowercase zone name, and a date-only ISO date; Go stores those as undated. Upgrade when a polled feed sends one.
 func parseTime(s string) time.Time {
+	storable := func(t time.Time) time.Time {
+		if y := t.UTC().Year(); y < 0 || y > 9999 {
+			return time.Time{}
+		}
+		return t.Truncate(time.Millisecond)
+	}
 	rfc1123 := []string{"Mon, 2 Jan 2006 15:04:05", "2 Jan 2006 15:04:05"}
 	for _, layout := range []string{time.RFC3339, "20060102T150405Z", rfc1123[0] + " -0700", rfc1123[1] + " -0700"} {
 		if t, err := time.Parse(layout, s); err == nil {
-			return t.Truncate(time.Millisecond)
+			return storable(t)
 		}
 	}
 	if i := strings.LastIndexByte(s, ' '); i > 0 {
 		if h, ok := zones[s[i+1:]]; ok {
 			for _, layout := range rfc1123 {
 				if t, err := time.ParseInLocation(layout, s[:i], time.FixedZone(s[i+1:], h*3600)); err == nil {
-					return t.Truncate(time.Millisecond)
+					return storable(t)
 				}
 			}
 		}

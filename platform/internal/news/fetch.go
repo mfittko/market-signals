@@ -102,8 +102,13 @@ var uriComponent = strings.NewReplacer("+", "%20", "%21", "!", "%27", "'", "%28"
 
 // Fetch asks every source in parallel, each with its own timeout, which for GDELT starts after gdelt.Wait. A failing
 // source logs and adds nothing. It returns the items of the last 12 hours and the undated ones, deduped, newest first,
-// at most 30. gdelt nil means no throttle. The window ends at the time of the call, as in Node.
+// at most 30. gdelt nil means no throttle. The window ends at the time of the call, as in Node. An empty query logs
+// and asks no source, as Node refuses it, so a missing query never stores the query-independent feeds.
 func (s *Sources) Fetch(ctx context.Context, q Query, timeout time.Duration, gdelt *Throttle) []Item {
+	if q.Query == "" {
+		s.Log.Warn("news fetch without a query")
+		return nil
+	}
 	now := time.Now()
 	if s.Now != nil {
 		now = s.Now()

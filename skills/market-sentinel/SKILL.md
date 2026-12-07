@@ -41,6 +41,8 @@ tanker, missile, drone, escalat*, war, OPEC cut, supply disruption).
 `config/instruments.yaml` carries a hand-maintained `sentinel` query string + `yahooSymbol` per rate slug
 (oil, gold, silver, natural gas, platinum, spx). An instrument without a committed entry is never guessed —
 `--instrument` on one resolves nothing and errors instead of fabricating a query.
+`config/news-queries.json` holds the Go copy of the query and `yahooSymbol`; `test/instruments-config.test.mjs`
+fails until both files change together.
 
 ## Briefing digest (issue #91)
 

@@ -326,9 +326,9 @@
       "name": "rules",
       "now": "2026-07-23T12:00:00.000Z",
       "bodies": {
-        "google-news": "<rss><channel><item><title>Tanker hit near Hormuz - Reuters</title><link>https://n.example/dup</link><pubDate>Thu, 23 Jul 2026 11:00:00 GMT</pubDate><description></description></item>\n<item><title>Fed holds rates</title><link>https://n.example/undated-1</link><description></description></item>\n<item><title>Edge of the window</title><link>https://n.example/edge</link><pubDate>Thu, 23 Jul 2026 00:00:00 GMT</pubDate><description></description></item>\n<item><title>Old story</title><link>https://n.example/old</link><pubDate>Wed, 22 Jul 2026 23:59:59 GMT</pubDate><description></description></item></channel></rss>",
+        "google-news": "<rss><channel><item><title>Tanker hit near Hormuz - Reuters</title><link>https://n.example/dup</link><pubDate>Thu, 23 Jul 2026 11:00:00 GMT</pubDate><description></description></item>\n<item><title>Fed holds rates</title><link>https://n.example/undated-1</link><description></description></item>\n<item><title>Edge of the window</title><link>https://n.example/edge</link><pubDate>Thu, 23 Jul 2026 00:00:00 GMT</pubDate><description></description></item>\n<item><title>Old story</title><link>https://n.example/old</link><pubDate>Wed, 22 Jul 2026 23:59:59 GMT</pubDate><description></description></item>\n<item><title>Pipeline restarts - Northern Hemisphere Energy Wire</title><link>https://n.example/long-suffix</link><pubDate>Thu, 23 Jul 2026 08:10:00 GMT</pubDate><description></description></item>\n<item><title>Refinery output climbs - Oil and Gas News Today</title><link>https://n.example/five-words</link><pubDate>Thu, 23 Jul 2026 08:20:00 GMT</pubDate><description></description></item>\n<item><title>Oil rises - Analysts say: more</title><link>https://n.example/colon</link><pubDate>Thu, 23 Jul 2026 08:30:00 GMT</pubDate><description></description></item></channel></rss>",
         "gdelt": "{\"articles\":[{\"url\":\"https://n.example/gdelt-1\",\"title\":\"Tanker hit near Hormuz\",\"seendate\":\"20260723T110500Z\",\"tone\":-6.5,\"themes\":\"MARITIME_INCIDENT;\"},{\"url\":\"https://n.example/dup\",\"title\":\"Another headline on the same url\",\"seendate\":\"20260723T100000Z\"},{\"url\":\"https://n.example/eq-a\",\"title\":\"Equal time A\",\"seendate\":\"20260723T090000Z\",\"themes\":\"\"}]}",
-        "al-jazeera": "<rss><channel><item><title>Equal time B</title><link>https://n.example/eq-b</link><pubDate>Thu, 23 Jul 2026 09:00:00 GMT</pubDate><description></description></item>\n<item><title>Undated two</title><link>https://n.example/undated-2</link><description></description></item></channel></rss>",
+        "al-jazeera": "<rss><channel><item><title>Equal time B</title><link>https://n.example/eq-b</link><pubDate>Thu, 23 Jul 2026 09:00:00 GMT</pubDate><description></description></item>\n<item><title>Undated two</title><link>https://n.example/undated-2</link><description></description></item>\n<item><title>Pipeline restarts</title><link>https://n.example/long-suffix-twin</link><pubDate>Thu, 23 Jul 2026 08:15:00 GMT</pubDate><description></description></item>\n<item><title>Refinery output climbs</title><link>https://n.example/five-words-twin</link><pubDate>Thu, 23 Jul 2026 08:25:00 GMT</pubDate><description></description></item>\n<item><title>Oil rises</title><link>https://n.example/colon-twin</link><pubDate>Thu, 23 Jul 2026 08:35:00 GMT</pubDate><description></description></item></channel></rss>",
         "oilprice": "<rss><channel><item><title>Old story, retold</title><link>https://n.example/old</link><pubDate>Thu, 23 Jul 2026 08:00:00 GMT</pubDate><description></description></item>\n<item><title>OPEC cut talk</title><link>https://n.example/opec</link><pubDate>Thu, 23 Jul 2026 10:30:00 GMT</pubDate><description></description></item></channel></rss>",
         "yahoo": "<rss><channel><item><title>Stocks rally - Yahoo Finance</title><link>https://n.example/stocks</link><pubDate>Thu, 23 Jul 2026 07:00:00 GMT</pubDate><description></description></item></channel></rss>"
       },
@@ -369,6 +369,66 @@
           "timeIso": "2026-07-23T09:00:00.000Z",
           "summary": null,
           "url": "https://n.example/eq-b",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "Oil rises",
+          "timeIso": "2026-07-23T08:35:00.000Z",
+          "summary": null,
+          "url": "https://n.example/colon-twin",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "Oil rises - Analysts say: more",
+          "timeIso": "2026-07-23T08:30:00.000Z",
+          "summary": null,
+          "url": "https://n.example/colon",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "Refinery output climbs",
+          "timeIso": "2026-07-23T08:25:00.000Z",
+          "summary": null,
+          "url": "https://n.example/five-words-twin",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "Refinery output climbs - Oil and Gas News Today",
+          "timeIso": "2026-07-23T08:20:00.000Z",
+          "summary": null,
+          "url": "https://n.example/five-words",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "al-jazeera",
+          "title": "Pipeline restarts",
+          "timeIso": "2026-07-23T08:15:00.000Z",
+          "summary": null,
+          "url": "https://n.example/long-suffix-twin",
+          "tone": null,
+          "themes": null,
+          "escalation": false
+        },
+        {
+          "source": "google-news",
+          "title": "Pipeline restarts - Northern Hemisphere Energy Wire",
+          "timeIso": "2026-07-23T08:10:00.000Z",
+          "summary": null,
+          "url": "https://n.example/long-suffix",
           "tone": null,
           "themes": null,
           "escalation": false

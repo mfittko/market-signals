@@ -328,8 +328,12 @@ func TestStoreWritesNodeRows(t *testing.T) {
 		{Source: "yahoo", Title: "B", Summary: "s", URL: "https://n.example/b"},
 		{Source: "yahoo", URL: "https://n.example/no-title"},
 		{Source: "yahoo", Title: "No url"},
+		// An empty theme list stores as '[]', as Node JSON.stringify([]) does.
+		{Source: "gdelt", Title: "C", URL: "https://n.example/c", Themes: []string{}},
+		// 10000-01-01T04:00Z in UTC: the item stores undated and the batch still stores.
+		{Source: "oilprice", Title: "D", URL: "https://n.example/d", Time: parseTime("Fri, 31 Dec 9999 23:00:00 -0500")},
 	}
-	for i, want := range []int{2, 0} {
+	for i, want := range []int{4, 0} {
 		if n, err := Store(ctx, d, "WTICO/USD", items, now); err != nil || n != want {
 			t.Fatalf("store %d: added %d, %v; want %d", i, n, err, want)
 		}
@@ -372,9 +376,49 @@ func TestStoreWritesNodeRows(t *testing.T) {
 			tone: sql.NullFloat64{Float64: -6.5, Valid: true}, escalation: 1},
 		{source: "yahoo", title: "B", url: "https://n.example/b", fetchedAt: fetched, provider: "yahoo",
 			summary: sql.NullString{String: "s", Valid: true}},
+		{source: "gdelt", title: "C", url: "https://n.example/c", fetchedAt: fetched, provider: "gdelt",
+			themes: sql.NullString{String: "[]", Valid: true}},
+		{source: "oilprice", title: "D", url: "https://n.example/d", fetchedAt: fetched, provider: "oilprice"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("rows\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestParseTimeKeepsFourDigitYears(t *testing.T) {
+	for s, want := range map[string]string{
+		"Fri, 31 Dec 9999 23:00:00 -0500": "",
+		"Sat, 1 Jan 0000 00:30:00 +0100":  "",
+		"9999-12-31T23:00:00-05:00":       "",
+		"Fri, 31 Dec 9999 23:00:00 +0000": "9999-12-31T23:00:00Z",
+		"Sat, 1 Jan 0000 00:30:00 +0000":  "0000-01-01T00:30:00Z",
+	} {
+		got := ""
+		if tm := parseTime(s); !tm.IsZero() {
+			got = tm.UTC().Format(time.RFC3339)
+		}
+		if got != want {
+			t.Errorf("parseTime(%q) = %q, want %q", s, got, want)
+		}
+	}
+}
+
+func TestFetchWithoutQueryAsksNoSource(t *testing.T) {
+	var mu sync.Mutex
+	asked := 0
+	s := sources(t, func(source string, w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked++
+		mu.Unlock()
+		fmt.Fprint(w, `<rss><item><title>Any</title><link>https://n.example/any</link></item></rss>`)
+	})
+	if items := s.Fetch(context.Background(), Query{YahooSymbol: "CL=F"}, time.Second, nil); items != nil {
+		t.Errorf("items %+v, want none", items)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if asked != 0 {
+		t.Errorf("%d requests, want none", asked)
 	}
 }
 
