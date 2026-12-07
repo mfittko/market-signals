@@ -324,8 +324,9 @@ func TestStaleStoreHoldsThePositionAndFiresFeedStale(t *testing.T) {
 	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); http.Error(w, "no engine", 500) }))
 	t.Cleanup(eng.Close)
 	r.svc.Feed = EngineFeed{Eng: tools.NewEngine(eng.URL), DB: r.st.DB}
-	// the newest stored M1 bar opened 10 minutes ago and would fill the stop at 98
-	at := time.Now().UTC().Truncate(time.Minute).Add(-10 * time.Minute)
+	// a fresh M1 bar after the entry, with no M5 store, so the store gate fails; judged, it would fill the stop at 98
+	// and raise feed_gap
+	at := r.base.Add(2 * time.Minute)
 	if _, err := marketdata.Upsert(r.ctx, r.st.DB, "WTICO/USD", "M1", []marketdata.Candle{{Time: at, Open: 99, High: 99, Low: 97, Close: 97.5, Complete: true}}); err != nil {
 		t.Fatal(err)
 	}
