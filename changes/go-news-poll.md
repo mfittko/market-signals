@@ -1,0 +1,1 @@
+- Platform: while `jobOwner.news` is `go`, the Go api polls the free news sources for the watched instruments with the Node 8-minute staleness rule (at most 4 instruments per tick, one poll marker per instrument), and the instrument news list and the news notice read the Go `news` table in the engine's item shape; with the flag `node` nothing changes (#533)

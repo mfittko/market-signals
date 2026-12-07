@@ -157,17 +157,22 @@ func (s *Server) signalDigest(ctx context.Context, symbol string) (string, bool)
 // newsTTL is short so that a refetch right after a news notice sees the new items.
 const newsTTL = 5 * time.Second
 
-// newsDigest fingerprints the engine's news list the page shows (the last 72 hours).
+// newsDigest fingerprints the news list the page shows (the last 72 hours), from the Go store when Go owns news,
+// otherwise from the engine. Both give the same time form, so the switch announces no change.
 func (s *Server) newsDigest(ctx context.Context, symbol string) (string, bool) {
 	var out struct {
-		Items []struct {
-			Title string `json:"title"`
-			Time  string `json:"time"`
-		} `json:"items"`
+		Items []newsItem `json:"items"`
 	}
-	q := url.Values{"instrument": {symbol}, "hours": {"72"}, "limit": {"60"}}
-	if err := s.eng.GetCached(ctx, 0, "/api/news", q, &out); err != nil { // zero ttl: ask the engine and refresh the copy the page reads
+	stored, owned, err := s.storedNews(ctx, symbol, 72, 60)
+	if err != nil {
 		return "", false
+	}
+	out.Items = stored
+	if !owned {
+		q := url.Values{"instrument": {symbol}, "hours": {"72"}, "limit": {"60"}}
+		if err := s.eng.GetCached(ctx, 0, "/api/news", q, &out); err != nil { // zero ttl: ask the engine and refresh the copy the page reads
+			return "", false
+		}
 	}
 	lines := make([]string, 0, len(out.Items))
 	for _, it := range out.Items {

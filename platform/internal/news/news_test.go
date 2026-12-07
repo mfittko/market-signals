@@ -423,12 +423,8 @@ func TestFetchWithoutQueryAsksNoSource(t *testing.T) {
 }
 
 func TestQueryFileDecodes(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "..", "config", "news-queries.json"))
+	queries, err := LoadQueries(filepath.Join("..", "..", "..", "config", "news-queries.json"))
 	if err != nil {
-		t.Fatal(err)
-	}
-	var queries map[string]Query
-	if err := json.Unmarshal(b, &queries); err != nil {
 		t.Fatal(err)
 	}
 	if q := queries["SPX500/USD"]; len(queries) != 7 || !strings.Contains(q.Query, "S&P 500") || q.YahooSymbol != "^GSPC" {

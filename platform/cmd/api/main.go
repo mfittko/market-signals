@@ -25,6 +25,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
+	"github.com/mfittko/market-signals/platform/internal/news"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/research"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
@@ -100,7 +101,14 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	d := &alert.Dispatcher{DB: st.DB, Adapters: []alert.Adapter{alert.NewPushover(st.DB)}, Log: log}
 	p.deliver = func(ctx context.Context) { d.Run(ctx, 2*time.Second) }
 	// after the stack lock, so one keeper fetches per database; it idles unless jobOwner.candles is go
-	p.candles = (&marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Client: &http.Client{Timeout: 25 * time.Second}, Log: log, Health: cfg.FeedHealth}).Run
+	client := &http.Client{Timeout: 25 * time.Second}
+	p.candles = (&marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Client: client, Log: log, Health: cfg.FeedHealth}).Run
+	// after the stack lock, so one poller writes news per database; it idles unless jobOwner.news is go
+	if queries, err := news.LoadQueries(newsQueries); err != nil {
+		log.Error("news poll off: the queries file does not load", "err", err)
+	} else {
+		p.news = (&news.Poller{DB: st.DB, Sources: &news.Sources{Client: client, Log: log}, Queries: queries, Log: log}).Run
+	}
 	if engine != "" {
 		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 		p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
@@ -119,16 +127,17 @@ type plane struct {
 	reaper  func(context.Context) // blocks until its context ends
 	deliver func(context.Context) // the alert dispatcher; blocks until its context ends
 	candles func(context.Context) // the candle keeper; blocks until its context ends
+	news    func(context.Context) // the news poller; blocks until its context ends; nil when the queries file does not load
 	monitor func(context.Context) // blocks until its context ends; nil without an engine
 	// pullback blocks until its context ends; nil unless MS_PULLBACK_JOURNAL and MS_PULLBACK_START are set
 	pullback func(context.Context)
 	// stopStreams ends the long-lived event streams when shutdown starts; nil when the handler has none.
 	stopStreams func()
 	close       func()       // runs after the loops returned
-	event       func(string) // records listen, reaper, deliver, candles, monitor, pullback and serve in order; nil outside tests
+	event       func(string) // records listen, reaper, deliver, candles, news, monitor, pullback and serve in order; nil outside tests
 }
 
-// run binds first, so a taken port fails before any reaper, alert dispatcher, candle keeper, monitor or pullback pass. It then starts the loops and
+// run binds first, so a taken port fails before any reaper, alert dispatcher, candle keeper, news poller, monitor or pullback pass. It then starts the loops and
 // serves until ctx ends or serving fails. Shutdown ends the event streams, stops accepting, lets in-flight
 // requests finish within the grace period, waits for the loops, then calls close.
 func run(ctx context.Context, p plane) error {
@@ -149,7 +158,7 @@ func run(ctx context.Context, p plane) error {
 	for _, l := range []struct {
 		name string
 		loop func(context.Context)
-	}{{"reaper", p.reaper}, {"deliver", p.deliver}, {"candles", p.candles}, {"monitor", p.monitor}, {"pullback", p.pullback}} {
+	}{{"reaper", p.reaper}, {"deliver", p.deliver}, {"candles", p.candles}, {"news", p.news}, {"monitor", p.monitor}, {"pullback", p.pullback}} {
 		if l.loop == nil {
 			continue
 		}
@@ -198,6 +207,9 @@ func run(ctx context.Context, p plane) error {
 
 // pullbackSpec is relative to the api's working directory, platform/, where dev.sh and the LaunchAgent start it.
 const pullbackSpec = "../docs/research/experiments/pullback/spec.json"
+
+// newsQueries is the per-instrument news queries file, relative to platform/ as pullbackSpec is.
+const newsQueries = "../config/news-queries.json"
 
 // pullbackLoop returns the prospective pullback journal loop, which ticks hourly. It returns nil, so the api
 // makes no daily fetch, unless both MS_PULLBACK_JOURNAL (the journal file) and MS_PULLBACK_START (the go-live
