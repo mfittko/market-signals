@@ -42,18 +42,18 @@
   "non_finite": "A line whose return, or whose recheck return when it has a recheck trade, is not finite (a null price) is dropped from all comparisons and counted as nonFinite.",
   "undecided": "The decision reports undecided: true when no threshold passes 100 flips in the development split.",
   "recheck_decision": "The recheck joins only when the gate replaces the LLM filter, since otherwise the LLM filter is ported as is.",
-  "bootstrap": "Each comparison row draws its resamples from a fresh seed-541 generator (mulberry32); the interval bounds are the 2.5th and 97.5th nearest-rank percentiles of the resampled differences.",
+  "bootstrap": "Each comparison row draws its resamples from a fresh seed-541 generator (mulberry32) over the day blocks in UTC date order, so the line order of the input file does not change the result; the interval bounds are the 2.5th and 97.5th nearest-rank percentiles of the resampled differences.",
   "decision_row": "The decision reads the main row of each comparison; the rows without open trades are sensitivity rows."
  },
  "commands": {
   "pilot": "node docs/research/registry/campaigns/jevgate/backfill.mjs --pilot",
   "full": "node docs/research/registry/campaigns/jevgate/backfill.mjs",
   "analysis": "node docs/research/registry/campaigns/jevgate/analyze.mjs",
-  "full_start": "The full run freezes the population and the outcome fields at write time, so it refuses to start before 2026-12-08T00:00Z (one minute after the cut). Start it after 2026-12-08T00:01Z. The pilot may run before the cut.",
+  "full_start": "The full run freezes the population and the outcome fields at write time, so it refuses to start before 2026-12-08T02:00Z. no_next_bar is final, and the next H1 bar after the cut completes at 01:00Z; the hour after it lets the candle sync store it. Start it at or after 2026-12-08T02:00Z. The pilot may run before the cut.",
   "note": "Run from the repository root of the main checkout. Defaults: --db data/candles.db, --settings data/settings.json, --out tmp/research-export/jevgate-backfill.jsonl (pilot: jevgate-pilot.jsonl); analyze.mjs --in tmp/research-export/jevgate-backfill.jsonl. All default paths resolve from the repository root."
  },
  "code_sha256": {
-  "backfill.mjs": "f1d4e81f0a5e1902ad39f7f4337359d4e255b156c037bae9a0efba81a8c8e795",
-  "analyze.mjs": "7a7eaf7db8ee6513781313ae3d590493f8c1e8faf4577bda79fbce4244d4af30"
+  "backfill.mjs": "0e6b28d8fbaeaee2243c1bb21dd37eb3485f6f947d55811e67aa4ccaafa97161",
+  "analyze.mjs": "7ddbdff35afb10fe7775c0419c4fc35382159ccbb919f16028f1fa3271304fd2"
  }
 }

@@ -58,7 +58,7 @@ function bootstrap(items, resamples) {
     if (x.a) { d.sa += x.r; d.na++; }
     if (x.b) { d.sb += x.r; d.nb++; }
   }
-  const list = [...days.values()];
+  const list = [...days.entries()].sort(([p], [q]) => (p < q ? -1 : p > q ? 1 : 0)).map(([, d]) => d); // date order, not line order
   if (!list.some((d) => d.na) || !list.some((d) => d.nb)) return null;
   const rng = mulberry32(SEED);
   const diffs = [];

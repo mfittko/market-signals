@@ -40,7 +40,7 @@ function fixture(flips, settings = { TYPESAFE_API_KEY: 'k' }) {
   return { db, settings: join(dir, 'settings.json'), out: join(dir, 'out.jsonl') };
 }
 const readOut = (out) => (existsSync(out) ? readFileSync(out, 'utf8') : '').split('\n').filter(Boolean).map((s) => { try { return JSON.parse(s); } catch { return null; } });
-const AFTER_CUT = Date.parse('2026-12-08T01:00:00Z');
+const AFTER_CUT = Date.parse('2026-12-08T03:00:00Z');
 const opts = (fx, fetchFn, extra = {}) => ({ ...fx, fetchFn, minIntervalMs: 0, now: AFTER_CUT, ...extra });
 
 test('two calls per flip: the flip bar, then the next stored bar across a weekend gap, with the live window size', async () => {
@@ -137,10 +137,12 @@ test('an empty API key stops before the first call', async () => {
   assert.equal(calls.length, 0);
 });
 
-test('the full run refuses to start before the cut; the pilot runs', async () => {
+test('the full run refuses to start before the next H1 bar after the cut is stored; the pilot runs', async () => {
   const fx = fixture([{ time: bars[420].time }]);
   const calls = [];
-  await assert.rejects(run(opts(fx, fakeFetch(calls), { now: Date.parse('2026-12-07T23:59:30Z') })), /2026-12-08T00:00:00\.000Z/);
+  for (const now of ['2026-12-07T23:59:30Z', '2026-12-08T00:30:00Z', '2026-12-08T01:59:59Z']) {
+    await assert.rejects(run(opts(fx, fakeFetch(calls), { now: Date.parse(now) })), /2026-12-08T02:00:00\.000Z/);
+  }
   assert.equal(calls.length, 0);
   assert.equal(existsSync(fx.out), false);
   await run(opts(fx, fakeFetch(calls), { pilot: true, now: T0 }));
@@ -309,6 +311,34 @@ test('analyze: the four holdout comparisons, the fail-open exclusion, open trade
   approx(c.recheck.b.mean, -1);
   assert.equal(c.recheck.a.n + c.recheck.b.n, 12, 'E has no recheck trade');
   assert.deepEqual(r.decision, { undecided: false, gate: false, recheck: false });
+});
+
+test('analyze: the gate replaces the filter when comparisons 2 and 3 win; the recheck joins when comparison 4 also wins', () => {
+  const dev = Array.from({ length: 120 }, (_, k) => line({ time: new Date(Date.parse('2026-10-01T00:00:00Z') + k * 3600000).toISOString().replace('.000Z', 'Z') }));
+  const holdout = (recheckWins) => ['02', '03', '04', '05'].flatMap((d) => {
+    const t = (h) => `2026-11-${d}T${h}:00:00Z`;
+    return [
+      line({ time: t('01'), verdict: 'suppress', oppPrice: 102 }), // gate passes, not an alert, +2
+      line({ time: t('02'), flipCall: call('short'), nextClose: recheckWins ? 98 : 100, oppPrice: 99 }), // alert, gate rejects, recheck adds
+      line({ time: t('03'), flipCall: call('short'), nextCall: call('short'), oppPrice: 99 }), // alert, gate and recheck reject, -1
+    ];
+  });
+  const both = analyze([...dev, ...holdout(true)], { resamples: 200 });
+  assert.ok(both.comparisons.gate.ci[0] > 0 && both.comparisons.gateVsFilter.ci[0] > 0 && both.comparisons.recheck.ci[0] > 0);
+  assert.deepEqual(both.decision, { undecided: false, gate: true, recheck: true });
+  const gateOnly = analyze([...dev, ...holdout(false)], { resamples: 200 });
+  assert.equal(gateOnly.comparisons.recheck.ci[0], 0, 'recheck adds nothing');
+  assert.deepEqual(gateOnly.decision, { undecided: false, gate: true, recheck: false });
+});
+
+test('analyze: the bootstrap intervals do not depend on the line order', () => {
+  const lines = ['02', '03', '04', '05', '06', '09', '10', '11'].flatMap((d, k) => [
+    line({ time: `2026-11-${d}T01:00:00Z`, oppPrice: 100 + k * k }),
+    ...Array.from({ length: 1 + (k % 3) }, (_, j) => line({ time: `2026-11-${d}T0${2 + j}:00:00Z`, verdict: 'suppress', oppPrice: 99 + (k % 2) })),
+  ]);
+  const ci = (ls) => analyze(ls, { resamples: 200 }).comparisons.llmFilter.ci;
+  assert.ok(ci(lines)[0] < ci(lines)[1], 'the days differ, so the interval is not a point');
+  assert.deepEqual(ci([...lines].reverse()), ci(lines));
 });
 
 test('analyze: no threshold with 100 passes leaves the gate undecided', () => {

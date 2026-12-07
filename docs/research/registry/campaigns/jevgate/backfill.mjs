@@ -67,8 +67,9 @@ const callFields = (p, error = null) => ({
 });
 
 export async function run({ db: dbPath, settings: settingsPath, out, pilot = false, fetchFn, predict = jevPredict, minIntervalMs = 500, now = Date.now(), log = () => {} }) {
-  // the full run freezes the population and the outcome fields (oppTime, cutClose, open) at write time
-  const startAfter = Date.parse(CUT) + 60000;
+  // the full run freezes the population and the outcome fields (oppTime, cutClose, open) at write time;
+  // no_next_bar is final, so it waits until the next H1 bar after the cut (complete at 01:00Z) is stored
+  const startAfter = Date.parse('2026-12-08T02:00Z');
   if (!pilot && now < startAfter) throw new Error(`the full run starts after the cut, at ${new Date(startAfter).toISOString()}; no call made`);
   const settings = readSettings(settingsPath);
   if (!String(settings.TYPESAFE_API_KEY ?? '').trim()) throw new Error(`TYPESAFE_API_KEY is empty in ${settingsPath}; no call made`);
