@@ -1,0 +1,1 @@
+- Platform: when Go owns alerts, the api's cycle runner detects fresh supertrend flips of the watched pairs from the Go candle store and records them in the Go `signals` table with the engine's win rate and re-detection mark, without a filter or a push yet; health now reports the cycle conditions (#543)
