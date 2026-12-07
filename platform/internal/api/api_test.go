@@ -985,6 +985,7 @@ func TestLiveAndNewsProxyTheEngineForOneInstrument(t *testing.T) {
 	seedNews(t, st.DB, now, []storedRow{
 		{"WTICO/USD", "gdelt", "gdelt", "Tanker seized", time.Hour, " https://n.example/a ", ptrF(-3.5), 1},
 		{"WTICO/USD", "google-news", "", "Pipeline shut", 2 * time.Hour, "javascript:x", nil, 0},
+		{"WTICO/USD", "gdelt", "gdelt", "Port closed", 3 * time.Hour, "https://n.example/a b", nil, 0},
 		{"WTICO/USD", "oilprice", "oilprice", "Old story", 30 * time.Hour, "https://n.example/old", nil, 0},
 		{"WTICO/USD", "poll-marker", "", "poll marker: WTICO/USD", -1, "local://news-poll-marker/WTICO/USD", nil, 0},
 		{"XAU/USD", "gdelt", "gdelt", "Gold story", time.Hour, "https://n.example/gold", nil, 0},
@@ -996,12 +997,13 @@ func TestLiveAndNewsProxyTheEngineForOneInstrument(t *testing.T) {
 	want := []any{
 		map[string]any{"title": "Tanker seized", "source": "gdelt", "provider": "gdelt", "time": ms(time.Hour), "tone": -3.5, "escalation": true, "url": "https://n.example/a"},
 		map[string]any{"title": "Pipeline shut", "source": "google-news", "provider": nil, "time": ms(2 * time.Hour), "tone": nil, "escalation": false, "url": nil},
+		map[string]any{"title": "Port closed", "source": "gdelt", "provider": "gdelt", "time": ms(3 * time.Hour), "tone": nil, "escalation": false, "url": nil},
 	}
 	code, news = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news", "", "", nil)
 	if code != 200 || !reflect.DeepEqual(news["items"], want) || news["hours"] != float64(24) {
 		t.Fatalf("stored news: %d %v\nwant items %v", code, news, want)
 	}
-	if code, news = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news?hours=48", "", "", nil); code != 200 || len(news["items"].([]any)) != 3 {
+	if code, news = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news?hours=48", "", "", nil); code != 200 || len(news["items"].([]any)) != 4 {
 		t.Fatalf("48 hours of stored news must add the old story: %d %v", code, news)
 	}
 	if n := engineNewsCalls.Load() - before; n != 0 {
@@ -1010,6 +1012,40 @@ func TestLiveAndNewsProxyTheEngineForOneInstrument(t *testing.T) {
 
 	if code, _ := call(t, "GET", hs.URL+"/api/v1/instruments/nope/live", "", "", nil); code != 404 {
 		t.Fatalf("unknown instrument must be 404, got %d", code)
+	}
+
+	// a failed store read while Go owns news is a 500, never the engine's copy or an empty list
+	if _, err := st.DB.ExecContext(ctx, `DROP TABLE news`); err != nil {
+		t.Fatal(err)
+	}
+	if code, news = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news", "", "", nil); code != 500 {
+		t.Fatalf("a failed store read must answer 500: %d %v", code, news)
+	}
+	if n := engineNewsCalls.Load() - before; n != 0 {
+		t.Fatalf("a failed store read must not fall back to the engine, got %d news calls", n)
+	}
+}
+
+func TestWebURLMatchesTheEngineURLTest(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://n.example/a":        "https://n.example/a",
+		"  https://n.example/a  ":    "https://n.example/a",
+		"HTTP://n.example/a":         "HTTP://n.example/a",
+		"\ufeffhttps://n.example/a":  "https://n.example/a",
+		"https://n.example/a\u0085b": "https://n.example/a\u0085b",
+		"":                           "",
+		"ftp://n.example/a":          "",
+		"https://":                   "",
+		"https://n.example/a b":      "",
+		"https://n.example/a\u00a0b": "",
+		"https://n.example/a\u2028b": "",
+		"https://n.example/a\u000bb": "",
+		"http\u017f://n.example/a":   "",
+	} {
+		got := webURL(raw)
+		if (want == "") != (got == nil) || (got != nil && *got != want) {
+			t.Errorf("webURL(%q) = %v, want %q", raw, got, want)
+		}
 	}
 }
 
@@ -1072,6 +1108,12 @@ func TestNewsDigestFollowsTheStoreWithoutASwitchBlip(t *testing.T) {
 	seedNews(t, st.DB, now, []storedRow{{"WTICO/USD", "oilprice", "oilprice", "Refinery fire", 10 * time.Minute, "https://n.example/c", nil, 0}})
 	if newer, ok := srv.newsDigest(ctx, "WTICO/USD"); !ok || newer == fromStore {
 		t.Fatalf("a new stored headline must change the digest: %q (%t)", newer, ok)
+	}
+	if _, err := st.DB.ExecContext(ctx, `DROP TABLE news`); err != nil {
+		t.Fatal(err)
+	}
+	if digest, ok := srv.newsDigest(ctx, "WTICO/USD"); ok {
+		t.Fatalf("a failed store read must report no digest, got %q", digest)
 	}
 }
 

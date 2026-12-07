@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
@@ -22,8 +21,21 @@ type newsItem struct {
 	URL        *string  `json:"url"`
 }
 
-// webURL is the engine's test for a url it hands to the browser.
-var webURL = regexp.MustCompile(`(?i)^https?://\S+$`)
+// jsSpace is the whitespace set of JavaScript's trim() and \s, which differs from Go's \s and strings.TrimSpace.
+const jsSpace = `\t\n\x{0B}\f\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}`
+
+// webURLPattern is the engine's url test, /^https?:\/\/\S+$/i on the trimmed url. The scheme letters are listed
+// because Go's (?i) also folds s to the long s, which JavaScript does not.
+var webURLPattern = regexp.MustCompile(`^[` + jsSpace + `]*([hH][tT][tT][pP][sS]?://[^` + jsSpace + `]+)[` + jsSpace + `]*$`)
+
+// webURL returns the trimmed url when the engine would hand it to the browser, otherwise nil.
+func webURL(raw string) *string {
+	m := webURLPattern.FindStringSubmatch(raw)
+	if m == nil {
+		return nil
+	}
+	return &m[1]
+}
 
 // storedNews returns the newest limit dated headlines of symbol from the last hours in the Go store when
 // jobOwner.news is go. ok false means Node owns news or the settings did not load, so the caller asks the engine.
@@ -56,9 +68,7 @@ func (s *Server) storedNews(ctx context.Context, symbol string, hours, limit int
 		if tone.Valid {
 			it.Tone = &tone.Float64
 		}
-		if u := strings.TrimSpace(url); webURL.MatchString(u) {
-			it.URL = &u
-		}
+		it.URL = webURL(url)
 		items = append(items, it)
 	}
 	return items, true, rows.Err()
