@@ -30,9 +30,10 @@ func TestRecordDecision(t *testing.T) {
 	}
 	for i, r := range first.Runs {
 		if !r.Created || count(t, s, `SELECT count(*) FROM runs r JOIN run_events e ON e.run_id=r.id
-			JOIN snapshots s ON s.id=r.snapshot_id WHERE r.id=$1 AND r.agent_id=$2 AND s.id=$3 AND s.payload=$4
+			JOIN snapshots s ON s.id=r.snapshot_id WHERE r.id=$1 AND r.agent_id=$2 AND s.id=$3
+			AND s.payload->>'envelopeVersion'=1 AND s.payload->>'contextStatus'='complete' AND s.payload->>'indicators'->>'rsi'=55
 			AND s.source='engine' AND r.status='queued' AND e.kind='queued' AND e.payload->>'snapshotId'=s.id`,
-			r.RunID, r.AgentID, first.SnapshotID, string(snap)) != 1 {
+			r.RunID, r.AgentID, first.SnapshotID) != 1 {
 			t.Fatalf("missing queued event for %+v", r)
 		}
 		first.Runs[i].Created = false
@@ -83,6 +84,22 @@ func TestRecordDecision(t *testing.T) {
 	}
 }
 
+func TestRecordDecisionStoresValidatedSnapshot(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a")))
+	snap := strings.Replace(decisionSnapshot, "{", `{"late":true,"late":false,"instrument":"other","barId":9007199254740993,`, 1)
+	res, err := s.RecordDecision(ctx, "bar", json.RawMessage(snap), domain.Hold("wait"))
+	must(t, err)
+	if count(t, s, `SELECT count(*) FROM snapshots WHERE id=$1 AND payload->>'late'=0
+		AND payload->>'instrument'=instrument AND payload->>'barId'=9007199254740993`, res.SnapshotID) != 1 {
+		t.Fatal("SQLite did not see the validated snapshot")
+	}
+	changed := strings.Replace(snap, "9007199254740993", "9007199254740992", 1)
+	if _, err := s.RecordDecision(ctx, "bar", json.RawMessage(changed), domain.Hold("wait")); !errors.Is(err, ErrDigestConflict) {
+		t.Fatalf("changed bar ID: %v", err)
+	}
+}
+
 func TestRecordDecisionRollback(t *testing.T) {
 	s, ctx := lite(t)
 	snap, d := json.RawMessage(decisionSnapshot), domain.Hold("wait")
@@ -90,7 +107,7 @@ func TestRecordDecisionRollback(t *testing.T) {
 		t.Fatal("accepted no matching agent")
 	}
 	must(t, s.UpsertAgent(ctx, agent("a")))
-	for _, bad := range []string{"{", "null", "{}", strings.Replace(decisionSnapshot, ":1", ":2", 1),
+	for _, bad := range []string{"{", "null", "{}", decisionSnapshot + "{}", strings.Replace(decisionSnapshot, ":1", ":2", 1),
 		strings.Replace(decisionSnapshot, "{", `{"late":true,`, 1),
 		strings.Replace(decisionSnapshot, "missing", "complete", 1), strings.Replace(decisionSnapshot, "flip", "", 1)} {
 		if _, err := s.RecordDecision(ctx, "bar", json.RawMessage(bad), d); err == nil {

@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,8 +18,13 @@ func (s *Store) RecordDecision(ctx context.Context, key string, snapshot json.Ra
 		return IngestResult{}, err
 	}
 	var m map[string]any
-	if err := json.Unmarshal(snapshot, &m); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(snapshot))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
 		return IngestResult{}, err
+	}
+	if len(bytes.Trim(snapshot[dec.InputOffset():], " \t\r\n")) != 0 {
+		return IngestResult{}, errors.New("unexpected data after engine snapshot")
 	}
 	in := IngestInput{IdemKey: key, Source: "engine", Payload: snapshot}
 	in.Instrument, _ = m["instrument"].(string)
@@ -34,7 +40,7 @@ func (s *Store) RecordDecision(ctx context.Context, key string, snapshot json.Ra
 	if m["late"] == true {
 		return IngestResult{}, errors.New("late engine events cannot enqueue decision runs")
 	}
-	if in.Event == "" || m["envelopeVersion"] != float64(1) || m["contextStatus"] != status {
+	if in.Event == "" || m["envelopeVersion"] != json.Number("1") || m["contextStatus"] != status {
 		return IngestResult{}, errors.New("invalid version 1 engine snapshot")
 	}
 	switch proposal.Action {
@@ -45,6 +51,17 @@ func (s *Store) RecordDecision(ctx context.Context, key string, snapshot json.Ra
 	default:
 		return IngestResult{}, errors.New("expected an open, close or hold decision")
 	}
+	// SQLite reads the first duplicate key, Go the last. Freeze only the values we validated.
+	payload, err := domain.EncodeSnapshot(m)
+	if err != nil {
+		return IngestResult{}, err
+	}
+	if err := checkSnapshotSize(payload); err != nil {
+		return IngestResult{}, err
+	}
+	in.Payload = payload
+	// EncodeSnapshot sorted the keys. A second decode in Digest would round large integers.
+	in.Digest = digestBytes(payload)
 	return inWrite(ctx, s.DB, func(tx *sql.Tx) (IngestResult, error) {
 		res, err := s.ingestTx(ctx, tx, in)
 		if err != nil {

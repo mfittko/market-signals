@@ -49,6 +49,10 @@ func Digest(payload json.RawMessage) string {
 			payload = b
 		}
 	}
+	return digestBytes(payload)
+}
+
+func digestBytes(payload []byte) string {
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
 }
