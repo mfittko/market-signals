@@ -44,11 +44,14 @@ func TestGoldenDecisions(t *testing.T) {
 			if in.Kind != "decision" || in.Reply == nil {
 				t.Fatalf("invalid input: %s", c.Input)
 			}
-			srv, _ := fakeLLM(t, text(*in.Reply))
+			srv, reqs := fakeLLM(t, text(*in.Reply))
 			gw, _ := gateway(fixed(srv.URL), nil)
 			out, err := (&runtime.LLM{GW: gw}).Run(t.Context(), input(&fakeTools{}, 0))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if got := len(*reqs); got != 1 {
+				t.Errorf("got %d provider requests, want 1", got)
 			}
 			if out == nil || out.Proposal == nil || out.StopReason != stop {
 				t.Fatalf("want proposal with stop reason %q, got %+v", stop, out)
