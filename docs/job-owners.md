@@ -31,9 +31,10 @@ changes Node code.
   ```
 
 - One Go api runs per database file. At start the api takes a file lock next to the database, and a second api on
-  the same file refuses to start (`platform/cmd/api/main.go:71-76`, `platform/internal/db/stacklock.go:15-20`). This
+  the same file refuses to start (`platform/cmd/api/main.go:72-77`, `platform/internal/db/stacklock.go:15-20`). This
   lock is the single-instance guarantee for every Go job. No job kind needs its own lease.
-- A new Go alerts or bot job must read its `jobOwner.<kind>` flag and idle unless the flag is `go`.
+- A new Go alerts or bot job must read its `jobOwner.<kind>` flag and idle unless the flag is `go`. The Go flip
+  hook does this: it records flips only when `jobOwner.alerts` is `go` (`platform/internal/alert/flips.go`).
 - The Node and Go stores are separate SQLite files. Two stacks that run the same job write no shared row.
 - Stopping the engine LaunchAgent stops every Node job at once. Alerts and news have no Node off switch and move to Go
   with the engine stop in https://github.com/mfittko/market-signals/issues/366.
@@ -63,16 +64,19 @@ https://github.com/mfittko/market-signals/issues/366.
 Go reader: the Go signal reads. With the flag `go`, `/live`, the Desk row, the instrument page
 (`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream and the agent tool
 `get_recent_signals` read the Go `signals` table and stop asking the engine
-(`platform/internal/alert/signals.go`). No Go alert job writes that table yet, so it holds only imported rows. The Go
-Pushover dispatcher delivers only rows that Go enqueued. `PUSHOVER_ENABLED` decides at enqueue time whether a row gets
-a Pushover delivery (`platform/internal/alert/store.go:37-49`).
+(`platform/internal/alert/signals.go`). Go job: the flip hook of the api's cycle runner
+(`platform/internal/alert/flips.go`). With the flag `go`, it records each fresh supertrend flip of the watched pairs
+from the Go candle store in that table, with the win rate and the re-detection mark, as the Node cycle does with
+notify off: no filter verdict and no push. The filter and the push follow in later slices. The Go Pushover dispatcher
+delivers only rows that Go enqueued, and no Go code enqueues alerts yet. `PUSHOVER_ENABLED` decides at enqueue time
+whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`).
 
-1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. Until a Go alert job writes signals, this freezes the Go
-   signal reads at the imported rows, so keep the flag `node` until then.
+1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. Go then records flips but sends no push, and the Go signal
+   reads show the Go rows. Keep the flag `node` until the Go filter and push ship.
 2. Node switch: none. Do not empty the Node watcher list to stop Node alerts. An empty list falls back to the default
    combo, and the Go candle keeper reads the same `watchers` key. Node alerts stop with the engine stop.
-3. Shadow overlap: none today. Once a Go alert job ships, Node and Go both alert on the same flips until the engine
-   stops.
+3. Shadow overlap: none today. The flip hook idles while the flag is `node`. Once the Go push ships, Node and Go both
+   alert on the same flips until the engine stops.
 4. Verify: `GET` the job owners and check that `owners.alerts` is `go`.
 5. Revert: `PUT` the body `{"alerts": "node"}`.
 
