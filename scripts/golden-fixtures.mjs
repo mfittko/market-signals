@@ -4,7 +4,7 @@
 // so a later port or refactor can be tested differentially. Format and rules:
 // test/golden/README.md. Usage:
 //   node scripts/golden-fixtures.mjs           verify committed fixtures (exit 1 on drift)
-//   node scripts/golden-fixtures.mjs --write   regenerate indicators.json, portfolio.json and strategies.json
+//   node scripts/golden-fixtures.mjs --write   regenerate all Node-owned fixtures
 // monitor.json is recorded and verified in Go (platform/internal/monitor, TestGoldenReplay).
 // Inputs live in this file; expected values are always produced by the engine.
 process.env.MS_NO_NOTIFY ||= '1'; // the recorder must never notify
@@ -22,7 +22,7 @@ import { buildQuote, supertrendSeries } from './lib/chart-maths.mjs';
 import {
   botConfig, openPosition, closePosition, markToMarket, portfolioView,
 } from './portfolio.mjs';
-import { runBot, simulateFills, performHaltReset, resolveBotFor, resolvedStrategy } from './bot.mjs';
+import { parseDecision, runBot, simulateFills, performHaltReset, resolveBotFor, resolvedStrategy } from './bot.mjs';
 import { listStrategies } from './strategies.mjs';
 import { positionAttribution, granularityOf, comboOf, strategyScoreboard } from './evaluation.mjs';
 
@@ -364,6 +364,7 @@ export async function replayCase(area, input, series) {
   }
   if (area === 'portfolio') return replayScenario(input);
   if (area === 'strategies') return replayStrategies(input);
+  if (area === 'decisions') return parseDecision(input.reply);
   throw new Error(`unknown area: ${area}`);
 }
 
@@ -432,6 +433,15 @@ function replayStrategies(input) {
   }
 }
 
+const DECISION_REPLIES = {
+  open: '{"action":"open","side":"long","notional":250,"stop":97.5,"target":105,"reasoning":"Breakout confirmed"}',
+  close: '{"action":"close","positionId":7,"reasoning":"Trend reversed"}',
+  hold: '{"action":"hold","reasoning":"No signal"}',
+  malformed: '{"action":}',
+  'missing-stop': '{"action":"open","side":"long","notional":250}',
+  empty: '',
+};
+
 export async function buildFixtures() {
   const usedSeries = (names) => Object.fromEntries(names.map((n) => [n, SERIES[n]]));
   const indicators = {
@@ -452,7 +462,12 @@ export async function buildFixtures() {
     const input = { kind: 'resolve', instrument: INSTR, granularity: 'M5', settings: { bot }, rows };
     strategies.cases.push({ name, input, expected: await replayCase('strategies', input) });
   }
-  return { 'indicators.json': indicators, 'portfolio.json': portfolio, 'strategies.json': strategies };
+  const decisions = { version: FORMAT_VERSION, area: 'decisions', cases: [] };
+  for (const [name, reply] of Object.entries(DECISION_REPLIES)) {
+    const input = { kind: 'decision', reply };
+    decisions.cases.push({ name, input, expected: await replayCase('decisions', input) });
+  }
+  return { 'indicators.json': indicators, 'portfolio.json': portfolio, 'strategies.json': strategies, 'decisions.json': decisions };
 }
 
 // Indented, but arrays of scalars stay on one line to keep the files small.

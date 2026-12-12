@@ -1,0 +1,68 @@
+{
+ "version": 1,
+ "area": "decisions",
+ "cases": [
+  {
+   "name": "open",
+   "input": {
+    "kind": "decision",
+    "reply": "{\"action\":\"open\",\"side\":\"long\",\"notional\":250,\"stop\":97.5,\"target\":105,\"reasoning\":\"Breakout confirmed\"}"
+   },
+   "expected": {
+    "action": "open",
+    "side": "long",
+    "notional": 250,
+    "stop": 97.5,
+    "target": 105,
+    "reasoning": "Breakout confirmed"
+   }
+  },
+  {
+   "name": "close",
+   "input": {
+    "kind": "decision",
+    "reply": "{\"action\":\"close\",\"positionId\":7,\"reasoning\":\"Trend reversed\"}"
+   },
+   "expected": {
+    "action": "close",
+    "positionId": 7,
+    "reasoning": "Trend reversed"
+   }
+  },
+  {
+   "name": "hold",
+   "input": {
+    "kind": "decision",
+    "reply": "{\"action\":\"hold\",\"reasoning\":\"No signal\"}"
+   },
+   "expected": {
+    "action": "hold",
+    "reasoning": "No signal"
+   }
+  },
+  {
+   "name": "malformed",
+   "input": {
+    "kind": "decision",
+    "reply": "{\"action\":}"
+   },
+   "expected": null
+  },
+  {
+   "name": "missing-stop",
+   "input": {
+    "kind": "decision",
+    "reply": "{\"action\":\"open\",\"side\":\"long\",\"notional\":250}"
+   },
+   "expected": null
+  },
+  {
+   "name": "empty",
+   "input": {
+    "kind": "decision",
+    "reply": ""
+   },
+   "expected": null
+  }
+ ]
+}
