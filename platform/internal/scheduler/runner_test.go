@@ -17,11 +17,11 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-// With no settings the runner cycles M5 only. k is the M5 bucket that starts at 12:00, and tick(b) is 5 s after the
+// With no settings the runner cycles M5 only. k is the M5 bucket that starts at 12:00, and tick(b) is 50 s after the
 // in-phase minute of bucket b (minute 1, 6, 11, ...).
 var k = Bucket(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC), 5)
 
-func tick(b int64) time.Time { return time.Unix(b*5*60, 0).UTC().Add(time.Minute + 5*time.Second) }
+func tick(b int64) time.Time { return nextTick(time.Unix(b*5*60, 0).UTC().Add(time.Minute)) }
 
 func seq(from, to int64) []int64 {
 	var out []int64

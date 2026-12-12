@@ -419,9 +419,12 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   not carried. The current rows are the 40 newest signal rows of the timeframe, so a flip older than those comes
   from the stored rows. The quote is the live mid with
   `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
-  `engineStrategy.name` is the active version of the bot's strategy from the settings and strategy stores, which can
-  lag a console edit until the next api start. `engineStrategy` is absent when no bot strategy resolves. The
-  snapshot makes no engine chart or indicators call. The portfolio (required) and the trader memories (optional)
+  Go resolves the active bot strategy from the settings and strategy stores, which can lag a console edit until
+  the next API start. If it resolves, `engineStrategy` records its `name`, numeric `dbVersion`, `version` (the first
+  eight lowercase hex characters of the prompt's SHA-256 hash) and `resolvedAt` (resolution time in UTC RFC3339).
+  The reference omits the prompt. Any console strategy frozen on the run takes precedence. If no bot strategy
+  resolves, Go omits `engineStrategy`.
+  The snapshot makes no engine chart or indicators call. The portfolio (required) and the trader memories (optional)
   still come from the engine, because Node owns the bot; the sentinel block (optional) comes from the Go store.
   Otherwise the run answers 503 with the stale-store error
   and the hint `check the keeper in health`.
@@ -459,7 +462,17 @@ with `-commit`, start the api, and check that the api log has no `news poll off`
 ## Cycle runner
 
 `internal/scheduler` runs the decision cycle per granularity with the Node keep-fresh cadence and keeps one
-row per granularity in the table that migration 002 adds, as its cursor and health record. No hook is registered and nothing starts it yet.
+row per granularity in the table that migration 002 adds, as its cursor and health record. The api starts it with
+one hook, `flips` (`internal/alert/flips.go`). The runner ticks 50 seconds past the minute, giving the keeper
+45 seconds to store closed M1 bars as it works through pairs in sequence. A slower sweep can still miss a cycle.
+The offset leaves bucket boundaries, cycle deadlines and health thresholds unchanged.
+
+- The `flips` hook idles unless `jobOwner.alerts` is `go`. Then, for each watched pair of the cycle's granularity,
+  it reads the newest 500 stored bars up to the bar that closed in the last bar length before the cycle start, with
+  supertrend period 10 and multiplier 3. A fresh last flip (at most `freshBars` bars back, default 1) is recorded in
+  `signals` once, with the win rate; a flip of the same signal within 3 bars of one of the pair's newest 10 stored
+  flips gets the verdict `duplicate`. A pair without that bar or without 500 bars is skipped until a later cycle. The
+  hook sends no push and runs no filter.
 
 - A cycle start clears only the finish time. The row keeps the outcome of the last finished cycle until the
   next cycle finishes.

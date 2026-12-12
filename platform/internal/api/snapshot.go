@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -98,7 +100,7 @@ func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawM
 // storeChart builds the chart fields from cs, the newest stored bars, at least 120: the newest 30 bars, the
 // Supertrend and the axis gate over the newest 120 (the engine chart window, so the axis gate has no regime or H1
 // vote), the indicator summary over all of cs, the live mid as a provisional quote, the newest flip row, and the
-// name of the active version of the bot's strategy. EngineStrategy stays unset when no bot strategy resolves. A
+// active bot strategy reference. EngineStrategy stays unset when no bot strategy resolves. A
 // failed price read quotes the newest close with provisional false.
 func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.Candle) domain.SnapshotFields {
 	bars := indicatorBars(cs)
@@ -132,7 +134,12 @@ func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.
 		lk := strategy.Store{Q: s.st.DB}
 		if b, err := strategy.ResolveBotFor(ctx, snap.Values, a.Instrument, a.Granularity, lk); err == nil {
 			if act, ok, err := strategy.ResolvedStrategy(ctx, lk, b); err == nil && ok {
-				f.EngineStrategy = map[string]any{"name": act.Name}
+				resolvedAt := time.Now().UTC().Format(time.RFC3339)
+				sum := sha256.Sum256([]byte(act.Prompt))
+				f.EngineStrategy = map[string]any{
+					"name": act.Name, "dbVersion": act.Version, "resolvedAt": resolvedAt,
+					"version": hex.EncodeToString(sum[:4]), // Same prompt fingerprint as strategyVersion in scripts/bot.mjs.
+				}
 			}
 		}
 	}

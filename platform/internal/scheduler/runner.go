@@ -49,7 +49,7 @@ type Runner struct {
 	wg       sync.WaitGroup
 }
 
-// Run ticks 5 s after every whole minute until ctx ends, then waits for the cycles in flight.
+// Run ticks 50 s after every whole minute until ctx ends, then waits for the cycles in flight.
 func (r *Runner) Run(ctx context.Context) {
 	defer r.Wait()
 	for {
@@ -71,9 +71,9 @@ func (r *Runner) Run(ctx context.Context) {
 // Run caller waits for Run to return instead.
 func (r *Runner) Wait() { r.wg.Wait() }
 
-// nextTick is a copy of the candle keeper's: the first time after now that is 5 s past a whole minute.
+// Give the keeper's sequential sweep 45 s from its +5 s tick to store closed M1 bars.
 func nextTick(now time.Time) time.Time {
-	t := now.Truncate(time.Minute).Add(5 * time.Second)
+	t := now.Truncate(time.Minute).Add(50 * time.Second)
 	if !t.After(now) {
 		t = t.Add(time.Minute)
 	}

@@ -43,6 +43,7 @@ type Config struct {
 	// OperatorToken guards the operator routes (job owner flags). Empty disables them.
 	OperatorToken  string
 	EngineURL      string
+	STTBin         string // absolute path to the local transcription wrapper, set only at startup
 	PricingURL     string // the live price provider; "" means marketdata.PricingEndpoint, tests point it at a fake
 	CandlesURL     string // the candle provider for the live forming bar; "" means marketdata.Endpoint, tests point it at a fake
 	AllowedOrigins []string
@@ -75,7 +76,8 @@ type Server struct {
 	hub  *sigHub
 	tri  *newsTriage
 	// prices answers the price route; one source per server, so every viewer shares its cache.
-	prices *marketdata.PriceSource
+	prices       *marketdata.PriceSource
+	sttTransport http.RoundTripper
 	// tails holds the live route's forming bars; one cache per server, shared by every viewer.
 	tails tailCache
 	// streamsDone closes once at shutdown and ends every open event stream; other requests keep their context.
@@ -205,6 +207,7 @@ func (s *Server) routes() {
 	m := s.mux
 	// operator console (loopback only; origin-guarded)
 	m.HandleFunc("GET /api/v1/health", s.health)
+	m.HandleFunc("POST /api/v1/transcribe", s.transcribe)
 	m.HandleFunc("GET /api/v1/agents", s.listAgents)
 	m.HandleFunc("GET /api/v1/desk", s.desk)
 	m.HandleFunc("GET /api/v1/instruments/{slug}", s.instrument)

@@ -15,16 +15,16 @@ const load = (f) => JSON.parse(readFileSync(join(GOLDEN_DIR, f), 'utf8'));
 const GENERATOR = fileURLToPath(new URL('../scripts/golden-fixtures.mjs', import.meta.url));
 
 // Areas the Node engine replays, and areas recorded and replayed in Go (TestGoldenReplay).
-const NODE_AREAS = ['indicators', 'portfolio', 'strategies'];
+const NODE_AREAS = ['indicators', 'portfolio', 'strategies', 'decisions'];
 const GO_AREAS = ['monitor'];
 // A fixture whose area no replay owns would pass the shape test and never be compared.
 const hasReplay = (area) => NODE_AREAS.includes(area) || GO_AREAS.includes(area);
 
-test('golden: fixture files exist for indicators, portfolio, strategies and monitor', () => {
-  for (const f of ['indicators.json', 'monitor.json', 'portfolio.json', 'strategies.json']) assert.ok(files.includes(f), `${f} is missing`);
+test('golden: fixture files exist for indicators, portfolio, strategies, decisions and monitor', () => {
+  for (const f of ['indicators.json', 'monitor.json', 'portfolio.json', 'strategies.json', 'decisions.json']) assert.ok(files.includes(f), `${f} is missing`);
 });
 
-for (const [area, owned] of [['indicators', true], ['portfolio', true], ['strategies', true], ['monitor', true], ['monitr', false], ['ledger', false], ['', false]]) {
+for (const [area, owned] of [['indicators', true], ['portfolio', true], ['strategies', true], ['decisions', true], ['monitor', true], ['monitr', false], ['ledger', false], ['', false]]) {
   test(`golden: area "${area}" ${owned ? 'has' : 'has no'} replay`, () => {
     assert.equal(hasReplay(area), owned);
   });
@@ -81,6 +81,14 @@ test('golden: the recorder is idempotent and its verify mode fails on drift', ()
     assert.equal(readFileSync(join(dir, 'portfolio.json'), 'utf8'), before, '--write is byte-identical');
     writeFileSync(join(dir, 'portfolio.json'), before.replace('"realized": ', '"realized": 1'));
     assert.equal(run().status, 1, 'verify fails when an expected value is edited');
+    assert.equal(run('--write').status, 0);
+    const decisions = join(dir, 'decisions.json');
+    const fixture = JSON.parse(readFileSync(decisions, 'utf8'));
+    fixture.cases.find(c => c.name === 'open').expected.stop++;
+    writeFileSync(decisions, serialize(fixture));
+    const drift = run();
+    assert.equal(drift.status, 1);
+    assert.match(drift.stderr, /drift: decisions\.json/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
