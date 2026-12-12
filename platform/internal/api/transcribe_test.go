@@ -157,7 +157,7 @@ func TestLocalTranscriptStopsChild(t *testing.T) {
 			}
 			defer pipe.Close()
 			script := `#!/bin/sh
-if [ -f "$0.ready" ]; then echo retry; exit; fi
+if [ "$(cat "$1")" = retry ]; then echo retry; exit; fi
 (printf x >&3; : > "$0.ready"; exec sleep 15) 3>"$0.pipe" >/dev/null &
 while [ ! -f "$0.ready" ]; do sleep 0.01; done
 `
@@ -203,7 +203,7 @@ while [ ! -f "$0.ready" ]; do sleep 0.01; done
 			case <-time.After(2 * time.Second):
 				t.Fatal("wrapper did not finish")
 			}
-			if text, err := localTranscript(t.Context(), bin, []byte("clip"), "wav"); err != nil || text != "retry\n" {
+			if text, err := localTranscript(t.Context(), bin, []byte("retry"), "wav"); err != nil || text != "retry\n" {
 				t.Fatal("retry failed", text, err)
 			}
 		})
