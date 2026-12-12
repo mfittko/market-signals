@@ -292,6 +292,61 @@ func newsOnly(t *testing.T) Options {
 	return o
 }
 
+func TestDryRunChecksProviderState(t *testing.T) {
+	d := testutil.DB(t)
+	o := newsOnly(t)
+	o.DryRun = true
+	check := func(wantOK bool, retained int) string {
+		t.Helper()
+		r := run(t, d, o)
+		if r.OK() != wantOK || r.Committed {
+			t.Fatalf("dry run: %+v", r)
+		}
+		for _, c := range r.Invariants {
+			if c.Name == "content:news_provider_state" {
+				if c.OK != wantOK || !strings.Contains(c.Detail, fmt.Sprintf("retained %d", retained)) {
+					t.Fatalf("provider check: %+v", c)
+				}
+				return c.Detail
+			}
+		}
+		t.Fatal("missing provider check")
+		return ""
+	}
+	fresh := check(true, 0)
+	source, dest, found := strings.Cut(fresh, ", destination ")
+	if !found || !strings.HasPrefix(source, "source sha256=") || strings.TrimPrefix(source, "source ") != strings.TrimSuffix(dest, ", retained 0") {
+		t.Fatalf("source and destination summaries differ: %s", fresh)
+	}
+	for _, instant := range []string{"2026-07-22T07:40:00.000000Z", "2099-01-01T00:00:00.000000Z"} {
+		if strings.Count(fresh, instant) != 2 {
+			t.Fatalf("expected both time ranges: %s", fresh)
+		}
+	}
+	o.NewsOnly = false
+	if got := check(true, 0); got != fresh || imported(t, d) != 0 {
+		t.Fatalf("full dry run: %s", got)
+	}
+	o.NewsOnly = true
+	if _, err := d.Exec(`INSERT INTO news_provider_state (provider,instrument,requests_used,disabled_until)
+		VALUES ('gnews','WTICO/USD',10,NULL),('newsapi-ai','*',0,'2099-02-01T00:00:00.000000Z'),('local','*',1,NULL),
+		('newsapi-ai','WTICO/USD',1,'2099-01-30T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	before := newsRows(t, d)
+	if got := check(true, 4); !strings.Contains(got, "2099-02-01") || !slices.Equal(before, newsRows(t, d)) {
+		t.Fatalf("retained state: %s", got)
+	}
+	if _, err := d.Exec(`CREATE TRIGGER drift AFTER UPDATE OF requests_used ON news_provider_state BEGIN
+		UPDATE news_provider_state SET disabled_reason='private detail' WHERE provider=NEW.provider AND instrument=NEW.instrument;
+	END`); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(false, 4); strings.Contains(got, "private detail") {
+		t.Fatalf("leaked provider state: %s", got)
+	}
+}
+
 func TestNewsImportIsIdempotentAndCarriesBudgetsAndWindows(t *testing.T) {
 	d := testutil.DB(t)
 	opts := newsOnly(t)
