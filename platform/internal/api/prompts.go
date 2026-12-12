@@ -63,11 +63,16 @@ func (s *Server) writePrompt(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusRequestEntityTooLarge, "body too large")
 		return
 	}
-	var body map[string]any
-	if err != nil || json.Unmarshal(raw, &body) != nil {
+	var value any
+	if err != nil || json.Unmarshal(raw, &value) != nil {
 		refuse(http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	if value == nil {
+		refuse(http.StatusBadRequest, "Cannot read properties of null (reading 'action')")
+		return
+	}
+	body, _ := value.(map[string]any)
 	ctx, d := r.Context(), s.st.DB
 	action, _ := body["action"].(string)
 	id := memoryNumber(body["id"])

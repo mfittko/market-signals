@@ -40,14 +40,23 @@ func Mirror(ctx context.Context, d *sql.DB, path string) (MirrorReport, error) {
 	defer rows.Close()
 	var drafts []Draft
 	active := map[string]bool{}
+	seen := map[Clash]bool{}
 	for rows.Next() {
 		var v Draft
 		if err := rows.Scan(&v.ID, &v.Gate, &v.Version, &v.Prompt, &v.CreatedBy, &v.CreatedAt, &v.Active); err != nil {
 			return MirrorReport{}, err
 		}
-		if err := validate(v.Gate, trim(v.Prompt), v.CreatedBy); err != nil {
+		if trim(v.Prompt) != v.Prompt {
+			return MirrorReport{}, fmt.Errorf("untrimmed engine prompt %d", v.ID)
+		}
+		if err := validate(v.Gate, v.Prompt, v.CreatedBy); err != nil {
 			return MirrorReport{}, err
 		}
+		key := Clash{v.Gate, v.Version}
+		if seen[key] {
+			return MirrorReport{}, fmt.Errorf("duplicate engine prompt %s v%d", v.Gate, v.Version)
+		}
+		seen[key] = true
 		if v.ID <= 0 || v.Version <= 0 || (v.Active != 0 && v.Active != 1) || active[v.Gate] {
 			return MirrorReport{}, fmt.Errorf("invalid engine prompt %d or multiple active prompts for %s", v.ID, v.Gate)
 		}

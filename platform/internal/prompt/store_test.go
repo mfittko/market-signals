@@ -125,6 +125,26 @@ func TestMirror(t *testing.T) {
 	exec(src, `CREATE TABLE gate_prompts(id INTEGER PRIMARY KEY,gate TEXT,version INTEGER,prompt TEXT,created_by TEXT,created_at TEXT,active INTEGER);
 		INSERT INTO gate_prompts VALUES(9,'filter',1,'one','manual','2026-01-01T00:00:00Z',1),
 		(10,'filter',2,'two','chat','2026-01-02T00:00:00Z',0)`)
+	for _, invalid := range []struct {
+		version int
+		text    string
+	}{
+		{3, " padded "},
+		{3, strings.Repeat(" ", 4000) + "x"},
+		{2, "duplicate"},
+	} {
+		empty := testutil.DB(t)
+		if _, err := src.Exec("INSERT INTO gate_prompts VALUES(11,'filter',?,?,'manual','2026-01-03T00:00:00Z',0)", invalid.version, invalid.text); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Mirror(ctx, empty, path); err == nil {
+			t.Errorf("accepted version %d with length %d", invalid.version, len(invalid.text))
+		}
+		if got, err := List(ctx, empty); err != nil || len(got["filter"].Drafts) != 0 {
+			t.Error("invalid history left rows", err)
+		}
+		exec(src, "DELETE FROM gate_prompts WHERE id=11")
+	}
 	mirror := func(inserted, updated, skipped, clashes int) {
 		t.Helper()
 		r, err := Mirror(ctx, d, path)

@@ -88,6 +88,10 @@ func TestGatePrompts(t *testing.T) {
 		t.Fatal(filter)
 	}
 	post(`{"action":"deactivate","id":1}`, 200, `{"ok":true,"id":1,"active":false}`)
+	for _, body := range []string{`[]`, `"abc"`, `1`, `true`} {
+		post(body, 400, `{"ok":false,"error":"id required"}`)
+	}
+	post("null", 400, `{"ok":false,"error":"Cannot read properties of null (reading 'action')"}`)
 	for body, msg := range map[string]string{
 		`{}{}`:                            "invalid JSON",
 		`{"action":"save","gate":"chat"}`: "gate must be one of: filter, recheck",
