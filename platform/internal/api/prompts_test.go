@@ -98,15 +98,21 @@ func TestGatePrompts(t *testing.T) {
 	const save = `{"action":"save","gate":"filter","prompt":"x"}`
 	post("\ufeff\ufeff"+save, 400, `{"ok":false,"error":"invalid JSON"}`)
 	post("\ufeff"+save, 200, `{"ok":true,"draft":{"id":2,"gate":"filter","version":2}}`)
+	post(`{"action":"save","gate":"filter","prompt":"x","id":1e400}`, 200, `{"ok":true,"draft":{"id":3,"gate":"filter","version":3}}`)
+	if get()["filter"].(map[string]any)["promptVersion"] != "builtin" {
+		t.Fatal("save activated a draft")
+	}
 	for _, body := range []string{`[]`, `"abc"`, `1`, `true`} {
 		post(body, 400, `{"ok":false,"error":"id required"}`)
 	}
 	post("null", 400, `{"ok":false,"error":"Cannot read properties of null (reading 'action')"}`)
 	for body, msg := range map[string]string{
 		`{}{}`:                            "invalid JSON",
+		`{} {}`:                           "invalid JSON",
 		`{"action":"save","gate":"chat"}`: "gate must be one of: filter, recheck",
 		`{"action":"save","gate":"recheck","prompt":1}`: "prompt must be 1-4000 chars",
 		`{"action":"activate","id":1.2}`:                "id required",
+		`{"action":"activate","id":1e400}`:              "id required",
 		`{"action":"deactivate","id":88}`:               "unknown gate prompt",
 		`{"action":"bad","id":1}`:                       "unknown action",
 	} {

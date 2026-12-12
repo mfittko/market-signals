@@ -63,8 +63,10 @@ func (s *Server) writePrompt(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusRequestEntityTooLarge, "body too large")
 		return
 	}
+	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\ufeff"))))
+	dec.UseNumber()
 	var value any
-	if err != nil || json.Unmarshal(bytes.TrimPrefix(raw, []byte("\ufeff")), &value) != nil {
+	if err != nil || dec.Decode(&value) != nil || dec.Decode(new(any)) != io.EOF {
 		refuse(http.StatusBadRequest, "invalid JSON")
 		return
 	}
