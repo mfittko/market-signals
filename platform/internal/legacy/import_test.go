@@ -115,6 +115,23 @@ func run(t *testing.T, d *sql.DB, o Options) *Report {
 	return r
 }
 
+func TestPromptReimportKeepsHistory(t *testing.T) {
+	d := testutil.DB(t)
+	opts := fixture(t, 101)
+	alterSource(t, opts, `INSERT INTO gate_prompts VALUES(8,'filter',1,'a','manual','2026-07-01T00:00:00.000Z',1)`)
+	if r := run(t, d, opts); !r.Committed {
+		t.Fatal(r)
+	}
+	alterSource(t, opts, `UPDATE gate_prompts SET active=0;
+		INSERT INTO gate_prompts VALUES(9,'filter',2,'b','chat','2026-07-01T00:00:00.000Z',1)`)
+	if r := run(t, d, opts); !r.Committed || r.Tables["prompt_versions"].Inserted != 1 {
+		t.Fatal(r)
+	}
+	if count(t, d, "SELECT count(*) FROM prompt_versions WHERE (engine_id=8 AND active=1) OR (engine_id=9 AND active=0)") != 2 {
+		t.Fatal("bulk reimport lost history or replaced activation")
+	}
+}
+
 func TestImportIsIdempotentAndChecksTheBooks(t *testing.T) {
 	testImportIsIdempotentAndChecksTheBooks(t, testutil.DB(t))
 }

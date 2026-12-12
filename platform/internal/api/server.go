@@ -222,6 +222,8 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/v1/agents/{id}", s.patchAgent)
 	m.HandleFunc("GET /api/v1/memories", s.listMemories)
 	m.HandleFunc("POST /api/v1/memories", s.writeMemory)
+	m.HandleFunc("GET /api/v1/gate-prompts", s.gatePrompts)
+	m.HandleFunc("POST /api/v1/gate-prompts", s.writePrompt)
 	m.HandleFunc("GET /api/v1/strategies", s.listStrategies)
 	m.HandleFunc("POST /api/v1/strategies/grill", s.grill)
 	m.HandleFunc("POST /api/v1/strategies/autogrill", s.autoGrill)
