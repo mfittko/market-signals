@@ -38,23 +38,6 @@ func envelope(m map[string]any, status string) {
 	m["envelopeVersion"], m["contextStatus"] = 1, status
 }
 
-// contextStatus is the status of an engine event or a monitor wake. Indicators without a label were captured with the
-// snapshot. "engine-current" is a read at receive time: after an engine event, but at a wake's own event time.
-func contextStatus(m map[string]any, engineEvent bool) string {
-	if m["indicators"] == nil {
-		return "missing"
-	}
-	switch m["indicatorsSource"] {
-	case nil, "store":
-		return "complete"
-	case "engine-current":
-		if !engineEvent {
-			return "complete"
-		}
-	}
-	return "missing"
-}
-
 // operatorSnapshot freezes the current view for one agent. Only COMPLETE candles enter the snapshot; the forming
 // candle is excluded and the quote is labelled so it can never pass as a completed-bar price. The chart fields and
 // the indicators come from a fresh store with at least 120 bars (the engine chart window); otherwise it returns
@@ -254,7 +237,7 @@ func (s *Server) withIndicators(ctx context.Context, instrument, granularity str
 		return payload
 	}
 	if _, has := m["indicators"]; has {
-		envelope(m, contextStatus(m, engineEvent))
+		envelope(m, domain.ContextStatus(m, engineEvent))
 		return encodeEnriched(m, payload)
 	}
 	if sum, at := s.storeSummary(ctx, instrument, granularity, m, engineEvent); sum != nil {
@@ -270,7 +253,7 @@ func (s *Server) withIndicators(ctx context.Context, instrument, granularity str
 			m["indicators"], m["indicatorsSource"], m["indicatorsObservedAt"] = ind.Indicators, "engine-current", time.Now().UTC().Format(time.RFC3339)
 		}
 	}
-	envelope(m, contextStatus(m, engineEvent))
+	envelope(m, domain.ContextStatus(m, engineEvent))
 	return encodeEnriched(m, payload)
 }
 

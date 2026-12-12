@@ -538,6 +538,29 @@ func openPositions(ctx context.Context, tx *sql.Tx) ([]position, error) {
 	return out, rows.Err()
 }
 
+// JournalDecision joins the queue's write transaction without booking a trade.
+// Only a new snapshot may create a journal entry. Replays verify the original.
+func JournalDecision(ctx context.Context, tx *sql.Tx, key string, snapshotID int64, proposal domain.Decision, newSnapshot bool) error {
+	detail := map[string]any{"snapshotId": snapshotID, "proposal": proposal}
+	if newSnapshot {
+		return journal(ctx, tx, time.Now(), "decision", nil, proposal.Reasoning, key, detail)
+	}
+	want, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
+	var matches int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM ledger_journal
+		WHERE action='decision' AND idempotency_key=$1 AND context=$2 AND COALESCE(reason,'')=$3`,
+		key, string(want), proposal.Reasoning).Scan(&matches); err != nil {
+		return err
+	}
+	if matches != 1 {
+		return invalid("snapshot has no matching decision journal entry")
+	}
+	return nil
+}
+
 // journal binds detail as JSON text, or NULL when it is nil.
 func journal(ctx context.Context, tx *sql.Tx, at time.Time, action string, positionID *int64, reason, key string, detail map[string]any) error {
 	var ctxJSON *string

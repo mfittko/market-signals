@@ -49,6 +49,10 @@ func Digest(payload json.RawMessage) string {
 			payload = b
 		}
 	}
+	return digestBytes(payload)
+}
+
+func digestBytes(payload []byte) string {
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
 }
@@ -67,17 +71,30 @@ func (s *Store) emit(ctx context.Context, tx *sql.Tx, runID int64, attemptID *in
 // The same idempotency key returns the original snapshot and runs and enqueues nothing new,
 // even for an agent that starts matching after the first delivery.
 func (s *Store) Ingest(ctx context.Context, in IngestInput) (IngestResult, error) {
-	var res IngestResult
-	if in.IdemKey == "" || in.Instrument == "" || in.Granularity == "" || len(in.Payload) == 0 {
-		return res, errors.New("idemKey, instrument, granularity and payload are required")
+	if err := in.prepare(); err != nil {
+		return IngestResult{}, err
 	}
-	if len(in.Payload) > MaxSnapshotBytes {
-		return res, fmt.Errorf("%w: %d bytes, the limit is %d", ErrSnapshotTooLarge, len(in.Payload), MaxSnapshotBytes)
+	if err := checkSnapshotSize(in.Payload); err != nil {
+		return IngestResult{}, err
+	}
+	return inWrite(ctx, s.DB, func(tx *sql.Tx) (IngestResult, error) { return s.ingestTx(ctx, tx, in) })
+}
+
+func (in *IngestInput) prepare() error {
+	if in.IdemKey == "" || in.Instrument == "" || in.Granularity == "" || len(in.Payload) == 0 {
+		return errors.New("idemKey, instrument, granularity and payload are required")
 	}
 	if in.Trigger == "" {
 		in.Trigger = in.Event
 	}
-	return inWrite(ctx, s.DB, func(tx *sql.Tx) (IngestResult, error) { return s.ingestTx(ctx, tx, in) })
+	return nil
+}
+
+func checkSnapshotSize(payload json.RawMessage) error {
+	if len(payload) > MaxSnapshotBytes {
+		return fmt.Errorf("%w: %d bytes, the limit is %d", ErrSnapshotTooLarge, len(payload), MaxSnapshotBytes)
+	}
+	return nil
 }
 
 func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput) (IngestResult, error) {
