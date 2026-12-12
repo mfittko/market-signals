@@ -141,6 +141,63 @@ func TestFlipHookRecordsAFreshFlipOnce(t *testing.T) {
 	wantRows(t, flipRows(t, d, "OLD/USD"), "01-06T17:25 supertrend-flip buy 880.75 100 null null 0")
 }
 
+func TestFlipHookStopsAtCycleCutoff(t *testing.T) {
+	d := testutil.DB(t)
+	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5"})
+	storeSeries(t, d, "A/USD", 0, 500, 500)
+	runFlips(t, d, 499)
+	wantRows(t, flipRows(t, d, "A/USD"))
+	runFlips(t, d, 500)
+	wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:40 supertrend-flip buy 880 100 null null 0")
+}
+
+func TestFlipHookRechecksOwnerBetweenPairs(t *testing.T) {
+	for name, change := range map[string]string{
+		"node":  `UPDATE settings SET value = '"node"' WHERE key = 'jobOwner.alerts'`,
+		"unset": `DELETE FROM settings WHERE key = 'jobOwner.alerts'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := testutil.DB(t)
+			setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5,B/USD|M5"})
+			storeSeries(t, d, "A/USD", 0, 499, 499)
+			storeSeries(t, d, "B/USD", 0, 499, 499)
+			if _, err := d.Exec(`CREATE TRIGGER switch_owner AFTER INSERT ON signals BEGIN ` + change + `; END`); err != nil {
+				t.Fatal(err)
+			}
+			runFlips(t, d, 499)
+			wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:35 supertrend-flip buy 880.25 100 null null 0")
+			wantRows(t, flipRows(t, d, "B/USD"))
+		})
+	}
+}
+
+func TestFlipHookLogsOnlyCommittedInserts(t *testing.T) {
+	d := testutil.DB(t)
+	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5"})
+	storeSeries(t, d, "A/USD", 0, 499, 499)
+	if _, err := d.Exec(`INSERT INTO signals (instrument, granularity, time, kind, signal, price)
+		VALUES ('A/USD', 'M5', $1, 'supertrend-flip', 'buy', 1)`, db.TS(m5(498))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TRIGGER fail_mark BEFORE UPDATE ON signals BEGIN SELECT RAISE(ABORT, 'mark failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	h := FlipHook(d, slog.New(slog.NewTextHandler(&logs, nil)))
+	c := scheduler.Cycle{Granularity: "M5", Start: m5(500)}
+	if err := h.Run(t.Context(), c); err == nil || !strings.Contains(err.Error(), "mark failed") || strings.Contains(logs.String(), "flip recorded") {
+		t.Fatalf("rollback: err %v, logs %q", err, logs.String())
+	}
+	if _, err := d.Exec("DROP TRIGGER fail_mark"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := h.Run(t.Context(), c); err != nil || strings.Count(logs.String(), "flip recorded") != 1 {
+			t.Fatalf("commit and replay: err %v, logs %q", err, logs.String())
+		}
+	}
+}
+
 func TestFlipHookReturnsSettingsReadErrors(t *testing.T) {
 	d := testutil.DB(t)
 	if err := d.Close(); err != nil {

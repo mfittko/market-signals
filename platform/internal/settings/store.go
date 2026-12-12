@@ -44,11 +44,7 @@ type querier interface {
 
 // Load reads every stored key and the current revision in one statement, which is one snapshot on SQLite,
 // so a write that commits during the read cannot pair the old revision with the new values.
-func Load(ctx context.Context, d *sql.DB) (Snapshot, error) {
-	return load(ctx, d)
-}
-
-func load(ctx context.Context, q querier) (Snapshot, error) {
+func Load(ctx context.Context, q querier) (Snapshot, error) {
 	snap := Snapshot{Values: map[string]any{}}
 	// The row with a NULL key carries the revision; every other row is one stored key.
 	rows, err := q.QueryContext(ctx, `SELECT NULL, NULL, COALESCE(max(revision), 0) FROM settings_revisions
@@ -105,7 +101,7 @@ func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base 
 	var out Snapshot
 	var changed []string
 	err := db.Write(ctx, d, func(tx *sql.Tx) error {
-		cur, err := load(ctx, tx)
+		cur, err := Load(ctx, tx)
 		if err != nil {
 			return err
 		}

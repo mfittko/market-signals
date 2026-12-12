@@ -82,7 +82,13 @@ func recordFlip(ctx context.Context, d *sql.DB, log *slog.Logger, inst, gran str
 		return nil
 	}
 	at := cs[f.Index].Time
-	return db.Write(ctx, d, func(tx *sql.Tx) error {
+	inserted := false
+	err = db.Write(ctx, d, func(tx *sql.Tx) error {
+		// Ownership can change between pairs. Check again under the write lock.
+		snap, err := settings.Load(ctx, tx)
+		if err != nil || snap.Values[settings.JobOwnerKey("alerts")] != "go" {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO signals (instrument, granularity, time, kind, signal, price, win_rate)
 			VALUES ($1, $2, $3, 'supertrend-flip', $4, $5, $6) ON CONFLICT DO NOTHING`,
 			inst, gran, db.TS(at), f.Signal, f.Price, indicator.WinRate(flips))
@@ -92,7 +98,7 @@ func recordFlip(ctx context.Context, d *sql.DB, log *slog.Logger, inst, gran str
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
 			return err // an existing row: already processed
 		}
-		log.Info("flip recorded", "instrument", inst, "granularity", gran, "time", at, "signal", f.Signal)
+		inserted = true
 		// the engine's newest 10 flips before its insert, so this row is left out
 		rows, err := tx.QueryContext(ctx, `SELECT time, signal FROM signals WHERE instrument = $1 AND granularity = $2
 			AND kind = 'supertrend-flip' AND time != $3 ORDER BY time DESC LIMIT 10`, inst, gran, db.TS(at))
@@ -120,6 +126,10 @@ func recordFlip(ctx context.Context, d *sql.DB, log *slog.Logger, inst, gran str
 			"re-detection of "+near.UTC().Format(marketdata.EngineTime), inst, gran, db.TS(at))
 		return err
 	})
+	if err == nil && inserted {
+		log.Info("flip recorded", "instrument", inst, "granularity", gran, "time", at, "signal", f.Signal)
+	}
+	return err
 }
 
 // toIndicator converts stored bars for the indicator package.
