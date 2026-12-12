@@ -1,6 +1,16 @@
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { stripHtml, normalizePost, ingest } from '../scripts/fetch-trump-posts.mjs';
+
+test('ingest matches the shared Go chat archive recording', () => {
+  const file = new URL('../platform/internal/chat/testdata/archive.json', import.meta.url);
+  const { now, posts, expected } = JSON.parse(readFileSync(file, 'utf8'));
+  const untilMs = Date.parse(now);
+  const window = { sinceMs: untilMs - 24 * 3600000, untilMs };
+  assert.deepEqual(ingest({ posts }, window), expected);
+  assert.deepEqual(ingest(posts, window), expected);
+});
 
 test('stripHtml removes tags and decodes common entities', () => {
   assert.equal(stripHtml('<p>Tariffs on <b>China</b> &amp; Mexico!</p>'), 'Tariffs on China & Mexico!');
