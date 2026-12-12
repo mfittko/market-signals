@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -290,6 +291,175 @@ func newsOnly(t *testing.T) Options {
 	o := fixture(t, 101)
 	o.NewsOnly = true
 	return o
+}
+
+func TestDryRunChecksProviderState(t *testing.T) {
+	d := testutil.DB(t)
+	o := newsOnly(t)
+	o.DryRun = true
+	check := func(wantOK bool, retained, extra int) string {
+		t.Helper()
+		r := run(t, d, o)
+		if tr := r.Tables["news_provider_state"]; tr.Source == 0 || tr.Source+extra != tr.Destination {
+			t.Fatalf("expected %d extra provider rows: %+v", extra, tr)
+		}
+		if r.OK() != wantOK || r.Committed {
+			t.Fatalf("dry run: %+v", r)
+		}
+		for _, c := range r.Invariants {
+			if c.Name == "content:news_provider_state" {
+				if c.OK != wantOK || !strings.Contains(c.Detail, fmt.Sprintf("expected retained %d", retained)) {
+					t.Fatalf("provider check: %+v", c)
+				}
+				return c.Detail
+			}
+		}
+		t.Fatal("missing provider check")
+		return ""
+	}
+	alterSource(t, o, `UPDATE news_provider_state SET requests_used=7 WHERE provider='gnews'`)
+	fresh := check(true, 0, 0)
+	source, dest, found := strings.Cut(fresh, ", destination ")
+	if !found || !strings.HasPrefix(source, "source sha256=") || strings.TrimPrefix(source, "source ") != strings.TrimSuffix(dest, ", expected retained 0") {
+		t.Fatalf("source and destination summaries differ: %s", fresh)
+	}
+	for _, instant := range []string{"2026-07-22T07:40:00.000000Z", "2099-01-01T00:00:00.000000Z"} {
+		if strings.Count(fresh, instant) != 2 {
+			t.Fatalf("expected both time ranges: %s", fresh)
+		}
+	}
+	o.NewsOnly = false
+	if got := check(true, 0, 0); got != fresh || imported(t, d) != 0 {
+		t.Fatalf("full dry run: %s", got)
+	}
+	o.NewsOnly = true
+	if _, err := d.Exec(`INSERT INTO news_provider_state (provider,instrument,requests_used,disabled_until)
+		VALUES ('gnews','WTICO/USD',10,NULL),('newsapi-ai','*',0,'2099-02-01T00:00:00.000000Z'),('local','*',1,NULL),
+		('newsapi-ai','WTICO/USD',1,'2099-01-30T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	before := newsRows(t, d)
+	if got := check(true, 4, 1); !strings.Contains(got, "2099-02-01") || !slices.Equal(before, newsRows(t, d)) {
+		t.Fatalf("retained state: %s", got)
+	}
+	if _, err := d.Exec(`CREATE TRIGGER drift AFTER UPDATE OF requests_used ON news_provider_state BEGIN
+		UPDATE news_provider_state SET disabled_reason='private detail' WHERE provider=NEW.provider AND instrument=NEW.instrument;
+	END`); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(false, 4, 1); strings.Contains(got, "private detail") {
+		t.Fatalf("leaked provider state: %s", got)
+	}
+	if _, err := d.Exec(`DELETE FROM news_provider_state WHERE provider='local'`); err != nil {
+		t.Fatal(err)
+	}
+	before = newsRows(t, d)
+	if got := check(false, 3, 0); strings.Contains(got, "private detail") || !slices.Equal(before, newsRows(t, d)) {
+		t.Fatal("equal-count drift must fail without leaking or persisting changes")
+	}
+}
+
+func TestDryRunReportsInvalidProviderData(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "import")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/import").CombinedOutput(); err != nil {
+		t.Fatalf("build import: %v %s", err, out)
+	}
+	for _, tc := range []struct{ name, source, dest string }{
+		{"source count", `UPDATE news_provider_state SET requests_used='private-value'`, ""},
+		{"source time", `UPDATE news_provider_state SET disabled_until='private-value'`, ""},
+		{"existing count", "", `INSERT INTO news_provider_state (provider,instrument,requests_used) VALUES ('local','*','private-value')`},
+		{"staged count", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state BEGIN
+			UPDATE news_provider_state SET requests_used='private-value'; END`},
+		{"staged renamed", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
+			UPDATE news_provider_state SET provider='private-value' WHERE rowid=NEW.rowid; END`},
+		{"staged numeric blob", `UPDATE news_provider_state SET requests_used=7 WHERE provider='gnews'`,
+			`CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
+			UPDATE news_provider_state SET requests_used=CAST(NEW.requests_used AS BLOB) WHERE rowid=NEW.rowid; END`},
+		{"source literal blob", `UPDATE news_provider_state SET requests_used=X'37'`, ""},
+		{"staged reason", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.disabled_reason IS NOT NULL BEGIN
+			UPDATE news_provider_state SET disabled_reason=CAST(NEW.disabled_reason AS BLOB) WHERE rowid=NEW.rowid; END`},
+		{"staged provider", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
+			UPDATE news_provider_state SET provider=CAST(NEW.provider AS BLOB) WHERE rowid=NEW.rowid; END`},
+		{"staged instrument", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
+			UPDATE news_provider_state SET instrument=CAST(NEW.instrument AS BLOB) WHERE rowid=NEW.rowid; END`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := newsOnly(t)
+			if tc.source != "" {
+				alterSource(t, o, tc.source)
+			}
+			d := testutil.DB(t)
+			if tc.dest != "" {
+				if _, err := d.Exec(tc.dest); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var seq int
+			var name, path string
+			if err := d.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+				t.Fatal(err)
+			}
+			before := newsRows(t, d)
+			for _, asJSON := range []bool{false, true} {
+				cmd := exec.Command(bin, "--news", "--sqlite", o.SQLitePath, "--db", path, fmt.Sprintf("--json=%t", asJSON))
+				out, err := cmd.Output()
+				exit, ok := err.(*exec.ExitError)
+				if !ok || exit.ExitCode() != 3 || strings.Contains(string(exit.Stderr), "private-value") || strings.Contains(string(out), "private-value") {
+					t.Fatalf("expected sanitized exit 3 (json=%t), got %v", asJSON, err)
+				}
+				if !slices.Equal(before, newsRows(t, d)) {
+					t.Fatal("provider failure must roll back")
+				}
+				if asJSON {
+					var r Report
+					if json.Unmarshal(out, &r) != nil || r.Committed || !slices.ContainsFunc(r.Invariants, func(c Check) bool {
+						return c.Name == "content:news_provider_state" && !c.OK
+					}) {
+						t.Fatal("missing failed provider check in JSON")
+					}
+					if strings.HasPrefix(tc.name, "staged") {
+						tr := r.Tables["news_provider_state"]
+						if tr.Source == 0 || tr.Source != tr.Destination || (tc.name != "staged renamed" && !strings.Contains(string(out), "invalid provider row")) {
+							t.Fatalf("expected sanitized failure at equal counts: %+v", r)
+						}
+					}
+				} else if !strings.Contains(string(out), "FAIL content:news_provider_state") {
+					t.Fatal("missing failed provider check in text")
+				}
+			}
+		})
+	}
+}
+
+func TestDryRunReportsInvalidStagedProviderTime(t *testing.T) {
+	d := testutil.DB(t)
+	o := newsOnly(t)
+	o.DryRun = true
+	if _, err := d.Exec(`CREATE TRIGGER drift AFTER INSERT ON news_provider_state BEGIN
+		UPDATE news_provider_state SET disabled_until='2099-99-01T00:00:00.000000Z';
+	END`); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		before := newsRows(t, d)
+		r := run(t, d, o)
+		if r.OK() || r.Committed || !slices.Equal(before, newsRows(t, d)) {
+			t.Fatalf("invalid timestamp must fail and roll back: %+v", r)
+		}
+		for _, c := range r.Invariants {
+			if c.Name == "content:news_provider_state" && !c.OK && c.Detail == "invalid provider timestamp" {
+				return
+			}
+		}
+		t.Fatalf("missing sanitized failure: %+v", r.Invariants)
+	}
+	check()
+	// Fire the trigger ahead of the import to exercise an already-invalid destination.
+	if _, err := d.Exec(`INSERT INTO news_provider_state (provider,instrument) VALUES ('local','*')`); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }
 
 func TestNewsImportIsIdempotentAndCarriesBudgetsAndWindows(t *testing.T) {

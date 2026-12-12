@@ -5,8 +5,8 @@
 //	go run ./cmd/import --sqlite ../data/candles.db --settings ../data/settings.json --commit  # write
 //	go run ./cmd/import --sqlite ../data/candles.db --news --commit                            # write the news tables only
 //
-// --news copies only news, news_provider_observations and news_provider_state and checks only the row counts, so
-// the portfolio, the agents and every other table stay as they are. The provider budgets and disable windows move
+// --news copies only news, news_provider_observations and news_provider_state and checks their row counts.
+// Dry runs also reconcile provider state before rollback. The provider budgets and disable windows move
 // with it; a re-run never lowers a stored budget count, and only a later Node disable window replaces a stored one.
 package main
 
@@ -31,7 +31,7 @@ func main() {
 	symbols := flag.String("symbols", "../config/candle-symbols.json", "validated candle symbols")
 	dbPath := flag.String("db", os.Getenv("MS_DB_PATH"), "SQLite database file (default $MS_DB_PATH)")
 	commit := flag.Bool("commit", false, "write the import. Without it the run rolls back.")
-	newsOnly := flag.Bool("news", false, "import only the news tables and check only their row counts")
+	newsOnly := flag.Bool("news", false, "import only news tables, checking counts and, on dry runs, provider state")
 	asJSON := flag.Bool("json", false, "print the full report as JSON")
 	flag.Parse()
 

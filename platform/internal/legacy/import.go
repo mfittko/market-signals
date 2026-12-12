@@ -8,6 +8,7 @@ package legacy
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -33,7 +34,7 @@ type Options struct {
 	SettingsPath string // legacy settings.json; only the bot map is read
 	SymbolsPath  string // config/candle-symbols.json
 	DryRun       bool
-	NewsOnly     bool // run only the news steps and the row-count invariant
+	NewsOnly     bool // run only the news steps and their checks
 	Log          *slog.Logger
 }
 
@@ -776,11 +777,118 @@ func (im *importer) newsObservations() error {
 	return im.finish("news_provider_observations", "news_provider_observations", `SELECT count(*) FROM news_provider_observations`, n)
 }
 
+type providerRow struct {
+	Provider, Instrument            string
+	Attempt, Success, Reason, Until sql.NullString
+	Used                            int64
+}
+
+type providerRows map[[2]string]providerRow
+
+var errProviderTime = errors.New("invalid provider timestamp")
+var errProviderData = errors.New("invalid provider row")
+
+const providerQuery = `SELECT provider, instrument, CAST(last_attempt_at AS TEXT), CAST(last_success_at AS TEXT),
+	disabled_reason, CAST(disabled_until AS TEXT), requests_used,
+	typeof(provider)='text' AND typeof(instrument)='text' AND typeof(requests_used)='integer'
+	AND typeof(last_attempt_at) IN ('null','text') AND typeof(last_success_at) IN ('null','text')
+	AND typeof(disabled_reason) IN ('null','text') AND typeof(disabled_until) IN ('null','text')
+	FROM news_provider_state ORDER BY provider, instrument`
+
+func readProviders(rows *sql.Rows, err error) (providerRows, string, error) {
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	state := providerRows{}
+	hash := sha256.New()
+	enc := json.NewEncoder(hash)
+	var first, last string
+	for rows.Next() {
+		var r providerRow
+		var validTypes bool
+		if err := rows.Scan(&r.Provider, &r.Instrument, &r.Attempt, &r.Success, &r.Reason, &r.Until, &r.Used, &validTypes); err != nil || !validTypes {
+			// A conversion error can contain the raw requests_used value.
+			return nil, "", errProviderData
+		}
+		for _, ts := range []*sql.NullString{&r.Attempt, &r.Success, &r.Until} {
+			if !ts.Valid {
+				continue
+			}
+			t, err := ParseTime(ts.String)
+			if err != nil {
+				return nil, "", errProviderTime
+			}
+			ts.String = db.TS(t)
+			if first == "" || ts.String < first {
+				first = ts.String
+			}
+			last = max(last, ts.String)
+		}
+		state[[2]string{r.Provider, r.Instrument}] = r
+		if err := enc.Encode(r); err != nil {
+			return nil, "", err
+		}
+	}
+	return state, fmt.Sprintf("sha256=%x range=[%s,%s]", hash.Sum(nil), first, last), rows.Err()
+}
+
+// Project the upsert over the pre-import rows so that a stronger stored limit is distinguishable from drift.
+func (im *importer) checkProviders(expected, src providerRows, source string) (bool, error) {
+	dst, destination, err := readProviders(im.tx.QueryContext(im.ctx, providerQuery))
+	if err != nil {
+		return false, err
+	}
+	for k, row := range src {
+		if old, ok := expected[k]; ok {
+			if row.Until.String <= old.Until.String {
+				if row.Used <= old.Used {
+					continue
+				}
+				row.Until, row.Reason = old.Until, old.Reason
+			}
+			row.Used = max(row.Used, old.Used)
+		}
+		expected[k] = row
+	}
+	retained := 0
+	for k, row := range expected {
+		if orig, ok := src[k]; !ok || row != orig {
+			retained++
+		}
+	}
+	match := maps.Equal(expected, dst)
+	im.rep.check("content:news_provider_state", match,
+		"source %s, destination %s, expected retained %d", source, destination, retained)
+	return match, nil
+}
+
 // newsState replaces a stored row only when Node used more requests or holds a later disable window, and keeps
 // the higher count either way, so a re-import never lowers a budget count. Only a later Node window replaces the
 // stored window and reason, so a re-import never closes or shortens a window: the import cannot tell a window
 // Node opened from one Go opened.
 func (im *importer) newsState() error {
+	finish := func(n int, err error) error {
+		if err == errProviderTime || err == errProviderData {
+			im.rep.check("content:news_provider_state", false, "%s", err)
+		} else if err != nil {
+			return err
+		}
+		return im.finish("news_provider_state", "news_provider_state", `SELECT count(*) FROM news_provider_state`, n)
+	}
+	var before, src providerRows
+	var source string
+	if im.rep.DryRun {
+		var err error
+		before, _, err = readProviders(im.tx.QueryContext(im.ctx, providerQuery))
+		if err != nil {
+			return finish(0, err)
+		}
+		src, source, err = readProviders(im.src.QueryContext(im.ctx, providerQuery))
+		if err != nil {
+			return finish(0, err)
+		}
+	}
 	n, err := im.copyRows(`SELECT provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used FROM news_provider_state`,
 		`INSERT INTO news_provider_state (provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used)
 		VALUES (?,?,?,?,?,?,?) ON CONFLICT (provider, instrument) DO UPDATE SET
@@ -794,6 +902,11 @@ func (im *importer) newsState() error {
 			OR COALESCE(excluded.disabled_until, '') > COALESCE(news_provider_state.disabled_until, '')`, 2, 3, 5)
 	if err != nil {
 		return err
+	}
+	if im.rep.DryRun {
+		if match, err := im.checkProviders(before, src, source); err != nil || !match {
+			return finish(n, err)
+		}
 	}
 	rows, err := im.tx.QueryContext(im.ctx, `SELECT provider, sum(requests_used) FROM news_provider_state GROUP BY provider ORDER BY provider`)
 	if err != nil {
@@ -811,7 +924,7 @@ func (im *importer) newsState() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	return im.finish("news_provider_state", "news_provider_state", `SELECT count(*) FROM news_provider_state`, n)
+	return finish(n, nil)
 }
 
 // copyRows streams srcQuery through the prepared insert and returns the rows it changed. The columns at
