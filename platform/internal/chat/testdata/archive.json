@@ -9,6 +9,13 @@
     {"id": 7, "created_at": "2026-07-15T12:00:00+00:59", "text": "last valid minute"},
     {"id": 8, "created_at": "2026-07-15x11:00:00z", "text": "invalid separator"},
     {"id": 8, "created_at": "2026-07-15T11:00:00Z", "text": "uppercase"},
+    {"id": 9, "created_at": "2026-07-15T9:00:00Z", "text": "single-digit hour"},
+    {"id": 9, "created_at": "2026-07-15T09:00:00Z", "text": "two-digit hour"},
+    {"id": 10, "created_at": "2026-07-15T09:00:00,123Z", "text": "comma"},
+    {"id": 10, "created_at": "2026-07-15t09:00:00.123z", "text": "period"},
+    {"id": 11, "created_at": "2026-07-15T09:00:00+24:00", "text": "invalid offset hour"},
+    {"id": 11, "created_at": "2026-07-15T09:00:00+00:60", "text": "invalid offset minute"},
+    {"id": 11, "created_at": "2026-07-15T09:00:00+01:00", "text": "valid offset"},
     {"id": 1, "created_at": "2026-07-14T12:00:00.122Z", "content": "too early"},
     {"id": 1, "created_at": "2026-07-14T12:00:00.123Z", "content": "<p>Oil&nbsp;&amp; <b>gas</b></p>", "url": "https://example.org/a", "replies_count": 1, "reblogs_count": "2", "favourites_count": 3},
     {"id": "1", "created_at": "2026-07-15T12:00:00Z", "content": "later duplicate"},
@@ -29,6 +36,9 @@
     {"id": "7", "createdAtISO": "2026-07-15T11:01:00.000Z", "text": "last valid minute", "url": null, "engagement": {"replies": 0, "reblogs": 0, "favourites": 0}},
     {"id": "5", "createdAtISO": "2026-07-15T11:00:00.000Z", "text": "lowercase", "url": null, "engagement": {"replies": 0, "reblogs": 0, "favourites": 0}},
     {"id": "8", "createdAtISO": "2026-07-15T11:00:00.000Z", "text": "uppercase", "url": null, "engagement": {"replies": 0, "reblogs": 0, "favourites": 0}},
+    {"id": "10", "createdAtISO": "2026-07-15T09:00:00.123Z", "text": "period", "url": null, "engagement": {"replies": 0, "reblogs": 0, "favourites": 0}},
+    {"id": "9", "createdAtISO": "2026-07-15T09:00:00.000Z", "text": "two-digit hour", "url": null, "engagement": {"replies": 0, "reblogs": 0, "favourites": 0}},
+    {"id": "11", "createdAtISO": "2026-07-15T08:00:00.000Z", "text": "valid offset", "url": null, "engagement": {"replies": 0, "reblogs": 0, "favourites": 0}},
     {"id": "6", "createdAtISO": "2026-07-14T13:01:00.000Z", "text": "last valid hour", "url": null, "engagement": {"replies": 0, "reblogs": 0, "favourites": 0}},
     {"id": "1", "createdAtISO": "2026-07-14T12:00:00.123Z", "text": "Oil & gas", "url": "https://example.org/a", "engagement": {"replies": 1, "reblogs": 2, "favourites": 3}}
   ]
