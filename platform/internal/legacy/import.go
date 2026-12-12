@@ -177,7 +177,8 @@ func OpenCopy(path string) (*sql.DB, func(), error) {
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	copyPath := filepath.Join(dir, "src.db")
-	live, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(10000)")
+	uriPath := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(path)
+	live, err := sql.Open("sqlite", "file:"+uriPath+"?mode=ro&_pragma=busy_timeout(10000)")
 	if err == nil {
 		_, err = live.Exec(`VACUUM INTO ?`, copyPath)
 		live.Close()

@@ -1,0 +1,1 @@
+- Platform: Go can store and archive standing rules and build trader context. Running memories-import replaces Go edits to imported rules while keeping Go-created rules. Node remains the live source (#358).
