@@ -53,6 +53,7 @@ func (s *Server) transcribe(w http.ResponseWriter, r *http.Request) {
 	}
 	mode, _ := snap.Values["sttMode"].(string)
 	key, _ := snap.Values["sttOpenaiKey"].(string)
+	key = strings.TrimSpace(key)
 	model, _ := snap.Values["sttModel"].(string)
 	var text string
 	if mode == "local" || (mode == "" && key == "") {
@@ -146,7 +147,13 @@ func (s *Server) openAITranscript(ctx context.Context, key, model string, audio 
 	if res.StatusCode != http.StatusOK {
 		return "", errors.New("transcription request failed")
 	}
-	var result struct{ Text string }
-	err = json.NewDecoder(io.LimitReader(res.Body, transcriptLimit)).Decode(&result)
-	return result.Text, err
+	data, err := io.ReadAll(io.LimitReader(res.Body, transcriptLimit+1))
+	if err != nil {
+		return "", err
+	}
+	var result struct{ Text *string }
+	if len(data) > transcriptLimit || json.Unmarshal(data, &result) != nil || result.Text == nil {
+		return "", errors.New("invalid transcription response")
+	}
+	return *result.Text, nil
 }

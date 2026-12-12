@@ -76,7 +76,7 @@ func TestTranscribe(t *testing.T) {
 		post("audio/wav", "http://localhost", strings.NewReader(clip), code, text)
 	}
 	send(400, "") // the chat key cannot stand in for the STT key
-	configure(map[string]any{"sttOpenaiKey": "speech-secret"})
+	configure(map[string]any{"sttOpenaiKey": " speech-secret "})
 	for _, media := range []string{"", "text/plain", "audio/unknown", "audio/webm;codecs="} {
 		post(media, "", strings.NewReader(clip), 415, "")
 	}
@@ -92,9 +92,14 @@ func TestTranscribe(t *testing.T) {
 	send(502, "")
 	status, reply = 200, "{\"text\":\"speech-secret\"}"
 	send(502, "")
-	status = 307
+	invalid := []string{"null", "{}", `{"text":null}`, `{"text":"ok"} junk`, `{"text":"ok"}` + strings.Repeat(" ", transcriptLimit)}
+	for _, malformed := range invalid {
+		reply = malformed
+		send(502, "")
+	}
+	status, reply = 307, ""
 	send(502, "")
-	if calls != 4 {
+	if calls != 4+len(invalid) {
 		t.Fatal("unexpected cloud calls", calls)
 	}
 
@@ -126,7 +131,7 @@ func TestTranscribe(t *testing.T) {
 	send(502, "")
 	db.Close()
 	send(500, "")
-	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 || calls != 4 {
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 || calls != 4+len(invalid) {
 		t.Fatal("temp audio retained or local mode reached cloud", files, calls, err)
 	}
 }

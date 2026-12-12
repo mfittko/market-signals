@@ -45,6 +45,7 @@ export function Microphone({ onText, onError }: Props) {
         setPhase('waiting');
         const body = new Blob(chunks, { type: rec.mimeType || chunks[0]?.type || 'audio/webm' });
         if (!body.size) return fail('No audio recorded. Try again.');
+        if (body.size > 25 * 1024 * 1024) return fail('Recording exceeds 25 MiB. Try a shorter recording.');
         try {
           const result = await api<{ text: string }>('/transcribe', {
             method: 'POST', signal, body, headers: { 'content-type': body.type },
