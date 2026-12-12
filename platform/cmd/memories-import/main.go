@@ -57,8 +57,12 @@ func importMemories(ctx context.Context, path, dbPath string) (memory.MirrorRepo
 	// OpenStack writes the resolved database's lock and SQLite sidecars before the mirror runs.
 	resolved, err := filepath.EvalSymlinks(dbPath)
 	if os.IsNotExist(err) {
-		resolved = dbPath
-	} else if err != nil {
+		// Keep a parent symlink switch from redirecting SQLite after we lock the new database.
+		parent, name := filepath.Split(dbPath)
+		resolved, err = filepath.EvalSymlinks(parent)
+		resolved = filepath.Join(resolved, name)
+	}
+	if err != nil {
 		return memory.MirrorReport{}, err
 	}
 	dir, base := filepath.Split(resolved)

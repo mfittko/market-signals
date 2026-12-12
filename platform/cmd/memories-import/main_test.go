@@ -54,29 +54,32 @@ func TestImportDestination(t *testing.T) {
 	if _, err := importMemories(t.Context(), "engine.db", "platform.db"); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("destination symlink changes before SQLite opens", func(t *testing.T) {
+	t.Run("missing parent", func(t *testing.T) {
+		if _, err := importMemories(t.Context(), src, "missing/platform.db"); !os.IsNotExist(err) {
+			t.Fatalf("expected missing parent failure, got %v", err)
+		}
+	})
+	checkSwitch := func(t *testing.T, original, next, dest, targetPath string) {
+		t.Helper()
 		before, err := os.ReadFile(src)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile("target.db", nil, 0o600); err != nil {
+		if err := os.Symlink(original, "current"); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink("target.db", "current.db"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(src, "next.db"); err != nil {
+		if err := os.Symlink(next, "next"); err != nil {
 			t.Fatal(err)
 		}
 		ctx := retargetContext{t.Context(), sync.OnceFunc(func() {
-			if err := os.Rename("next.db", "current.db"); err != nil {
+			if err := os.Rename("next", "current"); err != nil {
 				t.Error(err)
 			}
 		})}
-		if _, err := importMemories(ctx, src, "current.db"); err != nil {
+		if _, err := importMemories(ctx, src, dest); err != nil {
 			t.Error(err)
 		}
-		if target, err := os.Readlink("current.db"); err != nil || target != src {
+		if target, err := os.Readlink("current"); err != nil || target != next {
 			t.Fatalf("destination did not switch: %q, %v", target, err)
 		}
 		after, err := os.ReadFile(src)
@@ -86,9 +89,21 @@ func TestImportDestination(t *testing.T) {
 		if !bytes.Equal(before, after) {
 			t.Error("import modified the engine")
 		}
-		if target, err := os.Stat("target.db"); err != nil || target.Size() == 0 {
+		if target, err := os.Stat(targetPath); err != nil || target.Size() == 0 {
 			t.Error("import did not initialize the original target")
 		}
+	}
+	t.Run("destination symlink changes before SQLite opens", func(t *testing.T) {
+		target := "target.db"
+		if err := os.WriteFile(target, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		checkSwitch(t, target, src, "current", target)
+	})
+	t.Run("parent symlink changes before SQLite creates the database", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		target := t.TempDir()
+		checkSwitch(t, target, dir, "current/engine.db", filepath.Join(target, "engine.db"))
 	})
 }
 
