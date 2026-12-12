@@ -86,6 +86,24 @@ test('archiveMemory hides without deleting (no hard delete); unknown id throws',
   assert.throws(() => archiveMemory(db, 99999), /unknown memory/);
 });
 
+test('Go context golden: 1200 UTF-16 units including newlines, then one over', () => {
+  const db = fresh();
+  assert.equal(memoriesContext(db), null);
+  archiveMemory(db, saveMemory(db, { content: 'hidden', weight: 5 }).id);
+  assert.equal(memoriesContext(db), null);
+  saveMemory(db, { content: 'short', weight: 1 });
+  const last = saveMemory(db, { content: 'x'.repeat(177) });
+  const a = '😀'.repeat(250);
+  const b = 'b'.repeat(500);
+  const first = saveMemory(db, { content: a, weight: 5 });
+  saveMemory(db, { content: b, weight: 5 });
+  withDb(db, (handle) => handle.prepare('UPDATE memories SET updated_at=? WHERE id=?').run('2001-01-01T00:00:00.000Z', first.id));
+  const top = `- [w5] ${b}\n- [w5] ${a}`;
+  assert.equal(memoriesContext(db), `${top}\n- [w3] ${'x'.repeat(177)}`);
+  editMemory(db, last.id, 'x'.repeat(178));
+  assert.equal(memoriesContext(db), top);
+});
+
 test('memoriesContext: empty table returns null (no block emitted)', () => {
   const db = fresh();
   assert.equal(memoriesContext(db), null);
