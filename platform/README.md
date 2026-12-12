@@ -246,8 +246,9 @@ invariant holds, including that cash reconciles with realized profit. Open posit
 check, so close them first. It reads the database from `MS_DATABASE_URL` or `-db`, so export `.dev/dev/env` first
 to fill the development database `ms_dev` from a disposable copy of the engine SQLite file. It takes the
 control-plane stack lock first, so it refuses with exit 1 while an api runs on that database, also for a dry run.
-`-news` copies only the three news tables and checks only their row counts; it leaves the portfolio, the agents
-and every other table as they are. `go run ./cmd/import -h` lists the flags.
+`-news` copies only the three news tables and checks their row counts. Both full and news-only dry runs also
+compare provider checksums and time ranges before rollback. Retained rows include higher local spend, later
+disable windows and local-only records. `go run ./cmd/import -h` lists the flags.
 
 ## Settings store
 
