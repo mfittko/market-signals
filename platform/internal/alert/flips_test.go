@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
@@ -138,6 +139,53 @@ func TestFlipHookRecordsAFreshFlipOnce(t *testing.T) {
 	setFlipSettings(t, d, map[string]any{"freshBars": 2.0})
 	runFlips(t, d, 499)
 	wantRows(t, flipRows(t, d, "OLD/USD"), "01-06T17:25 supertrend-flip buy 880.75 100 null null 0")
+}
+
+func TestFlipHookReturnsSettingsReadErrors(t *testing.T) {
+	d := testutil.DB(t)
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := FlipHook(d, slog.Default()).Run(t.Context(), scheduler.Cycle{Granularity: "M1"}); err == nil {
+		t.Fatal("settings read failure reported as a successful cycle")
+	}
+}
+
+func TestFlipRunnerSeesConsecutiveM1BarsStoredAfterKeeperStarts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := testutil.DB(t)
+		setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M1", "freshBars": 0.0})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		// At the keeper tick the newest stored bar is already two minutes old.
+		var bars []marketdata.Candle
+		for n := 500; n > 0; n-- {
+			price := float64(1000 + n)
+			at := time.Now().Add(-time.Duration(n+1) * time.Minute)
+			bars = append(bars, marketdata.Candle{Time: at, Open: price + 1, High: price + 1, Low: price, Close: price, Complete: true})
+		}
+		if _, err := marketdata.Upsert(ctx, d, "A/USD", "M1", bars); err != nil {
+			t.Fatal(err)
+		}
+		r := scheduler.Runner{DB: d, Hooks: []scheduler.Hook{FlipHook(d, slog.Default())}, Log: slog.Default()}
+		go r.Run(ctx)
+		for i, signal := range []string{"buy", "sell"} {
+			// A later pair in the keeper's sequential sweep is stored 35 seconds into the minute.
+			time.Sleep(35 * time.Second)
+			at := time.Now().Truncate(time.Minute).Add(-time.Minute)
+			price := []float64{1020, 980}[i]
+			bar := marketdata.Candle{Time: at, Open: 1001, High: 1020, Low: 980, Close: price, Complete: true}
+			if _, err := marketdata.Upsert(ctx, d, "A/USD", "M1", []marketdata.Candle{bar}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(25 * time.Second)
+			synctest.Wait()
+			got, err := RecentSignals(ctx, d, "A/USD", "M1", 2)
+			if err != nil || len(got) != i+1 || got[0].Signal != signal || !got[0].Time.Equal(at) {
+				t.Fatalf("want %s at %s, got %+v, err %v", signal, at, got, err)
+			}
+		}
+	})
 }
 
 func TestFlipHookMarksARedetectionWithinThreeBars(t *testing.T) {

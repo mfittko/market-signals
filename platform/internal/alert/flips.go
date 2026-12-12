@@ -27,8 +27,10 @@ const flipWindow = 500
 func FlipHook(d *sql.DB, log *slog.Logger) scheduler.Hook {
 	return scheduler.Hook{Name: "flips", Run: func(ctx context.Context, c scheduler.Cycle) error {
 		snap, err := settings.Load(ctx, d)
-		// a settings read error counts as node, as GoOwnsAlerts reads it
-		if err != nil || snap.Values[settings.JobOwnerKey("alerts")] != "go" {
+		if err != nil {
+			return err
+		}
+		if snap.Values[settings.JobOwnerKey("alerts")] != "go" {
 			return nil
 		}
 		bar, err := domain.GranularityDuration(c.Granularity)
