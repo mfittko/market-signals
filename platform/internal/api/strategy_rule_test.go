@@ -224,9 +224,24 @@ func TestAnAgentWithoutAConsoleStrategyKeepsTheEnginesOnEveryPath(t *testing.T) 
 	if code, out := call(t, "POST", r.hs.URL+"/api/v1/runs", "", `{"agentId":"a1","source":"engine"}`, nil); code != 202 {
 		t.Fatalf("operator run: %d %v", code, out)
 	}
+	if code, out := call(t, "POST", r.hs.URL+"/api/v1/strategies/s1/versions", "", `{"prompt":"new rules","baseVersion":1}`, nil); code != 200 {
+		t.Fatalf("save v2: %d %v", code, out)
+	}
 	c, op := r.claim()
-	if !reflect.DeepEqual(op["strategy"], map[string]any{"name": "s1"}) || op["engineStrategy"] == nil {
-		t.Fatalf("the operator run must keep the engine's strategy: %v", op)
+	raw, err := r.st.EngineStrategy(r.ctx, c.Run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"name": "s1", "dbVersion": float64(1), "version": "edfd144c", "resolvedAt": stored["resolvedAt"]}
+	if stored["resolvedAt"] == nil || !reflect.DeepEqual(stored, want) {
+		t.Fatalf("stored bot strategy: %v", stored)
+	}
+	if !reflect.DeepEqual(op["strategy"], want) || !reflect.DeepEqual(op["engineStrategy"], want) {
+		t.Fatalf("operator claim changed the stored strategy: %v %v", op["strategy"], op["engineStrategy"])
 	}
 	if d, err := r.st.GetRun(r.ctx, c.Run.ID); err != nil || d.Run.Strategy != nil {
 		t.Fatalf("a run without a console strategy freezes none: %s %v", d.Run.Strategy, err)

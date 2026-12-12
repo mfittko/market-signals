@@ -279,6 +279,7 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 	t.Cleanup(up.Close)
 	s := New(Config{EngineURL: eng.URL, PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
+	started := time.Now().UTC().Truncate(time.Second)
 	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
 	if err != nil {
 		t.Fatal(err)
@@ -309,8 +310,14 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 	if !sameValue(p["indicators"], indicator.Summary(bars)) || p["indicatorsSource"] != "store" || p["indicatorsAsOf"] != last.Time {
 		t.Errorf("indicators must be the labelled store summary: %v %v", p["indicatorsSource"], p["indicatorsAsOf"])
 	}
-	if es, _ := p["engineStrategy"].(map[string]any); es["name"] != "trend-rider" {
-		t.Errorf("engineStrategy: %v", p["engineStrategy"])
+	es, _ := p["engineStrategy"].(map[string]any)
+	resolvedAt, _ := es["resolvedAt"].(string)
+	resolved, err := time.Parse(time.RFC3339, resolvedAt)
+	if err != nil || resolved.Location() != time.UTC || resolved.Before(started) || resolved.After(time.Now()) {
+		t.Errorf("strategy resolution time: %q", resolvedAt)
+	}
+	if !sameValue(es, map[string]any{"name": "trend-rider", "dbVersion": 2, "version": "148de9c5", "resolvedAt": resolvedAt}) {
+		t.Errorf("engineStrategy: %v", es)
 	}
 	if pf, _ := p["portfolio"].(map[string]any); pf["equity"] != float64(1000) {
 		t.Errorf("portfolio stays on the engine: %v", p["portfolio"])
