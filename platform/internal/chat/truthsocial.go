@@ -48,6 +48,11 @@ func truthSocialPosts(archive []byte, hours any, now time.Time) ([]truthPost, er
 			continue
 		}
 		date := cmp.Or(postString(p["created_at"]), postString(p["createdAt"]), postString(p["createdAtISO"]))
+		date = strings.ToUpper(date)
+		// time.Parse permits offset hours of 24 and minutes of 60, unlike Node.
+		if !postZone.MatchString(date) {
+			continue
+		}
 		created, err := time.Parse(time.RFC3339, date)
 		if err != nil || created.UnixMilli() < start || created.UnixMilli() > end {
 			continue
@@ -110,6 +115,7 @@ func postCount(value any) float64 {
 }
 
 var (
+	postZone     = regexp.MustCompile(`(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 	postTags     = regexp.MustCompile(`<[^>]+>`)
 	postEntities = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&#39;", "'", "&apos;", "'", "&quot;", `"`)
 	otherEntity  = regexp.MustCompile(`&[a-z]+;`)
