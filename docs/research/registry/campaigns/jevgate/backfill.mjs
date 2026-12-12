@@ -114,7 +114,11 @@ export async function run({ db: dbPath, settings: settingsPath, out, pilot = fal
     const text = readFileSync(fd, 'utf8');
     const done = new Set();
     for (const s of text.split('\n')) {
-      try { const l = JSON.parse(s); if (isDone(l)) done.add(l.key); } catch { /* empty or torn line */ }
+      try {
+        const l = JSON.parse(s);
+        if (isDone(l)) done.add(l.key);
+        else done.delete(l.key);
+      } catch { /* empty or torn line */ }
     }
     if (text && !text.endsWith('\n')) appendFileSync(fd, '\n');
 

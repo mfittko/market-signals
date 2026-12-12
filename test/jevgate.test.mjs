@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { jevPredict } from '../scripts/jev.mjs';
 import { storeCandles, withDb } from '../scripts/supertrend.mjs';
 import { cli, run, pilotDraw, outPath, windowSize } from '../docs/research/registry/campaigns/jevgate/backfill.mjs';
-import { analyze, chooseT, passes, prepare, readLines, thresholds } from '../docs/research/registry/campaigns/jevgate/analyze.mjs';
+import { analyze, chooseT, inputPath, passes, prepare, readLines, thresholds } from '../docs/research/registry/campaigns/jevgate/analyze.mjs';
 
 const I = 'WTICO/USD';
 const T0 = Date.parse('2026-09-01T00:00:00Z');
@@ -112,6 +112,9 @@ test('a service error is written, then retried on the next run', async () => {
   await run(opts(fx, fakeFetch(calls)));
   assert.equal(calls.length, 4);
   assert.equal(readOut(fx.out).at(-1).nextCall.action, 'long');
+  assert.equal((await run(opts(fx, fakeFetch(calls)))).calls, 0, 'success after failure is final');
+  writeFileSync(fx.out, JSON.stringify(failed) + '\n', { flag: 'a' });
+  assert.equal((await run(opts(fx, fakeFetch(calls)))).calls, 2, 'failure after success needs a retry');
 });
 
 test('a 401 stops the run at once', async () => {
@@ -278,6 +281,18 @@ test('a rebuild at the same head gives the same population and windows', async (
   assert.deepEqual(windows[1], windows[0]);
   const strip = (ls) => ls.map((l) => ({ ...l, flipCall: null, nextCall: null }));
   assert.deepEqual(strip(readOut(`${fx.out}.rebuild`)), strip(readOut(fx.out)));
+});
+
+for (const [args, expected] of [
+  [[], outPath(false)],
+  [['--in', 'fixture.jsonl'], 'fixture.jsonl'],
+  [['--in=fixture.jsonl'], 'fixture.jsonl'],
+]) test(`analysis input for ${args.join(' ') || 'no arguments'}`, () => {
+  assert.equal(inputPath(args), expected);
+});
+
+for (const arg of ['--help', '--in', '--in=', '--']) test(`analysis rejects ${arg} before reading input`, () => {
+  assert.throws(() => inputPath([arg]), /argument|option/i);
 });
 
 test('readLines: the last line per flip wins and a torn line is skipped', () => {

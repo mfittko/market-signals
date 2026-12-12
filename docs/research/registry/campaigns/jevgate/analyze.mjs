@@ -3,8 +3,9 @@
 //
 //   node docs/research/registry/campaigns/jevgate/analyze.mjs [--in P]
 import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 import { CUT, SEED, mulberry32, outPath } from './backfill.mjs';
-import { isMain, parseArgs } from '../../../../../scripts/lib/cli.mjs';
+import { isMain } from '../../../../../scripts/lib/cli.mjs';
 
 const HOLDOUT_FROM = Date.parse('2026-11-01T00:00:00Z');
 const MIN_PASSED = 100;
@@ -133,9 +134,15 @@ export function readLines(text) {
   return [...byKey.values()];
 }
 
+export function inputPath(args) {
+  if (!args.length) return outPath(false);
+  const { values } = parseArgs({ args, options: { in: { type: 'string' } } });
+  if (!values.in) throw new Error('Expected a path for the --in option');
+  return values.in;
+}
+
 if (isMain(import.meta.url)) {
-  const args = parseArgs(process.argv.slice(2));
-  const result = analyze(readLines(readFileSync(args.get('in') ?? outPath(false), 'utf8')));
+  const result = analyze(readLines(readFileSync(inputPath(process.argv.slice(2)), 'utf8')));
   result.knownRisk = 'If Jev was trained on data that covers these weeks, the backfill overstates it; the holdout is the latest weeks.';
   console.log(JSON.stringify(result, null, 1));
 }

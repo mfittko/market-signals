@@ -53,7 +53,7 @@
   "note": "Run from the repository root of the main checkout. Defaults: --db data/candles.db, --settings data/settings.json, --out tmp/research-export/jevgate-backfill.jsonl (pilot: jevgate-pilot.jsonl); analyze.mjs --in tmp/research-export/jevgate-backfill.jsonl. All default paths resolve from the repository root."
  },
  "code_sha256": {
-  "backfill.mjs": "43539fadd4e70554c0133747bc7dd282a184de883085099aa6519072e6971cd0",
-  "analyze.mjs": "618b21541a613e498ae648b684a04aa9d87c8a5df2d158ba2b039c5d52f7fd54"
+  "backfill.mjs": "5c8a39a9efa6862c335a7d35b3e38f32a99d5e570ece415354c6f65476b60d0b",
+  "analyze.mjs": "c41d1223d221d2ea09f054a39aad2c988b895175dfc909b88fa15cabcdafb66a"
  }
 }
