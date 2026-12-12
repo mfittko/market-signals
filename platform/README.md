@@ -419,9 +419,12 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   not carried. The current rows are the 40 newest signal rows of the timeframe, so a flip older than those comes
   from the stored rows. The quote is the live mid with
   `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
-  `engineStrategy.name` is the active version of the bot's strategy from the settings and strategy stores, which can
-  lag a console edit until the next api start. `engineStrategy` is absent when no bot strategy resolves. The
-  snapshot makes no engine chart or indicators call. The portfolio (required) and the trader memories (optional)
+  Go resolves the active bot strategy from the settings and strategy stores, which can lag a console edit until
+  the next API start. If it resolves, `engineStrategy` records its `name`, numeric `dbVersion`, `version` (the first
+  eight lowercase hex characters of the prompt's SHA-256 hash) and `resolvedAt` (resolution time in UTC RFC3339).
+  The reference omits the prompt. Any console strategy frozen on the run takes precedence. If no bot strategy
+  resolves, Go omits `engineStrategy`.
+  The snapshot makes no engine chart or indicators call. The portfolio (required) and the trader memories (optional)
   still come from the engine, because Node owns the bot; the sentinel block (optional) comes from the Go store.
   Otherwise the run answers 503 with the stale-store error
   and the hint `check the keeper in health`.

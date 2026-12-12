@@ -27,6 +27,17 @@ A payload that is not a JSON object, or is `null`, is stored as received, withou
 
 The receiver takes an engine event's digest before it adds the `late` label, the indicators and the envelope, so a replay with other enrichment still matches.
 
+## Operator strategy reference
+
+When Go resolves the active bot strategy for an operator snapshot, it records `engineStrategy` without the prompt. If no strategy resolves, Go omits the field. A later activation leaves the stored reference unchanged. The console strategy frozen separately on a run takes precedence when present.
+
+| Field | Value |
+|---|---|
+| `engineStrategy.name` | Bot strategy name |
+| `engineStrategy.dbVersion` | Numeric version in the strategy store |
+| `engineStrategy.version` | First eight lowercase hex characters of the SHA-256 hash of the prompt |
+| `engineStrategy.resolvedAt` | Time Go resolved the strategy, in UTC RFC3339 |
+
 ## Rows stored before version 1
 
 A snapshot stored before the envelope has no `envelopeVersion`. Stored rows are never rewritten. A monitor started without an enricher stores its wakes without the envelope.
