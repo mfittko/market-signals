@@ -100,8 +100,20 @@ func TestRecordDecisionStoresValidatedSnapshot(t *testing.T) {
 	}
 }
 
+func TestRecordDecisionWithoutMonitorWake(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a")))
+	for _, snap := range []string{decisionSnapshot, strings.Replace(decisionSnapshot, "{", `{"wake":null,`, 1)} {
+		res, err := s.RecordDecision(ctx, snap, json.RawMessage(snap), domain.Hold("wait"))
+		must(t, err)
+		if !res.NewSnap || len(res.Runs) != 1 {
+			t.Fatalf("expected one engine run for %s, got %+v", snap, res)
+		}
+	}
+}
+
 func TestRecordDecisionRejectsUnsafeSnapshots(t *testing.T) {
-	for _, field := range []string{`"close":1e400`, `"strategy":{"prompt":"override"}`, `"strategy":null`} {
+	for _, field := range []string{`"close":1e400`, `"strategy":{"prompt":"override"}`, `"strategy":null`, `"wake":{"positionId":7}`} {
 		t.Run(field, func(t *testing.T) {
 			s, ctx := lite(t)
 			must(t, s.UpsertAgent(ctx, agent("a")))

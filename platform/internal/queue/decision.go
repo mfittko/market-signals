@@ -36,6 +36,9 @@ func (s *Store) RecordDecision(ctx context.Context, key string, snapshot json.Ra
 	if _, reserved := m["strategy"]; reserved {
 		return IngestResult{}, errors.New("strategy is reserved for the claimed run")
 	}
+	if m["wake"] != nil {
+		return IngestResult{}, errors.New("wake is reserved for monitor runs")
+	}
 	if m["late"] == true {
 		return IngestResult{}, errors.New("late engine events cannot enqueue decision runs")
 	}
