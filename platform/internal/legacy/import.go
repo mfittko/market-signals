@@ -789,7 +789,8 @@ var errProviderTime = errors.New("invalid provider timestamp")
 var errProviderData = errors.New("invalid provider row")
 
 const providerQuery = `SELECT provider, instrument, CAST(last_attempt_at AS TEXT), CAST(last_success_at AS TEXT),
-	disabled_reason, CAST(disabled_until AS TEXT), requests_used FROM news_provider_state ORDER BY provider, instrument`
+	disabled_reason, CAST(disabled_until AS TEXT), requests_used, typeof(provider)='text' AND typeof(instrument)='text'
+	FROM news_provider_state ORDER BY provider, instrument`
 
 func readProviders(rows *sql.Rows, err error) (providerRows, string, error) {
 	if err != nil {
@@ -802,7 +803,8 @@ func readProviders(rows *sql.Rows, err error) (providerRows, string, error) {
 	var first, last string
 	for rows.Next() {
 		var r providerRow
-		if err := rows.Scan(&r.Provider, &r.Instrument, &r.Attempt, &r.Success, &r.Reason, &r.Until, &r.Used); err != nil {
+		var textKeys bool
+		if err := rows.Scan(&r.Provider, &r.Instrument, &r.Attempt, &r.Success, &r.Reason, &r.Until, &r.Used, &textKeys); err != nil || !textKeys {
 			// A conversion error can contain the raw requests_used value.
 			return nil, "", errProviderData
 		}

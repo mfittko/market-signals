@@ -369,6 +369,10 @@ func TestDryRunReportsInvalidProviderData(t *testing.T) {
 		{"existing count", "", `INSERT INTO news_provider_state (provider,instrument,requests_used) VALUES ('local','*','private-value')`},
 		{"staged count", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state BEGIN
 			UPDATE news_provider_state SET requests_used='private-value'; END`},
+		{"staged provider", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
+			UPDATE news_provider_state SET provider=CAST(NEW.provider AS BLOB) WHERE rowid=NEW.rowid; END`},
+		{"staged instrument", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
+			UPDATE news_provider_state SET instrument=CAST(NEW.instrument AS BLOB) WHERE rowid=NEW.rowid; END`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := newsOnly(t)
@@ -403,6 +407,12 @@ func TestDryRunReportsInvalidProviderData(t *testing.T) {
 						return c.Name == "content:news_provider_state" && !c.OK
 					}) {
 						t.Fatal("missing failed provider check in JSON")
+					}
+					if strings.HasPrefix(tc.name, "staged") {
+						tr := r.Tables["news_provider_state"]
+						if tr.Source == 0 || tr.Source != tr.Destination || !strings.Contains(string(out), "invalid provider row") {
+							t.Fatalf("expected sanitized failure at equal counts: %+v", r)
+						}
 					}
 				} else if !strings.Contains(string(out), "FAIL content:news_provider_state") {
 					t.Fatal("missing failed provider check in text")
