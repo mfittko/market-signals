@@ -41,8 +41,9 @@ func TestGatePrompts(t *testing.T) {
 	for _, name := range []string{"filter", "recheck"} {
 		v := g[name].(map[string]any)
 		rules, suffix, ok := strings.Cut(v["prompt"].(string), " Reply JSON:")
-		if !ok || !strings.Contains(string(engine), "_RULES = '"+strings.ReplaceAll(rules, "'", "\\'")+"';") ||
-			!strings.Contains(string(engine), "_SCHEMA_SUFFIX = ' Reply JSON:"+suffix+"';") ||
+		prefix := strings.ToUpper(name)
+		if !ok || !strings.Contains(string(engine), prefix+"_RULES = '"+strings.ReplaceAll(rules, "'", "\\'")+"';") ||
+			!strings.Contains(string(engine), prefix+"_SCHEMA_SUFFIX = ' Reply JSON:"+suffix+"';") ||
 			v["promptVersion"] != "builtin" || len(v["toolset"].([]any)) != 0 || len(v["drafts"].([]any)) != 0 {
 			t.Fatal(v)
 		}
@@ -62,6 +63,12 @@ func TestGatePrompts(t *testing.T) {
 	if _, err := st.DB.Exec(`INSERT INTO strategies(name,version,prompt,created_by,created_at,active,archived,dedicated)
 		VALUES('alpha',2,'rules','manual','2026-01-01T00:00:00.000000Z',1,0,0)`); err != nil {
 		t.Fatal(err)
+	}
+	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromImport, map[string]any{"predictionEnabled": "1", "TYPESAFE_API_KEY": "\ufeff"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(get()["chat"].(map[string]any)["toolset"], chat["toolset"]) {
+		t.Error("blank key changed the chat toolset")
 	}
 	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromImport, map[string]any{"predictionEnabled": "1", "TYPESAFE_API_KEY": "fixture"}, nil); err != nil {
 		t.Fatal(err)
@@ -88,6 +95,9 @@ func TestGatePrompts(t *testing.T) {
 		t.Fatal(filter)
 	}
 	post(`{"action":"deactivate","id":1}`, 200, `{"ok":true,"id":1,"active":false}`)
+	const save = `{"action":"save","gate":"filter","prompt":"x"}`
+	post("\ufeff\ufeff"+save, 400, `{"ok":false,"error":"invalid JSON"}`)
+	post("\ufeff"+save, 200, `{"ok":true,"draft":{"id":2,"gate":"filter","version":2}}`)
 	for _, body := range []string{`[]`, `"abc"`, `1`, `true`} {
 		post(body, 400, `{"ok":false,"error":"id required"}`)
 	}

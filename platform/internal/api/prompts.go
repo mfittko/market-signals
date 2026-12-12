@@ -1,14 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
+	"github.com/mfittko/market-signals/platform/internal/prediction"
 	"github.com/mfittko/market-signals/platform/internal/prompt"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -31,8 +32,7 @@ func (s *Server) gatePrompts(w http.ResponseWriter, r *http.Request) {
 	read := []string{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates"}
 	chat := append(read, "save_strategy", "save_memory", "save_gate_prompt")
 	key, _ := cfg.Values["TYPESAFE_API_KEY"].(string)
-	enabled := cfg.Values["predictionEnabled"]
-	if (enabled == "1" || enabled == true) && strings.TrimSpace(key) != "" {
+	if prediction.Active(key, cfg.Values["predictionEnabled"]) {
 		chat = append([]string{"market_prediction"}, chat...)
 	}
 	bot := map[string]any{"toolset": append(read, "web_search"), "strategyName": nil, "prompt": nil}
@@ -64,7 +64,7 @@ func (s *Server) writePrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var value any
-	if err != nil || json.Unmarshal(raw, &value) != nil {
+	if err != nil || json.Unmarshal(bytes.TrimPrefix(raw, []byte("\ufeff")), &value) != nil {
 		refuse(http.StatusBadRequest, "invalid JSON")
 		return
 	}
