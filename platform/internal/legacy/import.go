@@ -785,6 +785,8 @@ type providerRow struct {
 
 type providerRows map[[2]string]providerRow
 
+var errProviderTime = errors.New("invalid provider timestamp")
+
 const providerQuery = `SELECT provider, instrument, CAST(last_attempt_at AS TEXT), CAST(last_success_at AS TEXT),
 	disabled_reason, CAST(disabled_until AS TEXT), requests_used FROM news_provider_state ORDER BY provider, instrument`
 
@@ -808,7 +810,7 @@ func readProviders(rows *sql.Rows, err error) (providerRows, string, error) {
 			}
 			t, err := ParseTime(ts.String)
 			if err != nil {
-				return nil, "", err
+				return nil, "", errProviderTime
 			}
 			ts.String = db.TS(t)
 			if first == "" || ts.String < first {
@@ -853,7 +855,7 @@ func (im *importer) checkProviders(expected providerRows) error {
 		}
 	}
 	im.rep.check("content:news_provider_state", maps.Equal(expected, dst),
-		"source %s, destination %s, retained %d", source, destination, retained)
+		"source %s, destination %s, expected retained %d", source, destination, retained)
 	return nil
 }
 
@@ -863,11 +865,11 @@ func (im *importer) checkProviders(expected providerRows) error {
 // Node opened from one Go opened.
 func (im *importer) newsState() error {
 	var before providerRows
+	var checkErr error
 	if im.rep.DryRun {
-		var err error
-		before, _, err = readProviders(im.tx.QueryContext(im.ctx, providerQuery))
-		if err != nil {
-			return err
+		before, _, checkErr = readProviders(im.tx.QueryContext(im.ctx, providerQuery))
+		if checkErr != nil && checkErr != errProviderTime {
+			return checkErr
 		}
 	}
 	n, err := im.copyRows(`SELECT provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used FROM news_provider_state`,
@@ -901,8 +903,13 @@ func (im *importer) newsState() error {
 		return err
 	}
 	if im.rep.DryRun {
-		if err := im.checkProviders(before); err != nil {
-			return err
+		if checkErr == nil {
+			checkErr = im.checkProviders(before)
+		}
+		if checkErr == errProviderTime {
+			im.rep.check("content:news_provider_state", false, "%s", checkErr)
+		} else if checkErr != nil {
+			return checkErr
 		}
 	}
 	return im.finish("news_provider_state", "news_provider_state", `SELECT count(*) FROM news_provider_state`, n)

@@ -304,7 +304,7 @@ func TestDryRunChecksProviderState(t *testing.T) {
 		}
 		for _, c := range r.Invariants {
 			if c.Name == "content:news_provider_state" {
-				if c.OK != wantOK || !strings.Contains(c.Detail, fmt.Sprintf("retained %d", retained)) {
+				if c.OK != wantOK || !strings.Contains(c.Detail, fmt.Sprintf("expected retained %d", retained)) {
 					t.Fatalf("provider check: %+v", c)
 				}
 				return c.Detail
@@ -315,7 +315,7 @@ func TestDryRunChecksProviderState(t *testing.T) {
 	}
 	fresh := check(true, 0)
 	source, dest, found := strings.Cut(fresh, ", destination ")
-	if !found || !strings.HasPrefix(source, "source sha256=") || strings.TrimPrefix(source, "source ") != strings.TrimSuffix(dest, ", retained 0") {
+	if !found || !strings.HasPrefix(source, "source sha256=") || strings.TrimPrefix(source, "source ") != strings.TrimSuffix(dest, ", expected retained 0") {
 		t.Fatalf("source and destination summaries differ: %s", fresh)
 	}
 	for _, instant := range []string{"2026-07-22T07:40:00.000000Z", "2099-01-01T00:00:00.000000Z"} {
@@ -345,6 +345,37 @@ func TestDryRunChecksProviderState(t *testing.T) {
 	if got := check(false, 4); strings.Contains(got, "private detail") {
 		t.Fatalf("leaked provider state: %s", got)
 	}
+}
+
+func TestDryRunReportsInvalidStagedProviderTime(t *testing.T) {
+	d := testutil.DB(t)
+	o := newsOnly(t)
+	o.DryRun = true
+	if _, err := d.Exec(`CREATE TRIGGER drift AFTER INSERT ON news_provider_state BEGIN
+		UPDATE news_provider_state SET disabled_until='2099-99-01T00:00:00.000000Z';
+	END`); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		before := newsRows(t, d)
+		r := run(t, d, o)
+		if r.OK() || r.Committed || !slices.Equal(before, newsRows(t, d)) {
+			t.Fatalf("invalid timestamp must fail and roll back: %+v", r)
+		}
+		for _, c := range r.Invariants {
+			if c.Name == "content:news_provider_state" && !c.OK && c.Detail == "invalid provider timestamp" {
+				return
+			}
+		}
+		t.Fatalf("missing sanitized failure: %+v", r.Invariants)
+	}
+	check()
+	// Fire the trigger ahead of the import to exercise an already-invalid destination.
+	if _, err := d.Exec(`INSERT INTO news_provider_state (provider,instrument) VALUES ('local','*')`); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }
 
 func TestNewsImportIsIdempotentAndCarriesBudgetsAndWindows(t *testing.T) {
