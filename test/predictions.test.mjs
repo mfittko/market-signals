@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { jevState, jevDecide, jevPredict, jevQuestions } from '../scripts/jev.mjs';
-import { predictionActive, listPredictions, currentPrediction } from '../scripts/predictions.mjs';
+import { predictionActive, listPredictions, currentPrediction, predictionForTool } from '../scripts/predictions.mjs';
 import { indicatorSummary } from '../scripts/lib/indicator-summary.mjs';
 import { storeCandles } from '../scripts/supertrend.mjs';
 import { buildServer, botToolDefs, chatToolDefs, execChatTool } from '../scripts/signal-server.mjs';
@@ -32,6 +32,24 @@ const okFetch = (calls, body = answer()) => async (url, init) => {
   return { ok: true, status: 200, json: async () => body };
 };
 const KEYED = { TYPESAFE_API_KEY: 'k', predictionEnabled: '1' };
+
+test('Go and Node share opt-in, Jev questions and the reused advisory view', async () => {
+  const fixture = JSON.parse(readFileSync(new URL('../platform/internal/prediction/testdata/tool.json', import.meta.url), 'utf8'));
+  for (const { key, enabled, active } of fixture.settings) {
+    assert.equal(predictionActive({ TYPESAFE_API_KEY: key, predictionEnabled: enabled }), active);
+  }
+  const dbPath = join(mkdtempSync(join(tmpdir(), 'pred-')), 'db.sqlite');
+  const candles = formingBars.map((bar, i) => ({ ...bar, time: new Date(Date.UTC(2026, 0, 1, 0, i * 5)).toISOString() }));
+  const input = { instrument: 'WTICO/USD', granularity: 'M5', loadCandles: () => candles };
+  const calls = [];
+  const body = answer();
+  delete body.answers.action.confidence;
+  const opts = { now: Date.UTC(2026, 0, 1, 16, 37, 30), reuse: true, fetchFn: okFetch(calls, body) };
+  await currentPrediction(dbPath, KEYED, input, opts);
+  const reused = await currentPrediction(dbPath, KEYED, input, opts);
+  assert.deepEqual(JSON.parse(calls[0].init.body).questions, fixture.questions);
+  assert.deepEqual(predictionForTool(reused), fixture.tool);
+});
 
 test('predictionActive needs a non-blank provider key and the toggle', () => {
   assert.equal(predictionActive({}), false);
