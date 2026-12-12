@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type truthPost struct {
@@ -51,7 +52,11 @@ func truthSocialPosts(archive []byte, hours any, now time.Time) ([]truthPost, er
 		if err != nil || created.UnixMilli() < start || created.UnixMilli() > end {
 			continue
 		}
-		text := stripHTML(postString(cmp.Or(p["content"], p["text"])))
+		content := cmp.Or(p["content"], p["text"])
+		if content == float64(0) {
+			continue
+		}
+		text := stripHTML(postString(content))
 		if text == "" {
 			continue
 		}
@@ -86,7 +91,18 @@ func postString(value any) string {
 }
 
 func postCount(value any) float64 {
-	n, err := strconv.ParseFloat(strings.TrimSpace(postString(value)), 64)
+	s := strings.TrimFunc(postString(value), jsSpace)
+	if strings.Contains(s, "_") {
+		return 0
+	}
+	if len(s) >= 2 && s[0] == '0' && strings.ContainsRune("xXoObB", rune(s[1])) {
+		n, err := strconv.ParseUint(s, 0, 64)
+		if err != nil {
+			return 0
+		}
+		return float64(n)
+	}
+	n, err := strconv.ParseFloat(s, 64)
 	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
 		return 0
 	}
@@ -99,11 +115,15 @@ var (
 	otherEntity  = regexp.MustCompile(`&[a-z]+;`)
 )
 
+func jsSpace(r rune) bool {
+	return r == '\ufeff' || (r != '\u0085' && unicode.IsSpace(r))
+}
+
 func stripHTML(s string) string {
 	s = postTags.ReplaceAllString(s, " ")
 	s = strings.ReplaceAll(s, "&nbsp;", " ")
 	s = strings.ReplaceAll(s, "&amp;", "&")
 	s = postEntities.Replace(s)
 	s = otherEntity.ReplaceAllString(s, " ")
-	return strings.Join(strings.Fields(s), " ")
+	return strings.Join(strings.FieldsFunc(s, jsSpace), " ")
 }
