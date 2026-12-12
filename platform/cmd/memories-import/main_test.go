@@ -1,11 +1,46 @@
 package main
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestImportReservesMissingSidecars(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "engine.db")
+	engine, err := sql.Open("sqlite", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = engine.Exec("CREATE TABLE memories(id, content, weight, source, archived, created_at, updated_at)")
+	if closeErr := engine.Close(); closeErr != nil || err != nil {
+		t.Fatalf("create engine: %v, close: %v", err, closeErr)
+	}
+	if err := os.Symlink(".", filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for _, suffix := range []string{"-journal", "-wal", "-shm", "-WAL"} {
+		t.Run(suffix, func(t *testing.T) {
+			dest := filepath.Join("alias", "engine.db"+suffix)
+			_, err := importMemories(t.Context(), src, dest)
+			if err == nil || !strings.Contains(err.Error(), "different files") {
+				t.Errorf("expected collision refusal, got %v", err)
+			}
+			for _, name := range []string{dest, dest + ".lock"} {
+				if _, err := os.Lstat(name); !os.IsNotExist(err) {
+					t.Errorf("expected %s to remain absent, got %v", name, err)
+				}
+			}
+		})
+	}
+	if _, err := importMemories(t.Context(), "engine.db", "platform.db"); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestImportProtectsEngineFile(t *testing.T) {
 	dir := t.TempDir()

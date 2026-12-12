@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
@@ -40,16 +41,18 @@ func importMemories(ctx context.Context, path, dbPath string) (memory.MirrorRepo
 	if err != nil {
 		return memory.MirrorReport{}, err
 	}
-	var sources []os.FileInfo
+	engineDir, err := os.Stat(filepath.Dir(engine))
+	if err != nil {
+		return memory.MirrorReport{}, err
+	}
+	sources := make(map[string]os.FileInfo)
 	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 		source, err := os.Stat(engine + suffix)
-		if suffix != "" && os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
+		if err != nil && (suffix == "" || !os.IsNotExist(err)) {
 			return memory.MirrorReport{}, err
 		}
-		sources = append(sources, source)
+		// SQLite can create any of these sidecars on its next write.
+		sources[filepath.Base(engine)+suffix] = source
 	}
 	// OpenStack writes the resolved database's lock and SQLite sidecars before the mirror runs.
 	resolved, err := filepath.EvalSymlinks(dbPath)
@@ -58,13 +61,23 @@ func importMemories(ctx context.Context, path, dbPath string) (memory.MirrorRepo
 	} else if err != nil {
 		return memory.MirrorReport{}, err
 	}
+	dir, base := filepath.Split(resolved)
+	if dir == "" {
+		dir = "."
+	}
+	destDir, err := os.Stat(dir)
+	if err != nil {
+		return memory.MirrorReport{}, err
+	}
+	sameDir := os.SameFile(engineDir, destDir)
 	for _, suffix := range []string{"", ".lock", "-wal", "-shm", "-journal"} {
 		dest, err := os.Stat(resolved + suffix)
 		if err != nil && !os.IsNotExist(err) {
 			return memory.MirrorReport{}, err
 		}
-		for _, source := range sources {
-			if os.SameFile(source, dest) {
+		for name, source := range sources {
+			// Reserve case variants too, since an absent file cannot reveal case aliases.
+			if (sameDir && strings.EqualFold(name, base+suffix)) || os.SameFile(source, dest) {
 				return memory.MirrorReport{}, errors.New("engine and platform database, lock and sidecars must be different files")
 			}
 		}
