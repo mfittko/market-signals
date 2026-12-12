@@ -13,9 +13,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -90,21 +93,55 @@ func localTranscript(ctx context.Context, bin string, audio []byte, ext string) 
 	if err = errors.Join(err, file.Close()); err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, bin, file.Name())
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	cmd := exec.Command(bin, file.Name())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
 	var out transcriptBuffer
 	cmd.Stdout = &out
-	err = cmd.Run()
-	// A wrapper can exit before the speech engine it launched.
-	// shortcut: the group ID can be reused after reap, retain ownership across reap on high-churn hosts.
-	if cmd.Process != nil {
-		if killErr := cmd.Cancel(); killErr != nil && !errors.Is(killErr, syscall.ESRCH) {
-			err = errors.Join(err, killErr)
-		}
+	if err := cmd.Start(); err != nil {
+		return "", err
 	}
+	err = waitTranscript(ctx, cmd, func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	})
 	return string(out), err
+}
+
+func waitTranscript(ctx context.Context, cmd *exec.Cmd, killGroup func() error) error {
+	// Keep the leader unreaped so its group ID cannot be reused during cleanup.
+	var once sync.Once
+	var killErr error
+	kill := func() { once.Do(func() { killErr = killGroup() }) }
+	stop := context.AfterFunc(ctx, kill)
+	defer stop()
+	const pPID = 1      // P_PID on Darwin and Linux
+	var info [32]uint64 // aligned storage for siginfo_t
+	var waitErr error
+	for {
+		_, _, errno := syscall.Syscall6(syscall.SYS_WAITID, pPID, uintptr(cmd.Process.Pid),
+			uintptr(unsafe.Pointer(&info)), syscall.WEXITED|syscall.WNOWAIT, 0, 0)
+		if errno == syscall.EINTR {
+			continue
+		}
+		if errno == syscall.ECHILD {
+			// Ownership was lost. Suppress any pending cancellation signal.
+			once.Do(func() {})
+		}
+		if errno != 0 {
+			waitErr = os.NewSyscallError("waitid", errno)
+		}
+		break
+	}
+	// Once also waits for an in-flight cancellation before Wait reaps.
+	kill()
+	// Darwin reports EPERM when the only group member is the exited leader.
+	if errors.Is(killErr, syscall.ESRCH) || (runtime.GOOS == "darwin" && waitErr == nil && ctx.Err() == nil && errors.Is(killErr, syscall.EPERM)) {
+		killErr = nil
+	}
+	return errors.Join(waitErr, killErr, cmd.Wait(), ctx.Err())
 }
 
 type transcriptBuffer []byte

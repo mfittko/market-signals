@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -148,10 +148,19 @@ func TestLocalTranscriptStopsChild(t *testing.T) {
 	for _, mode := range []string{"cancel", "exit"} {
 		t.Run(mode, func(t *testing.T) {
 			bin := filepath.Join(t.TempDir(), "wrapper")
+			if err := syscall.Mkfifo(bin+".pipe", 0600); err != nil {
+				t.Fatal(err)
+			}
+			pipe, err := os.OpenFile(bin+".pipe", os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pipe.Close()
 			script := `#!/bin/sh
-if [ -f "$0.pid" ]; then echo retry; exit; fi
-sleep 10 >/dev/null &
-echo $! > "$0.pid"
+if [ -f "$0.retry" ]; then echo retry; exit; fi
+: > "$0.retry"
+(printf x >&3; : > "$0.ready"; exec sleep 15) 3>"$0.pipe" >/dev/null &
+while [ ! -f "$0.ready" ]; do sleep 0.01; done
 `
 			if mode == "cancel" {
 				script += "wait\n"
@@ -166,31 +175,69 @@ echo $! > "$0.pid"
 				_, err := localTranscript(ctx, bin, []byte("clip"), "wav")
 				done <- err
 			}()
-			var pid int
-			for pid <= 0 {
-				if ctx.Err() != nil {
-					t.Fatal("wrapper did not start a child")
+			// A FIFO can report EOF before the first writer connects.
+			awaitRead := func(want int) {
+				t.Helper()
+				deadline := time.Now().Add(2 * time.Second)
+				var b [1]byte
+				for {
+					n, err := syscall.Read(int(pipe.Fd()), b[:])
+					if err == nil && n == want {
+						return
+					}
+					if (err != nil && err != syscall.EAGAIN && err != syscall.EINTR) || time.Now().After(deadline) {
+						t.Fatalf("child pipe read %d bytes, want %d: %v", n, want, err)
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
-				time.Sleep(10 * time.Millisecond)
-				data, _ := os.ReadFile(bin + ".pid")
-				pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+			}
+			awaitRead(1)
+			if mode == "cancel" {
+				cancel()
+			}
+			awaitRead(0)
+			select {
+			case err := <-done:
+				if (err != nil) != (mode == "cancel") {
+					t.Fatal("unexpected wrapper result", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("wrapper did not finish")
+			}
+			if text, err := localTranscript(t.Context(), bin, []byte("clip"), "wav"); err != nil || text != "retry\n" {
+				t.Fatal("retry failed", text, err)
+			}
+		})
+	}
+}
+
+func TestTranscriptSignalsBeforeWait(t *testing.T) {
+	for _, mode := range []string{"exit", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cmd := exec.Command("true")
+			if mode == "cancel" {
+				cmd = exec.Command("sleep", "10")
+			}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
 			}
 			if mode == "cancel" {
 				cancel()
 			}
-			if err := <-done; (err != nil) != (mode == "cancel") {
-				t.Fatal("unexpected wrapper result", err)
-			}
-			deadline := time.Now().Add(2 * time.Second)
-			for syscall.Kill(pid, 0) != syscall.ESRCH {
-				if time.Now().After(deadline) {
-					_ = syscall.Kill(pid, syscall.SIGKILL)
-					t.Fatal("child still running")
+			signals := 0
+			err := waitTranscript(ctx, cmd, func() error {
+				signals++
+				if cmd.ProcessState != nil {
+					t.Error("signaled after reaping")
+					return nil
 				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			if text, err := localTranscript(t.Context(), bin, []byte("clip"), "wav"); err != nil || text != "retry\n" {
-				t.Fatal("retry failed", text, err)
+				return cmd.Process.Kill()
+			})
+			if signals != 1 || cmd.ProcessState == nil || (err != nil) != (mode == "cancel") {
+				t.Fatal("unexpected cleanup", signals, cmd.ProcessState, err)
 			}
 		})
 	}
