@@ -90,10 +90,7 @@ func localTranscript(ctx context.Context, bin string, audio []byte, ext string) 
 	}
 	defer os.Remove(file.Name())
 	_, err = file.Write(audio)
-	if err = errors.Join(err, file.Close()); err != nil {
-		return "", err
-	}
-	if err := ctx.Err(); err != nil {
+	if err = errors.Join(err, file.Close(), ctx.Err()); err != nil {
 		return "", err
 	}
 	cmd := exec.Command(bin, file.Name())
@@ -115,25 +112,21 @@ func waitTranscript(ctx context.Context, cmd *exec.Cmd, killGroup func() error) 
 	var once sync.Once
 	var killErr error
 	kill := func() { once.Do(func() { killErr = killGroup() }) }
-	stop := context.AfterFunc(ctx, kill)
-	defer stop()
+	defer context.AfterFunc(ctx, kill)()
 	const pPID = 1      // P_PID on Darwin and Linux
 	var info [32]uint64 // aligned storage for siginfo_t
-	var waitErr error
-	for {
-		_, _, errno := syscall.Syscall6(syscall.SYS_WAITID, pPID, uintptr(cmd.Process.Pid),
+	errno := syscall.EINTR
+	for errno == syscall.EINTR {
+		_, _, errno = syscall.Syscall6(syscall.SYS_WAITID, pPID, uintptr(cmd.Process.Pid),
 			uintptr(unsafe.Pointer(&info)), syscall.WEXITED|syscall.WNOWAIT, 0, 0)
-		if errno == syscall.EINTR {
-			continue
-		}
-		if errno == syscall.ECHILD {
-			// Ownership was lost. Suppress any pending cancellation signal.
-			once.Do(func() {})
-		}
-		if errno != 0 {
-			waitErr = os.NewSyscallError("waitid", errno)
-		}
-		break
+	}
+	if errno == syscall.ECHILD {
+		// Ownership was lost. Suppress any pending cancellation signal.
+		once.Do(func() {})
+	}
+	var waitErr error
+	if errno != 0 {
+		waitErr = os.NewSyscallError("waitid", errno)
 	}
 	// Once also waits for an in-flight cancellation before Wait reaps.
 	kill()

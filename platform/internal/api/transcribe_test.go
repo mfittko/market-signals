@@ -157,8 +157,7 @@ func TestLocalTranscriptStopsChild(t *testing.T) {
 			}
 			defer pipe.Close()
 			script := `#!/bin/sh
-if [ -f "$0.retry" ]; then echo retry; exit; fi
-: > "$0.retry"
+if [ -f "$0.ready" ]; then echo retry; exit; fi
 (printf x >&3; : > "$0.ready"; exec sleep 15) 3>"$0.pipe" >/dev/null &
 while [ ! -f "$0.ready" ]; do sleep 0.01; done
 `
