@@ -4,6 +4,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api } from '@/lib/api';
 import { Card } from '@/components/ui';
+import { Microphone } from '@/components/Microphone';
 
 type Thread = { id: number; title: string; created_at: string; messages: number };
 type Tool = { key: number; name: string; state: 'running' | 'done'; input?: Record<string, unknown> };
@@ -26,6 +27,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   const abort = useRef<AbortController | null>(null);
   const openId = useRef<number | null>(null);
   const log = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const q = `instrument=${encodeURIComponent(symbol)}&granularity=${granularity}`;
 
   const loadThreads = useCallback(async () => {
@@ -61,7 +63,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     const message = text.trim();
-    if (!message || busy) return;
+    if (!message || busy || text.length > 4000) return;
     setText(''); setError(null); setBusy(true);
     const ctl = new AbortController();
     abort.current = ctl;
@@ -152,10 +154,15 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
         ))}
       </div>
       {error && <div className="msg err" role="alert">{error}</div>}
+      {text.length > 4000 && <div className="msg err" role="alert">Shorten the message to 4000 characters before sending.</div>}
       <form onSubmit={send} className="chat-form">
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="What is the setup here?"
+        <textarea ref={input} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="What is the setup here?"
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send(e); }} />
-        {busy ? <button type="button" className="ghost" onClick={() => abort.current?.abort()}>Stop</button> : <button type="submit" disabled={!text.trim()}>Send</button>}
+        {!busy && <Microphone key={`${q}:${threadId}`} onError={setError} onText={(words) => {
+          setText((draft) => draft ? `${draft} ${words}` : words);
+          input.current?.focus();
+        }} />}
+        {busy ? <button type="button" className="ghost" onClick={() => abort.current?.abort()}>Stop</button> : <button type="submit" disabled={!text.trim() || text.length > 4000}>Send</button>}
       </form>
     </Card>
   );
