@@ -36,9 +36,20 @@ func main() {
 }
 
 func importMemories(ctx context.Context, path, dbPath string) (memory.MirrorReport, error) {
-	source, err := os.Stat(path)
+	engine, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return memory.MirrorReport{}, err
+	}
+	var sources []os.FileInfo
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		source, err := os.Stat(engine + suffix)
+		if suffix != "" && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return memory.MirrorReport{}, err
+		}
+		sources = append(sources, source)
 	}
 	// OpenStack writes the resolved database's lock and SQLite sidecars before the mirror runs.
 	resolved, err := filepath.EvalSymlinks(dbPath)
@@ -52,8 +63,10 @@ func importMemories(ctx context.Context, path, dbPath string) (memory.MirrorRepo
 		if err != nil && !os.IsNotExist(err) {
 			return memory.MirrorReport{}, err
 		}
-		if os.SameFile(source, dest) {
-			return memory.MirrorReport{}, errors.New("engine and platform database, lock and sidecars must be different files")
+		for _, source := range sources {
+			if os.SameFile(source, dest) {
+				return memory.MirrorReport{}, errors.New("engine and platform database, lock and sidecars must be different files")
+			}
 		}
 	}
 	d, release, err := db.OpenStack(ctx, dbPath, "ms-memories-import")
@@ -61,5 +74,5 @@ func importMemories(ctx context.Context, path, dbPath string) (memory.MirrorRepo
 		return memory.MirrorReport{}, err
 	}
 	defer release()
-	return memory.Mirror(ctx, d, path)
+	return memory.Mirror(ctx, d, engine)
 }
