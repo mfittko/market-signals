@@ -302,7 +302,7 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
-	// the engine's rows are current and win for the same bar and kind
+	// the current rows (the engine's, or the Go store's when Go owns alerts) win for the same bar and kind
 	byKey := make(map[string]sig, len(sigs))
 	for _, g := range sigs {
 		byKey[signalKey(g.Granularity, g.Time, g.Kind)] = g

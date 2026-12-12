@@ -424,6 +424,8 @@ func TestOperatorSnapshotStoreFlip(t *testing.T) {
 			map[string]any{"signal": "buy", "barsAgo": float64(0), "fresh": true}},
 		{"engine row after the newest bar is skipped", 297, nil, `[{"time":%[4]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
 			map[string]any{"signal": "sell", "barsAgo": float64(2), "fresh": true}},
+		{"stored row on the newest bar counts", 299, nil, `[]`,
+			map[string]any{"signal": "sell", "barsAgo": float64(0), "fresh": true}},
 		{"stored row after the newest bar is skipped", 300, nil, `[{"time":%[2]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
 			map[string]any{"signal": "buy", "barsAgo": float64(9), "fresh": false}},
 	} {
@@ -434,7 +436,11 @@ func TestOperatorSnapshotStoreFlip(t *testing.T) {
 				case "/api/portfolio":
 					io.WriteString(w, `{"portfolio":{"equity":1000,"cash":900,"halted":false,"positions":[]}}`)
 				case "/api/signals":
-					fmt.Fprintf(w, `{"signals":`+tc.engine+`}`, times[0], times[1], times[2], times[3])
+					rows := tc.engine
+					if rows != "[]" {
+						rows = fmt.Sprintf(rows, times[0], times[1], times[2], times[3])
+					}
+					fmt.Fprintf(w, `{"signals":%s}`, rows)
 				default:
 					io.WriteString(w, `{}`)
 				}

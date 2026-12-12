@@ -20,6 +20,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -34,6 +35,7 @@ type storeEnv struct {
 	upBars     []marketdata.Candle
 	upRaw      string           // when set, the provider sends this body instead of upBars
 	engSignals []map[string]any // the engine's /api/signals rows
+	sigCalls   atomic.Int32     // engine /api/signals requests
 }
 
 func newStoreEnv(t *testing.T) *storeEnv {
@@ -45,6 +47,7 @@ func newStoreEnv(t *testing.T) *storeEnv {
 			e.chartCalls.Add(1)
 			io.WriteString(w, `{"candles":[{"time":"2026-01-01T10:00:00Z","open":1,"high":2,"low":1,"close":1.5,"volume":1}],"quote":{"last":1.5}}`)
 		case "/api/signals":
+			e.sigCalls.Add(1)
 			json.NewEncoder(w).Encode(map[string]any{"signals": e.engSignals})
 		default:
 			http.NotFound(w, r)
@@ -575,5 +578,62 @@ func TestLiveAndRunChartOnTheStoreWriteNothing(t *testing.T) {
 		if got := rows(t, e.st.DB, tb); !reflect.DeepEqual(got, before[tb]) {
 			t.Fatalf("%s changed:\nbefore %v\n after %v", tb, before[tb], got)
 		}
+	}
+}
+
+// With jobOwner.alerts = go, /live, the Desk row, the operator snapshot's flip and the event stream digest read the
+// stored rows and make no engine /api/signals call; with the flag unset they ask the engine, as before.
+func TestSignalReadsFollowTheAlertsOwner(t *testing.T) {
+	for _, owner := range []string{"", "go"} {
+		t.Run("owner="+owner, func(t *testing.T) {
+			e := newStoreEnv(t)
+			ctx := context.Background()
+			stored, _, _ := m5Store(t, e)
+			storeSignal(t, e.st.DB, "M5", stored[290].Time, "sell")
+			e.engSignals = []map[string]any{{"time": stored[295].Time.Format(time.RFC3339), "granularity": "M5", "kind": "supertrend-flip", "signal": "buy"}}
+			want, wantAt, wantRows := "buy", stored[295].Time, 2
+			if owner == "go" {
+				if _, _, err := settings.Write(ctx, e.st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): "go"}, nil); err != nil {
+					t.Fatal(err)
+				}
+				want, wantAt, wantRows = "sell", stored[290].Time, 1
+			}
+
+			a := e.live(t, "M5")
+			if len(a.Signals) != wantRows || a.Signals[0].Signal != want || a.Signals[0].Time != wantAt.Format(marketdata.EngineTime) {
+				t.Fatalf("/live: %+v", a.Signals)
+			}
+			if sig, at := e.srv.fetchSignal(ctx, t.Name(), "WTICO/USD", "M5"); sig == nil || *sig != want || !at.Equal(wantAt) {
+				t.Fatalf("Desk row: %v %v", sig, at)
+			}
+			if flip := e.srv.newestFlip(ctx, queue.Agent{Instrument: "WTICO/USD", Granularity: "M5"}, stored[299].Time); flip == nil || flip["signal"] != want {
+				t.Fatalf("snapshot flip: %v", flip)
+			}
+			before, ok := e.srv.signalDigest(ctx, "WTICO/USD")
+			e.engSignals[0]["signal"] = "sell" // the engine's answer changes
+			after, ok2 := e.srv.signalDigest(ctx, "WTICO/USD")
+			if !ok || !ok2 || (before != after) != (owner == "") {
+				t.Fatalf("digest follows the engine only while Node owns alerts: %s %s", before, after)
+			}
+			if owner == "go" {
+				storeSignal(t, e.st.DB, "M5", stored[296].Time, "buy") // a new stored row
+				if d, ok := e.srv.signalDigest(ctx, "WTICO/USD"); !ok || d == after {
+					t.Fatalf("a new stored row changes the digest: %s", d)
+				}
+				// a failed store read keeps the digest baseline and gives no Desk signal
+				if _, err := e.st.DB.ExecContext(ctx, `DROP TABLE signals`); err != nil {
+					t.Fatal(err)
+				}
+				if d, ok := e.srv.signalDigest(ctx, "WTICO/USD"); ok {
+					t.Fatalf("a failed store read reports ok: %s", d)
+				}
+				if sig, at := e.srv.fetchSignal(ctx, t.Name()+"/failed", "WTICO/USD", "M5"); sig != nil || at != nil {
+					t.Fatalf("a failed store read gives a Desk signal: %v %v", sig, at)
+				}
+			}
+			if n := e.sigCalls.Load(); (n == 0) != (owner == "go") {
+				t.Fatalf("engine /api/signals calls: %d", n)
+			}
+		})
 	}
 }
