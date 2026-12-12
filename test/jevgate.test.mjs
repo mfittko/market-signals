@@ -345,6 +345,10 @@ test('T*: highest mean among thresholds with 100 passes, a tie goes to the lower
   const mk = (conf, oppPrice, k) => prepare(line({ time: new Date(T0 + k * 3600000).toISOString().replace('.000Z', 'Z'), flipCall: call('long', conf), oppPrice }));
   const tie = Array.from({ length: 200 }, (_, k) => mk(k < 100 ? 0.6 : 0.4, 101, k));
   assert.equal(chooseT(tie, [0, 0.5]).T, 0);
+  const fractional = tie.map((f) => prepare({ ...f, price: 1000, oppPrice: 1003 }));
+  assert.equal(chooseT(fractional, thresholds(fractional)).T, 0);
+  const mixed = fractional.map((f, k) => prepare({ ...f, oppPrice: k % 2 ? 1001 : 1005 }));
+  assert.equal(chooseT(mixed, thresholds(mixed)).T, 0);
   const better = [...Array.from({ length: 100 }, (_, k) => mk(0.6, 105, k)), ...tie.slice(100)];
   assert.equal(chooseT(better, [0, 0.5]).T, 0.5);
   const few = [...Array.from({ length: 50 }, (_, k) => mk(0.6, 105, k)), ...Array.from({ length: 150 }, (_, k) => mk(0.4, 101, 50 + k))];

@@ -14,8 +14,21 @@ const RESAMPLES = 10000;
 const answered = (c) => Boolean(c && !c.error && c.action);
 const matches = (c, dir) => c.action === (dir === 1 ? 'long' : 'short');
 export const passes = (c, dir, T) => matches(c, dir) && (c.confidence == null ? T === 0 : c.confidence >= T);
-const mean = (xs) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
 const nearestRank = (sorted, p) => sorted[Math.ceil((p / 100) * sorted.length) - 1];
+
+// Kahan summation limits rounding drift when thresholds pass different numbers of flips.
+function mean(xs) {
+  if (!xs.length) return null;
+  if (xs.every((x) => x === xs[0])) return xs[0]; // avoid rounding the total before dividing
+  let sum = 0, error = 0;
+  for (const x of xs) {
+    const adjusted = x - error;
+    const next = sum + adjusted;
+    error = (next - sum) - adjusted;
+    sum = next;
+  }
+  return sum / xs.length;
+}
 
 export function prepare(l) {
   const closed = l.oppTime != null && Date.parse(l.oppTime) <= Date.parse(CUT);
