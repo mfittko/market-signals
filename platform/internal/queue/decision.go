@@ -33,14 +33,13 @@ func (s *Store) RecordDecision(ctx context.Context, key string, snapshot json.Ra
 	if err := in.prepare(); err != nil {
 		return IngestResult{}, err
 	}
-	status := "missing"
-	if m["indicators"] != nil && (m["indicatorsSource"] == nil || m["indicatorsSource"] == "store") {
-		status = "complete"
+	if _, reserved := m["strategy"]; reserved {
+		return IngestResult{}, errors.New("strategy is reserved for the claimed run")
 	}
 	if m["late"] == true {
 		return IngestResult{}, errors.New("late engine events cannot enqueue decision runs")
 	}
-	if in.Event == "" || m["envelopeVersion"] != json.Number("1") || m["contextStatus"] != status {
+	if in.Event == "" || m["envelopeVersion"] != json.Number("1") || m["contextStatus"] != domain.ContextStatus(m, true) {
 		return IngestResult{}, errors.New("invalid version 1 engine snapshot")
 	}
 	switch proposal.Action {
@@ -57,6 +56,10 @@ func (s *Store) RecordDecision(ctx context.Context, key string, snapshot json.Ra
 		return IngestResult{}, err
 	}
 	if err := checkSnapshotSize(payload); err != nil {
+		return IngestResult{}, err
+	}
+	// Check the worker's float64 decode without rounding the stored numbers or digest.
+	if err := json.Unmarshal(payload, new(map[string]any)); err != nil {
 		return IngestResult{}, err
 	}
 	in.Payload = payload

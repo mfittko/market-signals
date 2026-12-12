@@ -31,6 +31,23 @@ func Snapshot(f SnapshotFields) map[string]any {
 	return m
 }
 
+// ContextStatus reports whether indicators describe the event time. An engine-current
+// read happens at the wake's own event time but after an engine event.
+func ContextStatus(m map[string]any, engineEvent bool) string {
+	if m["indicators"] == nil {
+		return "missing"
+	}
+	switch m["indicatorsSource"] {
+	case nil, "store":
+		return "complete"
+	case "engine-current":
+		if !engineEvent {
+			return "complete"
+		}
+	}
+	return "missing"
+}
+
 // EncodeSnapshot encodes a snapshot payload without HTML escaping. json.Marshal
 // would grow each <, > and & in a prompt to 6 bytes and can push it over the size cap.
 func EncodeSnapshot(v any) (json.RawMessage, error) {

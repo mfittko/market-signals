@@ -87,7 +87,7 @@ func TestRecordDecision(t *testing.T) {
 func TestRecordDecisionStoresValidatedSnapshot(t *testing.T) {
 	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a")))
-	snap := strings.Replace(decisionSnapshot, "{", `{"late":true,"late":false,"instrument":"other","barId":9007199254740993,`, 1)
+	snap := strings.Replace(decisionSnapshot, "{", `{"late":true,"late":false,"instrument":"other","close":1.5,"barId":9007199254740993,`, 1)
 	res, err := s.RecordDecision(ctx, "bar", json.RawMessage(snap), domain.Hold("wait"))
 	must(t, err)
 	if count(t, s, `SELECT count(*) FROM snapshots WHERE id=$1 AND payload->>'late'=0
@@ -97,6 +97,24 @@ func TestRecordDecisionStoresValidatedSnapshot(t *testing.T) {
 	changed := strings.Replace(snap, "9007199254740993", "9007199254740992", 1)
 	if _, err := s.RecordDecision(ctx, "bar", json.RawMessage(changed), domain.Hold("wait")); !errors.Is(err, ErrDigestConflict) {
 		t.Fatalf("changed bar ID: %v", err)
+	}
+}
+
+func TestRecordDecisionRejectsUnsafeSnapshots(t *testing.T) {
+	for _, field := range []string{`"close":1e400`, `"strategy":{"prompt":"override"}`, `"strategy":null`} {
+		t.Run(field, func(t *testing.T) {
+			s, ctx := lite(t)
+			must(t, s.UpsertAgent(ctx, agent("a")))
+			snap := strings.Replace(decisionSnapshot, "{", "{"+field+",", 1)
+			if _, err := s.RecordDecision(ctx, "bar", json.RawMessage(snap), domain.Hold("wait")); err == nil {
+				t.Error("accepted unsafe snapshot")
+			}
+			for _, table := range []string{"snapshots", "runs", "run_events", "ledger_journal"} {
+				if count(t, s, "SELECT count(*) FROM "+table) != 0 {
+					t.Errorf("partial write in %s", table)
+				}
+			}
+		})
 	}
 }
 
