@@ -181,6 +181,14 @@ func TestMirrorExistingRules(t *testing.T) {
 		exec(src, `DELETE FROM memories WHERE id<>1;
 			INSERT INTO memories VALUES(2,'new',1,'manual',0,'2026-01-02T00:00:00Z','2026-01-02T00:00:00Z')`)
 	}
+	exec(src, `CREATE TABLE duplicates AS SELECT * FROM memories;
+		INSERT INTO duplicates SELECT * FROM memories WHERE id=2;
+		DROP TABLE memories;
+		ALTER TABLE duplicates RENAME TO memories`)
+	if _, err := Mirror(ctx, d, path); err == nil {
+		t.Fatal("duplicate engine id accepted")
+	}
+	check()
 	if _, err := Mirror(ctx, d, path+".missing"); err == nil {
 		t.Fatal("missing source")
 	}

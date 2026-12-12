@@ -32,6 +32,7 @@ func Mirror(ctx context.Context, d *sql.DB, path string) (MirrorReport, error) {
 	defer rows.Close()
 	var report MirrorReport
 	err = db.Write(ctx, d, func(tx *sql.Tx) error {
+		var previous int64
 		for rows.Next() {
 			var m Saved
 			var archived int
@@ -39,9 +40,10 @@ func Mirror(ctx context.Context, d *sql.DB, path string) (MirrorReport, error) {
 			if err := rows.Scan(&m.ID, &m.Content, &m.Weight, &m.Source, &archived, &created, &updated); err != nil {
 				return err
 			}
-			if m.ID <= 0 || (archived != 0 && archived != 1) {
+			if m.ID <= previous || (archived != 0 && archived != 1) {
 				return fmt.Errorf("invalid memory id or archive flag for %d", m.ID)
 			}
+			previous = m.ID
 			if err := validate(&m); err != nil {
 				return fmt.Errorf("memory %d: %w", m.ID, err)
 			}

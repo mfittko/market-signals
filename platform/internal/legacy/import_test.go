@@ -596,6 +596,11 @@ func TestAnUnreadableNewsTimeBlocksTheCommit(t *testing.T) {
 
 func TestSnapshotHoldsTheCommittedStateWhileTheEngineWrites(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "live.db")
+	dir := filepath.Join(t.TempDir(), "snap ?#%")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", dir)
 	w, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(wal)")
 	if err != nil {
 		t.Fatal(err)

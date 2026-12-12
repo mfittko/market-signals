@@ -4,10 +4,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
@@ -22,29 +24,42 @@ func main() {
 		log.Print("MS_DB_PATH or -db must name the SQLite database file")
 		os.Exit(2)
 	}
-	source, err := os.Stat(*path)
-	if err != nil {
-		log.Fatal(err)
-	}
-	dest, err := os.Stat(*dbPath)
-	if err != nil && !os.IsNotExist(err) {
-		log.Fatal(err)
-	}
-	if os.SameFile(source, dest) {
-		log.Fatal("engine and platform databases must be different files")
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	d, release, err := db.OpenStack(ctx, *dbPath, "ms-memories-import")
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer release()
-	report, err := memory.Mirror(ctx, d, *path)
+	report, err := importMemories(ctx, *path, *dbPath)
 	if err != nil {
 		log.Fatal(err)
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func importMemories(ctx context.Context, path, dbPath string) (memory.MirrorReport, error) {
+	source, err := os.Stat(path)
+	if err != nil {
+		return memory.MirrorReport{}, err
+	}
+	// OpenStack writes the resolved database's lock and SQLite sidecars before the mirror runs.
+	resolved, err := filepath.EvalSymlinks(dbPath)
+	if os.IsNotExist(err) {
+		resolved = dbPath
+	} else if err != nil {
+		return memory.MirrorReport{}, err
+	}
+	for _, suffix := range []string{"", ".lock", "-wal", "-shm", "-journal"} {
+		dest, err := os.Stat(resolved + suffix)
+		if err != nil && !os.IsNotExist(err) {
+			return memory.MirrorReport{}, err
+		}
+		if os.SameFile(source, dest) {
+			return memory.MirrorReport{}, errors.New("engine and platform database, lock and sidecars must be different files")
+		}
+	}
+	d, release, err := db.OpenStack(ctx, dbPath, "ms-memories-import")
+	if err != nil {
+		return memory.MirrorReport{}, err
+	}
+	defer release()
+	return memory.Mirror(ctx, d, path)
 }
