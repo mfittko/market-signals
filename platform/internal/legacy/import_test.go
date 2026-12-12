@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -296,9 +297,12 @@ func TestDryRunChecksProviderState(t *testing.T) {
 	d := testutil.DB(t)
 	o := newsOnly(t)
 	o.DryRun = true
-	check := func(wantOK bool, retained int) string {
+	check := func(wantOK bool, retained, extra int) string {
 		t.Helper()
 		r := run(t, d, o)
+		if tr := r.Tables["news_provider_state"]; tr.Source == 0 || tr.Source+extra != tr.Destination {
+			t.Fatalf("expected %d extra provider rows: %+v", extra, tr)
+		}
 		if r.OK() != wantOK || r.Committed {
 			t.Fatalf("dry run: %+v", r)
 		}
@@ -313,7 +317,7 @@ func TestDryRunChecksProviderState(t *testing.T) {
 		t.Fatal("missing provider check")
 		return ""
 	}
-	fresh := check(true, 0)
+	fresh := check(true, 0, 0)
 	source, dest, found := strings.Cut(fresh, ", destination ")
 	if !found || !strings.HasPrefix(source, "source sha256=") || strings.TrimPrefix(source, "source ") != strings.TrimSuffix(dest, ", expected retained 0") {
 		t.Fatalf("source and destination summaries differ: %s", fresh)
@@ -324,7 +328,7 @@ func TestDryRunChecksProviderState(t *testing.T) {
 		}
 	}
 	o.NewsOnly = false
-	if got := check(true, 0); got != fresh || imported(t, d) != 0 {
+	if got := check(true, 0, 0); got != fresh || imported(t, d) != 0 {
 		t.Fatalf("full dry run: %s", got)
 	}
 	o.NewsOnly = true
@@ -334,7 +338,7 @@ func TestDryRunChecksProviderState(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := newsRows(t, d)
-	if got := check(true, 4); !strings.Contains(got, "2099-02-01") || !slices.Equal(before, newsRows(t, d)) {
+	if got := check(true, 4, 1); !strings.Contains(got, "2099-02-01") || !slices.Equal(before, newsRows(t, d)) {
 		t.Fatalf("retained state: %s", got)
 	}
 	if _, err := d.Exec(`CREATE TRIGGER drift AFTER UPDATE OF requests_used ON news_provider_state BEGIN
@@ -342,8 +346,69 @@ func TestDryRunChecksProviderState(t *testing.T) {
 	END`); err != nil {
 		t.Fatal(err)
 	}
-	if got := check(false, 4); strings.Contains(got, "private detail") {
+	if got := check(false, 4, 1); strings.Contains(got, "private detail") {
 		t.Fatalf("leaked provider state: %s", got)
+	}
+	if _, err := d.Exec(`DELETE FROM news_provider_state WHERE provider='local'`); err != nil {
+		t.Fatal(err)
+	}
+	before = newsRows(t, d)
+	if got := check(false, 3, 0); strings.Contains(got, "private detail") || !slices.Equal(before, newsRows(t, d)) {
+		t.Fatal("equal-count drift must fail without leaking or persisting changes")
+	}
+}
+
+func TestDryRunReportsInvalidProviderData(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "import")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/import").CombinedOutput(); err != nil {
+		t.Fatalf("build import: %v %s", err, out)
+	}
+	for _, tc := range []struct{ name, source, dest string }{
+		{"source count", `UPDATE news_provider_state SET requests_used='private-value'`, ""},
+		{"source time", `UPDATE news_provider_state SET disabled_until='private-value'`, ""},
+		{"existing count", "", `INSERT INTO news_provider_state (provider,instrument,requests_used) VALUES ('local','*','private-value')`},
+		{"staged count", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state BEGIN
+			UPDATE news_provider_state SET requests_used='private-value'; END`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := newsOnly(t)
+			if tc.source != "" {
+				alterSource(t, o, tc.source)
+			}
+			d := testutil.DB(t)
+			if tc.dest != "" {
+				if _, err := d.Exec(tc.dest); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var seq int
+			var name, path string
+			if err := d.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+				t.Fatal(err)
+			}
+			before := newsRows(t, d)
+			for _, asJSON := range []bool{false, true} {
+				cmd := exec.Command(bin, "--news", "--sqlite", o.SQLitePath, "--db", path, fmt.Sprintf("--json=%t", asJSON))
+				out, err := cmd.Output()
+				exit, ok := err.(*exec.ExitError)
+				if !ok || exit.ExitCode() != 3 || strings.Contains(string(exit.Stderr), "private-value") || strings.Contains(string(out), "private-value") {
+					t.Fatalf("expected sanitized exit 3 (json=%t), got %v", asJSON, err)
+				}
+				if !slices.Equal(before, newsRows(t, d)) {
+					t.Fatal("provider failure must roll back")
+				}
+				if asJSON {
+					var r Report
+					if json.Unmarshal(out, &r) != nil || r.Committed || !slices.ContainsFunc(r.Invariants, func(c Check) bool {
+						return c.Name == "content:news_provider_state" && !c.OK
+					}) {
+						t.Fatal("missing failed provider check in JSON")
+					}
+				} else if !strings.Contains(string(out), "FAIL content:news_provider_state") {
+					t.Fatal("missing failed provider check in text")
+				}
+			}
+		})
 	}
 }
 

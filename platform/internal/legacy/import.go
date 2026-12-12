@@ -786,6 +786,7 @@ type providerRow struct {
 type providerRows map[[2]string]providerRow
 
 var errProviderTime = errors.New("invalid provider timestamp")
+var errProviderData = errors.New("invalid provider row")
 
 const providerQuery = `SELECT provider, instrument, CAST(last_attempt_at AS TEXT), CAST(last_success_at AS TEXT),
 	disabled_reason, CAST(disabled_until AS TEXT), requests_used FROM news_provider_state ORDER BY provider, instrument`
@@ -802,7 +803,8 @@ func readProviders(rows *sql.Rows, err error) (providerRows, string, error) {
 	for rows.Next() {
 		var r providerRow
 		if err := rows.Scan(&r.Provider, &r.Instrument, &r.Attempt, &r.Success, &r.Reason, &r.Until, &r.Used); err != nil {
-			return nil, "", err
+			// A conversion error can contain the raw requests_used value.
+			return nil, "", errProviderData
 		}
 		for _, ts := range []*sql.NullString{&r.Attempt, &r.Success, &r.Until} {
 			if !ts.Valid {
@@ -827,11 +829,7 @@ func readProviders(rows *sql.Rows, err error) (providerRows, string, error) {
 }
 
 // Project the upsert over the pre-import rows so that a stronger stored limit is distinguishable from drift.
-func (im *importer) checkProviders(expected providerRows) error {
-	src, source, err := readProviders(im.src.QueryContext(im.ctx, providerQuery))
-	if err != nil {
-		return err
-	}
+func (im *importer) checkProviders(expected, src providerRows, source string) error {
 	dst, destination, err := readProviders(im.tx.QueryContext(im.ctx, providerQuery))
 	if err != nil {
 		return err
@@ -864,12 +862,25 @@ func (im *importer) checkProviders(expected providerRows) error {
 // stored window and reason, so a re-import never closes or shortens a window: the import cannot tell a window
 // Node opened from one Go opened.
 func (im *importer) newsState() error {
-	var before providerRows
-	var checkErr error
+	finish := func(n int, err error) error {
+		if err == errProviderTime || err == errProviderData {
+			im.rep.check("content:news_provider_state", false, "%s", err)
+		} else if err != nil {
+			return err
+		}
+		return im.finish("news_provider_state", "news_provider_state", `SELECT count(*) FROM news_provider_state`, n)
+	}
+	var before, src providerRows
+	var source string
 	if im.rep.DryRun {
-		before, _, checkErr = readProviders(im.tx.QueryContext(im.ctx, providerQuery))
-		if checkErr != nil && checkErr != errProviderTime {
-			return checkErr
+		var err error
+		before, _, err = readProviders(im.tx.QueryContext(im.ctx, providerQuery))
+		if err != nil {
+			return finish(0, err)
+		}
+		src, source, err = readProviders(im.src.QueryContext(im.ctx, providerQuery))
+		if err != nil {
+			return finish(0, err)
 		}
 	}
 	n, err := im.copyRows(`SELECT provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used FROM news_provider_state`,
@@ -885,6 +896,11 @@ func (im *importer) newsState() error {
 			OR COALESCE(excluded.disabled_until, '') > COALESCE(news_provider_state.disabled_until, '')`, 2, 3, 5)
 	if err != nil {
 		return err
+	}
+	if im.rep.DryRun {
+		if err := im.checkProviders(before, src, source); err != nil {
+			return finish(n, err)
+		}
 	}
 	rows, err := im.tx.QueryContext(im.ctx, `SELECT provider, sum(requests_used) FROM news_provider_state GROUP BY provider ORDER BY provider`)
 	if err != nil {
@@ -902,17 +918,7 @@ func (im *importer) newsState() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if im.rep.DryRun {
-		if checkErr == nil {
-			checkErr = im.checkProviders(before)
-		}
-		if checkErr == errProviderTime {
-			im.rep.check("content:news_provider_state", false, "%s", checkErr)
-		} else if checkErr != nil {
-			return checkErr
-		}
-	}
-	return im.finish("news_provider_state", "news_provider_state", `SELECT count(*) FROM news_provider_state`, n)
+	return finish(n, nil)
 }
 
 // copyRows streams srcQuery through the prepared insert and returns the rows it changed. The columns at
