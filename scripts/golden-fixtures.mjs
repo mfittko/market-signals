@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { computeSupertrend, detectFlips, detectHistoricalImpulses, withDb } from './supertrend.mjs';
+import { backtestFlips, computeSupertrend, detectFlips, detectHistoricalImpulses, withDb } from './supertrend.mjs';
 import {
   ema, rsi, macd, bollinger, vwap, atr, adx, volumeRatio, resampleCandles, htfSupertrend,
 } from './indicators.mjs';
@@ -108,9 +108,11 @@ function replayIndicators(input, series) {
   const candles = series[input.series];
   const closes = candles.map((c) => c.close);
   const st = safe(() => computeSupertrend(candles, { period: 10, multiplier: 3 }));
+  const flips = Array.isArray(st) ? detectFlips(candles, st) : null;
   return round({
     supertrend: st,
-    flips: Array.isArray(st) ? detectFlips(candles, st) : null,
+    flips,
+    winRatePct: flips ? backtestFlips(candles, flips).winRatePct : null,
     atr14: atr(candles, 14),
     adx14: adx(candles, 14),
     rsi14: rsi(closes, 14),

@@ -16,7 +16,7 @@ func TestGoldenReplayFailsOnAWrongSupertrend(t *testing.T) {
 			continue
 		}
 		got := result(series[c.series], 20)
-		got["supertrend"], got["flips"] = supertrendKeys(series[c.series], 2)
+		got["supertrend"], got["flips"], _ = supertrendKeys(series[c.series], 2)
 		if golden.Match(got, c.want) == nil {
 			t.Error("a supertrend with multiplier 2 matched")
 		}

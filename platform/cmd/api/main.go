@@ -29,6 +29,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/research"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
+	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
@@ -95,6 +96,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 		cfg.MonitorLastPass = &monitor.LastPass{}
 	}
 	cfg.FeedHealth = &marketdata.FeedHealth{}
+	cfg.Cycles = true // health reports the cycle runner below
 	srv := api.New(cfg, st, log)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, close: release}
 	// after the stack lock, so one dispatcher sends per database
@@ -109,6 +111,8 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	} else {
 		p.news = (&news.Poller{DB: st.DB, Sources: &news.Sources{Client: client, Log: log}, Queries: queries, Log: log}).Run
 	}
+	// after the stack lock, so one runner keeps the cycle cursors per database
+	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: []scheduler.Hook{alert.FlipHook(st.DB, log)}, Log: log}).Run
 	if engine != "" {
 		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 		p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
@@ -128,16 +132,17 @@ type plane struct {
 	deliver func(context.Context) // the alert dispatcher; blocks until its context ends
 	candles func(context.Context) // the candle keeper; blocks until its context ends
 	news    func(context.Context) // the news poller; blocks until its context ends; nil when the queries file does not load
+	cycles  func(context.Context) // the cycle runner; blocks until its context ends and its cycles return
 	monitor func(context.Context) // blocks until its context ends; nil without an engine
 	// pullback blocks until its context ends; nil unless MS_PULLBACK_JOURNAL and MS_PULLBACK_START are set
 	pullback func(context.Context)
 	// stopStreams ends the long-lived event streams when shutdown starts; nil when the handler has none.
 	stopStreams func()
 	close       func()       // runs after the loops returned
-	event       func(string) // records listen, reaper, deliver, candles, news, monitor, pullback and serve in order; nil outside tests
+	event       func(string) // records listen, reaper, deliver, candles, news, cycles, monitor, pullback and serve in order; nil outside tests
 }
 
-// run binds first, so a taken port fails before any reaper, alert dispatcher, candle keeper, news poller, monitor or pullback pass. It then starts the loops and
+// run binds first, so a taken port fails before any reaper, alert dispatcher, candle keeper, news poller, cycle runner, monitor or pullback pass. It then starts the loops and
 // serves until ctx ends or serving fails. Shutdown ends the event streams, stops accepting, lets in-flight
 // requests finish within the grace period, waits for the loops, then calls close.
 func run(ctx context.Context, p plane) error {
@@ -158,7 +163,7 @@ func run(ctx context.Context, p plane) error {
 	for _, l := range []struct {
 		name string
 		loop func(context.Context)
-	}{{"reaper", p.reaper}, {"deliver", p.deliver}, {"candles", p.candles}, {"news", p.news}, {"monitor", p.monitor}, {"pullback", p.pullback}} {
+	}{{"reaper", p.reaper}, {"deliver", p.deliver}, {"candles", p.candles}, {"news", p.news}, {"cycles", p.cycles}, {"monitor", p.monitor}, {"pullback", p.pullback}} {
 		if l.loop == nil {
 			continue
 		}
