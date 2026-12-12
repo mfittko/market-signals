@@ -1,14 +1,28 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
-func TestImportReservesMissingSidecars(t *testing.T) {
+type retargetContext struct {
+	context.Context
+	retarget func()
+}
+
+func (c retargetContext) Done() <-chan struct{} {
+	// database/sql checks cancellation before opening the first connection.
+	c.retarget()
+	return c.Context.Done()
+}
+
+func TestImportDestination(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "engine.db")
 	engine, err := sql.Open("sqlite", src)
@@ -40,6 +54,42 @@ func TestImportReservesMissingSidecars(t *testing.T) {
 	if _, err := importMemories(t.Context(), "engine.db", "platform.db"); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("destination symlink changes before SQLite opens", func(t *testing.T) {
+		before, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile("target.db", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("target.db", "current.db"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(src, "next.db"); err != nil {
+			t.Fatal(err)
+		}
+		ctx := retargetContext{t.Context(), sync.OnceFunc(func() {
+			if err := os.Rename("next.db", "current.db"); err != nil {
+				t.Error(err)
+			}
+		})}
+		if _, err := importMemories(ctx, src, "current.db"); err != nil {
+			t.Error(err)
+		}
+		if target, err := os.Readlink("current.db"); err != nil || target != src {
+			t.Fatalf("destination did not switch: %q, %v", target, err)
+		}
+		after, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Error("import modified the engine")
+		}
+		if target, err := os.Stat("target.db"); err != nil || target.Size() == 0 {
+			t.Error("import did not initialize the original target")
+		}
+	})
 }
 
 func TestImportProtectsEngineFile(t *testing.T) {

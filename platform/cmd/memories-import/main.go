@@ -82,7 +82,7 @@ func importMemories(ctx context.Context, path, dbPath string) (memory.MirrorRepo
 			}
 		}
 	}
-	d, release, err := db.OpenStack(ctx, dbPath, "ms-memories-import")
+	d, release, err := db.OpenStack(ctx, resolved, "ms-memories-import")
 	if err != nil {
 		return memory.MirrorReport{}, err
 	}
