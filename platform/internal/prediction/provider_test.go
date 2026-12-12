@@ -186,8 +186,31 @@ func TestReuseMisses(t *testing.T) {
 	}
 }
 
+func TestMillisecondBoundaries(t *testing.T) {
+	q := sample()
+	calls := 0
+	tr := transport(func(*http.Request) (*http.Response, error) { calls++; return response(200, answer) })
+	q.Reuse = true
+	q.Latest = &Run{Instrument: q.Instrument, Granularity: q.Granularity, AskedAt: q.Now.Add(-5*time.Minute + time.Microsecond).Format(time.RFC3339Nano)}
+	if run, err := Predict(t.Context(), tr, q); err != nil || run.Reused || calls != 1 {
+		t.Errorf("reuse at expiry: %v %v calls=%d", run, err, calls)
+	}
+	q.Reuse = false
+	bars, _ := q.LoadCandles(t.Context())
+	bars[199].Time = q.Now.Add(-10*time.Minute + time.Microsecond).Format(time.RFC3339Nano)
+	calls = 0
+	if run, err := Predict(t.Context(), tr, q); err != ErrStale || run != nil || calls != 0 {
+		t.Errorf("stale: %v %v calls=%d", run, err, calls)
+	}
+}
+
 func TestInvalidAnswers(t *testing.T) {
 	for _, pair := range [][2]string{
+		{"answers", "ANSWERS"}, {"action", "Action"}, {"type", "Type"}, {"probabilities", "Probabilities"},
+		{"setup_quality", "Setup_Quality"}, {"trend_confirmed", "TREND_CONFIRMED"},
+		{`"score":`, `"Score":`}, {`"noul":`, `"Noul":`}, {`"choice":`, `"Choice":`},
+		{`"choice":"long"`, `"choice":[]`}, {`"answers":`, `"answers":null,"ignored":`},
+		{`"jev-test"`, `123`}, {`"type":"choice"`, `"type":"choice","confidence":false`},
 		{answer, "private"}, {"choice", "wrong"}, {`"choice":"long"`, `"choice":"buy"`},
 		{`"long":0.7`, `"long":null`}, {"0.1", "-1"}, {"0.2", "1.1"}, {`,"no_trade":0.2`, ""},
 		{"score", "wrong"}, {"2.5", "5"}, {"2.5", `"2"`}, {"noul", "wrong"}, {"0.9", "null"}, {"0.9", "1.5"},
@@ -234,7 +257,8 @@ func TestAttemptLimits(t *testing.T) {
 					if mode == "529" {
 						return response(529, "private")
 					}
-					return response(200, strings.NewReplacer("0.7", "0", "2.5", "0", "0.9", "0").Replace(answer))
+					return response(200, strings.NewReplacer("0.7", "0", "2.5", "0", "0.9", "0",
+						`"type":"choice"`, `"type":"choice","confidence":0`).Replace(answer))
 				})
 				start := time.Now()
 				run, err := Predict(ctx, tr, sample())
@@ -251,7 +275,8 @@ func TestAttemptLimits(t *testing.T) {
 					t.Errorf("calls=%d elapsed=%v", calls, time.Since(start))
 				}
 				if mode == "429" {
-					if err != nil || run.Quality != 0 || run.TrendConfirmed != 0 || run.LatencyMS != 500 {
+					if err != nil || run.Quality != 0 || run.TrendConfirmed != 0 || run.LatencyMS != 500 ||
+						run.Confidence == nil || *run.Confidence != 0 {
 						t.Fatalf("%v %v", run, err)
 					}
 				} else if run != nil || (mode == "cancel" && err != context.Canceled) || (mode != "cancel" && err != ErrProvider) {

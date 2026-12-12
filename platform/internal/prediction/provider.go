@@ -89,6 +89,7 @@ func Predict(ctx context.Context, tr http.RoundTripper, q Request) (*Run, error)
 	now := q.Now.UTC().Truncate(time.Millisecond)
 	if r := q.Latest; q.Reuse && r != nil && r.Instrument == q.Instrument && r.Granularity == q.Granularity {
 		asked, err := time.Parse(time.RFC3339, r.AskedAt)
+		asked = asked.Truncate(time.Millisecond)
 		if err == nil && now.Before(asked.Add(duration)) {
 			hit := *r
 			hit.Valid, hit.Reused, hit.ExpiresAt = true, true, asked.Add(duration).UTC().Format(iso)
@@ -104,6 +105,7 @@ func Predict(ctx context.Context, tr http.RoundTripper, q Request) (*Run, error)
 	}
 	last := bars[len(bars)-1]
 	start, err := time.Parse(time.RFC3339, last.Time)
+	start = start.Truncate(time.Millisecond)
 	if err != nil || !start.After(now.Add(-2*duration)) {
 		return nil, ErrStale
 	}
@@ -173,44 +175,48 @@ func timeout(err error) bool {
 }
 
 func (r *Run) decode(data []byte) error {
-	var reply struct {
-		Model   *string
-		Answers struct {
-			Action struct {
-				Type, Choice  string
-				Probabilities map[string]*float64
-				Confidence    *float64
-			}
-			Quality struct {
-				Type  string
-				Score *float64
-			} `json:"setup_quality"`
-			Trend struct {
-				Type string
-				Noul *float64
-			} `json:"trend_confirmed"`
-		}
-	}
+	// JSON struct decoding accepts case variants that Jev's Node consumer rejects.
+	var reply map[string]any
 	if json.Unmarshal(data, &reply) != nil {
 		return ErrAnswer
 	}
-	a, q, t := reply.Answers.Action, reply.Answers.Quality, reply.Answers.Trend
-	if a.Type != "choice" || q.Type != "score" || t.Type != "noul" ||
-		q.Score == nil || *q.Score < 0 || *q.Score > 4 ||
-		t.Noul == nil || *t.Noul < 0 || *t.Noul > 1 {
+	answers, _ := reply["answers"].(map[string]any)
+	action, _ := answers["action"].(map[string]any)
+	quality, _ := answers["setup_quality"].(map[string]any)
+	trend, _ := answers["trend_confirmed"].(map[string]any)
+	score, scoreOK := quality["score"].(float64)
+	noul, noulOK := trend["noul"].(float64)
+	if action["type"] != "choice" || quality["type"] != "score" || trend["type"] != "noul" ||
+		!scoreOK || score < 0 || score > 4 || !noulOK || noul < 0 || noul > 1 {
 		return ErrAnswer
 	}
+	probs, _ := action["probabilities"].(map[string]any)
 	r.Probabilities = map[string]float64{}
 	for _, name := range []string{"long", "short", "no_trade"} {
-		p := a.Probabilities[name]
-		if p == nil || *p < 0 || *p > 1 {
+		p, ok := probs[name].(float64)
+		if !ok || p < 0 || p > 1 {
 			return ErrAnswer
 		}
-		r.Probabilities[name] = *p
+		r.Probabilities[name] = p
 	}
-	if _, ok := r.Probabilities[a.Choice]; !ok {
+	choice, _ := action["choice"].(string)
+	if _, ok := r.Probabilities[choice]; !ok {
 		return ErrAnswer
 	}
-	r.Model, r.Action, r.Confidence, r.Quality, r.TrendConfirmed = reply.Model, a.Choice, a.Confidence, *q.Score, *t.Noul
+	if reply["model"] != nil {
+		model, ok := reply["model"].(string)
+		if !ok {
+			return ErrAnswer
+		}
+		r.Model = &model
+	}
+	if action["confidence"] != nil {
+		confidence, ok := action["confidence"].(float64)
+		if !ok {
+			return ErrAnswer
+		}
+		r.Confidence = &confidence
+	}
+	r.Action, r.Quality, r.TrendConfirmed = choice, score, noul
 	return nil
 }
