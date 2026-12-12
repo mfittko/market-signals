@@ -789,7 +789,10 @@ var errProviderTime = errors.New("invalid provider timestamp")
 var errProviderData = errors.New("invalid provider row")
 
 const providerQuery = `SELECT provider, instrument, CAST(last_attempt_at AS TEXT), CAST(last_success_at AS TEXT),
-	disabled_reason, CAST(disabled_until AS TEXT), requests_used, typeof(provider)='text' AND typeof(instrument)='text'
+	disabled_reason, CAST(disabled_until AS TEXT), requests_used,
+	typeof(provider)='text' AND typeof(instrument)='text' AND typeof(requests_used)='integer'
+	AND typeof(last_attempt_at) IN ('null','text') AND typeof(last_success_at) IN ('null','text')
+	AND typeof(disabled_reason) IN ('null','text') AND typeof(disabled_until) IN ('null','text')
 	FROM news_provider_state ORDER BY provider, instrument`
 
 func readProviders(rows *sql.Rows, err error) (providerRows, string, error) {
@@ -803,8 +806,8 @@ func readProviders(rows *sql.Rows, err error) (providerRows, string, error) {
 	var first, last string
 	for rows.Next() {
 		var r providerRow
-		var textKeys bool
-		if err := rows.Scan(&r.Provider, &r.Instrument, &r.Attempt, &r.Success, &r.Reason, &r.Until, &r.Used, &textKeys); err != nil || !textKeys {
+		var validTypes bool
+		if err := rows.Scan(&r.Provider, &r.Instrument, &r.Attempt, &r.Success, &r.Reason, &r.Until, &r.Used, &validTypes); err != nil || !validTypes {
 			// A conversion error can contain the raw requests_used value.
 			return nil, "", errProviderData
 		}
@@ -831,10 +834,10 @@ func readProviders(rows *sql.Rows, err error) (providerRows, string, error) {
 }
 
 // Project the upsert over the pre-import rows so that a stronger stored limit is distinguishable from drift.
-func (im *importer) checkProviders(expected, src providerRows, source string) error {
+func (im *importer) checkProviders(expected, src providerRows, source string) (bool, error) {
 	dst, destination, err := readProviders(im.tx.QueryContext(im.ctx, providerQuery))
 	if err != nil {
-		return err
+		return false, err
 	}
 	for k, row := range src {
 		if old, ok := expected[k]; ok {
@@ -854,9 +857,10 @@ func (im *importer) checkProviders(expected, src providerRows, source string) er
 			retained++
 		}
 	}
-	im.rep.check("content:news_provider_state", maps.Equal(expected, dst),
+	match := maps.Equal(expected, dst)
+	im.rep.check("content:news_provider_state", match,
 		"source %s, destination %s, expected retained %d", source, destination, retained)
-	return nil
+	return match, nil
 }
 
 // newsState replaces a stored row only when Node used more requests or holds a later disable window, and keeps
@@ -900,7 +904,7 @@ func (im *importer) newsState() error {
 		return err
 	}
 	if im.rep.DryRun {
-		if err := im.checkProviders(before, src, source); err != nil {
+		if match, err := im.checkProviders(before, src, source); err != nil || !match {
 			return finish(n, err)
 		}
 	}

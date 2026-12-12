@@ -317,6 +317,7 @@ func TestDryRunChecksProviderState(t *testing.T) {
 		t.Fatal("missing provider check")
 		return ""
 	}
+	alterSource(t, o, `UPDATE news_provider_state SET requests_used=7 WHERE provider='gnews'`)
 	fresh := check(true, 0, 0)
 	source, dest, found := strings.Cut(fresh, ", destination ")
 	if !found || !strings.HasPrefix(source, "source sha256=") || strings.TrimPrefix(source, "source ") != strings.TrimSuffix(dest, ", expected retained 0") {
@@ -369,6 +370,14 @@ func TestDryRunReportsInvalidProviderData(t *testing.T) {
 		{"existing count", "", `INSERT INTO news_provider_state (provider,instrument,requests_used) VALUES ('local','*','private-value')`},
 		{"staged count", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state BEGIN
 			UPDATE news_provider_state SET requests_used='private-value'; END`},
+		{"staged renamed", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
+			UPDATE news_provider_state SET provider='private-value' WHERE rowid=NEW.rowid; END`},
+		{"staged numeric blob", `UPDATE news_provider_state SET requests_used=7 WHERE provider='gnews'`,
+			`CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
+			UPDATE news_provider_state SET requests_used=CAST(NEW.requests_used AS BLOB) WHERE rowid=NEW.rowid; END`},
+		{"source literal blob", `UPDATE news_provider_state SET requests_used=X'37'`, ""},
+		{"staged reason", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.disabled_reason IS NOT NULL BEGIN
+			UPDATE news_provider_state SET disabled_reason=CAST(NEW.disabled_reason AS BLOB) WHERE rowid=NEW.rowid; END`},
 		{"staged provider", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
 			UPDATE news_provider_state SET provider=CAST(NEW.provider AS BLOB) WHERE rowid=NEW.rowid; END`},
 		{"staged instrument", "", `CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
@@ -410,7 +419,7 @@ func TestDryRunReportsInvalidProviderData(t *testing.T) {
 					}
 					if strings.HasPrefix(tc.name, "staged") {
 						tr := r.Tables["news_provider_state"]
-						if tr.Source == 0 || tr.Source != tr.Destination || !strings.Contains(string(out), "invalid provider row") {
+						if tr.Source == 0 || tr.Source != tr.Destination || (tc.name != "staged renamed" && !strings.Contains(string(out), "invalid provider row")) {
 							t.Fatalf("expected sanitized failure at equal counts: %+v", r)
 						}
 					}
