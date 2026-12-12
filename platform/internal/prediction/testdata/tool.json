@@ -1,0 +1,46 @@
+{
+  "settings": [
+    {"key":"","enabled":true,"active":false},
+    {"key":"  ","enabled":"1","active":false},
+    {"key":" k ","enabled":true,"active":true},
+    {"key":"k","enabled":"1","active":true},
+    {"key":"k","enabled":"0","active":false},
+    {"key":"k","enabled":"true","active":false},
+    {"key":"k","enabled":1,"active":false},
+    {"key":"k","enabled":false,"active":false},
+    {"key":"k","active":false}
+  ],
+  "questions": {
+    "action": {
+      "type":"choice",
+      "instructions":"Given only this chart state, should a trader enter now, judged over the next 3 5-minute candles?",
+      "criteria":{
+        "long":"Enter long: price is more likely to rise than fall over the next 3 5-minute candles",
+        "short":"Enter short: price is more likely to fall than rise over the next 3 5-minute candles",
+        "no_trade":"Stay out: no clear edge, or the signals conflict"
+      }
+    },
+    "setup_quality":{
+      "type":"score","instructions":"How clean is the setup for the direction the state favours?",
+      "criteria":["No setup","Weak","Moderate","Strong","Textbook"]
+    },
+    "trend_confirmed":{"type":"noul","instructions":"Do the indicators agree with the supertrend direction?"}
+  },
+  "tool": {
+    "advisory":"Advisory prediction only. It never places or changes a trade; confirm with price action before any entry.",
+    "instrument":"WTICO/USD","granularity":"M5","action":"long",
+    "probabilities":{"long":0.7,"short":0.1,"no_trade":0.2},
+    "confidence":null,"setupQuality":2.5,"setupQualityScale":"0-4","trendConfirmed":0.9,
+    "horizon":"next 3 candles","candleTime":"2026-01-01T16:35:00.000Z","candleForming":true,
+    "price":109.95,"askedAt":"2026-01-01T16:37:30.000Z","expiresAt":"2026-01-01T16:42:30.000Z",
+    "valid":true,"reused":true,
+    "inputs":{
+      "instrument":"WTICO/USD","timeframe":"5-minute","current_candle":"forming, mid-bar",
+      "supertrend":"bullish, no flip in view","price_vs_ema":"above EMA20 and EMA50",
+      "price_vs_vwap":"above VWAP","rsi":"overbought","macd":"histogram positive",
+      "bollinger":"near the upper band","candle_shape":"green normal-size, trading mid-range",
+      "volume":"average","recent_range":"near the 20-bar high",
+      "trend_15_minute":"uptrend","trend_1_hour":"uptrend"
+    }
+  }
+}
