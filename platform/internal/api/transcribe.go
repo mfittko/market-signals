@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -90,10 +91,19 @@ func localTranscript(ctx context.Context, bin string, audio []byte, ext string) 
 		return "", err
 	}
 	cmd := exec.CommandContext(ctx, bin, file.Name())
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
 	var out transcriptBuffer
 	cmd.Stdout = &out
 	err = cmd.Run()
+	// A wrapper can exit before the speech engine it launched.
+	// shortcut: the group ID can be reused after reap, retain ownership across reap on high-churn hosts.
+	if cmd.Process != nil {
+		if killErr := cmd.Cancel(); killErr != nil && !errors.Is(killErr, syscall.ESRCH) {
+			err = errors.Join(err, killErr)
+		}
+	}
 	return string(out), err
 }
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -8,8 +9,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -53,11 +57,14 @@ func TestTranscribe(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(reply)), Header: http.Header{"Location": {"https://other.invalid"}}}
 	})
-	post := func(media, origin string, body io.Reader, want int, text string) {
+	post := func(media, origin string, body io.Reader, want int, text string, extraTypes ...string) {
 		t.Helper()
 		r := httptest.NewRequest("POST", "http://localhost/api/v1/transcribe?sttBin=/bin/false", body)
 		if media != "" {
-			r.Header.Set("Content-Type", media)
+			r.Header.Add("Content-Type", media)
+		}
+		for _, value := range extraTypes {
+			r.Header.Add("Content-Type", value)
 		}
 		r.Header.Set("Origin", origin)
 		w := httptest.NewRecorder()
@@ -77,6 +84,7 @@ func TestTranscribe(t *testing.T) {
 	}
 	send(400, "") // the chat key cannot stand in for the STT key
 	configure(map[string]any{"sttOpenaiKey": " speech-secret "})
+	post("audio/wav", "", strings.NewReader(clip), 415, "", "text/plain")
 	for _, media := range []string{"", "text/plain", "audio/unknown", "audio/webm;codecs="} {
 		post(media, "", strings.NewReader(clip), 415, "")
 	}
@@ -133,5 +141,57 @@ func TestTranscribe(t *testing.T) {
 	send(500, "")
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 || calls != 4+len(invalid) {
 		t.Fatal("temp audio retained or local mode reached cloud", files, calls, err)
+	}
+}
+
+func TestLocalTranscriptStopsChild(t *testing.T) {
+	for _, mode := range []string{"cancel", "exit"} {
+		t.Run(mode, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "wrapper")
+			script := `#!/bin/sh
+if [ -f "$0.pid" ]; then echo retry; exit; fi
+sleep 10 >/dev/null &
+echo $! > "$0.pid"
+`
+			if mode == "cancel" {
+				script += "wait\n"
+			}
+			if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := localTranscript(ctx, bin, []byte("clip"), "wav")
+				done <- err
+			}()
+			var pid int
+			for pid <= 0 {
+				if ctx.Err() != nil {
+					t.Fatal("wrapper did not start a child")
+				}
+				time.Sleep(10 * time.Millisecond)
+				data, _ := os.ReadFile(bin + ".pid")
+				pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+			}
+			if mode == "cancel" {
+				cancel()
+			}
+			if err := <-done; (err != nil) != (mode == "cancel") {
+				t.Fatal("unexpected wrapper result", err)
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for syscall.Kill(pid, 0) != syscall.ESRCH {
+				if time.Now().After(deadline) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					t.Fatal("child still running")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if text, err := localTranscript(t.Context(), bin, []byte("clip"), "wav"); err != nil || text != "retry\n" {
+				t.Fatal("retry failed", text, err)
+			}
+		})
 	}
 }
