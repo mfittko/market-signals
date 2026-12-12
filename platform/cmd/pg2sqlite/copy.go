@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/migrations"
 )
 
 // wantMigrations are the Postgres migrations whose final state migrations/sqlite/001_schema.sql reproduces.
@@ -23,10 +25,21 @@ var wantMigrations = []string{
 	"014_json_lists.sql", "015_settings_keys_json.sql",
 }
 
-// wantTables is the number of tables 001_schema.sql creates, the tables Postgres has; fewer means a schema this copier
-// does not know. The later SQLite migrations add SQLite-only tables, which the copy leaves empty. A later migration
-// must not drop and recreate a 001_schema.sql table: the copier takes the first wantTables tables in creation order.
+// wantTables is the number of Postgres tables reproduced by 001_schema.sql.
 const wantTables = 33
+
+// Migrations 004 and 005 rebuild tables and change their keys. Copy against
+// the original Postgres schema before applying the SQLite-only migrations.
+func initCopySchema(ctx context.Context, d *sql.DB) error {
+	schema, err := fs.ReadFile(migrations.SQLite, "001_schema.sql")
+	if err != nil {
+		return err
+	}
+	return db.Write(ctx, d, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, string(schema)+"\nPRAGMA user_version=1;")
+		return err
+	})
+}
 
 // seqSQL returns a query on the source that yields the last id the key sequence of table.col handed out.
 type seqSQL func(table, col string) string
@@ -62,11 +75,19 @@ func quoteAll(names []string) string {
 // after the counts, keys and SQLite checks all pass, so a failed run leaves no file at to.
 func copyDB(ctx context.Context, src *sql.DB, seq seqSQL, to string, out io.Writer) error {
 	partial := to + ".partial"
-	dst, release, err := db.OpenStack(ctx, partial, "ms-pg2sqlite")
+	unlock, err := db.LockStack(partial, "ms-pg2sqlite")
 	if err != nil {
 		return err
 	}
-	defer release()
+	defer unlock()
+	dst, err := db.Open(ctx, partial)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	if err := initCopySchema(ctx, dst); err != nil {
+		return err
+	}
 	tables, err := targetTables(ctx, dst)
 	if err != nil {
 		return err
@@ -90,6 +111,9 @@ func copyDB(ctx context.Context, src *sql.DB, seq seqSQL, to string, out io.Writ
 			return fmt.Errorf("copy %s: %w", t.name, err)
 		}
 	}
+	if err := db.MigrateSQLite(ctx, dst, migrations.SQLite); err != nil {
+		return err
+	}
 	if err := afterCopy(ctx, tx, dst); err != nil {
 		return err
 	}
@@ -103,7 +127,9 @@ func copyDB(ctx context.Context, src *sql.DB, seq seqSQL, to string, out io.Writ
 	if busy != 0 {
 		return errors.New("wal_checkpoint(TRUNCATE) could not finish")
 	}
-	release()
+	if err := dst.Close(); err != nil {
+		return err
+	}
 	// Link refuses an existing target, so a file that appeared at to during the copy is never replaced.
 	if err := os.Link(partial, to); err != nil {
 		return err
@@ -137,10 +163,9 @@ func targetTables(ctx context.Context, dst *sql.DB) ([]table, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(tables) < wantTables {
-		return nil, fmt.Errorf("the SQLite schema has %d tables, want at least %d", len(tables), wantTables)
+	if len(tables) != wantTables {
+		return nil, fmt.Errorf("the SQLite schema has %d tables, want %d", len(tables), wantTables)
 	}
-	tables = tables[:wantTables] // creation order puts the 001_schema.sql tables first while no later migration recreates one
 
 	for i := range tables {
 		t := &tables[i]

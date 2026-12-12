@@ -41,6 +41,8 @@ func memoryNumber(value any) int64 {
 	switch v := value.(type) {
 	case float64:
 		n = v
+	case json.Number:
+		n, _ = v.Float64()
 	case string:
 		x := strings.TrimFunc(v, func(r rune) bool { return r == 0xfeff || (r != 0x85 && unicode.IsSpace(r)) })
 		if strings.Contains(x, "_") {

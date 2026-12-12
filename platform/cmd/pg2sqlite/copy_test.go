@@ -29,12 +29,27 @@ func exec(t *testing.T, d *sql.DB, query string, args ...any) {
 	}
 }
 
+func postgresSchema(t *testing.T) *sql.DB {
+	t.Helper()
+	d, err := db.Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	if err := initCopySchema(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
 // source returns a SQLite stand-in for the live Postgres: the schema, the Postgres migration record, and rows that
 // need the time, bool and JSON conversions, a self-referencing child stored before its parent, a singleton account,
 // and an AUTOINCREMENT table whose deleted tail id must not come back.
 func source(t *testing.T) *sql.DB {
 	t.Helper()
-	d := testutil.DB(t)
+	d := postgresSchema(t)
+	exec(t, d, `INSERT INTO standing_rules VALUES('memory:7','rule',2,'chat',0,'2026-01-02T03:04:05.000000Z','2026-01-02T03:04:05.000000Z');
+		INSERT INTO prompt_versions VALUES('filter',1,'advice','manual','2026-01-02T03:04:05.000000Z',1)`)
 	exec(t, d, `CREATE TABLE schema_migrations (version TEXT PRIMARY KEY)`)
 	for _, m := range wantMigrations {
 		exec(t, d, `INSERT INTO schema_migrations VALUES (?)`, m)
@@ -129,6 +144,11 @@ func TestCopyPrintsEqualPairsKeepsIDsAndSequencesAndMovesThePartialFile(t *testi
 		t.Fatal(err)
 	}
 	defer d.Close()
+	var preserved bool
+	if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM standing_rules WHERE id>0 AND source_key='memory:7')
+		AND EXISTS(SELECT 1 FROM prompt_versions WHERE id>0 AND gate='filter' AND version=1 AND prompt='advice' AND active=1 AND local=0)`).Scan(&preserved); err != nil || !preserved {
+		t.Fatalf("migrated histories: %v, %v", preserved, err)
+	}
 	var created, tools, enabledType string
 	var enabled int
 	if err := d.QueryRow(`SELECT created_at, allowed_tools, enabled, typeof(enabled) FROM agents WHERE id = 'a1'`).
@@ -350,7 +370,7 @@ func TestConvertRowStopsOnNaNAndUnknownTypesNamingTableColumnAndKey(t *testing.T
 }
 
 func TestEveryForeignKeyParentTableIsCopiedBeforeItsChild(t *testing.T) {
-	d := testutil.DB(t)
+	d := postgresSchema(t)
 	tables, err := targetTables(context.Background(), d)
 	if err != nil {
 		t.Fatal(err)

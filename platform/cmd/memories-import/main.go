@@ -1,4 +1,4 @@
-// Command memories-import copies new and changed engine memories into the platform.
+// Command memories-import copies engine memories or gate prompts into the platform.
 package main
 
 import (
@@ -15,7 +15,10 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/memory"
+	"github.com/mfittko/market-signals/platform/internal/prompt"
 )
+
+var prompts = flag.Bool("prompts", false, "mirror gate prompt versions and activation instead of memories, reporting conflicting gates")
 
 func main() {
 	path := flag.String("sqlite", "../data/candles.db", "read-only engine database. Replaces Go edits to imported rules and keeps Go-created rules")
@@ -36,7 +39,7 @@ func main() {
 	}
 }
 
-func importMemories(ctx context.Context, path, dbPath string) (memory.MirrorReport, error) {
+func importMemories(ctx context.Context, path, dbPath string) (any, error) {
 	engine, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return memory.MirrorReport{}, err
@@ -91,5 +94,8 @@ func importMemories(ctx context.Context, path, dbPath string) (memory.MirrorRepo
 		return memory.MirrorReport{}, err
 	}
 	defer release()
+	if *prompts {
+		return prompt.Mirror(ctx, d, engine)
+	}
 	return memory.Mirror(ctx, d, engine)
 }

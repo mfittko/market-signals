@@ -691,7 +691,7 @@ func (im *importer) rules() error {
 }
 
 func (im *importer) prompts() error {
-	rows, err := im.src.QueryContext(im.ctx, `SELECT gate, version, prompt, created_by, created_at, active FROM gate_prompts`)
+	rows, err := im.src.QueryContext(im.ctx, `SELECT id, gate, version, prompt, created_by, created_at, active FROM gate_prompts`)
 	if err != nil {
 		return err
 	}
@@ -699,16 +699,19 @@ func (im *importer) prompts() error {
 	b := &batch{}
 	for rows.Next() {
 		var gate, prompt, by, created string
+		var id int64
 		var version, active int
-		if err := rows.Scan(&gate, &version, &prompt, &by, &created, &active); err != nil {
+		if err := rows.Scan(&id, &gate, &version, &prompt, &by, &created, &active); err != nil {
 			return err
 		}
 		t, err := ParseTime(created)
 		if err != nil {
 			return err
 		}
-		b.Queue(`INSERT INTO prompt_versions (gate,version,prompt,created_by,created_at,active) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-			gate, version, prompt, by, db.TS(t), active != 0)
+		// Bulk import only appends history. memories-import -prompts reconciles activation.
+		b.Queue(`INSERT INTO prompt_versions (gate,version,prompt,created_by,created_at,active,engine_id)
+			VALUES ($1,$2,$3,$4,$5,$6 AND NOT EXISTS(SELECT 1 FROM prompt_versions WHERE gate=$1 AND active=1),$7)
+			ON CONFLICT(gate,version) DO NOTHING`, gate, version, prompt, by, db.TS(t), active != 0, id)
 	}
 	if err := rows.Err(); err != nil {
 		return err

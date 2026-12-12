@@ -42,7 +42,7 @@ var schemaColumns = map[string][]string{
 	"chat_threads":       {"source_key", "title", "instrument", "granularity", "created_at"},
 	"chat_messages":      {"source_key", "thread_key", "role", "content", "context", "created_at"},
 	"standing_rules":     {"id", "source_key", "content", "weight", "source", "archived", "created_at", "updated_at"},
-	"prompt_versions":    {"gate", "version", "prompt", "created_by", "created_at", "active"},
+	"prompt_versions":    {"id", "gate", "version", "prompt", "created_by", "created_at", "active", "engine_id", "local"},
 	"rechecks":           {"source_key", "instrument", "granularity", "signal_time", "at", "verdict", "reason", "prompt_version"},
 	"import_runs":        {"id", "started_at", "source", "dry_run", "report"},
 	"shadow_positions":   {"id", "agent_id", "run_id", "instrument", "granularity", "side", "notional", "entry_price", "entry_time", "initial_stop", "stop", "target", "plan", "bars_held", "best", "last_close", "last_bar_time", "last_fired", "status", "exit_price", "exit_time", "exit_reason", "realized", "wakes", "failed_wakes", "needs_attention", "created_at"},
@@ -207,8 +207,8 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 4 {
-		t.Fatalf("user_version = %d, want 4", version)
+	if version != 5 {
+		t.Fatalf("user_version = %d, want 5", version)
 	}
 }
 
