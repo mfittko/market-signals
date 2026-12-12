@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { jevPredict } from '../scripts/jev.mjs';
 import { storeCandles, withDb } from '../scripts/supertrend.mjs';
-import { run, pilotDraw, outPath, windowSize } from '../docs/research/registry/campaigns/jevgate/backfill.mjs';
+import { cli, run, pilotDraw, outPath, windowSize } from '../docs/research/registry/campaigns/jevgate/backfill.mjs';
 import { analyze, chooseT, passes, prepare, readLines, thresholds } from '../docs/research/registry/campaigns/jevgate/analyze.mjs';
 
 const I = 'WTICO/USD';
@@ -122,12 +122,73 @@ test('a 401 stops the run at once', async () => {
   assert.equal(readOut(fx.out).length, 0);
 });
 
-test('20 service errors in a row stop the run', async () => {
-  const fx = fixture(Array.from({ length: 11 }, (_, k) => ({ time: bars[410 + k].time })));
+test('19 consecutive failures still allow recovery', async () => {
+  const fx = fixture(bars.slice(410, 420));
+  const calls = [];
+  const summary = await run(opts(fx, (...args) => fakeFetch(calls, calls.length < 19 ? 503 : 200)(...args)));
+  assert.equal(summary.errors, 19);
+  assert.equal(readOut(fx.out).at(-1).nextCall.action, 'long');
+});
+
+for (const n of [10, 11]) test(`error 20 stops even with ${n} flips and no call 21`, async () => {
+  const fx = fixture(bars.slice(410, 410 + n));
   const calls = [];
   await assert.rejects(run(opts(fx, fakeFetch(calls, 503))), /20 service errors in a row/);
   assert.equal(calls.length, 20);
   assert.equal(readOut(fx.out).length, 10);
+  assert.match(readOut(fx.out).at(-1).nextCall.error, /503/);
+});
+
+test('error 20 on the flip call is written and retried without a further call', async () => {
+  const fx = fixture(Array.from({ length: 11 }, (_, k) => ({ time: bars[410 + k].time })));
+  const calls = [];
+  await assert.rejects(run(opts(fx, (...args) => fakeFetch(calls, calls.length ? 503 : 200)(...args))), /20 service errors in a row/);
+  assert.equal(calls.length, 21);
+  const last = readOut(fx.out).at(-1);
+  assert.match(last.flipCall.error, /503/);
+  assert.equal(last.nextCall, null);
+  await run(opts(fx, fakeFetch([])));
+  assert.equal(readOut(fx.out).at(-1).key, last.key);
+  assert.equal(readOut(fx.out).at(-1).nextCall.action, 'long');
+});
+
+for (const confidence of [null, 0, 0.6, 'unknown', '0.6', true, Infinity]) test(`confidence ${typeof confidence} ${confidence}`, async () => {
+  const fx = fixture([bars[420]]);
+  const predict = () => ({ action: 'long', confidence });
+  const summary = await run(opts(fx, fakeFetch([]), { predict }));
+  const [row] = readOut(fx.out);
+  const valid = [null, 0, 0.6].includes(confidence);
+  assert.equal(summary.errors, valid ? 0 : 2);
+  if (valid) assert.equal(row.flipCall.confidence, confidence);
+  else assert.match(row.flipCall.error, /confidence/);
+  assert.equal((await run(opts(fx, fakeFetch([])))).calls, valid ? 0 : 2);
+});
+
+for (const input of ['db', 'settings']) test(`output cannot alias ${input}`, async () => {
+  const fx = fixture([bars[420]]);
+  const bytes = readFileSync(fx[input]);
+  const calls = [];
+  symlinkSync(fx[input], fx.out);
+  linkSync(fx[input], fx.out + '.hard');
+  for (const out of [fx[input], fx.out, fx.out + '.hard']) {
+    await assert.rejects(run(opts(fx, fakeFetch(calls), { out })), /output.*input/);
+    assert.deepEqual(readFileSync(fx[input]), bytes);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('the recheck uses the recorded next close even when a writer updates it during prediction', async () => {
+  const fx = fixture([bars[449]]);
+  const seen = [];
+  const predict = (_, { candles }) => {
+    seen.push(candles.at(-1).close);
+    if (seen.length === 1) storeCandles(fx.db, I, 'M5', [{ ...bars[450], close: 88 }]);
+    return { action: 'long', confidence: 0 };
+  };
+  const summary = await run(opts(fx, fakeFetch([]), { predict }));
+  assert.equal(summary.errors, 0);
+  assert.equal(seen[1], bars[450].close);
+  assert.equal(seen[1], readOut(fx.out)[0].nextClose);
 });
 
 test('an empty API key stops before the first call', async () => {
@@ -148,6 +209,24 @@ test('the full run refuses to start before the next H1 bar after the cut is stor
   await run(opts(fx, fakeFetch(calls), { pilot: true, now: T0 }));
   assert.equal(calls.length, 2);
 });
+
+test('CLI defaults to full and only bare --pilot selects the pilot', async () => {
+  const capture = (options) => options;
+  assert.equal((await cli([], capture)).out, outPath(false));
+  assert.equal((await cli(['--pilot'], capture)).out, outPath(true));
+  const { db, settings, out } = await cli(['--db', 'D', '--settings', 'S', '--out', 'O'], capture);
+  assert.deepEqual([db, settings, out], ['D', 'S', 'O']);
+});
+
+for (const args of [['--pilot=true'], ['--pilot', 'true'], ['--unknown'], ['--help']]) {
+  test(`CLI ${args.join(' ')} never starts a backfill`, async () => {
+    let runs = 0;
+    const result = cli(args, () => { runs++; });
+    if (args[0] === '--help') assert.match(await result, /Usage/);
+    else await assert.rejects(result, /argument|option/i);
+    assert.equal(runs, 0);
+  });
+}
 
 test('the pilot writes only the drawn flips to the given out file', async () => {
   // 160 M5 flips: the draw takes 150; all have a short window, so no call is made
@@ -251,6 +330,8 @@ test('T*: highest mean among thresholds with 100 passes, a tie goes to the lower
   const mk = (conf, oppPrice, k) => prepare(line({ time: new Date(T0 + k * 3600000).toISOString().replace('.000Z', 'Z'), flipCall: call('long', conf), oppPrice }));
   const tie = Array.from({ length: 200 }, (_, k) => mk(k < 100 ? 0.6 : 0.4, 101, k));
   assert.equal(chooseT(tie, [0, 0.5]).T, 0);
+  const better = [...Array.from({ length: 100 }, (_, k) => mk(0.6, 105, k)), ...tie.slice(100)];
+  assert.equal(chooseT(better, [0, 0.5]).T, 0.5);
   const few = [...Array.from({ length: 50 }, (_, k) => mk(0.6, 105, k)), ...Array.from({ length: 150 }, (_, k) => mk(0.4, 101, 50 + k))];
   assert.equal(chooseT(few, [0, 0.5]).T, 0, 'T = 0.5 passes only 50 flips');
   assert.equal(chooseT(few.slice(0, 99), [0, 0.5]), null);
@@ -339,6 +420,13 @@ test('analyze: the bootstrap intervals do not depend on the line order', () => {
   const ci = (ls) => analyze(ls, { resamples: 200 }).comparisons.llmFilter.ci;
   assert.ok(ci(lines)[0] < ci(lines)[1], 'the days differ, so the interval is not a point');
   assert.deepEqual(ci([...lines].reverse()), ci(lines));
+});
+
+test('analyze: fractional returns within a day accumulate in flip key order', () => {
+  const lines = [1001, 1002, 997, 1000].map((oppPrice, i) => line({
+    time: `2026-11-02T0${i}:00:00Z`, price: 1000, oppPrice, verdict: i === 3 ? 'suppress' : 'alert',
+  }));
+  assert.deepEqual(analyze(lines, { resamples: 200 }), analyze(lines.toReversed(), { resamples: 200 }));
 });
 
 test('analyze: no threshold with 100 passes leaves the gate undecided', () => {

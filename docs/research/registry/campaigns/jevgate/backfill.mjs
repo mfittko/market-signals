@@ -5,12 +5,13 @@
 //
 //   node docs/research/registry/campaigns/jevgate/backfill.mjs [--pilot] [--db P] [--settings P] [--out P]
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, statSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { jevPredict } from '../../../../../scripts/jev.mjs';
 import { FLIP_KIND_PREDICATE, granularityMs, readSettings } from '../../../../../scripts/supertrend.mjs';
-import { isMain, parseArgs } from '../../../../../scripts/lib/cli.mjs';
+import { isMain } from '../../../../../scripts/lib/cli.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../../../', import.meta.url));
 export const FROM = '2026-07-22';
@@ -74,27 +75,17 @@ export async function run({ db: dbPath, settings: settingsPath, out, pilot = fal
   const settings = readSettings(settingsPath);
   if (!String(settings.TYPESAFE_API_KEY ?? '').trim()) throw new Error(`TYPESAFE_API_KEY is empty in ${settingsPath}; no call made`);
 
-  // The output file is the only state: a line with both calls answered or a
-  // data reason is final; anything else (an error, a torn line) is redone.
-  const text = existsSync(out) ? readFileSync(out, 'utf8') : '';
-  const done = new Set();
-  for (const s of text.split('\n')) {
-    try { const l = JSON.parse(s); if (isDone(l)) done.add(l.key); } catch { /* empty or torn line */ }
-  }
-  mkdirSync(dirname(out), { recursive: true });
-  if (text && !text.endsWith('\n')) appendFileSync(out, '\n'); // a crash tore the last line
-
   const stats = { flips: 0, skipped: 0, written: 0, calls: 0, errors: 0, dataReasons: {}, actions: {}, latencyMs: [] };
   let errorsInARow = 0;
   let lastCall = -Infinity;
   const ask = async (f, candles) => {
-    if (errorsInARow >= MAX_ERRORS_IN_A_ROW) throw new Error(`stopped: ${MAX_ERRORS_IN_A_ROW} service errors in a row`);
     const wait = lastCall + minIntervalMs - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     lastCall = Date.now();
     stats.calls++;
     try {
       const p = await predict(settings, { instrument: f.instrument, granularity: f.granularity, candles }, { fetchFn });
+      if (p.confidence !== null && !Number.isFinite(p.confidence)) throw new Error('invalid prediction confidence');
       errorsInARow = 0;
       stats.actions[p.action] = (stats.actions[p.action] ?? 0) + 1;
       stats.latencyMs.push(p.latencyMs);
@@ -110,7 +101,23 @@ export async function run({ db: dbPath, settings: settingsPath, out, pilot = fal
   };
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
+  let fd;
   try {
+    // Keep using the checked descriptor even if a link changes during a prediction.
+    mkdirSync(dirname(out), { recursive: true });
+    fd = openSync(out, 'a+');
+    const output = fstatSync(fd, { bigint: true });
+    for (const path of [dbPath, settingsPath]) {
+      const input = statSync(path, { bigint: true });
+      if (input.dev === output.dev && input.ino === output.ino) throw new Error('output must differ from both inputs');
+    }
+    const text = readFileSync(fd, 'utf8');
+    const done = new Set();
+    for (const s of text.split('\n')) {
+      try { const l = JSON.parse(s); if (isDone(l)) done.add(l.key); } catch { /* empty or torn line */ }
+    }
+    if (text && !text.endsWith('\n')) appendFileSync(fd, '\n');
+
     db.exec('PRAGMA busy_timeout = 5000');
     const all = db.prepare(`SELECT instrument, granularity, time, signal, price, verdict, reason FROM signals
       WHERE ${FLIP_KIND_PREDICATE} AND verdict IN ('alert','suppress') AND time >= ? AND time <= ?
@@ -128,6 +135,7 @@ export async function run({ db: dbPath, settings: settingsPath, out, pilot = fal
       if (done.has(key)) { stats.skipped++; continue; }
       const n = windowSize(f.granularity);
       const window = (time) => upTo.all(f.instrument, f.granularity, time, n).reverse();
+      db.exec('BEGIN');
       const flipWindow = window(f.time);
       const next = after.get(f.instrument, f.granularity, f.time);
       const opp = nextOpposite.get(f.instrument, f.granularity, f.time, f.signal);
@@ -144,31 +152,43 @@ export async function run({ db: dbPath, settings: settingsPath, out, pilot = fal
         open: !(opp && Date.parse(opp.time) <= Date.parse(CUT)),
         dataReason, flipCall: null, nextCall: null,
       };
+      const nextWindow = dataReason ? null : window(next.time);
+      db.exec('COMMIT');
       if (dataReason) stats.dataReasons[dataReason] = (stats.dataReasons[dataReason] ?? 0) + 1;
       else {
         line.flipCall = await ask(f, flipWindow);
-        line.nextCall = await ask(f, window(next.time));
+        if (errorsInARow < MAX_ERRORS_IN_A_ROW) line.nextCall = await ask(f, nextWindow);
       }
-      appendFileSync(out, JSON.stringify(line) + '\n');
+      appendFileSync(fd, JSON.stringify(line) + '\n');
+      if (errorsInARow >= MAX_ERRORS_IN_A_ROW) throw new Error(`stopped: ${MAX_ERRORS_IN_A_ROW} service errors in a row`);
       if (++stats.written % 100 === 0) log(`${stats.written} lines written, ${stats.calls} calls, ${stats.errors} errors`);
     }
   } finally {
     db.close();
+    if (fd !== undefined) closeSync(fd);
   }
   const lat = stats.latencyMs.sort((a, b) => a - b);
   return { ...stats, latencyMs: { n: lat.length, median: lat[Math.floor(lat.length / 2)] ?? null, max: lat.at(-1) ?? null } };
 }
 
-if (isMain(import.meta.url)) {
-  const args = parseArgs(process.argv.slice(2));
-  const pilot = args.get('pilot') === true;
-  run({
+export async function cli(args, execute = run) {
+  const { values } = parseArgs({ args, options: {
+    pilot: { type: 'boolean', default: false }, help: { type: 'boolean' },
+    db: { type: 'string' }, settings: { type: 'string' }, out: { type: 'string' },
+  } });
+  if (values.help) return 'Usage: node backfill.mjs [--pilot] [--db P] [--settings P] [--out P]';
+  const { pilot } = values;
+  return execute({
     pilot,
-    db: args.get('db') ?? join(ROOT, 'data/candles.db'),
-    settings: args.get('settings') ?? join(ROOT, 'data/settings.json'),
-    out: args.get('out') ?? outPath(pilot),
+    db: values.db ?? join(ROOT, 'data/candles.db'),
+    settings: values.settings ?? join(ROOT, 'data/settings.json'),
+    out: values.out ?? outPath(pilot),
     log: (m) => console.error(m),
-  }).then((summary) => console.log(JSON.stringify(summary, null, 1)), (err) => {
+  });
+}
+
+if (isMain(import.meta.url)) {
+  cli(process.argv.slice(2)).then((summary) => console.log(typeof summary === 'string' ? summary : JSON.stringify(summary, null, 1)), (err) => {
     console.error(err.message);
     process.exitCode = 1;
   });

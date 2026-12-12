@@ -92,6 +92,7 @@ function compare(items, resamples) {
 export function analyze(lines, { resamples = RESAMPLES } = {}) {
   const prepared = lines.filter((l) => !l.dataReason && answered(l.flipCall) && answered(l.nextCall)).map(prepare);
   const usable = prepared.filter((f) => Number.isFinite(f.ret) && (f.recheckRet == null || Number.isFinite(f.recheckRet)));
+  usable.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0); // fix summation order within each day
   const dev = usable.filter((f) => f.dev);
   const hold = usable.filter((f) => !f.dev);
   const judged = hold.filter((f) => !f.failOpen); // comparisons 1 and 3 drop the fail-open alerts
