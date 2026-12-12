@@ -41,7 +41,7 @@ var schemaColumns = map[string][]string{
 	"portfolio_account":  {"id", "starting_balance", "cash", "halted", "peak_equity", "created_at"},
 	"chat_threads":       {"source_key", "title", "instrument", "granularity", "created_at"},
 	"chat_messages":      {"source_key", "thread_key", "role", "content", "context", "created_at"},
-	"standing_rules":     {"source_key", "content", "weight", "source", "archived", "created_at", "updated_at"},
+	"standing_rules":     {"id", "source_key", "content", "weight", "source", "archived", "created_at", "updated_at"},
 	"prompt_versions":    {"gate", "version", "prompt", "created_by", "created_at", "active"},
 	"rechecks":           {"source_key", "instrument", "granularity", "signal_time", "at", "verdict", "reason", "prompt_version"},
 	"import_runs":        {"id", "started_at", "source", "dry_run", "report"},
@@ -207,8 +207,8 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 {
-		t.Fatalf("user_version = %d, want 3", version)
+	if version != 4 {
+		t.Fatalf("user_version = %d, want 4", version)
 	}
 }
 
