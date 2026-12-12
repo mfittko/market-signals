@@ -1,0 +1,1 @@
+- Research: the jevgate campaign adds a backfill script that asks the live Jev predictor, unchanged, for the closed flip bar and the next bar of each past flip (with a 300-flip `--pilot`), an analysis script for the preregistered comparisons of a Jev prediction gate and a one-bar recheck against the LLM filter, and the locked `prereg.json`; the owner runs both (#541)
