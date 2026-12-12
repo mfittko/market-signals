@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -53,6 +54,7 @@ func TestNodeContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := sample()
+	q.Key = "\uFEFF k "
 	for _, s := range fixture.Settings {
 		if Active(s.Key, s.Enabled) != s.Active {
 			t.Errorf("opt-in mismatch %+v", s)
@@ -95,7 +97,7 @@ func TestRefusals(t *testing.T) {
 		name string
 		err  error
 	}{
-		{"disabled", ErrDisabled}, {"unsupported", ErrUnsupported}, {"empty", ErrNoCandles}, {"short", ErrNoCandles}, {"invalid", ErrStale}, {"stale", ErrStale}, {"load", ErrNoCandles},
+		{"disabled", ErrDisabled}, {"bom", ErrDisabled}, {"unsupported", ErrUnsupported}, {"empty", ErrNoCandles}, {"short", ErrNoCandles}, {"invalid", ErrStale}, {"stale", ErrStale}, {"load", ErrNoCandles},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := sample()
@@ -103,6 +105,8 @@ func TestRefusals(t *testing.T) {
 			switch tc.name {
 			case "disabled":
 				q.Enabled = false
+			case "bom":
+				q.Key = "\uFEFF"
 			case "unsupported":
 				q.Granularity = "M7"
 			case "empty":
@@ -227,7 +231,7 @@ func TestInvalidAnswers(t *testing.T) {
 }
 
 func TestAttemptLimits(t *testing.T) {
-	for _, mode := range []string{"429", "529", "timeout", "cancel", "network", "401", "redirect"} {
+	for _, mode := range []string{"429", "529", "timeout", "body timeout", "cancel", "network", "401", "redirect"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
@@ -239,6 +243,8 @@ func TestAttemptLimits(t *testing.T) {
 					case "timeout":
 						<-r.Context().Done()
 						return nil, r.Context().Err()
+					case "body timeout":
+						return &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.ErrReader(context.DeadlineExceeded))}, nil
 					case "cancel":
 						time.AfterFunc(100*time.Millisecond, cancel)
 						return response(429, "private")
@@ -266,7 +272,7 @@ func TestAttemptLimits(t *testing.T) {
 				switch mode {
 				case "timeout":
 					wantCalls, wantDuration = 2, 10500*time.Millisecond
-				case "429", "529":
+				case "429", "529", "body timeout":
 					wantCalls, wantDuration = 2, 500*time.Millisecond
 				case "cancel":
 					wantDuration = 100 * time.Millisecond

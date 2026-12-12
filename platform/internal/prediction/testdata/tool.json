@@ -1,6 +1,10 @@
 {
   "settings": [
     {"key":"","enabled":true,"active":false},
+    {"key":" ","enabled":true,"active":false},
+    {"key":"\uFEFF","enabled":true,"active":false},
+    {"key":"\uFEFFk","enabled":true,"active":true},
+    {"key":"\u0085","enabled":true,"active":true},
     {"key":"  ","enabled":"1","active":false},
     {"key":" k ","enabled":true,"active":true},
     {"key":"k","enabled":"1","active":true},

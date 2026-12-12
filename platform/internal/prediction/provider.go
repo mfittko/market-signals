@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
@@ -72,8 +73,15 @@ func (r Run) ForTool() map[string]any {
 	}
 }
 
+// Match JavaScript String.trim for both opt-in and authorization.
+func trimKey(key string) string {
+	return strings.TrimFunc(key, func(r rune) bool {
+		return r == 0xFEFF || (r != 0x85 && unicode.IsSpace(r))
+	})
+}
+
 func Active(key string, enabled any) bool {
-	return strings.TrimSpace(key) != "" && (enabled == true || enabled == "1")
+	return trimKey(key) != "" && (enabled == true || enabled == "1")
 }
 
 // Predict checks reuse before loading the caller's chronological chart window.
@@ -122,7 +130,7 @@ func Predict(ctx context.Context, tr http.RoundTripper, q Request) (*Run, error)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		retry, err := r.ask(ctx, &client, strings.TrimSpace(q.Key), body)
+		retry, err := r.ask(ctx, &client, trimKey(q.Key), body)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
