@@ -19,12 +19,18 @@ const paperSnapshot = `{"instrument":"WTICO/USD","granularity":"M5","event":"fli
 func TestRunDecision(t *testing.T) {
 	const open = `{"action":"open","side":"long","notional":200,"stop":95,"target":110,"reasoning":"flip"}`
 	target := 110.0
+	wantOpen := domain.Decision{Action: "open", Side: "long", Notional: 200, Stop: 95, Target: &target, Reasoning: "flip"}
 	for _, c := range []struct {
 		name  string
 		reply map[string]any
 		want  domain.Decision
 	}{
-		{"open", text(open), domain.Decision{Action: "open", Side: "long", Notional: 200, Stop: 95, Target: &target, Reasoning: "flip"}},
+		{"open", text(open), wantOpen},
+		{"null tool calls", map[string]any{"content": open, "tool_calls": nil}, wantOpen},
+		{"empty tool calls", map[string]any{"content": open, "tool_calls": []any{}}, wantOpen},
+		{"unnamed tool", map[string]any{"content": open, "tool_calls": []any{map[string]any{}}}, domain.Hold("missing decision")},
+		{"non-array tool calls", map[string]any{"content": open, "tool_calls": map[string]any{}}, domain.Hold("missing decision")},
+		{"named tool", map[string]any{"content": open, "tool_calls": toolReply("get_snapshot")["tool_calls"]}, domain.Hold("missing decision")},
 		{"close", map[string]any{"refusal": nil, "content": `{"action":"close","positionId":42,"reasoning":"exit"}`}, domain.Decision{Action: "close", PositionID: 42, Reasoning: "exit"}},
 		{"hold", text(`{"action":"hold","reasoning":"wait"}`), domain.Hold("wait")},
 		{"refusal", map[string]any{"refusal": "private text", "content": open}, domain.Hold("model refusal")},

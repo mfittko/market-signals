@@ -134,7 +134,13 @@ func (l *LLM) Run(ctx context.Context, in Input) (*Output, error) {
 			out.Proposal, out.StopReason = &h, "model refusal"
 			return out, nil
 		}
-		calls := toolCalls(msg)
+		rawCalls, isArray := msg["tool_calls"].([]any)
+		if in.Tools == nil && msg["tool_calls"] != nil && (!isArray || len(rawCalls) != 0) {
+			h := domain.Hold("fail-safe hold: missing decision")
+			out.Proposal, out.StopReason = &h, "missing decision"
+			return out, nil
+		}
+		calls := toolCalls(rawCalls)
 		names := []string{}
 		for _, c := range calls {
 			names = append(names, c.name)
@@ -153,11 +159,6 @@ func (l *LLM) Run(ctx context.Context, in Input) (*Output, error) {
 				return out, nil
 			}
 			out.Proposal, out.StopReason = d, "completed"
-			return out, nil
-		}
-		if in.Tools == nil {
-			h := domain.Hold("fail-safe hold: missing decision")
-			out.Proposal, out.StopReason = &h, "missing decision"
 			return out, nil
 		}
 		msgs = append(msgs, msg)
@@ -193,9 +194,8 @@ type usage struct {
 
 type toolCall struct{ id, name, args string }
 
-func toolCalls(msg map[string]any) []toolCall {
+func toolCalls(list []any) []toolCall {
 	var out []toolCall
-	list, _ := msg["tool_calls"].([]any)
 	for _, it := range list {
 		m, _ := it.(map[string]any)
 		fn, _ := m["function"].(map[string]any)
