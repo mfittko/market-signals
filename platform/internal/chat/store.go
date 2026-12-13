@@ -36,7 +36,7 @@ type Summary struct {
 func Threads(ctx context.Context, d *sql.DB, instrument, granularity string) ([]Summary, error) {
 	rows, err := d.QueryContext(ctx, `SELECT t.source_key,t.title,t.created_at,count(m.source_key)
 		FROM chat_threads t LEFT JOIN chat_messages m ON m.thread_key=t.source_key
-		WHERE (t.instrument IS NULL OR t.instrument=?) AND (t.granularity IS NULL OR t.granularity=?)
+		WHERE (t.instrument IS NULL AND t.granularity IS NULL) OR (t.instrument=? AND t.granularity=?)
 		GROUP BY t.source_key ORDER BY t.created_at DESC,t.rowid DESC`, instrument, granularity)
 	if err != nil {
 		return nil, err

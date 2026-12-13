@@ -70,8 +70,10 @@ func (s *Server) chatMarket(ctx context.Context, symbol, gran string, zone *time
 }
 
 func matchesView(t chat.Thread, instrument, granularity string) bool {
-	return (t.Instrument == nil || *t.Instrument == instrument) &&
-		(t.Granularity == nil || *t.Granularity == granularity)
+	if t.Instrument == nil || t.Granularity == nil {
+		return t.Instrument == nil && t.Granularity == nil
+	}
+	return *t.Instrument == instrument && *t.Granularity == granularity
 }
 
 func (s *Server) chatHistory(w http.ResponseWriter, r *http.Request) {
@@ -249,29 +251,28 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	tools.View = chat.Thread{Instrument: &b.Instrument, Granularity: &b.Granularity}
 	steps := chat.ModelSteps(model, &tools, turnSystem, string(input))
-	var issued []confirmation
 	err = chat.StreamReply(ctx, d, key, user, steps, func(e chat.Event) error {
 		if e.Type == "delta" {
 			return send(map[string]string{"type": e.Type, "text": e.Text})
 		}
-		// Only issue tokens after the assistant row commits. They never enter model history.
-		for _, p := range tools.Proposals {
+		// Keep tokens local until the final frame flushes successfully.
+		tokens := make([]confirmation, len(tools.Proposals))
+		for i, p := range tools.Proposals {
 			token := confirmation{rand.Text(), key, b.Instrument, b.Granularity}
-			s.proposals.Store(token, p)
-			issued = append(issued, token)
+			tokens[i] = token
 			if err := send(map[string]string{"type": "memory", "id": token.ID, "content": p.Content, "weight": strconv.Itoa(p.Weight)}); err != nil {
 				return err
 			}
 		}
-		return send(map[string]string{"type": e.Type, "reply": e.Reply})
-	})
-	for _, token := range issued {
-		if err != nil {
-			s.proposals.Delete(token)
-		} else {
+		if err := send(map[string]string{"type": e.Type, "reply": e.Reply}); err != nil {
+			return err
+		}
+		for i, token := range tokens {
+			s.proposals.Store(token, tools.Proposals[i])
 			time.AfterFunc(15*time.Minute, func() { s.proposals.Delete(token) })
 		}
-	}
+		return nil
+	})
 	if err != nil && streamErr == nil && ctx.Err() == nil {
 		send(map[string]string{"type": "error", "error": "chat failed"})
 	}

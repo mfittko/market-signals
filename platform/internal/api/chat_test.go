@@ -302,6 +302,17 @@ func TestChatThreads(t *testing.T) {
 	const view = "?instrument=EUR%2FUSD&granularity=M5"
 	get("", 400)
 	get("/missing/messages"+view, 404)
+	if _, err := s.st.DB.Exec(`INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at) VALUES
+		('thread:1','partial','EUR/USD',NULL,'2020-01-01T00:00:00.000000Z'),
+		('thread:2','partial',NULL,'M5','2020-01-01T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"thread:1", "thread:2"} {
+		get("/"+id+"/messages"+view, 409)
+		if w := chatPost(s, `{"threadId":"`+id+`",`+chatBody[1:]); w.Code != 409 {
+			t.Fatal(id, w.Code, w.Body)
+		}
+	}
 	if got := get(view, 200); !strings.Contains(got, `"threads":[]`) {
 		t.Fatal(got)
 	}
@@ -407,6 +418,43 @@ func TestChatConfirmation(t *testing.T) {
 	}
 }
 
+func TestChatConfirmationDuringFailedFlush(t *testing.T) {
+	calls := 0
+	s := chatServer(t, func(*http.Request) string {
+		calls++
+		if calls == 1 {
+			return propose
+		}
+		return chatAnswer
+	})
+	blocked, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	w := &chatWriter{ResponseRecorder: httptest.NewRecorder(), failAt: 7, onFailure: func() {
+		close(blocked)
+		<-release
+	}}
+	go func() {
+		defer close(done)
+		s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(chatBody)))
+	}()
+	defer func() {
+		close(release)
+		<-done
+	}()
+	select {
+	case <-blocked:
+	case <-done:
+		t.Fatal("missing final flush")
+	}
+	frames := chatFrames(t, w.ResponseRecorder)
+	body := fmt.Sprintf(`{"id":%q,"threadId":%q,"instrument":"EUR/USD","granularity":"M5"}`, frames[5]["id"], frames[0]["id"])
+	res := httptest.NewRecorder()
+	s.Handler().ServeHTTP(res, httptest.NewRequest("POST", "http://localhost/api/v1/chat/confirm", strings.NewReader(body)))
+	var n int
+	if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 || res.Code != 404 {
+		t.Fatal(n, res.Code, err)
+	}
+}
+
 func TestChatCannotConfirm(t *testing.T) {
 	for _, failure := range []string{"confirm_memory", "running", "done", "memory", "final"} {
 		calls := 0
@@ -496,6 +544,7 @@ type chatWriter struct {
 	failAt, flushes int
 	failWrite       bool
 	writes          int
+	onFailure       func()
 }
 
 func (w *chatWriter) Write(data []byte) (int, error) {
@@ -509,6 +558,9 @@ func (w *chatWriter) Write(data []byte) (int, error) {
 func (w *chatWriter) FlushError() error {
 	w.flushes++
 	if w.flushes == w.failAt {
+		if w.onFailure != nil {
+			w.onFailure()
+		}
 		return errors.New("broken stream")
 	}
 	w.Flush()
