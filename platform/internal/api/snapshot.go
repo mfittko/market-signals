@@ -14,6 +14,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/legacy"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
@@ -166,6 +167,13 @@ func CapturePaperSnapshot(ctx context.Context, d *sql.DB, e PaperEvent) (json.Ra
 		AsOf: last.Time, Close: last.Close, Candles: bars[max(0, len(bars)-30):],
 		EngineStrategy: strategyReference(e.Strategy, e.ResolvedAt),
 	})
+	portfolio, err := ledger.PaperPortfolio(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	if portfolio != nil {
+		snap["portfolio"] = portfolio
+	}
 	snap["feed"], snap["availableAt"] = e.Feed, e.AvailableAt.UTC()
 	snap["indicatorsSource"] = "missing"
 	if sum := indicator.Summary(bars); sum != nil {

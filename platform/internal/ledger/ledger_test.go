@@ -3,9 +3,11 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -20,6 +22,50 @@ var (
 )
 
 func f(v float64) *float64 { return &v }
+
+func TestPaperPortfolio(t *testing.T) {
+	d := setup(t, 1000)
+	check := func(want string) {
+		t.Helper()
+		before := dump(t, d)
+		view, err := PaperPortfolio(ctx, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(view)
+		var got, expected any
+		if err != nil || json.Unmarshal(raw, &got) != nil || json.Unmarshal([]byte(want), &expected) != nil ||
+			!reflect.DeepEqual(got, expected) || dump(t, d) != before {
+			t.Fatalf("portfolio %s, want %s, err=%v or ledger changed", raw, want, err)
+		}
+	}
+	check(`{"cash":1000,"equity":1000,"halted":false,"positions":[]}`)
+	m5 := "M5"
+	in := OpenInput{Notional: 1000, Price: 100, Leverage: 10, Stop: 95, Granularity: &m5}
+	mustOpen(t, d, "long", in)
+	closed := mustOpen(t, d, "closed", in)
+	if err := Close(ctx, d, "exit", closed, 100, "exit", t0); err != nil {
+		t.Fatal(err)
+	}
+	mustOpen(t, d, "short", OpenInput{Instrument: "ABC", Side: "short", Notional: 200, Price: 50, Leverage: 4, Stop: 55, Target: f(40)})
+	if err := Mark(ctx, d, "marks", map[string]float64{"WTI": 102, "ABC": 53}, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	check(`{"cash":850,"equity":1008,"halted":false,"positions":[
+		{"id":1,"instrument":"WTI","side":"long","notional":1000,"units":10,"entry_price":100,"entry_time":"2026-01-05T10:00:00Z",
+		 "leverage":10,"margin":100,"stop":95,"target":null,"last_mark":102,"granularity":"M5","unrealized":20},
+		{"id":3,"instrument":"ABC","side":"short","notional":200,"units":4,"entry_price":50,"entry_time":"2026-01-05T10:00:00Z",
+		 "leverage":4,"margin":50,"stop":55,"target":40,"last_mark":53,"granularity":null,"unrealized":-12}]}`)
+	if _, err := d.Exec("UPDATE ledger_account SET halted=1; UPDATE ledger_positions SET closed_at=entry_time"); err != nil {
+		t.Fatal(err)
+	}
+	check(`{"cash":850,"equity":850,"halted":true,"positions":[]}`)
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := PaperPortfolio(canceled, d); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled read: %v", err)
+	}
+}
 
 func setup(t *testing.T, balance float64) *sql.DB {
 	t.Helper()
