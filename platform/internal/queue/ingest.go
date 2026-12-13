@@ -121,19 +121,7 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput) (Inges
 			return res, ErrDigestConflict
 		}
 		// a replayed key enqueues nothing: it returns the runs the first delivery created
-		rows, err := tx.QueryContext(ctx, `SELECT id, agent_id FROM runs WHERE snapshot_id=$1 AND ($2='' OR agent_id=$2) ORDER BY agent_id`, res.SnapshotID, in.AgentID)
-		if err != nil {
-			return res, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var ref RunRef
-			if err := rows.Scan(&ref.RunID, &ref.AgentID); err != nil {
-				return res, err
-			}
-			res.Runs = append(res.Runs, ref)
-		}
-		return res, rows.Err()
+		return originalRuns(ctx, tx, res, in.AgentID)
 	default:
 		return res, err
 	}
@@ -208,6 +196,24 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput) (Inges
 		res.Runs = append(res.Runs, ref)
 	}
 	return res, nil
+}
+
+func originalRuns(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, res IngestResult, agentID string) (IngestResult, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, agent_id FROM runs WHERE snapshot_id=$1 AND ($2='' OR agent_id=$2) ORDER BY agent_id`, res.SnapshotID, agentID)
+	if err != nil {
+		return res, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ref RunRef
+		if err := rows.Scan(&ref.RunID, &ref.AgentID); err != nil {
+			return res, err
+		}
+		res.Runs = append(res.Runs, ref)
+	}
+	return res, rows.Err()
 }
 
 // SetLegacy records the engine's own decision for a snapshot and refreshes the

@@ -7,14 +7,17 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 )
 
-const paperSnapshot = `{"instrument":"WTICO/USD","granularity":"M5","event":"flip","envelopeVersion":1,"contextStatus":"missing"}`
+const paperSnapshot = `{"instrument":"WTICO/USD","granularity":"M5","asOf":"2026-01-02T03:00:00Z","event":"flip","envelopeVersion":1,"contextStatus":"missing"}`
 
 func TestRunDecision(t *testing.T) {
 	const open = `{"action":"open","side":"long","notional":200,"stop":95,"target":110,"reasoning":"flip"}`
@@ -97,7 +100,7 @@ func TestRunDecision(t *testing.T) {
 			err = e.st.DB.QueryRowContext(e.ctx, `SELECT j.context->'proposal', (SELECT count(*) FROM ledger_trades)
 				FROM ledger_journal j JOIN snapshots s ON s.id=j.context->>'snapshotId'
 				JOIN runs r ON r.snapshot_id=s.id JOIN run_events e ON e.run_id=r.id
-				WHERE j.action='decision' AND j.idempotency_key='bar' AND j.reason=$1
+				WHERE j.action='decision' AND j.idempotency_key=s.idem_key AND j.reason=$1
 				AND s.id=$2 AND s.source='engine' AND s.payload->>'event'='flip'
 				AND r.id=$3 AND r.status='queued' AND e.kind='queued' AND e.payload->>'snapshotId'=s.id`,
 				c.want.Reasoning, res.SnapshotID, res.Runs[0].RunID).Scan(&raw, &trades)
@@ -114,7 +117,7 @@ func TestRunDecision(t *testing.T) {
 
 func TestRunDecisionPropagatesFailures(t *testing.T) {
 	e := newEnv(t)
-	srv, _ := fakeLLM(t, text("private text"))
+	srv, calls := fakeLLM(t, text("private text"))
 	gw, _ := gateway(fixed(srv.URL), nil)
 	llm := &runtime.LLM{GW: gw}
 	ctx, cancel := context.WithCancel(e.ctx)
@@ -129,9 +132,162 @@ func TestRunDecisionPropagatesFailures(t *testing.T) {
 	if _, err := llm.RunDecision(e.ctx, e.st, "bar", json.RawMessage(paperSnapshot), time.Second); err == nil || !strings.Contains(err.Error(), "journal blocked") {
 		t.Fatalf("storage failure: %v", err)
 	}
-	var rows int
-	if err := e.st.DB.QueryRowContext(e.ctx, `SELECT (SELECT count(*) FROM snapshots)+(SELECT count(*) FROM runs)+
-		(SELECT count(*) FROM run_events)+(SELECT count(*) FROM ledger_journal)`).Scan(&rows); err != nil || rows != 0 {
-		t.Fatalf("partial records: %d, %v", rows, err)
+	assertDecisionCounts(t, e, 0)
+	if _, err := e.st.DB.Exec("DROP TRIGGER block"); err != nil {
+		t.Fatal(err)
 	}
+	reopenDecisionDB(t, e)
+	if r, err := llm.RunDecision(e.ctx, e.st, "bar", json.RawMessage(paperSnapshot), time.Second); err != nil || !r.NewSnap || len(*calls) != 3 {
+		t.Fatalf("retry: %+v, %v, calls %d", r, err, len(*calls))
+	}
+	assertDecisionCounts(t, e, 1)
+}
+
+func reopenDecisionDB(t *testing.T, e *env) {
+	t.Helper()
+	var path string
+	if err := e.st.DB.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(e.ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	e.st = queue.NewDB(d)
+}
+
+func assertDecisionCounts(t *testing.T, e *env, want int) {
+	t.Helper()
+	for _, table := range []string{"snapshots", "runs", "run_events", "ledger_journal"} {
+		var rows int
+		if err := e.st.DB.QueryRow("SELECT count(*) FROM " + table).Scan(&rows); err != nil || rows != want {
+			t.Fatalf("%s: %d, want %d, %v", table, rows, want, err)
+		}
+	}
+}
+
+func TestRunDecisionIdentity(t *testing.T) {
+	e := newEnv(t)
+	srv, calls := fakeLLM(t, text("private text"), text(`{"action":"hold","reasoning":"later"}`))
+	run := func(key, snap string) (queue.IngestResult, error) {
+		gw, _ := gateway(fixed(srv.URL), nil)
+		return (&runtime.LLM{GW: gw}).RunDecision(e.ctx, e.st, key, json.RawMessage(snap), time.Second)
+	}
+	change := func(from, to string) string { return strings.Replace(paperSnapshot, from, to, 1) }
+	for _, bad := range []string{"{}", paperSnapshot + "{}", change(":1,", ":2,"), change("missing", "complete"),
+		change("WTICO/USD", " "), change("WTICO/USD", " WTICO/USD"), change("M5", "M0"),
+		change("asOf", "time"), change("03:", "25:"), change("00Z", "00+24:00")} {
+		if _, err := run("bar", bad); err == nil || len(*calls) != 0 {
+			t.Fatalf("invalid %s: %v, calls %d", bad, err, len(*calls))
+		}
+	}
+	assertDecisionCounts(t, e, 0)
+	first, err := run("bar", paperSnapshot)
+	if err != nil || !first.NewSnap || len(first.Runs) != 1 || !first.Runs[0].Created {
+		t.Fatalf("first: %+v, %v", first, err)
+	}
+	first.NewSnap, first.Runs[0].Created = false, false
+	replay := func(snap string, n int) {
+		t.Helper()
+		if got, err := run("other", snap); err != nil || !reflect.DeepEqual(got, first) || len(*calls) != n {
+			t.Fatalf("replay: %+v, %v, calls %d", got, err, len(*calls))
+		}
+	}
+	replay(change("03:00:00Z", "04:00:00.000+01:00"), 1)
+	for _, changed := range []string{change("flip", "other"), change("{", `{"close":1,`)} {
+		if _, err := run("", changed); !errors.Is(err, queue.ErrDigestConflict) || len(*calls) != 1 {
+			t.Fatalf("conflict: %v, calls %d", err, len(*calls))
+		}
+	}
+	if _, err := e.st.DB.Exec("UPDATE agents SET enabled=false"); err != nil {
+		t.Fatal(err)
+	}
+	reopenDecisionDB(t, e)
+	replay(paperSnapshot, 1)
+	assertDecisionCounts(t, e, 1)
+	for i, combo := range []struct{ instrument, gran, snap string }{
+		{"WTICO/USD", "M5", change("03:", "04:")},
+		{"WTICO/USD", "H1", change("M5", "H1")},
+		{"EUR/USD", "M5", change("WTICO/USD", "EUR/USD")},
+	} {
+		if err := e.st.UpsertAgent(e.ctx, queue.Agent{ID: combo.instrument + combo.gran, Name: "bot",
+			Instrument: combo.instrument, Granularity: combo.gran, Runtime: "mock", AllowedTools: []string{}, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := run("bar", combo.snap); err != nil || !res.NewSnap || len(*calls) != i+2 {
+			t.Fatalf("distinct: %+v, %v, calls %d", res, err, len(*calls))
+		}
+	}
+	replay(paperSnapshot, 4)
+	assertDecisionCounts(t, e, 4)
+	var reason string
+	if err := e.st.DB.QueryRow("SELECT reason FROM ledger_journal WHERE context->>'snapshotId'=$1", first.SnapshotID).Scan(&reason); err != nil || reason != "malformed decision" {
+		t.Fatalf("reason %q, %v", reason, err)
+	}
+	if _, err := e.st.DB.Exec("DELETE FROM ledger_journal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("bar", paperSnapshot); !errors.Is(err, queue.ErrDigestConflict) || len(*calls) != 4 {
+		t.Fatalf("unlinked: %v, calls %d", err, len(*calls))
+	}
+}
+
+func TestRunDecisionConcurrent(t *testing.T) {
+	e := newEnv(t)
+	srv, _ := fakeLLM(t, text(`{"action":"hold"}`))
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	type result struct {
+		res queue.IngestResult
+		err error
+	}
+	start := func(ctx context.Context, snap string) <-chan result {
+		gw, _ := gateway(fixed(srv.URL), nil)
+		gw.HTTP.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+			if calls.Add(1) == 1 {
+				close(entered)
+				select {
+				case <-release:
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
+			}
+			return http.DefaultTransport.RoundTrip(req)
+		})
+		done := make(chan result, 1)
+		go func() {
+			res, err := (&runtime.LLM{GW: gw}).RunDecision(ctx, queue.NewDB(e.st.DB), "", json.RawMessage(snap), 5*time.Second)
+			done <- result{res, err}
+		}()
+		return done
+	}
+	owner := start(e.ctx, paperSnapshot)
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider never started")
+	}
+	same := start(e.ctx, paperSnapshot)
+	other := start(e.ctx, strings.Replace(paperSnapshot, "flip", "changed", 1))
+	ctx, cancel := context.WithTimeout(e.ctx, 100*time.Millisecond)
+	defer cancel()
+	select {
+	case got := <-start(ctx, paperSnapshot):
+		if !errors.Is(got.err, context.DeadlineExceeded) {
+			t.Fatalf("waiter: %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waiter blocked")
+	}
+	close(release)
+	a, b, c := <-owner, <-same, <-other
+	if a.err != nil || !a.res.NewSnap || b.err != nil || b.res.NewSnap || b.res.SnapshotID != a.res.SnapshotID ||
+		!errors.Is(c.err, queue.ErrDigestConflict) || calls.Load() != 1 {
+		t.Fatalf("owner %+v, same %+v, conflict %+v, calls %d", a, b, c, calls.Load())
+	}
+	assertDecisionCounts(t, e, 1)
 }

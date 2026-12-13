@@ -2,19 +2,49 @@ package runtime
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 )
 
-// RunDecision asks once about the prepared paper snapshot, without tools.
-// Only the model has the short deadline. RecordDecision opens the transaction
-// after the call and still honors cancellation of the whole cycle.
-func (l *LLM) RunDecision(ctx context.Context, store *queue.Store, key string, snapshot json.RawMessage, timeout time.Duration) (queue.IngestResult, error) {
-	claim := &queue.Claim{Snapshot: queue.Snapshot{Payload: snapshot}}
+var activeDecisions sync.Map // stack and bar -> closed when the owner finishes
+
+// RunDecision replays a committed combo and bar regardless of the caller key.
+// Only the model has the short deadline. A crash, cancellation or rollback
+// before commit leaves no durable claim, so a retry may call the model again.
+func (l *LLM) RunDecision(ctx context.Context, store *queue.Store, _ string, snapshot json.RawMessage, timeout time.Duration) (queue.IngestResult, error) {
+	in, err := queue.PreparePaperDecision(snapshot)
+	if err != nil {
+		return queue.IngestResult{}, err
+	}
+	key := struct {
+		db  *sql.DB
+		bar string
+	}{store.DB, in.IdemKey}
+	done := make(chan struct{})
+	for {
+		owner, busy := activeDecisions.LoadOrStore(key, done)
+		if !busy {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return queue.IngestResult{}, ctx.Err()
+		case <-owner.(chan struct{}):
+		}
+	}
+	defer close(done)
+	defer activeDecisions.Delete(key)
+	if res, err := store.LookupDecision(ctx, in); err != nil || res.SnapshotID != 0 {
+		return res, err
+	}
+
+	claim := &queue.Claim{Snapshot: queue.Snapshot{Payload: in.Payload}}
 	claim.Agent.Budgets.MaxRounds = 1
 	modelCtx, cancel := context.WithTimeout(ctx, timeout)
 	out, err := l.Run(modelCtx, Input{Claim: claim, Emit: func(string, any) {}})
@@ -41,5 +71,5 @@ func (l *LLM) RunDecision(ctx context.Context, store *queue.Store, key string, s
 	case out.StopReason == "model refusal", out.StopReason == "malformed decision", out.StopReason == "empty model reply":
 		d = domain.Hold(out.StopReason)
 	}
-	return store.RecordDecision(ctx, key, snapshot, d)
+	return store.RecordDecision(ctx, in.IdemKey, in.Payload, d)
 }
