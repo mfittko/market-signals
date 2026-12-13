@@ -1,0 +1,1 @@
+- Platform: the offline paper scheduler selects the exact completed UTC bar and can report missing decisions from a supplied schedule and deadline rule (#359)
