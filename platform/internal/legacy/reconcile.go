@@ -36,14 +36,57 @@ type summary struct {
 	columns     []string
 	rows        [][sha256.Size]byte
 	before      [][sha256.Size]byte
+	expected    [][sha256.Size]byte
+	retained    int
 	first, last string
 	invalid     bool
 }
 
+type promptKey struct {
+	gate    string
+	version int64
+}
+
+func observationKey(row []any) [3]string {
+	return [3]string{fmt.Sprint(row[0]), fmt.Sprint(row[1]), fmt.Sprint(row[2])}
+}
+
 func (im *importer) record(name string, args []any) {
-	if im.rep.DryRun && name != "news_provider_state" {
-		im.source[name].add(args)
+	if !im.rep.DryRun || name == "news_provider_state" {
+		return
 	}
+	src := im.source[name]
+	src.add(args)
+	// Keep the raw source digest separate from the projected retained fields.
+	var column int
+	var value any
+	switch name {
+	case "prompt_versions":
+		gate := args[0].(string)
+		active, found := im.promptsBefore[promptKey{gate, int64(args[1].(int))}]
+		if !found {
+			active = args[5].(bool) && !im.active[gate]
+			im.active[gate] = im.active[gate] || active
+		}
+		column, value = 5, active
+	case "news_provider_observations":
+		column, value = 9, args[9]
+		if seen, found := im.seenBefore[observationKey(args)]; found {
+			value = seen
+		}
+	default:
+		return
+	}
+	if args[column] == value {
+		src.expected = append(src.expected, src.rows[len(src.rows)-1])
+		return
+	}
+	projected := slices.Clone(args)
+	projected[column] = value
+	expected := summary{columns: src.columns, rows: src.expected}
+	expected.add(projected)
+	src.expected = expected.rows
+	src.retained++
 }
 
 // Hash normalized bind values without retaining payloads. SQLite reads booleans as
@@ -89,7 +132,7 @@ func (s *summary) digest() string {
 	return fmt.Sprintf("sha256=%x range=[%s,%s]", h.Sum(nil), s.first, s.last)
 }
 
-func (im *importer) readSummary(name string) (*summary, error) {
+func (im *importer) readSummary(name string, before bool) (*summary, error) {
 	dst := &summary{columns: im.source[name].columns}
 	rows, err := im.tx.QueryContext(im.ctx, "SELECT "+projections[name]+" FROM "+name)
 	if err != nil {
@@ -106,17 +149,45 @@ func (im *importer) readSummary(name string) (*summary, error) {
 			return nil, err
 		}
 		dst.add(values)
+		if before {
+			switch name {
+			case "prompt_versions":
+				gate := fmt.Sprint(values[0])
+				version, ok := values[1].(int64)
+				if !ok {
+					return nil, errors.New("invalid stored prompt version")
+				}
+				active := values[5] == int64(1)
+				im.promptsBefore[promptKey{gate, version}] = active
+				im.active[gate] = im.active[gate] || active
+			case "news_provider_observations":
+				if seen, ok := values[9].(time.Time); ok {
+					im.seenBefore[observationKey(values)] = db.TS(seen)
+				}
+			}
+		}
 	}
 	return dst, rows.Err()
 }
 
 func (im *importer) reconcile(name string, counts TableReport) error {
 	src := im.source[name]
-	dst, err := im.readSummary(name)
+	dst, err := im.readSummary(name, false)
 	if err != nil {
 		return err
 	}
 	source, destination := src.digest(), dst.digest()
+	requiredRows := src.rows
+	retention := ""
+	if src.retained > 0 {
+		slices.SortFunc(src.expected, compareRows)
+		requiredRows = src.expected
+		field := "active"
+		if name == "news_provider_observations" {
+			field = "first_seen_at"
+		}
+		retention = fmt.Sprintf(", retained %s %d", field, src.retained)
+	}
 	// All history keys are unique and append-only. A repeat import must preserve
 	// every local row as well as cover the source. Only the account is replaced.
 	ok := !src.invalid && !dst.invalid && len(src.rows) == counts.Source && len(dst.rows) == counts.Destination
@@ -125,7 +196,7 @@ func (im *importer) reconcile(name string, counts TableReport) error {
 	} else {
 		ok = ok && len(dst.rows) == len(src.before)+counts.Inserted
 		slices.SortFunc(src.before, compareRows)
-		for _, required := range [][][sha256.Size]byte{src.rows, src.before} {
+		for _, required := range [][][sha256.Size]byte{requiredRows, src.before} {
 			for _, row := range dst.rows {
 				if len(required) > 0 && required[0] == row {
 					required = required[1:]
@@ -137,8 +208,8 @@ func (im *importer) reconcile(name string, counts TableReport) error {
 			}
 		}
 	}
-	im.rep.check("content:"+name, ok, "source %s, destination %s, retained %d",
-		source, destination, max(0, len(dst.rows)-counts.Source))
+	im.rep.check("content:"+name, ok, "source %s, destination %s, retained %d%s",
+		source, destination, max(0, len(dst.rows)-counts.Source), retention)
 	return nil
 }
 

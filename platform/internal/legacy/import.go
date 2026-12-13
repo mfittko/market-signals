@@ -106,6 +106,14 @@ func Run(ctx context.Context, d *sql.DB, o Options) (*Report, error) {
 func (im *importer) run(o Options) error {
 	rep := im.rep
 	if o.DryRun {
+		// Triggers on any imported table can affect the provider state.
+		im.beforeProviders, _, im.providerErr = readProviders(im.tx.QueryContext(im.ctx, providerQuery))
+		if im.providerErr == nil {
+			im.srcProviders, im.providerDigest, im.providerErr = readProviders(im.src.QueryContext(im.ctx, providerQuery))
+		}
+		im.active = make(map[string]bool)
+		im.promptsBefore = make(map[promptKey]bool)
+		im.seenBefore = make(map[[3]string]string)
 		im.source = make(map[string]*summary)
 		for name, columns := range projections {
 			if o.NewsOnly && name != "news" && name != "news_provider_observations" {
@@ -113,7 +121,7 @@ func (im *importer) run(o Options) error {
 			}
 			im.source[name] = &summary{columns: strings.Split(columns, ",")}
 			if name != "portfolio_account" {
-				before, err := im.readSummary(name)
+				before, err := im.readSummary(name, true)
 				if err != nil {
 					return err
 				}
@@ -161,6 +169,9 @@ func (im *importer) run(o Options) error {
 			return fmt.Errorf("instruments and agents: %w", err)
 		}
 	}
+	if err := im.finishProviders(); err != nil {
+		return fmt.Errorf("provider state: %w", err)
+	}
 	if err := im.invariants(o); err != nil {
 		return fmt.Errorf("invariants: %w", err)
 	}
@@ -174,12 +185,19 @@ func (im *importer) run(o Options) error {
 }
 
 type importer struct {
-	ctx    context.Context
-	tx     *sql.Tx
-	src    *sql.DB
-	rep    *Report
-	log    *slog.Logger
-	source map[string]*summary
+	ctx                           context.Context
+	tx                            *sql.Tx
+	src                           *sql.DB
+	rep                           *Report
+	log                           *slog.Logger
+	source                        map[string]*summary
+	beforeProviders, srcProviders providerRows
+	providerDigest                string
+	providerErr                   error
+	providerChanges               int
+	active                        map[string]bool
+	promptsBefore                 map[promptKey]bool
+	seenBefore                    map[[3]string]string
 }
 
 // OpenCopy takes a consistent snapshot of the live database with VACUUM INTO on a
@@ -645,8 +663,9 @@ func (im *importer) chat() error {
 		return err
 	}
 
-	mrows, err := im.src.QueryContext(im.ctx, `SELECT id, thread_id, role, content, context, created_at,
-		thread_id IN (SELECT id FROM chat_threads) FROM chat_messages`)
+	// A retained destination thread must not resurrect source orphans.
+	const messages = ` FROM chat_messages WHERE thread_id IN (SELECT id FROM chat_threads)`
+	mrows, err := im.src.QueryContext(im.ctx, `SELECT id, thread_id, role, content, context, created_at`+messages)
 	if err != nil {
 		return err
 	}
@@ -656,21 +675,16 @@ func (im *importer) chat() error {
 		var id, tid int64
 		var role, content, created string
 		var c sql.NullString
-		var hasThread bool
-		if err := mrows.Scan(&id, &tid, &role, &content, &c, &created, &hasThread); err != nil {
+		if err := mrows.Scan(&id, &tid, &role, &content, &c, &created); err != nil {
 			return err
 		}
 		t, err := ParseTime(created)
 		if err != nil {
 			return err
 		}
-		// A message whose thread was deleted has no parent: the insert selects nothing.
-		args := []any{fmt.Sprintf("message:%d", id), fmt.Sprintf("thread:%d", tid), role, content, nullJSON(c), db.TS(t)}
 		mb.Queue(`INSERT INTO chat_messages (source_key,thread_key,role,content,context,created_at)
-			SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS (SELECT 1 FROM chat_threads WHERE source_key=$2) ON CONFLICT DO NOTHING`, args...)
-		if hasThread {
-			im.record("chat_messages", args)
-		}
+			SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS (SELECT 1 FROM chat_threads WHERE source_key=$2) ON CONFLICT DO NOTHING`,
+			fmt.Sprintf("message:%d", id), fmt.Sprintf("thread:%d", tid), role, content, nullJSON(c), db.TS(t))
 	}
 	if err := mrows.Err(); err != nil {
 		return err
@@ -679,7 +693,7 @@ func (im *importer) chat() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("chat_messages", "chat_messages", `SELECT count(*) FROM chat_messages WHERE thread_id IN (SELECT id FROM chat_threads)`, mn)
+	return im.finish("chat_messages", "chat_messages", `SELECT count(*)`+messages, mn)
 }
 
 func (im *importer) rules() error {
@@ -915,26 +929,8 @@ func (im *importer) checkProviders(expected, src providerRows, source string) (b
 // stored window and reason, so a re-import never closes or shortens a window: the import cannot tell a window
 // Node opened from one Go opened.
 func (im *importer) newsState() error {
-	finish := func(n int, err error) error {
-		if err == errProviderTime || err == errProviderData {
-			im.rep.check("content:news_provider_state", false, "%s", err)
-		} else if err != nil {
-			return err
-		}
-		return im.finish("news_provider_state", "news_provider_state", `SELECT count(*) FROM news_provider_state`, n)
-	}
-	var before, src providerRows
-	var source string
-	if im.rep.DryRun {
-		var err error
-		before, _, err = readProviders(im.tx.QueryContext(im.ctx, providerQuery))
-		if err != nil {
-			return finish(0, err)
-		}
-		src, source, err = readProviders(im.src.QueryContext(im.ctx, providerQuery))
-		if err != nil {
-			return finish(0, err)
-		}
+	if im.providerErr != nil {
+		return nil
 	}
 	n, err := im.copyRows("news_provider_state", `SELECT provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used FROM news_provider_state`,
 		`INSERT INTO news_provider_state (provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used)
@@ -950,9 +946,25 @@ func (im *importer) newsState() error {
 	if err != nil {
 		return err
 	}
+	im.providerChanges = n
+	return nil
+}
+
+func (im *importer) finishProviders() error {
+	if err := im.finish("news_provider_state", "news_provider_state", `SELECT count(*) FROM news_provider_state`, im.providerChanges); err != nil {
+		return err
+	}
 	if im.rep.DryRun {
-		if match, err := im.checkProviders(before, src, source); err != nil || !match {
-			return finish(n, err)
+		match, err := false, im.providerErr
+		if err == nil {
+			match, err = im.checkProviders(im.beforeProviders, im.srcProviders, im.providerDigest)
+		}
+		if err == errProviderTime || err == errProviderData {
+			im.rep.check("content:news_provider_state", false, "%s", err)
+			return nil
+		}
+		if err != nil || !match {
+			return err
 		}
 	}
 	rows, err := im.tx.QueryContext(im.ctx, `SELECT provider, sum(requests_used) FROM news_provider_state GROUP BY provider ORDER BY provider`)
@@ -971,7 +983,7 @@ func (im *importer) newsState() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	return finish(n, nil)
+	return nil
 }
 
 // copyRows streams srcQuery through the prepared insert and returns the rows it changed. The columns at
@@ -1042,9 +1054,7 @@ func (b *batch) Queue(sql string, args ...any) {
 func (im *importer) send(name string, b *batch) (int, error) {
 	total := 0
 	for _, s := range *b {
-		if name != "chat_messages" {
-			im.record(name, s.args)
-		}
+		im.record(name, s.args)
 		res, err := im.tx.ExecContext(im.ctx, s.sql, s.args...)
 		if err != nil {
 			return 0, err

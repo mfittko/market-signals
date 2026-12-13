@@ -119,6 +119,22 @@ func run(t *testing.T, d *sql.DB, o legacy.Options) *legacy.Report {
 	return r
 }
 
+func TestChatSkipsOrphanEvenWithRetainedThread(t *testing.T) {
+	d, o := testutil.DB(t), fixture(t, 101)
+	if _, err := d.Exec(`INSERT INTO chat_threads (source_key,title,created_at)
+		VALUES ('thread:99','old','2026-07-01T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{true, false} {
+		o.DryRun = dry
+		r := run(t, d, o)
+		if !r.OK() || r.Committed == dry || r.Tables["chat_messages"] != (legacy.TableReport{Source: 1, Inserted: 1, Destination: 1}) ||
+			count(t, d, "SELECT count(*) FROM chat_messages WHERE source_key='message:2'") != 0 {
+			t.Fatalf("orphan imported (dry=%t): %+v", dry, r.Tables["chat_messages"])
+		}
+	}
+}
+
 func TestChatReimportKeepsEveryRow(t *testing.T) {
 	d, opts := testutil.DB(t), fixture(t, 101)
 	alterSource(t, opts, `INSERT INTO chat_threads VALUES (2,'oil','2026-07-01T00:00:00.000Z','WTICO/USD','M5');
@@ -231,6 +247,18 @@ func TestPromptReimportKeepsHistory(t *testing.T) {
 	}
 	alterSource(t, opts, `UPDATE gate_prompts SET active=0;
 		INSERT INTO gate_prompts VALUES(9,'filter',2,'b','chat','2026-07-01T00:00:00.000Z',1)`)
+	opts.DryRun = true
+	if r := run(t, d, opts); !r.OK() || !slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool {
+		return c.Name == "content:prompt_versions" && strings.Contains(c.Detail, "retained active 2")
+	}) {
+		t.Fatal("expected retained prompt activation")
+	}
+	alterSource(t, opts, "UPDATE gate_prompts SET prompt='changed' WHERE id=8")
+	if run(t, d, opts).OK() {
+		t.Fatal("retained activation masked prompt drift")
+	}
+	alterSource(t, opts, "UPDATE gate_prompts SET prompt='a' WHERE id=8")
+	opts.DryRun = false
 	if r := run(t, d, opts); !r.Committed || r.Tables["prompt_versions"].Inserted != 1 {
 		t.Fatal(r)
 	}
@@ -518,6 +546,24 @@ func TestDryRunChecksRetainedHistory(t *testing.T) {
 	}
 }
 
+func TestDryRunChecksProviderAcrossAllWrites(t *testing.T) {
+	for _, table := range []string{"news", "agents"} {
+		d, o := testutil.DB(t), fixture(t, 101)
+		o.DryRun = true
+		if _, err := d.Exec(`INSERT INTO news_provider_state(provider,instrument,requests_used) VALUES('gnews','WTICO/USD',10);
+			CREATE TRIGGER drift AFTER INSERT ON ` + table + ` BEGIN
+			UPDATE news_provider_state SET requests_used=1 WHERE provider='gnews'; END`); err != nil {
+			t.Fatal(err)
+		}
+		r := run(t, d, o)
+		if r.OK() || !slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool {
+			return c.Name == "content:news_provider_state" && !c.OK
+		}) || count(t, d, "SELECT requests_used FROM news_provider_state WHERE provider='gnews'") != 10 {
+			t.Errorf("missed provider budget drift from %s", table)
+		}
+	}
+}
+
 func TestDryRunChecksProviderState(t *testing.T) {
 	d := testutil.DB(t)
 	o := newsOnly(t)
@@ -697,6 +743,18 @@ func TestNewsImportIsIdempotentAndCarriesBudgetsAndWindows(t *testing.T) {
 	want := newsRows(t, d)
 	// Node keeps the first sighting; a changed source value must not move the stored one either
 	alterSource(t, opts, `UPDATE news_provider_observations SET first_seen_at='2026-08-01T00:00:00.000Z'`)
+	opts.DryRun = true
+	if r := run(t, d, opts); !r.OK() || !slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool {
+		return c.Name == "content:news_provider_observations" && strings.Contains(c.Detail, "retained first_seen_at 2")
+	}) {
+		t.Fatal("expected retained first sightings")
+	}
+	alterSource(t, opts, "UPDATE news_provider_observations SET publisher='changed' WHERE provider_item_id='item-1'")
+	if run(t, d, opts).OK() {
+		t.Fatal("retained first sighting masked publisher drift")
+	}
+	alterSource(t, opts, "UPDATE news_provider_observations SET publisher='reuters' WHERE provider_item_id='item-1'")
+	opts.DryRun = false
 	second := run(t, d, opts)
 	if !second.Committed {
 		t.Fatalf("second news import: %+v", second)

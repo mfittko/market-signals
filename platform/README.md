@@ -251,8 +251,10 @@ lock even for a dry run. The default dry run rolls back imported rows and record
 
 Before rollback, each reported table gets row counts, SHA-256 checksums of the mapped columns and UTC time
 ranges. For large histories, allow 32 bytes per row hash plus allocation overhead for the source, the original
-destination and the staged destination. The check allows unchanged destination-only history. Provider state also preserves higher spend and
-later disable windows. A full dry run compares starting balances and cash in account units. `-news` limits
+destination and the staged destination. The check allows unchanged destination-only history. For prompts and
+observations it also tracks keys and projected hashes to report retained activation and first sightings separately.
+Provider state preserves higher spend and later disable windows. A full dry run compares starting balances
+and cash in account units. `-news` limits
 the run to news, observations and provider state. Use `-json` for the same checks in JSON. A failed invariant
 exits the importer with code 3. Investigate any differences before running with `-commit`, which skips the
 dry-run comparisons and still requires closed positions and cash consistent with realized profit for a full import.
