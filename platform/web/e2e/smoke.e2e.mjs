@@ -45,6 +45,7 @@ const ROUTES = {
     return `/positions/${p.id}`;
   },
   '/runs': async () => '/runs',
+  '/runs/coverage': async () => '/runs/coverage',
   '/runs/[id]': async () => {
     const { runs } = await getJSON('/api/v1/runs?limit=50');
     const r = runs.find((x) => x.agentId === 'smoke-mock' && x.event === 'flip');
