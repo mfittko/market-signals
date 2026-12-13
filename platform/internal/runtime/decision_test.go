@@ -181,6 +181,7 @@ func TestRunDecisionIdentity(t *testing.T) {
 	for _, bad := range []string{"{}", paperSnapshot + "{}", change(":1,", ":2,"), change("missing", "complete"),
 		change("WTICO/USD", " "), change("WTICO/USD", " WTICO/USD"), change("M5", "M0"),
 		change("asOf", "time"), change("03:", "25:"), change("00Z", "00+24:00"),
+		change("00Z", "00.0000000001Z"),
 		change("2026-01-02T03:00:00Z", "9999-12-31T23:59:59-01:00"),
 		change("2026-01-02T03:00:00Z", "0000-01-01T00:00:00+01:00")} {
 		if _, err := run(bad); err == nil || len(*calls) != 0 {
