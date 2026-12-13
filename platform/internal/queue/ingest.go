@@ -74,8 +74,15 @@ func (s *Store) Ingest(ctx context.Context, in IngestInput) (IngestResult, error
 	if err := in.prepare(); err != nil {
 		return IngestResult{}, err
 	}
-	if err := checkSnapshotSize(in.Payload); err != nil {
-		return IngestResult{}, err
+	if sizeErr := checkSnapshotSize(in.Payload); sizeErr != nil {
+		// Receiver enrichment can grow on retry. Only the original snapshot needs to fit.
+		if in.Source == "engine" && in.Digest != "" {
+			res, err := replayIngest(ctx, s.DB, in)
+			if !errors.Is(err, sql.ErrNoRows) {
+				return res, err
+			}
+		}
+		return IngestResult{}, sizeErr
 	}
 	return inWrite(ctx, s.DB, func(tx *sql.Tx) (IngestResult, error) { return s.ingestTx(ctx, tx, in) })
 }
@@ -101,27 +108,17 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput) (Inges
 	var res IngestResult
 	// one clock for taken_at and run_after, so every later comparison uses the Go clock
 	now := db.TS(txNow())
-	dg := in.Digest
-	if dg == "" {
-		dg = Digest(in.Payload)
+	if in.Digest == "" {
+		in.Digest = Digest(in.Payload)
 	}
 	err := tx.QueryRowContext(ctx, `INSERT INTO snapshots (idem_key,instrument,granularity,event,source,payload,digest,taken_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (idem_key) DO NOTHING RETURNING id`,
-		in.IdemKey, in.Instrument, in.Granularity, in.Event, in.Source, string(in.Payload), dg, now).Scan(&res.SnapshotID)
+		in.IdemKey, in.Instrument, in.Granularity, in.Event, in.Source, string(in.Payload), in.Digest, now).Scan(&res.SnapshotID)
 	switch {
 	case err == nil:
 		res.NewSnap = true
 	case errors.Is(err, sql.ErrNoRows):
-		var stored string
-		if err := tx.QueryRowContext(ctx, `SELECT id, digest FROM snapshots WHERE idem_key=$1`, in.IdemKey).Scan(&res.SnapshotID, &stored); err != nil {
-			return res, err
-		}
-		// an engine key names one producer payload; monitor wakes re-ingest their key with a fresh price
-		if in.Source == "engine" && stored != dg {
-			return res, ErrDigestConflict
-		}
-		// a replayed key enqueues nothing: it returns the runs the first delivery created
-		return originalRuns(ctx, tx, res, in.AgentID)
+		return replayIngest(ctx, tx, in)
 	default:
 		return res, err
 	}
@@ -165,6 +162,7 @@ type ingestTarget struct {
 }
 
 type rowQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
@@ -204,6 +202,19 @@ func ingestTargets(ctx context.Context, q rowQuerier, in IngestInput) ([]ingestT
 		targets = append(targets, t)
 	}
 	return targets, rows.Err()
+}
+
+func replayIngest(ctx context.Context, q rowQuerier, in IngestInput) (IngestResult, error) {
+	var res IngestResult
+	var stored string
+	if err := q.QueryRowContext(ctx, `SELECT id, digest FROM snapshots WHERE idem_key=$1`, in.IdemKey).Scan(&res.SnapshotID, &stored); err != nil {
+		return res, err
+	}
+	// An engine key names one producer payload. Monitor wakes can replay with a fresh price.
+	if in.Source == "engine" && stored != in.Digest {
+		return res, ErrDigestConflict
+	}
+	return originalRuns(ctx, q, res, in.AgentID)
 }
 
 func originalRuns(ctx context.Context, q rowQuerier, res IngestResult, agentID string) (IngestResult, error) {

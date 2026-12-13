@@ -158,11 +158,12 @@ changes or delays a bot decision.
 An engine event is late when Go receives it more than 2 bars after its bar closed: `asOf` names the newest complete
 bar by its open time, so the event is late once the receive time is past `asOf` + 3 bar durations. The rule is the
 same for flips, impulses and reviews. A null or unparsable `asOf`, or a granularity that is not `M<n>` or `H<n>`, is
-never late. A late event is stored with `late: true`, its receipt time is the snapshot's `taken_at`, and it enqueues
-no agent run: the answer is 202 with `runs` null. Health counts late engine events of the last 24 hours in
+never late. Go stores `late: true` and `lagMs` only for late events. It measures whole milliseconds from bar close
+to receipt before enrichment. The queue writes `taken_at` after enrichment. A late event enqueues no agent run
+and returns 202 with `runs` null. Health counts late engine events of the last 24 hours in
 `stats.lateEvents24h`.
 
-The snapshot digest of an engine event hashes the producer payload before enrichment and the late label. A known
+Go ignores producer values for `late` and `lagMs` and hashes the producer payload before enrichment. A known
 event key sent again with the same producer payload returns the first delivery's runs; a different producer payload
 answers 409. Position monitor wakes re-ingest their key with a fresh price, so their replays skip the digest check.
 

@@ -285,6 +285,13 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 	}
 	bars := indicatorBars(cs)
 	last := bars[299]
+	capture, _ := p["capturedAt"].(string)
+	captured, err := time.Parse(time.RFC3339, capture)
+	if err != nil || captured.Location() != time.UTC || captured.Before(started) || captured.After(time.Now()) ||
+		p["event"] != "operator" || p["instrument"] != "WTICO/USD" || p["granularity"] != "M5" ||
+		p["feed"] != nil || p["availableAt"] != nil || p["indicatorsObservedAt"] != nil {
+		t.Errorf("unexpected operator identity or timing: %v", p)
+	}
 	if !sameValue(p["candles"], bars[270:]) || p["asOf"] != last.Time || p["close"] != last.Close {
 		t.Errorf("candles, asOf and close must be the newest 30 store bars: asOf %v close %v", p["asOf"], p["close"])
 	}
@@ -1390,7 +1397,7 @@ func TestEngineEventIndicatorsFallBackToTheEngineWithALabel(t *testing.T) {
 		"a null asOf":                readLabelled(t, s.withIndicators(ctx, "WTICO/USD", "M5", json.RawMessage(`{"asOf":null,"close":1}`), true)),
 	} {
 		observed, err := time.Parse(time.RFC3339, got.ObservedAt)
-		if got.Source != "engine-current" || err != nil || observed.Location() != time.UTC || got.AsOf != "" || !strings.HasPrefix(string(got.Indicators), `{"atr14":`) {
+		if got.Source != "engine-current" || got.Status != "missing" || err != nil || observed.Location() != time.UTC || got.AsOf != "" || !strings.HasPrefix(string(got.Indicators), `{"atr14":`) {
 			t.Errorf("%s: want the engine's indicators labelled engine-current with a read time: %+v", name, got)
 		}
 	}
@@ -1399,7 +1406,7 @@ func TestEngineEventIndicatorsFallBackToTheEngineWithALabel(t *testing.T) {
 	}
 
 	fail.Store(true)
-	if got := event("BCO/USD", last.Format(marketdata.EngineTime)); got.Source != "missing" || got.Indicators != nil || got.ObservedAt != "" {
+	if got := event("BCO/USD", last.Format(marketdata.EngineTime)); got.Source != "missing" || got.Status != "missing" || got.Indicators != nil || got.ObservedAt != "" {
 		t.Fatalf("with neither source the snapshot says indicators are missing: %+v", got)
 	}
 }
@@ -2948,16 +2955,39 @@ func firstRunID(out map[string]any) float64 {
 	return id
 }
 
+func TestEngineIngestRejectsUndecodableObjectsOnly(t *testing.T) {
+	hs, st := setup(t)
+	code, _ := postEvent(t, hs, "overflow", `  {"asOf":"2020-01-01T00:00:00Z","late":false,"lagMs":7,"close":1e999}`)
+	var writes int
+	err := st.DB.QueryRow(`SELECT (SELECT count(*) FROM snapshots) + (SELECT count(*) FROM runs)`).Scan(&writes)
+	if code != 400 || err != nil || writes != 0 {
+		t.Fatalf("overflow: status %d, writes %d, error %v", code, writes, err)
+	}
+	for _, raw := range []string{"null", "[1]", "42"} {
+		if code, _ := postEvent(t, hs, raw, raw); code != 202 || storedPayload(t, st, raw) != raw {
+			t.Fatalf("non-object %s changed or rejected: %d", raw, code)
+		}
+	}
+}
+
 func TestLateEngineEventIsStoredWithoutRuns(t *testing.T) {
 	hs, st := setup(t)
-	asOf := time.Now().UTC().Add(-16 * time.Minute).Format(marketdata.EngineTime)
+	start := time.Now().UTC()
+	asOf := start.Add(-16 * time.Minute).Format(marketdata.EngineTime)
 	payload := `{"asOf":"` + asOf + `","close":1}`
 	code, out := postEvent(t, hs, "late", payload)
 	if code != 202 || out["newSnapshot"] != true || out["runs"] != nil {
 		t.Fatalf("a late event answers 202 with no runs: %d %v", code, out)
 	}
-	if p := decodedPayload(t, st, "late"); p["late"] != true {
-		t.Fatalf("the stored snapshot must carry late: true: %v", p)
+	before := storedPayload(t, st, "late")
+	p := decodedPayload(t, st, "late")
+	lag, ok := p["lagMs"].(float64)
+	if p["late"] != true || !ok || lag < 660000 || lag > float64((11*time.Minute+time.Since(start)).Milliseconds()) {
+		t.Fatalf("want lag from M5 close to receipt: %v", p)
+	}
+	spoof := strings.TrimSuffix(payload, "}") + `,"late":false,"lagMs":7}`
+	if code, replay := postEvent(t, hs, "late", spoof); code != 202 || replay["newSnapshot"] != false || storedPayload(t, st, "late") != before {
+		t.Fatalf("retry changed the first receipt: %d %v", code, replay)
 	}
 	var dg string
 	if err := st.DB.QueryRowContext(context.Background(), `SELECT digest FROM snapshots WHERE idem_key='late'`).Scan(&dg); err != nil {
@@ -2970,6 +3000,9 @@ func TestLateEngineEventIsStoredWithoutRuns(t *testing.T) {
 	if err := st.DB.QueryRowContext(context.Background(), `SELECT count(*) FROM runs`).Scan(&runs); err != nil || runs != 0 {
 		t.Fatalf("runs table: %v %d, want empty", err, runs)
 	}
+	if stats, err := st.Stats(t.Context()); err != nil || stats.LateEvents24h != 1 {
+		t.Fatalf("want one late event in health: %+v %v", stats, err)
+	}
 }
 
 func TestOnTimeEngineEventRunsAsToday(t *testing.T) {
@@ -2978,13 +3011,25 @@ func TestOnTimeEngineEventRunsAsToday(t *testing.T) {
 	for key, payload := range map[string]string{
 		"on-time":       `{"asOf":"` + asOf + `","close":1}`,
 		"null-asof":     `{"asOf":null,"close":1}`,
-		"producer-late": `{"asOf":"` + asOf + `","close":1,"late":true}`,
+		"producer-late": `{"asOf":"` + asOf + `","close":1,"late":true,"lagMs":999999}`,
 	} {
 		if code, out := postEvent(t, hs, key, payload); code != 202 || firstRunID(out) == 0 {
 			t.Fatalf("%s: the agent's run must be enqueued: %d %v", key, code, out)
 		}
-		if p := decodedPayload(t, st, key); p["late"] != nil {
+		if p := decodedPayload(t, st, key); p["late"] != nil || p["lagMs"] != nil {
 			t.Fatalf("%s: an on-time snapshot has no late key: %v", key, p)
+		}
+	}
+}
+
+func TestLateEventLagWholeMilliseconds(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for asOf, want := range map[string]int64{
+		"0001-01-01T00:00:00Z":           63_902_822_100_000,
+		"2025-12-31T23:40:00.000000001Z": 899_999,
+	} {
+		if got := lateEventLag(asOf, "M5", now); got != want {
+			t.Errorf("%s: lagMs = %d, want %d", asOf, got, want)
 		}
 	}
 }
@@ -3001,6 +3046,7 @@ func TestLateEventBoundaryIsThreeBars(t *testing.T) {
 		{"M1 exactly 3 bars", at(3 * time.Minute), "M1", false},
 		{"M1 3 bars plus 1 s", at(3*time.Minute + time.Second), "M1", true},
 		{"M5 exactly 3 bars", at(15 * time.Minute), "M5", false},
+		{"M5 just over", at(15*time.Minute + time.Nanosecond), "M5", true},
 		{"M5 3 bars plus 1 s", at(15*time.Minute + time.Second), "M5", true},
 		{"H1 exactly 3 bars", at(3 * time.Hour), "H1", false},
 		{"H1 3 bars plus 1 s", at(3*time.Hour + time.Second), "H1", true},
@@ -3010,8 +3056,8 @@ func TestLateEventBoundaryIsThreeBars(t *testing.T) {
 		{"non-string asOf", 1.7e9, "M5", false},
 		{"refused granularity", at(72 * time.Hour), "D", false},
 	} {
-		if got := lateEvent(c.asOf, c.gran, now); got != c.late {
-			t.Errorf("%s: lateEvent = %v, want %v", c.name, got, c.late)
+		if got := lateEventLag(c.asOf, c.gran, now) > 0; got != c.late {
+			t.Errorf("%s: late = %v, want %v", c.name, got, c.late)
 		}
 	}
 }

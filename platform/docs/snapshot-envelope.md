@@ -21,11 +21,19 @@ Every JSON-object snapshot the Go API stores carries an envelope. The envelope s
 | Operator trigger (`source = 'operator'`) | The store summary (labelled `store`). A store without a fresh window of 120 bars refuses the run with the stale-store error, so no snapshot is stored. | `complete` when it holds indicators, `missing` otherwise. |
 | Demo run (`source = 'demo'`) | None. | `missing`. |
 
-The sources keep their own fields. The operator and demo snapshots carry `capturedAt`; an engine event can carry `late`. Field parity between the sources is not a goal.
+| Identity and timing | Go paper decision | Operator trigger |
+|---|---|---|
+| `instrument`, `granularity`, `event` | Caller’s instrument, timeframe and event kind | Agent’s instrument and timeframe, event `operator` |
+| `asOf`, `close`, `candles` | Exact event bar and up to 30 bars ending there | Latest completed bar and 30 bars ending there |
+| `feed`, `availableAt` | Feed and observed bar availability | Omitted |
+| `capturedAt`, `engineStrategy` | UTC capture time and decision strategy reference | UTC capture time and bot reference if resolved |
+| Decision link | The decision journal’s `idempotency_key` matches `snapshots.idem_key` and its `context.snapshotId` identifies the snapshot | The run’s `snapshot_id` identifies the snapshot. No paper decision is required. |
 
-A payload that is not a JSON object, or is `null`, is stored as received, without an envelope. When the receiver cannot encode an enriched engine event or monitor wake (a NaN or an infinity in a store summary), it drops the indicators and their time and stores `indicatorsSource: missing` with `contextStatus: missing`.
+HTTP engine events use the producer’s `idempotencyKey` to link a later legacy decision. Go ignores incoming `late` and `lagMs`. It measures lag from bar close (`asOf` plus one bar) to receipt before enrichment. Only a lag strictly greater than two bars sets `late: true` and `lagMs` (whole milliseconds) and suppresses runs. The queue writes `taken_at` after enrichment.
 
-The receiver takes an engine event's digest before it adds the `late` label, the indicators and the envelope, so a replay with other enrichment still matches.
+A payload that is not a JSON object, or is `null`, is stored as received, without an envelope. If a number in an engine object exceeds the receiver’s floating-point range, ingest returns HTTP 400 without storing a snapshot or queuing runs. When the receiver cannot encode an enriched engine event or monitor wake (a NaN or an infinity in a store summary), it drops the indicators and their time and stores `indicatorsSource: missing` with `contextStatus: missing`.
+
+The receiver takes an engine event's digest before adding receipt labels, indicators and envelope fields. A matching retry keeps the original payload, lag and runs even if the new enrichment would exceed the snapshot size limit. A conflicting digest returns 409. A new oversized snapshot returns 413. Later research must link to the original snapshot and record its own observation time.
 
 ## Go paper decision capture
 
@@ -91,7 +99,7 @@ invalidate the whole report. Restore consistent records or access and retry.
 
 ## Counts by instrument and day
 
-The query counts engine snapshots by instrument and UTC day of receipt. `complete` and `missing` count snapshots with that `contextStatus`, late ones included; `snapshots - complete - missing` is the rows without an envelope. `late` counts snapshots stored with `late: true`, as the health stats do. `failed_runs` counts the failed runs of these snapshots. The store is SQLite.
+The query counts engine snapshots by instrument and UTC day of storage (`taken_at`). `complete` and `missing` count snapshots with that `contextStatus`, including late snapshots. `snapshots - complete - missing` counts rows without an envelope. `late` counts snapshots stored with `late: true`, as the health stats do. `failed_runs` counts the failed runs of these snapshots. The store is SQLite.
 
 ```sql
 SELECT s.instrument,

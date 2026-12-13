@@ -62,6 +62,42 @@ func TestIngestEngineReplayComparesTheGivenDigest(t *testing.T) {
 	}
 }
 
+func TestIngestLateReplayOutgrowsSnapshotLimit(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a1")))
+	const prefix, suffix = `{"pad":"`, `","late":true,"lagMs":999999}`
+	pad := strings.Repeat("x", MaxSnapshotBytes-len(prefix)-len(suffix))
+	first := prefix + pad + suffix
+	in := IngestInput{IdemKey: "late", Instrument: "WTICO/USD", Granularity: "M5", Event: "flip", Source: "engine",
+		Payload: json.RawMessage(first), NoRuns: true, Digest: Digest(json.RawMessage(prefix + pad + `"}`))}
+	original, err := s.Ingest(ctx, in)
+	if err != nil || !original.NewSnap || original.SnapshotID == 0 || original.Runs != nil {
+		t.Fatalf("first delivery: %+v %v", original, err)
+	}
+	in.Payload = json.RawMessage(strings.Replace(first, "999999", "1000000", 1))
+	if replay, err := s.Ingest(ctx, in); err != nil || replay.NewSnap || replay.SnapshotID != original.SnapshotID || replay.Runs != nil {
+		t.Fatalf("oversized retry: %+v %v", replay, err)
+	}
+	for _, tc := range []struct {
+		key, source, digest string
+		want                error
+	}{
+		{"late", "engine", "changed", ErrDigestConflict},
+		{"new", "engine", in.Digest, ErrSnapshotTooLarge},
+		{"late", "engine", "", ErrSnapshotTooLarge},
+		{"late", "monitor", in.Digest, ErrSnapshotTooLarge},
+	} {
+		in.IdemKey, in.Source, in.Digest = tc.key, tc.source, tc.digest
+		if _, err := s.Ingest(ctx, in); !errors.Is(err, tc.want) {
+			t.Errorf("%s %s: got %v, want %v", tc.key, tc.source, err, tc.want)
+		}
+	}
+	var stored string
+	if err := s.DB.QueryRowContext(ctx, `SELECT payload FROM snapshots WHERE id=? AND (SELECT count(*) FROM snapshots)=1`, original.SnapshotID).Scan(&stored); err != nil || stored != first {
+		t.Fatalf("original snapshot changed: %v", err)
+	}
+}
+
 func TestIngestNoRunsStoresTheSnapshotOnly(t *testing.T) {
 	s, ctx := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("a1")))

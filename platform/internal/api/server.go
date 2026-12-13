@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -891,11 +892,15 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	snap := engineEventSnapshot(b.Instrument, b.Granularity, b.Event, b.Payload)
+	var m map[string]any
+	if bytes.HasPrefix(bytes.TrimSpace(snap), []byte("{")) && json.Unmarshal(snap, &m) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "engine payload contains an unsupported number"})
+		return
+	}
 	// the digest covers the producer payload only, so a replay with other enrichment still matches
 	in := queue.IngestInput{IdemKey: b.IdempotencyKey, Instrument: b.Instrument, Granularity: b.Granularity, Event: b.Event, Source: "engine", Digest: queue.Digest(snap)}
-	var m map[string]any
-	if json.Unmarshal(snap, &m) == nil && lateEvent(m["asOf"], b.Granularity, now) {
-		m["late"], in.NoRuns = true, true
+	if lag := lateEventLag(m["asOf"], b.Granularity, now); lag > 0 {
+		m["late"], m["lagMs"], in.NoRuns = true, lag, true
 		if out, err := domain.EncodeSnapshot(m); err == nil {
 			snap = out
 		}
@@ -917,23 +922,28 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, res)
 }
 
-// lateEvent reports whether an engine event arrived more than 2 bars after its bar closed: asOf is the open of the
-// newest complete bar, so its close is asOf + 1 bar and the limit is asOf + 3 bars. An asOf or granularity that does
-// not parse is not late.
-func lateEvent(asOf any, granularity string, now time.Time) bool {
+// lateEventLag returns whole milliseconds since bar close, or zero for on-time or unparseable events.
+func lateEventLag(asOf any, granularity string, now time.Time) int64 {
 	str, ok := asOf.(string)
 	if !ok {
-		return false
+		return 0
 	}
 	at, err := legacy.ParseTime(str)
 	if err != nil {
-		return false
+		return 0
 	}
 	bar, err := domain.GranularityDuration(granularity)
 	if err != nil {
-		return false
+		return 0
 	}
-	return now.After(at.Add(3 * bar))
+	closeTime := at.Add(bar)
+	if !now.After(closeTime.Add(2 * bar)) {
+		return 0
+	}
+	// Time.Sub saturates after 292 years. Normalize fractional seconds before rounding down.
+	seconds := now.Unix() - closeTime.Unix()
+	nanos := now.Nanosecond() - closeTime.Nanosecond()
+	return time.Unix(seconds, int64(nanos)).UnixMilli()
 }
 
 func (s *Server) legacy(w http.ResponseWriter, r *http.Request) {
