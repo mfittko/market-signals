@@ -1,4 +1,4 @@
-package legacy
+package legacy_test
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/chat"
+	"github.com/mfittko/market-signals/platform/internal/legacy"
 	"github.com/mfittko/market-signals/platform/internal/prediction"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -55,7 +56,7 @@ INSERT INTO news_provider_observations VALUES ('WTICO/USD','newsapi-ai','item-1'
   ('WTICO/USD','gdelt','https://a/2','https://a/2','no time','gdelt',NULL,NULL,NULL,'2026-07-22T07:42:00.000Z',NULL,NULL);
 `
 
-func fixture(t *testing.T, cash float64) Options {
+func fixture(t *testing.T, cash float64) legacy.Options {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "candles.db")
@@ -74,7 +75,7 @@ func fixture(t *testing.T, cash float64) Options {
 	if err := os.WriteFile(settings, []byte(`{"OPENAI_API_KEY":"never-read","bot":{"bots":{"WTICO/USD|M5":{"enabled":true,"strategyName":"wti-s"}}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return Options{SQLitePath: path, SettingsPath: settings, SymbolsPath: filepath.Join(dir, "none.json")}
+	return legacy.Options{SQLitePath: path, SettingsPath: settings, SymbolsPath: filepath.Join(dir, "none.json")}
 }
 
 var ctx = context.Background()
@@ -101,10 +102,10 @@ func imported(t *testing.T, d *sql.DB) int {
 }
 
 // run calls Run and checks that it recorded exactly one import_runs row with its dry-run flag.
-func run(t *testing.T, d *sql.DB, o Options) *Report {
+func run(t *testing.T, d *sql.DB, o legacy.Options) *legacy.Report {
 	t.Helper()
 	before := count(t, d, `SELECT count(*) FROM import_runs`)
-	r, err := Run(ctx, d, o)
+	r, err := legacy.Run(ctx, d, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +198,7 @@ func TestPredictionImportRollbackAndRetry(t *testing.T) {
 		alterSource(t, o, `UPDATE predictions SET state='{}',probabilities='{"long":1,"short":0,"no_trade":0}',quality=1,
 			price=NULL,confidence=NULL,asked_at='2026-01-01T00:01:00.000Z' WHERE id=2`,
 			"UPDATE predictions SET "+bad+" WHERE id=2")
-		if _, err := Run(ctx, d, o); err == nil || count(t, d, "SELECT count(*) FROM predictions") != 1 ||
+		if _, err := legacy.Run(ctx, d, o); err == nil || count(t, d, "SELECT count(*) FROM predictions") != 1 ||
 			count(t, d, "SELECT count(*) FROM predictions WHERE engine_id IS NULL AND price=0.5 AND confidence=0.5") != 1 {
 			t.Fatal("partial import", bad, err)
 		}
@@ -205,7 +206,7 @@ func TestPredictionImportRollbackAndRetry(t *testing.T) {
 	alterSource(t, o, "DELETE FROM predictions WHERE id=2")
 	for _, want := range []int{1, 0} {
 		r := run(t, d, o)
-		if !r.Committed || r.Tables["predictions"] != (TableReport{1, want, 2}) {
+		if !r.Committed || r.Tables["predictions"] != (legacy.TableReport{Source: 1, Inserted: want, Destination: 2}) {
 			t.Fatal(r)
 		}
 	}
@@ -336,7 +337,7 @@ func testReimportFollowsNewTradesAndFlagsVersionClashes(t *testing.T, d *sql.DB)
 }
 
 // alterSource runs statements on the source file of a fixture.
-func alterSource(t *testing.T, o Options, qs ...string) {
+func alterSource(t *testing.T, o legacy.Options, qs ...string) {
 	t.Helper()
 	src, err := sql.Open("sqlite", o.SQLitePath)
 	if err != nil {
@@ -358,7 +359,7 @@ func testAFailingStepReturnsAnErrorAndWritesNothing(t *testing.T, d *sql.DB) {
 	opts := fixture(t, 101)
 	// candles import first, then the signals step fails on the missing table
 	alterSource(t, opts, `DROP TABLE signals`)
-	if r, err := Run(ctx, d, opts); err == nil {
+	if r, err := legacy.Run(ctx, d, opts); err == nil {
 		t.Fatalf("a failing step must return an error, not a quiet rollback: %+v", r)
 	}
 	if n := imported(t, d); n != 0 {
@@ -409,7 +410,7 @@ func newsRows(t *testing.T, d *sql.DB) []string {
 	return out
 }
 
-func newsOnly(t *testing.T) Options {
+func newsOnly(t *testing.T) legacy.Options {
 	t.Helper()
 	o := fixture(t, 101)
 	o.NewsOnly = true
@@ -534,8 +535,8 @@ func TestDryRunReportsInvalidProviderData(t *testing.T) {
 					t.Fatal("provider failure must roll back")
 				}
 				if asJSON {
-					var r Report
-					if json.Unmarshal(out, &r) != nil || r.Committed || !slices.ContainsFunc(r.Invariants, func(c Check) bool {
+					var r legacy.Report
+					if json.Unmarshal(out, &r) != nil || r.Committed || !slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool {
 						return c.Name == "content:news_provider_state" && !c.OK
 					}) {
 						t.Fatal("missing failed provider check in JSON")
@@ -709,7 +710,7 @@ func TestAnUnreadableNewsTimeBlocksTheCommit(t *testing.T) {
 	d := testutil.DB(t)
 	opts := newsOnly(t)
 	alterSource(t, opts, `INSERT INTO news VALUES ('WTICO/USD','x','bad','garbage',NULL,'https://a/3',NULL,NULL,0,'2026-07-22T07:44:00.000Z',NULL)`)
-	if r, err := Run(ctx, d, opts); err == nil || !strings.Contains(err.Error(), "import news:") {
+	if r, err := legacy.Run(ctx, d, opts); err == nil || !strings.Contains(err.Error(), "import news:") {
 		t.Fatalf("an unreadable time must fail the news step: %v %+v", err, r)
 	}
 	if n := count(t, d, `SELECT count(*) FROM news`); n != 0 {
@@ -742,7 +743,7 @@ func TestSnapshotHoldsTheCommittedStateWhileTheEngineWrites(t *testing.T) {
 	if _, err := tx.Exec(`INSERT INTO t VALUES (3)`); err != nil {
 		t.Fatal(err)
 	}
-	snap, cleanup, err := OpenCopy(path)
+	snap, cleanup, err := legacy.OpenCopy(path)
 	if err != nil {
 		t.Fatal(err)
 	}
