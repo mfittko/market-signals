@@ -259,8 +259,13 @@ func TestStreamReplyStopsClaudeCode(t *testing.T) {
 			t.Fatalf("child %d or stream did not stop on cancellation: %v", pid, err)
 		}
 	case <-time.After(time.Until(end)):
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-		t.Fatal("stream did not return within two seconds")
+		t.Error("stream did not return within two seconds")
+		// Let the adapter reap its child under its own deadline.
+		select {
+		case <-done:
+		case <-time.After(model.Deadline):
+			t.Fatal("stream still running after model deadline")
+		}
 	}
 	if raw, err := os.ReadFile(bin + ".pid"); err != nil || string(raw) != strconv.Itoa(pid)+"\n" {
 		t.Fatalf("unexpected starts: %q %v", raw, err)
