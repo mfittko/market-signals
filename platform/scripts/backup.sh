@@ -43,13 +43,17 @@ restore() {
 # A destination that also holds the user's own folders (2023-03-taxes, 20240101-000000 copies) keeps them.
 STAMP='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
 MARKER=.ms-backup
+verified_folder() {
+  [[ ! -L $1 && -d $1 && ! -L $1/$MARKER && -f $1/$MARKER ]]
+}
+
 prune() {
   local root="${1:-}"; [ -d "$root" ] || die "usage: $0 prune <dest-dir>"
   local now d stamp parsed epoch newest='' newest_epoch old old_epoch
   now=$(date +%s) || return 0
   [[ $now =~ ^(0|[1-9][0-9]{0,11})$ ]] || return 0
   for d in "$root"/$STAMP; do
-    [[ ! -L $d && -d $d && ! -L $d/$MARKER && -f $d/$MARKER ]] || continue
+    verified_folder "$d" || continue
     stamp=${d##*/}
     # Round-trip local time so normalized dates and missing hours during spring forward are skipped.
     if [[ $OSTYPE == darwin* ]]; then
@@ -68,6 +72,8 @@ prune() {
       old=$d old_epoch=$epoch
     fi
     if [[ -n $old && $old_epoch -lt $((now - 604800)) ]]; then
+      # A sync client may have moved or replaced either folder during the scan.
+      verified_folder "$newest" && verified_folder "$old" || return 0
       rm -rf -- "$old"
     fi
   done

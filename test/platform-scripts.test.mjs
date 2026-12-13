@@ -176,9 +176,16 @@ const retentionFixture = (t) => {
   writeFileSync(join(dir, 'bin', 'date'), `#!/bin/sh
 case "$1" in
   +%s) echo read >> "$READS"; echo "$NOW"; exit "$CLOCK_STATUS" ;;
-  +%Y%m%d-%H%M%S) echo 20260402-120000 ;;
-  *) exec /bin/date "$@" ;;
+  +%Y%m%d-%H%M%S) echo 20260402-120000; exit 0 ;;
 esac
+case "$*" in
+  *20250201*)
+    case "$SYNC" in
+      move) command mv -f "$ROOT/20250201-000000" "$HOME/moved" ;;
+      replace) command mv -f "$ROOT/20250101-000000" "$HOME/moved" && mkdir "$ROOT/20250101-000000" && touch "$ROOT/20250101-000000/personal" ;;
+    esac ;;
+esac
+exec /bin/date "$@"
 `, { mode: 0o755 });
   const mark = (stamp, parent = root) => {
     const folder = join(parent, stamp);
@@ -188,7 +195,7 @@ esac
   };
   const invoke = (body, extra) => run(body, {
     ROOT: root, TZ: 'Europe/Berlin', NOW: Date.parse('2026-04-02T10:00:00Z') / 1000,
-    READS: reads, CLOCK_STATUS: 0, ...extra,
+    READS: reads, CLOCK_STATUS: 0, SYNC: '', ...extra,
   });
   return { dir, root, mark, reads, invoke };
 };
@@ -233,6 +240,20 @@ test('prune preserves the last stale copy and skips future, invalid, nested, unm
   assert.equal(realpathSync(join(root, '20250101-000000')), realpathSync(target));
   assert.equal(realpathSync(join(root, '20250102-000000', '.ms-backup')), realpathSync(join(target, '.ms-backup')));
 });
+
+for (const sync of ['move', 'replace']) {
+  test(`prune stops if a sync changes either copy during date parsing (${sync})`, (t) => {
+    const { dir, mark, invoke } = retentionFixture(t);
+    const old = mark('20250101-000000');
+    const newer = mark('20250201-000000');
+    mark('20250301-000000');
+    const r = invoke('prune "$ROOT"', { SYNC: sync });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(existsSync(join(dir, 'moved', '.ms-backup')));
+    assert.ok(existsSync(join(old, sync === 'move' ? '.ms-backup' : 'personal')));
+    if (sync === 'replace') assert.ok(existsSync(join(newer, '.ms-backup')));
+  });
+}
 
 test('clock failures and failed backup verification leave stale copies untouched', (t) => {
   const { root, dir, mark, invoke } = retentionFixture(t);
