@@ -26,9 +26,6 @@ var engineRoutes = map[string]bool{
 	"GET /messages":  true,
 	"POST /chat":     true,
 	"GET /portfolio": true, "GET /signals": true,
-	// POST /predict runs one paid, advisory prediction on the current candle and
-	// stores it; GET /predictions only reads stored runs. No trading path reads them.
-	"POST /predict": true, "GET /predictions": true,
 }
 
 // consoleSettingsKeys is the allowlist of engine settings the console Settings page writes.

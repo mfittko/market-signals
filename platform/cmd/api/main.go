@@ -79,8 +79,9 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	// covers the returns before run; run calls release itself after its loops stop, and a second call does nothing.
 	defer release()
 	st := queue.NewDB(store)
-	if path := os.Getenv("MS_SETTINGS"); path != "" {
-		importSettings(ctx, st.DB, path, log)
+	settingsPath := os.Getenv("MS_SETTINGS")
+	if settingsPath != "" {
+		importSettings(ctx, st.DB, settingsPath, log)
 	}
 	if seed {
 		if err := seedAgents(ctx, st); err != nil {
@@ -89,6 +90,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	}
 	cfg := api.Config{WorkerToken: worker, IngestToken: ingest, EngineURL: engine, AllowedOrigins: parseOrigins(env("MS_ALLOWED_ORIGINS", "localhost:3000,127.0.0.1:3000")), BackupDir: os.Getenv("MS_BACKUP_DIR"), OperatorToken: os.Getenv("MS_OPERATOR_TOKEN")}
 	cfg.STTBin = os.Getenv("MS_STT_BIN")
+	cfg.SettingsPath = settingsPath
 	maxTok, _ := strconv.Atoi(os.Getenv("MS_LLM_MAX_TOKENS"))
 	gw := runtime.NewGateway(storeSource(st.DB), log)
 	gw.Record = api.RecordSpend(st.DB)

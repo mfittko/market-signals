@@ -75,14 +75,8 @@ func (c *tailCache) get(ctx context.Context, instrument, granularity string) []m
 	return bars
 }
 
-// liveFromStore answers the live window from the Go candle store when the newest stored bar opened less than 3 bars
-// ago, else marketdata.Stale. It writes nothing: closed bars the keeper has not stored yet and the forming bar come
-// from the cached provider read and are only merged into the answer.
-func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[string]any, error) {
-	stored := marketdata.Owned(ctx, s.st.DB, symbol, gran, liveWindow, 3)
-	if stored == nil {
-		return nil, marketdata.Stale(symbol, gran)
-	}
+// newerBars returns closed bars missing from the store and the current forming bar, in memory only.
+func (s *Server) newerBars(ctx context.Context, symbol, gran string, last time.Time) ([]marketdata.Candle, *marketdata.Candle) {
 	// the merge needs the tail oldest first; sort a copy, since concurrent viewers share the cached slice
 	tail := slices.Clone(s.tails.get(ctx, symbol, gran))
 	// a null, blank or zero provider price parses as 0, and the quote divides by prices: drop such a bar
@@ -97,7 +91,6 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 		}
 	}
 	slices.SortFunc(tail, func(a, b marketdata.Candle) int { return a.Time.Compare(b.Time) })
-	last := stored[len(stored)-1].Time
 	var merged []marketdata.Candle
 	for _, f := range tail {
 		if f.Complete && f.Time.After(last) {
@@ -111,6 +104,15 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 			break
 		}
 	}
+	return merged, forming
+}
+
+func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[string]any, error) {
+	stored := marketdata.Owned(ctx, s.st.DB, symbol, gran, liveWindow, 3)
+	if stored == nil {
+		return nil, marketdata.Stale(symbol, gran)
+	}
+	merged, forming := s.newerBars(ctx, symbol, gran, stored[len(stored)-1].Time)
 	done := append(slices.Clip(stored), merged...)
 	if len(done) > liveWindow {
 		done = done[len(done)-liveWindow:]

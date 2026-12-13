@@ -75,47 +75,6 @@ func (e *Engine) Get(ctx context.Context, path string, q url.Values, out any) er
 	return json.Unmarshal(body, out)
 }
 
-const predictTimeout = 40 * time.Second
-
-// Predict is the one non-GET engine call: it asks the engine for the current
-// advisory prediction, reusing a still-valid stored run. The engine refuses
-// while predictions are off; its error text is passed through to the model.
-func (e *Engine) Predict(ctx context.Context, instrument, granularity string) (json.RawMessage, error) {
-	if e == nil || e.BaseURL == "" {
-		return nil, errors.New("engine URL is not configured")
-	}
-	body, _ := json.Marshal(map[string]any{"instrument": instrument, "granularity": granularity, "reuse": true})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.BaseURL+"/api/predict", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	// The engine's worst case (a candle fetch of up to 25 s, a 5 s provider attempt, a retry
-	// delay and a second 5 s attempt, about 35.5 s) exceeds the shared 10 s client timeout,
-	// so this call gets its own.
-	c := *e.Client
-	c.Timeout = predictTimeout
-	resp, err := c.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("engine unreachable: %w", err)
-	}
-	defer resp.Body.Close()
-	var out struct {
-		Prediction json.RawMessage `json:"prediction"`
-		Error      string          `json:"error"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
-		return nil, fmt.Errorf("engine /api/predict returned %d", resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK || len(out.Prediction) == 0 {
-		if out.Error == "" {
-			out.Error = fmt.Sprintf("engine /api/predict returned %d", resp.StatusCode)
-		}
-		return nil, errors.New(out.Error)
-	}
-	return out.Prediction, nil
-}
-
 type cached struct {
 	at   time.Time
 	body []byte
@@ -205,7 +164,8 @@ func clampInt(args json.RawMessage, key string, def, lo, hi int) int {
 
 // Exec runs one already-authorized tool. Instrument and granularity always come
 // from the snapshot, never from arguments, so an agent cannot read outside its scope.
-func Exec(ctx context.Context, eng *Engine, st *queue.Store, attemptID, fence int64, tc *queue.ToolContext, name string, args json.RawMessage) (string, error) {
+func (g *Gateway) Exec(ctx context.Context, attemptID, fence int64, tc *queue.ToolContext, name string, args json.RawMessage) (string, error) {
+	eng, st := g.Engine, g.Store
 	switch name {
 	case "get_snapshot":
 		return boundTo(json.RawMessage(tc.Snapshot.Payload), MaxSnapshotBytes)
@@ -282,11 +242,11 @@ func Exec(ctx context.Context, eng *Engine, st *queue.Store, attemptID, fence in
 		}
 		return bound(map[string]any{"signals": raw.Signals})
 	case "get_prediction":
-		p, err := eng.Predict(ctx, tc.Snapshot.Instrument, tc.Snapshot.Granularity)
+		p, err := g.Predictions.Current(ctx, st.DB, tc.Snapshot.Instrument, tc.Snapshot.Granularity, true)
 		if err != nil {
 			return "", err
 		}
-		return bound(map[string]any{"advisory": "Advisory prediction only. It never places or changes a trade; weigh it against your strategy and the snapshot.", "prediction": p})
+		return bound(p.ForTool())
 	case "schedule_followup":
 		var a struct {
 			Seconds int    `json:"seconds"`

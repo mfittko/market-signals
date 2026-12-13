@@ -36,15 +36,17 @@ type Request struct {
 	Now                     time.Time
 	Reuse                   bool
 	Latest                  *Run
+	allowAttempt            func() bool
 	LoadCandles             func(context.Context) ([]indicator.Candle, error)
 }
 
 type Run struct {
+	ID             int64              `json:"id"`
 	Instrument     string             `json:"instrument"`
 	Granularity    string             `json:"granularity"`
 	CandleTime     string             `json:"candleTime"`
 	Forming        bool               `json:"forming"`
-	Price          float64            `json:"price"`
+	Price          *float64           `json:"price"`
 	HorizonBars    int                `json:"horizonBars"`
 	AskedAt        string             `json:"askedAt"`
 	ExpiresAt      string             `json:"expiresAt"`
@@ -55,9 +57,9 @@ type Run struct {
 	Action         string             `json:"action"`
 	Probabilities  map[string]float64 `json:"probabilities"`
 	Confidence     *float64           `json:"confidence"`
-	Quality        float64            `json:"quality"`
-	TrendConfirmed float64            `json:"trendConfirmed"`
-	LatencyMS      int64              `json:"latencyMs"`
+	Quality        *float64           `json:"quality"`
+	TrendConfirmed *float64           `json:"trendConfirmed"`
+	LatencyMS      *int64             `json:"latencyMs"`
 	State          map[string]string  `json:"state"`
 }
 
@@ -118,7 +120,7 @@ func Predict(ctx context.Context, tr http.RoundTripper, q Request) (*Run, error)
 		return nil, ErrStale
 	}
 	r := &Run{Instrument: q.Instrument, Granularity: q.Granularity, CandleTime: last.Time, Forming: last.Forming,
-		Price: last.Close, HorizonBars: 3, Provider: "typesafe-jev", AskedAt: now.Format(iso), ExpiresAt: now.Add(duration).Format(iso), Valid: true}
+		Price: &last.Close, HorizonBars: 3, Provider: "typesafe-jev", AskedAt: now.Format(iso), ExpiresAt: now.Add(duration).Format(iso), Valid: true}
 	r.State = chartState(r, bars, now.Sub(start), duration)
 	body, err := json.Marshal(map[string]any{"model": "jev-latest", "state": r.State, "questions": questions(r)})
 	if err != nil {
@@ -130,12 +132,15 @@ func Predict(ctx context.Context, tr http.RoundTripper, q Request) (*Run, error)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if q.allowAttempt != nil && !q.allowAttempt() {
+			return nil, ErrDisabled
+		}
 		retry, err := r.ask(ctx, &client, trimKey(q.Key), body)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		if err == nil {
-			r.LatencyMS = time.Since(started).Milliseconds()
+			r.LatencyMS = new(time.Since(started).Milliseconds())
 			return r, nil
 		}
 		if !retry || attempt == 1 {
@@ -225,6 +230,6 @@ func (r *Run) decode(data []byte) error {
 		}
 		r.Confidence = &confidence
 	}
-	r.Action, r.Quality, r.TrendConfirmed = choice, score, noul
+	r.Action, r.Quality, r.TrendConfirmed = choice, &score, &noul
 	return nil
 }

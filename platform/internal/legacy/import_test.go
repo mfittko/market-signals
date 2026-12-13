@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/chat"
+	"github.com/mfittko/market-signals/platform/internal/prediction"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -170,6 +172,52 @@ func TestChatReimportKeepsEveryRow(t *testing.T) {
 	if err != nil || len(msg) != 3 || msg[0].Key != "message:9" || msg[0].Context == nil ||
 		*msg[0].Context != `{"price":80}` || msg[1].Key != "message:10" || msg[2].Key != key {
 		t.Fatalf("continued imported thread: %+v %v", msg, err)
+	}
+}
+
+func TestPredictionImportRollbackAndRetry(t *testing.T) {
+	d, o := testutil.DB(t), fixture(t, 101)
+	alterSource(t, o, `CREATE TABLE predictions (id INTEGER PRIMARY KEY, instrument, granularity, candle_time, forming, price,
+		horizon_bars, asked_at, provider, model, action, probabilities, confidence, quality, trend_confirmed, latency_ms, state)`,
+		`INSERT INTO predictions VALUES(1,'WTICO/USD','M5','2026-01-01T00:00:00.000000000Z',1,NULL,3,
+		'2026-01-01T00:01:00.000Z','typesafe-jev',NULL,'long','{"long":1,"short":0,"no_trade":0}',NULL,NULL,NULL,NULL,'{"volume":"average"}')`,
+		`INSERT INTO predictions SELECT 2,instrument,granularity,candle_time,forming,price,horizon_bars,asked_at,
+		provider,model,action,probabilities,confidence,quality,trend_confirmed,latency_ms,'invalid' FROM predictions`)
+	if _, err := d.Exec(`INSERT INTO predictions VALUES(1,NULL,'WTICO/USD','M5','2026-01-01T00:00:00.000Z',1,0.5,3,
+		'2026-01-01T00:02:00.000Z','typesafe-jev',NULL,'short','{"short":1,"long":0,"no_trade":0}',0.5,3,1,1,'{}')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		`price=1e999`, `price=-1e999`, `confidence=1e999`, `confidence=-1e999`,
+		`state='invalid'`, `state='null'`, `state='[]'`, `state='{"x":null}'`,
+		`probabilities='null'`, `probabilities='[]'`, `probabilities='{"long":"yes","short":1,"no_trade":0}'`,
+		`probabilities='{"long":1}'`, `quality='bad'`, `asked_at='today'`,
+		`asked_at='2026-01-01T24:00:00.000Z'`,
+	} {
+		alterSource(t, o, `UPDATE predictions SET state='{}',probabilities='{"long":1,"short":0,"no_trade":0}',quality=1,
+			price=NULL,confidence=NULL,asked_at='2026-01-01T00:01:00.000Z' WHERE id=2`,
+			"UPDATE predictions SET "+bad+" WHERE id=2")
+		if _, err := Run(ctx, d, o); err == nil || count(t, d, "SELECT count(*) FROM predictions") != 1 ||
+			count(t, d, "SELECT count(*) FROM predictions WHERE engine_id IS NULL AND price=0.5 AND confidence=0.5") != 1 {
+			t.Fatal("partial import", bad, err)
+		}
+	}
+	alterSource(t, o, "DELETE FROM predictions WHERE id=2")
+	for _, want := range []int{1, 0} {
+		r := run(t, d, o)
+		if !r.Committed || r.Tables["predictions"] != (TableReport{1, want, 2}) {
+			t.Fatal(r)
+		}
+	}
+	runs, err := prediction.List(ctx, d, "WTICO/USD", "M5", 20, false, time.Date(2026, 1, 1, 0, 6, 0, 0, time.UTC))
+	if err != nil || len(runs) != 2 || runs[0].ID != 1 || runs[0].Action != "short" || !runs[0].Valid ||
+		runs[1].Valid || runs[1].State["volume"] != "average" || !runs[1].Forming || runs[1].Probabilities["long"] != 1 ||
+		runs[1].CandleTime != "2026-01-01T00:00:00.000000000Z" || runs[1].Confidence != nil || runs[1].LatencyMS != nil {
+		t.Fatal(runs, err)
+	}
+	tool, err := json.Marshal(runs[1].ForTool())
+	if err != nil || !strings.Contains(string(tool), `"setupQuality":null`) || !strings.Contains(string(tool), `"trendConfirmed":null`) || !strings.Contains(string(tool), `"price":null`) {
+		t.Fatal(string(tool), err)
 	}
 }
 
