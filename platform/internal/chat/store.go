@@ -1,0 +1,66 @@
+package chat
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/db"
+)
+
+type Thread struct {
+	Title                   string
+	Instrument, Granularity *string
+	CreatedAt               time.Time
+}
+
+type Message struct {
+	Key, Role, Content string
+	Context            *string
+	CreatedAt          time.Time
+}
+
+// Native keys stay disjoint from the importer's thread:<id> and message:<id>.
+func CreateThread(ctx context.Context, d *sql.DB, title, instrument, granularity string) (string, error) {
+	var key string
+	err := d.QueryRowContext(ctx, `INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at)
+		VALUES (?,?,?,?,?) RETURNING source_key`,
+		"go:thread:"+rand.Text(), title, instrument, granularity, db.TS(time.Now())).Scan(&key)
+	return key, err
+}
+
+func GetThread(ctx context.Context, d *sql.DB, key string) (Thread, error) {
+	var t Thread
+	err := d.QueryRowContext(ctx, `SELECT title,instrument,granularity,created_at FROM chat_threads WHERE source_key=?`, key).
+		Scan(&t.Title, &t.Instrument, &t.Granularity, &t.CreatedAt)
+	return t, err
+}
+
+func AppendMessage(ctx context.Context, d *sql.DB, thread, role, content string, metadata *string) (string, error) {
+	var key string
+	err := d.QueryRowContext(ctx, `INSERT INTO chat_messages (source_key,thread_key,role,content,context,created_at)
+		VALUES (?,?,?,?,?,?) RETURNING source_key`,
+		"go:message:"+rand.Text(), thread, role, content, metadata, db.TS(time.Now())).Scan(&key)
+	return key, err
+}
+
+func Messages(ctx context.Context, d *sql.DB, thread string) ([]Message, error) {
+	// Match Node's numeric ID order for imported history, then native append order.
+	rows, err := d.QueryContext(ctx, `SELECT source_key,role,content,context,created_at FROM chat_messages
+		WHERE thread_key=? ORDER BY CASE WHEN source_key LIKE 'message:%'
+			THEN CAST(substr(source_key,9) AS INTEGER) END NULLS LAST, rowid`, thread)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	messages := []Message{}
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.Key, &m.Role, &m.Content, &m.Context, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		messages = append(messages, m)
+	}
+	return messages, rows.Err()
+}
