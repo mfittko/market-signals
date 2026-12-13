@@ -25,7 +25,7 @@ type chatSelection struct {
 	completion int
 }
 
-func chatProvider(ctx context.Context, d *sql.DB, path string) (chatSelection, error) {
+func chatProvider(ctx context.Context, d *sql.DB, path, bin string) (chatSelection, error) {
 	var pc chatSelection
 	v, err := chat.CurrentSettings(ctx, d, path)
 	if err != nil {
@@ -42,6 +42,9 @@ func chatProvider(ctx context.Context, d *sql.DB, path string) (chatSelection, e
 	}
 	switch v["provider"] {
 	case runtime.ClaudeCodeProvider:
+		if override := v["claudeBin"]; bin == "" || (!settings.Cleared("claudeBin", override) && override != bin) {
+			return pc, errChatConfig
+		}
 		pc.claude = true
 		models, _ := v["models"].(map[string]any)
 		pc.Model, _ = models[runtime.ClaudeCodeProvider].(string)
@@ -91,21 +94,18 @@ func configureChat(cfg *api.Config, d *sql.DB, bin string, log *slog.Logger) {
 	gw.Record = record
 	gw.HTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	cfg.ChatModel = func(ctx context.Context) (runtime.Chatter, error) {
-		selected, err := chatProvider(ctx, d, path)
+		selected, err := chatProvider(ctx, d, path, bin)
 		if err != nil {
 			return nil, err
 		}
 		pinned := func(ctx context.Context) (runtime.ProviderConfig, error) {
-			current, err := chatProvider(ctx, d, path)
+			current, err := chatProvider(ctx, d, path, bin)
 			if err != nil || current != selected {
 				return runtime.ProviderConfig{}, errChatConfig
 			}
 			return current.ProviderConfig, nil
 		}
 		if selected.claude {
-			if bin == "" {
-				return nil, errChatConfig
-			}
 			turn := *claude
 			turn.Source = pinned
 			turn.Model = selected.Model

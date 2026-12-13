@@ -66,11 +66,15 @@ func chatTools(d *sql.DB, path string, client *http.Client) *chat.ToolGateway {
 			for _, prefix := range []string{"NEWSAPI_AI_", "GNEWS_"} {
 				for _, suffix := range []string{"KEY", "MODE", "INSTRUMENTS", "REQUEST_BUDGET", "BACKGROUND"} {
 					k := prefix + suffix
-					if settings.Check(settings.FromImport, k, v[k]) != nil {
+					value := v[k]
+					if value == nil {
+						value = os.Getenv(k)
+					}
+					if settings.Check(settings.FromImport, k, value) != nil {
 						return nil, errChatSource
 					}
-					if !settings.Cleared(k, v[k]) {
-						env = append(env, fmt.Sprint(k, "=", v[k]))
+					if !settings.Cleared(k, value) {
+						env = append(env, fmt.Sprint(k, "=", value))
 					}
 				}
 			}

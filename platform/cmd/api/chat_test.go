@@ -193,7 +193,7 @@ func TestChatStoredSelection(t *testing.T) {
 		if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{"provider": provider, "OPENAI_API_KEY": "fixture"}, nil); err != nil {
 			t.Fatal(err)
 		}
-		got, err := chatProvider(t.Context(), d, "")
+		got, err := chatProvider(t.Context(), d, "", "")
 		if provider == "openai" || provider == "" {
 			if err != nil || got.BaseURL != settings.OpenAIBaseURL || got.Model != "gpt-5.4-mini" {
 				t.Fatal(provider, err)
@@ -257,7 +257,7 @@ func (w *turnWriter) Flush() {
 }
 
 func TestChatClaudeDispatch(t *testing.T) {
-	for _, next := range []string{"claude-code", "none", "openai", "unreadable"} {
+	for _, next := range []string{"claude-code", "none", "openai", "unreadable", "changed-bin"} {
 		t.Run(next, func(t *testing.T) {
 			st := queue.NewDB(testutil.DB(t))
 			dir := t.TempDir()
@@ -268,8 +268,8 @@ func TestChatClaudeDispatch(t *testing.T) {
 			var fallback atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { fallback.Store(true) }))
 			defer server.Close()
-			write := func(name string) {
-				body := fmt.Sprintf(`{"provider":%q,"OPENAI_API_KEY":"fixture","OPENAI_BASE_URL":%q,"model":"sonnet"}`, name, server.URL)
+			write := func(name, override string) {
+				body := fmt.Sprintf(`{"provider":%q,"claudeBin":%q,"OPENAI_API_KEY":"fixture","OPENAI_BASE_URL":%q,"model":"sonnet"}`, name, override, server.URL)
 				if name == "unreadable" {
 					body = "{"
 				}
@@ -277,9 +277,22 @@ func TestChatClaudeDispatch(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			write("claude-code")
-			w := &turnWriter{httptest.NewRecorder(), func() { write(next) }}
-			serveChat(t, st, path, bin).ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(question)))
+			h := serveChat(t, st, path, bin)
+			if next == "changed-bin" {
+				write("claude-code", "/fixture/missing")
+				if out := sendChat(t.Context(), h); !strings.Contains(out, "Chat unavailable") {
+					t.Fatal(out)
+				}
+			}
+			write("claude-code", "")
+			w := &turnWriter{httptest.NewRecorder(), func() {
+				if next == "changed-bin" {
+					write("claude-code", "/fixture/missing")
+				} else {
+					write(next, bin)
+				}
+			}}
+			h.ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(question)))
 			_, err := os.Stat(bin + ".started")
 			var answers int
 			if e := st.DB.QueryRow("SELECT count(*) FROM chat_messages WHERE role='assistant'").Scan(&answers); e != nil {

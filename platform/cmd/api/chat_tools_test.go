@@ -50,6 +50,8 @@ func TestChatTools(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "private")
 	t.Setenv("MS_WORKER_TOKEN", "private")
 	t.Setenv("GNEWS_KEY", "private")
+	t.Setenv("GNEWS_MODE", "auto")
+	t.Setenv("NEWSAPI_AI_MODE", "off")
 	fakeNode(t, `
 [ -z "$OPENAI_API_KEY$MS_WORKER_TOKEN" ] || exit 1
 case "$*" in
@@ -58,6 +60,7 @@ case "$*" in
     echo '{"articles":[{"title":"FX story"}]}' ;;
   *sentinel_news.mjs\ --instrument\ EUR/USD\ --hours\ 12\ --max-items\ 15\ --json)
     [ "$GNEWS_MODE" = off ] && [ "$GNEWS_KEY" = fixture-news ] || exit 1
+    [ "$NEWSAPI_AI_MODE" = off ] && [ "$NEWSAPI_AI_KEY" = fixture-ai ] || exit 1
     echo '{"items":[{"title":"Breaking story"}],"observed":["private"]}' ;;
   *) exit 1 ;;
 esac`)
@@ -117,6 +120,7 @@ esac`)
 	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromImport, map[string]any{
 		"provider": "openai-compatible", "OPENAI_BASE_URL": provider.URL, "OPENAI_API_KEY": "fixture", "model": "local",
 		"TYPESAFE_API_KEY": "fixture", "predictionEnabled": "1", "GNEWS_MODE": "off", "GNEWS_KEY": "fixture-news",
+		"NEWSAPI_AI_KEY": "fixture-ai",
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
