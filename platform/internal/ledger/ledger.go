@@ -538,6 +538,41 @@ func openPositions(ctx context.Context, tx *sql.Tx) ([]position, error) {
 	return out, rows.Err()
 }
 
+// PaperPortfolio reads one account and its open positions together. An unseeded ledger has no view.
+func PaperPortfolio(ctx context.Context, d *sql.DB) (map[string]any, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var cash float64
+	var halted bool
+	err = tx.QueryRowContext(ctx, "SELECT cash, halted FROM ledger_account WHERE id=1").Scan(&cash, &halted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	open, err := openPositions(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	positions := make([]map[string]any, 0, len(open))
+	var margin, pnl float64
+	for _, p := range open {
+		profit := unrealized(p.side, p.entry, p.units, p.lastMark)
+		margin += p.margin
+		pnl += profit
+		positions = append(positions, map[string]any{
+			"id": p.id, "instrument": p.instrument, "side": p.side, "notional": p.notional, "units": p.units,
+			"entry_price": p.entry, "entry_time": p.entryTime, "leverage": p.leverage, "margin": p.margin,
+			"stop": p.stop, "target": p.target, "last_mark": p.lastMark, "granularity": p.granularity, "unrealized": profit,
+		})
+	}
+	return map[string]any{"cash": cash, "halted": halted, "equity": cash + margin + pnl, "positions": positions}, nil
+}
+
 // JournalDecision joins the queue's write transaction without booking a trade.
 // Only a new snapshot may create a journal entry. Replays verify the original.
 func JournalDecision(ctx context.Context, tx *sql.Tx, key string, snapshotID int64, proposal domain.Decision, newSnapshot bool) error {

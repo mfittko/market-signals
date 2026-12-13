@@ -22,7 +22,12 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-func paperSetup(t *testing.T, fail bool) (*queue.Store, PaperEvent, *runtime.LLM, *atomic.Int32) {
+type paperCalls struct {
+	atomic.Int32
+	portfolio atomic.Value
+}
+
+func paperSetup(t *testing.T, fail bool) (*queue.Store, PaperEvent, *runtime.LLM, *paperCalls) {
 	t.Helper()
 	st := queue.NewDB(testutil.DB(t))
 	at := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
@@ -35,7 +40,7 @@ func paperSetup(t *testing.T, fail bool) (*queue.Store, PaperEvent, *runtime.LLM
 			t.Fatal(err)
 		}
 	}
-	var calls atomic.Int32
+	var calls paperCalls
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var req struct {
@@ -45,9 +50,30 @@ func paperSetup(t *testing.T, fail bool) (*queue.Store, PaperEvent, *runtime.LLM
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) != 2 ||
 			req.Messages[0].Role != "system" || req.Messages[1].Role != "user" ||
-			!strings.HasPrefix(req.Messages[1].Content, "strategy (version 0f0b251b):\nprivate rules\n\n"+runtime.Untrusted("portfolio", "{}")) ||
+			!strings.HasPrefix(req.Messages[1].Content, "strategy (version 0f0b251b):\nprivate rules\n\n") ||
 			req.Tools != nil || req.ToolChoice != nil {
 			t.Errorf("unexpected paper request: %+v, %v", req, err)
+			return
+		}
+		sections := strings.Split(req.Messages[1].Content, "\n\n")
+		for i, label := range []string{"portfolio", "instrument context"} {
+			if len(sections) < 3 {
+				t.Error("missing prompt sections")
+				return
+			}
+			block := sections[i+1]
+			_, body, _ := strings.Cut(block, runtime.UntrustedOpen+"\n")
+			raw, _, _ := strings.Cut(body, "\n"+runtime.UntrustedClose)
+			var data map[string]any
+			if block != runtime.Untrusted(label, raw) || json.Unmarshal([]byte(raw), &data) != nil || data == nil {
+				t.Errorf("invalid %s: %s", label, block)
+				return
+			}
+			if label == "portfolio" {
+				calls.portfolio.Store(raw)
+			} else if _, ok := data["portfolio"]; ok {
+				t.Error("duplicate portfolio in instrument context")
+			}
 		}
 		if fail {
 			w.WriteHeader(http.StatusBadGateway)
@@ -68,8 +94,13 @@ func paperSetup(t *testing.T, fail bool) (*queue.Store, PaperEvent, *runtime.LLM
 
 func paperCounts(t *testing.T, st *queue.Store, n int) {
 	t.Helper()
+	paperRows(t, st, n, "ledger_positions", 0)
+}
+
+func paperRows(t *testing.T, st *queue.Store, n int, positions string, count int) {
+	t.Helper()
 	for table, want := range map[string]int{"snapshots": n, "ledger_journal": n, "runs": 2 * n, "run_events": 2 * n,
-		"ledger_positions": 0, "ledger_trades": 0} {
+		positions: count, "ledger_trades": 0} {
 		var got int
 		if err := st.DB.QueryRow("SELECT count(*) FROM " + table).Scan(&got); err != nil || got != want {
 			t.Fatalf("%s: got %d want %d: %v", table, got, want, err)
@@ -87,6 +118,7 @@ func TestPaperHookReplay(t *testing.T) {
 				map[string]any{"cycleMinutes": map[string]any{"M5": float64(1)}}, nil); err != nil {
 				t.Fatal(err)
 			}
+			positions, count := "ledger_positions", 0
 			tick := func(minute, n int) {
 				t.Helper()
 				now := start.Add(time.Duration(minute) * time.Minute)
@@ -101,7 +133,7 @@ func TestPaperHookReplay(t *testing.T) {
 				if err != nil || !ok || calls.Load() != int32(n) {
 					t.Fatalf("tick %d: ok=%v calls=%d err=%v", minute, ok, calls.Load(), err)
 				}
-				paperCounts(t, st, n)
+				paperRows(t, st, n, positions, count)
 			}
 			records := func() string {
 				t.Helper()
@@ -128,6 +160,17 @@ func TestPaperHookReplay(t *testing.T) {
 			}
 			tick(0, 1)
 			first := records()
+			var absent bool
+			if err := st.DB.QueryRow(`SELECT json_type(payload,'$.portfolio') IS NULL AND NOT EXISTS
+				(SELECT 1 FROM ledger_account) FROM snapshots`).Scan(&absent); err != nil || !absent || calls.portfolio.Load() != "{}" {
+				t.Fatalf("unseeded portfolio: %v, %v", calls.portfolio.Load(), err)
+			}
+			if _, err := st.DB.Exec(`INSERT INTO ledger_account(id,starting_balance,cash) VALUES(1,1000,900);
+				INSERT INTO ledger_positions(instrument,side,notional,units,entry_price,entry_time,leverage,margin,stop,last_mark,last_mark_at)
+				VALUES('ABC','long',200,2,100,'2026-01-02T12:01:00.000000Z',2,100,95,103,'2026-01-02T12:02:00.000000Z')`); err != nil {
+				t.Fatal(err)
+			}
+			count = 1
 			e.ResolvedAt = start.Add(time.Minute)
 			e.AvailableAt = start.Add(4 * time.Minute)
 			tick(1, 1)
@@ -150,6 +193,10 @@ func TestPaperHookReplay(t *testing.T) {
 			}
 			defer d.Close()
 			st = queue.NewDB(d)
+			if _, err := d.Exec("ALTER TABLE ledger_positions RENAME TO hidden; ALTER TABLE ledger_account RENAME TO hidden_account"); err != nil {
+				t.Fatal(err)
+			}
+			positions = "hidden"
 			changed := e
 			changed.Event = "other"
 			cycle := scheduler.Cycle{Granularity: e.Granularity, Start: start.Add(time.Minute)}
@@ -161,8 +208,27 @@ func TestPaperHookReplay(t *testing.T) {
 				t.Fatal("restart changed the decision")
 			}
 			e.AvailableAt = time.Time{}
+			cycle.Start = start.Add(6 * time.Minute)
+			for _, restore := range []string{"ALTER TABLE hidden_account RENAME TO ledger_account", "ALTER TABLE hidden RENAME TO ledger_positions"} {
+				if err := PaperHook(st, llm, e, time.Second).Run(t.Context(), cycle); err == nil || calls.Load() != 1 {
+					t.Fatalf("ledger unavailable: %v, calls=%d", err, calls.Load())
+				}
+				paperRows(t, st, 1, positions, count)
+				if _, err := d.Exec(restore); err != nil {
+					t.Fatal(err)
+				}
+			}
+			positions = "ledger_positions"
 			before := time.Now()
 			tick(6, 2) // Catch up the 12:05 bucket without a caller observation.
+			var stored string
+			var unchanged bool
+			err = d.QueryRow(`SELECT payload->>'portfolio', cash=900 AND last_mark=103 AND closed_at IS NULL
+				AND payload->>'$.portfolio.positions[0].instrument'='ABC' AND payload->>'$.portfolio.equity'=1006
+				FROM snapshots, ledger_account, ledger_positions WHERE payload->>'asOf'='2026-01-02T12:00:00.000000000Z'`).Scan(&stored, &unchanged)
+			if err != nil || !unchanged || !sameJSON(stored, calls.portfolio.Load().(string)) {
+				t.Fatalf("new portfolio: stored=%s request=%v unchanged=%v err=%v", stored, calls.portfolio.Load(), unchanged, err)
+			}
 			var raw string
 			if err := d.QueryRow(`SELECT payload->>'availableAt' FROM snapshots
 				WHERE payload->>'asOf'='2026-01-02T12:00:00.000000000Z'`).Scan(&raw); err != nil {

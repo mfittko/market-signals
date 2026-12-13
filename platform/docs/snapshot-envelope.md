@@ -31,9 +31,12 @@ The receiver takes an engine event's digest before it adds the `late` label, the
 
 `api.CapturePaperSnapshot` reads completed bars from SQLite. It fails if the exact event bar is absent. Pass the original bytes to `queue.PreparePaperDecision` on every attempt so the decision key, payload and digest survive later bars and strategy activations. Capture starts no scheduler or model call.
 
+On a new bar, the offline paper hook reads the Go ledger at capture time, even during catch-up. The balance and marks can be newer than `asOf`. The prompt uses this frozen view. A ledger read error stops capture before any model call or decision write. Restore ledger access and retry the bar. Once a decision or safe hold commits, the hook reuses the stored bytes for that combo and bar without reading the account or positions again.
+
 | Field | Value |
 |---|---|
 | `instrument`, `granularity` | Candle store key supplied by the caller |
+| `portfolio` | One consistent read of cash, boolean `halted`, equity and all open positions in ID order. Equity adds locked margin and signed unrealized profit or loss at stored marks to cash. A flat account has `positions: []`. An unseeded ledger omits the field and the prompt uses `{}`. |
 | `feed`, `event` | Caller’s feed identifier and event kind |
 | `asOf`, `close`, `candles` | Event bar open time in UTC with nine fractional digits, its closing price and up to 30 completed bars ending there |
 | `availableAt` | Caller’s observation of when the completed event bar became available, in UTC RFC3339 |
