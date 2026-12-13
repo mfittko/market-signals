@@ -39,9 +39,28 @@ func webURL(raw string) *string {
 
 // storedNews returns the newest limit dated headlines of symbol from the last hours in the Go store.
 func (s *Server) storedNews(ctx context.Context, symbol string, hours, limit int) ([]newsItem, error) {
-	rows, err := s.st.DB.QueryContext(ctx, `SELECT title, source, provider, time, url, tone, escalation FROM news
-		WHERE instrument = ? AND time IS NOT NULL AND time >= ? ORDER BY time DESC LIMIT ?`,
-		symbol, db.TS(time.Now().Add(-time.Duration(hours)*time.Hour)), limit)
+	return readNews(ctx, s.st.DB, symbol, time.Now().Add(-time.Duration(hours)*time.Hour), time.Time{}, limit)
+}
+
+func paperNews(ctx context.Context, d *sql.DB, symbol string, capturedAt time.Time) (any, error) {
+	items, err := readNews(ctx, d, symbol, capturedAt.Add(-24*time.Hour), capturedAt, 5)
+	if err != nil {
+		return nil, err
+	}
+	return sentinelContext(ctx, d, items)
+}
+
+func readNews(ctx context.Context, d *sql.DB, symbol string, since, through time.Time, limit int) ([]newsItem, error) {
+	query := `SELECT title, source, provider, time, url, tone, escalation FROM news
+		WHERE instrument = ? AND time IS NOT NULL AND time >= ?`
+	args := []any{symbol, db.TS(since)}
+	if through.IsZero() {
+		query += " ORDER BY time DESC LIMIT ?"
+	} else {
+		query += " AND time <= ? AND fetched_at <= ? ORDER BY time DESC, url LIMIT ?"
+		args = append(args, db.TS(through), db.TS(through))
+	}
+	rows, err := d.QueryContext(ctx, query, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -79,13 +98,21 @@ func (s *Server) newsContext(ctx context.Context, instrument string) any {
 		s.log.Warn("sentinel news read", "instrument", instrument, "err", err)
 		return nil
 	}
-	if len(items) == 0 {
-		return nil
-	}
-	snap, err := settings.Load(ctx, s.st.DB)
+	block, err := sentinelContext(ctx, s.st.DB, items)
 	if err != nil {
 		s.log.Warn("sentinel settings read", "instrument", instrument, "err", err)
 		return nil
+	}
+	return block
+}
+
+func sentinelContext(ctx context.Context, d *sql.DB, items []newsItem) (any, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	snap, err := settings.Load(ctx, d)
+	if err != nil {
+		return nil, err
 	}
 	fn, set := snap.Values["sentinelSourceFootnotes"]
 	footnotes := !set || fn == true || fn == "1"
@@ -102,5 +129,5 @@ func (s *Server) newsContext(ctx context.Context, instrument string) any {
 		}
 		headlines[i] = h
 	}
-	return map[string]any{"escalation": escalation, "headlines": headlines, "asOf": items[0].Time}
+	return map[string]any{"escalation": escalation, "headlines": headlines, "asOf": items[0].Time}, nil
 }

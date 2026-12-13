@@ -17,6 +17,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/legacy"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
@@ -179,7 +180,22 @@ func CapturePaperSnapshot(ctx context.Context, d *sql.DB, e PaperEvent) (json.Ra
 	if sum := indicator.Summary(bars); sum != nil {
 		snap["indicators"], snap["indicatorsSource"], snap["indicatorsAsOf"] = sum, "store", last.Time
 	}
-	snap["capturedAt"] = time.Now().UTC()
+	rules, err := memory.Context(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	if rules != "" {
+		snap["traderMemories"] = rules
+	}
+	capturedAt := time.Now().UTC().Truncate(time.Microsecond)
+	news, err := paperNews(ctx, d, e.Instrument, capturedAt)
+	if err != nil {
+		return nil, err
+	}
+	if news != nil {
+		snap["sentinel"] = news
+	}
+	snap["capturedAt"] = capturedAt
 	envelope(snap, domain.ContextStatus(snap, true))
 	return domain.EncodeSnapshot(snap)
 }
