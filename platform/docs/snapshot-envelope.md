@@ -37,6 +37,7 @@ On a new bar, the offline paper hook reads the Go ledger at capture time, even d
 |---|---|
 | `instrument`, `granularity` | Candle store key supplied by the caller |
 | `portfolio` | One consistent read of cash, boolean `halted`, equity and all open positions in ID order. Equity adds locked margin and signed unrealized profit or loss at stored marks to cash. A flat account has `positions: []`. An unseeded ledger omits the field and the prompt uses `{}`. |
+| `portfolio.positions[]` | Each open position includes `id`, `instrument`, `side`, `notional`, `units`, `entry_price`, `entry_time`, `leverage`, `margin`, `stop`, `target`, `last_mark`, `granularity` and `unrealized`. When unset, `target` and `granularity` remain present as JSON `null`. |
 | `feed`, `event` | Caller’s feed identifier and event kind |
 | `asOf`, `close`, `candles` | Event bar open time in UTC with nine fractional digits, its closing price and up to 30 completed bars ending there |
 | `availableAt` | Caller’s observation of when the completed event bar became available, in UTC RFC3339 |
