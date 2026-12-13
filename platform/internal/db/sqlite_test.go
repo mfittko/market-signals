@@ -43,6 +43,7 @@ var schemaColumns = map[string][]string{
 	"chat_messages":      {"source_key", "thread_key", "role", "content", "context", "created_at"},
 	"standing_rules":     {"id", "source_key", "content", "weight", "source", "archived", "created_at", "updated_at"},
 	"prompt_versions":    {"id", "gate", "version", "prompt", "created_by", "created_at", "active", "engine_id", "local"},
+	"predictions":        {"id", "engine_id", "instrument", "granularity", "candle_time", "forming", "price", "horizon_bars", "asked_at", "provider", "model", "action", "probabilities", "confidence", "quality", "trend_confirmed", "latency_ms", "state"},
 	"rechecks":           {"source_key", "instrument", "granularity", "signal_time", "at", "verdict", "reason", "prompt_version"},
 	"import_runs":        {"id", "started_at", "source", "dry_run", "report"},
 	"shadow_positions":   {"id", "agent_id", "run_id", "instrument", "granularity", "side", "notional", "entry_price", "entry_time", "initial_stop", "stop", "target", "plan", "bars_held", "best", "last_close", "last_bar_time", "last_fired", "status", "exit_price", "exit_time", "exit_reason", "realized", "wakes", "failed_wakes", "needs_attention", "created_at"},
@@ -207,8 +208,8 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 5 {
-		t.Fatalf("user_version = %d, want 5", version)
+	if version != 6 {
+		t.Fatalf("user_version = %d, want 6", version)
 	}
 }
 
@@ -312,13 +313,14 @@ var jsonColumns = [][2]string{
 	{"bot_journal", "context"}, {"chat_messages", "context"}, {"import_runs", "report"}, {"shadow_positions", "plan"},
 	{"shadow_positions", "last_fired"}, {"position_events", "payload"}, {"settings_revisions", "keys"},
 	{"settings", "value"}, {"ledger_journal", "context"}, {"alert_deliveries", "event"},
+	{"predictions", "probabilities"}, {"predictions", "state"},
 }
 
 func TestSQLiteJSONColumnsRefuseInvalidJSONAndBlobs(t *testing.T) {
 	ctx := context.Background()
 	d := testutil.DB(t)
-	if len(jsonColumns) != 27 {
-		t.Fatalf("jsonColumns lists %d columns, want 27", len(jsonColumns))
+	if len(jsonColumns) != 29 {
+		t.Fatalf("jsonColumns lists %d columns, want 29", len(jsonColumns))
 	}
 	for _, c := range jsonColumns {
 		var ddl string

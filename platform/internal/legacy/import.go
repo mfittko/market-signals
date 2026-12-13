@@ -125,6 +125,7 @@ func (im *importer) run(o Options) error {
 		{"chat", im.chat},
 		{"standing_rules", im.rules},
 		{"prompt_versions", im.prompts},
+		{"predictions", im.predictions},
 		{"rechecks", im.rechecks},
 	}
 	if o.NewsOnly {
@@ -721,6 +722,22 @@ func (im *importer) prompts() error {
 		return err
 	}
 	return im.finish("prompt_versions", "prompt_versions", `SELECT count(*) FROM gate_prompts`, n)
+}
+
+func (im *importer) predictions() error {
+	// Node creates the table on first use.
+	has, err := im.srcCount(`SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='predictions'`)
+	if err != nil || has == 0 {
+		return err
+	}
+	const fields = `instrument,granularity,candle_time,forming,price,horizon_bars,asked_at,provider,model,
+		action,probabilities,confidence,quality,trend_confirmed,latency_ms,state`
+	n, err := im.copyRows(`SELECT id,`+fields+` FROM predictions ORDER BY id`,
+		`INSERT INTO predictions (engine_id,`+fields+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(engine_id) DO NOTHING`)
+	if err != nil {
+		return err
+	}
+	return im.finish("predictions", "predictions", `SELECT count(*) FROM predictions`, n)
 }
 
 func (im *importer) rechecks() error {

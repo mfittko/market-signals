@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/prediction"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 )
 
 type Gateway struct {
-	Store  *queue.Store
-	Engine *Engine
+	Store       *queue.Store
+	Engine      *Engine
+	Predictions prediction.Service
 }
 
 type Result struct {
@@ -30,7 +32,7 @@ func (g *Gateway) Call(ctx context.Context, attemptID, fence int64, name string,
 		return nil, err
 	}
 	start := time.Now()
-	out, execErr := Exec(ctx, g.Engine, g.Store, attemptID, fence, tc, name, args)
+	out, execErr := g.Exec(ctx, attemptID, fence, tc, name, args)
 	res := &Result{Output: out}
 	if execErr != nil {
 		res = &Result{Output: execErr.Error(), IsError: true}

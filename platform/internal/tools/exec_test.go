@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/prediction"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -44,14 +47,14 @@ func TestReadToolsAreScopedToTheSnapshotAndTrimTheirOutput(t *testing.T) {
 	eng, tc, seen := toolEnv(t)
 	ctx := context.Background()
 
-	out, err := Exec(ctx, eng, nil, 0, 0, tc, "get_portfolio", nil)
+	out, err := (&Gateway{Engine: eng}).Exec(ctx, 0, 0, tc, "get_portfolio", nil)
 	if err != nil || strings.Contains(out, "drop me") || !strings.Contains(out, `"equity":1000`) {
 		t.Fatalf("portfolio must keep only the allowed position fields: %v %s", err, out)
 	}
 
 	// the model asks for another instrument; the snapshot's scope wins
 	st, cs := ownedStore(t, 1, 3)
-	out, err = Exec(ctx, eng, st, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":1,"instrument":"XAU/USD"}`))
+	out, err = (&Gateway{Engine: eng, Store: st}).Exec(ctx, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":1,"instrument":"XAU/USD"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +65,7 @@ func TestReadToolsAreScopedToTheSnapshotAndTrimTheirOutput(t *testing.T) {
 		t.Fatalf("only the newest stored WTICO/USD bar: %v %s", err, out)
 	}
 
-	if _, err := Exec(ctx, eng, nil, 0, 0, tc, "get_recent_signals", json.RawMessage(`{"limit":500}`)); err != nil {
+	if _, err := (&Gateway{Engine: eng}).Exec(ctx, 0, 0, tc, "get_recent_signals", json.RawMessage(`{"limit":500}`)); err != nil {
 		t.Fatal(err)
 	}
 	if (*seen)[0] != "signals limit=20" {
@@ -72,10 +75,10 @@ func TestReadToolsAreScopedToTheSnapshotAndTrimTheirOutput(t *testing.T) {
 
 func TestUnknownToolAndBadFollowupArgumentsAreErrors(t *testing.T) {
 	eng, tc, _ := toolEnv(t)
-	if _, err := Exec(context.Background(), eng, nil, 0, 0, tc, "rm_rf", nil); err == nil {
+	if _, err := (&Gateway{Engine: eng}).Exec(context.Background(), 0, 0, tc, "rm_rf", nil); err == nil {
 		t.Fatal("an unknown tool must be an error")
 	}
-	if _, err := Exec(context.Background(), eng, nil, 0, 0, tc, "schedule_followup", json.RawMessage(`{"seconds":"soon"}`)); err == nil {
+	if _, err := (&Gateway{Engine: eng}).Exec(context.Background(), 0, 0, tc, "schedule_followup", json.RawMessage(`{"seconds":"soon"}`)); err == nil {
 		t.Fatal("bad arguments must be an error before any store call")
 	}
 }
@@ -84,10 +87,10 @@ func TestEngineFailureIsReturnedNotSwallowed(t *testing.T) {
 	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", 500) }))
 	defer down.Close()
 	tc := &queue.ToolContext{}
-	if _, err := Exec(context.Background(), NewEngine(down.URL), nil, 0, 0, tc, "get_portfolio", nil); err == nil {
+	if _, err := (&Gateway{Engine: NewEngine(down.URL)}).Exec(context.Background(), 0, 0, tc, "get_portfolio", nil); err == nil {
 		t.Fatal("an engine error must reach the model as a tool error")
 	}
-	if _, err := Exec(context.Background(), &Engine{}, nil, 0, 0, tc, "get_portfolio", nil); err == nil {
+	if _, err := (&Gateway{Engine: &Engine{}}).Exec(context.Background(), 0, 0, tc, "get_portfolio", nil); err == nil {
 		t.Fatal("an unconfigured engine must be an error")
 	}
 }
@@ -118,7 +121,7 @@ func TestClampIntAndDefinitions(t *testing.T) {
 func TestRecentCandlesStayValidJSONWithTheNewestBarAtTheMaximumCount(t *testing.T) {
 	eng, tc, _ := toolEnv(t)
 	st, cs := ownedStore(t, 1, 200)
-	out, err := Exec(context.Background(), eng, st, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":120}`))
+	out, err := (&Gateway{Engine: eng, Store: st}).Exec(context.Background(), 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":120}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +156,7 @@ func ownedStore(t *testing.T, age, n int) (*queue.Store, []marketdata.Candle) {
 func TestRecentCandlesReadTheStoreWhenItHoldsTheNewestBar(t *testing.T) {
 	eng, tc, seen := toolEnv(t)
 	st, cs := ownedStore(t, 1, 3)
-	out, err := Exec(context.Background(), eng, st, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
+	out, err := (&Gateway{Engine: eng, Store: st}).Exec(context.Background(), 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +181,7 @@ func TestRecentCandlesAnswerWhileTheKeeperStoresTheNewestClosedBar(t *testing.T)
 	eng, tc, _ := toolEnv(t)
 	// the newest stored bar opened 2 to 3 bars ago: the keeper has not stored the bar that just closed
 	st, cs := ownedStore(t, 2, 3)
-	out, err := Exec(context.Background(), eng, st, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
+	out, err := (&Gateway{Engine: eng, Store: st}).Exec(context.Background(), 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
 	if err != nil || !strings.Contains(out, cs[2].Time.Format(marketdata.EngineTime)) {
 		t.Fatalf("a store one bar behind still answers: %v %s", err, out)
 	}
@@ -189,7 +192,7 @@ func TestRecentCandlesAnswerStaleWithoutAFreshStore(t *testing.T) {
 	// the newest stored bar opened 3 bars ago: the store lacks more than the bar that just closed
 	st, _ := ownedStore(t, 3, 3)
 	for name, s := range map[string]*queue.Store{"lagging store": st, "no store": nil} {
-		out, err := Exec(context.Background(), eng, s, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
+		out, err := (&Gateway{Engine: eng, Store: s}).Exec(context.Background(), 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":2}`))
 		if !errors.Is(err, marketdata.ErrStale) || err.Error() != "the candle store is stale for WTICO/USD M5" || out != "" {
 			t.Fatalf("%s: %v %q", name, err, out)
 		}
@@ -199,36 +202,35 @@ func TestRecentCandlesAnswerStaleWithoutAFreshStore(t *testing.T) {
 	}
 }
 
-func TestGetPredictionPostsTheSnapshotPairWithReuseAndPassesEngineErrors(t *testing.T) {
-	var got map[string]any
-	off := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/predict" {
-			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
-		}
-		_ = json.NewDecoder(r.Body).Decode(&got)
-		if off {
-			w.WriteHeader(http.StatusConflict)
-			w.Write([]byte(`{"ok":false,"error":"Predictions are off"}`))
-			return
-		}
-		w.Write([]byte(`{"ok":true,"prediction":{"action":"short","probabilities":{"long":0.1,"short":0.8,"no_trade":0.1},"valid":true}}`))
-	}))
-	t.Cleanup(srv.Close)
+func TestGetPredictionReusesSnapshotPairWithCopilotFields(t *testing.T) {
+	data, err := os.ReadFile("../prediction/testdata/tool.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct{ Tool map[string]any }
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	ctx, d := t.Context(), testutil.DB(t)
+	state, _ := json.Marshal(fixture.Tool["inputs"])
+	if _, err := d.Exec(`INSERT INTO predictions VALUES(1,9,'WTICO/USD','M5','2026-01-01T16:35:00.000Z',1,109.95,3,
+		'2026-01-01T16:37:30.000Z','typesafe-jev',NULL,'long','{"long":0.7,"short":0.1,"no_trade":0.2}',NULL,2.5,0.9,10,?)`, string(state)); err != nil {
+		t.Fatal(err)
+	}
 	tc := &queue.ToolContext{}
 	tc.Snapshot.Instrument, tc.Snapshot.Granularity = "WTICO/USD", "M5"
-
-	// the model asks for another pair; the snapshot's scope wins
-	out, err := Exec(context.Background(), NewEngine(srv.URL), nil, 0, 0, tc, "get_prediction", json.RawMessage(`{}`))
-	if err != nil || !strings.Contains(out, `"action":"short"`) || !strings.Contains(out, "Advisory prediction only") {
-		t.Fatalf("prediction output: %v %s", err, out)
+	g := Gateway{Store: queue.NewDB(d)}
+	g.Predictions.Now = func() time.Time { return time.Date(2026, 1, 1, 16, 40, 0, 0, time.UTC) }
+	if _, err := g.Exec(ctx, 0, 0, tc, "get_prediction", nil); err != prediction.ErrDisabled {
+		t.Fatal(err)
 	}
-	if got["instrument"] != "WTICO/USD" || got["granularity"] != "M5" || got["reuse"] != true {
-		t.Fatalf("request body: %v", got)
+	if _, _, err := settings.Write(ctx, d, settings.FromImport, map[string]any{"predictionEnabled": true, "TYPESAFE_API_KEY": "fixture"}, nil); err != nil {
+		t.Fatal(err)
 	}
-	off = true
-	if _, err := Exec(context.Background(), NewEngine(srv.URL), nil, 0, 0, tc, "get_prediction", nil); err == nil || err.Error() != "Predictions are off" {
-		t.Fatalf("engine refusal must pass through: %v", err)
+	out, err := g.Exec(ctx, 0, 0, tc, "get_prediction", json.RawMessage(`{"instrument":"XAU/USD"}`))
+	var got map[string]any
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || !reflect.DeepEqual(got, fixture.Tool) {
+		t.Fatal(out, err)
 	}
 }
 
@@ -243,7 +245,7 @@ func TestRecentSignalsFollowTheAlertsOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, err := Exec(ctx, eng, st, 0, 0, tc, "get_recent_signals", nil)
+	out, err := (&Gateway{Engine: eng, Store: st}).Exec(ctx, 0, 0, tc, "get_recent_signals", nil)
 	if err != nil || len(*seen) != 1 || (*seen)[0] != "signals limit=10" || !strings.Contains(out, `"t1"`) {
 		t.Fatalf("unset asks the engine: %v %v %s", err, *seen, out)
 	}
@@ -251,7 +253,7 @@ func TestRecentSignalsFollowTheAlertsOwner(t *testing.T) {
 	if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): "go"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	out, err = Exec(ctx, eng, st, 0, 0, tc, "get_recent_signals", nil)
+	out, err = (&Gateway{Engine: eng, Store: st}).Exec(ctx, 0, 0, tc, "get_recent_signals", nil)
 	var got struct {
 		Signals []map[string]any `json:"signals"`
 	}

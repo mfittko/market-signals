@@ -14,6 +14,8 @@ type Prediction = {
 const MASK = '•••';
 const AUTO_KEY = 'predictionAutoUpdate:';
 const HISTORY = 10;
+// Imported history may have higher local ids than more recent requests.
+const newestFirst = (a: Prediction, b: Prediction) => timeMs(b.askedAt) - timeMs(a.askedAt) || b.id - a.id;
 const LABEL: Record<Action, string> = { long: 'Long', short: 'Short', no_trade: 'No trade' };
 const TONE: Record<Action, string> = { long: 'var(--good)', short: 'var(--bad)', no_trade: 'var(--muted)' };
 const pct = (v: number | null | undefined) => (v == null ? '–' : `${Math.round(v * 100)}%`);
@@ -32,7 +34,7 @@ const left = (iso: string, now: number) => {
 // auto-update is chosen per instrument and timeframe and remembered in this browser
 const loadAuto = (symbol: string, gran: string) => { try { return localStorage.getItem(`${AUTO_KEY}${symbol}|${gran}`) === '1'; } catch { return false; } };
 const saveAuto = (symbol: string, gran: string, on: boolean) => { try { localStorage.setItem(`${AUTO_KEY}${symbol}|${gran}`, on ? '1' : '0'); } catch { /* private window */ } };
-// the timeframes the engine predicts on; mirrors isPredictionGranularity in scripts/predictions.mjs
+// Mirrors domain.PredictionGranularity.
 const SUPPORTED = new Set(['M1', 'M5', 'M15', 'M30', 'H1', 'H4']);
 const opposite = (a: Action, b: Action) => (a === 'long' && b === 'short') || (a === 'short' && b === 'long');
 
@@ -45,7 +47,7 @@ function notifyFlip(p: Prediction, was: Action) {
   n.onclick = () => { window.focus(); n.close(); };
 }
 
-// Shown only while a provider key is stored and predictions are on (the engine refuses otherwise).
+// Shown only while a provider key is stored and predictions are on.
 // Each run is one paid call and is stored, so the latest run comes back on reload. The answer never
 // reaches the bot, the filter or the engine alerts; only this tab notifies on a long/short flip. `liveCandleTime` is the newest candle of the page's live
 // feed; with auto-update ticked, a new candle there triggers one run.
@@ -64,7 +66,7 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
   const current = useRef(granularity);
   const autoCandle = useRef<string | null>(null);
   // the newest long or short run, kept apart from the ten-row history so no_trade runs never erase the flip baseline
-  const lastDir = useRef<{ id: number; action: Action } | null>(null);
+  const lastDir = useRef<Prediction | null>(null);
   const autoRef = useRef(false);
   autoRef.current = auto;
   const [visible, setVisible] = useState(true);
@@ -77,8 +79,8 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
 
   useEffect(() => { setAutoState({ gran: granularity, on: loadAuto(symbol, granularity) }); }, [symbol, granularity]);
   useEffect(() => {
-    api<{ TYPESAFE_API_KEY?: string; predictionEnabled?: string | boolean }>('/engine/settings')
-      .then((s) => setEnabled(s.TYPESAFE_API_KEY === MASK && (s.predictionEnabled === '1' || s.predictionEnabled === true)))
+    api<{ settings: { TYPESAFE_API_KEY?: string; predictionEnabled?: string | boolean } }>('/settings')
+      .then(({ settings: s }) => setEnabled(s.TYPESAFE_API_KEY === MASK && (s.predictionEnabled === '1' || s.predictionEnabled === true)))
       .catch(() => setEnabled(false));
   }, [symbol]);
 
@@ -88,14 +90,15 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
     setRuns([]); setShownId(null); setErr(null); setLoadedFor(null); autoCandle.current = null; lastDir.current = null;
     if (!enabled || !SUPPORTED.has(granularity)) return;
     let live = true; // a restore that answers after this effect is cleaned up is ignored
-    const q = `/engine/predictions?instrument=${encodeURIComponent(symbol)}&granularity=${granularity}`;
+    const q = `/predictions?instrument=${encodeURIComponent(symbol)}&granularity=${granularity}`;
     Promise.all([api<{ predictions: Prediction[] }>(`${q}&limit=${HISTORY}`), api<{ predictions: Prediction[] }>(`${q}&limit=1&directional=1`)])
       .then(([r, d]) => {
         if (!live) return;
         // keep runs a "Predict now" completed while this restore was pending
-        setRuns((rs) => [...rs, ...r.predictions.filter((x) => !rs.some((y) => y.id === x.id))].sort((a, b) => b.id - a.id).slice(0, HISTORY));
+        setRuns((rs) => [...rs, ...r.predictions.filter((x) => !rs.some((y) => y.id === x.id))]
+          .sort(newestFirst).slice(0, HISTORY));
         const dir = d.predictions[0];
-        if (dir && (!lastDir.current || dir.id > lastDir.current.id)) lastDir.current = { id: dir.id, action: dir.action };
+        if (dir && (!lastDir.current || newestFirst(dir, lastDir.current) < 0)) lastDir.current = dir;
         setLoadedFor(granularity);
       })
       .catch((e) => { if (live) { setErr(e instanceof Error ? e.message : String(e)); setLoadedFor(granularity); } });
@@ -106,13 +109,15 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
     const asked = granularity;
     setBusy(true); setErr(null);
     try {
-      const r = await api<{ prediction: Prediction }>('/engine/predict', { method: 'POST', body: JSON.stringify({ instrument: symbol, granularity: asked }) });
+      const r = await api<{ prediction: Prediction }>('/predict', { method: 'POST', body: JSON.stringify({ instrument: symbol, granularity: asked }) });
       if (current.current !== asked) return;
       // a flip between long and short, judged against the last directional run, alerts while auto-update is on
       const prev = lastDir.current;
-      if (autoRef.current && prev && opposite(prev.action, r.prediction.action)) notifyFlip(r.prediction, prev.action);
-      if (r.prediction.action !== 'no_trade' && (!prev || r.prediction.id > prev.id)) lastDir.current = { id: r.prediction.id, action: r.prediction.action };
-      setRuns((rs) => [r.prediction, ...rs.filter((x) => x.id !== r.prediction.id)].slice(0, HISTORY)); setShownId(null); setNow(Date.now());
+      if (r.prediction.action !== 'no_trade' && (!prev || newestFirst(r.prediction, prev) < 0)) {
+        if (autoRef.current && prev && opposite(prev.action, r.prediction.action)) notifyFlip(r.prediction, prev.action);
+        lastDir.current = r.prediction;
+      }
+      setRuns((rs) => [r.prediction, ...rs.filter((x) => x.id !== r.prediction.id)].sort(newestFirst).slice(0, HISTORY)); setShownId(null); setNow(Date.now());
     } catch (e) { if (current.current === asked) setErr(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }, [symbol, granularity]);

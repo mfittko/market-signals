@@ -40,6 +40,7 @@ type Request struct {
 }
 
 type Run struct {
+	ID             int64              `json:"id"`
 	Instrument     string             `json:"instrument"`
 	Granularity    string             `json:"granularity"`
 	CandleTime     string             `json:"candleTime"`

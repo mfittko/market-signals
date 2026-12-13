@@ -92,6 +92,26 @@ func TestNodeContract(t *testing.T) {
 	}
 }
 
+func TestHourlyRequestOmitsBothTrendBuckets(t *testing.T) {
+	q := sample()
+	q.Granularity = "H1"
+	_, err := Predict(t.Context(), transport(func(r *http.Request) (*http.Response, error) {
+		var body struct{ State map[string]string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.State["timeframe"] != "1-hour" {
+			t.Fatal(body, err)
+		}
+		for _, k := range []string{"trend_15_minute", "trend_1_hour"} {
+			if _, ok := body.State[k]; ok {
+				t.Error("unexpected", k)
+			}
+		}
+		return response(200, answer)
+	}), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name string

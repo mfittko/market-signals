@@ -64,11 +64,6 @@ func fakeEngine(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"method":"`+r.Method+`","origin":"`+r.Header.Get("Origin")+`"}`)
 	})
-	for _, p := range []string{"/api/predict", "/api/predictions"} {
-		mux.HandleFunc(p, func(w http.ResponseWriter, r *http.Request) {
-			io.WriteString(w, `{"method":"`+r.Method+`"}`)
-		})
-	}
 	mux.HandleFunc("/api/portfolio-secret", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `leak`) })
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"ok":true,"feed":[{"instrument":"WTICO/USD","granularity":"M5","lastCandleTime":"2026-01-01T10:05:00.000000000Z"}]}`)
@@ -1195,19 +1190,12 @@ func TestEngineProxyAllowlist(t *testing.T) {
 	if code, _ := get("DELETE", "/api/v1/engine/settings"); code != 404 {
 		t.Fatalf("DELETE settings should be refused, got %d", code)
 	}
-	// a prediction run is POST only, so a GET or prefetch never triggers a paid call;
-	// stored runs are read with GET
-	if code, body := get("POST", "/api/v1/engine/predict"); code != 200 || !strings.Contains(body, `"method":"POST"`) {
-		t.Fatalf("predict not forwarded: %d %s", code, body)
-	}
-	if code, _ := get("GET", "/api/v1/engine/predict"); code != 404 {
-		t.Fatalf("GET predict should be refused, got %d", code)
-	}
-	if code, body := get("GET", "/api/v1/engine/predictions"); code != 200 || !strings.Contains(body, `"method":"GET"`) {
-		t.Fatalf("predictions not forwarded: %d %s", code, body)
-	}
-	if code, _ := get("POST", "/api/v1/engine/predictions"); code != 404 {
-		t.Fatalf("POST predictions should be refused, got %d", code)
+	for _, route := range []string{"/api/v1/engine/predict", "/api/v1/engine/predictions"} {
+		for _, method := range []string{"GET", "POST"} {
+			if code, _ := get(method, route); code != 404 {
+				t.Fatalf("%s %s should be refused, got %d", method, route, code)
+			}
+		}
 	}
 	// paper bot switches, allocation and executable paths never pass through the console
 	post := func(body string) int {
