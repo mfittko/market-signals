@@ -56,7 +56,7 @@ func TestStreamReply(t *testing.T) {
 }
 
 func TestStreamReplyFailure(t *testing.T) {
-	for _, stage := range []string{"source", "delta", "cancel", "empty", "store", "done"} {
+	for _, stage := range []string{"source", "delta", "cancel", "cancelBeforeDelta", "empty", "store", "done"} {
 		t.Run(stage, func(t *testing.T) {
 			d := testutil.DB(t)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -73,6 +73,9 @@ func TestStreamReplyFailure(t *testing.T) {
 				return func(yield func(string, error) bool) {
 					if stage == "empty" {
 						return
+					}
+					if stage == "cancelBeforeDelta" {
+						cancel()
 					}
 					more := yield("text", nil)
 					if stage == "cancel" && (more || callCtx.Err() != context.Canceled) {
@@ -103,6 +106,9 @@ func TestStreamReplyFailure(t *testing.T) {
 				want = append(want, "done")
 				rows = 1
 			case "cancel":
+				failure = context.Canceled
+			case "cancelBeforeDelta":
+				want = nil
 				failure = context.Canceled
 			}
 			if err == nil || (stage != "empty" && stage != "store" && !errors.Is(err, failure)) || !slices.Equal(events, want) {

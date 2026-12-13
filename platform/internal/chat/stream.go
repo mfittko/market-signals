@@ -22,6 +22,9 @@ func StreamReply(ctx context.Context, d *sql.DB, thread string, source func(cont
 		if err != nil {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := send(Event{Type: "delta", Text: text}); err != nil {
 			return err
 		}
