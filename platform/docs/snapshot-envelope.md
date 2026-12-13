@@ -83,7 +83,9 @@ Equivalent `PaperDecisionKey` values share one row in first input order.
 Correct conflicting deadlines or invalid inputs before retrying.
 
 The query reads snapshots and decision journals together. It never discovers
-expected bars, checks the clock, calls a model or counts agent runs. A valid
+expected bars, checks the clock or calls a model. Each row separately counts
+linked runs with status `expired`. Neither fan-out nor receiver arrival labels
+affect decision coverage. A valid
 open, close or hold records `successful` in the journal context's `outcome`
 field. A runtime fallback hold records `failed` in the same transaction.
 Replay preserves the original record. Older untagged holds are `unknown`
@@ -96,6 +98,18 @@ minus deadline. A positive delay also counts as late, regardless of outcome.
 The report omits prompts, reasons and diagnostics. Inconsistent links,
 duplicate decisions, invalid outcomes, unreadable times or database errors
 invalidate the whole report. Restore consistent records or access and retry.
+
+### Console decision backlog
+
+From Runs, open Decision backlog. Supply the original regular schedule for
+one instrument and granularity. `GET /api/v1/decision-coverage` accepts
+`instrument`, `granularity`, `first` and `through` (inclusive UTC cycle starts
+like `2026-01-02T03:05:00Z`), `cadence` (positive seconds between starts) and
+`afterClose` (nonnegative seconds from bar close to deadline). Use at most
+31 days and 2,000 starts per query. Split around gaps or schedule changes.
+Only starts through the current time count. A missing decision can still be
+within its deadline. Evidence reflects the current journal, even for an
+earlier window. These are technical counts, with no qualification threshold.
 
 ## Counts by instrument and day
 
