@@ -892,7 +892,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	// the digest covers the producer payload only, so a replay with other enrichment still matches
 	in := queue.IngestInput{IdemKey: b.IdempotencyKey, Instrument: b.Instrument, Granularity: b.Granularity, Event: b.Event, Source: "engine", Digest: queue.Digest(snap)}
 	if lag := lateEventLag(m["asOf"], b.Granularity, now); lag > 0 {
-		m["late"], m["lagMs"], in.NoRuns = true, lag.Milliseconds(), true
+		m["late"], m["lagMs"], in.NoRuns = true, lag, true
 		if out, err := domain.EncodeSnapshot(m); err == nil {
 			snap = out
 		}
@@ -914,8 +914,8 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, res)
 }
 
-// lateEventLag measures from bar close to receipt. On-time and unparseable events return zero.
-func lateEventLag(asOf any, granularity string, now time.Time) time.Duration {
+// lateEventLag returns whole milliseconds since bar close, or zero for on-time or unparseable events.
+func lateEventLag(asOf any, granularity string, now time.Time) int64 {
 	str, ok := asOf.(string)
 	if !ok {
 		return 0
@@ -928,10 +928,14 @@ func lateEventLag(asOf any, granularity string, now time.Time) time.Duration {
 	if err != nil {
 		return 0
 	}
-	if lag := now.Sub(at.Add(bar)); lag > 2*bar {
-		return lag
+	closeTime := at.Add(bar)
+	if !now.After(closeTime.Add(2 * bar)) {
+		return 0
 	}
-	return 0
+	// Time.Sub saturates after 292 years. Normalize fractional seconds before rounding down.
+	seconds := now.Unix() - closeTime.Unix()
+	nanos := now.Nanosecond() - closeTime.Nanosecond()
+	return time.Unix(seconds, int64(nanos)).UnixMilli()
 }
 
 func (s *Server) legacy(w http.ResponseWriter, r *http.Request) {

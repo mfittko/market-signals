@@ -3022,6 +3022,18 @@ func TestOnTimeEngineEventRunsAsToday(t *testing.T) {
 	}
 }
 
+func TestLateEventLagWholeMilliseconds(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for asOf, want := range map[string]int64{
+		"0001-01-01T00:00:00Z":           63_902_822_100_000,
+		"2025-12-31T23:40:00.000000001Z": 899_999,
+	} {
+		if got := lateEventLag(asOf, "M5", now); got != want {
+			t.Errorf("%s: lagMs = %d, want %d", asOf, got, want)
+		}
+	}
+}
+
 func TestLateEventBoundaryIsThreeBars(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	at := func(d time.Duration) string { return now.Add(-d).Format(marketdata.EngineTime) }
