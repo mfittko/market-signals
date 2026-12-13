@@ -140,11 +140,16 @@ func TestToolPredictionOptIn(t *testing.T) {
 
 func TestToolDuplicateDraftKey(t *testing.T) {
 	g := &ToolGateway{DB: testutil.DB(t)}
-	args := []byte(`{"gate":"filter","prompt":"Wait","prompt":null}`)
-	_, failed, err := g.Call(t.Context(), "save_gate_prompt", args)
-	var n int
-	if e := g.DB.QueryRow("SELECT count(*) FROM prompt_versions").Scan(&n); e != nil || n != 0 || !failed || err != nil {
-		t.Fatalf("rows %d, failed %v, errors %v %v", n, failed, err, e)
+	for _, args := range []string{
+		`{"gate":"filter","prompt":"Wait","prompt":null}`,
+		`{"gate":"filter","Prompt":"Wait","prompt":null}`,
+		`{"Gate":"filter","prompt":"Wait"}`,
+	} {
+		_, failed, err := g.Call(t.Context(), "save_gate_prompt", []byte(args))
+		var n int
+		if e := g.DB.QueryRow("SELECT count(*) FROM prompt_versions").Scan(&n); e != nil || n != 0 || !failed || err != nil {
+			t.Fatalf("%s: rows %d, failed %v, errors %v %v", args, n, failed, err, e)
+		}
 	}
 }
 

@@ -37,6 +37,25 @@ func rateMarkets() []string {
 	return []string{"commodities", "indices", "currencies", "crypto-coin"}
 }
 
+func draftProperties(name string) map[string]any {
+	text := map[string]string{"type": "string"}
+	switch name {
+	case "save_strategy":
+		return map[string]any{"name": text, "prompt": text, "instruments": text, "dedicated": map[string]string{"type": "boolean"},
+			"instrument": text, "granularity": text}
+	case "save_memory":
+		return map[string]any{"content": text, "weight": limit(5, 3)}
+	case "save_gate_prompt":
+		return map[string]any{"gate": map[string]any{"type": "string", "enum": []string{"filter", "recheck"}}, "prompt": text}
+	default:
+		return nil
+	}
+}
+
+func limit(maximum, fallback int) map[string]any {
+	return map[string]any{"type": "integer", "minimum": 1, "maximum": maximum, "default": fallback}
+}
+
 func (g *ToolGateway) Defs() []tools.Def {
 	def := func(name, description string, props map[string]any, required ...string) tools.Def {
 		schema := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
@@ -46,9 +65,6 @@ func (g *ToolGateway) Defs() []tools.Def {
 		return tools.Def{Name: name, Description: description, InputSchema: schema}
 	}
 	text := map[string]string{"type": "string"}
-	limit := func(maximum, fallback int) map[string]any {
-		return map[string]any{"type": "integer", "minimum": 1, "maximum": maximum, "default": fallback}
-	}
 	defs := []tools.Def{
 		def("fxempire_articles", "Recent FXEmpire news for tracked instruments.",
 			map[string]any{"hours": limit(72, 12), "maxItems": limit(20, 6)}),
@@ -58,12 +74,11 @@ func (g *ToolGateway) Defs() []tools.Def {
 		def("live_rates", "FXEmpire rates for comma-separated instrument slugs in one market.",
 			map[string]any{"market": map[string]any{"type": "string", "enum": rateMarkets()}, "slugs": text}, "market", "slugs"),
 		def("save_strategy", "Draft an inactive strategy with a kebab-case name and a 20-4000 character prompt.",
-			map[string]any{"name": text, "prompt": text, "instruments": text, "dedicated": map[string]string{"type": "boolean"},
-				"instrument": text, "granularity": text}, "name", "prompt"),
+			draftProperties("save_strategy"), "name", "prompt"),
 		def("save_memory", "Propose a trader memory for operator confirmation.",
-			map[string]any{"content": text, "weight": limit(5, 3)}, "content"),
+			draftProperties("save_memory"), "content"),
 		def("save_gate_prompt", "Draft inactive gate rules.",
-			map[string]any{"gate": map[string]any{"type": "string", "enum": []string{"filter", "recheck"}}, "prompt": text}, "gate", "prompt"),
+			draftProperties("save_gate_prompt"), "gate", "prompt"),
 	}
 	// Defs has no caller context. Bound the settings lookup and fail closed.
 	if g.Prediction != nil && g.DB != nil {
@@ -97,10 +112,15 @@ func (g *ToolGateway) Call(ctx context.Context, name string, args json.RawMessag
 	var out string
 	var proposal *MemoryProposal
 	var err error
-	switch name {
-	case "save_strategy", "save_gate_prompt", "save_memory":
+	if props := draftProperties(name); props != nil {
 		if g.DB == nil {
 			return toolOutput("draft storage unavailable"), true, nil
+		}
+		// JSON.parse keys are case-sensitive, but Go struct decoding folds case.
+		for key := range a {
+			if _, allowed := props[key]; !allowed {
+				delete(a, key)
+			}
 		}
 		// Match JSON.parse's final value for duplicate keys, including null.
 		canonical, marshalErr := json.Marshal(a)
@@ -108,7 +128,7 @@ func (g *ToolGateway) Call(ctx context.Context, name string, args json.RawMessag
 			return "", false, marshalErr
 		}
 		out, proposal, err = saveDraft(ctx, g.DB, g.View, name, canonical)
-	default:
+	} else {
 		var result string
 		result, err = g.read(ctx, name, a)
 		// execChatTool slices at 8000 UTF-16 units before the trust boundary.
