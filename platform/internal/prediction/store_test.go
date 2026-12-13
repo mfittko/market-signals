@@ -3,13 +3,72 @@ package prediction
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
+
+func TestCurrentRechecksMirrorBeforeRetry(t *testing.T) {
+	for _, mode := range []string{"unchanged", "disabled", "cleared", "rotated", "unreadable"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx, d, q := t.Context(), testutil.DB(t), sample()
+			write := func(key, enabled string) {
+				t.Helper()
+				if _, _, err := settings.Write(ctx, d, settings.FromImport, map[string]any{"predictionEnabled": enabled, "TYPESAFE_API_KEY": key}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(q.Key, "1")
+			path := filepath.Join(t.TempDir(), "settings.json")
+			if err := os.WriteFile(path, []byte(`{"predictionEnabled":true,"TYPESAFE_API_KEY":"k"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			s := Service{
+				SettingsPath: path,
+				Now:          func() time.Time { return q.Now },
+				LoadCandles: func(ctx context.Context, _, _ string) ([]indicator.Candle, error) {
+					return q.LoadCandles(ctx)
+				},
+				Transport: transport(func(*http.Request) (*http.Response, error) {
+					calls++
+					if calls > 1 {
+						return response(200, answer)
+					}
+					switch mode {
+					case "disabled":
+						write(q.Key, "0")
+					case "cleared":
+						write("", "1")
+					case "rotated":
+						write("rotated", "1")
+					case "unreadable":
+						if err := d.Close(); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return response(429, "")
+				}),
+			}
+			run, err := s.Current(ctx, d, q.Instrument, q.Granularity, false)
+			if mode == "unchanged" {
+				if err != nil || run == nil || calls != 2 {
+					t.Fatalf("expected successful retry, got %d calls, %v", calls, err)
+				}
+			} else if err != ErrDisabled || run != nil || calls != 1 {
+				t.Fatalf("expected refusal before retry, got %d calls, %v", calls, err)
+			}
+		})
+	}
+}
 
 func TestSharedPredictionCancellation(t *testing.T) {
 	for _, mode := range []string{"leader", "waiter", "both", "deadline"} {

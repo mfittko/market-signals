@@ -79,8 +79,8 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
 
   useEffect(() => { setAutoState({ gran: granularity, on: loadAuto(symbol, granularity) }); }, [symbol, granularity]);
   useEffect(() => {
-    api<{ settings: { TYPESAFE_API_KEY?: string; predictionEnabled?: string | boolean } }>('/settings')
-      .then(({ settings: s }) => setEnabled(s.TYPESAFE_API_KEY === MASK && (s.predictionEnabled === '1' || s.predictionEnabled === true)))
+    api<{ TYPESAFE_API_KEY?: string; predictionEnabled?: string | boolean }>('/engine/settings')
+      .then((s) => setEnabled(s.TYPESAFE_API_KEY === MASK && (s.predictionEnabled === '1' || s.predictionEnabled === true)))
       .catch(() => setEnabled(false));
   }, [symbol]);
 

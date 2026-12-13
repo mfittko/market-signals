@@ -104,16 +104,6 @@ func (s *Service) Current(ctx context.Context, d *sql.DB, instrument, gran strin
 			return s.LoadCandles(ctx, instrument, gran)
 		}
 	}
-	// The mirror is refreshed at startup, but the engine can revoke consent at any time.
-	q.allowAttempt = func() bool {
-		data, err := os.ReadFile(s.SettingsPath)
-		var current map[string]any
-		if err != nil || json.Unmarshal(data, &current) != nil {
-			return false
-		}
-		live, _ := current["TYPESAFE_API_KEY"].(string)
-		return Active(live, current["predictionEnabled"]) && trimKey(live) == trimKey(key)
-	}
 	run := func(ctx context.Context) (*Run, error) {
 		if reuse {
 			latest, err := List(ctx, d, instrument, gran, 1, false, q.Now)
@@ -123,6 +113,20 @@ func (s *Service) Current(ctx context.Context, d *sql.DB, instrument, gran strin
 			if len(latest) > 0 {
 				q.Latest = &latest[0]
 			}
+		}
+		// Either the mirror or the engine can revoke consent between attempts.
+		q.allowAttempt = func() bool {
+			mirror, err := settings.Load(ctx, d)
+			if err != nil {
+				return false
+			}
+			matches := func(values map[string]any) bool {
+				current, _ := values["TYPESAFE_API_KEY"].(string)
+				return Active(current, values["predictionEnabled"]) && trimKey(current) == trimKey(key)
+			}
+			data, err := os.ReadFile(s.SettingsPath)
+			var engine map[string]any
+			return err == nil && json.Unmarshal(data, &engine) == nil && matches(mirror.Values) && matches(engine)
 		}
 		r, err := Predict(ctx, s.Transport, q)
 		if err != nil {
