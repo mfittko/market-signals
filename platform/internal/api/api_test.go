@@ -1634,6 +1634,33 @@ func strategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t *testing.T, setu
 	}
 }
 
+func TestStrategyEditIgnoresArchivedActiveVersion(t *testing.T) {
+	hs, st := setup(t)
+	if _, err := st.DB.Exec(`INSERT INTO strategies
+		(name,version,prompt,created_by,created_at,active,archived,dedicated)
+		VALUES ('trend',1,'old','console','2026-01-01T00:00:00.000000Z',true,true,false),
+		       ('trend',2,'new','import','2026-01-02T00:00:00.000000Z',false,false,false)`); err != nil {
+		t.Fatal(err)
+	}
+	url := hs.URL + "/api/v1/strategies/trend"
+	code, out := call(t, "GET", url, "", "", nil)
+	versions, _ := out["versions"].([]any)
+	if code != 200 || len(versions) != 2 || versions[0].(map[string]any)["version"] != float64(2) {
+		t.Fatalf("detail: %d %v", code, out)
+	}
+	for _, v := range versions {
+		if v.(map[string]any)["active"] != false {
+			t.Fatalf("expected no active version: %v", versions)
+		}
+	}
+	if code, out := call(t, "POST", url+"/versions", "", `{"baseVersion":2,"editedVersion":1,"prompt":"edit"}`, nil); code != 409 || out["code"] != "stale_base_version" {
+		t.Fatalf("archived selection: %d %v", code, out)
+	}
+	if code, out := call(t, "POST", url+"/versions", "", `{"baseVersion":2,"editedVersion":2,"prompt":"edit"}`, nil); code != 200 || out["version"] != float64(3) {
+		t.Fatalf("latest selection: %d %v", code, out)
+	}
+}
+
 func TestStrategySaveChecksEditedVersion(t *testing.T) {
 	for _, switched := range []bool{false, true} {
 		t.Run(fmt.Sprintf("switched=%t", switched), func(t *testing.T) {

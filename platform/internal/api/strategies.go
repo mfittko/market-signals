@@ -147,7 +147,7 @@ type strategyVersion struct {
 func (s *Server) getStrategy(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	rows, err := s.st.DB.QueryContext(r.Context(),
-		`SELECT version, prompt, active, created_by, created_at FROM strategies WHERE name=$1 ORDER BY version DESC`, name)
+		`SELECT version, prompt, active AND NOT archived, created_by, created_at FROM strategies WHERE name=$1 ORDER BY version DESC`, name)
 	if err != nil {
 		s.fail500(w, err)
 		return
