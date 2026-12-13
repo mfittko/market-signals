@@ -9,7 +9,7 @@ import (
 )
 
 // Clash is an engine version of a clashed name. A name clashes when one of its engine versions is
-// stored with a different prompt, when the engine id of a version to insert is stored on another
+// stored as a local chat draft or with a different prompt, when the engine id of a version to insert is stored on another
 // version, or when it differs only in case from a console name.
 // Recreated uses the same shape for a version the engine deleted and saved again under a new id.
 type Clash struct {
@@ -48,7 +48,9 @@ func Mirror(ctx context.Context, d *sql.DB, sqlitePath string) (MirrorReport, er
 			// lower() folds ASCII only on SQLite, so a case clash with non-ASCII letters goes unseen there
 			if err := tx.QueryRowContext(ctx, `SELECT
 				EXISTS (SELECT 1 FROM strategies WHERE name<>$1 AND lower(name)=lower($1) AND created_by='console')
-				OR EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND version=$2 AND prompt<>$3 AND (engine_id IS NULL OR engine_id=$4))
+				OR EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND version=$2 AND (
+					(created_by='chat' AND engine_id IS NULL)
+					OR (prompt<>$3 AND (engine_id IS NULL OR engine_id=$4))))
 				OR (EXISTS (SELECT 1 FROM strategies WHERE engine_id=$4) AND NOT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND version=$2))`,
 				s.Name, s.Version, s.Prompt, s.ID).Scan(&clash); err != nil {
 				return err

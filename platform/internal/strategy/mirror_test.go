@@ -291,6 +291,41 @@ func testMirrorFollowsEngineActivationRollbackAndArchive(t *testing.T, d *sql.DB
 	}
 }
 
+func TestMirrorClashesWithLocalChatDraftButSyncsImportedChat(t *testing.T) {
+	ctx, d := t.Context(), testutil.DB(t)
+	path := filepath.Join(t.TempDir(), "engine.db")
+	engineDB(t, path, [4]any{"trend", 1, "original", 1}, [4]any{"other", 1, "imported", 0})
+	engine, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	if _, err := engine.Exec(`UPDATE strategies SET created_by='chat' WHERE name='other'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Mirror(ctx, d, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated,instrument,granularity)
+		VALUES ('trend',2,'Wait for a confirmed breakout','chat',$1,false,false,true,'EUR/USD','M5')`, created); err != nil {
+		t.Fatal(err)
+	}
+	engineDB(t, path, [4]any{"trend", 2, "Wait for a confirmed breakout", 1})
+	if _, err := engine.Exec(`UPDATE strategies SET active=(name='other' OR version=2), instrument='WTICO/USD', granularity='M5', dedicated=1`); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Mirror(ctx, d, path)
+	if err != nil || !reflect.DeepEqual(rep.Clashes, []Clash{{"trend", 1}, {"trend", 2}}) {
+		t.Fatalf("clashes: %+v %v", rep, err)
+	}
+	var count int
+	err = d.QueryRow(`SELECT count(*) FROM strategies WHERE (version=1 AND active)
+		OR (name='trend' AND version=2 AND NOT active AND engine_id IS NULL)`).Scan(&count)
+	if err != nil || count != 3 {
+		t.Fatalf("expected both v1s active and draft untouched: %s %v", dump(t, d), err)
+	}
+}
+
 func TestMirrorNeverTouchesAClashedName(t *testing.T) {
 	testMirrorNeverTouchesAClashedName(t, testutil.DB(t))
 }

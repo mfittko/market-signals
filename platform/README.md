@@ -510,7 +510,8 @@ https://github.com/mfittko/market-signals/issues/365.
 - A clashed name is never touched. The mirror finds every clashed name before its first write, then inserts nothing and
   changes no flag or `engine_id` for that name. A name clashes when one of its engine versions is stored with another
   prompt, when the `engine_id` of a version to insert is stored on another version, or when it differs only in case
-  from a console name.
+  from a console name. A matching name and version also clash with a local chat draft (`created_by='chat'` and no
+  `engine_id`), even when the prompts match. Imported chat versions already have an `engine_id` and still sync.
   The JSON report counts inserted and skipped versions and lists two other kinds of version:
   - `clashes`: every engine version of a clashed name.
   - `recreated`: a version the engine deleted and saved again under a new id, while Postgres still holds the old id.
