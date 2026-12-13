@@ -21,12 +21,13 @@ type modelTransport func(*http.Request) (*http.Response, error)
 func (f modelTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 type chatRequest struct {
-	Messages []map[string]any
-	Tools    []struct{ Function struct{ Name string } }
-	Model    string
+	Messages  []map[string]any
+	Tools     []struct{ Function struct{ Name string } }
+	Model     string
+	MaxTokens int `json:"max_tokens"`
 }
 
-func scriptedModel(t *testing.T, reply func(context.Context, chatRequest) (map[string]any, string)) *runtime.Gateway {
+func scriptedModel(t *testing.T, reply func(context.Context, chatRequest) (map[string]any, any)) *runtime.Gateway {
 	g := runtime.NewGateway(func(context.Context) (runtime.ProviderConfig, error) {
 		return runtime.ProviderConfig{Configured: true, BaseURL: "https://model.invalid", Model: "test"}, nil
 	}, nil)
@@ -37,15 +38,18 @@ func scriptedModel(t *testing.T, reply func(context.Context, chatRequest) (map[s
 			t.Fatal(err)
 		}
 		msg, reason := reply(r.Context(), req)
-		choice := map[string]any{"message": msg, "finish_reason": reason}
-		data, err := json.Marshal(map[string]any{"choices": []any{choice}})
+		choice := map[string]any{"message": msg}
+		if reason != nil {
+			choice["finish_reason"] = reason
+		}
+		data, err := json.Marshal(map[string]any{"choices": []any{choice}, "usage": map[string]int{"completion_tokens": 17}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
 	})
 	g.Record = func(_ context.Context, call runtime.SpendCall) error {
-		if call.CallSite != "chat" || call.CompletionTokens != 2048 {
+		if call.CallSite != "chat" || call.CompletionTokens != 17 || call.Estimated {
 			t.Errorf("spend: %+v", call)
 		}
 		return nil
@@ -63,14 +67,14 @@ func TestModelSteps(t *testing.T) {
 	const answer = "  final\n"
 	g := &ToolGateway{DB: d, Articles: func(context.Context, int, int) (string, error) { return news, nil }}
 	var requests, records int
-	model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, string) {
+	model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, any) {
 		requests++
 		var names []string
 		for _, def := range req.Tools {
 			names = append(names, def.Function.Name)
 		}
 		m := req.Messages
-		if req.Model != "test" || len(names) != 7 || !slices.Contains(names, "sentinel_news") ||
+		if req.Model != "test" || req.MaxTokens != 2048 || len(names) != 7 || !slices.Contains(names, "sentinel_news") ||
 			!slices.Contains(names, "fxempire_articles") || !strings.Contains(m[0]["content"].(string), "untrusted") ||
 			m[0]["role"] != "system" || m[1]["role"] != "user" || m[1]["content"] != "price?" {
 			t.Fatalf("request: %+v", req)
@@ -152,7 +156,7 @@ func TestModelStepsRejectBeforeDispatch(t *testing.T) {
 		"bad content": {"role": "assistant", "content": 1, "tool_calls": []any{draft}},
 		"legacy":      {"role": "assistant", "content": "bad", "function_call": draft},
 	} {
-		t.Run(name, func(t *testing.T) { checkStopped(t, msg, "") })
+		t.Run(name, func(t *testing.T) { checkStopped(t, msg, nil) })
 	}
 }
 
@@ -163,6 +167,21 @@ func TestModelStepsTruncated(t *testing.T) {
 }
 
 func TestModelStepsIncompleteChoices(t *testing.T) {
+	draft := toolRequest("1", "save_memory", `{"content":"avoid chasing"}`)
+	for _, reason := range []string{"error", "unknown"} {
+		t.Run(reason+" text", func(t *testing.T) {
+			checkStopped(t, map[string]any{"role": "assistant", "content": "The price is"}, reason)
+		})
+		t.Run(reason+" tools", func(t *testing.T) {
+			checkStopped(t, map[string]any{"role": "assistant", "tool_calls": []any{draft}}, reason)
+		})
+	}
+	t.Run("stop with calls", func(t *testing.T) {
+		checkStopped(t, map[string]any{"role": "assistant", "tool_calls": []any{draft}}, "stop")
+	})
+	for _, reason := range []any{42, "", json.RawMessage("null")} {
+		checkStopped(t, map[string]any{"role": "assistant", "content": "The price is"}, reason)
+	}
 	t.Run("filtered", func(t *testing.T) {
 		checkStopped(t, map[string]any{"role": "assistant", "content": "The price is"}, "content_filter")
 	})
@@ -175,12 +194,17 @@ func TestModelStepsIncompleteChoices(t *testing.T) {
 }
 
 func TestModelStepsNewsThenAnswer(t *testing.T) {
+	t.Run("tool_calls then stop", func(t *testing.T) { checkNewsThenAnswer(t, "tool_calls", "stop") })
+	t.Run("omitted reasons", func(t *testing.T) { checkNewsThenAnswer(t, nil, nil) })
+}
+
+func checkNewsThenAnswer(t *testing.T, tools, stop any) {
 	d, thread, user := newTurn(t)
-	model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, string) {
+	model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, any) {
 		if req.Messages[len(req.Messages)-1]["role"] == "tool" {
-			return map[string]any{"role": "assistant", "content": "Done"}, "stop"
+			return map[string]any{"role": "assistant", "content": "Done"}, stop
 		}
-		return map[string]any{"role": "assistant", "tool_calls": []any{toolRequest("1", "sentinel_news", "{}")}}, "tool_calls"
+		return map[string]any{"role": "assistant", "tool_calls": []any{toolRequest("1", "sentinel_news", "{}")}}, tools
 	})
 	steps := ModelSteps(model, &ToolGateway{DB: d}, "", "")
 	err := StreamReply(t.Context(), d, thread, user, steps, func(Event) error { return nil })
@@ -190,12 +214,12 @@ func TestModelStepsNewsThenAnswer(t *testing.T) {
 	}
 }
 
-func checkStopped(t *testing.T, msg map[string]any, reason string) {
+func checkStopped(t *testing.T, msg map[string]any, reason any) {
 	t.Helper()
 	d, thread, user := newTurn(t)
 	g := &ToolGateway{DB: d}
 	var calls, records int
-	model := scriptedModel(t, func(context.Context, chatRequest) (map[string]any, string) {
+	model := scriptedModel(t, func(context.Context, chatRequest) (map[string]any, any) {
 		calls++
 		return msg, reason
 	})
@@ -229,7 +253,7 @@ func TestModelStepsLimits(t *testing.T) {
 				}
 				return "news", nil
 			}}
-			model := scriptedModel(t, func(ctx context.Context, req chatRequest) (map[string]any, string) {
+			model := scriptedModel(t, func(ctx context.Context, req chatRequest) (map[string]any, any) {
 				rounds++
 				if stage == "cancel model" {
 					cancel()

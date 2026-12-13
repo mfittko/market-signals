@@ -398,8 +398,8 @@ func (g *Gateway) send(ctx context.Context, full, key, apiKey string, req map[st
 	}
 	var body struct {
 		Choices []struct {
-			Message      map[string]any `json:"message"`
-			FinishReason any            `json:"finish_reason"`
+			Message      map[string]any  `json:"message"`
+			FinishReason json.RawMessage `json:"finish_reason"`
 		} `json:"choices"`
 		Usage *struct {
 			Prompt     float64 `json:"prompt_tokens"`
@@ -415,16 +415,27 @@ func (g *Gateway) send(ctx context.Context, full, key, apiKey string, req map[st
 		u.PromptTokens, u.CompletionTokens = body.Usage.Prompt, body.Usage.Completion
 	}
 	choice := body.Choices[0]
-	if site, _ := CallFrom(ctx); site == "chat" {
-		switch choice.FinishReason {
+	if site, _ := CallFrom(ctx); site == "chat" && choice.FinishReason != nil {
+		var reason string
+		if err := json.Unmarshal(choice.FinishReason, &reason); err != nil {
+			return nil, u, resp.StatusCode, false, hasUsage, errors.New("invalid chat finish reason")
+		}
+		calls, _ := choice.Message["tool_calls"].([]any)
+		switch reason {
+		case "stop":
+			if len(calls) != 0 {
+				return nil, u, resp.StatusCode, false, hasUsage, errors.New("chat reply stopped with pending tool calls")
+			}
 		case "length":
 			return nil, u, resp.StatusCode, false, hasUsage, errors.New("chat reply reached the token limit")
 		case "content_filter":
 			return nil, u, resp.StatusCode, false, hasUsage, errors.New("chat reply was filtered")
 		case "tool_calls":
-			if calls, _ := choice.Message["tool_calls"].([]any); len(calls) == 0 {
+			if len(calls) == 0 {
 				return nil, u, resp.StatusCode, false, hasUsage, errors.New("chat reply requested tools without any calls")
 			}
+		default:
+			return nil, u, resp.StatusCode, false, hasUsage, errors.New("unexpected chat finish reason")
 		}
 	}
 	return choice.Message, u, resp.StatusCode, false, hasUsage, nil
