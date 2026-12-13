@@ -573,10 +573,20 @@ func PaperPortfolio(ctx context.Context, d *sql.DB) (map[string]any, error) {
 	return map[string]any{"cash": cash, "halted": halted, "equity": cash + margin + pnl, "positions": positions}, nil
 }
 
+type DecisionOutcome string
+
+const (
+	DecisionSuccessful DecisionOutcome = "successful"
+	DecisionFailed     DecisionOutcome = "failed"
+)
+
 // JournalDecision joins the queue's write transaction without booking a trade.
 // Only a new snapshot may create a journal entry. Replays verify the original.
-func JournalDecision(ctx context.Context, tx *sql.Tx, key string, snapshotID int64, proposal domain.Decision, newSnapshot bool) error {
-	detail := map[string]any{"snapshotId": snapshotID, "proposal": proposal}
+func JournalDecision(ctx context.Context, tx *sql.Tx, key string, snapshotID int64, proposal domain.Decision, outcome DecisionOutcome, newSnapshot bool) error {
+	if outcome != DecisionSuccessful && !(outcome == DecisionFailed && proposal.Action == "hold") {
+		return invalid("invalid paper decision outcome")
+	}
+	detail := map[string]any{"snapshotId": snapshotID, "proposal": proposal, "outcome": outcome}
 	if newSnapshot {
 		return journal(ctx, tx, time.Now(), "decision", nil, proposal.Reasoning, key, detail)
 	}
@@ -584,10 +594,16 @@ func JournalDecision(ctx context.Context, tx *sql.Tx, key string, snapshotID int
 	if err != nil {
 		return err
 	}
+	// Legacy entries lack the outcome. Still require the exact original proposal and link.
+	delete(detail, "outcome")
+	legacy, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
 	var matches int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM ledger_journal
-		WHERE action='decision' AND idempotency_key=$1 AND context=$2 AND COALESCE(reason,'')=$3`,
-		key, string(want), proposal.Reasoning).Scan(&matches); err != nil {
+		WHERE action='decision' AND idempotency_key=$1 AND context IN ($2,$4) AND COALESCE(reason,'')=$3`,
+		key, string(want), proposal.Reasoning, string(legacy)).Scan(&matches); err != nil {
 		return err
 	}
 	if matches != 1 {
