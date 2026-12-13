@@ -13,7 +13,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 )
 
-// txNow is the one clock reading of a write transaction. Stored times keep microseconds on both engines.
+// txNow reads the clock at the microsecond precision used for stored times.
 func txNow() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
 
 // jsonArg binds JSON as text, because a JSON column's CHECK refuses a BLOB; nil stays NULL.
@@ -100,8 +100,7 @@ func (s *Store) Claim(ctx context.Context, workerID string, runtimes []string) (
 }
 
 func (s *Store) claimTx(ctx context.Context, tx *sql.Tx, workerID string, runtimes []string) (*Claim, error) {
-	now := txNow()
-	args := []any{db.TS(now)}
+	args := []any{db.TS(txNow())}
 	marks := make([]string, len(runtimes))
 	for i, rt := range runtimes {
 		args = append(args, rt)
@@ -109,6 +108,7 @@ func (s *Store) claimTx(ctx context.Context, tx *sql.Tx, workerID string, runtim
 	}
 	var c Claim
 	var runID int64
+	var now time.Time
 	var err error
 	// Match the partial runs_claim_idx predicate so each lookup skips terminal history.
 	query := `SELECT r.id, r.run_after FROM runs r JOIN agents a ON a.id=r.agent_id
@@ -127,6 +127,8 @@ func (s *Store) claimTx(ctx context.Context, tx *sql.Tx, workerID string, runtim
 		if c.Agent, err = scanAgent(tx.QueryRowContext(ctx, `SELECT `+agentCols+` FROM agents WHERE id=(SELECT agent_id FROM runs WHERE id=$1)`, runID)); err != nil {
 			return nil, err
 		}
+		// Expiring earlier candidates can consume the next run's deadline or lease.
+		now = txNow()
 		if !queueExpired(after, c.Agent.Budgets, now) {
 			break
 		}
