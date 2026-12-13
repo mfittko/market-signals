@@ -69,9 +69,9 @@ func (l *LLM) Run(ctx context.Context, in Input) (*Output, error) {
 	}
 	summary, _ := json.Marshal(payload)
 	noTools := in.Tools == nil || l.Name() == ClaudeCodeProvider
-	label := "snapshot summary (frozen at the event; call get_snapshot for the full copy)"
+	label := "snapshot summary (call get_snapshot for the full copy)"
 	if noTools {
-		label = "snapshot summary (frozen at the event)"
+		label = "snapshot summary"
 	}
 	user := []string{
 		"strategy:\n" + orStr(strategy, "(no strategy text in the snapshot; use the supertrend-follow default)"),

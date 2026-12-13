@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
+	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 func TestPaperNewsWindow(t *testing.T) {
@@ -70,30 +73,29 @@ func TestPaperNewsWindow(t *testing.T) {
 	}
 }
 
+func (r *ruleRig) activateTrend(version int, prompt string) strategy.Active {
+	r.t.Helper()
+	if _, err := r.st.DB.Exec("UPDATE strategies SET active=false WHERE name='trend'"); err != nil {
+		r.t.Fatal(err)
+	}
+	r.strategy("trend", version, prompt)
+	act, ok, err := (strategy.Store{Q: r.st.DB}).ActiveByName(r.ctx, "trend")
+	if err != nil || !ok || act.Version != version {
+		r.t.Fatalf("activate v%d: %v", version, err)
+	}
+	return act
+}
+
 func TestCapturePaperSnapshotFreezesEventWindowAndStrategy(t *testing.T) {
 	ctx := t.Context()
 	d := testutil.DB(t)
 	st := queue.NewDB(d)
+	r := ruleRig{t: t, ctx: ctx, st: st}
 	newest := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	cs := storeBars(t, st, 302, newest)
-	activate := func(version int, prompt string) strategy.Active {
-		t.Helper()
-		if _, err := d.Exec("UPDATE strategies SET active=false WHERE name='trend'"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := d.Exec(`INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated)
-			VALUES ('trend',$1,$2,'test','2026-01-01T00:00:00.000000Z',true,false,false)`, version, prompt); err != nil {
-			t.Fatal(err)
-		}
-		act, ok, err := (strategy.Store{Q: d}).ActiveByName(ctx, "trend")
-		if err != nil || !ok || act.Version != version {
-			t.Fatalf("activate v%d: %v", version, err)
-		}
-		return act
-	}
 	e := PaperEvent{
 		Instrument: "WTICO/USD", Feed: "oanda", Granularity: "M5", Event: "supertrend-flip",
-		AsOf: cs[300].Time, AvailableAt: newest, Strategy: activate(1, "private rules"), ResolvedAt: time.Now(),
+		AsOf: cs[300].Time, AvailableAt: newest, Strategy: r.activateTrend(1, "private rules"), ResolvedAt: time.Now(),
 	}
 	start := time.Now()
 	raw, err := CapturePaperSnapshot(ctx, d, e)
@@ -122,10 +124,65 @@ func TestCapturePaperSnapshotFreezesEventWindowAndStrategy(t *testing.T) {
 		t.Fatalf("unexpected paper snapshot: %v", err)
 	}
 	storeBars(t, st, 1, newest.Add(5*time.Minute))
-	e.Strategy = activate(2, "new rules")
+	e.Strategy = r.activateTrend(2, "new rules")
 	after, err := queue.PreparePaperDecision(raw)
 	if err != nil || !bytes.Equal(before.Payload, after.Payload) || before.IdemKey != after.IdemKey || before.Digest != after.Digest {
 		t.Fatalf("decision changed on retry: %v", err)
+	}
+}
+
+func TestCapturedEventSurvivesLostAcknowledgement(t *testing.T) {
+	r := newRuleRig(t)
+	url, calls, _ := countingIndicators(t)
+	r.srv.eng = tools.NewEngine(url)
+	r.agent("a", "")
+	r.agent("b", "")
+	at := time.Now().UTC().Add(-12 * time.Minute)
+	storeBars(t, r.st, 30, at)
+	e := PaperEvent{Instrument: "WTICO/USD", Feed: "oanda", Granularity: "M5", Event: "flip",
+		AsOf: at, AvailableAt: at.Add(5 * time.Minute), Strategy: r.activateTrend(1, "private rules"), ResolvedAt: time.Now()}
+	raw, err := CapturePaperSnapshot(t.Context(), r.st.DB, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := queue.PreparePaperDecision(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeBars(t, r.st, 1, at.Add(5*time.Minute))
+	r.activateTrend(2, "second")
+	body := `{"idempotencyKey":"` + in.IdemKey + `","instrument":"WTICO/USD","granularity":"M5","event":"flip","payload":` + string(raw) + `}`
+	req, err := http.NewRequestWithContext(t.Context(), "POST", r.hs.URL+"/api/v1/events", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer i")
+	resp, err := r.hs.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close() // lose the acknowledgement without reading it
+	records := func() string {
+		t.Helper()
+		var payload, digest, agents, ids string
+		err := r.st.DB.QueryRow(`SELECT s.payload, s.digest, group_concat(r.agent_id ORDER BY r.agent_id),
+			json_array(s.id,json_group_array(r.id ORDER BY r.id))
+			FROM snapshots s JOIN runs r ON r.snapshot_id=s.id
+			WHERE s.idem_key=? AND (SELECT count(*) FROM snapshots)=1 GROUP BY s.id`, in.IdemKey).Scan(&payload, &digest, &agents, &ids)
+		if err != nil || payload != string(in.Payload) || digest != in.Digest || agents != "a,b" {
+			t.Fatalf("unexpected stored capture or runs: %v %s %s", err, digest, agents)
+		}
+		return ids
+	}
+	first := records()
+	storeBars(t, r.st, 1, at.Add(10*time.Minute))
+	r.activateTrend(3, "third")
+	if code, replay := postEvent(t, r.hs, in.IdemKey, string(raw)); code != 202 || replay["newSnapshot"] != false || records() != first {
+		t.Fatalf("retry changed the decision: %d %v", code, replay)
+	}
+	changed := strings.Replace(string(raw), "oanda", "other", 1)
+	if code, _ := postEvent(t, r.hs, in.IdemKey, changed); code != 409 || records() != first || calls.Load() != 0 {
+		t.Fatalf("conflict: %d, engine reads: %d", code, calls.Load())
 	}
 }
 

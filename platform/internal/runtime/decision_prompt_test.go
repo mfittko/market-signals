@@ -11,6 +11,25 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 )
 
+func TestAgentPromptDatesCurrentIndicators(t *testing.T) {
+	for _, tools := range []bool{false, true} {
+		srv, calls := fakeLLM(t, text(`{"action":"hold","reasoning":"wait"}`))
+		gw, _ := gateway(fixed(srv.URL), nil)
+		in := input(&fakeTools{}, 0)
+		if !tools {
+			in.Tools = nil
+		}
+		in.Claim.Snapshot.Payload = json.RawMessage(`{"asOf":"2026-01-02T12:00:00Z","indicators":{"atr14":2},"indicatorsSource":"engine-current","contextStatus":"missing","indicatorsObservedAt":"2026-01-02T12:09:10Z"}`)
+		if _, err := (&runtime.LLM{GW: gw}).Run(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+		user := (*calls)[0]["messages"].([]any)[1].(map[string]any)["content"].(string)
+		if !strings.Contains(user, `"indicatorsObservedAt":"2026-01-02T12:09:10Z"`) || !strings.Contains(user, `"indicatorsSource":"engine-current"`) || strings.Contains(user, "frozen at the event") {
+			t.Fatalf("mislabelled observation: %s", user)
+		}
+	}
+}
+
 func TestGoldenDecisionPrompts(t *testing.T) {
 	data, err := os.ReadFile("../../../test/golden/decision-prompts.json")
 	if err != nil {
