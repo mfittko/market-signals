@@ -57,7 +57,7 @@ func PaperHook(st *queue.Store, llm *runtime.LLM, event PaperEvent, timeout time
 		case !matchesPaperEvent(raw, e):
 			return queue.ErrDigestConflict
 		}
-		_, err = llm.RunDecision(ctx, st, raw, timeout)
+		_, err = llm.RunDecision(ctx, st, raw, e.Strategy.Prompt, timeout)
 		return err
 	}}
 }
