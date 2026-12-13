@@ -68,7 +68,7 @@ func chatTools(d *sql.DB, path string, client *http.Client) *chat.ToolGateway {
 					k := prefix + suffix
 					value := v[k]
 					if value == nil {
-						value = os.Getenv(k)
+						value = sentinelEnvValue(suffix, os.Getenv(k))
 					}
 					if settings.Check(settings.FromImport, k, value) != nil {
 						return nil, errChatSource
@@ -81,6 +81,21 @@ func chatTools(d *sql.DB, path string, client *http.Client) *chat.ToolGateway {
 			return chatNews(ctx, env, hours, maxItems, "skills/market-sentinel/scripts/sentinel_news.mjs", "--instrument", instrument)
 		},
 	}
+}
+
+func sentinelEnvValue(suffix, raw string) string {
+	switch suffix {
+	case "MODE":
+		return strings.ToLower(raw)
+	case "BACKGROUND":
+		switch strings.ToLower(raw) {
+		case "true", "yes", "on":
+			return "1"
+		case "false", "no", "off":
+			return "0"
+		}
+	}
+	return raw
 }
 
 // ToolGateway sets the deadline. Keep the scripts' environment separate from API credentials.

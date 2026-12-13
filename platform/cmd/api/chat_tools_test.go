@@ -47,11 +47,18 @@ func TestChatScriptDirectory(t *testing.T) {
 
 func TestChatTools(t *testing.T) {
 	t.Chdir("../..")
+	for _, prefix := range []string{"NEWSAPI_AI_", "GNEWS_"} {
+		for _, suffix := range []string{"KEY", "MODE", "INSTRUMENTS", "REQUEST_BUDGET", "BACKGROUND"} {
+			t.Setenv(prefix+suffix, "")
+		}
+	}
 	t.Setenv("OPENAI_API_KEY", "private")
 	t.Setenv("MS_WORKER_TOKEN", "private")
 	t.Setenv("GNEWS_KEY", "private")
 	t.Setenv("GNEWS_MODE", "auto")
-	t.Setenv("NEWSAPI_AI_MODE", "off")
+	t.Setenv("NEWSAPI_AI_MODE", "OFF")
+	t.Setenv("GNEWS_BACKGROUND", "true")
+	t.Setenv("NEWSAPI_AI_BACKGROUND", "false")
 	fakeNode(t, `
 [ -z "$OPENAI_API_KEY$MS_WORKER_TOKEN" ] || exit 1
 case "$*" in
@@ -61,6 +68,7 @@ case "$*" in
   *sentinel_news.mjs\ --instrument\ EUR/USD\ --hours\ 12\ --max-items\ 15\ --json)
     [ "$GNEWS_MODE" = off ] && [ "$GNEWS_KEY" = fixture-news ] || exit 1
     [ "$NEWSAPI_AI_MODE" = off ] && [ "$NEWSAPI_AI_KEY" = fixture-ai ] || exit 1
+    [ "$GNEWS_BACKGROUND" = 1 ] && [ "$NEWSAPI_AI_BACKGROUND" = 0 ] || exit 1
     echo '{"items":[{"title":"Breaking story"}],"observed":["private"]}' ;;
   *) exit 1 ;;
 esac`)
@@ -138,6 +146,11 @@ esac`)
 	if err := st.DB.QueryRow(`SELECT (SELECT count(*) FROM strategies WHERE NOT active),
 		(SELECT count(*) FROM prompt_versions WHERE NOT active), (SELECT count(*) FROM standing_rules)`).Scan(&strategies, &prompts, &rules); err != nil || strategies != 1 || prompts != 1 || rules != 0 {
 		t.Fatal(strategies, prompts, rules, err)
+	}
+	t.Setenv("GNEWS_BACKGROUND", "invalid")
+	fakeNode(t, "echo unexpected")
+	if _, err := cfg.ChatTools.Sentinel(t.Context(), "EUR/USD", 12, 15); err != errChatSource {
+		t.Fatal("invalid background flag reached Sentinel", err)
 	}
 }
 
