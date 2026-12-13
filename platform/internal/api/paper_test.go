@@ -403,13 +403,15 @@ func TestPaperHookReplay(t *testing.T) {
 				t.Fatal("restart changed the decision")
 			}
 			if _, err := d.Exec(`ALTER TABLE standing_rules RENAME TO old_rules;
+				ALTER TABLE candles RENAME TO old_candles;
 				ALTER TABLE news RENAME TO old_news; ALTER TABLE settings RENAME TO old_settings`); err != nil {
 				t.Fatal(err)
 			}
 			if err := PaperHook(st, llm, e, time.Second).Run(t.Context(), cycle); err != nil || calls.Load() != 1 || records() != first {
-				t.Fatalf("replay without advice: %v", err)
+				t.Fatalf("replay without candles or advice: %v", err)
 			}
 			if _, err := d.Exec(`ALTER TABLE old_rules RENAME TO standing_rules;
+				ALTER TABLE old_candles RENAME TO candles;
 				ALTER TABLE old_news RENAME TO news; ALTER TABLE old_settings RENAME TO settings`); err != nil {
 				t.Fatal(err)
 			}
