@@ -95,6 +95,10 @@ func TestNodeContextGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(top)
+	if _, err := d.Exec("UPDATE standing_rules SET updated_at='2001-01-01T00:00:00.000000Z'"); err != nil {
+		t.Fatal(err)
+	}
+	check("- [w5] " + a + "\n- [w5] " + b)
 }
 
 func TestMirrorExistingRules(t *testing.T) {

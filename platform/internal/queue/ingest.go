@@ -129,52 +129,11 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput) (Inges
 		return res, nil
 	}
 
-	// Each run freezes its agent's console strategy now: the active, unarchived version of the assigned name.
-	// Without such a version the engine's strategy governs, so an inactive draft never reaches a run.
-	// The shared snapshot stays as the event delivered it, so one event can serve agents with different strategies.
-	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.budgets, s.id, st.name, st.version, st.prompt FROM agents a JOIN sessions s ON s.agent_id=a.id
-		LEFT JOIN strategies st ON st.name=a.strategy_name
-			AND st.version=(SELECT max(version) FROM strategies WHERE name=a.strategy_name AND active AND NOT archived)
-		WHERE (a.enabled OR $3<>'') AND a.instrument=$1 AND a.granularity=$2 AND ($3='' OR a.id=$3) ORDER BY a.id`,
-		in.Instrument, in.Granularity, in.AgentID)
+	targets, err := ingestTargets(ctx, tx, in)
 	if err != nil {
 		return res, err
 	}
-	type target struct {
-		agent    string
-		budgets  Budgets
-		session  int64
-		strategy []byte // nil when the engine's strategy governs
-	}
-	var targets []target
-	for rows.Next() {
-		var t target
-		var b []byte
-		var name, prompt *string
-		var version *int
-		if err := rows.Scan(&t.agent, &b, &t.session, &name, &version, &prompt); err != nil {
-			rows.Close()
-			return res, err
-		}
-		_ = json.Unmarshal(b, &t.budgets)
-		t.budgets = t.budgets.WithDefaults()
-		if name != nil {
-			if t.strategy, err = domain.EncodeSnapshot(map[string]any{"name": *name, "version": *version, "prompt": *prompt}); err != nil {
-				rows.Close()
-				return res, err
-			}
-		}
-		targets = append(targets, t)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return res, err
-	}
 	for _, t := range targets {
-		// the cap counts exactly the payload the worker claims, so get_snapshot always returns whole JSON
-		if n := len(governed(in.Payload, t.strategy)); n > MaxSnapshotBytes {
-			return res, fmt.Errorf("%w: %d bytes with the strategy of agent %s, the limit is %d", ErrSnapshotTooLarge, n, t.agent, MaxSnapshotBytes)
-		}
 		var runID int64
 		err := tx.QueryRowContext(ctx, `INSERT INTO runs (agent_id,session_id,snapshot_id,trigger,max_attempts,strategy,run_after)
 			VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (agent_id,snapshot_id) DO NOTHING RETURNING id`,
@@ -198,9 +157,56 @@ func (s *Store) ingestTx(ctx context.Context, tx *sql.Tx, in IngestInput) (Inges
 	return res, nil
 }
 
-func originalRuns(ctx context.Context, q interface {
+type ingestTarget struct {
+	agent    string
+	budgets  Budgets
+	session  int64
+	strategy []byte // nil when the engine's strategy governs
+}
+
+type rowQuerier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, res IngestResult, agentID string) (IngestResult, error) {
+}
+
+func ingestTargets(ctx context.Context, q rowQuerier, in IngestInput) ([]ingestTarget, error) {
+	// Each run freezes its agent's console strategy now: the active, unarchived version of the assigned name.
+	// Without such a version the engine's strategy governs, so an inactive draft never reaches a run.
+	// The shared snapshot stays as the event delivered it, so one event can serve agents with different strategies.
+	rows, err := q.QueryContext(ctx, `SELECT a.id, a.budgets, s.id, st.name, st.version, st.prompt FROM agents a JOIN sessions s ON s.agent_id=a.id
+		LEFT JOIN strategies st ON st.name=a.strategy_name
+			AND st.version=(SELECT max(version) FROM strategies WHERE name=a.strategy_name AND active AND NOT archived)
+		WHERE (a.enabled OR $3<>'') AND a.instrument=$1 AND a.granularity=$2 AND ($3='' OR a.id=$3) ORDER BY a.id`,
+		in.Instrument, in.Granularity, in.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var targets []ingestTarget
+	for rows.Next() {
+		var t ingestTarget
+		var b []byte
+		var name, prompt *string
+		var version *int
+		if err := rows.Scan(&t.agent, &b, &t.session, &name, &version, &prompt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(b, &t.budgets)
+		t.budgets = t.budgets.WithDefaults()
+		if name != nil {
+			if t.strategy, err = domain.EncodeSnapshot(map[string]any{"name": *name, "version": *version, "prompt": *prompt}); err != nil {
+				return nil, err
+			}
+		}
+		// the cap counts exactly the payload the worker claims, so get_snapshot always returns whole JSON
+		if n := len(governed(in.Payload, t.strategy)); n > MaxSnapshotBytes {
+			return nil, fmt.Errorf("%w: %d bytes with the strategy of agent %s, the limit is %d", ErrSnapshotTooLarge, n, t.agent, MaxSnapshotBytes)
+		}
+		targets = append(targets, t)
+	}
+	return targets, rows.Err()
+}
+
+func originalRuns(ctx context.Context, q rowQuerier, res IngestResult, agentID string) (IngestResult, error) {
 	rows, err := q.QueryContext(ctx, `SELECT id, agent_id FROM runs WHERE snapshot_id=$1 AND ($2='' OR agent_id=$2) ORDER BY agent_id`, res.SnapshotID, agentID)
 	if err != nil {
 		return res, err

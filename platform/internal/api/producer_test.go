@@ -8,11 +8,67 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
+
+func TestPaperNewsWindow(t *testing.T) {
+	ctx, d := t.Context(), testutil.DB(t)
+	at := time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC)
+	seedNews(t, d, at, []storedRow{
+		{"A", "s", "", "tie B", 0, "https://n.example/b", nil, 0},
+		{"A", "s", "p", "tie A", 0, "https://n.example/a", nil, 0},
+		{"A", "s", "", "third", time.Hour, "javascript:x", nil, 0},
+		{"A", "s", "", "fourth", 2 * time.Hour, "local://four", nil, 0},
+		{"A", "s", "", "boundary", 24 * time.Hour, "local://a", nil, 0},
+		{"A", "s", "", "sixth", 24 * time.Hour, "local://b", nil, 1},
+		{"A", "s", "", "stale", 24*time.Hour + time.Microsecond, "stale", nil, 1},
+		{"A", "s", "", "undated", -1, "undated", nil, 1},
+		{"B", "s", "", "other", 0, "other", nil, 1},
+		{"A", "s", "", "future", 0, "future", nil, 1},
+		{"A", "s", "", "late", time.Minute, "late", nil, 1},
+	})
+	later := db.TS(at.Add(time.Microsecond))
+	for _, q := range []string{"UPDATE news SET time=? WHERE title='future'", "UPDATE news SET fetched_at=? WHERE title='late'"} {
+		if _, err := d.Exec(q, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec("UPDATE news SET summary='excluded', provider=coalesce(provider,'')"); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []any{nil, true, "1", false, "0"} {
+		if flag != nil {
+			if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"sentinelSourceFootnotes": flag}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := []map[string]any{
+			{"title": "tie A", "source": "s", "time": "2026-01-03T12:00:00.000Z", "url": "https://n.example/a"},
+			{"title": "tie B", "source": "s", "time": "2026-01-03T12:00:00.000Z", "url": "https://n.example/b"},
+			{"title": "third", "source": "s", "time": "2026-01-03T11:00:00.000Z"},
+			{"title": "fourth", "source": "s", "time": "2026-01-03T10:00:00.000Z"},
+			{"title": "boundary", "source": "s", "time": "2026-01-02T12:00:00.000Z"},
+		}
+		if flag == nil || flag == true || flag == "1" {
+			want[0]["provider"] = "p"
+		}
+		got, err := paperNews(ctx, d, "A", at)
+		if err != nil || !sameValue(got, map[string]any{"asOf": want[0]["time"], "escalation": false, "headlines": want}) {
+			t.Fatalf("footnotes %v: %v %v", flag, got, err)
+		}
+	}
+	if _, err := d.Exec("DELETE FROM news WHERE title NOT IN ('stale','undated','other')"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := paperNews(ctx, d, "A", at); err != nil || got != nil {
+		t.Fatalf("no eligible headlines: %v %v", got, err)
+	}
+}
 
 func TestCapturePaperSnapshotFreezesEventWindowAndStrategy(t *testing.T) {
 	ctx := t.Context()
