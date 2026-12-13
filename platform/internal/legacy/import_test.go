@@ -183,23 +183,26 @@ func TestPredictionImportRollbackAndRetry(t *testing.T) {
 		'2026-01-01T00:01:00.000Z','typesafe-jev',NULL,'long','{"long":1,"short":0,"no_trade":0}',NULL,NULL,NULL,NULL,'{"volume":"average"}')`,
 		`INSERT INTO predictions SELECT 2,instrument,granularity,candle_time,forming,price,horizon_bars,asked_at,
 		provider,model,action,probabilities,confidence,quality,trend_confirmed,latency_ms,'invalid' FROM predictions`)
+	if _, err := d.Exec(`INSERT INTO predictions VALUES(1,NULL,'WTICO/USD','M5','2026-01-01T00:00:00.000Z',1,0.5,3,
+		'2026-01-01T00:02:00.000Z','typesafe-jev',NULL,'short','{"short":1,"long":0,"no_trade":0}',0.5,3,1,1,'{}')`); err != nil {
+		t.Fatal(err)
+	}
 	for _, bad := range []string{
+		`price=1e999`, `price=-1e999`, `confidence=1e999`, `confidence=-1e999`,
 		`state='invalid'`, `state='null'`, `state='[]'`, `state='{"x":null}'`,
 		`probabilities='null'`, `probabilities='[]'`, `probabilities='{"long":"yes","short":1,"no_trade":0}'`,
 		`probabilities='{"long":1}'`, `quality='bad'`, `asked_at='today'`,
 		`asked_at='2026-01-01T24:00:00.000Z'`,
 	} {
-		alterSource(t, o, `UPDATE predictions SET state='{}',probabilities='{"long":1,"short":0,"no_trade":0}',quality=1 WHERE id=2`,
+		alterSource(t, o, `UPDATE predictions SET state='{}',probabilities='{"long":1,"short":0,"no_trade":0}',quality=1,
+			price=NULL,confidence=NULL,asked_at='2026-01-01T00:01:00.000Z' WHERE id=2`,
 			"UPDATE predictions SET "+bad+" WHERE id=2")
-		if _, err := Run(ctx, d, o); err == nil || count(t, d, "SELECT count(*) FROM predictions") != 0 {
+		if _, err := Run(ctx, d, o); err == nil || count(t, d, "SELECT count(*) FROM predictions") != 1 ||
+			count(t, d, "SELECT count(*) FROM predictions WHERE engine_id IS NULL AND price=0.5 AND confidence=0.5") != 1 {
 			t.Fatal("partial import", bad, err)
 		}
 	}
 	alterSource(t, o, "DELETE FROM predictions WHERE id=2")
-	if _, err := d.Exec(`INSERT INTO predictions VALUES(1,NULL,'WTICO/USD','M5','2026-01-01T00:00:00.000Z',1,13,3,
-		'2026-01-01T00:02:00.000Z','typesafe-jev',NULL,'short','{"short":1,"long":0,"no_trade":0}',1,3,1,1,'{}')`); err != nil {
-		t.Fatal(err)
-	}
 	for _, want := range []int{1, 0} {
 		r := run(t, d, o)
 		if !r.Committed || r.Tables["predictions"] != (TableReport{1, want, 2}) {

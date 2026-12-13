@@ -93,7 +93,8 @@ In the console:
 2. The control plane reads the engine with GET calls. The agent `get_prediction` tool and the console use
    the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the mirrored settings
    enable it. Each paid attempt also requires opt-in and a matching key in the current engine file
-   named by `MS_SETTINGS`. If you change the key, restart the API to refresh the mirror.
+   named by `MS_SETTINGS`. Restart the API to refresh the mirror after changing the key
+   or enabling predictions in Settings, even if the key was already saved.
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
