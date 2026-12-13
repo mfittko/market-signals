@@ -59,6 +59,44 @@ If a rules, news or required settings read fails, or the snapshot exceeds `queue
 | `indicators` | Summary of up to 300 completed bars through `asOf`, with `indicatorsSource: store`, `indicatorsAsOf` equal to `asOf` and `contextStatus: complete`. With fewer than 15 bars, both labels (`indicatorsSource` and `contextStatus`) are `missing` and the summary and its time are absent. |
 | `engineStrategy` | Reference below, from the strategy and resolution time supplied for this decision. The queue reserves `strategy` for the claimed run. |
 
+### Run the shadow cycle locally
+
+Only the test fixture registers `api.PaperHook` with `scheduler.Runner`.
+It uses synthetic inputs, a migrated SQLite file and a local stub behind
+the gateway. The production scheduler leaves this hook disabled. Even an
+open proposal records a decision without booking a trade.
+
+From `platform/`, run the scheduled cycle, replay, recovery and coverage checks.
+
+```sh
+go test -count=1 -run '^Test(PaperCycleClosure|PaperHook.*|DecisionCoverage)$' ./internal/api
+```
+
+Full validation also requires `go test -p 1 ./...` from `platform/`,
+`npm run verify` from the repository root and green CI.
+
+| Cycle requirement (#359) | Evidence |
+|---|---|
+| One decision per combo and completed bar, no booking | `TestPaperCycleClosure` ticks twice, compares the journal proposal with the Node open fixture and checks the portfolio stays unchanged. |
+| Frozen context and chart | `TestPaperCycleClosure` checks the active strategy, 300-bar indicator cutoff, ledger, memories and cached sentinel against the snapshot and gateway request. It excludes `backtestFlips` and `winRatePct` and reads the linked run’s frozen candles through the chart route. |
+| Prompt, schema and untrusted text | `TestGoldenDecisionPrompts` and `TestGoldenDecisions` check Node parity. `TestPaperCycleClosure` checks hostile rules and headlines in a tool-free request. `TestUntrustedToolResultStaysWrapped` covers tool output separately. |
+| Reasoned fallback holds | `TestRunDecision` checks journaled holds for provider errors, timeouts, refusals and invalid replies. |
+| Atomic writes and receiver independence | `TestRecordDecision` and `TestRecordDecisionRollback` check linked snapshot, journal and run writes. `TestPaperHookReplay` allows another writer during inference and exercises a stalled receiver and an absent receiver. |
+| Backlog and expiry | `TestDecisionBacklog` and `TestDecisionCoverage` check outcomes, missing bars and lateness, including a positive `afterClose` in the API. `TestQueuedExpiryClaimAndReap` checks the separate expiry rule. [Console coverage](../web/e2e/coverage.e2e.mjs) checks the Runs view. |
+
+For recovery, reuse the original cycle starts, cutoff and `afterClose` with
+`api.ExpectedPaperBars` and read `DecisionBacklog` with a fresh context.
+An absent event bar, failed capture, cancellation before commit or rollback
+leaves the key missing. Restore the input or storage and retry the original
+cycle. A crash before commit can cost another model call (`TestPaperHookFailures`).
+After commit, a matching retry reuses the decision or fallback hold even
+after restart or a later bar (`TestPaperHookReplay`).
+
+On a digest conflict, check the feed, event and strategy against the original
+inputs. Restore any changed inputs. If the stored digest, snapshot payload
+or journal link is damaged, repair the records before retrying. Never
+overwrite the committed decision with a new one (`TestPaperHookFailures`).
+
 ## Operator and producer strategy reference
 
 When Go resolves the active bot strategy for an operator snapshot, it records `engineStrategy` without the prompt. If no strategy resolves, Go omits the field. A later activation leaves the stored reference unchanged. The console strategy frozen separately on a run takes precedence when present.

@@ -94,6 +94,12 @@ func TestDecisionCoverage(t *testing.T) {
 	if empty := get(strings.ReplaceAll(query, "2026-", "9999-"), 200); empty["expected"] != 0.0 || mustJSON(t, empty["rows"]) != "[]" {
 		t.Fatal(empty)
 	}
+	grace := get(strings.Replace(query, "afterClose=0", "afterClose=60", 1), 200)
+	failure := grace["rows"].([]any)[2].(map[string]any)
+	if grace["late"] != 0.0 || failure["deadline"] != "2026-01-02T03:16:00Z" ||
+		failure["delay"] != "0s" || failure["late"] != false || failure["outcome"] != "failed" {
+		t.Fatal(grace)
+	}
 	for _, expired := range []float64{0, 2} {
 		if expired > 0 {
 			exec(`INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest)
