@@ -27,8 +27,8 @@ jobs:
 
   platform-go:
     runs-on: ubuntu-latest
-    # green runs take under 1.5 min; 5 min bounds a hang
-    timeout-minutes: 5
+    # A passing run took 262 seconds. Allow extra time for slower runners.
+    timeout-minutes: 10
     # every test opens its own SQLite file, so the job needs no database service
     defaults:
       run:
