@@ -129,29 +129,33 @@ func TestChatReimportKeepsEveryRow(t *testing.T) {
 	if _, err := chat.AppendMessage(ctx, d, native, "user", "gold?", nil); err != nil {
 		t.Fatal(err)
 	}
-	snapshot := func() [2]string {
+	snapshot := func(keys string) [2]string {
 		t.Helper()
 		var rows [2]string
 		err := d.QueryRow(`SELECT
 			(SELECT json_group_array(json_array(source_key,title,instrument,granularity,created_at)
-				ORDER BY source_key) FROM chat_threads),
+				ORDER BY source_key) FROM chat_threads WHERE source_key GLOB ?),
 			(SELECT json_group_array(json_array(source_key,thread_key,role,content,context,created_at)
-				ORDER BY source_key) FROM chat_messages)`).Scan(&rows[0], &rows[1])
+				ORDER BY source_key) FROM chat_messages WHERE source_key GLOB ?)`, keys, keys).Scan(&rows[0], &rows[1])
 		if err != nil {
 			t.Fatal(err)
 		}
 		return rows
 	}
+	nativeRows := snapshot("*")
 	first := run(t, d, opts)
 	if !first.Committed || first.Tables["chat_threads"].Destination != 3 || first.Tables["chat_messages"].Destination != 4 {
 		t.Fatalf("first import: %+v", first)
 	}
-	before := snapshot()
+	if got := snapshot("go:*"); got != nativeRows {
+		t.Fatalf("first import changed native chat: %v -> %v", nativeRows, got)
+	}
+	before := snapshot("*")
 	second := run(t, d, opts)
 	if !second.Committed || second.Tables["chat_threads"].Inserted != 0 || second.Tables["chat_messages"].Inserted != 0 {
 		t.Fatalf("second import: %+v", second)
 	}
-	if after := snapshot(); after != before {
+	if after := snapshot("*"); after != before {
 		t.Fatalf("chat changed on reimport: %v -> %v", before, after)
 	}
 	thread, err := chat.GetThread(ctx, d, "thread:1")
