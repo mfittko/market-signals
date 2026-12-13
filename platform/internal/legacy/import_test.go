@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -113,6 +114,63 @@ func run(t *testing.T, d *sql.DB, o Options) *Report {
 		t.Fatalf("import_runs grew from %d to %d, want one row per run", before, n)
 	}
 	return r
+}
+
+func TestChatReimportKeepsEveryRow(t *testing.T) {
+	d, opts := testutil.DB(t), fixture(t, 101)
+	alterSource(t, opts, `INSERT INTO chat_threads VALUES (2,'oil','2026-07-01T00:00:00.000Z','WTICO/USD','M5');
+		INSERT INTO chat_messages VALUES
+		(10,2,'assistant','80',NULL,'2026-07-01T00:00:00.000Z'),
+		(9,2,'user','price?','{"price":80}','2026-07-01T00:00:00.000Z')`)
+	native, err := chat.CreateThread(ctx, d, "native", "XAU/USD", "H1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chat.AppendMessage(ctx, d, native, "user", "gold?", nil); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func(keys string) [2]string {
+		t.Helper()
+		var rows [2]string
+		err := d.QueryRow(`SELECT
+			(SELECT json_group_array(json_array(source_key,title,instrument,granularity,created_at)
+				ORDER BY source_key) FROM chat_threads WHERE source_key GLOB ?),
+			(SELECT json_group_array(json_array(source_key,thread_key,role,content,context,created_at)
+				ORDER BY source_key) FROM chat_messages WHERE source_key GLOB ?)`, keys, keys).Scan(&rows[0], &rows[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	nativeRows := snapshot("*")
+	first := run(t, d, opts)
+	if !first.Committed || first.Tables["chat_threads"].Destination != 3 || first.Tables["chat_messages"].Destination != 4 {
+		t.Fatalf("first import: %+v", first)
+	}
+	if got := snapshot("go:*"); got != nativeRows {
+		t.Fatalf("first import changed native chat: %v -> %v", nativeRows, got)
+	}
+	before := snapshot("*")
+	second := run(t, d, opts)
+	if !second.Committed || second.Tables["chat_threads"].Inserted != 0 || second.Tables["chat_messages"].Inserted != 0 {
+		t.Fatalf("second import: %+v", second)
+	}
+	if after := snapshot("*"); after != before {
+		t.Fatalf("chat changed on reimport: %v -> %v", before, after)
+	}
+	thread, err := chat.GetThread(ctx, d, "thread:1")
+	if err != nil || thread.Title != "t" || thread.Instrument != nil || thread.Granularity != nil {
+		t.Fatalf("legacy unscoped thread: %+v %v", thread, err)
+	}
+	key, err := chat.AppendMessage(ctx, d, "thread:2", "user", "more?", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := chat.Messages(ctx, d, "thread:2")
+	if err != nil || len(msg) != 3 || msg[0].Key != "message:9" || msg[0].Context == nil ||
+		*msg[0].Context != `{"price":80}` || msg[1].Key != "message:10" || msg[2].Key != key {
+		t.Fatalf("continued imported thread: %+v %v", msg, err)
+	}
 }
 
 func TestPromptReimportKeepsHistory(t *testing.T) {
