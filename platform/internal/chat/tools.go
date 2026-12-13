@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/prediction"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
@@ -47,9 +49,7 @@ func (g *ToolGateway) Defs() []tools.Def {
 	limit := func(maximum, fallback int) map[string]any {
 		return map[string]any{"type": "integer", "minimum": 1, "maximum": maximum, "default": fallback}
 	}
-	return []tools.Def{
-		def("market_prediction", "Advisory prediction only. Defaults to the current view.",
-			map[string]any{"instrument": text, "granularity": text}),
+	defs := []tools.Def{
 		def("fxempire_articles", "Recent FXEmpire news for tracked instruments.",
 			map[string]any{"hours": limit(72, 12), "maxItems": limit(20, 6)}),
 		def("sentinel_news", "Breaking news with escalation flags. Defaults to the current instrument.",
@@ -65,6 +65,18 @@ func (g *ToolGateway) Defs() []tools.Def {
 		def("save_gate_prompt", "Draft inactive gate rules.",
 			map[string]any{"gate": map[string]any{"type": "string", "enum": []string{"filter", "recheck"}}, "prompt": text}, "gate", "prompt"),
 	}
+	// Defs has no caller context. Bound the settings lookup and fail closed.
+	if g.Prediction != nil && g.DB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		cfg, err := settings.Load(ctx, g.DB)
+		key, _ := cfg.Values["TYPESAFE_API_KEY"].(string)
+		if err == nil && prediction.Active(key, cfg.Values["predictionEnabled"]) {
+			return slices.Insert(defs, 0, def("market_prediction", "Advisory prediction only. Defaults to the current view.",
+				map[string]any{"instrument": text, "granularity": text}))
+		}
+	}
+	return defs
 }
 
 // Call implements runtime.ToolCaller. Keep provider and database errors out of prompts.
@@ -90,10 +102,24 @@ func (g *ToolGateway) Call(ctx context.Context, name string, args json.RawMessag
 		if g.DB == nil {
 			return toolOutput("draft storage unavailable"), true, nil
 		}
-		out, proposal, err = saveDraft(ctx, g.DB, g.View, name, args)
+		// Match JSON.parse's final value for duplicate keys, including null.
+		canonical, marshalErr := json.Marshal(a)
+		if marshalErr != nil {
+			return "", false, marshalErr
+		}
+		out, proposal, err = saveDraft(ctx, g.DB, g.View, name, canonical)
 	default:
 		var result string
 		result, err = g.read(ctx, name, a)
+		// execChatTool slices at 8000 UTF-16 units before the trust boundary.
+		units := 0
+		for i, r := range result {
+			units += utf16.RuneLen(r)
+			if units > 8000 {
+				result = result[:i]
+				break
+			}
+		}
 		out = toolOutput(result)
 	}
 	if err := ctx.Err(); err != nil {
@@ -151,18 +177,17 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 		if err != nil {
 			return "", err
 		}
-		// Only reader-facing fields of the normalized feed, never shadow or provenance rows.
-		var feed struct {
-			Items              []json.RawMessage `json:"items"`
-			Escalation         bool              `json:"escalation"`
-			AsOf               string            `json:"asOf"`
-			Meta               json.RawMessage   `json:"meta"`
-			NewsAPI            json.RawMessage   `json:"newsApiAi,omitempty"`
-			GNews              json.RawMessage   `json:"gnews,omitempty"`
-			ProvidersAttempted json.RawMessage   `json:"providersAttempted,omitempty"`
-		}
+		var feed sentinelFeed
 		if json.Unmarshal(data, &feed) != nil || feed.Items == nil {
 			return "", errUnavailable
+		}
+		if feed.Meta.NewsAPI != nil {
+			feed.Meta.PrimaryProvider = json.RawMessage("null")
+			if feed.Meta.NewsAPI.RequestMade {
+				feed.Meta.PrimaryProvider = json.RawMessage(`"newsapi-ai"`)
+			}
+		} else {
+			feed.Meta.PrimaryProvider = nil
 		}
 		result = feed
 	case "truthsocial_posts":
@@ -188,6 +213,71 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 	}
 	data, err := json.Marshal(result)
 	return string(data), err
+}
+
+// The persistence feed also carries shadow articles and raw observations.
+// Only public diagnostics belong in the top-level result and its metadata.
+type sentinelDiagnostics struct {
+	NewsAPI            *providerStatus `json:"newsApiAi,omitempty"`
+	GNews              *providerStatus `json:"gnews,omitempty"`
+	ProvidersAttempted []string        `json:"providersAttempted,omitempty"`
+}
+
+type providerStatus struct {
+	Mode          string `json:"mode"`
+	RequestMade   bool   `json:"requestMade"`
+	OK            *bool  `json:"ok"`
+	Status        *int   `json:"status"`
+	Shadow        bool   `json:"shadow"`
+	ItemsReturned int    `json:"itemsReturned"`
+	Authoritative *bool  `json:"authoritative,omitempty"`
+}
+
+type sentinelFeed struct {
+	sentinelDiagnostics
+	Items      []sentinelItem `json:"items"`
+	Escalation bool           `json:"escalation"`
+	AsOf       string         `json:"asOf"`
+	Meta       struct {
+		sentinelDiagnostics
+		Instrument      string          `json:"instrument,omitempty"`
+		Query           string          `json:"query,omitempty"`
+		YahooSymbol     *string         `json:"yahooSymbol"`
+		Hours           int             `json:"hours,omitempty"`
+		NewsAPIMode     string          `json:"newsApiAiMode,omitempty"`
+		NewsAPIEnabled  *bool           `json:"newsApiAiEnabled,omitempty"`
+		GNewsMode       string          `json:"gnewsMode,omitempty"`
+		GNewsEnabled    *bool           `json:"gnewsEnabled,omitempty"`
+		PrimaryProvider json.RawMessage `json:"primaryProvider,omitempty"`
+	} `json:"meta"`
+}
+
+type sentinelItem struct {
+	Provider   string   `json:"provider,omitempty"`
+	Source     string   `json:"source"`
+	Title      string   `json:"title"`
+	TimeISO    *string  `json:"timeIso"`
+	Summary    *string  `json:"summary"`
+	URL        *string  `json:"url"`
+	Tone       *float64 `json:"tone"`
+	Themes     []string `json:"themes"`
+	Escalation bool     `json:"escalation"`
+	*SentinelPaidFields
+}
+
+// SentinelPaidFields are absent on free feeds but include explicit nulls on paid feeds.
+type SentinelPaidFields struct {
+	ProviderItemID *string  `json:"providerItemId"`
+	SourceURI      *string  `json:"sourceUri"`
+	EventURI       *string  `json:"eventUri"`
+	Sentiment      *float64 `json:"sentiment"`
+	IsDuplicate    *bool    `json:"isDuplicate"`
+	Concepts       []struct {
+		URI   string            `json:"uri"`
+		Type  string            `json:"type"`
+		Score float64           `json:"score"`
+		Label map[string]string `json:"label"`
+	} `json:"concepts"`
 }
 
 func (g *ToolGateway) liveRates(ctx context.Context, market, csv string) (string, error) {

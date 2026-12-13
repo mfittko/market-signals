@@ -70,7 +70,7 @@ func TestToolPredictionAndDrafts(t *testing.T) {
 
 func TestToolNewsAndRates(t *testing.T) {
 	const articles = `{"articles":[{"title":"Test","fullUrl":"https://example.test/a"}],"meta":{"degraded":false}}`
-	const sentinel = `{"items":[{"source":"gdelt","title":"Alert","timeIso":null,"summary":null,"url":null,"tone":-6,"themes":null,"escalation":true,"provider":"gdelt"}],"escalation":true,"asOf":"2026-01-01T00:00:00.000Z","meta":{"instrument":"WTICO/USD","hours":12}}`
+	const sentinel = `{"items":[{"source":"gdelt","title":"Alert","timeIso":null,"summary":null,"url":null,"tone":-6,"themes":null,"escalation":true,"provider":"gdelt"}],"escalation":true,"asOf":"2026-01-01T00:00:00.000Z","meta":{"instrument":"WTICO/USD","hours":12,"yahooSymbol":null}}`
 	const url = "https://www.fxempire.com/api/v1/en/commodities/rates?instruments=gold%2Csilver&includeFullData=true&includeSparkLines=false"
 	g := &ToolGateway{
 		Articles: func(ctx context.Context, hours, maxItems int) (string, error) {
@@ -115,14 +115,58 @@ func TestToolAllowlist(t *testing.T) {
 			t.Fatal(def)
 		}
 	}
-	if strings.Join(names, ",") != "market_prediction,fxempire_articles,sentinel_news,truthsocial_posts,live_rates,save_strategy,save_memory,save_gate_prompt" {
+	if strings.Join(names, ",") != "fxempire_articles,sentinel_news,truthsocial_posts,live_rates,save_strategy,save_memory,save_gate_prompt" {
 		t.Fatal(names)
 	}
-	for _, name := range append(names, "trade", "place_order", "save_bot_settings", "activate_strategy", "confirm_memory", "schedule_followup") {
+	for _, name := range append(names, "market_prediction", "trade", "place_order", "save_bot_settings", "activate_strategy", "confirm_memory", "schedule_followup") {
 		if out, failed, err := g.Call(t.Context(), name, []byte("{}")); !failed || err != nil || !strings.Contains(out, runtime.UntrustedOpen) {
 			t.Fatalf("%s: %s %v", name, out, err)
 		}
 	}
+}
+
+func TestToolPredictionOptIn(t *testing.T) {
+	g := &ToolGateway{DB: testutil.DB(t), Prediction: &prediction.Service{}}
+	for _, enabled := range []string{"0", "1", "0"} {
+		if _, _, err := settings.Write(t.Context(), g.DB, settings.FromImport, map[string]any{"predictionEnabled": enabled, "TYPESAFE_API_KEY": "k"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		defs := g.Defs()
+		if (defs[0].Name == "market_prediction") != (enabled == "1") {
+			t.Fatalf("enabled %s, got %v", enabled, defs)
+		}
+	}
+}
+
+func TestToolDuplicateDraftKey(t *testing.T) {
+	g := &ToolGateway{DB: testutil.DB(t)}
+	args := []byte(`{"gate":"filter","prompt":"Wait","prompt":null}`)
+	_, failed, err := g.Call(t.Context(), "save_gate_prompt", args)
+	var n int
+	if e := g.DB.QueryRow("SELECT count(*) FROM prompt_versions").Scan(&n); e != nil || n != 0 || !failed || err != nil {
+		t.Fatalf("rows %d, failed %v, errors %v %v", n, failed, err, e)
+	}
+}
+
+func TestToolOutputLimit(t *testing.T) {
+	want := strings.Repeat("😀", 4000)
+	g := &ToolGateway{Articles: func(context.Context, int, int) (string, error) { return want + "extra", nil }}
+	out, failed, err := g.Call(t.Context(), "fxempire_articles", []byte("{}"))
+	if failed || err != nil || out != toolOutput(want) {
+		t.Fatalf("got %d bytes, failed %v, error %v", len(out), failed, err)
+	}
+}
+
+func TestToolSentinelNestedDiagnostics(t *testing.T) {
+	const diagnostics = `"newsApiAi":{"mode":"shadow","requestMade":true,"ok":true,"status":200,"shadow":true,"itemsReturned":1,"authoritative":false},"providersAttempted":["newsapi-ai"]`
+	const want = `{"items":[{"title":"Public","source":"Example","provider":"gnews","providerItemId":"123","sourceUri":null,"timeIso":null,
+		"summary":null,"url":null,"eventUri":null,"sentiment":null,"concepts":null,"isDuplicate":false,"tone":null,"themes":null,"escalation":false}],
+		"escalation":false,"asOf":"2026-01-01T00:00:00.000Z",` + diagnostics + `,"meta":{"yahooSymbol":null,"primaryProvider":"newsapi-ai",` + diagnostics + `}}`
+	g := &ToolGateway{Sentinel: func(context.Context, string, int, int) ([]byte, error) {
+		return []byte(strings.NewReplacer(`"title":`, `"shadowItems":["private"],"title":`, `"mode":`, `"gnewsShadowItems":["private"],"mode":`,
+			`"primaryProvider":`, `"observed":["private"],"primaryProvider":`).Replace(want)), nil
+	}}
+	checkTool(t, g, "sentinel_news", "{}", want)
 }
 
 func TestToolDeadlines(t *testing.T) {
