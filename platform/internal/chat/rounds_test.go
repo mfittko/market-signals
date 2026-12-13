@@ -162,6 +162,34 @@ func TestModelStepsTruncated(t *testing.T) {
 	checkStopped(t, map[string]any{"role": "assistant", "tool_calls": []any{draft}}, "length")
 }
 
+func TestModelStepsIncompleteChoices(t *testing.T) {
+	t.Run("filtered", func(t *testing.T) {
+		checkStopped(t, map[string]any{"role": "assistant", "content": "The price is"}, "content_filter")
+	})
+	t.Run("missing calls", func(t *testing.T) {
+		checkStopped(t, map[string]any{"role": "assistant", "content": "Checking the news"}, "tool_calls")
+	})
+	t.Run("empty calls", func(t *testing.T) {
+		checkStopped(t, map[string]any{"role": "assistant", "content": "Checking the news", "tool_calls": []any{}}, "tool_calls")
+	})
+}
+
+func TestModelStepsNewsThenAnswer(t *testing.T) {
+	d, thread, user := newTurn(t)
+	model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, string) {
+		if req.Messages[len(req.Messages)-1]["role"] == "tool" {
+			return map[string]any{"role": "assistant", "content": "Done"}, "stop"
+		}
+		return map[string]any{"role": "assistant", "tool_calls": []any{toolRequest("1", "sentinel_news", "{}")}}, "tool_calls"
+	})
+	steps := ModelSteps(model, &ToolGateway{DB: d}, "", "")
+	err := StreamReply(t.Context(), d, thread, user, steps, func(Event) error { return nil })
+	rows, readErr := Messages(t.Context(), d, thread)
+	if err != nil || readErr != nil || len(rows) != 2 || rows[1].Content != "Done" {
+		t.Fatalf("messages: %+v read=%v err=%v", rows, readErr, err)
+	}
+}
+
 func checkStopped(t *testing.T, msg map[string]any, reason string) {
 	t.Helper()
 	d, thread, user := newTurn(t)

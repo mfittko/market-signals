@@ -415,8 +415,17 @@ func (g *Gateway) send(ctx context.Context, full, key, apiKey string, req map[st
 		u.PromptTokens, u.CompletionTokens = body.Usage.Prompt, body.Usage.Completion
 	}
 	choice := body.Choices[0]
-	if site, _ := CallFrom(ctx); site == "chat" && choice.FinishReason == "length" {
-		return nil, u, resp.StatusCode, false, hasUsage, errors.New("chat reply reached the token limit")
+	if site, _ := CallFrom(ctx); site == "chat" {
+		switch choice.FinishReason {
+		case "length":
+			return nil, u, resp.StatusCode, false, hasUsage, errors.New("chat reply reached the token limit")
+		case "content_filter":
+			return nil, u, resp.StatusCode, false, hasUsage, errors.New("chat reply was filtered")
+		case "tool_calls":
+			if calls, _ := choice.Message["tool_calls"].([]any); len(calls) == 0 {
+				return nil, u, resp.StatusCode, false, hasUsage, errors.New("chat reply requested tools without any calls")
+			}
+		}
 	}
 	return choice.Message, u, resp.StatusCode, false, hasUsage, nil
 }
