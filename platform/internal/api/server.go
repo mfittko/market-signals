@@ -43,6 +43,7 @@ type Config struct {
 	// OperatorToken guards the operator routes (job owner flags). Empty disables them.
 	OperatorToken  string
 	EngineURL      string
+	SettingsPath   string // engine settings file used to verify prediction consent before each paid attempt
 	STTBin         string // absolute path to the local transcription wrapper, set only at startup
 	PricingURL     string // the live price provider; "" means marketdata.PricingEndpoint, tests point it at a fake
 	CandlesURL     string // the candle provider for the live forming bar; "" means marketdata.Endpoint, tests point it at a fake
@@ -90,6 +91,8 @@ func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
 	s := &Server{cfg: cfg, st: st, eng: eng, gw: &tools.Gateway{Store: st, Engine: eng}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
 	s.prices = &marketdata.PriceSource{URL: cfg.PricingURL}
 	s.tails.url = cfg.CandlesURL
+	s.gw.Predictions.LoadCandles = s.predictionCandles
+	s.gw.Predictions.SettingsPath = cfg.SettingsPath
 	bi, _ := debug.ReadBuildInfo()
 	s.bld = buildFields(bi, executableTime())
 	s.routes()
@@ -224,6 +227,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/memories", s.writeMemory)
 	m.HandleFunc("GET /api/v1/gate-prompts", s.gatePrompts)
 	m.HandleFunc("POST /api/v1/gate-prompts", s.writePrompt)
+	m.HandleFunc("POST /api/v1/predict", s.predict)
+	m.HandleFunc("GET /api/v1/predictions", s.predictions)
 	m.HandleFunc("GET /api/v1/strategies", s.listStrategies)
 	m.HandleFunc("POST /api/v1/strategies/grill", s.grill)
 	m.HandleFunc("POST /api/v1/strategies/autogrill", s.autoGrill)

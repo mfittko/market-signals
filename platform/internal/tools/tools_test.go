@@ -18,7 +18,7 @@ func TestSnapshotToolReturnsValidJSONForALongStrategy(t *testing.T) {
 	}
 	tc := &queue.ToolContext{}
 	tc.Snapshot.Payload = payload
-	out, err := Exec(context.Background(), nil, nil, 0, 0, tc, "get_snapshot", nil)
+	out, err := (&Gateway{}).Exec(context.Background(), 0, 0, tc, "get_snapshot", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestSnapshotToolDoesNotEscapeHTML(t *testing.T) {
 	payload := []byte(`{"strategy":{"prompt":"` + prompt[:MaxSnapshotBytes-40] + `"}}`)
 	tc := &queue.ToolContext{}
 	tc.Snapshot.Payload = payload
-	out, err := Exec(context.Background(), nil, nil, 0, 0, tc, "get_snapshot", nil)
+	out, err := (&Gateway{}).Exec(context.Background(), 0, 0, tc, "get_snapshot", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -92,6 +92,26 @@ func TestNodeContract(t *testing.T) {
 	}
 }
 
+func TestHourlyRequestOmitsBothTrendBuckets(t *testing.T) {
+	q := sample()
+	q.Granularity = "H1"
+	_, err := Predict(t.Context(), transport(func(r *http.Request) (*http.Response, error) {
+		var body struct{ State map[string]string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.State["timeframe"] != "1-hour" {
+			t.Fatal(body, err)
+		}
+		for _, k := range []string{"trend_15_minute", "trend_1_hour"} {
+			if _, ok := body.State[k]; ok {
+				t.Error("unexpected", k)
+			}
+		}
+		return response(200, answer)
+	}), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -230,6 +250,20 @@ func TestInvalidAnswers(t *testing.T) {
 	}
 }
 
+func TestRetryRechecksConsent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q, calls := sample(), 0
+		q.allowAttempt = func() bool { return calls == 0 }
+		run, err := Predict(t.Context(), transport(func(*http.Request) (*http.Response, error) {
+			calls++
+			return response(429, "")
+		}), q)
+		if err != ErrDisabled || calls != 1 || run != nil {
+			t.Fatal(run, err, calls)
+		}
+	})
+}
+
 func TestAttemptLimits(t *testing.T) {
 	for _, mode := range []string{"429", "529", "timeout", "body timeout", "cancel", "network", "401", "redirect"} {
 		t.Run(mode, func(t *testing.T) {
@@ -281,7 +315,7 @@ func TestAttemptLimits(t *testing.T) {
 					t.Errorf("calls=%d elapsed=%v", calls, time.Since(start))
 				}
 				if mode == "429" {
-					if err != nil || run.Quality != 0 || run.TrendConfirmed != 0 || run.LatencyMS != 500 ||
+					if err != nil || *run.Quality != 0 || *run.TrendConfirmed != 0 || *run.LatencyMS != 500 ||
 						run.Confidence == nil || *run.Confidence != 0 {
 						t.Fatalf("%v %v", run, err)
 					}
