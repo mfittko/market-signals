@@ -105,7 +105,10 @@ func (s *Store) LookupDecision(ctx context.Context, in IngestInput) (IngestResul
 		SELECT 1 FROM ledger_journal j WHERE j.action='decision' AND j.idempotency_key=s.idem_key
 		AND j.context->>'snapshotId'=s.id) FROM snapshots s WHERE s.idem_key=$1`, in.IdemKey).Scan(&res.SnapshotID, &digest, &linked)
 	if errors.Is(err, sql.ErrNoRows) {
-		return IngestResult{}, nil
+		// Check each worker's payload before inference. Ingest rechecks in the
+		// transaction because targets or strategies can change during the call.
+		_, err = ingestTargets(ctx, s.DB, in)
+		return IngestResult{}, err
 	}
 	if err != nil {
 		return IngestResult{}, err

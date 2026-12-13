@@ -198,6 +198,22 @@ func TestPaperHookAdviceErrors(t *testing.T) {
 		t.Fatalf("oversized news: %v calls=%d", err, calls.Load())
 	}
 	paperCounts(t, st, 0)
+	// The headline fits until the worker adds the engine strategy to the claim.
+	e.AsOf, e.AvailableAt = e.ResolvedAt.Add(-5*time.Minute), e.ResolvedAt
+	if _, err := st.DB.Exec("UPDATE news SET title=''"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := CapturePaperSnapshot(t.Context(), st.DB, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec("UPDATE news SET title=?", strings.Repeat("x", queue.MaxSnapshotBytes-20-len(raw))); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); !errors.Is(err, queue.ErrSnapshotTooLarge) || !strings.Contains(err.Error(), "strategy of agent") || calls.Load() != 0 {
+		t.Fatalf("oversized claim: %v calls=%d", err, calls.Load())
+	}
+	paperCounts(t, st, 0)
 	if _, err := st.DB.Exec("UPDATE news SET title='fixed'"); err != nil {
 		t.Fatal(err)
 	}

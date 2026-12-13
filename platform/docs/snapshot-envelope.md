@@ -35,7 +35,7 @@ On a new bar, the offline paper hook reads the Go ledger at capture time, even d
 
 Standing rules and cached news also reflect capture time. Both can postdate the event bar. The prompt treats them as untrusted instrument context. Each block is omitted independently when empty. Neither changes the indicator cutoff or status.
 
-If a rules, news or required settings read fails, or the snapshot exceeds `queue.MaxSnapshotBytes`, the hook stops before inference or decision writes. Restore access or reduce the input and retry. A rollback before commit allows fresh capture. Replaying a committed decision or safe hold skips all advisory reads, even after restart or a later bar.
+If a rules, news or required settings read fails, or the snapshot exceeds `queue.MaxSnapshotBytes`, the hook stops before inference or decision writes. The limit applies both to the prepared snapshot and to each worker’s copy with its strategy included. The queue checks current targets again at commit because assignments can change during inference. Restore access or reduce the input and retry. A rollback before commit allows fresh capture. Replaying a committed decision or safe hold skips all advisory reads, even after restart or a later bar.
 
 | Field | Value |
 |---|---|
