@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 )
@@ -22,8 +24,18 @@ type Message struct {
 	CreatedAt          time.Time
 }
 
+// Question matches JavaScript trim and string length before storage.
+func Question(raw string) (string, bool) {
+	text := strings.TrimFunc(raw, jsSpace)
+	return text, text != "" && len(utf16.Encode([]rune(text))) <= 4000
+}
+
+type rowQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 // Native keys stay disjoint from the importer's thread:<id> and message:<id>.
-func CreateThread(ctx context.Context, d *sql.DB, title, instrument, granularity string) (string, error) {
+func CreateThread(ctx context.Context, d rowQuerier, title, instrument, granularity string) (string, error) {
 	var key string
 	err := d.QueryRowContext(ctx, `INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at)
 		VALUES (?,?,?,?,?) RETURNING source_key`,
@@ -38,7 +50,7 @@ func GetThread(ctx context.Context, d *sql.DB, key string) (Thread, error) {
 	return t, err
 }
 
-func AppendMessage(ctx context.Context, d *sql.DB, thread, role, content string, metadata *string) (string, error) {
+func AppendMessage(ctx context.Context, d rowQuerier, thread, role, content string, metadata *string) (string, error) {
 	var key string
 	err := d.QueryRowContext(ctx, `INSERT INTO chat_messages (source_key,thread_key,role,content,context,created_at)
 		VALUES (?,?,?,?,?,?) RETURNING source_key`,

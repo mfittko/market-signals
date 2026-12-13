@@ -7,11 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/mfittko/market-signals/platform/internal/chat"
+	"github.com/mfittko/market-signals/platform/internal/db"
 )
 
 // The console prompt expects full market context and a generated title.
@@ -28,16 +27,15 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "invalid chat request"})
 		return
 	}
-	b.Message = strings.TrimSpace(b.Message)
+	question, ok := chat.Question(b.Message)
 	_, zoneErr := time.LoadLocation(b.TZ)
-	if b.Message == "" || len(utf16.Encode([]rune(b.Message))) > 4000 ||
-		checkScope(b.Instrument, b.Granularity) != nil || b.TZ == "" || zoneErr != nil {
+	if !ok || checkScope(b.Instrument, b.Granularity) != nil || b.TZ == "" || zoneErr != nil {
 		writeJSON(w, 400, map[string]string{"error": "invalid message, view or time zone"})
 		return
 	}
 
 	ctx, d := r.Context(), s.st.DB
-	var key, title string
+	var key, title, user string
 	var history []chatMsg
 	if b.ThreadID != nil {
 		key = *b.ThreadID
@@ -63,16 +61,19 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 		for _, m := range rows {
 			history = append(history, chatMsg{Role: m.Role, Content: m.Content})
 		}
-	} else {
-		title = fmt.Sprintf("%.48s", b.Message)
-		var err error
-		key, err = chat.CreateThread(ctx, d, title, b.Instrument, b.Granularity)
-		if err != nil {
-			s.fail500(w, err)
-			return
-		}
 	}
-	user, err := chat.AppendMessage(ctx, d, key, "user", b.Message, nil)
+	err := db.Write(ctx, d, func(tx *sql.Tx) error {
+		var err error
+		if b.ThreadID == nil {
+			title = fmt.Sprintf("%.48s", question)
+			key, err = chat.CreateThread(ctx, tx, title, b.Instrument, b.Granularity)
+			if err != nil {
+				return err
+			}
+		}
+		user, err = chat.AppendMessage(ctx, tx, key, "user", question, nil)
+		return err
+	})
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -98,7 +99,7 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 
 	input, _ := json.Marshal(map[string]any{
 		"view":    map[string]string{"instrument": b.Instrument, "granularity": b.Granularity, "traderTimezone": b.TZ},
-		"history": history, "question": b.Message,
+		"history": history, "question": question,
 	})
 	tools := *s.cfg.ChatTools
 	tools.DB, tools.Proposals = d, nil

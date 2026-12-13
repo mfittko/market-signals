@@ -76,13 +76,15 @@ func TestChatGuards(t *testing.T) {
 		"{": 400, chatBody + "{}": 400, chatBody + strings.Repeat(" ", 65536): 400,
 		`{"history":[],` + chatBody[1:]: 400, `{"system":"evil",` + chatBody[1:]: 400,
 		`{"threadId":42,` + chatBody[1:]: 400, `{"threadId":"unknown",` + chatBody[1:]: 404,
-		strings.Replace(chatBody, " x ", "  ", 1):                          400,
-		strings.Replace(chatBody, " x ", strings.Repeat("😀", 2000)+"x", 1): 400,
-		strings.Replace(chatBody, "EUR/USD", "!", 1):                       400,
-		strings.Replace(chatBody, "M5", "bad", 1):                          400,
-		strings.Replace(chatBody, "Europe/Berlin", "bad zone", 1):          400,
-		strings.Replace(resume, "EUR/USD", "GBP/USD", 1):                   409,
-		strings.Replace(resume, "M5", "H1", 1):                             409,
+		strings.Replace(chatBody, " x ", "\ufeff", 1):                           400,
+		strings.Replace(chatBody, " x ", strings.Repeat("😀", 2000)+"\u0085", 1): 400,
+		strings.Replace(chatBody, " x ", "  ", 1):                               400,
+		strings.Replace(chatBody, " x ", strings.Repeat("😀", 2000)+"x", 1):      400,
+		strings.Replace(chatBody, "EUR/USD", "!", 1):                            400,
+		strings.Replace(chatBody, "M5", "bad", 1):                               400,
+		strings.Replace(chatBody, "Europe/Berlin", "bad zone", 1):               400,
+		strings.Replace(resume, "EUR/USD", "GBP/USD", 1):                        409,
+		strings.Replace(resume, "M5", "H1", 1):                                  409,
 	} {
 		w := chatPost(s, body)
 		var out map[string]string
@@ -102,6 +104,11 @@ func TestChatGuards(t *testing.T) {
 		for _, body := range []string{resume, chatBody} {
 			if w := chatPost(s, body); w.Code != 500 || w.Body.String() != "{\"error\":\"internal error\"}\n" {
 				t.Fatal(w.Code, w.Body)
+			}
+		}
+		if stmt == "DROP TABLE chat_messages" {
+			if err := d.QueryRow("SELECT count(*) FROM chat_threads").Scan(&threads); err != nil || threads != 1 {
+				t.Fatal("abandoned thread", threads, err)
 			}
 		}
 	}
@@ -159,7 +166,7 @@ func TestChatTurn(t *testing.T) {
 	if len(calls) != 2 || calls[1][3].Role != "tool" || !strings.Contains(calls[1][3].Content, "fixture") {
 		t.Fatal(calls)
 	}
-	check(chatFrames(t, chatPost(s, `{"threadId":"`+id+`",`+chatBody[1:])), "x", 4)
+	check(chatFrames(t, chatPost(s, `{"threadId":"`+id+`",`+strings.Replace(chatBody[1:], " x ", "\u0085", 1))), "\u0085", 4)
 	if _, err := d.Exec("INSERT INTO chat_threads (source_key,title,created_at) VALUES ('thread:1','old','2026-01-01T00:00:00.000000Z')"); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +180,7 @@ func TestChatTurn(t *testing.T) {
 		}
 	}
 	question := strings.Repeat("😀", 2000)
-	check(chatFrames(t, chatPost(s, `{"threadId":"thread:1",`+strings.Replace(chatBody[1:], " x ", question, 1))), question, 16)
+	check(chatFrames(t, chatPost(s, `{"threadId":"thread:1",`+strings.Replace(chatBody[1:], " x ", "\ufeff"+question, 1))), question, 16)
 	m := calls[3]
 	var input struct {
 		View     struct{ Instrument, Granularity, TraderTimezone string }
