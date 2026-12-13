@@ -142,14 +142,15 @@ type PaperEvent struct {
 
 // CapturePaperSnapshot freezes one decision input. Retry with the returned bytes.
 func CapturePaperSnapshot(ctx context.Context, d *sql.DB, e PaperEvent) (json.RawMessage, error) {
+	duration, err := domain.GranularityDuration(e.Granularity)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	if e.Instrument == "" || e.Feed == "" || e.Event == "" || e.AsOf.IsZero() ||
-		e.AvailableAt.Before(e.AsOf) || e.AvailableAt.After(now) || e.ResolvedAt.IsZero() ||
+		e.AvailableAt.Before(e.AsOf.Add(duration)) || e.AvailableAt.After(now) || e.ResolvedAt.IsZero() ||
 		e.ResolvedAt.After(now) || e.Strategy.Name == "" || e.Strategy.Version < 1 {
 		return nil, errors.New("incomplete paper event")
-	}
-	if _, err := domain.GranularityDuration(e.Granularity); err != nil {
-		return nil, err
 	}
 	cs, err := marketdata.Through(ctx, d, e.Instrument, e.Granularity, e.AsOf, 300)
 	if err != nil {

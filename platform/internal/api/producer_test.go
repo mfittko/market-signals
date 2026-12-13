@@ -79,6 +79,11 @@ func TestCapturePaperSnapshotRequiresExactBarButAllowsMissingIndicators(t *testi
 	cs := storeBars(t, queue.NewDB(d), 20, now)
 	e := PaperEvent{Instrument: "WTICO/USD", Feed: "oanda", Granularity: "M5", Event: "tick",
 		AsOf: cs[0].Time, AvailableAt: cs[1].Time, Strategy: strategy.Active{Name: "s", Version: 1, Prompt: "rules"}, ResolvedAt: now}
+	early := e
+	early.AvailableAt = e.AvailableAt.Add(-time.Nanosecond)
+	if raw, err := CapturePaperSnapshot(t.Context(), d, early); err == nil || raw != nil {
+		t.Fatal("accepted availability before the M5 bar closed")
+	}
 	raw, err := CapturePaperSnapshot(t.Context(), d, e)
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +102,7 @@ func TestCapturePaperSnapshotRequiresExactBarButAllowsMissingIndicators(t *testi
 		t.Fatalf("store error: %v", err)
 	}
 	e.AsOf = e.AsOf.Add(time.Nanosecond)
+	e.AvailableAt = now
 	if raw, err := CapturePaperSnapshot(t.Context(), d, e); err == nil || raw != nil {
 		t.Fatal("substituted another bar")
 	}
