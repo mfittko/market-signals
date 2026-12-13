@@ -369,6 +369,23 @@ func TestChatThreads(t *testing.T) {
 const propose = `{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"save_memory","arguments":"{\"content\":\"wait\",\"weight\":4}"}}]}`
 
 func TestChatConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Duration
+		want int
+	}{
+		{"live", 14*time.Minute + 59*time.Second, 200},
+		{"deadline", 15 * time.Minute, 404},
+		{"expired", 15*time.Minute + time.Second, 404},
+		{"failed insert", time.Minute, 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testChatConfirmation(t, tc.at, tc.want)
+		})
+	}
+}
+
+func testChatConfirmation(t *testing.T, at time.Duration, want int) {
 	calls := 0
 	s := chatServer(t, func(*http.Request) string {
 		calls++
@@ -377,7 +394,10 @@ func TestChatConfirmation(t *testing.T) {
 		}
 		return chatAnswer
 	})
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	s.proposalNow = func() time.Time { return now }
 	frames := chatFrames(t, chatPost(s, chatBody))
+	now = now.Add(at)
 	if len(frames) != 7 || frames[4]["type"] != "delta" || frames[5]["type"] != "memory" ||
 		frames[5]["id"] == "" || frames[5]["content"] != "wait" || frames[5]["weight"] != "4" || frames[6]["type"] != "done" {
 		t.Fatal(frames)
@@ -409,8 +429,24 @@ func TestChatConfirmation(t *testing.T) {
 	if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 {
 		t.Fatal(n, err)
 	}
-	confirm(body, 200)
+	if want == 500 {
+		if _, err := s.st.DB.Exec("CREATE TRIGGER fail_save BEFORE INSERT ON standing_rules BEGIN SELECT RAISE(ABORT, 'save failed'); END"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	confirm(body, want)
+	if want == 500 {
+		if _, err := s.st.DB.Exec("DROP TRIGGER fail_save"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	confirm(body, 404)
+	if want != 200 {
+		if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		return
+	}
 	var content string
 	var weight int
 	if err := s.st.DB.QueryRow("SELECT count(*), content, weight FROM standing_rules").Scan(&n, &content, &weight); err != nil || n != 1 || content != "wait" || weight != 4 || calls != 2 {

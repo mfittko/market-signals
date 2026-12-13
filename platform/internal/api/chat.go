@@ -126,18 +126,26 @@ type confirmation struct {
 	ID, ThreadID, Instrument, Granularity string
 }
 
+const proposalTTL = 15 * time.Minute
+
+type pendingProposal struct {
+	chat.MemoryProposal
+	expiresAt time.Time
+}
+
 func (s *Server) chatConfirm(w http.ResponseWriter, r *http.Request) {
 	var key confirmation
 	if !decodeChat(w, r, &key) {
 		return
 	}
 	// Consume atomically before saving. Neither a retry nor a concurrent click can save twice.
-	p, ok := s.proposals.LoadAndDelete(key)
-	if !ok {
+	value, _ := s.proposals.LoadAndDelete(key)
+	p, ok := value.(pendingProposal)
+	if !ok || !s.proposalNow().Before(p.expiresAt) {
 		writeJSON(w, 404, map[string]string{"error": "unknown or expired proposal"})
 		return
 	}
-	saved, err := p.(chat.MemoryProposal).Confirm(r.Context(), s.st.DB)
+	saved, err := p.Confirm(r.Context(), s.st.DB)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -268,8 +276,8 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for i, token := range tokens {
-			s.proposals.Store(token, tools.Proposals[i])
-			time.AfterFunc(15*time.Minute, func() { s.proposals.Delete(token) })
+			s.proposals.Store(token, pendingProposal{tools.Proposals[i], s.proposalNow().Add(proposalTTL)})
+			time.AfterFunc(proposalTTL, func() { s.proposals.Delete(token) })
 		}
 		return nil
 	})

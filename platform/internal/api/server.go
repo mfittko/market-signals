@@ -90,13 +90,15 @@ type Server struct {
 	// streamsDone closes once at shutdown and ends every open event stream; other requests keep their context.
 	streamsDone chan struct{}
 	stopOnce    sync.Once
-	proposals   sync.Map // confirmation key -> chat.MemoryProposal
+	proposals   sync.Map // confirmation key -> pendingProposal
+	proposalNow func() time.Time
 }
 
 func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
 	eng := tools.NewEngine(cfg.EngineURL)
 	s := &Server{cfg: cfg, st: st, eng: eng, gw: &tools.Gateway{Store: st, Engine: eng}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
 	s.prices = &marketdata.PriceSource{URL: cfg.PricingURL}
+	s.proposalNow = time.Now
 	s.tails.url = cfg.CandlesURL
 	s.gw.Predictions.LoadCandles = s.predictionCandles
 	s.gw.Predictions.SettingsPath = cfg.SettingsPath
