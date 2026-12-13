@@ -71,7 +71,7 @@ func (l *LLM) Run(ctx context.Context, in Input) (*Output, error) {
 		delete(st, "prompt")
 	}
 	summary, _ := json.Marshal(payload)
-	noTools := l.Name() == ClaudeCodeProvider
+	noTools := in.Tools == nil || l.Name() == ClaudeCodeProvider
 	label := "snapshot summary (frozen at the event; call get_snapshot for the full copy)"
 	if noTools {
 		label = "snapshot summary (frozen at the event)"
@@ -123,6 +123,11 @@ func (l *LLM) Run(ctx context.Context, in Input) (*Output, error) {
 		out.Usage["llmCalls"]++
 		out.Usage["promptTokens"] += usage.PromptTokens
 		out.Usage["completionTokens"] += usage.CompletionTokens
+		if refusal, _ := msg["refusal"].(string); strings.TrimSpace(refusal) != "" {
+			h := domain.Hold("fail-safe hold: model refusal")
+			out.Proposal, out.StopReason = &h, "model refusal"
+			return out, nil
+		}
 		calls := toolCalls(msg)
 		names := []string{}
 		for _, c := range calls {
@@ -142,6 +147,11 @@ func (l *LLM) Run(ctx context.Context, in Input) (*Output, error) {
 				return out, nil
 			}
 			out.Proposal, out.StopReason = d, "completed"
+			return out, nil
+		}
+		if in.Tools == nil {
+			h := domain.Hold("fail-safe hold: missing decision")
+			out.Proposal, out.StopReason = &h, "missing decision"
 			return out, nil
 		}
 		msgs = append(msgs, msg)
