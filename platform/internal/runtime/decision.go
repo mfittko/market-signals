@@ -14,10 +14,10 @@ import (
 
 var activeDecisions sync.Map // stack and bar -> closed when the owner finishes
 
-// RunDecision replays a committed combo and bar regardless of the caller key.
+// RunDecision derives the replay key from the prepared combo and bar.
 // Only the model has the short deadline. A crash, cancellation or rollback
 // before commit leaves no durable claim, so a retry may call the model again.
-func (l *LLM) RunDecision(ctx context.Context, store *queue.Store, _ string, snapshot json.RawMessage, timeout time.Duration) (queue.IngestResult, error) {
+func (l *LLM) RunDecision(ctx context.Context, store *queue.Store, snapshot json.RawMessage, timeout time.Duration) (queue.IngestResult, error) {
 	in, err := queue.PreparePaperDecision(snapshot)
 	if err != nil {
 		return queue.IngestResult{}, err

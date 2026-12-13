@@ -85,7 +85,7 @@ func TestRunDecision(t *testing.T) {
 			case "gateway timeout":
 				gw.Deadline = 100 * time.Millisecond
 			}
-			res, err := (&runtime.LLM{GW: gw}).RunDecision(e.ctx, e.st, "bar", json.RawMessage(paperSnapshot), timeout)
+			res, err := (&runtime.LLM{GW: gw}).RunDecision(e.ctx, e.st, json.RawMessage(paperSnapshot), timeout)
 			if err != nil || len(res.Runs) != 1 || !res.NewSnap {
 				t.Fatalf("record: %+v, %v", res, err)
 			}
@@ -123,13 +123,13 @@ func TestRunDecisionPropagatesFailures(t *testing.T) {
 	ctx, cancel := context.WithCancel(e.ctx)
 	defer cancel()
 	gw.Record = func(context.Context, runtime.SpendCall) error { cancel(); return nil }
-	if _, err := llm.RunDecision(ctx, e.st, "bar", json.RawMessage(paperSnapshot), time.Second); !errors.Is(err, context.Canceled) {
+	if _, err := llm.RunDecision(ctx, e.st, json.RawMessage(paperSnapshot), time.Second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("parent cancellation: %v", err)
 	}
 	if _, err := e.st.DB.ExecContext(e.ctx, `CREATE TRIGGER block BEFORE INSERT ON ledger_journal BEGIN SELECT RAISE(ABORT,'journal blocked'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := llm.RunDecision(e.ctx, e.st, "bar", json.RawMessage(paperSnapshot), time.Second); err == nil || !strings.Contains(err.Error(), "journal blocked") {
+	if _, err := llm.RunDecision(e.ctx, e.st, json.RawMessage(paperSnapshot), time.Second); err == nil || !strings.Contains(err.Error(), "journal blocked") {
 		t.Fatalf("storage failure: %v", err)
 	}
 	assertDecisionCounts(t, e, 0)
@@ -137,7 +137,7 @@ func TestRunDecisionPropagatesFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopenDecisionDB(t, e)
-	if r, err := llm.RunDecision(e.ctx, e.st, "bar", json.RawMessage(paperSnapshot), time.Second); err != nil || !r.NewSnap || len(*calls) != 3 {
+	if r, err := llm.RunDecision(e.ctx, e.st, json.RawMessage(paperSnapshot), time.Second); err != nil || !r.NewSnap || len(*calls) != 3 {
 		t.Fatalf("retry: %+v, %v, calls %d", r, err, len(*calls))
 	}
 	assertDecisionCounts(t, e, 1)
@@ -173,33 +173,35 @@ func assertDecisionCounts(t *testing.T, e *env, want int) {
 func TestRunDecisionIdentity(t *testing.T) {
 	e := newEnv(t)
 	srv, calls := fakeLLM(t, text("private text"), text(`{"action":"hold","reasoning":"later"}`))
-	run := func(key, snap string) (queue.IngestResult, error) {
+	run := func(snap string) (queue.IngestResult, error) {
 		gw, _ := gateway(fixed(srv.URL), nil)
-		return (&runtime.LLM{GW: gw}).RunDecision(e.ctx, e.st, key, json.RawMessage(snap), time.Second)
+		return (&runtime.LLM{GW: gw}).RunDecision(e.ctx, e.st, json.RawMessage(snap), time.Second)
 	}
 	change := func(from, to string) string { return strings.Replace(paperSnapshot, from, to, 1) }
 	for _, bad := range []string{"{}", paperSnapshot + "{}", change(":1,", ":2,"), change("missing", "complete"),
 		change("WTICO/USD", " "), change("WTICO/USD", " WTICO/USD"), change("M5", "M0"),
-		change("asOf", "time"), change("03:", "25:"), change("00Z", "00+24:00")} {
-		if _, err := run("bar", bad); err == nil || len(*calls) != 0 {
+		change("asOf", "time"), change("03:", "25:"), change("00Z", "00+24:00"),
+		change("2026-01-02T03:00:00Z", "9999-12-31T23:59:59-01:00"),
+		change("2026-01-02T03:00:00Z", "0000-01-01T00:00:00+01:00")} {
+		if _, err := run(bad); err == nil || len(*calls) != 0 {
 			t.Fatalf("invalid %s: %v, calls %d", bad, err, len(*calls))
 		}
 	}
 	assertDecisionCounts(t, e, 0)
-	first, err := run("bar", paperSnapshot)
+	first, err := run(paperSnapshot)
 	if err != nil || !first.NewSnap || len(first.Runs) != 1 || !first.Runs[0].Created {
 		t.Fatalf("first: %+v, %v", first, err)
 	}
 	first.NewSnap, first.Runs[0].Created = false, false
 	replay := func(snap string, n int) {
 		t.Helper()
-		if got, err := run("other", snap); err != nil || !reflect.DeepEqual(got, first) || len(*calls) != n {
+		if got, err := run(snap); err != nil || !reflect.DeepEqual(got, first) || len(*calls) != n {
 			t.Fatalf("replay: %+v, %v, calls %d", got, err, len(*calls))
 		}
 	}
 	replay(change("03:00:00Z", "04:00:00.000+01:00"), 1)
 	for _, changed := range []string{change("flip", "other"), change("{", `{"close":1,`)} {
-		if _, err := run("", changed); !errors.Is(err, queue.ErrDigestConflict) || len(*calls) != 1 {
+		if _, err := run(changed); !errors.Is(err, queue.ErrDigestConflict) || len(*calls) != 1 {
 			t.Fatalf("conflict: %v, calls %d", err, len(*calls))
 		}
 	}
@@ -218,7 +220,7 @@ func TestRunDecisionIdentity(t *testing.T) {
 			Instrument: combo.instrument, Granularity: combo.gran, Runtime: "mock", AllowedTools: []string{}, Enabled: true}); err != nil {
 			t.Fatal(err)
 		}
-		if res, err := run("bar", combo.snap); err != nil || !res.NewSnap || len(*calls) != i+2 {
+		if res, err := run(combo.snap); err != nil || !res.NewSnap || len(*calls) != i+2 {
 			t.Fatalf("distinct: %+v, %v, calls %d", res, err, len(*calls))
 		}
 	}
@@ -231,7 +233,7 @@ func TestRunDecisionIdentity(t *testing.T) {
 	if _, err := e.st.DB.Exec("DELETE FROM ledger_journal"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := run("bar", paperSnapshot); !errors.Is(err, queue.ErrDigestConflict) || len(*calls) != 4 {
+	if _, err := run(paperSnapshot); !errors.Is(err, queue.ErrDigestConflict) || len(*calls) != 4 {
 		t.Fatalf("unlinked: %v, calls %d", err, len(*calls))
 	}
 }
@@ -260,7 +262,7 @@ func TestRunDecisionConcurrent(t *testing.T) {
 		})
 		done := make(chan result, 1)
 		go func() {
-			res, err := (&runtime.LLM{GW: gw}).RunDecision(ctx, queue.NewDB(e.st.DB), "", json.RawMessage(snap), 5*time.Second)
+			res, err := (&runtime.LLM{GW: gw}).RunDecision(ctx, queue.NewDB(e.st.DB), json.RawMessage(snap), 5*time.Second)
 			done <- result{res, err}
 		}()
 		return done

@@ -48,10 +48,11 @@ func prepareDecision(key string, snapshot json.RawMessage) (IngestInput, error) 
 		}
 		raw, _ := m["asOf"].(string)
 		at, err := time.Parse(time.RFC3339Nano, raw)
-		if err != nil || !barTime.MatchString(raw) || at.IsZero() {
+		at = at.UTC()
+		if err != nil || !barTime.MatchString(raw) || at.IsZero() || at.Year() < 0 || at.Year() > 9999 {
 			return IngestInput{}, errors.New("invalid paper bar asOf")
 		}
-		utc := at.UTC().Format(time.RFC3339Nano)
+		utc := at.Format(time.RFC3339Nano)
 		m["asOf"] = utc
 		in.IdemKey = "paper:" + in.Instrument + ":" + in.Granularity + ":" + utc
 	}
