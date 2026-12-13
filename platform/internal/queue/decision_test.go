@@ -19,6 +19,9 @@ func TestLookupDecisionOriginalTargets(t *testing.T) {
 	}
 	in, err := PreparePaperDecision(json.RawMessage(strings.Replace(decisionSnapshot, "{", `{"asOf":"2026-01-02T03:00:00.123000Z",`, 1)))
 	must(t, err)
+	if !strings.Contains(string(in.Payload), `"asOf":"2026-01-02T03:00:00.123000000Z"`) {
+		t.Fatalf("expected fixed-width engine time in %s", in.Payload)
+	}
 	want, err := s.RecordDecision(ctx, in.IdemKey, in.Payload, domain.Hold("wait"))
 	must(t, err)
 	exec(t, s, "UPDATE agents SET enabled=false")

@@ -52,7 +52,8 @@ func prepareDecision(key string, snapshot json.RawMessage) (IngestInput, error) 
 		if err != nil || !barTime.MatchString(raw) || at.IsZero() || at.Year() < 0 || at.Year() > 9999 {
 			return IngestInput{}, errors.New("invalid paper bar asOf")
 		}
-		utc := at.Format(time.RFC3339Nano)
+		// Match marketdata.EngineTime for lexical chart bounds without a marketdata test import cycle.
+		utc := at.Format("2006-01-02T15:04:05.000000000Z")
 		m["asOf"] = utc
 		in.IdemKey = "paper:" + in.Instrument + ":" + in.Granularity + ":" + utc
 	}
