@@ -77,7 +77,8 @@ func TestModelSteps(t *testing.T) {
 		if requests == 1 {
 			return map[string]any{"role": "assistant", "content": "working", "tool_calls": []any{
 				toolRequest("a", "fxempire_articles", "{}"), toolRequest("b", "sentinel_news", "{}"),
-				toolRequest("c", "save_memory", `{"content":"avoid chasing"}`), toolRequest("d", "truthsocial_posts", "{}"),
+				toolRequest("c", "save_memory", `{"content":"avoid chasing","weight":5}`),
+				toolRequest("d", "live_rates", `{"market":"indices","slugs":"dax"}`),
 			}}
 		}
 		if len(m) != 7 || m[2]["role"] != "assistant" || len(m[2]["tool_calls"].([]any)) != 4 ||
@@ -123,18 +124,27 @@ func TestModelSteps(t *testing.T) {
 func TestModelStepsRejectBeforeDispatch(t *testing.T) {
 	draft := toolRequest("1", "save_memory", `{"content":"avoid chasing"}`)
 	for name, bad := range map[string]any{
-		"blank ID": toolRequest(" ", "save_memory", "{}"), "duplicate": draft,
+		"blank ID": toolRequest(" ", "sentinel_news", "{}"), "duplicate": draft,
 		"unadvertised": toolRequest("2", "market_prediction", "{}"), "malformed": nil,
 		"array": toolRequest("2", "save_memory", "[]"), "null": toolRequest("2", "save_memory", "null"),
-		"invalid JSON": toolRequest("2", "save_memory", "{"),
+		"invalid JSON":  toolRequest("2", "save_memory", "{"),
+		"missing":       toolRequest("2", "save_memory", "{}"),
+		"optional null": toolRequest("2", "sentinel_news", `{"hours":null}`),
+		"wrong type":    toolRequest("2", "save_memory", `{"content":7}`),
+		"extra":         toolRequest("2", "save_memory", `{"content":"ok","confirmed":true}`),
+		"invalid enum":  toolRequest("2", "live_rates", `{"market":"bad","slugs":"dax"}`),
+		"fraction":      toolRequest("2", "sentinel_news", `{"hours":1.5}`),
+		"below minimum": toolRequest("2", "sentinel_news", `{"hours":0}`),
+		"above maximum": toolRequest("2", "sentinel_news", `{"hours":73}`),
+		"wrong boolean": toolRequest("2", "save_strategy", `{"name":"test","prompt":"avoid chasing headlines","dedicated":"true"}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			checkStopped(t, map[string]any{"role": "assistant", "tool_calls": []any{draft, bad}})
 		})
 	}
 	for name, msg := range map[string]map[string]any{
-		"oversized": {"role": "assistant", "tool_calls": []any{draft, toolRequest("2", "live_rates", "{}"),
-			toolRequest("3", "live_rates", "{}"), toolRequest("4", "live_rates", "{}"), toolRequest("5", "live_rates", "{}")}},
+		"oversized": {"role": "assistant", "tool_calls": []any{draft, toolRequest("2", "sentinel_news", "{}"),
+			toolRequest("3", "sentinel_news", "{}"), toolRequest("4", "sentinel_news", "{}"), toolRequest("5", "sentinel_news", "{}")}},
 		"blank": {"role": "assistant", "content": "  "}, "wrong role": {"role": "system", "content": "bad"},
 		"refusal":     {"role": "assistant", "content": "bad", "refusal": "no"},
 		"bad calls":   {"role": "assistant", "content": "bad", "tool_calls": 1},

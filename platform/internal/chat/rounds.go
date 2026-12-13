@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"iter"
+	"slices"
 	"strings"
 
 	"github.com/mfittko/market-signals/platform/internal/runtime"
@@ -25,11 +26,11 @@ func ModelSteps(model runtime.Chatter, g *ToolGateway, system, user string) iter
 			var calls []toolCall
 			if !yield(chatStep(func(ctx context.Context) (string, error) {
 				req := map[string]any{"messages": messages, "max_tokens": 2048}
-				allowed := make(map[string]bool)
+				allowed := make(map[string]map[string]any)
 				if _, ok := model.(*runtime.Gateway); ok && g != nil {
 					var specs []map[string]any
 					for _, d := range g.Defs() {
-						allowed[d.Name] = true
+						allowed[d.Name] = d.InputSchema
 						specs = append(specs, map[string]any{"type": "function", "function": map[string]any{
 							"name": d.Name, "description": d.Description, "parameters": d.InputSchema,
 						}})
@@ -88,7 +89,7 @@ type toolCall struct {
 }
 
 // Validate the entire batch before the first tool can write a draft.
-func validateReply(msg map[string]any, allowed map[string]bool, round int) ([]toolCall, error) {
+func validateReply(msg map[string]any, allowed map[string]map[string]any, round int) ([]toolCall, error) {
 	content, text := msg["content"].(string)
 	raw, array := msg["tool_calls"].([]any)
 	if msg["role"] != "assistant" || msg["function_call"] != nil || (msg["refusal"] != nil && msg["refusal"] != "") ||
@@ -109,13 +110,50 @@ func validateReply(msg map[string]any, allowed map[string]bool, round int) ([]to
 		fn, _ := call["function"].(map[string]any)
 		name, _ := fn["name"].(string)
 		args, _ := fn["arguments"].(string)
-		var object map[string]any
-		if strings.TrimSpace(id) == "" || seen[id] || call["type"] != "function" || !allowed[name] ||
-			json.Unmarshal([]byte(args), &object) != nil || object == nil {
+		if strings.TrimSpace(id) == "" || seen[id] || call["type"] != "function" || !validToolArgs(allowed[name], args) {
 			return nil, errors.New("invalid chat tool call")
 		}
 		seen[id] = true
 		calls = append(calls, toolCall{id, name, json.RawMessage(args)})
 	}
 	return calls, nil
+}
+
+// Defs advertises closed objects with primitive fields. Reject unknown shapes.
+func validToolArgs(schema map[string]any, args string) bool {
+	var object map[string]any
+	if schema == nil || json.Unmarshal([]byte(args), &object) != nil || object == nil {
+		return false
+	}
+	required, _ := schema["required"].([]string)
+	for _, key := range required {
+		if object[key] == nil {
+			return false
+		}
+	}
+	props, _ := schema["properties"].(map[string]any)
+	for key, value := range object {
+		simple, _ := props[key].(map[string]string)
+		rule, _ := props[key].(map[string]any)
+		switch v := value.(type) {
+		case string:
+			choices, _ := rule["enum"].([]string)
+			if simple["type"] != "string" && !(rule["type"] == "string" && slices.Contains(choices, v)) {
+				return false
+			}
+		case bool:
+			if simple["type"] != "boolean" {
+				return false
+			}
+		case float64:
+			minimum, minOK := rule["minimum"].(int)
+			maximum, maxOK := rule["maximum"].(int)
+			if rule["type"] != "integer" || !minOK || !maxOK || v < float64(minimum) || v > float64(maximum) || v != float64(int(v)) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
