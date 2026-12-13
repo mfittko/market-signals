@@ -33,7 +33,7 @@ HTTP engine events use the producer’s `idempotencyKey` to link a later legacy 
 
 A payload that is not a JSON object, or is `null`, is stored as received, without an envelope. If a number in an engine object exceeds the receiver’s floating-point range, ingest returns HTTP 400 without storing a snapshot or queuing runs. When the receiver cannot encode an enriched engine event or monitor wake (a NaN or an infinity in a store summary), it drops the indicators and their time and stores `indicatorsSource: missing` with `contextStatus: missing`.
 
-The receiver takes an engine event's digest before adding receipt labels, indicators and envelope fields. A matching retry keeps the original payload, lag and runs. A conflicting digest returns 409. Later research must link to the original snapshot and record its own observation time.
+The receiver takes an engine event's digest before adding receipt labels, indicators and envelope fields. A matching retry keeps the original payload, lag and runs even if the new enrichment would exceed the snapshot size limit. A conflicting digest returns 409. A new oversized snapshot returns 413. Later research must link to the original snapshot and record its own observation time.
 
 ## Go paper decision capture
 
