@@ -33,6 +33,10 @@ The receiver takes an engine event's digest before it adds the `late` label, the
 
 On a new bar, the offline paper hook reads the Go ledger at capture time, even during catch-up. The balance and marks can be newer than `asOf`. The prompt uses this frozen view. A ledger read error stops capture before any model call or decision write. Restore ledger access and retry the bar. Once a decision or safe hold commits, the hook reuses the stored bytes for that combo and bar without reading the account or positions again.
 
+Standing rules and cached news also reflect capture time. Both can postdate the event bar. The prompt treats them as untrusted instrument context. Each block is omitted independently when empty. Neither changes the indicator cutoff or status.
+
+If a rules, news or required settings read fails, or the snapshot exceeds `queue.MaxSnapshotBytes`, the hook stops before inference or decision writes. Restore access or reduce the input and retry. A rollback before commit allows fresh capture. Replaying a committed decision or safe hold skips all advisory reads, even after restart or a later bar.
+
 | Field | Value |
 |---|---|
 | `instrument`, `granularity` | Candle store key supplied by the caller |
@@ -42,6 +46,8 @@ On a new bar, the offline paper hook reads the Go ledger at capture time, even d
 | `asOf`, `close`, `candles` | Event bar open time in UTC with nine fractional digits, its closing price and up to 30 completed bars ending there |
 | `availableAt` | Caller’s observation of when the completed event bar became available, in UTC RFC3339 |
 | `capturedAt` | Time Go assembled the snapshot, in UTC RFC3339 |
+| `traderMemories` | Active rules formatted by `memory.Context` within 1,200 UTF-16 units. |
+| `sentinel` | Up to five instrument headlines published in the 24 hours through `capturedAt` and fetched by then, inclusive. Newest first, ties by ascending URL. `asOf` is the newest publication time and `escalation` covers only those headlines. Each carries title, source, UTC time and a web URL if available. A nonempty provider appears only when `sentinelSourceFootnotes` is absent, `true` or `"1"`. Summaries stay out. |
 | `indicators` | Summary of up to 300 completed bars through `asOf`, with `indicatorsSource: store`, `indicatorsAsOf` equal to `asOf` and `contextStatus: complete`. With fewer than 15 bars, both labels (`indicatorsSource` and `contextStatus`) are `missing` and the summary and its time are absent. |
 | `engineStrategy` | Reference below, from the strategy and resolution time supplied for this decision. The queue reserves `strategy` for the claimed run. |
 
