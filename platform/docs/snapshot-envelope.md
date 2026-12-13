@@ -90,8 +90,12 @@ An absent event bar, failed capture, cancellation before commit or rollback
 leaves the key missing. Restore the input or storage and retry the original
 cycle. A crash before commit can cost another model call (`TestPaperHookFailures`).
 After commit, a matching retry reuses the decision or fallback hold even
-after restart or a later bar. On a digest conflict, restore the original
-feed, event and strategy (`TestPaperHookReplay`).
+after restart or a later bar (`TestPaperHookReplay`).
+
+On a digest conflict, check the feed, event and strategy against the original
+inputs. Restore any changed inputs. If the stored digest, snapshot payload
+or journal link is damaged, repair the records before retrying. Never
+overwrite the committed decision with a new one (`TestPaperHookFailures`).
 
 ## Operator and producer strategy reference
 
