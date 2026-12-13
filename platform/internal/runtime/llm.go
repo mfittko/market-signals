@@ -140,19 +140,25 @@ func (l *LLM) Run(ctx context.Context, in Input) (*Output, error) {
 			out.Proposal, out.StopReason = &h, "missing decision"
 			return out, nil
 		}
+		content, ok := msg["content"].(string)
+		if in.Tools == nil && !ok && msg["content"] != nil {
+			h := domain.Hold("fail-safe hold: malformed decision")
+			out.Proposal, out.StopReason = &h, "malformed decision"
+			return out, nil
+		}
 		calls := toolCalls(rawCalls)
 		names := []string{}
 		for _, c := range calls {
 			names = append(names, c.name)
 		}
-		in.Emit("llm_reply", map[string]any{"round": round, "text": clip(contentOf(msg), 600), "toolCalls": names, "promptTokens": usage.PromptTokens, "completionTokens": usage.CompletionTokens})
+		in.Emit("llm_reply", map[string]any{"round": round, "text": clip(content, 600), "toolCalls": names, "promptTokens": usage.PromptTokens, "completionTokens": usage.CompletionTokens})
 		if len(calls) == 0 {
-			if strings.TrimSpace(contentOf(msg)) == "" {
+			if strings.TrimSpace(content) == "" {
 				h := domain.Hold("fail-safe hold: model returned no content; a reasoning model may have exhausted MS_LLM_MAX_TOKENS")
 				out.Proposal, out.StopReason = &h, "empty model reply"
 				return out, nil
 			}
-			d, err := domain.ParseDecision(contentOf(msg))
+			d, err := domain.ParseDecision(content)
 			if err != nil {
 				h := domain.Hold("fail-safe hold: malformed decision: " + err.Error())
 				out.Proposal, out.StopReason = &h, "malformed decision"
