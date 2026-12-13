@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 )
 
@@ -108,6 +109,7 @@ func (l *LLM) RunDecision(ctx context.Context, store *queue.Store, snapshot json
 
 	// Never journal provider diagnostics or parse errors containing model text.
 	d := domain.Hold("missing decision")
+	outcome := ledger.DecisionFailed
 	switch {
 	case timedOut || hasReason(err, ReasonTimeout) || errors.Is(err, context.DeadlineExceeded):
 		d = domain.Hold("model timeout")
@@ -117,11 +119,12 @@ func (l *LLM) RunDecision(ctx context.Context, store *queue.Store, snapshot json
 		switch out.Proposal.Action {
 		case "open", "close", "hold":
 			d = *out.Proposal
+			outcome = ledger.DecisionSuccessful
 		default:
 			d = domain.Hold("malformed decision") // wake actions are not paper decisions
 		}
 	case out.StopReason == "model refusal", out.StopReason == "malformed decision", out.StopReason == "empty model reply":
 		d = domain.Hold(out.StopReason)
 	}
-	return store.RecordDecision(ctx, in.IdemKey, in.Payload, d)
+	return store.RecordDecisionOutcome(ctx, in.IdemKey, in.Payload, d, outcome)
 }

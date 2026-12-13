@@ -123,9 +123,14 @@ func (s *Store) LookupDecision(ctx context.Context, in IngestInput) (IngestResul
 	return res, err
 }
 
-// RecordDecision freezes a prepared engine snapshot and journals the paper
-// proposal with its runs. A replay must match both parts of the decision.
+// RecordDecision records a valid paper proposal supplied directly by the caller.
 func (s *Store) RecordDecision(ctx context.Context, key string, snapshot json.RawMessage, proposal domain.Decision) (IngestResult, error) {
+	return s.RecordDecisionOutcome(ctx, key, snapshot, proposal, ledger.DecisionSuccessful)
+}
+
+// RecordDecisionOutcome freezes the engine snapshot and journals the proposal
+// and its runtime outcome with the runs. Replays must match the original.
+func (s *Store) RecordDecisionOutcome(ctx context.Context, key string, snapshot json.RawMessage, proposal domain.Decision, outcome ledger.DecisionOutcome) (IngestResult, error) {
 	if key == "" {
 		return IngestResult{}, errors.New("decision key is required")
 	}
@@ -149,7 +154,7 @@ func (s *Store) RecordDecision(ctx context.Context, key string, snapshot json.Ra
 		if len(res.Runs) == 0 {
 			return IngestResult{}, errors.New("decision requires a matching run")
 		}
-		if err := ledger.JournalDecision(ctx, tx, key, res.SnapshotID, proposal, res.NewSnap); err != nil {
+		if err := ledger.JournalDecision(ctx, tx, key, res.SnapshotID, proposal, outcome, res.NewSnap); err != nil {
 			return IngestResult{}, err
 		}
 		return res, nil

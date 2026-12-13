@@ -37,7 +37,7 @@ func TestRunDecision(t *testing.T) {
 		{"non-array tool calls", map[string]any{"content": open, "tool_calls": map[string]any{}}, domain.Hold("missing decision")},
 		{"named tool", map[string]any{"content": open, "tool_calls": toolReply("get_snapshot")["tool_calls"]}, domain.Hold("missing decision")},
 		{"close", map[string]any{"refusal": nil, "content": `{"action":"close","positionId":42,"reasoning":"exit"}`}, domain.Decision{Action: "close", PositionID: 42, Reasoning: "exit"}},
-		{"hold", text(`{"action":"hold","reasoning":"wait"}`), domain.Hold("wait")},
+		{"hold", text(`{"action":"hold","reasoning":"provider error"}`), domain.Hold("provider error")},
 		{"refusal", map[string]any{"refusal": "private text", "content": open}, domain.Hold("model refusal")},
 		{"malformed refusal", map[string]any{"refusal": true, "content": open}, domain.Hold("malformed decision")},
 		{"malformed", text(`{"action":"private text"}`), domain.Hold("malformed decision")},
@@ -99,15 +99,23 @@ func TestRunDecision(t *testing.T) {
 			}
 			var raw []byte
 			var trades int
-			err = e.st.DB.QueryRowContext(e.ctx, `SELECT j.context->'proposal', (SELECT count(*) FROM ledger_trades)
+			var outcome string
+			err = e.st.DB.QueryRowContext(e.ctx, `SELECT j.context->'proposal', (SELECT count(*) FROM ledger_trades), j.context->>'outcome'
 				FROM ledger_journal j JOIN snapshots s ON s.id=j.context->>'snapshotId'
 				JOIN runs r ON r.snapshot_id=s.id JOIN run_events e ON e.run_id=r.id
 				WHERE j.action='decision' AND j.idempotency_key=s.idem_key AND j.reason=$1
 				AND s.id=$2 AND s.source='engine' AND s.payload->>'event'='flip'
 				AND r.id=$3 AND r.status='queued' AND e.kind='queued' AND e.payload->>'snapshotId'=s.id`,
-				c.want.Reasoning, res.SnapshotID, res.Runs[0].RunID).Scan(&raw, &trades)
+				c.want.Reasoning, res.SnapshotID, res.Runs[0].RunID).Scan(&raw, &trades, &outcome)
 			if err != nil {
 				t.Fatal(err)
+			}
+			wantOutcome := "failed"
+			if c.want.Action != "hold" || c.name == "hold" {
+				wantOutcome = "successful"
+			}
+			if outcome != wantOutcome {
+				t.Fatalf("outcome %q, want %q", outcome, wantOutcome)
 			}
 			var got domain.Decision
 			if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, c.want) || trades != 0 {
@@ -191,6 +199,11 @@ func TestRunDecisionPropagatesFailures(t *testing.T) {
 		t.Fatalf("storage failure: %v", err)
 	}
 	assertDecisionCounts(t, e, 0)
+	at := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	bars := []queue.ExpectedPaperBar{{Instrument: "WTICO/USD", Granularity: "M5", AsOf: at, Deadline: at.Add(time.Hour)}}
+	if got, err := e.st.DecisionBacklog(e.ctx, bars); err != nil || got.Missing != 1 {
+		t.Fatalf("after rollback: %+v, %v", got, err)
+	}
 	if _, err := e.st.DB.Exec("DROP TRIGGER block"); err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +265,12 @@ func TestRunDecisionIdentity(t *testing.T) {
 		t.Fatalf("first: %+v, %v", first, err)
 	}
 	first.NewSnap, first.Runs[0].Created = false, false
+	at := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	bars := []queue.ExpectedPaperBar{{Instrument: "WTICO/USD", Granularity: "M5", AsOf: at, Deadline: at.Add(time.Hour)}}
+	before, err := e.st.DecisionBacklog(e.ctx, bars)
+	if err != nil || before.Failed != 1 || before.Rows[0].SnapshotID != first.SnapshotID {
+		t.Fatalf("first backlog: %+v, %v", before, err)
+	}
 	replay := func(snap string, n int) {
 		t.Helper()
 		if got, err := run(snap); err != nil || !reflect.DeepEqual(got, first) || len(*calls) != n {
@@ -284,6 +303,22 @@ func TestRunDecisionIdentity(t *testing.T) {
 		}
 	}
 	replay(paperSnapshot, 4)
+	if got, err := e.st.DecisionBacklog(e.ctx, bars); err != nil || !reflect.DeepEqual(got, before) {
+		t.Fatalf("later backlog: %+v, %v", got, err)
+	}
+	bars = append(bars, queue.ExpectedPaperBar{Instrument: "WTICO/USD", Granularity: "M5", AsOf: at.Add(time.Hour), Deadline: at.Add(2 * time.Hour)})
+	both, err := e.st.DecisionBacklog(e.ctx, bars)
+	if err != nil || both.Successful != 1 || both.Failed != 1 {
+		t.Fatalf("both: %+v, %v", both, err)
+	}
+	reopenDecisionDB(t, e)
+	if got, err := run(change("03:", "04:")); err != nil || got.NewSnap || got.SnapshotID != both.Rows[1].SnapshotID {
+		t.Fatalf("success replay: %+v, %v", got, err)
+	}
+	replay(paperSnapshot, 4)
+	if got, err := e.st.DecisionBacklog(e.ctx, bars); err != nil || !reflect.DeepEqual(got, both) {
+		t.Fatalf("reopened backlog: %+v, %v", got, err)
+	}
 	assertDecisionCounts(t, e, 4)
 	var reason string
 	if err := e.st.DB.QueryRow("SELECT reason FROM ledger_journal WHERE context->>'snapshotId'=$1", first.SnapshotID).Scan(&reason); err != nil || reason != "malformed decision" {
