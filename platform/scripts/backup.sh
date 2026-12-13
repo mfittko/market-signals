@@ -17,7 +17,8 @@
 #                                     in data/.pre-restore-<timestamp>/
 #   scripts/backup.sh prune <dest-dir> apply the retention rule below without taking a backup
 #
-# Backups keep only the newest 14 folders this script wrote. SQLite copies use the online backup API, so they are
+# Each destination keeps verified backups up to seven days old (604800 seconds inclusive, by local folder time)
+# and always keeps its newest verified nonfuture copy. SQLite copies use the online backup API, so they are
 # consistent while the engine runs. Files are mode 600 because settings.json holds API keys.
 set -euo pipefail
 
@@ -25,7 +26,6 @@ WT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$(dirname "${BASH_SOURCE[0]}")/main-root.sh"
 MAIN="$(main_root "$WT")"
 PG="${MS_PG_CONTAINER:-platform-postgres-1}"
-KEEP=14
 BUSY_TIMEOUT_MS=60000 # how long the copy of one database waits for locks, in total
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -43,10 +43,40 @@ restore() {
 # A destination that also holds the user's own folders (2023-03-taxes, 20240101-000000 copies) keeps them.
 STAMP='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
 MARKER=.ms-backup
+verified_folder() {
+  [[ ! -L $1 && -d $1 && ! -L $1/$MARKER && -f $1/$MARKER ]]
+}
+
 prune() {
   local root="${1:-}"; [ -d "$root" ] || die "usage: $0 prune <dest-dir>"
-  for d in "$root"/$STAMP; do if [ -f "$d/$MARKER" ]; then echo "$d"; fi; done | sort -r | tail -n +"$((KEEP + 1))" |
-    while read -r old; do rm -rf -- "$old"; done
+  local now d stamp parsed epoch newest='' newest_epoch old old_epoch
+  now=$(date +%s) || return 0
+  [[ $now =~ ^(0|[1-9][0-9]{0,11})$ ]] || return 0
+  for d in "$root"/$STAMP; do
+    verified_folder "$d" || continue
+    stamp=${d##*/}
+    # Round-trip local time so normalized dates and missing hours during spring forward are skipped.
+    if [[ $OSTYPE == darwin* ]]; then
+      parsed=$(date -j -f '%Y%m%d-%H%M%S' "$stamp" '+%s %Y%m%d-%H%M%S' 2>/dev/null) || continue
+    else
+      parsed=$(date -d "${stamp:0:8} ${stamp:9:2}:${stamp:11:2}:${stamp:13:2}" '+%s %Y%m%d-%H%M%S' 2>/dev/null) || continue
+    fi
+    epoch=${parsed%% *}
+    [[ $epoch =~ ^-?[0-9]+$ && $parsed == "$epoch $stamp" && $epoch -le $now ]] || continue
+
+    # Only the older of two eligible copies can be removed, regardless of scan order.
+    if [[ -z $newest || $epoch -gt $newest_epoch ]]; then
+      old=$newest old_epoch=${newest_epoch:-0}
+      newest=$d newest_epoch=$epoch
+    else
+      old=$d old_epoch=$epoch
+    fi
+    if [[ -n $old && $old_epoch -lt $((now - 604800)) ]]; then
+      # A sync client may have moved or replaced either folder during the scan.
+      verified_folder "$newest" && verified_folder "$old" || return 0
+      rm -rf -- "$old"
+    fi
+  done
 }
 
 backup() {
