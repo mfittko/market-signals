@@ -12,6 +12,40 @@ import (
 
 const decisionSnapshot = `{"instrument":"WTICO/USD","granularity":"M5","event":"flip","envelopeVersion":1,"contextStatus":"missing"}`
 
+func TestLookupDecisionOriginalTargets(t *testing.T) {
+	s, ctx := lite(t)
+	for _, id := range []string{"a", "b"} {
+		must(t, s.UpsertAgent(ctx, agent(id)))
+	}
+	in, err := PreparePaperDecision(json.RawMessage(strings.Replace(decisionSnapshot, "{", `{"asOf":"2026-01-02T03:00:00.123000Z",`, 1)))
+	must(t, err)
+	if !strings.Contains(string(in.Payload), `"asOf":"2026-01-02T03:00:00.123000000Z"`) {
+		t.Fatalf("expected fixed-width engine time in %s", in.Payload)
+	}
+	want, err := s.RecordDecision(ctx, in.IdemKey, in.Payload, domain.Hold("wait"))
+	must(t, err)
+	exec(t, s, "UPDATE agents SET enabled=false")
+	must(t, s.UpsertAgent(ctx, agent("c")))
+	want.NewSnap = false
+	for i := range want.Runs {
+		want.Runs[i].Created = false
+	}
+	got, err := s.LookupDecision(ctx, in)
+	must(t, err)
+	if len(got.Runs) != 2 || !reflect.DeepEqual(got, want) || count(t, s, "SELECT count(*) FROM run_events") != 2 {
+		t.Fatalf("replay %+v, want %+v", got, want)
+	}
+	exec(t, s, "DELETE FROM run_events")
+	exec(t, s, "DELETE FROM runs")
+	if _, err := s.LookupDecision(ctx, in); !errors.Is(err, ErrDigestConflict) {
+		t.Fatalf("missing runs: %v", err)
+	}
+	must(t, s.DB.Close())
+	if _, err := s.LookupDecision(ctx, in); err == nil {
+		t.Fatal("lookup failure treated as a miss")
+	}
+}
+
 func TestRecordDecision(t *testing.T) {
 	s, ctx := lite(t)
 	exec(t, s, `INSERT INTO ledger_account(id,starting_balance,cash) VALUES(1,1000,900)`)
