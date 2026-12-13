@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"slices"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
@@ -46,10 +47,16 @@ func AppendMessage(ctx context.Context, d *sql.DB, thread, role, content string,
 }
 
 func Messages(ctx context.Context, d *sql.DB, thread string) ([]Message, error) {
+	return RecentMessages(ctx, d, thread, -1)
+}
+
+// RecentMessages returns the last limit messages in conversation order.
+// SQLite treats a negative limit as unbounded.
+func RecentMessages(ctx context.Context, d *sql.DB, thread string, limit int) ([]Message, error) {
 	// Match Node's numeric ID order for imported history, then native append order.
 	rows, err := d.QueryContext(ctx, `SELECT source_key,role,content,context,created_at FROM chat_messages
 		WHERE thread_key=? ORDER BY CASE WHEN source_key LIKE 'message:%'
-			THEN CAST(substr(source_key,9) AS INTEGER) END NULLS LAST, rowid`, thread)
+			THEN CAST(substr(source_key,9) AS INTEGER) END DESC NULLS FIRST, rowid DESC LIMIT ?`, thread, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -62,5 +69,6 @@ func Messages(ctx context.Context, d *sql.DB, thread string) ([]Message, error) 
 		}
 		messages = append(messages, m)
 	}
+	slices.Reverse(messages)
 	return messages, rows.Err()
 }

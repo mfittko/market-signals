@@ -1,0 +1,319 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/chat"
+	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/runtime"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
+)
+
+const chatBody = `{"message":" x ","instrument":"EUR/USD","granularity":"M5","tz":"Europe/Berlin"}`
+const chatAnswer = `{"role":"assistant","content":"ok"}`
+const chatTool = `{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"fxempire_articles","arguments":"{}"}}]}`
+
+func chatServer(t *testing.T, reply func(*http.Request) string) *Server {
+	model := runtime.NewGateway(func(context.Context) (runtime.ProviderConfig, error) {
+		return runtime.ProviderConfig{Configured: true, BaseURL: "https://model.invalid", Model: "test"}, nil
+	}, nil)
+	model.Record = func(context.Context, runtime.SpendCall) error { return nil }
+	model.HTTP.Transport = speechStub(func(r *http.Request) *http.Response {
+		body := `{"choices":[{"message":` + reply(r) + `}]}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}
+	})
+	return New(Config{ChatModel: model, ChatTools: &chat.ToolGateway{}}, queue.NewDB(testutil.DB(t)), slog.Default())
+}
+
+func chatPost(s *Server, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(body)))
+	return w
+}
+
+func TestChatGuards(t *testing.T) {
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, r.Method, " ", r.URL.Path)
+	}))
+	defer engine.Close()
+	off := New(Config{EngineURL: engine.URL}, nil, slog.Default())
+	if w := chatPost(off, chatBody); w.Code != 404 {
+		t.Fatal(w.Code)
+	}
+	w := httptest.NewRecorder()
+	off.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/engine/chat", strings.NewReader(chatBody)))
+	if w.Body.String() != "POST /api/chat" {
+		t.Fatal(w.Body)
+	}
+
+	s := chatServer(t, func(*http.Request) string { t.Fatal("unexpected model call"); return "" })
+	r := httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(chatBody))
+	r.Header.Set("Origin", "https://other.invalid")
+	w = httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	d := s.st.DB
+	id, err := chat.CreateThread(t.Context(), d, "existing", "EUR/USD", "M5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume := chatBody[:len(chatBody)-1] + `,"threadId":"` + id + `"}`
+	for body, code := range map[string]int{
+		"{": 400, chatBody + "{}": 400, chatBody + strings.Repeat(" ", 65536): 400,
+		`{"history":[],` + chatBody[1:]: 400, `{"system":"evil",` + chatBody[1:]: 400,
+		`{"threadId":42,` + chatBody[1:]: 400, `{"threadId":"unknown",` + chatBody[1:]: 404,
+		strings.Replace(chatBody, " x ", "  ", 1):                          400,
+		strings.Replace(chatBody, " x ", strings.Repeat("😀", 2000)+"x", 1): 400,
+		strings.Replace(chatBody, "EUR/USD", "!", 1):                       400,
+		strings.Replace(chatBody, "M5", "bad", 1):                          400,
+		strings.Replace(chatBody, "Europe/Berlin", "bad zone", 1):          400,
+		strings.Replace(resume, "EUR/USD", "GBP/USD", 1):                   409,
+		strings.Replace(resume, "M5", "H1", 1):                             409,
+	} {
+		w := chatPost(s, body)
+		var out map[string]string
+		if w.Code != code || json.Unmarshal(w.Body.Bytes(), &out) != nil || out["error"] == "" {
+			t.Fatalf("want %d got %d %s", code, w.Code, w.Body)
+		}
+	}
+	var threads, messages int
+	if err := d.QueryRow("SELECT (SELECT count(*) FROM chat_threads), count(*) FROM chat_messages").Scan(&threads, &messages); err != nil || threads != 1 || messages != 0 {
+		t.Fatal(threads, messages, err)
+	}
+	// Fail the history read and user insert, then thread lookup and creation.
+	for _, stmt := range []string{"DROP TABLE chat_messages", "DROP TABLE chat_threads"} {
+		if _, err := d.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{resume, chatBody} {
+			if w := chatPost(s, body); w.Code != 500 || w.Body.String() != "{\"error\":\"internal error\"}\n" {
+				t.Fatal(w.Code, w.Body)
+			}
+		}
+	}
+}
+
+func chatFrames(t *testing.T, w *httptest.ResponseRecorder) []map[string]string {
+	t.Helper()
+	if w.Header().Get("Content-Type") != "text/event-stream" || !w.Flushed || !strings.HasSuffix(w.Body.String(), "\n\n") {
+		t.Fatal(w.Header(), w.Body)
+	}
+	var frames []map[string]string
+	for _, line := range strings.Split(strings.TrimSuffix(w.Body.String(), "\n\n"), "\n\n") {
+		var event map[string]string
+		if !strings.HasPrefix(line, "data: ") || json.Unmarshal([]byte(line[6:]), &event) != nil {
+			t.Fatal(line)
+		}
+		frames = append(frames, event)
+	}
+	return frames
+}
+
+func TestChatTurn(t *testing.T) {
+	var calls [][]chatMsg
+	s := chatServer(t, func(r *http.Request) string {
+		var req struct{ Messages []chatMsg }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, req.Messages)
+		if len(calls) == 1 {
+			return chatTool
+		}
+		return chatAnswer
+	})
+	s.cfg.ChatTools.Articles = func(context.Context, int, int) (string, error) { return "fixture", nil }
+	ctx, d := t.Context(), s.st.DB
+	frames := chatFrames(t, chatPost(s, `{"threadId":null,`+chatBody[1:]))
+	id := frames[0]["id"]
+	thread, err := chat.GetThread(ctx, d, id)
+	if err != nil || *thread.Instrument != "EUR/USD" || *thread.Granularity != "M5" || thread.Title == "" ||
+		!reflect.DeepEqual(frames[0], map[string]string{"type": "thread", "id": id, "title": thread.Title}) {
+		t.Fatal(thread, frames, err)
+	}
+	check := func(events []map[string]string, question string, n int) {
+		t.Helper()
+		rows, err := chat.Messages(ctx, d, id)
+		if err != nil || len(rows) != n || rows[n-2].Content != question || rows[n-2].Role != "user" ||
+			rows[n-1].Role != "assistant" || rows[n-1].Content != "ok" || !reflect.DeepEqual(events, []map[string]string{
+			{"type": "turn", "id": rows[n-2].Key}, {"type": "delta", "text": "ok"}, {"type": "done", "reply": "ok"},
+		}) {
+			t.Fatal(rows, events, err)
+		}
+	}
+	check(frames[1:], "x", 2)
+	if len(calls) != 2 || calls[1][3].Role != "tool" || !strings.Contains(calls[1][3].Content, "fixture") {
+		t.Fatal(calls)
+	}
+	check(chatFrames(t, chatPost(s, `{"threadId":"`+id+`",`+chatBody[1:])), "x", 4)
+	if _, err := d.Exec("INSERT INTO chat_threads (source_key,title,created_at) VALUES ('thread:1','old','2026-01-01T00:00:00.000000Z')"); err != nil {
+		t.Fatal(err)
+	}
+	id = "thread:1"
+	var history []chatMsg
+	for i := range 14 {
+		msg := chatMsg{[]string{"user", "assistant"}[i%2], fmt.Sprintf("prior %d", i)}
+		history = append(history, msg)
+		if _, err := chat.AppendMessage(ctx, d, id, msg.Role, msg.Content, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	question := strings.Repeat("😀", 2000)
+	check(chatFrames(t, chatPost(s, `{"threadId":"thread:1",`+strings.Replace(chatBody[1:], " x ", question, 1))), question, 16)
+	m := calls[3]
+	var input struct {
+		View     struct{ Instrument, Granularity, TraderTimezone string }
+		History  []chatMsg
+		Question string
+	}
+	if m[0].Role != "system" || m[0].Content != calls[0][0].Content || m[1].Role != "user" ||
+		json.Unmarshal([]byte(m[1].Content), &input) != nil || input.View.Instrument != "EUR/USD" ||
+		input.View.Granularity != "M5" || input.View.TraderTimezone != "Europe/Berlin" ||
+		!reflect.DeepEqual(input.History, history[2:]) || input.Question != question {
+		t.Fatal(m)
+	}
+}
+
+type chatWriter struct {
+	*httptest.ResponseRecorder
+	failAt, flushes int
+	failWrite       bool
+	writes          int
+}
+
+func (w *chatWriter) Write(data []byte) (int, error) {
+	w.writes++
+	if w.failWrite && w.writes == w.failAt {
+		return 0, errors.New("broken write")
+	}
+	return w.ResponseRecorder.Write(data)
+}
+
+func (w *chatWriter) FlushError() error {
+	w.flushes++
+	if w.flushes == w.failAt {
+		return errors.New("broken stream")
+	}
+	w.Flush()
+	return nil
+}
+
+func TestChatFailures(t *testing.T) {
+	for _, failure := range []string{"thread", "turn", "delta", "done", "flush", "provider", "superseded"} {
+		t.Run(failure, func(t *testing.T) {
+			calls := 0
+			var s *Server
+			s = chatServer(t, func(*http.Request) string {
+				calls++
+				switch failure {
+				case "provider":
+					return `{"role":"assistant","refusal":"private provider message"}`
+				case "superseded":
+					if _, err := s.st.DB.Exec("DELETE FROM chat_messages"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return chatAnswer
+			})
+			at := map[string]int{"thread": 1, "turn": 2, "delta": 3, "done": 4, "flush": 3}[failure]
+			w := &chatWriter{ResponseRecorder: httptest.NewRecorder(), failAt: at, failWrite: failure != "flush"}
+			s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(chatBody)))
+			wantCalls, wantReplies := 1, 0
+			if at == 1 || at == 2 {
+				wantCalls = 0
+			}
+			if at == 4 {
+				wantReplies = 1
+			}
+			var n int
+			if err := s.st.DB.QueryRow("SELECT count(*) FROM chat_messages WHERE role='assistant'").Scan(&n); err != nil ||
+				n != wantReplies || calls != wantCalls || at != 0 && w.writes != at {
+				t.Fatal(n, calls, w.flushes, err)
+			}
+			if at == 0 {
+				events := chatFrames(t, w.ResponseRecorder)
+				if len(events) != w.flushes || !reflect.DeepEqual(events[len(events)-1], map[string]string{"type": "error", "error": "chat failed"}) || strings.Contains(w.Body.String(), "done") {
+					t.Fatal(events)
+				}
+			}
+		})
+	}
+}
+
+func TestChatDisconnect(t *testing.T) {
+	for _, stage := range []string{"model", "tool"} {
+		t.Run(stage, func(t *testing.T) {
+			started, finished := make(chan struct{}), make(chan struct{})
+			block := func(ctx context.Context) {
+				close(started)
+				select {
+				case <-ctx.Done():
+				case <-time.After(4 * time.Second):
+					t.Error("not canceled")
+				}
+			}
+			models, tools := 0, 0
+			s := chatServer(t, func(r *http.Request) string {
+				models++
+				if stage == "model" {
+					block(r.Context())
+				}
+				return chatTool
+			})
+			s.cfg.ChatTools.Articles = func(ctx context.Context, _, _ int) (string, error) {
+				tools++
+				block(ctx)
+				return "late", nil
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(finished)
+				s.Handler().ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			client := server.Client()
+			client.Timeout = 5 * time.Second
+			res, err := client.Post(server.URL+"/api/v1/chat", "application/json", strings.NewReader(chatBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(res.Body)
+			for _, typ := range []string{"thread", "turn"} {
+				line, _ := reader.ReadString('\n')
+				blank, _ := reader.ReadString('\n')
+				if !strings.Contains(line, `"type":"`+typ+`"`) || blank != "\n" {
+					t.Fatal(line)
+				}
+			}
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("work did not start")
+			}
+			res.Body.Close()
+			select {
+			case <-finished:
+			case <-time.After(2 * time.Second):
+				t.Fatal("handler did not stop")
+			}
+			var n int
+			if err := s.st.DB.QueryRow("SELECT count(*) FROM chat_messages WHERE role='assistant'").Scan(&n); err != nil ||
+				n != 0 || models != 1 || tools != map[string]int{"model": 0, "tool": 1}[stage] {
+				t.Fatal(n, models, tools, err)
+			}
+		})
+	}
+}
