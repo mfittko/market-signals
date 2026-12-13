@@ -209,8 +209,38 @@ func TestStreamReplySuperseded(t *testing.T) {
 	if !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("superseded reply: %v", err)
 	}
-	if history, err := Messages(ctx, d, thread); err != nil || len(history) != 2 || history[0].Content != "replacement" || history[1].Content != "current" {
+	history, err := Messages(ctx, d, thread)
+	if err != nil || len(history) != 2 || history[0].Content != "replacement" || history[1].Content != "current" {
 		t.Fatalf("history: %+v %v", history, err)
+	}
+
+	other, err := CreateThread(ctx, d, "Other", "WTICO/USD", "M5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherUser, err := AppendMessage(ctx, d, other, "user", "another question", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherHistory, err := Messages(ctx, d, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{otherUser, history[1].Key} {
+		err := reply(key, "misdirected", func(e Event) error {
+			if e.Type == "done" {
+				t.Errorf("sent completion for invalid user key %q", key)
+			}
+			return nil
+		})
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("reply to invalid user key %q: %v", key, err)
+		}
+		for id, want := range map[string][]Message{thread: history, other: otherHistory} {
+			if got, err := Messages(ctx, d, id); err != nil || !slices.Equal(got, want) {
+				t.Fatalf("history for %q after reply to %q: %+v %v", id, key, got, err)
+			}
+		}
 	}
 }
 
