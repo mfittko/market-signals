@@ -75,6 +75,9 @@ func TestDecisionCoverage(t *testing.T) {
 		get(strings.Join(parts, "&"), 400)
 	}
 	get(query+"&cadence=300", 400)
+	for _, instant := range []string{"0001-01-01T00:01:00Z", "0001-01-01T00:05:00Z"} {
+		get("instrument=WTICO%2FUSD&granularity=M5&first="+instant+"&through="+instant+"&cadence=60&afterClose=0", 400)
+	}
 	if empty := get(strings.ReplaceAll(query, "2026-", "9999-"), 200); empty["expected"] != 0.0 || mustJSON(t, empty["rows"]) != "[]" {
 		t.Fatal(empty)
 	}

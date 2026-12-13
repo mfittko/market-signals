@@ -44,6 +44,11 @@ func coverageBars(raw string, now time.Time) ([]queue.ExpectedPaperBar, bool) {
 		schedule = append(schedule, scheduler.Cycle{Granularity: granularity, Start: at})
 	}
 	bars, err := ExpectedPaperBars(instrument, granularity, schedule, through, time.Duration(delay)*time.Second)
+	for _, bar := range bars {
+		if bar.AsOf.IsZero() || bar.Deadline.IsZero() {
+			return nil, false
+		}
+	}
 	return bars, err == nil
 }
 

@@ -9,6 +9,7 @@ try {
   for (const [name, width] of [['desktop', 1440], ['phone', 390]]) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     await page.goto('http://127.0.0.1:13059/runs/coverage');
+    assert.equal(await page.locator('main .chip').textContent(), 'Read only');
     const fill = (field, value) => page.locator(`input[name="${field}"]`).fill(value);
     const submit = () => page.getByRole('button', { name: 'Show coverage' }).click();
     await fill('instrument', 'WTICO/USD');

@@ -54,7 +54,7 @@ export default function Coverage() {
     <main className="wrap">
       <div className="top"><div className="left">
         <Link href="/runs">← Runs</Link><h1>Decision backlog</h1>
-        <span className="chip mode">Shadow · read only</span>
+        <span className="chip mode">Read only</span>
       </div></div>
       <Card title="Cycle schedule">
         <p className="small muted">Enter one continuous schedule in UTC, up to 31 days and 2,000 cycles. Only cycles that have started count.</p>
