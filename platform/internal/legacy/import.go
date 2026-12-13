@@ -73,9 +73,6 @@ func (r *Report) check(name string, ok bool, format string, a ...any) {
 	r.Invariants = append(r.Invariants, Check{Name: name, OK: ok, Detail: fmt.Sprintf(format, a...)})
 }
 
-// errRollback rolls back a dry run or an import that failed an invariant.
-var errRollback = errors.New("legacy: rolled back")
-
 func Run(ctx context.Context, d *sql.DB, o Options) (*Report, error) {
 	if o.Log == nil {
 		o.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -88,21 +85,39 @@ func Run(ctx context.Context, d *sql.DB, o Options) (*Report, error) {
 
 	rep := &Report{DryRun: o.DryRun, Tables: map[string]TableReport{}}
 	err = db.Write(ctx, d, func(tx *sql.Tx) error {
-		return (&importer{ctx: ctx, tx: tx, src: src, rep: rep, log: o.Log}).run(o)
+		// Hold the write lock from the trigger check through the audit insert.
+		// A savepoint lets a dry run keep only the report.
+		var hasTrigger bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name='import_runs' COLLATE NOCASE
+			UNION ALL SELECT 1 FROM temp.sqlite_schema WHERE type='trigger' AND tbl_name='import_runs' COLLATE NOCASE
+		)`).Scan(&hasTrigger); err != nil {
+			return err
+		}
+		if hasTrigger {
+			return errors.New("refusing import: import_runs has triggers")
+		}
+		if _, err := tx.ExecContext(ctx, "SAVEPOINT staged_import"); err != nil {
+			return err
+		}
+		im := importer{ctx: ctx, tx: tx, src: src, rep: rep, log: o.Log}
+		if err := im.run(o); err != nil {
+			return err
+		}
+		b, err := json.Marshal(rep)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO main.import_runs (source, dry_run, report) VALUES ($1,$2,$3)`, filepath.Base(o.SQLitePath), o.DryRun, string(b))
+		return err
 	})
-	switch {
-	case errors.Is(err, errRollback):
-	case err != nil:
+	if err != nil {
 		return nil, err
-	default:
-		rep.Committed = true
 	}
-	b, _ := json.Marshal(rep)
-	_, _ = d.ExecContext(ctx, `INSERT INTO import_runs (source, dry_run, report) VALUES ($1,$2,$3)`, filepath.Base(o.SQLitePath), o.DryRun, string(b))
 	return rep, nil
 }
 
-// run writes the whole import in tx and returns errRollback when it must not commit.
+// run stages the import and rolls back its rows on a dry run or failed invariant.
 func (im *importer) run(o Options) error {
 	rep := im.rep
 	if o.DryRun {
@@ -179,8 +194,10 @@ func (im *importer) run(o Options) error {
 		if !o.DryRun {
 			rep.Notes = append(rep.Notes, "an invariant failed: nothing was committed")
 		}
-		return errRollback
+		_, err := im.tx.ExecContext(im.ctx, "ROLLBACK TO staged_import")
+		return err
 	}
+	rep.Committed = true
 	return nil
 }
 
@@ -266,17 +283,13 @@ func (im *importer) srcCount(q string) (int, error) {
 	return n, err
 }
 
-// finish records source, inserted and destination counts for one table.
-func (im *importer) finish(name, dstTable, srcQuery string, inserted int) error {
+// Destination counts are read after the last write, alongside the invariants.
+func (im *importer) finish(name, srcQuery string, inserted int) error {
 	s, err := im.srcCount(srcQuery)
 	if err != nil {
 		return err
 	}
-	d, err := im.count(dstTable)
-	if err != nil {
-		return err
-	}
-	im.rep.Tables[name] = TableReport{Source: s, Inserted: inserted, Destination: d}
+	im.rep.Tables[name] = TableReport{Source: s, Inserted: inserted}
 	return nil
 }
 
@@ -323,7 +336,7 @@ func (im *importer) candles() error {
 	if bad > 0 {
 		im.rep.Notes = append(im.rep.Notes, fmt.Sprintf("candles: %d rows skipped for an unreadable time", bad))
 	}
-	return im.finish("candles", "candles", `SELECT count(*) FROM candles`, inserted)
+	return im.finish("candles", `SELECT count(*) FROM candles`, inserted)
 }
 
 func (im *importer) signals() error {
@@ -356,7 +369,7 @@ func (im *importer) signals() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("signals", "signals", `SELECT count(*) FROM signals`, n)
+	return im.finish("signals", `SELECT count(*) FROM signals`, n)
 }
 
 func (im *importer) signalSnapshots() error {
@@ -389,7 +402,7 @@ func (im *importer) signalSnapshots() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("signal_snapshots", "signal_snapshots", `SELECT count(*) FROM signal_snapshots`, n)
+	return im.finish("signal_snapshots", `SELECT count(*) FROM signal_snapshots`, n)
 }
 
 // EngineStrategy is one row of the engine's strategies table. ID is the engine row id.
@@ -458,7 +471,7 @@ func (im *importer) strategies() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("strategies", "strategies", `SELECT count(*) FROM strategies`, n)
+	return im.finish("strategies", `SELECT count(*) FROM strategies`, n)
 }
 
 // trades also links each trade to the strategy version recorded when its
@@ -557,7 +570,7 @@ func (im *importer) trades() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("trades", "trades", `SELECT count(*) FROM bot_trades`, n)
+	return im.finish("trades", `SELECT count(*) FROM bot_trades`, n)
 }
 
 func (im *importer) journal() error {
@@ -593,7 +606,7 @@ func (im *importer) journal() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("bot_journal", "bot_journal", `SELECT count(*) FROM bot_journal`, n)
+	return im.finish("bot_journal", `SELECT count(*) FROM bot_journal`, n)
 }
 
 func (im *importer) portfolio() error {
@@ -612,7 +625,17 @@ func (im *importer) portfolio() error {
 		return err
 	}
 	var peak sql.NullFloat64
-	_ = im.src.QueryRowContext(im.ctx, `SELECT value FROM bot_state WHERE key='peak_equity'`).Scan(&peak)
+	// The engine creates bot_state on first use. A malformed value is not a missing peak.
+	hasState, err := im.srcCount(`SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='bot_state' COLLATE NOCASE`)
+	if err != nil {
+		return err
+	}
+	if hasState > 0 {
+		err = im.src.QueryRowContext(im.ctx, `SELECT value FROM bot_state WHERE key='peak_equity'`).Scan(&peak)
+		if (err != nil && !errors.Is(err, sql.ErrNoRows)) || math.IsNaN(peak.Float64) || math.IsInf(peak.Float64, 0) {
+			return errors.New("invalid or unreadable peak_equity")
+		}
+	}
 	args := []any{start, cash, halted != 0, nf(peak), db.TS(t)}
 	im.record("portfolio_account", args)
 	res, err := im.tx.ExecContext(im.ctx, `INSERT INTO portfolio_account (id,starting_balance,cash,halted,peak_equity,created_at) VALUES (1,$1,$2,$3,$4,$5)
@@ -626,7 +649,7 @@ func (im *importer) portfolio() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("portfolio_account", "portfolio_account", `SELECT count(*) FROM portfolio`, int(n))
+	return im.finish("portfolio_account", `SELECT count(*) FROM portfolio`, int(n))
 }
 
 func (im *importer) chat() error {
@@ -659,7 +682,7 @@ func (im *importer) chat() error {
 	if err != nil {
 		return err
 	}
-	if err := im.finish("chat_threads", "chat_threads", `SELECT count(*) FROM chat_threads`, n); err != nil {
+	if err := im.finish("chat_threads", `SELECT count(*) FROM chat_threads`, n); err != nil {
 		return err
 	}
 
@@ -693,7 +716,7 @@ func (im *importer) chat() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("chat_messages", "chat_messages", `SELECT count(*)`+messages, mn)
+	return im.finish("chat_messages", `SELECT count(*)`+messages, mn)
 }
 
 func (im *importer) rules() error {
@@ -728,7 +751,7 @@ func (im *importer) rules() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("standing_rules", "standing_rules", `SELECT count(*) FROM memories`, n)
+	return im.finish("standing_rules", `SELECT count(*) FROM memories`, n)
 }
 
 func (im *importer) prompts() error {
@@ -761,7 +784,7 @@ func (im *importer) prompts() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("prompt_versions", "prompt_versions", `SELECT count(*) FROM gate_prompts`, n)
+	return im.finish("prompt_versions", `SELECT count(*) FROM gate_prompts`, n)
 }
 
 func (im *importer) predictions() error {
@@ -777,7 +800,7 @@ func (im *importer) predictions() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("predictions", "predictions", `SELECT count(*) FROM predictions`, n)
+	return im.finish("predictions", `SELECT count(*) FROM predictions`, n)
 }
 
 func (im *importer) rechecks() error {
@@ -812,7 +835,7 @@ func (im *importer) rechecks() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("rechecks", "rechecks", `SELECT count(*) FROM signal_rechecks`, n)
+	return im.finish("rechecks", `SELECT count(*) FROM signal_rechecks`, n)
 }
 
 // news skips the Node poll markers: they throttle the Node poller only.
@@ -824,7 +847,7 @@ func (im *importer) news() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("news", "news", `SELECT count(*)`+srcWhere, n)
+	return im.finish("news", `SELECT count(*)`+srcWhere, n)
 }
 
 // newsObservations keeps the stored first_seen_at, so a re-import never moves a first sighting.
@@ -835,7 +858,7 @@ func (im *importer) newsObservations() error {
 	if err != nil {
 		return err
 	}
-	return im.finish("news_provider_observations", "news_provider_observations", `SELECT count(*) FROM news_provider_observations`, n)
+	return im.finish("news_provider_observations", `SELECT count(*) FROM news_provider_observations`, n)
 }
 
 type providerRow struct {
@@ -951,7 +974,7 @@ func (im *importer) newsState() error {
 }
 
 func (im *importer) finishProviders() error {
-	if err := im.finish("news_provider_state", "news_provider_state", `SELECT count(*) FROM news_provider_state`, im.providerChanges); err != nil {
+	if err := im.finish("news_provider_state", `SELECT count(*) FROM news_provider_state`, im.providerChanges); err != nil {
 		return err
 	}
 	if im.rep.DryRun {
@@ -1196,6 +1219,12 @@ func (im *importer) invariants(o Options) error {
 	// 1. every table holds at least what the source held
 	for _, name := range slices.Sorted(maps.Keys(im.rep.Tables)) {
 		t := im.rep.Tables[name]
+		n, err := im.count(name)
+		if err != nil {
+			return err
+		}
+		t.Destination = n
+		im.rep.Tables[name] = t
 		if o.DryRun && name != "news_provider_state" {
 			if err := im.reconcile(name, t); err != nil {
 				return err

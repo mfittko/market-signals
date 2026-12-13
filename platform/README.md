@@ -248,6 +248,7 @@ this when a second consumer of the api appears or the checked shapes outgrow `co
 Use disposable SQLite files for verification. Pass the engine copy with `-sqlite`, the bot settings with
 `-settings` and the destination with `-db` or `MS_DB_PATH`. Stop the api first. The importer takes the stack
 lock even for a dry run. The default dry run rolls back imported rows and records the report in `import_runs`.
+The importer refuses stores with triggers on `import_runs` because writing the report could change other rows.
 
 Before rollback, each reported table gets row counts, SHA-256 checksums of the mapped columns and UTC time
 ranges. For large histories, allow 32 bytes per row hash plus allocation overhead for the source, the original

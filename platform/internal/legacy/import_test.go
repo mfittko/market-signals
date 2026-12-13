@@ -119,6 +119,68 @@ func run(t *testing.T, d *sql.DB, o legacy.Options) *legacy.Report {
 	return r
 }
 
+func TestImportRefusesAuditTriggers(t *testing.T) {
+	for _, scope := range []string{"", "TEMP"} {
+		d, o := testutil.DB(t), fixture(t, 101)
+		d.SetMaxOpenConns(1)
+		if _, err := d.Exec(`INSERT INTO news_provider_state(provider,instrument,requests_used) VALUES('gnews','WTICO/USD',10);
+			CREATE ` + scope + ` TRIGGER reset AFTER INSERT ON main.IMPORT_RUNS BEGIN
+			UPDATE news_provider_state SET requests_used=0; END`); err != nil {
+			t.Fatal(err)
+		}
+		for _, dry := range []bool{true, false} {
+			o.DryRun = dry
+			_, err := legacy.Run(ctx, d, o)
+			if count(t, d, "SELECT requests_used FROM news_provider_state WHERE provider='gnews'") != 10 ||
+				count(t, d, "SELECT count(*) FROM import_runs") != 0 || count(t, d, "SELECT count(*) FROM candles") != 0 ||
+				err == nil || !strings.Contains(err.Error(), "import_runs") {
+				t.Errorf("audit trigger not refused (scope=%q dry=%t): %v", scope, dry, err)
+			}
+		}
+	}
+}
+
+func TestImportRejectsInvalidPeakEquity(t *testing.T) {
+	d, o := testutil.DB(t), fixture(t, 101)
+	alterSource(t, o, "DROP TABLE bot_state")
+	o.DryRun = true
+	if !run(t, d, o).OK() {
+		t.Fatal("bot_state is optional before the first bot run")
+	}
+	alterSource(t, o, "CREATE TABLE bot_state (key TEXT PRIMARY KEY, value REAL)")
+	for _, invalid := range []string{"'private-value'", "'NaN'", "1e999"} {
+		alterSource(t, o, "INSERT OR REPLACE INTO bot_state VALUES ('peak_equity',"+invalid+")")
+		for _, dry := range []bool{true, false} {
+			o.DryRun = dry
+			_, err := legacy.Run(ctx, d, o)
+			if err == nil || !strings.Contains(err.Error(), "peak_equity") || strings.Contains(err.Error(), "private-value") || imported(t, d) != 0 {
+				t.Errorf("invalid peak equity must fail without disclosure or writes (dry=%t)", dry)
+			}
+		}
+	}
+	alterSource(t, o, "UPDATE bot_state SET value=105")
+	if !run(t, d, o).Committed || count(t, d, "SELECT peak_equity FROM portfolio_account") != 105 {
+		t.Fatal("valid peak equity lost")
+	}
+}
+
+func TestImportReportsFinalDestinationCounts(t *testing.T) {
+	d, o := testutil.DB(t), fixture(t, 101)
+	if _, err := d.Exec(`CREATE TRIGGER drift AFTER INSERT ON agents BEGIN DELETE FROM candles; END`); err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{true, false} {
+		o.DryRun = dry
+		r := run(t, d, o)
+		if r.OK() || r.Committed || r.Tables["candles"] != (legacy.TableReport{Source: 3, Inserted: 3, Destination: 0}) ||
+			!slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool {
+				return c.Name == "rows:candles" && !c.OK && strings.Contains(c.Detail, "destination 0")
+			}) {
+			t.Errorf("stale counts (dry=%t): %+v", dry, r.Tables["candles"])
+		}
+	}
+}
+
 func TestChatSkipsOrphanEvenWithRetainedThread(t *testing.T) {
 	d, o := testutil.DB(t), fixture(t, 101)
 	if _, err := d.Exec(`INSERT INTO chat_threads (source_key,title,created_at)
