@@ -1634,6 +1634,41 @@ func strategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t *testing.T, setu
 	}
 }
 
+func TestStrategySaveKeepsActiveMetadataAfterChatDraft(t *testing.T) {
+	hs, st := setup(t)
+	const spec = `{"schema_version":1,"exit":{"stopAtr":1.5}}`
+	if _, err := st.DB.Exec(`INSERT INTO strategies
+		(name,version,prompt,spec,instruments,created_by,created_at,active,archived,instrument,granularity,dedicated)
+		VALUES ('trend',1,'live',?,'WTICO/USD|M5','console','2026-01-01T00:00:00.000000Z',1,0,'WTICO/USD','M5',1),
+		       ('trend',2,'draft',NULL,'EUR/USD|H1','chat','2026-01-02T00:00:00.000000Z',0,0,'EUR/USD','H1',0)`, spec); err != nil {
+		t.Fatal(err)
+	}
+	url := hs.URL + "/api/v1/strategies/trend/versions"
+	if code, out := call(t, "POST", url, "", `{"prompt":"edit","baseVersion":1}`, nil); code != 409 || out["currentVersion"] != float64(2) {
+		t.Fatalf("stale edit: %d %v", code, out)
+	}
+	if code, out := call(t, "POST", url, "", `{"prompt":"edit","baseVersion":2}`, nil); code != 200 || out["version"] != float64(3) {
+		t.Fatalf("save: %d %v", code, out)
+	}
+	var count int
+	err := st.DB.QueryRow(`SELECT count(*) FROM strategies WHERE name='trend' AND version=3 AND active AND prompt='edit'
+		AND spec=? AND instruments='WTICO/USD|M5' AND instrument='WTICO/USD' AND granularity='M5' AND dedicated`, spec).Scan(&count)
+	if err != nil || count != 1 {
+		t.Fatalf("expected v3 with v1 metadata: count=%d err=%v", count, err)
+	}
+	// With no active version the console opens the latest one.
+	if _, err := st.DB.Exec(`UPDATE strategies SET active=0 WHERE name='trend'`); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := call(t, "POST", url, "", `{"prompt":"next","baseVersion":3}`, nil); code != 200 {
+		t.Fatalf("save without active version: %d %v", code, out)
+	}
+	err = st.DB.QueryRow(`SELECT count(*) FROM strategies WHERE name='trend' AND version=4 AND active AND spec=?`, spec).Scan(&count)
+	if err != nil || count != 1 {
+		t.Fatalf("expected v4 with latest spec: count=%d err=%v", count, err)
+	}
+}
+
 func TestStrategyVersionsSaveActivateAndAssign(t *testing.T) {
 	strategyVersionsSaveActivateAndAssign(t, setup)
 }

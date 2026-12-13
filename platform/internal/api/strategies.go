@@ -186,8 +186,8 @@ func (s *Server) getStrategy(w http.ResponseWriter, r *http.Request) {
 }
 
 // saveVersion adds a version and makes it the only active one. Posting to a new
-// name creates the strategy at version 1. Scope columns are copied from the
-// previous version so the edit keeps its instrument and timeframe.
+// name creates the strategy at version 1. Inherit from the active version
+// the console edits, falling back to the latest when none is active.
 func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var b struct {
@@ -195,7 +195,7 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 		Instrument  string          `json:"instrument"`  // scope for a brand new strategy
 		Granularity string          `json:"granularity"` // ignored when an earlier version exists
 		BaseVersion *int            `json:"baseVersion"` // omitted only to create a new strategy
-		Spec        json.RawMessage `json:"spec"`        // optional; when absent the previous version's spec carries over
+		Spec        json.RawMessage `json:"spec"`        // optional; when absent the edited version's spec carries over
 	}
 	if !decode(w, r, &b, maxPromptBody) {
 		return
@@ -235,8 +235,10 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 		// archived means every version is archived, the same rule as the list and setArchived;
 		// an imported name with one archived old version stays editable
 		var exact, folded, live int
-		if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FILTER (WHERE name=$1), count(*), count(*) FILTER (WHERE name=$1 AND NOT archived)
-			FROM strategies WHERE lower(name)=lower($1)`, name).Scan(&exact, &folded, &live); err != nil {
+		var active sql.NullInt64
+		if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FILTER (WHERE name=$1), count(*), count(*) FILTER (WHERE name=$1 AND NOT archived),
+			max(version) FILTER (WHERE name=$1 AND active AND NOT archived)
+			FROM strategies WHERE lower(name)=lower($1)`, name).Scan(&exact, &folded, &live, &active); err != nil {
 			return err
 		}
 		if exact == 0 && folded > 0 {
@@ -245,7 +247,8 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 		if exact > 0 && live == 0 {
 			return errArchived
 		}
-		if _, err := checkBase(r.Context(), tx, name, b.BaseVersion); err != nil {
+		latest, err := checkBase(r.Context(), tx, name, b.BaseVersion)
+		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(r.Context(), `UPDATE strategies SET active=false WHERE name=$1`, name); err != nil {
@@ -253,11 +256,11 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 		}
 		return tx.QueryRowContext(r.Context(), `
 			INSERT INTO strategies (name,version,prompt,spec,instruments,created_by,created_at,active,archived,instrument,granularity,dedicated)
-			SELECT $1, COALESCE((SELECT max(version) FROM strategies WHERE name=$1),0)+1, $2,
+			SELECT $1, $7+1, $2,
 			  COALESCE($5, p.spec), p.instruments, 'console', $6, true, false, COALESCE(p.instrument, NULLIF($3,'')), COALESCE(p.granularity, NULLIF($4,'')), COALESCE(p.dedicated, $3 <> '')
 			FROM (SELECT 1) one
-			LEFT JOIN strategies p ON p.name=$1 AND p.version = (SELECT max(version) FROM strategies WHERE name=$1)
-			RETURNING version`, name, b.Prompt, b.Instrument, b.Granularity, spec, db.TS(time.Now())).Scan(&version)
+			LEFT JOIN strategies p ON p.name=$1 AND p.version=COALESCE($8,$7)
+			RETURNING version`, name, b.Prompt, b.Instrument, b.Granularity, spec, db.TS(time.Now()), latest, active).Scan(&version)
 	})
 	if errors.Is(err, errArchived) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "this strategy is archived; restore it before editing"})
