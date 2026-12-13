@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"sync"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/settings"
-	"golang.org/x/sync/singleflight"
 )
 
 var (
@@ -20,10 +21,63 @@ var (
 )
 
 type Service struct {
-	LoadCandles func(context.Context, string, string) ([]indicator.Candle, error)
-	Transport   http.RoundTripper
-	Now         func() time.Time
-	inflight    singleflight.Group
+	LoadCandles  func(context.Context, string, string) ([]indicator.Candle, error)
+	Transport    http.RoundTripper
+	Now          func() time.Time
+	SettingsPath string
+	mu           sync.Mutex
+	inflight     map[string]*flight
+}
+
+type flight struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	run     *Run
+	err     error
+}
+
+// Each caller can leave immediately. Only the last one cancels the shared work.
+func (s *Service) share(ctx context.Context, pair string, run func(context.Context) (*Run, error)) (*Run, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if s.inflight == nil {
+		s.inflight = make(map[string]*flight)
+	}
+	f := s.inflight[pair]
+	if f == nil {
+		// Allow a 5s live tail and two 5s attempts plus the retry delay and storage.
+		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		f = &flight{done: make(chan struct{}), cancel: cancel}
+		s.inflight[pair] = f
+		go func() {
+			defer cancel()
+			f.run, f.err = run(shared)
+			s.mu.Lock()
+			if s.inflight[pair] == f {
+				delete(s.inflight, pair)
+			}
+			close(f.done)
+			s.mu.Unlock()
+		}()
+	}
+	f.waiters++
+	s.mu.Unlock()
+	select {
+	case <-f.done:
+		return f.run, f.err
+	case <-ctx.Done():
+		s.mu.Lock()
+		f.waiters--
+		if f.waiters == 0 && s.inflight[pair] == f {
+			delete(s.inflight, pair)
+			f.cancel()
+		}
+		s.mu.Unlock()
+		return nil, ctx.Err()
+	}
 }
 
 // Current shares reuse requests across the console and tools on one server.
@@ -50,7 +104,26 @@ func (s *Service) Current(ctx context.Context, d *sql.DB, instrument, gran strin
 			return s.LoadCandles(ctx, instrument, gran)
 		}
 	}
-	run := func() (*Run, error) {
+	// The mirror is refreshed at startup, but the engine can revoke consent at any time.
+	q.allowAttempt = func() bool {
+		data, err := os.ReadFile(s.SettingsPath)
+		var current map[string]any
+		if err != nil || json.Unmarshal(data, &current) != nil {
+			return false
+		}
+		live, _ := current["TYPESAFE_API_KEY"].(string)
+		return Active(live, current["predictionEnabled"]) && trimKey(live) == trimKey(key)
+	}
+	run := func(ctx context.Context) (*Run, error) {
+		if reuse {
+			latest, err := List(ctx, d, instrument, gran, 1, false, q.Now)
+			if err != nil {
+				return nil, ErrStore
+			}
+			if len(latest) > 0 {
+				q.Latest = &latest[0]
+			}
+		}
 		r, err := Predict(ctx, s.Transport, q)
 		if err != nil {
 			return nil, err
@@ -60,23 +133,10 @@ func (s *Service) Current(ctx context.Context, d *sql.DB, instrument, gran strin
 		}
 		return r, nil
 	}
-	if !reuse {
-		return run()
+	if reuse {
+		return s.share(ctx, instrument+"|"+gran, run)
 	}
-	v, err, _ := s.inflight.Do(instrument+"|"+gran, func() (any, error) {
-		latest, err := List(ctx, d, instrument, gran, 1, false, q.Now)
-		if err != nil {
-			return nil, ErrStore
-		}
-		if len(latest) > 0 {
-			q.Latest = &latest[0]
-		}
-		return run()
-	})
-	if err != nil {
-		return nil, err
-	}
-	return v.(*Run), nil
+	return run(ctx)
 }
 
 func save(ctx context.Context, d *sql.DB, r *Run) error {

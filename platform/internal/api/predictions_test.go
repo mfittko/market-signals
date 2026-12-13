@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +33,15 @@ func TestPredictionRoutes(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}
 	})
 	const post = "/api/v1/predict"
+	path := filepath.Join(t.TempDir(), "settings.json")
+	e.srv.gw.Predictions.SettingsPath = path
+	configure := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configure(`{"predictionEnabled":true,"TYPESAFE_API_KEY":"fixture"}`)
 	const history = "/api/v1/predictions?instrument=WTICO/USD&granularity=M5"
 	const reuse = `{"instrument":"WTICO/USD","granularity":"M5","reuse":true}`
 	request := func(method, path, body string, status int) []prediction.Run {
@@ -82,7 +93,7 @@ func TestPredictionRoutes(t *testing.T) {
 	for range 10 {
 		wg.Go(func() {
 			p := request("POST", post, reuse, 200)[0]
-			if p.ID != 1 || !p.Forming || p.Price != forming.Close {
+			if p.ID != 1 || !p.Forming || p.Price == nil || *p.Price != forming.Close {
 				t.Error(p)
 			}
 		})
@@ -107,6 +118,20 @@ func TestPredictionRoutes(t *testing.T) {
 	}
 	if runs := request("GET", strings.Replace(history, "M5", "M1", 1), "", 200); len(runs) != 0 || calls.Load() != 3 {
 		t.Fatal(runs)
+	}
+	for _, cfg := range []string{
+		`{"predictionEnabled":false,"TYPESAFE_API_KEY":"fixture"}`,
+		`{"predictionEnabled":true}`,
+		`{"predictionEnabled":true,"TYPESAFE_API_KEY":"rotated"}`,
+		`{"predictionEnabled":true,"TYPESAFE_API_KEY":"fixture"`,
+	} {
+		configure(cfg)
+		request("POST", post, strings.Replace(reuse, "true", "false", 1), 409)
+	}
+	e.srv.gw.Predictions.SettingsPath = path + ".missing"
+	request("POST", post, strings.Replace(reuse, "true", "false", 1), 409)
+	if calls.Load() != 3 {
+		t.Fatal("paid after settings changed")
 	}
 	if _, err := e.st.DB.Exec("DROP TABLE predictions"); err != nil {
 		t.Fatal(err)

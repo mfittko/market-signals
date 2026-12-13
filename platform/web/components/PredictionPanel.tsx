@@ -6,9 +6,9 @@ import { loadPrefs, timeMs } from '@/lib/alerts';
 
 type Action = 'long' | 'short' | 'no_trade';
 type Prediction = {
-  id: number; instrument: string; granularity: string; candleTime: string; forming: boolean; price: number; horizonBars: number; askedAt: string; expiresAt: string;
+  id: number; instrument: string; granularity: string; candleTime: string; forming: boolean; price: number | null; horizonBars: number; askedAt: string; expiresAt: string;
   action: Action; probabilities: Record<Action, number>; confidence: number | null;
-  quality: number; trendConfirmed: number; latencyMs: number; state: Record<string, string>;
+  quality: number | null; trendConfirmed: number | null; latencyMs: number | null; state: Record<string, string>;
 };
 
 const MASK = '•••';
@@ -42,7 +42,7 @@ const opposite = (a: Action, b: Action) => (a === 'long' && b === 'short') || (a
 function notifyFlip(p: Prediction, was: Action) {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted' || !loadPrefs().prediction) return;
   const n = new Notification(`Prediction flipped to ${LABEL[p.action]} on ${p.instrument} ${p.granularity}`, {
-    body: `${LABEL[p.action]} ${pct(p.probabilities[p.action])}, was ${LABEL[was]}. At ${p.price}. Advisory only.`, tag: `prediction:${p.id}`,
+    body: `${LABEL[p.action]} ${pct(p.probabilities[p.action])}, was ${LABEL[was]}. At ${p.price ?? '–'}. Advisory only.`, tag: `prediction:${p.id}`,
   });
   n.onclick = () => { window.focus(); n.close(); };
 }
@@ -172,14 +172,14 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
           {/* a historic backtest found no directional edge beyond chance; keep this until a calibrated version shows one */}
           <p className="small" style={{ margin: '4px 0', color: 'var(--warn)' }}>No demonstrated edge yet: in a historic backtest these predictions were not more accurate than chance. Treat this as one input, not a signal.</p>
           <p className="small muted" style={{ margin: '4px 0' }}>
-            {p.granularity} candle {day(p.candleTime)} {hm(p.candleTime)}{p.forming ? ' (forming)' : ''} at {p.price} · over the next {p.horizonBars} candles · {age(p.askedAt, now)}
+            {p.granularity} candle {day(p.candleTime)} {hm(p.candleTime)}{p.forming ? ' (forming)' : ''} at {p.price ?? '–'} · over the next {p.horizonBars} candles · {age(p.askedAt, now)}
           </p>
           <details className="small">
             <summary className="muted">Inputs</summary>
             <ul style={{ margin: '6px 0', paddingLeft: 18 }}>
               {Object.entries(p.state).filter(([k]) => k !== 'instrument').map(([k, v]) => <li key={k}><span className="muted">{k.replace(/_/g, ' ')}:</span> {v}</li>)}
             </ul>
-            <span className="muted">{p.latencyMs} ms</span>
+            <span className="muted">{p.latencyMs == null ? '–' : `${p.latencyMs} ms`}</span>
           </details>
         </div>
       )}
@@ -193,7 +193,7 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
                 <td className="num"><button className="linkish" onClick={() => setShownId(r.id)} aria-label={`Show the run from ${day(r.askedAt)} ${hm(r.askedAt)}`}>{day(r.askedAt)} {hm(r.askedAt)}</button></td>
                 <td className="num">{hm(r.candleTime)}</td>
                 <td style={{ color: TONE[r.action] }}>{LABEL[r.action]} {pct(r.probabilities[r.action])}{expired(r) && <span className="muted"> · expired</span>}</td>
-                <td className="num">{r.price}</td>
+                <td className="num">{r.price ?? '–'}</td>
               </tr>
             ))}</tbody>
           </table></div>

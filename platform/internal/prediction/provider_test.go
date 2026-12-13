@@ -250,6 +250,20 @@ func TestInvalidAnswers(t *testing.T) {
 	}
 }
 
+func TestRetryRechecksConsent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q, calls := sample(), 0
+		q.allowAttempt = func() bool { return calls == 0 }
+		run, err := Predict(t.Context(), transport(func(*http.Request) (*http.Response, error) {
+			calls++
+			return response(429, "")
+		}), q)
+		if err != ErrDisabled || calls != 1 || run != nil {
+			t.Fatal(run, err, calls)
+		}
+	})
+}
+
 func TestAttemptLimits(t *testing.T) {
 	for _, mode := range []string{"429", "529", "timeout", "body timeout", "cancel", "network", "401", "redirect"} {
 		t.Run(mode, func(t *testing.T) {
@@ -301,7 +315,7 @@ func TestAttemptLimits(t *testing.T) {
 					t.Errorf("calls=%d elapsed=%v", calls, time.Since(start))
 				}
 				if mode == "429" {
-					if err != nil || run.Quality != 0 || run.TrendConfirmed != 0 || run.LatencyMS != 500 ||
+					if err != nil || *run.Quality != 0 || *run.TrendConfirmed != 0 || *run.LatencyMS != 500 ||
 						run.Confidence == nil || *run.Confidence != 0 {
 						t.Fatalf("%v %v", run, err)
 					}

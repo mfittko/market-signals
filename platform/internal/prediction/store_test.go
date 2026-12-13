@@ -1,13 +1,79 @@
 package prediction
 
 import (
+	"context"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
+
+func TestSharedPredictionCancellation(t *testing.T) {
+	for _, mode := range []string{"leader", "waiter", "both", "deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var s Service
+				release := make(chan struct{})
+				stopped := make(chan error, 1)
+				calls := 0
+				start := func() (context.CancelFunc, <-chan error) {
+					ctx, cancel := context.WithCancel(t.Context())
+					done := make(chan error, 1)
+					go func() {
+						_, err := s.share(ctx, "pair", func(shared context.Context) (*Run, error) {
+							calls++
+							select {
+							case <-release:
+								return &Run{}, nil
+							case <-shared.Done():
+								stopped <- shared.Err()
+								return nil, shared.Err()
+							}
+						})
+						done <- err
+					}()
+					synctest.Wait()
+					return cancel, done
+				}
+				cancel, first := start()
+				other, second := start()
+				defer cancel()
+				defer other()
+				if mode == "deadline" {
+					if <-first != context.DeadlineExceeded || <-second != context.DeadlineExceeded {
+						t.Fatal("shared operation did not time out")
+					}
+					return
+				}
+				if mode == "waiter" {
+					cancel, other, first, second = other, cancel, second, first
+				}
+				cancel()
+				if <-first != context.Canceled {
+					t.Fatal("caller could not leave")
+				}
+				if mode == "both" {
+					other()
+					if <-second != context.Canceled || <-stopped != context.Canceled {
+						t.Fatal("last caller could not leave")
+					}
+				} else {
+					close(release)
+					if err := <-second; err != nil {
+						t.Fatal(err)
+					}
+				}
+				synctest.Wait()
+				if calls != 1 || len(s.inflight) != 0 {
+					t.Fatal("duplicate or orphaned prediction")
+				}
+			})
+		})
+	}
+}
 
 func TestStoredRunsSurviveReopenAndExpire(t *testing.T) {
 	ctx, d, q := t.Context(), testutil.DB(t), sample()
