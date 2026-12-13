@@ -1,0 +1,238 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/prediction"
+	"github.com/mfittko/market-signals/platform/internal/runtime"
+	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
+)
+
+func checkTool(t *testing.T, g runtime.ToolCaller, name, args, want string) {
+	t.Helper()
+	out, failed, err := g.Call(t.Context(), name, json.RawMessage(args))
+	prefix := strings.TrimSuffix(toolOutput(""), "\n"+runtime.UntrustedClose)
+	raw := strings.TrimSuffix(strings.TrimPrefix(out, prefix), "\n"+runtime.UntrustedClose)
+	var got, expected any
+	if err != nil || failed || out != toolOutput(raw) || json.Unmarshal([]byte(raw), &got) != nil ||
+		json.Unmarshal([]byte(want), &expected) != nil || !reflect.DeepEqual(got, expected) {
+		t.Fatalf("%s: %q, %v, want %s", name, out, err, want)
+	}
+}
+
+func TestToolPredictionAndDrafts(t *testing.T) {
+	d := testutil.DB(t)
+	g := &ToolGateway{DB: d, View: Thread{Instrument: new("WTICO/USD"), Granularity: new("M5")},
+		Prediction: &prediction.Service{Now: func() time.Time { return time.Date(2026, 1, 1, 0, 3, 0, 0, time.UTC) }}}
+	if _, _, err := settings.Write(t.Context(), d, settings.FromImport, map[string]any{"predictionEnabled": "1", "TYPESAFE_API_KEY": "k"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO predictions VALUES(1,NULL,'WTICO/USD','M5','2026-01-01T00:00:00.000Z',1,70,3,
+		'2026-01-01T00:02:00.000Z','typesafe-jev',NULL,'short','{"short":1,"long":0,"no_trade":0}',0.5,3,1,1,'{}')`); err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"advisory":"Advisory prediction only. It never places or changes a trade; confirm with price action before any entry.",
+		"instrument":"WTICO/USD","granularity":"M5","action":"short","probabilities":{"short":1,"long":0,"no_trade":0},
+		"confidence":0.5,"setupQuality":3,"setupQualityScale":"0-4","trendConfirmed":1,"horizon":"next 3 candles",
+		"candleTime":"2026-01-01T00:00:00.000Z","candleForming":true,"price":70,"askedAt":"2026-01-01T00:02:00.000Z",
+		"expiresAt":"2026-01-01T00:07:00.000Z","valid":true,"reused":true,"inputs":{}}`
+	checkTool(t, g, "market_prediction", "{}", want)
+	for _, args := range []string{`{"instrument":"bad!"}`, `{"granularity":"M2"}`, `{"instrument":1}`} {
+		if _, failed, err := g.Call(t.Context(), "market_prediction", []byte(args)); err != nil || !failed {
+			t.Fatalf("accepted %s: %v", args, err)
+		}
+	}
+	g.View = Thread{}
+	checkTool(t, g, "market_prediction", `{"instrument":"WTICO/USD","granularity":"M5"}`, want)
+	checkTool(t, g, "save_strategy", `{"name":"trend","prompt":"Wait for a confirmed breakout","active":true}`,
+		`{"id":1,"name":"trend","version":1,"note":"draft saved — NOT active; activate + assign it in the bot modal for its combo (or settings)"}`)
+	checkTool(t, g, "save_gate_prompt", `{"gate":"filter","prompt":"Wait","active":true}`,
+		`{"id":1,"gate":"filter","version":1,"note":"draft saved — NOT active; the trader activates gate prompts in settings"}`)
+	out, failed, err := g.Call(t.Context(), "save_memory", []byte(`{"content":"Wait","confirmed":true}`))
+	if err != nil || failed || out != toolOutput("memory proposed — NOT saved; requires operator confirmation") ||
+		!reflect.DeepEqual(g.Proposals, []MemoryProposal{{"Wait", 3}}) {
+		t.Fatalf("proposal: %s %+v %v", out, g.Proposals, err)
+	}
+	var n int
+	if err := d.QueryRow(`SELECT (SELECT count(*) FROM strategies WHERE active) +
+		(SELECT count(*) FROM prompt_versions WHERE active) + (SELECT count(*) FROM standing_rules)`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("activated drafts: %d %v", n, err)
+	}
+}
+
+func TestToolNewsAndRates(t *testing.T) {
+	const articles = `{"articles":[{"title":"Test","fullUrl":"https://example.test/a"}],"meta":{"degraded":false}}`
+	const sentinel = `{"items":[{"source":"gdelt","title":"Alert","timeIso":null,"summary":null,"url":null,"tone":-6,"themes":null,"escalation":true,"provider":"gdelt"}],"escalation":true,"asOf":"2026-01-01T00:00:00.000Z","meta":{"instrument":"WTICO/USD","hours":12,"yahooSymbol":null}}`
+	const url = "https://www.fxempire.com/api/v1/en/commodities/rates?instruments=gold%2Csilver&includeFullData=true&includeSparkLines=false"
+	g := &ToolGateway{
+		Articles: func(ctx context.Context, hours, maxItems int) (string, error) {
+			if hours != 72 || maxItems != 20 {
+				t.Fatalf("articles: %d %d", hours, maxItems)
+			}
+			return articles, nil
+		},
+		Sentinel: func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error) {
+			if instrument != "WTICO/USD" || hours != 12 || maxItems != 15 {
+				t.Fatalf("sentinel: %s %d %d", instrument, hours, maxItems)
+			}
+			return []byte(strings.TrimSuffix(sentinel, "}") + `,"observed":[1],"shadowItems":[2],"gnewsShadowItems":[3]}`), nil
+		},
+		Rates: func(ctx context.Context, requestURL string) ([]byte, error) {
+			if requestURL != url {
+				t.Fatal(requestURL)
+			}
+			return []byte(`{"entities":{"gold":{"name":"Gold","symbol":"XAU","last":1,"change":2,"percentChange":3,"lastUpdate":"then","currency":"USD","vendor":"v"}},"prices":{"gold":{"last":0,"change":null,"lastUpdate":"now"}}}`), nil
+		},
+	}
+	checkTool(t, g, "fxempire_articles", `{"hours":72,"maxItems":20}`, articles)
+	checkTool(t, g, "sentinel_news", `{"instrument":"-","hours":73,"maxItems":0}`, sentinel)
+	checkTool(t, g, "live_rates", `{"market":"commodities","slugs":"gold,,silver"}`,
+		`{"ok":true,"mode":"rates","market":"commodities","slugs":["gold","silver"],"requestUrl":"`+url+`","count":2,"rates":[
+		{"slug":"gold","name":"Gold","symbol":"XAU","last":0,"change":2,"percentChange":3,"lastUpdate":"now","currency":"USD","vendor":"v"},
+		{"slug":"silver","name":"silver","symbol":null,"last":null,"change":null,"percentChange":null,"lastUpdate":null,"currency":null,"vendor":null}]}`)
+	synctest.Test(t, func(t *testing.T) {
+		g.Archive = func(context.Context) ([]byte, error) {
+			return []byte(`[{"id":1,"created_at":"2000-01-01T00:00:00Z","content":"<b>Hello</b>"}]`), nil
+		}
+		checkTool(t, g, "truthsocial_posts", "{}", `[{"id":"1","createdAtISO":"2000-01-01T00:00:00.000Z","text":"Hello","url":null,"engagement":{"replies":0,"reblogs":0,"favourites":0}}]`)
+	})
+}
+
+func TestToolAllowlist(t *testing.T) {
+	g := &ToolGateway{}
+	var names []string
+	for _, def := range g.Defs() {
+		names = append(names, def.Name)
+		if def.InputSchema["additionalProperties"] != false || def.InputSchema["type"] != "object" || def.Description == "" {
+			t.Fatal(def)
+		}
+	}
+	if strings.Join(names, ",") != "fxempire_articles,sentinel_news,truthsocial_posts,live_rates,save_strategy,save_memory,save_gate_prompt" {
+		t.Fatal(names)
+	}
+	for _, name := range append(names, "market_prediction", "trade", "place_order", "save_bot_settings", "activate_strategy", "confirm_memory", "schedule_followup") {
+		if out, failed, err := g.Call(t.Context(), name, []byte("{}")); !failed || err != nil || !strings.Contains(out, runtime.UntrustedOpen) {
+			t.Fatalf("%s: %s %v", name, out, err)
+		}
+	}
+}
+
+func TestToolPredictionOptIn(t *testing.T) {
+	g := &ToolGateway{DB: testutil.DB(t), Prediction: &prediction.Service{}}
+	for _, enabled := range []string{"0", "1", "0"} {
+		if _, _, err := settings.Write(t.Context(), g.DB, settings.FromImport, map[string]any{"predictionEnabled": enabled, "TYPESAFE_API_KEY": "k"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		defs := g.Defs()
+		if (defs[0].Name == "market_prediction") != (enabled == "1") {
+			t.Fatalf("enabled %s, got %v", enabled, defs)
+		}
+	}
+}
+
+func TestToolDuplicateDraftKey(t *testing.T) {
+	g := &ToolGateway{DB: testutil.DB(t)}
+	for _, args := range []string{
+		`{"gate":"filter","prompt":"Wait","prompt":null}`,
+		`{"gate":"filter","Prompt":"Wait","prompt":null}`,
+		`{"Gate":"filter","prompt":"Wait"}`,
+	} {
+		_, failed, err := g.Call(t.Context(), "save_gate_prompt", []byte(args))
+		var n int
+		if e := g.DB.QueryRow("SELECT count(*) FROM prompt_versions").Scan(&n); e != nil || n != 0 || !failed || err != nil {
+			t.Fatalf("%s: rows %d, failed %v, errors %v %v", args, n, failed, err, e)
+		}
+	}
+}
+
+func TestToolOutputLimit(t *testing.T) {
+	want := strings.Repeat("😀", 4000)
+	g := &ToolGateway{Articles: func(context.Context, int, int) (string, error) { return want + "extra", nil }}
+	out, failed, err := g.Call(t.Context(), "fxempire_articles", []byte("{}"))
+	if failed || err != nil || out != toolOutput(want) {
+		t.Fatalf("got %d bytes, failed %v, error %v", len(out), failed, err)
+	}
+}
+
+func TestToolSentinelNestedDiagnostics(t *testing.T) {
+	const diagnostics = `"newsApiAi":{"mode":"shadow","requestMade":true,"ok":true,"status":200,"shadow":true,"itemsReturned":1,"authoritative":false},"providersAttempted":["newsapi-ai"]`
+	const want = `{"items":[{"title":"Public","source":"Example","provider":"gnews","providerItemId":"123","sourceUri":null,"timeIso":null,
+		"summary":null,"url":null,"eventUri":null,"sentiment":null,"concepts":null,"isDuplicate":false,"tone":null,"themes":null,"escalation":false}],
+		"escalation":false,"asOf":"2026-01-01T00:00:00.000Z",` + diagnostics + `,"meta":{"yahooSymbol":null,"primaryProvider":"newsapi-ai",` + diagnostics + `}}`
+	g := &ToolGateway{Sentinel: func(context.Context, string, int, int) ([]byte, error) {
+		return []byte(strings.NewReplacer(`"title":`, `"shadowItems":["private"],"title":`, `"mode":`, `"gnewsShadowItems":["private"],"mode":`,
+			`"primaryProvider":`, `"observed":["private"],"primaryProvider":`).Replace(want)), nil
+	}}
+	checkTool(t, g, "sentinel_news", "{}", want)
+}
+
+func TestToolDeadlines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &ToolGateway{Archive: func(ctx context.Context) ([]byte, error) {
+			<-ctx.Done()
+			return []byte("[]"), nil
+		}}
+		start := time.Now()
+		_, _, err := g.Call(t.Context(), "truthsocial_posts", []byte("{}"))
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 45*time.Second {
+			t.Fatalf("elapsed %v, %v", time.Since(start), err)
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	g := &ToolGateway{Archive: func(context.Context) ([]byte, error) { t.Fatal("late call"); return nil, nil }}
+	if _, _, err := g.Call(ctx, "truthsocial_posts", []byte("{}")); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestToolRejectsBadInputAndHidesProviderErrors(t *testing.T) {
+	bad := errors.New("private upstream error")
+	g := &ToolGateway{
+		View: Thread{Instrument: new("EUR/USD")},
+		Sentinel: func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error) {
+			if instrument != "EUR/USD" || hours != 72 || maxItems != 30 {
+				t.Fatal(instrument, hours, maxItems)
+			}
+			return nil, bad
+		},
+		Archive: func(context.Context) ([]byte, error) { return nil, bad },
+		Rates: func(ctx context.Context, requestURL string) ([]byte, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > 30*time.Second ||
+				requestURL != "https://www.fxempire.com/api/v1/en/currencies/rates?category=&includeSparkLines=false&includeFullData=true&instruments=eur-usd" {
+				t.Fatal(deadline, requestURL)
+			}
+			return nil, bad
+		},
+	}
+	reject := func(name, args string) {
+		t.Helper()
+		out, failed, err := g.Call(t.Context(), name, []byte(args))
+		if !failed || err != nil || strings.Contains(out, "private") || !strings.Contains(out, runtime.UntrustedOpen) {
+			t.Fatalf("%s %s: %s %v", name, args, out, err)
+		}
+	}
+	reject("truthsocial_posts", "null")
+	reject("truthsocial_posts", "{")
+	reject("truthsocial_posts", "{}")
+	reject("sentinel_news", `{"hours":72,"maxItems":30}`)
+	reject("live_rates", `{"market":"currencies","slugs":"eur-usd"}`)
+	reject("live_rates", `{"market":"../","slugs":"eur-usd"}`)
+	reject("live_rates", `{"market":"indices","slugs":"a&b"}`)
+	reject("live_rates", `{"market":"indices","slugs":",,"}`)
+	g.Archive = func(context.Context) ([]byte, error) { return []byte("{"), nil }
+	g.Sentinel = func(context.Context, string, int, int) ([]byte, error) { return []byte("{}"), nil }
+	g.Rates = func(context.Context, string) ([]byte, error) { return []byte("["), nil }
+	reject("truthsocial_posts", "{}")
+	reject("sentinel_news", "{}")
+	reject("live_rates", `{"market":"indices","slugs":"spx"}`)
+}

@@ -1,0 +1,352 @@
+package chat
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/prediction"
+	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/tools"
+)
+
+// ToolGateway belongs to one sequential chat turn. Providers must honor ctx.
+// Proposals go to the operator separately, never to a model confirmation tool.
+type ToolGateway struct {
+	DB         *sql.DB
+	View       Thread
+	Prediction *prediction.Service
+	Articles   func(ctx context.Context, hours, maxItems int) (string, error)
+	Sentinel   func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error)
+	Archive    func(ctx context.Context) ([]byte, error)
+	Rates      func(ctx context.Context, requestURL string) ([]byte, error)
+	Proposals  []MemoryProposal
+}
+
+var rateSlugs = regexp.MustCompile(`^[a-z0-9,-]{2,120}$`)
+
+func rateMarkets() []string {
+	return []string{"commodities", "indices", "currencies", "crypto-coin"}
+}
+
+func draftProperties(name string) map[string]any {
+	text := map[string]string{"type": "string"}
+	switch name {
+	case "save_strategy":
+		return map[string]any{"name": text, "prompt": text, "instruments": text, "dedicated": map[string]string{"type": "boolean"},
+			"instrument": text, "granularity": text}
+	case "save_memory":
+		return map[string]any{"content": text, "weight": limit(5, 3)}
+	case "save_gate_prompt":
+		return map[string]any{"gate": map[string]any{"type": "string", "enum": []string{"filter", "recheck"}}, "prompt": text}
+	default:
+		return nil
+	}
+}
+
+func limit(maximum, fallback int) map[string]any {
+	return map[string]any{"type": "integer", "minimum": 1, "maximum": maximum, "default": fallback}
+}
+
+func (g *ToolGateway) Defs() []tools.Def {
+	def := func(name, description string, props map[string]any, required ...string) tools.Def {
+		schema := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
+		if len(required) > 0 {
+			schema["required"] = required
+		}
+		return tools.Def{Name: name, Description: description, InputSchema: schema}
+	}
+	text := map[string]string{"type": "string"}
+	defs := []tools.Def{
+		def("fxempire_articles", "Recent FXEmpire news for tracked instruments.",
+			map[string]any{"hours": limit(72, 12), "maxItems": limit(20, 6)}),
+		def("sentinel_news", "Breaking news with escalation flags. Defaults to the current instrument.",
+			map[string]any{"instrument": text, "hours": limit(72, 12), "maxItems": limit(30, 15)}),
+		def("truthsocial_posts", "Recent Trump Truth Social posts.", map[string]any{"hours": limit(336, 24)}),
+		def("live_rates", "FXEmpire rates for comma-separated instrument slugs in one market.",
+			map[string]any{"market": map[string]any{"type": "string", "enum": rateMarkets()}, "slugs": text}, "market", "slugs"),
+		def("save_strategy", "Draft an inactive strategy with a kebab-case name and a 20-4000 character prompt.",
+			draftProperties("save_strategy"), "name", "prompt"),
+		def("save_memory", "Propose a trader memory for operator confirmation.",
+			draftProperties("save_memory"), "content"),
+		def("save_gate_prompt", "Draft inactive gate rules.",
+			draftProperties("save_gate_prompt"), "gate", "prompt"),
+	}
+	// Defs has no caller context. Bound the settings lookup and fail closed.
+	if g.Prediction != nil && g.DB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		cfg, err := settings.Load(ctx, g.DB)
+		key, _ := cfg.Values["TYPESAFE_API_KEY"].(string)
+		if err == nil && prediction.Active(key, cfg.Values["predictionEnabled"]) {
+			return slices.Insert(defs, 0, def("market_prediction", "Advisory prediction only. Defaults to the current view.",
+				map[string]any{"instrument": text, "granularity": text}))
+		}
+	}
+	return defs
+}
+
+// Call implements runtime.ToolCaller. Keep provider and database errors out of prompts.
+func (g *ToolGateway) Call(ctx context.Context, name string, args json.RawMessage) (string, bool, error) {
+	timeout := 45 * time.Second
+	if name == "live_rates" {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	var a map[string]any
+	if json.Unmarshal(args, &a) != nil || a == nil {
+		return toolOutput("expected a JSON object"), true, nil
+	}
+	var out string
+	var proposal *MemoryProposal
+	var err error
+	if props := draftProperties(name); props != nil {
+		if g.DB == nil {
+			return toolOutput("draft storage unavailable"), true, nil
+		}
+		// JSON.parse keys are case-sensitive, but Go struct decoding folds case.
+		for key := range a {
+			if _, allowed := props[key]; !allowed {
+				delete(a, key)
+			}
+		}
+		// Match JSON.parse's final value for duplicate keys, including null.
+		canonical, marshalErr := json.Marshal(a)
+		if marshalErr != nil {
+			return "", false, marshalErr
+		}
+		out, proposal, err = saveDraft(ctx, g.DB, g.View, name, canonical)
+	} else {
+		var result string
+		result, err = g.read(ctx, name, a)
+		// execChatTool slices at 8000 UTF-16 units before the trust boundary.
+		units := 0
+		for i, r := range result {
+			units += utf16.RuneLen(r)
+			if units > 8000 {
+				result = result[:i]
+				break
+			}
+		}
+		out = toolOutput(result)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	if err != nil {
+		return toolOutput("tool unavailable or invalid arguments"), true, nil
+	}
+	if proposal != nil {
+		g.Proposals = append(g.Proposals, *proposal)
+	}
+	return out, false, nil
+}
+
+var errUnavailable = errors.New("unknown or unavailable chat tool")
+
+func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (string, error) {
+	instrument, _ := a["instrument"].(string)
+	var result any
+	switch name {
+	case "market_prediction":
+		if g.Prediction == nil || g.DB == nil {
+			return "", errUnavailable
+		}
+		granularity, _ := a["granularity"].(string)
+		if a["instrument"] == nil && g.View.Instrument != nil {
+			instrument = *g.View.Instrument
+		}
+		if a["granularity"] == nil && g.View.Granularity != nil {
+			granularity = *g.View.Granularity
+		}
+		run, err := g.Prediction.Current(ctx, g.DB, instrument, granularity, true)
+		if err != nil {
+			return "", err
+		}
+		result = run.ForTool()
+	case "fxempire_articles":
+		if g.Articles == nil {
+			return "", errUnavailable
+		}
+		return fxEmpireArticles(a["hours"], a["maxItems"], func(hours, maxItems int) (string, error) {
+			return g.Articles(ctx, hours, maxItems)
+		})
+	case "sentinel_news":
+		if g.Sentinel == nil {
+			return "", errUnavailable
+		}
+		if !domain.InstrumentShape.MatchString(instrument) && g.View.Instrument != nil {
+			instrument = *g.View.Instrument
+		}
+		if !domain.InstrumentShape.MatchString(instrument) {
+			instrument = "WTICO/USD"
+		}
+		data, err := g.Sentinel(ctx, instrument, articleLimit(a["hours"], 72, 12), articleLimit(a["maxItems"], 30, 15))
+		if err != nil {
+			return "", err
+		}
+		var feed sentinelFeed
+		if json.Unmarshal(data, &feed) != nil || feed.Items == nil {
+			return "", errUnavailable
+		}
+		if feed.Meta.NewsAPI != nil {
+			feed.Meta.PrimaryProvider = json.RawMessage("null")
+			if feed.Meta.NewsAPI.RequestMade {
+				feed.Meta.PrimaryProvider = json.RawMessage(`"newsapi-ai"`)
+			}
+		} else {
+			feed.Meta.PrimaryProvider = nil
+		}
+		result = feed
+	case "truthsocial_posts":
+		if g.Archive == nil {
+			return "", errUnavailable
+		}
+		now := time.Now()
+		data, err := g.Archive(ctx)
+		if err != nil {
+			return "", err
+		}
+		posts, err := truthSocialPosts(data, a["hours"], now)
+		if err != nil {
+			return "", err
+		}
+		result = posts
+	case "live_rates":
+		market, _ := a["market"].(string)
+		slugs, _ := a["slugs"].(string)
+		return g.liveRates(ctx, market, slugs)
+	default:
+		return "", errUnavailable
+	}
+	data, err := json.Marshal(result)
+	return string(data), err
+}
+
+// The persistence feed also carries shadow articles and raw observations.
+// Only public diagnostics belong in the top-level result and its metadata.
+type sentinelDiagnostics struct {
+	NewsAPI            *providerStatus `json:"newsApiAi,omitempty"`
+	GNews              *providerStatus `json:"gnews,omitempty"`
+	ProvidersAttempted []string        `json:"providersAttempted,omitempty"`
+}
+
+type providerStatus struct {
+	Mode          string `json:"mode"`
+	RequestMade   bool   `json:"requestMade"`
+	OK            *bool  `json:"ok"`
+	Status        *int   `json:"status"`
+	Shadow        bool   `json:"shadow"`
+	ItemsReturned int    `json:"itemsReturned"`
+	Authoritative *bool  `json:"authoritative,omitempty"`
+}
+
+type sentinelFeed struct {
+	sentinelDiagnostics
+	Items      []sentinelItem `json:"items"`
+	Escalation bool           `json:"escalation"`
+	AsOf       string         `json:"asOf"`
+	Meta       struct {
+		sentinelDiagnostics
+		Instrument      string          `json:"instrument,omitempty"`
+		Query           string          `json:"query,omitempty"`
+		YahooSymbol     *string         `json:"yahooSymbol"`
+		Hours           int             `json:"hours,omitempty"`
+		NewsAPIMode     string          `json:"newsApiAiMode,omitempty"`
+		NewsAPIEnabled  *bool           `json:"newsApiAiEnabled,omitempty"`
+		GNewsMode       string          `json:"gnewsMode,omitempty"`
+		GNewsEnabled    *bool           `json:"gnewsEnabled,omitempty"`
+		PrimaryProvider json.RawMessage `json:"primaryProvider,omitempty"`
+	} `json:"meta"`
+}
+
+type sentinelItem struct {
+	Provider   string   `json:"provider,omitempty"`
+	Source     string   `json:"source"`
+	Title      string   `json:"title"`
+	TimeISO    *string  `json:"timeIso"`
+	Summary    *string  `json:"summary"`
+	URL        *string  `json:"url"`
+	Tone       *float64 `json:"tone"`
+	Themes     []string `json:"themes"`
+	Escalation bool     `json:"escalation"`
+	*SentinelPaidFields
+}
+
+// SentinelPaidFields are absent on free feeds but include explicit nulls on paid feeds.
+type SentinelPaidFields struct {
+	ProviderItemID *string  `json:"providerItemId"`
+	SourceURI      *string  `json:"sourceUri"`
+	EventURI       *string  `json:"eventUri"`
+	Sentiment      *float64 `json:"sentiment"`
+	IsDuplicate    *bool    `json:"isDuplicate"`
+	Concepts       []struct {
+		URI   string            `json:"uri"`
+		Type  string            `json:"type"`
+		Score float64           `json:"score"`
+		Label map[string]string `json:"label"`
+	} `json:"concepts"`
+}
+
+func (g *ToolGateway) liveRates(ctx context.Context, market, csv string) (string, error) {
+	if g.Rates == nil || !slices.Contains(rateMarkets(), market) || !rateSlugs.MatchString(csv) {
+		return "", errUnavailable
+	}
+	slugs := slices.DeleteFunc(strings.Split(csv, ","), func(s string) bool { return s == "" })
+	if len(slugs) == 0 {
+		return "", errUnavailable
+	}
+	base := "https://www.fxempire.com/api/v1/en/" + market + "/rates?"
+	query := "instruments=" + url.QueryEscape(strings.Join(slugs, ","))
+	requestURL := base + query + "&includeFullData=true&includeSparkLines=false"
+	if market == "currencies" {
+		requestURL = base + "category=&includeSparkLines=false&includeFullData=true&" + query
+	}
+	data, err := g.Rates(ctx, requestURL)
+	if err != nil {
+		return "", err
+	}
+	var payload struct{ Entities, Prices map[string]map[string]any }
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return "", err
+	}
+	rates := make([]map[string]any, 0, len(slugs))
+	for _, slug := range slugs {
+		entity, price := payload.Entities[slug], payload.Prices[slug]
+		rate := map[string]any{"slug": slug, "name": rateValue(entity["name"], slug),
+			"symbol": rateValue(entity["symbol"], nil), "currency": rateValue(entity["currency"], nil),
+			"vendor": rateValue(entity["vendor"], nil), "lastUpdate": rateValue(price["lastUpdate"], rateValue(entity["lastUpdate"], nil))}
+		for _, key := range []string{"last", "change", "percentChange"} {
+			value := price[key]
+			if value == nil {
+				value = entity[key]
+			}
+			rate[key] = value
+		}
+		rates = append(rates, rate)
+	}
+	out, err := json.Marshal(map[string]any{"ok": true, "mode": "rates", "market": market,
+		"slugs": slugs, "requestUrl": requestURL, "count": len(rates), "rates": rates})
+	return string(out), err
+}
+
+// Node uses || for metadata but ?? for numeric quotes, where zero is meaningful.
+func rateValue(value, fallback any) any {
+	switch value {
+	case nil, "", false, float64(0):
+		return fallback
+	}
+	return value
+}
