@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 
 type paperCalls struct {
 	atomic.Int32
+	writer    atomic.Pointer[queue.Store]
 	portfolio atomic.Value
 	context   atomic.Value
 }
@@ -45,6 +47,13 @@ func paperSetup(t *testing.T, fail bool) (*queue.Store, PaperEvent, *runtime.LLM
 	var calls paperCalls
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if writer := calls.writer.Load(); writer != nil {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if _, err := writer.DB.ExecContext(ctx, "UPDATE agents SET name=name WHERE id='a'"); err != nil {
+				t.Errorf("writer during model request: %v", err)
+			}
+		}
 		var req struct {
 			Messages   []struct{ Role, Content string }
 			Tools      json.RawMessage
@@ -223,16 +232,60 @@ func TestPaperHookAdviceErrors(t *testing.T) {
 	paperCounts(t, st, 1)
 }
 
+func reopenPaper(t *testing.T, st *queue.Store) *queue.Store {
+	t.Helper()
+	var path string
+	if err := st.DB.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	return queue.NewDB(d)
+}
+
 func TestPaperHookReplay(t *testing.T) {
 	for _, action := range []string{"close", "hold"} {
 		t.Run(action, func(t *testing.T) {
 			st, e, llm, calls := paperSetup(t, action == "hold")
+			rig := ruleRig{t: t, ctx: t.Context(), st: st}
+			e.Strategy = rig.activateTrend(1, "private rules")
+			calls.writer.Store(st)
 			rule, err := memory.Save(t.Context(), st.DB, "first", nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			seedNews(t, st.DB, time.Now(), []storedRow{{e.Instrument, "wire", "feed", "original", 0, "https://n.example/a", nil, 0}})
 			start := e.ResolvedAt
+			schedule := []scheduler.Cycle{
+				{Granularity: "H1", Start: start.Add(-time.Hour)},
+				{Granularity: "M5", Start: start.In(time.FixedZone("east", 3600))},
+				{Granularity: "M5", Start: start.Add(time.Minute)},
+				{Granularity: "M5", Start: start.Add(5 * time.Minute)},
+				{Granularity: "M5", Start: start.Add(10 * time.Minute)},
+			}
+			checkBacklog := func(minute, n int) {
+				t.Helper()
+				bars, err := ExpectedPaperBars(e.Instrument, e.Granularity, schedule, start.Add(time.Duration(minute)*time.Minute), time.Minute)
+				if err != nil || len(bars) != n {
+					t.Fatalf("due bars: %+v, %v", bars, err)
+				}
+				for i, b := range bars {
+					closeAt := start.Add(time.Duration(i) * 5 * time.Minute)
+					if b.AsOf != closeAt.Add(-5*time.Minute) || b.Deadline != closeAt.Add(time.Minute) {
+						t.Fatalf("bar %d: %+v", i, b)
+					}
+				}
+				report, err := st.DecisionBacklog(t.Context(), bars)
+				if err != nil || report.Expected != n || (action == "hold" && report.Failed != n) || (action == "close" && report.Successful != n) {
+					t.Fatalf("backlog: %+v, %v", report, err)
+				}
+			}
 			e.AvailableAt = start.Add(3 * time.Minute)
 			if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI,
 				map[string]any{"cycleMinutes": map[string]any{"M5": float64(1)}}, nil); err != nil {
@@ -263,6 +316,7 @@ func TestPaperHookReplay(t *testing.T) {
 					JOIN runs r ON r.snapshot_id=s.id JOIN run_events v ON v.run_id=r.id
 					WHERE j.action='decision' AND j.context->>'$.proposal.action'=? AND j.reason=?
 					AND r.status='queued' AND v.kind='queued' AND v.payload->>'snapshotId'=s.id
+					AND s.payload->>'envelopeVersion'=1
 					AND s.payload->>'asOf'='2026-01-02T11:55:00.000000000Z'
 					AND s.payload->>'availableAt'='2026-01-02T12:03:00Z'
 					AND s.payload->>'event'='flip' AND s.payload->>'feed'='oanda'
@@ -281,7 +335,23 @@ func TestPaperHookReplay(t *testing.T) {
 				}
 				return frozen
 			}
+			// Stall a real engine receiver on the same store. Later ticks run without one.
+			receiver := New(Config{}, st, slog.Default())
+			body, sender := io.Pipe()
+			defer sender.Close()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer body.Close()
+				receiver.ingest(httptest.NewRecorder(), httptest.NewRequest("POST", "/api/v1/events", body))
+			}()
+			if _, err := io.WriteString(sender, "{"); err != nil {
+				t.Fatal(err)
+			}
 			tick(0, 1)
+			sender.Close()
+			<-done
+			checkBacklog(0, 1)
 			first := records()
 			if _, err := memory.Edit(t.Context(), st.DB, rule.ID, "second"); err != nil {
 				t.Fatal(err)
@@ -305,26 +375,19 @@ func TestPaperHookReplay(t *testing.T) {
 			count = 1
 			e.ResolvedAt = start.Add(time.Minute)
 			e.AvailableAt = start.Add(4 * time.Minute)
+			// A later off-grid candle cannot replace the scheduled 11:55 bar.
+			storeBars(t, st, 1, start.Add(-4*time.Minute))
 			tick(1, 1)
+			checkBacklog(1, 1)
 			if records() != first {
 				t.Fatal("later bucket changed the decision")
 			}
 			if _, err := st.DB.Exec("UPDATE cycle_cursor SET finished_at=NULL"); err != nil {
 				t.Fatal(err)
 			}
-			var path string
-			if err := st.DB.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
-				t.Fatal(err)
-			}
-			if err := st.DB.Close(); err != nil {
-				t.Fatal(err)
-			}
-			d, err := db.Open(t.Context(), path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer d.Close()
-			st = queue.NewDB(d)
+			st = reopenPaper(t, st)
+			d := st.DB
+			calls.writer.Store(st)
 			if _, err := d.Exec("ALTER TABLE ledger_positions RENAME TO hidden; ALTER TABLE ledger_account RENAME TO hidden_account"); err != nil {
 				t.Fatal(err)
 			}
@@ -364,6 +427,7 @@ func TestPaperHookReplay(t *testing.T) {
 			positions = "ledger_positions"
 			before := time.Now()
 			tick(6, 2) // Catch up the 12:05 bucket without a caller observation.
+			checkBacklog(6, 2)
 			var stored string
 			var unchanged bool
 			err = d.QueryRow(`SELECT payload->>'portfolio', cash=900 AND last_mark=103 AND closed_at IS NULL
@@ -389,6 +453,7 @@ func TestPaperHookReplay(t *testing.T) {
 				t.Fatalf("earlier replay after new bar: %v", err)
 			}
 			paperRows(t, st, 2, positions, count)
+			checkBacklog(6, 2)
 		})
 	}
 }
@@ -397,6 +462,30 @@ func TestPaperHookFailures(t *testing.T) {
 	st, e, llm, calls := paperSetup(t, false)
 	c := scheduler.Cycle{Granularity: "M5", Start: e.ResolvedAt}
 	ctx := t.Context()
+	schedule := []scheduler.Cycle{c}
+	want := queue.ExpectedPaperBar{Instrument: e.Instrument, Granularity: "M5", AsOf: c.Start.Add(-5 * time.Minute), Deadline: c.Start}
+	missing := func() {
+		t.Helper()
+		bars, err := ExpectedPaperBars(e.Instrument, e.Granularity, schedule, c.Start.Add(time.Hour), 0)
+		if err != nil || len(bars) != 1 || bars[0] != want {
+			t.Fatalf("rebuild: %+v %v", bars, err)
+		}
+		report, err := st.DecisionBacklog(t.Context(), bars)
+		if err != nil || report.Missing != 1 {
+			t.Fatalf("missing: %+v %v", report, err)
+		}
+		paperCounts(t, st, 0)
+	}
+	if _, err := ExpectedPaperBars(e.Instrument, e.Granularity, schedule, c.Start, -time.Second); err == nil {
+		t.Fatal("accepted a deadline before close")
+	}
+	changed, err := ExpectedPaperBars(e.Instrument, e.Granularity, schedule, c.Start, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DecisionBacklog(ctx, append(changed, want)); err == nil {
+		t.Fatal("accepted conflicting deadlines")
+	}
 	run := func(event PaperEvent) error { return PaperHook(st, llm, event, time.Second).Run(ctx, c) }
 	for _, cycle := range []scheduler.Cycle{{Granularity: "H1", Start: c.Start},
 		{Granularity: "M5", Start: c.Start.Add(-time.Minute)}, {Granularity: "M5", Start: c.Start.Add(15 * time.Minute)}} {
@@ -405,6 +494,19 @@ func TestPaperHookFailures(t *testing.T) {
 		}
 	}
 	bad := e
+	if _, err := st.DB.Exec("DELETE FROM candles"); err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []int{0, -10, -6} {
+		if offset != 0 {
+			storeBars(t, st, 1, c.Start.Add(time.Duration(offset)*time.Minute))
+		}
+		if err := run(e); err != nil || calls.Load() != 0 {
+			t.Fatalf("missing input: %v calls=%d", err, calls.Load())
+		}
+		missing()
+	}
+	storeBars(t, st, 1, want.AsOf)
 	bad.AvailableAt = c.Start.Add(-time.Second)
 	if err := run(bad); err == nil || calls.Load() != 0 {
 		t.Fatalf("availability before close: %v calls=%d", err, calls.Load())
@@ -415,19 +517,22 @@ func TestPaperHookFailures(t *testing.T) {
 		t.Fatalf("capture: %v calls=%d", err, calls.Load())
 	}
 	cancelCtx, cancel := context.WithCancel(ctx)
+	missing()
 	defer cancel()
 	llm.GW.(*runtime.Gateway).Record = func(context.Context, runtime.SpendCall) error { cancel(); return nil }
 	if err := PaperHook(st, llm, e, time.Second).Run(cancelCtx, c); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}
-	paperCounts(t, st, 0)
+	missing()
 	if _, err := st.DB.Exec(`CREATE TRIGGER block BEFORE INSERT ON ledger_journal BEGIN SELECT RAISE(ABORT,'journal blocked'); END`); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(e); err == nil || !strings.Contains(err.Error(), "journal blocked") {
 		t.Fatalf("storage: %v", err)
 	}
-	paperCounts(t, st, 0)
+	missing()
+	st = reopenPaper(t, st)
+	missing()
 	if _, err := memory.Save(ctx, st.DB, "after rollback", nil, nil); err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,46 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 )
 
+// paperClose aligns the last full bar to the scheduler's Unix epoch grid.
+func paperClose(start time.Time, bar time.Duration) time.Time {
+	seconds := int64(bar / time.Second)
+	remainder := start.Unix() % seconds
+	if remainder < 0 {
+		remainder += seconds
+	}
+	return time.Unix(start.Unix()-remainder, 0).UTC()
+}
+
+// ExpectedPaperBars projects the supplied cycle starts through the inclusive
+// cutoff. Keep the original schedule and delay after close for retries. Pass
+// combined results to DecisionBacklog to reject conflicting deadlines.
+func ExpectedPaperBars(instrument, granularity string, schedule []scheduler.Cycle, through time.Time, afterClose time.Duration) ([]queue.ExpectedPaperBar, error) {
+	bar, err := domain.GranularityDuration(granularity)
+	if err != nil {
+		return nil, err
+	}
+	if afterClose < 0 || through.IsZero() {
+		return nil, errors.New("invalid paper deadline rule or cutoff")
+	}
+	var bars []queue.ExpectedPaperBar
+	seen := make(map[time.Time]bool)
+	for _, c := range schedule {
+		if c.Granularity != granularity || c.Start.After(through) {
+			continue
+		}
+		if c.Start.IsZero() {
+			return nil, errors.New("missing paper cycle start")
+		}
+		closeAt := paperClose(c.Start, bar)
+		if !seen[closeAt] {
+			seen[closeAt] = true
+			bars = append(bars, queue.ExpectedPaperBar{Instrument: instrument, Granularity: granularity,
+				AsOf: closeAt.Add(-bar), Deadline: closeAt.Add(afterClose)})
+		}
+	}
+	return bars, nil
+}
+
 // PaperHook selects the last completed bar for one supplied paper event.
 // Use one serial runner per granularity. Independent owners can race capture,
 // and separate DB handles do not share RunDecision's in-flight coordination.
@@ -31,19 +71,19 @@ func PaperHook(st *queue.Store, llm *runtime.LLM, event PaperEvent, timeout time
 		if err != nil {
 			return err
 		}
-		cs, err := marketdata.Through(ctx, st.DB, e.Instrument, e.Granularity, c.Start.Add(-bar), 1)
-		if err != nil {
-			return err
-		}
-		if len(cs) == 0 || !cs[0].Time.Add(2*bar).After(c.Start) {
-			return nil
-		}
-		e.AsOf = cs[0].Time
+		e.AsOf = paperClose(c.Start, bar).Add(-bar)
 		key := queue.PaperDecisionKey(e.Instrument, e.Granularity, e.AsOf)
 		var raw []byte
 		err = st.DB.QueryRowContext(ctx, "SELECT payload FROM snapshots WHERE idem_key=?", key).Scan(&raw)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
+			cs, readErr := marketdata.Through(ctx, st.DB, e.Instrument, e.Granularity, e.AsOf, 1)
+			if readErr != nil {
+				return readErr
+			}
+			if len(cs) == 0 || !cs[0].Time.Equal(e.AsOf) {
+				return nil
+			}
 			// A catch-up bucket can predate our first observation of this bar.
 			if e.AvailableAt.IsZero() {
 				e.AvailableAt = time.Now()
