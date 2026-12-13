@@ -187,6 +187,7 @@ func TestPredictionImportRollbackAndRetry(t *testing.T) {
 		`state='invalid'`, `state='null'`, `state='[]'`, `state='{"x":null}'`,
 		`probabilities='null'`, `probabilities='[]'`, `probabilities='{"long":"yes","short":1,"no_trade":0}'`,
 		`probabilities='{"long":1}'`, `quality='bad'`, `asked_at='today'`,
+		`asked_at='2026-01-01T24:00:00.000Z'`,
 	} {
 		alterSource(t, o, `UPDATE predictions SET state='{}',probabilities='{"long":1,"short":0,"no_trade":0}',quality=1 WHERE id=2`,
 			"UPDATE predictions SET "+bad+" WHERE id=2")

@@ -8,7 +8,8 @@ CREATE TABLE predictions (
     price REAL,
     horizon_bars INTEGER NOT NULL CHECK (horizon_bars > 0),
     -- Both writers use millisecond UTC ISO strings, so request order survives a later import.
-    asked_at TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', asked_at) IS asked_at),
+    asked_at TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', asked_at) IS asked_at
+        AND substr(asked_at, 12, 2) BETWEEN '00' AND '23'),
     provider TEXT NOT NULL,
     model TEXT,
     action TEXT NOT NULL CHECK (action IN ('long','short','no_trade')),
