@@ -30,12 +30,13 @@ func Question(raw string) (string, bool) {
 	return text, text != "" && len(utf16.Encode([]rune(text))) <= 4000
 }
 
-type rowQuerier interface {
+type querier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
 // Native keys stay disjoint from the importer's thread:<id> and message:<id>.
-func CreateThread(ctx context.Context, d rowQuerier, title, instrument, granularity string) (string, error) {
+func CreateThread(ctx context.Context, d querier, title, instrument, granularity string) (string, error) {
 	var key string
 	err := d.QueryRowContext(ctx, `INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at)
 		VALUES (?,?,?,?,?) RETURNING source_key`,
@@ -43,14 +44,14 @@ func CreateThread(ctx context.Context, d rowQuerier, title, instrument, granular
 	return key, err
 }
 
-func GetThread(ctx context.Context, d *sql.DB, key string) (Thread, error) {
+func GetThread(ctx context.Context, d querier, key string) (Thread, error) {
 	var t Thread
 	err := d.QueryRowContext(ctx, `SELECT title,instrument,granularity,created_at FROM chat_threads WHERE source_key=?`, key).
 		Scan(&t.Title, &t.Instrument, &t.Granularity, &t.CreatedAt)
 	return t, err
 }
 
-func AppendMessage(ctx context.Context, d rowQuerier, thread, role, content string, metadata *string) (string, error) {
+func AppendMessage(ctx context.Context, d querier, thread, role, content string, metadata *string) (string, error) {
 	var key string
 	err := d.QueryRowContext(ctx, `INSERT INTO chat_messages (source_key,thread_key,role,content,context,created_at)
 		VALUES (?,?,?,?,?,?) RETURNING source_key`,
@@ -64,7 +65,7 @@ func Messages(ctx context.Context, d *sql.DB, thread string) ([]Message, error) 
 
 // RecentMessages returns the last limit messages in conversation order.
 // SQLite treats a negative limit as unbounded.
-func RecentMessages(ctx context.Context, d *sql.DB, thread string, limit int) ([]Message, error) {
+func RecentMessages(ctx context.Context, d querier, thread string, limit int) ([]Message, error) {
 	// Match Node's numeric ID order for imported history, then native append order.
 	rows, err := d.QueryContext(ctx, `SELECT source_key,role,content,context,created_at FROM chat_messages
 		WHERE thread_key=? ORDER BY CASE WHEN source_key LIKE 'message:%'

@@ -37,31 +37,8 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 	ctx, d := r.Context(), s.st.DB
 	var key, title, user string
 	var history []chatMsg
-	if b.ThreadID != nil {
-		key = *b.ThreadID
-		thread, err := chat.GetThread(ctx, d, key)
-		if errors.Is(err, sql.ErrNoRows) {
-			writeJSON(w, 404, map[string]string{"error": "unknown thread"})
-			return
-		}
-		if err != nil {
-			s.fail500(w, err)
-			return
-		}
-		if (thread.Instrument != nil && *thread.Instrument != b.Instrument) ||
-			(thread.Granularity != nil && *thread.Granularity != b.Granularity) {
-			writeJSON(w, 409, map[string]string{"error": "thread belongs to another view"})
-			return
-		}
-		rows, err := chat.RecentMessages(ctx, d, key, 12)
-		if err != nil {
-			s.fail500(w, err)
-			return
-		}
-		for _, m := range rows {
-			history = append(history, chatMsg{Role: m.Role, Content: m.Content})
-		}
-	}
+	unknown := errors.New("unknown thread")
+	conflict := errors.New("thread belongs to another view")
 	err := db.Write(ctx, d, func(tx *sql.Tx) error {
 		var err error
 		if b.ThreadID == nil {
@@ -70,12 +47,39 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
+		} else {
+			key = *b.ThreadID
+			thread, err := chat.GetThread(ctx, tx, key)
+			if errors.Is(err, sql.ErrNoRows) {
+				return unknown
+			}
+			if err != nil {
+				return err
+			}
+			if (thread.Instrument != nil && *thread.Instrument != b.Instrument) ||
+				(thread.Granularity != nil && *thread.Granularity != b.Granularity) {
+				return conflict
+			}
+			rows, err := chat.RecentMessages(ctx, tx, key, 12)
+			if err != nil {
+				return err
+			}
+			for _, m := range rows {
+				history = append(history, chatMsg{Role: m.Role, Content: m.Content})
+			}
 		}
 		user, err = chat.AppendMessage(ctx, tx, key, "user", question, nil)
 		return err
 	})
 	if err != nil {
-		s.fail500(w, err)
+		switch err {
+		case unknown:
+			writeJSON(w, 404, map[string]string{"error": unknown.Error()})
+		case conflict:
+			writeJSON(w, 409, map[string]string{"error": conflict.Error()})
+		default:
+			s.fail500(w, err)
+		}
 		return
 	}
 

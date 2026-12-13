@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -192,6 +193,55 @@ func TestChatTurn(t *testing.T) {
 		input.View.Granularity != "M5" || input.View.TraderTimezone != "Europe/Berlin" ||
 		!reflect.DeepEqual(input.History, history[2:]) || input.Question != question {
 		t.Fatal(m)
+	}
+}
+
+func TestChatConcurrentHistory(t *testing.T) {
+	const turns = 14
+	var mu sync.Mutex
+	histories := make(map[string][]chatMsg)
+	s := chatServer(t, func(r *http.Request) string {
+		var req struct{ Messages []chatMsg }
+		var in struct {
+			Question string
+			History  []chatMsg
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) < 2 ||
+			json.Unmarshal([]byte(req.Messages[1].Content), &in) != nil {
+			t.Error("invalid model request")
+		}
+		mu.Lock()
+		histories[in.Question] = in.History
+		mu.Unlock()
+		// Keep the stored sequence to questions alone.
+		return `{"role":"assistant","refusal":"fixture"}`
+	})
+	ctx, d := t.Context(), s.st.DB
+	id, err := chat.CreateThread(ctx, d, "existing", "EUR/USD", "M5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range turns {
+		wg.Go(func() {
+			<-start
+			chatPost(s, `{"threadId":"`+id+`",`+strings.Replace(chatBody[1:], " x ", fmt.Sprint(i), 1))
+		})
+	}
+	close(start)
+	wg.Wait()
+	rows, err := chat.Messages(ctx, d, id)
+	if err != nil || len(rows) != turns || len(histories) != turns {
+		t.Fatal(rows, histories, err)
+	}
+	var prior []chatMsg
+	for _, row := range rows {
+		if got, ok := histories[row.Content]; !ok || !reflect.DeepEqual(got, prior) {
+			t.Fatalf("question %q got %v, want %v", row.Content, got, prior)
+		}
+		prior = append(prior, chatMsg{row.Role, row.Content})
+		prior = prior[max(0, len(prior)-12):]
 	}
 }
 
