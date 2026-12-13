@@ -14,6 +14,9 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 )
 
+// Match marketdata.EngineTime for lexical chart bounds without a marketdata test import cycle.
+const paperTime = "2006-01-02T15:04:05.000000000Z"
+
 // time.Parse also accepts out-of-range offsets and silently truncates sub-nanoseconds.
 var barTime = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9}0*)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
@@ -52,10 +55,8 @@ func prepareDecision(key string, snapshot json.RawMessage) (IngestInput, error) 
 		if err != nil || !barTime.MatchString(raw) || at.IsZero() || at.Year() < 0 || at.Year() > 9999 {
 			return IngestInput{}, errors.New("invalid paper bar asOf")
 		}
-		// Match marketdata.EngineTime for lexical chart bounds without a marketdata test import cycle.
-		utc := at.Format("2006-01-02T15:04:05.000000000Z")
-		m["asOf"] = utc
-		in.IdemKey = "paper:" + in.Instrument + ":" + in.Granularity + ":" + utc
+		m["asOf"] = at.Format(paperTime)
+		in.IdemKey = PaperDecisionKey(in.Instrument, in.Granularity, at)
 	}
 	if err := in.prepare(); err != nil {
 		return IngestInput{}, err
@@ -88,6 +89,11 @@ func prepareDecision(key string, snapshot json.RawMessage) (IngestInput, error) 
 	// EncodeSnapshot sorted the keys. A second decode in Digest would round large integers.
 	in.Digest = digestBytes(payload)
 	return in, nil
+}
+
+// PaperDecisionKey identifies a frozen input before a scheduler retry captures it again.
+func PaperDecisionKey(instrument, granularity string, at time.Time) string {
+	return "paper:" + instrument + ":" + granularity + ":" + at.UTC().Format(paperTime)
 }
 
 // LookupDecision returns a zero result only on a miss. A snapshot alone cannot prove a decision.
