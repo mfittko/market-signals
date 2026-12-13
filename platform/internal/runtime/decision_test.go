@@ -2,6 +2,8 @@ package runtime_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -134,6 +136,22 @@ func TestRunDecisionStrategyConflict(t *testing.T) {
 			t.Fatalf("recovery: %+v, %v, calls=%d", res, err, len(*calls))
 		}
 		assertDecisionCounts(t, e, 1)
+	}
+}
+
+func TestRunDecisionRejectsInvalidStrategyWithMatchingFingerprint(t *testing.T) {
+	for name, strategy := range map[string]string{"empty": "", "blank": " \t\n", "invalid UTF-8": "rules\xff"} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			srv, calls := fakeLLM(t, text(`{"action":"hold"}`))
+			gw, _ := gateway(fixed(srv.URL), nil)
+			sum := sha256.Sum256([]byte(strategy))
+			raw := json.RawMessage(strings.Replace(paperSnapshot, "0f0b251b", hex.EncodeToString(sum[:4]), 1))
+			if _, err := (&runtime.LLM{GW: gw}).RunDecision(e.ctx, e.st, raw, strategy, time.Second); err == nil || len(*calls) != 0 {
+				t.Errorf("invalid strategy: %v, calls=%d", err, len(*calls))
+			}
+			assertDecisionCounts(t, e, 0)
+		})
 	}
 }
 
