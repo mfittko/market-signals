@@ -105,6 +105,22 @@ func Run(ctx context.Context, d *sql.DB, o Options) (*Report, error) {
 // run writes the whole import in tx and returns errRollback when it must not commit.
 func (im *importer) run(o Options) error {
 	rep := im.rep
+	if o.DryRun {
+		im.source = make(map[string]*summary)
+		for name, columns := range projections {
+			if o.NewsOnly && name != "news" && name != "news_provider_observations" {
+				continue
+			}
+			im.source[name] = &summary{columns: strings.Split(columns, ",")}
+			if name != "portfolio_account" {
+				before, err := im.readSummary(name)
+				if err != nil {
+					return err
+				}
+				im.source[name].before = before.rows
+			}
+		}
+	}
 	type step struct {
 		name string
 		fn   func() error
@@ -158,11 +174,12 @@ func (im *importer) run(o Options) error {
 }
 
 type importer struct {
-	ctx context.Context
-	tx  *sql.Tx
-	src *sql.DB
-	rep *Report
-	log *slog.Logger
+	ctx    context.Context
+	tx     *sql.Tx
+	src    *sql.DB
+	rep    *Report
+	log    *slog.Logger
+	source map[string]*summary
 }
 
 // OpenCopy takes a consistent snapshot of the live database with VACUUM INTO on a
@@ -270,7 +287,9 @@ func (im *importer) candles() error {
 			bad++
 			continue
 		}
-		res, err := stmt.ExecContext(im.ctx, inst, gran, db.TS(t), o, h, l, c, nf(v))
+		args := []any{inst, gran, db.TS(t), o, h, l, c, nf(v)}
+		im.record("candles", args)
+		res, err := stmt.ExecContext(im.ctx, args...)
 		if err != nil {
 			return err
 		}
@@ -315,7 +334,7 @@ func (im *importer) signals() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	n, err := im.send(b)
+	n, err := im.send("signals", b)
 	if err != nil {
 		return err
 	}
@@ -348,7 +367,7 @@ func (im *importer) signalSnapshots() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	n, err := im.send(b)
+	n, err := im.send("signal_snapshots", b)
 	if err != nil {
 		return err
 	}
@@ -417,7 +436,7 @@ func (im *importer) strategies() error {
 	for _, s := range rows {
 		b.Queue(StrategyInsert, s.Args()...)
 	}
-	n, err := im.send(b)
+	n, err := im.send("strategies", b)
 	if err != nil {
 		return err
 	}
@@ -516,7 +535,7 @@ func (im *importer) trades() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	n, err := im.send(b)
+	n, err := im.send("trades", b)
 	if err != nil {
 		return err
 	}
@@ -552,7 +571,7 @@ func (im *importer) journal() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	n, err := im.send(b)
+	n, err := im.send("bot_journal", b)
 	if err != nil {
 		return err
 	}
@@ -576,10 +595,12 @@ func (im *importer) portfolio() error {
 	}
 	var peak sql.NullFloat64
 	_ = im.src.QueryRowContext(im.ctx, `SELECT value FROM bot_state WHERE key='peak_equity'`).Scan(&peak)
+	args := []any{start, cash, halted != 0, nf(peak), db.TS(t)}
+	im.record("portfolio_account", args)
 	res, err := im.tx.ExecContext(im.ctx, `INSERT INTO portfolio_account (id,starting_balance,cash,halted,peak_equity,created_at) VALUES (1,$1,$2,$3,$4,$5)
 		ON CONFLICT (id) DO UPDATE SET cash=EXCLUDED.cash, halted=EXCLUDED.halted, peak_equity=EXCLUDED.peak_equity
 		WHERE (portfolio_account.cash, portfolio_account.halted, portfolio_account.peak_equity) IS DISTINCT FROM (EXCLUDED.cash, EXCLUDED.halted, EXCLUDED.peak_equity)`,
-		start, cash, halted != 0, nf(peak), db.TS(t))
+		args...)
 	if err != nil {
 		return err
 	}
@@ -616,7 +637,7 @@ func (im *importer) chat() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	n, err := im.send(b)
+	n, err := im.send("chat_threads", b)
 	if err != nil {
 		return err
 	}
@@ -624,7 +645,8 @@ func (im *importer) chat() error {
 		return err
 	}
 
-	mrows, err := im.src.QueryContext(im.ctx, `SELECT id, thread_id, role, content, context, created_at FROM chat_messages`)
+	mrows, err := im.src.QueryContext(im.ctx, `SELECT id, thread_id, role, content, context, created_at,
+		thread_id IN (SELECT id FROM chat_threads) FROM chat_messages`)
 	if err != nil {
 		return err
 	}
@@ -634,7 +656,8 @@ func (im *importer) chat() error {
 		var id, tid int64
 		var role, content, created string
 		var c sql.NullString
-		if err := mrows.Scan(&id, &tid, &role, &content, &c, &created); err != nil {
+		var hasThread bool
+		if err := mrows.Scan(&id, &tid, &role, &content, &c, &created, &hasThread); err != nil {
 			return err
 		}
 		t, err := ParseTime(created)
@@ -642,14 +665,17 @@ func (im *importer) chat() error {
 			return err
 		}
 		// A message whose thread was deleted has no parent: the insert selects nothing.
+		args := []any{fmt.Sprintf("message:%d", id), fmt.Sprintf("thread:%d", tid), role, content, nullJSON(c), db.TS(t)}
 		mb.Queue(`INSERT INTO chat_messages (source_key,thread_key,role,content,context,created_at)
-			SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS (SELECT 1 FROM chat_threads WHERE source_key=$2) ON CONFLICT DO NOTHING`,
-			fmt.Sprintf("message:%d", id), fmt.Sprintf("thread:%d", tid), role, content, nullJSON(c), db.TS(t))
+			SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS (SELECT 1 FROM chat_threads WHERE source_key=$2) ON CONFLICT DO NOTHING`, args...)
+		if hasThread {
+			im.record("chat_messages", args)
+		}
 	}
 	if err := mrows.Err(); err != nil {
 		return err
 	}
-	mn, err := im.send(mb)
+	mn, err := im.send("chat_messages", mb)
 	if err != nil {
 		return err
 	}
@@ -684,7 +710,7 @@ func (im *importer) rules() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	n, err := im.send(b)
+	n, err := im.send("standing_rules", b)
 	if err != nil {
 		return err
 	}
@@ -717,7 +743,7 @@ func (im *importer) prompts() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	n, err := im.send(b)
+	n, err := im.send("prompt_versions", b)
 	if err != nil {
 		return err
 	}
@@ -732,7 +758,7 @@ func (im *importer) predictions() error {
 	}
 	const fields = `instrument,granularity,candle_time,forming,price,horizon_bars,asked_at,provider,model,
 		action,probabilities,confidence,quality,trend_confirmed,latency_ms,state`
-	n, err := im.copyRows(`SELECT id,`+fields+` FROM predictions ORDER BY id`,
+	n, err := im.copyRows("predictions", `SELECT id,`+fields+` FROM predictions ORDER BY id`,
 		`INSERT INTO predictions (engine_id,`+fields+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(engine_id) DO NOTHING`)
 	if err != nil {
 		return err
@@ -768,7 +794,7 @@ func (im *importer) rechecks() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	n, err := im.send(b)
+	n, err := im.send("rechecks", b)
 	if err != nil {
 		return err
 	}
@@ -778,7 +804,7 @@ func (im *importer) rechecks() error {
 // news skips the Node poll markers: they throttle the Node poller only.
 func (im *importer) news() error {
 	const srcWhere = ` FROM news WHERE source <> 'poll-marker'`
-	n, err := im.copyRows(`SELECT instrument, source, title, time, summary, url, tone, themes, escalation, fetched_at, provider`+srcWhere,
+	n, err := im.copyRows("news", `SELECT instrument, source, title, time, summary, url, tone, themes, escalation, fetched_at, provider`+srcWhere,
 		`INSERT INTO news (instrument, source, title, time, summary, url, tone, themes, escalation, fetched_at, provider)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (instrument, url) DO NOTHING`, 3, 9)
 	if err != nil {
@@ -789,7 +815,7 @@ func (im *importer) news() error {
 
 // newsObservations keeps the stored first_seen_at, so a re-import never moves a first sighting.
 func (im *importer) newsObservations() error {
-	n, err := im.copyRows(`SELECT instrument, provider, provider_item_id, canonical_url, normalized_title, publisher, source_uri, event_uri, published_at, first_seen_at, is_duplicate, sentiment FROM news_provider_observations`,
+	n, err := im.copyRows("news_provider_observations", `SELECT instrument, provider, provider_item_id, canonical_url, normalized_title, publisher, source_uri, event_uri, published_at, first_seen_at, is_duplicate, sentiment FROM news_provider_observations`,
 		`INSERT INTO news_provider_observations (instrument, provider, provider_item_id, canonical_url, normalized_title, publisher, source_uri, event_uri, published_at, first_seen_at, is_duplicate, sentiment)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, 8, 9)
 	if err != nil {
@@ -910,7 +936,7 @@ func (im *importer) newsState() error {
 			return finish(0, err)
 		}
 	}
-	n, err := im.copyRows(`SELECT provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used FROM news_provider_state`,
+	n, err := im.copyRows("news_provider_state", `SELECT provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used FROM news_provider_state`,
 		`INSERT INTO news_provider_state (provider, instrument, last_attempt_at, last_success_at, disabled_reason, disabled_until, requests_used)
 		VALUES (?,?,?,?,?,?,?) ON CONFLICT (provider, instrument) DO UPDATE SET
 			last_attempt_at = excluded.last_attempt_at, last_success_at = excluded.last_success_at,
@@ -950,7 +976,7 @@ func (im *importer) newsState() error {
 
 // copyRows streams srcQuery through the prepared insert and returns the rows it changed. The columns at
 // timeCols move from the Node time form to db.TS; NULL stays NULL and an unreadable time fails the step.
-func (im *importer) copyRows(srcQuery, insert string, timeCols ...int) (int, error) {
+func (im *importer) copyRows(name, srcQuery, insert string, timeCols ...int) (int, error) {
 	stmt, err := im.tx.PrepareContext(im.ctx, insert)
 	if err != nil {
 		return 0, err
@@ -985,6 +1011,7 @@ func (im *importer) copyRows(srcQuery, insert string, timeCols ...int) (int, err
 			}
 			vals[i] = db.TS(t)
 		}
+		im.record(name, vals)
 		res, err := stmt.ExecContext(im.ctx, vals...)
 		if err != nil {
 			return 0, err
@@ -1012,9 +1039,12 @@ func (b *batch) Queue(sql string, args ...any) {
 }
 
 // send runs a batch in the import transaction and returns how many rows were newly inserted.
-func (im *importer) send(b *batch) (int, error) {
+func (im *importer) send(name string, b *batch) (int, error) {
 	total := 0
 	for _, s := range *b {
+		if name != "chat_messages" {
+			im.record(name, s.args)
+		}
 		res, err := im.tx.ExecContext(im.ctx, s.sql, s.args...)
 		if err != nil {
 			return 0, err
@@ -1156,10 +1186,22 @@ func (im *importer) invariants(o Options) error {
 	// 1. every table holds at least what the source held
 	for _, name := range slices.Sorted(maps.Keys(im.rep.Tables)) {
 		t := im.rep.Tables[name]
+		if o.DryRun && name != "news_provider_state" {
+			if err := im.reconcile(name, t); err != nil {
+				return err
+			}
+		}
 		im.rep.check("rows:"+name, t.Destination >= t.Source, "source %d, destination %d, newly inserted %d", t.Source, t.Destination, t.Inserted)
 	}
 	if o.NewsOnly {
 		return nil
+	}
+
+	if o.DryRun {
+		im.rep.Notes = append(im.rep.Notes, "correlation_windows not checked: no Go table")
+		if err := im.balances(); err != nil {
+			return err
+		}
 	}
 
 	// 1b. a console-authored version with the same name and number would make the

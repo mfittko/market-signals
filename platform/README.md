@@ -244,16 +244,19 @@ this when a second consumer of the api appears or the checked shapes outgrow `co
 
 ## Import the legacy history
 
-`go run ./cmd/import` copies the SQLite history (candles, signals, trades, bot journal, account, strategies, chat,
-standing rules, prompt versions, rechecks, news, news provider state and news provider observations) and the bot map into
-Postgres in one transaction. Without `-commit` it is a dry run that rolls back. It commits only when every
-invariant holds, including that cash reconciles with realized profit. Open positions in the source fail that
-check, so close them first. It reads the database from `MS_DATABASE_URL` or `-db`, so export `.dev/dev/env` first
-to fill the development database `ms_dev` from a disposable copy of the engine SQLite file. It takes the
-control-plane stack lock first, so it refuses with exit 1 while an api runs on that database, also for a dry run.
-`-news` copies only the three news tables and checks their row counts. Both full and news-only dry runs also
-compare provider checksums and time ranges before rollback. Retained rows include higher local spend, later
-disable windows and local-only records. `go run ./cmd/import -h` lists the flags.
+`go run ./cmd/import` copies legacy history and the bot map into the platform SQLite store in one transaction.
+Use disposable SQLite files for verification. Pass the engine copy with `-sqlite`, the bot settings with
+`-settings` and the destination with `-db` or `MS_DB_PATH`. Stop the api first. The importer takes the stack
+lock even for a dry run. The default dry run rolls back imported rows and records the report in `import_runs`.
+
+Before rollback, each reported table gets row counts, SHA-256 checksums of the mapped columns and UTC time
+ranges. For large histories, allow 32 bytes per row hash plus allocation overhead for the source, the original
+destination and the staged destination. The check allows unchanged destination-only history. Provider state also preserves higher spend and
+later disable windows. A full dry run compares starting balances and cash in account units. `-news` limits
+the run to news, observations and provider state. Use `-json` for the same checks in JSON. A failed invariant
+exits the importer with code 3. Investigate any differences before running with `-commit`, which skips the
+dry-run comparisons and still requires closed positions and cash consistent with realized profit for a full import.
+Correlation windows have no Go table yet and remain unverified. A passing dry run covers only the reported tables.
 
 ## Settings store
 
