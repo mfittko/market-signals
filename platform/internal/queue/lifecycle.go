@@ -90,7 +90,7 @@ func strategyRef(b []byte) json.RawMessage {
 	return out
 }
 
-// Claim leases the oldest runnable run this worker can execute for its agent's leaseSeconds budget.
+// Claim expires overdue candidates and leases the oldest remaining runnable run for this worker.
 // db.Write runs one write at a time, so concurrent claimers pick different runs, never the same one.
 func (s *Store) Claim(ctx context.Context, workerID string, runtimes []string) (*Claim, error) {
 	if len(runtimes) == 0 {
@@ -107,19 +107,32 @@ func (s *Store) claimTx(ctx context.Context, tx *sql.Tx, workerID string, runtim
 		args = append(args, rt)
 		marks[i] = fmt.Sprintf("$%d", i+2)
 	}
-	var runID int64
-	err := tx.QueryRowContext(ctx, `SELECT r.id FROM runs r JOIN agents a ON a.id=r.agent_id
-		WHERE r.status='queued' AND r.run_after<=$1 AND (a.enabled OR r.trigger LIKE 'operator:%') AND a.runtime IN (`+strings.Join(marks, ",")+`)
-		ORDER BY r.run_after, r.id LIMIT 1`, args...).Scan(&runID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	var c Claim
-	if c.Agent, err = scanAgent(tx.QueryRowContext(ctx, `SELECT `+agentCols+` FROM agents WHERE id=(SELECT agent_id FROM runs WHERE id=$1)`, runID)); err != nil {
-		return nil, err
+	var runID int64
+	var err error
+	// Match the partial runs_claim_idx predicate so each lookup skips terminal history.
+	query := `SELECT r.id, r.run_after FROM runs r JOIN agents a ON a.id=r.agent_id
+		WHERE r.status IN ('queued', 'waiting_for_event') AND r.status='queued' AND r.run_after<=$1
+		AND (a.enabled OR r.trigger LIKE 'operator:%') AND a.runtime IN (` + strings.Join(marks, ",") + `)
+		ORDER BY r.run_after, r.id LIMIT 1`
+	for {
+		var after time.Time
+		err = tx.QueryRowContext(ctx, query, args...).Scan(&runID, &after)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if c.Agent, err = scanAgent(tx.QueryRowContext(ctx, `SELECT `+agentCols+` FROM agents WHERE id=(SELECT agent_id FROM runs WHERE id=$1)`, runID)); err != nil {
+			return nil, err
+		}
+		if !queueExpired(after, c.Agent.Budgets, now) {
+			break
+		}
+		if err := s.expireQueued(ctx, tx, runID, now); err != nil {
+			return nil, err
+		}
 	}
 	var attemptNo int
 	if err := tx.QueryRowContext(ctx, `UPDATE runs SET status='running', attempts_made=attempts_made+1, updated_at=$2 WHERE id=$1 RETURNING attempts_made`, runID, db.TS(now)).Scan(&attemptNo); err != nil {
@@ -822,7 +835,7 @@ func (s *Store) reapTx(ctx context.Context, tx *sql.Tx) (ReapResult, error) {
 		}
 		var b Budgets
 		_ = json.Unmarshal(budgets, &b)
-		if after.Add(secs(b.WithDefaults().DeadlineSeconds)).Before(now) {
+		if queueExpired(after, b, now) {
 			old = append(old, id)
 		}
 	}
@@ -831,19 +844,27 @@ func (s *Store) reapTx(ctx context.Context, tx *sql.Tx) (ReapResult, error) {
 		return r, err
 	}
 	for _, id := range old {
-		hold := domain.Hold("fail-safe hold: expired in the queue before any worker claimed it")
-		pj, _ := json.Marshal(hold)
-		vj, _ := json.Marshal(domain.Validation{Valid: true, Reasons: []string{"expired before execution; nothing to execute"}})
-		if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='expired', stop_reason='expired in queue', proposal=$2, validation=$3, updated_at=$4, finished_at=$4 WHERE id=$1`, id, string(pj), string(vj), db.TS(now)); err != nil {
-			return r, err
-		}
-		if err := s.recompute(ctx, tx, id); err != nil {
-			return r, err
-		}
-		if err := s.emit(ctx, tx, id, nil, "status", map[string]any{"status": "expired", "reason": "expired in queue"}); err != nil {
+		if err := s.expireQueued(ctx, tx, id, now); err != nil {
 			return r, err
 		}
 		r.Aged++
 	}
 	return r, nil
+}
+
+func queueExpired(after time.Time, b Budgets, now time.Time) bool {
+	return after.Add(secs(b.WithDefaults().DeadlineSeconds)).Before(now)
+}
+
+func (s *Store) expireQueued(ctx context.Context, tx *sql.Tx, id int64, now time.Time) error {
+	hold := domain.Hold("fail-safe hold: expired in the queue before any worker claimed it")
+	pj, _ := json.Marshal(hold)
+	vj, _ := json.Marshal(domain.Validation{Valid: true, Reasons: []string{"expired before execution; nothing to execute"}})
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='expired', stop_reason='expired in queue', proposal=$2, validation=$3, updated_at=$4, finished_at=$4 WHERE id=$1`, id, string(pj), string(vj), db.TS(now)); err != nil {
+		return err
+	}
+	if err := s.recompute(ctx, tx, id); err != nil {
+		return err
+	}
+	return s.emit(ctx, tx, id, nil, "status", map[string]any{"status": "expired", "reason": "expired in queue"})
 }

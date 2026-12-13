@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 )
 
@@ -596,20 +598,105 @@ func TestShadowComparisonInEitherArrivalOrder(t *testing.T) {
 	}
 }
 
-func TestQueuedRunsExpireInsteadOfGoingStale(t *testing.T) {
+func TestClaimOnlyOverdueRollsBackOnEventFailure(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a1")))
+	ingest(t, s, ctx)
+	second := ingest(t, s, ctx).Runs[0].RunID
+	exec(t, s, `UPDATE runs SET run_after=$1`, ago(time.Hour))
+	exec(t, s, fmt.Sprintf(`CREATE TRIGGER reject_status BEFORE INSERT ON run_events
+		WHEN NEW.run_id=%d AND NEW.kind='status' BEGIN SELECT RAISE(ABORT,'event failed'); END`, second))
+	if c, err := s.Claim(ctx, "w", []string{"mock"}); c != nil || err == nil || !strings.Contains(err.Error(), "event failed") {
+		t.Fatalf("claim=%v err=%v", c, err)
+	}
+	if count(t, s, `SELECT count(*) FROM runs WHERE status='queued'`) != 2 || count(t, s, `SELECT count(*) FROM run_events WHERE kind='status'`) != 0 {
+		t.Fatal("partial expiry survived rollback")
+	}
+	exec(t, s, `DROP TRIGGER reject_status`)
+	if claim(t, s, ctx, "w") != nil || count(t, s, `SELECT count(*) FROM runs WHERE status='expired'`) != 2 || count(t, s, `SELECT count(*) FROM attempts`) != 0 {
+		t.Fatal("only overdue work should expire without a claim")
+	}
+}
+
+func TestQueuedExpiryClaimAndReap(t *testing.T) {
+	for _, seconds := range []int{0, 60} {
+		for _, reapFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("deadline=%d/reapFirst=%t", seconds, reapFirst), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					checkQueuedExpiry(t, seconds, reapFirst)
+				})
+			})
+		}
+	}
+}
+
+func checkQueuedExpiry(t *testing.T, seconds int, reapFirst bool) {
 	s, ctx := lite(t)
 	a := agent("a1")
-	a.Budgets.DeadlineSeconds = 60
+	a.Budgets.DeadlineSeconds = seconds
 	must(t, s.UpsertAgent(ctx, a))
-	r := ingest(t, s, ctx)
-	exec(t, s, `UPDATE runs SET run_after=$1`, ago(2*time.Minute))
-	res, err := s.Reap(ctx)
-	must(t, err)
-	if res.Aged != 1 {
-		t.Fatalf("reap: %+v", res)
+	if seconds == 0 {
+		exec(t, s, `UPDATE agents SET budgets='{}'`)
+		seconds = 900
 	}
-	if st, _ := runStatus(t, s, r.Runs[0].RunID); st != "expired" {
-		t.Fatalf("status %s", st)
+	enqueue := func(age time.Duration) int64 {
+		id := ingest(t, s, ctx).Runs[0].RunID
+		exec(t, s, `UPDATE runs SET run_after=$2 WHERE id=$1`, id, ago(age))
+		return id
+	}
+	deadline := secs(seconds)
+	old := enqueue(deadline + time.Microsecond)
+	equal := enqueue(deadline)
+	fresh := enqueue(deadline - time.Microsecond)
+	future := enqueue(-time.Microsecond)
+	cancelled := enqueue(deadline + time.Second)
+	_, err := s.Cancel(ctx, cancelled)
+	must(t, err)
+	reap := func(want int) {
+		t.Helper()
+		res, err := s.Reap(ctx)
+		must(t, err)
+		if res != (ReapResult{Aged: want}) {
+			t.Fatalf("reap: %+v, want %d aged", res, want)
+		}
+	}
+	if reapFirst {
+		reap(1)
+	}
+	for _, id := range []int64{equal, fresh} {
+		if c := claim(t, s, ctx, "w"); c == nil || c.Run.ID != id {
+			t.Fatalf("want run %d, got %+v", id, c)
+		}
+	}
+	reap(0)
+	var path string
+	must(t, s.DB.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path))
+	must(t, s.DB.Close())
+	d, err := db.Open(ctx, path)
+	must(t, err)
+	defer d.Close()
+	s = NewDB(d)
+	reap(0)
+	if c := claim(t, s, ctx, "w"); c != nil {
+		t.Fatalf("unexpected claim after reopen: %+v", c)
+	}
+	for id, want := range map[int64]string{future: "queued", equal: "running", fresh: "running", cancelled: "cancelled"} {
+		if got, _ := runStatus(t, s, id); got != want {
+			t.Fatalf("run %d: got %s, want %s", id, got, want)
+		}
+	}
+	detail, err := s.GetRun(ctx, old)
+	must(t, err)
+	r := detail.Run
+	var proposal domain.Decision
+	must(t, json.Unmarshal(r.Proposal, &proposal))
+	if r.Status != "expired" || r.StopReason != "expired in queue" || r.FinishedAt == nil || proposal.Action != "hold" ||
+		r.AttemptsMade != 0 || len(detail.Attempts) != 0 || r.Comparison != "no_legacy" {
+		t.Fatalf("expired run: %+v", detail)
+	}
+	if events := detail.Events; len(events) != 2 || events[1].Kind != "status" || events[1].AttemptID != nil ||
+		!strings.Contains(string(events[1].Payload), `"status":"expired"`) {
+		t.Fatalf("expiry events: %+v", events)
 	}
 }
 
