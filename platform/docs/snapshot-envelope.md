@@ -111,6 +111,17 @@ Only starts through the current time count. A missing decision can still be
 within its deadline. Evidence reflects the current journal, even for an
 earlier window. These are technical counts, with no qualification threshold.
 
+The JSON response contains six counts and a `rows` array. The `expected`
+count equals the number of distinct bars and the sum of `successful`,
+`failed`, `missing` and `unknown`. The `late` count overlaps those outcomes.
+
+Each row gives the bar start (`asOf`), `deadline`, `outcome`, a boolean
+`late` flag and the separate count of linked expired runs (`expiredRuns`).
+For a recorded decision, the row also includes the numeric `snapshotId`,
+`journalAt` and `delay`. Timestamps use UTC RFC 3339. The delay is a signed
+Go duration string such as `-1s`, `0s` or `1µs`. A row with outcome `missing`
+omits all three decision fields and sets `late` to false.
+
 ## Counts by instrument and day
 
 The query counts engine snapshots by instrument and UTC day of storage (`taken_at`). `complete` and `missing` count snapshots with that `contextStatus`, including late snapshots. `snapshots - complete - missing` counts rows without an envelope. `late` counts snapshots stored with `late: true`, as the health stats do. `failed_runs` counts the failed runs of these snapshots. The store is SQLite.

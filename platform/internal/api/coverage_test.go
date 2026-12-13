@@ -15,6 +15,19 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/queue"
 )
 
+func TestCoverageBarsStartLimit(t *testing.T) {
+	first := time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC)
+	now := first.Add(time.Hour)
+	query := "instrument=WTICO%2FUSD&granularity=M5&cadence=1&afterClose=0&first=" + first.Format(time.RFC3339) + "&through="
+	// Both endpoints count, even when multiple starts project to the same bar.
+	if _, ok := coverageBars(query+first.Add(1999*time.Second).Format(time.RFC3339), now); !ok {
+		t.Fatal("rejected 2,000 starts")
+	}
+	if _, ok := coverageBars(query+first.Add(2000*time.Second).Format(time.RFC3339), now); ok {
+		t.Fatal("accepted 2,001 starts")
+	}
+}
+
 func TestDecisionCoverage(t *testing.T) {
 	hs, st := setup(t)
 	if err := st.UpsertAgent(t.Context(), queue.Agent{ID: "second", Name: "second", Instrument: "WTICO/USD",
