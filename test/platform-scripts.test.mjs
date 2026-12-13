@@ -165,6 +165,111 @@ const backupFixture = (dir) => {
   return { main, data, env, run };
 };
 
+// In Berlin, seven elapsed days before April 2 at noon is March 26 at 11:00 (spring forward).
+const retentionFixture = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-retention-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { data, run } = backupFixture(dir);
+  const root = join(dir, 'backup copies'), reads = join(dir, 'reads');
+  mkdirSync(root);
+  writeFileSync(join(data, 'settings.json'), JSON.stringify({ backupDir: root }));
+  writeFileSync(join(dir, 'bin', 'date'), `#!/bin/sh
+case "$1" in
+  +%s) echo read >> "$READS"; echo "$NOW"; exit "$CLOCK_STATUS" ;;
+  +%Y%m%d-%H%M%S) echo 20260402-120000; exit 0 ;;
+esac
+case "$*" in
+  *20250201*)
+    case "$SYNC" in
+      move) command mv -f "$ROOT/20250201-000000" "$HOME/moved" ;;
+      replace) command mv -f "$ROOT/20250101-000000" "$HOME/moved" && mkdir "$ROOT/20250101-000000" && touch "$ROOT/20250101-000000/personal" ;;
+    esac ;;
+esac
+exec /bin/date "$@"
+`, { mode: 0o755 });
+  const mark = (stamp, parent = root) => {
+    const folder = join(parent, stamp);
+    mkdirSync(folder);
+    writeFileSync(join(folder, '.ms-backup'), '');
+    return folder;
+  };
+  const invoke = (body, extra) => run(body, {
+    ROOT: root, TZ: 'Europe/Berlin', NOW: Date.parse('2026-04-02T10:00:00Z') / 1000,
+    READS: reads, CLOCK_STATUS: 0, SYNC: '', ...extra,
+  });
+  return { dir, root, mark, reads, invoke };
+};
+
+for (const mode of ['prune', 'backup', 'scheduled']) {
+  test(`${mode} keeps every verified copy through seven elapsed days regardless of count or mtime`, (t) => {
+    const { root, mark, reads, invoke } = retentionFixture(t);
+    const recent = Array.from({ length: 15 }, (_, i) => `20260401-1200${String(i).padStart(2, '0')}`);
+    for (const stamp of recent) mark(stamp);
+    mark('20260326-105959');
+    utimesSync(mark('20260326-110000'), 1, 1);
+    mark('20260326-110001');
+    if (mode === 'prune') mark('20260402-120000');
+    const r = invoke(mode === 'scheduled' ? mode : `${mode} "$ROOT"`);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(readdirSync(root).sort(), ['20260326-110000', '20260326-110001', ...recent, '20260402-120000']);
+    assert.equal(readFileSync(reads, 'utf8'), 'read\n');
+  });
+}
+
+test('prune preserves the last stale copy and skips future, invalid, nested, unmarked and linked entries', (t) => {
+  const { dir, root, mark, invoke } = retentionFixture(t);
+  mark('20260101-000000');
+  assert.equal(invoke('prune "$ROOT"').status, 0);
+  assert.deepEqual(readdirSync(root), ['20260101-000000']);
+  const keep = ['20260201-000000', '20260402-120001', '20260230-120000', '20260210-240000',
+    '20260329-023000', '20260101-000000 copy', 'notes'];
+  for (const stamp of keep) mark(stamp);
+  const nested = mark('20250101-000000', join(root, 'notes'));
+  const target = mark('20241231-000000', dir);
+  mark('20241230-000000', dir);
+  symlinkSync(target, join(root, '20250101-000000'));
+  mkdirSync(join(root, '20250102-000000'));
+  symlinkSync(join(target, '.ms-backup'), join(root, '20250102-000000', '.ms-backup'));
+  mkdirSync(join(root, '20250103-000000', '.ms-backup'), { recursive: true });
+  mkdirSync(join(root, '20250104-000000'));
+  writeFileSync(join(root, 'file'), '');
+  const r = invoke('prune "$ROOT"');
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(readdirSync(root).sort(), ['20250101-000000', '20250102-000000', '20250103-000000', '20250104-000000', ...keep, 'file'].sort());
+  for (const folder of [target, nested, join(dir, '20241230-000000')]) assert.ok(existsSync(join(folder, '.ms-backup')));
+  assert.equal(realpathSync(join(root, '20250101-000000')), realpathSync(target));
+  assert.equal(realpathSync(join(root, '20250102-000000', '.ms-backup')), realpathSync(join(target, '.ms-backup')));
+});
+
+for (const sync of ['move', 'replace']) {
+  test(`prune stops if a sync changes either copy during date parsing (${sync})`, (t) => {
+    const { dir, mark, invoke } = retentionFixture(t);
+    const old = mark('20250101-000000');
+    const newer = mark('20250201-000000');
+    mark('20250301-000000');
+    const r = invoke('prune "$ROOT"', { SYNC: sync });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(existsSync(join(dir, 'moved', '.ms-backup')));
+    assert.ok(existsSync(join(old, sync === 'move' ? '.ms-backup' : 'personal')));
+    if (sync === 'replace') assert.ok(existsSync(join(newer, '.ms-backup')));
+  });
+}
+
+test('clock failures and failed backup verification leave stale copies untouched', (t) => {
+  const { root, dir, mark, invoke } = retentionFixture(t);
+  const stale = Array.from({ length: 15 }, (_, i) => `20250101-1200${String(i).padStart(2, '0')}`);
+  for (const stamp of stale) mark(stamp);
+  for (const failure of [{ CLOCK_STATUS: 1 }, { NOW: 'invalid' }]) {
+    assert.equal(invoke('prune "$ROOT"', failure).status, 0);
+    assert.deepEqual(readdirSync(root).sort(), stale);
+  }
+  writeFileSync(join(dir, 'bin', 'pg_restore'), '#!/bin/sh\nexit 1\n');
+  const r = invoke('backup "$ROOT"');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /dump is not readable/);
+  assert.deepEqual(readdirSync(root).sort(), stale);
+});
+
 // A marked backup folder with new copies of the three files.
 const backupFolder = (dir) => {
   const bk = join(dir, 'bk');
