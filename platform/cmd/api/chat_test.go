@@ -107,8 +107,10 @@ func TestChatLiveSettings(t *testing.T) {
 	check(false, 0)
 	delete(values, "ANTHROPIC_API_KEY")
 	values["provider"] = "openai"
+	values["OPENAI_BASE_URL"] = "  " + provider.URL + "\t"
 	write(encode())
 	check(true, 1)
+	values["OPENAI_BASE_URL"] = provider.URL
 	values["provider"], values["model"], values["OPENAI_API_KEY"] = "openai-compatible", "second", "fixture-second"
 	delete(values, "models")
 	valid := encode()
@@ -130,6 +132,14 @@ func TestChatLiveSettings(t *testing.T) {
 	var count int
 	if err := st.DB.QueryRow("SELECT count(*) FROM model_spend WHERE call_site='chat' AND model='second' AND cost_usd>0").Scan(&count); err != nil || count != 6 {
 		t.Fatal(count, err)
+	}
+	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"llmDailyCapUsd": 0.000001}, nil); err != nil {
+		t.Fatal(err)
+	}
+	next.Store("")
+	for _, body := range []string{valid, `{"llmDailyCapUsd":100,` + valid[1:]} {
+		write(body)
+		check(false, calls.Load())
 	}
 }
 

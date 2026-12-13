@@ -50,8 +50,13 @@ func (s *Server) chatMarket(ctx context.Context, symbol, gran string, zone *time
 	if axis != nil {
 		axis.At = bars[len(bars)-1].Time
 	}
-	quote := indicator.Quote(bars[max(0, len(bars)-day):])
-	if quote != nil && len(bars) < day {
+	// Quote compares against the first supplied bar. Gaps can span a weekend.
+	first := 0
+	for first < len(cs) && cs[len(cs)-1].Time.Sub(cs[first].Time) > 24*time.Hour {
+		first++
+	}
+	quote := indicator.Quote(bars[first:])
+	if quote != nil && cs[len(cs)-1].Time.Sub(cs[first].Time) != 24*time.Hour {
 		quote.Change24hPct = nil
 	}
 	rules, err := memory.Context(ctx, s.st.DB)

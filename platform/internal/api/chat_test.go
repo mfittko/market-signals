@@ -18,6 +18,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
@@ -96,6 +97,35 @@ func TestChatMarketContext(t *testing.T) {
 	for _, missing := range []string{`"quote":null`, `"candles":[]`, `"signals":[]`, `"axisGate":null`} {
 		if !strings.Contains(input, missing) {
 			t.Fatal(input)
+		}
+	}
+}
+
+func TestChatQuoteElapsedDay(t *testing.T) {
+	s := chatServer(t, func(*http.Request) string { return chatAnswer })
+	end := time.Date(2026, 10, 26, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		gran string
+		ages []int
+		want bool
+	}{
+		{"H25", []int{25, 0}, false},
+		{"H12", []int{72, 12, 0}, false},
+		{"H6", []int{48, 24, 6, 0}, true},
+	} {
+		for _, age := range tc.ages {
+			at := db.TS(end.Add(-time.Duration(age) * time.Hour))
+			if _, err := s.st.DB.Exec(`INSERT INTO candles VALUES ('EUR/USD',?,?,24,100,1,?,25)`, tc.gran, at, 48-age/2); err != nil {
+				t.Fatal(err)
+			}
+		}
+		market, err := s.chatMarket(t.Context(), "EUR/USD", tc.gran, time.UTC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := market["quote"].(*indicator.QuoteResult).Change24hPct
+		if (change != nil) != tc.want || change != nil && *change != 33.33 {
+			t.Errorf("%s unexpected 24h change %v", tc.gran, change)
 		}
 	}
 }

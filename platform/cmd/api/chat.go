@@ -30,6 +30,10 @@ func chatProvider(ctx context.Context, d *sql.DB, path string) (chatSelection, e
 	if err != nil {
 		return pc, errChatConfig
 	}
+	// Match settings import before validating a live file.
+	if base, ok := v["OPENAI_BASE_URL"].(string); ok {
+		v["OPENAI_BASE_URL"] = strings.TrimSpace(base)
+	}
 	for _, k := range []string{"provider", "model", "models", "OPENAI_BASE_URL", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "llmDailyCapUsd", "llmModelPrices"} {
 		if settings.Check(settings.FromImport, k, v[k]) != nil {
 			return pc, errChatConfig
@@ -66,8 +70,9 @@ func chatProvider(ctx context.Context, d *sql.DB, path string) (chatSelection, e
 			return pc, errChatConfig
 		}
 	}
-	spent, _, err := spend.Today(ctx, d, time.Now())
-	if err != nil || spend.CapReached(spent, capUSD) {
+	// Either the console file or the Go settings API may have lowered the cap.
+	spent, storedCap, err := spend.Today(ctx, d, time.Now())
+	if err != nil || spend.CapReached(spent, min(capUSD, storedCap)) {
 		return pc, errChatConfig
 	}
 	return pc, nil
