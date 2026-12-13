@@ -50,6 +50,24 @@ func TestChatStorage(t *testing.T) {
 	}
 }
 
+func TestRecentMessages(t *testing.T) {
+	ctx, d := t.Context(), testutil.DB(t)
+	key, err := CreateThread(ctx, d, "Oil", "WTICO/USD", "M5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"go:message:z", "message:10", "message:2", "go:message:a"} {
+		if _, err := d.Exec(`INSERT INTO chat_messages (source_key,thread_key,role,content,created_at)
+			VALUES (?,?,'user','test','2026-01-01T00:00:00.000000Z')`, id, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := RecentMessages(ctx, d, key, 3)
+	if err != nil || len(rows) != 3 || rows[0].Key != "message:10" || rows[1].Key != "go:message:z" || rows[2].Key != "go:message:a" {
+		t.Fatal(rows, err)
+	}
+}
+
 func TestMessagesReturnsReadErrors(t *testing.T) {
 	ctx, d := t.Context(), testutil.DB(t)
 	if _, err := d.Exec("DROP TABLE chat_messages"); err != nil {

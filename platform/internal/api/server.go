@@ -24,12 +24,14 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/fixtures"
+	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/legacy"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/tools"
@@ -51,6 +53,9 @@ type Config struct {
 	AllowedOrigins []string
 	// BackupDir is the root of the daily backups; health reports the newest one. Empty when unset.
 	BackupDir string
+	// Native chat requires both a model and a template of tool providers.
+	ChatModel runtime.Chatter
+	ChatTools *chat.ToolGateway
 	// Complete answers one plain chat turn for strategy coaching and news triage. The api always sets it; an
 	// unconfigured model returns a not_configured runtime.ModelError, which the callers treat like nil.
 	Complete func(ctx context.Context, messages []map[string]any) (string, error)
@@ -212,6 +217,9 @@ func (s *Server) routes() {
 	// operator console (loopback only; origin-guarded)
 	m.HandleFunc("GET /api/v1/health", s.health)
 	m.HandleFunc("POST /api/v1/transcribe", s.transcribe)
+	if s.cfg.ChatModel != nil && s.cfg.ChatTools != nil && s.st != nil && s.st.DB != nil {
+		m.HandleFunc("POST /api/v1/chat", s.chatTurn)
+	}
 	m.HandleFunc("GET /api/v1/agents", s.listAgents)
 	m.HandleFunc("GET /api/v1/desk", s.desk)
 	m.HandleFunc("GET /api/v1/instruments/{slug}", s.instrument)
