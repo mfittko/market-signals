@@ -90,6 +90,7 @@ type Server struct {
 	// streamsDone closes once at shutdown and ends every open event stream; other requests keep their context.
 	streamsDone chan struct{}
 	stopOnce    sync.Once
+	proposals   sync.Map // confirmation key -> chat.MemoryProposal
 }
 
 func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
@@ -219,6 +220,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/transcribe", s.transcribe)
 	if s.cfg.ChatModel != nil && s.cfg.ChatTools != nil && s.st != nil && s.st.DB != nil {
 		m.HandleFunc("POST /api/v1/chat", s.chatTurn)
+		m.HandleFunc("GET /api/v1/chat/threads", s.chatHistory)
+		m.HandleFunc("GET /api/v1/chat/threads/{thread}/messages", s.chatHistory)
+		m.HandleFunc("POST /api/v1/chat/confirm", s.chatConfirm)
 	}
 	m.HandleFunc("GET /api/v1/agents", s.listAgents)
 	m.HandleFunc("GET /api/v1/desk", s.desk)

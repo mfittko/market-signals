@@ -249,7 +249,13 @@ func TestChatTurn(t *testing.T) {
 			t.Fatal(rows, events, err)
 		}
 	}
-	check(frames[1:], "x", 2)
+	if !reflect.DeepEqual(frames[2:4], []map[string]string{
+		{"type": "tool", "name": "fxempire_articles", "state": "running"},
+		{"type": "tool", "name": "fxempire_articles", "state": "done"},
+	}) {
+		t.Fatal(frames)
+	}
+	check(append(frames[1:2:2], frames[4:]...), "x", 2)
 	if len(calls) != 2 || calls[1][3].Role != "tool" || !strings.Contains(calls[1][3].Content, "fixture") {
 		t.Fatal(calls)
 	}
@@ -279,6 +285,160 @@ func TestChatTurn(t *testing.T) {
 		input.View.Granularity != "M5" || input.View.TraderTimezone != "Europe/Berlin" ||
 		!reflect.DeepEqual(input.History, history[2:]) || input.Question != question {
 		t.Fatal(m)
+	}
+}
+
+func TestChatThreads(t *testing.T) {
+	s := chatServer(t, func(*http.Request) string { return chatAnswer })
+	get := func(path string, want int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "http://localhost/api/v1/chat/threads"+path, nil))
+		if w.Code != want {
+			t.Fatal(path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	const view = "?instrument=EUR%2FUSD&granularity=M5"
+	get("", 400)
+	get("/missing/messages"+view, 404)
+	if got := get(view, 200); !strings.Contains(got, `"threads":[]`) {
+		t.Fatal(got)
+	}
+	first := chatFrames(t, chatPost(s, chatBody))
+	id := first[0]["id"]
+	next := chatFrames(t, chatPost(s, `{"threadId":"`+id+`",`+chatBody[1:]))
+	for _, other := range []string{"?instrument=GBP/USD&granularity=M5", "?instrument=EUR/USD&granularity=H1"} {
+		get("/"+id+"/messages"+other, 409)
+		if got := get(other, 200); !strings.Contains(got, `"threads":[]`) {
+			t.Fatal(got)
+		}
+	}
+	_, err := s.st.DB.Exec(`INSERT INTO chat_threads (source_key,title,created_at) VALUES ('thread:9','old','2020-01-01T00:00:00.000000Z');
+		INSERT INTO chat_messages (source_key,thread_key,role,content,context,created_at) VALUES
+		('message:10','thread:9','assistant','answer','"private"','2020-01-01T00:00:00.000000Z'),
+		('message:2','thread:9','user','ask',NULL,'2020-01-01T00:00:00.000000Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Threads []struct {
+			ID, Title string
+			Messages  int
+		}
+	}
+	if json.Unmarshal([]byte(get(view, 200)), &list) != nil || len(list.Threads) != 2 ||
+		list.Threads[0].ID != id || list.Threads[0].Title != "x" || list.Threads[0].Messages != 4 ||
+		list.Threads[1].ID != "thread:9" || list.Threads[1].Messages != 2 {
+		t.Fatal(list)
+	}
+	var history struct {
+		Messages []struct{ ID, Role, Content string }
+	}
+	got := get("/"+id+"/messages"+view, 200)
+	if json.Unmarshal([]byte(got), &history) != nil || len(history.Messages) != 4 ||
+		history.Messages[0].ID != first[1]["id"] || history.Messages[2].ID != next[0]["id"] ||
+		history.Messages[3].Content != "ok" || history.Messages[3].Role != "assistant" {
+		t.Fatal(got)
+	}
+	got = get("/thread:9/messages"+view, 200)
+	if json.Unmarshal([]byte(got), &history) != nil || len(history.Messages) != 2 || strings.Contains(got, "private") ||
+		history.Messages[0].ID != "message:2" || history.Messages[1].ID != "message:10" {
+		t.Fatal(got)
+	}
+	for _, stmt := range []string{"DROP TABLE chat_messages", "DROP TABLE chat_threads"} {
+		if _, err := s.st.DB.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+		get(view, 500)
+		get("/"+id+"/messages"+view, 500)
+	}
+}
+
+const propose = `{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"save_memory","arguments":"{\"content\":\"wait\",\"weight\":4}"}}]}`
+
+func TestChatConfirmation(t *testing.T) {
+	calls := 0
+	s := chatServer(t, func(*http.Request) string {
+		calls++
+		if calls == 1 {
+			return propose
+		}
+		return chatAnswer
+	})
+	frames := chatFrames(t, chatPost(s, chatBody))
+	if len(frames) != 7 || frames[4]["type"] != "delta" || frames[5]["type"] != "memory" ||
+		frames[5]["id"] == "" || frames[5]["content"] != "wait" || frames[5]["weight"] != "4" || frames[6]["type"] != "done" {
+		t.Fatal(frames)
+	}
+	confirm := func(body string, code int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat/confirm", strings.NewReader(body)))
+		if w.Code != code {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	body := fmt.Sprintf(`{"id":%q,"threadId":%q,"instrument":"EUR/USD","granularity":"M5"}`, frames[5]["id"], frames[0]["id"])
+	r := httptest.NewRequest("POST", "http://localhost/api/v1/chat/confirm", strings.NewReader(body))
+	r.Header.Set("Origin", "https://other.invalid")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	original := s
+	s = New(s.cfg, s.st, slog.Default())
+	confirm(body, 404)
+	s = original
+	confirm(`{"content":"other",`+body[1:], 400)
+	confirm(strings.Replace(body, "M5", "H1", 1), 404)
+	confirm(strings.Replace(body, frames[0]["id"], "other", 1), 404)
+	var n int
+	if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	confirm(body, 200)
+	confirm(body, 404)
+	var content string
+	var weight int
+	if err := s.st.DB.QueryRow("SELECT count(*), content, weight FROM standing_rules").Scan(&n, &content, &weight); err != nil || n != 1 || content != "wait" || weight != 4 || calls != 2 {
+		t.Fatal(n, calls, err)
+	}
+}
+
+func TestChatCannotConfirm(t *testing.T) {
+	for _, failure := range []string{"confirm_memory", "running", "done", "memory", "final"} {
+		calls := 0
+		s := chatServer(t, func(*http.Request) string {
+			calls++
+			if failure == "confirm_memory" {
+				return strings.Replace(propose, "save_memory", failure, 1)
+			}
+			if calls == 1 {
+				return propose
+			}
+			return chatAnswer
+		})
+		at := map[string]int{"running": 3, "done": 4, "memory": 6, "final": 7}[failure]
+		w := &chatWriter{ResponseRecorder: httptest.NewRecorder(), failAt: at}
+		s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(chatBody)))
+		s.proposals.Range(func(key, value any) bool {
+			t.Fatal("abandoned proposal", key)
+			return false
+		})
+		if at >= 6 {
+			if calls != 2 || w.flushes != at {
+				t.Fatal(w.Body, calls)
+			}
+			continue
+		}
+		var n int
+		if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 ||
+			calls != 1 || strings.Contains(w.Body.String(), `"type":"memory"`) || at != 0 && w.flushes != at ||
+			failure == "confirm_memory" && !strings.Contains(w.Body.String(), "chat failed") {
+			t.Fatal(w.Body, n, calls, err)
+		}
 	}
 }
 
