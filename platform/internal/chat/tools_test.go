@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -134,6 +136,26 @@ func TestToolPredictionOptIn(t *testing.T) {
 		defs := g.Defs()
 		if (defs[0].Name == "market_prediction") != (enabled == "1") {
 			t.Fatalf("enabled %s, got %v", enabled, defs)
+		}
+	}
+}
+
+func TestPredictionRespectsLiveConsent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	g := &ToolGateway{DB: testutil.DB(t), Prediction: &prediction.Service{SettingsPath: path}}
+	if _, _, err := settings.Write(t.Context(), g.DB, settings.FromImport, map[string]any{"predictionEnabled": "1", "TYPESAFE_API_KEY": "fixture"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for body, enabled := range map[string]bool{
+		"{": false, `{"predictionEnabled":"0","TYPESAFE_API_KEY":"fixture"}`: false,
+		`{"predictionEnabled":"1","TYPESAFE_API_KEY":"other"}`:   false,
+		`{"predictionEnabled":"1","TYPESAFE_API_KEY":"fixture"}`: true,
+	} {
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if (g.Defs()[0].Name == "market_prediction") != enabled {
+			t.Fatal(body)
 		}
 	}
 }

@@ -29,7 +29,7 @@ func ModelSteps(model runtime.Chatter, g *ToolGateway, system, user string) iter
 				allowed := make(map[string]map[string]any)
 				if _, ok := model.(*runtime.Gateway); ok && g != nil {
 					var specs []map[string]any
-					for _, d := range g.Defs() {
+					for _, d := range g.defs(ctx) {
 						allowed[d.Name] = d.InputSchema
 						specs = append(specs, map[string]any{"type": "function", "function": map[string]any{
 							"name": d.Name, "description": d.Description, "parameters": d.InputSchema,

@@ -132,7 +132,8 @@ type Gateway struct {
 	Now      func() time.Time
 	Log      *slog.Logger
 
-	mu       sync.Mutex
+	// Turn-local copies with a pinned Source share the endpoint breakers and lock.
+	mu       *sync.Mutex
 	breakers map[string]*breaker
 }
 
@@ -140,7 +141,7 @@ func NewGateway(src ConfigSource, log *slog.Logger) *Gateway {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Gateway{Source: src, HTTP: &http.Client{}, Deadline: defaultDeadline, Now: time.Now, Log: log, breakers: map[string]*breaker{}}
+	return &Gateway{Source: src, HTTP: &http.Client{}, Deadline: defaultDeadline, Now: time.Now, Log: log, mu: &sync.Mutex{}, breakers: map[string]*breaker{}}
 }
 
 // breaker opens after breakerFailures consecutive counted failures and fails calls at once for breakerOpen.
