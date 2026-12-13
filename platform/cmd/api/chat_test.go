@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/api"
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -102,9 +103,11 @@ func TestChatLiveSettings(t *testing.T) {
 		check(false, 0)
 	}
 	delete(values, "provider")
-	values["ANTHROPIC_API_KEY"] = "other"
-	write(encode())
-	check(false, 0)
+	for _, key := range []string{"fixture-anthropic", " "} {
+		values["ANTHROPIC_API_KEY"] = key
+		write(encode())
+		check(false, 0)
+	}
 	delete(values, "ANTHROPIC_API_KEY")
 	values["provider"] = "openai"
 	values["OPENAI_BASE_URL"] = "  " + provider.URL + "\t"
@@ -116,15 +119,24 @@ func TestChatLiveSettings(t *testing.T) {
 	valid := encode()
 	write(valid)
 	check(true, 2)
+	// Either cap must hold even if UTC midnight passes during the checks.
+	today := time.Now().UTC()
+	for _, at := range []time.Time{today, today.AddDate(0, 0, 1)} {
+		if _, err := st.DB.Exec(`INSERT INTO model_spend (at, call_site, provider, model, priced_as, prompt_tokens, completion_tokens, cost_usd)
+			VALUES (?, 'agent', 'p', 'm', 'm', 0, 0, 1)`, db.TS(at)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, action := range []string{"fail", "redirect", strings.Replace(valid, provider.URL, provider.URL+"/other", 1),
 		strings.Replace(valid, "openai-compatible", "none", 1), strings.Replace(valid, `"model":"second"`, `"model":"other"`, 1),
-		strings.Replace(valid, "fixture-second", "fixture-other", 1), `{"llmDailyCapUsd":0.000001,` + valid[1:]} {
+		strings.Replace(valid, "fixture-second", "fixture-other", 1), `{"llmDailyCapUsd":1,` + valid[1:]} {
 		write(valid)
 		next.Store(action)
 		check(false, calls.Load()+1)
 	}
 	check(false, calls.Load())
 	for _, invalid := range []string{`{"llmModelPrices":{"second":{"inputPerMTok":3,"outputPerMTok":2}},` + valid[1:],
+		`{"maxCompletionTokens":-1,` + valid[1:],
 		strings.Replace(valid, provider.URL, "", 1), strings.Replace(valid, "fixture-second", "", 1), strings.Replace(valid, `"model":"second"`, `"model":""`, 1)} {
 		write(invalid)
 		check(false, calls.Load())
@@ -133,13 +145,45 @@ func TestChatLiveSettings(t *testing.T) {
 	if err := st.DB.QueryRow("SELECT count(*) FROM model_spend WHERE call_site='chat' AND model='second' AND cost_usd>0").Scan(&count); err != nil || count != 6 {
 		t.Fatal(count, err)
 	}
-	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"llmDailyCapUsd": 0.000001}, nil); err != nil {
+	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"llmDailyCapUsd": 1.0}, nil); err != nil {
 		t.Fatal(err)
 	}
 	next.Store("")
 	for _, body := range []string{valid, `{"llmDailyCapUsd":100,` + valid[1:]} {
 		write(body)
 		check(false, calls.Load())
+	}
+}
+
+func TestChatAutomaticBudget(t *testing.T) {
+	st := queue.NewDB(testutil.DB(t))
+	path := filepath.Join(t.TempDir(), "settings.json")
+	h := serveChat(t, st, path, "")
+	for _, tc := range []struct {
+		provider  string
+		set, want int
+	}{{"", 8192, 8192}, {`"provider":"",`, 12000, 12000}, {"", 100, 2048}} {
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req map[string]any
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req["max_completion_tokens"] != float64(tc.want) || req["max_tokens"] != nil {
+				t.Error("unexpected completion budget")
+				w.WriteHeader(400)
+				return
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+		}))
+		defer provider.Close()
+		body := fmt.Sprintf(`{%s"ANTHROPIC_API_KEY":"","OPENAI_API_KEY":"fixture","OPENAI_BASE_URL":%q,"model":"local","maxCompletionTokens":%d}`, tc.provider, provider.URL, tc.set)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out := sendChat(t.Context(), h); !strings.Contains(out, `"type":"done"`) {
+			t.Fatal(out)
+		}
+		var tokens int
+		if err := st.DB.QueryRow("SELECT completion_tokens FROM model_spend WHERE estimated ORDER BY id DESC LIMIT 1").Scan(&tokens); err != nil || tokens != tc.want {
+			t.Fatal(tokens, err)
+		}
 	}
 }
 
@@ -196,6 +240,56 @@ func TestChatCancelProvider(t *testing.T) {
 	}
 	if out := <-done; strings.Contains(out, `"type":"done"`) {
 		t.Fatal(out)
+	}
+}
+
+type turnWriter struct {
+	*httptest.ResponseRecorder
+	onTurn func()
+}
+
+func (w *turnWriter) Flush() {
+	if w.onTurn != nil && strings.Contains(w.Body.String(), `"type":"turn"`) {
+		w.onTurn()
+		w.onTurn = nil
+	}
+	w.ResponseRecorder.Flush()
+}
+
+func TestChatClaudeDispatch(t *testing.T) {
+	for _, next := range []string{"claude-code", "none", "openai", "unreadable"} {
+		t.Run(next, func(t *testing.T) {
+			st := queue.NewDB(testutil.DB(t))
+			dir := t.TempDir()
+			bin, path := filepath.Join(dir, "claude"), filepath.Join(dir, "settings.json")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch \"$0.started\"\necho '{\"result\":\"ok\"}'\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			var fallback atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { fallback.Store(true) }))
+			defer server.Close()
+			write := func(name string) {
+				body := fmt.Sprintf(`{"provider":%q,"OPENAI_API_KEY":"fixture","OPENAI_BASE_URL":%q,"model":"sonnet"}`, name, server.URL)
+				if name == "unreadable" {
+					body = "{"
+				}
+				if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("claude-code")
+			w := &turnWriter{httptest.NewRecorder(), func() { write(next) }}
+			serveChat(t, st, path, bin).ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(question)))
+			_, err := os.Stat(bin + ".started")
+			var answers int
+			if e := st.DB.QueryRow("SELECT count(*) FROM chat_messages WHERE role='assistant'").Scan(&answers); e != nil {
+				t.Fatal(e)
+			}
+			want := next == "claude-code"
+			if w.onTurn != nil || fallback.Load() || (err == nil) != want || (answers > 0) != want || strings.Contains(w.Body.String(), `"type":"done"`) != want {
+				t.Fatal(w.Body, err, answers)
+			}
+		})
 	}
 }
 

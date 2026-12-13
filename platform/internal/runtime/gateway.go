@@ -35,7 +35,7 @@ type ConfigSource func(ctx context.Context) (ProviderConfig, error)
 // its request was sent, before any status arrived. It is also the body of POST /api/v1/runtime/spend, which
 // carries no cost: the control plane prices the call. A call without usage, with empty or all-zero usage, with a
 // 200 reply that does not parse or has no choices, or one that timed out or was cancelled after its request was
-// sent, has zero prompt tokens and the request's max_tokens as completion tokens, and is estimated.
+// sent, has zero prompt tokens and the request's completion limit as completion tokens, and is estimated.
 type SpendCall struct {
 	CallSite         string `json:"callSite"`
 	Provider         string `json:"provider"`
@@ -131,6 +131,8 @@ type Gateway struct {
 	Deadline time.Duration
 	Now      func() time.Time
 	Log      *slog.Logger
+
+	MaxCompletionTokens int // reasoning floor for chat turns
 
 	// Turn-local copies with a pinned Source share the endpoint breakers and lock.
 	mu       *sync.Mutex
@@ -343,7 +345,7 @@ func (g *Gateway) Chat(ctx context.Context, req map[string]any) (msg map[string]
 
 // spend records one billed call on a context the caller cannot cancel, so a caller that
 // went away after the answer still gets its row. Without usage, or with empty or all-zero usage, the call is
-// estimated from max_tokens.
+// estimated from the request's completion limit.
 func (g *Gateway) spend(ctx context.Context, key string, req map[string]any, u usage, hasUsage bool) error {
 	site, runID := CallFrom(ctx)
 	model, _ := req["model"].(string)
@@ -361,7 +363,11 @@ func (g *Gateway) spend(ctx context.Context, key string, req map[string]any, u u
 }
 
 func maxTokensOf(req map[string]any) int64 {
-	switch v := req["max_tokens"].(type) {
+	limit, ok := req["max_completion_tokens"]
+	if !ok {
+		limit = req["max_tokens"]
+	}
+	switch v := limit.(type) {
 	case int:
 		return int64(v)
 	case int64:

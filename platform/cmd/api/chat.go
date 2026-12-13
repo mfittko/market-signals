@@ -21,7 +21,8 @@ var errChatConfig = errors.New("chat provider unavailable or changed")
 
 type chatSelection struct {
 	runtime.ProviderConfig
-	claude bool
+	claude     bool
+	completion int
 }
 
 func chatProvider(ctx context.Context, d *sql.DB, path string) (chatSelection, error) {
@@ -50,17 +51,21 @@ func chatProvider(ctx context.Context, d *sql.DB, path string) (chatSelection, e
 		// Local subscription calls are recorded at zero cost.
 		return pc, nil
 	case "openai", "openai-compatible":
-	case nil:
-		if _, explicit := v["provider"]; explicit || !settings.Cleared("ANTHROPIC_API_KEY", v["ANTHROPIC_API_KEY"]) {
+	case nil, "":
+		// resolveProvider treats even a single space as an Anthropic key.
+		key, _ := v["ANTHROPIC_API_KEY"].(string)
+		if provider, explicit := v["provider"]; (explicit && provider == nil) || key != "" {
 			return pc, errChatConfig
 		}
 	default:
 		return pc, errChatConfig
 	}
 	pc.BaseURL, pc.APIKey, pc.Model, pc.Configured = settings.OpenAIProvider(v)
-	if !pc.Configured || strings.TrimSpace(pc.Model) == "" {
+	if !pc.Configured || strings.TrimSpace(pc.Model) == "" || settings.Check(settings.FromImport, "maxCompletionTokens", v["maxCompletionTokens"]) != nil {
 		return pc, errChatConfig
 	}
+	budget, _ := v["maxCompletionTokens"].(float64)
+	pc.completion = int(budget)
 	prices, capUSD := spend.Config(v)
 	if path != "" {
 		// RecordSpend prices from the mirror. Don't charge with a stale table.
@@ -90,22 +95,25 @@ func configureChat(cfg *api.Config, d *sql.DB, bin string, log *slog.Logger) {
 		if err != nil {
 			return nil, err
 		}
-		if selected.claude {
-			if bin == "" {
-				return nil, errChatConfig
-			}
-			turn := *claude
-			turn.Model = selected.Model
-			return &turn, nil
-		}
-		turn := *gw
-		turn.Source = func(ctx context.Context) (runtime.ProviderConfig, error) {
+		pinned := func(ctx context.Context) (runtime.ProviderConfig, error) {
 			current, err := chatProvider(ctx, d, path)
 			if err != nil || current != selected {
 				return runtime.ProviderConfig{}, errChatConfig
 			}
 			return current.ProviderConfig, nil
 		}
+		if selected.claude {
+			if bin == "" {
+				return nil, errChatConfig
+			}
+			turn := *claude
+			turn.Source = pinned
+			turn.Model = selected.Model
+			return &turn, nil
+		}
+		turn := *gw
+		turn.Source = pinned
+		turn.MaxCompletionTokens = selected.completion
 		return &turn, nil
 	}
 	cfg.ChatTools = chatTools(d, path, http.DefaultClient)

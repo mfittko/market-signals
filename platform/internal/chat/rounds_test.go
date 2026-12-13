@@ -24,7 +24,7 @@ type chatRequest struct {
 	Messages  []map[string]any
 	Tools     []struct{ Function struct{ Name string } }
 	Model     string
-	MaxTokens int `json:"max_tokens"`
+	MaxTokens int `json:"max_completion_tokens"`
 }
 
 func scriptedModel(t *testing.T, reply func(context.Context, chatRequest) (map[string]any, any)) *runtime.Gateway {
@@ -74,7 +74,7 @@ func TestModelSteps(t *testing.T) {
 			names = append(names, def.Function.Name)
 		}
 		m := req.Messages
-		if req.Model != "test" || req.MaxTokens != 2048 || len(names) != 7 || !slices.Contains(names, "sentinel_news") ||
+		if req.Model != "test" || req.MaxTokens != 8192 || len(names) != 7 || !slices.Contains(names, "sentinel_news") ||
 			!slices.Contains(names, "fxempire_articles") || !strings.Contains(m[0]["content"].(string), "untrusted") ||
 			m[0]["role"] != "system" || m[1]["role"] != "user" || m[1]["content"] != "price?" {
 			t.Fatalf("request: %+v", req)

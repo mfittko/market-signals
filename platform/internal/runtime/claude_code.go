@@ -64,6 +64,7 @@ func FindClaude(home, path string) string {
 // no key is stored. Each call runs in a fresh temp directory and its own process group; the deadline and a
 // caller cancel kill the whole group.
 type ClaudeCode struct {
+	Source   ConfigSource // optional turn-local check before dispatch
 	Bin      string
 	Model    string
 	Record   func(ctx context.Context, c SpendCall) error
@@ -120,6 +121,11 @@ func (c *ClaudeCode) Chat(ctx context.Context, req map[string]any) (map[string]a
 		model = c.Model
 	}
 	u := usage{Model: model, Provider: ClaudeCodeProvider}
+	if c.Source != nil {
+		if _, err := c.Source(ctx); err != nil {
+			return nil, u, err
+		}
+	}
 	a, ok := c.br.admit(c.Now())
 	if !ok {
 		return nil, u, &ModelError{Provider: ClaudeCodeProvider, Reason: ReasonBreakerOpen}

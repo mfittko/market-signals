@@ -85,7 +85,7 @@ func (g *ToolGateway) predictionEnabled(ctx context.Context) bool {
 		return true
 	}
 	live, err := CurrentSettings(ctx, g.DB, g.Prediction.SettingsPath)
-	return err == nil && live["TYPESAFE_API_KEY"] == key && prediction.Active(key, live["predictionEnabled"])
+	return err == nil && prediction.MatchesConsent(live, key)
 }
 
 func (g *ToolGateway) Defs() []tools.Def {

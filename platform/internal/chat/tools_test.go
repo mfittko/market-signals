@@ -30,17 +30,23 @@ func checkTool(t *testing.T, g runtime.ToolCaller, name, args, want string) {
 	}
 }
 
-func TestToolPredictionAndDrafts(t *testing.T) {
+func predictionGateway(t *testing.T) *ToolGateway {
 	d := testutil.DB(t)
 	g := &ToolGateway{DB: d, View: Thread{Instrument: new("WTICO/USD"), Granularity: new("M5")},
 		Prediction: &prediction.Service{Now: func() time.Time { return time.Date(2026, 1, 1, 0, 3, 0, 0, time.UTC) }}}
-	if _, _, err := settings.Write(t.Context(), d, settings.FromImport, map[string]any{"predictionEnabled": "1", "TYPESAFE_API_KEY": "k"}, nil); err != nil {
+	if _, _, err := settings.Write(t.Context(), d, settings.FromImport, map[string]any{"predictionEnabled": "1", "TYPESAFE_API_KEY": "fixture"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(`INSERT INTO predictions VALUES(1,NULL,'WTICO/USD','M5','2026-01-01T00:00:00.000Z',1,70,3,
 		'2026-01-01T00:02:00.000Z','typesafe-jev',NULL,'short','{"short":1,"long":0,"no_trade":0}',0.5,3,1,1,'{}')`); err != nil {
 		t.Fatal(err)
 	}
+	return g
+}
+
+func TestToolPredictionAndDrafts(t *testing.T) {
+	g := predictionGateway(t)
+	d := g.DB
 	const want = `{"advisory":"Advisory prediction only. It never places or changes a trade; confirm with price action before any entry.",
 		"instrument":"WTICO/USD","granularity":"M5","action":"short","probabilities":{"short":1,"long":0,"no_trade":0},
 		"confidence":0.5,"setupQuality":3,"setupQualityScale":"0-4","trendConfirmed":1,"horizon":"next 3 candles",
@@ -142,20 +148,21 @@ func TestToolPredictionOptIn(t *testing.T) {
 
 func TestPredictionRespectsLiveConsent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	g := &ToolGateway{DB: testutil.DB(t), Prediction: &prediction.Service{SettingsPath: path}}
-	if _, _, err := settings.Write(t.Context(), g.DB, settings.FromImport, map[string]any{"predictionEnabled": "1", "TYPESAFE_API_KEY": "fixture"}, nil); err != nil {
-		t.Fatal(err)
-	}
+	g := predictionGateway(t)
+	g.Prediction.SettingsPath = path
 	for body, enabled := range map[string]bool{
 		"{": false, `{"predictionEnabled":"0","TYPESAFE_API_KEY":"fixture"}`: false,
-		`{"predictionEnabled":"1","TYPESAFE_API_KEY":"other"}`:   false,
-		`{"predictionEnabled":"1","TYPESAFE_API_KEY":"fixture"}`: true,
+		`{"predictionEnabled":"1","TYPESAFE_API_KEY":"other"}`:    false,
+		`{"predictionEnabled":"1","TYPESAFE_API_KEY":""}`:         false,
+		`{"predictionEnabled":"1","TYPESAFE_API_KEY":"fixture"}`:  true,
+		`{"predictionEnabled":"1","TYPESAFE_API_KEY":"fixture "}`: true,
 	} {
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if (g.Defs()[0].Name == "market_prediction") != enabled {
-			t.Fatal(body)
+		_, failed, err := g.Call(t.Context(), "market_prediction", []byte("{}"))
+		if (g.Defs()[0].Name == "market_prediction") != enabled || failed == enabled || err != nil {
+			t.Fatalf("want prediction enabled=%v, failed=%v, err=%v", enabled, failed, err)
 		}
 	}
 }
