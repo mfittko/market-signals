@@ -23,7 +23,12 @@ func TestAgentPromptDatesCurrentIndicators(t *testing.T) {
 		if _, err := (&runtime.LLM{GW: gw}).Run(t.Context(), in); err != nil {
 			t.Fatal(err)
 		}
-		user := (*calls)[0]["messages"].([]any)[1].(map[string]any)["content"].(string)
+		messages := (*calls)[0]["messages"].([]any)
+		system := messages[0].(map[string]any)["content"].(string)
+		if strings.Contains(system, "frozen snapshot of the moment") || !strings.Contains(system, "indicatorsObservedAt") {
+			t.Fatal("system prompt must distinguish later observations from the event")
+		}
+		user := messages[1].(map[string]any)["content"].(string)
 		if !strings.Contains(user, `"indicatorsObservedAt":"2026-01-02T12:09:10Z"`) || !strings.Contains(user, `"indicatorsSource":"engine-current"`) || strings.Contains(user, "frozen at the event") {
 			t.Fatalf("mislabelled observation: %s", user)
 		}

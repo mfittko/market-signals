@@ -2955,6 +2955,21 @@ func firstRunID(out map[string]any) float64 {
 	return id
 }
 
+func TestEngineIngestRejectsUndecodableObjectsOnly(t *testing.T) {
+	hs, st := setup(t)
+	code, _ := postEvent(t, hs, "overflow", `  {"asOf":"2020-01-01T00:00:00Z","late":false,"lagMs":7,"close":1e999}`)
+	var writes int
+	err := st.DB.QueryRow(`SELECT (SELECT count(*) FROM snapshots) + (SELECT count(*) FROM runs)`).Scan(&writes)
+	if code != 400 || err != nil || writes != 0 {
+		t.Fatalf("overflow: status %d, writes %d, error %v", code, writes, err)
+	}
+	for _, raw := range []string{"null", "[1]", "42"} {
+		if code, _ := postEvent(t, hs, raw, raw); code != 202 || storedPayload(t, st, raw) != raw {
+			t.Fatalf("non-object %s changed or rejected: %d", raw, code)
+		}
+	}
+}
+
 func TestLateEngineEventIsStoredWithoutRuns(t *testing.T) {
 	hs, st := setup(t)
 	start := time.Now().UTC()

@@ -137,7 +137,7 @@ func TestCapturedEventSurvivesLostAcknowledgement(t *testing.T) {
 	r.srv.eng = tools.NewEngine(url)
 	r.agent("a", "")
 	r.agent("b", "")
-	at := time.Now().UTC().Add(-12 * time.Minute)
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-12 * time.Minute)
 	storeBars(t, r.st, 30, at)
 	e := PaperEvent{Instrument: "WTICO/USD", Feed: "oanda", Granularity: "M5", Event: "flip",
 		AsOf: at, AvailableAt: at.Add(5 * time.Minute), Strategy: r.activateTrend(1, "private rules"), ResolvedAt: time.Now()}

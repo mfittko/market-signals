@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -883,15 +884,17 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	snap := engineEventSnapshot(b.Instrument, b.Granularity, b.Event, b.Payload)
+	var m map[string]any
+	if bytes.HasPrefix(bytes.TrimSpace(snap), []byte("{")) && json.Unmarshal(snap, &m) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "engine payload contains an unsupported number"})
+		return
+	}
 	// the digest covers the producer payload only, so a replay with other enrichment still matches
 	in := queue.IngestInput{IdemKey: b.IdempotencyKey, Instrument: b.Instrument, Granularity: b.Granularity, Event: b.Event, Source: "engine", Digest: queue.Digest(snap)}
-	var m map[string]any
-	if json.Unmarshal(snap, &m) == nil {
-		if lag := lateEventLag(m["asOf"], b.Granularity, now); lag > 0 {
-			m["late"], m["lagMs"], in.NoRuns = true, lag.Milliseconds(), true
-			if out, err := domain.EncodeSnapshot(m); err == nil {
-				snap = out
-			}
+	if lag := lateEventLag(m["asOf"], b.Granularity, now); lag > 0 {
+		m["late"], m["lagMs"], in.NoRuns = true, lag.Milliseconds(), true
+		if out, err := domain.EncodeSnapshot(m); err == nil {
+			snap = out
 		}
 	}
 	in.Payload = s.withIndicators(r.Context(), b.Instrument, b.Granularity, snap, true)
