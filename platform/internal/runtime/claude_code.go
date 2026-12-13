@@ -64,20 +64,22 @@ func FindClaude(home, path string) string {
 // no key is stored. Each call runs in a fresh temp directory and its own process group; the deadline and a
 // caller cancel kill the whole group.
 type ClaudeCode struct {
+	Source   ConfigSource // optional turn-local check before dispatch
 	Bin      string
+	Model    string
 	Record   func(ctx context.Context, c SpendCall) error
 	Deadline time.Duration
 	Now      func() time.Time
 	Log      *slog.Logger
 
-	br breaker
+	br *breaker // shared by turn-local copies with a selected model
 }
 
 func NewClaudeCode(bin string, record func(context.Context, SpendCall) error, log *slog.Logger) *ClaudeCode {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &ClaudeCode{Bin: bin, Record: record, Deadline: defaultDeadline, Now: time.Now, Log: log}
+	return &ClaudeCode{Bin: bin, Record: record, Deadline: defaultDeadline, Now: time.Now, Log: log, br: &breaker{}}
 }
 
 // capped keeps the first n bytes and drops the rest, so a runaway child cannot fill memory.
@@ -115,7 +117,15 @@ func capture(n int) (*os.File, func(until time.Time) []byte, error) {
 // Chat sends the system message and the joined user messages as one CLI call. The reply has no tool calls.
 func (c *ClaudeCode) Chat(ctx context.Context, req map[string]any) (map[string]any, usage, error) {
 	model, _ := req["model"].(string)
+	if model == "" {
+		model = c.Model
+	}
 	u := usage{Model: model, Provider: ClaudeCodeProvider}
+	if c.Source != nil {
+		if _, err := c.Source(ctx); err != nil {
+			return nil, u, err
+		}
+	}
 	a, ok := c.br.admit(c.Now())
 	if !ok {
 		return nil, u, &ModelError{Provider: ClaudeCodeProvider, Reason: ReasonBreakerOpen}
@@ -201,6 +211,12 @@ func (c *ClaudeCode) run(ctx context.Context, system, model, prompt string, u *u
 // subscription, so the $0 rows stay true. It also removes the worker's PWD and OLDPWD, which name the worker cwd,
 // not the temp dir.
 func dropClaudeEnv(kv string) bool {
+	// The API process also holds control-plane tokens and other providers' credentials.
+	for _, prefix := range []string{"MS_", "OPENAI_", "TYPESAFE_", "GNEWS_", "NEWSAPI_AI_", "PUSHOVER_"} {
+		if strings.HasPrefix(kv, prefix) {
+			return true
+		}
+	}
 	return strings.HasPrefix(kv, "ANTHROPIC_") || strings.HasPrefix(kv, "CLAUDE_CODE_USE_BEDROCK=") ||
 		strings.HasPrefix(kv, "CLAUDE_CODE_USE_VERTEX=") || strings.HasPrefix(kv, "CLAUDE_CODE_USE_FOUNDRY=") ||
 		strings.HasPrefix(kv, "PWD=") || strings.HasPrefix(kv, "OLDPWD=")

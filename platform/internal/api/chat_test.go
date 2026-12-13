@@ -17,6 +17,9 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/chat"
+	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -35,13 +38,96 @@ func chatServer(t *testing.T, reply func(*http.Request) string) *Server {
 		body := `{"choices":[{"message":` + reply(r) + `}]}`
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}
 	})
-	return New(Config{ChatModel: model, ChatTools: &chat.ToolGateway{}}, queue.NewDB(testutil.DB(t)), slog.Default())
+	return New(Config{ChatModel: func(context.Context) (runtime.Chatter, error) { return model, nil }, ChatTools: &chat.ToolGateway{}}, queue.NewDB(testutil.DB(t)), slog.Default())
 }
 
 func chatPost(s *Server, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(body)))
 	return w
+}
+
+func TestChatMarketContext(t *testing.T) {
+	var input string
+	s := chatServer(t, func(r *http.Request) string {
+		var req struct{ Messages []chatMsg }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		input = req.Messages[1].Content
+		return chatAnswer
+	})
+	d := s.st.DB
+	start := time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
+	for i := range 40 {
+		at := db.TS(start.Add(time.Duration(i) * 5 * time.Minute))
+		if _, err := d.Exec(`INSERT INTO candles VALUES ('EUR/USD','M5',?,10,60,8,?,25)`, at, 10+i); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`INSERT INTO signals (instrument,granularity,time,kind,signal,price,reason)
+			VALUES ('EUR/USD','M5',?,'supertrend-flip','sell',10,'private')`, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO candles VALUES ('EUR/USD','M1',?,1,9999,1,9999,1), ('GBP/USD','M5',?,1,9999,1,9999,1)`, db.TS(start), db.TS(start)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memory.Save(t.Context(), d, "Wait for close", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	chatPost(s, chatBody)
+	var m struct {
+		Quote          struct{ Last float64 }
+		Candles        []liveCandle
+		Signals        []liveSignal
+		AxisGate       struct{ Instrument, At string }
+		TraderMemories string
+	}
+	if json.Unmarshal([]byte(input), &m) != nil || len(m.Candles) != 24 || m.Quote.Last != 49 ||
+		len(m.Signals) != 10 || m.Signals[0].Signal != "sell" || m.AxisGate.Instrument != "EUR/USD" ||
+		m.AxisGate.At != "2026-10-25T04:15:00+01:00" || m.Signals[0].Time != m.AxisGate.At ||
+		!strings.Contains(m.TraderMemories, "Wait for close") || strings.Contains(input, "private") || strings.Contains(input, "9999") {
+		t.Fatal(input)
+	}
+	chatPost(s, strings.Replace(chatBody, "EUR/USD", "GBP/USD", 1))
+	if !strings.Contains(input, `"last":9999`) || !strings.Contains(input, `"time":"2026-10-25T02:00:00+02:00"`) || strings.Contains(input, "sell") {
+		t.Fatal(input)
+	}
+	chatPost(s, strings.Replace(chatBody, "M5", "H1", 1))
+	for _, missing := range []string{`"quote":null`, `"candles":[]`, `"signals":[]`, `"axisGate":null`} {
+		if !strings.Contains(input, missing) {
+			t.Fatal(input)
+		}
+	}
+}
+
+func TestChatQuoteElapsedDay(t *testing.T) {
+	s := chatServer(t, func(*http.Request) string { return chatAnswer })
+	end := time.Date(2026, 10, 26, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		gran string
+		ages []int
+		want bool
+	}{
+		{"H25", []int{25, 0}, false},
+		{"H12", []int{72, 12, 0}, false},
+		{"H6", []int{48, 24, 6, 0}, true},
+	} {
+		for _, age := range tc.ages {
+			at := db.TS(end.Add(-time.Duration(age) * time.Hour))
+			if _, err := s.st.DB.Exec(`INSERT INTO candles VALUES ('EUR/USD',?,?,24,100,1,?,25)`, tc.gran, at, 48-age/2); err != nil {
+				t.Fatal(err)
+			}
+		}
+		market, err := s.chatMarket(t.Context(), "EUR/USD", tc.gran, time.UTC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := market["quote"].(*indicator.QuoteResult).Change24hPct
+		if (change != nil) != tc.want || change != nil && *change != 33.33 {
+			t.Errorf("%s unexpected 24h change %v", tc.gran, change)
+		}
+	}
 }
 
 func TestChatGuards(t *testing.T) {

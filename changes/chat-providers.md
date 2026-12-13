@@ -1,0 +1,1 @@
+- The Go chat API uses the selected OpenAI, OpenAI-compatible or Claude Code model and supplies market data for the current chart. Claude Code runs without tools. The console still uses the engine for chat (#361).

@@ -54,7 +54,7 @@ type Config struct {
 	// BackupDir is the root of the daily backups; health reports the newest one. Empty when unset.
 	BackupDir string
 	// Native chat requires both a model and a template of tool providers.
-	ChatModel runtime.Chatter
+	ChatModel func(context.Context) (runtime.Chatter, error)
 	ChatTools *chat.ToolGateway
 	// Complete answers one plain chat turn for strategy coaching and news triage. The api always sets it; an
 	// unconfigured model returns a not_configured runtime.ModelError, which the callers treat like nil.

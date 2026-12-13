@@ -25,11 +25,17 @@ func ModelSteps(model runtime.Chatter, g *ToolGateway, system, user string) iter
 		for round := 1; round <= maxRounds; round++ {
 			var calls []toolCall
 			if !yield(chatStep(func(ctx context.Context) (string, error) {
-				req := map[string]any{"messages": messages, "max_tokens": 2048}
+				// Match openaiCompletionBudget and the engine's chat minimum.
+				floor := 8192
+				gateway, openAI := model.(*runtime.Gateway)
+				if openAI && gateway.MaxCompletionTokens > 0 {
+					floor = gateway.MaxCompletionTokens
+				}
+				req := map[string]any{"messages": messages, "max_completion_tokens": max(2048, floor)}
 				allowed := make(map[string]map[string]any)
-				if _, ok := model.(*runtime.Gateway); ok && g != nil {
+				if openAI && g != nil {
 					var specs []map[string]any
-					for _, d := range g.Defs() {
+					for _, d := range g.defs(ctx) {
 						allowed[d.Name] = d.InputSchema
 						specs = append(specs, map[string]any{"type": "function", "function": map[string]any{
 							"name": d.Name, "description": d.Description, "parameters": d.InputSchema,
