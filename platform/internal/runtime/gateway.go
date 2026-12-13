@@ -398,7 +398,8 @@ func (g *Gateway) send(ctx context.Context, full, key, apiKey string, req map[st
 	}
 	var body struct {
 		Choices []struct {
-			Message map[string]any `json:"message"`
+			Message      map[string]any `json:"message"`
+			FinishReason any            `json:"finish_reason"`
 		} `json:"choices"`
 		Usage *struct {
 			Prompt     float64 `json:"prompt_tokens"`
@@ -409,9 +410,13 @@ func (g *Gateway) send(ctx context.Context, full, key, apiKey string, req map[st
 		return nil, u, resp.StatusCode, false, false, errors.New("the provider returned no choices")
 	}
 	// empty or all-zero usage tells nothing about the bill, so it is estimated like missing usage
-	if body.Usage == nil || (body.Usage.Prompt == 0 && body.Usage.Completion == 0) {
-		return body.Choices[0].Message, u, resp.StatusCode, false, false, nil
+	hasUsage := body.Usage != nil && (body.Usage.Prompt != 0 || body.Usage.Completion != 0)
+	if hasUsage {
+		u.PromptTokens, u.CompletionTokens = body.Usage.Prompt, body.Usage.Completion
 	}
-	u.PromptTokens, u.CompletionTokens = body.Usage.Prompt, body.Usage.Completion
-	return body.Choices[0].Message, u, resp.StatusCode, false, true, nil
+	choice := body.Choices[0]
+	if site, _ := CallFrom(ctx); site == "chat" && choice.FinishReason == "length" {
+		return nil, u, resp.StatusCode, false, hasUsage, errors.New("chat reply reached the token limit")
+	}
+	return choice.Message, u, resp.StatusCode, false, hasUsage, nil
 }
