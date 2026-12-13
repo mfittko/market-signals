@@ -4,6 +4,7 @@ Recorded inputs and expected outputs of the Node engine and, for the monitor are
 
 ## Files
 
+- `decision-prompts.json` records synthetic strategies and prepared snapshots in the `decisions` area. The expected system and user messages come from `DECISION_SYSTEM` and `buildDecisionPrompt`. `TestGoldenDecisionPrompts` compares the Go gateway request with each transcript, accounting for JSON ordering, escaping and untrusted data framing. One case includes positions and forged delimiters in news, memory and tool text. The other omits the portfolio and expects `{}`.
 - `decisions.json` records synthetic model replies as `{ "kind": "decision", "reply": "..." }`. The expected value is the whole object returned by `parseDecision` in `scripts/bot.mjs`, or `null` on rejection. `TestGoldenDecisions` in `platform/internal/runtime` replays each reply through a stub provider and `LLM.Run`. Open, close and hold must complete with matching proposals. Malformed JSON and an open without a stop produce a reasoned hold with stop reason `malformed decision`. An empty reply produces a reasoned hold with `empty model reply`.
 - `indicators.json`: Supertrend, ATR, ADX, RSI, EMA, MACD, Bollinger, VWAP, volume ratio, resampling, higher-timeframe Supertrend, the axis snapshot, the indicator summary (`indicatorSummary` in `scripts/lib/indicator-summary.mjs`), the volume impulses (`detectHistoricalImpulses` in `scripts/supertrend.mjs`), the chart quote and the chart Supertrend series (`buildQuote` and `supertrendSeries` in `scripts/lib/chart-maths.mjs`).
 - `portfolio.json`: scenarios for sizing, fills (rules in [the fill spec](../../docs/fill-spec.md)), mark-to-market exits, halts, the drawdown kill-switch, the halt reset, attribution and the strategy scoreboard.
@@ -19,7 +20,7 @@ Every file is plain JSON:
 ```
 
 - `series` exists only in `indicators.json`. A candle is `{ time, open, high, low, close, volume, complete }`. Times are ISO-8601 UTC. `complete: false` marks a forming bar; only the last bar of `cross20` has it, and that series crosses UTC midnight.
-- `input.kind` is `indicators`, `axis-snapshot`, `summary`, `impulses`, `quote`, `st-series`, `scenario`, `resolve`, `decision` or `step`.
+- `input.kind` is `indicators`, `axis-snapshot`, `summary`, `impulses`, `quote`, `st-series`, `scenario`, `resolve`, `decision`, `decision-prompt` or `step`.
 - `indicators`, `axis-snapshot`, `summary`, `impulses`, `quote` and `st-series` inputs name a `series`. Their expected values are the engine outputs; `null` marks a warm-up slot; `{ "error": "<message>" }` marks a thrown error. A `summary` expected value is `indicatorSummary(series)` with the default swing of 20, or `null` with fewer than 15 completed bars. An `axis-snapshot` input also has `flip` (`buy`, `sell` or `null`).
 - An `impulses` expected value is `detectHistoricalImpulses(series)` with the defaults mult 2, period 20 and cooldown 10. The `impulse60` series has an up impulse at bar 31, a second pair inside the cooldown and a down impulse at bar 51.
 - A `quote` expected value is `buildQuote(series)` over every bar, the forming bar included. An `st-series` expected value is `supertrendSeries(series)`, an empty list below 15 bars.

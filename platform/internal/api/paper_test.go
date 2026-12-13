@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -35,8 +36,19 @@ func paperSetup(t *testing.T, fail bool) (*queue.Store, PaperEvent, *runtime.LLM
 		}
 	}
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		var req struct {
+			Messages   []struct{ Role, Content string }
+			Tools      json.RawMessage
+			ToolChoice json.RawMessage `json:"tool_choice"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) != 2 ||
+			req.Messages[0].Role != "system" || req.Messages[1].Role != "user" ||
+			!strings.HasPrefix(req.Messages[1].Content, "strategy (version 0f0b251b):\nprivate rules\n\n"+runtime.Untrusted("portfolio", "{}")) ||
+			req.Tools != nil || req.ToolChoice != nil {
+			t.Errorf("unexpected paper request: %+v, %v", req, err)
+		}
 		if fail {
 			w.WriteHeader(http.StatusBadGateway)
 			return
@@ -108,6 +120,9 @@ func TestPaperHookReplay(t *testing.T) {
 					action, map[string]string{"close": "exit", "hold": "provider error"}[action]).Scan(&frozen)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if strings.Contains(frozen, e.Strategy.Prompt) {
+					t.Fatal("snapshot includes private prompt")
 				}
 				return frozen
 			}

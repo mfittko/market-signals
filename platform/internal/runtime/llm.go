@@ -58,9 +58,6 @@ Your reply MUST end with exactly one JSON object and no prose after it:
 {"action":"open"|"close"|"hold","side":"long"|"short","notional":<number>,"stop":<number>,"target":<number|null>,"positionId":<number, close only>,"reasoning":"<max 200 chars>","plan":<exit plan, open only, see below>}` + planDoc + indicatorsDoc
 
 func (l *LLM) Run(ctx context.Context, in Input) (*Output, error) {
-	ctx = WithCall(ctx, "agent", in.Claim.Run.ID)
-	// an empty model takes the configured one, which the gateway reads on each round
-	model := in.Claim.Agent.Model
 	var payload map[string]any
 	_ = json.Unmarshal(in.Claim.Snapshot.Payload, &payload)
 	delete(payload, "candles")
@@ -97,16 +94,22 @@ func (l *LLM) Run(ctx context.Context, in Input) (*Output, error) {
 			Untrusted("the reason you scheduled this follow-up", in.Claim.Run.WaitReason))
 	}
 	user = append(user, decide)
-
 	var defs []tools.Def
 	if !noTools {
 		defs = in.Tools.Defs()
 	}
+	return l.runMessages(ctx, in, sys, strings.Join(user, "\n\n"), defs)
+}
+
+func (l *LLM) runMessages(ctx context.Context, in Input, sys, user string, defs []tools.Def) (*Output, error) {
+	ctx = WithCall(ctx, "agent", in.Claim.Run.ID)
+	// an empty model takes the configured one, which the gateway reads on each round
+	model := in.Claim.Agent.Model
 	var toolSpecs []map[string]any
 	for _, d := range defs {
 		toolSpecs = append(toolSpecs, map[string]any{"type": "function", "function": map[string]any{"name": d.Name, "description": d.Description, "parameters": d.InputSchema}})
 	}
-	msgs := []map[string]any{{"role": "system", "content": sys}, {"role": "user", "content": strings.Join(user, "\n\n")}}
+	msgs := []map[string]any{{"role": "system", "content": sys}, {"role": "user", "content": user}}
 	out := &Output{Usage: map[string]float64{"llmCalls": 0, "promptTokens": 0, "completionTokens": 0, "toolCalls": 0}}
 	rounds := in.Claim.Agent.Budgets.MaxRounds
 

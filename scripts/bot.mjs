@@ -192,7 +192,7 @@ export function parseDecision(text) {
   return d;
 }
 
-function buildDecisionPrompt(loop, view, ctx) {
+export function buildDecisionPrompt(loop, view, ctx) {
   return [
     `strategy (version ${strategyVersion(loop.strategy)}):\n${loop.strategy}`,
     `portfolio:\n${JSON.stringify({ equity: view.equity, cash: view.cash, halted: view.halted, positions: view.positions })}`,

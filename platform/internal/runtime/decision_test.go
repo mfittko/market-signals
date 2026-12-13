@@ -17,7 +17,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 )
 
-const paperSnapshot = `{"instrument":"WTICO/USD","granularity":"M5","asOf":"2026-01-02T03:00:00Z","event":"flip","envelopeVersion":1,"contextStatus":"missing"}`
+const paperSnapshot = `{"instrument":"WTICO/USD","granularity":"M5","asOf":"2026-01-02T03:00:00Z","event":"flip","envelopeVersion":1,"contextStatus":"missing","engineStrategy":{"version":"0f0b251b"}}`
 
 func TestRunDecision(t *testing.T) {
 	const open = `{"action":"open","side":"long","notional":200,"stop":95,"target":110,"reasoning":"flip"}`
@@ -85,7 +85,7 @@ func TestRunDecision(t *testing.T) {
 			case "gateway timeout":
 				gw.Deadline = 100 * time.Millisecond
 			}
-			res, err := (&runtime.LLM{GW: gw}).RunDecision(e.ctx, e.st, json.RawMessage(paperSnapshot), timeout)
+			res, err := (&runtime.LLM{GW: gw}).RunDecision(e.ctx, e.st, json.RawMessage(paperSnapshot), "private rules", timeout)
 			if err != nil || len(res.Runs) != 1 || !res.NewSnap {
 				t.Fatalf("record: %+v, %v", res, err)
 			}
@@ -115,6 +115,46 @@ func TestRunDecision(t *testing.T) {
 	}
 }
 
+func TestRunDecisionStrategyConflict(t *testing.T) {
+	e := newEnv(t)
+	srv, calls := fakeLLM(t, text(`{"action":"hold"}`))
+	gw, _ := gateway(fixed(srv.URL), nil)
+	llm := &runtime.LLM{GW: gw}
+	const ref = `,"engineStrategy":{"version":"0f0b251b"}`
+	for _, invalid := range []string{"", `,"engineStrategy":null`, `,"engineStrategy":{}`, `,"engineStrategy":{"version":42}`, `,"engineStrategy":{"version":"deadbeef"}`} {
+		snap := json.RawMessage(strings.Replace(paperSnapshot, ref, invalid, 1))
+		if _, err := llm.RunDecision(e.ctx, e.st, snap, "private rules", time.Second); !errors.Is(err, queue.ErrDigestConflict) || len(*calls) != 0 {
+			t.Fatalf("invalid reference %q: %v, calls=%d", invalid, err, len(*calls))
+		}
+	}
+	assertDecisionCounts(t, e, 0)
+	for _, fresh := range []bool{true, false} {
+		res, err := llm.RunDecision(e.ctx, e.st, json.RawMessage(paperSnapshot), "private rules", time.Second)
+		if err != nil || res.NewSnap != fresh || len(*calls) != 1 {
+			t.Fatalf("recovery: %+v, %v, calls=%d", res, err, len(*calls))
+		}
+		assertDecisionCounts(t, e, 1)
+	}
+}
+
+func TestRunDecisionReplaysBeforeCheckingStrategy(t *testing.T) {
+	e := newEnv(t)
+	raw := json.RawMessage(strings.Replace(paperSnapshot, `,"engineStrategy":{"version":"0f0b251b"}`, "", 1))
+	in, err := queue.PreparePaperDecision(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := e.st.RecordDecision(e.ctx, in.IdemKey, in.Payload, domain.Hold("legacy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := (&runtime.LLM{}).RunDecision(e.ctx, e.st, raw, "", time.Second)
+	if err != nil || got.NewSnap || got.SnapshotID != first.SnapshotID {
+		t.Fatalf("legacy replay: %+v, %v", got, err)
+	}
+	assertDecisionCounts(t, e, 1)
+}
+
 func TestRunDecisionPropagatesFailures(t *testing.T) {
 	e := newEnv(t)
 	srv, calls := fakeLLM(t, text("private text"))
@@ -123,13 +163,13 @@ func TestRunDecisionPropagatesFailures(t *testing.T) {
 	ctx, cancel := context.WithCancel(e.ctx)
 	defer cancel()
 	gw.Record = func(context.Context, runtime.SpendCall) error { cancel(); return nil }
-	if _, err := llm.RunDecision(ctx, e.st, json.RawMessage(paperSnapshot), time.Second); !errors.Is(err, context.Canceled) {
+	if _, err := llm.RunDecision(ctx, e.st, json.RawMessage(paperSnapshot), "private rules", time.Second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("parent cancellation: %v", err)
 	}
 	if _, err := e.st.DB.ExecContext(e.ctx, `CREATE TRIGGER block BEFORE INSERT ON ledger_journal BEGIN SELECT RAISE(ABORT,'journal blocked'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := llm.RunDecision(e.ctx, e.st, json.RawMessage(paperSnapshot), time.Second); err == nil || !strings.Contains(err.Error(), "journal blocked") {
+	if _, err := llm.RunDecision(e.ctx, e.st, json.RawMessage(paperSnapshot), "private rules", time.Second); err == nil || !strings.Contains(err.Error(), "journal blocked") {
 		t.Fatalf("storage failure: %v", err)
 	}
 	assertDecisionCounts(t, e, 0)
@@ -137,7 +177,7 @@ func TestRunDecisionPropagatesFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopenDecisionDB(t, e)
-	if r, err := llm.RunDecision(e.ctx, e.st, json.RawMessage(paperSnapshot), time.Second); err != nil || !r.NewSnap || len(*calls) != 3 {
+	if r, err := llm.RunDecision(e.ctx, e.st, json.RawMessage(paperSnapshot), "private rules", time.Second); err != nil || !r.NewSnap || len(*calls) != 3 {
 		t.Fatalf("retry: %+v, %v, calls %d", r, err, len(*calls))
 	}
 	assertDecisionCounts(t, e, 1)
@@ -175,7 +215,7 @@ func TestRunDecisionIdentity(t *testing.T) {
 	srv, calls := fakeLLM(t, text("private text"), text(`{"action":"hold","reasoning":"later"}`))
 	run := func(snap string) (queue.IngestResult, error) {
 		gw, _ := gateway(fixed(srv.URL), nil)
-		return (&runtime.LLM{GW: gw}).RunDecision(e.ctx, e.st, json.RawMessage(snap), time.Second)
+		return (&runtime.LLM{GW: gw}).RunDecision(e.ctx, e.st, json.RawMessage(snap), "private rules", time.Second)
 	}
 	change := func(from, to string) string { return strings.Replace(paperSnapshot, from, to, 1) }
 	for _, bad := range []string{"{}", paperSnapshot + "{}", change(":1,", ":2,"), change("missing", "complete"),
@@ -263,7 +303,7 @@ func TestRunDecisionConcurrent(t *testing.T) {
 		})
 		done := make(chan result, 1)
 		go func() {
-			res, err := (&runtime.LLM{GW: gw}).RunDecision(ctx, queue.NewDB(e.st.DB), json.RawMessage(snap), 5*time.Second)
+			res, err := (&runtime.LLM{GW: gw}).RunDecision(ctx, queue.NewDB(e.st.DB), json.RawMessage(snap), "private rules", 5*time.Second)
 			done <- result{res, err}
 		}()
 		return done
