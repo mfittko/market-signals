@@ -70,6 +70,7 @@ func TestPaperHookReplay(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			st, e, llm, calls := paperSetup(t, action == "hold")
 			start := e.ResolvedAt
+			e.AvailableAt = start.Add(3 * time.Minute)
 			if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI,
 				map[string]any{"cycleMinutes": map[string]any{"M5": float64(1)}}, nil); err != nil {
 				t.Fatal(err)
@@ -99,6 +100,7 @@ func TestPaperHookReplay(t *testing.T) {
 					WHERE j.action='decision' AND j.context->>'$.proposal.action'=? AND j.reason=?
 					AND r.status='queued' AND v.kind='queued' AND v.payload->>'snapshotId'=s.id
 					AND s.payload->>'asOf'='2026-01-02T11:55:00.000000000Z'
+					AND s.payload->>'availableAt'='2026-01-02T12:03:00Z'
 					AND s.payload->>'event'='flip' AND s.payload->>'feed'='oanda'
 					AND s.payload->>'$.engineStrategy.name'='trend' AND s.payload->>'$.engineStrategy.dbVersion'=1
 					AND s.payload->>'$.engineStrategy.version'='0f0b251b'
@@ -112,6 +114,7 @@ func TestPaperHookReplay(t *testing.T) {
 			tick(0, 1)
 			first := records()
 			e.ResolvedAt = start.Add(time.Minute)
+			e.AvailableAt = start.Add(4 * time.Minute)
 			tick(1, 1)
 			if records() != first {
 				t.Fatal("later bucket changed the decision")
@@ -132,11 +135,28 @@ func TestPaperHookReplay(t *testing.T) {
 			}
 			defer d.Close()
 			st = queue.NewDB(d)
+			changed := e
+			changed.Event = "other"
+			cycle := scheduler.Cycle{Granularity: e.Granularity, Start: start.Add(time.Minute)}
+			if err := PaperHook(st, llm, changed, time.Second).Run(t.Context(), cycle); !errors.Is(err, queue.ErrDigestConflict) {
+				t.Fatalf("restart missed conflict: %v", err)
+			}
 			tick(1, 1)
 			if records() != first {
 				t.Fatal("restart changed the decision")
 			}
-			tick(5, 2)
+			e.AvailableAt = time.Time{}
+			before := time.Now()
+			tick(6, 2) // Catch up the 12:05 bucket without a caller observation.
+			var raw string
+			if err := d.QueryRow(`SELECT payload->>'availableAt' FROM snapshots
+				WHERE payload->>'asOf'='2026-01-02T12:00:00.000000000Z'`).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			observed, err := time.Parse(time.RFC3339Nano, raw)
+			if err != nil || observed.Before(before) || observed.After(time.Now()) {
+				t.Fatalf("catch-up observation: %q, %v", raw, err)
+			}
 		})
 	}
 }
@@ -153,6 +173,11 @@ func TestPaperHookFailures(t *testing.T) {
 		}
 	}
 	bad := e
+	bad.AvailableAt = c.Start.Add(-time.Second)
+	if err := run(bad); err == nil || calls.Load() != 0 {
+		t.Fatalf("availability before close: %v calls=%d", err, calls.Load())
+	}
+	bad = e
 	bad.Feed = ""
 	if err := run(bad); err == nil || calls.Load() != 0 {
 		t.Fatalf("capture: %v calls=%d", err, calls.Load())

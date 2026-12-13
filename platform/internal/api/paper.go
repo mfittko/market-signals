@@ -17,6 +17,8 @@ import (
 )
 
 // PaperHook selects the last completed bar for one supplied paper event.
+// Use one serial runner per granularity. Independent owners can race capture,
+// and separate DB handles do not share RunDecision's in-flight coordination.
 // A committed decision reuses its frozen observation times. Restore the original
 // event on conflict. A crash or rollback before commit can cost another call.
 func PaperHook(st *queue.Store, llm *runtime.LLM, event PaperEvent, timeout time.Duration) scheduler.Hook {
@@ -36,12 +38,16 @@ func PaperHook(st *queue.Store, llm *runtime.LLM, event PaperEvent, timeout time
 		if len(cs) == 0 || !cs[0].Time.Add(2*bar).After(c.Start) {
 			return nil
 		}
-		e.AsOf, e.AvailableAt = cs[0].Time, c.Start
+		e.AsOf = cs[0].Time
 		key := queue.PaperDecisionKey(e.Instrument, e.Granularity, e.AsOf)
 		var raw []byte
 		err = st.DB.QueryRowContext(ctx, "SELECT payload FROM snapshots WHERE idem_key=?", key).Scan(&raw)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
+			// A catch-up bucket can predate our first observation of this bar.
+			if e.AvailableAt.IsZero() {
+				e.AvailableAt = time.Now()
+			}
 			raw, err = CapturePaperSnapshot(ctx, st.DB, e)
 			if err != nil {
 				return err
