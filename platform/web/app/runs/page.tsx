@@ -61,6 +61,7 @@ export default function Home() {
       <div className="top">
         <div className="left">
           <h1>Runs</h1>
+          <Link href="/runs/coverage">Decision backlog</Link>
           <ModeChip mode={health?.mode} />
         </div>
         <div className="chips">

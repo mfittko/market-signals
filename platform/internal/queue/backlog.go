@@ -20,10 +20,11 @@ type ExpectedPaperBar struct {
 
 type DecisionRow struct {
 	ExpectedPaperBar
-	Outcome    ledger.DecisionOutcome
-	SnapshotID int64
-	JournalAt  *time.Time
-	Delay      *time.Duration
+	Outcome     ledger.DecisionOutcome
+	SnapshotID  int64
+	JournalAt   *time.Time
+	Delay       *time.Duration
+	ExpiredRuns int
 }
 
 type DecisionBacklog struct {
@@ -67,9 +68,11 @@ func (s *Store) DecisionBacklog(ctx context.Context, bars []ExpectedPaperBar) (D
 		AND NOT EXISTS (SELECT 1 FROM json_each(j.context)
 			WHERE key IN ('snapshotId','proposal','outcome') GROUP BY key HAVING count(*)>1)
 		AND (SELECT count(*) FROM json_each(j.context,'$.proposal') WHERE key='action')=1,
-		j.context->'outcome', j.context->>'$.proposal.action'
+		j.context->'outcome', j.context->>'$.proposal.action', coalesce(e.expired,0)
 		FROM json_each($1) k
 		LEFT JOIN snapshots s ON s.idem_key=k.value
+		LEFT JOIN (SELECT snapshot_id, count(*) AS expired FROM runs
+			WHERE status='expired' GROUP BY snapshot_id) e ON e.snapshot_id=s.id
 		LEFT JOIN ledger_journal j ON j.action='decision' AND j.idempotency_key=k.value`, string(raw))
 	if err != nil {
 		return DecisionBacklog{}, err
@@ -80,7 +83,8 @@ func (s *Store) DecisionBacklog(ctx context.Context, bars []ExpectedPaperBar) (D
 		var snapshot, journal sql.NullInt64
 		var source, at, outcome, action sql.NullString
 		var linked sql.NullBool
-		if err := rows.Scan(&i, &snapshot, &source, &journal, &at, &linked, &outcome, &action); err != nil {
+		var expired int
+		if err := rows.Scan(&i, &snapshot, &source, &journal, &at, &linked, &outcome, &action, &expired); err != nil {
 			return DecisionBacklog{}, err
 		}
 		r := &report.Rows[i]
@@ -119,6 +123,7 @@ func (s *Store) DecisionBacklog(ctx context.Context, bars []ExpectedPaperBar) (D
 			return DecisionBacklog{}, errors.New("paper decision delay out of range")
 		}
 		r.SnapshotID, r.JournalAt, r.Delay = snapshot.Int64, &t, &delay
+		r.ExpiredRuns = expired
 		if delay > 0 {
 			report.Late++
 		}
