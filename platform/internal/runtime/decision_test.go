@@ -25,9 +25,10 @@ func TestRunDecision(t *testing.T) {
 		want  domain.Decision
 	}{
 		{"open", text(open), domain.Decision{Action: "open", Side: "long", Notional: 200, Stop: 95, Target: &target, Reasoning: "flip"}},
-		{"close", text(`{"action":"close","positionId":42,"reasoning":"exit"}`), domain.Decision{Action: "close", PositionID: 42, Reasoning: "exit"}},
+		{"close", map[string]any{"refusal": nil, "content": `{"action":"close","positionId":42,"reasoning":"exit"}`}, domain.Decision{Action: "close", PositionID: 42, Reasoning: "exit"}},
 		{"hold", text(`{"action":"hold","reasoning":"wait"}`), domain.Hold("wait")},
 		{"refusal", map[string]any{"refusal": "private text", "content": open}, domain.Hold("model refusal")},
+		{"malformed refusal", map[string]any{"refusal": true, "content": open}, domain.Hold("malformed decision")},
 		{"malformed", text(`{"action":"private text"}`), domain.Hold("malformed decision")},
 		{"broken JSON", text(`{"action":}`), domain.Hold("malformed decision")},
 		{"empty", text(" "), domain.Hold("empty model reply")},

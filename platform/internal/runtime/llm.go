@@ -123,7 +123,13 @@ func (l *LLM) Run(ctx context.Context, in Input) (*Output, error) {
 		out.Usage["llmCalls"]++
 		out.Usage["promptTokens"] += usage.PromptTokens
 		out.Usage["completionTokens"] += usage.CompletionTokens
-		if refusal, _ := msg["refusal"].(string); strings.TrimSpace(refusal) != "" {
+		refusal, ok := msg["refusal"].(string)
+		if !ok && msg["refusal"] != nil {
+			h := domain.Hold("fail-safe hold: malformed decision")
+			out.Proposal, out.StopReason = &h, "malformed decision"
+			return out, nil
+		}
+		if strings.TrimSpace(refusal) != "" {
 			h := domain.Hold("fail-safe hold: model refusal")
 			out.Proposal, out.StopReason = &h, "model refusal"
 			return out, nil
