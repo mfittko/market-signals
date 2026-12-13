@@ -66,6 +66,29 @@ When Go resolves the active bot strategy for an operator snapshot, it records `e
 
 A snapshot stored before the envelope has no `envelopeVersion`. Stored rows are never rewritten. A monitor started without an enricher stores its wakes without the envelope.
 
+## Paper decision backlog
+
+Call `queue.Store.DecisionBacklog` with the `[]queue.ExpectedPaperBar` already due.
+Supply the instrument, granularity, bar open (`AsOf`) and deadline for each.
+The query normalizes times to UTC. The deadline must be at or after bar close.
+Equivalent `PaperDecisionKey` values share one row in first input order.
+Correct conflicting deadlines or invalid inputs before retrying.
+
+The query reads snapshots and decision journals together. It never discovers
+expected bars, checks the clock, calls a model or counts agent runs. A valid
+open, close or hold records `successful` in the journal context's `outcome`
+field. A runtime fallback hold records `failed` in the same transaction.
+Replay preserves the original record. Older untagged holds are `unknown`
+because a model can give the same reason as a fallback. Older opens and
+closes count as successful.
+
+Only a key with neither record is `missing`. Its snapshot ID is zero and
+its journal time and delay are absent. Otherwise delay is journal time
+minus deadline. A positive delay also counts as late, regardless of outcome.
+The report omits prompts, reasons and diagnostics. Inconsistent links,
+duplicate decisions, invalid outcomes, unreadable times or database errors
+invalidate the whole report. Restore consistent records or access and retry.
+
 ## Counts by instrument and day
 
 The query counts engine snapshots by instrument and UTC day of receipt. `complete` and `missing` count snapshots with that `contextStatus`, late ones included; `snapshots - complete - missing` is the rows without an envelope. `late` counts snapshots stored with `late: true`, as the health stats do. `failed_runs` counts the failed runs of these snapshots. The store is SQLite.
