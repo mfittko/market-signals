@@ -1,0 +1,117 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/strategy"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
+)
+
+func TestCapturePaperSnapshotFreezesEventWindowAndStrategy(t *testing.T) {
+	ctx := t.Context()
+	d := testutil.DB(t)
+	st := queue.NewDB(d)
+	newest := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	cs := storeBars(t, st, 302, newest)
+	activate := func(version int, prompt string) strategy.Active {
+		t.Helper()
+		if _, err := d.Exec("UPDATE strategies SET active=false WHERE name='trend'"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated)
+			VALUES ('trend',$1,$2,'test','2026-01-01T00:00:00.000000Z',true,false,false)`, version, prompt); err != nil {
+			t.Fatal(err)
+		}
+		act, ok, err := (strategy.Store{Q: d}).ActiveByName(ctx, "trend")
+		if err != nil || !ok || act.Version != version {
+			t.Fatalf("activate v%d: %v", version, err)
+		}
+		return act
+	}
+	e := PaperEvent{
+		Instrument: "WTICO/USD", Feed: "oanda", Granularity: "M5", Event: "supertrend-flip",
+		AsOf: cs[300].Time, AvailableAt: newest, Strategy: activate(1, "private rules"), ResolvedAt: time.Now(),
+	}
+	start := time.Now()
+	raw, err := CapturePaperSnapshot(ctx, d, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	captured, err := time.Parse(time.RFC3339Nano, m["capturedAt"].(string))
+	if err != nil || captured.Location() != time.UTC || captured.Before(start) || captured.After(time.Now()) {
+		t.Fatalf("capturedAt: %v", m["capturedAt"])
+	}
+	bars := indicatorBars(cs[1:301])
+	last := bars[299]
+	want := map[string]any{
+		"instrument": e.Instrument, "feed": e.Feed, "granularity": e.Granularity, "event": e.Event,
+		"asOf": last.Time, "close": last.Close, "candles": bars[270:], "availableAt": newest, "capturedAt": captured,
+		"envelopeVersion": 1, "contextStatus": "complete", "indicators": indicator.Summary(bars),
+		"indicatorsSource": "store", "indicatorsAsOf": last.Time,
+		"engineStrategy": map[string]any{"name": "trend", "dbVersion": 1, "version": "0f0b251b", "resolvedAt": e.ResolvedAt.UTC().Format(time.RFC3339)},
+	}
+	before, err := queue.PreparePaperDecision(raw)
+	if err != nil || !sameValue(m, want) || bytes.Contains(raw, []byte(e.Strategy.Prompt)) {
+		t.Fatalf("unexpected paper snapshot: %v", err)
+	}
+	storeBars(t, st, 1, newest.Add(5*time.Minute))
+	e.Strategy = activate(2, "new rules")
+	after, err := queue.PreparePaperDecision(raw)
+	if err != nil || !bytes.Equal(before.Payload, after.Payload) || before.IdemKey != after.IdemKey || before.Digest != after.Digest {
+		t.Fatalf("decision changed on retry: %v", err)
+	}
+}
+
+func TestCapturePaperSnapshotRequiresExactBarButAllowsMissingIndicators(t *testing.T) {
+	d := testutil.DB(t)
+	now := time.Now().UTC().Truncate(time.Minute)
+	cs := storeBars(t, queue.NewDB(d), 20, now)
+	e := PaperEvent{Instrument: "WTICO/USD", Feed: "oanda", Granularity: "M5", Event: "tick",
+		AsOf: cs[0].Time, AvailableAt: cs[1].Time, Strategy: strategy.Active{Name: "s", Version: 1, Prompt: "rules"}, ResolvedAt: now}
+	early := e
+	early.AvailableAt = e.AvailableAt.Add(-time.Nanosecond)
+	if raw, err := CapturePaperSnapshot(t.Context(), d, early); err == nil || raw != nil {
+		t.Fatal("accepted availability before the M5 bar closed")
+	}
+	raw, err := CapturePaperSnapshot(t.Context(), d, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil || m["contextStatus"] != "missing" || m["indicatorsSource"] != "missing" ||
+		m["indicators"] != nil || m["indicatorsAsOf"] != nil || m["close"] != cs[0].Close {
+		t.Fatalf("missing indicators: %s", raw)
+	}
+	if _, err := queue.PreparePaperDecision(raw); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := CapturePaperSnapshot(ctx, d, e); !errors.Is(err, context.Canceled) {
+		t.Fatalf("store error: %v", err)
+	}
+	e.AsOf = e.AsOf.Add(time.Nanosecond)
+	e.AvailableAt = now
+	if raw, err := CapturePaperSnapshot(t.Context(), d, e); err == nil || raw != nil {
+		t.Fatal("substituted another bar")
+	}
+	e.AsOf, e.Granularity = cs[0].Time, "bad"
+	if _, err := CapturePaperSnapshot(t.Context(), d, e); err == nil || err.Error() == "missing completed event bar" {
+		t.Fatal("invalid granularity")
+	}
+	e.Granularity, e.Feed = "M5", ""
+	if _, err := CapturePaperSnapshot(t.Context(), d, e); err == nil {
+		t.Fatal("missing feed")
+	}
+}
