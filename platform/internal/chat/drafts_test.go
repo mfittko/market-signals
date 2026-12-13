@@ -95,9 +95,12 @@ func TestDraftVersionsStayInactive(t *testing.T) {
 
 func TestDraftValidation(t *testing.T) {
 	ctx, d := t.Context(), testutil.DB(t)
-	_, p, err := saveDraft(ctx, d, Thread{}, "save_memory", []byte(`{"content":"abc"}`))
-	if err != nil || p == nil || p.Weight != 3 {
+	_, p, err := saveDraft(ctx, d, Thread{}, "save_memory", []byte(`{"content":"  abc\ufeff  def "}`))
+	if err != nil || p == nil || p.Weight != 3 || p.Content != "abc def" {
 		t.Fatalf("default: %+v %v", p, err)
+	}
+	if saved, err := p.Confirm(ctx, d); err != nil || saved.Content != p.Content || saved.Weight != p.Weight {
+		t.Fatalf("confirmation changed proposal: %+v %v", saved, err)
 	}
 	for name, cases := range map[string][]string{
 		"save_gate_prompt": {`{"gate":"bot","prompt":"abc"}`, "{"},

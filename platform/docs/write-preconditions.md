@@ -13,7 +13,8 @@ A write to a versioned resource names the version it was based on. The control p
 
 | Case | Status | `code` |
 |---|---|---|
-| `baseVersion` equals the current highest version | `200` | none |
+| `baseVersion` equals the current highest version and any supplied `editedVersion` matches | `200` | none |
+| A strategy save supplies an `editedVersion` that differs from the selected version | `409` | `stale_base_version` |
 | `baseVersion` differs from the current highest version | `409` | `stale_base_version` |
 | `baseVersion` is missing and the resource exists | `400` | `base_version_required` |
 | `baseVersion` is missing (or `0`) and the resource has no rows yet | `200` (creates it) | none |
@@ -41,9 +42,11 @@ A successful write returns `{"ok": true, "version": <n>}`, where `version` is th
 
 | Route | Body |
 |---|---|
-| `POST /api/v1/strategies/{name}/versions` | `{"prompt": "...", "baseVersion": n, "spec": {...}}`. Omit `baseVersion` only for a new name. Edits inherit scope and any omitted or `null` spec from the active, unarchived version, falling back to the latest version when none is active. An invalid spec returns `400` naming the field path. |
+| `POST /api/v1/strategies/{name}/versions` | `{"prompt": "...", "baseVersion": n, "editedVersion": m, "spec": {...}}`. Omit `baseVersion` only for a new name. Edits inherit scope (including nulls) and any omitted or `null` spec from the active, unarchived version, falling back to the latest version when none is active. An invalid spec returns `400` naming the field path. |
 | `POST /api/v1/strategies/{name}/versions/{version}/activate` | `{"baseVersion": n}` |
 | `POST /api/v1/strategies/{name}/archive` | `{"archived": true or false, "baseVersion": n}` |
+
+The console sends the version it opened as `editedVersion`. The save transaction checks this against the version selected for inheritance. Older clients may omit it and get only the highest-version check. On conflict, `currentVersion` still reports the highest version.
 
 Activate and archive do not raise the highest version. Two tabs that both activate or archive without a save in between do not conflict, and the last one wins.
 

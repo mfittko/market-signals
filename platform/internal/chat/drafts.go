@@ -44,20 +44,20 @@ func saveDraft(ctx context.Context, d *sql.DB, view Thread, name string, args []
 		if err := json.Unmarshal(args, &a); err != nil {
 			return "", nil, err
 		}
-		content := strings.Join(strings.FieldsFunc(a.Content, jsSpace), " ")
-		if content == "" || len(utf16.Encode([]rune(content))) > 500 {
-			return "", nil, memory.ErrContent
-		}
-		weight := 3
+		var weight *int
 		if a.Weight != nil {
 			// Node accepts numeric strings as well as JSON numbers.
 			n := postCount(a.Weight)
-			if n < 1 || n > 5 || n != float64(int(n)) {
+			if n != float64(int(n)) {
 				return "", nil, memory.ErrWeight
 			}
-			weight = int(n)
+			weight = new(int(n))
 		}
-		return toolOutput("memory proposed — NOT saved; requires operator confirmation"), &MemoryProposal{content, weight}, nil
+		m, err := memory.Prepare(a.Content, weight, nil)
+		if err != nil {
+			return "", nil, err
+		}
+		return toolOutput("memory proposed — NOT saved; requires operator confirmation"), &MemoryProposal{m.Content, m.Weight}, nil
 	case "save_gate_prompt":
 		var a struct{ Gate, Prompt string }
 		if err := json.Unmarshal(args, &a); err != nil {

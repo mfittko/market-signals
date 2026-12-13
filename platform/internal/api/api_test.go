@@ -1634,6 +1634,68 @@ func strategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t *testing.T, setu
 	}
 }
 
+func TestStrategySaveChecksEditedVersion(t *testing.T) {
+	for _, switched := range []bool{false, true} {
+		t.Run(fmt.Sprintf("switched=%t", switched), func(t *testing.T) {
+			hs, st := setup(t)
+			if _, err := st.DB.Exec(`INSERT INTO strategies
+				(name,version,prompt,created_by,created_at,active,archived,dedicated)
+				VALUES ('trend',1,'old','console','2026-01-01T00:00:00.000000Z',0,0,0),
+				       ('trend',2,'live','console','2026-01-02T00:00:00.000000Z',1,0,0),
+				       ('trend',3,'draft','chat','2026-01-03T00:00:00.000000Z',0,0,0)`); err != nil {
+				t.Fatal(err)
+			}
+			url := hs.URL + "/api/v1/strategies/trend/versions"
+			if code, out := call(t, "POST", url, "", `{"baseVersion":3,"editedVersion":1,"prompt":"updated"}`, nil); code != 409 || out["code"] != "stale_base_version" {
+				t.Fatalf("wrong selection: %d %v", code, out)
+			}
+			if switched {
+				if code, out := call(t, "POST", url+"/1/activate", "", `{"baseVersion":3}`, nil); code != 200 {
+					t.Fatalf("activate: %d %v", code, out)
+				}
+			}
+			code, out := call(t, "POST", url, "", `{"baseVersion":3,"editedVersion":2,"prompt":"updated"}`, nil)
+			if !switched {
+				if code != 200 || out["version"] != float64(4) {
+					t.Fatalf("unchanged selection: %d %v", code, out)
+				}
+				return
+			}
+			if code != 409 || out["code"] != "stale_base_version" || out["currentVersion"] != float64(3) {
+				t.Fatalf("switched selection: %d %v", code, out)
+			}
+			var total, active int
+			if err := st.DB.QueryRow(`SELECT count(*), max(version) FILTER (WHERE active) FROM strategies WHERE name='trend'`).Scan(&total, &active); err != nil || total != 3 || active != 1 {
+				t.Fatalf("after conflict: total=%d active=%d err=%v", total, active, err)
+			}
+		})
+	}
+}
+
+func TestStrategySavePreservesNullScope(t *testing.T) {
+	hs, st := setup(t)
+	url := hs.URL + "/api/v1/strategies/"
+	if code, out := call(t, "POST", url+"new/versions", "", `{"prompt":"new","instrument":"XAG/USD","granularity":"H1"}`, nil); code != 200 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	var count int
+	if err := st.DB.QueryRow(`SELECT count(*) FROM strategies WHERE name='new' AND instrument='XAG/USD' AND granularity='H1' AND dedicated`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("new scope: count=%d err=%v", count, err)
+	}
+	if _, err := st.DB.Exec(`INSERT INTO strategies
+		(name,version,prompt,created_by,created_at,active,archived,instrument,granularity,dedicated)
+		VALUES ('trend',1,'live','console','2026-01-01T00:00:00.000000Z',1,0,NULL,NULL,0),
+		       ('trend',2,'draft','chat','2026-01-02T00:00:00.000000Z',0,0,'EUR/USD','M5',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := call(t, "POST", url+"trend/versions", "", `{"prompt":"edit","baseVersion":2,"instrument":"XAG/USD","granularity":"H1"}`, nil); code != 200 {
+		t.Fatalf("edit: %d %v", code, out)
+	}
+	if err := st.DB.QueryRow(`SELECT count(*) FROM strategies WHERE name='trend' AND version=3 AND active AND instrument IS NULL AND granularity IS NULL AND NOT dedicated`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("inherited scope: count=%d err=%v", count, err)
+	}
+}
+
 func TestStrategySaveKeepsActiveMetadataAfterChatDraft(t *testing.T) {
 	hs, st := setup(t)
 	const spec = `{"schema_version":1,"exit":{"stopAtr":1.5}}`

@@ -71,7 +71,8 @@ func validate(m *Saved) error {
 	return nil
 }
 
-func Save(ctx context.Context, d *sql.DB, content string, weight *int, source *string) (Saved, error) {
+// Prepare returns the normalized rule for review without saving it.
+func Prepare(content string, weight *int, source *string) (Saved, error) {
 	m := Saved{Content: content, Weight: 3, Source: "chat"}
 	if weight != nil {
 		m.Weight = *weight
@@ -82,7 +83,15 @@ func Save(ctx context.Context, d *sql.DB, content string, weight *int, source *s
 	if err := validate(&m); err != nil {
 		return Saved{}, err
 	}
-	err := db.Write(ctx, d, func(tx *sql.Tx) error {
+	return m, nil
+}
+
+func Save(ctx context.Context, d *sql.DB, content string, weight *int, source *string) (Saved, error) {
+	m, err := Prepare(content, weight, source)
+	if err != nil {
+		return Saved{}, err
+	}
+	err = db.Write(ctx, d, func(tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, `INSERT INTO standing_rules(source_key,content,weight,source,archived,created_at,updated_at)
 			VALUES('local:' || hex(randomblob(16)),$1,$2,$3,0,$4,$4) RETURNING id`,
 			m.Content, m.Weight, m.Source, db.TS(time.Now())).Scan(&m.ID)

@@ -93,7 +93,7 @@ export default function StrategiesPage() {
   }
   const baseVersion = versions[0]?.version; // versions are newest first: the highest version this tab loaded
   const save = (name: string, prompt: string) =>
-    api<{ version: number }>(`/strategies/${encodeURIComponent(name)}/versions`, { method: 'POST', body: JSON.stringify({ prompt, baseVersion }) });
+    api<{ version: number }>(`/strategies/${encodeURIComponent(name)}/versions`, { method: 'POST', body: JSON.stringify({ prompt, baseVersion, editedVersion: active.version }) });
 
   return (
     <main className="wrap grid">

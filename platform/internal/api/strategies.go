@@ -191,11 +191,12 @@ func (s *Server) getStrategy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var b struct {
-		Prompt      string          `json:"prompt"`
-		Instrument  string          `json:"instrument"`  // scope for a brand new strategy
-		Granularity string          `json:"granularity"` // ignored when an earlier version exists
-		BaseVersion *int            `json:"baseVersion"` // omitted only to create a new strategy
-		Spec        json.RawMessage `json:"spec"`        // optional; when absent the edited version's spec carries over
+		Prompt        string          `json:"prompt"`
+		Instrument    string          `json:"instrument"`  // scope for a brand new strategy
+		Granularity   string          `json:"granularity"` // ignored when an earlier version exists
+		BaseVersion   *int            `json:"baseVersion"` // omitted only to create a new strategy
+		EditedVersion *int            `json:"editedVersion"`
+		Spec          json.RawMessage `json:"spec"` // optional; when absent the edited version's spec carries over
 	}
 	if !decode(w, r, &b, maxPromptBody) {
 		return
@@ -251,16 +252,27 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		// Activation can change the prompt's predecessor without advancing latest.
+		edited := latest
+		if active.Valid {
+			edited = int(active.Int64)
+		}
+		if b.EditedVersion != nil && *b.EditedVersion != edited {
+			return staleBase{latest}
+		}
 		if _, err := tx.ExecContext(r.Context(), `UPDATE strategies SET active=false WHERE name=$1`, name); err != nil {
 			return err
 		}
 		return tx.QueryRowContext(r.Context(), `
 			INSERT INTO strategies (name,version,prompt,spec,instruments,created_by,created_at,active,archived,instrument,granularity,dedicated)
 			SELECT $1, $7+1, $2,
-			  COALESCE($5, p.spec), p.instruments, 'console', $6, true, false, COALESCE(p.instrument, NULLIF($3,'')), COALESCE(p.granularity, NULLIF($4,'')), COALESCE(p.dedicated, $3 <> '')
+			  COALESCE($5, p.spec), p.instruments, 'console', $6, true, false,
+			  CASE WHEN p.version IS NULL THEN NULLIF($3,'') ELSE p.instrument END,
+			  CASE WHEN p.version IS NULL THEN NULLIF($4,'') ELSE p.granularity END,
+			  COALESCE(p.dedicated, $3 <> '')
 			FROM (SELECT 1) one
-			LEFT JOIN strategies p ON p.name=$1 AND p.version=COALESCE($8,$7)
-			RETURNING version`, name, b.Prompt, b.Instrument, b.Granularity, spec, db.TS(time.Now()), latest, active).Scan(&version)
+			LEFT JOIN strategies p ON p.name=$1 AND p.version=$8
+			RETURNING version`, name, b.Prompt, b.Instrument, b.Granularity, spec, db.TS(time.Now()), latest, edited).Scan(&version)
 	})
 	if errors.Is(err, errArchived) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "this strategy is archived; restore it before editing"})
