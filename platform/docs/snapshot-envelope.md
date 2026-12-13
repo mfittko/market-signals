@@ -1,6 +1,6 @@
 # Snapshot envelope
 
-Every JSON-object snapshot the Go API stores carries an envelope. The envelope says which version of this document the snapshot follows and whether its context was knowable at the event. Version 1 covers what the Go receiver can state. The Go producer adds its own fields (event, captured and available times, producer-captured indicators) to the same envelope later.
+Every JSON-object snapshot the Go API stores carries an envelope. The envelope says which version of this document the snapshot follows and whether its context was knowable at the event. Version 1 covers both Go paper decision capture and receiver enrichment.
 
 ## Fields
 
@@ -27,7 +27,21 @@ A payload that is not a JSON object, or is `null`, is stored as received, withou
 
 The receiver takes an engine event's digest before it adds the `late` label, the indicators and the envelope, so a replay with other enrichment still matches.
 
-## Operator strategy reference
+## Go paper decision capture
+
+`api.CapturePaperSnapshot` reads completed bars from SQLite. It fails if the exact event bar is absent. Pass the original bytes to `queue.PreparePaperDecision` on every attempt so the decision key, payload and digest survive later bars and strategy activations. Capture starts no scheduler or model call.
+
+| Field | Value |
+|---|---|
+| `instrument`, `granularity` | Candle store key supplied by the caller |
+| `feed`, `event` | Caller’s feed identifier and event kind |
+| `asOf`, `close`, `candles` | Event bar open time in UTC with nine fractional digits, its closing price and up to 30 completed bars ending there |
+| `availableAt` | Caller’s observation of when the completed event bar became available, in UTC RFC3339 |
+| `capturedAt` | Time Go assembled the snapshot, in UTC RFC3339 |
+| `indicators` | Summary of up to 300 completed bars through `asOf`, with `indicatorsSource: store`, `indicatorsAsOf` equal to `asOf` and `contextStatus: complete`. With fewer than 15 bars, both labels (`indicatorsSource` and `contextStatus`) are `missing` and the summary and its time are absent. |
+| `engineStrategy` | Reference below, from the strategy and resolution time supplied for this decision. The queue reserves `strategy` for the claimed run. |
+
+## Operator and producer strategy reference
 
 When Go resolves the active bot strategy for an operator snapshot, it records `engineStrategy` without the prompt. If no strategy resolves, Go omits the field. A later activation leaves the stored reference unchanged. The console strategy frozen separately on a run takes precedence when present.
 

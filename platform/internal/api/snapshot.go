@@ -117,16 +117,62 @@ func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.
 		lk := strategy.Store{Q: s.st.DB}
 		if b, err := strategy.ResolveBotFor(ctx, snap.Values, a.Instrument, a.Granularity, lk); err == nil {
 			if act, ok, err := strategy.ResolvedStrategy(ctx, lk, b); err == nil && ok {
-				resolvedAt := time.Now().UTC().Format(time.RFC3339)
-				sum := sha256.Sum256([]byte(act.Prompt))
-				f.EngineStrategy = map[string]any{
-					"name": act.Name, "dbVersion": act.Version, "resolvedAt": resolvedAt,
-					"version": hex.EncodeToString(sum[:4]), // Same prompt fingerprint as strategyVersion in scripts/bot.mjs.
-				}
+				f.EngineStrategy = strategyReference(act, time.Now())
 			}
 		}
 	}
 	return f
+}
+
+func strategyReference(act strategy.Active, resolvedAt time.Time) map[string]any {
+	sum := sha256.Sum256([]byte(act.Prompt))
+	return map[string]any{
+		"name": act.Name, "dbVersion": act.Version, "resolvedAt": resolvedAt.UTC().Format(time.RFC3339),
+		"version": hex.EncodeToString(sum[:4]), // Same prompt fingerprint as strategyVersion in scripts/bot.mjs.
+	}
+}
+
+// PaperEvent supplies the completed bar's open and availability times and the
+// strategy already resolved for this decision. Never serialize its prompt.
+type PaperEvent struct {
+	Instrument, Feed, Granularity, Event string
+	AsOf, AvailableAt, ResolvedAt        time.Time
+	Strategy                             strategy.Active `json:"-"`
+}
+
+// CapturePaperSnapshot freezes one decision input. Retry with the returned bytes.
+func CapturePaperSnapshot(ctx context.Context, d *sql.DB, e PaperEvent) (json.RawMessage, error) {
+	now := time.Now()
+	if e.Instrument == "" || e.Feed == "" || e.Event == "" || e.AsOf.IsZero() ||
+		e.AvailableAt.Before(e.AsOf) || e.AvailableAt.After(now) || e.ResolvedAt.IsZero() ||
+		e.ResolvedAt.After(now) || e.Strategy.Name == "" || e.Strategy.Version < 1 {
+		return nil, errors.New("incomplete paper event")
+	}
+	if _, err := domain.GranularityDuration(e.Granularity); err != nil {
+		return nil, err
+	}
+	cs, err := marketdata.Through(ctx, d, e.Instrument, e.Granularity, e.AsOf, 300)
+	if err != nil {
+		return nil, err
+	}
+	if len(cs) == 0 || !cs[len(cs)-1].Time.Equal(e.AsOf) {
+		return nil, errors.New("missing completed event bar")
+	}
+	bars := indicatorBars(cs)
+	last := bars[len(bars)-1]
+	snap := domain.Snapshot(domain.SnapshotFields{
+		Instrument: e.Instrument, Granularity: e.Granularity, Event: e.Event,
+		AsOf: last.Time, Close: last.Close, Candles: bars[max(0, len(bars)-30):],
+		EngineStrategy: strategyReference(e.Strategy, e.ResolvedAt),
+	})
+	snap["feed"], snap["availableAt"] = e.Feed, e.AvailableAt.UTC()
+	snap["indicatorsSource"] = "missing"
+	if sum := indicator.Summary(bars); sum != nil {
+		snap["indicators"], snap["indicatorsSource"], snap["indicatorsAsOf"] = sum, "store", last.Time
+	}
+	snap["capturedAt"] = time.Now().UTC()
+	envelope(snap, domain.ContextStatus(snap, true))
+	return domain.EncodeSnapshot(snap)
 }
 
 // newestFlip is the newest supertrend flip of the agent's timeframe from the stored rows and the current rows (the
