@@ -1,0 +1,1 @@
+- Platform: calculate paper trade performance, candle baselines, proposal history, gate disagreement and axis expectancy from stored Go data (#364).

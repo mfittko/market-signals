@@ -1,0 +1,239 @@
+package evaluation
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
+)
+
+type Report struct {
+	Scoreboard       []Score                      `json:"scoreboard"`
+	Baselines        map[string]any               `json:"baselines"`
+	Audit            []Entry                      `json:"audit"`
+	GateDisagreement *Gate                        `json:"gateDisagreement"`
+	AxisExpectancy   map[string]map[string]Bucket `json:"axisExpectancy"`
+	NewestCandle     time.Time                    `json:"-"`
+}
+
+type Entry struct {
+	ID                int64            `json:"id"`
+	At                string           `json:"at"`
+	Action            string           `json:"action"`
+	Reason            *string          `json:"reason"`
+	Instrument        *string          `json:"instrument"`
+	Granularity       *string          `json:"granularity"`
+	Event             *string          `json:"event"`
+	Decision          *domain.Decision `json:"decision"`
+	Executed          any              `json:"executed"`
+	Error             any              `json:"error"`
+	ExecSizing        any              `json:"execSizing"`
+	StrategyID        *int64           `json:"strategyId"`
+	StrategyName      *string          `json:"strategyName"`
+	StrategyDBVersion *int             `json:"strategyDbVersion"`
+	ToolTrace         []any            `json:"toolTrace"`
+	Snapshot          any              `json:"snapshot"`
+	News              json.RawMessage  `json:"news"`
+}
+
+type Gate struct {
+	Checked       int `json:"checked"`
+	Disagreements int `json:"disagreements"`
+}
+
+type Bucket struct {
+	Signals       int     `json:"signals"`
+	ExpectancyPct float64 `json:"expectancyPct"`
+}
+
+// Read scopes market history to one pair. Positive strategy IDs filter the
+// audit only. Neither an unseeded account nor empty history needs a write.
+func Read(ctx context.Context, d *sql.DB, instrument, gran string, strategyID int64) (Report, error) {
+	var r Report
+	var err error
+	r.Scoreboard, err = readTrades(ctx, d)
+	if err != nil {
+		return Report{}, err
+	}
+	candles, err := marketdata.Recent(ctx, d, instrument, gran, -1)
+	if err != nil {
+		return Report{}, err
+	}
+	bars := make([]indicator.Candle, len(candles))
+	for i, c := range candles {
+		bars[i] = indicator.Candle{Time: c.Time.Format(marketdata.EngineTime), Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Volume: c.Volume}
+		r.NewestCandle = c.Time
+	}
+	// No ledger trade has a proven strategy link, so use the full candle window.
+	r.Baselines, err = baselines(bars, gran, time.Time{})
+	if err != nil {
+		return Report{}, err
+	}
+	r.Audit, r.GateDisagreement, err = readJournal(ctx, d, instrument, gran, strategyID)
+	if err != nil {
+		return Report{}, err
+	}
+	r.AxisExpectancy, err = axisExpectancy(ctx, d, instrument, gran, candles)
+	return r, err
+}
+
+func readTrades(ctx context.Context, d *sql.DB) ([]Score, error) {
+	// A position ID links to a ledger open, never to a proposal's snapshot ID.
+	rows, err := d.QueryContext(ctx, `SELECT entry_time,close_time,realized,
+		COALESCE((SELECT starting_balance FROM ledger_account WHERE id=1),10000)
+		FROM ledger_trades ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var trades []trade
+	var balance float64
+	for rows.Next() {
+		var t trade
+		var entry, closeTime time.Time
+		if err := rows.Scan(&entry, &closeTime, &t.realized, &balance); err != nil {
+			return nil, err
+		}
+		t.entry, t.close = entry.Format(marketdata.EngineTime), closeTime.Format(marketdata.EngineTime)
+		trades = append(trades, t)
+	}
+	return strategyScoreboard(trades, balance), rows.Err()
+}
+
+func readJournal(ctx context.Context, d *sql.DB, instrument, gran string, strategyID int64) ([]Entry, *Gate, error) {
+	// The envelope's asOf has nine fractional digits, SQLite stores six.
+	rows, err := d.QueryContext(ctx, `SELECT j.id,j.at,j.action,j.reason,j.context,
+		s.instrument,s.granularity,s.event,s.payload->>'$.engineStrategy.id',
+		s.payload->>'$.engineStrategy.name',s.payload->>'$.engineStrategy.dbVersion',
+		s.payload->'sentinel',g.verdict
+		FROM ledger_journal j
+		LEFT JOIN snapshots s ON j.action='decision' AND s.idem_key=j.idempotency_key
+			AND json_type(j.context,'$.snapshotId')='integer' AND s.id=j.context->>'snapshotId'
+		LEFT JOIN signals g ON s.event='flip' AND g.instrument=s.instrument AND g.granularity=s.granularity
+			AND g.kind='supertrend-flip' AND g.time=substr(s.payload->>'asOf',1,26)||'Z'
+		WHERE j.action IN ('decision','halt','reset') ORDER BY j.id DESC LIMIT 20000`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	audit := []Entry{}
+	var gate Gate
+	scanned := 0
+	for (len(audit) < 50 || (gate.Checked < 10 && scanned < 2000)) && rows.Next() {
+		var e Entry
+		var at time.Time
+		var raw, news, verdict *string
+		if err := rows.Scan(&e.ID, &at, &e.Action, &e.Reason, &raw, &e.Instrument, &e.Granularity, &e.Event, &e.StrategyID, &e.StrategyName, &e.StrategyDBVersion, &news, &verdict); err != nil {
+			return nil, nil, err
+		}
+		e.At = at.Format(marketdata.EngineTime)
+		e.ToolTrace = []any{}
+		if e.Action == "decision" {
+			scanned++
+			if e.Instrument == nil || *e.Instrument != instrument || *e.Granularity != gran {
+				continue
+			}
+			var detail struct {
+				Proposal *domain.Decision
+				Outcome  string
+			}
+			if err := json.Unmarshal([]byte(*raw), &detail); err != nil {
+				return nil, nil, err
+			}
+			e.Decision = detail.Proposal
+			if news != nil {
+				e.News = json.RawMessage(*news)
+			}
+			if scanned <= 2000 && gate.Checked < 10 && verdict != nil && detail.Outcome != "failed" {
+				gate.compare(*verdict, e.Decision)
+			}
+			if strategyID > 0 && (e.StrategyID == nil || *e.StrategyID != strategyID) {
+				continue
+			}
+		}
+		if len(audit) < 50 {
+			audit = append(audit, e)
+		}
+	}
+	if gate.Checked < 10 {
+		return audit, nil, rows.Err()
+	}
+	return audit, &gate, rows.Err()
+}
+
+func (g *Gate) compare(verdict string, p *domain.Decision) {
+	if p == nil || p.Action != "open" && p.Action != "hold" || verdict != "alert" && verdict != "suppress" ||
+		strings.HasPrefix(p.Reasoning, "no budget") || strings.HasPrefix(p.Reasoning, "fail-safe hold:") {
+		return
+	}
+	g.Checked++
+	if (p.Action == "open") != (verdict == "alert") {
+		g.Disagreements++
+	}
+}
+
+func axisExpectancy(ctx context.Context, d *sql.DB, instrument, gran string, candles []marketdata.Candle) (map[string]map[string]Bucket, error) {
+	rows, err := d.QueryContext(ctx, `WITH flips AS (
+		SELECT instrument,granularity,time,signal,price FROM signals
+		WHERE instrument=? AND granularity=? AND kind='supertrend-flip' ORDER BY time DESC LIMIT 100000)
+		SELECT f.time,f.signal,f.price,s.snapshot FROM flips f
+		JOIN signal_snapshots s USING(instrument,granularity,time)
+		WHERE f.price IS NOT NULL AND f.price!=0 ORDER BY f.time`, instrument, gran)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out map[string]map[string]Bucket
+	for rows.Next() {
+		var at time.Time
+		var side string
+		var price float64
+		var raw []byte
+		if err := rows.Scan(&at, &side, &price, &raw); err != nil {
+			return nil, err
+		}
+		i := sort.Search(len(candles), func(i int) bool { return candles[i].Time.After(at) }) + 5
+		if i >= len(candles) {
+			continue
+		}
+		move := (candles[i].Close - price) / price * 100
+		if side != "buy" {
+			move = -move
+		}
+		var snap struct {
+			Axes map[string]struct{ Verdict string }
+		}
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			return nil, err
+		}
+		outcome := indicator.ToFixed(move, 3)
+		for axis, data := range snap.Axes {
+			if data.Verdict == "" {
+				continue
+			}
+			if out == nil {
+				out = make(map[string]map[string]Bucket)
+			}
+			if out[axis] == nil {
+				out[axis] = make(map[string]Bucket)
+			}
+			b := out[axis][data.Verdict]
+			b.Signals++
+			b.ExpectancyPct += outcome
+			out[axis][data.Verdict] = b
+		}
+	}
+	for _, buckets := range out {
+		for verdict, b := range buckets {
+			b.ExpectancyPct = jsRound(b.ExpectancyPct/float64(b.Signals)*10000) / 10000
+			buckets[verdict] = b
+		}
+	}
+	return out, rows.Err()
+}
