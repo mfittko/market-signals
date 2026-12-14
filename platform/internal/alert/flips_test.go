@@ -3,6 +3,7 @@ package alert
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"io"
 	"log/slog"
@@ -271,6 +272,58 @@ func TestFlipHookMarksARedetectionWithinThreeBars(t *testing.T) {
 	wantRows(t, flipRows(t, d, "OTHER/USD"),
 		"01-06T17:35 supertrend-flip buy 880.25 100 null null 0",
 		"01-06T17:30 supertrend-flip sell 1 null null null 0")
+}
+
+// Run a keeper repair just before the hook begins its transaction, without timing a race.
+type repairConnector struct {
+	*sql.DB
+	path   string
+	repair func()
+}
+
+func (c repairConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.Driver().Open(c.path)
+	if err != nil {
+		return nil, err
+	}
+	return repairConn{conn, c.repair}, nil
+}
+
+type repairConn struct {
+	driver.Conn
+	repair func()
+}
+
+func (c repairConn) Begin() (driver.Tx, error) {
+	c.repair()
+	return c.Conn.Begin()
+}
+
+func TestFlipHookReadsRepairedEarlierBarBeforeDetection(t *testing.T) {
+	const inst = "WTICO/USD"
+	d := testutil.DB(t)
+	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": inst + "|M5"})
+	storeSeries(t, d, inst, 0, 500, 499)
+	at := db.TS(m5(499))
+	if _, err := d.Exec(`INSERT INTO candle_spreads VALUES (?, 'M5', ?, 1)`, inst, at); err != nil {
+		t.Fatal(err)
+	}
+	var path string
+	if err := d.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	hookDB := sql.OpenDB(repairConnector{d, path, func() {
+		// Remove the jump and replace its wide quote with a narrow one.
+		if _, err := d.Exec(`UPDATE candles SET open=875, high=875.125, low=874.625, close=874.75 WHERE time>=?`, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`INSERT INTO candle_spreads VALUES (?, 'M5', ?, 0.01)`, inst, at); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	defer hookDB.Close()
+	runFlips(t, hookDB, 500)
+	wantRows(t, flipRows(t, d, inst))
 }
 
 func TestFlipHookSkipsAPairWithMissingBars(t *testing.T) {

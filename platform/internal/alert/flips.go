@@ -55,36 +55,36 @@ func FlipHook(d *sql.DB, log *slog.Logger) scheduler.Hook {
 }
 
 func recordSignals(ctx context.Context, d *sql.DB, log *slog.Logger, inst, gran string, bar time.Duration, fresh int, start time.Time) error {
-	// the last closed bar opened at or before start minus one bar; it must be the one that closed in the last bar
-	cs, err := marketdata.Through(ctx, d, inst, gran, start.Add(-bar), marketdata.SignalWindow)
-	if err != nil {
-		return err
-	}
-	if len(cs) == 0 || !cs[len(cs)-1].Time.Add(2*bar).After(start) {
-		log.Debug("flip hook skips a pair without its last closed bar", "instrument", inst, "granularity", gran, "bars", len(cs))
-		return nil
-	}
-	var flips []indicator.Flip
-	if len(cs) == marketdata.SignalWindow {
-		candles := marketdata.IndicatorCandles(cs)
-		st, err := indicator.Supertrend(candles, 10, 3)
-		if err != nil {
-			return err
-		}
-		flips = indicator.Flips(candles, st)
-	}
 	var at time.Time
 	var f indicator.Flip
 	inserted := false
-	err = db.Write(ctx, d, func(tx *sql.Tx) error {
+	err := db.Write(ctx, d, func(tx *sql.Tx) error {
 		// Ownership can change between pairs. Check again under the write lock.
 		snap, err := settings.Load(ctx, tx)
 		if err != nil || snap.Values[settings.JobOwnerKey("alerts")] != "go" {
 			return err
 		}
+		// Keep repairs from changing an earlier flip bar between detection and its spread check.
+		cs, err := marketdata.Through(ctx, tx, inst, gran, start.Add(-bar), marketdata.SignalWindow)
+		if err != nil {
+			return err
+		}
+		if len(cs) == 0 || !cs[len(cs)-1].Time.Add(2*bar).After(start) {
+			log.Debug("flip hook skips a pair without its last closed bar", "instrument", inst, "granularity", gran, "bars", len(cs))
+			return nil
+		}
 		if err := recordMutedImpulse(ctx, tx, inst, gran, snap.Values, cs); err != nil {
 			return err
 		}
+		if len(cs) != marketdata.SignalWindow {
+			return nil
+		}
+		candles := marketdata.IndicatorCandles(cs)
+		st, err := indicator.Supertrend(candles, 10, 3)
+		if err != nil {
+			return err
+		}
+		flips := indicator.Flips(candles, st)
 		if len(flips) == 0 {
 			return nil
 		}

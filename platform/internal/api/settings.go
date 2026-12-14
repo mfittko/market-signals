@@ -16,8 +16,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/spend"
 )
 
-// The Go settings store is a mirror of the engine's settings.json until the console writes
-// through Go. A write here does not reach the engine, and the next import overwrites it.
+// Writes here do not reach the engine. Imports replace mirrored settings but preserve the Go no-trade gate.
 
 const maxSettingsBody = 256 << 10
 
