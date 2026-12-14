@@ -102,6 +102,102 @@ func TestImpulseCooldownTimeframe(t *testing.T) {
 	}
 }
 
+func TestImpulseCrossTimeframe(t *testing.T) {
+	type spike struct {
+		instrument, frame, side string
+		at                      time.Time
+	}
+	const wti = "WTICO/USD"
+	at := time.Date(2026, 10, 1, 7, 1, 0, 0, time.UTC)
+	m1 := spike{wti, "M1", "buy", at}
+	m5 := spike{wti, "M5", "buy", at.Add(4 * time.Minute)}
+	outside := spike{wti, "M1", "buy", m5.at.Add(-11 * time.Minute)}
+	for _, c := range []struct {
+		name          string
+		first, second spike
+		fold          bool
+	}{
+		{"WTI", m1, m5, true},
+		{"WTI reverse", m5, m1, true},
+		{"sell", spike{wti, "M1", "sell", at}, spike{wti, "M5", "sell", m5.at}, true},
+		{"same instant", spike{wti, "M1", "buy", m5.at}, m5, true},
+		{"ten minutes", spike{wti, "M1", "buy", m5.at.Add(-10 * time.Minute)}, m5, true},
+		{"outside", outside, m5, false},
+		{"outside reverse", m5, outside, false},
+		{"other instrument", m1, spike{"EUR/USD", "M5", "buy", m5.at}, false},
+		{"other side", m1, spike{wti, "M5", "sell", m5.at}, false},
+		{"same frame", m1, spike{wti, "M1", "buy", m5.at}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := impulseInput{Notify: true, Location: time.UTC,
+				Settings: map[string]any{"impulseVolWindow": 1.0, "impulseCooldownBars": 0.0}}
+			for i, s := range []spike{c.first, c.second} {
+				in.Instrument, in.Granularity = s.instrument, s.frame
+				step := time.Minute
+				if s.frame == "M5" {
+					step = 5 * time.Minute
+				}
+				open := 93.0
+				if s.side == "sell" {
+					open = 94
+				}
+				closed := []marketdata.Candle{
+					{Time: s.at.Add(-2 * step), Volume: 10, Complete: true},
+					{Time: s.at.Add(-step), Open: open, Close: 93.554, Volume: 20, Complete: true},
+					{Time: s.at, Open: open, Close: 93.554, Volume: 20, Complete: true},
+				}
+				got := decideImpulse(in, closed)
+				row := got.Row
+				if row == nil || row.Instrument != s.instrument || row.Granularity != s.frame || !row.Time.Equal(s.at) ||
+					row.Kind != "volume-impulse" || row.Signal != s.side || row.Price == nil || *row.Price != 93.554 {
+					t.Fatalf("wrong row for %+v: %+v", s, row)
+				}
+				if i == 1 && c.fold {
+					want := "impulse alert already sent on " + c.first.frame
+					if got.Event != nil || row.Notified != 0 || row.Verdict != nil || got.Reason != want || row.Reason == nil || *row.Reason != want {
+						t.Fatalf("want %q, got %+v, row %+v", want, got, row)
+					}
+				} else if got.Event == nil || row.Notified != 1 {
+					t.Fatalf("expected event for %+v, got %+v", s, got)
+				}
+				in.History = append(in.History, *row)
+				if again := decideImpulse(in, closed); again != (impulseDecision{Reason: "already processed"}) {
+					t.Fatalf("replay %+v", again)
+				}
+			}
+		})
+	}
+}
+
+func TestImpulseFoldHistory(t *testing.T) {
+	at := time.Unix(3600, 0).UTC()
+	closed := []marketdata.Candle{
+		{Time: at.Add(-2 * time.Minute), Volume: 10, Complete: true},
+		{Time: at.Add(-time.Minute), Open: 1, Close: 2, Volume: 20, Complete: true},
+		{Time: at, Open: 1, Close: 2, Volume: 20, Complete: true},
+	}
+	sent := Signal{Instrument: "WTICO/USD", Granularity: "M5", Kind: "volume-impulse", Signal: "buy", Time: at, Notified: 1}
+	unsent, flip := sent, sent
+	unsent.Notified, flip.Kind = 0, "supertrend-flip"
+	in := impulseInput{Instrument: sent.Instrument, Granularity: "M1", Notify: true, Location: time.UTC,
+		Settings: map[string]any{"impulseVolWindow": 1.0}, History: []Signal{unsent, flip}}
+	if got := decideImpulse(in, closed); got.Event == nil {
+		t.Fatalf("unsent impulse and sent flip should not fold: %+v", got)
+	}
+	in.History = append(in.History, sent)
+	if got := decideImpulse(in, closed); got.Reason != "impulse alert already sent on M5" {
+		t.Fatalf("missed sent impulse: %+v", got)
+	}
+	in.Notify = false
+	if got := decideImpulse(in, closed); got.Reason != "recorded (notify off)" {
+		t.Fatalf("notify off lost precedence: %+v", got)
+	}
+	in.Notify, in.FlipSent = true, true
+	if got := decideImpulse(in, closed); got.Reason != "flip alert already sent" {
+		t.Fatalf("flip lost precedence: %+v", got)
+	}
+}
+
 func TestImpulseDefaultConsole(t *testing.T) {
 	in := impulseInput{Instrument: "WTICO/USD", Granularity: "M1", Notify: true, Location: time.UTC,
 		Settings: map[string]any{"impulseVolWindow": 1.0}}
