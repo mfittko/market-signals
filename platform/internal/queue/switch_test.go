@@ -18,6 +18,11 @@ import (
 )
 
 func TestPaperSwitch(t *testing.T) {
+	t.Run("round trip", func(t *testing.T) { paperSwitch(t, false) })
+	t.Run("unsupported forward deltas", func(t *testing.T) { paperSwitch(t, true) })
+}
+
+func paperSwitch(t *testing.T, unsupported bool) {
 	const selected, sibling = "WTICO/USD|M5", "WTICO/USD|M15"
 	ctx, dir := t.Context(), t.TempDir()
 	s, _ := lite(t)
@@ -25,12 +30,12 @@ func TestPaperSwitch(t *testing.T) {
 	script, err := filepath.Abs("testdata/paper-switch.mjs")
 	must(t, err)
 	nodeBots := map[string]any{sibling: map[string]any{"enabled": true}, selected: map[string]any{"enabled": false}}
-	nodeOpen := func(pair string) error {
+	nodeOperation := func(pair, operation string) error {
 		raw, err := json.Marshal(map[string]any{"bot": map[string]any{"bots": nodeBots}})
 		must(t, err)
 		timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		cmd := process.CommandContext(timeout, "node", script, strings.Split(pair, "|")[1], string(raw))
+		cmd := process.CommandContext(timeout, "node", script, strings.Split(pair, "|")[1], string(raw), operation)
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
 			var exit *process.ExitError
@@ -41,7 +46,7 @@ func TestPaperSwitch(t *testing.T) {
 		}
 		return nil
 	}
-	must(t, nodeOpen(sibling))
+	must(t, nodeOperation(sibling, "open"))
 	path := filepath.Join(dir, "node.db")
 	n, err := db.Open(ctx, path)
 	must(t, err)
@@ -65,9 +70,6 @@ func TestPaperSwitch(t *testing.T) {
 		}, nil)
 		must(t, err)
 	}
-	enable("node", selected)
-	h, err := ledger.NewPaperSwitch(ctx, s.DB, n, nodeBots, selected)
-	must(t, err)
 	// Dedicated observers see any commit by another connection, including settings.
 	versions := func(d *sql.DB) func() int {
 		c, err := d.Conn(ctx)
@@ -92,8 +94,31 @@ func TestPaperSwitch(t *testing.T) {
 		}
 		t.Log(err)
 	}
+	if unsupported {
+		enable("node", sibling)
+		h, err := ledger.NewPaperSwitch(ctx, s.DB, n, nodeBots, sibling)
+		must(t, err)
+		for _, step := range []struct{ op, diff string }{{"mark", "positions"}, {"close", "cash"}} {
+			enable("node", sibling)
+			must(t, h.Run(ctx, "node", sibling, func() error { return nodeOperation(sibling, step.op) }))
+			enable("", "")
+			refuse(step.diff, func() error { return h.Transfer(ctx, "go", bookingStart) })
+		}
+		return
+	}
+	enable("node", selected)
+	for _, pair := range []string{"WTICO/USD", "WTICO/USD| M5", "WTICO/USD|bogus"} {
+		nodeBots[pair] = map[string]any{"enabled": false}
+		refuse("combo", func() error {
+			_, err := ledger.NewPaperSwitch(ctx, s.DB, n, nodeBots, pair)
+			return err
+		})
+		delete(nodeBots, pair)
+	}
+	h, err := ledger.NewPaperSwitch(ctx, s.DB, n, nodeBots, selected)
+	must(t, err)
 	open := func(pair string) error {
-		return h.Run(ctx, "node", pair, func() error { return nodeOpen(pair) })
+		return h.Run(ctx, "node", pair, func() error { return nodeOperation(pair, "open") })
 	}
 	apply := func(pair string, at time.Time) error {
 		return h.Run(ctx, "go", pair, func() error {
@@ -116,14 +141,34 @@ func TestPaperSwitch(t *testing.T) {
 		refuse("cash", transfer)
 		exec(t, target, "DROP TRIGGER drift")
 		if to == "go" {
+			stopped := func() {
+				refuse("stopped", func() error { return open(selected) })
+				refuse("stopped", func() error { return apply(selected, bookingStart) })
+			}
+			exec(t, s, `CREATE TRIGGER stale AFTER UPDATE OF halted ON ledger_account BEGIN
+				INSERT INTO settings_revisions(source,keys) VALUES ('api','["watchers"]'); END`)
+			var stale settings.StaleError
+			if err := transfer(); !errors.As(err, &stale) {
+				t.Fatalf("expected stale settings: %v", err)
+			}
+			stopped()
+			exec(t, s, "DROP TRIGGER stale")
 			// Interrupt after committing the book but before changing owner.
 			exec(t, s, "CREATE TRIGGER interrupt BEFORE INSERT ON settings_revisions BEGIN SELECT RAISE(ABORT,'interrupt'); END")
 			if err := transfer(); err == nil || !strings.Contains(err.Error(), "interrupt") {
 				t.Fatalf("expected interrupted owner write: %v", err)
 			}
-			refuse("stopped", func() error { return open(selected) })
-			refuse("stopped", func() error { return apply(selected, bookingStart) })
+			stopped()
 			exec(t, s, "DROP TRIGGER interrupt")
+			exec(t, s, "CREATE TRIGGER resume BEFORE INSERT ON settings_revisions WHEN NEW.source='api' BEGIN SELECT RAISE(ABORT,'resume'); END")
+			if err := transfer(); err == nil || !strings.Contains(err.Error(), "resume") {
+				t.Fatalf("expected interrupted enablement: %v", err)
+			}
+			if count(t, s, `SELECT count(*) FROM settings WHERE key='jobOwner.bot' AND value='"go"'`) != 1 {
+				t.Fatal("expected owner to have changed before resume")
+			}
+			stopped()
+			exec(t, s, "DROP TRIGGER resume")
 		}
 		must(t, transfer())
 		refuse("writer", transfer)
@@ -140,6 +185,9 @@ func TestPaperSwitch(t *testing.T) {
 	enable("node", selected)
 	must(t, open(selected))
 	enable("", "")
+	nodeBots["WTICO/USD | M5"] = map[string]any{"enabled": false}
+	refuse("combo", func() error { return h.Transfer(ctx, "go", bookingStart) })
+	delete(nodeBots, "WTICO/USD | M5")
 	for _, change := range []struct{ field, table, column string }{
 		{"positions", "positions", "stop"}, {"cash", "portfolio", "cash"},
 		{"peak", "bot_state", "value"}, {"halt", "portfolio", "halted"},

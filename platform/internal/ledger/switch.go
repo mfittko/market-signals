@@ -27,6 +27,12 @@ type PaperSwitch struct {
 var ErrWriterStopped = errors.New("paper writer stopped")
 
 func NewPaperSwitch(ctx context.Context, goDB, nodeDB *sql.DB, nodeBots map[string]any, pair string) (*PaperSwitch, error) {
+	if nodeBots[pair] == nil || settings.NormPair(pair) != pair {
+		return nil, invalid("need a canonical selected combo")
+	}
+	if err := settings.Check(settings.FromImport, "bot", map[string]any{"bots": nodeBots}); err != nil {
+		return nil, invalid("invalid Node combo settings: " + err.Error())
+	}
 	h := &PaperSwitch{goDB: goDB, nodeDB: nodeDB, nodeBots: nodeBots, pair: pair}
 	var err error
 	h.base, err = readPaper(ctx, goDB, false)
@@ -64,6 +70,9 @@ func (h *PaperSwitch) writers(ctx context.Context, running string) (settings.Sna
 			return s, "", ErrWriterStopped
 		}
 		for pair, v := range entries {
+			if settings.NormPair(pair) != pair {
+				return s, "", invalid("noncanonical combo " + pair)
+			}
 			entry, ok := v.(map[string]any)
 			if !ok || entry["enabled"] == true && (stack != running || pair != h.pair) {
 				return s, "", fmt.Errorf("stop %s writer %s", stack, pair)
