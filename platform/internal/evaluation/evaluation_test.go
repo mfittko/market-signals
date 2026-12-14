@@ -105,6 +105,10 @@ func TestNodeParity(t *testing.T) {
 		}
 	}
 	check("axisExpectancy", report(t, d, 0).AxisExpectancy)
+	// Legacy imports preserve malformed snapshot text as a JSON string.
+	exec(t, d, "INSERT INTO signals(instrument,granularity,time,kind,signal,price) VALUES('X','M5',?,'supertrend-flip','buy',100)", db.TS(bar(3)))
+	exec(t, d, `INSERT INTO signal_snapshots(instrument,granularity,time,schema_version,snapshot) VALUES('X','M5',?,1,'"broken {"')`, db.TS(bar(3)))
+	check("axisExpectancy", report(t, d, 0).AxisExpectancy)
 	for i := range 2 {
 		exec(t, d, `INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES(?,'X','M5','flip','engine',?,'test')`, fmt.Sprint(i), fmt.Sprintf(`{"engineStrategy":{"id":%d}}`, 7+i))
 		exec(t, d, `INSERT INTO ledger_journal(at,action,reason,context,idempotency_key) VALUES(?,'decision','ok',?,?)`, db.TS(start), fmt.Sprintf(`{"snapshotId":%d,"proposal":{"action":"hold"}}`, i+1), fmt.Sprint(i))
@@ -136,6 +140,31 @@ func TestNodeParity(t *testing.T) {
 		t.Fatal("expected latest 50 matching entries")
 	}
 	check("gateDisagreement", r.GateDisagreement)
+}
+
+func TestZeroPriceFlip(t *testing.T) {
+	d := testutil.DB(t)
+	for i := range 20 {
+		price := 100
+		if i == 12 {
+			price = 0
+		}
+		exec(t, d, "INSERT INTO candles VALUES('X','M5',?1,?2,?2,?2,?2,0)", db.TS(bar(i)), price)
+	}
+	raw, err := json.Marshal(report(t, d, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Baselines struct{ FlipFollowing map[string]any }
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	flip := result.Baselines.FlipFollowing
+	if total, ok := flip["totalReturnPct"]; !ok || total != nil || flip["trades"] != float64(2) {
+		t.Fatalf("zero entry should give null total on a closed flip: %v", flip)
+	}
 }
 
 func TestPaperJournal(t *testing.T) {

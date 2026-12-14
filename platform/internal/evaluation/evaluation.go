@@ -161,13 +161,17 @@ func baselines(bars []indicator.Candle, gran string, from time.Time) (map[string
 		total += indicator.ToFixed(dir*(flips[i].Price-f.Price)/f.Price*100, 3)
 	}
 	first, last := bars[0], bars[len(bars)-1]
-	var hold *float64
+	var hold, following *float64
+	// A zero entry can make the closed return non-finite. Node serializes it as null.
+	if !math.IsNaN(total) && !math.IsInf(total, 0) {
+		following = new(indicator.ToFixed(total, 3))
+	}
 	if first.Close != 0 {
 		hold = new(jsRound((last.Close-first.Close)/first.Close*10000) / 100)
 	}
 	return map[string]any{
 		"window":        map[string]any{"from": first.Time, "to": last.Time, "candles": len(bars)},
-		"flipFollowing": map[string]any{"winRatePct": indicator.WinRate(flips), "totalReturnPct": indicator.ToFixed(total, 3), "trades": len(flips)},
+		"flipFollowing": map[string]any{"winRatePct": indicator.WinRate(flips), "totalReturnPct": following, "trades": len(flips)},
 		"buyAndHold":    map[string]any{"totalReturnPct": hold},
 	}, nil
 }
