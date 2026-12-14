@@ -5,7 +5,7 @@ description: How to run Market Signals on your own machine, and what a trading d
 
 # Using Market Signals
 
-<p class="lede">You run Market Signals on your own machine. It needs macOS or Linux, Node 22.18 or later, and a language model key or a Claude Code login. Market data needs no key. The agent console also needs Docker, Go, pnpm, jq and openssl.</p>
+<p class="lede">You run Market Signals on your own machine. It needs macOS or Linux, Node 22.18 or later, and a language model key or a Claude Code login. Market data needs no key. The agent console also needs Go, pnpm, jq, openssl and sqlite3.</p>
 
 ## Start the engine and the console
 
@@ -17,11 +17,10 @@ cd market-signals
 node scripts/signal-server.mjs
 ```
 
-The agent console runs next to it. The `db` step runs once, before the first `up`, and only in the main checkout. It creates the Postgres container.
+The agent console runs next to it. It keeps its data in one SQLite file, `platform/.dev/dev/ms.db`, which the first `up` creates.
 
 ```sh
 cd platform
-scripts/dev.sh db
 # control plane, worker, console
 scripts/dev.sh up
 open http://127.0.0.1:3000

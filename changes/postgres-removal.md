@@ -1,0 +1,2 @@
+- Platform: Postgres and Docker are gone from the ops scripts; `dev.sh up` runs on `.dev/dev/ms.db`, and `dev.sh db`, `platform/docker-compose.yml`, `cmd/pg2sqlite` and pgx are removed (#490)
+- Platform: `backup.sh` backs up `ms.db` with no Docker, every integrity check ignores an owner sqlite3 rc file, and `backup.sh restore <dir>` restores `platform/.dev/ms.db` (#490)

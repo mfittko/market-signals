@@ -6,7 +6,7 @@ Project site: https://market-signals.io (vision, architecture and a usage guide)
 
 Version 0.1.0. No release is tagged yet. Stage: advisory prototype. Agents propose and the trader decides. Version numbers stay below 1.0 until the system is stable. Milestone v0.2.0 is closed, and v0.3.0 is the next milestone to close (see [Roadmap](#roadmap)).
 
-The Node engine is end of life since 2026-11-20. It gets no new features and no architectural fixes; those are built in Go. The Go control plane on Postgres takes over its work domain by domain, and milestone v0.13.0 removes Node (https://github.com/mfittko/market-signals/issues/345).
+The Node engine is end of life since 2026-11-20. It gets no new features and no architectural fixes; those are built in Go. The Go control plane on SQLite takes over its work domain by domain, and milestone v0.13.0 removes Node (https://github.com/mfittko/market-signals/issues/345).
 
 ## Architecture
 
@@ -15,7 +15,7 @@ The system has four layers. Each kind of state has exactly one component that ma
 | Layer | Stack | Owns |
 |---|---|---|
 | Engine (end of life) | Node, SQLite (`scripts/`) | Candles, signals and alerts, the paper ledger and the paper bots, settings, strategy versions it saves itself, chat, provider budgets for its own calls. It stays the live writer of these until each domain moves to Go. |
-| Control plane and worker | Go, Postgres (`platform/`) | Agent runs with leases and fencing, agents and their runtimes (`llm`, `claude-code`, mock), advisory positions, news triage, the run audit trail, the model gateway with its breaker and daily spend cap, and pipeline health. Strategies: console saves, activations, archives and restores write to the Go strategy store, and agent runs freeze their strategy from it. It also holds the Go paper ledger, which takes the Node book only through an import, and a typed mirror of the engine settings. The engine settings file stays the live settings source until https://github.com/mfittko/market-signals/issues/365. |
+| Control plane and worker | Go, SQLite (`platform/`) | Agent runs with leases and fencing, agents and their runtimes (`llm`, `claude-code`, mock), advisory positions, news triage, the run audit trail, the model gateway with its breaker and daily spend cap, and pipeline health. Strategies: console saves, activations, archives and restores write to the Go strategy store, and agent runs freeze their strategy from it. It also holds the Go paper ledger, which takes the Node book only through an import, and a typed mirror of the engine settings. The engine settings file stays the live settings source until https://github.com/mfittko/market-signals/issues/365. |
 | Position monitor | Go, rules only (`platform/`) | Stops, targets, trailing stops, time stops and the kill switch for advisory positions, on completed bars. |
 | Console | Next.js (`platform/web/`) | The desk, instrument charts, runs, positions, the portfolio, strategies, alerts and settings, updated live over server-sent events. |
 
@@ -30,7 +30,7 @@ Read more:
 
 ## Quickstart
 
-You need Node 22.18 or later and a language model key or a Claude Code login. The launchd install and the desktop notifications need macOS. The console stack also needs docker, go, pnpm, jq and openssl.
+You need Node 22.18 or later and a language model key or a Claude Code login. The launchd install and the desktop notifications need macOS. The console stack also needs go, pnpm, jq, openssl and sqlite3.
 
 ### 1. Run the engine
 
@@ -46,20 +46,19 @@ Open http://127.0.0.1:8787. Press âš™ to configure the LLM provider, and press ð
 
 ```sh
 cd platform
-scripts/dev.sh db        # once, main checkout only: creates the shared Postgres container on 127.0.0.1:5544
-scripts/dev.sh up        # development stack (needs the Postgres container dev.sh db creates; database ms_dev), control plane :8081, worker, console :3000
+scripts/dev.sh up        # development stack on .dev/dev/ms.db, control plane :8081, worker, console :3000
 scripts/smoke.sh         # end-to-end check with the mock agent, about 10 seconds
 # open http://127.0.0.1:3000 in a browser
-scripts/dev.sh down      # --db also stops the shared Postgres server, which the live stack uses too
+scripts/dev.sh down      # stops the development stack
 ```
 
-`scripts/dev.sh status` shows what runs, and `scripts/dev.sh logs` tails the logs. Do not pipe the launcher into another command. The stack connects to the engine at `MS_ENGINE_URL`. Without it, the stack uses `127.0.0.1:8787` when that answers. `dev.sh up` writes its own tokens and a copy of the shared database password into `platform/.dev/dev/env` (mode 600, gitignored). All checkouts share the development database `ms_dev` and one password, kept once in `~/.config/market-signals/dev-db-password`, so a second checkout's `dev.sh up` leaves the first one connected. One development stack runs at a time: a second concurrent `dev.sh up` waits only while it creates the role and databases, and otherwise fails with a clear message that names this checkout's `.dev/dev/up.lock` or the port 8081 or 3000 another checkout's stack holds. The launchd jobs run the live stack from `platform/.dev/env` on database `ms`, API 8080 and console 3737, so both stacks run at once. The LLM agent reads its endpoint, model and key from the platform settings store on every model call. Each api start imports the settings file the launcher passes (`MS_SETTINGS`, else the engine's `data/settings.json` in that checkout), and a start without a file keeps the values the last import stored ([Settings store](platform/README.md#settings-store)). Without a key the `llm` agent's runs fail with `model gateway: not_configured`. The mock agent always runs, and the `claude-code` agent runs when the local `claude` CLI is installed and logged in. Details are in [platform/README.md](platform/README.md).
+`scripts/dev.sh status` shows what runs, and `scripts/dev.sh logs` tails the logs. Do not pipe the launcher into another command. The stack connects to the engine at `MS_ENGINE_URL`. Without it, the stack uses `127.0.0.1:8787` when that answers. `dev.sh up` writes its own tokens into `platform/.dev/dev/env` (mode 600, gitignored). Each checkout has its own development SQLite file. One development stack runs at a time: a second concurrent `dev.sh up` fails with a clear message that names this checkout's `.dev/dev/up.lock` or the port 8081 or 3000 another checkout's stack holds. The launchd jobs run the live stack from `platform/.dev/env` on `platform/.dev/ms.db`, API 8080 and console 3737, so both stacks run at once. The LLM agent reads its endpoint, model and key from the platform settings store on every model call. Each api start imports the settings file the launcher passes (`MS_SETTINGS`, else the engine's `data/settings.json` in that checkout), and a start without a file keeps the values the last import stored ([Settings store](platform/README.md#settings-store)). Without a key the `llm` agent's runs fail with `model gateway: not_configured`. The mock agent always runs, and the `claude-code` agent runs when the local `claude` CLI is installed and logged in. Details are in [platform/README.md](platform/README.md).
 
 ### 3. Install under launchd
 
 The engine runs as the LaunchAgent `com.market-signals.signal-server`. Install it first, as described in [docs/launch-agents.md](docs/launch-agents.md).
 
-Then run `platform/scripts/switch-launchd.sh` from the main checkout. It points that LaunchAgent at the checkout and keeps `data/` in place. `up` refuses in a git worktree of the main checkout, because it sets the live database password. A separate clone counts as its own main checkout. It also installs the console stack as three KeepAlive jobs (`com.market-signals.platform-api`, `-worker` and `-web`) and sets `consoleUrl` in `data/settings.json` to `http://127.0.0.1:<port>` when it is unset or already a `http://127.0.0.1` loopback URL, so alert links open the console. Any other `consoleUrl` the owner set is kept.
+Then run `platform/scripts/switch-launchd.sh` from the main checkout. It points that LaunchAgent at the checkout and keeps `data/` in place. `up` refuses in a git worktree of the main checkout, because the launchd jobs run `dev.sh run`, which serves the live file `platform/.dev/ms.db` of the main checkout only. A separate clone counts as its own main checkout. It also installs the console stack as three KeepAlive jobs (`com.market-signals.platform-api`, `-worker` and `-web`) and sets `consoleUrl` in `data/settings.json` to `http://127.0.0.1:<port>` when it is unset or already a `http://127.0.0.1` loopback URL, so alert links open the console. Any other `consoleUrl` the owner set is kept.
 
 ```sh
 platform/scripts/switch-launchd.sh status                          # read-only
@@ -71,18 +70,20 @@ platform/scripts/switch-launchd.sh rollback [--with-watcher]       # restore the
 
 `up` keeps the previous build in `platform/.dev/bin.prev` and `platform/web/.next.prev`. `GET /api/v1/health` reports the running commit in `build.commit`, `build.dirty` and `build.builtAt`, and the Runs page shows it next to the console build. When the Go build or the console build fails, the console does not answer on its port within 60 seconds, the console serves another commit than `git rev-parse HEAD`, or the deploy stops after it saved the previous build and before that commit check (a job that fails to reload, Ctrl-C), `up` restores the previous build, reloads the jobs and exits non-zero. `up` also installs `com.market-signals.platform-rotate-logs`, which runs `platform/scripts/rotate-logs.sh` every day at 04:00. It gzips each `platform/.dev/*.launchd.log` over 10 MB, truncates the live file and keeps 7 copies per log.
 
-`platform/scripts/backup.sh` dumps the Postgres database and copies the engine's SQLite files, settings and notes. When `platform/.dev/ms.db` exists, it also copies the console's SQLite file and checks its integrity; `restore-sqlite` does not restore it. Its header lists the restore and prune commands. Each SQLite copy waits up to 60 seconds in total for locks that other processes hold. When that time runs out, the backup fails, names the database file and leaves no backup folder.
+`platform/scripts/backup.sh` copies the console's SQLite file `platform/.dev/ms.db` and the engine's SQLite files, settings and notes, and checks the integrity of each SQLite copy. Its header lists the restore and prune commands. Each SQLite copy waits up to 60 seconds in total for locks that other processes hold. When that time runs out, the backup fails, names the database file and leaves no backup folder.
 
 After a successful manual or scheduled backup, the script prunes that destination. Run `platform/scripts/backup.sh prune <dest-dir>` to prune it separately. It keeps every verified backup up to seven days old (604,800 seconds inclusive), using the local time in the folder name. If all copies are older, it keeps the newest verified copy. It ignores future and invalid timestamps, symlinks and folders without a regular `.ms-backup` marker. If the clock fails, it deletes nothing.
 
 Daily backups need a target off the main disk. Set `backupDir` in `data/settings.json` once, to an absolute path outside the checkout on a second disk or in a synced folder. `up` installs the `com.market-signals.platform-backup` job, which runs `backup.sh scheduled` every day at 03:30 and logs to `platform/.dev/backup.launchd.log`. `rollback` removes it. The scheduled run fails with a logged reason, and creates no directory, when `data/settings.json` is missing or not valid JSON, or when `backupDir` is unset, not absolute, contains a single quote, is inside the checkout, missing or not writable. `up` also passes `backupDir` to the control plane as `MS_BACKUP_DIR`, and `GET /api/v1/health` reports it in `backup.configured`, with the newest marked backup in `backup.newestAt` and `backup.ageSeconds`. The scheduled job reads `backupDir` on every run, but the control plane reads it only when `up` runs, so run `up` again after you set or change `backupDir`.
 
-`up` also installs `com.market-signals.platform-watchdog`, which runs `platform/scripts/watchdog.sh` every 5 minutes and logs to `platform/.dev/watchdog.launchd.log`. It uses only bash, git, curl, jq, find and osascript, so it runs while the API, Postgres or Docker are down. It sends a notification when the newest marked backup under `backupDir` is older than 26 hours, or `backupDir` is unset or missing, and when `http://127.0.0.1:8080/api/v1/health` has failed for 10 minutes in a row. When the health check answers, each condition in its `degraded` list (`engine_unreachable`, `worker_missing`, `model_cap_reached`, `feed_unreachable`, `feed_age`, and `cycle_deadline`, `cycle_hook_error` and `cycle_overdue` only while the api runs the cycle runner) that holds for 10 minutes sends its own "Pipeline degraded" notification, and "Pipeline recovered" once it clears. Each failure notifies once, and its recovery notifies once. The notification is a desktop notification, plus a Pushover push when `PUSHOVER_ENABLED`, `PUSHOVER_TOKEN` and `PUSHOVER_USER` are set in `data/settings.json`. The state of each check lives in `platform/.dev/watchdog/`. `rollback` removes the job.
+`up` also installs `com.market-signals.platform-watchdog`, which runs `platform/scripts/watchdog.sh` every 5 minutes and logs to `platform/.dev/watchdog.launchd.log`. It uses only bash, git, curl, jq, find and osascript, so it runs while the API is down. It sends a notification when the newest marked backup under `backupDir` is older than 26 hours, or `backupDir` is unset or missing, and when `http://127.0.0.1:8080/api/v1/health` has failed for 10 minutes in a row. When the health check answers, each condition in its `degraded` list (`engine_unreachable`, `worker_missing`, `model_cap_reached`, `feed_unreachable`, `feed_age`, and `cycle_deadline`, `cycle_hook_error` and `cycle_overdue` only while the api runs the cycle runner) that holds for 10 minutes sends its own "Pipeline degraded" notification, and "Pipeline recovered" once it clears. Each failure notifies once, and its recovery notifies once. The notification is a desktop notification, plus a Pushover push when `PUSHOVER_ENABLED`, `PUSHOVER_TOKEN` and `PUSHOVER_USER` are set in `data/settings.json`. The state of each check lives in `platform/.dev/watchdog/`. `rollback` removes the job.
 
 ```sh
-platform/scripts/backup.sh restore <backup-dir>          # Postgres: replaces the console database (asks first)
+platform/scripts/backup.sh restore <backup-dir>          # console: platform/.dev/ms.db (asks first)
 platform/scripts/backup.sh restore-sqlite <backup-dir>   # engine: candles.db, signals.db and settings.json (asks first)
 ```
+
+`restore` first checks the integrity of the backup file. It refuses, with nothing changed, while a process holds `platform/.dev/ms.db`: stop the api job with `launchctl bootout gui/$(id -u)/com.market-signals.platform-api`, run the restore again, then run `switch-launchd.sh up`. It keeps the current file and its WAL in a new `platform/.dev/.pre-restore-<timestamp>.XXXXXX/` folder, copies the backup file and checks its integrity. A failed copy names that folder, and a second `restore` from the same backup folder completes.
 
 `restore-sqlite` first checks the integrity of the backup files. It then stops the engine job, keeps the current files in `data/.pre-restore-<timestamp>/`, copies the backup files into `data/`, checks their integrity and starts the engine job again, also after a failed copy or a stop that times out. It refuses, with nothing changed, while another process holds `candles.db` or `signals.db`, for example an engine started with `node scripts/signal-server.mjs`.
 
@@ -106,13 +107,11 @@ npm i && npx playwright install webkit
 npm run test:e2e
 ```
 
-Go suite. The tests need Postgres and run one package at a time because they share the database. With the dev stack up:
+Go suite. Every test opens its own SQLite file under a temporary directory, so the suite needs no database service and no env file. CI runs the same command:
 
 ```sh
-(cd platform && set -a && . .dev/dev/env && go test -p 1 -race -count=1 ./...)
+(cd platform && go test -p 1 -race -count=1 ./...)
 ```
-
-`platform/.dev/dev/env` provides `MS_TEST_DATABASE_URL` (database `ms_dev_test`). Without it the database tests skip. They fail instead when `MS_REQUIRE_DB=1` or `CI` is set. CI sets `MS_TEST_DATABASE_URL` to a throwaway Postgres service and `MS_REQUIRE_DB=1`.
 
 Console type check and unit tests:
 

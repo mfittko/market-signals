@@ -30,11 +30,12 @@ smoke_agent() { # enabled: true or false
     "allowedTools":["get_snapshot","get_portfolio","get_recent_candles","get_recent_signals","schedule_followup"],"enabled":'"$1"'}' >/dev/null
 }
 # The engine-event step makes the mock agent open a shadow position on SMOKE/TEST. There is no close route, so the exit
-# cleanup removes that private position (its events go with it), and nothing of the smoke run is left in the book.
+# cleanup removes that private position from the stack's SQLite file; foreign keys are on, so its events go with it
+# through ON DELETE CASCADE, and nothing of the smoke run is left in the book.
 smoke_cleanup() {
   smoke_agent false >/dev/null 2>&1 || true
-  printf "DELETE FROM shadow_positions WHERE agent_id='smoke-mock' AND instrument='SMOKE/TEST';\n" \
-    | MS_DB_PASSWORD="${MS_DB_PASSWORD:-${MS_DEV_DB_PASSWORD:-}}" docker compose exec -T postgres psql -q -U ms -d "${MS_DATABASE_URL##*/}" >/dev/null 2>&1 || true
+  printf "PRAGMA foreign_keys=ON;\nDELETE FROM shadow_positions WHERE agent_id='smoke-mock' AND instrument='SMOKE/TEST';\n" \
+    | sqlite3 -init /dev/null -batch -cmd '.timeout 5000' "${MS_RUN_DIR:-.dev/dev}/ms.db" >/dev/null 2>&1 || true
 }
 trap smoke_cleanup EXIT
 smoke_agent true || fail "could not create the mock agent"

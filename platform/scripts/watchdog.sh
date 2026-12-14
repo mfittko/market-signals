@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watch the live stack from outside it. `switch-launchd.sh up` installs a launchd job that runs this every 5 minutes.
-# It uses only bash, git, curl, jq, find and osascript, so it still runs while the API, Postgres or Docker are down.
+# It uses only bash, git, curl, jq, find and osascript, so it still runs while the API is down.
 #
 #   backup: fails when no marked backup folder under backupDir (data/settings.json) is newer than 26 hours,
 #           or backupDir is unset or missing; it notifies at once

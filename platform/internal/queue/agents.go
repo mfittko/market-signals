@@ -56,7 +56,7 @@ const agentCols = `id,name,instrument,granularity,runtime,COALESCE(model,''),COA
 
 type scanner interface{ Scan(dest ...any) error }
 
-// scanAgent reads allowed_tools and budgets as JSON text, so it reads the same on both engines.
+// scanAgent reads allowed_tools and budgets as the JSON text SQLite stores.
 func scanAgent(r scanner) (Agent, error) {
 	var a Agent
 	var tools, b []byte

@@ -1,5 +1,7 @@
 # Moving the engine fully to Postgres
 
+This note is superseded by [ADR 0002](../../docs/decisions/0002-go-platform-on-sqlite.md): the Go platform runs on SQLite, and the Postgres stack is removed. The text below records the earlier plan.
+
 Today two databases are in use.
 
 - **SQLite (`data/candles.db`)** is the live engine's source of truth. It holds candles, signals, the paper portfolio, bots, chat and strategies.

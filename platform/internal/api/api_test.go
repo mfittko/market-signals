@@ -713,7 +713,7 @@ func TestChartCandlesPrefersSnapshotOverTheStore(t *testing.T) {
 	}
 }
 
-// sameTime reports whether v is an RFC 3339 time equal to want. Postgres answers in the local zone, SQLite in UTC.
+// sameTime reports whether v is an RFC 3339 time equal to want, in any zone offset.
 func sameTime(v any, want string) bool {
 	s, _ := v.(string)
 	got, err1 := time.Parse(time.RFC3339, s)
@@ -2802,7 +2802,7 @@ func strategyWritesCheckTheBaseVersion(t *testing.T, setup setupFunc) {
 	}
 }
 
-// sameJSON reports whether a and b hold the same JSON value. Postgres stores jsonb in its own form.
+// sameJSON reports whether a and b hold the same JSON value, whatever their key order and spacing.
 func sameJSON(a, b string) bool {
 	var x, y any
 	return json.Unmarshal([]byte(a), &x) == nil && json.Unmarshal([]byte(b), &y) == nil && reflect.DeepEqual(x, y)

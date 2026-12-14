@@ -10,7 +10,7 @@ description: Four layers with one job each. A deterministic engine, an agent con
 <div class="layers">
 <div class="layer engine"><b>Engine (Node, SQLite)</b><span>Reads candles, detects trend flips and volume impulses, filters alerts, keeps the live paper book and runs the paper bots. It owns signals, the live paper book and the spend of its own model calls. It is end of life, and Go takes over its jobs one by one.</span></div>
 <div class="flow">sends a frozen snapshot at every decision point</div>
-<div class="layer"><b>Control plane (Go, Postgres)</b><span>Queues work, leases each run to one worker with a fencing token and records every step. Workers may call a short allowlist of read tools, scoped to one instrument. Every paid model call the control plane makes goes through one gateway with a deadline, a circuit breaker and a daily spend cap. The health route names degraded parts, and a watchdog sends a notice when one lasts ten minutes.</span></div>
+<div class="layer"><b>Control plane (Go, SQLite)</b><span>Queues work, leases each run to one worker with a fencing token and records every step. Workers may call a short allowlist of read tools, scoped to one instrument. Every paid model call the control plane makes goes through one gateway with a deadline, a circuit breaker and a daily spend cap. The health route names degraded parts, and a watchdog sends a notice when one lasts ten minutes.</span></div>
 <div class="flow">agents return a proposal with reasons</div>
 <div class="layer guard"><b>Position monitor (rules only)</b><span>Manages each advisory position on completed bars with stops, targets, trailing stops, time limits and the kill switch. It wakes the agent when a tripwire fires, and the agent may then hold, close or tighten the stop.</span></div>
 <div class="flow">streams durable events to the browser</div>
@@ -19,7 +19,7 @@ description: Four layers with one job each. A deterministic engine, an agent con
 
 ## The engine keeps the money
 
-The engine owns the live paper book until the cutover. Go already has its own paper ledger on Postgres. Each write runs in one transaction with an idempotency key, and a replay judges every completed bar once. An import copies the Node book and reports each difference. No bot books on the Go ledger yet, and the platform has no route that writes to either ledger. The bots switch to the Go ledger in v0.11.0, after a reconciled import.
+The engine owns the live paper book until the cutover. Go already has its own paper ledger on SQLite. Each write runs in one transaction with an idempotency key, and a replay judges every completed bar once. An import copies the Node book and reports each difference. No bot books on the Go ledger yet, and the platform has no route that writes to either ledger. The bots switch to the Go ledger in v0.11.0, after a reconciled import.
 
 ## Every run sees frozen data
 
@@ -47,13 +47,13 @@ A model call takes seconds, costs money and sometimes fails. The monitor checks 
 
 | Area | Choice | Reason |
 |---|---|---|
-| Control plane | Go, standard library router, hand-written SQL on Postgres | Small and easy to read during an incident |
+| Control plane | Go, standard library router, hand-written SQL on SQLite | Small and easy to read during an incident |
 | Live updates | Server-sent events from a durable event log | A reconnect resumes from the last event |
 | Agents | A bounded tool loop with any OpenAI-compatible model, or the local Claude Code CLI without tools | Each call has a deadline and a circuit breaker, and paid calls stop at a daily spend cap |
 | Console | Next.js with plain CSS | One set of design tokens for light and dark |
-| Storage | Postgres for the platform, SQLite in the engine until cutover | Each domain has one writer during every step of the move |
+| Storage | One SQLite file for the platform, the engine's own SQLite files until cutover | Each domain has one writer during every step of the move |
 
-Postgres row locks and leases run the queue, so the system needs no Redis and no message broker at this scale.
+Serial SQLite write transactions and leases run the queue, so the system needs no Redis and no message broker at this scale.
 
 ## Moving the domain to Go
 
