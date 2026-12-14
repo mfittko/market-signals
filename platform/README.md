@@ -483,9 +483,9 @@ The offset leaves bucket boundaries, cycle deadlines and health thresholds uncha
   the current bucket. A busy granularity waits for a later tick while other granularities can run.
 - With a matching cursor, the runner processes due buckets oldest first within the newest 12 buckets,
   including the current one. It logs older skipped buckets. A bucket with no in-phase minute never runs.
-  After a restart, a finished bucket stays finished, even after a hook error or deadline. A crash or
-  cancellation before the finish write leaves the bucket eligible for retry before later buckets within
-  that window. Hooks may run more than once for an unfinished bucket.
+  After a restart, a finished bucket stays finished, even after a hook error or deadline. If the stored
+  cursor shows an unfinished bucket within that window, the runner retries it before later buckets.
+  Hooks may run more than once for an unfinished bucket.
 - The `flips` hook idles unless `jobOwner.alerts` is `go`. Then, for each watched pair of the cycle's granularity,
   it reads the newest 500 stored bars up to the bar that closed in the last bar length before the cycle start, with
   supertrend period 10 and multiplier 3. A fresh last flip (at most `freshBars` bars back, default 1) is recorded in

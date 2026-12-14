@@ -357,9 +357,12 @@ async function replayScenario(input) {
 
 export async function replayCase(area, input, series) {
   if (area === 'cadence') {
+    const now = Date.parse(input.now);
+    if (typeof input.now !== 'string' || !Number.isFinite(now)) throw new Error('invalid cadence timestamp');
     const minutes = cycleCadenceMinutes(input.settings, input.granularity);
-    const bucket = cycleBucketFor(Date.parse(input.now), minutes);
-    for (let i = 0; i < minutes; i++) {
+    const bucket = cycleBucketFor(now, minutes);
+    // isCycleDue sees the same UTC minutes again after one hour.
+    for (let i = 0; i < Math.min(minutes, 60); i++) {
       const ms = (bucket * minutes + i) * 60000;
       if (isCycleDue(ms, minutes)) return { minutes, bucket, firstDue: new Date(ms).toISOString() };
     }

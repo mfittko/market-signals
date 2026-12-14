@@ -46,6 +46,11 @@ for (const f of files) {
   }
 }
 
+test('golden: cadence replay rejects invalid timestamps', async () => {
+  const input = { granularity: 'M5', now: 'invalid', settings: { cycleMinutes: { M5: 1e20 } } };
+  await assert.rejects(replayCase('cadence', input), /invalid cadence timestamp/);
+});
+
 test('golden: committed fixtures match what the recorder produces', async () => {
   for (const [name, obj] of Object.entries(await buildFixtures())) {
     assert.equal(readFileSync(join(GOLDEN_DIR, name), 'utf8'), serialize(obj), `${name} drifted; run node scripts/golden-fixtures.mjs --write`);
