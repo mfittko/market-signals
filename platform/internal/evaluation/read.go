@@ -207,14 +207,15 @@ func axisExpectancy(ctx context.Context, d *sql.DB, instrument, gran string, can
 			move = -move
 		}
 		var snap struct {
-			Axes map[string]struct{ Verdict string }
+			Axes map[string]json.RawMessage
 		}
 		if err := json.Unmarshal(raw, &snap); err != nil {
 			continue // Legacy imports can preserve malformed snapshot text as a JSON string.
 		}
 		outcome := indicator.ToFixed(move, 3)
-		for axis, data := range snap.Axes {
-			if data.Verdict == "" {
+		for axis, value := range snap.Axes {
+			var data struct{ Verdict string }
+			if err := json.Unmarshal(value, &data); err != nil || data.Verdict == "" {
 				continue
 			}
 			if out == nil {

@@ -105,6 +105,8 @@ func TestNodeParity(t *testing.T) {
 		}
 	}
 	check("axisExpectancy", report(t, d, 0).AxisExpectancy)
+	exec(t, d, `UPDATE signal_snapshots SET snapshot='{"axes":{"trend":{"verdict":"strong"},"other":false}}' WHERE time=?`, db.TS(bar(1)))
+	check("axisExpectancy", report(t, d, 0).AxisExpectancy)
 	// Legacy imports preserve malformed snapshot text as a JSON string.
 	exec(t, d, "INSERT INTO signals(instrument,granularity,time,kind,signal,price) VALUES('X','M5',?,'supertrend-flip','buy',100)", db.TS(bar(3)))
 	exec(t, d, `INSERT INTO signal_snapshots(instrument,granularity,time,schema_version,snapshot) VALUES('X','M5',?,1,'"broken {"')`, db.TS(bar(3)))
