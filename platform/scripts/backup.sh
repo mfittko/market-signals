@@ -8,9 +8,10 @@
 #   scripts/backup.sh scheduled       copy into the backupDir root named in data/settings.json (the daily launchd job);
 #                                     fails without creating anything when settings.json is missing or not valid JSON,
 #                                     or backupDir is unset, not absolute, holds a single quote, is inside the checkout,
-#                                     missing or not writable
+#                                     missing or not writable, and fails when platform/.dev/ms.db is missing
 #   scripts/backup.sh restore <dir>   restore platform/.dev/ms.db (asks first); checks the backup file first, refuses
-#                                     while a process holds ms.db (stop the api job first), and keeps the old file in a
+#                                     a symlinked ms.db and refuses while the api job is loaded or a process holds
+#                                     ms.db (stop the api job first), and keeps the old file in a
 #                                     new platform/.dev/.pre-restore-<timestamp>.XXXXXX/
 #   scripts/backup.sh restore-sqlite <dir>  restore candles.db, signals.db and settings.json (asks first); checks the
 #                                     backup files first, stops the engine job during the copy, refuses while another
@@ -36,15 +37,25 @@ intact() { [ "$(sqlite3 -init /dev/null -batch -noheader -list "$1" 'pragma inte
 
 API_JOB=com.market-signals.platform-api
 restore() {
-  local dir="${1:-}" dev="$MAIN/platform/.dev" pre
+  local dir="${1:-}" dev="$MAIN/platform/.dev" pre holders rc
+  local stop="stop the api job with launchctl bootout gui/$(id -u)/$API_JOB, run the restore again, then run MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up"
   [ -f "$dir/$MARKER" ] && [ -f "$dir/ms.db" ] || die "usage: $0 restore <backup-dir containing $MARKER and ms.db>"
   command -v sqlite3 >/dev/null || die "sqlite3 is required"
   command -v lsof >/dev/null || die "lsof is required"
+  # SQLite keeps -wal and -shm next to the link target, so the rollback copy and their removal would miss them
+  [ ! -L "$dev/ms.db" ] || die "$dev/ms.db is a symlink; replace it with the file it points to and run the restore again; nothing was restored"
   intact "$dir/ms.db" || die "the backup file failed its integrity check: $dir/ms.db; nothing was restored"
+  # an empty file passes the integrity check
+  [ "$(sqlite3 -init /dev/null -batch -noheader -list "$dir/ms.db" "select count(*) from sqlite_master where type='table' and name='agents'")" = 1 ] ||
+    die "the backup file is empty or holds no agents table: $dir/ms.db; nothing was restored"
   echo "This replaces $dev/ms.db with the copy in $dir."
   read -r -p "Type 'restore' to continue: " a; [ "$a" = restore ] || die "cancelled"
-  if [ -f "$dev/ms.db" ] && lsof -t -- "$dev/ms.db" >/dev/null 2>&1; then
-    die "a process still holds $dev/ms.db; stop the api job with launchctl bootout gui/$(id -u)/$API_JOB, run the restore again, then run scripts/switch-launchd.sh up; nothing was restored"
+  # a KeepAlive job that crash-loops can hold no file at the lsof check and restart before the copy
+  if launchctl print "gui/$(id -u)/$API_JOB" >/dev/null 2>&1; then die "the api job $API_JOB is loaded; $stop; nothing was restored"; fi
+  if [ -f "$dev/ms.db" ]; then
+    # only an empty holder list (exit 1, no output) means free; an lsof error counts as held
+    holders="$(lsof -w -t -- "$dev/ms.db" 2>&1)" && rc=0 || rc=$?
+    if [ "$rc" != 1 ] || [ -n "$holders" ]; then die "a process still holds $dev/ms.db, or lsof could not check it (${holders:-exit $rc}); $stop; nothing was restored"; fi
   fi
   # the scheduled prune can remove the folder while the prompt waits
   [ -f "$dir/ms.db" ] || die "the backup folder changed after the check ($dir/ms.db is gone); nothing was restored"
@@ -55,7 +66,7 @@ restore() {
   # that an earlier failed restore left damaged, which sqlite3 could not read
   for f in ms.db ms.db-wal; do
     [ -f "$dev/$f" ] || continue
-    command cp -p "$dev/$f" "$pre/$f" || die "the rollback copy failed: $dev/$f; nothing was restored"
+    command cp -p "$dev/$f" "$pre/$f" || { command rm -rf -- "$pre"; die "the rollback copy failed: $dev/$f; nothing changed"; }
   done
   echo "the current file is kept in $pre"
   command rm -f "$dev/ms.db-wal" "$dev/ms.db-shm"
@@ -146,6 +157,8 @@ scheduled() {
   main="$(cd "$MAIN" && /bin/pwd -P)"
   case "$(cd "$root" && /bin/pwd -P)/" in "$main"/*) die "scheduled backup: backupDir is inside the checkout $MAIN: $root" ;; esac
   [ -w "$root" ] || die "scheduled backup: backupDir is not writable: $root"
+  # the live stack always has its console file; a scheduled backup without it would look healthy and miss the console data
+  [ -f "$MAIN/platform/.dev/ms.db" ] || die "scheduled backup: the console file $MAIN/platform/.dev/ms.db is missing"
   echo "$(date '+%Y-%m-%d %H:%M:%S') scheduled backup into $root"
   backup "$root"
 }

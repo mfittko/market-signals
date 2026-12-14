@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, statSync, realpathSync, symlinkSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, renameSync, rmSync, statSync, realpathSync, symlinkSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -152,7 +152,8 @@ const backupFixture = (dir) => {
     '  *) echo "$1 $(cat "$DATA/candles.db")" >>"$STUB_LAUNCHCTL"; [ "$1" = bootout ] && rm -f "$STUB_LOADED" && rm -rf "${STUB_BOOTOUT_RM:-/nonexistent-ms-stub}" ;;',
     'esac',
   ].join('\n'));
-  stub('lsof', 'case "$*" in *"$STUB_HELD"*) [ -n "$STUB_HELD" ] && echo 4242 && exit 0 ;; esac; exit 1');
+  // STUB_LSOF_ERR: lsof fails with an error and lists no holder
+  stub('lsof', '[ -z "$STUB_LSOF_ERR" ] || { echo "lsof: status error" >&2; exit 1; }; case "$*" in *"$STUB_HELD"*) [ -n "$STUB_HELD" ] && echo 4242 && exit 0 ;; esac; exit 1');
   writeFileSync(join(data, 'candles.db'), 'old candles');
   writeFileSync(join(data, 'signals.db'), 'old signals');
   const env = { PATH: `${bin}:${process.env.PATH}`, MAIN_DIR: main, DATA: data, HOME: dir, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), STUB_LOADED: join(dir, 'loaded'), STUB_PRINTS: join(dir, 'prints') };
@@ -164,9 +165,12 @@ const backupFixture = (dir) => {
 const retentionFixture = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-retention-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const { data, run } = backupFixture(dir);
+  const { main, data, run } = backupFixture(dir);
   const root = join(dir, 'backup copies'), reads = join(dir, 'reads');
   mkdirSync(root);
+  // the scheduled backup needs the live console file
+  mkdirSync(join(main, 'platform', '.dev'), { recursive: true });
+  writeFileSync(join(main, 'platform', '.dev', 'ms.db'), 'console data');
   writeFileSync(join(data, 'settings.json'), JSON.stringify({ backupDir: root }));
   writeFileSync(join(dir, 'bin', 'date'), `#!/bin/sh
 case "$1" in
@@ -276,7 +280,7 @@ const backupFolder = (dir) => {
   return bk;
 };
 
-test('scheduled backup writes a marked folder into backupDir and refuses an unset, relative, in-checkout, missing or unwritable target', () => {
+test('scheduled backup writes a marked folder into backupDir and refuses an unset, relative, in-checkout, missing or unwritable target and a missing ms.db', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-scheduled-'));
   try {
     const { main, data, run } = backupFixture(dir);
@@ -285,12 +289,20 @@ test('scheduled backup writes a marked folder into backupDir and refuses an unse
     // and a root beside the checkout (like /Users/me/Backups/ms)
     const target = join(dir, 'target'), spaced = join(dir, 'Backup SSD', 'ms'), beside = join(dir, 'Backups', 'ms');
     mkdirSync(target); mkdirSync(spaced, { recursive: true }); mkdirSync(beside, { recursive: true });
+    // without the live console file the scheduled backup fails and writes nothing
+    settings(target);
+    let r = run('scheduled');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /scheduled backup: the console file .*\/platform\/\.dev\/ms\.db is missing/);
+    assert.deepEqual(readdirSync(target), []);
+    mkdirSync(join(main, 'platform', '.dev'), { recursive: true });
+    writeFileSync(join(main, 'platform', '.dev', 'ms.db'), 'console data');
     for (const root of [target, spaced, beside]) {
       settings(root);
-      const r = run('scheduled');
+      r = run('scheduled');
       assert.equal(r.status, 0, `${root}: ${r.stderr}`);
       const [folder] = readdirSync(root);
-      assert.deepEqual(readdirSync(join(root, folder)).sort(), ['.ms-backup', 'candles.db', 'settings.json', 'signals.db']);
+      assert.deepEqual(readdirSync(join(root, folder)).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'settings.json', 'signals.db']);
     }
 
     // refused: the checkout itself (like /Users/me/github/market-signals), a folder in it (like .../tmp/backups),
@@ -304,13 +316,13 @@ test('scheduled backup writes a marked folder into backupDir and refuses an unse
     if (existsSync(caseVariant)) refused.push([caseVariant, /inside the checkout/]); // skipped on a case-sensitive disk
     for (const [value, reason] of refused) {
       settings(value);
-      const r = run('scheduled');
+      r = run('scheduled');
       assert.equal(r.status, 1, `${value}: ${r.stdout}`);
       assert.match(r.stderr, reason);
     }
     // a settings file that is not valid JSON, or no settings file, names that cause instead of an unset key
     writeFileSync(join(data, 'settings.json'), '{"backupDir": "/x",}');
-    let r = run('scheduled');
+    r = run('scheduled');
     assert.equal(r.status, 1);
     assert.match(r.stderr, /could not be read as JSON/);
     rmSync(join(data, 'settings.json'));
@@ -325,7 +337,7 @@ test('scheduled backup writes a marked folder into backupDir and refuses an unse
 
     for (const q of quoted) assert.equal(existsSync(q), false, q);
     assert.deepEqual(readdirSync(inside), []);
-    assert.deepEqual(readdirSync(main).sort(), ['data', 'tmp']);
+    assert.deepEqual(readdirSync(main).sort(), ['data', 'platform', 'tmp']);
     assert.equal(existsSync(join(dir, 'missing')), false);
     assert.deepEqual(readdirSync(readonly), []);
     assert.equal(readdirSync(target).length, 1);
@@ -607,17 +619,18 @@ test('restore-sqlite rollback copy waits for a locked SQLite database, and a loc
 });
 
 // backupFixture with the real sqlite3. Every database holds one table t with one row, its tag; the live console file
-// platform/.dev/ms.db holds 'old'. The stand-in cp fails a copy onto the live file when STUB_CP_FAIL is set, after it
-// wrote half a file, like a full disk.
+// platform/.dev/ms.db holds 'old', and each also holds an empty agents table. The stand-in cp fails a copy onto the
+// live file when STUB_CP_FAIL is set, after it wrote half a file, like a full disk, and fails the rollback copy into a
+// pre-restore folder when STUB_CP_PRE_FAIL is set.
 const restoreFixture = (dir) => {
   const { main, run } = backupFixture(dir);
   rmSync(join(dir, 'bin', 'sqlite3'));
-  writeFileSync(join(dir, 'bin', 'cp'), '#!/bin/sh\nfor a; do last="$a"; done\ncase "$last" in */platform/.dev/ms.db) if [ -n "$STUB_CP_FAIL" ]; then echo half >"$last"; exit 1; fi ;; esac\nexec /bin/cp "$@"\n', { mode: 0o755 });
+  writeFileSync(join(dir, 'bin', 'cp'), '#!/bin/sh\nfor a; do last="$a"; done\ncase "$last" in */platform/.dev/ms.db) if [ -n "$STUB_CP_FAIL" ]; then echo half >"$last"; exit 1; fi ;; */.pre-restore-*) [ -z "$STUB_CP_PRE_FAIL" ] || exit 1 ;; esac\nexec /bin/cp "$@"\n', { mode: 0o755 });
   const dev = join(main, 'platform', '.dev'), live = join(dev, 'ms.db');
   mkdirSync(dev, { recursive: true });
   const db = (file, tag) => {
     const d = new DatabaseSync(file);
-    d.exec(`CREATE TABLE t (x); INSERT INTO t VALUES ('${tag}')`);
+    d.exec(`CREATE TABLE agents (id); CREATE TABLE t (x); INSERT INTO t VALUES ('${tag}')`);
     d.close();
   };
   const rows = (file) => {
@@ -673,21 +686,33 @@ test('restore replaces platform/.dev/ms.db from a marked backup folder, keeps th
   }
 });
 
-test('restore refuses an unmarked folder, a folder without ms.db, a damaged backup file and a held ms.db with nothing changed', () => {
+test('restore refuses an unmarked folder, a folder without ms.db, a damaged or empty backup file, a symlinked ms.db, a loaded api job, a held ms.db, an lsof error and a failed rollback copy with nothing changed', () => {
   const uid = spawnSync('id', ['-u'], { encoding: 'utf8' }).stdout.trim();
+  const stop = `stop the api job with launchctl bootout gui/${uid}/com\\.market-signals\\.platform-api, run the restore again, then run MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd\\.sh up; nothing was restored`;
   const cases = [
     ['unmarked', (folder) => folder('bk', 'new', { marked: false }), {}, /usage: .* restore <backup-dir containing \.ms-backup and ms\.db>/],
     ['no ms.db', (folder) => folder('bk', null), {}, /usage: .* restore <backup-dir containing \.ms-backup and ms\.db>/],
     ['damaged', (folder) => { const bk = folder('bk', null); writeFileSync(join(bk, 'ms.db'), 'not a database'); return bk; }, {},
       /the backup file failed its integrity check: .*\/bk\/ms\.db; nothing was restored/],
+    ['empty', (folder) => { const bk = folder('bk', null); writeFileSync(join(bk, 'ms.db'), ''); return bk; }, {},
+      /the backup file is empty or holds no agents table: .*\/bk\/ms\.db; nothing was restored/],
+    ['symlinked ms.db', (folder, live) => { renameSync(live, `${live}.real`); symlinkSync(`${live}.real`, live); return folder('bk', 'new'); }, {},
+      /\/platform\/\.dev\/ms\.db is a symlink; replace it with the file it points to and run the restore again; nothing was restored/],
+    // the stand-in launchctl counts the job as loaded while the STUB_LOADED file exists
+    ['loaded job', (folder) => folder('bk', 'new'), (live) => ({ STUB_LOADED: live }),
+      new RegExp(`the api job com\\.market-signals\\.platform-api is loaded; ${stop}`)],
     ['held', (folder) => folder('bk', 'new'), (live) => ({ STUB_HELD: live }),
-      new RegExp(`a process still holds .*/platform/\\.dev/ms\\.db; stop the api job with launchctl bootout gui/${uid}/com\\.market-signals\\.platform-api, run the restore again, then run scripts/switch-launchd\\.sh up; nothing was restored`)],
+      new RegExp(`a process still holds .*/platform/\\.dev/ms\\.db, or lsof could not check it \\(4242\\); ${stop}`)],
+    ['lsof error', (folder) => folder('bk', 'new'), { STUB_LSOF_ERR: '1' },
+      new RegExp(`a process still holds .*/platform/\\.dev/ms\\.db, or lsof could not check it \\(lsof: status error\\); ${stop}`)],
+    ['rollback copy fails', (folder) => folder('bk', 'new'), { STUB_CP_PRE_FAIL: '1' },
+      /the rollback copy failed: .*\/platform\/\.dev\/ms\.db; nothing changed/],
   ];
   for (const [name, make, extra, message] of cases) {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-restore-refuse-')));
     try {
       const { live, rows, folder, pre, restore } = restoreFixture(dir);
-      const r = restore(make(folder), typeof extra === 'function' ? extra(live) : extra);
+      const r = restore(make(folder, live), typeof extra === 'function' ? extra(live) : extra);
       assert.equal(r.status, 1, name);
       assert.match(r.stderr, message, name);
       assert.doesNotMatch(r.stdout, /restored\./, name);
