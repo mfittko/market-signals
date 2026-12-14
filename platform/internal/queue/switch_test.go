@@ -18,12 +18,17 @@ import (
 )
 
 func TestPaperSwitch(t *testing.T) {
-	t.Run("round trip", func(t *testing.T) { paperSwitch(t, false) })
-	t.Run("unsupported forward deltas", func(t *testing.T) { paperSwitch(t, true) })
+	for _, scenario := range []string{"round trip", "mark", "close", "open then close", "sibling mark", "stale mark", "stale close"} {
+		t.Run(scenario, func(t *testing.T) { paperSwitch(t, scenario) })
+	}
 }
 
-func paperSwitch(t *testing.T, unsupported bool) {
-	const selected, sibling = "WTICO/USD|M5", "WTICO/USD|M15"
+func paperSwitch(t *testing.T, scenario string) {
+	const selected = "WTICO/USD|M5"
+	sibling := "WTICO/USD|M15"
+	if scenario == "mark" || scenario == "stale mark" {
+		sibling = "EUR/USD|M15" // Node marks all positions in a quoted instrument.
+	}
 	ctx, dir := t.Context(), t.TempDir()
 	s, _ := lite(t)
 	must(t, s.UpsertAgent(ctx, agent("bot")))
@@ -35,7 +40,14 @@ func paperSwitch(t *testing.T, unsupported bool) {
 		must(t, err)
 		timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		cmd := process.CommandContext(timeout, "node", script, strings.Split(pair, "|")[1], string(raw), operation)
+		at := bookingStart.Add(-5 * time.Minute)
+		if operation != "open" {
+			at = at.Add(time.Minute)
+			if strings.HasPrefix(scenario, "stale ") {
+				at = at.Add(-2 * time.Minute)
+			}
+		}
+		cmd := process.CommandContext(timeout, "node", script, pair, string(raw), operation, db.TS(at))
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
 			var exit *process.ExitError
@@ -47,6 +59,10 @@ func paperSwitch(t *testing.T, unsupported bool) {
 		return nil
 	}
 	must(t, nodeOperation(sibling, "open"))
+	if scenario != "round trip" && scenario != "open then close" {
+		nodeBots[sibling], nodeBots[selected] = nodeBots[selected], nodeBots[sibling]
+		must(t, nodeOperation(selected, "open"))
+	}
 	path := filepath.Join(dir, "node.db")
 	n, err := db.Open(ctx, path)
 	must(t, err)
@@ -93,18 +109,6 @@ func paperSwitch(t *testing.T, unsupported bool) {
 			t.Fatalf("want refusal %q without writes, got %v", reason, err)
 		}
 		t.Log(err)
-	}
-	if unsupported {
-		enable("node", sibling)
-		h, err := ledger.NewPaperSwitch(ctx, s.DB, n, nodeBots, sibling)
-		must(t, err)
-		for _, step := range []struct{ op, diff string }{{"mark", "positions"}, {"close", "cash"}} {
-			enable("node", sibling)
-			must(t, h.Run(ctx, "node", sibling, func() error { return nodeOperation(sibling, step.op) }))
-			enable("", "")
-			refuse(step.diff, func() error { return h.Transfer(ctx, "go", bookingStart) })
-		}
-		return
 	}
 	enable("node", selected)
 	for _, pair := range []string{"WTICO/USD", "WTICO/USD| M5", "WTICO/USD|bogus"} {
@@ -190,6 +194,46 @@ func paperSwitch(t *testing.T, unsupported bool) {
 		}
 		enable("", "")
 		must(t, transfer()) // repeating a stopped import cannot duplicate a trade
+	}
+	if scenario != "round trip" {
+		op, reason := scenario, ""
+		switch scenario {
+		case "open then close":
+			must(t, open(selected))
+			op, reason = "close", "original stop"
+		case "sibling mark":
+			op, reason = "mark", "positions"
+		case "stale mark":
+			op, reason = "mark", "stale"
+		case "stale close":
+			op, reason = "close", "invalid Node close"
+		}
+		must(t, h.Run(ctx, "node", selected, func() error { return nodeOperation(selected, op) }))
+		if reason != "" {
+			enable("", "")
+			refuse(reason, func() error { return h.Transfer(ctx, "go", bookingStart) })
+			return
+		}
+		move("node", "go")
+		move("go", "node")
+		_, err := ledger.NewPaperSwitch(ctx, s.DB, n, nodeBots, selected)
+		must(t, err) // compare both current books again after rollback
+		if count(t, s, "SELECT count(*) FROM ledger_positions WHERE id=1 AND granularity='M15' AND last_mark=100 AND closed_at IS NULL") != 1 ||
+			count(t, s, "SELECT count(*) FROM ledger_account WHERE starting_balance=10000 AND peak_equity=10000 AND halted=0") != 1 {
+			t.Fatal("changed sibling or shared account")
+		}
+		stamp := db.TS(bookingStart.Add(-4 * time.Minute))
+		if op == "mark" {
+			if count(t, s, "SELECT count(*) FROM ledger_positions WHERE id=2 AND last_mark=102 AND last_mark_at=? AND closed_at IS NULL", stamp) != 1 ||
+				count(t, s, "SELECT cash FROM ledger_account") != 9980 || count(t, s, "SELECT count(*) FROM ledger_trades") != 0 {
+				t.Fatal("expected only the selected mark and timestamp to change")
+			}
+		} else if count(t, s, "SELECT count(*) FROM ledger_positions WHERE id=2 AND closed_at=? AND stop=90", stamp) != 1 ||
+			count(t, s, "SELECT count(*) FROM ledger_trades WHERE position_id=2 AND close_price=102 AND close_time=? AND realized=2 AND close_reason='decision'", stamp) != 1 ||
+			count(t, s, "SELECT count(*) FROM ledger_trades") != 1 || count(t, s, "SELECT cash FROM ledger_account") != 9992 {
+			t.Fatal("expected one close returning margin and profit")
+		}
+		return
 	}
 	nodeBots[sibling] = map[string]any{"enabled": true}
 	refuse("writer", func() error { return open(selected) })

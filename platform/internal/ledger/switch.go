@@ -148,7 +148,7 @@ func (h *PaperSwitch) Transfer(ctx context.Context, to string, at time.Time) err
 				return err
 			}
 			if to == "go" {
-				if err := h.importEntries(ctx, tx, at); err != nil {
+				if err := h.importDelta(ctx, tx, at); err != nil {
 					return err
 				}
 			} else if err := h.restoreNode(ctx, tx); err != nil {
@@ -175,9 +175,7 @@ func (h *PaperSwitch) Transfer(ctx context.Context, to string, at time.Time) err
 	return err
 }
 
-// Reuse the keyed Node importer for new entries. Any unsupported delta (e.g.
-// a pre-switch Node close) must fail reconciliation, never overwrite history.
-func (h *PaperSwitch) importEntries(ctx context.Context, tx *sql.Tx, at time.Time) error {
+func (h *PaperSwitch) importDelta(ctx context.Context, tx *sql.Tx, at time.Time) error {
 	var path string
 	if err := h.nodeDB.QueryRowContext(ctx, "SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
 		return err
@@ -187,16 +185,57 @@ func (h *PaperSwitch) importEntries(ctx context.Context, tx *sql.Tx, at time.Tim
 		return err
 	}
 	// Go-origin positions have no Node import key. Both copies agreed on their IDs.
-	existing := make(map[int64]bool, len(h.base.positions))
+	inst, gran, _ := strings.Cut(h.pair, "|")
+	existing := make(map[int64][]any)
 	for _, row := range h.base.positions {
-		existing[row[0].(int64)] = true
+		if row[1] == inst && row[2] == gran {
+			existing[row[0].(int64)] = row
+		}
+	}
+	// Trades append in ID order. Replay against the agreed position so Go
+	// calculates realized profit and releases margin before funding new entries.
+	for i, trade := range h.latest.trades {
+		if i < len(h.base.trades) || trade[1] != inst || trade[2] != gran {
+			continue
+		}
+		id, _ := trade[9].(int64)
+		if existing[id] == nil {
+			return invalid("cannot recover original stop for a Node position opened and closed between transfers")
+		}
+		price, _ := trade[10].(float64)
+		stamp, _ := trade[11].(string)
+		reason, _ := trade[13].(string)
+		closed, err := legacy.ParseTime(stamp)
+		if err != nil || !positive(price) || strings.TrimSpace(reason) == "" || stamp < existing[id][13].(string) {
+			return invalid("invalid Node close")
+		}
+		p, err := load(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := closeIn(ctx, tx, fmt.Sprintf("node-import:close:%d", id), p, price, reason, closed); err != nil {
+			return err
+		}
 	}
 	for _, n := range rows {
-		if existing[n.id] || n.instrument+"|"+n.granularity.String != h.pair {
+		if n.instrument+"|"+n.granularity.String != h.pair {
 			continue
 		}
 		if why := n.refusal(); why != "" {
 			return invalid(why)
+		}
+		if prior := existing[n.id]; prior != nil {
+			stamp := db.TS(n.markAt)
+			if prior[12] == n.lastMark && prior[13] == stamp {
+				continue
+			}
+			if !n.lastMarkAt.Valid || stamp <= prior[13].(string) {
+				return invalid("cannot transfer stale Node marks")
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE ledger_positions SET last_mark=?,last_mark_at=? WHERE id=?", n.lastMark, stamp, n.id); err != nil {
+				return err
+			}
+			continue
 		}
 		if _, _, err := importPosition(ctx, tx, n, true, h.base.halted, at); err != nil {
 			return err
