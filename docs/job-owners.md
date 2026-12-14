@@ -82,9 +82,17 @@ whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`
 
 ## bot
 
+Go reader: the Go paper ledger. With the flag `go`, three reads use the Go store and never fall back to Node
+(`platform/internal/api/bot.go`). `GET /api/v1/engine/portfolio` serves the Go book in place of the engine
+proxy. The instrument route (`GET /api/v1/instruments/{slug}`) adds the chart bot header as `botState` and
+`botDecisions`. The health route adds `bots`, `halted` and `llm`. When the Go paper account is not seeded, the
+portfolio route returns 503 with `paper account not seeded`, and the chart header and the health fields show an
+empty book. Keep the flag `node` until the Node book is imported into the Go ledger. To revert the reads, `PUT`
+the body `{"bot": "node"}`.
+
 Node remains the production writer. No Go bot job runs yet. The job-wide `jobOwner.bot` flag defaults to
-`node` and cannot stop Node, select a combo or move its book. Node checks `bot.bots` per combo. Leave live
-settings unchanged. Production cutover belongs to #366.
+`node`. It moves only the reads above. It cannot stop Node, select a combo or move the book. Node checks
+`bot.bots` per combo. Leave live settings unchanged. Production cutover belongs to #366.
 
 ### Offline paper handoff
 
