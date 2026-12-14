@@ -33,7 +33,7 @@
   "calls": "Two per flip (flip bar and next bar), whatever the first answer; full run up to 24,526 calls.",
   "data_reasons": "Final and written: short_window (fewer than the window size of stored candles), no_flip_bar (no stored candle whose time text equals the flip's time text), no_next_bar. No call is made for them.",
   "service_errors": "The last complete JSON record per flip wins. A rerun skips only flips with both calls answered or a data reason and retries service errors.",
-  "output_lock": "Requires Python 3 on Unix with flock support. A second writer to the same output exits before reading or making calls. Retry after the first writer exits. The lock releases even on a crash.",
+  "output_lock": "Requires Python 3 on Unix. The lock is advisory. All writers must use flock on a filesystem that honors it across writers. Keep the output file in place throughout the run. Renaming or replacing it can let another run lock a different file at the same path. A second backfill on the locked file exits before reading or making calls. Retry after the first writer exits. The lock releases even on a crash.",
   "pace": "At most 2 calls per second. A 401 stops the run at once; 20 service errors in a row stop it."
  },
  "implementation": {
