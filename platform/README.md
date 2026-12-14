@@ -229,8 +229,8 @@ test skips without it, or fails when `MS_REQUIRE_DB=1` or `CI` is set. To run `d
 
 ## Console contract
 
-Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail and
-cancel responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
+Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail, cancel
+and evaluation responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
 inferred from the schemas. A successful response with another or no contract version, a body that is not JSON, a missing
 required field, or an unknown run status, agent runtime or `validation.committed` value shows a compatibility
 error that names the path. The recovery is to rebuild and restart the console and the api from one commit.
@@ -618,3 +618,15 @@ non-positive number, an unparseable time, an unknown side, or an empty or space-
 in the report unchanged. Each position is booked once under the idempotency key
 `node-import:position:<node id>:<entry time>`, so a second import books nothing new. An imported position has no
 last judged bar, so its first replay starts at the bar that contains its entry.
+
+## Paper evaluation
+
+Open **Portfolio → Evaluation** (`/evaluation`) for a read-only snapshot from `GET /api/v1/evaluation`.
+The scoreboard counts recorded paper trades across the whole account. Trades without a known strategy stay
+unattributed. Even when the scoreboard is empty, the decision audit can show Go proposals alongside halts
+and resets. The other sections show baselines, gate disagreement and axis expectancy.
+
+The console uses the saved `instrument` and `granularity`, falling back to `WTICO/USD` and `M5` respectively.
+API callers can override either query parameter. A positive `strategy` ID filters only decisions in the audit.
+Freshness applies to the selected candles. The API sets `stale` to `true` when the newest candle is more than
+three bars old and to `null` when there is no candle or the bar duration is unknown.
