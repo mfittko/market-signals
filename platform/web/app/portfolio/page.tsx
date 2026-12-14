@@ -37,8 +37,8 @@ export default function PortfolioPage() {
     return () => { alive = false; clearInterval(id); };
   }, []);
 
-  if (error && !p) return <p className="msg err">Engine unreachable: {error}</p>;
-  if (!p) return <Loading full />;
+  const heading = <div className="top"><h1>Portfolio</h1><Link href="/evaluation">Evaluation</Link></div>;
+  if (!p) return <main className="wrap grid">{heading}{error ? <p className="msg err">Engine unreachable: {error}</p> : <Loading full />}</main>;
 
   const wins = p.trades.filter((t) => t.realized > 0).length;
   const realized = p.realizedTotal ?? p.trades.reduce((s, t) => s + t.realized, 0);
@@ -53,7 +53,7 @@ export default function PortfolioPage() {
 
   return (
     <main className="wrap grid">
-      <h1>Portfolio</h1>
+      {heading}
       {p.halted && <p className="msg err">Kill switch is on. The bot opens no new positions.</p>}
       <div className="grid stats">
         <Stat label="Equity" value={money(p.equity)} hint={`${money(ret, true)}% since start`} tone={tone(p.equity - p.startingBalance)} />

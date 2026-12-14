@@ -51,6 +51,32 @@ export const decisionSchema = z.object({
 });
 export type Decision = z.output<typeof decisionSchema>;
 
+const attribution = z.object({
+  strategyId: z.int().nullable(), strategyName: z.string().nullable(), strategyDbVersion: z.int().nullable(),
+});
+const metric = z.number().nullable();
+const count = z.int().nonnegative();
+export const evaluationSchema = z.object({
+  ok: z.literal(true), stale: z.boolean().nullable(),
+  scoreboard: z.array(attribution.extend({
+    strategyVersion: z.string().nullable(), trades: count, wins: count, losses: count,
+    winRatePct: metric, avgWin: metric, avgLoss: metric, profitFactor: z.union([metric, z.literal('inf')]),
+    totalRealized: z.number(), maxDrawdownPct: z.number(),
+  })),
+  baselines: z.object({
+    window: z.object({ from: z.string(), to: z.string(), candles: count }),
+    flipFollowing: z.object({ trades: count, winRatePct: metric, totalReturnPct: metric }),
+    buyAndHold: z.object({ totalReturnPct: metric }),
+  }).nullable(),
+  gateDisagreement: z.object({ checked: count, disagreements: count }).nullable(),
+  axisExpectancy: z.record(z.string(), z.record(z.string(), z.object({ signals: count, expectancyPct: metric }))).nullable(),
+  audit: z.array(attribution.extend({
+    id: z.int(), at: z.string(), action: z.string(), reason: z.string().nullable(), decision: decisionSchema.nullable(),
+    instrument: z.string().nullable(), granularity: z.string().nullable(), event: z.string().nullable(),
+  })),
+});
+export type Evaluation = z.output<typeof evaluationSchema>;
+
 export const validationSchema = z.object({
   valid: z.boolean(), reasons: z.array(z.string()), freshnessSeconds: z.number(), priceUsed: z.number(), committed: z.boolean(),
 });
