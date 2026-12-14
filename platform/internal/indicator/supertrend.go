@@ -140,18 +140,28 @@ func ADX(candles []Candle, period int) []float64 {
 
 var granularityRe = regexp.MustCompile(`^([MH])(\d+)$`)
 
-// granularityMs reads M<n> as minutes and H<n> as hours; anything else is 5 minutes.
-// It is 0 when the duration does not fit in an int64.
-func granularityMs(g string) int64 {
+func granularityParts(g string) (string, int64) {
 	m := granularityRe.FindStringSubmatch(g)
 	if m == nil {
-		return 300000
+		return "5", 60000
 	}
-	unit := int64(60000)
 	if m[1] == "H" {
-		unit = 3600000
+		return m[2], 3600000
 	}
-	n, err := strconv.ParseInt(m[2], 10, 64)
+	return m[2], 60000
+}
+
+// GranularityMillis mirrors Node's granularityMs, including its five-minute fallback.
+func GranularityMillis(g string) float64 {
+	digits, unit := granularityParts(g)
+	n, _ := strconv.ParseFloat(digits, 64) // Digits only. Overflow gives +Inf as in JS.
+	return n * float64(unit)
+}
+
+// Resampling needs exact integer milliseconds and rejects overflow.
+func granularityMs(g string) int64 {
+	digits, unit := granularityParts(g)
+	n, err := strconv.ParseInt(digits, 10, 64)
 	if err != nil || n > math.MaxInt64/unit {
 		return 0
 	}
