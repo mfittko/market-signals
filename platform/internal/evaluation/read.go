@@ -48,8 +48,9 @@ type Gate struct {
 }
 
 type Bucket struct {
-	Signals       int     `json:"signals"`
-	ExpectancyPct float64 `json:"expectancyPct"`
+	Signals       int      `json:"signals"`
+	ExpectancyPct *float64 `json:"expectancyPct"`
+	total         float64
 }
 
 // Read scopes market history to one pair. Positive strategy IDs filter the
@@ -239,13 +240,13 @@ func axisExpectancy(ctx context.Context, d *sql.Tx, instrument, gran string, can
 			}
 			b := out[axis][data.Verdict]
 			b.Signals++
-			b.ExpectancyPct += outcome
+			b.total += outcome
 			out[axis][data.Verdict] = b
 		}
 	}
 	for _, buckets := range out {
 		for verdict, b := range buckets {
-			b.ExpectancyPct = jsRound(b.ExpectancyPct/float64(b.Signals)*10000) / 10000
+			b.ExpectancyPct = finitePct(jsRound(b.total/float64(b.Signals)*10000) / 10000)
 			buckets[verdict] = b
 		}
 	}

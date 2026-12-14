@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"testing"
@@ -181,6 +182,62 @@ func TestGateThreshold(t *testing.T) {
 				t.Fatalf("gate=%+v want %+v, audit entries=%d", r.GateDisagreement, tc.want, len(r.Audit))
 			}
 		})
+	}
+}
+
+func TestFinitePct(t *testing.T) {
+	if v := finitePct(1); v == nil || *v != 1 {
+		t.Fatal("expected 1 percent")
+	}
+	for _, v := range []float64{math.Inf(1), math.Inf(-1), math.NaN()} {
+		if finitePct(v) != nil {
+			t.Errorf("expected null for %v", v)
+		}
+	}
+}
+
+func TestOverflowingPercentages(t *testing.T) {
+	d := testutil.DB(t)
+	for i := range 20 {
+		price := 1.0
+		if i == 0 {
+			price = 1e-305
+		}
+		exec(t, d, "INSERT INTO candles VALUES('X','M5',?1,?2,?2,?2,?2,0)", db.TS(bar(i)), price)
+	}
+	for i, verdict := range []string{"up", "down", "both", "both", "finite"} {
+		side, price := "buy", 1e-308
+		if i%2 == 1 {
+			side = "sell"
+		}
+		if verdict == "finite" {
+			price = 0.5
+		}
+		exec(t, d, "INSERT INTO signals(instrument,granularity,time,kind,signal,price) VALUES('X','M5',?,'supertrend-flip',?,?)", db.TS(bar(i)), side, price)
+		exec(t, d, `INSERT INTO signal_snapshots(instrument,granularity,time,schema_version,snapshot) VALUES('X','M5',?,1,?)`, db.TS(bar(i)), fmt.Sprintf(`{"axes":{"trend":{"verdict":%q}}}`, verdict))
+	}
+	raw, err := json.Marshal(report(t, d, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Baselines      struct{ BuyAndHold map[string]any }
+		AxisExpectancy map[string]map[string]map[string]any
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := result.Baselines.BuyAndHold["totalReturnPct"]; !ok || v != nil {
+		t.Fatalf("overflowing buy and hold: %s", raw)
+	}
+	want := map[string]map[string]any{
+		"up":     {"signals": 1.0, "expectancyPct": nil},
+		"down":   {"signals": 1.0, "expectancyPct": nil},
+		"both":   {"signals": 2.0, "expectancyPct": nil},
+		"finite": {"signals": 1.0, "expectancyPct": 100.0},
+	}
+	if !reflect.DeepEqual(result.AxisExpectancy["trend"], want) {
+		t.Fatalf("unexpected buckets: %s", raw)
 	}
 }
 

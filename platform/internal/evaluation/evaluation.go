@@ -124,6 +124,14 @@ func jsRound(v float64) float64 {
 	return f
 }
 
+// Node serializes non-finite percentages as null.
+func finitePct(v float64) *float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	return &v
+}
+
 func baselines(bars []indicator.Candle, gran string, from time.Time) (map[string]any, error) {
 	if len(bars) < 20 {
 		return nil, nil
@@ -161,13 +169,10 @@ func baselines(bars []indicator.Candle, gran string, from time.Time) (map[string
 		total += indicator.ToFixed(dir*(flips[i].Price-f.Price)/f.Price*100, 3)
 	}
 	first, last := bars[0], bars[len(bars)-1]
-	var hold, following *float64
-	// A zero entry can make the closed return non-finite. Node serializes it as null.
-	if !math.IsNaN(total) && !math.IsInf(total, 0) {
-		following = new(indicator.ToFixed(total, 3))
-	}
+	following := finitePct(indicator.ToFixed(total, 3))
+	var hold *float64
 	if first.Close != 0 {
-		hold = new(jsRound((last.Close-first.Close)/first.Close*10000) / 100)
+		hold = finitePct(jsRound((last.Close-first.Close)/first.Close*10000) / 100)
 	}
 	return map[string]any{
 		"window":        map[string]any{"from": first.Time, "to": last.Time, "candles": len(bars)},
