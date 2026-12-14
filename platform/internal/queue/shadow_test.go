@@ -16,13 +16,11 @@ func TestShadowDifferences(t *testing.T) {
 	books := []*Store{bookingStore(t), bookingStore(t)}
 	for i, s := range books {
 		must(t, book(t, s, recordBar(t, s, 0, 100+i, 98, bookingOpen, ledger.DecisionSuccessful)))
-		var path string
-		must(t, s.DB.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path))
-		s = reopenBook(t, s) // Closing the last connection checkpoints the WAL.
+		s, path := reopenBook(t, s) // Closing the last connection checkpoints the WAL.
 		before, err := os.ReadFile(path)
 		must(t, err)
 		defer func() {
-			s = reopenBook(t, s)
+			s, _ = reopenBook(t, s)
 			after, err := os.ReadFile(path)
 			must(t, err)
 			if !bytes.Equal(before, after) {
