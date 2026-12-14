@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
@@ -24,10 +26,23 @@ func impulseKnobs(values map[string]any) impulseSettings {
 		x, ok := raw.(float64)
 		switch v := raw.(type) {
 		case string:
-			s := strings.TrimSpace(v)
-			if s == "" {
+			// ECMAScript whitespace includes BOM and excludes U+0085.
+			s := strings.TrimFunc(v, func(r rune) bool {
+				return r == '\ufeff' || r != '\u0085' && unicode.IsSpace(r)
+			})
+			switch {
+			case s == "":
 				x, ok = 0, true
-			} else {
+			case strings.ContainsAny(s, "_pP"): // Go digit separators and hex floats
+				return fallback
+			case len(s) >= 2 && s[0] == '0' && strings.ContainsRune("xXoObB", rune(s[1])):
+				n, valid := new(big.Int).SetString(s, 0)
+				if !valid {
+					return fallback
+				}
+				x, _ = n.Float64()
+				ok = true
+			default:
 				n, err := strconv.ParseFloat(s, 64)
 				x, ok = n, err == nil
 			}

@@ -40,6 +40,11 @@ const cases = [
   ['flip before notify off', { flipSent: true, notify: false }],
   ['null cooldown', { settings: { impulseCooldownBars: null }, history: [prior(1)] }],
   ['coerced scalars', { settings: { impulseCooldownBars: ' ', impulseVolWindow: true, impulseVolMult: false } }],
+  ['digit separator', { settings: { impulseVolWindow: '1_0' }, count: 10 }],
+  ['prefixed integers', { settings: { impulseVolWindow: '0x2', impulseVolMult: '0B10', impulseCooldownBars: '0o3' }, count: 2 }],
+  ['Go hex floats', { settings: { impulseVolWindow: '0x1p1', impulseVolMult: '+0x1p2', impulseCooldownBars: '0x_2' }, count: 2 }],
+  ['decimal grammar', { settings: { impulseVolWindow: '\uFEFF010 ', impulseVolMult: '+.15e1', impulseCooldownBars: '0.' }, count: 10 }],
+  ['large prefix', { settings: { impulseVolWindow: '0X10000000000000000', impulseVolMult: '0b2', impulseCooldownBars: '0o8' } }],
 ];
 
 const dir = mkdtempSync(join(tmpdir(), 'impulse-'));
