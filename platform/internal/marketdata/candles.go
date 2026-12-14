@@ -154,9 +154,13 @@ func Upsert(ctx context.Context, d *sql.DB, instrument, granularity string, cand
 	return n, nil
 }
 
+type candleReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
 // Recent returns the newest n stored bars of a combo, oldest first, in UTC. Stored bars are complete, and a NULL
 // volume reads as 0, as the engine's JSON null does.
-func Recent(ctx context.Context, d *sql.DB, instrument, granularity string, n int) ([]Candle, error) {
+func Recent(ctx context.Context, d candleReader, instrument, granularity string, n int) ([]Candle, error) {
 	return newest(ctx, d, instrument, granularity, nil, n)
 }
 
@@ -167,7 +171,7 @@ func Through(ctx context.Context, d *sql.DB, instrument, granularity string, asO
 
 // newest is the one query behind Recent and Through; a nil asOf leaves the time unbounded. Stored times are
 // fixed-width text, so the text bound is a time bound.
-func newest(ctx context.Context, d *sql.DB, instrument, granularity string, asOf *time.Time, n int) ([]Candle, error) {
+func newest(ctx context.Context, d candleReader, instrument, granularity string, asOf *time.Time, n int) ([]Candle, error) {
 	q, args := `SELECT time, open, high, low, close, COALESCE(volume, 0) FROM candles
 		WHERE instrument = $1 AND granularity = $2`, []any{instrument, granularity}
 	if asOf != nil {

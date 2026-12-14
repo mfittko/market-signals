@@ -122,7 +122,7 @@ func TestNodeParity(t *testing.T) {
 	for i := range 10 {
 		key := fmt.Sprintf("gate-%d", i)
 		exec(t, d, `INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES(?,'X','M5','flip','engine',?,'test')`, key, fmt.Sprintf(`{"asOf":%q}`, stamp(1)))
-		exec(t, d, `INSERT INTO ledger_journal(at,action,context,idempotency_key) VALUES(?,'decision',?,?)`, db.TS(start), fmt.Sprintf(`{"snapshotId":%d,"proposal":{"action":%q}}`, i+3, []string{"hold", "open"}[i%2]), key)
+		exec(t, d, `INSERT INTO ledger_journal(at,action,context,idempotency_key) VALUES(?,'decision',?,?)`, db.TS(start), fmt.Sprintf(`{"snapshotId":%d,"outcome":"successful","proposal":{"action":%q}}`, i+3, []string{"hold", "open"}[i%2]), key)
 		if i == 8 {
 			check("insufficient", report(t, d, 0).GateDisagreement)
 		}
@@ -135,13 +135,53 @@ func TestNodeParity(t *testing.T) {
 	if string(r.Audit[0].News) != `{"headlines":[]}` || !r.NewestCandle.Equal(bar(59)) {
 		t.Fatalf("missing context: %+v", r)
 	}
-	exec(t, d, `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<51)
- INSERT INTO ledger_journal(at,action) SELECT ?,'halt' FROM seq`, db.TS(start))
+	exec(t, d, `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<20000)
+ INSERT INTO ledger_journal(at,action) SELECT ?,CASE i%2 WHEN 1 THEN 'halt' ELSE 'reset' END FROM seq`, db.TS(start))
 	r = report(t, d, 0)
-	if len(r.Audit) != 50 || r.Audit[49].Action != "halt" {
+	if len(r.Audit) != 50 || r.Audit[0].Action != "reset" || r.Audit[49].Action != "halt" {
 		t.Fatal("expected latest 50 matching entries")
 	}
 	check("gateDisagreement", r.GateDisagreement)
+	const unmatched = `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?)
+ INSERT INTO ledger_journal(at,action,context) SELECT ?,'decision','{}' FROM seq`
+	exec(t, d, unmatched, 2000, db.TS(start))
+	r = report(t, d, 0)
+	if r.GateDisagreement != nil || len(r.Audit) != 50 {
+		t.Fatal("only the gate window should be exhausted")
+	}
+	exec(t, d, unmatched, 18000, db.TS(start))
+	if len(report(t, d, 0).Audit) != 0 {
+		t.Fatal("audit exceeded its 20000-row window")
+	}
+}
+
+func TestGateThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		name, detail string
+		want         *Gate
+	}{
+		{"successful hold", `{"proposal":{"action":"hold"},"outcome":"successful"}`, &Gate{10, 1}},
+		{"untagged open", `{"proposal":{"action":"open"}}`, &Gate{10, 0}},
+		{"untagged hold", `{"proposal":{"action":"hold","reasoning":"model timeout"}}`, nil},
+		{"failed hold", `{"proposal":{"action":"hold"},"outcome":"failed"}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testutil.DB(t)
+			exec(t, d, `INSERT INTO signals(instrument,granularity,time,kind,signal,price,verdict) VALUES('X','M5',?,'supertrend-flip','buy',100,'alert')`, db.TS(start))
+			for i := range 10 {
+				detail := `{"proposal":{"action":"open"}}`
+				if i == 0 {
+					detail = tc.detail
+				}
+				exec(t, d, `INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES(?,'X','M5','flip','engine',?,'test')`, fmt.Sprint(i), fmt.Sprintf(`{"asOf":%q}`, stamp(0)))
+				exec(t, d, `INSERT INTO ledger_journal(at,action,context,idempotency_key) VALUES(?,'decision',json_set(?,'$.snapshotId',?),?)`, db.TS(start), detail, i+1, fmt.Sprint(i))
+			}
+			r := report(t, d, 0)
+			if !reflect.DeepEqual(r.GateDisagreement, tc.want) || len(r.Audit) != 10 || r.Audit[9].Decision == nil {
+				t.Fatalf("gate=%+v want %+v, audit entries=%d", r.GateDisagreement, tc.want, len(r.Audit))
+			}
+		})
+	}
 }
 
 func TestZeroPriceFlip(t *testing.T) {
@@ -213,14 +253,46 @@ func TestPaperJournal(t *testing.T) {
 	}
 }
 
+func TestHaltBetweenReportReads(t *testing.T) {
+	d := testutil.DB(t)
+	ctx := t.Context()
+	if err := ledger.Seed(ctx, d, 500, start); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Open(ctx, d, "open", ledger.OpenInput{Instrument: "X", Side: "long", Notional: 100, Price: 100, Leverage: 1, Stop: 90}, start); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	board, err := readTrades(ctx, tx)
+	if err != nil || len(board) != 0 {
+		t.Fatalf("before halt: %+v %v", board, err)
+	}
+	// The transaction pins one connection, so Halt uses a second one.
+	if err := ledger.Halt(ctx, d, "halt", "test", bar(1)); err != nil {
+		t.Fatal(err)
+	}
+	audit, _, err := readJournal(ctx, tx, "X", "M5", 0)
+	if err != nil || len(audit) != 0 {
+		t.Fatalf("halt leaked into earlier snapshot: %+v %v", audit, err)
+	}
+	r := report(t, d, 0)
+	if len(r.Scoreboard) != 1 || len(r.Audit) != 1 || r.Audit[0].Action != "halt" {
+		t.Fatalf("after halt: %+v", r)
+	}
+}
+
 func TestGateExclusions(t *testing.T) {
 	var g Gate
-	g.compare("alert", &domain.Decision{Action: "close"})
-	g.compare("alert", &domain.Decision{Action: "hold", Reasoning: "no budget left"})
-	g.compare("alert", &domain.Decision{Action: "hold", Reasoning: "fail-safe hold: invalid"})
-	g.compare("backfill", &domain.Decision{Action: "open"})
-	g.compare("suppress", &domain.Decision{Action: "open"})
-	g.compare("suppress", &domain.Decision{Action: "hold"})
+	g.compare("alert", &domain.Decision{Action: "close"}, "successful")
+	g.compare("alert", &domain.Decision{Action: "hold", Reasoning: "no budget left"}, "successful")
+	g.compare("alert", &domain.Decision{Action: "hold", Reasoning: "fail-safe hold: invalid"}, "successful")
+	g.compare("backfill", &domain.Decision{Action: "open"}, "")
+	g.compare("suppress", &domain.Decision{Action: "open"}, "")
+	g.compare("suppress", &domain.Decision{Action: "hold"}, "successful")
 	if g != (Gate{Checked: 2, Disagreements: 1}) {
 		t.Fatalf("gate: %+v", g)
 	}

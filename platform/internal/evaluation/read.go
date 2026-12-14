@@ -56,12 +56,16 @@ type Bucket struct {
 // audit only. Neither an unseeded account nor empty history needs a write.
 func Read(ctx context.Context, d *sql.DB, instrument, gran string, strategyID int64) (Report, error) {
 	var r Report
-	var err error
-	r.Scoreboard, err = readTrades(ctx, d)
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Report{}, err
 	}
-	candles, err := marketdata.Recent(ctx, d, instrument, gran, -1)
+	defer tx.Rollback()
+	r.Scoreboard, err = readTrades(ctx, tx)
+	if err != nil {
+		return Report{}, err
+	}
+	candles, err := marketdata.Recent(ctx, tx, instrument, gran, -1)
 	if err != nil {
 		return Report{}, err
 	}
@@ -75,15 +79,15 @@ func Read(ctx context.Context, d *sql.DB, instrument, gran string, strategyID in
 	if err != nil {
 		return Report{}, err
 	}
-	r.Audit, r.GateDisagreement, err = readJournal(ctx, d, instrument, gran, strategyID)
+	r.Audit, r.GateDisagreement, err = readJournal(ctx, tx, instrument, gran, strategyID)
 	if err != nil {
 		return Report{}, err
 	}
-	r.AxisExpectancy, err = axisExpectancy(ctx, d, instrument, gran, candles)
+	r.AxisExpectancy, err = axisExpectancy(ctx, tx, instrument, gran, candles)
 	return r, err
 }
 
-func readTrades(ctx context.Context, d *sql.DB) ([]Score, error) {
+func readTrades(ctx context.Context, d *sql.Tx) ([]Score, error) {
 	// A position ID links to a ledger open, never to a proposal's snapshot ID.
 	rows, err := d.QueryContext(ctx, `SELECT entry_time,close_time,realized,
 		COALESCE((SELECT starting_balance FROM ledger_account WHERE id=1),10000)
@@ -106,7 +110,7 @@ func readTrades(ctx context.Context, d *sql.DB) ([]Score, error) {
 	return strategyScoreboard(trades, balance), rows.Err()
 }
 
-func readJournal(ctx context.Context, d *sql.DB, instrument, gran string, strategyID int64) ([]Entry, *Gate, error) {
+func readJournal(ctx context.Context, d *sql.Tx, instrument, gran string, strategyID int64) ([]Entry, *Gate, error) {
 	// The envelope's asOf has nine fractional digits, SQLite stores six.
 	rows, err := d.QueryContext(ctx, `SELECT j.id,j.at,j.action,j.reason,j.context,
 		s.instrument,s.granularity,s.event,s.payload->>'$.engineStrategy.id',
@@ -117,15 +121,21 @@ func readJournal(ctx context.Context, d *sql.DB, instrument, gran string, strate
 			AND json_type(j.context,'$.snapshotId')='integer' AND s.id=j.context->>'snapshotId'
 		LEFT JOIN signals g ON s.event='flip' AND g.instrument=s.instrument AND g.granularity=s.granularity
 			AND g.kind='supertrend-flip' AND g.time=substr(s.payload->>'asOf',1,26)||'Z'
-		WHERE j.action IN ('decision','halt','reset') ORDER BY j.id DESC LIMIT 20000`)
+		WHERE j.action IN ('decision','halt','reset') ORDER BY j.id DESC`)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
 	audit := []Entry{}
 	var gate Gate
-	scanned := 0
-	for (len(audit) < 50 || (gate.Checked < 10 && scanned < 2000)) && rows.Next() {
+	// Halts and resets consume the audit window but never the decision window.
+	decisions := 0
+	for scanned := 0; ; scanned++ {
+		wantAudit := len(audit) < 50 && scanned < 20000
+		wantGate := gate.Checked < 10 && decisions < 2000
+		if (!wantAudit && !wantGate) || !rows.Next() {
+			break
+		}
 		var e Entry
 		var at time.Time
 		var raw, news, verdict *string
@@ -135,7 +145,7 @@ func readJournal(ctx context.Context, d *sql.DB, instrument, gran string, strate
 		e.At = at.Format(marketdata.EngineTime)
 		e.ToolTrace = []any{}
 		if e.Action == "decision" {
-			scanned++
+			decisions++
 			if e.Instrument == nil || *e.Instrument != instrument || *e.Granularity != gran {
 				continue
 			}
@@ -150,14 +160,14 @@ func readJournal(ctx context.Context, d *sql.DB, instrument, gran string, strate
 			if news != nil {
 				e.News = json.RawMessage(*news)
 			}
-			if scanned <= 2000 && gate.Checked < 10 && verdict != nil && detail.Outcome != "failed" {
-				gate.compare(*verdict, e.Decision)
+			if wantGate && verdict != nil {
+				gate.compare(*verdict, e.Decision, detail.Outcome)
 			}
 			if strategyID > 0 && (e.StrategyID == nil || *e.StrategyID != strategyID) {
 				continue
 			}
 		}
-		if len(audit) < 50 {
+		if wantAudit {
 			audit = append(audit, e)
 		}
 	}
@@ -167,9 +177,12 @@ func readJournal(ctx context.Context, d *sql.DB, instrument, gran string, strate
 	return audit, &gate, rows.Err()
 }
 
-func (g *Gate) compare(verdict string, p *domain.Decision) {
-	if p == nil || p.Action != "open" && p.Action != "hold" || verdict != "alert" && verdict != "suppress" ||
+func (g *Gate) compare(verdict string, p *domain.Decision, outcome string) {
+	if p == nil || outcome == "failed" || verdict != "alert" && verdict != "suppress" ||
 		strings.HasPrefix(p.Reasoning, "no budget") || strings.HasPrefix(p.Reasoning, "fail-safe hold:") {
+		return
+	}
+	if !(p.Action == "open" || p.Action == "hold" && outcome == "successful") {
 		return
 	}
 	g.Checked++
@@ -178,7 +191,7 @@ func (g *Gate) compare(verdict string, p *domain.Decision) {
 	}
 }
 
-func axisExpectancy(ctx context.Context, d *sql.DB, instrument, gran string, candles []marketdata.Candle) (map[string]map[string]Bucket, error) {
+func axisExpectancy(ctx context.Context, d *sql.Tx, instrument, gran string, candles []marketdata.Candle) (map[string]map[string]Bucket, error) {
 	rows, err := d.QueryContext(ctx, `WITH flips AS (
 		SELECT instrument,granularity,time,signal,price FROM signals
 		WHERE instrument=? AND granularity=? AND kind='supertrend-flip' ORDER BY time DESC LIMIT 100000)
