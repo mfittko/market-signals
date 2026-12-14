@@ -58,22 +58,25 @@ try {
         await page.locator('strong').filter({ hasText: expected }).waitFor({ timeout: 5000 });
       }
       // A retained trade that opened two days before its close must not date the carried gains at its entry.
-      await page.unroute('**/api/v1/engine/portfolio');
-      await page.route('**/api/v1/engine/portfolio', async route => {
-        const response = await route.fetch();
-        const json = await response.json();
-        const [trade] = json.portfolio.trades;
-        trade.entry_time = new Date(+new Date(trade.close_time) - 2 * 86400e3).toISOString();
-        json.portfolio.realizedTotal = 35;
-        await route.fulfill({ response, json });
-      });
-      await page.goto('/portfolio');
-      await page.getByRole('img', { name: /Equity from/ }).hover({ position: { x: 1, y: 20 } });
-      const tip = page.locator('div.card').filter({ hasText: 'window start' });
-      await tip.waitFor({ timeout: 5000 });
-      const close = (await (await page.request.get('/api/v1/engine/portfolio')).json()).portfolio.trades[0].close_time;
-      const when = await page.evaluate(t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), close);
-      assert.match(await tip.innerText(), new RegExp(`1,025\\.00 · ${when}`));
+      // A float residue between the SQL total and the retained sum carries nothing, so the start stays at the entry.
+      for (const [carry, early, expected] of [[25, 0, '1,025.00'], [1e-12, 2 * 86400e3, '1,000.00']]) {
+        await page.unroute('**/api/v1/engine/portfolio');
+        await page.route('**/api/v1/engine/portfolio', async route => {
+          const response = await route.fetch();
+          const json = await response.json();
+          const [trade] = json.portfolio.trades;
+          trade.entry_time = new Date(+new Date(trade.close_time) - 2 * 86400e3).toISOString();
+          json.portfolio.realizedTotal = trade.realized + carry;
+          await route.fulfill({ response, json });
+        });
+        await page.goto('/portfolio');
+        await page.getByRole('img', { name: /Equity from/ }).hover({ position: { x: 1, y: 20 } });
+        const tip = page.locator('div.card').filter({ hasText: 'window start' });
+        await tip.waitFor({ timeout: 5000 });
+        const close = (await (await page.request.get('/api/v1/engine/portfolio')).json()).portfolio.trades[0].close_time;
+        const when = await page.evaluate(t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), +new Date(close) - early);
+        assert.match(await tip.innerText(), new RegExp(`${expected.replace('.', '\\.')} · ${when}`));
+      }
       // An older poll that settles after a newer one must neither restore nor clear the newer book.
       for (const late of ['fulfill', 'abort']) {
         await page.unroute('**/api/v1/engine/portfolio');

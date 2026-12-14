@@ -49,7 +49,8 @@ export default function PortfolioPage() {
   // Equity after each closed trade, oldest first, ending at the live equity.
   const byClose = [...p.trades].sort((a, b) => +new Date(a.close_time) - +new Date(b.close_time));
   // The API returns recent closes only. Carry earlier gains and losses into the window.
-  const carried = realized - recentRealized;
+  // The SQL total and this sum add in another order, so a sub-cent difference is float residue.
+  const carried = Math.abs(realized - recentRealized) < 0.005 ? 0 : realized - recentRealized;
   let run = p.startingBalance + carried;
   // Carried results predate the first retained close only, never its entry: positions can overlap.
   const start = byClose.length ? +new Date(carried ? byClose[0].close_time : byClose[0].entry_time) : Date.now();
