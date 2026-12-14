@@ -265,10 +265,10 @@ export function openPosition(dbPath, cfg, { instrument, side, notional, price, s
 export function closePosition(dbPath, cfg, positionId, price, closeReason, context = null) {
   if (!(price > 0)) throw new Error('close price must be > 0');
   if (typeof closeReason !== 'string' || !closeReason.trim()) throw new Error('closeReason required');
-  return pdb(dbPath, cfg, (db) => closeInDb(db, cfg, positionId, price, closeReason, context));
+  return pdb(dbPath, cfg, (db) => closeInDb(db, new Date().toISOString(), positionId, price, closeReason, context));
 }
 
-function closeInDb(db, cfg, positionId, price, closeReason, context) {
+function closeInDb(db, closeTime, positionId, price, closeReason, context) {
   const pos = db.prepare('SELECT * FROM positions WHERE id=?').get(positionId);
   if (!pos) throw new Error('unknown position');
   const realized = unrealized(pos, price); // commission charged once, at open
@@ -277,7 +277,7 @@ function closeInDb(db, cfg, positionId, price, closeReason, context) {
   db.prepare(`INSERT INTO bot_trades
     (position_id, instrument, side, notional, units, entry_price, entry_time, close_price, close_time, leverage, realized, close_reason, granularity)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(pos.id, pos.instrument, pos.side, pos.notional, pos.units, pos.entry_price, pos.entry_time, price, new Date().toISOString(), pos.leverage, realized, closeReason, pos.granularity ?? null);
+    .run(pos.id, pos.instrument, pos.side, pos.notional, pos.units, pos.entry_price, pos.entry_time, price, closeTime, pos.leverage, realized, closeReason, pos.granularity ?? null);
   db.prepare('DELETE FROM positions WHERE id=?').run(positionId);
   journal(db, 'close', positionId, closeReason, { ...context, price, realized });
   return { positionId, realized, closeReason };
@@ -324,14 +324,14 @@ export function markToMarket(dbPath, cfg, quotes = {}) {
       const u = unrealized(pos, q);
       const stopHit = pos.stop != null && (pos.side === 'long' ? q <= pos.stop : q >= pos.stop);
       const targetHit = pos.target != null && (pos.side === 'long' ? q >= pos.target : q <= pos.target);
-      if (u <= -pos.margin) closed.push(closeInDb(db, cfg, pos.id, q, 'margin'));
-      else if (stopHit) closed.push(closeInDb(db, cfg, pos.id, q, 'stop'));
-      else if (targetHit) closed.push(closeInDb(db, cfg, pos.id, q, 'target'));
+      if (u <= -pos.margin) closed.push(closeInDb(db, now, pos.id, q, 'margin'));
+      else if (stopHit) closed.push(closeInDb(db, now, pos.id, q, 'stop'));
+      else if (targetHit) closed.push(closeInDb(db, now, pos.id, q, 'target'));
     }
     let view = viewInDb(db);
     if (view.equity <= 0 && !view.halted) {
       for (const pos of db.prepare('SELECT * FROM positions').all()) {
-        closed.push(closeInDb(db, cfg, pos.id, pos.last_mark, 'halt'));
+        closed.push(closeInDb(db, now, pos.id, pos.last_mark, 'halt'));
       }
       db.prepare('UPDATE portfolio SET halted=1 WHERE id=1').run();
       journal(db, 'halt', null, 'equity <= 0', { equity: view.equity });
