@@ -54,6 +54,9 @@ test('evaluation preserves unavailable metrics, zero and infinite profit factor'
   for (const bad of [
     { scoreboard: [{ ...report.scoreboard[0], profitFactor: 'Infinity' }] },
     { audit: [{ ...report.audit[0], decision: { action: 1 } }] },
+    { audit: [{ ...report.audit[0], at: 'invalid' }] },
+    { baselines: { ...report.baselines, window: { ...report.baselines.window, from: 'invalid' } } },
+    { baselines: { ...report.baselines, window: { ...report.baselines.window, to: 'invalid' } } },
     { axisExpectancy: { trend: { agree: { signals: 4 } } } },
     { stale: 'false' },
   ]) {

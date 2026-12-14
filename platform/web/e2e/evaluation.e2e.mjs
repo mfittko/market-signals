@@ -22,7 +22,10 @@ try {
     for (const value of ['Stale candles', 'Unattributed', '∞', '0%', '—', '-1.5%', '2 of 10', '0.1234%', 'Trend', 'v3', 'open long', 'Confirmed breakout']) {
       assert.ok(full.includes(value), value);
     }
-    const proposals = await show({ ...report, scoreboard: [], stale: false, gateDisagreement: null });
+    assert.equal(full.match(/Confirmed breakout/g)?.length, 1);
+    const proposals = await show({ ...report, scoreboard: [], stale: false, gateDisagreement: null,
+      audit: [{ ...report.audit[0], reason: 'Journal note' }] });
+    assert.match(proposals, /Journal note/);
     assert.match(proposals, /Fresh candles/);
     assert.match(proposals, /No recorded trades/);
     assert.match(proposals, /Confirmed breakout/);

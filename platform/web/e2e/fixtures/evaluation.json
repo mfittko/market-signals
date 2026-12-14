@@ -12,7 +12,7 @@
     "buyAndHold": { "totalReturnPct": -1.5 }
   },
   "audit": [{
-    "id": 8, "at": "2026-01-02T04:00:00Z", "action": "decision", "reason": null,
+    "id": 8, "at": "2026-01-02T04:00:00.123456789Z", "action": "decision", "reason": "Confirmed breakout",
     "instrument": "WTICO/USD", "granularity": "M5", "event": "flip",
     "strategyId": 7, "strategyName": "Trend", "strategyDbVersion": 3,
     "decision": { "action": "open", "side": "long", "reasoning": "Confirmed breakout" }

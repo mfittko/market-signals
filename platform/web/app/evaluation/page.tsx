@@ -84,7 +84,7 @@ export default function EvaluationPage() {
               <strong>{entry.action === 'decision' ? `Proposal · ${entry.decision?.action ?? '—'} ${entry.decision?.side ?? ''}` : entry.action}</strong>
               {' · '}<time dateTime={entry.at}>{time(entry.at)}</time>
               {entry.action === 'decision' && <div className="muted">{entry.instrument} {entry.granularity} · {entry.event ?? '—'} · {strategy(entry)}</div>}
-              {entry.reason && <div>{entry.reason}</div>}
+              {entry.reason && entry.reason !== entry.decision?.reasoning && <div>{entry.reason}</div>}
               {entry.decision?.reasoning && <div>{entry.decision.reasoning}</div>}
             </li>
           ))}</ol>

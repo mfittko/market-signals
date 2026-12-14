@@ -64,14 +64,14 @@ export const evaluationSchema = z.object({
     totalRealized: z.number(), maxDrawdownPct: z.number(),
   })),
   baselines: z.object({
-    window: z.object({ from: z.string(), to: z.string(), candles: count }),
+    window: z.object({ from: z.iso.datetime(), to: z.iso.datetime(), candles: count }),
     flipFollowing: z.object({ trades: count, winRatePct: metric, totalReturnPct: metric }),
     buyAndHold: z.object({ totalReturnPct: metric }),
   }).nullable(),
   gateDisagreement: z.object({ checked: count, disagreements: count }).nullable(),
   axisExpectancy: z.record(z.string(), z.record(z.string(), z.object({ signals: count, expectancyPct: metric }))).nullable(),
   audit: z.array(attribution.extend({
-    id: z.int(), at: z.string(), action: z.string(), reason: z.string().nullable(), decision: decisionSchema.nullable(),
+    id: z.int(), at: z.iso.datetime(), action: z.string(), reason: z.string().nullable(), decision: decisionSchema.nullable(),
     instrument: z.string().nullable(), granularity: z.string().nullable(), event: z.string().nullable(),
   })),
 });
