@@ -1,0 +1,1 @@
+- Platform: offline Go paper booking replays completed candles before each recorded decision and resumes after interruption without duplicating trades (#360)
