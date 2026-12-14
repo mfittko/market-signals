@@ -13,7 +13,7 @@ import (
 // Endpoint is the FXEmpire OANDA candles URL the Node engine fetches.
 const Endpoint = "https://p.fxempire.com/oanda/candles/latest"
 
-// Fetch requests candles with the Node engine's query and headers and parses them with ParseCandles. A zero
+// Fetch requests candles with the Node engine's query and headers. Mismatched response metadata excludes quotes. A zero
 // from requests the newest count bars; otherwise the bars start at from. A non-2xx status is an error that
 // names it. The caller's client sets the timeout, and there is no retry.
 func Fetch(ctx context.Context, client *http.Client, endpoint, instrument, granularity string, count int, from time.Time) ([]Candle, error) {
@@ -40,5 +40,5 @@ func Fetch(ctx context.Context, client *http.Client, endpoint, instrument, granu
 	if err != nil {
 		return nil, fmt.Errorf("candles %s|%s: %w", instrument, granularity, err)
 	}
-	return ParseCandles(body)
+	return parseCandles(body, instrument, granularity)
 }

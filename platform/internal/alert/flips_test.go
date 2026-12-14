@@ -110,11 +110,11 @@ func TestFlipSeriesHasItsBuyFlipOnTheJumpBar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bars, err := indicator.Supertrend(toIndicator(cs), 10, 3)
+	bars, err := indicator.Supertrend(marketdata.IndicatorCandles(cs), 10, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	flips := indicator.Flips(toIndicator(cs), bars)
+	flips := indicator.Flips(marketdata.IndicatorCandles(cs), bars)
 	if last := flips[len(flips)-1]; last.Index != 499 || last.Signal != "buy" || len(flips) < 2 {
 		t.Fatalf("flips %+v", flips)
 	}

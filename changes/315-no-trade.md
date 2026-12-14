@@ -1,0 +1,1 @@
+- Go mutes flips and volume impulses and records a paper hold for new entries when the closing spread exceeds 0.2 R or the market closes a bar in a listed thin UTC hour. Signal history shows both reasons when they overlap. Missing bid or ask closes skip the spread check. Turn off `noTradeGateEnabled` under Settings → Alerts and notifications to restore prior behavior (#315).

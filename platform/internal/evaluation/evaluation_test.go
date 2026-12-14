@@ -276,7 +276,7 @@ func TestPaperJournal(t *testing.T) {
 	}
 	defer tx.Rollback()
 	proposal := domain.Decision{Action: "open", Side: "long", Notional: 100, Stop: 90, Reasoning: "test"}
-	if err := ledger.JournalDecision(ctx, tx, "key", 1, proposal, ledger.DecisionSuccessful, true); err != nil {
+	if err := ledger.JournalDecision(ctx, tx, "key", 1, proposal, nil, ledger.DecisionSuccessful, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

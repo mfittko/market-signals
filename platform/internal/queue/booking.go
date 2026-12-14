@@ -121,6 +121,7 @@ func (s *Store) bookingDecision(ctx context.Context, key, instrument, granularit
 	}
 	var detail struct {
 		Proposal domain.Decision        `json:"proposal"`
+		Blocked  *domain.Decision       `json:"blockedOpen"`
 		Outcome  ledger.DecisionOutcome `json:"outcome"`
 	}
 	if err := json.Unmarshal(journal, &detail); err != nil {
@@ -128,7 +129,7 @@ func (s *Store) bookingDecision(ctx context.Context, key, instrument, granularit
 	}
 	d := detail.Proposal
 	// Rebuild with the linked snapshot ID so byte equality also verifies the link.
-	canonical, err := ledger.DecisionDetail(res.SnapshotID, d, detail.Outcome)
+	canonical, err := ledger.DecisionDetail(res.SnapshotID, d, detail.Blocked, detail.Outcome)
 	if err != nil {
 		return domain.Decision{}, 0, ErrDigestConflict
 	}

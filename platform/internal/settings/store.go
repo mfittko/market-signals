@@ -195,7 +195,7 @@ type ImportReport struct {
 
 // Import mirrors a legacy settings.json into the store, one way. A schema key absent from
 // the file is deleted; a refused key keeps its stored value and is reported, except that a
-// refused OPENAI_BASE_URL or OPENAI_API_KEY removes OPENAI_API_KEY (see importPatch). Job owner flags are never
+// refused OPENAI_BASE_URL or OPENAI_API_KEY removes OPENAI_API_KEY (see importPatch). Job owners and the Go gate are never
 // touched. Rerunning it on an unchanged file adds no revision.
 func Import(ctx context.Context, d *sql.DB, path string) (ImportReport, error) {
 	rep := ImportReport{Changed: []string{}, Skipped: []string{}, Notes: []string{}}
@@ -223,12 +223,15 @@ func Import(ctx context.Context, d *sql.DB, path string) (ImportReport, error) {
 func importPatch(file map[string]any) (map[string]any, []string) {
 	patch, skipped := map[string]any{}, []string{}
 	for k, sp := range schema {
-		if !sp.goOnly {
+		if !sp.goOnly && k != NoTradeGate {
 			patch[k] = nil
 		}
 	}
 	baseRefused, keyRefused := false, false
 	for k, v := range file {
+		if k == NoTradeGate {
+			continue
+		}
 		if s, ok := v.(string); ok && (k == "OPENAI_BASE_URL" || k == "consoleUrl") {
 			v = strings.TrimSpace(s) // the engine trims both before use: a padded URL imports and a blank one clears
 		}

@@ -42,6 +42,34 @@ export function WatchersCard() {
   );
 }
 
+// This switch belongs to the Go cycles. The engine settings proxy writes the legacy file.
+function NoTradeGate() {
+  type State = { revision: number; settings: { noTradeGateEnabled?: boolean } };
+  const [state, setState] = useState<State>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    api<State>('/settings').then(setState).catch((e) => setError(e.message));
+  }, []);
+  const save = async (enabled: boolean) => {
+    if (!state || busy) return;
+    setBusy(true); setError('');
+    try {
+      setState(await api<State>('/settings', {
+        method: 'PATCH', body: JSON.stringify({ baseRevision: state.revision, noTradeGateEnabled: enabled }),
+      }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save the Go setting.');
+    } finally { setBusy(false); }
+  };
+  return <>
+    <label><span><input type="checkbox" disabled={!state || busy} checked={state?.settings.noTradeGateEnabled ?? true}
+      onChange={(e) => void save(e.target.checked)} /> Mute alerts and block new paper entries during wide spreads or thin hours</span></label>
+    <span className="small muted">Applies to Go alerts and paper decisions only.</span>
+    {error && <p className="msg err" role="alert">{error}</p>}
+  </>;
+}
+
 // Channels: desktop notification from this console, Pushover, and the engine's own macOS alert.
 export function AlertsCard({ s, run, busy }: { s: MoreSettingsData; run: Run; busy: boolean }) {
   const [perm, setPerm] = useState<string>(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
@@ -53,6 +81,7 @@ export function AlertsCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
   return (
     <Card title="Alerts and notifications">
       <div className="form">
+        <NoTradeGate />
         <div>
           <strong>Desktop notifications from this console</strong>
           {perm === 'unsupported' && <p className="small muted">This browser has no notification support.</p>}

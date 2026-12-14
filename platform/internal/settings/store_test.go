@@ -275,6 +275,25 @@ func TestImportKeepsTheStoredValueOfARefusedKey(t *testing.T) {
 	}
 }
 
+func TestNoTradeGateSurvivesLegacyImport(t *testing.T) {
+	d := testutil.DB(t)
+	ctx := t.Context()
+	const key = "noTradeGateEnabled"
+	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{key: "false"}, nil); err == nil {
+		t.Fatal("accepted a string")
+	}
+	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{key: false}, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "settings.json")
+	for _, file := range []map[string]any{{}, {key: true}} {
+		writeFile(t, path, file)
+		if _, err := settings.Import(ctx, d, path); err != nil || settings.Masked(load(t, d).Values)[key] != false {
+			t.Fatalf("lost console override: %v", err)
+		}
+	}
+}
+
 func TestImportKeepsJobOwnerFlags(t *testing.T) {
 	pool := testutil.DB(t)
 	ctx := context.Background()

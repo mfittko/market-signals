@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ type Candle struct {
 	Time                           time.Time
 	Open, High, Low, Close, Volume float64
 	Complete                       bool
+	Spread                         float64 `json:"-"` // positive closing ask minus bid, zero when unavailable
 }
 
 type row struct {
@@ -32,6 +34,8 @@ type row struct {
 		C json.RawMessage `json:"c"`
 	} `json:"mid"`
 	Volume   json.RawMessage `json:"volume"`
+	Bid      json.RawMessage `json:"bid"`
+	Ask      json.RawMessage `json:"ask"`
 	Complete bool            `json:"complete"`
 }
 
@@ -43,12 +47,19 @@ type row struct {
 // treated as absent, as in the engine: null candles give no rows, a null row, time or mid drops the row, and a
 // null complete flag reads as false.
 func ParseCandles(body []byte) ([]Candle, error) {
+	return parseCandles(body, "", "")
+}
+
+func parseCandles(body []byte, instrument, granularity string) ([]Candle, error) {
 	var p struct {
-		Candles []row `json:"candles"`
+		Instrument, Granularity any
+		Candles                 []row `json:"candles"`
 	}
 	if err := json.Unmarshal(body, &p); err != nil {
 		return nil, fmt.Errorf("candles payload: %w", err)
 	}
+	matches := instrument == "" || ((p.Instrument == nil || p.Instrument == instrument ||
+		p.Instrument == strings.ReplaceAll(instrument, "/", "_")) && (p.Granularity == nil || p.Granularity == granularity))
 	var out []Candle
 	for _, r := range p.Candles {
 		c := Candle{Open: num(r.Mid.O), High: num(r.Mid.H), Low: num(r.Mid.L), Close: num(r.Mid.C), Complete: r.Complete}
@@ -63,9 +74,29 @@ func ParseCandles(body []byte) ([]Candle, error) {
 			return nil, fmt.Errorf("candles payload: %w", err)
 		}
 		c.Time = t
+		if matches && c.Complete && len(r.Bid) > 0 && len(r.Ask) > 0 {
+			bid, ask := closingPrice(r.Bid), closingPrice(r.Ask)
+			if bid != nil && ask != nil && ask.Cmp(bid) > 0 {
+				c.Spread, _ = ask.Sub(ask, bid).Float64()
+			}
+		}
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// Subtract provider decimals before rounding to float64 so cancellation cannot widen an equal spread.
+func closingPrice(raw json.RawMessage) *big.Rat {
+	var side struct{ C json.Number }
+	if json.Unmarshal(raw, &side) != nil || len(side.C) > 64 {
+		return nil
+	}
+	n, err := side.C.Float64()
+	if err != nil || !finite(n) || n <= 0 {
+		return nil
+	}
+	price, _ := new(big.Rat).SetString(string(side.C))
+	return price
 }
 
 // num follows JavaScript Number() for the JSON values a provider sends: a missing value is NaN, null and a
@@ -145,6 +176,12 @@ func Upsert(ctx context.Context, d *sql.DB, instrument, granularity string, cand
 				return err
 			}
 			n += int(k)
+			if c.Spread > 0 && finite(c.Spread) {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO candle_spreads VALUES (?, ?, ?, ?)`,
+					instrument, granularity, db.TS(c.Time), c.Spread); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
@@ -165,14 +202,15 @@ func Recent(ctx context.Context, d candleReader, instrument, granularity string,
 }
 
 // Through returns the newest n stored bars of a combo that opened at or before asOf, oldest first, as Recent does.
-func Through(ctx context.Context, d *sql.DB, instrument, granularity string, asOf time.Time, n int) ([]Candle, error) {
+func Through(ctx context.Context, d candleReader, instrument, granularity string, asOf time.Time, n int) ([]Candle, error) {
 	return newest(ctx, d, instrument, granularity, &asOf, n)
 }
 
 // newest is the one query behind Recent and Through; a nil asOf leaves the time unbounded. Stored times are
 // fixed-width text, so the text bound is a time bound.
 func newest(ctx context.Context, d candleReader, instrument, granularity string, asOf *time.Time, n int) ([]Candle, error) {
-	q, args := `SELECT time, open, high, low, close, COALESCE(volume, 0) FROM candles
+	q, args := `SELECT time, open, high, low, close, COALESCE(volume, 0), COALESCE(spread, 0)
+		FROM candles LEFT JOIN candle_spreads USING (instrument, granularity, time)
 		WHERE instrument = $1 AND granularity = $2`, []any{instrument, granularity}
 	if asOf != nil {
 		q, args = q+` AND time <= $3`, append(args, db.TS(*asOf))
@@ -185,7 +223,7 @@ func newest(ctx context.Context, d candleReader, instrument, granularity string,
 	var out []Candle
 	for rows.Next() {
 		c := Candle{Complete: true}
-		if err := rows.Scan(&c.Time, &c.Open, &c.High, &c.Low, &c.Close, &c.Volume); err != nil {
+		if err := rows.Scan(&c.Time, &c.Open, &c.High, &c.Low, &c.Close, &c.Volume, &c.Spread); err != nil {
 			return nil, err
 		}
 		c.Time = c.Time.UTC()

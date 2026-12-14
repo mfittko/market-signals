@@ -45,8 +45,11 @@ type spec struct {
 
 var providers = []string{"pi", "claude-code", "none", "anthropic", "openai", "openai-compatible"}
 
+const NoTradeGate = "noTradeGateEnabled"
+
 var schema = func() map[string]spec {
 	s := map[string]spec{
+		NoTradeGate:                 {check: boolean},
 		"provider":                  {check: oneOf(providers...)},
 		"llmFallbackProvider":       {check: oneOf(providers...)},
 		"anthropicThinking":         {check: oneOf("adaptive", "disabled")},

@@ -1,7 +1,10 @@
 package alert
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -10,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
@@ -110,7 +114,7 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 	// Exactly one candidate. Recorded history, not earlier detections, controls cooldown.
 	period := int(k.Period)
 	tail := closed[len(closed)-period-2:]
-	hits := indicator.Impulses(toIndicator(tail), k.Mult, period, 0)
+	hits := indicator.Impulses(marketdata.IndicatorCandles(tail), k.Mult, period, 0)
 	if len(hits) == 0 {
 		return impulseDecision{Reason: "no impulse"}
 	}
@@ -132,6 +136,11 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 	row := &Signal{Instrument: in.Instrument, Granularity: in.Granularity, Kind: kind, Time: at, Signal: "buy", Price: &hit.Price}
 	if hit.Direction == "down" {
 		row.Signal = "sell"
+	}
+	if reason := marketdata.NoTradeReason(in.Settings, in.Instrument, in.Granularity, at, closed); reason != "" {
+		verdict := "muted"
+		row.Verdict, row.Reason = &verdict, &reason
+		return impulseDecision{Reason: reason, Row: row}
 	}
 	if in.FlipSent || !in.Notify {
 		reason := "recorded (notify off)"
@@ -167,4 +176,24 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 		Instrument: in.Instrument, Timeframe: in.Granularity, Kind: kind, BarTime: at, Message: msg,
 		DeepLink: DeepLink(base, in.Instrument, in.Granularity, at, kind),
 	}}
+}
+
+// The notify-off hook stores only newly muted impulses. Other candidates retain their replay-only behavior.
+func recordMutedImpulse(ctx context.Context, tx *sql.Tx, inst, gran string, values map[string]any, cs []marketdata.Candle) error {
+	in := impulseInput{Instrument: inst, Granularity: gran, Settings: values}
+	last := Signal{Instrument: inst, Granularity: gran, Kind: "volume-impulse"}
+	err := tx.QueryRowContext(ctx, `SELECT time FROM signals WHERE instrument=? AND granularity=? AND kind=?
+		ORDER BY time DESC LIMIT 1`, inst, gran, last.Kind).Scan(&last.Time)
+	if err == nil {
+		in.History = []Signal{last}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	r := decideImpulse(in, cs).Row
+	if r == nil || r.Verdict == nil || *r.Verdict != "muted" {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO signals (instrument, granularity, time, kind, signal, price, verdict, reason)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, inst, gran, db.TS(r.Time), r.Kind, r.Signal, r.Price, r.Verdict, r.Reason)
+	return err
 }
