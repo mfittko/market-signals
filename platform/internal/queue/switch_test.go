@@ -189,6 +189,7 @@ func paperSwitch(t *testing.T, unsupported bool) {
 	refuse("combo", func() error { return h.Transfer(ctx, "go", bookingStart) })
 	delete(nodeBots, "WTICO/USD | M5")
 	for _, change := range []struct{ field, table, column string }{
+		{"stale", "positions", "stale"},
 		{"positions", "positions", "stop"}, {"cash", "portfolio", "cash"},
 		{"peak", "bot_state", "value"}, {"halt", "portfolio", "halted"},
 	} {
@@ -218,28 +219,40 @@ func paperSwitch(t *testing.T, unsupported bool) {
 	enable("go", selected)
 	must(t, apply(selected, at))
 	must(t, apply(selected, recordBar(t, s, 1, 105, 99, bookingOpen, ledger.DecisionSuccessful)))
+	must(t, apply(selected, recordBar(t, s, 2, 105, 99, bookingOpen, ledger.DecisionSuccessful)))
+	must(t, apply(selected, recordBar(t, s, 3, 105, 99, domain.Decision{Action: "close", PositionID: 4}, ledger.DecisionSuccessful)))
 	if count(t, s, "SELECT count(*) FROM ledger_trades WHERE realized=5") != 1 {
 		t.Fatal("expected one profitable Go close")
 	}
 	enable("", "")
-	exec(t, s, "UPDATE ledger_trades SET realized=6")
+	exec(t, s, "UPDATE ledger_trades SET realized=6 WHERE position_id=2")
 	refuse("trades", func() error { return h.Transfer(ctx, "node", bookingStart) })
-	exec(t, s, "UPDATE ledger_trades SET realized=5")
+	exec(t, s, "UPDATE ledger_trades SET realized=5 WHERE position_id=2")
+	exec(t, node, "UPDATE positions SET stale=1 WHERE id=2")
+	refuse("stale", func() error { return h.Transfer(ctx, "node", bookingStart) })
+	exec(t, node, "UPDATE positions SET stale=0 WHERE id=2")
 	enable("go", selected)
 	move("go", "node")
 	if count(t, node, "SELECT count(*) FROM bot_trades WHERE realized=5 AND position_id=2") != 1 ||
+		count(t, node, "SELECT count(*) FROM bot_trades WHERE realized=0 AND position_id=4") != 1 ||
 		count(t, node, "SELECT count(*) FROM positions WHERE id=1 AND granularity='M15' AND last_mark=100") != 1 ||
 		count(t, node, "SELECT count(*) FROM positions WHERE id=3 AND granularity='M5' AND last_mark=105") != 1 ||
-		count(t, node, "SELECT count(*) FROM portfolio WHERE cash=9894 AND halted=0") != 1 ||
+		count(t, node, "SELECT count(*) FROM portfolio WHERE cash=9893 AND halted=0") != 1 ||
 		count(t, node, "SELECT value FROM bot_state WHERE key='peak_equity'") != 10005 {
 		t.Fatal("rollback lost the trade, positions or shared account")
 	}
-	next := recordBar(t, s, 2, 105, 99, bookingOpen, ledger.DecisionSuccessful)
+	next := recordBar(t, s, 4, 105, 99, bookingOpen, ledger.DecisionSuccessful)
 	refuse("stopped", func() error { return apply(selected, next) })
 	refuse("stopped", func() error { return apply(sibling, next) })
 	refuse("stopped", func() error { return open(sibling) })
 	must(t, open(selected))
-	if count(t, node, "SELECT count(*) FROM positions") != 3 {
-		t.Fatal("Node did not resume")
+	if count(t, node, "SELECT max(id) FROM positions") != 5 {
+		t.Fatal("Node reused the last closed Go position ID")
+	}
+	enable("", "")
+	must(t, h.Transfer(ctx, "go", bookingStart))
+	if count(t, s, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 3 ||
+		count(t, s, "SELECT cash FROM ledger_account") != 9883 {
+		t.Fatal("second switch duplicated a position or its margin")
 	}
 }

@@ -173,8 +173,13 @@ func (h *PaperSwitch) importEntries(ctx context.Context, tx *sql.Tx, at time.Tim
 	if err != nil {
 		return err
 	}
+	// Go-origin positions have no Node import key. Both copies agreed on their IDs.
+	existing := make(map[int64]bool, len(h.base.positions))
+	for _, row := range h.base.positions {
+		existing[row[0].(int64)] = true
+	}
 	for _, n := range rows {
-		if n.instrument+"|"+n.granularity.String != h.pair {
+		if existing[n.id] || n.instrument+"|"+n.granularity.String != h.pair {
 			continue
 		}
 		if why := n.refusal(); why != "" {
@@ -210,6 +215,14 @@ func (h *PaperSwitch) restoreNode(ctx context.Context, tx *sql.Tx) error {
 			}
 		}
 	}
+	// A Go position closed before rollback only reaches Node through bot_trades.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sqlite_sequence(name,seq) SELECT 'positions',0
+			WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='positions');
+		UPDATE sqlite_sequence SET seq=max(seq,coalesce((SELECT max(position_id) FROM bot_trades),0))
+			WHERE name='positions'`); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, "UPDATE portfolio SET cash=?, halted=? WHERE id=1", h.latest.cash, h.latest.halted); err != nil {
 		return err
 	}
@@ -233,6 +246,13 @@ func readPaper(ctx context.Context, q bookReader, node bool) (paperBook, error) 
 	account := "SELECT starting_balance,cash,peak_equity,halted FROM ledger_account WHERE id=1"
 	positions, trades := "ledger_positions WHERE closed_at IS NULL", "ledger_trades"
 	if node {
+		var stale bool
+		if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM positions WHERE stale<>0)").Scan(&stale); err != nil {
+			return b, err
+		}
+		if stale {
+			return b, invalid("cannot transfer stale Node marks")
+		}
 		account = "SELECT starting_balance,cash,(SELECT value FROM bot_state WHERE key='peak_equity'),halted FROM portfolio WHERE id=1"
 		positions, trades = "positions", "bot_trades"
 	}
