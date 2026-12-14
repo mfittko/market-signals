@@ -36,6 +36,7 @@ const getJSON = async (path) => {
 const ROUTES = {
   '/': async () => '/',
   '/alerts': async () => '/alerts',
+  '/evaluation': async () => '/evaluation',
   '/instruments/[slug]': async () => '/instruments/smoke-test',
   '/portfolio': async () => '/portfolio',
   '/positions/[id]': async () => {

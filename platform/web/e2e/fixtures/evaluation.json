@@ -1,0 +1,22 @@
+{
+  "ok": true, "stale": true,
+  "scoreboard": [{
+    "strategyId": null, "strategyName": null, "strategyDbVersion": null, "strategyVersion": null,
+    "trades": 1, "wins": 1, "losses": 0, "winRatePct": 100, "avgWin": 5, "avgLoss": null,
+    "profitFactor": "inf", "totalRealized": 5, "maxDrawdownPct": 0, "equityCurve": [500, 505],
+    "firstTrade": "2026-01-02T03:00:00Z", "lastTrade": "2026-01-02T03:10:00Z"
+  }],
+  "baselines": {
+    "window": { "from": "2026-01-02T03:00:00Z", "to": "2026-01-02T04:35:00Z", "candles": 20 },
+    "flipFollowing": { "trades": 0, "totalReturnPct": 0, "winRatePct": null },
+    "buyAndHold": { "totalReturnPct": -1.5 }
+  },
+  "audit": [{
+    "id": 8, "at": "2026-01-02T04:00:00.123456789Z", "action": "decision", "reason": "Confirmed breakout",
+    "instrument": "WTICO/USD", "granularity": "M5", "event": "flip",
+    "strategyId": 7, "strategyName": "Trend", "strategyDbVersion": 3,
+    "decision": { "action": "open", "side": "long", "reasoning": "Confirmed breakout" }
+  }],
+  "gateDisagreement": { "checked": 10, "disagreements": 2 },
+  "axisExpectancy": { "trend": { "agree": { "signals": 4, "expectancyPct": 0.1234 } } }
+}
