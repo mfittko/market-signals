@@ -120,12 +120,12 @@ func Run(ctx context.Context, d *sql.DB, o Options) (*Report, error) {
 // run stages the import and rolls back its rows on a dry run or failed invariant.
 func (im *importer) run(o Options) error {
 	rep := im.rep
+	// Triggers on any imported table can affect the provider state.
+	im.beforeProviders, _, im.providerErr = readProviders(im.tx.QueryContext(im.ctx, providerQuery))
+	if im.providerErr == nil {
+		im.srcProviders, im.providerDigest, im.providerErr = readProviders(im.src.QueryContext(im.ctx, providerQuery))
+	}
 	if o.DryRun {
-		// Triggers on any imported table can affect the provider state.
-		im.beforeProviders, _, im.providerErr = readProviders(im.tx.QueryContext(im.ctx, providerQuery))
-		if im.providerErr == nil {
-			im.srcProviders, im.providerDigest, im.providerErr = readProviders(im.src.QueryContext(im.ctx, providerQuery))
-		}
 		im.active = make(map[string]bool)
 		im.promptsBefore = make(map[promptKey]bool)
 		im.seenBefore = make(map[[3]string]string)
@@ -977,18 +977,16 @@ func (im *importer) finishProviders() error {
 	if err := im.finish("news_provider_state", `SELECT count(*) FROM news_provider_state`, im.providerChanges); err != nil {
 		return err
 	}
-	if im.rep.DryRun {
-		match, err := false, im.providerErr
-		if err == nil {
-			match, err = im.checkProviders(im.beforeProviders, im.srcProviders, im.providerDigest)
-		}
-		if err == errProviderTime || err == errProviderData {
-			im.rep.check("content:news_provider_state", false, "%s", err)
-			return nil
-		}
-		if err != nil || !match {
-			return err
-		}
+	match, err := false, im.providerErr
+	if err == nil {
+		match, err = im.checkProviders(im.beforeProviders, im.srcProviders, im.providerDigest)
+	}
+	if err == errProviderTime || err == errProviderData {
+		im.rep.check("content:news_provider_state", false, "%s", err)
+		return nil
+	}
+	if err != nil || !match {
+		return err
 	}
 	rows, err := im.tx.QueryContext(im.ctx, `SELECT provider, sum(requests_used) FROM news_provider_state GROUP BY provider ORDER BY provider`)
 	if err != nil {

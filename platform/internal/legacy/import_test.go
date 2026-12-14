@@ -608,20 +608,32 @@ func TestDryRunChecksRetainedHistory(t *testing.T) {
 	}
 }
 
-func TestDryRunChecksProviderAcrossAllWrites(t *testing.T) {
-	for _, table := range []string{"news", "agents"} {
+func TestChecksProviderAcrossAllWrites(t *testing.T) {
+	for _, tc := range []struct {
+		table, change string
+		newsOnly      bool
+	}{
+		{"news", "requests_used=1", false},
+		{"agents", "requests_used=1", false},
+		{"news", "disabled_until='2099-01-01T00:00:00.000000Z'", true},
+	} {
 		d, o := testutil.DB(t), fixture(t, 101)
-		o.DryRun = true
-		if _, err := d.Exec(`INSERT INTO news_provider_state(provider,instrument,requests_used) VALUES('gnews','WTICO/USD',10);
-			CREATE TRIGGER drift AFTER INSERT ON ` + table + ` BEGIN
-			UPDATE news_provider_state SET requests_used=1 WHERE provider='gnews'; END`); err != nil {
+		o.NewsOnly = tc.newsOnly
+		if _, err := d.Exec(`INSERT INTO news_provider_state(provider,instrument,requests_used,disabled_until)
+			VALUES('gnews','WTICO/USD',10,'2099-02-01T00:00:00.000000Z');
+			CREATE TRIGGER drift AFTER INSERT ON ` + tc.table + ` BEGIN
+			UPDATE news_provider_state SET ` + tc.change + ` WHERE provider='gnews'; END`); err != nil {
 			t.Fatal(err)
 		}
-		r := run(t, d, o)
-		if r.OK() || !slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool {
-			return c.Name == "content:news_provider_state" && !c.OK
-		}) || count(t, d, "SELECT requests_used FROM news_provider_state WHERE provider='gnews'") != 10 {
-			t.Errorf("missed provider budget drift from %s", table)
+		before := newsRows(t, d)
+		for _, dryRun := range []bool{true, false} {
+			o.DryRun = dryRun
+			r := run(t, d, o)
+			if r.OK() || r.Committed || !slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool {
+				return c.Name == "content:news_provider_state" && !c.OK
+			}) || !slices.Equal(before, newsRows(t, d)) {
+				t.Errorf("expected rollback for %+v, dryRun=%t", tc, dryRun)
+			}
 		}
 	}
 }
