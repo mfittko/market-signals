@@ -1,0 +1,154 @@
+package api
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http/httptest"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/migrations"
+)
+
+func TestEvaluationRoute(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "evaluation.db")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := db.Open(ctx, path)
+	check(err)
+	defer d.Close()
+	check(db.MigrateSQLite(ctx, d, migrations.SQLite))
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := d.Exec(query, args...)
+		check(err)
+	}
+	ro, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	check(err)
+	defer ro.Close()
+	s := New(Config{}, queue.NewDB(ro), slog.Default())
+	now := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	s.tails.now = func() time.Time { return now }
+	request := func(method, query string, status int) map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest(method, "http://localhost/api/v1/evaluation"+query, nil))
+		if w.Code != status {
+			t.Fatalf("%s %s: %d %s", method, query, w.Code, w.Body)
+		}
+		var result map[string]any
+		if status == 200 {
+			check(json.Unmarshal(w.Body.Bytes(), &result))
+		}
+		return result
+	}
+	get := func(query string) map[string]any { return request("GET", query, 200) }
+	// Fixed expectations from scripts/signal-server.mjs /api/evaluation plus Go's gate and freshness.
+	empty := map[string]any{"ok": true, "scoreboard": []any{}, "audit": []any{}, "baselines": nil,
+		"axisExpectancy": nil, "gateDisagreement": nil, "stale": nil}
+	if got := get(""); !reflect.DeepEqual(got, empty) {
+		t.Fatalf("empty response: %v", got)
+	}
+	request("POST", "", 405)
+	candle := func(inst, gran string, at time.Time) {
+		exec("INSERT INTO candles VALUES(?,?,?,100,101,99,100,0)", inst, gran, db.TS(at))
+	}
+	candle("OTHER", "M5", now)
+	candle("WTICO/USD", "H1", now)
+	candle("WTICO/USD", "unknown", now)
+	for _, tc := range []struct {
+		age   time.Duration
+		stale bool
+	}{{15*time.Minute + time.Microsecond, true}, {15 * time.Minute, false}, {14 * time.Minute, false}} {
+		candle("WTICO/USD", "M5", now.Add(-tc.age))
+		if got := get("")["stale"]; got != tc.stale {
+			t.Fatalf("age %v: stale=%v", tc.age, got)
+		}
+	}
+	if v, ok := get("?granularity=unknown")["stale"]; !ok || v != nil {
+		t.Fatalf("unknown duration: %v, present=%v", v, ok)
+	}
+
+	_, _, err = settings.Write(ctx, d, settings.FromImport, map[string]any{"instrument": "XAU/USD", "granularity": "H1"}, nil)
+	check(err)
+	start := now.Add(-19 * time.Hour)
+	for i := range 20 {
+		candle("XAU/USD", "H1", start.Add(time.Duration(i)*time.Hour))
+	}
+	exec("INSERT INTO signals(instrument,granularity,time,kind,signal,price,verdict) VALUES('XAU/USD','H1',?,'supertrend-flip','buy',100,'alert')", db.TS(start))
+	exec(`INSERT INTO signal_snapshots(instrument,granularity,time,schema_version,snapshot) VALUES('XAU/USD','H1',?,1,'{"axes":{"trend":{"verdict":"up"}}}')`, db.TS(start))
+	decision := func(i int, inst, gran string, strategy int, outcome string) {
+		key := fmt.Sprint(i)
+		exec(`INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES(?,?,?,'flip','engine',?,'test')`,
+			key, inst, gran, fmt.Sprintf(`{"engineStrategy":{"id":%d},"asOf":%q}`, strategy, start.Format(marketdata.EngineTime)))
+		exec(`INSERT INTO ledger_journal(at,action,context,idempotency_key) VALUES(?,'decision',?,?)`, db.TS(now),
+			fmt.Sprintf(`{"snapshotId":%d,"proposal":{"action":"hold"},"outcome":%q}`, i, outcome), key)
+	}
+	for i := 1; i <= 50; i++ {
+		outcome := "failed"
+		if i <= 9 {
+			outcome = "successful"
+		}
+		decision(2*i-1, "XAU/USD", "H1", 7, outcome)
+		decision(2*i, "OTHER", "H1", 7, "successful")
+	}
+	if v, ok := get("")["gateDisagreement"]; !ok || v != nil {
+		t.Fatalf("nine comparable: %v, present=%v", v, ok)
+	}
+	decision(101, "XAU/USD", "H1", 8, "successful")
+	decision(102, "XAU/USD", "M5", 7, "successful")
+	check(ledger.Seed(ctx, d, 500, now))
+	id, err := ledger.Open(ctx, d, "open", ledger.OpenInput{Instrument: "OTHER", Side: "long", Notional: 100, Price: 100, Leverage: 1, Stop: 90}, now)
+	check(err)
+	check(ledger.Close(ctx, d, "close", id, 105, "test", now.Add(time.Hour)))
+	var board, baselines, axes any
+	check(json.Unmarshal([]byte(`[{"strategyId":null,"strategyName":null,"strategyDbVersion":null,"strategyVersion":null,
+		"trades":1,"wins":1,"losses":0,"winRatePct":100,"avgWin":5,"avgLoss":null,"profitFactor":"inf",
+		"totalRealized":5,"maxDrawdownPct":0,"equityCurve":[500,505],
+		"firstTrade":"2026-01-01T10:00:00.000000000Z","lastTrade":"2026-01-01T11:00:00.000000000Z"}]`), &board))
+	check(json.Unmarshal([]byte(`{"window":{"candles":20,"from":"2025-12-31T15:00:00.000000000Z","to":"2026-01-01T10:00:00.000000000Z"},
+		"flipFollowing":{"trades":0,"totalReturnPct":0,"winRatePct":null},"buyAndHold":{"totalReturnPct":0}}`), &baselines))
+	check(json.Unmarshal([]byte(`{"trend":{"up":{"signals":1,"expectancyPct":0}}}`), &axes))
+	// Matching journal IDs alternate with OTHER. Only the newest match belongs to strategy 8.
+	for query, first := range map[string]int{"": 101, "?strategy=0": 101, "?strategy=-1": 101, "?strategy=1.5": 101,
+		"?strategy=bad": 101, "?strategy=9223372036854775808": 101, "?strategy=7": 99, "?instrument=OTHER": 100, "?granularity=M5": 102} {
+		got := get(query)
+		audit := got["audit"].([]any)
+		count := 50
+		if query == "?granularity=M5" {
+			count = 1
+		}
+		if len(audit) != count || !reflect.DeepEqual(got["scoreboard"], board) {
+			t.Fatalf("%s: %d entries, board %v", query, len(audit), got["scoreboard"])
+		}
+		for i, entry := range audit {
+			if entry.(map[string]any)["id"] != float64(first-2*i) {
+				t.Fatalf("%s entry %d: %v", query, i, entry)
+			}
+		}
+		if query == "" || query == "?strategy=7" {
+			gate := map[string]any{"checked": float64(10), "disagreements": float64(10)}
+			if !reflect.DeepEqual(got["gateDisagreement"], gate) || !reflect.DeepEqual(got["baselines"], baselines) || !reflect.DeepEqual(got["axisExpectancy"], axes) {
+				t.Fatalf("%s: gate %v baselines %v axes %v", query, got["gateDisagreement"], got["baselines"], got["axisExpectancy"])
+			}
+		}
+	}
+	exec("DROP TABLE ledger_trades")
+	request("GET", "", 500)
+	check(ro.Close())
+	request("GET", "", 500)
+}

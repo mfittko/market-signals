@@ -245,6 +245,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/gate-prompts", s.writePrompt)
 	m.HandleFunc("POST /api/v1/predict", s.predict)
 	m.HandleFunc("GET /api/v1/predictions", s.predictions)
+	m.HandleFunc("GET /api/v1/evaluation", s.evaluation)
 	m.HandleFunc("GET /api/v1/strategies", s.listStrategies)
 	m.HandleFunc("POST /api/v1/strategies/grill", s.grill)
 	m.HandleFunc("POST /api/v1/strategies/autogrill", s.autoGrill)
