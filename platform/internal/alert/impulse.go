@@ -14,6 +14,8 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
 
+const impulseFoldWindow = 10 * time.Minute
+
 type impulseSettings struct {
 	Mult, Period, CooldownBars float64
 }
@@ -138,6 +140,16 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 		}
 		row.Reason = &reason
 		return impulseDecision{Reason: reason, Row: row}
+	}
+
+	// Either timeframe can be processed first, regardless of bar time.
+	for _, s := range in.History {
+		if s.Kind == kind && s.Notified == 1 && s.Instrument == row.Instrument && s.Signal == row.Signal &&
+			s.Granularity != row.Granularity && at.Sub(s.Time).Abs() <= impulseFoldWindow {
+			reason := "impulse alert already sent on " + s.Granularity
+			row.Reason = &reason
+			return impulseDecision{Reason: reason, Row: row}
+		}
 	}
 
 	verdict, reason := "alert", "volume impulse"
