@@ -115,7 +115,11 @@ func TestEvaluationRoute(t *testing.T) {
 	id, err := ledger.Open(ctx, d, "open", ledger.OpenInput{Instrument: "OTHER", Side: "long", Notional: 100, Price: 100, Leverage: 1, Stop: 90}, now)
 	check(err)
 	check(ledger.Close(ctx, d, "close", id, 105, "test", now.Add(time.Hour)))
-	var board, baselines, axes any
+	var board, baselines, axes, filteredEntry any
+	check(json.Unmarshal([]byte(`{"id":99,"at":"2026-01-01T10:00:00.000000000Z","action":"decision","reason":null,
+		"instrument":"XAU/USD","granularity":"H1","event":"flip","decision":{"action":"hold"},
+		"executed":null,"error":null,"execSizing":null,"strategyId":7,"strategyName":null,
+		"strategyDbVersion":null,"toolTrace":[],"snapshot":null,"news":null}`), &filteredEntry))
 	check(json.Unmarshal([]byte(`[{"strategyId":null,"strategyName":null,"strategyDbVersion":null,"strategyVersion":null,
 		"trades":1,"wins":1,"losses":0,"winRatePct":100,"avgWin":5,"avgLoss":null,"profitFactor":"inf",
 		"totalRealized":5,"maxDrawdownPct":0,"equityCurve":[500,505],
@@ -125,7 +129,9 @@ func TestEvaluationRoute(t *testing.T) {
 	check(json.Unmarshal([]byte(`{"trend":{"up":{"signals":1,"expectancyPct":0}}}`), &axes))
 	// Matching journal IDs alternate with OTHER. Only the newest match belongs to strategy 8.
 	for query, first := range map[string]int{"": 101, "?strategy=0": 101, "?strategy=-1": 101, "?strategy=1.5": 101,
-		"?strategy=bad": 101, "?strategy=9223372036854775808": 101, "?strategy=7": 99, "?instrument=OTHER": 100, "?granularity=M5": 102} {
+		"?strategy=bad": 101, "?strategy=9223372036854775808": 101, "?strategy=0_7": 101, "?strategy=0x7p0": 101,
+		"?strategy=7": 99, "?strategy=7.0": 99, "?strategy=7e0": 99, "?strategy=%207%20": 99, "?strategy=0x7": 99,
+		"?instrument=OTHER": 100, "?granularity=M5": 102} {
 		got := get(query)
 		audit := got["audit"].([]any)
 		count := 50
@@ -134,6 +140,9 @@ func TestEvaluationRoute(t *testing.T) {
 		}
 		if len(audit) != count || !reflect.DeepEqual(got["scoreboard"], board) {
 			t.Fatalf("%s: %d entries, board %v", query, len(audit), got["scoreboard"])
+		}
+		if query == "?strategy=7" && !reflect.DeepEqual(audit[0], filteredEntry) {
+			t.Fatalf("filtered decision: %v", audit[0])
 		}
 		for i, entry := range audit {
 			if entry.(map[string]any)["id"] != float64(first-2*i) {

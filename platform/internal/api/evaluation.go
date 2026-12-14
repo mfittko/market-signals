@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"net/http"
-	"strconv"
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/evaluation"
@@ -22,10 +21,7 @@ func (s *Server) evaluation(w http.ResponseWriter, r *http.Request) {
 	gran, _ := snap.Values["granularity"].(string)
 	inst = cmp.Or(q.Get("instrument"), inst, "WTICO/USD")
 	gran = cmp.Or(q.Get("granularity"), gran, "M5")
-	strategy, err := strconv.ParseInt(q.Get("strategy"), 10, 64)
-	if err != nil || strategy <= 0 {
-		strategy = 0
-	}
+	strategy := memoryNumber(q.Get("strategy"))
 	report, err := evaluation.Read(ctx, s.st.DB, inst, gran, strategy)
 	if err != nil {
 		s.fail500(w, err)

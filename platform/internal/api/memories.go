@@ -60,7 +60,7 @@ func memoryNumber(value any) int64 {
 		}
 		n, _ = strconv.ParseFloat(x, 64)
 	}
-	if n > 0 && float64(int64(n)) == n {
+	if n > 0 && n < 1<<63 && float64(int64(n)) == n {
 		return int64(n)
 	}
 	return 0
