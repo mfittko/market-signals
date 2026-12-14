@@ -8,11 +8,17 @@ try {
   for (const width of [1440, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     let response;
-    await page.route('**/api/v1/evaluation', route => route.fulfill(response));
+    const methods = [];
+    await page.route('**/api/v1/evaluation', route => {
+      methods.push(route.request().method());
+      return route.fulfill(response);
+    });
     const show = async (json, status = 200) => {
+      methods.length = 0;
       response = { json, status, headers: { 'X-MS-Contract': '1' } };
       await page.goto((process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000') + '/evaluation');
       await page.locator('main h2, main [role=alert]').first().waitFor();
+      assert.deepEqual(methods, ['GET']);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       return page.locator('main').innerText();
     };
