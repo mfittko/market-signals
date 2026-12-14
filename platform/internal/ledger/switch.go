@@ -148,6 +148,13 @@ func (h *PaperSwitch) checkFreshness(next paperBook) error {
 		if !ok || stamp < last {
 			return invalid("stale Node close")
 		}
+		// markToMarket deletes the marked position on an automatic close.
+		switch trade[13] {
+		case "margin", "stop", "target", "halt":
+			if stamp == last && trade[10] != old[12] {
+				return invalid("cannot transfer stale Node marks")
+			}
+		}
 	}
 	return nil
 }

@@ -20,6 +20,7 @@ import (
 func TestPaperSwitch(t *testing.T) {
 	for _, scenario := range []string{
 		"round trip", "mark", "close", "fractional close", "open then close",
+		"margin", "equal margin", "equal mark", "equal close",
 		"sibling mark", "stale mark", "stale close", "regressed mark", "regressed close",
 	} {
 		t.Run(scenario, func(t *testing.T) { paperSwitch(t, scenario) })
@@ -29,7 +30,8 @@ func TestPaperSwitch(t *testing.T) {
 func paperSwitch(t *testing.T, scenario string) {
 	const selected = "WTICO/USD|M5"
 	sibling := "WTICO/USD|M15"
-	if scenario == "mark" || scenario == "stale mark" || strings.HasPrefix(scenario, "regressed ") {
+	if scenario == "mark" || scenario == "stale mark" || strings.HasPrefix(scenario, "regressed ") ||
+		scenario == "equal mark" || strings.HasSuffix(scenario, "margin") {
 		sibling = "EUR/USD|M15" // Node marks all positions in a quoted instrument.
 	}
 	ctx, dir := t.Context(), t.TempDir()
@@ -204,9 +206,15 @@ func paperSwitch(t *testing.T, scenario string) {
 		must(t, transfer()) // repeating a stopped import cannot duplicate a trade
 	}
 	if scenario != "round trip" {
-		op, reason := scenario, ""
+		op, reason := strings.TrimPrefix(scenario, "equal "), ""
+		if op != scenario {
+			eventTime = eventTime.Add(-time.Minute)
+		}
 		profit, cash := 2.0, 9992.0
+		price, closeReason := 102.0, "decision"
 		switch scenario {
+		case "margin":
+			price, closeReason, profit, cash = 90, "margin", -10, 9980
 		case "fractional close":
 			op, profit, cash = "close", 2.04, 9992.04
 		case "regressed mark", "regressed close":
@@ -223,9 +231,10 @@ func paperSwitch(t *testing.T, scenario string) {
 			op = strings.TrimPrefix(scenario, "stale ")
 		}
 		err := h.Run(ctx, "node", selected, func() error { return nodeOperation(selected, op) })
-		if strings.HasPrefix(scenario, "regressed ") || strings.HasPrefix(scenario, "stale ") {
+		if strings.HasPrefix(scenario, "regressed ") || strings.HasPrefix(scenario, "stale ") ||
+			scenario == "equal mark" || scenario == "equal margin" {
 			if err == nil || !strings.Contains(err.Error(), "stale") {
-				t.Fatalf("accepted %s after newer mark: %v", op, err)
+				t.Fatalf("expected stale %s refusal, got %v", op, err)
 			}
 			enable("", "")
 			diff := "positions"
@@ -249,14 +258,14 @@ func paperSwitch(t *testing.T, scenario string) {
 			count(t, s, "SELECT count(*) FROM ledger_account WHERE starting_balance=10000 AND peak_equity=10000 AND halted=0") != 1 {
 			t.Fatal("changed sibling or shared account")
 		}
-		stamp := db.TS(bookingStart.Add(-4 * time.Minute))
+		stamp := db.TS(eventTime)
 		if op == "mark" {
 			if count(t, s, "SELECT count(*) FROM ledger_positions WHERE id=2 AND last_mark=102 AND last_mark_at=? AND closed_at IS NULL", stamp) != 1 ||
 				count(t, s, "SELECT cash FROM ledger_account") != 9980 || count(t, s, "SELECT count(*) FROM ledger_trades") != 0 {
 				t.Fatal("expected only the selected mark and timestamp to change")
 			}
 		} else if count(t, s, "SELECT count(*) FROM ledger_positions WHERE id=2 AND closed_at=? AND stop=90", stamp) != 1 ||
-			count(t, s, "SELECT count(*) FROM ledger_trades WHERE position_id=2 AND close_price=102 AND close_time=? AND realized=? AND close_reason='decision'", stamp, profit) != 1 ||
+			count(t, s, "SELECT count(*) FROM ledger_trades WHERE position_id=2 AND close_price=? AND close_time=? AND realized=? AND close_reason=?", price, stamp, profit, closeReason) != 1 ||
 			count(t, s, "SELECT count(*) FROM ledger_trades") != 1 || count(t, s, "SELECT count(*) FROM ledger_account WHERE cash=?", cash) != 1 {
 			t.Fatal("expected one close returning margin and profit")
 		}
