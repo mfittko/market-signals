@@ -451,8 +451,8 @@ func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 				}
 			}
 		}
-		var equity float64
-		if err := tx.QueryRowContext(ctx, equitySQL).Scan(&equity); err != nil {
+		equity, err := currentEquity(ctx, tx)
+		if err != nil {
 			return nil, err
 		}
 		if equity <= 0 && !halted {
@@ -516,7 +516,11 @@ func ResetHalt(ctx context.Context, d *sql.DB, key string, at time.Time) error {
 		if !halted {
 			return nil, nil
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE ledger_account SET halted = false, peak_equity = (`+equitySQL+`) WHERE id = 1`); err != nil {
+		equity, err := currentEquity(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE ledger_account SET halted = false, peak_equity = ? WHERE id = 1`, equity); err != nil {
 			return nil, err
 		}
 		return nil, journal(ctx, tx, at, "reset", nil, "", key, nil)
@@ -565,10 +569,27 @@ func closeIn(ctx context.Context, tx *sql.Tx, key string, p position, price floa
 	return journal(ctx, tx, at, "close", &p.id, reason, key, map[string]any{"price": price, "realized": realized})
 }
 
-// equitySQL is cash plus the margin and unrealized profit at the last mark of every open position.
-const equitySQL = `SELECT a.cash + COALESCE(sum(p.margin + CASE WHEN p.side = 'long'
-	THEN (p.last_mark - p.entry_price) ELSE (p.entry_price - p.last_mark) END * p.units), 0)
-	FROM ledger_account a LEFT JOIN ledger_positions p ON p.closed_at IS NULL WHERE a.id = 1 GROUP BY a.cash`
+func currentEquity(ctx context.Context, tx *sql.Tx) (float64, error) {
+	var cash float64
+	if err := tx.QueryRowContext(ctx, "SELECT cash FROM ledger_account WHERE id=1").Scan(&cash); err != nil {
+		return 0, err
+	}
+	open, err := openPositions(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	return portfolioEquity(cash, open), nil
+}
+
+// Match Node's separate sums in position ID order. Regrouping can turn equality into a breach.
+func portfolioEquity(cash float64, open []position) float64 {
+	var margin, pnl float64
+	for _, p := range open {
+		margin += p.margin
+		pnl += unrealized(p.side, p.entry, p.units, p.lastMark)
+	}
+	return cash + margin + pnl
+}
 
 const positionCols = `id, instrument, side, notional, units, entry_price, leverage, margin, stop, last_mark, target, entry_time, granularity, closed_at IS NOT NULL`
 
@@ -625,18 +646,15 @@ func PaperPortfolio(ctx context.Context, d *sql.DB) (map[string]any, error) {
 		return nil, err
 	}
 	positions := make([]map[string]any, 0, len(open))
-	var margin, pnl float64
 	for _, p := range open {
 		profit := unrealized(p.side, p.entry, p.units, p.lastMark)
-		margin += p.margin
-		pnl += profit
 		positions = append(positions, map[string]any{
 			"id": p.id, "instrument": p.instrument, "side": p.side, "notional": p.notional, "units": p.units,
 			"entry_price": p.entry, "entry_time": p.entryTime, "leverage": p.leverage, "margin": p.margin,
 			"stop": p.stop, "target": p.target, "last_mark": p.lastMark, "granularity": p.granularity, "unrealized": profit,
 		})
 	}
-	return map[string]any{"cash": cash, "halted": halted, "equity": cash + margin + pnl, "positions": positions}, nil
+	return map[string]any{"cash": cash, "halted": halted, "equity": portfolioEquity(cash, open), "positions": positions}, nil
 }
 
 type DecisionOutcome string

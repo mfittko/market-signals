@@ -499,6 +499,45 @@ func TestMoney(t *testing.T) {
 	}
 }
 
+func TestDrawdownUsesPortfolioEquityAtExactLimit(t *testing.T) {
+	d := setup(t, 1000)
+	mark := func(i int, price, limit float64) bool {
+		t.Helper()
+		bar := t0.Add(time.Duration(i) * 5 * time.Minute)
+		halted, err := MarkCombo(ctx, d, fmt.Sprintf("mark%d", i), "WTI", "M5", price, limit, bar, bar.Add(5*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return halted
+	}
+	mark(0, 100, 3)
+	g := "M5"
+	in := OpenInput{Price: 100, Notional: 100, Leverage: 7, Stop: 90, Granularity: &g}
+	mustOpen(t, d, "first", in)
+	in.Notional = 500
+	mustOpen(t, d, "second", in)
+	if mark(1, 95, 3) {
+		t.Error("exactly 3% drawdown halted the account")
+	}
+	if !mark(2, 95, math.Nextafter(3, 0)) {
+		t.Fatal("strict breach failed to halt")
+	}
+	if err := ResetHalt(ctx, d, "reset", t0.Add(15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	view, err := PaperPortfolio(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peak float64
+	if err := d.QueryRow("SELECT peak_equity FROM ledger_account").Scan(&peak); err != nil {
+		t.Fatal(err)
+	}
+	if peak != 970 || peak != view["equity"] {
+		t.Fatalf("reset peak %v, portfolio equity %v, want 970", peak, view["equity"])
+	}
+}
+
 func TestMarginCloseHaltAndReset(t *testing.T) {
 	pool := setup(t, 10000)
 	// 900 units, margin 9000, cash 1000. At 88 the loss 10800 exceeds the margin and leaves equity < 0.
