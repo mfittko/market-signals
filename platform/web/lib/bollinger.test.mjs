@@ -20,6 +20,8 @@ test('bands match the Node indicator from the twentieth close through sliding wi
 });
 
 test('a flat window has zero band width', () => {
-  assert.deepEqual(bollingerBands(Array(20).fill({ close: 10.5 }))[19],
-    { mid: 10.5, upper: 10.5, lower: 10.5 });
+  for (const close of [10.5, 0.1]) {
+    assert.deepEqual(bollingerBands(Array(20).fill({ close }))[19],
+      { mid: close, upper: close, lower: close });
+  }
 });

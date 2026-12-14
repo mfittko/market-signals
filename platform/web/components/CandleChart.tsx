@@ -195,10 +195,13 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
 
   if (!W) return <div ref={box} style={{ minHeight: 300 }} />; // reserves the space until the width is measured
   return (
-    <div ref={box} style={{ position: 'relative' }}>
+    <div ref={box} style={{ position: 'relative', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
         <div className="seg">
-          <button type="button" aria-pressed={showBands} onClick={toggleBands} style={{ color: showBands ? 'var(--surface)' : undefined }}>Bollinger (20, 2)</button>
+          <button type="button" aria-pressed={showBands} onClick={toggleBands}
+            style={{ color: showBands ? 'var(--surface)' : undefined, outlineOffset: -4, outlineColor: 'currentColor' }}>
+            Bollinger (20, 2)
+          </button>
         </div>
         <div className="seg">
           <button type="button" onClick={() => zoom(1.5)} disabled={fit >= all.length} aria-label="Show more candles" title="Show more candles (−)">−</button>
@@ -313,7 +316,7 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
       </svg>
 
       {hover && hv && (
-        <div className="chart-tip" role="status" style={{ left: Math.min(Math.max(x(hover.i), 0), W), transform: `translateX(${x(hover.i) > W * 0.55 ? 'calc(-100% - 14px)' : '14px'})` }}>
+        <div className="chart-tip" role="status" style={{ gridRow: 2, left: Math.min(Math.max(x(hover.i), 0), W), transform: `translateX(${x(hover.i) > W * 0.55 ? 'calc(-100% - 14px)' : '14px'})` }}>
           <div className="tip-h">{stamp(hv.time)}{hv.complete === false && <span className="tip-live">forming</span>}</div>
           <div className="tip-grid num">
             <span>O</span><span>{hv.open}</span><span>H</span><span>{hv.high}</span>
