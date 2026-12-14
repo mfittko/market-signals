@@ -17,6 +17,9 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/chat"
+	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -35,13 +38,96 @@ func chatServer(t *testing.T, reply func(*http.Request) string) *Server {
 		body := `{"choices":[{"message":` + reply(r) + `}]}`
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}
 	})
-	return New(Config{ChatModel: model, ChatTools: &chat.ToolGateway{}}, queue.NewDB(testutil.DB(t)), slog.Default())
+	return New(Config{ChatModel: func(context.Context) (runtime.Chatter, error) { return model, nil }, ChatTools: &chat.ToolGateway{}}, queue.NewDB(testutil.DB(t)), slog.Default())
 }
 
 func chatPost(s *Server, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(body)))
 	return w
+}
+
+func TestChatMarketContext(t *testing.T) {
+	var input string
+	s := chatServer(t, func(r *http.Request) string {
+		var req struct{ Messages []chatMsg }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		input = req.Messages[1].Content
+		return chatAnswer
+	})
+	d := s.st.DB
+	start := time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
+	for i := range 40 {
+		at := db.TS(start.Add(time.Duration(i) * 5 * time.Minute))
+		if _, err := d.Exec(`INSERT INTO candles VALUES ('EUR/USD','M5',?,10,60,8,?,25)`, at, 10+i); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`INSERT INTO signals (instrument,granularity,time,kind,signal,price,reason)
+			VALUES ('EUR/USD','M5',?,'supertrend-flip','sell',10,'private')`, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO candles VALUES ('EUR/USD','M1',?,1,9999,1,9999,1), ('GBP/USD','M5',?,1,9999,1,9999,1)`, db.TS(start), db.TS(start)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memory.Save(t.Context(), d, "Wait for close", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	chatPost(s, chatBody)
+	var m struct {
+		Quote          struct{ Last float64 }
+		Candles        []liveCandle
+		Signals        []liveSignal
+		AxisGate       struct{ Instrument, At string }
+		TraderMemories string
+	}
+	if json.Unmarshal([]byte(input), &m) != nil || len(m.Candles) != 24 || m.Quote.Last != 49 ||
+		len(m.Signals) != 10 || m.Signals[0].Signal != "sell" || m.AxisGate.Instrument != "EUR/USD" ||
+		m.AxisGate.At != "2026-10-25T04:15:00+01:00" || m.Signals[0].Time != m.AxisGate.At ||
+		!strings.Contains(m.TraderMemories, "Wait for close") || strings.Contains(input, "private") || strings.Contains(input, "9999") {
+		t.Fatal(input)
+	}
+	chatPost(s, strings.Replace(chatBody, "EUR/USD", "GBP/USD", 1))
+	if !strings.Contains(input, `"last":9999`) || !strings.Contains(input, `"time":"2026-10-25T02:00:00+02:00"`) || strings.Contains(input, "sell") {
+		t.Fatal(input)
+	}
+	chatPost(s, strings.Replace(chatBody, "M5", "H1", 1))
+	for _, missing := range []string{`"quote":null`, `"candles":[]`, `"signals":[]`, `"axisGate":null`} {
+		if !strings.Contains(input, missing) {
+			t.Fatal(input)
+		}
+	}
+}
+
+func TestChatQuoteElapsedDay(t *testing.T) {
+	s := chatServer(t, func(*http.Request) string { return chatAnswer })
+	end := time.Date(2026, 10, 26, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		gran string
+		ages []int
+		want bool
+	}{
+		{"H25", []int{25, 0}, false},
+		{"H12", []int{72, 12, 0}, false},
+		{"H6", []int{48, 24, 6, 0}, true},
+	} {
+		for _, age := range tc.ages {
+			at := db.TS(end.Add(-time.Duration(age) * time.Hour))
+			if _, err := s.st.DB.Exec(`INSERT INTO candles VALUES ('EUR/USD',?,?,24,100,1,?,25)`, tc.gran, at, 48-age/2); err != nil {
+				t.Fatal(err)
+			}
+		}
+		market, err := s.chatMarket(t.Context(), "EUR/USD", tc.gran, time.UTC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := market["quote"].(*indicator.QuoteResult).Change24hPct
+		if (change != nil) != tc.want || change != nil && *change != 33.33 {
+			t.Errorf("%s unexpected 24h change %v", tc.gran, change)
+		}
+	}
 }
 
 func TestChatGuards(t *testing.T) {
@@ -163,7 +249,13 @@ func TestChatTurn(t *testing.T) {
 			t.Fatal(rows, events, err)
 		}
 	}
-	check(frames[1:], "x", 2)
+	if !reflect.DeepEqual(frames[2:4], []map[string]string{
+		{"type": "tool", "name": "fxempire_articles", "state": "running"},
+		{"type": "tool", "name": "fxempire_articles", "state": "done"},
+	}) {
+		t.Fatal(frames)
+	}
+	check(append(frames[1:2:2], frames[4:]...), "x", 2)
 	if len(calls) != 2 || calls[1][3].Role != "tool" || !strings.Contains(calls[1][3].Content, "fixture") {
 		t.Fatal(calls)
 	}
@@ -193,6 +285,244 @@ func TestChatTurn(t *testing.T) {
 		input.View.Granularity != "M5" || input.View.TraderTimezone != "Europe/Berlin" ||
 		!reflect.DeepEqual(input.History, history[2:]) || input.Question != question {
 		t.Fatal(m)
+	}
+}
+
+func TestChatThreads(t *testing.T) {
+	s := chatServer(t, func(*http.Request) string { return chatAnswer })
+	get := func(path string, want int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "http://localhost/api/v1/chat/threads"+path, nil))
+		if w.Code != want {
+			t.Fatal(path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	const view = "?instrument=EUR%2FUSD&granularity=M5"
+	get("", 400)
+	get("/missing/messages"+view, 404)
+	if _, err := s.st.DB.Exec(`INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at) VALUES
+		('thread:1','partial','EUR/USD',NULL,'2020-01-01T00:00:00.000000Z'),
+		('thread:2','partial',NULL,'M5','2020-01-01T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"thread:1", "thread:2"} {
+		get("/"+id+"/messages"+view, 409)
+		if w := chatPost(s, `{"threadId":"`+id+`",`+chatBody[1:]); w.Code != 409 {
+			t.Fatal(id, w.Code, w.Body)
+		}
+	}
+	if got := get(view, 200); !strings.Contains(got, `"threads":[]`) {
+		t.Fatal(got)
+	}
+	first := chatFrames(t, chatPost(s, chatBody))
+	id := first[0]["id"]
+	next := chatFrames(t, chatPost(s, `{"threadId":"`+id+`",`+chatBody[1:]))
+	for _, other := range []string{"?instrument=GBP/USD&granularity=M5", "?instrument=EUR/USD&granularity=H1"} {
+		get("/"+id+"/messages"+other, 409)
+		if got := get(other, 200); !strings.Contains(got, `"threads":[]`) {
+			t.Fatal(got)
+		}
+	}
+	_, err := s.st.DB.Exec(`INSERT INTO chat_threads (source_key,title,created_at) VALUES ('thread:9','old','2020-01-01T00:00:00.000000Z');
+		INSERT INTO chat_messages (source_key,thread_key,role,content,context,created_at) VALUES
+		('message:10','thread:9','assistant','answer','"private"','2020-01-01T00:00:00.000000Z'),
+		('message:2','thread:9','user','ask',NULL,'2020-01-01T00:00:00.000000Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Threads []struct {
+			ID, Title string
+			Messages  int
+		}
+	}
+	if json.Unmarshal([]byte(get(view, 200)), &list) != nil || len(list.Threads) != 2 ||
+		list.Threads[0].ID != id || list.Threads[0].Title != "x" || list.Threads[0].Messages != 4 ||
+		list.Threads[1].ID != "thread:9" || list.Threads[1].Messages != 2 {
+		t.Fatal(list)
+	}
+	var history struct {
+		Messages []struct{ ID, Role, Content string }
+	}
+	got := get("/"+id+"/messages"+view, 200)
+	if json.Unmarshal([]byte(got), &history) != nil || len(history.Messages) != 4 ||
+		history.Messages[0].ID != first[1]["id"] || history.Messages[2].ID != next[0]["id"] ||
+		history.Messages[3].Content != "ok" || history.Messages[3].Role != "assistant" {
+		t.Fatal(got)
+	}
+	got = get("/thread:9/messages"+view, 200)
+	if json.Unmarshal([]byte(got), &history) != nil || len(history.Messages) != 2 || strings.Contains(got, "private") ||
+		history.Messages[0].ID != "message:2" || history.Messages[1].ID != "message:10" {
+		t.Fatal(got)
+	}
+	for _, stmt := range []string{"DROP TABLE chat_messages", "DROP TABLE chat_threads"} {
+		if _, err := s.st.DB.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+		get(view, 500)
+		get("/"+id+"/messages"+view, 500)
+	}
+}
+
+const propose = `{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"save_memory","arguments":"{\"content\":\"wait\",\"weight\":4}"}}]}`
+
+func TestChatConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Duration
+		want int
+	}{
+		{"live", 14*time.Minute + 59*time.Second, 200},
+		{"deadline", 15 * time.Minute, 404},
+		{"expired", 15*time.Minute + time.Second, 404},
+		{"failed insert", time.Minute, 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testChatConfirmation(t, tc.at, tc.want)
+		})
+	}
+}
+
+func testChatConfirmation(t *testing.T, at time.Duration, want int) {
+	calls := 0
+	s := chatServer(t, func(*http.Request) string {
+		calls++
+		if calls == 1 {
+			return propose
+		}
+		return chatAnswer
+	})
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	s.proposalNow = func() time.Time { return now }
+	frames := chatFrames(t, chatPost(s, chatBody))
+	now = now.Add(at)
+	if len(frames) != 7 || frames[4]["type"] != "delta" || frames[5]["type"] != "memory" ||
+		frames[5]["id"] == "" || frames[5]["content"] != "wait" || frames[5]["weight"] != "4" || frames[6]["type"] != "done" {
+		t.Fatal(frames)
+	}
+	confirm := func(body string, code int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat/confirm", strings.NewReader(body)))
+		if w.Code != code {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	body := fmt.Sprintf(`{"id":%q,"threadId":%q,"instrument":"EUR/USD","granularity":"M5"}`, frames[5]["id"], frames[0]["id"])
+	r := httptest.NewRequest("POST", "http://localhost/api/v1/chat/confirm", strings.NewReader(body))
+	r.Header.Set("Origin", "https://other.invalid")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	original := s
+	s = New(s.cfg, s.st, slog.Default())
+	confirm(body, 404)
+	s = original
+	confirm(`{"content":"other",`+body[1:], 400)
+	confirm(strings.Replace(body, "M5", "H1", 1), 404)
+	confirm(strings.Replace(body, frames[0]["id"], "other", 1), 404)
+	var n int
+	if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if want == 500 {
+		if _, err := s.st.DB.Exec("CREATE TRIGGER fail_save BEFORE INSERT ON standing_rules BEGIN SELECT RAISE(ABORT, 'save failed'); END"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	confirm(body, want)
+	if want == 500 {
+		if _, err := s.st.DB.Exec("DROP TRIGGER fail_save"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	confirm(body, 404)
+	if want != 200 {
+		if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		return
+	}
+	var content string
+	var weight int
+	if err := s.st.DB.QueryRow("SELECT count(*), content, weight FROM standing_rules").Scan(&n, &content, &weight); err != nil || n != 1 || content != "wait" || weight != 4 || calls != 2 {
+		t.Fatal(n, calls, err)
+	}
+}
+
+func TestChatConfirmationDuringFailedFlush(t *testing.T) {
+	calls := 0
+	s := chatServer(t, func(*http.Request) string {
+		calls++
+		if calls == 1 {
+			return propose
+		}
+		return chatAnswer
+	})
+	blocked, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	w := &chatWriter{ResponseRecorder: httptest.NewRecorder(), failAt: 7, onFailure: func() {
+		close(blocked)
+		<-release
+	}}
+	go func() {
+		defer close(done)
+		s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(chatBody)))
+	}()
+	defer func() {
+		close(release)
+		<-done
+	}()
+	select {
+	case <-blocked:
+	case <-done:
+		t.Fatal("missing final flush")
+	}
+	frames := chatFrames(t, w.ResponseRecorder)
+	body := fmt.Sprintf(`{"id":%q,"threadId":%q,"instrument":"EUR/USD","granularity":"M5"}`, frames[5]["id"], frames[0]["id"])
+	res := httptest.NewRecorder()
+	s.Handler().ServeHTTP(res, httptest.NewRequest("POST", "http://localhost/api/v1/chat/confirm", strings.NewReader(body)))
+	var n int
+	if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 || res.Code != 404 {
+		t.Fatal(n, res.Code, err)
+	}
+}
+
+func TestChatCannotConfirm(t *testing.T) {
+	for _, failure := range []string{"confirm_memory", "running", "done", "memory", "final"} {
+		calls := 0
+		s := chatServer(t, func(*http.Request) string {
+			calls++
+			if failure == "confirm_memory" {
+				return strings.Replace(propose, "save_memory", failure, 1)
+			}
+			if calls == 1 {
+				return propose
+			}
+			return chatAnswer
+		})
+		at := map[string]int{"running": 3, "done": 4, "memory": 6, "final": 7}[failure]
+		w := &chatWriter{ResponseRecorder: httptest.NewRecorder(), failAt: at}
+		s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(chatBody)))
+		s.proposals.Range(func(key, value any) bool {
+			t.Fatal("abandoned proposal", key)
+			return false
+		})
+		if at >= 6 {
+			if calls != 2 || w.flushes != at {
+				t.Fatal(w.Body, calls)
+			}
+			continue
+		}
+		var n int
+		if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 ||
+			calls != 1 || strings.Contains(w.Body.String(), `"type":"memory"`) || at != 0 && w.flushes != at ||
+			failure == "confirm_memory" && !strings.Contains(w.Body.String(), "chat failed") {
+			t.Fatal(w.Body, n, calls, err)
+		}
 	}
 }
 
@@ -250,6 +580,7 @@ type chatWriter struct {
 	failAt, flushes int
 	failWrite       bool
 	writes          int
+	onFailure       func()
 }
 
 func (w *chatWriter) Write(data []byte) (int, error) {
@@ -263,6 +594,9 @@ func (w *chatWriter) Write(data []byte) (int, error) {
 func (w *chatWriter) FlushError() error {
 	w.flushes++
 	if w.flushes == w.failAt {
+		if w.onFailure != nil {
+			w.onFailure()
+		}
 		return errors.New("broken stream")
 	}
 	w.Flush()

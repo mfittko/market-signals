@@ -20,6 +20,12 @@ var (
 	ErrStore = errors.New("prediction store unavailable")
 )
 
+// MatchesConsent checks that prediction is enabled for the same credential.
+func MatchesConsent(values map[string]any, key string) bool {
+	current, _ := values["TYPESAFE_API_KEY"].(string)
+	return Active(current, values["predictionEnabled"]) && trimKey(current) == trimKey(key)
+}
+
 type Service struct {
 	LoadCandles  func(context.Context, string, string) ([]indicator.Candle, error)
 	Transport    http.RoundTripper
@@ -120,13 +126,9 @@ func (s *Service) Current(ctx context.Context, d *sql.DB, instrument, gran strin
 			if err != nil {
 				return false
 			}
-			matches := func(values map[string]any) bool {
-				current, _ := values["TYPESAFE_API_KEY"].(string)
-				return Active(current, values["predictionEnabled"]) && trimKey(current) == trimKey(key)
-			}
 			data, err := os.ReadFile(s.SettingsPath)
 			var engine map[string]any
-			return err == nil && json.Unmarshal(data, &engine) == nil && matches(mirror.Values) && matches(engine)
+			return err == nil && json.Unmarshal(data, &engine) == nil && MatchesConsent(mirror.Values, key) && MatchesConsent(engine, key)
 		}
 		r, err := Predict(ctx, s.Transport, q)
 		if err != nil {

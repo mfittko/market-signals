@@ -54,7 +54,7 @@ type Config struct {
 	// BackupDir is the root of the daily backups; health reports the newest one. Empty when unset.
 	BackupDir string
 	// Native chat requires both a model and a template of tool providers.
-	ChatModel runtime.Chatter
+	ChatModel func(context.Context) (runtime.Chatter, error)
 	ChatTools *chat.ToolGateway
 	// Complete answers one plain chat turn for strategy coaching and news triage. The api always sets it; an
 	// unconfigured model returns a not_configured runtime.ModelError, which the callers treat like nil.
@@ -90,12 +90,15 @@ type Server struct {
 	// streamsDone closes once at shutdown and ends every open event stream; other requests keep their context.
 	streamsDone chan struct{}
 	stopOnce    sync.Once
+	proposals   sync.Map // confirmation key -> pendingProposal
+	proposalNow func() time.Time
 }
 
 func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
 	eng := tools.NewEngine(cfg.EngineURL)
 	s := &Server{cfg: cfg, st: st, eng: eng, gw: &tools.Gateway{Store: st, Engine: eng}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
 	s.prices = &marketdata.PriceSource{URL: cfg.PricingURL}
+	s.proposalNow = time.Now
 	s.tails.url = cfg.CandlesURL
 	s.gw.Predictions.LoadCandles = s.predictionCandles
 	s.gw.Predictions.SettingsPath = cfg.SettingsPath
@@ -219,6 +222,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/transcribe", s.transcribe)
 	if s.cfg.ChatModel != nil && s.cfg.ChatTools != nil && s.st != nil && s.st.DB != nil {
 		m.HandleFunc("POST /api/v1/chat", s.chatTurn)
+		m.HandleFunc("GET /api/v1/chat/threads", s.chatHistory)
+		m.HandleFunc("GET /api/v1/chat/threads/{thread}/messages", s.chatHistory)
+		m.HandleFunc("POST /api/v1/chat/confirm", s.chatConfirm)
 	}
 	m.HandleFunc("GET /api/v1/agents", s.listAgents)
 	m.HandleFunc("GET /api/v1/desk", s.desk)

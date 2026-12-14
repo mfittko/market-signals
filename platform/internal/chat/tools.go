@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,6 +30,7 @@ type ToolGateway struct {
 	Archive    func(ctx context.Context) ([]byte, error)
 	Rates      func(ctx context.Context, requestURL string) ([]byte, error)
 	Proposals  []MemoryProposal
+	Progress   func(name, state string) error
 }
 
 var rateSlugs = regexp.MustCompile(`^[a-z0-9,-]{2,120}$`)
@@ -56,7 +58,42 @@ func limit(maximum, fallback int) map[string]any {
 	return map[string]any{"type": "integer", "minimum": 1, "maximum": maximum, "default": fallback}
 }
 
+// CurrentSettings uses the live file over the startup mirror until the console writes through Go.
+func CurrentSettings(ctx context.Context, d *sql.DB, path string) (map[string]any, error) {
+	if path == "" {
+		snap, err := settings.Load(ctx, d)
+		return snap.Values, err
+	}
+	var values map[string]any
+	raw, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(raw, &values) != nil || values == nil {
+		return nil, errUnavailable
+	}
+	return values, nil
+}
+
+// Check both sources even for cached results. Current also checks before paid attempts.
+func (g *ToolGateway) predictionEnabled(ctx context.Context) bool {
+	if g.Prediction == nil || g.DB == nil {
+		return false
+	}
+	cfg, err := settings.Load(ctx, g.DB)
+	key, _ := cfg.Values["TYPESAFE_API_KEY"].(string)
+	if err != nil || !prediction.Active(key, cfg.Values["predictionEnabled"]) {
+		return false
+	}
+	if g.Prediction.SettingsPath == "" {
+		return true
+	}
+	live, err := CurrentSettings(ctx, g.DB, g.Prediction.SettingsPath)
+	return err == nil && prediction.MatchesConsent(live, key)
+}
+
 func (g *ToolGateway) Defs() []tools.Def {
+	return g.defs(context.Background())
+}
+
+func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 	def := func(name, description string, props map[string]any, required ...string) tools.Def {
 		schema := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
 		if len(required) > 0 {
@@ -80,22 +117,31 @@ func (g *ToolGateway) Defs() []tools.Def {
 		def("save_gate_prompt", "Draft inactive gate rules.",
 			draftProperties("save_gate_prompt"), "gate", "prompt"),
 	}
-	// Defs has no caller context. Bound the settings lookup and fail closed.
-	if g.Prediction != nil && g.DB != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		cfg, err := settings.Load(ctx, g.DB)
-		key, _ := cfg.Values["TYPESAFE_API_KEY"].(string)
-		if err == nil && prediction.Active(key, cfg.Values["predictionEnabled"]) {
-			return slices.Insert(defs, 0, def("market_prediction", "Advisory prediction only. Defaults to the current view.",
-				map[string]any{"instrument": text, "granularity": text}))
-		}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if g.predictionEnabled(ctx) {
+		return slices.Insert(defs, 0, def("market_prediction", "Advisory prediction only. Defaults to the current view.",
+			map[string]any{"instrument": text, "granularity": text}))
 	}
 	return defs
 }
 
 // Call implements runtime.ToolCaller. Keep provider and database errors out of prompts.
 func (g *ToolGateway) Call(ctx context.Context, name string, args json.RawMessage) (string, bool, error) {
+	if g.Progress == nil {
+		return g.call(ctx, name, args)
+	}
+	if err := g.Progress(name, "running"); err != nil {
+		return "", false, err
+	}
+	result, failed, err := g.call(ctx, name, args)
+	if err == nil {
+		err = g.Progress(name, "done")
+	}
+	return result, failed, err
+}
+
+func (g *ToolGateway) call(ctx context.Context, name string, args json.RawMessage) (string, bool, error) {
 	timeout := 45 * time.Second
 	if name == "live_rates" {
 		timeout = 30 * time.Second
@@ -161,7 +207,7 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 	var result any
 	switch name {
 	case "market_prediction":
-		if g.Prediction == nil || g.DB == nil {
+		if !g.predictionEnabled(ctx) {
 			return "", errUnavailable
 		}
 		granularity, _ := a["granularity"].(string)
