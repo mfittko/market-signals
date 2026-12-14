@@ -39,6 +39,9 @@ jobs:
         with:
           go-version-file: platform/go.mod
           cache-dependency-path: platform/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
       - name: Go tests (race detector, SQLite only)
         run: go test -p 1 -race -count=1 ./...
       - name: Golden replays (named in the log)
