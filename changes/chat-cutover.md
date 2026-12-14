@@ -1,0 +1,1 @@
+- Instrument chat now uses Go conversations, shows tool progress and asks before saving a memory. Stop or switch charts to cancel a reply. If chat is unavailable, choose OpenAI, OpenAI-compatible or Claude Code in Settings and check the model, credentials and spending cap. The console no longer offers Delete because the Go API cannot delete conversations (#361).

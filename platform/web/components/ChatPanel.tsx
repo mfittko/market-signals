@@ -1,51 +1,60 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { readChat, type Memory } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api } from '@/lib/api';
 import { Card } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
 
-type Thread = { id: number; title: string; created_at: string; messages: number };
-type Tool = { key: number; name: string; state: 'running' | 'done'; input?: Record<string, unknown> };
-type Msg = { id: number | string; role: 'user' | 'assistant'; content: string; tools?: Tool[] };
+type Thread = { id: string; title: string; created_at: string };
+type Tool = { name: string; state: 'running' | 'done' };
+type Msg = { id: string; role: 'user' | 'assistant'; content: string; tools?: Tool[]; memories?: (Memory & { saved?: boolean })[] };
 
-// "hours 12, maxItems 10": enough to see what the copilot asked for.
-const args = (i?: Record<string, unknown>) => Object.entries(i ?? {}).slice(0, 3).map(([k, v]) => `${k} ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(', ');
+const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 const short = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
-// Chat with the engine's trading copilot, scoped to one instrument and granularity.
-// The engine owns threads, tools and context; the console only streams the reply.
+// InstrumentPage remounts this panel on each instrument or timeframe change.
 export function ChatPanel({ symbol, granularity }: { symbol: string; granularity: string }) {
   const [threads, setThreads] = useState<Thread[]>([]);
-  const [threadId, setThreadId] = useState<number | null>(null);
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
-  const openId = useRef<number | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const q = `instrument=${encodeURIComponent(symbol)}&granularity=${granularity}`;
+  const q = new URLSearchParams({ instrument: symbol, granularity }).toString();
 
-  const loadThreads = useCallback(async () => {
-    try { setThreads((await api<{ threads: Thread[] }>(`/engine/threads?${q}`)).threads); setError(null); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+  useEffect(() => {
+    const ctl = new AbortController();
+    api<{ threads: Thread[] }>(`/chat/threads?${q}`, { signal: ctl.signal }).then(({ threads }) => {
+      ctl.signal.throwIfAborted();
+      if (!Array.isArray(threads)) throw new Error('Invalid conversation list.');
+      setThreads(current => [...current, ...threads.filter(t => !current.some(c => c.id === t.id))]);
+    }).catch(e => { if (!ctl.signal.aborted) setError(failure(e)); });
+    return () => { ctl.abort(); abort.current?.abort(); };
   }, [q]);
-  useEffect(() => { openId.current = null; setThreadId(null); setMsgs([]); void loadThreads(); return () => abort.current?.abort(); }, [loadThreads]);
 
-  const open = async (id: number | null) => {
+  const open = async (id: string | null) => {
     abort.current?.abort();
-    openId.current = id;
-    setThreadId(id); setBusy(false); setError(null);
-    if (id == null) { setMsgs([]); return; }
+    setThreadId(id); setBusy(false); setSaving(false); setError(null);
+    setMsgs([]); setText(''); setLoading(id !== null);
+    if (id === null) return;
+    const ctl = new AbortController();
+    abort.current = ctl;
     try {
-      const r = await api<{ messages: Msg[] }>(`/engine/messages?thread=${id}`);
-      if (openId.current !== id) return; // a later open already owns the log
-      setMsgs(r.messages.filter((m) => m.role === 'user' || m.role === 'assistant'));
-    } catch (e) { if (openId.current === id) setError(e instanceof Error ? e.message : String(e)); }
+      const r = await api<{ messages: Msg[] }>(`/chat/threads/${encodeURIComponent(id)}/messages?${q}`, { signal: ctl.signal });
+      ctl.signal.throwIfAborted();
+      setMsgs(r.messages.filter(m => m.role === 'user' || m.role === 'assistant')
+        .map(({ id, role, content }) => ({ id, role, content })));
+    } catch (e) {
+      if (!ctl.signal.aborted) { setThreadId(null); setError(failure(e)); }
+    } finally { if (!ctl.signal.aborted) setLoading(false); }
   };
 
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [msgs]);
@@ -63,84 +72,87 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     const message = text.trim();
-    if (!message || busy || text.length > 4000) return;
+    if (!message || loading || busy || saving || text.length > 4000) return;
     setText(''); setError(null); setBusy(true);
     const ctl = new AbortController();
     abort.current = ctl;
-    const draftId = `a${Date.now()}`;
-    setMsgs((m) => [...m, { id: `u${Date.now()}`, role: 'user', content: message }, { id: draftId, role: 'assistant', content: '' }]);
-    let tid = threadId;
+    const draftId = `draft:${msgs.length}`;
+    const update = (patch: Partial<Msg>) => setMsgs(ms => ms.map(m => m.id === draftId ? { ...m, ...patch } : m));
+    setMsgs(m => [...m, { id: `question:${msgs.length}`, role: 'user', content: message }, { id: draftId, role: 'assistant', content: '' }]);
     try {
-      const res = await fetch('/api/v1/engine/chat', {
+      const res = await fetch('/api/v1/chat', {
         method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ message, instrument: symbol, granularity, threadId: tid, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+        body: JSON.stringify({ message, instrument: symbol, granularity, threadId, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
       });
       if (!res.ok || !res.body) {
         const b = await res.json().catch(() => ({}));
         throw new Error(b.error || `chat failed (${res.status})`);
       }
-      const rd = res.body.getReader(), dec = new TextDecoder();
-      let buf = '';
-      for (;;) {
-        const { done, value } = await rd.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let i: number;
-        while ((i = buf.indexOf('\n\n')) >= 0) {
-          const line = buf.slice(0, i).replace(/^data: /, ''); buf = buf.slice(i + 2);
-          let ev: { type: string; text?: string; id?: number; threadId?: number; reply?: string; error?: string; title?: string; name?: string; state?: 'running' | 'done'; input?: Record<string, unknown> };
-          try { ev = JSON.parse(line); } catch { continue; }
-          if (ev.type === 'thread' && ev.id) { tid = ev.id; setThreadId(ev.id); }
-          else if (ev.type === 'tool' && ev.name) {
-            const name = ev.name;
-            setMsgs((m) => m.map((x) => {
-              if (x.id !== draftId) return x;
-              const tools = [...(x.tools ?? [])];
-              if (ev.state === 'running') tools.push({ key: tools.length, name, state: 'running', input: ev.input });
-              else { const t = tools.find((y) => y.name === name && y.state === 'running'); if (t) t.state = 'done'; }
-              return { ...x, tools };
-            }));
-          }
-          else if (ev.type === 'delta') setMsgs((m) => m.map((x) => (x.id === draftId ? { ...x, content: x.content + (ev.text ?? '') } : x)));
-          else if (ev.type === 'done') setMsgs((m) => m.map((x) => (x.id === draftId ? { ...x, content: ev.reply ?? x.content } : x)));
-          else if (ev.type === 'error') throw new Error(ev.error || 'chat failed');
+      let content = '';
+      const tools: Tool[] = [];
+      const { reply, memories } = await readChat(res.body, ctl.signal, ev => {
+        if (ev.type === 'thread') {
+          setThreadId(ev.id);
+          const thread = { id: ev.id, title: ev.title, created_at: new Date().toISOString() };
+          setThreads(ts => [thread, ...ts.filter(t => t.id !== ev.id)]);
+        } else if (ev.type === 'tool') {
+          if (ev.state === 'running') tools.push(ev);
+          else tools[tools.length - 1] = ev;
+          update({ tools: [...tools] });
+        } else if (ev.type === 'delta') {
+          content += ev.text;
+          update({ content });
         }
-      }
-      void loadThreads();
+      });
+      ctl.signal.throwIfAborted();
+      update({ content: reply, memories });
     } catch (err) {
-      if ((err as Error).name === 'AbortError') {
-        setMsgs((m) => m.map((x) => (x.id === draftId ? { ...x, content: x.content || '(stopped)' } : x)));
-      } else {
-        setError(err instanceof Error ? err.message : String(err));
-        setMsgs((m) => m.filter((x) => x.id !== draftId || x.content));
-      }
-    } finally { setBusy(false); }
+      if (ctl.signal.aborted) return;
+      ctl.abort();
+      setError(`${failure(err)} Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.`);
+      setMsgs(ms => ms.filter(m => m.id !== draftId));
+    } finally { if (abort.current === ctl) setBusy(false); }
   };
 
-  const remove = async () => {
-    if (threadId == null || !confirm('Delete this conversation? This removes it from the engine too.')) return;
-    try { await api(`/engine/threads?id=${threadId}`, { method: 'DELETE' }); await open(null); await loadThreads(); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+  const stop = () => {
+    abort.current?.abort();
+    setBusy(false);
+    setMsgs(ms => [...ms.slice(0, -1), { ...ms[ms.length - 1], content: '(stopped)', tools: [] }]);
+  };
+
+  const confirmMemory = async (id: string) => {
+    const ctl = new AbortController();
+    abort.current = ctl;
+    setSaving(true); setError(null);
+    try {
+      await api('/chat/confirm', {
+        method: 'POST', signal: ctl.signal,
+        body: JSON.stringify({ id, threadId, instrument: symbol, granularity }),
+      });
+      ctl.signal.throwIfAborted();
+      setMsgs(ms => ms.map(m => ({ ...m, memories: m.memories?.map(p => p.id === id ? { ...p, saved: true } : p) })));
+    } catch (e) {
+      if (!ctl.signal.aborted) setError(failure(e));
+    } finally { if (!ctl.signal.aborted) setSaving(false); }
   };
 
   return (
     <Card title="Ask the copilot" aside={<span className="muted small">{symbol} · {granularity}</span>}>
       <div className="chat-bar">
-        <select aria-label="Conversation" value={threadId ?? ''} onChange={(e) => void open(e.target.value ? Number(e.target.value) : null)} disabled={busy}>
+        <select aria-label="Conversation" value={threadId ?? ''} onChange={(e) => void open(e.target.value || null)}>
           <option value="">New conversation</option>
           {threads.map((t) => <option key={t.id} value={t.id}>{short(t.created_at)} · {t.title}</option>)}
         </select>
-        {threadId != null && <button className="ghost" onClick={remove} disabled={busy}>Delete</button>}
       </div>
       <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
-        {msgs.length === 0 && <p className="muted small">Ask about this chart. The copilot sees the live candles, signals, news and your standing rules. It cannot place trades.</p>}
+        {loading ? <p role="status">Loading conversation…</p> : msgs.length === 0 && <p className="muted small">Ask about this chart. The copilot sees recent candles, signals and your standing rules. It cannot place trades.</p>}
         {msgs.map((m, i) => (
           <div key={m.id} className={`bubble ${m.role}`}>
             <div className="small muted">{m.role === 'user' ? 'You' : 'Copilot'}</div>
             {m.tools && m.tools.length > 0 && (
               <ul className="tools" aria-label="Tools used">
-                {m.tools.map((t) => (
-                  <li key={t.key} className={t.state}><span className="dot" aria-hidden="true" />{t.name}{args(t.input) && <span className="muted"> · {args(t.input)}</span>}<span className="sr-only"> {t.state}</span></li>
+                {m.tools.map((t, index) => (
+                  <li key={index} className={t.state}><span className="dot" aria-hidden="true" />{t.name}<span className="sr-only"> {t.state}</span></li>
                 ))}
               </ul>
             )}
@@ -150,6 +162,14 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
             {m.role === 'assistant' && m.content
               ? <div className="bubble-t md"><Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']} components={{ a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" /> }}>{m.content}</Markdown></div>
               : m.content ? <div className="bubble-t">{m.content}</div> : null}
+            {m.memories?.map(p => (
+              <div key={p.id} className="bubble-t">
+                <p>Proposed memory (weight {p.weight})</p>
+                <p>{p.content}</p>
+                {p.saved ? <span role="status">Memory saved</span> :
+                  <button disabled={saving || busy} onClick={() => void confirmMemory(p.id)}>Confirm memory</button>}
+              </div>
+            ))}
           </div>
         ))}
       </div>
@@ -162,7 +182,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
           setText((draft) => draft ? `${draft} ${words}` : words);
           input.current?.focus();
         }} />}
-        {busy ? <button type="button" className="ghost" onClick={() => abort.current?.abort()}>Stop</button> : <button type="submit" disabled={!text.trim() || text.length > 4000}>Send</button>}
+        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={loading || saving || !text.trim() || text.length > 4000}>Send</button>}
       </form>
     </Card>
   );

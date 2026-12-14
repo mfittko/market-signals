@@ -202,7 +202,7 @@ function InstrumentView() {
         <div className="grid">
           <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.granularity === d.granularity ? live.candles.at(-1)?.time : undefined} />
           <AgentsPanel agents={d.agents} onChange={load} />
-          <ChatPanel symbol={d.symbol} granularity={d.granularity} />
+          {gran === d.granularity && <ChatPanel key={gran} symbol={d.symbol} granularity={gran} />}
           <Card title="News" aside={<span className="muted small">last 72h · {relevantNews.length}{escalations > 0 && ` · ${escalations} escalation${escalations === 1 ? "" : "s"}`}</span>}>
             {shownNews.length === 0 ? <div className="empty">{pendingNews > 0 ? `Translating and sorting ${pendingNews} headlines…` : news.length > 0 ? 'No headlines on this market.' : 'No cached headlines.'}</div> : (
               <ul className="news">
