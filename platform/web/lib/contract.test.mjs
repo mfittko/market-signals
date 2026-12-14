@@ -1,7 +1,8 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { api, describe, engineDecision } from './api.ts';
-import { ContractError, cancelSchema, deskSchema, runDetailSchema } from './contract.ts';
+import { ContractError, cancelSchema, deskSchema, evaluationSchema, runDetailSchema } from './contract.ts';
+import report from '../e2e/fixtures/evaluation.json' with { type: 'json' };
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -42,6 +43,27 @@ async function contractError(promise) {
   assert.ok(e instanceof ContractError, `expected a ContractError, got ${e}`);
   return e;
 }
+
+test('evaluation preserves unavailable metrics, zero and infinite profit factor', async () => {
+  stub(report);
+  const data = await api('/evaluation', undefined, evaluationSchema);
+  assert.equal(data.scoreboard[0].profitFactor, 'inf');
+  assert.equal(data.scoreboard[0].avgLoss, null);
+  assert.equal(data.baselines.flipFollowing.totalReturnPct, 0);
+  assert.equal(data.baselines.flipFollowing.winRatePct, null);
+  for (const bad of [
+    { scoreboard: [{ ...report.scoreboard[0], profitFactor: 'Infinity' }] },
+    { audit: [{ ...report.audit[0], decision: { action: 1 } }] },
+    { audit: [{ ...report.audit[0], at: 'invalid' }] },
+    { baselines: { ...report.baselines, window: { ...report.baselines.window, from: 'invalid' } } },
+    { baselines: { ...report.baselines, window: { ...report.baselines.window, to: 'invalid' } } },
+    { axisExpectancy: { trend: { agree: { signals: 4 } } } },
+    { stale: 'false' },
+  ]) {
+    stub({ ...report, ...bad });
+    await contractError(api('/evaluation', undefined, evaluationSchema));
+  }
+});
 
 test('a valid run detail parses', async () => {
   stub(detail());
