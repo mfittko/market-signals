@@ -82,17 +82,31 @@ whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`
 
 ## bot
 
-Go reader: none yet. No Go bot job exists.
+Node remains the production writer. No Go bot job runs yet. The job-wide `jobOwner.bot` flag defaults to
+`node` and cannot stop Node, select a combo or move its book. Node checks `bot.bots` per combo. Leave live
+settings unchanged. Production cutover belongs to #366.
 
-1. Set the Go flag: `PUT` the body `{"bot": "go"}`, after step 2 has disabled every Node combo. Until a Go bot job
-   ships, this changes no behavior.
-2. Node switch: the per-combo bot enable. Set `enabled` to `false` on each combo entry under `bot.bots` in the Node
-   settings. A disabled combo skips its deliberation (`scripts/bot.mjs:339`).
-3. Shadow overlap: none today. Once a Go bot job ships, a combo that is enabled in Node and owned by Go deliberates and
-   trades in both stacks. Turn off the Node combo before you set the flag to `go`.
-4. Verify: `GET` the job owners and check that `owners.bot` is `go`. Check in the Node settings that each entry under
-   `bot.bots` has `enabled` set to `false`.
-5. Revert: `PUT` the body `{"bot": "node"}`, then set `enabled` back to `true` on each Node combo.
+### Offline paper handoff
+
+From `platform/`, with Node supporting `node:sqlite`, run `go test -count=1 -v -run '^TestPaperSwitch$' ./internal/queue`.
+The test uses synthetic inputs and separate disposable Node and Go SQLite files. It runs without a scheduler,
+live data or notifications. Expect refusal messages followed by a passing test.
+
+1. **Switch.** Start with matching books. After Node opens a `WTICO/USD|M5` position, stop the outgoing writer
+   first. Both stacks must have every combo disabled because the bots share one paper account. The rehearsal
+   imports the selected combo’s new entries and compares open positions, trades, starting balance, cash, peak
+   equity and halt state. Only a match allows the owner to change and only M5 resumes on Go.
+2. **Refusal and retry.** In either direction, an enabled writer (including M15) or a reconciliation difference
+   leaves both books and ownership unchanged. Inspect the reported writer or first differing field. Stop all
+   writers, correct the fixture discrepancy and retry. Repeating a stopped transfer adds no duplicate trade.
+   The importer handles new entries only. A Node close since the baseline can prevent reconciliation.
+3. **Rollback.** After Go closes and reopens M5, stop Go and check both stacks again. Transfer the current
+   M5 positions, trades and shared account state back to Node. Verify the Go profit survives, M15 stays
+   unchanged and only M5 can write on Node.
+
+The single-threaded test checks explicit combo settings and tracks successful operations in memory.
+It cannot fence external writers. The book and settings commit separately. If interrupted, discard both
+copies and rerun the test from scratch.
 
 ## news
 
