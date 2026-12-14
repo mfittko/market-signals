@@ -279,9 +279,13 @@ stays the live source until the Go store owns settings writes
   value.
 - `GET /api/v1/settings` returns the store and its `revision`, with every secret masked. `PATCH /api/v1/settings`
   refuses unknown keys, wrong types, any file or executable path, and an enabled bot whose pair is not in the
-  watcher list. Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing. The next import overwrites what this route wrote.
+  watcher list. Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
   (`docs/write-preconditions.md`).
+- The checkbox under **Settings → Alerts and notifications** saves `noTradeGateEnabled` through this Go
+  `PATCH` with `baseRevision`. It defaults to on. Both startup and manual imports ignore this key, even
+  when the file supplies a value. If you disable the gate, check the box again to restore suppression
+  for Go alerts and new paper entries.
 - Job owner flags (`candles`, `alerts`, `bot`, `news`, each `node` or `go`, default `node`) exist only in Postgres.
   `GET` and `PUT /api/v1/operator/job-owners` read and set them with `Authorization: Bearer $MS_OPERATOR_TOKEN`.
   Without `MS_OPERATOR_TOKEN` the operator routes answer 401. The steps to switch each job kind are in
@@ -289,10 +293,9 @@ stays the live source until the Go store owns settings writes
 - Startup import: when `MS_SETTINGS` is set, the api imports that file into the store after the migration and
   before it serves, and logs the import report (`settings imported` with the changed and skipped keys, never a
   value). A failed import is logged and the stored values stay. It applies the `cmd/settings-import` rules above,
-  including the fail-closed removal of `OPENAI_API_KEY` when `OPENAI_BASE_URL` is refused. The import mirrors every schema key and deletes
-  keys the file lacks, so each api start resets the store to the file, non-LLM keys included, and a store-only
-  `PATCH` value is lost. Job owner flags are untouched. A console settings edit, which writes `settings.json`,
-  therefore reaches Go at the next api start.
+  including the fail-closed removal of `OPENAI_API_KEY` when `OPENAI_BASE_URL` is refused. For mirrored keys,
+  imports overwrite store-only `PATCH` values and delete keys the file lacks. Job owner flags and
+  `noTradeGateEnabled` are untouched. Console edits that write `settings.json` reach Go at the next api start.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
   rule), so a store change applies on the next call. The control plane reads the store directly. The worker

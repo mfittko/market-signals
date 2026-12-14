@@ -12,10 +12,11 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
-// Match marketdata.EngineTime for lexical chart bounds without a marketdata test import cycle.
-const paperTime = "2006-01-02T15:04:05.000000000Z"
+const paperTime = marketdata.EngineTime
 
 // time.Parse also accepts out-of-range offsets and silently truncates sub-nanoseconds.
 var barTime = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9}0*)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
@@ -154,9 +155,48 @@ func (s *Store) RecordDecisionOutcome(ctx context.Context, key string, snapshot 
 		if len(res.Runs) == 0 {
 			return IngestResult{}, errors.New("decision requires a matching run")
 		}
-		if err := ledger.JournalDecision(ctx, tx, key, res.SnapshotID, proposal, outcome, res.NewSnap); err != nil {
+		var blocked *domain.Decision
+		if proposal.Action == "open" {
+			reason, err := paperGate(ctx, tx, in, res.NewSnap)
+			if err != nil {
+				return IngestResult{}, err
+			}
+			if reason != "" {
+				original := proposal
+				blocked, proposal = &original, domain.Hold(reason)
+			}
+		}
+		if err := ledger.JournalDecision(ctx, tx, key, res.SnapshotID, proposal, blocked, outcome, res.NewSnap); err != nil {
 			return IngestResult{}, err
 		}
 		return res, nil
 	})
+}
+
+func paperGate(ctx context.Context, tx *sql.Tx, in IngestInput, fresh bool) (string, error) {
+	if !fresh {
+		// Reuse the frozen verdict. JournalDecision still compares the exact original open.
+		var reason string
+		err := tx.QueryRowContext(ctx, `SELECT coalesce(max(reason),'') FROM ledger_journal
+			WHERE action='decision' AND idempotency_key=? AND context->'blockedOpen' IS NOT NULL`, in.IdemKey).Scan(&reason)
+		return reason, err
+	}
+	// Match the exact key PreparePaperDecision validated, even with other case variants present.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(in.Payload, &fields); err != nil {
+		return "", err
+	}
+	var at time.Time
+	if err := json.Unmarshal(fields["asOf"], &at); err != nil || at.IsZero() {
+		return "", nil // legacy direct decisions may lack a bar and cannot be booked
+	}
+	snap, err := settings.Load(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	cs, err := marketdata.Through(ctx, tx, in.Instrument, in.Granularity, at, marketdata.SignalWindow)
+	if err != nil {
+		return "", err
+	}
+	return marketdata.NoTradeReason(snap.Values, in.Instrument, in.Granularity, at, cs), nil
 }

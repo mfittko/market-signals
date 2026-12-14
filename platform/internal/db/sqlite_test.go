@@ -36,6 +36,7 @@ var schemaColumns = map[string][]string{
 	"workers":            {"id", "runtimes", "capabilities", "last_seen"},
 	"instruments":        {"symbol", "name", "market", "created_at"},
 	"candles":            {"instrument", "granularity", "time", "open", "high", "low", "close", "volume"},
+	"candle_spreads":     {"instrument", "granularity", "time", "spread"},
 	"signals":            {"instrument", "granularity", "time", "kind", "signal", "price", "win_rate", "verdict", "reason", "notified"},
 	"signal_snapshots":   {"instrument", "granularity", "time", "schema_version", "snapshot", "filter_verdict", "filter_model", "filter_prompt_hash", "filter_prompt_version", "context"},
 	"strategies":         {"name", "version", "prompt", "spec", "instruments", "created_by", "created_at", "active", "archived", "instrument", "granularity", "dedicated", "engine_id"},
@@ -211,8 +212,8 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 8 {
-		t.Fatalf("user_version = %d, want 8", version)
+	if version != 9 {
+		t.Fatalf("user_version = %d, want 9", version)
 	}
 }
 
