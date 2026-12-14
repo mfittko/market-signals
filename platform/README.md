@@ -377,6 +377,9 @@ A distinct impulse restarts the 90-minute idle timer, capped at four hours
 from opening. A missing M1 close gets one minute to arrive, then the watch
 waits for data. The next fresh tick checks the original deadline. The hard
 cap always applies. Only the first ten openings per UTC day are admitted.
+Run a coincident tick before an impulse so the expiring watch receives its
+final bar. If an impulse returns `watch.ErrTickRequired`, its transaction
+rolled back. Supply that timestamp's tick and retry the same impulse.
 
 `GET /api/v1/watches` lists watches with triggers in arrival order.
 `GET /api/v1/watches/{id}/audit` returns the selected watch's bars and decisions.

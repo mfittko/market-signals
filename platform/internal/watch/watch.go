@@ -17,6 +17,9 @@ import (
 
 const idle = 90 * time.Minute
 
+// ErrTickRequired asks the caller to supply the expiry tick before retrying the impulse.
+var ErrTickRequired = errors.New("run the M1 tick before retrying the impulse at expiry")
+
 // Impulse consumes a completed signal row in arrival order, including folded notifications.
 func Impulse(ctx context.Context, d *sql.DB, now time.Time, s *alert.Signal) error {
 	if s == nil || s.Kind != "volume-impulse" {
@@ -38,10 +41,15 @@ func Impulse(ctx context.Context, d *sql.DB, now time.Time, s *alert.Signal) err
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE watches SET state='discarded', outcome='lifetime'
-			WHERE instrument=? AND state <> 'discarded' AND (hard_deadline<=? OR (state='open' AND deadline<=?))`, s.Instrument, at, at)
+		// Only Tick can audit the final close and decide whether the feed pauses expiry.
+		var due bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM watches WHERE instrument=? AND state <> 'discarded'
+			AND (hard_deadline<=? OR (state='open' AND held_back=0 AND deadline<=?)))`, s.Instrument, at, at).Scan(&due)
 		if err != nil {
 			return err
+		}
+		if due {
+			return ErrTickRequired
 		}
 		var id int64
 		deadline := db.TS(now.Add(idle))
@@ -106,19 +114,20 @@ func Tick(ctx context.Context, d *sql.DB, now time.Time, instrument string, bars
 			}
 		}
 		// As in monitor.holdBack, give the missing close one minute before declaring the feed stale.
+		heldBack := false
 		switch age := now.Sub(newest); {
 		case db.TS(now) >= w.HardDeadline:
 			w.State, w.Outcome = "discarded", "lifetime"
 		case age >= 3*time.Minute:
 			w.State = "waiting for data"
 		case age >= 2*time.Minute:
-			return nil
+			heldBack = true
 		case db.TS(now) >= w.Deadline:
 			w.State, w.Outcome = "discarded", "lifetime"
 		default:
 			w.State = "open"
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE watches SET state=?, outcome=? WHERE id=?", w.State, w.Outcome, w.ID)
+		_, err = tx.ExecContext(ctx, "UPDATE watches SET state=?, outcome=?, held_back=? WHERE id=?", w.State, w.Outcome, heldBack, w.ID)
 		return err
 	})
 }

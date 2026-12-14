@@ -188,6 +188,56 @@ func TestWaitingExpiry(t *testing.T) {
 	}
 }
 
+func TestGraceJoinAtCapacityAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "watch.db")
+	d := reopen(t, path)
+	for i := range 10 {
+		s := impulse(start)
+		s.Instrument = fmt.Sprintf("SYM%d", i)
+		check(t, Impulse(ctx, d, start, &s))
+	}
+	now := start.Add(90 * time.Minute)
+	check(t, Tick(ctx, d, now, "SYM0", []indicator.Candle{bar(now.Add(-time.Minute))}))
+	check(t, d.Close())
+	d = reopen(t, path)
+	join := now.Add(5 * time.Second)
+	s := impulse(now)
+	s.Instrument = "SYM0"
+	check(t, Impulse(ctx, d, join, &s))
+	ws, err := List(ctx, d)
+	check(t, err)
+	if len(ws) != 10 || ws[0].State != "open" || len(ws[0].Triggers) != 2 || ws[0].Deadline != db.TS(join.Add(90*time.Minute)) {
+		t.Fatalf("join during grace: %+v", ws[0])
+	}
+}
+
+func TestExpiryRequiresFinalTick(t *testing.T) {
+	ctx := t.Context()
+	for _, lifetime := range []time.Duration{90 * time.Minute, 4 * time.Hour} {
+		d := testutil.DB(t)
+		s := impulse(start)
+		check(t, Impulse(ctx, d, start, &s))
+		now := start.Add(lifetime)
+		if lifetime == 4*time.Hour {
+			check(t, Tick(ctx, d, now.Add(-time.Minute), s.Instrument, nil))
+		}
+		s = impulse(now)
+		if err := Impulse(ctx, d, now, &s); err != ErrTickRequired {
+			t.Fatalf("want final tick request, got %v", err)
+		}
+		check(t, Tick(ctx, d, now, s.Instrument, []indicator.Candle{bar(now)}))
+		check(t, Impulse(ctx, d, now, &s))
+		ws, err := List(ctx, d)
+		check(t, err)
+		rows, err := Audit(ctx, d, 1)
+		check(t, err)
+		if len(ws) != 2 || ws[0].State != "discarded" || ws[1].OpenedAt != db.TS(now) || len(rows) != 1 || rows[0].Candle != bar(now) {
+			t.Fatalf("final tick: %+v, %+v", ws, rows)
+		}
+	}
+}
+
 func TestUTCBudget(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "watch.db")

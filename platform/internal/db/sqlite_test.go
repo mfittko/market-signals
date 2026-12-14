@@ -32,7 +32,7 @@ var schemaColumns = map[string][]string{
 	"run_events":         {"id", "run_id", "attempt_id", "kind", "payload", "at"},
 	"watch_audit":        {"watch_id", "bar_time", "candle", "decision"},
 	"watch_triggers":     {"id", "watch_id", "instrument", "granularity", "bar_time", "arrived_at"},
-	"watches":            {"id", "instrument", "opened_at", "deadline", "hard_deadline", "state", "outcome"},
+	"watches":            {"id", "instrument", "opened_at", "deadline", "hard_deadline", "state", "outcome", "held_back"},
 	"workers":            {"id", "runtimes", "capabilities", "last_seen"},
 	"instruments":        {"symbol", "name", "market", "created_at"},
 	"candles":            {"instrument", "granularity", "time", "open", "high", "low", "close", "volume"},

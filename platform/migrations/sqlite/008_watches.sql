@@ -8,6 +8,7 @@ CREATE TABLE watches (
     hard_deadline TEXT NOT NULL CHECK (hard_deadline GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
     state TEXT NOT NULL CHECK (state IN ('open','waiting for data','discarded')),
     outcome TEXT NOT NULL DEFAULT '',
+    held_back INTEGER NOT NULL DEFAULT 0 CHECK (held_back IN (0,1)),
     CHECK (outcome = CASE state WHEN 'discarded' THEN 'lifetime' ELSE '' END)
 ) STRICT;
 
