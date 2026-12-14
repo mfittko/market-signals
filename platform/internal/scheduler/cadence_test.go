@@ -1,10 +1,51 @@
 package scheduler
 
 import (
+	"encoding/json"
+	"os"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/golden"
 )
+
+func TestGoldenCadence(t *testing.T) {
+	data, err := os.ReadFile("../../../test/golden/cadence.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := golden.Decode(data, "cadence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range f.Cases {
+		names = append(names, c.Name)
+		t.Run(c.Name, func(t *testing.T) {
+			var in struct {
+				Settings    map[string]any
+				Granularity string
+				Now         time.Time
+			}
+			if err := json.Unmarshal(c.Input, &in); err != nil {
+				t.Fatal(err)
+			}
+			n := Cadence(in.Settings, in.Granularity)
+			b := Bucket(in.Now, n)
+			got := map[string]any{"minutes": n, "bucket": b, "firstDue": nil}
+			if due, ok := InPhase(b, n); ok {
+				got["firstDue"] = due.Format("2006-01-02T15:04:05.000Z07:00")
+			}
+			if err := golden.Match(got, c.Expected); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if !slices.Equal(names, []string{"M1", "five-minute clamp", "across the hour", "no due minute"}) {
+		t.Fatalf("unexpected cadence cases %v", names)
+	}
+}
 
 // The Node sources these rows port: cycleCadenceMinutes, cycleBucketFor and isCycleDue in scripts/keep-fresh.mjs:38-46,
 // the watcher granularities and due filter in scripts/keep-fresh.mjs:206-217, granularityMs in scripts/supertrend.mjs:1730-1733, and the
