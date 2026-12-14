@@ -87,15 +87,15 @@ func parseCandles(body []byte, instrument, granularity string) ([]Candle, error)
 
 // Subtract provider decimals before rounding to float64 so cancellation cannot widen an equal spread.
 func closingPrice(raw json.RawMessage) *big.Rat {
-	var side struct{ C json.Number }
-	if json.Unmarshal(raw, &side) != nil || len(side.C) > 64 {
+	var side struct{ C *json.Number }
+	if json.Unmarshal(raw, &side) != nil || side.C == nil || len(*side.C) > 64 {
 		return nil
 	}
 	n, err := side.C.Float64()
 	if err != nil || !finite(n) || n <= 0 {
 		return nil
 	}
-	price, _ := new(big.Rat).SetString(string(side.C))
+	price, _ := new(big.Rat).SetString(side.C.String())
 	return price
 }
 

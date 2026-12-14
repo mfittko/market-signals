@@ -11,6 +11,29 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
+func TestNoTradeLongImpulseWindow(t *testing.T) {
+	const inst = "WTICO/USD"
+	d := testutil.DB(t)
+	setFlipSettings(t, d, map[string]any{"jobOwner.alerts": "go", "watchers": inst + "|M5", "impulseVolWindow": 499.0})
+	storeSeries(t, d, inst, 0, 500, 500)
+	cs, err := marketdata.Recent(t.Context(), d, inst, "M5", 501)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs[499].Open = cs[499].Close - .25
+	cs[499].Volume, cs[500].Volume, cs[500].Spread = 3, 3, 1
+	if _, err := marketdata.Upsert(t.Context(), d, inst, "M5", cs); err != nil {
+		t.Fatal(err)
+	}
+	setFlipSettings(t, d, map[string]any{"impulseVolWindow": 2147483647.0})
+	runFlips(t, d, 500)
+	wantRows(t, flipRows(t, d, inst), "01-06T17:40 supertrend-flip buy 880 100 muted spread wide 0")
+	setFlipSettings(t, d, map[string]any{"impulseVolWindow": 499.0})
+	runFlips(t, d, 500)
+	wantRows(t, flipRows(t, d, inst), "01-06T17:40 volume-impulse buy 880 null muted spread wide 0",
+		"01-06T17:40 supertrend-flip buy 880 100 muted spread wide 0")
+}
+
 func TestNoTradeImpulseWithoutFlip(t *testing.T) {
 	const inst = "WTICO/USD"
 	d := testutil.DB(t)

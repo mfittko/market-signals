@@ -16,6 +16,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 const impulseFoldWindow = 10 * time.Minute
@@ -95,6 +96,7 @@ type impulseInput struct {
 	History                 []Signal
 	Notify, FlipSent        bool
 	Location                *time.Location
+	longWindowMean          *float64
 }
 
 type impulseDecision struct {
@@ -108,13 +110,21 @@ type impulseDecision struct {
 func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision {
 	const kind = "volume-impulse"
 	k := impulseKnobs(in.Settings)
-	if k.Period > float64(len(closed)-2) {
+	if len(closed) < 3 || (in.longWindowMean == nil && k.Period > float64(len(closed)-2)) {
 		return impulseDecision{Reason: "insufficient history"}
 	}
 	// Exactly one candidate. Recorded history, not earlier detections, controls cooldown.
 	period := int(k.Period)
-	tail := closed[len(closed)-period-2:]
-	hits := indicator.Impulses(marketdata.IndicatorCandles(tail), k.Mult, period, 0)
+	var tail []indicator.Candle
+	if in.longWindowMean != nil {
+		// Only the mean enters impulse detection. Keep the original bars for ATR.
+		period = 1
+		tail = marketdata.IndicatorCandles(closed[len(closed)-3:])
+		tail[0].Volume = *in.longWindowMean
+	} else {
+		tail = marketdata.IndicatorCandles(closed[len(closed)-period-2:])
+	}
+	hits := indicator.Impulses(tail, k.Mult, period, 0)
 	if len(hits) == 0 {
 		return impulseDecision{Reason: "no impulse"}
 	}
@@ -180,7 +190,24 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 
 // The notify-off hook stores only newly muted impulses. Other candidates retain their replay-only behavior.
 func recordMutedImpulse(ctx context.Context, tx *sql.Tx, inst, gran string, values map[string]any, cs []marketdata.Candle) error {
+	if values[settings.NoTradeGate] == false {
+		return nil
+	}
 	in := impulseInput{Instrument: inst, Granularity: gran, Settings: values}
+	// A configured period can exceed the flip window. Aggregate only the preceding
+	// volumes in SQLite instead of allocating up to MaxInt32 bars.
+	if period := impulseKnobs(values).Period; len(cs) == marketdata.SignalWindow && period > float64(len(cs)-2) {
+		err := tx.QueryRowContext(ctx, `SELECT avg(coalesce(volume,0)) FROM (
+			SELECT volume FROM candles WHERE instrument=? AND granularity=? AND time<?
+			ORDER BY time DESC LIMIT ?) HAVING count(*)=?`,
+			inst, gran, db.TS(cs[len(cs)-2].Time), int64(period), int64(period)).Scan(&in.longWindowMean)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 	last := Signal{Instrument: inst, Granularity: gran, Kind: "volume-impulse"}
 	err := tx.QueryRowContext(ctx, `SELECT time FROM signals WHERE instrument=? AND granularity=? AND kind=?
 		ORDER BY time DESC LIMIT 1`, inst, gran, last.Kind).Scan(&last.Time)

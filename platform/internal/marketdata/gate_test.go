@@ -12,6 +12,30 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
+func TestNoTradeDecimalThreshold(t *testing.T) {
+	for _, tc := range []struct{ ask, reason string }{
+		{"100.064999999999999", ""},
+		{"100.065", ""},
+		{"100.065000000000001", "spread wide"},
+	} {
+		payload := fmt.Sprintf(`{"candles":[{"time":"2026-01-02T12:00:00Z","mid":{"o":100,"h":100.1,"l":100,"c":100.05},"bid":{"c":"100.035"},"ask":{"c":%q},"complete":true}]}`, tc.ask)
+		cs, err := ParseCandles([]byte(payload))
+		if err != nil || len(cs) != 1 {
+			t.Fatal(cs, err)
+		}
+		at := cs[0].Time
+		history := slices.Repeat(cs, 12)
+		for i := range history {
+			history[i].Time = at.Add(time.Duration(i-11) * 5 * time.Minute)
+		}
+		for n := 11; n <= 12; n++ {
+			if got := NoTradeReason(nil, "WTICO/USD", "M5", at, history[len(history)-n:]); got != tc.reason {
+				t.Errorf("ask %s, %d bars: got %q, want %q", tc.ask, n, got, tc.reason)
+			}
+		}
+	}
+}
+
 func TestNoTradeCloseHours(t *testing.T) {
 	for inst, hours := range map[string][]int{
 		"WTICO/USD": {4, 5, 22, 23}, "XAU/USD": {4, 21, 22, 23}, "XAG/USD": {0, 21, 22, 23},
@@ -63,7 +87,7 @@ func TestNoTradeQuoteIdentityAndReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, side := range []string{`null`, `{}`, `{"c":null}`, `{"c":" "}`, `{"c":"NaN"}`, `"bad"`} {
+	for _, side := range []string{`null`, `{}`, `{"c":null}`, `{"c":1,"c":null}`, `{"c":" "}`, `{"c":"NaN"}`, `"bad"`} {
 		body := fmt.Sprintf(`{"candles":[{"time":"2026-01-02T12:00:00Z","complete":true,"mid":{"o":1,"h":1,"l":1,"c":1},"bid":%s,"ask":{"c":2}}]}`, side)
 		rows, err := ParseCandles([]byte(body))
 		if err != nil || len(rows) != 1 || rows[0].Spread != 0 {
