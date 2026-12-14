@@ -1,0 +1,130 @@
+package alert
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
+)
+
+type impulseSettings struct {
+	Mult, Period, CooldownBars float64
+}
+
+// Node applies Number to each setting independently before checking its range.
+func impulseKnobs(values map[string]any) impulseSettings {
+	number := func(key string, fallback, minimum float64, integer bool) float64 {
+		raw, present := values[key]
+		x, ok := raw.(float64)
+		switch v := raw.(type) {
+		case string:
+			s := strings.TrimSpace(v)
+			if s == "" {
+				x, ok = 0, true
+			} else {
+				n, err := strconv.ParseFloat(s, 64)
+				x, ok = n, err == nil
+			}
+		case bool:
+			ok = true
+			if v {
+				x = 1
+			}
+		case nil:
+			ok = present
+		}
+		if ok && x >= minimum && !math.IsInf(x, 0) && (!integer || math.Trunc(x) == x) {
+			return x
+		}
+		return fallback
+	}
+	return impulseSettings{
+		Mult:         number("impulseVolMult", 2, 1, false),
+		Period:       number("impulseVolWindow", 20, 1, true),
+		CooldownBars: number("impulseCooldownBars", 10, 0, true),
+	}
+}
+
+type impulseInput struct {
+	Instrument, Granularity string
+	Settings                map[string]any
+	History                 []Signal
+	Notify, FlipSent        bool
+	Location                *time.Location
+}
+
+type impulseDecision struct {
+	Reason string
+	Row    *Signal
+	Event  *Event
+}
+
+// decideImpulse replays closed candles in ascending order with an explicit local zone.
+// Row assumes success when Event is present. Neither result is persisted or sent.
+func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision {
+	const kind = "volume-impulse"
+	k := impulseKnobs(in.Settings)
+	if k.Period > float64(len(closed)-2) {
+		return impulseDecision{Reason: "insufficient history"}
+	}
+	// Exactly one candidate. Recorded history, not earlier detections, controls cooldown.
+	period := int(k.Period)
+	tail := closed[len(closed)-period-2:]
+	hits := indicator.Impulses(toIndicator(tail), k.Mult, period, 0)
+	if len(hits) == 0 {
+		return impulseDecision{Reason: "no impulse"}
+	}
+	hit := hits[0]
+	at := closed[len(closed)-1].Time
+	var latest time.Time
+	for _, s := range in.History {
+		if s.Instrument == in.Instrument && s.Granularity == in.Granularity && s.Kind == kind && s.Time.After(latest) {
+			latest = s.Time
+		}
+	}
+	if latest.Equal(at) {
+		return impulseDecision{Reason: "already processed"}
+	}
+	bar, err := domain.GranularityDuration(in.Granularity)
+	if err != nil {
+		bar = 5 * time.Minute // granularityMs fallback
+	}
+	if !latest.IsZero() && float64(at.UnixMilli()-latest.UnixMilli()) <= k.CooldownBars*float64(bar.Milliseconds()) {
+		return impulseDecision{Reason: "impulse cooldown"}
+	}
+
+	row := &Signal{Instrument: in.Instrument, Granularity: in.Granularity, Kind: kind, Time: at, Signal: "buy", Price: &hit.Price}
+	if hit.Direction == "down" {
+		row.Signal = "sell"
+	}
+	if in.FlipSent || !in.Notify {
+		reason := "recorded (notify off)"
+		if in.FlipSent {
+			reason = "flip alert already sent"
+		}
+		row.Reason = &reason
+		return impulseDecision{Reason: reason, Row: row}
+	}
+
+	verdict, reason := "alert", "volume impulse"
+	row.Verdict, row.Reason, row.Notified = &verdict, &reason, 1
+	base, _ := in.Settings["consoleUrl"].(string)
+	// JSON uses the same decimal and exponent cutoffs as JS for finite numbers.
+	decimal := func(n float64) string {
+		b, _ := json.Marshal(n)
+		return string(b)
+	}
+	msg := fmt.Sprintf("%s %s volume impulse %s @ %s — 2 bars >=%sx avg volume (last %sx), %s",
+		in.Instrument, in.Granularity, strings.ToUpper(hit.Direction), decimal(hit.Price), decimal(k.Mult),
+		decimal(hit.VolRatio), at.In(in.Location).Format("15:04"))
+	return impulseDecision{Row: row, Event: &Event{
+		Instrument: in.Instrument, Timeframe: in.Granularity, Kind: kind, BarTime: at, Message: msg,
+		DeepLink: DeepLink(base, in.Instrument, in.Granularity, at, kind),
+	}}
+}

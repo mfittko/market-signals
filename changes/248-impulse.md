@@ -1,0 +1,1 @@
+- Platform: Go can replay volume impulse decisions against offline Node fixtures, including cooldowns and same-cycle flip suppression. Live alerts are unchanged (#248).
