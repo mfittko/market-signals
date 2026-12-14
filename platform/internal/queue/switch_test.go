@@ -131,6 +131,12 @@ func paperSwitch(t *testing.T, unsupported bool) {
 		refuse("writer", transfer)
 		enable(from, sibling)
 		refuse("writer", transfer)
+		enable("go", sibling)
+		nodeBots[selected] = map[string]any{"enabled": true}
+		nodeBots[sibling] = map[string]any{"enabled": true}
+		for range 16 {
+			refuse("stop node writer "+sibling, transfer)
+		}
 		enable("", "")
 		// A mismatched staged write must roll back even after the initial checks pass.
 		target, table := s, "ledger_account"
@@ -255,7 +261,15 @@ func paperSwitch(t *testing.T, unsupported bool) {
 		t.Fatal("Node reused the last closed Go position ID")
 	}
 	enable("", "")
+	_, _, err = settings.Write(ctx, s.DB, settings.FromAPI, map[string]any{"watchers": sibling}, nil)
+	must(t, err)
+	refuse("watcher list: "+selected, func() error { return h.Transfer(ctx, "go", bookingStart) })
+	_, _, err = settings.Write(ctx, s.DB, settings.FromAPI, map[string]any{"watchers": selected}, nil)
+	must(t, err)
 	must(t, h.Transfer(ctx, "go", bookingStart))
+	refuse("stopped", func() error { return open(selected) })
+	refuse("stopped", func() error { return apply(sibling, next) })
+	must(t, h.Run(ctx, "go", selected, func() error { return nil }))
 	if count(t, s, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 3 ||
 		count(t, s, "SELECT cash FROM ledger_account") != 9883 {
 		t.Fatal("second switch duplicated a position or its margin")

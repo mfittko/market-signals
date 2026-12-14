@@ -38,6 +38,14 @@ type Snapshot struct {
 	Values   map[string]any
 }
 
+// CheckBotPairs checks that every enabled combo has a watcher.
+func (s Snapshot) CheckBotPairs() error {
+	if missing := botsWithoutPair(s.Values); len(missing) > 0 {
+		return PairError{missing}
+	}
+	return nil
+}
+
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
@@ -134,8 +142,8 @@ func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base 
 		if o != FromImport && slices.ContainsFunc(changed, func(k string) bool {
 			return k == "watchers" || k == "bot" || k == "instrument" || k == "granularity"
 		}) {
-			if missing := botsWithoutPair(next); len(missing) > 0 {
-				return PairError{missing}
+			if err := out.CheckBotPairs(); err != nil {
+				return err
 			}
 		}
 		keys, err := json.Marshal(changed)

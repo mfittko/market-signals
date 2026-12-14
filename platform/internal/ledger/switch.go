@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,11 @@ func (h *PaperSwitch) writers(ctx context.Context, running string) (settings.Sna
 	if owner != "node" && owner != "go" || running != "" && running != owner {
 		return s, "", ErrWriterStopped
 	}
-	for stack, entries := range map[string]map[string]any{"node": h.nodeBots, "go": bots} {
+	for _, stack := range []string{"node", "go"} {
+		entries := h.nodeBots
+		if stack == "go" {
+			entries = bots
+		}
 		selected, ok := entries[h.pair].(map[string]any)
 		if !ok || selected == nil {
 			return s, "", invalid("need explicit combo settings on both copies")
@@ -70,11 +75,11 @@ func (h *PaperSwitch) writers(ctx context.Context, running string) (settings.Sna
 		if stack == running && selected["enabled"] != true {
 			return s, "", ErrWriterStopped
 		}
-		for pair, v := range entries {
+		for _, pair := range slices.Sorted(maps.Keys(entries)) {
 			if settings.NormPair(pair) != pair {
 				return s, "", invalid("noncanonical combo " + pair)
 			}
-			entry, ok := v.(map[string]any)
+			entry, ok := entries[pair].(map[string]any)
 			if !ok || entry["enabled"] == true && (stack != running || pair != h.pair) {
 				return s, "", fmt.Errorf("stop %s writer %s", stack, pair)
 			}
@@ -119,6 +124,13 @@ func (h *PaperSwitch) Transfer(ctx context.Context, to string, at time.Time) err
 	if to != "node" && to != "go" || at.IsZero() {
 		return invalid("need destination and transfer time")
 	}
+	if to == "go" {
+		bot := s.Values["bot"].(map[string]any)
+		bot["bots"].(map[string]any)[h.pair].(map[string]any)["enabled"] = true
+		if err := s.CheckBotPairs(); err != nil {
+			return err
+		}
+	}
 	src, dst := h.nodeDB, h.goDB
 	if owner == "go" {
 		src, dst = dst, src
@@ -159,8 +171,6 @@ func (h *PaperSwitch) Transfer(ctx context.Context, to string, at time.Time) err
 		h.nodeBots[h.pair] = selected
 		return nil
 	}
-	bot := s.Values["bot"].(map[string]any)
-	bot["bots"].(map[string]any)[h.pair].(map[string]any)["enabled"] = true
 	_, _, err = settings.Write(ctx, h.goDB, settings.FromAPI, map[string]any{"bot": s.Values["bot"]}, &updated.Revision)
 	return err
 }
