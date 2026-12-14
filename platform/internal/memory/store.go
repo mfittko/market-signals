@@ -87,15 +87,23 @@ func Prepare(content string, weight *int, source *string) (Saved, error) {
 }
 
 func Save(ctx context.Context, d *sql.DB, content string, weight *int, source *string) (Saved, error) {
+	var m Saved
+	err := db.Write(ctx, d, func(tx *sql.Tx) error {
+		var err error
+		m, err = SaveTx(ctx, tx, content, weight, source)
+		return err
+	})
+	return m, err
+}
+
+func SaveTx(ctx context.Context, tx *sql.Tx, content string, weight *int, source *string) (Saved, error) {
 	m, err := Prepare(content, weight, source)
 	if err != nil {
 		return Saved{}, err
 	}
-	err = db.Write(ctx, d, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `INSERT INTO standing_rules(source_key,content,weight,source,archived,created_at,updated_at)
-			VALUES('local:' || hex(randomblob(16)),$1,$2,$3,0,$4,$4) RETURNING id`,
-			m.Content, m.Weight, m.Source, db.TS(time.Now())).Scan(&m.ID)
-	})
+	err = tx.QueryRowContext(ctx, `INSERT INTO standing_rules(source_key,content,weight,source,archived,created_at,updated_at)
+		VALUES('local:' || hex(randomblob(16)),$1,$2,$3,0,$4,$4) RETURNING id`,
+		m.Content, m.Weight, m.Source, db.TS(time.Now())).Scan(&m.ID)
 	return m, err
 }
 

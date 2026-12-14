@@ -224,6 +224,7 @@ func (s *Server) routes() {
 		m.HandleFunc("POST /api/v1/chat", s.chatTurn)
 		m.HandleFunc("GET /api/v1/chat/threads", s.chatHistory)
 		m.HandleFunc("GET /api/v1/chat/threads/{thread}/messages", s.chatHistory)
+		m.HandleFunc("DELETE /api/v1/chat/threads/{thread}", s.chatDelete)
 		m.HandleFunc("POST /api/v1/chat/confirm", s.chatConfirm)
 	}
 	m.HandleFunc("GET /api/v1/agents", s.listAgents)

@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, stream recovery, a failed live poll, and worker offline. Engine-backed routes are answered from
+// cancels, chat cancellation and errors, stream recovery, a failed live poll, and worker offline. Engine-backed routes are answered from
 // fixtures/engine.json inside the browser. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
 // but 127.0.0.1 fails its scenario, so E2E_BASE_URL must use 127.0.0.1.
@@ -50,6 +50,34 @@ const browser = await webkit.launch();
 let failed = 0;
 const scenarios = [];
 const scenario = (name, fn) => scenarios.push([name, fn]);
+
+scenario('stop keeps the chat draft and late list errors preserve recovery guidance', async (page) => {
+  const list = Promise.withResolvers();
+  await page.route('**/chat/threads?*', async route => {
+    await list.promise;
+    await route.fulfill({ status: 500, json: { error: 'List unavailable' } });
+  });
+  let posts = 0;
+  await page.route(BASE + '/api/v1/chat', route => {
+    if (++posts === 1) return; // Hold the first reply until Stop aborts it.
+    return route.fulfill({ status: 503, json: { error: 'Provider unavailable.' } });
+  });
+  await page.goto(BASE + '/instruments/smoke-test');
+  const draft = page.getByLabel('Message', { exact: true });
+  const send = page.getByRole('button', { name: 'Send', exact: true });
+  await draft.fill('First turn');
+  await Promise.all([page.waitForRequest(BASE + '/api/v1/chat'), send.click()]);
+  await draft.fill('Follow-up');
+  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await see(page.getByText('(stopped)'), '(stopped)', 'console.log');
+  if (await draft.inputValue() !== 'Follow-up' || posts !== 1) throw new Error('Stop lost or sent the draft');
+  await send.click();
+  const guidance = page.getByRole('alert').filter({ hasText: 'Provider unavailable. Check Settings' });
+  await see(guidance, 'Check Settings', 'console.log');
+  list.resolve();
+  await see(page.getByRole('alert').filter({ hasText: 'List unavailable' }), 'List unavailable', 'console.log');
+  if (!await guidance.isVisible()) throw new Error('List error hid provider guidance');
+});
 
 scenario('failed model run from the console', async (page, problems) => {
   await api('POST', '/agents', { id: 'e2e-llm-fail', name: 'E2E failing model agent', instrument: 'SMOKE/TEST', granularity: 'M5', runtime: 'llm', budgets: { maxAttempts: 1 }, enabled: false });
