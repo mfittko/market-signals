@@ -1,0 +1,356 @@
+package evaluation
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
+)
+
+var start = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func bar(i int) time.Time { return start.Add(time.Duration(i) * 5 * time.Minute) }
+func stamp(i int) string  { return bar(i).Format(marketdata.EngineTime) }
+
+func exec(t *testing.T, d *sql.DB, q string, args ...any) {
+	t.Helper()
+	if _, err := d.Exec(q, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func report(t *testing.T, d *sql.DB, id int64) Report {
+	t.Helper()
+	r, err := Read(t.Context(), d, "X", "M5", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// Frozen outputs from scripts/evaluation.mjs (including transportScoreboard)
+// and scripts/axis-snapshot.mjs on equivalent disposable Node rows.
+func TestNodeParity(t *testing.T) {
+	raw, err := os.ReadFile("testdata/node.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want map[string]any
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, v any) {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got any
+		expected, ok := want[name]
+		if json.Unmarshal(b, &got) != nil || !ok || !reflect.DeepEqual(got, expected) {
+			t.Errorf("%s got %s want %v", name, b, expected)
+		}
+	}
+	check("tradeMetrics", tradeMetrics([]float64{5, -12, 0, 3, -4}, 100))
+	var trades []trade
+	for i, pnl := range []float64{5, 4, -8, 0} {
+		tr := trade{entry: stamp(i), close: stamp(i + 1), realized: pnl}
+		if i < 3 {
+			tr.Strategy = Strategy{ID: new(int64(7)), Name: new("A"), DBVersion: new(1 + i%2)}
+		}
+		trades = append(trades, tr)
+	}
+	check("strategyScoreboard", strategyScoreboard(trades, 100))
+
+	d := testutil.DB(t)
+	var bars []indicator.Candle
+	for i := range 60 {
+		c := float64(100 + 2*min(i%24, 24-i%24))
+		bars = append(bars, indicator.Candle{Time: stamp(i), Open: c, High: c + 1, Low: c - 1, Close: c})
+		exec(t, d, "INSERT INTO candles VALUES('X','M5',?, ?,?,?,?,0)", db.TS(bar(i)), c, c+1, c-1, c)
+	}
+	b, err := baselines(bars, "M5", bar(23).Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("baselines", b)
+	if last, err := baselines(bars, "M5", bar(60)); err != nil || last == nil {
+		t.Fatalf("end boundary: %v %v", last, err)
+	}
+	if after, err := baselines(bars, "M5", bar(60).Add(time.Second)); err != nil || after != nil {
+		t.Fatalf("outside history: %v %v", after, err)
+	}
+	for _, i := range []int{59, 1, 2} {
+		side, verdict := "buy", "strong"
+		if i == 59 {
+			verdict = "pending"
+		}
+		if i == 2 {
+			side = "sell"
+		}
+		exec(t, d, "INSERT INTO signals(instrument,granularity,time,kind,signal,price,verdict) VALUES('X','M5',?,'supertrend-flip',?,?,'alert')", db.TS(bar(i)), side, bars[i].Close)
+		exec(t, d, `INSERT INTO signal_snapshots(instrument,granularity,time,schema_version,snapshot) VALUES('X','M5',?,1,?)`, db.TS(bar(i)), fmt.Sprintf(`{"axes":{"trend":{"verdict":%q},"other":{"verdict":null}}}`, verdict))
+		if i == 59 {
+			check("unresolved", report(t, d, 0).AxisExpectancy)
+		}
+	}
+	check("axisExpectancy", report(t, d, 0).AxisExpectancy)
+	exec(t, d, `UPDATE signal_snapshots SET snapshot='{"axes":{"trend":{"verdict":"strong"},"other":false}}' WHERE time=?`, db.TS(bar(1)))
+	check("axisExpectancy", report(t, d, 0).AxisExpectancy)
+	// Legacy imports preserve malformed snapshot text as a JSON string.
+	exec(t, d, "INSERT INTO signals(instrument,granularity,time,kind,signal,price) VALUES('X','M5',?,'supertrend-flip','buy',100)", db.TS(bar(3)))
+	exec(t, d, `INSERT INTO signal_snapshots(instrument,granularity,time,schema_version,snapshot) VALUES('X','M5',?,1,'"broken {"')`, db.TS(bar(3)))
+	check("axisExpectancy", report(t, d, 0).AxisExpectancy)
+	for i := range 2 {
+		exec(t, d, `INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES(?,'X','M5','flip','engine',?,'test')`, fmt.Sprint(i), fmt.Sprintf(`{"engineStrategy":{"id":%d}}`, 7+i))
+		exec(t, d, `INSERT INTO ledger_journal(at,action,reason,context,idempotency_key) VALUES(?,'decision','ok',?,?)`, db.TS(start), fmt.Sprintf(`{"snapshotId":%d,"proposal":{"action":"hold"}}`, i+1), fmt.Sprint(i))
+	}
+	for _, action := range []string{"halt", "reset"} {
+		exec(t, d, "INSERT INTO ledger_journal(at,action,reason) VALUES(?,?,'ok')", db.TS(start), action)
+	}
+	check("decisionAudit", report(t, d, 7).Audit)
+	for i := range 10 {
+		key := fmt.Sprintf("gate-%d", i)
+		exec(t, d, `INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES(?,'X','M5','flip','engine',?,'test')`, key, fmt.Sprintf(`{"asOf":%q}`, stamp(1)))
+		exec(t, d, `INSERT INTO ledger_journal(at,action,context,idempotency_key) VALUES(?,'decision',?,?)`, db.TS(start), fmt.Sprintf(`{"snapshotId":%d,"outcome":"successful","proposal":{"action":%q}}`, i+3, []string{"hold", "open"}[i%2]), key)
+		if i == 8 {
+			check("insufficient", report(t, d, 0).GateDisagreement)
+		}
+	}
+	check("gateDisagreement", report(t, d, 0).GateDisagreement)
+	exec(t, d, `INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES('failed','X','M5','flip','engine',?,'test')`, fmt.Sprintf(`{"asOf":%q,"sentinel":{"headlines":[]}}`, stamp(1)))
+	exec(t, d, `INSERT INTO ledger_journal(at,action,context,idempotency_key) VALUES(?,'decision','{"snapshotId":13,"outcome":"failed","proposal":{"action":"hold"}}','failed')`, db.TS(start))
+	r := report(t, d, 0)
+	check("gateDisagreement", r.GateDisagreement)
+	if string(r.Audit[0].News) != `{"headlines":[]}` || !r.NewestCandle.Equal(bar(59)) {
+		t.Fatalf("missing context: %+v", r)
+	}
+	exec(t, d, `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<20000)
+ INSERT INTO ledger_journal(at,action) SELECT ?,CASE i%2 WHEN 1 THEN 'halt' ELSE 'reset' END FROM seq`, db.TS(start))
+	r = report(t, d, 0)
+	if len(r.Audit) != 50 || r.Audit[0].Action != "reset" || r.Audit[49].Action != "halt" {
+		t.Fatal("expected latest 50 matching entries")
+	}
+	check("gateDisagreement", r.GateDisagreement)
+	const unmatched = `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?)
+ INSERT INTO ledger_journal(at,action,context) SELECT ?,'decision','{}' FROM seq`
+	exec(t, d, unmatched, 2000, db.TS(start))
+	r = report(t, d, 0)
+	if r.GateDisagreement != nil || len(r.Audit) != 50 {
+		t.Fatal("only the gate window should be exhausted")
+	}
+	exec(t, d, unmatched, 18000, db.TS(start))
+	if len(report(t, d, 0).Audit) != 0 {
+		t.Fatal("audit exceeded its 20000-row window")
+	}
+}
+
+func TestGateThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		name, detail string
+		want         *Gate
+	}{
+		{"successful hold", `{"proposal":{"action":"hold"},"outcome":"successful"}`, &Gate{10, 1}},
+		{"untagged open", `{"proposal":{"action":"open"}}`, &Gate{10, 0}},
+		{"untagged hold", `{"proposal":{"action":"hold","reasoning":"model timeout"}}`, nil},
+		{"failed hold", `{"proposal":{"action":"hold"},"outcome":"failed"}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testutil.DB(t)
+			exec(t, d, `INSERT INTO signals(instrument,granularity,time,kind,signal,price,verdict) VALUES('X','M5',?,'supertrend-flip','buy',100,'alert')`, db.TS(start))
+			for i := range 10 {
+				detail := `{"proposal":{"action":"open"}}`
+				if i == 0 {
+					detail = tc.detail
+				}
+				exec(t, d, `INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES(?,'X','M5','flip','engine',?,'test')`, fmt.Sprint(i), fmt.Sprintf(`{"asOf":%q}`, stamp(0)))
+				exec(t, d, `INSERT INTO ledger_journal(at,action,context,idempotency_key) VALUES(?,'decision',json_set(?,'$.snapshotId',?),?)`, db.TS(start), detail, i+1, fmt.Sprint(i))
+			}
+			r := report(t, d, 0)
+			if !reflect.DeepEqual(r.GateDisagreement, tc.want) || len(r.Audit) != 10 || r.Audit[9].Decision == nil {
+				t.Fatalf("gate=%+v want %+v, audit entries=%d", r.GateDisagreement, tc.want, len(r.Audit))
+			}
+		})
+	}
+}
+
+func TestFinitePct(t *testing.T) {
+	if v := finitePct(1); v == nil || *v != 1 {
+		t.Fatal("expected 1 percent")
+	}
+	for _, v := range []float64{math.Inf(1), math.Inf(-1), math.NaN()} {
+		if finitePct(v) != nil {
+			t.Errorf("expected null for %v", v)
+		}
+	}
+}
+
+func TestOverflowingPercentages(t *testing.T) {
+	d := testutil.DB(t)
+	for i := range 20 {
+		price := 1.0
+		if i == 0 {
+			price = 1e-305
+		}
+		exec(t, d, "INSERT INTO candles VALUES('X','M5',?1,?2,?2,?2,?2,0)", db.TS(bar(i)), price)
+	}
+	for i, verdict := range []string{"up", "down", "both", "both", "finite"} {
+		side, price := "buy", 1e-308
+		if i%2 == 1 {
+			side = "sell"
+		}
+		if verdict == "finite" {
+			price = 0.5
+		}
+		exec(t, d, "INSERT INTO signals(instrument,granularity,time,kind,signal,price) VALUES('X','M5',?,'supertrend-flip',?,?)", db.TS(bar(i)), side, price)
+		exec(t, d, `INSERT INTO signal_snapshots(instrument,granularity,time,schema_version,snapshot) VALUES('X','M5',?,1,?)`, db.TS(bar(i)), fmt.Sprintf(`{"axes":{"trend":{"verdict":%q}}}`, verdict))
+	}
+	raw, err := json.Marshal(report(t, d, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Baselines      struct{ BuyAndHold map[string]any }
+		AxisExpectancy map[string]map[string]map[string]any
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := result.Baselines.BuyAndHold["totalReturnPct"]; !ok || v != nil {
+		t.Fatalf("overflowing buy and hold: %s", raw)
+	}
+	want := map[string]map[string]any{
+		"up":     {"signals": 1.0, "expectancyPct": nil},
+		"down":   {"signals": 1.0, "expectancyPct": nil},
+		"both":   {"signals": 2.0, "expectancyPct": nil},
+		"finite": {"signals": 1.0, "expectancyPct": 100.0},
+	}
+	if !reflect.DeepEqual(result.AxisExpectancy["trend"], want) {
+		t.Fatalf("unexpected buckets: %s", raw)
+	}
+}
+
+func TestZeroPriceFlip(t *testing.T) {
+	d := testutil.DB(t)
+	for i := range 20 {
+		price := 100
+		if i == 12 {
+			price = 0
+		}
+		exec(t, d, "INSERT INTO candles VALUES('X','M5',?1,?2,?2,?2,?2,0)", db.TS(bar(i)), price)
+	}
+	raw, err := json.Marshal(report(t, d, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Baselines struct{ FlipFollowing map[string]any }
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	flip := result.Baselines.FlipFollowing
+	if total, ok := flip["totalReturnPct"]; !ok || total != nil || flip["trades"] != float64(2) {
+		t.Fatalf("zero entry should give null total on a closed flip: %v", flip)
+	}
+}
+
+func TestPaperJournal(t *testing.T) {
+	d := testutil.DB(t)
+	ctx := t.Context()
+	exec(t, d, `INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES('key','X','M5','bar','engine','{"engineStrategy":{"name":"A","dbVersion":2,"version":"abcd1234"}}','test')`)
+	tx, err := d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	proposal := domain.Decision{Action: "open", Side: "long", Notional: 100, Stop: 90, Reasoning: "test"}
+	if err := ledger.JournalDecision(ctx, tx, "key", 1, proposal, ledger.DecisionSuccessful, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, d, `INSERT INTO ledger_journal(at,action,context,idempotency_key) VALUES(?1,'decision','{"snapshotId":1,"proposal":{"action":"hold"}}','wrong'),(?1,'decision','{"snapshotId":2,"proposal":{"action":"hold"}}','key')`, db.TS(start))
+	exec(t, d, "CREATE TABLE bot_trades(realized); INSERT INTO bot_trades VALUES(999)")
+	r := report(t, d, 0)
+	if len(r.Scoreboard) != 0 || len(r.Audit) != 1 || !reflect.DeepEqual(r.Audit[0].Decision, &proposal) || r.Audit[0].StrategyName == nil || *r.Audit[0].StrategyName != "A" || r.Audit[0].StrategyID != nil || len(report(t, d, 2).Audit) != 0 {
+		t.Fatalf("proposal: %+v", r)
+	}
+	if err := ledger.Seed(ctx, d, 500, start); err != nil {
+		t.Fatal(err)
+	}
+	id, err := ledger.Open(ctx, d, "open", ledger.OpenInput{Instrument: "X", Side: "long", Notional: 100, Price: 100, Leverage: 1, Stop: 90}, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Close(ctx, d, "close", id, 105, "test", bar(1)); err != nil {
+		t.Fatal(err)
+	}
+	board := report(t, d, 2).Scoreboard
+	if len(board) != 1 || board[0].Strategy != (Strategy{}) || board[0].Trades != 1 || board[0].TotalRealized != 5 || board[0].EquityCurve[0] != 500 {
+		t.Fatalf("board: %+v", board)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(ctx, d, "X", "M5", 0); err == nil {
+		t.Fatal("closed database returned an empty report")
+	}
+}
+
+func TestHaltBetweenReportReads(t *testing.T) {
+	d := testutil.DB(t)
+	ctx := t.Context()
+	if err := ledger.Seed(ctx, d, 500, start); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Open(ctx, d, "open", ledger.OpenInput{Instrument: "X", Side: "long", Notional: 100, Price: 100, Leverage: 1, Stop: 90}, start); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	board, err := readTrades(ctx, tx)
+	if err != nil || len(board) != 0 {
+		t.Fatalf("before halt: %+v %v", board, err)
+	}
+	// The transaction pins one connection, so Halt uses a second one.
+	if err := ledger.Halt(ctx, d, "halt", "test", bar(1)); err != nil {
+		t.Fatal(err)
+	}
+	audit, _, err := readJournal(ctx, tx, "X", "M5", 0)
+	if err != nil || len(audit) != 0 {
+		t.Fatalf("halt leaked into earlier snapshot: %+v %v", audit, err)
+	}
+	r := report(t, d, 0)
+	if len(r.Scoreboard) != 1 || len(r.Audit) != 1 || r.Audit[0].Action != "halt" {
+		t.Fatalf("after halt: %+v", r)
+	}
+}
+
+func TestGateExclusions(t *testing.T) {
+	var g Gate
+	g.compare("alert", &domain.Decision{Action: "close"}, "successful")
+	g.compare("alert", &domain.Decision{Action: "hold", Reasoning: "no budget left"}, "successful")
+	g.compare("alert", &domain.Decision{Action: "hold", Reasoning: "fail-safe hold: invalid"}, "successful")
+	g.compare("backfill", &domain.Decision{Action: "open"}, "")
+	g.compare("suppress", &domain.Decision{Action: "open"}, "")
+	g.compare("suppress", &domain.Decision{Action: "hold"}, "successful")
+	if g != (Gate{Checked: 2, Disagreements: 1}) {
+		t.Fatalf("gate: %+v", g)
+	}
+}

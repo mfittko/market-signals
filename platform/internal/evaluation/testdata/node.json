@@ -1,0 +1,177 @@
+{
+  "tradeMetrics": {
+    "trades": 5,
+    "wins": 2,
+    "losses": 2,
+    "winRatePct": 40,
+    "avgWin": 4,
+    "avgLoss": -8,
+    "profitFactor": 0.5,
+    "totalRealized": -8,
+    "maxDrawdownPct": 12.4,
+    "equityCurve": [
+      100,
+      105,
+      93,
+      93,
+      96,
+      92
+    ]
+  },
+  "strategyScoreboard": [
+    {
+      "strategyId": 7,
+      "strategyName": "A",
+      "strategyDbVersion": 1,
+      "strategyVersion": null,
+      "firstTrade": "2026-01-01T00:00:00.000000000Z",
+      "lastTrade": "2026-01-01T00:15:00.000000000Z",
+      "trades": 2,
+      "wins": 1,
+      "losses": 1,
+      "winRatePct": 50,
+      "avgWin": 5,
+      "avgLoss": -8,
+      "profitFactor": 0.625,
+      "totalRealized": -3,
+      "maxDrawdownPct": 7.6,
+      "equityCurve": [
+        100,
+        105,
+        97
+      ]
+    },
+    {
+      "strategyId": 7,
+      "strategyName": "A",
+      "strategyDbVersion": 2,
+      "strategyVersion": null,
+      "firstTrade": "2026-01-01T00:05:00.000000000Z",
+      "lastTrade": "2026-01-01T00:10:00.000000000Z",
+      "trades": 1,
+      "wins": 1,
+      "losses": 0,
+      "winRatePct": 100,
+      "avgWin": 4,
+      "avgLoss": null,
+      "profitFactor": "inf",
+      "totalRealized": 4,
+      "maxDrawdownPct": 0,
+      "equityCurve": [
+        100,
+        104
+      ]
+    },
+    {
+      "strategyId": null,
+      "strategyName": null,
+      "strategyDbVersion": null,
+      "strategyVersion": null,
+      "firstTrade": "2026-01-01T00:15:00.000000000Z",
+      "lastTrade": "2026-01-01T00:20:00.000000000Z",
+      "trades": 1,
+      "wins": 0,
+      "losses": 0,
+      "winRatePct": 0,
+      "avgWin": null,
+      "avgLoss": null,
+      "profitFactor": null,
+      "totalRealized": 0,
+      "maxDrawdownPct": 0,
+      "equityCurve": [
+        100,
+        100
+      ]
+    }
+  ],
+  "baselines": {
+    "window": {
+      "from": "2026-01-01T00:15:00.000000000Z",
+      "to": "2026-01-01T04:55:00.000000000Z",
+      "candles": 57
+    },
+    "flipFollowing": {
+      "winRatePct": 100,
+      "totalReturnPct": 8.931,
+      "trades": 4
+    },
+    "buyAndHold": {
+      "totalReturnPct": 15.09
+    }
+  },
+  "axisExpectancy": {
+    "trend": {
+      "strong": {
+        "signals": 2,
+        "expectancyPct": 0.1135
+      }
+    }
+  },
+  "unresolved": null,
+  "decisionAudit": [
+    {
+      "id": 4,
+      "at": "2026-01-01T00:00:00.000000000Z",
+      "action": "reset",
+      "reason": "ok",
+      "instrument": null,
+      "granularity": null,
+      "event": null,
+      "decision": null,
+      "executed": null,
+      "error": null,
+      "execSizing": null,
+      "strategyId": null,
+      "strategyName": null,
+      "strategyDbVersion": null,
+      "toolTrace": [],
+      "snapshot": null,
+      "news": null
+    },
+    {
+      "id": 3,
+      "at": "2026-01-01T00:00:00.000000000Z",
+      "action": "halt",
+      "reason": "ok",
+      "instrument": null,
+      "granularity": null,
+      "event": null,
+      "decision": null,
+      "executed": null,
+      "error": null,
+      "execSizing": null,
+      "strategyId": null,
+      "strategyName": null,
+      "strategyDbVersion": null,
+      "toolTrace": [],
+      "snapshot": null,
+      "news": null
+    },
+    {
+      "id": 1,
+      "at": "2026-01-01T00:00:00.000000000Z",
+      "action": "decision",
+      "reason": "ok",
+      "instrument": "X",
+      "granularity": "M5",
+      "event": "flip",
+      "decision": {
+        "action": "hold"
+      },
+      "executed": null,
+      "error": null,
+      "execSizing": null,
+      "strategyId": 7,
+      "strategyName": null,
+      "strategyDbVersion": null,
+      "toolTrace": [],
+      "snapshot": null,
+      "news": null
+    }
+  ],
+  "insufficient": null,
+  "gateDisagreement": {
+    "checked": 10,
+    "disagreements": 5
+  }
+}
