@@ -23,6 +23,24 @@ type impulseSettings struct {
 func impulseKnobs(values map[string]any) impulseSettings {
 	number := func(key string, fallback, minimum float64, integer bool) float64 {
 		raw, present := values[key]
+		// JS joins arrays before conversion. Commas and boolean text aren't numeric.
+		for {
+			items, array := raw.([]any)
+			if !array {
+				break
+			}
+			if len(items) == 0 {
+				raw = ""
+				break
+			}
+			if len(items) > 1 {
+				return fallback
+			}
+			raw = items[0]
+			if _, boolean := raw.(bool); boolean {
+				return fallback
+			}
+		}
 		x, ok := raw.(float64)
 		switch v := raw.(type) {
 		case string:

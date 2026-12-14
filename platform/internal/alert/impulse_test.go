@@ -31,7 +31,7 @@ func TestImpulseMatchesNode(t *testing.T) {
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
-	if len(cases) != 31 {
+	if len(cases) != 37 {
 		t.Fatalf("got %d Node cases", len(cases))
 	}
 	for _, c := range cases {
