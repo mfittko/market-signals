@@ -32,7 +32,12 @@ try {
     assert.match(empty, /No journal entries/);
     for (const status of [200, 500]) {
       const error = await show({ error: 'private' }, status);
-      assert.match(error, /Evaluation unavailable/);
+      if (status === 200) {
+        assert.match(error, /answered \/evaluation/);
+        assert.match(error, /Rebuild and restart the console and the api from one commit\./);
+      } else {
+        assert.match(error, /Evaluation unavailable/);
+      }
       assert.doesNotMatch(error, /No recorded trades|private/);
     }
     await page.close();

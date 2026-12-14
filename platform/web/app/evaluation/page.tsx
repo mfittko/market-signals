@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Card, Loading, Stat } from '@/components/ui';
 import { api } from '@/lib/api';
-import { evaluationSchema, type Evaluation } from '@/lib/contract';
+import { ContractError, evaluationSchema, type Evaluation } from '@/lib/contract';
 
 const pct = (value: number | null) => value == null ? '—' : `${value}%`;
 const time = (stamp: string) => new Date(stamp).toLocaleString();
@@ -15,17 +15,19 @@ function strategy({ strategyName, strategyId, strategyDbVersion }: Evaluation['a
 
 export default function EvaluationPage() {
   const [report, setReport] = useState<Evaluation | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
     api('/evaluation', undefined, evaluationSchema).then(
       data => { if (active) setReport(data); },
-      () => { if (active) setFailed(true); },
+      e => {
+        if (active) setError(e instanceof ContractError ? e.message : 'Evaluation unavailable. Check the API connection and reload the page.');
+      },
     );
     return () => { active = false; };
   }, []);
 
-  if (failed) return <main className="wrap"><p role="alert" className="msg err">Evaluation unavailable. Check the API connection and reload the page.</p></main>;
+  if (error) return <main className="wrap"><p role="alert" className="msg err">{error}</p></main>;
   if (!report) return <Loading full />;
   const { scoreboard, baselines, gateDisagreement: gate, axisExpectancy, audit, stale } = report;
   const axes = Object.entries(axisExpectancy ?? {}).flatMap(([axis, buckets]) =>
