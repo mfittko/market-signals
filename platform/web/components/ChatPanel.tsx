@@ -21,6 +21,7 @@ const short = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'sh
 // InstrumentPage remounts this panel on each instrument or timeframe change.
 export function ChatPanel({ symbol, granularity }: { symbol: string; granularity: string }) {
   const [threads, setThreads] = useState<Thread[]>([]);
+  const [listError, setListError] = useState<string | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [history, setHistory] = useState<'ready' | 'loading' | 'failed'>('ready');
   const [saving, setSaving] = useState(false);
@@ -39,7 +40,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
       ctl.signal.throwIfAborted();
       if (!Array.isArray(threads)) throw new Error('Invalid conversation list.');
       setThreads(current => [...current, ...threads.filter(t => !current.some(c => c.id === t.id))]);
-    }).catch(e => { if (!ctl.signal.aborted) setError(failure(e)); });
+    }).catch(e => { if (!ctl.signal.aborted) setListError(failure(e)); });
     return () => { ctl.abort(); abort.current?.abort(); };
   }, [q]);
 
@@ -121,7 +122,8 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     } finally { if (abort.current === ctl) setBusy(false); }
   };
 
-  const stop = () => {
+  const stop = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault(); // React can reuse this button for Send before the click finishes.
     abort.current?.abort();
     setBusy(false);
     setMsgs(ms => [...ms.slice(0, -1), { ...ms[ms.length - 1], content: '(stopped)', tools: [] }]);
@@ -156,6 +158,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
           {threads.map((t) => <option key={t.id} value={t.id}>{short(t.created_at)} · {t.title}</option>)}
         </select>
       </div>
+      {listError && <div className="msg err" role="alert">Could not load conversations. {listError}</div>}
       <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
         {history === 'loading' && <p role="status">Loading conversation…</p>}
         {history === 'failed' && <button onClick={() => void open(threadId)}>Retry conversation</button>}
