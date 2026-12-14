@@ -160,32 +160,40 @@ func run(ctx context.Context, d *sql.DB, op, key string, target *int64, body fun
 	return out, nil
 }
 
-// Open books a position and returns its id. A replayed key returns the same id.
-func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time) (int64, error) {
+// Validate checks entry terms before a caller commits any preceding ledger operations.
+func (in OpenInput) Validate(at time.Time) error {
 	switch {
 	case strings.TrimSpace(in.Instrument) == "":
-		return 0, invalid("instrument required")
+		return invalid("instrument required")
 	case in.Side != "long" && in.Side != "short":
-		return 0, invalid("side must be long|short")
+		return invalid("side must be long|short")
 	case !positive(in.Notional) || !positive(in.Price):
-		return 0, invalid("notional and price must be > 0")
+		return invalid("notional and price must be > 0")
 	case !positive(in.Leverage):
-		return 0, invalid("leverage must be > 0")
+		return invalid("leverage must be > 0")
 	case !positive(in.Stop) || (in.Target != nil && !positive(*in.Target)):
-		return 0, invalid("stop must be > 0, and target when set")
+		return invalid("stop must be > 0, and target when set")
 	case in.Side == "long" && (!(in.Stop < in.Price) || (in.Target != nil && !(*in.Target > in.Price))),
 		in.Side == "short" && (!(in.Stop > in.Price) || (in.Target != nil && !(*in.Target < in.Price))):
-		return 0, invalid("stop and target must be on the loss and profit side of the price")
+		return invalid("stop and target must be on the loss and profit side of the price")
 	case !(in.Spread >= 0) || math.IsInf(in.Spread, 1) || !(in.Commission >= 0) || math.IsInf(in.Commission, 1):
-		return 0, invalid("spread and commission must be >= 0")
+		return invalid("spread and commission must be >= 0")
 	case !(in.Spread < in.Price):
-		return 0, invalid("spread must be below the price")
+		return invalid("spread must be below the price")
 	// The entry bar is judged with the entry as its open, so a target at or before the entry would gap-fill at once.
 	case in.Target != nil && (in.Side == "long" && !(*in.Target > in.Price+in.Spread) ||
 		in.Side == "short" && !(*in.Target < in.Price-in.Spread)):
-		return 0, invalid("target must lie beyond the entry price after spread")
+		return invalid("target must lie beyond the entry price after spread")
 	case at.IsZero():
-		return 0, errNoTime
+		return errNoTime
+	}
+	return nil
+}
+
+// Open books a position and returns its id. A replayed key returns the same id.
+func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time) (int64, error) {
+	if err := in.Validate(at); err != nil {
+		return 0, err
 	}
 	instrument := strings.TrimSpace(in.Instrument)
 	id, err := run(ctx, d, "open", key, nil, func(tx *sql.Tx, halted bool) (*int64, error) {
@@ -399,6 +407,18 @@ func judgeBars(ctx context.Context, tx *sql.Tx, id int64, through, firstAfter st
 // loss reaches its margin closes with reason "margin". Equity <= 0 halts the account. Stops and targets
 // are judged by Fill and Replay.
 func Mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64, at time.Time) error {
+	return mark(ctx, d, key, quotes, nil, at)
+}
+
+// MarkCombo updates only this combo after replay. The equity halt remains account-wide.
+func MarkCombo(ctx context.Context, d *sql.DB, key, instrument, granularity string, price float64, at time.Time) error {
+	if !positive(price) || instrument == "" || granularity == "" {
+		return invalid("mark needs a combo and positive price")
+	}
+	return mark(ctx, d, key, map[string]float64{instrument: price}, &granularity, at)
+}
+
+func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64, granularity *string, at time.Time) error {
 	if at.IsZero() {
 		return errNoTime
 	}
@@ -409,7 +429,7 @@ func Mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 		}
 		for _, p := range open {
 			q, ok := quotes[p.instrument]
-			if !ok || !positive(q) {
+			if !ok || !positive(q) || granularity != nil && (p.granularity == nil || *p.granularity != *granularity) {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE ledger_positions SET last_mark = $2, last_mark_at = $3 WHERE id = $1`, p.id, q, db.TS(at)); err != nil {
@@ -580,13 +600,21 @@ const (
 	DecisionFailed     DecisionOutcome = "failed"
 )
 
+// DecisionDetail builds the canonical journal context for a recorded decision.
+func DecisionDetail(snapshotID int64, proposal domain.Decision, outcome DecisionOutcome) (map[string]any, error) {
+	if outcome != DecisionSuccessful && !(outcome == DecisionFailed && proposal.Action == "hold") {
+		return nil, invalid("invalid paper decision outcome")
+	}
+	return map[string]any{"snapshotId": snapshotID, "proposal": proposal, "outcome": outcome}, nil
+}
+
 // JournalDecision joins the queue's write transaction without booking a trade.
 // Only a new snapshot may create a journal entry. Replays verify the original.
 func JournalDecision(ctx context.Context, tx *sql.Tx, key string, snapshotID int64, proposal domain.Decision, outcome DecisionOutcome, newSnapshot bool) error {
-	if outcome != DecisionSuccessful && !(outcome == DecisionFailed && proposal.Action == "hold") {
-		return invalid("invalid paper decision outcome")
+	detail, err := DecisionDetail(snapshotID, proposal, outcome)
+	if err != nil {
+		return err
 	}
-	detail := map[string]any{"snapshotId": snapshotID, "proposal": proposal, "outcome": outcome}
 	if newSnapshot {
 		return journal(ctx, tx, time.Now(), "decision", nil, proposal.Reasoning, key, detail)
 	}
