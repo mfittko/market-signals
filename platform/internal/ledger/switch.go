@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"time"
@@ -153,7 +154,9 @@ func (h *PaperSwitch) Transfer(ctx context.Context, to string, at time.Time) err
 		return err
 	}
 	if to == "node" {
-		h.nodeBots[h.pair].(map[string]any)["enabled"] = true
+		selected := maps.Clone(h.nodeBots[h.pair].(map[string]any))
+		selected["enabled"] = true
+		h.nodeBots[h.pair] = selected
 		return nil
 	}
 	bot := s.Values["bot"].(map[string]any)

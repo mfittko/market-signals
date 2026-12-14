@@ -169,8 +169,13 @@ func paperSwitch(t *testing.T, unsupported bool) {
 			}
 			stopped()
 			exec(t, s, "DROP TRIGGER resume")
+		} else {
+			nodeBots[sibling] = nodeBots[selected] // shared disabled defaults
 		}
 		must(t, transfer())
+		if nodeBots[sibling].(map[string]any)["enabled"] != false {
+			t.Fatal("transfer enabled the sibling through shared defaults")
+		}
 		refuse("writer", transfer)
 		snap, err := settings.Load(ctx, s.DB)
 		must(t, err)
