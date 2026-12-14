@@ -3,13 +3,16 @@ import { useEffect, useRef, useState } from 'react';
 import { readChat, type Memory } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { api } from '@/lib/api';
+import { api, type ApiError } from '@/lib/api';
 import { Card } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
 
 type Thread = { id: string; title: string; created_at: string };
 type Tool = { name: string; state: 'running' | 'done' };
-type Msg = { id: string; role: 'user' | 'assistant'; content: string; tools?: Tool[]; memories?: (Memory & { saved?: boolean })[] };
+type Msg = {
+  id: string; role: 'user' | 'assistant'; content: string; unconfirmed?: boolean;
+  tools?: Tool[]; memories?: (Memory & { outcome?: string })[];
+};
 
 const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
 
@@ -19,7 +22,7 @@ const short = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'sh
 export function ChatPanel({ symbol, granularity }: { symbol: string; granularity: string }) {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [history, setHistory] = useState<'ready' | 'loading' | 'failed'>('ready');
   const [saving, setSaving] = useState(false);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
@@ -43,7 +46,8 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   const open = async (id: string | null) => {
     abort.current?.abort();
     setThreadId(id); setBusy(false); setSaving(false); setError(null);
-    setMsgs([]); setText(''); setLoading(id !== null);
+    setMsgs([]); setHistory(id === null ? 'ready' : 'loading');
+    if (threadId !== id) setText('');
     if (id === null) return;
     const ctl = new AbortController();
     abort.current = ctl;
@@ -52,9 +56,10 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
       ctl.signal.throwIfAborted();
       setMsgs(r.messages.filter(m => m.role === 'user' || m.role === 'assistant')
         .map(({ id, role, content }) => ({ id, role, content })));
+      setHistory('ready');
     } catch (e) {
-      if (!ctl.signal.aborted) { setThreadId(null); setError(failure(e)); }
-    } finally { if (!ctl.signal.aborted) setLoading(false); }
+      if (!ctl.signal.aborted) { setHistory('failed'); setError(failure(e)); }
+    }
   };
 
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [msgs]);
@@ -72,13 +77,13 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     const message = text.trim();
-    if (!message || loading || busy || saving || text.length > 4000) return;
+    if (!message || history !== 'ready' || busy || saving || text.length > 4000) return;
     setText(''); setError(null); setBusy(true);
     const ctl = new AbortController();
     abort.current = ctl;
-    const draftId = `draft:${msgs.length}`;
+    const draftId = `draft:${msgs.length}`, questionId = `question:${msgs.length}`;
     const update = (patch: Partial<Msg>) => setMsgs(ms => ms.map(m => m.id === draftId ? { ...m, ...patch } : m));
-    setMsgs(m => [...m, { id: `question:${msgs.length}`, role: 'user', content: message }, { id: draftId, role: 'assistant', content: '' }]);
+    setMsgs(m => [...m, { id: questionId, role: 'user', content: message, unconfirmed: true }, { id: draftId, role: 'assistant', content: '' }]);
     try {
       const res = await fetch('/api/v1/chat', {
         method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' },
@@ -95,6 +100,8 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
           setThreadId(ev.id);
           const thread = { id: ev.id, title: ev.title, created_at: new Date().toISOString() };
           setThreads(ts => [thread, ...ts.filter(t => t.id !== ev.id)]);
+        } else if (ev.type === 'turn') {
+          setMsgs(ms => ms.map(m => m.id === questionId ? { ...m, id: ev.id, unconfirmed: false } : m));
         } else if (ev.type === 'tool') {
           if (ev.state === 'running') tools.push(ev);
           else tools[tools.length - 1] = ev;
@@ -124,15 +131,20 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     const ctl = new AbortController();
     abort.current = ctl;
     setSaving(true); setError(null);
+    const finish = (outcome: string) => setMsgs(ms => ms.map(m => ({
+      ...m, memories: m.memories?.map(p => p.id === id ? { ...p, outcome } : p),
+    })));
     try {
       await api('/chat/confirm', {
         method: 'POST', signal: ctl.signal,
         body: JSON.stringify({ id, threadId, instrument: symbol, granularity }),
       });
       ctl.signal.throwIfAborted();
-      setMsgs(ms => ms.map(m => ({ ...m, memories: m.memories?.map(p => p.id === id ? { ...p, saved: true } : p) })));
+      finish('Memory saved');
     } catch (e) {
-      if (!ctl.signal.aborted) setError(failure(e));
+      if (ctl.signal.aborted) return;
+      if ((e as ApiError).status === 404) finish('Proposal expired or already used');
+      else setError(failure(e));
     } finally { if (!ctl.signal.aborted) setSaving(false); }
   };
 
@@ -145,10 +157,12 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
         </select>
       </div>
       <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
-        {loading ? <p role="status">Loading conversation…</p> : msgs.length === 0 && <p className="muted small">Ask about this chart. The copilot sees recent candles, signals and your standing rules. It cannot place trades.</p>}
+        {history === 'loading' && <p role="status">Loading conversation…</p>}
+        {history === 'failed' && <button onClick={() => void open(threadId)}>Retry conversation</button>}
+        {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask about this chart. The copilot sees recent candles, signals and your standing rules. It cannot place trades.</p>}
         {msgs.map((m, i) => (
           <div key={m.id} className={`bubble ${m.role}`}>
-            <div className="small muted">{m.role === 'user' ? 'You' : 'Copilot'}</div>
+            <div className="small muted">{m.role === 'user' ? 'You' : 'Copilot'}{m.unconfirmed && ' · Delivery unconfirmed'}</div>
             {m.tools && m.tools.length > 0 && (
               <ul className="tools" aria-label="Tools used">
                 {m.tools.map((t, index) => (
@@ -166,7 +180,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
               <div key={p.id} className="bubble-t">
                 <p>Proposed memory (weight {p.weight})</p>
                 <p>{p.content}</p>
-                {p.saved ? <span role="status">Memory saved</span> :
+                {p.outcome ? <span role="status">{p.outcome}</span> :
                   <button disabled={saving || busy} onClick={() => void confirmMemory(p.id)}>Confirm memory</button>}
               </div>
             ))}
@@ -182,7 +196,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
           setText((draft) => draft ? `${draft} ${words}` : words);
           input.current?.focus();
         }} />}
-        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={loading || saving || !text.trim() || text.length > 4000}>Send</button>}
+        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={history !== 'ready' || saving || !text.trim() || text.length > 4000}>Send</button>}
       </form>
     </Card>
   );
