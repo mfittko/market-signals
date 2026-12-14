@@ -108,10 +108,48 @@ func (h *PaperSwitch) Run(ctx context.Context, stack, pair string, apply func() 
 		return err
 	}
 	next, err := readPaper(ctx, src, stack == "node")
-	if err == nil {
-		h.latest = next
+	if err != nil {
+		return err
 	}
-	return err
+	if stack == "node" {
+		if err := h.checkFreshness(next); err != nil {
+			return err
+		}
+	}
+	h.latest = next
+	return nil
+}
+
+// Check each operation before replacing the last trusted Node snapshot.
+func (h *PaperSwitch) checkFreshness(next paperBook) error {
+	prior := h.latest.selectedPositions(h.pair)
+	for _, row := range next.positions {
+		old := prior[row[0].(int64)]
+		if old == nil || old[12] == row[12] && old[13] == row[13] {
+			continue
+		}
+		stamp, _ := row[13].(string)
+		last, ok := old[13].(string)
+		if !ok || stamp <= last {
+			return invalid("cannot transfer stale Node marks")
+		}
+	}
+	for i, trade := range next.trades {
+		if i < len(h.latest.trades) {
+			continue
+		}
+		id, _ := trade[9].(int64)
+		stamp, _ := trade[11].(string)
+		old := prior[id]
+		if old == nil {
+			continue
+		}
+		last, ok := old[13].(string)
+		if !ok || stamp < last {
+			return invalid("stale Node close")
+		}
+	}
+	return nil
 }
 
 // Transfer requires both stacks stopped. The inactive copy must still match
@@ -186,12 +224,7 @@ func (h *PaperSwitch) importDelta(ctx context.Context, tx *sql.Tx, at time.Time)
 	}
 	// Go-origin positions have no Node import key. Both copies agreed on their IDs.
 	inst, gran, _ := strings.Cut(h.pair, "|")
-	existing := make(map[int64][]any)
-	for _, row := range h.base.positions {
-		if row[1] == inst && row[2] == gran {
-			existing[row[0].(int64)] = row
-		}
-	}
+	existing := h.base.selectedPositions(h.pair)
 	// Trades append in ID order. Replay against the agreed position so Go
 	// calculates realized profit and releases margin before funding new entries.
 	for i, trade := range h.latest.trades {
@@ -206,14 +239,14 @@ func (h *PaperSwitch) importDelta(ctx context.Context, tx *sql.Tx, at time.Time)
 		stamp, _ := trade[11].(string)
 		reason, _ := trade[13].(string)
 		closed, err := legacy.ParseTime(stamp)
-		if err != nil || !positive(price) || strings.TrimSpace(reason) == "" || stamp < existing[id][13].(string) {
+		if err != nil || !positive(price) || strings.TrimSpace(reason) == "" {
 			return invalid("invalid Node close")
 		}
 		p, err := load(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if err := closeIn(ctx, tx, fmt.Sprintf("node-import:close:%d", id), p, price, reason, closed); err != nil {
+		if err := settleClose(ctx, tx, fmt.Sprintf("node-import:close:%d", id), p, price, reason, closed, true); err != nil {
 			return err
 		}
 	}
@@ -228,9 +261,6 @@ func (h *PaperSwitch) importDelta(ctx context.Context, tx *sql.Tx, at time.Time)
 			stamp := db.TS(n.markAt)
 			if prior[12] == n.lastMark && prior[13] == stamp {
 				continue
-			}
-			if !n.lastMarkAt.Valid || stamp <= prior[13].(string) {
-				return invalid("cannot transfer stale Node marks")
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE ledger_positions SET last_mark=?,last_mark_at=? WHERE id=?", n.lastMark, stamp, n.id); err != nil {
 				return err
@@ -286,6 +316,17 @@ type paperBook struct {
 	start, cash, peak float64
 	halted            bool
 	positions, trades [][]any
+}
+
+func (b paperBook) selectedPositions(pair string) map[int64][]any {
+	inst, gran, _ := strings.Cut(pair, "|")
+	positions := make(map[int64][]any)
+	for _, row := range b.positions {
+		if row[1] == inst && row[2] == gran {
+			positions[row[0].(int64)] = row
+		}
+	}
+	return positions
 }
 
 type bookReader interface {

@@ -101,7 +101,8 @@ live data or notifications. Expect refusal messages followed by a passing test.
 2. **Refusal and retry.** In either direction, an enabled writer (including M15) or a reconciliation difference
    leaves both books and ownership unchanged. Inspect the reported writer or first differing field. Stop all
    writers, correct the fixture discrepancy and retry. Repeating a stopped transfer adds no duplicate trade.
-   A stale flag, a changed mark without a newer timestamp or a close before the baseline mark blocks transfer.
+   A stale flag, a changed mark without a newer timestamp or a close before the last successful mark blocks
+   transfer. The rehearsal checks each Node operation, including multiple marks between transfers.
    Node marks all positions in a quoted instrument. A change to another combo also blocks transfer.
    If Node opened and closed a position between transfers, the trade lacks the original stop. Restart
    from matching copies with the position still open instead of reconstructing it from the trade.

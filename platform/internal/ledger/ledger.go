@@ -549,6 +549,10 @@ func haltIn(ctx context.Context, tx *sql.Tx, key, reason string, at time.Time) e
 // closeIn inserts the trade first; the UNIQUE key on ledger_trades.position_id turns a second close into no row,
 // which returns ErrClosed.
 func closeIn(ctx context.Context, tx *sql.Tx, key string, p position, price float64, reason string, at time.Time) error {
+	return settleClose(ctx, tx, key, p, price, reason, at, false)
+}
+
+func settleClose(ctx context.Context, tx *sql.Tx, key string, p position, price float64, reason string, at time.Time, fromNode bool) error {
 	realized := unrealized(p.side, p.entry, p.units, price)
 	res, err := tx.ExecContext(ctx, `INSERT INTO ledger_trades (position_id, instrument, side, notional, units, entry_price, entry_time,
 		close_price, close_time, leverage, realized, close_reason, granularity)
@@ -562,7 +566,12 @@ func closeIn(ctx context.Context, tx *sql.Tx, key string, p position, price floa
 	} else if n == 0 {
 		return ErrClosed
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE ledger_account SET cash = cash + $1 WHERE id = 1`, p.margin+realized); err != nil {
+	credit := `UPDATE ledger_account SET cash = cash + ($1 + $2) WHERE id = 1`
+	if fromNode {
+		// Exact reconciliation requires Node's rounding order for fractional margins.
+		credit = `UPDATE ledger_account SET cash = (cash + $1) + $2 WHERE id = 1`
+	}
+	if _, err := tx.ExecContext(ctx, credit, p.margin, realized); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE ledger_positions SET closed_at = $2 WHERE id = $1`, p.id, db.TS(at)); err != nil {
