@@ -53,15 +53,14 @@ func pos(v float64) bool { return v > 0 && !math.IsInf(v, 0) && !math.IsNaN(v) }
 
 // Check rejects a tripwire the monitor could not evaluate.
 func (t Tripwire) Check() error {
+	if info := ConditionKind(t.Kind); info.Scope == "market" && info.Tripwire {
+		c := Condition{Kind: t.Kind}
+		if info.PriceOnly {
+			c.Level, c.Dir = t.Level, t.Dir
+		}
+		return c.check()
+	}
 	switch t.Kind {
-	case "close_beyond":
-		if !pos(t.Level) || (t.Dir != "above" && t.Dir != "below") {
-			return fmt.Errorf("close_beyond needs level and dir above|below")
-		}
-	case "price_cross":
-		if !pos(t.Level) || (t.Dir != "up" && t.Dir != "down") {
-			return fmt.Errorf("price_cross needs level and dir up|down")
-		}
 	case "adverse_pct":
 		if !pos(t.Pct) || t.Pct > 50 {
 			return fmt.Errorf("adverse_pct needs pct between 0 and 50")
@@ -77,7 +76,7 @@ func (t Tripwire) Check() error {
 		if t.MinProfitATR < 0 || t.MinProfitATR > 20 {
 			return fmt.Errorf("no_progress minProfitAtr must be between 0 and 20")
 		}
-	case "opposite_flip", "impulse", "news_escalation":
+	case "opposite_flip":
 	case "feed_stale":
 		if t.Minutes < 2 || t.Minutes > 1440 {
 			return fmt.Errorf("feed_stale needs minutes between 2 and 1440")

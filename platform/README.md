@@ -330,6 +330,41 @@ stays the live source until the Go store owns settings writes
   reply without CLI usage is recorded as estimated with 0 tokens. A binary that never starts writes no row. A
   row that cannot be written is logged and the reply is kept.
 
+## Completed-bar market rules
+
+`domain.Rule` version 1 takes one instrument matching `InstrumentShape`, a
+`GranularityDuration` timeframe, 1–4 conditions joined by AND, a nonnegative
+`CooldownBars`, a required `ExpiresAt` and mode `once` or `repeat`. `Check`
+validates the shape. The caller owns expiry, cooldown and delivery.
+
+Pass `Evaluate` chronological `indicator.Candle` bars for that series, the
+target index, the Go summary computed through that bar and the series' flip
+and impulse events. It ignores later bars, skips forming history and matches
+events by exact candle time. An empty event list means no event occurred.
+Only a completed target with at least 15 completed bars including itself can
+fire. An empty reason means the result is available. Missing inputs, a
+mismatched summary timestamp or insufficient history return `waiting for data`
+even when another condition fails. Disabled news takes precedence.
+
+| Kind | Inputs and boundary |
+|---|---|
+| `close_beyond` | Close strictly `above` or `below` a positive price level. |
+| `price_cross` | `up` requires previous completed close below the level and high ≥ level. `down` requires previous close above it and low ≤ level. |
+| `volume_ratio` | `Volume.Ratio20` ≥ threshold in multiples of the preceding 20 bars' mean volume. Requires 21 bars. |
+| `rsi` | `RSI14` ≥ or ≤ threshold on the 0–100 scale. |
+| `atr_distance` | Signed (close − reference) / ATR14 ≥ or ≤ threshold. Reference is `ema20`, `ema50`, `vwap` or `level` with a positive price. |
+| `vwap_distance` | Same signed comparison with VWAP as the fixed reference. |
+| `ema_position` | Close strictly `above` or `below` `ema20`, `ema50` or `ema200`. EMA20 is seeded. EMA50 and EMA200 require 50 and 200 completed bars wherever used. |
+| `extreme_distance` | `high` or `low` selects `Extremes.HighATR` or `LowATR` ≤ threshold in ATR units over 20 completed bars. |
+| `fresh_flip` | `Flip.Signal` matches `buy`, `sell` or `any` (default). |
+| `impulse` | Same filter with `Impulse.Direction` up counted as buy and down as sell. |
+| `news_escalation` | Accepted but disabled. A rule containing it never fires. |
+
+Use `>=` and `<=` for inclusive comparisons. Volume and extreme thresholds
+are nonnegative and their comparator is fixed. ATR units require a positive
+ATR14. Only the two level conditions are marked price-only. `ConditionKind`
+also identifies which conditions the existing monitor accepts as tripwires.
+
 ## Alert delivery
 
 `internal/alert` delivers alert events. No Go code produces alerts yet; the Node engine keeps sending its own.
