@@ -153,8 +153,10 @@ func TestSwitchedBotReads(t *testing.T) {
 	}
 	_, err = st.DB.Exec(`UPDATE ledger_journal SET context=json_set(context,'$.outcome','failed') WHERE action='decision'`)
 	check(err)
-	if get("health", 200)["llm"].(map[string]any)["lastOkAt"] != nil {
-		t.Fatal("failed hold counted as a successful model reply")
+	failed := get("health", 200)
+	latest := failed["bots"].([]any)[1].(map[string]any)
+	if failed["llm"].(map[string]any)["lastOkAt"] != nil || latest["lastDecisionAt"] != last || latest["ageMin"] == nil {
+		t.Fatal("failed hold must count for the bot only", failed)
 	}
 	_, _, err = settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": "node"}, nil)
 	check(err)

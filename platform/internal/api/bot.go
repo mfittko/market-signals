@@ -104,8 +104,9 @@ func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
 		return err
 	}
 	// Failed deliberations also journal a hold. Only a successful reply proves LLM health.
-	rows, err := s.st.DB.QueryContext(ctx, `SELECT s.instrument||'|'||s.granularity, max(j.at)`+linkedDecisions+`
-		AND j.context->>'outcome'='successful' GROUP BY s.instrument,s.granularity`)
+	rows, err := s.st.DB.QueryContext(ctx, `SELECT s.instrument||'|'||s.granularity, max(j.at),
+		max(j.at) FILTER (WHERE j.context->>'outcome'='successful')`+linkedDecisions+`
+		GROUP BY s.instrument,s.granularity`)
 	if err != nil {
 		return err
 	}
@@ -114,7 +115,8 @@ func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
 	var latest *time.Time
 	for rows.Next() {
 		var combo, raw string
-		if err := rows.Scan(&combo, &raw); err != nil {
+		var okAt *string
+		if err := rows.Scan(&combo, &raw, &okAt); err != nil {
 			return err
 		}
 		at, err := time.Parse(time.RFC3339Nano, raw)
@@ -122,8 +124,14 @@ func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
 			return err
 		}
 		last[combo] = at
-		if latest == nil || at.After(*latest) {
-			latest = &at
+		if okAt != nil {
+			success, err := time.Parse(time.RFC3339Nano, *okAt)
+			if err != nil {
+				return err
+			}
+			if latest == nil || success.After(*latest) {
+				latest = &success
+			}
 		}
 	}
 	bot, _ := snap.Values["bot"].(map[string]any)

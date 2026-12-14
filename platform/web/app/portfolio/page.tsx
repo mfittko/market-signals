@@ -41,12 +41,14 @@ export default function PortfolioPage() {
   if (!p) return <main className="wrap grid">{heading}{error ? <p className="msg err">Portfolio unavailable: {error}</p> : <Loading full />}</main>;
 
   const wins = p.trades.filter((t) => t.realized > 0).length;
-  const realized = p.realizedTotal ?? p.trades.reduce((s, t) => s + t.realized, 0);
+  const recentRealized = p.trades.reduce((s, t) => s + t.realized, 0);
+  const realized = p.realizedTotal ?? recentRealized;
   const ret = ((p.equity - p.startingBalance) / p.startingBalance) * 100;
   // Equity after each closed trade, oldest first, ending at the live equity.
   const byClose = [...p.trades].sort((a, b) => +new Date(a.close_time) - +new Date(b.close_time));
-  let run = p.startingBalance;
-  const points: EquityPoint[] = [{ t: byClose.length ? +new Date(byClose[0].entry_time) : Date.now(), v: run, label: "start" }];
+  // The API returns recent closes only. Carry earlier gains and losses into the window.
+  let run = p.startingBalance + (realized - recentRealized);
+  const points: EquityPoint[] = [{ t: byClose.length ? +new Date(byClose[0].entry_time) : Date.now(), v: run, label: "window start" }];
   for (const t of byClose) { run += t.realized; points.push({ t: +new Date(t.close_time), v: run, label: `${t.instrument} ${t.realized >= 0 ? "+" : ""}${t.realized.toFixed(2)}` }); }
   points.push({ t: Date.now(), v: p.equity, label: "now" });
   const closed = showAll ? p.trades : p.trades.slice(0, 10);

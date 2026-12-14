@@ -75,16 +75,16 @@ function InstrumentView() {
   const onlyEscalation = escalationPref && escalations > 0; // no escalations: fall back to every relevant headline
   const shownNews = onlyEscalation ? relevantNews.filter((n) => n.escalation) : relevantNews;
 
-  const latestLoad = useRef('');
+  const latestLoad = useRef(0);
   const load = useCallback(async () => {
-    const key = `${slug}|${gran}`; latestLoad.current = key;
+    const key = ++latestLoad.current;
     try {
       const r = await api<InstrumentDetail>(`/instruments/${slug}${gran ? `?granularity=${gran}` : ''}`);
       if (latestLoad.current !== key) return; // a later selection already owns the page
       setD(r); setError(null);
       // The server falls back to an imported granularity when the requested one has none; follow it so title, button, filter and live candles agree.
       if (r.granularity && r.granularity !== gran) setGran(r.granularity);
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { if (latestLoad.current === key) setError(e instanceof Error ? e.message : String(e)); }
   }, [slug, gran]);
   useEffect(() => { void load(); }, [load, tick]);
 
@@ -102,10 +102,16 @@ function InstrumentView() {
     };
     setLive(null); setLiveErr(null); // a new timeframe starts at "connecting", never at the old one's failure
     void pull();
-    const t = setInterval(pull, POLL_MS);
-    document.addEventListener('visibilitychange', pull);
-    return () => { dead = true; clearInterval(t); document.removeEventListener('visibilitychange', pull); };
-  }, [slug, gran]);
+    // Marks, halts and ownership changes can occur without a run or signal event.
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      void load();
+      void pull();
+    };
+    const t = setInterval(refresh, POLL_MS);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { dead = true; clearInterval(t); document.removeEventListener('visibilitychange', refresh); };
+  }, [slug, gran, load]);
 
   // Near-live price every 2s while the tab is visible. It moves the forming candle of the latest
   // 15s live data, which stays the source of truth. A failed poll drops back to the 15s behaviour.
