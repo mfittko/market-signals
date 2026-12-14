@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { existsSync, linkSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,6 +44,27 @@ function fixture(flips, settings = { TYPESAFE_API_KEY: 'k' }) {
 const readOut = (out) => (existsSync(out) ? readFileSync(out, 'utf8') : '').split('\n').filter(Boolean).map((s) => { try { return JSON.parse(s); } catch { return null; } });
 const AFTER_CUT = Date.parse('2026-12-08T03:00:00Z');
 const opts = (fx, fetchFn, extra = {}) => ({ ...fx, fetchFn, minIntervalMs: 0, now: AFTER_CUT, ...extra });
+
+// The child dies during the second flip, bypassing run's finally block.
+if (process.send && process.argv[2] === '--crash-backfill') {
+  const calls = [];
+  await run(opts(JSON.parse(process.argv[3]), (...args) => {
+    if (calls.length === 2) process.kill(process.pid, 'SIGKILL');
+    return fakeFetch(calls)(...args);
+  }));
+  process.exit(1);
+}
+
+test('a killed writer releases the lock and only the interrupted flip is retried', async () => {
+  const fx = fixture([bars[420], bars[421]]);
+  const child = fork(import.meta.filename, ['--crash-backfill', JSON.stringify(fx)], { timeout: 10000, execArgv: [] });
+  assert.deepEqual(await once(child, 'exit'), [null, 'SIGKILL']);
+  assert.equal(readOut(fx.out).length, 1);
+  const result = await run(opts(fx, fakeFetch([])));
+  assert.equal(result.skipped, 1);
+  assert.equal(result.calls, 2);
+  assert.deepEqual(readOut(fx.out).map((l) => l.time), [barTime(420), barTime(421)]);
+});
 
 test('two calls per flip: the flip bar, then the next stored bar across a weekend gap, with the live window size', async () => {
   const fx = fixture([
@@ -114,7 +137,53 @@ test('a service error is written, then retried on the next run', async () => {
   assert.equal(readOut(fx.out).at(-1).nextCall.action, 'long');
   assert.equal((await run(opts(fx, fakeFetch(calls)))).calls, 0, 'success after failure is final');
   writeFileSync(fx.out, JSON.stringify(failed) + '\n', { flag: 'a' });
+  writeFileSync(fx.out, '{"key":', { flag: 'a' });
+  assert.deepEqual(readLines(readFileSync(fx.out, 'utf8')), [failed]);
   assert.equal((await run(opts(fx, fakeFetch(calls)))).calls, 2, 'failure after success needs a retry');
+  assert.equal(readLines(readFileSync(fx.out, 'utf8'))[0].flipCall.action, 'long');
+});
+
+test('a paused backfill excludes other writers to the same file until its last append', async () => {
+  const fx = fixture([bars[420]]);
+  const calls = [];
+  const paused = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const first = run(opts(fx, async (...args) => {
+    paused.resolve();
+    await resume.promise;
+    return fakeFetch(calls)(...args);
+  }));
+  await Promise.race([paused.promise, first]);
+  try {
+    linkSync(fx.out, fx.out + '.hard');
+    symlinkSync(fx.out, fx.out + '.link');
+    for (const out of [fx.out, fx.out + '.hard', fx.out + '.link']) {
+      await assert.rejects(run(opts(fx, fakeFetch(calls), { out })), /output.*locked/);
+    }
+    assert.equal(calls.length, 0);
+    assert.equal(readFileSync(fx.out, 'utf8'), '');
+    assert.equal((await run(opts(fx, fakeFetch([]), { out: fx.out + '.other' }))).calls, 2);
+  } finally {
+    resume.resolve();
+    await first;
+  }
+  assert.equal((await run(opts(fx, fakeFetch(calls)))).skipped, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(readOut(fx.out).length, 1);
+});
+
+test('a missing lock helper prevents any prediction or append', async () => {
+  const fx = fixture([bars[420]]);
+  const calls = [];
+  const path = process.env.PATH;
+  try {
+    process.env.PATH = mkdtempSync(join(tmpdir(), 'jevgate-empty-'));
+    await assert.rejects(run(opts(fx, fakeFetch(calls))), { code: 'ENOENT', path: 'python3' });
+  } finally {
+    process.env.PATH = path;
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(readFileSync(fx.out, 'utf8'), '');
 });
 
 test('a 401 stops the run at once', async () => {
@@ -123,6 +192,7 @@ test('a 401 stops the run at once', async () => {
   await assert.rejects(run(opts(fx, fakeFetch(calls, 401))), /401/);
   assert.equal(calls.length, 1);
   assert.equal(readOut(fx.out).length, 0);
+  assert.equal((await run(opts(fx, fakeFetch(calls)))).written, 2, 'the stopped writer released its lock');
 });
 
 test('19 consecutive failures still allow recovery', async () => {

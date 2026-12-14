@@ -1,10 +1,12 @@
 // jevgate backfill: two live Jev predictions per past flip (the closed flip
 // bar and the next stored bar), one JSON line per flip. The protocol is
 // prereg.json next to this file. Reads the Node database read-only; appends
-// to its output file, so a stopped run resumes where it stopped.
+// to its output file, so a stopped run resumes where it stopped. Requires
+// Python 3 on Unix for the advisory output lock.
 //
 //   node docs/research/registry/campaigns/jevgate/backfill.mjs [--pilot] [--db P] [--settings P] [--out P]
 import { DatabaseSync } from 'node:sqlite';
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, statSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { dirname, join } from 'node:path';
@@ -111,6 +113,13 @@ export async function run({ db: dbPath, settings: settingsPath, out, pilot = fal
       const input = statSync(path, { bigint: true });
       if (input.dev === output.dev && input.ino === output.ino) throw new Error('output must differ from both inputs');
     }
+    // flock belongs to the shared open file description. It survives the
+    // helper's exit and releases on close or crash, including through aliases.
+    const lock = spawnSync('python3', ['-IS', '-c', 'import fcntl; fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)'], {
+      stdio: ['ignore', 'ignore', 'pipe', fd], timeout: 5000, encoding: 'utf8',
+    });
+    if (lock.error) throw lock.error;
+    if (lock.status !== 0) throw new Error(`output locked or unavailable: ${lock.stderr.trim().split('\n').at(-1) || lock.signal}`);
     const text = readFileSync(fd, 'utf8');
     const done = new Set();
     for (const s of text.split('\n')) {
@@ -168,8 +177,7 @@ export async function run({ db: dbPath, settings: settingsPath, out, pilot = fal
       if (++stats.written % 100 === 0) log(`${stats.written} lines written, ${stats.calls} calls, ${stats.errors} errors`);
     }
   } finally {
-    db.close();
-    if (fd !== undefined) closeSync(fd);
+    try { if (fd !== undefined) closeSync(fd); } finally { db.close(); }
   }
   const lat = stats.latencyMs.sort((a, b) => a - b);
   return { ...stats, latencyMs: { n: lat.length, median: lat[Math.floor(lat.length / 2)] ?? null, max: lat.at(-1) ?? null } };

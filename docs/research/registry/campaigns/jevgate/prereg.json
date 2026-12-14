@@ -32,7 +32,8 @@
  "backfill": {
   "calls": "Two per flip (flip bar and next bar), whatever the first answer; full run up to 24,526 calls.",
   "data_reasons": "Final and written: short_window (fewer than the window size of stored candles), no_flip_bar (no stored candle whose time text equals the flip's time text), no_next_bar. No call is made for them.",
-  "service_errors": "Written with the error and redone on the next run. A rerun skips only lines with both calls answered or a data reason.",
+  "service_errors": "The last complete JSON record per flip wins. A rerun skips only flips with both calls answered or a data reason and retries service errors.",
+  "output_lock": "Requires Python 3 on Unix with flock support. A second writer to the same output exits before reading or making calls. Retry after the first writer exits. The lock releases even on a crash.",
   "pace": "At most 2 calls per second. A 401 stops the run at once; 20 service errors in a row stop it."
  },
  "implementation": {
@@ -53,7 +54,7 @@
   "note": "Run from the repository root of the main checkout. Defaults: --db data/candles.db, --settings data/settings.json, --out tmp/research-export/jevgate-backfill.jsonl (pilot: jevgate-pilot.jsonl); analyze.mjs --in tmp/research-export/jevgate-backfill.jsonl. All default paths resolve from the repository root."
  },
  "code_sha256": {
-  "backfill.mjs": "5c8a39a9efa6862c335a7d35b3e38f32a99d5e570ece415354c6f65476b60d0b",
+  "backfill.mjs": "ad9fe3e947abd751ab935bfff2fce6b2617eec9e519bb26146a70fc073d96d25",
   "analyze.mjs": "8801de44c574ec8a33b94c432b044ed2c892aa323bb8f2a59033ba271f439362"
  }
 }
