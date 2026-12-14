@@ -98,18 +98,19 @@ func (s *Store) bookingDecision(ctx context.Context, key, instrument, granularit
 	var raw, journal []byte
 	var event, reason string
 	var price float64
-	err := s.DB.QueryRowContext(ctx, `SELECT s.payload, s.event, j.context, coalesce(j.reason,''), c.close
+	var candleTime time.Time
+	err := s.DB.QueryRowContext(ctx, `SELECT s.payload, s.event, j.context, coalesce(j.reason,''), c.close, c.time
 		FROM snapshots s JOIN ledger_journal j ON j.idempotency_key=s.idem_key AND j.action='decision'
 		JOIN candles c ON c.instrument=s.instrument AND c.granularity=s.granularity AND c.time=?
 		WHERE s.idem_key=? AND s.source='engine' AND s.instrument=? AND s.granularity=?
 		AND (SELECT count(*) FROM ledger_journal WHERE action='decision' AND idempotency_key=s.idem_key)=1
 		AND s.payload->>'close'=c.close AND json_type(s.payload,'$.close') IN ('integer','real') AND c.close>0`,
-		db.TS(asOf), key, instrument, granularity).Scan(&raw, &event, &journal, &reason, &price)
+		db.TS(asOf), key, instrument, granularity).Scan(&raw, &event, &journal, &reason, &price, &candleTime)
 	if err != nil {
 		return domain.Decision{}, 0, fmt.Errorf("missing or ambiguous paper decision: %w", err)
 	}
 	in, err := PreparePaperDecision(raw)
-	if err != nil || in.IdemKey != key || in.Event != event || !bytes.Equal(raw, in.Payload) {
+	if err != nil || !candleTime.Equal(asOf) || in.IdemKey != key || in.Event != event || !bytes.Equal(raw, in.Payload) {
 		return domain.Decision{}, 0, ErrDigestConflict
 	}
 	res, err := s.LookupDecision(ctx, in)

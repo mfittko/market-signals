@@ -50,6 +50,21 @@ func reopenBook(t *testing.T, s *Store) *Store {
 	return NewDB(d)
 }
 
+func TestBookPaperDecisionRequiresExactCandleTime(t *testing.T) {
+	s := bookingStore(t)
+	at := recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful)
+	must(t, book(t, s, at))
+	later := at.Add(time.Nanosecond)
+	raw := fmt.Sprintf(`{"asOf":%q,"close":100,%s`, later.Format(time.RFC3339Nano), decisionSnapshot[1:])
+	in, err := PreparePaperDecision([]byte(raw))
+	must(t, err)
+	_, err = s.RecordDecision(t.Context(), in.IdemKey, in.Payload, bookingOpen)
+	must(t, err)
+	if book(t, s, later) == nil || count(t, s, "SELECT count(*) FROM ledger_requests") != 2 {
+		t.Fatal("a second decision reused the same microsecond candle")
+	}
+}
+
 func TestBookPaperDecisionRestart(t *testing.T) {
 	s := bookingStore(t)
 	first := recordBar(t, s, 0, 100, 90, bookingOpen, ledger.DecisionSuccessful)
