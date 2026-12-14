@@ -8,6 +8,8 @@
 // monitor.json is recorded and verified in Go (platform/internal/monitor, TestGoldenReplay).
 // Inputs live in this file; expected values are always produced by the engine.
 process.env.MS_NO_NOTIFY ||= '1'; // the recorder must never notify
+process.env.TZ = 'UTC'; // isCycleDue reads the local minute of the hour
+import { cycleCadenceMinutes, cycleBucketFor, isCycleDue } from './keep-fresh.mjs';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -354,6 +356,15 @@ async function replayScenario(input) {
 // --- public replay + build ----------------------------------------------------
 
 export async function replayCase(area, input, series) {
+  if (area === 'cadence') {
+    const minutes = cycleCadenceMinutes(input.settings, input.granularity);
+    const bucket = cycleBucketFor(Date.parse(input.now), minutes);
+    for (let i = 0; i < minutes; i++) {
+      const ms = (bucket * minutes + i) * 60000;
+      if (isCycleDue(ms, minutes)) return { minutes, bucket, firstDue: new Date(ms).toISOString() };
+    }
+    return { minutes, bucket, firstDue: null };
+  }
   if (area === 'indicators') {
     if (input.kind === 'axis-snapshot') return replaySnapshot(input, series);
     if (input.kind === 'summary') return round(indicatorSummary(series[input.series]));
@@ -450,6 +461,16 @@ const DECISION_REPLIES = {
 };
 
 export async function buildFixtures() {
+  const cadence = { version: FORMAT_VERSION, area: 'cadence', cases: [] };
+  for (const [name, granularity, now, settings = {}] of [
+    ['M1', 'M1', '2026-12-06T12:59:50Z'],
+    ['five-minute clamp', 'M15', '2026-12-06T12:58:50Z'],
+    ['across the hour', 'M15', '2026-12-06T13:01:50Z', { cycleMinutes: { M15: 7 } }],
+    ['no due minute', 'H1', '2026-12-07T23:30:50Z', { cycleMinutes: { H1: 59 } }],
+  ]) {
+    const input = { kind: 'cadence', granularity, now, settings };
+    cadence.cases.push({ name, input, expected: await replayCase('cadence', input) });
+  }
   const usedSeries = (names) => Object.fromEntries(names.map((n) => [n, SERIES[n]]));
   const indicators = {
     version: FORMAT_VERSION, area: 'indicators',
@@ -490,7 +511,7 @@ export async function buildFixtures() {
     prompts.cases.push({ name, input, expected: await replayCase('decisions', input) });
   }
   return { 'indicators.json': indicators, 'portfolio.json': portfolio, 'strategies.json': strategies,
-    'decisions.json': decisions, 'decision-prompts.json': prompts };
+    'decisions.json': decisions, 'decision-prompts.json': prompts, 'cadence.json': cadence };
 }
 
 // Indented, but arrays of scalars stay on one line to keep the files small.

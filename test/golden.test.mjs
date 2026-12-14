@@ -15,13 +15,13 @@ const load = (f) => JSON.parse(readFileSync(join(GOLDEN_DIR, f), 'utf8'));
 const GENERATOR = fileURLToPath(new URL('../scripts/golden-fixtures.mjs', import.meta.url));
 
 // Areas the Node engine replays, and areas recorded and replayed in Go (TestGoldenReplay).
-const NODE_AREAS = ['indicators', 'portfolio', 'strategies', 'decisions'];
+const NODE_AREAS = ['cadence', 'indicators', 'portfolio', 'strategies', 'decisions'];
 const GO_AREAS = ['monitor'];
 // A fixture whose area no replay owns would pass the shape test and never be compared.
 const hasReplay = (area) => NODE_AREAS.includes(area) || GO_AREAS.includes(area);
 
-test('golden: fixture files exist for indicators, portfolio, strategies, decisions and monitor', () => {
-  for (const f of ['indicators.json', 'monitor.json', 'portfolio.json', 'strategies.json', 'decisions.json']) assert.ok(files.includes(f), `${f} is missing`);
+test('golden: fixture files exist for every replay area', () => {
+  for (const area of [...NODE_AREAS, ...GO_AREAS]) assert.ok(files.includes(`${area}.json`), `${area}.json is missing`);
 });
 
 for (const [area, owned] of [['indicators', true], ['portfolio', true], ['strategies', true], ['decisions', true], ['monitor', true], ['monitr', false], ['ledger', false], ['', false]]) {

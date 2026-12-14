@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
+	"github.com/mfittko/market-signals/platform/migrations"
 )
 
 // With no settings the runner cycles M5 only. k is the M5 bucket that starts at 12:00, and tick(b) is 50 s after the
@@ -138,8 +140,29 @@ func TestOverrunLosesNoBar(t *testing.T) {
 
 func TestRestartResumesFromTheCursor(t *testing.T) {
 	ctx := context.Background()
-	d := testutil.DB(t)
-	seed(t, d, "M5", 5, k, true)
+	path := filepath.Join(t.TempDir(), "cycles.db")
+	first, err := db.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { first.Close() })
+	if err := db.MigrateSQLite(ctx, first, migrations.SQLite); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := newRunner(first)
+	mustTick(t, before, ctx, tick(k))
+	if c := readCursor(t, first, "M5"); c.bucket != k || !c.finished || c.outcome != "ok" {
+		t.Fatalf("cursor before restart %+v, want bucket k finished ok", c)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := db.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
 	rec := &recorder{}
 	r, _ := newRunner(d, rec.hook())
 
@@ -152,7 +175,7 @@ func TestRestartResumesFromTheCursor(t *testing.T) {
 	if got := rec.buckets(); len(got) != 3 {
 		t.Fatalf("buckets %v after a same-bucket and a backward tick, want no new cycle", got)
 	}
-	if c := readCursor(t, d, "M5"); c.bucket != k+3 || c.outcome != "ok" {
+	if c := readCursor(t, d, "M5"); c.bucket != k+3 || !c.finished || c.outcome != "ok" {
 		t.Fatalf("cursor %+v, want bucket k+3 ok", c)
 	}
 }
@@ -171,6 +194,9 @@ func TestLongOutageRunsOnlyTheNewest12Buckets(t *testing.T) {
 	if !strings.Contains(log.String(), "skipped=8") {
 		t.Fatalf("log %q does not report 8 skipped", log.String())
 	}
+	if c := readCursor(t, d, "M5"); c.bucket != k+20 || !c.finished || c.outcome != "ok" {
+		t.Fatalf("cursor after outage %+v, want bucket k+20 finished ok", c)
+	}
 }
 
 func TestDeadlineCancelsTheCycleAndRecordsIt(t *testing.T) {
@@ -184,12 +210,16 @@ func TestDeadlineCancelsTheCycleAndRecordsIt(t *testing.T) {
 		cause = ctx.Err()
 		return cause
 	}}
-	r, _ := newRunner(d, wait)
+	later := &recorder{}
+	r, _ := newRunner(d, wait, later.hook())
 	r.deadline = 20 * time.Millisecond
 
 	mustTick(t, r, ctx, tick(k))
 	if !errors.Is(cause, context.DeadlineExceeded) {
 		t.Fatalf("hook context ended with %v, want the deadline", cause)
+	}
+	if got := later.buckets(); len(got) != 0 {
+		t.Fatalf("hook ran after deadline: %v", got)
 	}
 	if c := readCursor(t, d, "M5"); c.bucket != k || !c.finished || c.outcome != "deadline" {
 		t.Fatalf("cursor %+v, want bucket k finished with deadline", c)
@@ -353,6 +383,11 @@ func TestCancelledParentLeavesTheCycleUnfinished(t *testing.T) {
 	}
 	if c := readCursor(t, d, "M5"); c.bucket != k || c.finished || c.outcome != "" {
 		t.Fatalf("cursor %+v, want bucket k with no finish", c)
+	}
+	restarted, _ := newRunner(d, rec.hook())
+	mustTick(t, restarted, context.Background(), tick(k+2))
+	if got := rec.buckets(); !slices.Equal(got, seq(k, k+2)) {
+		t.Fatalf("buckets after cancellation %v, want k through k+2", got)
 	}
 }
 

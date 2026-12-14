@@ -478,6 +478,14 @@ one hook, `flips` (`internal/alert/flips.go`). The runner ticks 50 seconds past 
 45 seconds to store closed M1 bars as it works through pairs in sequence. A slower sweep can still miss a cycle.
 The offset leaves bucket boundaries, cycle deadlines and health thresholds unchanged.
 
+- A scheduler bucket spans one cadence interval, which can differ from the candle length. On the first tick
+  without a matching cursor or after a cadence change, the runner waits for an in-phase minute and runs only
+  the current bucket. A busy granularity waits for a later tick while other granularities can run.
+- With a matching cursor, the runner processes due buckets oldest first within the newest 12 buckets,
+  including the current one. It logs older skipped buckets. A bucket with no in-phase minute never runs.
+  After a restart, a finished bucket stays finished, even after a hook error or deadline. A crash or
+  cancellation before the finish write leaves the bucket eligible for retry before later buckets within
+  that window. Hooks may run more than once for an unfinished bucket.
 - The `flips` hook idles unless `jobOwner.alerts` is `go`. Then, for each watched pair of the cycle's granularity,
   it reads the newest 500 stored bars up to the bar that closed in the last bar length before the cycle start, with
   supertrend period 10 and multiplier 3. A fresh last flip (at most `freshBars` bars back, default 1) is recorded in
