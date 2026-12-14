@@ -45,7 +45,7 @@ func TestPaperDrawdownHaltAndReset(t *testing.T) {
 	}
 	breach := bar(3, 95, entry)
 	must(t, apply(breach))
-	s = reopenBook(t, s)
+	s, _ = reopenBook(t, s)
 	must(t, apply(breach))
 	must(t, apply(bar(4, 95, domain.Decision{Action: "close", PositionID: 1})))
 	if count(t, s, "SELECT halted FROM ledger_account") != 1 || count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='halt'") != 1 {
@@ -99,7 +99,7 @@ func TestPaperConfiguredHaltRollsBackWithNotice(t *testing.T) {
 		count(t, s, "SELECT halted FROM ledger_account") != 0 || count(t, s, "SELECT last_mark FROM ledger_positions") != 98 {
 		t.Fatal("expected atomic rollback on notice failure at 3% drawdown")
 	}
-	s = reopenBook(t, s)
+	s, _ = reopenBook(t, s)
 	exec(t, s, "DROP TRIGGER interrupt")
 	must(t, s.BookPaperDecision(ctx, "WTICO/USD", "M5", at, terms))
 	if count(t, s, "SELECT halted FROM ledger_account") != 1 || count(t, s, "SELECT count(*) FROM alert_deliveries") != 1 {
@@ -136,7 +136,7 @@ func bookingStore(t *testing.T) *Store {
 	return s
 }
 
-func reopenBook(t *testing.T, s *Store) *Store {
+func reopenBook(t *testing.T, s *Store) (*Store, string) {
 	t.Helper()
 	var path string
 	must(t, s.DB.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path))
@@ -144,7 +144,7 @@ func reopenBook(t *testing.T, s *Store) *Store {
 	d, err := db.Open(t.Context(), path)
 	must(t, err)
 	t.Cleanup(func() { d.Close() })
-	return NewDB(d)
+	return NewDB(d), path
 }
 
 func TestBookPaperDecisionRequiresExactCandleTime(t *testing.T) {
@@ -166,7 +166,7 @@ func TestBookPaperDecisionRestart(t *testing.T) {
 	s := bookingStore(t)
 	first := recordBar(t, s, 0, 100, 90, bookingOpen, ledger.DecisionSuccessful)
 	must(t, book(t, s, first))
-	s = reopenBook(t, s)
+	s, _ = reopenBook(t, s)
 	must(t, book(t, s, first.In(time.FixedZone("east", 3600))))
 	if count(t, s, "SELECT cash FROM ledger_account") != 899 || count(t, s, "SELECT count(*) FROM ledger_requests") != 2 {
 		t.Fatal("duplicate open or replay of signal bar")
@@ -176,12 +176,12 @@ func TestBookPaperDecisionRestart(t *testing.T) {
 	if book(t, s, exit) == nil || count(t, s, "SELECT last_mark FROM ledger_positions") != 105 {
 		t.Fatal("expected interruption after mark")
 	}
-	s = reopenBook(t, s)
+	s, _ = reopenBook(t, s)
 	exec(t, s, "DROP TRIGGER interrupt")
 	must(t, book(t, s, exit))
 	later := recordBar(t, s, 2, 100, 99, bookingOpen, ledger.DecisionSuccessful)
 	must(t, book(t, s, later))
-	s = reopenBook(t, s)
+	s, _ = reopenBook(t, s)
 	for range 2 {
 		must(t, book(t, s, first))
 		must(t, book(t, s, exit))
@@ -219,7 +219,7 @@ func TestBookPaperDecisionReplay(t *testing.T) {
 	if book(t, s, exit) == nil || count(t, s, "SELECT count(*) FROM ledger_trades") != 1 {
 		t.Fatal("expected interruption after replay")
 	}
-	s = reopenBook(t, s)
+	s, _ = reopenBook(t, s)
 	exec(t, s, "DROP TRIGGER interrupt")
 	for range 2 {
 		must(t, book(t, s, exit))
