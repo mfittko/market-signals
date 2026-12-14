@@ -4,6 +4,7 @@ import type { Decision } from '@/lib/api';
 import { isAlerted } from '@/lib/signal-class';
 import { zoomFactor } from '@/lib/chart-zoom-key';
 import { tickShowsDate } from '@/lib/axis-label';
+import { bollingerBands } from '@/lib/bollinger';
 
 export type Candle = { time: string; open: number; high: number; low: number; close: number; volume: number; complete?: boolean };
 export type STPoint = { time: string; value: number; trend: string };
@@ -27,6 +28,7 @@ type Props = {
 };
 
 const MIN_BAR = 7; // px per candle slot: fewer bars are drawn on narrow screens
+const BANDS_KEY = 'market-signals.chart.bollinger';
 const fmt = (v: number) => (Math.abs(v) >= 1000 ? v.toFixed(1) : v.toFixed(3));
 
 // The engine writes nanosecond timestamps. Keep three fractional digits so every browser parses them.
@@ -54,6 +56,17 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
   const [W, setW] = useState(0); // 0 until measured, so the first paint is already at the real width
   const [hover, setHover] = useState<{ i: number; py: number } | null>(null);
   const [span, setSpan] = useState<number | null>(null);
+  const [showBands, setShowBands] = useState(false);
+  useEffect(() => {
+    try { setShowBands(localStorage.getItem(BANDS_KEY) === 'true'); }
+    catch { /* Storage is optional. Keep the default. */ }
+  }, []);
+  const toggleBands = () => {
+    setShowBands(!showBands);
+    try { localStorage.setItem(BANDS_KEY, String(!showBands)); }
+    catch { /* Keep the in-memory selection when storage is unavailable. */ }
+  };
+  const bands = useMemo(() => showBands ? bollingerBands(all) : [], [all, showBands]);
   useLayoutEffect(() => {
     const el = box.current;
     if (el) setW(Math.max(280, Math.round(el.clientWidth)));
@@ -113,6 +126,8 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
   const tradeLines = (trades ?? []).filter((t) => barAt(t.entryTime) >= 0 || barAt(t.closeTime) >= 0);
 
   const extra = [...agentLv, ...engineLv].map((l) => l.v).concat(price ? [price] : [], lastPrice ? [lastPrice] : []);
+  const visibleBands = bands.slice(-fit).flatMap((band, i) => band ? [{ ...band, i }] : []);
+  for (const band of visibleBands) extra.push(band.lower, band.upper);
   const lo0 = Math.min(...candles.map((c) => c.low), ...extra);
   const hi0 = Math.max(...candles.map((c) => c.high), ...extra);
   const padY = (hi0 - lo0) * 0.06 || 1;
@@ -122,6 +137,9 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
   const maxVol = Math.max(0, ...candles.map((c) => c.volume || 0));
   const x = (i: number) => PAD.l + (i + 0.5) * slotW;
   const y = (v: number) => PAD.t + (1 - (v - lo) / (hi - lo)) * ph;
+  const upper = visibleBands.map(b => `${x(b.i)},${y(b.upper)}`);
+  const mid = visibleBands.map(b => `${x(b.i)},${y(b.mid)}`);
+  const lower = visibleBands.map(b => `${x(b.i)},${y(b.lower)}`);
   const priceAtY = (py: number) => lo + (1 - (py - PAD.t) / ph) * (hi - lo);
   const bw = Math.max(2, slotW * 0.66);
   const labelled = [...agentLv, ...engineLv].map((l) => l.v).concat(price ? [price] : [], lastPrice ? [lastPrice] : []);
@@ -178,10 +196,14 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
   if (!W) return <div ref={box} style={{ minHeight: 300 }} />; // reserves the space until the width is measured
   return (
     <div ref={box} style={{ position: 'relative' }}>
-      {/* time-axis row of the price-label margin: free below the last tick, and above the legend (the svg draws at 1:1 since W is the box width) */}
-      <div className="seg" style={{ position: 'absolute', right: 4, top: H - 26, zIndex: 1 }}>
-        <button type="button" style={{ padding: '0 8px', lineHeight: '20px' }} onClick={() => zoom(1.5)} disabled={fit >= all.length} aria-label="Show more candles" title="Show more candles (−)">−</button>
-        <button type="button" style={{ padding: '0 8px', lineHeight: '20px' }} onClick={() => zoom(1 / 1.5)} disabled={fit <= 20} aria-label="Show fewer candles" title="Show fewer candles (+)">+</button>
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
+        <div className="seg">
+          <button type="button" aria-pressed={showBands} onClick={toggleBands} style={{ color: showBands ? 'var(--surface)' : undefined }}>Bollinger (20, 2)</button>
+        </div>
+        <div className="seg">
+          <button type="button" onClick={() => zoom(1.5)} disabled={fit >= all.length} aria-label="Show more candles" title="Show more candles (−)">−</button>
+          <button type="button" onClick={() => zoom(1 / 1.5)} disabled={fit <= 20} aria-label="Show fewer candles" title="Show fewer candles (+)">+</button>
+        </div>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary} tabIndex={0}
         style={{ width: '100%', height: 'auto', display: 'block', touchAction: 'pan-y', outline: 'none' }}
@@ -199,6 +221,18 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
           const h = maxVol > 0 ? Math.max(1, (c.volume / maxVol) * ph * 0.18) : 0;
           return <rect key={`v${i}`} x={x(i) - bw / 2} y={PAD.t + ph - h} width={bw} height={h} fill={c.close >= c.open ? 'var(--good)' : 'var(--bad)'} opacity={0.22} />;
         })}
+        {visibleBands.length > 0 && (
+          <g pointerEvents="none" stroke="var(--accent)" fill="none">
+            {visibleBands.length === 1 ? (['upper', 'mid', 'lower'] as const).map(key => (
+              <circle key={key} cx={x(visibleBands[0].i)} cy={y(visibleBands[0][key])} r={1.5} fill="var(--accent)" />
+            )) : <>
+              <polygon points={[...upper, ...lower.slice().reverse()].join(' ')} stroke="none" fill="var(--accent)" opacity={0.08} />
+              <polyline points={upper.join(' ')} />
+              <polyline points={mid.join(' ')} strokeDasharray="4 3" />
+              <polyline points={lower.join(' ')} />
+            </>}
+          </g>
+        )}
         {stSegs.map((s, k) => <path key={k} d={s.d} fill="none" stroke={s.up ? 'var(--good)' : 'var(--bad)'} strokeWidth={1.5} opacity={0.75} />)}
         {tradeLines.map((t, k) => {
           const a = barAt(t.entryTime), b = barAt(t.closeTime);

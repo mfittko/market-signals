@@ -1,0 +1,1 @@
+- Console: turn on Bollinger (20, 2) on instrument and run charts to see the 20-bar average and bands two standard deviations away. The browser remembers the setting (#425).
