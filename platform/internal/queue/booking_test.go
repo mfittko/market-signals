@@ -1,14 +1,111 @@
 package queue
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
+
+type haltStub []alert.Event
+
+func (*haltStub) Name() string { return alert.PushoverName }
+func (s *haltStub) Send(_ context.Context, e alert.Event) error {
+	*s = append(*s, e)
+	return nil
+}
+
+func TestPaperDrawdownHaltAndReset(t *testing.T) {
+	// test/golden/portfolio.json killswitch-and-halt-reset, scaled to a 1000 book.
+	ctx := t.Context()
+	s := bookingStore(t)
+	_, _, err := settings.Write(ctx, s.DB, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": true}, nil)
+	must(t, err)
+	entry := domain.Decision{Action: "open", Side: "long", Notional: 5000, Stop: 90}
+	apply := func(at time.Time) error {
+		return s.BookPaperDecision(ctx, "WTICO/USD", "M5", at, PaperTerms{Leverage: 10})
+	}
+	bar := func(i, price int, d domain.Decision) time.Time {
+		return recordBar(t, s, i, price, 94, d, ledger.DecisionSuccessful)
+	}
+	must(t, apply(bar(0, 100, entry)))
+	for i, price := range []int{97, 96} { // 15%, then exactly 20%
+		must(t, apply(bar(i+1, price, domain.Hold("wait"))))
+		if count(t, s, "SELECT halted FROM ledger_account") != 0 || count(t, s, "SELECT count(*) FROM alert_deliveries") != 0 {
+			t.Fatalf("premature halt at %d", price)
+		}
+	}
+	breach := bar(3, 95, entry)
+	must(t, apply(breach))
+	s = reopenBook(t, s)
+	must(t, apply(breach))
+	must(t, apply(bar(4, 95, domain.Decision{Action: "close", PositionID: 1})))
+	if count(t, s, "SELECT halted FROM ledger_account") != 1 || count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='halt'") != 1 {
+		t.Fatal("expected one drawdown halt at 25%")
+	}
+	_, err = ledger.Open(ctx, s.DB, "blocked", ledger.OpenInput{Instrument: "WTI", Price: 100, Side: "long", Notional: 1, Leverage: 10, Stop: 90}, breach)
+	if !errors.Is(err, ledger.ErrHalted) {
+		t.Fatalf("new entry: %v", err)
+	}
+	var sent haltStub
+	dispatch := alert.Dispatcher{DB: s.DB, Adapters: []alert.Adapter{&sent}, Log: slog.Default(), Now: func() time.Time { return breach.Add(10 * time.Minute) }}
+	exec(t, s, "UPDATE alert_deliveries SET next_attempt_at=?", db.TS(breach))
+	for range 2 {
+		must(t, dispatch.Tick(ctx))
+	}
+	if len(sent) != 1 || sent[0].ID() != "WTICO/USD|M5|2026-01-02T03:15:00Z|halt" || sent[0].Message != "bot halted — drawdown 25.0% (equity 750.00)" {
+		t.Fatalf("halt notices: %+v", sent)
+	}
+	must(t, ledger.ResetHalt(ctx, s.DB, "reset", breach.Add(10*time.Minute)))
+	must(t, apply(breach))
+	must(t, apply(bar(5, 95, domain.Hold("wait"))))
+	if count(t, s, "SELECT count(*) FROM ledger_account WHERE NOT halted AND cash=500 AND peak_equity=750") != 1 ||
+		count(t, s, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 1 || count(t, s, "SELECT count(*) FROM ledger_trades") != 0 {
+		t.Fatal("reset changed the surviving book or retried a blocked decision")
+	}
+	must(t, apply(bar(6, 96, domain.Hold("wait"))))
+	must(t, apply(bar(7, 95, domain.Hold("wait"))))
+	must(t, ledger.ResetHalt(ctx, s.DB, "healthy", breach.Add(25*time.Minute)))
+	if count(t, s, "SELECT peak_equity FROM ledger_account") != 800 || count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='reset'") != 1 {
+		t.Fatal("healthy reset erased a new peak or logged another transition")
+	}
+}
+
+func TestPaperConfiguredHaltRollsBackWithNotice(t *testing.T) {
+	ctx := t.Context()
+	s := bookingStore(t)
+	_, _, err := settings.Write(ctx, s.DB, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": true}, nil)
+	must(t, err)
+	terms := PaperTerms{Leverage: 10, KillSwitchDrawdownPct: 2}
+	for i, price := range []int{100, 99, 98} {
+		d := domain.Hold("wait")
+		if i == 0 {
+			d = bookingOpen
+		}
+		at := recordBar(t, s, i, price, 97, d, ledger.DecisionSuccessful)
+		must(t, s.BookPaperDecision(ctx, "WTICO/USD", "M5", at, terms))
+	}
+	at := recordBar(t, s, 3, 97, 97, domain.Hold("wait"), ledger.DecisionSuccessful)
+	exec(t, s, "CREATE TRIGGER interrupt BEFORE INSERT ON alert_deliveries BEGIN SELECT RAISE(ABORT,'interrupt'); END")
+	if s.BookPaperDecision(ctx, "WTICO/USD", "M5", at, terms) == nil ||
+		count(t, s, "SELECT halted FROM ledger_account") != 0 || count(t, s, "SELECT last_mark FROM ledger_positions") != 98 {
+		t.Fatal("expected atomic rollback on notice failure at 3% drawdown")
+	}
+	s = reopenBook(t, s)
+	exec(t, s, "DROP TRIGGER interrupt")
+	must(t, s.BookPaperDecision(ctx, "WTICO/USD", "M5", at, terms))
+	if count(t, s, "SELECT halted FROM ledger_account") != 1 || count(t, s, "SELECT count(*) FROM alert_deliveries") != 1 {
+		t.Fatal("expected a single halt and notice on retry")
+	}
+}
 
 var bookingStart = time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
 var bookingOpen = domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 95}

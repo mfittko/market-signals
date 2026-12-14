@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/fill"
@@ -407,18 +408,27 @@ func judgeBars(ctx context.Context, tx *sql.Tx, id int64, through, firstAfter st
 // loss reaches its margin closes with reason "margin". Equity <= 0 halts the account. Stops and targets
 // are judged by Fill and Replay.
 func Mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64, at time.Time) error {
-	return mark(ctx, d, key, quotes, nil, at)
+	return mark(ctx, d, key, quotes, nil, 0, at)
 }
 
-// MarkCombo updates only this combo after replay. The equity halt remains account-wide.
-func MarkCombo(ctx context.Context, d *sql.DB, key, instrument, granularity string, price float64, at time.Time) error {
-	if !positive(price) || instrument == "" || granularity == "" {
-		return invalid("mark needs a combo and positive price")
+// MarkCombo updates this combo after replay and returns the account halt at that bar, even on retry.
+func MarkCombo(ctx context.Context, d *sql.DB, key, instrument, granularity string, price, limit float64, bar, at time.Time) (bool, error) {
+	if !positive(price) || instrument == "" || granularity == "" || bar.IsZero() {
+		return false, invalid("mark needs a combo, bar and positive price")
 	}
-	return mark(ctx, d, key, map[string]float64{instrument: price}, &granularity, at)
+	if !positive(limit) {
+		limit = 20 // scripts/bot.mjs BOT_LOOP_DEFAULTS
+	}
+	event := alert.Event{Kind: "halt", Instrument: instrument, Timeframe: granularity, BarTime: bar.UTC()}
+	if err := mark(ctx, d, key, map[string]float64{instrument: price}, &event, limit, at); err != nil {
+		return false, err
+	}
+	var halted bool
+	err := d.QueryRowContext(ctx, "SELECT mark_halted FROM ledger_requests WHERE idempotency_key=?", key).Scan(&halted)
+	return halted, err
 }
 
-func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64, granularity *string, at time.Time) error {
+func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64, event *alert.Event, limit float64, at time.Time) error {
 	if at.IsZero() {
 		return errNoTime
 	}
@@ -429,7 +439,7 @@ func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 		}
 		for _, p := range open {
 			q, ok := quotes[p.instrument]
-			if !ok || !positive(q) || granularity != nil && (p.granularity == nil || *p.granularity != *granularity) {
+			if !ok || !positive(q) || event != nil && (p.granularity == nil || *p.granularity != event.Timeframe) {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE ledger_positions SET last_mark = $2, last_mark_at = $3 WHERE id = $1`, p.id, q, db.TS(at)); err != nil {
@@ -446,11 +456,44 @@ func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 			return nil, err
 		}
 		if equity <= 0 && !halted {
-			return nil, haltIn(ctx, tx, key, "equity <= 0", at)
+			err = haltIn(ctx, tx, key, "equity <= 0", at)
+		} else {
+			err = journal(ctx, tx, at, "mark", nil, "", key, map[string]any{"equity": equity})
+			if err == nil && event != nil {
+				err = checkDrawdown(ctx, tx, key, at, *event, halted, equity, limit)
+			}
 		}
-		return nil, journal(ctx, tx, at, "mark", nil, "", key, map[string]any{"equity": equity})
+		if err == nil && event != nil {
+			_, err = tx.ExecContext(ctx, `UPDATE ledger_requests SET mark_halted=(SELECT halted FROM ledger_account WHERE id=1)
+				WHERE idempotency_key=?`, key)
+		}
+		return nil, err
 	})
 	return err
+}
+
+func checkDrawdown(ctx context.Context, tx *sql.Tx, key string, at time.Time, event alert.Event, halted bool, equity, limit float64) error {
+	var peak float64
+	if err := tx.QueryRowContext(ctx, `UPDATE ledger_account SET peak_equity=max(coalesce(peak_equity,0),?)
+		WHERE id=1 RETURNING peak_equity`, equity).Scan(&peak); err != nil {
+		return err
+	}
+	if halted || peak <= 0 {
+		return nil
+	}
+	pct := (peak - equity) / peak * 100
+	if pct <= limit {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE ledger_account SET halted=true WHERE id=1"); err != nil {
+		return err
+	}
+	reason := fmt.Sprintf("kill-switch: drawdown %.1f%% > %g%%", pct, limit)
+	if err := journal(ctx, tx, at, "halt", nil, reason, key, map[string]any{"peak": peak, "equity": equity}); err != nil {
+		return err
+	}
+	event.Message = fmt.Sprintf("bot halted — drawdown %.1f%% (equity %.2f)", pct, equity)
+	return alert.Enqueue(ctx, tx, event)
 }
 
 // Halt is the kill switch: it closes every open position at its last mark and halts the account.
@@ -464,13 +507,16 @@ func Halt(ctx context.Context, d *sql.DB, key, reason string, at time.Time) erro
 	return err
 }
 
-// ResetHalt lets the account open positions again.
+// ResetHalt clears a halt and re-baselines the peak only on that transition.
 func ResetHalt(ctx context.Context, d *sql.DB, key string, at time.Time) error {
 	if at.IsZero() {
 		return errNoTime
 	}
-	_, err := run(ctx, d, "reset", key, nil, func(tx *sql.Tx, _ bool) (*int64, error) {
-		if _, err := tx.ExecContext(ctx, `UPDATE ledger_account SET halted = false WHERE id = 1`); err != nil {
+	_, err := run(ctx, d, "reset", key, nil, func(tx *sql.Tx, halted bool) (*int64, error) {
+		if !halted {
+			return nil, nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE ledger_account SET halted = false, peak_equity = (`+equitySQL+`) WHERE id = 1`); err != nil {
 			return nil, err
 		}
 		return nil, journal(ctx, tx, at, "reset", nil, "", key, nil)
