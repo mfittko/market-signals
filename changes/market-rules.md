@@ -1,0 +1,1 @@
+- Platform: evaluate ten market conditions on completed bars and validate shared price levels consistently with monitor tripwires (#286).
