@@ -342,9 +342,10 @@ target index, the Go summary computed through that bar and the series' flip
 and impulse events. It ignores later bars, skips forming history and matches
 events by exact candle time. An empty event list means no event occurred.
 Only a completed target with at least 15 completed bars including itself can
-fire. An empty reason means the result is available. Missing inputs, a
-mismatched summary timestamp or insufficient history return `waiting for data`
-even when another condition fails. Disabled news takes precedence.
+fire. An empty reason means the result is available. If any condition lacks
+required data or history, `Evaluate` returns `waiting for data` even when
+another condition fails. A summary timestamp mismatch triggers this wait
+only if a condition reads the summary. Disabled news takes precedence.
 
 | Kind | Inputs and boundary |
 |---|---|
