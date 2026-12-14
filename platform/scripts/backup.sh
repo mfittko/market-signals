@@ -37,7 +37,7 @@ intact() { [ "$(sqlite3 -init /dev/null -batch -noheader -list "$1" 'pragma inte
 
 API_JOB=com.market-signals.platform-api
 restore() {
-  local dir="${1:-}" dev="$MAIN/platform/.dev" pre holders rc
+  local dir="${1:-}" dev="$MAIN/platform/.dev" pre holders rc kept=0
   local stop="stop the api job with launchctl bootout gui/$(id -u)/$API_JOB, run the restore again, then run MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up"
   [ -f "$dir/$MARKER" ] && [ -f "$dir/ms.db" ] || die "usage: $0 restore <backup-dir containing $MARKER and ms.db>"
   command -v sqlite3 >/dev/null || die "sqlite3 is required"
@@ -67,8 +67,9 @@ restore() {
   for f in ms.db ms.db-wal; do
     [ -f "$dev/$f" ] || continue
     command cp -p "$dev/$f" "$pre/$f" || { command rm -rf -- "$pre"; die "the rollback copy failed: $dev/$f; nothing changed"; }
+    kept=1
   done
-  echo "the current file is kept in $pre"
+  [ "$kept" = 0 ] || echo "the current file is kept in $pre"
   command rm -f "$dev/ms.db-wal" "$dev/ms.db-shm"
   command cp -p "$dir/ms.db" "$dev/ms.db" || die "the copy failed: $dir/ms.db; restore incomplete (old file in $pre)"
   intact "$dev/ms.db" || die "the restored file failed its integrity check: $dev/ms.db (old file in $pre)"

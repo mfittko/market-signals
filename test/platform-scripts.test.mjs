@@ -152,8 +152,9 @@ const backupFixture = (dir) => {
     '  *) echo "$1 $(cat "$DATA/candles.db")" >>"$STUB_LAUNCHCTL"; [ "$1" = bootout ] && rm -f "$STUB_LOADED" && rm -rf "${STUB_BOOTOUT_RM:-/nonexistent-ms-stub}" ;;',
     'esac',
   ].join('\n'));
-  // STUB_LSOF_ERR: lsof fails with an error and lists no holder
-  stub('lsof', '[ -z "$STUB_LSOF_ERR" ] || { echo "lsof: status error" >&2; exit 1; }; case "$*" in *"$STUB_HELD"*) [ -n "$STUB_HELD" ] && echo 4242 && exit 0 ;; esac; exit 1');
+  // STUB_LSOF_ERR: lsof fails with an error and lists no holder. STUB_LSOF_RM: lsof also removes that folder, like the
+  // scheduled prune running while the restore prompt waits
+  stub('lsof', 'rm -rf "${STUB_LSOF_RM:-/nonexistent-ms-stub}"; [ -z "$STUB_LSOF_ERR" ] || { echo "lsof: status error" >&2; exit 1; }; case "$*" in *"$STUB_HELD"*) [ -n "$STUB_HELD" ] && echo 4242 && exit 0 ;; esac; exit 1');
   writeFileSync(join(data, 'candles.db'), 'old candles');
   writeFileSync(join(data, 'signals.db'), 'old signals');
   const env = { PATH: `${bin}:${process.env.PATH}`, MAIN_DIR: main, DATA: data, HOME: dir, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), STUB_LOADED: join(dir, 'loaded'), STUB_PRINTS: join(dir, 'prints') };
@@ -707,12 +708,16 @@ test('restore refuses an unmarked folder, a folder without ms.db, a damaged or e
       new RegExp(`a process still holds .*/platform/\\.dev/ms\\.db, or lsof could not check it \\(lsof: status error\\); ${stop}`)],
     ['rollback copy fails', (folder) => folder('bk', 'new'), { STUB_CP_PRE_FAIL: '1' },
       /the rollback copy failed: .*\/platform\/\.dev\/ms\.db; nothing changed/],
+    // the lsof check runs after the prompt, so its stand-in removing the folder is a prune during the prompt
+    ['backup folder pruned during the prompt', (folder) => folder('bk', 'new'), (live, bk) => ({ STUB_LSOF_RM: bk }),
+      /the backup folder changed after the check \(.*\/bk\/ms\.db is gone\); nothing was restored/],
   ];
   for (const [name, make, extra, message] of cases) {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-restore-refuse-')));
     try {
       const { live, rows, folder, pre, restore } = restoreFixture(dir);
-      const r = restore(make(folder, live), typeof extra === 'function' ? extra(live) : extra);
+      const bk = make(folder, live);
+      const r = restore(bk, typeof extra === 'function' ? extra(live, bk) : extra);
       assert.equal(r.status, 1, name);
       assert.match(r.stderr, message, name);
       assert.doesNotMatch(r.stdout, /restored\./, name);
@@ -721,6 +726,21 @@ test('restore refuses an unmarked folder, a folder without ms.db, a damaged or e
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('restore with no live ms.db completes and does not claim it kept a previous file', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-restore-nolive-')));
+  try {
+    const { live, rows, folder, restore } = restoreFixture(dir);
+    rmSync(live);
+    const r = restore(folder('bk', 'new'));
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /restored\.\n$/);
+    assert.deepEqual(rows(live), ['new']);
+    assert.doesNotMatch(r.stdout, /the current file is kept in/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
