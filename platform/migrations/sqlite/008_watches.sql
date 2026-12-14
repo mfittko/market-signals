@@ -29,7 +29,7 @@ CREATE TABLE watch_triggers (
 CREATE TABLE watch_audit (
     watch_id INTEGER NOT NULL REFERENCES watches(id),
     bar_time TEXT NOT NULL CHECK (bar_time GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]Z'),
-    candle TEXT NOT NULL CHECK (json_valid(candle)),
+    candle TEXT NOT NULL CHECK (typeof(candle) <> 'blob' AND json_valid(candle)),
     decision TEXT NOT NULL,
     PRIMARY KEY (watch_id, bar_time)
 ) STRICT;

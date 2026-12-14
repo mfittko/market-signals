@@ -316,14 +316,14 @@ var jsonColumns = [][2]string{
 	{"bot_journal", "context"}, {"chat_messages", "context"}, {"import_runs", "report"}, {"shadow_positions", "plan"},
 	{"shadow_positions", "last_fired"}, {"position_events", "payload"}, {"settings_revisions", "keys"},
 	{"settings", "value"}, {"ledger_journal", "context"}, {"alert_deliveries", "event"},
-	{"predictions", "probabilities"}, {"predictions", "state"},
+	{"predictions", "probabilities"}, {"predictions", "state"}, {"watch_audit", "candle"},
 }
 
 func TestSQLiteJSONColumnsRefuseInvalidJSONAndBlobs(t *testing.T) {
 	ctx := context.Background()
 	d := testutil.DB(t)
-	if len(jsonColumns) != 29 {
-		t.Fatalf("jsonColumns lists %d columns, want 29", len(jsonColumns))
+	if len(jsonColumns) != 30 {
+		t.Fatalf("jsonColumns lists %d columns, want 30", len(jsonColumns))
 	}
 	for _, c := range jsonColumns {
 		var ddl string
@@ -356,6 +356,20 @@ func TestSQLiteJSONColumnsRefuseInvalidJSONAndBlobs(t *testing.T) {
 	}
 	if _, err := d.ExecContext(ctx, insertEvent, `{"a":1}`); err != nil {
 		t.Fatalf("a string bind into run_events.payload: %v", err)
+	}
+
+	// STRICT rejects a BLOB before checking JSON syntax.
+	at := "2026-01-05T10:06:00.000000Z"
+	if _, err := d.ExecContext(ctx, `INSERT INTO watches(instrument,opened_at,deadline,hard_deadline,state)
+		VALUES('WTI',?,?,?,'open')`, at, at, at); err != nil {
+		t.Fatal(err)
+	}
+	insertBar := `INSERT INTO watch_audit(watch_id,bar_time,candle,decision) VALUES(1,?,?,'observe')`
+	if _, err := d.ExecContext(ctx, insertBar, at, []byte("{}")); err == nil || !strings.Contains(err.Error(), "cannot store BLOB") {
+		t.Fatalf("watch_audit.candle accepted a blob or failed unexpectedly: %v", err)
+	}
+	if _, err := d.ExecContext(ctx, insertBar, at, "{"); err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
+		t.Fatalf("watch_audit.candle accepted malformed JSON or failed unexpectedly: %v", err)
 	}
 }
 
