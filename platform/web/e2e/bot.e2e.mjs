@@ -57,6 +57,54 @@ try {
         await page.getByRole('img', { name: /Equity from/ }).hover({ position: { x: 1, y: 20 } });
         await page.locator('strong').filter({ hasText: expected }).waitFor({ timeout: 5000 });
       }
+      // A retained trade that opened two days before its close must not date the carried gains at its entry.
+      await page.unroute('**/api/v1/engine/portfolio');
+      await page.route('**/api/v1/engine/portfolio', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        const [trade] = json.portfolio.trades;
+        trade.entry_time = new Date(+new Date(trade.close_time) - 2 * 86400e3).toISOString();
+        json.portfolio.realizedTotal = 35;
+        await route.fulfill({ response, json });
+      });
+      await page.goto('/portfolio');
+      await page.getByRole('img', { name: /Equity from/ }).hover({ position: { x: 1, y: 20 } });
+      const tip = page.locator('div.card').filter({ hasText: 'window start' });
+      await tip.waitFor({ timeout: 5000 });
+      const close = (await (await page.request.get('/api/v1/engine/portfolio')).json()).portfolio.trades[0].close_time;
+      const when = await page.evaluate(t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), close);
+      assert.match(await tip.innerText(), new RegExp(`1,025\\.00 · ${when}`));
+      // An older poll that settles after a newer one must neither restore nor clear the newer book.
+      for (const late of ['fulfill', 'abort']) {
+        await page.unroute('**/api/v1/engine/portfolio');
+        // Hold every request issued before the poll, including the discarded dev-mode effect's.
+        let fresh = false;
+        const held = [];
+        await page.route('**/api/v1/engine/portfolio', route => fresh ? route.continue() : new Promise(r => held.push(async () => {
+          if (late === 'abort') await route.abort();
+          else {
+            const response = await route.fetch();
+            const json = await response.json();
+            json.portfolio.equity = 999;
+            await route.fulfill({ response, json });
+          }
+          r();
+        })));
+        await page.clock.install();
+        const first = page.waitForRequest('**/api/v1/engine/portfolio');
+        await page.goto('/portfolio');
+        await first;
+        await page.waitForTimeout(300);
+        assert.ok(held.length > 0);
+        fresh = true;
+        await page.clock.runFor(15000);
+        await page.getByText('1,016.00', { exact: true }).waitFor({ timeout: 5000 });
+        await Promise.all(held.map(f => f()));
+        await page.waitForTimeout(300);
+        assert.equal(await page.getByText('999.00', { exact: true }).count(), 0, `late ${late} restored the older book`);
+        assert.equal(await page.getByText(/Portfolio unavailable/).count(), 0, `late ${late} cleared the newer book`);
+        await page.getByText('1,016.00', { exact: true }).waitFor({ timeout: 1000 });
+      }
     }
     console.log(`WebKit ${width}: portfolio, bot header, timeframe change and health passed`);
     await page.close();

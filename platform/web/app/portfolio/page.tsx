@@ -27,10 +27,12 @@ export default function PortfolioPage() {
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   useEffect(() => {
-    let alive = true;
+    let alive = true, latest = 0;
+    // Polls can overlap; only the newest request may set or clear the book.
     const load = async () => {
-      try { const r = await api<{ portfolio: Portfolio }>('/engine/portfolio'); if (alive) { setP(r.portfolio); setError(null); } }
-      catch (e) { if (alive) { setP(null); setError(e instanceof Error ? e.message : String(e)); } }
+      const n = ++latest;
+      try { const r = await api<{ portfolio: Portfolio }>('/engine/portfolio'); if (alive && n === latest) { setP(r.portfolio); setError(null); } }
+      catch (e) { if (alive && n === latest) { setP(null); setError(e instanceof Error ? e.message : String(e)); } }
     };
     load();
     const id = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 15000);
@@ -47,8 +49,11 @@ export default function PortfolioPage() {
   // Equity after each closed trade, oldest first, ending at the live equity.
   const byClose = [...p.trades].sort((a, b) => +new Date(a.close_time) - +new Date(b.close_time));
   // The API returns recent closes only. Carry earlier gains and losses into the window.
-  let run = p.startingBalance + (realized - recentRealized);
-  const points: EquityPoint[] = [{ t: byClose.length ? +new Date(byClose[0].entry_time) : Date.now(), v: run, label: "window start" }];
+  const carried = realized - recentRealized;
+  let run = p.startingBalance + carried;
+  // Carried results predate the first retained close only, never its entry: positions can overlap.
+  const start = byClose.length ? +new Date(carried ? byClose[0].close_time : byClose[0].entry_time) : Date.now();
+  const points: EquityPoint[] = [{ t: start, v: run, label: "window start" }];
   for (const t of byClose) { run += t.realized; points.push({ t: +new Date(t.close_time), v: run, label: `${t.instrument} ${t.realized >= 0 ? "+" : ""}${t.realized.toFixed(2)}` }); }
   points.push({ t: Date.now(), v: p.equity, label: "now" });
   const closed = showAll ? p.trades : p.trades.slice(0, 10);

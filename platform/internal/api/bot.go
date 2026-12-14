@@ -136,9 +136,14 @@ func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
 	}
 	bot, _ := snap.Values["bot"].(map[string]any)
 	combos, _ := bot["bots"].(map[string]any)
+	// The journal keys canonical combos; settings may hold a padded key for the same bot.
+	norm := map[string]bool{}
+	for combo := range combos {
+		norm[settings.NormPair(combo)] = true
+	}
 	bots := []map[string]any{}
 	now := time.Now()
-	for _, combo := range slices.Sorted(maps.Keys(combos)) {
+	for _, combo := range slices.Sorted(maps.Keys(norm)) {
 		row := map[string]any{"combo": combo, "lastDecisionAt": nil, "ageMin": nil}
 		if at, ok := last[combo]; ok {
 			row["lastDecisionAt"], row["ageMin"] = at, math.Round(now.Sub(at).Minutes())

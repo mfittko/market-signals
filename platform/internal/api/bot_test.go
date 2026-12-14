@@ -80,7 +80,8 @@ func TestSwitchedBotReads(t *testing.T) {
 	_, _, err = settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{
 		"watchers": "WTICO/USD|M5,WTICO/USD|M1",
 		"bot": map[string]any{"bots": map[string]any{
-			"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "trend"},
+			// A padded key names the same bot as the journal's canonical combo.
+			"WTICO/USD | M5": map[string]any{"enabled": true, "strategyName": "trend"},
 			"WTICO/USD|M1": map[string]any{"enabled": false},
 		}},
 	}, nil)

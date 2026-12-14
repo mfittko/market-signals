@@ -38,6 +38,10 @@ export type Health = {
   monitor: { intervalSeconds: number; lastPassAgeSeconds: number | null };
   spend: { todayUsd: number; capUsd: number };
   degraded: { name: string; detail: string }[];
+  // Present only while Go owns the paper bot. Null halt means an unseeded account.
+  bots?: { combo: string; lastDecisionAt: string | null; ageMin: number | null }[];
+  halted?: boolean | null;
+  llm?: { lastOkAt: string | null };
 };
 
 // With a schema, a successful response must carry the supported contract version and parse, or the call
