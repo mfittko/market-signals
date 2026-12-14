@@ -1,0 +1,70 @@
+{
+ "version": 1,
+ "area": "cadence",
+ "cases": [
+  {
+   "name": "M1",
+   "input": {
+    "kind": "cadence",
+    "granularity": "M1",
+    "now": "2026-12-06T12:59:50Z",
+    "settings": {}
+   },
+   "expected": {
+    "minutes": 1,
+    "bucket": 29942699,
+    "firstDue": "2026-12-06T12:59:00.000Z"
+   }
+  },
+  {
+   "name": "five-minute clamp",
+   "input": {
+    "kind": "cadence",
+    "granularity": "M15",
+    "now": "2026-12-06T12:58:50Z",
+    "settings": {}
+   },
+   "expected": {
+    "minutes": 5,
+    "bucket": 5988539,
+    "firstDue": "2026-12-06T12:56:00.000Z"
+   }
+  },
+  {
+   "name": "across the hour",
+   "input": {
+    "kind": "cadence",
+    "granularity": "M15",
+    "now": "2026-12-06T13:01:50Z",
+    "settings": {
+     "cycleMinutes": {
+      "M15": 7
+     }
+    }
+   },
+   "expected": {
+    "minutes": 7,
+    "bucket": 4277528,
+    "firstDue": "2026-12-06T12:57:00.000Z"
+   }
+  },
+  {
+   "name": "no due minute",
+   "input": {
+    "kind": "cadence",
+    "granularity": "H1",
+    "now": "2026-12-07T23:30:50Z",
+    "settings": {
+     "cycleMinutes": {
+      "H1": 59
+     }
+    }
+   },
+   "expected": {
+    "minutes": 59,
+    "bucket": 507538,
+    "firstDue": null
+   }
+  }
+ ]
+}
