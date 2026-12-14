@@ -31,10 +31,11 @@ type Summary struct {
 	Title     string    `json:"title"`
 	CreatedAt time.Time `json:"created_at"`
 	Messages  int       `json:"messages"`
+	Deletable bool      `json:"deletable"`
 }
 
 func Threads(ctx context.Context, d *sql.DB, instrument, granularity string) ([]Summary, error) {
-	rows, err := d.QueryContext(ctx, `SELECT t.source_key,t.title,t.created_at,count(m.source_key)
+	rows, err := d.QueryContext(ctx, `SELECT t.source_key,t.title,t.created_at,count(m.source_key),t.instrument IS NOT NULL
 		FROM chat_threads t LEFT JOIN chat_messages m ON m.thread_key=t.source_key
 		WHERE (t.instrument IS NULL AND t.granularity IS NULL) OR (t.instrument=? AND t.granularity=?)
 		GROUP BY t.source_key ORDER BY t.created_at DESC,t.rowid DESC`, instrument, granularity)
@@ -45,12 +46,21 @@ func Threads(ctx context.Context, d *sql.DB, instrument, granularity string) ([]
 	list := []Summary{}
 	for rows.Next() {
 		var item Summary
-		if err := rows.Scan(&item.Key, &item.Title, &item.CreatedAt, &item.Messages); err != nil {
+		if err := rows.Scan(&item.Key, &item.Title, &item.CreatedAt, &item.Messages, &item.Deletable); err != nil {
 			return nil, err
 		}
 		list = append(list, item)
 	}
 	return list, rows.Err()
+}
+
+// Only an exact scope qualifies. The foreign key cascades to this thread's messages.
+func DeleteThread(ctx context.Context, d *sql.DB, key, instrument, granularity string) error {
+	return db.Write(ctx, d, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `DELETE FROM chat_threads
+			WHERE source_key=? AND instrument=? AND granularity=? RETURNING source_key`,
+			key, instrument, granularity).Scan(&key)
+	})
 }
 
 // Question matches JavaScript trim and string length before storage.

@@ -27,8 +27,19 @@ type MemoryProposal struct {
 	Weight  int
 }
 
-func (p MemoryProposal) Confirm(ctx context.Context, d *sql.DB) (memory.Saved, error) {
-	return memory.Save(ctx, d, p.Content, &p.Weight, nil)
+func (p MemoryProposal) Confirm(ctx context.Context, d *sql.DB, thread, user string) (memory.Saved, error) {
+	var saved memory.Saved
+	err := db.Write(ctx, d, func(tx *sql.Tx) error {
+		// Reimport may restore the thread key, but never the original Go question.
+		err := tx.QueryRowContext(ctx, `SELECT source_key FROM chat_messages
+			WHERE source_key=? AND thread_key=? AND role='user'`, user, thread).Scan(&user)
+		if err != nil {
+			return err
+		}
+		saved, err = memory.SaveTx(ctx, tx, p.Content, &p.Weight, nil)
+		return err
+	})
+	return saved, err
 }
 
 // saveDraft returns model-facing text separately from the operator proposal.

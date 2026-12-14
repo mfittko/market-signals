@@ -7,7 +7,7 @@ import { api, type ApiError } from '@/lib/api';
 import { Card } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
 
-type Thread = { id: string; title: string; created_at: string };
+type Thread = { id: string; title: string; created_at: string; deletable: boolean };
 type Tool = { name: string; state: 'running' | 'done' };
 type Msg = {
   id: string; role: 'user' | 'assistant'; content: string; unconfirmed?: boolean;
@@ -25,6 +25,9 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   const [threadId, setThreadId] = useState<string | null>(null);
   const [history, setHistory] = useState<'ready' | 'loading' | 'failed'>('ready');
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const selected = threads.find(t => t.id === threadId);
+  const deleted = useRef(new Set<string>());
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -39,7 +42,9 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     api<{ threads: Thread[] }>(`/chat/threads?${q}`, { signal: ctl.signal }).then(({ threads }) => {
       ctl.signal.throwIfAborted();
       if (!Array.isArray(threads)) throw new Error('Invalid conversation list.');
-      setThreads(current => [...current, ...threads.filter(t => !current.some(c => c.id === t.id))]);
+      // The initial list can arrive after a new conversation was created and deleted.
+      const live = threads.filter(t => !deleted.current.has(t.id));
+      setThreads(current => [...current, ...live.filter(t => !current.some(c => c.id === t.id))]);
     }).catch(e => { if (!ctl.signal.aborted) setListError(failure(e)); });
     return () => { ctl.abort(); abort.current?.abort(); };
   }, [q]);
@@ -63,6 +68,26 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     }
   };
 
+  const remove = async () => {
+    if (!selected?.deletable || busy || saving || deleting || history !== 'ready') return;
+    if (!confirm(`Delete “${selected.title}” from Go history for ${symbol} · ${granularity}?\n\nThis removes the conversation and its messages. Importing the legacy source again can restore imported history.`)) return;
+    const ctl = new AbortController();
+    abort.current = ctl;
+    setDeleting(true); setError(null);
+    try {
+      const result = await api<{ ok: boolean }>(`/chat/threads/${encodeURIComponent(selected.id)}?${q}`, {
+        method: 'DELETE', signal: ctl.signal,
+      });
+      ctl.signal.throwIfAborted();
+      if (result.ok !== true) throw new Error('Deletion was not confirmed. Reload to check the conversation.');
+      deleted.current.add(selected.id);
+      setThreads(ts => ts.filter(t => t.id !== selected.id));
+      setThreadId(null); setMsgs([]); setText('');
+    } catch (e) {
+      if (!ctl.signal.aborted) setError(failure(e));
+    } finally { if (!ctl.signal.aborted) setDeleting(false); }
+  };
+
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [msgs]);
 
   // Seconds since the question was sent, so a slow reply reads as slow, not stuck.
@@ -78,7 +103,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     const message = text.trim();
-    if (!message || history !== 'ready' || busy || saving || text.length > 4000) return;
+    if (!message || history !== 'ready' || busy || saving || deleting || text.length > 4000) return;
     setText(''); setError(null); setBusy(true);
     const ctl = new AbortController();
     abort.current = ctl;
@@ -99,7 +124,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
       const { reply, memories } = await readChat(res.body, ctl.signal, ev => {
         if (ev.type === 'thread') {
           setThreadId(ev.id);
-          const thread = { id: ev.id, title: ev.title, created_at: new Date().toISOString() };
+          const thread = { id: ev.id, title: ev.title, created_at: new Date().toISOString(), deletable: true };
           setThreads(ts => [thread, ...ts.filter(t => t.id !== ev.id)]);
         } else if (ev.type === 'turn') {
           setMsgs(ms => ms.map(m => m.id === questionId ? { ...m, id: ev.id, unconfirmed: false } : m));
@@ -153,10 +178,11 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   return (
     <Card title="Ask the copilot" aside={<span className="muted small">{symbol} · {granularity}</span>}>
       <div className="chat-bar">
-        <select aria-label="Conversation" value={threadId ?? ''} onChange={(e) => void open(e.target.value || null)}>
+        <select aria-label="Conversation" disabled={deleting} value={threadId ?? ''} onChange={(e) => void open(e.target.value || null)}>
           <option value="">New conversation</option>
           {threads.map((t) => <option key={t.id} value={t.id}>{short(t.created_at)} · {t.title}</option>)}
         </select>
+        {selected?.deletable && <button className="ghost" onClick={remove} disabled={busy || saving || deleting || history !== 'ready'}>Delete</button>}
       </div>
       {listError && <div className="msg err" role="alert">Could not load conversations. {listError}</div>}
       <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
@@ -184,7 +210,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
                 <p>Proposed memory (weight {p.weight})</p>
                 <p>{p.content}</p>
                 {p.outcome ? <span role="status">{p.outcome}</span> :
-                  <button disabled={saving || busy} onClick={() => void confirmMemory(p.id)}>Confirm memory</button>}
+                  <button disabled={saving || busy || deleting} onClick={() => void confirmMemory(p.id)}>Confirm memory</button>}
               </div>
             ))}
           </div>
@@ -193,13 +219,13 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
       {error && <div className="msg err" role="alert">{error}</div>}
       {text.length > 4000 && <div className="msg err" role="alert">Shorten the message to 4000 characters before sending.</div>}
       <form onSubmit={send} className="chat-form">
-        <textarea ref={input} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="What is the setup here?"
+        <textarea ref={input} disabled={deleting} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="What is the setup here?"
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send(e); }} />
-        {!busy && <Microphone key={`${q}:${threadId}`} onError={setError} onText={(words) => {
+        {!busy && !deleting && <Microphone key={`${q}:${threadId}`} onError={setError} onText={(words) => {
           setText((draft) => draft ? `${draft} ${words}` : words);
           input.current?.focus();
         }} />}
-        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={history !== 'ready' || saving || !text.trim() || text.length > 4000}>Send</button>}
+        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={history !== 'ready' || saving || deleting || !text.trim() || text.length > 4000}>Send</button>}
       </form>
     </Card>
   );

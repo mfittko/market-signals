@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -12,6 +13,19 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
+
+func draftTurn(t *testing.T, d *sql.DB) (string, string) {
+	t.Helper()
+	key, err := CreateThread(t.Context(), d, "Oil", "WTICO/USD", "M5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := AppendMessage(t.Context(), d, key, "user", "remember this", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, user
+}
 
 func TestDraftMemoryRequiresOperatorAfterUntrustedOutput(t *testing.T) {
 	ctx, d := t.Context(), testutil.DB(t)
@@ -38,7 +52,8 @@ func TestDraftMemoryRequiresOperatorAfterUntrustedOutput(t *testing.T) {
 	if text, err := memory.Context(ctx, d); err != nil || text != "" {
 		t.Fatalf("proposal leaked into context: %q %v", text, err)
 	}
-	saved, err := pending.Confirm(ctx, d)
+	thread, user := draftTurn(t, d)
+	saved, err := pending.Confirm(ctx, d, thread, user)
 	if err != nil || saved.Source != "chat" || saved.Weight != 4 || saved.Content != "Avoid chasing headlines" {
 		t.Fatalf("confirmed: %+v %v", saved, err)
 	}
@@ -99,7 +114,8 @@ func TestDraftValidation(t *testing.T) {
 	if err != nil || p == nil || p.Weight != 3 || p.Content != "abc def" {
 		t.Fatalf("default: %+v %v", p, err)
 	}
-	if saved, err := p.Confirm(ctx, d); err != nil || saved.Content != p.Content || saved.Weight != p.Weight {
+	thread, user := draftTurn(t, d)
+	if saved, err := p.Confirm(ctx, d, thread, user); err != nil || saved.Content != p.Content || saved.Weight != p.Weight {
 		t.Fatalf("confirmation changed proposal: %+v %v", saved, err)
 	}
 	for name, cases := range map[string][]string{
@@ -121,7 +137,7 @@ func TestDraftValidation(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := p.Confirm(canceled, d); !errors.Is(err, context.Canceled) {
+	if _, err := p.Confirm(canceled, d, thread, user); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled confirmation: %v", err)
 	}
 	_, _, err = saveDraft(canceled, d, Thread{}, "save_strategy", []byte(`{"name":"ok","prompt":"Wait for a confirmed breakout"}`))

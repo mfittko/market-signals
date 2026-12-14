@@ -336,11 +336,13 @@ func TestChatThreads(t *testing.T) {
 		Threads []struct {
 			ID, Title string
 			Messages  int
+			Deletable bool
 		}
 	}
 	if json.Unmarshal([]byte(get(view, 200)), &list) != nil || len(list.Threads) != 2 ||
 		list.Threads[0].ID != id || list.Threads[0].Title != "x" || list.Threads[0].Messages != 4 ||
-		list.Threads[1].ID != "thread:9" || list.Threads[1].Messages != 2 {
+		list.Threads[1].ID != "thread:9" || list.Threads[1].Messages != 2 ||
+		!list.Threads[0].Deletable || list.Threads[1].Deletable {
 		t.Fatal(list)
 	}
 	var history struct {
@@ -367,6 +369,84 @@ func TestChatThreads(t *testing.T) {
 }
 
 const propose = `{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"save_memory","arguments":"{\"content\":\"wait\",\"weight\":4}"}}]}`
+
+func TestChatDelete(t *testing.T) {
+	calls := 0
+	s := chatServer(t, func(*http.Request) string {
+		calls++
+		if calls == 1 {
+			return propose
+		}
+		return chatAnswer
+	})
+	d := s.st.DB
+	const imported = `INSERT INTO chat_threads VALUES ('thread:1','import','EUR/USD','M5','2020-01-01T00:00:00.000000Z')`
+	if _, err := d.Exec(imported + `;
+		INSERT INTO chat_threads VALUES ('thread:2','old',NULL,NULL,'2020-01-01T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	frames := chatFrames(t, chatPost(s, `{"threadId":"thread:1",`+chatBody[1:]))
+	if len(frames) != 6 || frames[4]["type"] != "memory" || frames[4]["id"] == "" || frames[5]["type"] != "done" {
+		t.Fatal(frames)
+	}
+	other := chatFrames(t, chatPost(s, chatBody))[0]["id"]
+	const view = "?instrument=EUR%2FUSD&granularity=M5"
+	remove := func(path, origin string, want int) {
+		t.Helper()
+		r := httptest.NewRequest("DELETE", "http://localhost/api/v1/chat/threads/"+path, nil)
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatal(path, w.Code, w.Body)
+		}
+	}
+	remove("thread:1"+view, "https://other.invalid", 403)
+	remove("thread:1", "", 400)
+	remove("thread:1?instrument=EUR/USD&granularity=bad", "", 400)
+	remove("thread:1"+view+"&granularity=H1", "", 400)
+	remove("missing"+view, "", 404)
+	remove("thread:2"+view, "", 404)
+	remove("thread:1?instrument=GBP/USD&granularity=M5", "", 404)
+	remove("thread:1?instrument=EUR/USD&granularity=H1", "", 404)
+	if _, err := d.Exec("CREATE TRIGGER refuse BEFORE DELETE ON chat_messages BEGIN SELECT RAISE(ABORT, 'fail'); END"); err != nil {
+		t.Fatal(err)
+	}
+	remove("thread:1"+view, "", 500)
+	if _, err := d.Exec("DROP TRIGGER refuse"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := chat.Messages(t.Context(), d, "thread:1"); err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	remove("thread%3A1"+view, "", 200)
+	remove("thread:1"+view, "", 404)
+	if rows, err := chat.Messages(t.Context(), d, "thread:1"); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+	if rows, err := chat.Messages(t.Context(), d, other); err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	if _, err := chat.GetThread(t.Context(), d, "thread:2"); err != nil {
+		t.Fatal(err)
+	}
+	// Reimport reuses the thread key but cannot restore a Go question.
+	if _, err := d.Exec(imported); err != nil {
+		t.Fatal(err)
+	}
+	chatFrames(t, chatPost(s, `{"threadId":"thread:1",`+chatBody[1:]))
+	body := fmt.Sprintf(`{"id":%q,"threadId":"thread:1","instrument":"EUR/USD","granularity":"M5"}`, frames[4]["id"])
+	for range 2 {
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat/confirm", strings.NewReader(body)))
+		if w.Code != 404 {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	if list, err := memory.List(t.Context(), d); err != nil || len(list.Active) != 0 {
+		t.Fatal(list, err)
+	}
+}
 
 func TestChatConfirmation(t *testing.T) {
 	for _, tc := range []struct {

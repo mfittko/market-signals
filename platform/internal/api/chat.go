@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -112,6 +113,24 @@ func (s *Server) chatHistory(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) chatDelete(w http.ResponseWriter, r *http.Request) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	instrument, granularity := q.Get("instrument"), q.Get("granularity")
+	if err != nil || len(q["instrument"]) != 1 || len(q["granularity"]) != 1 || checkScope(instrument, granularity) != nil {
+		writeJSON(w, 400, map[string]string{"error": "invalid view"})
+		return
+	}
+	err = chat.DeleteThread(r.Context(), s.st.DB, r.PathValue("thread"), instrument, granularity)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		writeJSON(w, 404, map[string]string{"error": "conversation not found in this view"})
+	case err != nil:
+		s.fail500(w, err)
+	default:
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}
+}
+
 func decodeChat(w http.ResponseWriter, r *http.Request, body any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 	dec.DisallowUnknownFields()
@@ -130,6 +149,7 @@ const proposalTTL = 15 * time.Minute
 
 type pendingProposal struct {
 	chat.MemoryProposal
+	user      string
 	expiresAt time.Time
 }
 
@@ -145,7 +165,11 @@ func (s *Server) chatConfirm(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "unknown or expired proposal"})
 		return
 	}
-	saved, err := p.Confirm(r.Context(), s.st.DB)
+	saved, err := p.Confirm(r.Context(), s.st.DB, key.ThreadID, p.user)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeJSON(w, 404, map[string]string{"error": "unknown or expired proposal"})
+		return
+	}
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -276,7 +300,7 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for i, token := range tokens {
-			s.proposals.Store(token, pendingProposal{tools.Proposals[i], s.proposalNow().Add(proposalTTL)})
+			s.proposals.Store(token, pendingProposal{tools.Proposals[i], user, s.proposalNow().Add(proposalTTL)})
 			time.AfterFunc(proposalTTL, func() { s.proposals.Delete(token) })
 		}
 		return nil
