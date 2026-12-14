@@ -643,9 +643,13 @@ func PaperPortfolio(ctx context.Context, d *sql.DB) (map[string]any, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	return paperPortfolio(ctx, tx)
+}
+
+func paperPortfolio(ctx context.Context, tx *sql.Tx) (map[string]any, error) {
 	var cash float64
 	var halted bool
-	err = tx.QueryRowContext(ctx, "SELECT cash, halted FROM ledger_account WHERE id=1").Scan(&cash, &halted)
+	err := tx.QueryRowContext(ctx, "SELECT cash, halted FROM ledger_account WHERE id=1").Scan(&cash, &halted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

@@ -1,0 +1,155 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"math"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/strategy"
+)
+
+func (s *Server) portfolio(engine http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		snap, err := settings.Load(ctx, s.st.DB)
+		if err != nil {
+			s.fail500(w, err)
+			return
+		}
+		if snap.Values[settings.JobOwnerKey("bot")] != "go" {
+			r.SetPathValue("path", "portfolio")
+			engine.ServeHTTP(w, r)
+			return
+		}
+		view, err := ledger.ConsolePortfolio(ctx, s.st.DB, time.Now())
+		if err != nil {
+			s.fail500(w, err)
+			return
+		}
+		if view == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "paper account not seeded"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "portfolio": view})
+	}
+}
+
+const linkedDecisions = ` FROM ledger_journal j JOIN snapshots s
+	ON s.id=j.context->>'snapshotId' AND s.idem_key=j.idempotency_key
+	WHERE j.action='decision' AND s.idem_key='paper:'||s.instrument||':'||s.granularity||':'||(s.payload->>'asOf')`
+
+func (s *Server) chartBot(ctx context.Context, values map[string]any, symbol, gran string, out map[string]any) error {
+	store := strategy.Store{Q: s.st.DB}
+	bot, err := strategy.ResolveBotFor(ctx, values, symbol, gran, store)
+	if err != nil {
+		return err
+	}
+	state := map[string]any{"configured": bot.Configured, "enabled": bot.Enabled, "strategyName": nil,
+		"strategyRef": nil, "openPosition": nil, "halted": nil}
+	active, ok, err := strategy.ResolvedStrategy(ctx, store, bot)
+	if err != nil {
+		return err
+	}
+	if ok {
+		state["strategyName"] = fmt.Sprintf("%s v%d", active.Name, active.Version)
+		state["strategyRef"] = active.Name
+	}
+	book, err := ledger.PaperPortfolio(ctx, s.st.DB)
+	if err != nil {
+		return err
+	}
+	if book != nil {
+		state["halted"] = book["halted"]
+		for _, p := range book["positions"].([]map[string]any) {
+			g := p["granularity"].(*string)
+			if p["instrument"] == symbol && g != nil && *g == gran {
+				state["openPosition"] = map[string]any{"side": p["side"], "unrealized": p["unrealized"]}
+				break
+			}
+		}
+	}
+	rows, err := s.st.DB.QueryContext(ctx, `SELECT s.payload->>'asOf', j.context->>'$.proposal.action',
+		j.context->>'outcome'`+linkedDecisions+`
+		AND s.instrument=? AND s.granularity=? ORDER BY s.payload->>'asOf' DESC LIMIT 120`, symbol, gran)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	decisions := map[string]any{}
+	for rows.Next() {
+		var bar, action string
+		var outcome *string
+		if err := rows.Scan(&bar, &action, &outcome); err != nil {
+			return err
+		}
+		decisions[bar] = map[string]any{"action": action, "outcome": outcome}
+	}
+	out["botState"], out["botDecisions"] = state, decisions
+	return rows.Err()
+}
+
+func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
+	snap, err := settings.Load(ctx, s.st.DB)
+	if err != nil || snap.Values[settings.JobOwnerKey("bot")] != "go" {
+		return err
+	}
+	var halted *bool
+	if err := s.st.DB.QueryRowContext(ctx, "SELECT (SELECT halted FROM ledger_account WHERE id=1)").Scan(&halted); err != nil {
+		return err
+	}
+	// Failed deliberations also journal a hold. Only a successful reply proves LLM health.
+	rows, err := s.st.DB.QueryContext(ctx, `SELECT s.instrument||'|'||s.granularity, max(j.at),
+		max(j.at) FILTER (WHERE j.context->>'outcome'='successful')`+linkedDecisions+`
+		GROUP BY s.instrument,s.granularity`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	last := map[string]time.Time{}
+	var latest *time.Time
+	for rows.Next() {
+		var combo, raw string
+		var okAt *string
+		if err := rows.Scan(&combo, &raw, &okAt); err != nil {
+			return err
+		}
+		at, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return err
+		}
+		last[combo] = at
+		if okAt != nil {
+			success, err := time.Parse(time.RFC3339Nano, *okAt)
+			if err != nil {
+				return err
+			}
+			if latest == nil || success.After(*latest) {
+				latest = &success
+			}
+		}
+	}
+	bot, _ := snap.Values["bot"].(map[string]any)
+	combos, _ := bot["bots"].(map[string]any)
+	// The journal keys canonical combos; settings may hold a padded key for the same bot.
+	norm := map[string]bool{}
+	for combo := range combos {
+		norm[settings.NormPair(combo)] = true
+	}
+	bots := []map[string]any{}
+	now := time.Now()
+	for _, combo := range slices.Sorted(maps.Keys(norm)) {
+		row := map[string]any{"combo": combo, "lastDecisionAt": nil, "ageMin": nil}
+		if at, ok := last[combo]; ok {
+			row["lastDecisionAt"], row["ageMin"] = at, math.Round(now.Sub(at).Minutes())
+		}
+		bots = append(bots, row)
+	}
+	out["bots"], out["halted"], out["llm"] = bots, halted, map[string]any{"lastOkAt": latest}
+	return rows.Err()
+}

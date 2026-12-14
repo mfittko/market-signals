@@ -38,6 +38,10 @@ export type Health = {
   monitor: { intervalSeconds: number; lastPassAgeSeconds: number | null };
   spend: { todayUsd: number; capUsd: number };
   degraded: { name: string; detail: string }[];
+  // Present only while Go owns the paper bot. Null halt means an unseeded account.
+  bots?: { combo: string; lastDecisionAt: string | null; ageMin: number | null }[];
+  halted?: boolean | null;
+  llm?: { lastOkAt: string | null };
 };
 
 // With a schema, a successful response must carry the supported contract version and parse, or the call
@@ -75,6 +79,11 @@ export function engineDecision(r: Pick<Run, 'legacyDecision'>): Decision | undef
 }
 
 export type InstrumentDetail = {
+  botState?: {
+    configured: boolean; enabled: boolean; halted: boolean | null; strategyName: string | null; strategyRef: string | null;
+    openPosition: { side: 'long' | 'short'; unrealized: number } | null;
+  };
+  botDecisions?: Record<string, { action: string; outcome: 'successful' | 'failed' | null }>;
   symbol: string; slug: string; name: string; market: string; granularity: string;
   granularities: { granularity: string; candles: number; last: string | null }[];
   candles: { time: string; open: number; high: number; low: number; close: number; volume: number }[];

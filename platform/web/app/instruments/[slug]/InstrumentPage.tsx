@@ -29,6 +29,29 @@ export default function InstrumentPage() {
   return <InstrumentView key={slug} />;
 }
 
+function EngineBot({ symbol }: { symbol: string }) {
+  const bots = useActiveBots();
+  return <BotBadge grans={bots?.get(symbol)} />;
+}
+
+function ChartBot({ detail }: { detail: InstrumentDetail }) {
+  const bot = detail.botState;
+  if (!bot) return <EngineBot symbol={detail.symbol} />;
+  const position = bot.openPosition;
+  if (!bot.configured && !position) return null;
+  const decisions = detail.botDecisions ?? {};
+  const bar = Object.keys(decisions).sort().at(-1);
+  const label = bot.halted === null ? 'unavailable' : bot.halted ? 'halted' : bot.enabled ? 'on' : 'off';
+  return (
+    <span role="group" aria-label="Paper bot" className="left small">
+      <span className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : 'muted'}>Bot {label} · {detail.granularity}</span>
+      {bot.strategyName && <span>{bot.strategyName}</span>}
+      {position && <span>{position.side} {money(position.unrealized)}</span>}
+      {bar && <span className="muted" title={bar}>Last decision · {decisions[bar].outcome === 'failed' ? 'failed' : decisions[bar].action}</span>}
+    </span>
+  );
+}
+
 function InstrumentView() {
   const { slug } = useParams<{ slug: string }>();
   const [gran, setGran] = useState<string>(useSearchParams().get('granularity') ?? '');
@@ -36,7 +59,6 @@ function InstrumentView() {
   const [error, setError] = useState<string | null>(null);
   const { tick, newsTick } = useLive(undefined, slug);
   const [tab, setTab] = useState<'signals' | 'trades'>('signals');
-  const bots = useActiveBots();
   const w = useWatchers();
   const [allSig, setAllSig] = useState(false);
   const [allTr, setAllTr] = useState(false);
@@ -53,16 +75,16 @@ function InstrumentView() {
   const onlyEscalation = escalationPref && escalations > 0; // no escalations: fall back to every relevant headline
   const shownNews = onlyEscalation ? relevantNews.filter((n) => n.escalation) : relevantNews;
 
-  const latestLoad = useRef('');
+  const latestLoad = useRef(0);
   const load = useCallback(async () => {
-    const key = `${slug}|${gran}`; latestLoad.current = key;
+    const key = ++latestLoad.current;
     try {
       const r = await api<InstrumentDetail>(`/instruments/${slug}${gran ? `?granularity=${gran}` : ''}`);
       if (latestLoad.current !== key) return; // a later selection already owns the page
       setD(r); setError(null);
       // The server falls back to an imported granularity when the requested one has none; follow it so title, button, filter and live candles agree.
       if (r.granularity && r.granularity !== gran) setGran(r.granularity);
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { if (latestLoad.current === key) setError(e instanceof Error ? e.message : String(e)); }
   }, [slug, gran]);
   useEffect(() => { void load(); }, [load, tick]);
 
@@ -80,10 +102,16 @@ function InstrumentView() {
     };
     setLive(null); setLiveErr(null); // a new timeframe starts at "connecting", never at the old one's failure
     void pull();
-    const t = setInterval(pull, POLL_MS);
-    document.addEventListener('visibilitychange', pull);
-    return () => { dead = true; clearInterval(t); document.removeEventListener('visibilitychange', pull); };
-  }, [slug, gran]);
+    // Marks, halts and ownership changes can occur without a run or signal event.
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      void load();
+      void pull();
+    };
+    const t = setInterval(refresh, POLL_MS);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { dead = true; clearInterval(t); document.removeEventListener('visibilitychange', refresh); };
+  }, [slug, gran, load]);
 
   // Near-live price every 2s while the tab is visible. It moves the forming candle of the latest
   // 15s live data, which stays the source of truth. A failed poll drops back to the 15s behaviour.
@@ -124,7 +152,7 @@ function InstrumentView() {
   return (
     <main className="wrap">
       <div className="top">
-        <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><BotBadge grans={bots?.get(d.symbol)} />
+        <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><ChartBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
           <label className="chip" title="The engine looks for flips on this market and alerts you when the filter passes one. It stays on while the paper bot is on or holds a position here."><input type="checkbox" checked={w.watched?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={() => void w.toggle(d.symbol, d.granularity)} /> Signal alerts {d.granularity}</label>
           {w.err && <span className="msg err" role="alert">{w.err}</span>}</div>

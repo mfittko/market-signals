@@ -27,10 +27,12 @@ export default function PortfolioPage() {
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   useEffect(() => {
-    let alive = true;
+    let alive = true, latest = 0;
+    // Polls can overlap; only the newest request may set or clear the book.
     const load = async () => {
-      try { const r = await api<{ portfolio: Portfolio }>('/engine/portfolio'); if (alive) { setP(r.portfolio); setError(null); } }
-      catch (e) { if (alive) setError(e instanceof Error ? e.message : String(e)); }
+      const n = ++latest;
+      try { const r = await api<{ portfolio: Portfolio }>('/engine/portfolio'); if (alive && n === latest) { setP(r.portfolio); setError(null); } }
+      catch (e) { if (alive && n === latest) { setP(null); setError(e instanceof Error ? e.message : String(e)); } }
     };
     load();
     const id = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 15000);
@@ -38,15 +40,21 @@ export default function PortfolioPage() {
   }, []);
 
   const heading = <div className="top"><h1>Portfolio</h1><Link href="/evaluation">Evaluation</Link></div>;
-  if (!p) return <main className="wrap grid">{heading}{error ? <p className="msg err">Engine unreachable: {error}</p> : <Loading full />}</main>;
+  if (!p) return <main className="wrap grid">{heading}{error ? <p className="msg err">Portfolio unavailable: {error}</p> : <Loading full />}</main>;
 
   const wins = p.trades.filter((t) => t.realized > 0).length;
-  const realized = p.realizedTotal ?? p.trades.reduce((s, t) => s + t.realized, 0);
+  const recentRealized = p.trades.reduce((s, t) => s + t.realized, 0);
+  const realized = p.realizedTotal ?? recentRealized;
   const ret = ((p.equity - p.startingBalance) / p.startingBalance) * 100;
   // Equity after each closed trade, oldest first, ending at the live equity.
   const byClose = [...p.trades].sort((a, b) => +new Date(a.close_time) - +new Date(b.close_time));
-  let run = p.startingBalance;
-  const points: EquityPoint[] = [{ t: byClose.length ? +new Date(byClose[0].entry_time) : Date.now(), v: run, label: "start" }];
+  // The API returns recent closes only. Carry earlier gains and losses into the window.
+  // The SQL total and this sum add in another order, so a sub-cent difference is float residue.
+  const carried = Math.abs(realized - recentRealized) < 0.005 ? 0 : realized - recentRealized;
+  let run = p.startingBalance + carried;
+  // Carried results predate the first retained close only, never its entry: positions can overlap.
+  const start = byClose.length ? +new Date(carried ? byClose[0].close_time : byClose[0].entry_time) : Date.now();
+  const points: EquityPoint[] = [{ t: start, v: run, label: "window start" }];
   for (const t of byClose) { run += t.realized; points.push({ t: +new Date(t.close_time), v: run, label: `${t.instrument} ${t.realized >= 0 ? "+" : ""}${t.realized.toFixed(2)}` }); }
   points.push({ t: Date.now(), v: p.equity, label: "now" });
   const closed = showAll ? p.trades : p.trades.slice(0, 10);

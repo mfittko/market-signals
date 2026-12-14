@@ -1,0 +1,168 @@
+package api
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/scheduler"
+	"github.com/mfittko/market-signals/platform/internal/settings"
+)
+
+func TestBotHealthSurvivesEngineTimeout(t *testing.T) {
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer eng.Close()
+	st, _, _, _ := paperSetup(t, false)
+	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(New(Config{EngineURL: eng.URL}, st, slog.Default()).Handler())
+	defer hs.Close()
+	code, h := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
+	if code != 200 || h["bots"] == nil || h["engine"].(map[string]any)["reachable"] != false {
+		t.Fatal(code, h)
+	}
+}
+
+func TestPortfolioFollowsOwnerWithEngineOnline(t *testing.T) {
+	hs, st := setup(t)
+	url := hs.URL + "/api/v1/engine/portfolio"
+	for _, step := range []struct {
+		owner string
+		code  int
+	}{{"", 200}, {"go", 503}, {"node", 200}} {
+		if step.owner != "" {
+			_, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": step.owner}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		code, out := call(t, "GET", url, "", "", nil)
+		if code != step.code || code == 200 && out["portfolio"].(map[string]any)["cash"] != 900.0 {
+			t.Fatalf("owner %q: %d %v", step.owner, code, out)
+		}
+		if step.owner == "go" {
+			if _, err := st.DB.Exec("ALTER TABLE ledger_account RENAME TO missing_account"); err != nil {
+				t.Fatal(err)
+			}
+			if code, _ := call(t, "GET", url, "", "", nil); code != 500 {
+				t.Fatalf("ledger error fell through to engine: %d", code)
+			}
+		}
+	}
+}
+
+func TestSwitchedBotReads(t *testing.T) {
+	ctx := t.Context()
+	st, e, llm, _ := paperSetupReply(t, false, `{"action":"hold","reasoning":"wait"}`)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := st.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`)
+	check(err)
+	rig := ruleRig{t: t, ctx: ctx, st: st}
+	rig.activateTrend(1, "private rules")
+	_, _, err = settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{
+		"jobOwner.bot": "go",
+	}, nil)
+	check(err)
+	_, _, err = settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{
+		"watchers": "WTICO/USD|M5,WTICO/USD|M1",
+		"bot": map[string]any{"bots": map[string]any{
+			// A padded key names the same bot as the journal's canonical combo.
+			"WTICO/USD | M5": map[string]any{"enabled": true, "strategyName": "trend"},
+			"WTICO/USD|M1": map[string]any{"enabled": false},
+		}},
+	}, nil)
+	check(err)
+	// No engine, provider or scheduler. The browser uses this same disposable database.
+	s := New(Config{PricingURL: "http://127.0.0.1:1", CandlesURL: "http://127.0.0.1:1"}, st, slog.Default())
+	hs := httptest.NewServer(s.Handler())
+	defer hs.Close()
+	defer s.StopStreams()
+	get := func(path string, want int) map[string]any {
+		t.Helper()
+		code, out := call(t, "GET", hs.URL+"/api/v1/"+path, "", "", nil)
+		if code != want {
+			t.Fatalf("%s: %d %v", path, code, out)
+		}
+		return out
+	}
+	get("engine/portfolio", 503)
+	const chart = "instruments/wtico-usd"
+	if get(chart, 200)["botState"].(map[string]any)["halted"] != nil || get("health", 200)["halted"] != nil {
+		t.Fatal("unseeded account reported a halt state")
+	}
+	check(ledger.Seed(ctx, st.DB, 1000, e.ResolvedAt))
+	in := ledger.OpenInput{Instrument: e.Instrument, Granularity: &e.Granularity, Side: "long", Notional: 200, Price: 100, Leverage: 2, Stop: 95}
+	id, err := ledger.Open(ctx, st.DB, "first", in, e.ResolvedAt)
+	check(err)
+	check(ledger.Close(ctx, st.DB, "exit", id, 105, "decision", e.ResolvedAt))
+	_, err = ledger.Open(ctx, st.DB, "second", in, e.ResolvedAt)
+	check(err)
+	check(ledger.Mark(ctx, st.DB, "mark", map[string]float64{e.Instrument: 103}, e.ResolvedAt))
+	check(PaperHook(st, llm, e, time.Second).Run(ctx, scheduler.Cycle{Granularity: e.Granularity, Start: e.ResolvedAt}))
+	p := get("engine/portfolio", 200)["portfolio"].(map[string]any)
+	if p["equity"] != 1016.0 || p["cash"] != 910.0 || p["startingBalance"] != 1000.0 || p["marginLocked"] != 100.0 ||
+		p["unrealized"] != 6.0 || p["realizedTotal"] != 10.0 || len(p["trades"].([]any)) != 1 || len(p["positions"].([]any)) != 1 {
+		t.Fatal(p)
+	}
+	d := get(chart, 200)
+	b := d["botState"].(map[string]any)
+	if b["configured"] != true || b["enabled"] != true || b["strategyName"] != "trend v1" || b["strategyRef"] != "trend" ||
+		!sameValue(b["openPosition"], map[string]any{"side": "long", "unrealized": 6}) {
+		t.Fatal(b)
+	}
+	decisions := d["botDecisions"].(map[string]any)
+	if len(decisions) != 1 || decisions["2026-01-02T11:55:00.000000000Z"].(map[string]any)["action"] != "hold" {
+		t.Fatal(decisions)
+	}
+	other := get(chart+"?granularity=M1", 200)
+	if other["botState"].(map[string]any)["openPosition"] != nil || len(other["botDecisions"].(map[string]any)) != 0 {
+		t.Fatal(other)
+	}
+	h := get("health", 200)
+	bots := h["bots"].([]any)
+	last := h["llm"].(map[string]any)["lastOkAt"]
+	if h["halted"] != false || last == nil || len(bots) != 2 || bots[0].(map[string]any)["lastDecisionAt"] != nil ||
+		bots[1].(map[string]any)["combo"] != "WTICO/USD|M5" || bots[1].(map[string]any)["lastDecisionAt"] != last {
+		t.Fatal(h)
+	}
+	if os.Getenv("MS_BOT_BROWSER") == "1" {
+		c, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(c, "node", "e2e/bot.e2e.mjs")
+		cmd.Dir = "../../web"
+		cmd.Env = append(os.Environ(), "MS_API_URL="+hs.URL, "NEXT_TELEMETRY_DISABLED=1")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		check(cmd.Run())
+	}
+	check(ledger.Halt(ctx, st.DB, "stop", "test", e.ResolvedAt))
+	if get("health", 200)["halted"] != true || get(chart, 200)["botState"].(map[string]any)["halted"] != true {
+		t.Fatal("halt missing")
+	}
+	_, err = st.DB.Exec(`UPDATE ledger_journal SET context=json_set(context,'$.outcome','failed') WHERE action='decision'`)
+	check(err)
+	failed := get("health", 200)
+	latest := failed["bots"].([]any)[1].(map[string]any)
+	if failed["llm"].(map[string]any)["lastOkAt"] != nil || latest["lastDecisionAt"] != last || latest["ageMin"] == nil {
+		t.Fatal("failed hold must count for the bot only", failed)
+	}
+	_, _, err = settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": "node"}, nil)
+	check(err)
+	get("engine/portfolio", 502)
+	if get(chart, 200)["botState"] != nil || get("health", 200)["bots"] != nil {
+		t.Fatal("Go paper fields survived rollback")
+	}
+}
