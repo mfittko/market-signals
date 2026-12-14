@@ -600,13 +600,21 @@ const (
 	DecisionFailed     DecisionOutcome = "failed"
 )
 
+// DecisionDetail builds the canonical journal context for a recorded decision.
+func DecisionDetail(snapshotID int64, proposal domain.Decision, outcome DecisionOutcome) (map[string]any, error) {
+	if outcome != DecisionSuccessful && !(outcome == DecisionFailed && proposal.Action == "hold") {
+		return nil, invalid("invalid paper decision outcome")
+	}
+	return map[string]any{"snapshotId": snapshotID, "proposal": proposal, "outcome": outcome}, nil
+}
+
 // JournalDecision joins the queue's write transaction without booking a trade.
 // Only a new snapshot may create a journal entry. Replays verify the original.
 func JournalDecision(ctx context.Context, tx *sql.Tx, key string, snapshotID int64, proposal domain.Decision, outcome DecisionOutcome, newSnapshot bool) error {
-	if outcome != DecisionSuccessful && !(outcome == DecisionFailed && proposal.Action == "hold") {
-		return invalid("invalid paper decision outcome")
+	detail, err := DecisionDetail(snapshotID, proposal, outcome)
+	if err != nil {
+		return err
 	}
-	detail := map[string]any{"snapshotId": snapshotID, "proposal": proposal, "outcome": outcome}
 	if newSnapshot {
 		return journal(ctx, tx, time.Now(), "decision", nil, proposal.Reasoning, key, detail)
 	}

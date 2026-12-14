@@ -146,6 +146,7 @@ func TestBookPaperDecisionRejectsBrokenLink(t *testing.T) {
 		"snapshot":    "UPDATE ledger_journal SET context=json_set(context,'$.snapshotId',99) WHERE action='decision'",
 		"shape":       "UPDATE ledger_journal SET context=json_remove(context,'$.proposal.stop') WHERE action='decision'",
 		"outcome":     "UPDATE ledger_journal SET context=json_set(context,'$.outcome','failed') WHERE action='decision'",
+		"legacy":      "UPDATE ledger_journal SET context=json_remove(context,'$.outcome') WHERE action='decision'",
 		"duplicate":   "INSERT INTO ledger_journal(at,action,context,idempotency_key) SELECT at,action,context,idempotency_key FROM ledger_journal WHERE action='decision'",
 		"price":       "UPDATE candles SET close=101",
 		"foreign":     "UPDATE ledger_journal SET context=json_set(context,'$.proposal',json_object('action','close','positionId',1)) WHERE action='decision'",

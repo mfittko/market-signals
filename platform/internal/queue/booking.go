@@ -117,19 +117,21 @@ func (s *Store) bookingDecision(ctx context.Context, key, instrument, granularit
 	if err != nil {
 		return domain.Decision{}, 0, err
 	}
-	// Match JournalDecision's canonical encoding to reject duplicate or unknown fields.
 	var detail struct {
-		Outcome    ledger.DecisionOutcome `json:"outcome"`
-		Proposal   domain.Decision        `json:"proposal"`
-		SnapshotID int64                  `json:"snapshotId"`
+		Proposal domain.Decision        `json:"proposal"`
+		Outcome  ledger.DecisionOutcome `json:"outcome"`
 	}
 	if err := json.Unmarshal(journal, &detail); err != nil {
 		return domain.Decision{}, 0, err
 	}
-	want, err := json.Marshal(detail)
 	d := detail.Proposal
-	if err != nil || !bytes.Equal(want, journal) || detail.SnapshotID != res.SnapshotID || reason != d.Reasoning ||
-		(detail.Outcome != ledger.DecisionSuccessful && !(detail.Outcome == ledger.DecisionFailed && d.Action == "hold")) ||
+	// Rebuild with the linked snapshot ID so byte equality also verifies the link.
+	canonical, err := ledger.DecisionDetail(res.SnapshotID, d, detail.Outcome)
+	if err != nil {
+		return domain.Decision{}, 0, ErrDigestConflict
+	}
+	want, err := json.Marshal(canonical)
+	if err != nil || !bytes.Equal(want, journal) || reason != d.Reasoning ||
 		(d.Action != "open" && d.Action != "close" && d.Action != "hold") {
 		return domain.Decision{}, 0, ErrDigestConflict
 	}
