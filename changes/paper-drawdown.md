@@ -1,0 +1,1 @@
+- Platform: offline Go paper booking pauses new decisions on a drawdown breach, preserves open positions and queues one halt notice. Resetting a halted book sets its peak to current equity (#360)

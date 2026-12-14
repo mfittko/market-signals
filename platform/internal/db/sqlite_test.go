@@ -51,11 +51,11 @@ var schemaColumns = map[string][]string{
 	"news_triage":        {"instrument", "title", "title_en", "relevant", "url", "summary", "summarized_at", "created_at"},
 	"settings_revisions": {"revision", "source", "keys", "created_at"},
 	"settings":           {"key", "value", "revision"},
-	"ledger_account":     {"id", "starting_balance", "cash", "halted", "created_at"},
+	"ledger_account":     {"id", "starting_balance", "cash", "halted", "created_at", "peak_equity"},
 	"ledger_positions":   {"id", "instrument", "side", "notional", "units", "entry_price", "entry_time", "leverage", "margin", "stop", "target", "last_mark", "last_mark_at", "granularity", "parent_id", "closed_at", "last_judged_at"},
 	"ledger_trades":      {"id", "position_id", "instrument", "side", "notional", "units", "entry_price", "entry_time", "close_price", "close_time", "leverage", "realized", "close_reason", "granularity"},
 	"ledger_journal":     {"id", "at", "action", "position_id", "reason", "context", "idempotency_key"},
-	"ledger_requests":    {"idempotency_key", "op", "target_id", "position_id", "created_at"},
+	"ledger_requests":    {"idempotency_key", "op", "target_id", "position_id", "created_at", "mark_halted"},
 	"model_spend":        {"id", "at", "call_site", "provider", "model", "priced_as", "prompt_tokens", "completion_tokens", "estimated", "cost_usd", "run_id"},
 	"alert_deliveries":   {"alert_id", "adapter", "event", "status", "attempts", "next_attempt_at", "last_error", "created_at", "updated_at"},
 	"cycle_cursor":       {"granularity", "minutes", "bucket", "started_at", "finished_at", "outcome", "detail"},
@@ -208,8 +208,8 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 6 {
-		t.Fatalf("user_version = %d, want 6", version)
+	if version != 7 {
+		t.Fatalf("user_version = %d, want 7", version)
 	}
 }
 
