@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
@@ -124,11 +123,7 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 	if latest.Equal(at) {
 		return impulseDecision{Reason: "already processed"}
 	}
-	bar, err := domain.GranularityDuration(in.Granularity)
-	if err != nil {
-		bar = 5 * time.Minute // granularityMs fallback
-	}
-	if !latest.IsZero() && float64(at.UnixMilli()-latest.UnixMilli()) <= k.CooldownBars*float64(bar.Milliseconds()) {
+	if !latest.IsZero() && float64(at.UnixMilli()-latest.UnixMilli()) <= k.CooldownBars*indicator.GranularityMillis(in.Granularity) {
 		return impulseDecision{Reason: "impulse cooldown"}
 	}
 

@@ -67,6 +67,41 @@ func TestImpulseMatchesNode(t *testing.T) {
 	}
 }
 
+func TestImpulseCooldownTimeframe(t *testing.T) {
+	for _, c := range []struct {
+		granularity string
+		elapsed     time.Duration
+		cooldown    bool
+	}{
+		{"H01", time.Hour, true},
+		{"M120", time.Hour, true},
+		{"M01", 11 * time.Minute, false},
+		{"X1", 50 * time.Minute, true},
+		{"X1", 51 * time.Minute, false},
+		{"H9223372036854775807", time.Hour, true},
+	} {
+		t.Run(c.granularity, func(t *testing.T) {
+			at := time.Unix(3600, 0).UTC()
+			in := impulseInput{Instrument: "WTICO/USD", Granularity: c.granularity, Notify: true, Location: time.UTC,
+				Settings: map[string]any{"impulseVolWindow": 1.0}}
+			in.History = []Signal{{Instrument: in.Instrument, Granularity: in.Granularity, Kind: "volume-impulse", Time: at.Add(-c.elapsed)}}
+			closed := []marketdata.Candle{
+				{Time: at.Add(-2 * time.Minute), Volume: 10, Complete: true},
+				{Time: at.Add(-time.Minute), Open: 1, Close: 2, Volume: 20, Complete: true},
+				{Time: at, Open: 1, Close: 2, Volume: 20, Complete: true},
+			}
+			got := decideImpulse(in, closed)
+			if c.cooldown {
+				if got != (impulseDecision{Reason: "impulse cooldown"}) {
+					t.Fatalf("expected cooldown, got %+v", got)
+				}
+			} else if got.Event == nil || got.Row == nil {
+				t.Fatalf("expected impulse, got %+v", got)
+			}
+		})
+	}
+}
+
 func TestImpulseDefaultConsole(t *testing.T) {
 	in := impulseInput{Instrument: "WTICO/USD", Granularity: "M1", Notify: true, Location: time.UTC,
 		Settings: map[string]any{"impulseVolWindow": 1.0}}
