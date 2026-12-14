@@ -234,6 +234,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/instruments/{slug}/news", s.news)
 	m.HandleFunc("GET /api/v1/instruments/{slug}/price", s.price)
 	ep := s.engineProxy()
+	m.Handle("GET /api/v1/engine/portfolio", s.portfolio(ep))
 	for _, method := range []string{"GET", "POST", "DELETE"} {
 		m.Handle(method+" /api/v1/engine/{path...}", ep)
 	}
@@ -382,7 +383,10 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	engine := map[string]any{"configured": s.cfg.EngineURL != "", "reachable": false}
 	if s.cfg.EngineURL != "" {
 		var h map[string]any
-		if err := s.eng.Get(ctx, "/api/health", nil, &h); err == nil {
+		// Reserve time for local health reads when the engine stops responding.
+		probe, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		if err := s.eng.Get(probe, "/api/health", nil, &h); err == nil {
 			reachable = true
 			engine["reachable"] = true
 		} else {
@@ -407,9 +411,14 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	degraded := degradedConditions(s.cfg.EngineURL != "", reachable, stats.Workers, agents, spent, capUSD, feed, feedAge, cycles, time.Now())
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uptimeSeconds": int(time.Since(s.boot).Seconds()), "engine": engine, "stats": stats, "mode": "shadow", "backup": backupStatus(s.cfg.BackupDir, time.Now()), "build": s.bld, "degraded": degraded,
+	out := map[string]any{"ok": true, "uptimeSeconds": int(time.Since(s.boot).Seconds()), "engine": engine, "stats": stats, "mode": "shadow", "backup": backupStatus(s.cfg.BackupDir, time.Now()), "build": s.bld, "degraded": degraded,
 		"monitor": map[string]any{"intervalSeconds": monitor.Interval.Seconds(), "lastPassAgeSeconds": s.cfg.MonitorLastPass.AgeSeconds(time.Now())},
-		"spend":   map[string]any{"todayUsd": spent, "capUsd": capUSD}})
+		"spend":   map[string]any{"todayUsd": spent, "capUsd": capUSD}}
+	if err := s.botHealth(ctx, out); err != nil {
+		s.fail500(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // degradedCondition is one active pipeline problem. The watchdog pushes detail to the owner's phone, so it holds

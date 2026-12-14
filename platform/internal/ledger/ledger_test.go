@@ -24,6 +24,22 @@ var (
 
 func f(v float64) *float64 { return &v }
 
+func TestConsolePortfolio(t *testing.T) {
+	d := setup(t, 1000)
+	for i := 0; i < 51; i++ {
+		id := mustOpen(t, d, fmt.Sprintf("open%d", i), OpenInput{Notional: 100, Price: 100, Leverage: 2, Stop: 95})
+		if err := Close(ctx, d, fmt.Sprintf("close%d", i), id, 101, "exit", t0.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Local midnight falls between the first and second closes.
+	now := t0.In(time.FixedZone("trader", -10*3600-60)).Add(time.Hour)
+	view, err := ConsolePortfolio(ctx, d, now)
+	if err != nil || view["realizedTotal"] != 51.0 || view["dayPnl"] != 50.0 || len(view["trades"].([]map[string]any)) != 50 {
+		t.Fatal(view, err)
+	}
+}
+
 func TestPaperPortfolio(t *testing.T) {
 	d := setup(t, 1000)
 	check := func(want string) {

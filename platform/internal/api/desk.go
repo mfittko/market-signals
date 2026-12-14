@@ -373,11 +373,18 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	if agents == nil {
 		agents = []deskAgent{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"symbol": symbol, "slug": slug(symbol), "name": name, "market": market,
 		"granularities": gs, "granularity": chosen, "candles": candles,
 		"signals": sigs, "trades": trades, "agents": agents,
-	})
+	}
+	if snap.Values[settings.JobOwnerKey("bot")] == "go" {
+		if err := s.chartBot(ctx, snap.Values, symbol, chosen, out); err != nil {
+			s.fail500(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func contains(xs []string, x string) bool {

@@ -1,0 +1,1 @@
+- After a paper bot switches to Go, the portfolio, chart header and health report show its Go ledger and decisions even when the Node engine is offline (#360)

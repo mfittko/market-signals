@@ -75,6 +75,11 @@ export function engineDecision(r: Pick<Run, 'legacyDecision'>): Decision | undef
 }
 
 export type InstrumentDetail = {
+  botState?: {
+    configured: boolean; enabled: boolean; halted: boolean | null; strategyName: string | null; strategyRef: string | null;
+    openPosition: { side: 'long' | 'short'; unrealized: number } | null;
+  };
+  botDecisions?: Record<string, { action: string; outcome: 'successful' | 'failed' | null }>;
   symbol: string; slug: string; name: string; market: string; granularity: string;
   granularities: { granularity: string; candles: number; last: string | null }[];
   candles: { time: string; open: number; high: number; low: number; close: number; volume: number }[];

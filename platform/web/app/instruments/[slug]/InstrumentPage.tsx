@@ -29,6 +29,29 @@ export default function InstrumentPage() {
   return <InstrumentView key={slug} />;
 }
 
+function EngineBot({ symbol }: { symbol: string }) {
+  const bots = useActiveBots();
+  return <BotBadge grans={bots?.get(symbol)} />;
+}
+
+function ChartBot({ detail }: { detail: InstrumentDetail }) {
+  const bot = detail.botState;
+  if (!bot) return <EngineBot symbol={detail.symbol} />;
+  const position = bot.openPosition;
+  if (!bot.configured && !position) return null;
+  const decisions = detail.botDecisions ?? {};
+  const bar = Object.keys(decisions).sort().at(-1);
+  const label = bot.halted === null ? 'unavailable' : bot.halted ? 'halted' : bot.enabled ? 'on' : 'off';
+  return (
+    <span role="group" aria-label="Paper bot" className="left small">
+      <span className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : 'muted'}>Bot {label} · {detail.granularity}</span>
+      {bot.strategyName && <span>{bot.strategyName}</span>}
+      {position && <span>{position.side} {money(position.unrealized)}</span>}
+      {bar && <span className="muted" title={bar}>Last decision · {decisions[bar].outcome === 'failed' ? 'failed' : decisions[bar].action}</span>}
+    </span>
+  );
+}
+
 function InstrumentView() {
   const { slug } = useParams<{ slug: string }>();
   const [gran, setGran] = useState<string>(useSearchParams().get('granularity') ?? '');
@@ -36,7 +59,6 @@ function InstrumentView() {
   const [error, setError] = useState<string | null>(null);
   const { tick, newsTick } = useLive(undefined, slug);
   const [tab, setTab] = useState<'signals' | 'trades'>('signals');
-  const bots = useActiveBots();
   const w = useWatchers();
   const [allSig, setAllSig] = useState(false);
   const [allTr, setAllTr] = useState(false);
@@ -124,7 +146,7 @@ function InstrumentView() {
   return (
     <main className="wrap">
       <div className="top">
-        <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><BotBadge grans={bots?.get(d.symbol)} />
+        <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><ChartBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
           <label className="chip" title="The engine looks for flips on this market and alerts you when the filter passes one. It stays on while the paper bot is on or holds a position here."><input type="checkbox" checked={w.watched?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={() => void w.toggle(d.symbol, d.granularity)} /> Signal alerts {d.granularity}</label>
           {w.err && <span className="msg err" role="alert">{w.err}</span>}</div>

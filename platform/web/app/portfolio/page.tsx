@@ -30,7 +30,7 @@ export default function PortfolioPage() {
     let alive = true;
     const load = async () => {
       try { const r = await api<{ portfolio: Portfolio }>('/engine/portfolio'); if (alive) { setP(r.portfolio); setError(null); } }
-      catch (e) { if (alive) setError(e instanceof Error ? e.message : String(e)); }
+      catch (e) { if (alive) { setP(null); setError(e instanceof Error ? e.message : String(e)); } }
     };
     load();
     const id = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 15000);
@@ -38,7 +38,7 @@ export default function PortfolioPage() {
   }, []);
 
   const heading = <div className="top"><h1>Portfolio</h1><Link href="/evaluation">Evaluation</Link></div>;
-  if (!p) return <main className="wrap grid">{heading}{error ? <p className="msg err">Engine unreachable: {error}</p> : <Loading full />}</main>;
+  if (!p) return <main className="wrap grid">{heading}{error ? <p className="msg err">Portfolio unavailable: {error}</p> : <Loading full />}</main>;
 
   const wins = p.trades.filter((t) => t.realized > 0).length;
   const realized = p.realizedTotal ?? p.trades.reduce((s, t) => s + t.realized, 0);
