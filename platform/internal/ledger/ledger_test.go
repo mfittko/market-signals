@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -496,6 +497,86 @@ func TestMoney(t *testing.T) {
 	var reason string
 	if err := pool.QueryRowContext(ctx, `SELECT close_price, close_reason FROM ledger_trades WHERE position_id = $1`, id).Scan(&price, &reason); err != nil || price != 95 || reason != "stop" {
 		t.Fatalf("fill trade: %v %q %v", price, reason, err)
+	}
+}
+
+func TestDrawdownUsesPortfolioEquityAtExactLimit(t *testing.T) {
+	d := setup(t, 1000)
+	mark := func(i int, price, limit float64) bool {
+		t.Helper()
+		bar := t0.Add(time.Duration(i) * 5 * time.Minute)
+		halted, err := MarkCombo(ctx, d, fmt.Sprintf("mark%d", i), "WTI", "M5", price, limit, bar, bar.Add(5*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return halted
+	}
+	mark(0, 100, 3)
+	g := "M5"
+	in := OpenInput{Price: 100, Notional: 100, Leverage: 7, Stop: 90, Granularity: &g}
+	mustOpen(t, d, "first", in)
+	in.Notional = 500
+	mustOpen(t, d, "second", in)
+	if mark(1, 95, 3) {
+		t.Error("exactly 3% drawdown halted the account")
+	}
+	if !mark(2, 95, math.Nextafter(3, 0)) {
+		t.Fatal("strict breach failed to halt")
+	}
+	if err := ResetHalt(ctx, d, "reset", t0.Add(15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	view, err := PaperPortfolio(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peak float64
+	if err := d.QueryRow("SELECT peak_equity FROM ledger_account").Scan(&peak); err != nil {
+		t.Fatal(err)
+	}
+	if peak != 970 || peak != view["equity"] {
+		t.Fatalf("reset peak %v, portfolio equity %v, want 970", peak, view["equity"])
+	}
+}
+
+func TestLiquidationAfterDrawdownHalt(t *testing.T) {
+	for _, price := range []float64{80, 79} {
+		t.Run(fmt.Sprintf("price%g", price), func(t *testing.T) {
+			d := setup(t, 1000)
+			if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": true}, nil); err != nil {
+				t.Fatal(err)
+			}
+			g := "M5"
+			mustOpen(t, d, "first", OpenInput{Notional: 5000, Price: 100, Leverage: 10, Stop: 50, Granularity: &g})
+			mustOpen(t, d, "second", OpenInput{Instrument: "ABC", Notional: 100, Price: 100, Leverage: 10, Stop: 50})
+			mark := func(i int, quote float64, wantHalted bool) {
+				t.Helper()
+				bar := t0.Add(time.Duration(i) * 5 * time.Minute)
+				halted, err := MarkCombo(ctx, d, fmt.Sprintf("mark%d", i), "WTI", g, quote, 20, bar, bar.Add(5*time.Minute))
+				if err != nil || halted != wantHalted {
+					t.Fatalf("mark %d: halted=%v, err=%v", i, halted, err)
+				}
+			}
+			mark(0, 100, false)
+			mark(1, 95, true)
+			mark(2, 95, true)
+			if count(t, d, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 2 {
+				t.Fatal("drawdown closed positions at positive equity")
+			}
+			mark(3, price, true)
+			if count(t, d, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 0 {
+				t.Fatal("positions remain open at nonpositive equity")
+			}
+			mark(3, price, true)
+			mark(4, price, true)
+			near(t, "cash", cash(t, d), 1000+50*(price-100))
+			if count(t, d, "SELECT count(*) FROM ledger_trades WHERE close_reason='margin'") != 1 ||
+				count(t, d, "SELECT count(*) FROM ledger_trades WHERE close_reason='halt'") != 1 ||
+				count(t, d, "SELECT count(*) FROM ledger_journal WHERE action='halt'") != 2 ||
+				count(t, d, "SELECT count(*) FROM alert_deliveries") != 1 {
+				t.Fatal("expected one margin close, one liquidation and one drawdown notice")
+			}
+		})
 	}
 }
 

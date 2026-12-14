@@ -13,9 +13,10 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 )
 
-// PaperTerms supplies synthetic entry costs and leverage for an offline open.
+// PaperTerms supplies synthetic entry terms and the resolved drawdown limit for an offline cycle.
 type PaperTerms struct {
 	Spread, Commission, Leverage float64
+	KillSwitchDrawdownPct        float64
 }
 
 // BookPaperDecision applies one frozen decision. The single offline writer supplies
@@ -79,7 +80,8 @@ func (s *Store) BookPaperDecision(ctx context.Context, instrument, granularity s
 			return err
 		}
 	}
-	if err := ledger.MarkCombo(ctx, s.DB, markKey, instrument, granularity, price, at); err != nil {
+	halted, err := ledger.MarkCombo(ctx, s.DB, markKey, instrument, granularity, price, terms.KillSwitchDrawdownPct, asOf, at)
+	if err != nil || halted {
 		return err
 	}
 	switch d.Action {

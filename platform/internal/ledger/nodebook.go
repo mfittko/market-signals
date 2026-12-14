@@ -245,9 +245,7 @@ func importTx(ctx context.Context, tx *sql.Tx, rep *ImportReport, acct nodeAccou
 	if err := tx.QueryRowContext(ctx, `SELECT cash FROM ledger_account WHERE id = 1`).Scan(&rep.Go.Cash); err != nil {
 		return err
 	}
-	if err := tx.QueryRowContext(ctx, equitySQL).Scan(&rep.Go.Equity); err != nil {
-		return err
-	}
+	rep.Go.Equity = portfolioEquity(rep.Go.Cash, open)
 	// Sums in another order can differ in the last bits.
 	const eps = 1e-6
 	if math.Abs(rep.Go.Cash-rep.Node.Cash) > eps {
