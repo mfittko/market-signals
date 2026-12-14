@@ -1,0 +1,70 @@
+package api
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/alert"
+	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
+	"github.com/mfittko/market-signals/platform/internal/watch"
+)
+
+func TestWatchReads(t *testing.T) {
+	ctx := t.Context()
+	d := testutil.DB(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 1, 5, 10, 6, 0, 0, time.UTC)
+	for i, symbol := range []string{"EUR/USD", "GBP/USD", "USD/JPY"} {
+		row := alert.Signal{Kind: "volume-impulse", Instrument: symbol, Granularity: "M1", Time: now.Add(-time.Minute)}
+		check(watch.Impulse(ctx, d, now, &row))
+		bars := []indicator.Candle{{Time: now.Format(time.RFC3339), Volume: float64(i + 1)}}
+		check(watch.Tick(ctx, d, now.Add(time.Minute), symbol, bars))
+	}
+	check(watch.Tick(ctx, d, now.Add(5*time.Minute), "GBP/USD", nil))
+	check(watch.Tick(ctx, d, now.Add(4*time.Hour), "USD/JPY", nil))
+	d.SetMaxOpenConns(1)
+	_, err := d.Exec("PRAGMA query_only=ON")
+	check(err)
+	s := New(Config{}, queue.NewDB(d), slog.Default())
+	request := func(method, suffix string, status int) []byte {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest(method, "http://localhost/api/v1/watches"+suffix, nil))
+		if w.Code != status {
+			t.Fatalf("%s %s: %d %s", method, suffix, w.Code, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+	var result struct {
+		Watches []watch.Watch
+		Audit   []watch.Entry
+	}
+	check(json.Unmarshal(request("GET", "", 200), &result))
+	ws := result.Watches
+	if len(ws) != 3 || ws[0].State != "open" || ws[1].State != "waiting for data" || ws[2].State != "discarded" ||
+		ws[2].Outcome != "lifetime" || ws[2].Deadline != db.TS(now.Add(90*time.Minute)) || ws[2].HardDeadline != db.TS(now.Add(4*time.Hour)) ||
+		len(ws[2].Triggers) != 1 || ws[2].Triggers[0].BarTime != db.TS(now.Add(-time.Minute)) {
+		t.Fatalf("watches: %+v", ws)
+	}
+	check(json.Unmarshal(request("GET", "/3/audit", 200), &result))
+	if len(result.Audit) != 1 || result.Audit[0].Volume != 3 || result.Audit[0].Decision != "observe" {
+		t.Fatalf("audit: %+v", result.Audit)
+	}
+	request("POST", "", 405)
+	request("PUT", "/3/audit", 405)
+	request("GET", "/bad/audit", 400)
+	check(d.Close())
+	request("GET", "", 500)
+	request("GET", "/3/audit", 500)
+}

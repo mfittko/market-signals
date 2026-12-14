@@ -30,6 +30,9 @@ var schemaColumns = map[string][]string{
 	"runs":               {"id", "agent_id", "session_id", "snapshot_id", "trigger", "status", "attempts_made", "max_attempts", "followups_used", "cancel_requested", "run_after", "wait_reason", "wait_until", "stop_reason", "proposal", "validation", "legacy_decision", "comparison", "usage", "created_at", "updated_at", "finished_at", "strategy"},
 	"attempts":           {"id", "run_id", "attempt_no", "worker_id", "fence", "status", "lease_expires_at", "pending_wait", "tool_calls", "started_at", "ended_at", "error", "usage"},
 	"run_events":         {"id", "run_id", "attempt_id", "kind", "payload", "at"},
+	"watch_audit":        {"watch_id", "bar_time", "candle", "decision"},
+	"watch_triggers":     {"id", "watch_id", "instrument", "granularity", "bar_time", "arrived_at"},
+	"watches":            {"id", "instrument", "opened_at", "deadline", "hard_deadline", "state", "outcome", "held_back"},
 	"workers":            {"id", "runtimes", "capabilities", "last_seen"},
 	"instruments":        {"symbol", "name", "market", "created_at"},
 	"candles":            {"instrument", "granularity", "time", "open", "high", "low", "close", "volume"},
@@ -208,8 +211,8 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 7 {
-		t.Fatalf("user_version = %d, want 7", version)
+	if version != 8 {
+		t.Fatalf("user_version = %d, want 8", version)
 	}
 }
 
@@ -313,14 +316,14 @@ var jsonColumns = [][2]string{
 	{"bot_journal", "context"}, {"chat_messages", "context"}, {"import_runs", "report"}, {"shadow_positions", "plan"},
 	{"shadow_positions", "last_fired"}, {"position_events", "payload"}, {"settings_revisions", "keys"},
 	{"settings", "value"}, {"ledger_journal", "context"}, {"alert_deliveries", "event"},
-	{"predictions", "probabilities"}, {"predictions", "state"},
+	{"predictions", "probabilities"}, {"predictions", "state"}, {"watch_audit", "candle"},
 }
 
 func TestSQLiteJSONColumnsRefuseInvalidJSONAndBlobs(t *testing.T) {
 	ctx := context.Background()
 	d := testutil.DB(t)
-	if len(jsonColumns) != 29 {
-		t.Fatalf("jsonColumns lists %d columns, want 29", len(jsonColumns))
+	if len(jsonColumns) != 30 {
+		t.Fatalf("jsonColumns lists %d columns, want 30", len(jsonColumns))
 	}
 	for _, c := range jsonColumns {
 		var ddl string
@@ -353,6 +356,20 @@ func TestSQLiteJSONColumnsRefuseInvalidJSONAndBlobs(t *testing.T) {
 	}
 	if _, err := d.ExecContext(ctx, insertEvent, `{"a":1}`); err != nil {
 		t.Fatalf("a string bind into run_events.payload: %v", err)
+	}
+
+	// STRICT rejects a BLOB before checking JSON syntax.
+	at := "2026-01-05T10:06:00.000000Z"
+	if _, err := d.ExecContext(ctx, `INSERT INTO watches(instrument,opened_at,deadline,hard_deadline,state)
+		VALUES('WTI',?,?,?,'open')`, at, at, at); err != nil {
+		t.Fatal(err)
+	}
+	insertBar := `INSERT INTO watch_audit(watch_id,bar_time,candle,decision) VALUES(1,?,?,'observe')`
+	if _, err := d.ExecContext(ctx, insertBar, at, []byte("{}")); err == nil || !strings.Contains(err.Error(), "cannot store BLOB") {
+		t.Fatalf("watch_audit.candle accepted a blob or failed unexpectedly: %v", err)
+	}
+	if _, err := d.ExecContext(ctx, insertBar, at, "{"); err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
+		t.Fatalf("watch_audit.candle accepted malformed JSON or failed unexpectedly: %v", err)
 	}
 }
 

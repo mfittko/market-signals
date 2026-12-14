@@ -366,6 +366,25 @@ are nonnegative and their comparator is fixed. ATR units require a positive
 ATR14. Only the two level conditions are marked price-only. `ConditionKind`
 also identifies which conditions the existing monitor accepts as tripwires.
 
+## Offline follow-through watches
+
+Pass completed `alert.Signal` rows to `watch.Impulse` in arrival order. Pass
+the instrument's M1 `indicator.Candle` window to `watch.Tick` with the replay
+clock. A tick records each completed bar closing after opening once. The
+decision is `observe` because this slice makes no directional calls.
+
+A distinct impulse restarts the 90-minute idle timer, capped at four hours
+from opening. A missing M1 close gets one minute to arrive, then the watch
+waits for data. The next fresh tick checks the original deadline. The hard
+cap always applies. Only the first ten openings per UTC day are admitted.
+Run a coincident tick before an impulse so the expiring watch receives its
+final bar. If an impulse returns `watch.ErrTickRequired`, its transaction
+rolled back. Supply that timestamp's tick and retry the same impulse.
+
+`GET /api/v1/watches` lists watches with triggers in arrival order.
+`GET /api/v1/watches/{id}/audit` returns the selected watch's bars and decisions.
+No live job feeds the replay or delivers notifications.
+
 ## Alert delivery
 
 `internal/alert` delivers alert events. No Go code produces alerts yet; the Node engine keeps sending its own.
