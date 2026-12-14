@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
@@ -67,15 +69,96 @@ func (s *Server) chatMarket(ctx context.Context, symbol, gran string, zone *time
 		"signals": signals, "axisGate": axis, "traderMemories": rules}, nil
 }
 
+func matchesView(t chat.Thread, instrument, granularity string) bool {
+	if t.Instrument == nil || t.Granularity == nil {
+		return t.Instrument == nil && t.Granularity == nil
+	}
+	return *t.Instrument == instrument && *t.Granularity == granularity
+}
+
+func (s *Server) chatHistory(w http.ResponseWriter, r *http.Request) {
+	ctx, d := r.Context(), s.st.DB
+	q := r.URL.Query()
+	instrument, granularity := q.Get("instrument"), q.Get("granularity")
+	if checkScope(instrument, granularity) != nil {
+		writeJSON(w, 400, map[string]string{"error": "invalid view"})
+		return
+	}
+	key := r.PathValue("thread")
+	if key == "" {
+		list, err := chat.Threads(ctx, d, instrument, granularity)
+		if err != nil {
+			s.fail500(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"threads": list})
+		return
+	}
+	t, err := chat.GetThread(ctx, d, key)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		writeJSON(w, 404, map[string]string{"error": "unknown thread"})
+	case err != nil:
+		s.fail500(w, err)
+	case !matchesView(t, instrument, granularity):
+		writeJSON(w, 409, map[string]string{"error": "thread belongs to another view"})
+	default:
+		messages, err := chat.Messages(ctx, d, key)
+		if err != nil {
+			s.fail500(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"messages": messages})
+	}
+}
+
+func decodeChat(w http.ResponseWriter, r *http.Request, body any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(body) != nil || dec.Decode(new(any)) != io.EOF {
+		writeJSON(w, 400, map[string]string{"error": "invalid chat request"})
+		return false
+	}
+	return true
+}
+
+type confirmation struct {
+	ID, ThreadID, Instrument, Granularity string
+}
+
+const proposalTTL = 15 * time.Minute
+
+type pendingProposal struct {
+	chat.MemoryProposal
+	expiresAt time.Time
+}
+
+func (s *Server) chatConfirm(w http.ResponseWriter, r *http.Request) {
+	var key confirmation
+	if !decodeChat(w, r, &key) {
+		return
+	}
+	// Consume atomically before saving. Neither a retry nor a concurrent click can save twice.
+	value, _ := s.proposals.LoadAndDelete(key)
+	p, ok := value.(pendingProposal)
+	if !ok || !s.proposalNow().Before(p.expiresAt) {
+		writeJSON(w, 404, map[string]string{"error": "unknown or expired proposal"})
+		return
+	}
+	saved, err := p.Confirm(r.Context(), s.st.DB)
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	writeJSON(w, 200, saved)
+}
+
 func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Message, Instrument, Granularity, TZ string
 		ThreadID                             *string
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&b) != nil || dec.Decode(new(any)) != io.EOF {
-		writeJSON(w, 400, map[string]string{"error": "invalid chat request"})
+	if !decodeChat(w, r, &b) {
 		return
 	}
 	question, ok := chat.Question(b.Message)
@@ -112,8 +195,7 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if (thread.Instrument != nil && *thread.Instrument != b.Instrument) ||
-				(thread.Granularity != nil && *thread.Granularity != b.Granularity) {
+			if !matchesView(thread, b.Instrument, b.Granularity) {
 				return conflict
 			}
 			rows, err := chat.RecentMessages(ctx, tx, key, 12)
@@ -172,13 +254,32 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 	tools := *s.cfg.ChatTools
 	tools.Prediction = &s.gw.Predictions
 	tools.DB, tools.Proposals = d, nil
+	tools.Progress = func(name, state string) error {
+		return send(map[string]string{"type": "tool", "name": name, "state": state})
+	}
 	tools.View = chat.Thread{Instrument: &b.Instrument, Granularity: &b.Granularity}
 	steps := chat.ModelSteps(model, &tools, turnSystem, string(input))
 	err = chat.StreamReply(ctx, d, key, user, steps, func(e chat.Event) error {
 		if e.Type == "delta" {
 			return send(map[string]string{"type": e.Type, "text": e.Text})
 		}
-		return send(map[string]string{"type": e.Type, "reply": e.Reply})
+		// Keep tokens local until the final frame flushes successfully.
+		tokens := make([]confirmation, len(tools.Proposals))
+		for i, p := range tools.Proposals {
+			token := confirmation{rand.Text(), key, b.Instrument, b.Granularity}
+			tokens[i] = token
+			if err := send(map[string]string{"type": "memory", "id": token.ID, "content": p.Content, "weight": strconv.Itoa(p.Weight)}); err != nil {
+				return err
+			}
+		}
+		if err := send(map[string]string{"type": e.Type, "reply": e.Reply}); err != nil {
+			return err
+		}
+		for i, token := range tokens {
+			s.proposals.Store(token, pendingProposal{tools.Proposals[i], s.proposalNow().Add(proposalTTL)})
+			time.AfterFunc(proposalTTL, func() { s.proposals.Delete(token) })
+		}
+		return nil
 	})
 	if err != nil && streamErr == nil && ctx.Err() == nil {
 		send(map[string]string{"type": "error", "error": "chat failed"})

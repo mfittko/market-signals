@@ -30,6 +30,7 @@ type ToolGateway struct {
 	Archive    func(ctx context.Context) ([]byte, error)
 	Rates      func(ctx context.Context, requestURL string) ([]byte, error)
 	Proposals  []MemoryProposal
+	Progress   func(name, state string) error
 }
 
 var rateSlugs = regexp.MustCompile(`^[a-z0-9,-]{2,120}$`)
@@ -127,6 +128,20 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 
 // Call implements runtime.ToolCaller. Keep provider and database errors out of prompts.
 func (g *ToolGateway) Call(ctx context.Context, name string, args json.RawMessage) (string, bool, error) {
+	if g.Progress == nil {
+		return g.call(ctx, name, args)
+	}
+	if err := g.Progress(name, "running"); err != nil {
+		return "", false, err
+	}
+	result, failed, err := g.call(ctx, name, args)
+	if err == nil {
+		err = g.Progress(name, "done")
+	}
+	return result, failed, err
+}
+
+func (g *ToolGateway) call(ctx context.Context, name string, args json.RawMessage) (string, bool, error) {
 	timeout := 45 * time.Second
 	if name == "live_rates" {
 		timeout = 30 * time.Second

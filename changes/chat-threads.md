@@ -1,0 +1,1 @@
+- The Go chat API lists chart conversations, streams tool progress and offers memory proposals for one-time confirmation. Pending proposals expire after 15 minutes or an API restart. The console still uses the engine (#361).

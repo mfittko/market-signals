@@ -19,9 +19,38 @@ type Thread struct {
 }
 
 type Message struct {
-	Key, Role, Content string
-	Context            *string
-	CreatedAt          time.Time
+	Key       string    `json:"id"`
+	Role      string    `json:"role"`
+	Content   string    `json:"content"`
+	Context   *string   `json:"-"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Summary struct {
+	Key       string    `json:"id"`
+	Title     string    `json:"title"`
+	CreatedAt time.Time `json:"created_at"`
+	Messages  int       `json:"messages"`
+}
+
+func Threads(ctx context.Context, d *sql.DB, instrument, granularity string) ([]Summary, error) {
+	rows, err := d.QueryContext(ctx, `SELECT t.source_key,t.title,t.created_at,count(m.source_key)
+		FROM chat_threads t LEFT JOIN chat_messages m ON m.thread_key=t.source_key
+		WHERE (t.instrument IS NULL AND t.granularity IS NULL) OR (t.instrument=? AND t.granularity=?)
+		GROUP BY t.source_key ORDER BY t.created_at DESC,t.rowid DESC`, instrument, granularity)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []Summary{}
+	for rows.Next() {
+		var item Summary
+		if err := rows.Scan(&item.Key, &item.Title, &item.CreatedAt, &item.Messages); err != nil {
+			return nil, err
+		}
+		list = append(list, item)
+	}
+	return list, rows.Err()
 }
 
 // Question matches JavaScript trim and string length before storage.
