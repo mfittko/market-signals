@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -535,6 +536,47 @@ func TestDrawdownUsesPortfolioEquityAtExactLimit(t *testing.T) {
 	}
 	if peak != 970 || peak != view["equity"] {
 		t.Fatalf("reset peak %v, portfolio equity %v, want 970", peak, view["equity"])
+	}
+}
+
+func TestLiquidationAfterDrawdownHalt(t *testing.T) {
+	for _, price := range []float64{80, 79} {
+		t.Run(fmt.Sprintf("price%g", price), func(t *testing.T) {
+			d := setup(t, 1000)
+			if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": true}, nil); err != nil {
+				t.Fatal(err)
+			}
+			g := "M5"
+			mustOpen(t, d, "first", OpenInput{Notional: 5000, Price: 100, Leverage: 10, Stop: 50, Granularity: &g})
+			mustOpen(t, d, "second", OpenInput{Instrument: "ABC", Notional: 100, Price: 100, Leverage: 10, Stop: 50})
+			mark := func(i int, quote float64, wantHalted bool) {
+				t.Helper()
+				bar := t0.Add(time.Duration(i) * 5 * time.Minute)
+				halted, err := MarkCombo(ctx, d, fmt.Sprintf("mark%d", i), "WTI", g, quote, 20, bar, bar.Add(5*time.Minute))
+				if err != nil || halted != wantHalted {
+					t.Fatalf("mark %d: halted=%v, err=%v", i, halted, err)
+				}
+			}
+			mark(0, 100, false)
+			mark(1, 95, true)
+			mark(2, 95, true)
+			if count(t, d, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 2 {
+				t.Fatal("drawdown closed positions at positive equity")
+			}
+			mark(3, price, true)
+			if count(t, d, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 0 {
+				t.Fatal("positions remain open at nonpositive equity")
+			}
+			mark(3, price, true)
+			mark(4, price, true)
+			near(t, "cash", cash(t, d), 1000+50*(price-100))
+			if count(t, d, "SELECT count(*) FROM ledger_trades WHERE close_reason='margin'") != 1 ||
+				count(t, d, "SELECT count(*) FROM ledger_trades WHERE close_reason='halt'") != 1 ||
+				count(t, d, "SELECT count(*) FROM ledger_journal WHERE action='halt'") != 2 ||
+				count(t, d, "SELECT count(*) FROM alert_deliveries") != 1 {
+				t.Fatal("expected one margin close, one liquidation and one drawdown notice")
+			}
+		})
 	}
 }
 

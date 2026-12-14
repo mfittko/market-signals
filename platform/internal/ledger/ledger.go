@@ -437,6 +437,7 @@ func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 		if err != nil {
 			return nil, err
 		}
+		remaining := len(open)
 		for _, p := range open {
 			q, ok := quotes[p.instrument]
 			if !ok || !positive(q) || event != nil && (p.granularity == nil || *p.granularity != event.Timeframe) {
@@ -449,13 +450,14 @@ func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 				if err := closeIn(ctx, tx, key, p, q, "margin", at); err != nil {
 					return nil, err
 				}
+				remaining--
 			}
 		}
 		equity, err := currentEquity(ctx, tx)
 		if err != nil {
 			return nil, err
 		}
-		if equity <= 0 && !halted {
+		if equity <= 0 && (!halted || remaining > 0) {
 			err = haltIn(ctx, tx, key, "equity <= 0", at)
 		} else {
 			err = journal(ctx, tx, at, "mark", nil, "", key, map[string]any{"equity": equity})
