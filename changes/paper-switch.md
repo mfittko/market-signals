@@ -1,0 +1,1 @@
+- Platform: rehearse a paper bot switch to Go and rollback to Node on disposable SQLite copies, refusing competing writers and book differences (#360)
