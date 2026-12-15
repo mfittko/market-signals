@@ -1,0 +1,1 @@
+- Platform: Go can replay the flip alert filter against offline Node fixtures, including fallback, fail-open errors and push text, with verdicts and news triage at temperature 0. Live alerts are unchanged (#248)
