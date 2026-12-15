@@ -68,9 +68,7 @@ func (c nodeFlip) input(t *testing.T) FlipInput {
 	}
 	in := FlipInput{Instrument: "WTICO/USD", Granularity: "M5", Notes: c.Input.Notes,
 		Settings: map[string]any{"consoleUrl": "https://desk.example/"}, Location: zone}
-	if s := c.Input.Sentinel; len(s) > 0 && string(s) != "null" {
-		in.Sentinel = s
-	}
+	in.Sentinel = c.Input.Sentinel
 	if c.Input.Memories != nil {
 		in.Memories = *c.Input.Memories
 	}
@@ -326,6 +324,31 @@ func TestFilterFailures(t *testing.T) {
 	}
 }
 
+// The engine's verdictMaxTokens reads the setting with Number() and keeps it only when finite and above 0.
+func TestFilterTokenSettingCoercion(t *testing.T) {
+	for _, tc := range []struct {
+		setting any
+		want    float64
+	}{
+		{32768.0, 32768}, {"32768", 32768}, {" 32768 ", 32768},
+		{"abc", 16384}, {"", 16384}, {"0", 16384}, {"-5", 16384}, {"Infinity", 16384},
+	} {
+		var req map[string]any
+		in := nodeFlips(t)[0].input(t)
+		in.Settings["filterMaxCompletionTokens"] = tc.setting
+		in.Providers = []FilterProvider{{Name: "a", Chat: chatFunc(func(ctx context.Context, r map[string]any) (map[string]any, usage, error) {
+			req = r
+			return replying(`{"alert":true,"reason":"x"}`)(ctx, r)
+		})}}
+		if _, err := DecideFlip(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+		if req["max_completion_tokens"] != tc.want {
+			t.Errorf("setting %q: max_completion_tokens %v, want %v", tc.setting, req["max_completion_tokens"], tc.want)
+		}
+	}
+}
+
 func TestFilterSharedLimit(t *testing.T) {
 	limit, floor := filterLimit, fallbackFloor
 	t.Cleanup(func() { filterLimit, fallbackFloor = limit, floor })
@@ -405,6 +428,15 @@ func TestFilterPayloadText(t *testing.T) {
 	}
 	if !strings.Contains(s, `"totalReturnPct":0,`) || strings.Contains(s, `"sentinel"`) {
 		t.Fatalf("payload %s", s)
+	}
+	// The engine sends sentinel || undefined, so a JSON null sentinel drops the key as well.
+	in.Sentinel = json.RawMessage("null")
+	if s, err = filterPayload(in, flips[3], flips, indicator.STBar{Valid: true, Trend: "down", Value: 80}, nil); err != nil || strings.Contains(s, `"sentinel"`) {
+		t.Fatalf("null sentinel payload %s, %v", s, err)
+	}
+	in.Sentinel = json.RawMessage(`{"headline":"x"}`)
+	if s, err = filterPayload(in, flips[3], flips, indicator.STBar{Valid: true, Trend: "down", Value: 80}, nil); err != nil || !strings.Contains(s, `"sentinel":{"headline":"x"}`) {
+		t.Fatalf("sentinel payload %s, %v", s, err)
 	}
 	// An all-zero volume window has no average, so avg20 and ratio are null as in buildFilterPayload.
 	for i := range in.Candles {

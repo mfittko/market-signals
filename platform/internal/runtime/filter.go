@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -65,7 +67,7 @@ type FlipInput struct {
 	Candles                 []marketdata.Candle // closed bars, oldest first; the last flip is judged
 	History                 []alert.Signal      // earlier flips with OutcomePct, newest first
 	Notes, Memories         string              // the last 1500 notes characters and memory.Context
-	// Sentinel is the sentinel block as JSON text in the engine's key order; nil or empty without news. The
+	// Sentinel is the sentinel block as JSON text in the engine's key order; nil, empty or null without news. The
 	// payload writes the bytes as they are, so they must not be HTML-escaped, as json.Marshal escapes <, > and &.
 	Sentinel json.RawMessage
 	Settings map[string]any // consoleUrl and filterMaxCompletionTokens
@@ -118,10 +120,7 @@ func DecideFlip(ctx context.Context, in FlipInput) (FlipDecision, error) {
 	filtered, suppress := len(in.Providers) > 0, false
 	var reason *string
 	if filtered {
-		tokens := 16384.0
-		if n, ok := in.Settings["filterMaxCompletionTokens"].(float64); ok && n > 0 {
-			tokens = n
-		}
+		tokens := verdictTokens(in.Settings["filterMaxCompletionTokens"])
 		var v map[string]any
 		var producer, model string
 		// The engine builds the payload inside its fail-open guard, so a payload error permits the alert too.
@@ -245,6 +244,22 @@ type (
 	}
 )
 
+// verdictTokens is the engine's verdictMaxTokens: Number(v) when finite and above 0, else 16384. A hand-edited
+// settings row can hold the limit as a quoted number.
+// shortcut: bool and ParseFloat-only forms ("1_0", "0x1p3") differ from Number; align them if such a row appears.
+func verdictTokens(v any) float64 {
+	n, ok := v.(float64)
+	if s, isText := v.(string); isText {
+		var err error
+		n, err = strconv.ParseFloat(strings.TrimSpace(s), 64)
+		ok = err == nil
+	}
+	if !ok || math.IsInf(n, 0) || !(n > 0) {
+		return 16384
+	}
+	return n
+}
+
 // filterPayload is the engine's buildFilterPayload as JSON text, with local times in in.Location.
 func filterPayload(in FlipInput, f indicator.Flip, flips []indicator.Flip, last indicator.STBar, axis *indicator.Axis) (string, error) {
 	cs, hm := in.Candles, func(t time.Time) string { return t.In(in.Location).Format("15:04") }
@@ -285,6 +300,9 @@ func filterPayload(in FlipInput, f indicator.Flip, flips []indicator.Flip, last 
 		BacktestWindow: filterBacktest{indicator.WinRate(flips), total, len(flips)},
 		RecentCandles:  recent, VolumeContext: volume, PastSignals: past, TraderNotes: in.Notes, TraderMemories: in.Memories,
 		Sentinel: in.Sentinel,
+	}
+	if string(payload.Sentinel) == "null" { // the engine sends sentinel || undefined; omitempty drops only empty bytes
+		payload.Sentinel = nil
 	}
 	if axis != nil {
 		payload.AxisGate = &axis.Axes
