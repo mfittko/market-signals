@@ -342,6 +342,10 @@ func TestNotifyDropsADecisionThatNoLongerMatchesTheFlip(t *testing.T) {
 			if strings.Contains(logs.String(), "drops a decision") != c.logged {
 				t.Fatalf("logs %q", logs.String())
 			}
+			// A mismatch rolls back the first commit pass and drops only after the second judge call.
+			if want := map[bool]int{false: 1, true: 2}[c.logged]; j.count() != want {
+				t.Fatalf("judge calls %d, want %d", j.count(), want)
+			}
 		})
 	}
 }
@@ -370,9 +374,9 @@ func TestNotifyStoresNotifiedFromTheEvent(t *testing.T) {
 	}
 }
 
-// The last closed bar lands between the read pass and the commit pass. The commit pass drops the unjudged flip, and
-// the next cycle judges it while it is still fresh.
-func TestNotifyDropsAFlipThatAppearsAfterTheReadPass(t *testing.T) {
+// The last closed bar, with a volume spike, lands between the read pass and the commit pass. The commit pass rolls
+// back, and the second pass judges the flip and commits it with the folded impulse of its bar: one push.
+func TestNotifyJudgesAgainAFlipThatAppearsAfterTheReadPass(t *testing.T) {
 	d := testutil.DB(t)
 	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5"})
 	enablePushover(t, d, true)
@@ -380,25 +384,31 @@ func TestNotifyDropsAFlipThatAppearsAfterTheReadPass(t *testing.T) {
 	var logs strings.Builder
 	var once sync.Once
 	log := slog.New(&onLog{Handler: slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}),
-		msg: "flip hook skips a pair without its last closed bar", fn: func() { once.Do(func() { storeSeries(t, d, "A/USD", 499, 499, 499) }) }})
+		msg: "flip hook skips a pair without its last closed bar", fn: func() {
+			once.Do(func() { storeSeries(t, d, "A/USD", 499, 499, 499); spike(t, d, 499) })
+		}})
 	j := &notifyJudge{}
 	if err := runNotify(t.Context(), d, log, j, 499); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logs.String(), "drops a decision") {
+	if !strings.Contains(logs.String(), "judges a flip again") || strings.Contains(logs.String(), "drops a decision") {
 		t.Fatalf("logs %q", logs.String())
 	}
-	wantRows(t, flipRows(t, d, "A/USD"))
-	wantRows(t, snapshots(t, d))
-	wantRows(t, outbox(t, d))
-	if n := j.count(); n != 0 {
-		t.Fatalf("judge calls %d, want 0", n)
+	history := []string{"01-06T17:35 volume-impulse buy 880.25 null null flip alert already sent 0", sentFlip}
+	wantRows(t, flipRows(t, d, "A/USD"), history...)
+	wantRows(t, snapshots(t, d), flipSnapshot)
+	wantRows(t, outbox(t, d), flipID+" pushover pending 0")
+	if n := j.count(); n != 1 {
+		t.Fatalf("judge calls %d, want 1", n)
 	}
 	if err := runNotify(t.Context(), d, discard, j, 499); err != nil {
 		t.Fatal(err)
 	}
-	wantRows(t, flipRows(t, d, "A/USD"), sentFlip)
+	wantRows(t, flipRows(t, d, "A/USD"), history...)
 	wantRows(t, outbox(t, d), flipID+" pushover pending 0")
+	if n := j.count(); n != 1 {
+		t.Fatalf("judge calls %d, want 1", n)
+	}
 }
 
 // onLog runs fn when a record with message msg is handled.

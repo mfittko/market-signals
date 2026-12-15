@@ -100,7 +100,23 @@ type flipCandidate struct {
 // verdictDue reports a new tradeable flip that is no re-detection, the one case the judge decides.
 func (c *flipCandidate) verdictDue() bool { return !c.stored && c.reason == "" && c.near == nil }
 
+// errDecisionDropped rolls back a commit pass whose new tradeable flip has no matching decision from the read pass.
+var errDecisionDropped = errors.New("flip decision no longer matches the flip")
+
 func recordSignals(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, inst, gran string, bar time.Duration, fresh int, start time.Time) error {
+	err := recordPass(ctx, d, log, n, inst, gran, bar, fresh, start, true)
+	if errors.Is(err, errDecisionDropped) {
+		// A repair moved the flip after the read pass, or the flip appeared after it. Judge it once more, so the flip
+		// and the impulse of its bar commit together with the real flip-sent result.
+		log.Info("flip hook judges a flip again that changed after the read pass", "instrument", inst, "granularity", gran)
+		err = recordPass(ctx, d, log, n, inst, gran, bar, fresh, start, false)
+	}
+	return err
+}
+
+// recordPass runs the read pass, the judge and the commit pass once. With retry, a dropped decision rolls the commit
+// pass back and returns errDecisionDropped; without it, the pass drops the decision and commits the rest.
+func recordPass(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, inst, gran string, bar time.Duration, fresh int, start time.Time, retry bool) error {
 	var judged *FlipDecision
 	if n != nil {
 		var err error
@@ -132,8 +148,10 @@ func recordSignals(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, 
 		case c == nil || c.stored:
 		case n != nil && c.verdictDue():
 			if judged == nil || !judged.Row.Time.Equal(c.at) || judged.Row.Signal != c.f.Signal || !judged.matches(inst, gran, c.at) {
-				// A repair moved the flip after the read pass, or the flip appeared after it. A later cycle judges
-				// the flip while it is still fresh.
+				if retry {
+					return errDecisionDropped
+				}
+				// The flip changed again after the second read pass. A later cycle judges it while it is still fresh.
 				log.Warn("flip hook drops a decision that no longer matches the flip", "instrument", inst, "granularity", gran, "time", c.at)
 				break
 			}
