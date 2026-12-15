@@ -26,7 +26,7 @@ type FlipSnapshot struct {
 	Model, PromptHash, PromptVersion *string
 }
 
-// FlipDecision is the judged outcome of one flip. Row assumes a successful send when Event is present. The hook
+// FlipDecision is the judged outcome of one flip. The hook takes Price, WinRate, Verdict and Reason from Row. It
 // stores the flip's instrument, granularity, time, signal and kind from its own detection, and notified from Event.
 type FlipDecision struct {
 	Row      Signal

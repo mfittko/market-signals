@@ -322,6 +322,9 @@ func TestNotifyDropsADecisionThatNoLongerMatchesTheFlip(t *testing.T) {
 		{name: "decision for another bar", edit: func(dec *FlipDecision) { dec.Row.Time = dec.Row.Time.Add(-5 * time.Minute) }, logged: true},
 		{name: "decision for another direction", edit: func(dec *FlipDecision) { dec.Row.Signal = "sell" }, logged: true},
 		{name: "event for another instrument", edit: func(dec *FlipDecision) { dec.Event.Instrument = "B/USD" }, logged: true},
+		{name: "event for another timeframe", edit: func(dec *FlipDecision) { dec.Event.Timeframe = "H1" }, logged: true},
+		{name: "event for another kind", edit: func(dec *FlipDecision) { dec.Event.Kind = "volume-impulse" }, logged: true},
+		{name: "event for another bar", edit: func(dec *FlipDecision) { dec.Event.BarTime = dec.Event.BarTime.Add(-5 * time.Minute) }, logged: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := notifyStore(t)
