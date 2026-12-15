@@ -118,9 +118,13 @@ wait_http() { # url name seconds
 
 load_env() {
   if [ ! -f "$RUN/env" ]; then
-    # the file holds secrets, so it must never exist with wider permissions, even briefly
-    ( umask 077; { echo "MS_WORKER_TOKEN=$(openssl rand -hex 16)"; echo "MS_INGEST_TOKEN=$(openssl rand -hex 16)"; } >"$RUN/env" )
-    chmod 600 "$RUN/env"
+    # The launchd jobs start together, so concurrent first runs must keep one token pair and never source a partial
+    # file: the pair goes to a temp file (mktemp creates it with mode 600, as the secrets need), and ln publishes it
+    # only when no env file exists yet. A failed ln with an env file present means another run published first.
+    local tmp; tmp="$(mktemp "$RUN/.env.XXXXXX")"
+    { echo "MS_WORKER_TOKEN=$(openssl rand -hex 16)"; echo "MS_INGEST_TOKEN=$(openssl rand -hex 16)"; } >"$tmp"
+    ln "$tmp" "$RUN/env" 2>/dev/null || [ -f "$RUN/env" ] || { rm -f "$tmp"; die "cannot create $RUN/env"; }
+    rm -f "$tmp"
   fi
   set -a
   . "$RUN/env"

@@ -1345,6 +1345,26 @@ test('the development and the live env file each hold only their own worker and 
   }
 });
 
+// The launchd jobs start together, so a second load_env can publish the env file while this one draws its tokens.
+// The stand-in openssl plays that run: on its first call it writes a complete file with a known pair.
+test('load_env keeps the env file a concurrent first run published, sources that pair and leaves no temp file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-envrace-'));
+  try {
+    const bin = join(dir, 'bin'), run = join(dir, 'run');
+    mkdirSync(bin); mkdirSync(run);
+    const pair = 'MS_WORKER_TOKEN=known-worker\nMS_INGEST_TOKEN=known-ingest\n';
+    writeFileSync(join(bin, 'openssl'), `#!/bin/sh\nif [ ! -f "$DIR/called" ]; then : >"$DIR/called"; (umask 077; printf '${pair.replace(/\n/g, '\\n')}' >"$MS_RUN_DIR/env"); fi\necho 00112233445566778899aabbccddeeff\n`, { mode: 0o755 });
+    const r = sh('source platform/scripts/dev.sh; load_env; echo "$MS_WORKER_TOKEN $MS_INGEST_TOKEN"', { DIR: dir, MS_RUN_DIR: run, PATH: `${bin}:${process.env.PATH}` });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'known-worker known-ingest');
+    assert.equal(readFileSync(join(run, 'env'), 'utf8'), pair);
+    assert.equal(statSync(join(run, 'env')).mode & 0o777, 0o600);
+    assert.deepEqual(readdirSync(run).filter((f) => f.startsWith('.env.')), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('switch-launchd writes the live console port into the web plist: 3737 by default', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-webplist-'));
   try {
