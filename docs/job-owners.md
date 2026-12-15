@@ -67,8 +67,10 @@ Go reader: the Go signal reads. With the flag `go`, `/live`, the Desk row, the i
 (`platform/internal/alert/signals.go`). Go job: the flip hook of the api's cycle runner
 (`platform/internal/alert/flips.go`). With the flag `go`, it records each fresh supertrend flip of the watched pairs
 from the Go candle store in that table, with the win rate and the re-detection mark, as the Node cycle does with
-notify off: no filter verdict and no push. The filter and the push follow in later slices. The Go Pushover dispatcher
-delivers only rows that Go enqueued, and no Go code enqueues alerts yet. `PUSHOVER_ENABLED` decides at enqueue time
+notify off: no filter verdict and no push. The hook has a notify path that judges each new flip outside the write
+lock and commits the flip, its snapshot, the impulse and their delivery rows in one transaction. The api start wires
+no judge, so the hook enqueues no flip or impulse alert. The Go Pushover dispatcher delivers only rows that Go
+enqueued; today only the paper ledger's drawdown halt notice enqueues one. `PUSHOVER_ENABLED` decides at enqueue time
 whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`).
 The Go recheck route `POST /api/v1/recheck` (`platform/internal/api/recheck.go`) stores a new `rechecks` row only
 with the flag `go`. Unless the flag is `go`, including when it is unset, it answers 409 and writes nothing, so the

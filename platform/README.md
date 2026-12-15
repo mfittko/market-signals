@@ -367,7 +367,10 @@ No live job feeds the replay or delivers notifications.
 
 ## Alert delivery
 
-`internal/alert` delivers alert events. No Go code produces alerts yet; the Node engine keeps sending its own.
+`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. The flip hook can
+enqueue flip and impulse alerts in the transaction that records them, after a judge decides the flip outside the
+write lock. The api start wires no judge, so the hook records with notify off and the Node engine keeps sending
+flip and impulse alerts.
 
 - `alert.Enqueue` writes one `pending` row in `alert_deliveries` per enabled adapter, inside the producer's
   transaction. The only adapter is Pushover, enabled by `PUSHOVER_ENABLED`. It reads `PUSHOVER_TOKEN` and

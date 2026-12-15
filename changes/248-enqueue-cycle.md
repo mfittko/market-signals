@@ -1,0 +1,1 @@
+- Platform: the Go flip hook has an offline-tested notify path. A judge decides each new flip outside the write lock, and one transaction then commits the flip, its snapshot, the impulse and their delivery rows. The api start wires no judge, so live alerts are unchanged (#248)

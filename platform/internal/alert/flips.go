@@ -3,6 +3,8 @@ package alert
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -17,11 +19,38 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
-// FlipHook records fresh flips and muted volume impulses of watched pairs with notify off.
-// Ungated flips keep their null verdict or duplicate mark. It idles unless Go owns
-// alerts. It reads candles from the store only, so a pair whose last closed bar is not stored yet waits for a
-// later cycle. Skips are logged and return nil; only a store error fails the hook.
-func FlipHook(d *sql.DB, log *slog.Logger) scheduler.Hook {
+// FlipSnapshot is the signal_snapshots row of the flip.
+type FlipSnapshot struct {
+	Snapshot                         *indicator.Axis
+	Verdict                          string
+	Model, PromptHash, PromptVersion *string
+}
+
+// FlipDecision is the judged outcome of one flip. Row assumes a successful send when Event is present.
+type FlipDecision struct {
+	Row      Signal
+	Snapshot *FlipSnapshot // nil below 30 bars, where the engine records none
+	Event    *Event        // nil when the filter suppresses the flip
+}
+
+// FlipJudge decides the last flip of closed, the closed bars of one pair oldest first. The hook calls it with no
+// transaction open.
+type FlipJudge func(ctx context.Context, inst, gran string, closed []marketdata.Candle) (FlipDecision, error)
+
+// Notify turns on the hook's notify path. Location is the zone of the impulse message time and must be non-nil.
+type Notify struct {
+	Judge    FlipJudge
+	Location *time.Location
+}
+
+// FlipHook records fresh flips and volume impulses of watched pairs. It idles unless Go owns alerts. It reads
+// candles from the store only, so a pair whose last closed bar is not stored yet waits for a later cycle. Skips
+// are logged and return nil; a store or judge error fails the hook.
+//
+// A nil n keeps notify off: flips keep their null verdict or duplicate mark, and only muted impulses are stored.
+// With n, n.Judge decides each new tradeable flip outside the write lock, and one transaction writes the flip,
+// its snapshot, the impulse and the delivery rows of both events, so nothing is pending before the verdict.
+func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 	return scheduler.Hook{Name: "flips", Run: func(ctx context.Context, c scheduler.Cycle) error {
 		snap, err := settings.Load(ctx, d)
 		if err != nil {
@@ -46,7 +75,7 @@ func FlipHook(d *sql.DB, log *slog.Logger) scheduler.Hook {
 			if inst == "" || strings.TrimSpace(gran) != c.Granularity {
 				continue
 			}
-			if err := recordSignals(ctx, d, log, inst, c.Granularity, bar, fresh, c.Start); err != nil {
+			if err := recordSignals(ctx, d, log, n, inst, c.Granularity, bar, fresh, c.Start); err != nil {
 				return err
 			}
 		}
@@ -54,94 +83,210 @@ func FlipHook(d *sql.DB, log *slog.Logger) scheduler.Hook {
 	}}
 }
 
-func recordSignals(ctx context.Context, d *sql.DB, log *slog.Logger, inst, gran string, bar time.Duration, fresh int, start time.Time) error {
-	var at time.Time
-	var f indicator.Flip
+// flipCandidate is the fresh last flip of a pair's window.
+type flipCandidate struct {
+	f       indicator.Flip
+	at      time.Time
+	winRate *float64
+	reason  string     // the no-trade reason at the flip bar; "" when tradeable
+	stored  bool       // the flip bar already has a flip row: already processed
+	near    *time.Time // a stored flip of the same direction within three bars; set only for a new tradeable flip
+}
+
+// verdictDue reports a new tradeable flip that is no re-detection, the one case the judge decides.
+func (c *flipCandidate) verdictDue() bool { return !c.stored && c.reason == "" && c.near == nil }
+
+func recordSignals(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, inst, gran string, bar time.Duration, fresh int, start time.Time) error {
+	var judged *FlipDecision
+	if n != nil {
+		var err error
+		if judged, err = judgeFlip(ctx, d, log, n, inst, gran, bar, fresh, start); err != nil {
+			return err
+		}
+		if judged != nil {
+			// A cancel stops the commit. A deadline still commits the fail-open verdict, bounded as finish is.
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return ctx.Err()
+			}
+			detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			ctx = detached
+		}
+	}
+	var c *flipCandidate
 	inserted := false
 	err := db.Write(ctx, d, func(tx *sql.Tx) error {
-		// Ownership can change between pairs. Check again under the write lock.
-		snap, err := settings.Load(ctx, tx)
-		if err != nil || snap.Values[settings.JobOwnerKey("alerts")] != "go" {
+		values, cs, err := closedWindow(ctx, tx, log, inst, gran, bar, start)
+		if err != nil || cs == nil {
 			return err
 		}
-		// Keep repairs from changing an earlier flip bar between detection and its spread check.
-		cs, err := marketdata.Through(ctx, tx, inst, gran, start.Add(-bar), marketdata.SignalWindow)
-		if err != nil {
+		if c, err = freshFlip(ctx, tx, inst, gran, bar, fresh, values, cs); err != nil {
 			return err
 		}
-		if len(cs) == 0 || !cs[len(cs)-1].Time.Add(2*bar).After(start) {
-			log.Debug("flip hook skips a pair without its last closed bar", "instrument", inst, "granularity", gran, "bars", len(cs))
-			return nil
-		}
-		if err := recordMutedImpulse(ctx, tx, inst, gran, snap.Values, cs); err != nil {
-			return err
-		}
-		if len(cs) != marketdata.SignalWindow {
-			return nil
-		}
-		candles := marketdata.IndicatorCandles(cs)
-		st, err := indicator.Supertrend(candles, 10, 3)
-		if err != nil {
-			return err
-		}
-		flips := indicator.Flips(candles, st)
-		if len(flips) == 0 {
-			return nil
-		}
-		f = flips[len(flips)-1]
-		if len(cs)-1-f.Index > fresh {
-			return nil
-		}
-		at = cs[f.Index].Time
-		if f.Index != len(cs)-1 {
-			cs, err = marketdata.Through(ctx, tx, inst, gran, at, marketdata.SignalWindow)
-			if err != nil {
+		sent := false
+		switch {
+		case c == nil || c.stored:
+		case n != nil && c.verdictDue():
+			if judged == nil || !judged.Row.Time.Equal(c.at) || judged.Row.Signal != c.f.Signal {
+				// A repair moved the flip after the read pass, or the flip appeared after it. A later cycle judges it.
+				log.Warn("flip hook drops a decision that no longer matches the flip", "instrument", inst, "granularity", gran, "time", c.at)
+				break
+			}
+			if sent, err = commitFlip(ctx, tx, *judged); err != nil {
 				return err
 			}
-		}
-		reason := marketdata.NoTradeReason(snap.Values, inst, gran, at, cs)
-		res, err := tx.ExecContext(ctx, `INSERT INTO signals (instrument, granularity, time, kind, signal, price, win_rate, verdict, reason)
-			VALUES ($1, $2, $3, 'supertrend-flip', $4, $5, $6, CASE WHEN $7 != '' THEN 'muted' END, NULLIF($7,'')) ON CONFLICT DO NOTHING`,
-			inst, gran, db.TS(at), f.Signal, f.Price, indicator.WinRate(flips), reason)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
-			return err // an existing row: already processed
-		}
-		inserted = true
-		if reason != "" {
-			return nil
-		}
-		// the engine's newest 10 flips before its insert, so this row is left out
-		rows, err := tx.QueryContext(ctx, `SELECT time, signal FROM signals WHERE instrument = $1 AND granularity = $2
-			AND kind = 'supertrend-flip' AND time != $3 ORDER BY time DESC LIMIT 10`, inst, gran, db.TS(at))
-		if err != nil {
-			return err
-		}
-		var near *time.Time
-		for rows.Next() {
-			var t time.Time
-			var sig string
-			if err := rows.Scan(&t, &sig); err != nil {
-				rows.Close()
+			inserted = true
+		default:
+			if err := markFlip(ctx, tx, inst, gran, c); err != nil {
 				return err
 			}
-			if near == nil && sig == f.Signal && t.Sub(at).Abs() <= 3*bar {
-				near = &t
-			}
+			inserted = true
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil || near == nil {
-			return err
+		if n == nil {
+			return recordMutedImpulse(ctx, tx, inst, gran, values, cs)
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE signals SET verdict = 'duplicate', reason = $1, notified = 0
-			WHERE instrument = $2 AND granularity = $3 AND time = $4 AND kind = 'supertrend-flip'`,
-			"re-detection of "+near.UTC().Format(marketdata.EngineTime), inst, gran, db.TS(at))
-		return err
+		return sendImpulse(ctx, tx, n, inst, gran, values, cs, sent)
 	})
 	if err == nil && inserted {
-		log.Info("flip recorded", "instrument", inst, "granularity", gran, "time", at, "signal", f.Signal)
+		log.Info("flip recorded", "instrument", inst, "granularity", gran, "time", c.at, "signal", c.f.Signal)
 	}
 	return err
+}
+
+// judgeFlip reads the pair in a read transaction, which takes no write lock, and judges its flip when a verdict is
+// due. It returns nil when none is due.
+func judgeFlip(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, inst, gran string, bar time.Duration, fresh int, start time.Time) (*FlipDecision, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}) // a deferred BEGIN, unlike the immediate write
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	values, cs, err := closedWindow(ctx, tx, log, inst, gran, bar, start)
+	if err != nil || cs == nil {
+		return nil, err
+	}
+	c, err := freshFlip(ctx, tx, inst, gran, bar, fresh, values, cs)
+	if err != nil || c == nil || !c.verdictDue() {
+		return nil, err
+	}
+	if err := tx.Rollback(); err != nil {
+		return nil, err
+	}
+	dec, err := n.Judge(ctx, inst, gran, cs)
+	if err != nil {
+		return nil, err
+	}
+	return &dec, nil
+}
+
+// closedWindow loads the settings and the pair's closed bars through the cycle's last bar. It returns no bars while
+// Go does not own alerts or the last closed bar is not stored yet.
+func closedWindow(ctx context.Context, tx *sql.Tx, log *slog.Logger, inst, gran string, bar time.Duration, start time.Time) (map[string]any, []marketdata.Candle, error) {
+	// Ownership can change between pairs and during a judge. Check again in each transaction.
+	snap, err := settings.Load(ctx, tx)
+	if err != nil || snap.Values[settings.JobOwnerKey("alerts")] != "go" {
+		return nil, nil, err
+	}
+	// Keep repairs from changing an earlier flip bar between detection and its spread check.
+	cs, err := marketdata.Through(ctx, tx, inst, gran, start.Add(-bar), marketdata.SignalWindow)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(cs) == 0 || !cs[len(cs)-1].Time.Add(2*bar).After(start) {
+		log.Debug("flip hook skips a pair without its last closed bar", "instrument", inst, "granularity", gran, "bars", len(cs))
+		return nil, nil, nil
+	}
+	return snap.Values, cs, nil
+}
+
+// freshFlip returns the last flip of a full window when it is at most fresh bars old, or nil.
+func freshFlip(ctx context.Context, tx *sql.Tx, inst, gran string, bar time.Duration, fresh int, values map[string]any, cs []marketdata.Candle) (*flipCandidate, error) {
+	if len(cs) != marketdata.SignalWindow {
+		return nil, nil
+	}
+	candles := marketdata.IndicatorCandles(cs)
+	st, err := indicator.Supertrend(candles, 10, 3)
+	if err != nil {
+		return nil, err
+	}
+	flips := indicator.Flips(candles, st)
+	if len(flips) == 0 {
+		return nil, nil
+	}
+	c := &flipCandidate{f: flips[len(flips)-1], winRate: indicator.WinRate(flips)}
+	if len(cs)-1-c.f.Index > fresh {
+		return nil, nil
+	}
+	c.at = cs[c.f.Index].Time
+	through := cs
+	if c.f.Index != len(cs)-1 {
+		if through, err = marketdata.Through(ctx, tx, inst, gran, c.at, marketdata.SignalWindow); err != nil {
+			return nil, err
+		}
+	}
+	c.reason = marketdata.NoTradeReason(values, inst, gran, c.at, through)
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM signals WHERE instrument = $1 AND granularity = $2
+		AND time = $3 AND kind = 'supertrend-flip')`, inst, gran, db.TS(c.at)).Scan(&c.stored); err != nil || c.stored || c.reason != "" {
+		return c, err
+	}
+	// the engine's newest 10 flips before its insert, so this bar is left out
+	rows, err := tx.QueryContext(ctx, `SELECT time, signal FROM signals WHERE instrument = $1 AND granularity = $2
+		AND kind = 'supertrend-flip' AND time != $3 ORDER BY time DESC LIMIT 10`, inst, gran, db.TS(c.at))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t time.Time
+		var sig string
+		if err := rows.Scan(&t, &sig); err != nil {
+			return nil, err
+		}
+		if c.near == nil && sig == c.f.Signal && t.Sub(c.at).Abs() <= 3*bar {
+			c.near = &t
+		}
+	}
+	return c, rows.Err()
+}
+
+// markFlip records a flip that gets no verdict: muted by the no-trade gate, a re-detection, or any new flip with
+// notify off.
+func markFlip(ctx context.Context, tx *sql.Tx, inst, gran string, c *flipCandidate) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO signals (instrument, granularity, time, kind, signal, price, win_rate, verdict, reason)
+		VALUES ($1, $2, $3, 'supertrend-flip', $4, $5, $6, CASE WHEN $7 != '' THEN 'muted' END, NULLIF($7,''))`,
+		inst, gran, db.TS(c.at), c.f.Signal, c.f.Price, c.winRate, c.reason); err != nil || c.near == nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE signals SET verdict = 'duplicate', reason = $1, notified = 0
+		WHERE instrument = $2 AND granularity = $3 AND time = $4 AND kind = 'supertrend-flip'`,
+		"re-detection of "+c.near.UTC().Format(marketdata.EngineTime), inst, gran, db.TS(c.at))
+	return err
+}
+
+// commitFlip writes a judged flip, its snapshot and the delivery rows of its event. It reports whether it enqueued
+// the event. notified=1 means enqueued; a failed delivery keeps it, as the engine keeps it after a failed push.
+func commitFlip(ctx context.Context, tx *sql.Tx, dec FlipDecision) (bool, error) {
+	r := dec.Row
+	if _, err := tx.ExecContext(ctx, `INSERT INTO signals (instrument, granularity, time, kind, signal, price, win_rate, verdict, reason, notified)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		r.Instrument, r.Granularity, db.TS(r.Time), r.Kind, r.Signal, r.Price, r.WinRate, r.Verdict, r.Reason, r.Notified); err != nil {
+		return false, err
+	}
+	if s := dec.Snapshot; s != nil && s.Snapshot != nil {
+		body, err := json.Marshal(s.Snapshot)
+		if err != nil {
+			return false, err
+		}
+		// context stays null: the engine fills it from a headline fetch, which the cycle does not make.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO signal_snapshots (instrument, granularity, time, schema_version, snapshot,
+			filter_verdict, filter_model, filter_prompt_hash, filter_prompt_version) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			ON CONFLICT DO NOTHING`, r.Instrument, r.Granularity, db.TS(r.Time), s.Snapshot.SchemaVersion, string(body),
+			s.Verdict, s.Model, s.PromptHash, s.PromptVersion); err != nil {
+			return false, err
+		}
+	}
+	if dec.Event == nil {
+		return false, nil
+	}
+	return true, Enqueue(ctx, tx, *dec.Event)
 }
