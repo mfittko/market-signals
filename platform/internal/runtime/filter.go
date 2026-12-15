@@ -65,8 +65,10 @@ type FilterProvider struct {
 type FlipInput struct {
 	Instrument, Granularity string
 	Candles                 []marketdata.Candle // closed bars, oldest first; the last flip is judged
-	History                 []alert.Signal      // earlier flips with OutcomePct, newest first
-	Notes, Memories         string              // the last 1500 notes characters and memory.Context
+	// History holds earlier flips with OutcomePct, newest first. Node sends the newest 20 signalOutcomes rows and
+	// removes the current flip after that limit, so a caller passes at most those rows; the payload copies all of them.
+	History         []alert.Signal
+	Notes, Memories string // the last 1500 notes characters and memory.Context
 	// Sentinel is the sentinel block as JSON text in the engine's key order; nil, empty or null without news. The
 	// payload writes the bytes as they are, so they must not be HTML-escaped, as json.Marshal escapes <, > and &.
 	Sentinel json.RawMessage
