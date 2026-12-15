@@ -402,6 +402,22 @@ func TestRecheckWithoutProviders(t *testing.T) {
 	}
 }
 
+// An owner rollback to node during the model call stores no recheck row.
+func TestRecheckOwnerRollbackDuringModelCall(t *testing.T) {
+	var d *sql.DB
+	reply := runtime.FilterProvider{Name: "openai", Chat: chatReply(func(string) string {
+		setAlertsOwner(t, d, "node")
+		return `{"verdict":"valid","reason":"holds"}`
+	})}
+	hs, d := recheckServer(t, []runtime.FilterProvider{reply})
+	setAlertsOwner(t, d, "go")
+	mustExec(t, d, `INSERT INTO signals (instrument, granularity, time, kind, signal, price) VALUES ('WTICO/USD','M5','2026-10-06T08:00:00.000000Z','supertrend-flip','buy',79)`)
+	code, got := call(t, "POST", hs.URL+recheckURL, "", `{"instrument":"WTICO/USD","granularity":"M5","tz":"UTC"}`, nil)
+	if code != http.StatusConflict || got["error"] != "the engine owns rechecks until jobOwner.alerts is go" || len(rechecks(t, d)) != 0 {
+		t.Fatalf("got %d %v, stored %v", code, got, rechecks(t, d))
+	}
+}
+
 // chatReply is a gateway model that answers each user message with reply(user) and never reaches the network.
 func chatReply(reply func(user string) string) *runtime.Gateway {
 	gw := runtime.NewGateway(func(context.Context) (runtime.ProviderConfig, error) {

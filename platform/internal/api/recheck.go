@@ -16,6 +16,11 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
+var (
+	errRecheckNotOwner = errors.New("jobOwner.alerts is not go")
+	notOwnerBody       = map[string]any{"ok": false, "error": "the engine owns rechecks until jobOwner.alerts is go"}
+)
+
 // recheck asks the recheck gate about the newest flip of a view, or the flip at ?signal=<time>, and stores the
 // answer as a new rechecks row. It never writes the signals or signal_snapshots rows it reads. It runs only while
 // jobOwner.alerts is go, so the engine stays the one writer of recheck history while it owns alerts.
@@ -37,7 +42,7 @@ func (s *Server) recheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if snap.Values[settings.JobOwnerKey("alerts")] != "go" {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "the engine owns rechecks until jobOwner.alerts is go"})
+		writeJSON(w, http.StatusConflict, notOwnerBody)
 		return
 	}
 	flip := alert.Signal{Instrument: b.Instrument, Granularity: b.Granularity}
@@ -92,11 +97,23 @@ func (s *Server) recheck(w http.ResponseWriter, r *http.Request) {
 	}
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	err = db.Write(ctx, d, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO rechecks (source_key, instrument, granularity, signal_time, at, verdict, reason, prompt_version)
+		// Ownership can change during the model call. Check again under the write lock.
+		snap, err := settings.Load(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if snap.Values[settings.JobOwnerKey("alerts")] != "go" {
+			return errRecheckNotOwner
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO rechecks (source_key, instrument, granularity, signal_time, at, verdict, reason, prompt_version)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, "go:recheck:"+rand.Text(), b.Instrument, b.Granularity, db.TS(flip.Time), db.TS(at),
 			v.Verdict, v.StoredReason(), v.PromptVersion)
 		return err
 	})
+	if errors.Is(err, errRecheckNotOwner) {
+		writeJSON(w, http.StatusConflict, notOwnerBody)
+		return
+	}
 	if err != nil {
 		s.fail500(w, err)
 		return
