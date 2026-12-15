@@ -110,7 +110,8 @@ func recordSignals(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, 
 		// and the impulse of its bar commit together with the real flip-sent result.
 		log.Info("flip hook judges a flip again that changed after the read pass", "instrument", inst, "granularity", gran)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			// The first judge outlasted the cycle deadline. Retry on the commit's 5 s bound; a cancel still stops it.
+			// The first judge outlasted the cycle deadline. The retry runs detached from the cycle, so a stop no longer
+			// reaches it; the judge and the commit are each bounded at 5 s.
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
