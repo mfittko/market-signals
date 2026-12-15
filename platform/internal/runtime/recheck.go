@@ -156,6 +156,7 @@ func parseRecheck(out string) (map[string]any, error) {
 	}
 	m := recheckJSON.FindString(out)
 	if m == "" {
+		// shortcut: an empty reply yields this text where Node names finish_reason and filterMaxCompletionTokens; report it when the cut off label matters.
 		return nil, errors.New("no recheck verdict JSON in provider output")
 	}
 	var parsed map[string]any

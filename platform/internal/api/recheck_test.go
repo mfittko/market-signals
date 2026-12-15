@@ -26,10 +26,11 @@ import (
 )
 
 // nodeRecheck is one case of runtime/testdata/recheck.json, recorded from recheckSignal by runtime/testdata/recheck.mjs.
+// A case stores the first Bars of the file's shared candles.
 type nodeRecheck struct {
 	Name  string
 	Input struct {
-		Candles [][]any
+		Bars    int
 		Signals []struct {
 			Time, Kind, Signal string
 			Price              *float64
@@ -135,14 +136,17 @@ func TestRecheckMatchesNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cases []nodeRecheck
-	if err := json.Unmarshal(data, &cases); err != nil {
+	var fixture struct {
+		Candles [][]any
+		Cases   []nodeRecheck
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	if len(cases) != 12 {
-		t.Fatalf("got %d Node cases", len(cases))
+	if len(fixture.Cases) != 12 {
+		t.Fatalf("got %d Node cases", len(fixture.Cases))
 	}
-	for _, c := range cases {
+	for _, c := range fixture.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			var mu sync.Mutex
 			var bodies []map[string]any
@@ -182,7 +186,7 @@ func TestRecheckMatchesNode(t *testing.T) {
 			if _, _, err := settings.Write(ctx, d, settings.FromImport, map[string]any{"filterMaxCompletionTokens": 4096.0}, nil); err != nil {
 				t.Fatal(err)
 			}
-			for _, k := range c.Input.Candles {
+			for _, k := range fixture.Candles[:c.Input.Bars] {
 				mustExec(t, d, `INSERT INTO candles VALUES ('WTICO/USD','M5',$1,$2,$3,$4,$5,$6)`, db.TS(nodeTime(t, k[0].(string))), k[1], k[2], k[3], k[4], k[5])
 			}
 			for _, s := range c.Input.Signals {
@@ -319,7 +323,8 @@ func TestRecheckRoute(t *testing.T) {
 	setAlertsOwner(t, d, "go")
 
 	for _, bad := range []string{`{"granularity":"M5","tz":"Europe/Berlin"}`, `{"instrument":"WTICO/USD","granularity":"X5","tz":"Europe/Berlin"}`,
-		`{"instrument":"WTICO/USD","granularity":"M5"}`, `{"instrument":"WTICO/USD","granularity":"M5","tz":"Mars/Base"}`} {
+		`{"instrument":"WTICO/USD","granularity":"M5"}`, `{"instrument":"WTICO/USD","granularity":"M5","tz":"Mars/Base"}`,
+		`{"instrument":"WTICO/USD","granularity":"M5","tz":"Local"}`} {
 		code, got = post("", bad, nil)
 		expect(bad, code, got, http.StatusBadRequest, "instrument, granularity and tz are required")
 	}
@@ -385,11 +390,12 @@ func TestRecheckWithoutProviders(t *testing.T) {
 			setAlertsOwner(t, st.DB, "go")
 			mustExec(t, st.DB, `INSERT INTO signals (instrument, granularity, time, kind, signal, price) VALUES ('WTICO/USD','M5','2026-10-06T08:00:00.000000Z','supertrend-flip','buy',79)`)
 			code, got := call(t, "POST", hs.URL+recheckURL, "", `{"instrument":"WTICO/USD","granularity":"M5","tz":"UTC"}`, nil)
-			want := map[string]string{"error": "settings changed"}[name]
-			if want == "" {
-				want = "no LLM provider configured"
+			// A provider lookup failure is an internal read failure; no provider is the model's 502.
+			wantCode, want := http.StatusBadGateway, "no LLM provider configured"
+			if name == "error" {
+				wantCode, want = http.StatusInternalServerError, "internal error"
 			}
-			if code != http.StatusBadGateway || got["error"] != want || len(rechecks(t, st.DB)) != 0 {
+			if code != wantCode || got["error"] != want || len(rechecks(t, st.DB)) != 0 {
 				t.Fatalf("got %d %v", code, got)
 			}
 		})

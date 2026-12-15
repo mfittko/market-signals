@@ -25,7 +25,8 @@ func (s *Server) recheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	zone, zoneErr := time.LoadLocation(b.TZ)
-	if checkScope(b.Instrument, b.Granularity) != nil || b.TZ == "" || zoneErr != nil {
+	// Local names the server zone, and the zone name reaches the model payload.
+	if checkScope(b.Instrument, b.Granularity) != nil || b.TZ == "" || b.TZ == "Local" || zoneErr != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "instrument, granularity and tz are required"})
 		return
 	}
@@ -79,12 +80,12 @@ func (s *Server) recheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.cfg.RecheckProviders != nil {
-		in.Providers, err = s.cfg.RecheckProviders(ctx)
+		if in.Providers, err = s.cfg.RecheckProviders(ctx); err != nil {
+			s.fail500(w, err)
+			return
+		}
 	}
-	var v runtime.RecheckVerdict
-	if err == nil {
-		v, err = runtime.Recheck(ctx, in)
-	}
+	v, err := runtime.Recheck(ctx, in)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 		return

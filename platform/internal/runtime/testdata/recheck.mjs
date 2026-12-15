@@ -122,7 +122,7 @@ try {
     fixtures.push({
       name,
       input: {
-        candles: candles.map((k) => [k.time, k.open, k.high, k.low, k.close, k.volume]),
+        bars: candles.length, // the first bars of the top-level candles
         signals: rows(db, 'SELECT time, kind, signal, price, win_rate FROM signals ORDER BY time, kind'),
         snapshot: rows(db, 'SELECT snapshot FROM signal_snapshots WHERE time=?', flip.time)[0]?.snapshot ?? null,
         latest: Boolean(c.latest), signalTime: flip.time, override,
@@ -132,7 +132,8 @@ try {
       want: { requests, result, error, rechecks },
     });
   }
-  console.log('[\n' + fixtures.map((f) => JSON.stringify(f)).join(',\n') + '\n]');
+  const candles = JSON.stringify(all.map((k) => [k.time, k.open, k.high, k.low, k.close, k.volume]));
+  console.log(`{"candles":${candles},"cases":[\n` + fixtures.map((f) => JSON.stringify(f)).join(',\n') + '\n]}');
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
