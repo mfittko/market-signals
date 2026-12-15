@@ -1,0 +1,1 @@
+- Platform: Go has an offline-tested impulse step that reads and writes signal rows, so cooldowns, flip suppression and the cross-timeframe fold survive a restart. Live alerts are unchanged (#248)
