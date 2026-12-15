@@ -37,8 +37,8 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	return d, nil
 }
 
-// writeMu makes writes serial on both engines without engine detection. It holds while one process writes the
-// store; a second writing process would need the database to serialise it. fn must not call Write again.
+// writeMu makes the writes of this process serial, so they never wait on each other's SQLite write lock. It holds
+// while one process writes the store; a second writing process relies on BEGIN IMMEDIATE and busy_timeout. fn must not call Write again.
 var writeMu sync.Mutex
 
 // Write runs fn in one write transaction. It commits when fn returns nil and rolls back otherwise.

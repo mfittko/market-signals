@@ -1,17 +1,13 @@
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, statSync, realpathSync, symlinkSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, renameSync, rmSync, statSync, realpathSync, symlinkSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync } from 'node:zlib';
 
-// dev.sh keeps the shared development database password under $XDG_CONFIG_HOME, so no test touches the real one.
-// Each test that reaches dev_db_password also sets its own scratch XDG_CONFIG_HOME, so no test sees another's password.
-process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), 'ms-xdg-'));
-after(() => rmSync(process.env.XDG_CONFIG_HOME, { recursive: true, force: true }));
 const sh = (script, env) => spawnSync('bash', ['-c', script], { env: { ...process.env, ...env }, encoding: 'utf8' });
 
 // Sources switch-launchd.sh (its dispatch only runs when executed directly) and calls edit_settings on a scratch file.
@@ -42,75 +38,70 @@ test('edit_settings replaces the file atomically, and a jq failure leaves the or
   }
 });
 
-// Runs backup.sh against a scratch dir with stand-in docker, pg_dump, pg_restore and sqlite3 first on PATH.
-test('backup marks a folder only after the dump verifies, a failing run leaves no folder, and restore needs the marker', () => {
+test('backup marks a folder only after its copies verify and holds no console.pgdump, a failing run leaves no folder, and a run in a taken second leaves that folder', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-backup-'));
   try {
-    const bin = join(dir, 'bin'), dest = join(dir, 'dest');
-    mkdirSync(bin);
-    const stub = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-    // docker exec [-i] <container> <cmd...> runs the stand-in command
-    stub('docker', 'shift; [ "$1" = -i ] && shift; shift; exec "$@"');
-    stub('pg_dump', 'echo dump');
-    stub('pg_restore', 'if [ "$1" = --list ]; then [ -z "$STUB_BAD_DUMP" ]; else echo "$@" >>"$STUB_LOG"; fi');
-    stub('sqlite3', 'exit 0');
+    const { main, run } = backupFixture(dir);
+    const dest = join(dir, 'dest');
     // STUB_DATE pins the folder timestamp, so a second run in the same second can be staged
-    stub('date', 'if [ -n "$STUB_DATE" ] && [ "$1" = +%Y%m%d-%H%M%S ]; then echo "$STUB_DATE"; else exec /bin/date "$@"; fi');
-    const env = { PATH: `${bin}:${process.env.PATH}`, STUB_LOG: join(dir, 'log') };
+    writeFileSync(join(dir, 'bin', 'date'), '#!/bin/sh\nif [ -n "$STUB_DATE" ] && [ "$1" = +%Y%m%d-%H%M%S ]; then echo "$STUB_DATE"; else exec /bin/date "$@"; fi\n', { mode: 0o755 });
+    writeFileSync(join(main, 'data', 'settings.json'), '{}');
+    writeFileSync(join(main, 'data', 'notes.md'), 'notes');
+    mkdirSync(join(main, 'platform', '.dev'), { recursive: true });
+    writeFileSync(join(main, 'platform', '.dev', 'ms.db'), 'console data');
     // the manual path creates the root first, as the dispatch does
-    const backup = (extra = {}) => sh(`source platform/scripts/backup.sh; MAIN="$DIR"; mkdir -p "$DIR/dest"; backup "$DIR/dest"`, { ...env, DIR: dir, ...extra });
+    const backup = (extra = {}) => run('mkdir -p "$DEST"; backup "$DEST"', { DEST: dest, ...extra });
 
     let r = backup();
     assert.equal(r.status, 0, r.stderr);
     const [folder] = readdirSync(dest);
-    assert.ok(existsSync(join(dest, folder, '.ms-backup')));
-    assert.ok(existsSync(join(dest, folder, 'console.pgdump')));
+    assert.deepEqual(readdirSync(join(dest, folder)).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'notes.md', 'settings.json', 'signals.db']);
+    assert.equal(existsSync(join(dest, folder, 'console.pgdump')), false);
 
     rmSync(dest, { recursive: true });
-    r = backup({ STUB_BAD_DUMP: '1' });
-    assert.notEqual(r.status, 0);
+    r = backup({ STUB_DATE: '20260101-000001', STUB_CORRUPT: join(dest, '20260101-000001', 'ms.db') });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /the SQLite copy failed its integrity check: .*\/ms\.db/);
     assert.deepEqual(readdirSync(dest), []);
 
     // another run already writes 20260101-000000: this run fails and leaves that folder as it is
     mkdirSync(join(dest, '20260101-000000'));
-    writeFileSync(join(dest, '20260101-000000', 'console.pgdump'), 'other run');
-    r = backup({ STUB_DATE: '20260101-000000', STUB_BAD_DUMP: '1' });
+    writeFileSync(join(dest, '20260101-000000', 'ms.db'), 'other run');
+    r = backup({ STUB_DATE: '20260101-000000' });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /already exists/);
-    assert.deepEqual(readdirSync(join(dest, '20260101-000000')), ['console.pgdump']);
-    assert.equal(readFileSync(join(dest, '20260101-000000', 'console.pgdump'), 'utf8'), 'other run');
-    rmSync(join(dest, '20260101-000000'), { recursive: true });
-
-    const restore = (d) => sh(`source platform/scripts/backup.sh; echo restore | restore "${d}"`, env);
-    const unmarked = join(dir, 'unmarked');
-    mkdirSync(unmarked);
-    writeFileSync(join(unmarked, 'console.pgdump'), 'x');
-    r = restore(unmarked);
-    assert.notEqual(r.status, 0);
-    assert.equal(existsSync(env.STUB_LOG), false);
-
-    writeFileSync(join(unmarked, '.ms-backup'), '');
-    r = restore(unmarked);
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(readFileSync(env.STUB_LOG, 'utf8'), /--single-transaction/);
+    assert.deepEqual(readdirSync(join(dest, '20260101-000000')), ['ms.db']);
+    assert.equal(readFileSync(join(dest, '20260101-000000', 'ms.db'), 'utf8'), 'other run');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-// Runs a copy of smoke.sh in a scratch tree with stand-in curl and docker first on PATH. No real service is contacted.
-test('smoke.sh switches the private smoke agent off and deletes its shadow position on exit, also when a step fails', () => {
+// Runs a copy of smoke.sh in a scratch tree with a stand-in curl first on PATH and a scratch SQLite file with the
+// platform schema. No real service is contacted.
+test('smoke.sh switches the private smoke agent off and deletes its shadow position and its events on exit, also when a step fails', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-smoke-'));
   try {
-    const bin = join(dir, 'bin'), scripts = join(dir, 'scripts');
+    const bin = join(dir, 'bin'), scripts = join(dir, 'scripts'), dbFile = join(dir, '.dev', 'dev', 'ms.db');
     mkdirSync(bin); mkdirSync(scripts); mkdirSync(join(dir, '.dev', 'dev'), { recursive: true });
-    writeFileSync(join(dir, '.dev', 'dev', 'env'), 'MS_DEV_DB_PASSWORD=pw\nMS_INGEST_TOKEN=tok\nMS_DATABASE_URL=postgres://ms_dev:pw@127.0.0.1:5544/ms_dev\n');
+    writeFileSync(join(dir, '.dev', 'dev', 'env'), 'MS_INGEST_TOKEN=tok\n');
     writeFileSync(join(scripts, 'smoke.sh'), readFileSync('platform/scripts/smoke.sh'));
+    // the schema of every SQLite migration; the rows skip their parent agent and run, so foreign keys are off here
+    const db = new DatabaseSync(dbFile, { enableForeignKeyConstraints: false });
+    const migrations = 'platform/migrations/sqlite';
+    for (const f of readdirSync(migrations).filter((n) => n.endsWith('.sql')).sort()) db.exec(readFileSync(join(migrations, f), 'utf8'));
+    const position = (agent, instrument, run) => {
+      const { id } = db.prepare(`INSERT INTO shadow_positions (agent_id, run_id, instrument, granularity, side, notional, entry_price, entry_time, initial_stop, stop)
+        VALUES (?, ?, ?, 'M5', 'short', 100, 93, '2026-12-14T10:00:00.000000Z', 94, 94) RETURNING id`).get(agent, run, instrument);
+      db.prepare(`INSERT INTO position_events (position_id, kind) VALUES (?, 'opened')`).run(id);
+    };
+    position('smoke-mock', 'SMOKE/TEST', 1);
+    position('real-agent', 'WTI/USD', 2);
+    db.close();
     const stub = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     // the health check passes, the agent registers, and the demo proposal comes back invalid, so the run ends through fail()
     stub('curl', 'echo "$*" | tr "\\n" " " >>"$STUB_CURL"; echo >>"$STUB_CURL"; case "$*" in *"/agents"*) ;; *"/health"*) echo \'{"ok":true,"stats":{"workers":[{"online":true}]}}\';; *"-XPOST"*"/runs"*) echo \'{"runs":[{"runId":"r1"}]}\';; *"/runs/r1"*) echo \'{"run":{"status":"succeeded","validation":{"valid":false}}}\';; esac; exit 0');
-    stub('docker', 'echo "$*" >>"$STUB_DOCKER"; cat >>"$STUB_DOCKER"');
-    const env = { PATH: `${bin}:${process.env.PATH}`, STUB_CURL: join(dir, 'curl.log'), STUB_DOCKER: join(dir, 'docker.log') };
+    const env = { PATH: `${bin}:${process.env.PATH}`, STUB_CURL: join(dir, 'curl.log'), MS_RUN_DIR: '' };
     const r = spawnSync('bash', [join(scripts, 'smoke.sh')], { env: { ...process.env, ...env }, encoding: 'utf8' });
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /FAIL: demo proposal invalid/);
@@ -119,30 +110,34 @@ test('smoke.sh switches the private smoke agent off and deletes its shadow posit
     assert.equal(posts.length, 2, 'registered once, switched off once');
     assert.match(posts[0], /"enabled":true/);
     assert.match(posts[1], /"id":"smoke-mock"[\s\S]*"enabled":false/);
-    const docker = readFileSync(env.STUB_DOCKER, 'utf8');
-    assert.match(docker, /DELETE FROM shadow_positions WHERE agent_id='smoke-mock' AND instrument='SMOKE\/TEST'/);
-    // by default the smoke run targets the development stack: its API port and its database, never the live ms
+    // by default the smoke run targets the development stack: its API port and its SQLite file, never the live one
     assert.ok(curls.every((l) => !l.includes(':8080')), 'no call reaches the live API');
     assert.match(curls.find((l) => l.includes('/agents')), /127\.0\.0\.1:8081\/api\/v1\/agents/);
-    assert.match(docker, /psql -q -U ms -d ms_dev\n/);
+    const left = new DatabaseSync(dbFile);
+    try {
+      assert.deepEqual(left.prepare('SELECT agent_id FROM shadow_positions').all().map((p) => p.agent_id), ['real-agent']);
+      assert.deepEqual(left.prepare('SELECT p.agent_id FROM position_events e LEFT JOIN shadow_positions p ON p.id = e.position_id').all().map((e) => e.agent_id), ['real-agent']);
+    } finally {
+      left.close();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-// A scratch main checkout with data/, a backup root, and stand-in docker, pg_dump, pg_restore, sqlite3, launchctl
-// and lsof. The stand-in launchctl logs each call with the candles.db content at that moment, so the order of stop,
+// A stand-in sqlite3 starts with this line, so $1 is the database file and $2 the command.
+const SKIP_SQLITE_OPTIONS = 'while :; do case "$1" in -cmd|-init) shift 2 ;; -*) shift ;; *) break ;; esac; done;';
+
+// A scratch main checkout with data/, a backup root, and stand-in sqlite3, launchctl and lsof. The stand-in launchctl logs each call with the candles.db content at that moment, so the order of stop,
 // copy and start is visible. The engine job counts as loaded while the STUB_LOADED file exists. The stand-in sqlite3
 // reports the file named in STUB_CORRUPT as damaged, and the stand-in lsof reports a holder for STUB_HELD.
 const backupFixture = (dir) => {
   const bin = join(dir, 'bin'), main = join(dir, 'main'), data = join(main, 'data');
   mkdirSync(bin); mkdirSync(data, { recursive: true });
   const stub = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  stub('docker', 'shift; [ "$1" = -i ] && shift; shift; exec "$@"');
-  stub('pg_dump', 'echo dump');
-  stub('pg_restore', 'exit 0');
-  // STUB_BACKUP_RM: the rollback .backup also removes that folder, like a prune landing during the rollback copy
-  stub('sqlite3', `[ "$1" = -cmd ] && shift 2; case "$2" in .backup*) cp "$1" "$(echo "$2" | sed "s/^.backup '//; s/'$//")"; rm -rf "\${STUB_BACKUP_RM:-/nonexistent-ms-stub}" ;; pragma*) if [ "$1" = "$STUB_CORRUPT" ]; then echo corrupt; else echo ok; fi ;; esac`);
+  // the leading options (-cmd and -init take a value) are skipped. STUB_BACKUP_RM: the rollback .backup also removes
+  // that folder, like a prune landing during the rollback copy
+  stub('sqlite3', `${SKIP_SQLITE_OPTIONS} case "$2" in .backup*) cp "$1" "$(echo "$2" | sed "s/^.backup '//; s/'$//")"; rm -rf "\${STUB_BACKUP_RM:-/nonexistent-ms-stub}" ;; pragma*) if [ "$1" = "$STUB_CORRUPT" ]; then echo corrupt; else echo ok; fi ;; esac`);
   // STUB_STUCK keeps the job loaded after bootout for that many print calls, like a slow engine shutdown; like
   // launchd, bootstrap fails while the job is loaded; sleep returns at once
   stub('sleep', 'exit 0');
@@ -157,7 +152,9 @@ const backupFixture = (dir) => {
     '  *) echo "$1 $(cat "$DATA/candles.db")" >>"$STUB_LAUNCHCTL"; [ "$1" = bootout ] && rm -f "$STUB_LOADED" && rm -rf "${STUB_BOOTOUT_RM:-/nonexistent-ms-stub}" ;;',
     'esac',
   ].join('\n'));
-  stub('lsof', 'case "$*" in *"$STUB_HELD"*) [ -n "$STUB_HELD" ] && echo 4242 && exit 0 ;; esac; exit 1');
+  // STUB_LSOF_ERR: lsof fails with an error and lists no holder. STUB_LSOF_RM: lsof also removes that folder, like the
+  // scheduled prune running while the restore prompt waits
+  stub('lsof', 'rm -rf "${STUB_LSOF_RM:-/nonexistent-ms-stub}"; [ -z "$STUB_LSOF_ERR" ] || { echo "lsof: status error" >&2; exit 1; }; case "$*" in *"$STUB_HELD"*) [ -n "$STUB_HELD" ] && echo 4242 && exit 0 ;; esac; exit 1');
   writeFileSync(join(data, 'candles.db'), 'old candles');
   writeFileSync(join(data, 'signals.db'), 'old signals');
   const env = { PATH: `${bin}:${process.env.PATH}`, MAIN_DIR: main, DATA: data, HOME: dir, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), STUB_LOADED: join(dir, 'loaded'), STUB_PRINTS: join(dir, 'prints') };
@@ -169,9 +166,12 @@ const backupFixture = (dir) => {
 const retentionFixture = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-retention-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const { data, run } = backupFixture(dir);
+  const { main, data, run } = backupFixture(dir);
   const root = join(dir, 'backup copies'), reads = join(dir, 'reads');
   mkdirSync(root);
+  // the scheduled backup needs the live console file
+  mkdirSync(join(main, 'platform', '.dev'), { recursive: true });
+  writeFileSync(join(main, 'platform', '.dev', 'ms.db'), 'console data');
   writeFileSync(join(data, 'settings.json'), JSON.stringify({ backupDir: root }));
   writeFileSync(join(dir, 'bin', 'date'), `#!/bin/sh
 case "$1" in
@@ -263,10 +263,10 @@ test('clock failures and failed backup verification leave stale copies untouched
     assert.equal(invoke('prune "$ROOT"', failure).status, 0);
     assert.deepEqual(readdirSync(root).sort(), stale);
   }
-  writeFileSync(join(dir, 'bin', 'pg_restore'), '#!/bin/sh\nexit 1\n');
-  const r = invoke('backup "$ROOT"');
+  // the fixture clock names the new folder 20260402-120000
+  const r = invoke('backup "$ROOT"', { STUB_CORRUPT: join(root, '20260402-120000', 'candles.db') });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /dump is not readable/);
+  assert.match(r.stderr, /failed its integrity check/);
   assert.deepEqual(readdirSync(root).sort(), stale);
 });
 
@@ -281,7 +281,7 @@ const backupFolder = (dir) => {
   return bk;
 };
 
-test('scheduled backup writes a marked folder into backupDir and refuses an unset, relative, in-checkout, missing or unwritable target', () => {
+test('scheduled backup writes a marked folder into backupDir and refuses an unset, relative, in-checkout, missing or unwritable target and a missing ms.db', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-scheduled-'));
   try {
     const { main, data, run } = backupFixture(dir);
@@ -290,12 +290,20 @@ test('scheduled backup writes a marked folder into backupDir and refuses an unse
     // and a root beside the checkout (like /Users/me/Backups/ms)
     const target = join(dir, 'target'), spaced = join(dir, 'Backup SSD', 'ms'), beside = join(dir, 'Backups', 'ms');
     mkdirSync(target); mkdirSync(spaced, { recursive: true }); mkdirSync(beside, { recursive: true });
+    // without the live console file the scheduled backup fails and writes nothing
+    settings(target);
+    let r = run('scheduled');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /scheduled backup: the console file .*\/platform\/\.dev\/ms\.db is missing/);
+    assert.deepEqual(readdirSync(target), []);
+    mkdirSync(join(main, 'platform', '.dev'), { recursive: true });
+    writeFileSync(join(main, 'platform', '.dev', 'ms.db'), 'console data');
     for (const root of [target, spaced, beside]) {
       settings(root);
-      const r = run('scheduled');
+      r = run('scheduled');
       assert.equal(r.status, 0, `${root}: ${r.stderr}`);
       const [folder] = readdirSync(root);
-      assert.deepEqual(readdirSync(join(root, folder)).sort(), ['.ms-backup', 'candles.db', 'console.pgdump', 'settings.json', 'signals.db']);
+      assert.deepEqual(readdirSync(join(root, folder)).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'settings.json', 'signals.db']);
     }
 
     // refused: the checkout itself (like /Users/me/github/market-signals), a folder in it (like .../tmp/backups),
@@ -309,13 +317,13 @@ test('scheduled backup writes a marked folder into backupDir and refuses an unse
     if (existsSync(caseVariant)) refused.push([caseVariant, /inside the checkout/]); // skipped on a case-sensitive disk
     for (const [value, reason] of refused) {
       settings(value);
-      const r = run('scheduled');
+      r = run('scheduled');
       assert.equal(r.status, 1, `${value}: ${r.stdout}`);
       assert.match(r.stderr, reason);
     }
     // a settings file that is not valid JSON, or no settings file, names that cause instead of an unset key
     writeFileSync(join(data, 'settings.json'), '{"backupDir": "/x",}');
-    let r = run('scheduled');
+    r = run('scheduled');
     assert.equal(r.status, 1);
     assert.match(r.stderr, /could not be read as JSON/);
     rmSync(join(data, 'settings.json'));
@@ -330,7 +338,7 @@ test('scheduled backup writes a marked folder into backupDir and refuses an unse
 
     for (const q of quoted) assert.equal(existsSync(q), false, q);
     assert.deepEqual(readdirSync(inside), []);
-    assert.deepEqual(readdirSync(main).sort(), ['data', 'tmp']);
+    assert.deepEqual(readdirSync(main).sort(), ['data', 'platform', 'tmp']);
     assert.equal(existsSync(join(dir, 'missing')), false);
     assert.deepEqual(readdirSync(readonly), []);
     assert.equal(readdirSync(target).length, 1);
@@ -377,7 +385,7 @@ test('backup waits for a locked SQLite database, and a lock past the timeout fai
     let r = await waiting;
     assert.equal(r.status, 0, r.stderr);
     const [folder] = readdirSync(dest);
-    assert.deepEqual(readdirSync(join(dest, folder)).sort(), ['.ms-backup', 'candles.db', 'console.pgdump', 'signals.db']);
+    assert.deepEqual(readdirSync(join(dest, folder)).sort(), ['.ms-backup', 'candles.db', 'signals.db']);
     rmSync(join(dest, folder), { recursive: true });
 
     writer.exec('BEGIN EXCLUSIVE');
@@ -397,16 +405,16 @@ test('backup copies platform/.dev/ms.db and checks its integrity when the file e
   try {
     const { main, run } = backupFixture(dir);
     // this stand-in sqlite3 logs each call and reports ms.db copies with STUB_MSDB_CHECK (ok by default)
-    writeFileSync(join(dir, 'bin', 'sqlite3'), `#!/bin/sh\necho "$*" >>"$STUB_SQLITE_LOG"\n[ "$1" = -cmd ] && shift 2; case "$2" in .backup*) cp "$1" "$(echo "$2" | sed "s/^.backup '//; s/'$//")" ;; pragma*) case "$1" in */ms.db) echo "\${STUB_MSDB_CHECK:-ok}" ;; *) echo ok ;; esac ;; esac\n`, { mode: 0o755 });
+    writeFileSync(join(dir, 'bin', 'sqlite3'), `#!/bin/sh\necho "$*" >>"$STUB_SQLITE_LOG"\n${SKIP_SQLITE_OPTIONS} case "$2" in .backup*) cp "$1" "$(echo "$2" | sed "s/^.backup '//; s/'$//")" ;; pragma*) case "$1" in */ms.db) echo "\${STUB_MSDB_CHECK:-ok}" ;; *) echo ok ;; esac ;; esac\n`, { mode: 0o755 });
     const log = join(dir, 'sqlite.log');
     const root = join(dir, 'root');
     mkdirSync(root);
     const folderOf = (stdout) => stdout.match(/backup written to (\S+)/)[1];
 
-    // without the file: the folder holds what it held before this change
+    // without the file: the folder holds the engine files only
     let r = run(`backup "${root}"`, { STUB_SQLITE_LOG: log });
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(readdirSync(folderOf(r.stdout)).sort(), ['.ms-backup', 'candles.db', 'console.pgdump', 'signals.db']);
+    assert.deepEqual(readdirSync(folderOf(r.stdout)).sort(), ['.ms-backup', 'candles.db', 'signals.db']);
     assert.doesNotMatch(readFileSync(log, 'utf8'), /ms\.db/);
     rmSync(root, { recursive: true }); mkdirSync(root);
 
@@ -415,7 +423,7 @@ test('backup copies platform/.dev/ms.db and checks its integrity when the file e
     r = run(`backup "${root}"`, { STUB_SQLITE_LOG: log });
     assert.equal(r.status, 0, r.stderr);
     const folder = folderOf(r.stdout);
-    assert.deepEqual(readdirSync(folder).sort(), ['.ms-backup', 'candles.db', 'console.pgdump', 'ms.db', 'signals.db']);
+    assert.deepEqual(readdirSync(folder).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'signals.db']);
     assert.equal(readFileSync(join(folder, 'ms.db'), 'utf8'), 'console data');
     assert.ok(readFileSync(log, 'utf8').includes(`${join(folder, 'ms.db')} pragma integrity_check`));
     rmSync(root, { recursive: true }); mkdirSync(root);
@@ -611,6 +619,213 @@ test('restore-sqlite rollback copy waits for a locked SQLite database, and a loc
   }
 });
 
+// backupFixture with the real sqlite3. Every database holds one table t with one row, its tag; the live console file
+// platform/.dev/ms.db holds 'old', and each also holds an empty agents table. The stand-in cp fails a copy onto the
+// live file when STUB_CP_FAIL is set, after it wrote half a file, like a full disk, and fails the rollback copy into a
+// pre-restore folder when STUB_CP_PRE_FAIL is set.
+const restoreFixture = (dir) => {
+  const { main, run } = backupFixture(dir);
+  rmSync(join(dir, 'bin', 'sqlite3'));
+  writeFileSync(join(dir, 'bin', 'cp'), '#!/bin/sh\nfor a; do last="$a"; done\ncase "$last" in */platform/.dev/ms.db) if [ -n "$STUB_CP_FAIL" ]; then echo half >"$last"; exit 1; fi ;; */.pre-restore-*) [ -z "$STUB_CP_PRE_FAIL" ] || exit 1 ;; esac\nexec /bin/cp "$@"\n', { mode: 0o755 });
+  const dev = join(main, 'platform', '.dev'), live = join(dev, 'ms.db');
+  mkdirSync(dev, { recursive: true });
+  const db = (file, tag) => {
+    const d = new DatabaseSync(file);
+    d.exec(`CREATE TABLE agents (id); CREATE TABLE t (x); INSERT INTO t VALUES ('${tag}')`);
+    d.close();
+  };
+  const rows = (file) => {
+    const d = new DatabaseSync(file, { readOnly: true });
+    try { return d.prepare('SELECT x FROM t').all().map((r) => r.x); } finally { d.close(); }
+  };
+  // a backup folder; tag null leaves out ms.db, marked false leaves out the marker
+  const folder = (name, tag, { marked = true } = {}) => {
+    const bk = join(dir, name);
+    mkdirSync(bk);
+    if (tag) db(join(bk, 'ms.db'), tag);
+    if (marked) writeFileSync(join(bk, '.ms-backup'), '');
+    return bk;
+  };
+  db(live, 'old');
+  const pre = () => readdirSync(dev).filter((f) => f.startsWith('.pre-restore-')).sort();
+  const restore = (bk, extra) => run(`echo restore | restore "${bk}"`, extra);
+  const keptIn = (stdout) => stdout.match(/the current file is kept in (\S+)/)[1];
+  return { dev, live, db, rows, folder, pre, run, restore, keptIn };
+};
+
+test('restore replaces platform/.dev/ms.db from a marked backup folder, keeps the previous file and its WAL in a new pre-restore folder, and removes the old -wal and -shm', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-restore-msdb-')));
+  try {
+    const { dev, live, rows, folder, pre, run, restore, keptIn } = restoreFixture(dir);
+    // a crashed api left a WAL that holds a committed row: the copy of the file, its WAL and its index, taken while
+    // the writer still has them open
+    const crashed = join(dir, 'crashed.db'), writer = new DatabaseSync(crashed);
+    writer.exec(`PRAGMA journal_mode=WAL; CREATE TABLE t (x); INSERT INTO t VALUES ('old'); INSERT INTO t VALUES ('in wal')`);
+    for (const ext of ['', '-wal', '-shm']) writeFileSync(`${live}${ext}`, readFileSync(`${crashed}${ext}`));
+    writer.close();
+    const bk = folder('bk', 'restored');
+
+    // a missing confirmation changes nothing
+    let r = run(`echo no | restore "${bk}"`);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /cancelled/);
+    assert.deepEqual(pre(), []);
+
+    r = restore(bk);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /restored\.\n$/);
+    assert.match(r.stdout, /This replaces .*platform\/\.dev\/ms\.db with the copy in/);
+    assert.deepEqual(rows(live), ['restored']);
+    for (const ext of ['-wal', '-shm']) assert.equal(existsSync(`${live}${ext}`), false, ext);
+    const [kept] = pre();
+    assert.match(kept, /^\.pre-restore-\d{8}-\d{6}\.\w{6}$/);
+    assert.equal(keptIn(r.stdout), join(dev, kept));
+    assert.deepEqual(rows(join(dev, kept, 'ms.db')), ['old', 'in wal']);
+    assert.equal(spawnSync('sqlite3', ['-init', '/dev/null', '-batch', live, 'pragma integrity_check'], { encoding: 'utf8' }).stdout.trim(), 'ok');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restore refuses an unmarked folder, a folder without ms.db, a damaged or empty backup file, a symlinked ms.db, a loaded api job, a held ms.db, an lsof error and a failed rollback copy with nothing changed', () => {
+  const uid = spawnSync('id', ['-u'], { encoding: 'utf8' }).stdout.trim();
+  const stop = `stop the api job with launchctl bootout gui/${uid}/com\\.market-signals\\.platform-api, run the restore again, then run MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd\\.sh up; nothing was restored`;
+  const cases = [
+    ['unmarked', (folder) => folder('bk', 'new', { marked: false }), {}, /usage: .* restore <backup-dir containing \.ms-backup and ms\.db>/],
+    ['no ms.db', (folder) => folder('bk', null), {}, /usage: .* restore <backup-dir containing \.ms-backup and ms\.db>/],
+    ['damaged', (folder) => { const bk = folder('bk', null); writeFileSync(join(bk, 'ms.db'), 'not a database'); return bk; }, {},
+      /the backup file failed its integrity check: .*\/bk\/ms\.db; nothing was restored/],
+    ['empty', (folder) => { const bk = folder('bk', null); writeFileSync(join(bk, 'ms.db'), ''); return bk; }, {},
+      /the backup file is empty or holds no agents table: .*\/bk\/ms\.db; nothing was restored/],
+    ['symlinked ms.db', (folder, live) => { renameSync(live, `${live}.real`); symlinkSync(`${live}.real`, live); return folder('bk', 'new'); }, {},
+      /\/platform\/\.dev\/ms\.db is a symlink; replace it with the file it points to and run the restore again; nothing was restored/],
+    // the stand-in launchctl counts the job as loaded while the STUB_LOADED file exists
+    ['loaded job', (folder) => folder('bk', 'new'), (live) => ({ STUB_LOADED: live }),
+      new RegExp(`the api job com\\.market-signals\\.platform-api is loaded; ${stop}`)],
+    ['held', (folder) => folder('bk', 'new'), (live) => ({ STUB_HELD: live }),
+      new RegExp(`a process still holds .*/platform/\\.dev/ms\\.db, or lsof could not check it \\(4242\\); ${stop}`)],
+    ['lsof error', (folder) => folder('bk', 'new'), { STUB_LSOF_ERR: '1' },
+      new RegExp(`a process still holds .*/platform/\\.dev/ms\\.db, or lsof could not check it \\(lsof: status error\\); ${stop}`)],
+    ['rollback copy fails', (folder) => folder('bk', 'new'), { STUB_CP_PRE_FAIL: '1' },
+      /the rollback copy failed: .*\/platform\/\.dev\/ms\.db; nothing changed/],
+    // the lsof check runs after the prompt, so its stand-in removing the folder is a prune during the prompt
+    ['backup folder pruned during the prompt', (folder) => folder('bk', 'new'), (live, bk) => ({ STUB_LSOF_RM: bk }),
+      /the backup folder changed after the check \(.*\/bk\/ms\.db is gone\); nothing was restored/],
+  ];
+  for (const [name, make, extra, message] of cases) {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-restore-refuse-')));
+    try {
+      const { live, rows, folder, pre, restore } = restoreFixture(dir);
+      const bk = make(folder, live);
+      const r = restore(bk, typeof extra === 'function' ? extra(live, bk) : extra);
+      assert.equal(r.status, 1, name);
+      assert.match(r.stderr, message, name);
+      assert.doesNotMatch(r.stdout, /restored\./, name);
+      assert.deepEqual(rows(live), ['old'], name);
+      assert.deepEqual(pre(), [], name);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('restore with no live ms.db completes and does not claim it kept a previous file', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-restore-nolive-')));
+  try {
+    const { live, rows, folder, restore } = restoreFixture(dir);
+    rmSync(live);
+    const r = restore(folder('bk', 'new'));
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /restored\.\n$/);
+    assert.deepEqual(rows(live), ['new']);
+    assert.doesNotMatch(r.stdout, /the current file is kept in/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restore that fails at the copy names the pre-restore folder that keeps the previous ms.db, and a second restore from the same folder completes', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-restore-crash-')));
+  try {
+    const { dev, live, rows, folder, pre, restore, keptIn } = restoreFixture(dir);
+    const bk = folder('bk', 'new');
+    let r = restore(bk, { STUB_CP_FAIL: '1' });
+    assert.equal(r.status, 1);
+    const [first] = pre();
+    assert.ok(r.stderr.includes(`the copy failed: ${join(bk, 'ms.db')}; restore incomplete (old file in ${join(dev, first)})`), r.stderr);
+    assert.doesNotMatch(r.stdout, /restored\./);
+    assert.deepEqual(rows(join(dev, first, 'ms.db')), ['old']);
+
+    // the live file is now half written; the second restore keeps that damaged file too and replaces it
+    r = restore(bk);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(rows(live), ['new']);
+    assert.equal(pre().length, 2);
+    assert.notEqual(keptIn(r.stdout), join(dev, first));
+    assert.deepEqual(rows(join(dev, first, 'ms.db')), ['old']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restore from folder A and then from folder B gives the rows of B and keeps both previous files in their own pre-restore folders', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-restore-twice-')));
+  try {
+    const { live, rows, folder, pre, restore, keptIn } = restoreFixture(dir);
+    const a = folder('a', 'rows of A'), b = folder('b', 'rows of B');
+    let r = restore(a);
+    assert.equal(r.status, 0, r.stderr);
+    const first = keptIn(r.stdout);
+    r = restore(b);
+    assert.equal(r.status, 0, r.stderr);
+    const second = keptIn(r.stdout);
+    assert.deepEqual(rows(live), ['rows of B']);
+    assert.equal(pre().length, 2);
+    assert.notEqual(first, second);
+    assert.deepEqual(rows(join(first, 'ms.db')), ['old']);
+    assert.deepEqual(rows(join(second, 'ms.db')), ['rows of A']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// sqlite3 finds the home directory through the password database before $HOME, so the rc file also goes into
+// $XDG_CONFIG_HOME/sqlite3/sqliterc, which sqlite3 3.44 and later read first. With the headers on, a plain integrity
+// check prints "integrity_check" above "ok".
+test('backup, restore-sqlite and restore pass their integrity checks when the owner\'s sqlite3 rc file turns headers on', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-sqliterc-')));
+  try {
+    const { db, live, rows, run, restore } = restoreFixture(dir);
+    const data = join(dir, 'main', 'data'), xdg = join(dir, 'xdg'), dest = join(dir, 'dest');
+    for (const f of ['candles.db', 'signals.db']) {
+      rmSync(join(data, f));
+      db(join(data, f), f);
+    }
+    const rc = '.headers on\n.mode column\n';
+    writeFileSync(join(dir, '.sqliterc'), rc);
+    mkdirSync(join(xdg, 'sqlite3'), { recursive: true });
+    writeFileSync(join(xdg, 'sqlite3', 'sqliterc'), rc);
+    const rcEnv = { HOME: dir, XDG_CONFIG_HOME: xdg };
+    // the rc file must reach a plain sqlite3 call, or the assertions below prove nothing
+    const plain = spawnSync('sqlite3', [live, 'pragma integrity_check'], { env: { ...process.env, ...rcEnv }, encoding: 'utf8' });
+    assert.notEqual(plain.stdout.trim(), 'ok');
+    mkdirSync(dest);
+    let r = run(`backup "${dest}"`, rcEnv);
+    assert.equal(r.status, 0, r.stderr);
+    const [folder] = readdirSync(dest);
+    const bk = join(dest, folder);
+    assert.deepEqual(readdirSync(bk).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'signals.db']);
+    r = run(`echo restore | restore_sqlite "${bk}"`, rcEnv);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(rows(join(data, 'candles.db')), ['candles.db']);
+    r = restore(bk, rcEnv);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(rows(live), ['old']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('switch-launchd writes a daily backup plist without KeepAlive and passes backupDir to the api job', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-plist-'));
   try {
@@ -784,33 +999,31 @@ test('every line dev.sh prints for a launchd job carries a time and a level', ()
   }
 });
 
-// A scratch platform tree for `dev.sh up` with stand-in docker, go, pnpm and curl first on PATH. The built api and
-// worker and the console record their address, API URL and database name and then stay up (at most 30 s) until
-// stop() ends them, so up's post-start checks see them; the api logs the real api's listening line and the console
-// next dev's ready line. No real service is contacted. `api` replaces the built api's script, `web` the console's
-// and `curl` the curl stub.
-const devUpFixture = (dir, { api, web, curl } = {}) => {
+// A scratch platform tree for `dev.sh up` with stand-in go, pnpm and curl first on PATH. The built api and worker
+// and the console record their address and API URL and then stay up (at most 30 s) until stop() ends them, so up's
+// post-start checks see them; the api logs the real api's listening line and the console next dev's ready line. No
+// real service is contacted. `api` replaces the built api's script, `web` the console's, `curl` the curl stub and
+// `path` the PATH after the stand-ins.
+const devUpFixture = (dir, { api, web, curl, path = process.env.PATH } = {}) => {
   const bin = join(dir, 'bin'), plat = join(dir, 'plat'), out = join(dir, 'services.log');
   for (const d of [bin, join(plat, 'scripts'), join(plat, 'web', 'node_modules')]) mkdirSync(d, { recursive: true });
   for (const f of ['dev.sh', 'api-origins.sh']) writeFileSync(join(plat, 'scripts', f), readFileSync(join('platform/scripts', f)));
   writeFileSync(join(dir, 'none.json'), '{}');
   const stub = (path, body) => writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   const stay = 'for _ in $(seq 1 30); do sleep 1; done';
-  const svc = `echo "$(basename "$0")|$MS_API_ADDR|$MS_API_URL|\${MS_DATABASE_URL##*/}" >>"$STUB_OUT"; ${stay}`;
+  const svc = `echo "$(basename "$0")|$MS_API_ADDR|$MS_API_URL" >>"$STUB_OUT"; ${stay}`;
   stub(join(dir, 'svc'), svc);
   // the api also records its database path and its argument count, so a test sees the path arrive as an env var only
   stub(join(dir, 'api'), api ?? `echo 'level=INFO msg="control plane listening"'; echo "$MS_DB_PATH|$#" >"$STUB_API_DB"; ${svc}`);
   stub(join(bin, 'go'), 'while [ "$1" != -o ]; do shift; done; mkdir -p "$2"; cp "$STUB_API" "$2/api"; cp "$STUB_SVC" "$2/worker"');
-  // the last field holds every secret the console must not inherit, so it is empty for the web line
-  stub(join(bin, 'pnpm'), web ?? `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|\${MS_DATABASE_URL##*/}|\${MS_DEV_DB_PASSWORD:-}\${MS_WORKER_TOKEN:-}\${MS_INGEST_TOKEN:-}" >>"$STUB_OUT"; ${stay}`);
+  // the last field holds the service tokens the console must not inherit, so it is empty for the web line
+  stub(join(bin, 'pnpm'), web ?? `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|\${MS_WORKER_TOKEN:-}\${MS_INGEST_TOKEN:-}" >>"$STUB_OUT"; ${stay}`);
   // by default a port answers only after the stubbed service on it started, so the preflight sees free ports
   stub(join(bin, 'curl'), curl ?? 'echo "$*" >>"$STUB_CURL"; case "$*" in *:8081/*) grep -q "^api|" "$STUB_OUT" 2>/dev/null ;; *:3000/*) grep -q "^web|" "$STUB_OUT" 2>/dev/null ;; esac');
-  // Postgres reports running, so `compose up` must not run; psql stdin (the role SQL) goes to the log
-  stub(join(bin, 'docker'), 'echo "$*" >>"$STUB_DOCKER"; case "$*" in *"ps --status"*) echo postgres ;; *"psql -q"*) cat >>"$STUB_DOCKER" ;; esac');
   const run = join(plat, '.dev', 'dev');
-  const env = { PATH: `${bin}:${process.env.PATH}`, STUB_OUT: out, STUB_SVC: join(dir, 'svc'), STUB_API: join(dir, 'api'), STUB_CURL: join(dir, 'curl.log'),
-    STUB_DOCKER: join(dir, 'docker.log'), STUB_API_PID: join(run, 'api.pid'), STUB_WEB_PID: join(run, 'web.pid'),
-    STUB_API_DB: join(dir, 'api-db.log'), MS_DB_PATH: '', MS_RUN_DIR: '', MS_API_ADDR: '', MS_API_URL: '', MS_SETTINGS: join(dir, 'none.json'), MS_ENGINE_URL: 'http://engine.invalid', XDG_CONFIG_HOME: join(dir, 'xdg') };
+  const env = { PATH: `${bin}:${path}`, STUB_OUT: out, STUB_SVC: join(dir, 'svc'), STUB_API: join(dir, 'api'), STUB_CURL: join(dir, 'curl.log'),
+    STUB_API_PID: join(run, 'api.pid'), STUB_WEB_PID: join(run, 'web.pid'),
+    STUB_API_DB: join(dir, 'api-db.log'), MS_DB_PATH: '', MS_RUN_DIR: '', MS_API_ADDR: '', MS_API_URL: '', MS_SETTINGS: join(dir, 'none.json'), MS_ENGINE_URL: 'http://engine.invalid' };
   const up = () => spawnSync('bash', [join(plat, 'scripts', 'dev.sh'), 'up'], { env: { ...process.env, ...env }, encoding: 'utf8' });
   const stop = () => {
     for (const p of ['api', 'worker', 'web']) {
@@ -820,33 +1033,43 @@ const devUpFixture = (dir, { api, web, curl } = {}) => {
   return { bin, plat, out, env, up, stop };
 };
 
-test('dev.sh up runs the development stack: run directory .dev/dev, role and database ms_dev, API 8081, console 3000; a rerun with that stack up does not refuse', () => {
+// The env file still holds the database lines of the old stack. The PATH is one scratch directory that links every
+// command of the real PATH except docker, and the console stand-in records every database and token variable it sees.
+test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API 8081 and console 3000, the console inherits no database line or token from an old env file, and a rerun does not refuse', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-devstack-'));
-  const { plat, out, env, up, stop } = devUpFixture(dir);
+  const path = join(dir, 'path'), linked = new Set(['docker']);
+  mkdirSync(path);
+  for (const d of process.env.PATH.split(':')) {
+    let names = [];
+    try { names = d.startsWith('/') ? readdirSync(d) : []; } catch { /* not a directory */ }
+    for (const f of names) if (!linked.has(f)) { linked.add(f); symlinkSync(join(d, f), join(path, f)); }
+  }
+  const secrets = ['MS_DB_PASSWORD', 'MS_DEV_DB_PASSWORD', 'MS_DATABASE_URL', 'MS_TEST_DATABASE_URL', 'MS_WORKER_TOKEN', 'MS_INGEST_TOKEN'];
+  const web = `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|$(env | grep -E '^(${secrets.join('|')})=' | cut -d= -f1 | tr '\\n' ' ')" >>"$STUB_OUT"; for _ in $(seq 1 30); do sleep 1; done`;
+  const { plat, out, env, up, stop } = devUpFixture(dir, { web, path });
   try {
-    const r = up();
+    const run = join(plat, '.dev', 'dev');
+    mkdirSync(run, { recursive: true });
+    writeFileSync(join(run, 'env'), 'MS_WORKER_TOKEN=w\nMS_INGEST_TOKEN=i\nMS_DEV_DB_PASSWORD=pw\nMS_DATABASE_URL=postgres://ms_dev:pw@127.0.0.1:5544/ms_dev\nMS_TEST_DATABASE_URL=postgres://ms_dev:pw@127.0.0.1:5544/ms_dev_test\n', { mode: 0o600 });
+    // the old live password reaches up from the caller's environment
+    const r = spawnSync('bash', [join(plat, 'scripts', 'dev.sh'), 'up'], { env: { ...process.env, ...env, MS_DB_PASSWORD: 'live' }, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
+    assert.equal(spawnSync('bash', ['-c', 'command -v docker'], { env: { PATH: env.PATH } }).status, 1, 'docker is on PATH');
     assert.match(r.stdout, /Control plane: {2}http:\/\/127\.0\.0\.1:8081\/api\/v1\/health/);
-    assert.match(r.stdout, /Database: {7}ms_dev\n/);
+    assert.ok(r.stdout.includes(`Database:       ${join(run, 'ms.db')}\n`), r.stdout);
     // the services start detached; give them a moment to write their line
     for (let i = 0; i < 50 && !(existsSync(out) && readFileSync(out, 'utf8').trim().split('\n').length >= 3); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     assert.deepEqual(readFileSync(out, 'utf8').trim().split('\n').sort(), [
-      'api|127.0.0.1:8081|http://127.0.0.1:8081|ms_dev',
-      'web|127.0.0.1:8081|http://127.0.0.1:8081||',
-      'worker|127.0.0.1:8081|http://127.0.0.1:8081|ms_dev',
+      'api|127.0.0.1:8081|http://127.0.0.1:8081',
+      'web|127.0.0.1:8081|http://127.0.0.1:8081|',
+      'worker|127.0.0.1:8081|http://127.0.0.1:8081',
     ]);
     // the SQLite path reaches the api as an env var, never as an argument
-    assert.equal(readFileSync(env.STUB_API_DB, 'utf8'), `${join(plat, '.dev', 'dev', 'ms.db')}|0\n`);
+    assert.equal(readFileSync(env.STUB_API_DB, 'utf8'), `${join(run, 'ms.db')}|0\n`);
     const curls = readFileSync(env.STUB_CURL, 'utf8');
     assert.match(curls, /http:\/\/127\.0\.0\.1:8081\/api\/v1\/health/);
     assert.match(curls, /http:\/\/127\.0\.0\.1:3000\/api\/v1\/health/);
     assert.doesNotMatch(curls, /:8080|:3737/);
-    const docker = readFileSync(env.STUB_DOCKER, 'utf8');
-    assert.match(docker, /pg_advisory_lock[\s\S]*CREATE ROLE ms_dev LOGIN/);
-    assert.match(docker, /ALTER ROLE ms_dev PASSWORD '[0-9a-f]{48}'/);
-    assert.match(docker, /'CREATE DATABASE ms_dev OWNER ms_dev' WHERE NOT EXISTS .*\\gexec\n/);
-    assert.match(docker, /'CREATE DATABASE ms_dev_test OWNER ms_dev' WHERE NOT EXISTS .*\\gexec\n/);
-    assert.doesNotMatch(docker, /ALTER ROLE ms PASSWORD|compose up/);
     // the development build and pid files live in .dev/dev; the live run directory gets no env file or binary
     assert.ok(existsSync(join(plat, '.dev', 'dev', 'bin', 'api')));
     assert.ok(existsSync(join(plat, '.dev', 'dev', 'api.pid')));
@@ -877,7 +1100,7 @@ test('dev.sh up refuses while another up holds this checkout\'s lock, names the 
     assert.notEqual(r.status, 0);
     assert.ok(r.stderr.includes(`another scripts/dev.sh up runs in this checkout; if none runs, a killed run left ${lock}: remove it and run again`), r.stderr);
     assert.equal(existsSync(join(run, 'bin', 'api')), false);
-    assert.equal(existsSync(env.STUB_DOCKER), false);
+    assert.equal(existsSync(env.STUB_CURL), false);
     assert.equal(readFileSync(join(run, 'api.pid'), 'utf8'), '4242\n');
     // the refused run leaves the other run's lock in place
     assert.ok(existsSync(lock));
@@ -887,7 +1110,7 @@ test('dev.sh up refuses while another up holds this checkout\'s lock, names the 
 });
 
 // Another checkout's stack already answers on a shared port: curl answers before this checkout starts anything.
-test('dev.sh up refuses when another checkout serves port 8081 or 3000 and builds nothing and sets no role password', () => {
+test('dev.sh up refuses when another checkout serves port 8081 or 3000 and builds nothing', () => {
   const cases = [
     ['exit 0', /port 8081 already serves a control plane from another checkout; stop that stack with scripts\/dev\.sh down there/],
     ['case "$*" in *:3000/*) exit 0 ;; esac; exit 1', /port 3000 already serves a console from another checkout; stop that stack with scripts\/dev\.sh down there/],
@@ -901,13 +1124,11 @@ test('dev.sh up refuses when another checkout serves port 8081 or 3000 and build
       const stub = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
       stub('curl', curl);
       for (const name of ['go', 'pnpm']) stub(name, `echo "${name} $*" >>"$STUB_LOG"`);
-      stub('docker', 'echo "docker $*" >>"$STUB_LOG"; cat >>"$STUB_LOG"');
-      const env = { PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log, MS_RUN_DIR: '', MS_API_ADDR: '', MS_API_URL: '', XDG_CONFIG_HOME: join(dir, 'xdg') };
+      const env = { PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log, MS_RUN_DIR: '', MS_API_ADDR: '', MS_API_URL: '' };
       const r = spawnSync('bash', [join(plat, 'scripts', 'dev.sh'), 'up'], { env: { ...process.env, ...env }, encoding: 'utf8' });
       assert.notEqual(r.status, 0);
       assert.match(r.stderr, message);
-      const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
-      assert.doesNotMatch(calls, /go build|ALTER ROLE ms_dev/);
+      assert.equal(existsSync(log), false, 'go or pnpm ran');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1025,70 +1246,28 @@ test('dev.sh up fails pointing at web.log when its started console exits and not
   }
 });
 
-// Postgres reports stopped. The stand-in docker logs every call and the psql stdin; `ps -a -q` reports a container
-// only when STUB_CONTAINER is set.
-const devDbStopped = (container) => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-devdb-'));
-  const bin = join(dir, 'bin'), plat = join(dir, 'plat'), log = join(dir, 'docker.log');
-  for (const d of [bin, join(plat, 'scripts')]) mkdirSync(d, { recursive: true });
-  for (const f of ['dev.sh', 'api-origins.sh']) writeFileSync(join(plat, 'scripts', f), readFileSync(join('platform/scripts', f)));
-  writeFileSync(join(bin, 'docker'), '#!/bin/sh\necho "$*" >>"$STUB_DOCKER"; case "$*" in *"ps -a -q"*) echo "$STUB_CONTAINER" ;; *"psql -q"*) cat >>"$STUB_DOCKER" ;; esac\n', { mode: 0o755 });
-  const r = sh('source "$PLAT/scripts/dev.sh"; use_stack dev; dev_db', { PLAT: plat, MS_RUN_DIR: '', PATH: `${bin}:${process.env.PATH}`, STUB_DOCKER: log, STUB_CONTAINER: container, XDG_CONFIG_HOME: join(dir, 'xdg') });
-  return { dir, plat, r, docker: existsSync(log) ? readFileSync(log, 'utf8') : '' };
-};
-
-test('dev_db starts a stopped Postgres container as it is and never touches the live role or env file', () => {
-  const { dir, plat, r, docker } = devDbStopped('abc123');
-  try {
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(docker, /^compose start postgres$/m);
-    assert.doesNotMatch(docker, /compose up|ALTER ROLE ms PASSWORD/);
-    assert.match(docker, /ALTER ROLE ms_dev PASSWORD/);
-    assert.equal(existsSync(join(plat, '.dev', 'env')), false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('dev_db with no Postgres container refuses and names scripts/dev.sh db', () => {
-  const { dir, plat, r, docker } = devDbStopped('');
-  try {
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /run scripts\/dev\.sh db from the live checkout/);
-    assert.doesNotMatch(docker, /compose up|compose start|ALTER ROLE/);
-    assert.equal(existsSync(join(plat, '.dev', 'env')), false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// A scratch git repo with the platform scripts committed, and a linked worktree of it. The stand-in docker logs every
-// call and launchctl fails; DOCKER_HOST points nowhere, so even a missed stand-in could not reach a real Docker daemon. GIT_* variables
-// from a calling hook would point git at the real repo, so they are dropped.
-const liveCheckouts = (extraEnv = {}) => {
+// A scratch git repo with the platform scripts committed, and a linked worktree of it. The stand-in launchctl logs
+// every call and fails. GIT_* variables from a calling hook would point git at the real repo, so they are dropped.
+const liveCheckouts = () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-livecheckout-')));
-  const bin = join(dir, 'bin'), main = join(dir, 'main'), wt = join(dir, 'wt'), log = join(dir, 'docker.log');
+  const bin = join(dir, 'bin'), main = join(dir, 'main'), wt = join(dir, 'wt');
   mkdirSync(bin); mkdirSync(join(main, 'platform', 'scripts'), { recursive: true });
   for (const f of ['dev.sh', 'api-origins.sh', 'main-root.sh', 'switch-launchd.sh']) writeFileSync(join(main, 'platform', 'scripts', f), readFileSync(join('platform/scripts', f)), { mode: 0o755 });
-  writeFileSync(join(bin, 'docker'), '#!/bin/sh\necho "$*" >>"$STUB_DOCKER"; case "$*" in *"psql -q"*) cat >>"$STUB_DOCKER" ;; esac\n', { mode: 0o755 });
   writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\necho "$*" >>"$STUB_LAUNCHCTL"; exit 1\n', { mode: 0o755 });
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
-  Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, STUB_DOCKER: log, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), DOCKER_HOST: 'unix:///nonexistent', MS_RUN_DIR: '', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }, extraEnv);
+  Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), MS_RUN_DIR: '', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
   const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main, env, encoding: 'utf8' }).status, 0);
   git('init', '-q'); git('add', '.'); git('commit', '-qm', 'x'); git('worktree', 'add', '-q', wt);
   const run = (checkout, ...args) => spawnSync('bash', [join(checkout, 'platform', 'scripts', args[0]), ...args.slice(1)], { env: { ...env, ...(args[0] === 'switch-launchd.sh' && { MS_ALLOW_LIVE_SWITCH: '1' }) }, encoding: 'utf8' });
-  return { dir, main, wt, run, docker: () => (existsSync(log) ? readFileSync(log, 'utf8') : '') };
+  return { dir, main, wt, run };
 };
 
-test('dev.sh db and run refuse in a worktree before they write a file or call docker, and name the main checkout', () => {
-  const { dir, main, wt, run, docker } = liveCheckouts();
+test('dev.sh run and switch-launchd.sh up refuse in a worktree before they write a file, and name the main checkout', () => {
+  const { dir, main, wt, run } = liveCheckouts();
   try {
-    for (const args of [['dev.sh', 'db'], ['dev.sh', 'run', 'api']]) {
-      const r = run(wt, ...args);
-      assert.notEqual(r.status, 0);
-      assert.ok(r.stderr.includes(`runs only in the main checkout ${main}`), r.stderr);
-    }
-    assert.equal(docker(), '');
+    const r = run(wt, 'dev.sh', 'run', 'api');
+    assert.notEqual(r.status, 0);
+    assert.ok(r.stderr.includes(`runs only in the main checkout ${main}`), r.stderr);
     assert.equal(existsSync(join(wt, 'platform', '.dev')), false);
     const s = run(wt, 'switch-launchd.sh', 'up', '-y');
     assert.notEqual(s.status, 0);
@@ -1099,23 +1278,9 @@ test('dev.sh db and run refuse in a worktree before they write a file or call do
   }
 });
 
-test('dev.sh db in the main checkout writes the live env file and sets the role ms password as before', () => {
-  const { dir, main, run, docker } = liveCheckouts();
-  try {
-    const r = run(main, 'dev.sh', 'db');
-    assert.equal(r.status, 0, r.stderr);
-    const pw = readFileSync(join(main, 'platform', '.dev', 'env'), 'utf8').match(/^MS_DB_PASSWORD=(\w+)$/m)[1];
-    assert.match(docker(), /^compose up -d postgres$/m);
-    assert.ok(docker().includes(`ALTER ROLE ms PASSWORD '${pw}';`));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// KeepAlive runs this line with a prebuilt api that may predate the SQLite path, so the path must arrive as an env var
-// only: an argument would reach an old binary as a database URL.
-test('dev.sh run api in the main checkout passes the live SQLite path as MS_DB_PATH and no argument, and calls no docker', () => {
-  const { dir, main, run, docker } = liveCheckouts();
+// KeepAlive runs this line with a prebuilt api, so the path arrives as an env var only, the way every api reads it.
+test('dev.sh run api in the main checkout passes the live SQLite path as MS_DB_PATH and no argument', () => {
+  const { dir, main, run } = liveCheckouts();
   try {
     const record = join(dir, 'api-db.log');
     mkdirSync(join(main, 'platform', '.dev', 'bin'), { recursive: true });
@@ -1123,7 +1288,6 @@ test('dev.sh run api in the main checkout passes the live SQLite path as MS_DB_P
     const r = run(main, 'dev.sh', 'run', 'api');
     assert.equal(r.status, 0, r.stderr);
     assert.equal(readFileSync(record, 'utf8'), `${join(main, 'platform', '.dev', 'ms.db')}|0\n`);
-    assert.equal(docker(), '');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1136,11 +1300,11 @@ test('switch-launchd.sh up accepts the main checkout by its physical path and th
     symlinkSync(main, link);
     for (const checkout of [main, link]) {
       const r = run(checkout, 'switch-launchd.sh', 'up', '-y');
-      assert.notEqual(r.status, 0); // the scratch main checkout has no SQLite file, so up stops at the next check
+      assert.notEqual(r.status, 0); // the scratch HOME has no server plist, so up stops at the next check
       assert.ok(!r.stderr.includes('runs only in the main checkout'), r.stderr);
-      assert.match(r.stderr, /copy the live data first: stop the api and worker, load MS_DATABASE_URL from the platform env file, then run go run \.\/cmd\/pg2sqlite -to \.dev\/ms\.db from platform\//);
-      assert.ok(!r.stderr.includes('<postgres url>'), r.stderr);
+      assert.match(r.stderr, /jq is required|plist found/);
     }
+    assert.equal(existsSync(join(dir, 'launchctl.log')), false);
     const w = run(wt, 'switch-launchd.sh', 'up', '-y');
     assert.ok(w.stderr.includes(`up runs only in the main checkout ${main}`), w.stderr);
   } finally {
@@ -1148,241 +1312,32 @@ test('switch-launchd.sh up accepts the main checkout by its physical path and th
   }
 });
 
-test('switch-launchd.sh up refuses until the live SQLite file holds agents, and calls no docker or launchctl and writes no plist', () => {
-  const { dir, main, run, docker } = liveCheckouts();
-  try {
-    const dbFile = join(main, 'platform', '.dev', 'ms.db');
-    const sqlite = (sql) => assert.equal(spawnSync('sqlite3', [dbFile, sql], { encoding: 'utf8' }).status, 0);
-    const up = () => run(main, 'switch-launchd.sh', 'up', '-y');
-    // no file, and a file without agents: refused before status or any change
-    let r = up();
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /copy the live data first: stop the api and worker, load MS_DATABASE_URL from the platform env file, then run go run \.\/cmd\/pg2sqlite -to \.dev\/ms\.db from platform\//);
-    assert.equal(existsSync(dbFile), false, 'the check must not create the file');
-    mkdirSync(join(main, 'platform', '.dev'));
-    sqlite('CREATE TABLE agents (id TEXT)');
-    r = up();
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /copy the live data first: stop the api and worker, load MS_DATABASE_URL from the platform env file, then run go run \.\/cmd\/pg2sqlite -to \.dev\/ms\.db from platform\//);
-    assert.equal(docker(), '');
-    assert.equal(existsSync(join(dir, 'launchctl.log')), false);
-    assert.equal(existsSync(join(dir, 'home')), false);
-    // with an agent the check passes, and up stops at the next check: the scratch HOME has no server plist
-    sqlite(`INSERT INTO agents VALUES ('a1')`);
-    r = up();
-    assert.notEqual(r.status, 0);
-    assert.doesNotMatch(r.stderr, /copy the live data first/);
-    assert.match(r.stderr, /jq is required|plist found/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// sqlite3 finds the home directory through the password database before $HOME, so the rc file also goes into
-// $XDG_CONFIG_HOME/sqlite3/sqliterc, which sqlite3 3.44 and later read first; without -init the guard would see
-// "count(*)" headers there.
-test('switch-launchd.sh up accepts a SQLite file with agents when the owner\'s ~/.sqliterc turns headers on', () => {
-  const xdg = mkdtempSync(join(tmpdir(), 'ms-sqliterc-'));
-  const { dir, main, run } = liveCheckouts({ XDG_CONFIG_HOME: xdg });
-  try {
-    mkdirSync(join(main, 'platform', '.dev'));
-    const db = new DatabaseSync(join(main, 'platform', '.dev', 'ms.db'));
-    db.exec(`CREATE TABLE agents (id TEXT); INSERT INTO agents VALUES ('a1')`);
-    db.close();
-    const rc = '.headers on\n.mode column\n';
-    mkdirSync(join(dir, 'home'));
-    writeFileSync(join(dir, 'home', '.sqliterc'), rc);
-    mkdirSync(join(xdg, 'sqlite3'));
-    writeFileSync(join(xdg, 'sqlite3', 'sqliterc'), rc);
-    // the rc file must reach a plain sqlite3 call, or the guard assertion below proves nothing
-    const plain = spawnSync('sqlite3', [join(main, 'platform', '.dev', 'ms.db'), 'SELECT count(*) FROM agents'],
-      { env: { ...process.env, HOME: join(dir, 'home'), XDG_CONFIG_HOME: xdg }, encoding: 'utf8' });
-    assert.notEqual(plain.stdout.trim(), '1');
-    const r = run(main, 'switch-launchd.sh', 'up', '-y');
-    assert.notEqual(r.status, 0); // the scratch HOME has no server plist, so up stops at the next check
-    assert.doesNotMatch(r.stderr, /copy the live data first/);
-    assert.match(r.stderr, /jq is required|plist found/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(xdg, { recursive: true, force: true });
-  }
-});
-
-test('dev.sh db and run in the main checkout refuse and name the git failure when git fails, and call no docker', () => {
-  const { dir, main, run, docker } = liveCheckouts();
+test('dev.sh run in the main checkout refuses and names the git failure when git fails', () => {
+  const { dir, main, run } = liveCheckouts();
   try {
     writeFileSync(join(dir, 'bin', 'git'), '#!/bin/sh\necho "fatal: stub git" >&2\nexit 1\n', { mode: 0o755 });
-    for (const args of [['dev.sh', 'db'], ['dev.sh', 'run', 'api']]) {
-      const r = run(main, ...args);
-      assert.notEqual(r.status, 0);
-      assert.ok(r.stderr.includes('cannot find the main checkout: git rev-parse failed'), r.stderr);
-    }
-    assert.equal(docker(), '');
+    const r = run(main, 'dev.sh', 'run', 'api');
+    assert.notEqual(r.status, 0);
+    assert.ok(r.stderr.includes('cannot find the main checkout: git rev-parse failed'), r.stderr);
     assert.equal(existsSync(join(main, 'platform', '.dev')), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-// Several scratch checkouts share one scratch $XDG_CONFIG_HOME and one stand-in docker: Postgres reports running and
-// the psql stdin goes to the log.
-const checkouts = (n) => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-devshare-'));
-  const bin = join(dir, 'bin'), xdg = join(dir, 'xdg'), log = join(dir, 'docker.log');
-  mkdirSync(bin); mkdirSync(xdg);
-  writeFileSync(join(bin, 'docker'), '#!/bin/sh\necho "$*" >>"$STUB_DOCKER"; case "$*" in *"ps --status"*) echo postgres ;; *"psql -q"*) cat >>"$STUB_DOCKER" ;; esac\n', { mode: 0o755 });
-  const plats = Array.from({ length: n }, (_, i) => {
-    const plat = join(dir, `plat${i}`);
-    mkdirSync(join(plat, 'scripts'), { recursive: true });
-    for (const f of ['dev.sh', 'api-origins.sh']) writeFileSync(join(plat, 'scripts', f), readFileSync(join('platform/scripts', f)));
-    return plat;
-  });
-  const env = { MS_RUN_DIR: '', PATH: `${bin}:${process.env.PATH}`, STUB_DOCKER: log, XDG_CONFIG_HOME: xdg };
-  const read = (plat) => Object.fromEntries(readFileSync(join(plat, '.dev', 'dev', 'env'), 'utf8').trim().split('\n').map((l) => l.split(/=(.*)/s).slice(0, 2)));
-  const passwords = () => [...readFileSync(log, 'utf8').matchAll(/ALTER ROLE ms_dev PASSWORD '(\w+)'/g)].map((m) => m[1]);
-  return { dir, xdg, plats, env, read, passwords };
-};
-
-test('a second checkout running dev_db keeps the ms_dev password of the first, and an older env file gets the shared one', () => {
-  const { dir, xdg, plats: [first, second, older], env, read, passwords } = checkouts(3);
-  try {
-    const a = 'a'.repeat(48), b = 'b'.repeat(48);
-    const envFile = (pw) => `MS_WORKER_TOKEN=w\nMS_INGEST_TOKEN=i\nMS_DEV_DB_PASSWORD=${pw}\nMS_DATABASE_URL=postgres://ms_dev:${pw}@127.0.0.1:5544/ms_dev\nMS_TEST_DATABASE_URL=postgres://ms_dev:${pw}@127.0.0.1:5544/ms_dev_test\n`;
-    // the first checkout was set up before the shared password existed; its password becomes the shared one
-    mkdirSync(join(first, '.dev', 'dev'), { recursive: true });
-    writeFileSync(join(first, '.dev', 'dev', 'env'), envFile(a), { mode: 0o600 });
-    mkdirSync(join(older, '.dev', 'dev'), { recursive: true });
-    writeFileSync(join(older, '.dev', 'dev', 'env'), envFile(b), { mode: 0o600 });
-    for (const plat of [first, second, older]) {
-      const r = sh('source "$PLAT/scripts/dev.sh"; use_stack dev; dev_db', { ...env, PLAT: plat });
-      assert.equal(r.status, 0, r.stderr);
-    }
-    assert.deepEqual(passwords(), [a, a, a]);
-    assert.equal(readFileSync(join(xdg, 'market-signals', 'dev-db-password'), 'utf8').trim(), a);
-    assert.equal(statSync(join(xdg, 'market-signals', 'dev-db-password')).mode & 0o777, 0o600);
-    for (const plat of [first, second, older]) {
-      const e = read(plat);
-      assert.equal(e.MS_DEV_DB_PASSWORD, a);
-      assert.equal(e.MS_DATABASE_URL, `postgres://ms_dev:${a}@127.0.0.1:5544/ms_dev`);
-      assert.equal(e.MS_TEST_DATABASE_URL, `postgres://ms_dev:${a}@127.0.0.1:5544/ms_dev_test`);
-      assert.equal(statSync(join(plat, '.dev', 'dev', 'env')).mode & 0o777, 0o600);
-      assert.equal(existsSync(join(plat, '.dev', 'env')), false);
-    }
-    // the rewritten env file keeps its own tokens and holds each database line once
-    assert.equal(readFileSync(join(older, '.dev', 'dev', 'env'), 'utf8'), envFile(a));
-    assert.doesNotMatch(readFileSync(env.STUB_DOCKER, 'utf8'), /ALTER ROLE ms PASSWORD|compose up/);
-
-    writeFileSync(join(xdg, 'market-signals', 'dev-db-password'), "x'; DROP ROLE ms; --\n");
-    const r = sh('source "$PLAT/scripts/dev.sh"; use_stack dev; dev_db', { ...env, PLAT: second });
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /does not hold a development database password/);
-    assert.equal(read(second).MS_DEV_DB_PASSWORD, a);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('a malformed password in an older env file does not seed the shared file', () => {
-  const { dir, xdg, plats: [plat], env, read, passwords } = checkouts(1);
-  try {
-    mkdirSync(join(plat, '.dev', 'dev'), { recursive: true });
-    writeFileSync(join(plat, '.dev', 'dev', 'env'), 'MS_WORKER_TOKEN=w\nMS_INGEST_TOKEN=i\nMS_DEV_DB_PASSWORD=short\n', { mode: 0o600 });
-    const r = sh('source "$PLAT/scripts/dev.sh"; use_stack dev; dev_db', { ...env, PLAT: plat });
-    assert.equal(r.status, 0, r.stderr);
-    const shared = readFileSync(join(xdg, 'market-signals', 'dev-db-password'), 'utf8').trim();
-    assert.match(shared, /^[0-9a-f]{48}$/);
-    assert.equal(read(plat).MS_DEV_DB_PASSWORD, shared);
-    assert.deepEqual(passwords(), [shared]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('a failed password generation dies before it writes or links a shared file', () => {
-  const { dir, xdg, plats: [plat], env } = checkouts(1);
-  try {
-    // openssl that prints nothing and succeeds; load_env calls dev_db_password in a command substitution
-    writeFileSync(join(dir, 'bin', 'openssl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    const r = sh('source "$PLAT/scripts/dev.sh"; use_stack dev; load_env; echo loaded', { ...env, PLAT: plat });
-    assert.notEqual(r.status, 0);
-    assert.doesNotMatch(r.stdout, /loaded/);
-    assert.match(r.stderr, /could not generate a development database password/);
-    assert.equal(existsSync(join(xdg, 'market-signals', 'dev-db-password')), false);
-    assert.deepEqual(existsSync(join(xdg, 'market-signals')) ? readdirSync(join(xdg, 'market-signals')) : [], []);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('a failed link of the shared password file dies naming the file and leaves no shared file', () => {
-  const { dir, xdg, plats: [plat], env } = checkouts(1);
-  try {
-    // an ln that always fails, as on a config filesystem without hard links
-    writeFileSync(join(dir, 'bin', 'ln'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-    const r = sh('source "$PLAT/scripts/dev.sh"; use_stack dev; load_env; echo loaded', { ...env, PLAT: plat });
-    assert.notEqual(r.status, 0);
-    assert.doesNotMatch(r.stdout, /loaded/);
-    assert.match(r.stderr, /cannot create .*market-signals\/dev-db-password/);
-    assert.doesNotMatch(r.stderr, /delete it and run again/);
-    assert.deepEqual(readdirSync(join(xdg, 'market-signals')), []);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('dev_config_home uses an absolute XDG_CONFIG_HOME and falls back to ~/.config for an unset or relative one', () => {
-  const home = (xdg) => sh('source platform/scripts/dev.sh; dev_config_home', { XDG_CONFIG_HOME: xdg, HOME: '/home/h', MS_RUN_DIR: tmpdir() }).stdout.trim();
-  for (const form of ['/tmp/xdg', '/Users/u/.config']) assert.equal(home(form), form);
-  for (const form of ['', '.config', 'relative/dir']) assert.equal(home(form), '/home/h/.config', form);
-  // a relative value would resolve inside each checkout; the password file lands under HOME instead
-  const { dir, plats: [plat], env } = checkouts(1);
-  try {
-    const r = sh('source "$PLAT/scripts/dev.sh"; use_stack dev; dev_db', { ...env, PLAT: plat, XDG_CONFIG_HOME: '.config', HOME: join(dir, 'home') });
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(readFileSync(join(dir, 'home', '.config', 'market-signals', 'dev-db-password'), 'utf8'), /^[0-9a-f]{48}\n$/);
-    assert.equal(existsSync(join(plat, '.config')), false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('two concurrent first runs of dev_db from two checkouts both succeed with one shared password', () => {
-  const { dir, xdg, plats: [one, two], env, read, passwords } = checkouts(2);
-  try {
-    // a stand-in ln waits until both runs reach it, so both always pass the missing-file check before either links
-    const realLn = spawnSync('sh', ['-c', 'command -v ln'], { encoding: 'utf8' }).stdout.trim();
-    const sync = join(dir, 'sync');
-    mkdirSync(sync);
-    writeFileSync(join(dir, 'bin', 'ln'), `#!/bin/sh\ntouch "$STUB_SYNC/$$"\ni=0\nwhile [ "$(ls "$STUB_SYNC" | wc -l)" -lt 2 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\nexec ${realLn} "$@"\n`, { mode: 0o755 });
-    const run = `bash -c 'source "$PLAT/scripts/dev.sh"; use_stack dev; dev_db'`;
-    const r = sh(`PLAT="$ONE" ${run} & a=$!; PLAT="$TWO" ${run} & b=$!; wait $a && wait $b`, { ...env, ONE: one, TWO: two, STUB_SYNC: sync });
-    assert.equal(readdirSync(sync).length, 2);
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(read(one).MS_DEV_DB_PASSWORD, read(two).MS_DEV_DB_PASSWORD);
-    assert.deepEqual(passwords(), [read(one).MS_DEV_DB_PASSWORD, read(one).MS_DEV_DB_PASSWORD]);
-    assert.deepEqual(readdirSync(join(xdg, 'market-signals')), ['dev-db-password']);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('the development env file has its own tokens and password, mode 600, and the live env file keeps database ms', () => {
+test('the development and the live env file each hold only their own worker and ingest tokens, mode 600', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-devenv-'));
   try {
     const plat = join(dir, 'plat');
     mkdirSync(join(plat, 'scripts'), { recursive: true });
     for (const f of ['dev.sh', 'api-origins.sh']) writeFileSync(join(plat, 'scripts', f), readFileSync(join('platform/scripts', f)));
-    const r = sh('source "$PLAT/scripts/dev.sh"; load_env; use_stack dev; load_env', { PLAT: plat, MS_RUN_DIR: '', XDG_CONFIG_HOME: join(dir, 'xdg') });
+    const r = sh('source "$PLAT/scripts/dev.sh"; load_env; use_stack dev; load_env', { PLAT: plat, MS_RUN_DIR: '' });
     assert.equal(r.status, 0, r.stderr);
     const read = (p) => Object.fromEntries(readFileSync(p, 'utf8').trim().split('\n').map((l) => l.split(/=(.*)/s).slice(0, 2)));
-    const devFile = join(plat, '.dev', 'dev', 'env');
-    const live = read(join(plat, '.dev', 'env')), dev = read(devFile);
-    assert.equal(statSync(devFile).mode & 0o777, 0o600);
-    assert.match(live.MS_DATABASE_URL, /^postgres:\/\/ms:[0-9a-f]{48}@127\.0\.0\.1:5544\/ms$/);
-    assert.equal(dev.MS_DATABASE_URL, `postgres://ms_dev:${dev.MS_DEV_DB_PASSWORD}@127.0.0.1:5544/ms_dev`);
-    assert.equal(dev.MS_TEST_DATABASE_URL, `postgres://ms_dev:${dev.MS_DEV_DB_PASSWORD}@127.0.0.1:5544/ms_dev_test`);
-    assert.equal(dev.MS_DB_PASSWORD, undefined);
-    assert.notEqual(dev.MS_DEV_DB_PASSWORD, live.MS_DB_PASSWORD);
+    const devFile = join(plat, '.dev', 'dev', 'env'), liveFile = join(plat, '.dev', 'env');
+    const live = read(liveFile), dev = read(devFile);
+    for (const f of [devFile, liveFile]) assert.equal(statSync(f).mode & 0o777, 0o600, f);
+    for (const e of [live, dev]) assert.deepEqual(Object.keys(e).sort(), ['MS_INGEST_TOKEN', 'MS_WORKER_TOKEN']);
     assert.notEqual(dev.MS_WORKER_TOKEN, live.MS_WORKER_TOKEN);
     assert.notEqual(dev.MS_INGEST_TOKEN, live.MS_INGEST_TOKEN);
   } finally {
@@ -1390,19 +1345,21 @@ test('the development env file has its own tokens and password, mode 600, and th
   }
 });
 
-// MS_RUN_DIR points both stacks at one scratch env file: each stack refuses the other stack's file and appends nothing.
-test('load_env refuses an env file that holds the other stack database password and leaves it unchanged', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-envmix-'));
+// The launchd jobs start together, so a second load_env can publish the env file while this one draws its tokens.
+// The stand-in openssl plays that run: on its first call it writes a complete file with a known pair.
+test('load_env keeps the env file a concurrent first run published, sources that pair and leaves no temp file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-envrace-'));
   try {
-    const file = join(dir, 'env');
-    for (const [stack, line, owner] of [['dev', 'MS_DB_PASSWORD=live', 'live'], ['live', 'MS_DEV_DB_PASSWORD=dev', 'development']]) {
-      writeFileSync(file, `MS_WORKER_TOKEN=w\nMS_INGEST_TOKEN=i\n${line}\n`, { mode: 0o600 });
-      const before = readFileSync(file, 'utf8');
-      const r = sh(`source platform/scripts/dev.sh; use_stack ${stack}; load_env`, { MS_RUN_DIR: dir });
-      assert.notEqual(r.status, 0, stack);
-      assert.match(r.stderr, new RegExp(`belongs to the ${owner} stack`));
-      assert.equal(readFileSync(file, 'utf8'), before);
-    }
+    const bin = join(dir, 'bin'), run = join(dir, 'run');
+    mkdirSync(bin); mkdirSync(run);
+    const pair = 'MS_WORKER_TOKEN=known-worker\nMS_INGEST_TOKEN=known-ingest\n';
+    writeFileSync(join(bin, 'openssl'), `#!/bin/sh\nif [ ! -f "$DIR/called" ]; then : >"$DIR/called"; (umask 077; printf '${pair.replace(/\n/g, '\\n')}' >"$MS_RUN_DIR/env"); fi\necho 00112233445566778899aabbccddeeff\n`, { mode: 0o755 });
+    const r = sh('source platform/scripts/dev.sh; load_env; echo "$MS_WORKER_TOKEN $MS_INGEST_TOKEN"', { DIR: dir, MS_RUN_DIR: run, PATH: `${bin}:${process.env.PATH}` });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'known-worker known-ingest');
+    assert.equal(readFileSync(join(run, 'env'), 'utf8'), pair);
+    assert.equal(statSync(join(run, 'env')).mode & 0o777, 0o600);
+    assert.deepEqual(readdirSync(run).filter((f) => f.startsWith('.env.')), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

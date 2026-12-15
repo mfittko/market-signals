@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Back up everything that would be painful to lose:
-#   - the console database (Postgres): agents, strategies, runs, imported history, advisory positions
+#   - the console's SQLite file platform/.dev/ms.db: agents, strategies, runs, imported history, advisory positions
 #   - the engine's SQLite files (candles, signals) and its settings and notes
-#   - the console's SQLite file platform/.dev/ms.db, when it exists (restore-sqlite does not restore it)
 #
-#   scripts/backup.sh [dest-dir]      dump into <dest-dir>/<timestamp>/ (default: <main checkout>/tmp/backups)
-#   (a folder is marked and kept only after its dump verifies; a failed run removes its folder)
-#   scripts/backup.sh scheduled       dump into the backupDir root named in data/settings.json (the daily launchd job);
+#   scripts/backup.sh [dest-dir]      copy into <dest-dir>/<timestamp>/ (default: <main checkout>/tmp/backups)
+#   (a folder is marked and kept only after its copies verify; a failed run removes its folder)
+#   scripts/backup.sh scheduled       copy into the backupDir root named in data/settings.json (the daily launchd job);
 #                                     fails without creating anything when settings.json is missing or not valid JSON,
 #                                     or backupDir is unset, not absolute, holds a single quote, is inside the checkout,
-#                                     missing or not writable
-#   scripts/backup.sh restore <dir>   restore the Postgres dump from a backup directory (asks first)
+#                                     missing or not writable, and fails when platform/.dev/ms.db is missing
+#   scripts/backup.sh restore <dir>   restore platform/.dev/ms.db (asks first); checks the backup file first, refuses
+#                                     a symlinked ms.db and refuses while the api job is loaded or a process holds
+#                                     ms.db (stop the api job first), and keeps the old file in a
+#                                     new platform/.dev/.pre-restore-<timestamp>.XXXXXX/
 #   scripts/backup.sh restore-sqlite <dir>  restore candles.db, signals.db and settings.json (asks first); checks the
 #                                     backup files first, stops the engine job during the copy, refuses while another
 #                                     process holds the databases, and, once the engine is stopped, keeps the old files
@@ -25,17 +27,52 @@ set -euo pipefail
 WT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$(dirname "${BASH_SOURCE[0]}")/main-root.sh"
 MAIN="$(main_root "$WT")"
-PG="${MS_PG_CONTAINER:-platform-postgres-1}"
 BUSY_TIMEOUT_MS=60000 # how long the copy of one database waits for locks, in total
 
 die() { echo "error: $*" >&2; exit 1; }
-command -v docker >/dev/null || die "docker is required"
 
+# intact <file>: the SQLite file passes its integrity check. -init /dev/null and the output flags keep an owner
+# ~/.sqliterc or $XDG_CONFIG_HOME/sqlite3/sqliterc from changing the answer the comparison reads.
+intact() { [ "$(sqlite3 -init /dev/null -batch -noheader -list "$1" 'pragma integrity_check')" = ok ]; }
+
+API_JOB=com.market-signals.platform-api
 restore() {
-  local dir="${1:-}"; [ -f "$dir/console.pgdump" ] && [ -f "$dir/$MARKER" ] || die "usage: $0 restore <backup-dir containing console.pgdump>"
-  echo "This replaces the contents of the console database with $dir/console.pgdump."
+  local dir="${1:-}" dev="$MAIN/platform/.dev" pre holders rc kept=0
+  local stop="stop the api job with launchctl bootout gui/$(id -u)/$API_JOB, run the restore again, then run MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up"
+  [ -f "$dir/$MARKER" ] && [ -f "$dir/ms.db" ] || die "usage: $0 restore <backup-dir containing $MARKER and ms.db>"
+  command -v sqlite3 >/dev/null || die "sqlite3 is required"
+  command -v lsof >/dev/null || die "lsof is required"
+  # SQLite keeps -wal and -shm next to the link target, so the rollback copy and their removal would miss them
+  [ ! -L "$dev/ms.db" ] || die "$dev/ms.db is a symlink; replace it with the file it points to and run the restore again; nothing was restored"
+  intact "$dir/ms.db" || die "the backup file failed its integrity check: $dir/ms.db; nothing was restored"
+  # an empty file passes the integrity check
+  [ "$(sqlite3 -init /dev/null -batch -noheader -list "$dir/ms.db" "select count(*) from sqlite_master where type='table' and name='agents'")" = 1 ] ||
+    die "the backup file is empty or holds no agents table: $dir/ms.db; nothing was restored"
+  echo "This replaces $dev/ms.db with the copy in $dir."
   read -r -p "Type 'restore' to continue: " a; [ "$a" = restore ] || die "cancelled"
-  docker exec -i "$PG" pg_restore -U ms -d ms --clean --if-exists --single-transaction --exit-on-error --no-owner < "$dir/console.pgdump"
+  # a KeepAlive job that crash-loops can hold no file at the lsof check and restart before the copy
+  if launchctl print "gui/$(id -u)/$API_JOB" >/dev/null 2>&1; then die "the api job $API_JOB is loaded; $stop; nothing was restored"; fi
+  if [ -f "$dev/ms.db" ]; then
+    # only an empty holder list (exit 1, no output) means free; an lsof error counts as held
+    holders="$(lsof -w -t -- "$dev/ms.db" 2>&1)" && rc=0 || rc=$?
+    if [ "$rc" != 1 ] || [ -n "$holders" ]; then die "a process still holds $dev/ms.db, or lsof could not check it (${holders:-exit $rc}); $stop; nothing was restored"; fi
+  fi
+  # the scheduled prune can remove the folder while the prompt waits
+  [ -f "$dir/ms.db" ] || die "the backup folder changed after the check ($dir/ms.db is gone); nothing was restored"
+  mkdir -p "$dev"
+  # a new folder per restore, so a second restore in the same second never shares or replaces an earlier copy
+  pre="$(mktemp -d "$dev/.pre-restore-$(date +%Y%m%d-%H%M%S).XXXXXX")" || die "could not create a pre-restore folder in $dev; nothing was restored"
+  # no process holds the file, so the file and its WAL are the whole current state; a plain copy also keeps a file
+  # that an earlier failed restore left damaged, which sqlite3 could not read
+  for f in ms.db ms.db-wal; do
+    [ -f "$dev/$f" ] || continue
+    command cp -p "$dev/$f" "$pre/$f" || { command rm -rf -- "$pre"; die "the rollback copy failed: $dev/$f; nothing changed"; }
+    kept=1
+  done
+  [ "$kept" = 0 ] || echo "the current file is kept in $pre"
+  command rm -f "$dev/ms.db-wal" "$dev/ms.db-shm"
+  command cp -p "$dir/ms.db" "$dev/ms.db" || die "the copy failed: $dir/ms.db; restore incomplete (old file in $pre)"
+  intact "$dev/ms.db" || die "the restored file failed its integrity check: $dev/ms.db (old file in $pre)"
   echo "restored."
 }
 
@@ -88,19 +125,17 @@ backup() {
   chmod 700 "$out"
   # a failed run leaves no folder behind; the path is expanded now because bash 3.2 (/bin/bash) drops locals before EXIT
   trap "rm -rf -- $(printf '%q' "$out")" EXIT
-  docker exec "$PG" pg_dump -U ms -d ms --format=custom --no-owner > "$out/console.pgdump"
-  # platform/.dev/ms.db is the console's SQLite file; it exists only once the live stack runs on SQLite
+  # platform/.dev/ms.db is the console's SQLite file; a checkout whose live stack never ran has none
   for src in "$MAIN/data/candles.db" "$MAIN/data/signals.db" "$MAIN/platform/.dev/ms.db"; do
     [ -f "$src" ] || continue
     sqlite3 -cmd ".timeout $BUSY_TIMEOUT_MS" "$src" ".backup '$out/$(basename "$src")'" || die "the SQLite copy failed: $src"
   done
   for f in settings.json notes.md; do [ -f "$MAIN/data/$f" ] && command cp -p "$MAIN/data/$f" "$out/$f"; done
-  chmod 600 "$out"/*
-  # prove the dump is readable before trusting it
-  docker exec -i "$PG" pg_restore --list < "$out/console.pgdump" >/dev/null || die "the Postgres dump is not readable: $out"
+  # an empty folder (no source file at all) has nothing to chmod
+  for f in "$out"/*; do [ -e "$f" ] && chmod 600 "$f"; done
   for f in candles.db signals.db ms.db; do
     [ -f "$out/$f" ] || continue
-    [ "$(sqlite3 "$out/$f" 'pragma integrity_check')" = ok ] || die "the SQLite copy failed its integrity check: $out/$f"
+    intact "$out/$f" || die "the SQLite copy failed its integrity check: $out/$f"
   done
   : > "$out/$MARKER" # only a verified backup is marked, so prune and restore never see a broken one
   trap - EXIT
@@ -123,6 +158,8 @@ scheduled() {
   main="$(cd "$MAIN" && /bin/pwd -P)"
   case "$(cd "$root" && /bin/pwd -P)/" in "$main"/*) die "scheduled backup: backupDir is inside the checkout $MAIN: $root" ;; esac
   [ -w "$root" ] || die "scheduled backup: backupDir is not writable: $root"
+  # the live stack always has its console file; a scheduled backup without it would look healthy and miss the console data
+  [ -f "$MAIN/platform/.dev/ms.db" ] || die "scheduled backup: the console file $MAIN/platform/.dev/ms.db is missing"
   echo "$(date '+%Y-%m-%d %H:%M:%S') scheduled backup into $root"
   backup "$root"
 }
@@ -145,7 +182,7 @@ restore_sqlite() {
   # a damaged backup file is refused before anything stops or changes
   for f in candles.db signals.db; do
     [ -f "$dir/$f" ] || continue
-    [ "$(sqlite3 "$dir/$f" 'pragma integrity_check')" = ok ] || die "the backup file failed its integrity check: $dir/$f; nothing was restored"
+    intact "$dir/$f" || die "the backup file failed its integrity check: $dir/$f; nothing was restored"
   done
   echo "This replaces candles.db, signals.db and settings.json in $data with the copies in $dir."
   read -r -p "Type 'restore' to continue: " a; [ "$a" = restore ] || die "cancelled"
@@ -184,7 +221,7 @@ restore_sqlite() {
     [ "$f" = settings.json ] && { command cp -p "$dir/$f" "$data/$f"; continue; }
     command rm -f "$data/$f-wal" "$data/$f-shm"
     command cp -p "$dir/$f" "$data/$f"
-    [ "$(sqlite3 "$data/$f" 'pragma integrity_check')" = ok ] || die "the restored file failed its integrity check: $data/$f (old files in $pre)"
+    intact "$data/$f" || die "the restored file failed its integrity check: $data/$f (old files in $pre)"
   done
   trap - EXIT
   if [ "$stopped" = 1 ]; then start_engine; fi

@@ -6,7 +6,7 @@ The control plane has no write path to the portfolio.
 
 ```
 Node engine ──snapshot──▶ Go control plane ──claim (lease + fence)──▶ Go worker ──▶ runtime (mock | llm | claude-code)
-     │  ▲                      │  ▲  Postgres                              │
+     │  ▲                      │  ▲  SQLite                                │
      │  └──engine decision─────┘  └── run events, tool audit ◀── tool gateway (allowlist, budget, scope)
      └── deterministic exits, fills, kill switch (unchanged)         │
                                                                      ▼
@@ -15,12 +15,11 @@ Node engine ──snapshot──▶ Go control plane ──claim (lease + fence)
 
 ## Run it
 
-Needs docker, go, pnpm, jq, openssl. Do not pipe the launcher into another command.
+Needs go, pnpm, jq, openssl and sqlite3. Do not pipe the launcher into another command.
 
 ```sh
 cd platform
-scripts/dev.sh db        # once, main checkout only: creates the shared Postgres container on 127.0.0.1:5544
-scripts/dev.sh up        # development stack (needs the Postgres container dev.sh db creates): control plane :8081, worker, console :3000
+scripts/dev.sh up        # development stack on .dev/dev/ms.db: control plane :8081, worker, console :3000
 scripts/smoke.sh         # end-to-end check, about 10 seconds
 open http://127.0.0.1:3000
 scripts/dev.sh down
@@ -28,59 +27,41 @@ scripts/dev.sh down
 
 ### Two stacks
 
-The development stack and the live stack run side by side. The only thing the two stacks share is the Postgres
-server on `127.0.0.1:5544`. `dev.sh down --db` stops that shared server, so it also stops the database of the live
-stack.
+The development stack and the live stack run side by side. Each has its own SQLite file, run directory, env file
+and ports. The two stacks share only the checkout rules below: the live command runs only in the main checkout,
+and the development stack of every checkout uses the same ports.
 
 | | Development | Live |
 |---|---|---|
-| Commands | `dev.sh up`, `down`, `status`, `logs` | `dev.sh run api\|worker\|web` (the launchd jobs from `switch-launchd.sh`), `dev.sh db` |
+| Commands | `dev.sh up`, `down`, `status`, `logs` | `dev.sh run api\|worker\|web` (the launchd jobs from `switch-launchd.sh`) |
 | Run directory (binaries, pid files, logs) | `platform/.dev/dev/` | `platform/.dev/` |
 | Env file (mode 600, gitignored) | `platform/.dev/dev/env` | `platform/.dev/env` |
-| Database and role | `ms_dev`, role `ms_dev`; Go tests use `ms_dev_test` | `ms`, role `ms`; Go tests use `ms_test` |
+| SQLite file | `platform/.dev/dev/ms.db` | `platform/.dev/ms.db` |
 | Control plane | `127.0.0.1:8081` | `127.0.0.1:8080` |
 | Console | `127.0.0.1:3000` (`pnpm dev`) | `127.0.0.1:$MS_CONSOLE_PORT` (3737 by default) |
 
-Each env file holds its own worker token and ingest token. The live env file holds the password of the role `ms`,
-and every development env file holds the shared `ms_dev` password described below. `dev.sh up` creates the role
-`ms_dev` and its two databases in the running Postgres server and never changes the role `ms`. `backup.sh` dumps
-the live database `ms` only. `MS_RUN_DIR` overrides the run directory of both stacks, for tests.
+Each env file holds its own worker token and ingest token. `backup.sh` copies the live file `platform/.dev/ms.db`
+only. `MS_RUN_DIR` overrides the run directory of both stacks, for tests.
 
-The live-stack commands `dev.sh db` and `dev.sh run` run only in the main checkout, which `switch-launchd.sh` finds
-the same way: the checkout that holds the git directory. Every checkout shares the one Postgres container and its
-role `ms`. `dev.sh db` from a worktree would recreate that container and set a new `ms` password that the live jobs
-do not hold, so the live API would go down. In a worktree they refuse before they write a file or call Docker, and
-the message names the main checkout. A separate clone counts as its own main checkout. The development commands work
-in every checkout.
+The live-stack command `dev.sh run` runs only in the main checkout, which `switch-launchd.sh` finds the same way:
+the checkout that holds the git directory. `dev.sh run` serves the live file `platform/.dev/ms.db` of the main
+checkout, so a run from a worktree would start a second live stack on an empty file of its own. In a worktree it
+refuses before it writes a file, and the message names the main checkout. A separate clone counts as its own main
+checkout. The development commands work in every checkout.
 
-Several checkouts (the main checkout and its worktrees, or other clones) share the one development database. Each
-checkout has its own run directory and env file, but all of them use the role `ms_dev`, the databases `ms_dev` and
-`ms_dev_test`, and one password. The password lives once per user in
-`$XDG_CONFIG_HOME/market-signals/dev-db-password` (`~/.config` when `XDG_CONFIG_HOME` is unset or relative, mode
-600), outside every checkout. So a `dev.sh up` in a second checkout leaves the first checkout's stack able to
-connect. The first development command after this change (`dev.sh up`, `status` or `down`, in any checkout) keeps
-the password its env file already holds, and later checkouts adopt it. An env file with another password gets the
-shared one at its next development command; restart that checkout's running stack with `dev.sh down` and
-`dev.sh up`. The checkouts also share the ports 8081 and 3000 and the one-control-plane rule below, so one
-development stack runs at a time. A second concurrent `dev.sh up` waits on a Postgres advisory lock only while it
-creates the role and the databases, and otherwise fails with a clear message. In the same checkout it refuses at once
-with `another scripts/dev.sh up runs in this checkout` and names the lock directory `.dev/dev/up.lock`; a killed run
-can leave that directory behind, so remove it and run again. From another checkout, `dev.sh up` refuses before it
-builds anything, or fails once its own api or console exits, when the other checkout's stack answers on port 8081 or
-3000, and the message names the port: stop that stack with `scripts/dev.sh down` there.
+Each checkout (the main checkout and its worktrees, or other clones) has its own run directory, env file and
+development SQLite file. The checkouts share the ports 8081 and 3000, so one development stack runs at a time. In
+the same checkout a second concurrent `dev.sh up` refuses at once with `another scripts/dev.sh up runs in this
+checkout` and names the lock directory `.dev/dev/up.lock`; a killed run can leave that directory behind, so remove
+it and run again. From another checkout, `dev.sh up` refuses before it builds anything, or fails once its own api
+or console exits, when the other checkout's stack answers on port 8081 or 3000, and the message names the port:
+stop that stack with `scripts/dev.sh down` there.
 
-Upgrade step: a development stack started before the two stacks existed runs from `platform/.dev/`, and the new
-`dev.sh down` cannot see it. Stop it before the first `dev.sh up` or `switch-launchd.sh up`: run the old
-`scripts/dev.sh down` before you pull this change. After the pull, run
-`bash -c 'source scripts/dev.sh; for p in web worker api; do stop_one "$p"; done'` from `platform/`.
-`MS_RUN_DIR=.dev scripts/dev.sh down` does not work: `dev.sh` refuses an env file that holds the other stack's
-database password, so neither stack can append its lines to the other stack's env file.
-
-One control plane runs per database. At start the control plane takes a Postgres session advisory lock on a
-dedicated connection named `ms-api <listen address>`. A second control plane on the same database exits with
-code 1 before it binds a port, and its message names the database and the holder (backend pid,
-`application_name`, start time). Postgres releases the lock when the holder's session ends, also after `kill -9`.
-The lock is per database, so the two stacks do not block each other.
+One control plane runs per SQLite file. At start the control plane takes an exclusive `flock` on the
+symlink-resolved database path plus `.lock` and writes its pid, listen address and start time into that file. A
+second control plane on the same file exits with code 1 before it binds a port, and its message names the file and
+the holder. The OS releases the lock when the holder exits, also after `kill -9`. The lock is per file, so the two
+stacks do not block each other.
 
 In the console:
 
@@ -116,10 +97,10 @@ In the console:
 The LLM agent and strategy coaching read the endpoint, model and key from the settings store on every model
 call (see Settings store). The launcher passes the control plane the file `MS_SETTINGS` names, else the engine's
 `data/settings.json` in the launcher's own checkout, and the control plane imports it at start. A git worktree
-never falls back to the main checkout's file. All development checkouts share one settings store (the `ms_dev`
-database), and a control plane start without a settings file keeps the values the last import stored. A
-worktree without its own `data/settings.json` therefore uses the key that the last import of any checkout
-stored, often the main checkout's key. The console dev server never sees the key. Without a key the LLM agent's runs fail
+never falls back to the main checkout's file. Each development checkout has its own settings store in its
+`platform/.dev/dev/ms.db`, and a control plane start without a settings file keeps the values the last import
+into that file stored. A new worktree without its own `data/settings.json` therefore starts without a key. The
+console dev server never sees the key. Without a key the LLM agent's runs fail
 with `model gateway: not_configured`, and the mock agent runs through `scripts/smoke.sh` or the API.
 
 To open the console from another host name, list it in `MS_ALLOWED_ORIGINS` as comma-separated entries. The
@@ -202,23 +183,19 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 Run everything:
 
 ```sh
-(cd platform && set -a && . .dev/dev/env && go test -p 1 -race -count=1 ./...)   # database ms_dev_test, from scripts/dev.sh up
-node --test test/control-plane.test.mjs                                          # from the repo root
+(cd platform && go test -p 1 -race -count=1 ./...)   # every test opens its own SQLite file
+node --test test/control-plane.test.mjs              # from the repo root
 ```
 
-No database password is committed. The first development command creates the shared development password once
-(see above), and `scripts/dev.sh up` writes it into `platform/.dev/dev/env` (mode 600, gitignored) and sets the role `ms_dev` to it. The live `platform/.dev/env` holds `MS_DB_PASSWORD` for the role `ms`,
-which `dev.sh db` sets and Docker Compose reads. Each file holds `MS_DATABASE_URL`, which `cmd/api` and `cmd/import`
-require, and `MS_TEST_DATABASE_URL` for the Go tests that use Postgres. The alert, marketdata, ledger, legacy
-import and strategy tests and `monitor/feed_test.go` run on SQLite and need no database; only their Postgres
-smoke tests need it. A Postgres
-test skips without it, or fails when `MS_REQUIRE_DB=1` or `CI` is set. To run `docker compose` by hand, export the live file first with `set -a && . .dev/env`.
+The Go tests need no database service and no env file. Each test opens a migrated SQLite file under its own
+temporary directory. The env files hold only the worker and ingest tokens. The commands find their SQLite file
+through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the api.
 
 ## Deliberate simplifications
 
 | Epic text | Prototype |
 |---|---|
-| Chi, pgx, sqlc | stdlib `net/http`, pgx, hand-written SQL |
+| Chi, pgx, sqlc | stdlib `net/http`, `database/sql` with `modernc.org/sqlite`, hand-written SQL |
 | WebSocket | Server-Sent Events over the durable event log, resumable with `Last-Event-ID` |
 | Tailwind, shadcn, TanStack Query | plain CSS and `fetch` |
 | Awaiting approval state | present in the schema, unused because nothing executes |
@@ -263,12 +240,12 @@ Correlation windows have no Go table yet and remain unverified. A passing dry ru
 
 ## Settings store
 
-Go keeps a typed copy of the engine settings in Postgres (`internal/settings`). The engine's `data/settings.json`
+Go keeps a typed copy of the engine settings in its SQLite store (`internal/settings`). The engine's `data/settings.json`
 stays the live source until the Go store owns settings writes
 (https://github.com/mfittko/market-signals/issues/365). The mirror is one way:
 
 - `go run ./cmd/settings-import --settings ../data/settings.json` copies the file into the store. It reads
-  `MS_DATABASE_URL` or `-db`. It takes the control-plane stack lock first, so it refuses with exit 1 while an api
+  `MS_DB_PATH` or `-db`. It takes the control-plane stack lock first, so it refuses with exit 1 while an api
   runs on that database, and an api that starts during the import refuses to start and exits with code 1; the api imports
   the file itself at start when `MS_SETTINGS` is set. An unchanged file adds no revision. A changed file adds one revision that names only
   the changed keys. Unknown or invalid keys keep their stored value. The import trims `OPENAI_BASE_URL` and
@@ -286,7 +263,7 @@ stays the live source until the Go store owns settings writes
   `PATCH` with `baseRevision`. It defaults to on. Both startup and manual imports ignore this key, even
   when the file supplies a value. If you disable the gate, check the box again to restore suppression
   for Go alerts and new paper entries.
-- Job owner flags (`candles`, `alerts`, `bot`, `news`, each `node` or `go`, default `node`) exist only in Postgres.
+- Job owner flags (`candles`, `alerts`, `bot`, `news`, each `node` or `go`, default `node`) exist only in the Go settings store.
   `GET` and `PUT /api/v1/operator/job-owners` read and set them with `Authorization: Bearer $MS_OPERATOR_TOKEN`.
   Without `MS_OPERATOR_TOKEN` the operator routes answer 401. The steps to switch each job kind are in
   [docs/job-owners.md](../docs/job-owners.md).
@@ -407,7 +384,7 @@ No live job feeds the replay or delivers notifications.
 
 ## Candle keeper
 
-`internal/marketdata` keeps the Postgres `candles` table fresh with the Node keep-fresh rules. The api runs it
+`internal/marketdata` keeps the SQLite `candles` table fresh with the Node keep-fresh rules. The api runs it
 every minute, 5 s after the whole minute, so a completed bar is stored within its first minute. It fetches
 whatever the job owner flag `jobOwner.candles` says; no Go code reads that key. Every candle read in the api, the
 agent tools and the position monitor comes from the store. A read the store cannot answer (the pair is not kept,
@@ -416,7 +393,7 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
 
 - Combos are the `watchers` pairs, the `bot.bots` keys, every stored pair, and the M1 and own pair of every open
   shadow position. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
-  `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers` and `bot.bots` from the Postgres settings
+  `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers` and `bot.bots` from the Go settings
   store, so a console change reaches it at the next api start.
 - A combo with no stored bar seeds 500 bars. A combo whose newest bar opened more than 2 bars ago fetches the
   missing bars plus 2, at most 2500, then repairs up to 3 gaps wider than 3 bars in the fetched window. A seed or
@@ -572,8 +549,8 @@ The offset leaves bucket boundaries, cycle deadlines and health thresholds uncha
 https://github.com/mfittko/market-signals/issues/365.
 
 - `go run ./cmd/strategies-import --sqlite ../data/candles.db` mirrors the engine strategy versions. It inserts only
-  versions Postgres does not hold, with the engine flags and row id (`engine_id`). It also fills a missing `engine_id`
-  and moves the `engine_id` of a recreated version with the same prompt. It reads `MS_DATABASE_URL` or `-db` and takes
+  versions the Go store does not hold, with the engine flags and row id (`engine_id`). It also fills a missing `engine_id`
+  and moves the `engine_id` of a recreated version with the same prompt. It reads `MS_DB_PATH` or `-db` and takes
   the control-plane stack lock first, so it refuses with exit 1 while an api runs on that database; console saves
   run serially through db.Write inside the api.
 - On each run the mirror copies `active` and `archived` for the versions it took from the engine: rows with the engine's
@@ -587,7 +564,7 @@ https://github.com/mfittko/market-signals/issues/365.
   `engine_id`), even when the prompts match. Imported chat versions already have an `engine_id` and still sync.
   The JSON report counts inserted and skipped versions and lists two other kinds of version:
   - `clashes`: every engine version of a clashed name.
-  - `recreated`: a version the engine deleted and saved again under a new id, while Postgres still holds the old id.
+  - `recreated`: a version the engine deleted and saved again under a new id, while the Go store still holds the old id.
     The name keeps importing. With the same prompt the stored version takes the new `engine_id`. With another prompt
     the stored version stays as it is; to take the engine's version, delete the stored row and run the import again.
 - The mirror has three known gaps, which https://github.com/mfittko/market-signals/issues/365 must settle:
@@ -595,7 +572,7 @@ https://github.com/mfittko/market-signals/issues/365.
   - The engine recreates a version with another prompt and activates it. The stored version keeps its flags while the
     previously active engine version becomes inactive. A console version saved after the last run then stays active;
     otherwise no version of that name is active.
-  - The engine activates a version that Postgres stores as a console-created row, because the console saved the same
+  - The engine activates a version that the Go store holds as a console-created row, because the console saved the same
     prompt first. The mirror fills its `engine_id` but never changes the flags of a console-created row. That row stays
     as the console left it, and the other versions of the name keep their flags: the previous engine version becomes
     inactive and a console version stays active.
@@ -610,13 +587,13 @@ https://github.com/mfittko/market-signals/issues/365.
 
 ## Paper ledger
 
-`internal/ledger` is the Go paper ledger in Postgres (`ledger_*` tables, migration `008_ledger.sql`). Open, close,
+`internal/ledger` is the Go paper ledger in SQLite (`ledger_*` tables in `migrations/sqlite/001_schema.sql`). Open, close,
 partial close, fill, mark, halt and halt reset each run in one transaction and take an idempotency key: a repeated key
 books nothing, and a failed operation writes nothing. A key is bound to its operation and target position, so a key
 reused for another position is refused. Seed takes no key; it creates the single account row once (`ON CONFLICT DO
 NOTHING`). Fills use the shared fill function (`internal/fill`). A second
-close of a position is refused by the UNIQUE key on `ledger_trades.position_id`. Replay (migration
-`009_ledger_replay.sql`) judges every stored candle of a position's instrument and granularity after its last judged
+close of a position is refused by the UNIQUE key on `ledger_trades.position_id`. Replay (the
+`last_judged_at` column in `migrations/sqlite/001_schema.sql`) judges every stored candle of a position's instrument and granularity after its last judged
 bar (first the bar that contains the entry), up to the newest completed bar the caller names, and stores the newest
 judged bar in the same transaction. A stop touched between two evaluations fills at that bar's time and price, and a
 restart neither skips nor re-judges a bar. A bar that opened before the entry is judged with the entry price as its
