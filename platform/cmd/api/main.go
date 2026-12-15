@@ -117,7 +117,8 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 		p.news = (&news.Poller{DB: st.DB, Sources: &news.Sources{Client: client, Log: log}, Queries: queries, Log: log}).Run
 	}
 	// after the stack lock, so one runner keeps the cycle cursors per database
-	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: []scheduler.Hook{alert.FlipHook(st.DB, log)}, Log: log}).Run
+	// No judge yet: the hook records with notify off, so no cycle enqueues a flip or an impulse.
+	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: []scheduler.Hook{alert.FlipHook(st.DB, log, nil)}, Log: log}).Run
 	if engine != "" {
 		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 		p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }

@@ -194,21 +194,10 @@ func recordMutedImpulse(ctx context.Context, tx *sql.Tx, inst, gran string, valu
 		return nil
 	}
 	in := impulseInput{Instrument: inst, Granularity: gran, Settings: values}
-	// A configured period can exceed the flip window. Aggregate only the preceding
-	// volumes in SQLite instead of allocating up to MaxInt32 bars.
-	if period := impulseKnobs(values).Period; len(cs) == marketdata.SignalWindow && period > float64(len(cs)-2) {
-		err := tx.QueryRowContext(ctx, `SELECT avg(coalesce(volume,0)) FROM (
-			SELECT volume FROM candles WHERE instrument=? AND granularity=? AND time<?
-			ORDER BY time DESC LIMIT ?) HAVING count(*)=?`,
-			inst, gran, db.TS(cs[len(cs)-2].Time), int64(period), int64(period)).Scan(&in.longWindowMean)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
+	ok, err := impulseMean(ctx, tx, &in, cs)
+	if err != nil || !ok {
+		return err
 	}
-	var err error
 	if in.History, err = impulseHistory(ctx, tx, inst, gran, cs); err != nil {
 		return err
 	}
@@ -219,6 +208,39 @@ func recordMutedImpulse(ctx context.Context, tx *sql.Tx, inst, gran string, valu
 	_, err = tx.ExecContext(ctx, `INSERT INTO signals (instrument, granularity, time, kind, signal, price, verdict, reason)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, inst, gran, db.TS(r.Time), r.Kind, r.Signal, r.Price, r.Verdict, r.Reason)
 	return err
+}
+
+// sendImpulse records the pair's impulse with notify on and enqueues its event in tx. flipSent marks a flip
+// event enqueued in the same transaction, which takes the cycle's one notification.
+func sendImpulse(ctx context.Context, tx *sql.Tx, n *Notify, inst, gran string, values map[string]any, cs []marketdata.Candle, flipSent bool) error {
+	in := impulseInput{Instrument: inst, Granularity: gran, Settings: values, Notify: true, FlipSent: flipSent, Location: n.Location}
+	ok, err := impulseMean(ctx, tx, &in, cs)
+	if err != nil || !ok {
+		return err
+	}
+	dec, err := storeImpulse(ctx, tx, in, cs)
+	if err != nil || dec.Event == nil {
+		return err
+	}
+	return Enqueue(ctx, tx, *dec.Event)
+}
+
+// impulseMean sets in.longWindowMean when the configured period exceeds the flip window. It aggregates only the
+// preceding volumes in SQLite instead of allocating up to MaxInt32 bars. It reports false when the store holds
+// fewer bars than the period, so no impulse can be decided.
+func impulseMean(ctx context.Context, tx *sql.Tx, in *impulseInput, cs []marketdata.Candle) (bool, error) {
+	period := impulseKnobs(in.Settings).Period
+	if len(cs) != marketdata.SignalWindow || period <= float64(len(cs)-2) {
+		return true, nil
+	}
+	err := tx.QueryRowContext(ctx, `SELECT avg(coalesce(volume,0)) FROM (
+		SELECT volume FROM candles WHERE instrument=? AND granularity=? AND time<?
+		ORDER BY time DESC LIMIT ?) HAVING count(*)=?`,
+		in.Instrument, in.Granularity, db.TS(cs[len(cs)-2].Time), int64(period), int64(period)).Scan(&in.longWindowMean)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // impulseHistory reads the stored rows decideImpulse uses for the candidate on the last closed bar: the newest
@@ -255,8 +277,7 @@ func impulseHistory(ctx context.Context, tx *sql.Tx, inst, gran string, closed [
 // restart keeps the cooldown, the sent-flip suppression and the cross-timeframe fold. in.History is replaced.
 // A present Event is the would-send result; storeImpulse never enqueues or sends it.
 // With an Event, the stored row already carries notified=1 at decision time, and later decisions fold on it.
-// A caller must therefore commit tx together with the outbox enqueue of that Event, or reset the row to
-// notified=0 when the send fails.
+// A caller must therefore commit tx together with the outbox enqueue of that Event.
 func storeImpulse(ctx context.Context, tx *sql.Tx, in impulseInput, closed []marketdata.Candle) (impulseDecision, error) {
 	var err error
 	if in.History, err = impulseHistory(ctx, tx, in.Instrument, in.Granularity, closed); err != nil {

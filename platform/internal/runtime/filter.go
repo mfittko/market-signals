@@ -80,19 +80,11 @@ type FlipInput struct {
 	Providers     []FilterProvider // primary, then an optional fallback; none leaves the flip unfiltered
 }
 
-// FlipSnapshot is the signal_snapshots row of the flip.
-type FlipSnapshot struct {
-	Snapshot                         *indicator.Axis
-	Verdict                          string
-	Model, PromptHash, PromptVersion *string
-}
-
-// FlipDecision is the replayed outcome. Row assumes a successful send when Event is present.
-type FlipDecision struct {
-	Row      alert.Signal
-	Snapshot *FlipSnapshot // nil below 30 bars, where the engine records none
-	Event    *alert.Event  // nil when the filter suppresses the flip
-}
+// The decision types live in alert, so the flip hook can take a judge without importing runtime.
+type (
+	FlipSnapshot = alert.FlipSnapshot
+	FlipDecision = alert.FlipDecision
+)
 
 // DecideFlip runs the engine's flip filter on the last flip of the window. It returns the event only after the
 // verdict, and a failed filter permits the alert with a "filter error:" reason. When the filter call failed and

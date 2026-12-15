@@ -64,7 +64,7 @@ func runFlips(t *testing.T, d *sql.DB, i int) {
 	t.Helper()
 	start := m5(i + 1)
 	c := scheduler.Cycle{Granularity: "M5", Minutes: 5, Bucket: scheduler.Bucket(start, 5), Start: start, End: start.Add(5 * time.Minute)}
-	if err := FlipHook(d, slog.New(slog.NewTextHandler(io.Discard, nil))).Run(context.Background(), c); err != nil {
+	if err := FlipHook(d, slog.New(slog.NewTextHandler(io.Discard, nil)), nil).Run(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -184,7 +184,7 @@ func TestFlipHookLogsOnlyCommittedInserts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs strings.Builder
-	h := FlipHook(d, slog.New(slog.NewTextHandler(&logs, nil)))
+	h := FlipHook(d, slog.New(slog.NewTextHandler(&logs, nil)), nil)
 	c := scheduler.Cycle{Granularity: "M5", Start: m5(500)}
 	if err := h.Run(t.Context(), c); err == nil || !strings.Contains(err.Error(), "mark failed") || strings.Contains(logs.String(), "flip recorded") {
 		t.Fatalf("rollback: err %v, logs %q", err, logs.String())
@@ -204,7 +204,7 @@ func TestFlipHookReturnsSettingsReadErrors(t *testing.T) {
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := FlipHook(d, slog.Default()).Run(t.Context(), scheduler.Cycle{Granularity: "M1"}); err == nil {
+	if err := FlipHook(d, slog.Default(), nil).Run(t.Context(), scheduler.Cycle{Granularity: "M1"}); err == nil {
 		t.Fatal("settings read failure reported as a successful cycle")
 	}
 }
@@ -225,7 +225,7 @@ func TestFlipRunnerSeesConsecutiveM1BarsStoredAfterKeeperStarts(t *testing.T) {
 		if _, err := marketdata.Upsert(ctx, d, "A/USD", "M1", bars); err != nil {
 			t.Fatal(err)
 		}
-		r := scheduler.Runner{DB: d, Hooks: []scheduler.Hook{FlipHook(d, slog.Default())}, Log: slog.Default()}
+		r := scheduler.Runner{DB: d, Hooks: []scheduler.Hook{FlipHook(d, slog.Default(), nil)}, Log: slog.Default()}
 		go r.Run(ctx)
 		for i, signal := range []string{"buy", "sell"} {
 			// A later pair in the keeper's sequential sweep is stored 35 seconds into the minute.
