@@ -94,6 +94,9 @@ type FlipDecision struct {
 // verdict, and a failed filter permits the alert with a "filter error:" reason. When the filter call failed and
 // ctx is cancelled, it returns ctx.Err() and no decision. Nothing is stored or sent.
 func DecideFlip(ctx context.Context, in FlipInput) (FlipDecision, error) {
+	if in.Location == nil {
+		return FlipDecision{}, errors.New("flip input has no location")
+	}
 	bars := marketdata.IndicatorCandles(in.Candles)
 	st, err := indicator.Supertrend(bars, 10, 3)
 	if err != nil {
@@ -343,7 +346,8 @@ func askFilter(ctx context.Context, ps []FilterProvider, system, user string, to
 	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
 		return nil, "", model, ctx.Err() // the caller is gone, so no fallback request is spent
 	}
-	if err == nil || len(ps) < 2 || time.Until(deadline) < fallbackFloor {
+	// A billed reply whose spend went unrecorded asks no second paid provider while recording fails.
+	if err == nil || len(ps) < 2 || time.Until(deadline) < fallbackFloor || IsSpendUnrecorded(err) {
 		return v, ps[0].Name, model, err
 	}
 	v, _, ferr := ask(ps[1])

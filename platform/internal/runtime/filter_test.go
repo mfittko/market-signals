@@ -406,6 +406,16 @@ func TestFilterPayloadText(t *testing.T) {
 	if !strings.Contains(s, `"totalReturnPct":0,`) || strings.Contains(s, `"sentinel"`) {
 		t.Fatalf("payload %s", s)
 	}
+	// An all-zero volume window has no average, so avg20 and ratio are null as in buildFilterPayload.
+	for i := range in.Candles {
+		in.Candles[i].Volume = 0
+	}
+	if s, err = filterPayload(in, flips[3], flips, indicator.STBar{Valid: true, Trend: "down", Value: 80}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s, `"volumeContext":{"flipVolume":0,"avg20":null,"ratio":null}`) {
+		t.Fatalf("payload %s", s)
+	}
 }
 
 func TestJSSliceCutsASurrogatePair(t *testing.T) {
@@ -457,7 +467,41 @@ func TestFilterPayloadErrorFailsOpen(t *testing.T) {
 	}
 }
 
-func TestFilterCapReachedSendsNothing(t *testing.T) {
+func TestFilterSpendUnrecordedAsksNoFallback(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": `{"alert":true}`}}},
+			"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5}})
+	}))
+	t.Cleanup(primary.Close)
+	gw := NewGateway(func(context.Context) (ProviderConfig, error) {
+		return ProviderConfig{Configured: true, BaseURL: primary.URL, APIKey: "k", Model: "m"}, nil
+	}, nil)
+	gw.Record = func(context.Context, SpendCall) error { return errors.New("disk full") }
+	fallback := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the fallback was asked after the primary's spend went unrecorded")
+	}))
+	t.Cleanup(fallback.Close)
+	fgw := NewGateway(func(context.Context) (ProviderConfig, error) {
+		return ProviderConfig{Configured: true, BaseURL: fallback.URL, APIKey: "k", Model: "f"}, nil
+	}, nil)
+	fgw.Record = func(context.Context, SpendCall) error { return nil }
+	in := nodeFlips(t)[0].input(t)
+	in.Providers = []FilterProvider{{"a", gw}, {"b", fgw}}
+	d, err := DecideFlip(t.Context(), in)
+	if err != nil || d.Event == nil || !strings.HasPrefix(*d.Row.Reason, "filter error: model gateway: spend_unrecorded") {
+		t.Fatalf("%+v %v", d.Row, err)
+	}
+}
+
+func TestFilterNeedsALocation(t *testing.T) {
+	in := nodeFlips(t)[0].input(t)
+	in.Location = nil
+	if _, err := DecideFlip(t.Context(), in); err == nil || err.Error() != "flip input has no location" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestFilterCapReachedAsksNoProvider(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a capped call reached the provider") }))
 	t.Cleanup(srv.Close)
 	gw := NewGateway(func(context.Context) (ProviderConfig, error) {
