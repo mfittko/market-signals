@@ -133,6 +133,20 @@ func TestStoredImpulseHistoryMatchesReplay(t *testing.T) {
 			{frame: "M1", side: "buy", at: m5.Add(-11 * time.Minute)},
 			{frame: "M5", side: "buy", at: m5},
 		}, []string{"M1 06:54 buy 93.554 alert volume impulse 1", "M5 07:05 buy 93.554 alert volume impulse 1"}, 2},
+		{"fold window lower bound", []impulseStep{
+			{frame: "M1", side: "buy", at: m5.Add(-10 * time.Minute)},
+			{frame: "M5", side: "buy", at: m5},
+		}, []string{"M1 06:55 buy 93.554 alert volume impulse 1", "M5 07:05 buy 93.554 null impulse alert already sent on M1 0"}, 1},
+		{"fold window upper bound", []impulseStep{
+			{frame: "M5", side: "buy", at: m5},
+			{frame: "M1", side: "buy", at: m5.Add(10 * time.Minute)},
+		}, []string{"M1 07:15 buy 93.554 null impulse alert already sent on M5 0", "M5 07:05 buy 93.554 alert volume impulse 1"}, 1},
+		{"M5 then M1 beyond the fold window", []impulseStep{
+			{frame: "M5", side: "buy", at: m5},
+			{frame: "M1", side: "buy", at: m5.Add(-11 * time.Minute)},
+		}, []string{"M1 06:54 buy 93.554 alert volume impulse 1", "M5 07:05 buy 93.554 alert volume impulse 1"}, 2},
+		{"opposite directions", []impulseStep{{frame: "M1", side: "buy", at: at}, {frame: "M5", side: "sell", at: m5}},
+			[]string{"M1 07:01 buy 93.554 alert volume impulse 1", "M5 07:05 sell 93.554 alert volume impulse 1"}, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := testutil.DB(t)
@@ -176,6 +190,37 @@ func TestStoredImpulseHistoryMatchesReplay(t *testing.T) {
 			}
 			if events != c.events {
 				t.Fatalf("%d would-send events, want %d", events, c.events)
+			}
+		})
+	}
+}
+
+// Each Node case runs against its history stored as rows, flips and other instruments included. The store must
+// give the fixture's decision, and after a restart it must skip a bar it recorded.
+func TestStoredImpulseMatchesNode(t *testing.T) {
+	for _, c := range nodeImpulseCases(t) {
+		t.Run(c.Name, func(t *testing.T) {
+			d := testutil.DB(t)
+			for _, s := range c.History {
+				if _, err := d.Exec(`INSERT INTO signals (instrument, granularity, time, kind, signal, notified) VALUES (?, ?, ?, ?, ?, ?)`,
+					s.Instrument, s.Granularity, db.TS(s.Time), s.Kind, s.Signal, s.Notified); err != nil {
+					t.Fatal(err)
+				}
+			}
+			in, closed := c.impulseInput, c.closed()
+			in.History = nil // the store reads its own history
+			got := runStoredImpulse(t, d, in, closed)
+			if !reflect.DeepEqual(got, c.Want) {
+				actual, _ := json.Marshal(got)
+				want, _ := json.Marshal(c.Want)
+				t.Fatalf("got %s, want %s", actual, want)
+			}
+			if got.Row == nil {
+				return
+			}
+			d = restartStore(t, d)
+			if again := runStoredImpulse(t, d, in, closed); !reflect.DeepEqual(again, impulseDecision{Reason: "already processed"}) {
+				t.Errorf("replay after restart %+v", again)
 			}
 		})
 	}

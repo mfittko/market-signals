@@ -223,7 +223,8 @@ func recordMutedImpulse(ctx context.Context, tx *sql.Tx, inst, gran string, valu
 
 // impulseHistory reads the stored rows decideImpulse uses for the candidate on the last closed bar: the newest
 // impulse of the pair, whatever its outcome, and the sent impulses of the instrument on other timeframes inside
-// the fold window, oldest first.
+// the fold window. All rows come oldest first, ties by timeframe name. decideImpulse folds on the first match,
+// so the fold reason names the oldest matching timeframe.
 func impulseHistory(ctx context.Context, tx *sql.Tx, inst, gran string, closed []marketdata.Candle) ([]Signal, error) {
 	var at time.Time
 	if len(closed) > 0 {
@@ -253,6 +254,9 @@ func impulseHistory(ctx context.Context, tx *sql.Tx, inst, gran string, closed [
 // storeImpulse decides the candidate from the stored impulse history and records its proposed row in tx, so a
 // restart keeps the cooldown, the sent-flip suppression and the cross-timeframe fold. in.History is replaced.
 // A present Event is the would-send result; storeImpulse never enqueues or sends it.
+// With an Event, the stored row already carries notified=1 at decision time, and later decisions fold on it.
+// A caller must therefore commit tx together with the outbox enqueue of that Event, or reset the row to
+// notified=0 when the send fails.
 func storeImpulse(ctx context.Context, tx *sql.Tx, in impulseInput, closed []marketdata.Candle) (impulseDecision, error) {
 	var err error
 	if in.History, err = impulseHistory(ctx, tx, in.Instrument, in.Granularity, closed); err != nil {
