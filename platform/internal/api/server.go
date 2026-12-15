@@ -63,6 +63,9 @@ type Config struct {
 	// triage asks it before it marks a headline pending. A non-nil error means the config read failed, which
 	// says nothing about the model. Nil means Complete is assumed to have one.
 	ModelConfigured func(ctx context.Context) (bool, error)
+	// RecheckProviders returns the recheck gate's primary and optional fallback model. Nil or an empty list answers
+	// the recheck route with the engine's no-provider error.
+	RecheckProviders func(ctx context.Context) ([]runtime.FilterProvider, error)
 	// MonitorLastPass is the monitor loop's last clean pass, which health reports. Nil when no monitor runs.
 	MonitorLastPass *monitor.LastPass
 	// FeedHealth is the candle keeper's newest sweep, which health reports. Nil when no keeper runs.
@@ -267,6 +270,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/settings", s.getSettings)
 	m.HandleFunc("PATCH /api/v1/settings", s.patchSettings)
 	m.HandleFunc("GET /api/v1/alert-deliveries", s.alertDeliveries)
+	m.HandleFunc("POST /api/v1/recheck", s.recheck)
 	// operator routes (bearer MS_OPERATOR_TOKEN)
 	m.Handle("GET /api/v1/operator/job-owners", s.bearer(s.cfg.OperatorToken, s.getJobOwners))
 	m.Handle("PUT /api/v1/operator/job-owners", s.bearer(s.cfg.OperatorToken, s.putJobOwners))

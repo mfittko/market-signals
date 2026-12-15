@@ -1,0 +1,1 @@
+- Platform: Go has an offline-tested recheck route that judges a recorded flip at temperature 0 and stores a new recheck row while Go owns alerts. The flip and live alerts are unchanged (#248)

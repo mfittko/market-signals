@@ -70,6 +70,10 @@ from the Go candle store in that table, with the win rate and the re-detection m
 notify off: no filter verdict and no push. The filter and the push follow in later slices. The Go Pushover dispatcher
 delivers only rows that Go enqueued, and no Go code enqueues alerts yet. `PUSHOVER_ENABLED` decides at enqueue time
 whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`).
+The Go recheck route `POST /api/v1/recheck` (`platform/internal/api/recheck.go`) stores a new `rechecks` row only
+with the flag `go`. With the flag `node` it answers 409 and writes nothing, so the engine's `POST /api/recheck` stays
+the one writer of recheck history. No console page calls the Go route yet, and the api start wires no recheck model,
+so the route answers `no LLM provider configured`.
 
 1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. Go then records flips but sends no push, and the Go signal
    reads show the Go rows. Keep the flag `node` until the Go filter and push ship.
