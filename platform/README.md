@@ -379,6 +379,12 @@ No live job feeds the replay or delivers notifications.
 - `GET /api/v1/alert-deliveries?alert=<id>` returns `{"alert": <id>, "deliveries": [{"adapter", "status",
   "attempts", "lastError"}]}`, one entry per row. It answers 404 for an unknown id and 400 for a missing or blank
   `alert` parameter. The id is `<instrument>|<timeframe>|<bar time RFC 3339 UTC>|<kind>`, URL-encoded.
+- `POST /api/v1/recheck` takes `{"instrument", "granularity", "tz"}`, all required, with `tz` an IANA zone name.
+  It asks the recheck gate about the newest supertrend flip of the view, or the flip at `?signal=<time>`. It
+  writes one `rechecks` row and never changes the `signals` or `signal_snapshots` rows. It returns `{"ok": true,
+  "verdict", "reason", "at", "promptVersion"}`. It answers 400 for a missing field, a `tz` of `Local` or an
+  unknown zone, and an impulse signal; 404 when the view has no flip or `?signal=` names none; 409 while
+  `jobOwner.alerts` is not `go`; and 502 when the model call fails.
 - Chart links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
   loopback link, as the Node engine does.
 
