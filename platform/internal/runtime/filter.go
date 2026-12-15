@@ -128,7 +128,7 @@ func DecideFlip(ctx context.Context, in FlipInput) (FlipDecision, error) {
 		// The engine builds the payload inside its fail-open guard, so a payload error permits the alert too.
 		user, err := filterPayload(in, f, flips, st[len(st)-1], axis)
 		if err == nil {
-			v, producer, model, err = askFilter(ctx, in.Providers, in.System, user, tokens)
+			v, producer, model, err = askVerdict(ctx, "alert_filter", in.Providers, in.System, user, tokens, parseVerdict)
 		}
 		if err != nil && errors.Is(ctx.Err(), context.Canceled) {
 			return FlipDecision{}, ctx.Err()
@@ -309,10 +309,15 @@ func filterPayload(in FlipInput, f indicator.Flip, flips []indicator.Flip, last 
 	if axis != nil {
 		payload.AxisGate = &axis.Axes
 	}
+	return engineJSON(payload)
+}
+
+// engineJSON writes v as the engine's JSON.stringify does, for structs that hold the fields in the engine's order.
+func engineJSON(v any) (string, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false) // JSON.stringify keeps <, > and & as they are
-	if err := enc.Encode(payload); err != nil {
+	if err := enc.Encode(v); err != nil {
 		return "", err
 	}
 	return unescapeSeparators(strings.TrimSuffix(b.String(), "\n")), nil
@@ -341,14 +346,16 @@ func unescapeSeparators(s string) string {
 	return b.String()
 }
 
-// askFilter asks the primary, then the fallback with whatever remains of one shared limit. It returns the
-// verdict object, the provider that produced it and the primary's model.
-func askFilter(ctx context.Context, ps []FilterProvider, system, user string, tokens float64) (map[string]any, string, string, error) {
+// askVerdict asks the primary, then the fallback with whatever remains of one shared limit, and reads each reply
+// with parse. The call site labels the spend rows. It returns the verdict object, the provider that produced it
+// and the primary's model.
+func askVerdict(ctx context.Context, site string, ps []FilterProvider, system, user string, tokens float64,
+	parse func(string) (map[string]any, error)) (map[string]any, string, string, error) {
 	deadline := time.Now().Add(filterLimit)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d // the fallback floor then measures what the caller leaves
 	}
-	ctx = WithCall(ctx, "alert_filter", 0)
+	ctx = WithCall(ctx, site, 0)
 	ask := func(p FilterProvider) (map[string]any, string, error) {
 		c, cancel := context.WithDeadline(ctx, deadline)
 		defer cancel()
@@ -359,7 +366,7 @@ func askFilter(ctx context.Context, ps []FilterProvider, system, user string, to
 		if err != nil {
 			return nil, u.Model, engineError(err)
 		}
-		v, err := parseVerdict(contentOf(msg))
+		v, err := parse(contentOf(msg))
 		return v, u.Model, err
 	}
 	v, model, err := ask(ps[0])
