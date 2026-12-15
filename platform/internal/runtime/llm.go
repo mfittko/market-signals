@@ -249,7 +249,11 @@ func (l *LLM) maxTokens() int {
 // Complete runs one plain chat turn with no tools and returns the reply text.
 // The console uses it for strategy coaching, where the answer is prose for a human.
 func (l *LLM) Complete(ctx context.Context, messages []map[string]any) (string, error) {
-	msg, _, err := l.GW.Chat(ctx, map[string]any{"messages": messages, "max_tokens": l.maxTokens()})
+	req := map[string]any{"messages": messages, "max_tokens": l.maxTokens()}
+	if site, _ := CallFrom(ctx); site == "news_triage" {
+		req["temperature"] = 0 // a relevance verdict must not vary between identical calls
+	}
+	msg, _, err := l.GW.Chat(ctx, req)
 	if err != nil {
 		return "", err
 	}

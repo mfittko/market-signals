@@ -1,0 +1,381 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf16"
+
+	"github.com/mfittko/market-signals/platform/internal/alert"
+	"github.com/mfittko/market-signals/platform/internal/golden"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/prompt"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
+)
+
+// nodeFlip is one case of testdata/filter.json, recorded from processSignal by testdata/filter.mjs.
+type nodeFlip struct {
+	Name  string
+	Input struct {
+		Candles [][]any
+		History []struct {
+			Time              time.Time
+			Signal            string
+			Price, OutcomePct *float64
+			Verdict           *string
+		}
+		Notes         string
+		Memories      *string
+		Sentinel      any
+		PromptVersion any
+		Providers     []string
+		Replies       []struct {
+			Status  int
+			Content string
+		}
+	}
+	Want struct {
+		Requests []struct{ Body map[string]any }
+		Row      json.RawMessage
+		Snapshot json.RawMessage
+		Push     *struct{ Message, DeepLink string }
+	}
+}
+
+func nodeFlips(t *testing.T) []nodeFlip {
+	data, err := os.ReadFile("testdata/filter.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []nodeFlip
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	return cases
+}
+
+func (c nodeFlip) input(t *testing.T) FlipInput {
+	zone, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := FlipInput{Instrument: "WTICO/USD", Granularity: "M5", Notes: c.Input.Notes, Sentinel: c.Input.Sentinel,
+		Settings: map[string]any{"consoleUrl": "https://desk.example/"}, Location: zone}
+	if c.Input.Memories != nil {
+		in.Memories = *c.Input.Memories
+	}
+	for _, k := range c.Input.Candles {
+		at, err := time.Parse(time.RFC3339Nano, k[0].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Candles = append(in.Candles, marketdata.Candle{Time: at, Open: k[1].(float64), High: k[2].(float64),
+			Low: k[3].(float64), Close: k[4].(float64), Volume: k[5].(float64), Complete: true})
+	}
+	for _, h := range c.Input.History {
+		in.History = append(in.History, alert.Signal{Time: h.Time, Signal: h.Signal, Price: h.Price, Verdict: h.Verdict, OutcomePct: h.OutcomePct})
+	}
+	return in
+}
+
+// unwrapUser decodes the JSON user message in place, so the payload compares by value.
+func unwrapUser(t *testing.T, body map[string]any) {
+	msg := body["messages"].([]any)[1].(map[string]any)
+	var v any
+	if err := json.Unmarshal([]byte(msg["content"].(string)), &v); err != nil {
+		t.Fatalf("user message is not JSON: %v", err)
+	}
+	msg["content"] = v
+}
+
+func TestFilterMatchesNode(t *testing.T) {
+	cases := nodeFlips(t)
+	if len(cases) != 9 {
+		t.Fatalf("got %d Node cases", len(cases))
+	}
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			ctx, d := t.Context(), testutil.DB(t)
+			in := c.input(t)
+			if len(c.Want.Requests) > 0 {
+				// An override replaces only the rules; the store appends the verdict instructions.
+				system := c.Want.Requests[0].Body["messages"].([]any)[0].(map[string]any)["content"].(string)
+				if c.Input.PromptVersion != "builtin" {
+					s, err := prompt.Save(ctx, d, "filter", strings.TrimSuffix(system, ` Reply JSON: {"alert": boolean, "reason": "<max 90 chars>"}.`), "manual")
+					if err == nil {
+						_, err = prompt.SetActive(ctx, d, s.ID, true)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				gates, err := prompt.List(ctx, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				in.System, in.PromptVersion = gates["filter"].Prompt, gates["filter"].PromptVersion
+				if in.System != system || golden.Match(in.PromptVersion, mustJSON(t, c.Input.PromptVersion)) != nil {
+					t.Fatalf("prompt store gives %q v%v", in.System, in.PromptVersion)
+				}
+			}
+			var mu sync.Mutex
+			var bodies []map[string]any
+			var spend []SpendCall
+			models := []string{"filter-model", "fallback-model"}
+			for i, name := range c.Input.Providers {
+				reply := c.Input.Replies[i]
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					mu.Lock()
+					bodies = append(bodies, body)
+					mu.Unlock()
+					w.WriteHeader(reply.Status)
+					if reply.Status == http.StatusOK {
+						_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": reply.Content}}},
+							"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5}})
+					}
+				}))
+				t.Cleanup(srv.Close)
+				cfg := ProviderConfig{Configured: true, BaseURL: srv.URL, APIKey: "test-key", Model: models[i]}
+				gw := NewGateway(func(context.Context) (ProviderConfig, error) { return cfg, nil }, nil)
+				gw.Record = func(_ context.Context, s SpendCall) error {
+					mu.Lock()
+					defer mu.Unlock()
+					spend = append(spend, s)
+					return nil
+				}
+				in.Providers = append(in.Providers, FilterProvider{Name: name, Chat: gw})
+			}
+
+			got, err := DecideFlip(ctx, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(bodies) != len(c.Want.Requests) {
+				t.Fatalf("got %d provider requests, want %d", len(bodies), len(c.Want.Requests))
+			}
+			billed := 0
+			for i, want := range c.Want.Requests {
+				if bodies[i]["temperature"] != 0.0 { // the one deliberate divergence from the engine
+					t.Errorf("request %d temperature %v", i, bodies[i]["temperature"])
+				}
+				delete(bodies[i], "temperature")
+				unwrapUser(t, bodies[i])
+				unwrapUser(t, want.Body)
+				if err := golden.Match(bodies[i], mustJSON(t, want.Body)); err != nil {
+					t.Errorf("request %d: %v", i, err)
+				}
+				if c.Input.Replies[i].Status == http.StatusOK {
+					billed++
+				}
+			}
+			for _, s := range spend {
+				if s.CallSite != "alert_filter" {
+					t.Errorf("spend call site %q", s.CallSite)
+				}
+			}
+			if len(spend) != billed {
+				t.Errorf("got %d spend rows, want one per answered call (%d)", len(spend), billed)
+			}
+			row := map[string]any{"verdict": got.Row.Verdict, "reason": got.Row.Reason, "notified": got.Row.Notified, "price": got.Row.Price, "win_rate": got.Row.WinRate}
+			if err := golden.Match(row, c.Want.Row); err != nil {
+				t.Errorf("row: %v", err)
+			}
+			s := got.Snapshot
+			snap := map[string]any{"snapshot": s.Snapshot, "filter_verdict": s.Verdict, "filter_model": s.Model, "filter_prompt_hash": s.PromptHash, "filter_prompt_version": s.PromptVersion}
+			if err := golden.Match(snap, c.Want.Snapshot); err != nil {
+				t.Errorf("snapshot: %v", err)
+			}
+			if want := c.Want.Push; want == nil || got.Event == nil {
+				if (want == nil) != (got.Event == nil) {
+					t.Fatalf("push %+v, event %+v", want, got.Event)
+				}
+				return
+			}
+			ev := got.Event
+			// The engine links its stored time text; the console reads both forms of the same bar instant.
+			link := strings.Replace(c.Want.Push.DeepLink, ".000000000Z", "Z", 1)
+			if ev.Message != c.Want.Push.Message || ev.DeepLink != link || ev.Kind != "supertrend-flip" || ev.Timeframe != "M5" ||
+				ev.Instrument != "WTICO/USD" || !ev.BarTime.Equal(got.Row.Time) {
+				t.Errorf("event %+v, want %+v", ev, c.Want.Push)
+			}
+		})
+	}
+}
+
+func mustJSON(t *testing.T, v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+type chatFunc func(ctx context.Context, req map[string]any) (map[string]any, usage, error)
+
+func (f chatFunc) Chat(ctx context.Context, req map[string]any) (map[string]any, usage, error) {
+	return f(ctx, req)
+}
+
+func replying(s string) chatFunc {
+	return func(context.Context, map[string]any) (map[string]any, usage, error) {
+		return map[string]any{"content": s}, usage{Model: "m"}, nil
+	}
+}
+
+func failing(err error) chatFunc {
+	return func(context.Context, map[string]any) (map[string]any, usage, error) {
+		return nil, usage{Model: "m"}, err
+	}
+}
+
+func TestFilterFailures(t *testing.T) {
+	status := &ModelError{Provider: "https://compat.example/v1/chat/completions", Reason: ReasonProvider, Status: 500}
+	var req map[string]any
+	capture := func(ctx context.Context, r map[string]any) (map[string]any, usage, error) {
+		req = r
+		return replying(`{"alert":true,"reason":5}`)(ctx, r)
+	}
+	for _, tc := range []struct {
+		name      string
+		providers []Chatter
+		reason    string // "" is a null reason
+		message   string // the message suffix after "win rate 100%"
+	}{
+		{"failure without fallback", []Chatter{failing(status)},
+			"filter error: model gateway: provider (https://compat.example/v1/chat/completions) status 500", ""},
+		{"unlabelled fallback failure", []Chatter{failing(status), failing(errors.New("connection refused by the peer host"))},
+			"filter error: both failed (a+b) [other]: connection refused by th", ""},
+		{"timeout label", []Chatter{replying("no json"), failing(&ModelError{Reason: ReasonTimeout})},
+			"filter error: both failed (a+b) [timeout]", ""},
+		{"no answer label", []Chatter{failing(status), replying("{}")}, "filter error: both failed (a+b) [no answer]", ""},
+		{"non-string reason", []Chatter{chatFunc(capture)}, "", ""},
+		{"fallback after unparsable verdict", []Chatter{replying(`{"alert": tru}`), replying(`{"alert":false,"reason":"x"}`)}, "x [fallback: b]", "suppressed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := nodeFlips(t)[0].input(t)
+			in.Settings["filterMaxCompletionTokens"] = 2048.0
+			for i, p := range tc.providers {
+				in.Providers = append(in.Providers, FilterProvider{Name: []string{"a", "b"}[i], Chat: p})
+			}
+			d, err := DecideFlip(t.Context(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.reason == "" {
+				if d.Row.Reason != nil || d.Event == nil || !strings.HasSuffix(d.Event.Message, "win rate 100%") || req["max_completion_tokens"] != 2048.0 {
+					t.Fatalf("got %+v %+v, request %v", d.Row, d.Event, req["max_completion_tokens"])
+				}
+				return
+			}
+			want := tc.reason
+			if u := utf16.Encode([]rune(want)); len(u) > 90 {
+				want = string(utf16.Decode(u[:90]))
+			}
+			if d.Row.Reason == nil || *d.Row.Reason != want {
+				t.Fatalf("reason %v, want %q", d.Row.Reason, want)
+			}
+			if tc.message == "suppressed" {
+				if d.Event != nil || *d.Row.Verdict != "suppress" || d.Row.Notified != 0 {
+					t.Fatalf("want suppression: %+v %+v", d.Row, d.Event)
+				}
+				return
+			}
+			if d.Event == nil || *d.Row.Verdict != "alert" || !strings.HasSuffix(d.Event.Message, "win rate 100% — "+want) {
+				t.Fatalf("want a fail-open alert: %+v %+v", d.Row, d.Event)
+			}
+		})
+	}
+}
+
+func TestFilterSharedLimit(t *testing.T) {
+	limit, floor := filterLimit, fallbackFloor
+	filterLimit, fallbackFloor = 300*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { filterLimit, fallbackFloor = limit, floor })
+	hang := chatFunc(func(ctx context.Context, _ map[string]any) (map[string]any, usage, error) {
+		<-ctx.Done()
+		return nil, usage{}, &ModelError{Reason: ReasonTimeout}
+	})
+	var fallbackDeadline time.Time
+	fallbacks := 0
+	fallback := chatFunc(func(ctx context.Context, _ map[string]any) (map[string]any, usage, error) {
+		fallbacks++
+		fallbackDeadline, _ = ctx.Deadline()
+		return map[string]any{"content": `{"alert":true,"reason":"ok"}`}, usage{}, nil
+	})
+
+	in := nodeFlips(t)[0].input(t)
+	in.Providers = []FilterProvider{{"a", hang}, {"b", fallback}}
+	start := time.Now()
+	d, err := DecideFlip(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The primary used the whole limit, so the fallback is skipped and the alert fails open.
+	if fallbacks != 0 || d.Event == nil || *d.Row.Reason != "filter error: model gateway: timeout" || time.Since(start) > 2*time.Second {
+		t.Fatalf("fallbacks=%d %+v %v", fallbacks, d.Row, time.Since(start))
+	}
+
+	in.Providers[0].Chat = failing(errors.New("down"))
+	start = time.Now()
+	if d, err = DecideFlip(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	// The fallback keeps the deadline that the primary started with.
+	if left := fallbackDeadline.Sub(start); fallbacks != 1 || left < filterLimit || left > filterLimit+50*time.Millisecond || *d.Row.Reason != "ok [fallback: b]" {
+		t.Fatalf("fallback deadline %v after the start: %+v", left, d.Row)
+	}
+}
+
+func TestFilterCapReachedSendsNothing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a capped call reached the provider") }))
+	t.Cleanup(srv.Close)
+	gw := NewGateway(func(context.Context) (ProviderConfig, error) {
+		return ProviderConfig{Configured: true, BaseURL: srv.URL, APIKey: "k", Model: "m", CapReached: true}, nil
+	}, nil)
+	gw.Record = func(context.Context, SpendCall) error { t.Error("a capped call recorded spend"); return nil }
+	in := nodeFlips(t)[0].input(t)
+	in.Providers = []FilterProvider{{"a", gw}}
+	d, err := DecideFlip(t.Context(), in)
+	if err != nil || d.Event == nil || !strings.HasPrefix(*d.Row.Reason, "filter error: model gateway: cap_reached") {
+		t.Fatalf("%+v %v", d.Row, err)
+	}
+}
+
+func TestFilterNeedsAFlip(t *testing.T) {
+	in := nodeFlips(t)[0].input(t)
+	for i := range in.Candles {
+		in.Candles[i].Open, in.Candles[i].High, in.Candles[i].Low, in.Candles[i].Close = 80, 80, 80, 80
+	}
+	if _, err := DecideFlip(t.Context(), in); err == nil || err.Error() != "no flip in the window" {
+		t.Fatalf("got %v", err)
+	}
+	in.Candles = in.Candles[:5]
+	if _, err := DecideFlip(t.Context(), in); err == nil {
+		t.Fatal("a short window must fail")
+	}
+}
+
+func TestTriageAnswersAtTemperatureZero(t *testing.T) {
+	for site, want := range map[string]any{"news_triage": 0, "news_summary": nil} {
+		var req map[string]any
+		l := &LLM{GW: chatFunc(func(ctx context.Context, r map[string]any) (map[string]any, usage, error) {
+			req = r
+			return map[string]any{"content": "[]"}, usage{}, nil
+		})}
+		if _, err := l.Complete(WithCall(t.Context(), site, 0), nil); err != nil {
+			t.Fatal(err)
+		}
+		if req["temperature"] != want {
+			t.Errorf("%s temperature %v, want %v", site, req["temperature"], want)
+		}
+	}
+}
