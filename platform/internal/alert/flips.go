@@ -109,6 +109,12 @@ func recordSignals(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, 
 		// A repair moved the flip after the read pass, or the flip appeared after it. Judge it once more, so the flip
 		// and the impulse of its bar commit together with the real flip-sent result.
 		log.Info("flip hook judges a flip again that changed after the read pass", "instrument", inst, "granularity", gran)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// The first judge outlasted the cycle deadline. Retry on the commit's 5 s bound; a cancel still stops it.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+		}
 		err = recordPass(ctx, d, log, n, inst, gran, bar, fresh, start, false)
 	}
 	return err
