@@ -208,12 +208,8 @@ func recordMutedImpulse(ctx context.Context, tx *sql.Tx, inst, gran string, valu
 			return err
 		}
 	}
-	last := Signal{Instrument: inst, Granularity: gran, Kind: "volume-impulse"}
-	err := tx.QueryRowContext(ctx, `SELECT time FROM signals WHERE instrument=? AND granularity=? AND kind=?
-		ORDER BY time DESC LIMIT 1`, inst, gran, last.Kind).Scan(&last.Time)
-	if err == nil {
-		in.History = []Signal{last}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	var err error
+	if in.History, err = impulseHistory(ctx, tx, inst, gran, cs); err != nil {
 		return err
 	}
 	r := decideImpulse(in, cs).Row
@@ -223,4 +219,54 @@ func recordMutedImpulse(ctx context.Context, tx *sql.Tx, inst, gran string, valu
 	_, err = tx.ExecContext(ctx, `INSERT INTO signals (instrument, granularity, time, kind, signal, price, verdict, reason)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, inst, gran, db.TS(r.Time), r.Kind, r.Signal, r.Price, r.Verdict, r.Reason)
 	return err
+}
+
+// impulseHistory reads the stored rows decideImpulse uses for the candidate on the last closed bar: the newest
+// impulse of the pair, whatever its outcome, and the sent impulses of the instrument on other timeframes inside
+// the fold window. All rows come oldest first, ties by timeframe name. decideImpulse folds on the first match,
+// so the fold reason names the oldest matching timeframe.
+func impulseHistory(ctx context.Context, tx *sql.Tx, inst, gran string, closed []marketdata.Candle) ([]Signal, error) {
+	var at time.Time
+	if len(closed) > 0 {
+		at = closed[len(closed)-1].Time
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT * FROM (SELECT granularity, time, signal, notified FROM signals
+			WHERE instrument=? AND granularity=? AND kind='volume-impulse' ORDER BY time DESC LIMIT 1)
+		UNION ALL SELECT granularity, time, signal, notified FROM signals WHERE instrument=? AND granularity!=?
+			AND kind='volume-impulse' AND notified=1 AND time BETWEEN ? AND ?
+		ORDER BY time, granularity`,
+		inst, gran, inst, gran, db.TS(at.Add(-impulseFoldWindow)), db.TS(at.Add(impulseFoldWindow)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Signal
+	for rows.Next() {
+		s := Signal{Instrument: inst, Kind: "volume-impulse"}
+		if err := rows.Scan(&s.Granularity, &s.Time, &s.Signal, &s.Notified); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// storeImpulse decides the candidate from the stored impulse history and records its proposed row in tx, so a
+// restart keeps the cooldown, the sent-flip suppression and the cross-timeframe fold. in.History is replaced.
+// A present Event is the would-send result; storeImpulse never enqueues or sends it.
+// With an Event, the stored row already carries notified=1 at decision time, and later decisions fold on it.
+// A caller must therefore commit tx together with the outbox enqueue of that Event, or reset the row to
+// notified=0 when the send fails.
+func storeImpulse(ctx context.Context, tx *sql.Tx, in impulseInput, closed []marketdata.Candle) (impulseDecision, error) {
+	var err error
+	if in.History, err = impulseHistory(ctx, tx, in.Instrument, in.Granularity, closed); err != nil {
+		return impulseDecision{}, err
+	}
+	dec := decideImpulse(in, closed)
+	if r := dec.Row; r != nil {
+		// No ON CONFLICT: decideImpulse skips every bar at or before a stored impulse of the pair.
+		_, err = tx.ExecContext(ctx, `INSERT INTO signals (instrument, granularity, time, kind, signal, price, verdict, reason, notified)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.Instrument, r.Granularity, db.TS(r.Time), r.Kind, r.Signal, r.Price, r.Verdict, r.Reason, r.Notified)
+	}
+	return dec, err
 }

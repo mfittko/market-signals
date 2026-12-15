@@ -11,7 +11,18 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
 
-func TestImpulseMatchesNode(t *testing.T) {
+type nodeImpulseCase struct {
+	Name string
+	impulseInput
+	Baseline []float64
+	Pair     []marketdata.Candle
+	Knobs    impulseSettings
+	Want     impulseDecision
+}
+
+// nodeImpulseCases loads the Node fixtures with the WTI M5 pair and the pinned zone set on each input.
+func nodeImpulseCases(t *testing.T) []nodeImpulseCase {
+	t.Helper()
 	zone, err := time.LoadLocation("Europe/Berlin")
 	if err != nil {
 		t.Fatal(err)
@@ -20,35 +31,39 @@ func TestImpulseMatchesNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cases []struct {
-		Name string
-		impulseInput
-		Baseline []float64
-		Pair     []marketdata.Candle
-		Knobs    impulseSettings
-		Want     impulseDecision
-	}
+	var cases []nodeImpulseCase
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
 	if len(cases) != 37 {
 		t.Fatalf("got %d Node cases", len(cases))
 	}
-	for _, c := range cases {
+	for i := range cases {
+		cases[i].Instrument, cases[i].Granularity, cases[i].Location = "WTICO/USD", "M5", zone
+	}
+	return cases
+}
+
+// closed returns the baseline bars before the pair, then the pair, all complete.
+func (c nodeImpulseCase) closed() []marketdata.Candle {
+	var closed []marketdata.Candle
+	for i, v := range c.Baseline {
+		at := c.Pair[0].Time.Add(time.Duration(i-len(c.Baseline)) * 5 * time.Minute)
+		closed = append(closed, marketdata.Candle{Time: at, Volume: v, Complete: true})
+	}
+	for _, bar := range c.Pair {
+		bar.Complete = true
+		closed = append(closed, bar)
+	}
+	return closed
+}
+
+func TestImpulseMatchesNode(t *testing.T) {
+	for _, c := range nodeImpulseCases(t) {
 		t.Run(c.Name, func(t *testing.T) {
-			in := c.impulseInput
-			in.Instrument, in.Granularity, in.Location = "WTICO/USD", "M5", zone
+			in, closed := c.impulseInput, c.closed()
 			if got := impulseKnobs(in.Settings); got != c.Knobs {
 				t.Errorf("settings %+v, want %+v", got, c.Knobs)
-			}
-			var closed []marketdata.Candle
-			for i, v := range c.Baseline {
-				at := c.Pair[0].Time.Add(time.Duration(i-len(c.Baseline)) * 5 * time.Minute)
-				closed = append(closed, marketdata.Candle{Time: at, Volume: v, Complete: true})
-			}
-			for _, bar := range c.Pair {
-				bar.Complete = true
-				closed = append(closed, bar)
 			}
 			got := decideImpulse(in, closed)
 			if !reflect.DeepEqual(got, c.Want) {
