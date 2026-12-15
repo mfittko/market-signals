@@ -26,7 +26,8 @@ type FlipSnapshot struct {
 	Model, PromptHash, PromptVersion *string
 }
 
-// FlipDecision is the judged outcome of one flip. Row assumes a successful send when Event is present.
+// FlipDecision is the judged outcome of one flip. Row assumes a successful send when Event is present. The hook
+// stores the flip's instrument, granularity, time, signal and kind from its own detection, and notified from Event.
 type FlipDecision struct {
 	Row      Signal
 	Snapshot *FlipSnapshot // nil below 30 bars, where the engine records none
@@ -52,6 +53,9 @@ type Notify struct {
 // its snapshot, the impulse and the delivery rows of both events, so nothing is pending before the verdict.
 func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 	return scheduler.Hook{Name: "flips", Run: func(ctx context.Context, c scheduler.Cycle) error {
+		if n != nil && (n.Judge == nil || n.Location == nil) {
+			return errors.New("flip hook notify needs a judge and a location")
+		}
 		snap, err := settings.Load(ctx, d)
 		if err != nil {
 			return err
@@ -104,7 +108,7 @@ func recordSignals(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, 
 			return err
 		}
 		if judged != nil {
-			// A cancel stops the commit. A deadline still commits the fail-open verdict, bounded as finish is.
+			// A cancel stops the commit. A deadline still commits the fail-open verdict, bounded at 5 s.
 			if errors.Is(ctx.Err(), context.Canceled) {
 				return ctx.Err()
 			}
@@ -127,12 +131,13 @@ func recordSignals(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, 
 		switch {
 		case c == nil || c.stored:
 		case n != nil && c.verdictDue():
-			if judged == nil || !judged.Row.Time.Equal(c.at) || judged.Row.Signal != c.f.Signal {
-				// A repair moved the flip after the read pass, or the flip appeared after it. A later cycle judges it.
+			if judged == nil || !judged.Row.Time.Equal(c.at) || judged.Row.Signal != c.f.Signal || !judged.matches(inst, gran, c.at) {
+				// A repair moved the flip after the read pass, or the flip appeared after it. A later cycle judges
+				// the flip while it is still fresh.
 				log.Warn("flip hook drops a decision that no longer matches the flip", "instrument", inst, "granularity", gran, "time", c.at)
 				break
 			}
-			if sent, err = commitFlip(ctx, tx, *judged); err != nil {
+			if sent, err = commitFlip(ctx, tx, inst, gran, c, *judged); err != nil {
 				return err
 			}
 			inserted = true
@@ -263,13 +268,20 @@ func markFlip(ctx context.Context, tx *sql.Tx, inst, gran string, c *flipCandida
 	return err
 }
 
-// commitFlip writes a judged flip, its snapshot and the delivery rows of its event. It reports whether it enqueued
-// the event. notified=1 means enqueued; a failed delivery keeps it, as the engine keeps it after a failed push.
-func commitFlip(ctx context.Context, tx *sql.Tx, dec FlipDecision) (bool, error) {
+// matches reports whether the decision's event, when present, is the flip alert of inst, gran and bar at.
+func (dec FlipDecision) matches(inst, gran string, at time.Time) bool {
+	e := dec.Event
+	return e == nil || e.Instrument == inst && e.Timeframe == gran && e.Kind == "supertrend-flip" && e.BarTime.Equal(at)
+}
+
+// commitFlip writes the judged flip c, its snapshot and the delivery rows of its event. The row's identity comes
+// from c. It reports whether it enqueued the event. notified=1 means the event went to Enqueue; a failed delivery
+// keeps it, as the engine keeps it after a failed push.
+func commitFlip(ctx context.Context, tx *sql.Tx, inst, gran string, c *flipCandidate, dec FlipDecision) (bool, error) {
 	r := dec.Row
 	if _, err := tx.ExecContext(ctx, `INSERT INTO signals (instrument, granularity, time, kind, signal, price, win_rate, verdict, reason, notified)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		r.Instrument, r.Granularity, db.TS(r.Time), r.Kind, r.Signal, r.Price, r.WinRate, r.Verdict, r.Reason, r.Notified); err != nil {
+		VALUES ($1, $2, $3, 'supertrend-flip', $4, $5, $6, $7, $8, $9)`,
+		inst, gran, db.TS(c.at), c.f.Signal, r.Price, r.WinRate, r.Verdict, r.Reason, dec.Event != nil); err != nil {
 		return false, err
 	}
 	if s := dec.Snapshot; s != nil && s.Snapshot != nil {
@@ -280,7 +292,7 @@ func commitFlip(ctx context.Context, tx *sql.Tx, dec FlipDecision) (bool, error)
 		// context stays null: the engine fills it from a headline fetch, which the cycle does not make.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO signal_snapshots (instrument, granularity, time, schema_version, snapshot,
 			filter_verdict, filter_model, filter_prompt_hash, filter_prompt_version) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			ON CONFLICT DO NOTHING`, r.Instrument, r.Granularity, db.TS(r.Time), s.Snapshot.SchemaVersion, string(body),
+			ON CONFLICT DO NOTHING`, inst, gran, db.TS(c.at), s.Snapshot.SchemaVersion, string(body),
 			s.Verdict, s.Model, s.PromptHash, s.PromptVersion); err != nil {
 			return false, err
 		}

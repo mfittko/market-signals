@@ -181,23 +181,26 @@ func TestNotifyCommitsTheFlipSnapshotAndDeliveriesTogether(t *testing.T) {
 	}
 }
 
-func TestNotifyRollsBackAFailedEnqueueAndReplaysIt(t *testing.T) {
+// The impulse row is written after the flip's Enqueue, so its abort must roll the enqueued delivery back too.
+func TestNotifyRollsBackAnEnqueueWhenALaterWriteFailsAndReplaysIt(t *testing.T) {
 	d := notifyStore(t)
-	mustExec(t, d, `CREATE TRIGGER fail_enqueue BEFORE INSERT ON alert_deliveries BEGIN SELECT RAISE(ABORT, 'enqueue failed'); END`)
+	spike(t, d, 499)
+	mustExec(t, d, `CREATE TRIGGER fail_impulse BEFORE INSERT ON signals WHEN NEW.kind = 'volume-impulse'
+		BEGIN SELECT RAISE(ABORT, 'impulse failed'); END`)
 	j := &notifyJudge{}
-	if err := runNotify(t.Context(), d, discard, j, 499); err == nil || !strings.Contains(err.Error(), "enqueue failed") {
-		t.Fatalf("enqueue failure: %v", err)
+	if err := runNotify(t.Context(), d, discard, j, 499); err == nil || !strings.Contains(err.Error(), "impulse failed") {
+		t.Fatalf("impulse failure: %v", err)
 	}
 	wantRows(t, flipRows(t, d, "A/USD"))
 	wantRows(t, snapshots(t, d))
 	wantRows(t, outbox(t, d))
-	mustExec(t, d, `DROP TRIGGER fail_enqueue`)
+	mustExec(t, d, `DROP TRIGGER fail_impulse`)
 	for range 2 { // the replay, then a rerun that finds the row
 		if err := runNotify(t.Context(), d, discard, j, 499); err != nil {
 			t.Fatal(err)
 		}
 	}
-	wantRows(t, flipRows(t, d, "A/USD"), sentFlip)
+	wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:35 volume-impulse buy 880.25 null null flip alert already sent 0", sentFlip)
 	wantRows(t, snapshots(t, d), flipSnapshot)
 	wantRows(t, outbox(t, d), flipID+" pushover pending 0")
 	if n := j.count(); n != 2 {
@@ -318,6 +321,7 @@ func TestNotifyDropsADecisionThatNoLongerMatchesTheFlip(t *testing.T) {
 		}},
 		{name: "decision for another bar", edit: func(dec *FlipDecision) { dec.Row.Time = dec.Row.Time.Add(-5 * time.Minute) }, logged: true},
 		{name: "decision for another direction", edit: func(dec *FlipDecision) { dec.Row.Signal = "sell" }, logged: true},
+		{name: "event for another instrument", edit: func(dec *FlipDecision) { dec.Event.Instrument = "B/USD" }, logged: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := notifyStore(t)
@@ -336,6 +340,91 @@ func TestNotifyDropsADecisionThatNoLongerMatchesTheFlip(t *testing.T) {
 				t.Fatalf("logs %q", logs.String())
 			}
 		})
+	}
+}
+
+// The stored notified follows the event, whatever the judge's row says.
+func TestNotifyStoresNotifiedFromTheEvent(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		suppress bool
+		notified int
+		row      string
+		outbox   []string
+	}{
+		{"no event with notified 1", true, 1, "01-06T17:35 supertrend-flip buy 880.25 100 suppress looks good 0", nil},
+		{"event with notified 0", false, 0, sentFlip, []string{flipID + " pushover pending 0"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := notifyStore(t)
+			j := &notifyJudge{suppress: c.suppress, edit: func(dec *FlipDecision) { dec.Row.Notified = c.notified }}
+			if err := runNotify(t.Context(), d, discard, j, 499); err != nil {
+				t.Fatal(err)
+			}
+			wantRows(t, flipRows(t, d, "A/USD"), c.row)
+			wantRows(t, outbox(t, d), c.outbox...)
+		})
+	}
+}
+
+// The last closed bar lands between the read pass and the commit pass. The commit pass drops the unjudged flip, and
+// the next cycle judges it while it is still fresh.
+func TestNotifyDropsAFlipThatAppearsAfterTheReadPass(t *testing.T) {
+	d := testutil.DB(t)
+	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5"})
+	enablePushover(t, d, true)
+	storeSeries(t, d, "A/USD", 0, 498, 499)
+	var logs strings.Builder
+	var once sync.Once
+	log := slog.New(&onLog{Handler: slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}),
+		msg: "flip hook skips a pair without its last closed bar", fn: func() { once.Do(func() { storeSeries(t, d, "A/USD", 499, 499, 499) }) }})
+	j := &notifyJudge{}
+	if err := runNotify(t.Context(), d, log, j, 499); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "drops a decision") {
+		t.Fatalf("logs %q", logs.String())
+	}
+	wantRows(t, flipRows(t, d, "A/USD"))
+	wantRows(t, snapshots(t, d))
+	wantRows(t, outbox(t, d))
+	if n := j.count(); n != 0 {
+		t.Fatalf("judge calls %d, want 0", n)
+	}
+	if err := runNotify(t.Context(), d, discard, j, 499); err != nil {
+		t.Fatal(err)
+	}
+	wantRows(t, flipRows(t, d, "A/USD"), sentFlip)
+	wantRows(t, outbox(t, d), flipID+" pushover pending 0")
+}
+
+// onLog runs fn when a record with message msg is handled.
+type onLog struct {
+	slog.Handler
+	msg string
+	fn  func()
+}
+
+func (h *onLog) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		h.fn()
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func TestFlipHookRefusesANotifyWithoutJudgeOrLocation(t *testing.T) {
+	d := notifyStore(t)
+	j := &notifyJudge{}
+	for _, n := range []*Notify{{Location: time.UTC}, {Judge: j.judge}} {
+		start := m5(500)
+		err := FlipHook(d, discard, n).Run(t.Context(), scheduler.Cycle{Granularity: "M5", Minutes: 5, Start: start, End: start.Add(5 * time.Minute)})
+		if err == nil || err.Error() != "flip hook notify needs a judge and a location" {
+			t.Fatalf("notify %+v: %v", n, err)
+		}
+	}
+	wantRows(t, flipRows(t, d, "A/USD"))
+	if n := j.count(); n != 0 {
+		t.Fatalf("judge calls %d, want 0", n)
 	}
 }
 

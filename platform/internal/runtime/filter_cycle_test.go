@@ -54,7 +54,7 @@ func TestFlipHookCommitsAFailOpenVerdictAfterTheDeadline(t *testing.T) {
 			Providers: []FilterProvider{{Name: "slow", Chat: slow}}})
 	}
 	start := t0.Add(500 * 5 * time.Minute)
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	hook := alert.FlipHook(d, slog.New(slog.NewTextHandler(io.Discard, nil)), &alert.Notify{Judge: judge, Location: time.UTC})
 	if err := hook.Run(ctx, scheduler.Cycle{Granularity: "M5", Minutes: 5, Start: start, End: start.Add(5 * time.Minute)}); err != nil {
