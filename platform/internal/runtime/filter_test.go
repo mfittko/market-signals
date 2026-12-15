@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode/utf16"
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/golden"
@@ -33,12 +32,12 @@ type nodeFlip struct {
 		}
 		Notes         string
 		Memories      *string
-		Sentinel      any
+		Sentinel      json.RawMessage // raw, so the payload keeps the engine's key order
 		PromptVersion any
 		Providers     []string
 		Replies       []struct {
-			Status  int
-			Content string
+			Status         int
+			Content, Error string // Error: the request leaves, then the transport fails with this text
 		}
 	}
 	Want struct {
@@ -66,8 +65,11 @@ func (c nodeFlip) input(t *testing.T) FlipInput {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := FlipInput{Instrument: "WTICO/USD", Granularity: "M5", Notes: c.Input.Notes, Sentinel: c.Input.Sentinel,
+	in := FlipInput{Instrument: "WTICO/USD", Granularity: "M5", Notes: c.Input.Notes,
 		Settings: map[string]any{"consoleUrl": "https://desk.example/"}, Location: zone}
+	if s := c.Input.Sentinel; len(s) > 0 && string(s) != "null" {
+		in.Sentinel = s
+	}
 	if c.Input.Memories != nil {
 		in.Memories = *c.Input.Memories
 	}
@@ -85,19 +87,22 @@ func (c nodeFlip) input(t *testing.T) FlipInput {
 	return in
 }
 
-// unwrapUser decodes the JSON user message in place, so the payload compares by value.
-func unwrapUser(t *testing.T, body map[string]any) {
+// unwrapUser decodes the JSON user message in place, so the rest of the request compares by value. It returns
+// the raw message text.
+func unwrapUser(t *testing.T, body map[string]any) string {
 	msg := body["messages"].([]any)[1].(map[string]any)
+	raw := msg["content"].(string)
 	var v any
-	if err := json.Unmarshal([]byte(msg["content"].(string)), &v); err != nil {
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		t.Fatalf("user message is not JSON: %v", err)
 	}
 	msg["content"] = v
+	return raw
 }
 
 func TestFilterMatchesNode(t *testing.T) {
 	cases := nodeFlips(t)
-	if len(cases) != 9 {
+	if len(cases) != 11 {
 		t.Fatalf("got %d Node cases", len(cases))
 	}
 	for _, c := range cases {
@@ -131,6 +136,22 @@ func TestFilterMatchesNode(t *testing.T) {
 			models := []string{"filter-model", "fallback-model"}
 			for i, name := range c.Input.Providers {
 				reply := c.Input.Replies[i]
+				if reply.Error != "" {
+					// The gateway cannot fail with a chosen transport text, so this provider records the request
+					// in its wire form and fails like a rejected fetch.
+					in.Providers = append(in.Providers, FilterProvider{Name: name, Chat: chatFunc(func(_ context.Context, req map[string]any) (map[string]any, usage, error) {
+						req["model"] = models[i]
+						var body map[string]any
+						if err := json.Unmarshal(mustJSON(t, req), &body); err != nil {
+							t.Fatal(err)
+						}
+						mu.Lock()
+						bodies = append(bodies, body)
+						mu.Unlock()
+						return nil, usage{Model: models[i]}, errors.New(reply.Error)
+					})})
+					continue
+				}
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					var body map[string]any
 					_ = json.NewDecoder(r.Body).Decode(&body)
@@ -168,8 +189,9 @@ func TestFilterMatchesNode(t *testing.T) {
 					t.Errorf("request %d temperature %v", i, bodies[i]["temperature"])
 				}
 				delete(bodies[i], "temperature")
-				unwrapUser(t, bodies[i])
-				unwrapUser(t, want.Body)
+				if g, w := unwrapUser(t, bodies[i]), unwrapUser(t, want.Body); g != w {
+					t.Errorf("request %d user message differs from JSON.stringify:\n got %q\nwant %q", i, g, w)
+				}
 				if err := golden.Match(bodies[i], mustJSON(t, want.Body)); err != nil {
 					t.Errorf("request %d: %v", i, err)
 				}
@@ -250,12 +272,16 @@ func TestFilterFailures(t *testing.T) {
 		reason    string // "" is a null reason
 		message   string // the message suffix after "win rate 100%"
 	}{
-		{"failure without fallback", []Chatter{failing(status)},
-			"filter error: model gateway: provider (https://compat.example/v1/chat/completions) status 500", ""},
+		// The engine's own texts, so its classifyFilterError reads "HTTP 5xx" and "timeout" from the stored reason.
+		{"status failure without fallback", []Chatter{failing(status)}, "filter error: openai HTTP 500", ""},
+		{"timeout without fallback", []Chatter{failing(&ModelError{Provider: status.Provider, Reason: ReasonTimeout})},
+			"filter error: The operation was aborted due to timeout", ""},
 		{"unlabelled fallback failure", []Chatter{failing(status), failing(errors.New("connection refused by the peer host"))},
 			"filter error: both failed (a+b) [other]: connection refused by th", ""},
 		{"timeout label", []Chatter{replying("no json"), failing(&ModelError{Reason: ReasonTimeout})},
 			"filter error: both failed (a+b) [timeout]", ""},
+		{"server error label", []Chatter{replying("no json"), failing(&ModelError{Provider: status.Provider, Reason: ReasonProvider, Status: 503})},
+			"filter error: both failed (a+b) [server error]", ""},
 		{"no answer label", []Chatter{failing(status), replying("{}")}, "filter error: both failed (a+b) [no answer]", ""},
 		{"non-string reason", []Chatter{chatFunc(capture)}, "", ""},
 		{"fallback after unparsable verdict", []Chatter{replying(`{"alert": tru}`), replying(`{"alert":false,"reason":"x"}`)}, "x [fallback: b]", "suppressed"},
@@ -270,6 +296,10 @@ func TestFilterFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The input sets no prompt version, and the snapshot keeps it null.
+			if s := d.Snapshot; s == nil || s.PromptHash == nil || s.PromptVersion != nil {
+				t.Fatalf("snapshot provenance %+v", s)
+			}
 			if tc.reason == "" {
 				if d.Row.Reason != nil || d.Event == nil || !strings.HasSuffix(d.Event.Message, "win rate 100%") || req["max_completion_tokens"] != 2048.0 {
 					t.Fatalf("got %+v %+v, request %v", d.Row, d.Event, req["max_completion_tokens"])
@@ -277,9 +307,6 @@ func TestFilterFailures(t *testing.T) {
 				return
 			}
 			want := tc.reason
-			if u := utf16.Encode([]rune(want)); len(u) > 90 {
-				want = string(utf16.Decode(u[:90]))
-			}
 			if d.Row.Reason == nil || *d.Row.Reason != want {
 				t.Fatalf("reason %v, want %q", d.Row.Reason, want)
 			}
@@ -298,13 +325,13 @@ func TestFilterFailures(t *testing.T) {
 
 func TestFilterSharedLimit(t *testing.T) {
 	limit, floor := filterLimit, fallbackFloor
-	filterLimit, fallbackFloor = 300*time.Millisecond, 100*time.Millisecond
 	t.Cleanup(func() { filterLimit, fallbackFloor = limit, floor })
+	var primaryDeadline, fallbackDeadline time.Time
 	hang := chatFunc(func(ctx context.Context, _ map[string]any) (map[string]any, usage, error) {
+		primaryDeadline, _ = ctx.Deadline()
 		<-ctx.Done()
 		return nil, usage{}, &ModelError{Reason: ReasonTimeout}
 	})
-	var fallbackDeadline time.Time
 	fallbacks := 0
 	fallback := chatFunc(func(ctx context.Context, _ map[string]any) (map[string]any, usage, error) {
 		fallbacks++
@@ -312,26 +339,74 @@ func TestFilterSharedLimit(t *testing.T) {
 		return map[string]any{"content": `{"alert":true,"reason":"ok"}`}, usage{}, nil
 	})
 
+	// The primary uses the whole limit, so less than the floor remains: the fallback is skipped and the alert
+	// fails open.
+	filterLimit, fallbackFloor = 200*time.Millisecond, 100*time.Millisecond
 	in := nodeFlips(t)[0].input(t)
 	in.Providers = []FilterProvider{{"a", hang}, {"b", fallback}}
-	start := time.Now()
 	d, err := DecideFlip(t.Context(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The primary used the whole limit, so the fallback is skipped and the alert fails open.
-	if fallbacks != 0 || d.Event == nil || *d.Row.Reason != "filter error: model gateway: timeout" || time.Since(start) > 2*time.Second {
-		t.Fatalf("fallbacks=%d %+v %v", fallbacks, d.Row, time.Since(start))
+	if fallbacks != 0 || d.Event == nil || *d.Row.Reason != "filter error: The operation was aborted due to timeout" {
+		t.Fatalf("fallbacks=%d %+v", fallbacks, d.Row)
 	}
 
-	in.Providers[0].Chat = failing(errors.New("down"))
-	start = time.Now()
+	// A fast primary failure leaves almost the whole limit, and the fallback keeps the primary's deadline.
+	// The long limit keeps a slow race-detector run far above the floor.
+	filterLimit = time.Minute
+	in.Providers[0].Chat = chatFunc(func(ctx context.Context, _ map[string]any) (map[string]any, usage, error) {
+		primaryDeadline, _ = ctx.Deadline()
+		return nil, usage{}, errors.New("down")
+	})
 	if d, err = DecideFlip(t.Context(), in); err != nil {
 		t.Fatal(err)
 	}
-	// The fallback keeps the deadline that the primary started with.
-	if left := fallbackDeadline.Sub(start); fallbacks != 1 || left < filterLimit || left > filterLimit+50*time.Millisecond || *d.Row.Reason != "ok [fallback: b]" {
-		t.Fatalf("fallback deadline %v after the start: %+v", left, d.Row)
+	if fallbacks != 1 || primaryDeadline.IsZero() || !fallbackDeadline.Equal(primaryDeadline) || *d.Row.Reason != "ok [fallback: b]" {
+		t.Fatalf("fallbacks=%d primary deadline %v, fallback deadline %v: %+v", fallbacks, primaryDeadline, fallbackDeadline, d.Row)
+	}
+}
+
+func TestFilterCancelledCallerGetsNoDecision(t *testing.T) {
+	for _, n := range []int{1, 2} {
+		ctx, cancel := context.WithCancel(t.Context())
+		calls := 0
+		primary := chatFunc(func(context.Context, map[string]any) (map[string]any, usage, error) {
+			calls++
+			cancel()
+			return nil, usage{}, errors.New("request aborted")
+		})
+		in := nodeFlips(t)[0].input(t)
+		in.Providers = []FilterProvider{{"a", primary}, {"b", chatFunc(func(context.Context, map[string]any) (map[string]any, usage, error) {
+			calls++
+			return map[string]any{"content": `{"alert":true}`}, usage{}, nil
+		})}}[:n]
+		d, err := DecideFlip(ctx, in)
+		// A cancelled caller gets the cancellation, never a fail-open alert, and the fallback is not asked.
+		if !errors.Is(err, context.Canceled) || calls != 1 || d.Event != nil || d.Row.Verdict != nil {
+			t.Fatalf("%d providers: err %v, calls %d, %+v", n, err, calls, d)
+		}
+	}
+}
+
+func TestFilterPayloadErrorFailsOpen(t *testing.T) {
+	in := nodeFlips(t)[0].input(t)
+	in.Sentinel = make(chan int) // JSON cannot encode it
+	in.System, in.PromptVersion = "rules", 7
+	in.Providers = []FilterProvider{{"a", chatFunc(func(context.Context, map[string]any) (map[string]any, usage, error) {
+		t.Error("a payload error reached the provider")
+		return nil, usage{}, nil
+	})}}
+	d, err := DecideFlip(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Event == nil || *d.Row.Verdict != "alert" || *d.Row.Reason != "filter error: json: unsupported type: chan int" {
+		t.Fatalf("want a fail-open alert: %+v %+v", d.Row, d.Event)
+	}
+	// The prompt provenance is recorded whether or not the call happened; no call names no model.
+	if s := d.Snapshot; s.PromptHash == nil || *s.PromptHash != "6c621d1a" || s.PromptVersion == nil || *s.PromptVersion != "7" || s.Model != nil {
+		t.Fatalf("snapshot provenance %+v", s)
 	}
 }
 

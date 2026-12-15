@@ -24,16 +24,32 @@ var (
 	filterLimit   = 90 * time.Second // shared by the primary and the fallback attempt
 	fallbackFloor = 5 * time.Second  // a shorter fallback would fail on its own timeout
 	verdictJSON   = regexp.MustCompile(`\{[^{}]*"alert"[^{}]*\}`)
-	// The engine's failure labels, matched against Go error texts: the gateway writes "status 500".
+	// The engine's failure labels, matched against the engine's error texts that engineError writes.
 	filterErrorKinds = []struct {
 		re    *regexp.Regexp
 		label string
 	}{
 		{regexp.MustCompile(`(?i)no verdict json`), "no answer"},
-		{regexp.MustCompile(`(?i)(http|status) 5\d\d`), "server error"},
+		{regexp.MustCompile(`(?i)http 5\d\d`), "server error"},
 		{regexp.MustCompile(`(?i)timeout`), "timeout"},
 	}
 )
+
+// engineError words a gateway failure as the engine's provider call does, so the keyword that the engine's
+// classifyFilterError reads stays ahead of the 90-unit reason cut. The gateway speaks only the OpenAI request
+// shape, as the engine's "openai" branch does, and keeps no reply body, so the text ends after the status.
+func engineError(err error) error {
+	var m *ModelError
+	switch {
+	case !errors.As(err, &m):
+		return err
+	case m.Reason == ReasonTimeout:
+		return errors.New("The operation was aborted due to timeout") // the text of an AbortSignal.timeout
+	case m.Status != 0:
+		return fmt.Errorf("openai HTTP %d", m.Status)
+	}
+	return err
+}
 
 // FilterProvider is one filter model. Name labels it in a fallback or failure reason.
 type FilterProvider struct {
@@ -47,11 +63,11 @@ type FlipInput struct {
 	Candles                 []marketdata.Candle // closed bars, oldest first; the last flip is judged
 	History                 []alert.Signal      // earlier flips with OutcomePct, newest first
 	Notes, Memories         string              // the last 1500 notes characters and memory.Context
-	Sentinel                any                 // the sentinel block, nil without news
+	Sentinel                any                 // the sentinel block in the engine's key order, such as json.RawMessage; nil without news
 	Settings                map[string]any      // consoleUrl and filterMaxCompletionTokens
 	Location                *time.Location
-	System                  string // the filter gate prompt of prompt.List
-	PromptVersion           any
+	System                  string           // the filter gate prompt of prompt.List
+	PromptVersion           any              // nil records no version
 	Providers               []FilterProvider // primary, then an optional fallback; none leaves the flip unfiltered
 }
 
@@ -70,7 +86,8 @@ type FlipDecision struct {
 }
 
 // DecideFlip runs the engine's flip filter on the last flip of the window. It returns the event only after the
-// verdict, and a failed filter permits the alert with a "filter error:" reason. Nothing is stored or sent.
+// verdict, and a failed filter permits the alert with a "filter error:" reason. A cancelled ctx returns its
+// error and no decision. Nothing is stored or sent.
 func DecideFlip(ctx context.Context, in FlipInput) (FlipDecision, error) {
 	bars := marketdata.IndicatorCandles(in.Candles)
 	st, err := indicator.Supertrend(bars, 10, 3)
@@ -93,20 +110,26 @@ func DecideFlip(ctx context.Context, in FlipInput) (FlipDecision, error) {
 	filtered, suppress := len(in.Providers) > 0, false
 	var reason *string
 	if filtered {
-		user, err := filterPayload(in, f, flips, st[len(st)-1], axis)
-		if err != nil {
-			return FlipDecision{}, err
-		}
 		tokens := 16384.0
 		if n, ok := in.Settings["filterMaxCompletionTokens"].(float64); ok && n > 0 {
 			tokens = n
 		}
-		v, producer, model, err := askFilter(ctx, in.Providers, in.System, user, tokens)
+		var v map[string]any
+		var producer, model string
+		// The engine builds the payload inside its fail-open guard, so a payload error permits the alert too.
+		user, err := filterPayload(in, f, flips, st[len(st)-1], axis)
+		if err == nil {
+			v, producer, model, err = askFilter(ctx, in.Providers, in.System, user, tokens)
+		}
+		if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+			return FlipDecision{}, ctx.Err()
+		}
 		if err != nil {
 			r := jsSlice("filter error: "+err.Error(), 90)
 			reason = &r
 		} else {
-			// Only a literal false suppresses. shortcut: a non-string reason counts as none; the schema asks for text.
+			// Only a literal false suppresses.
+			// shortcut: a non-string reason counts as none; stringify it like Node if a provider ever sends one.
 			suppress = v["alert"] == false
 			if r, ok := v["reason"].(string); ok {
 				if producer != in.Providers[0].Name {
@@ -117,8 +140,12 @@ func DecideFlip(ctx context.Context, in FlipInput) (FlipDecision, error) {
 		}
 		if d.Snapshot != nil {
 			sum := sha256.Sum256([]byte(in.System))
-			hash, version := hex.EncodeToString(sum[:4]), fmt.Sprint(in.PromptVersion)
-			d.Snapshot.PromptHash, d.Snapshot.PromptVersion = &hash, &version
+			hash := hex.EncodeToString(sum[:4])
+			d.Snapshot.PromptHash = &hash
+			if in.PromptVersion != nil {
+				version := fmt.Sprint(in.PromptVersion)
+				d.Snapshot.PromptVersion = &version
+			}
 			if model != "" {
 				d.Snapshot.Model = &model
 			}
@@ -156,22 +183,77 @@ func DecideFlip(ctx context.Context, in FlipInput) (FlipDecision, error) {
 	return d, nil
 }
 
+// The filter payload types hold the fields in the order of the engine's buildFilterPayload, so the JSON text
+// equals its JSON.stringify output.
+type (
+	filterBody struct {
+		Current        filterCurrent      `json:"current"`
+		BacktestWindow filterBacktest     `json:"backtestWindow"`
+		RecentCandles  []filterCandle     `json:"recentCandles"`
+		VolumeContext  filterVolume       `json:"volumeContext"`
+		PastSignals    []filterPastSignal `json:"pastSignals30mOutcomes"`
+		AxisGate       *indicator.Axes    `json:"axisGate"`
+		TraderNotes    string             `json:"traderNotes"`
+		TraderMemories string             `json:"traderMemories,omitempty"`
+		Sentinel       any                `json:"sentinel,omitempty"`
+	}
+	filterCurrent struct {
+		Index       int     `json:"index"`
+		Time        string  `json:"time"`
+		Signal      string  `json:"signal"`
+		Price       float64 `json:"price"`
+		BarsAgo     int     `json:"barsAgo"`
+		Fresh       bool    `json:"fresh"`
+		Timezone    string  `json:"timezone"`
+		Close       float64 `json:"close"`
+		Trend       string  `json:"trend"`
+		Supertrend  float64 `json:"supertrend"`
+		Granularity string  `json:"granularity"`
+	}
+	filterBacktest struct {
+		WinRatePct     *float64 `json:"winRatePct"`
+		TotalReturnPct float64  `json:"totalReturnPct"`
+		Trades         int      `json:"trades"`
+	}
+	filterCandle struct {
+		T string  `json:"t"`
+		O float64 `json:"o"`
+		H float64 `json:"h"`
+		L float64 `json:"l"`
+		C float64 `json:"c"`
+		V float64 `json:"v"`
+	}
+	filterVolume struct {
+		FlipVolume float64  `json:"flipVolume"`
+		Avg20      *float64 `json:"avg20"`
+		Ratio      *float64 `json:"ratio"`
+	}
+	filterPastSignal struct {
+		Time       string   `json:"time"`
+		Signal     string   `json:"signal"`
+		Price      *float64 `json:"price"`
+		Verdict    *string  `json:"verdict"`
+		OutcomePct *float64 `json:"outcomePct"`
+	}
+)
+
 // filterPayload is the engine's buildFilterPayload as JSON text, with local times in in.Location.
 func filterPayload(in FlipInput, f indicator.Flip, flips []indicator.Flip, last indicator.STBar, axis *indicator.Axis) (string, error) {
 	cs, hm := in.Candles, func(t time.Time) string { return t.In(in.Location).Format("15:04") }
-	recent := []map[string]any{}
+	recent := []filterCandle{}
 	for _, c := range cs[max(0, len(cs)-12):] {
-		recent = append(recent, map[string]any{"t": hm(c.Time), "o": c.Open, "h": c.High, "l": c.Low, "c": c.Close, "v": c.Volume})
+		recent = append(recent, filterCandle{hm(c.Time), c.Open, c.High, c.Low, c.Close, c.Volume})
 	}
 	var sum float64
 	win := cs[max(0, len(cs)-21) : len(cs)-1]
 	for _, c := range win {
 		sum += c.Volume
 	}
-	volume := map[string]any{"flipVolume": cs[f.Index].Volume, "avg20": nil, "ratio": nil}
+	volume := filterVolume{FlipVolume: cs[f.Index].Volume}
 	if sum != 0 { // an empty or all-zero window has no average
 		avg := sum / float64(len(win))
-		volume["avg20"], volume["ratio"] = indicator.ToFixed(avg, 1), indicator.ToFixed(cs[f.Index].Volume/avg, 2)
+		a, r := indicator.ToFixed(avg, 1), indicator.ToFixed(cs[f.Index].Volume/avg, 2)
+		volume.Avg20, volume.Ratio = &a, &r
 	}
 	var total float64
 	for i := range flips[:len(flips)-1] {
@@ -181,36 +263,51 @@ func filterPayload(in FlipInput, f indicator.Flip, flips []indicator.Flip, last 
 		}
 		total += indicator.ToFixed(dir*(flips[i+1].Price-flips[i].Price)/flips[i].Price*100, 3)
 	}
-	past := []map[string]any{}
+	past := []filterPastSignal{}
 	for _, s := range in.History {
-		past = append(past, map[string]any{"time": s.Time.In(in.Location).Format("02/01 15:04"), "signal": s.Signal,
-			"price": s.Price, "verdict": s.Verdict, "outcomePct": s.OutcomePct})
+		past = append(past, filterPastSignal{s.Time.In(in.Location).Format("02/01 15:04"), s.Signal, s.Price, s.Verdict, s.OutcomePct})
 	}
-	payload := map[string]any{
-		"current": map[string]any{"index": f.Index, "time": hm(cs[f.Index].Time), "signal": f.Signal, "price": f.Price,
-			"barsAgo": len(cs) - 1 - f.Index, "fresh": true, "timezone": in.Location.String(), "close": cs[len(cs)-1].Close,
-			"trend": last.Trend, "supertrend": indicator.ToFixed(last.Value, 4), "granularity": in.Granularity},
-		"backtestWindow":         map[string]any{"winRatePct": indicator.WinRate(flips), "totalReturnPct": indicator.ToFixed(total, 3), "trades": len(flips)},
-		"recentCandles":          recent,
-		"volumeContext":          volume,
-		"pastSignals30mOutcomes": past,
-		"axisGate":               nil,
-		"traderNotes":            in.Notes,
+	payload := filterBody{
+		Current: filterCurrent{Index: f.Index, Time: hm(cs[f.Index].Time), Signal: f.Signal, Price: f.Price,
+			BarsAgo: len(cs) - 1 - f.Index, Fresh: true, Timezone: in.Location.String(), Close: cs[len(cs)-1].Close,
+			Trend: last.Trend, Supertrend: indicator.ToFixed(last.Value, 4), Granularity: in.Granularity},
+		BacktestWindow: filterBacktest{indicator.WinRate(flips), indicator.ToFixed(total, 3), len(flips)},
+		RecentCandles:  recent, VolumeContext: volume, PastSignals: past, TraderNotes: in.Notes, TraderMemories: in.Memories,
+		Sentinel: in.Sentinel,
 	}
 	if axis != nil {
-		payload["axisGate"] = axis.Axes
-	}
-	if in.Memories != "" {
-		payload["traderMemories"] = in.Memories
-	}
-	if in.Sentinel != nil {
-		payload["sentinel"] = in.Sentinel
+		payload.AxisGate = &axis.Axes
 	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false) // JSON.stringify keeps <, > and & as they are
-	err := enc.Encode(payload)
-	return strings.TrimSuffix(b.String(), "\n"), err
+	if err := enc.Encode(payload); err != nil {
+		return "", err
+	}
+	return unescapeSeparators(strings.TrimSuffix(b.String(), "\n")), nil
+}
+
+// unescapeSeparators writes the line and paragraph separators (U+2028, U+2029) that encoding/json always
+// escapes back as characters, as JSON.stringify leaves them. It steps over each escape pair, so an escaped
+// backslash followed by the text "u2028" stays text.
+func unescapeSeparators(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch rest := s[i:]; {
+		case s[i] != '\\' || len(rest) == 1:
+			b.WriteByte(s[i])
+		case strings.HasPrefix(rest, "\\u2028"):
+			b.WriteRune(0x2028)
+			i += 5
+		case strings.HasPrefix(rest, "\\u2029"):
+			b.WriteRune(0x2029)
+			i += 5
+		default:
+			b.WriteString(rest[:2])
+			i++
+		}
+	}
+	return b.String()
 }
 
 // askFilter asks the primary, then the fallback with whatever remains of one shared limit. It returns the
@@ -226,12 +323,15 @@ func askFilter(ctx context.Context, ps []FilterProvider, system, user string, to
 			"max_completion_tokens": tokens, "response_format": map[string]any{"type": "json_object"}, "temperature": 0,
 		})
 		if err != nil {
-			return nil, u.Model, err
+			return nil, u.Model, engineError(err)
 		}
 		v, err := parseVerdict(contentOf(msg))
 		return v, u.Model, err
 	}
 	v, model, err := ask(ps[0])
+	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return nil, "", model, ctx.Err() // the caller is gone, so no fallback request is spent
+	}
 	if err == nil || len(ps) < 2 || time.Until(deadline) < fallbackFloor {
 		return v, ps[0].Name, model, err
 	}
