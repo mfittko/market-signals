@@ -139,8 +139,8 @@ func TestStoredImpulseHistoryMatchesReplay(t *testing.T) {
 		}, []string{"M1 06:55 buy 93.554 alert volume impulse 1", "M5 07:05 buy 93.554 null impulse alert already sent on M1 0"}, 1},
 		{"fold window upper bound", []impulseStep{
 			{frame: "M5", side: "buy", at: m5},
-			{frame: "M1", side: "buy", at: m5.Add(10 * time.Minute)},
-		}, []string{"M1 07:15 buy 93.554 null impulse alert already sent on M5 0", "M5 07:05 buy 93.554 alert volume impulse 1"}, 1},
+			{frame: "M1", side: "buy", at: m5.Add(-10 * time.Minute)}, // the sent M5 row sits at the inclusive upper bind
+		}, []string{"M1 06:55 buy 93.554 null impulse alert already sent on M5 0", "M5 07:05 buy 93.554 alert volume impulse 1"}, 1},
 		{"M5 then M1 beyond the fold window", []impulseStep{
 			{frame: "M5", side: "buy", at: m5},
 			{frame: "M1", side: "buy", at: m5.Add(-11 * time.Minute)},
