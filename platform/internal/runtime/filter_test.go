@@ -14,6 +14,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/golden"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/prompt"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -276,6 +277,8 @@ func TestFilterFailures(t *testing.T) {
 		{"status failure without fallback", []Chatter{failing(status)}, "filter error: openai HTTP 500", ""},
 		{"timeout without fallback", []Chatter{failing(&ModelError{Provider: status.Provider, Reason: ReasonTimeout})},
 			"filter error: The operation was aborted due to timeout", ""},
+		{"transport failure without fallback", []Chatter{failing(&ModelError{Provider: status.Provider, Reason: ReasonProvider, Err: errors.New("connection reset")})},
+			"filter error: fetch failed", ""},
 		{"unlabelled fallback failure", []Chatter{failing(status), failing(errors.New("connection refused by the peer host"))},
 			"filter error: both failed (a+b) [other]: connection refused by th", ""},
 		{"timeout label", []Chatter{replying("no json"), failing(&ModelError{Reason: ReasonTimeout})},
@@ -367,6 +370,50 @@ func TestFilterSharedLimit(t *testing.T) {
 	}
 }
 
+func TestFilterCallerDeadlineBoundsTheLimit(t *testing.T) {
+	floor := fallbackFloor
+	t.Cleanup(func() { fallbackFloor = floor })
+	// The caller leaves less than the floor of the 90 s limit, so a fast primary failure skips the fallback.
+	fallbackFloor = time.Minute
+	end := time.Now().Add(30 * time.Second)
+	ctx, cancel := context.WithDeadline(t.Context(), end)
+	defer cancel()
+	var seen time.Time
+	in := nodeFlips(t)[0].input(t)
+	in.Providers = []FilterProvider{{"a", chatFunc(func(ctx context.Context, _ map[string]any) (map[string]any, usage, error) {
+		seen, _ = ctx.Deadline()
+		return nil, usage{}, errors.New("down")
+	})}, {"b", chatFunc(func(context.Context, map[string]any) (map[string]any, usage, error) {
+		t.Error("the fallback ran past the caller deadline")
+		return nil, usage{}, nil
+	})}}
+	d, err := DecideFlip(ctx, in)
+	if err != nil || !seen.Equal(end) || d.Event == nil || *d.Row.Reason != "filter error: down" {
+		t.Fatalf("deadline %v, want %v: %+v %v", seen, end, d.Row, err)
+	}
+}
+
+func TestFilterPayloadText(t *testing.T) {
+	in := nodeFlips(t)[0].input(t)
+	in.Sentinel = json.RawMessage{} // empty drops the key, as nil does
+	// Rounded returns -0.1, -0.2 and +0.3 sum to a tiny negative that rounds to a negative zero.
+	flips := []indicator.Flip{{Index: 1, Signal: "buy", Price: 100}, {Index: 2, Signal: "sell", Price: 99.9},
+		{Index: 3, Signal: "buy", Price: 100.0998}, {Index: 4, Signal: "sell", Price: 100.4001}}
+	s, err := filterPayload(in, flips[3], flips, indicator.STBar{Valid: true, Trend: "down", Value: 80}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s, `"totalReturnPct":0,`) || strings.Contains(s, `"sentinel"`) {
+		t.Fatalf("payload %s", s)
+	}
+}
+
+func TestJSSliceCutsASurrogatePair(t *testing.T) {
+	if got := jsSlice("a\U0001F600", 2); got != "a�" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestFilterCancelledCallerGetsNoDecision(t *testing.T) {
 	for _, n := range []int{1, 2} {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -391,7 +438,7 @@ func TestFilterCancelledCallerGetsNoDecision(t *testing.T) {
 
 func TestFilterPayloadErrorFailsOpen(t *testing.T) {
 	in := nodeFlips(t)[0].input(t)
-	in.Sentinel = make(chan int) // JSON cannot encode it
+	in.Sentinel = json.RawMessage("{") // JSON cannot encode it
 	in.System, in.PromptVersion = "rules", 7
 	in.Providers = []FilterProvider{{"a", chatFunc(func(context.Context, map[string]any) (map[string]any, usage, error) {
 		t.Error("a payload error reached the provider")
@@ -401,7 +448,7 @@ func TestFilterPayloadErrorFailsOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Event == nil || *d.Row.Verdict != "alert" || *d.Row.Reason != "filter error: json: unsupported type: chan int" {
+	if d.Event == nil || *d.Row.Verdict != "alert" || !strings.HasPrefix(*d.Row.Reason, "filter error: json: error calling MarshalJSON") {
 		t.Fatalf("want a fail-open alert: %+v %+v", d.Row, d.Event)
 	}
 	// The prompt provenance is recorded whether or not the call happened; no call names no model.

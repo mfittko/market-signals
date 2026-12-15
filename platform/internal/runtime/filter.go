@@ -47,6 +47,8 @@ func engineError(err error) error {
 		return errors.New("The operation was aborted due to timeout") // the text of an AbortSignal.timeout
 	case m.Status != 0:
 		return fmt.Errorf("openai HTTP %d", m.Status)
+	case m.Reason == ReasonProvider:
+		return errors.New("fetch failed") // the text of a rejected fetch without a reply
 	}
 	return err
 }
@@ -63,12 +65,15 @@ type FlipInput struct {
 	Candles                 []marketdata.Candle // closed bars, oldest first; the last flip is judged
 	History                 []alert.Signal      // earlier flips with OutcomePct, newest first
 	Notes, Memories         string              // the last 1500 notes characters and memory.Context
-	Sentinel                any                 // the sentinel block in the engine's key order, such as json.RawMessage; nil without news
-	Settings                map[string]any      // consoleUrl and filterMaxCompletionTokens
-	Location                *time.Location
-	System                  string           // the filter gate prompt of prompt.List
-	PromptVersion           any              // nil records no version
-	Providers               []FilterProvider // primary, then an optional fallback; none leaves the flip unfiltered
+	// Sentinel is the sentinel block as JSON text in the engine's key order; nil or empty without news. The
+	// payload writes the bytes as they are, so they must not be HTML-escaped, as json.Marshal escapes <, > and &.
+	Sentinel json.RawMessage
+	Settings map[string]any // consoleUrl and filterMaxCompletionTokens
+	// Location must be a named IANA zone such as Europe/Berlin, because the payload reports its name as the timezone.
+	Location      *time.Location
+	System        string           // the filter gate prompt of prompt.List
+	PromptVersion any              // nil records no version
+	Providers     []FilterProvider // primary, then an optional fallback; none leaves the flip unfiltered
 }
 
 // FlipSnapshot is the signal_snapshots row of the flip.
@@ -86,8 +91,8 @@ type FlipDecision struct {
 }
 
 // DecideFlip runs the engine's flip filter on the last flip of the window. It returns the event only after the
-// verdict, and a failed filter permits the alert with a "filter error:" reason. A cancelled ctx returns its
-// error and no decision. Nothing is stored or sent.
+// verdict, and a failed filter permits the alert with a "filter error:" reason. When the filter call failed and
+// ctx is cancelled, it returns ctx.Err() and no decision. Nothing is stored or sent.
 func DecideFlip(ctx context.Context, in FlipInput) (FlipDecision, error) {
 	bars := marketdata.IndicatorCandles(in.Candles)
 	st, err := indicator.Supertrend(bars, 10, 3)
@@ -195,7 +200,7 @@ type (
 		AxisGate       *indicator.Axes    `json:"axisGate"`
 		TraderNotes    string             `json:"traderNotes"`
 		TraderMemories string             `json:"traderMemories,omitempty"`
-		Sentinel       any                `json:"sentinel,omitempty"`
+		Sentinel       json.RawMessage    `json:"sentinel,omitempty"`
 	}
 	filterCurrent struct {
 		Index       int     `json:"index"`
@@ -263,6 +268,9 @@ func filterPayload(in FlipInput, f indicator.Flip, flips []indicator.Flip, last 
 		}
 		total += indicator.ToFixed(dir*(flips[i+1].Price-flips[i].Price)/flips[i].Price*100, 3)
 	}
+	if total = indicator.ToFixed(total, 3); total == 0 {
+		total = 0 // JSON writes a negative zero as -0, the engine writes 0
+	}
 	past := []filterPastSignal{}
 	for _, s := range in.History {
 		past = append(past, filterPastSignal{s.Time.In(in.Location).Format("02/01 15:04"), s.Signal, s.Price, s.Verdict, s.OutcomePct})
@@ -271,7 +279,7 @@ func filterPayload(in FlipInput, f indicator.Flip, flips []indicator.Flip, last 
 		Current: filterCurrent{Index: f.Index, Time: hm(cs[f.Index].Time), Signal: f.Signal, Price: f.Price,
 			BarsAgo: len(cs) - 1 - f.Index, Fresh: true, Timezone: in.Location.String(), Close: cs[len(cs)-1].Close,
 			Trend: last.Trend, Supertrend: indicator.ToFixed(last.Value, 4), Granularity: in.Granularity},
-		BacktestWindow: filterBacktest{indicator.WinRate(flips), indicator.ToFixed(total, 3), len(flips)},
+		BacktestWindow: filterBacktest{indicator.WinRate(flips), total, len(flips)},
 		RecentCandles:  recent, VolumeContext: volume, PastSignals: past, TraderNotes: in.Notes, TraderMemories: in.Memories,
 		Sentinel: in.Sentinel,
 	}
@@ -314,6 +322,9 @@ func unescapeSeparators(s string) string {
 // verdict object, the provider that produced it and the primary's model.
 func askFilter(ctx context.Context, ps []FilterProvider, system, user string, tokens float64) (map[string]any, string, string, error) {
 	deadline := time.Now().Add(filterLimit)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d // the fallback floor then measures what the caller leaves
+	}
 	ctx = WithCall(ctx, "alert_filter", 0)
 	ask := func(p FilterProvider) (map[string]any, string, error) {
 		c, cancel := context.WithDeadline(ctx, deadline)
@@ -363,6 +374,8 @@ func parseVerdict(out string) (map[string]any, error) {
 	}
 	m := verdictJSON.FindString(out)
 	if m == "" {
+		// shortcut: an empty reply cut off by the token limit reads as no answer, because the gateway reports
+		// finish_reason only for chat; report it for alert_filter when the cut off label matters.
 		return nil, errors.New("no verdict JSON in provider output")
 	}
 	v = nil
