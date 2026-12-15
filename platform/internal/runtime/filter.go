@@ -401,7 +401,8 @@ func parseVerdict(out string) (map[string]any, error) {
 		return nil, errors.New("no verdict JSON in provider output")
 	}
 	v = nil
-	return v, json.Unmarshal([]byte(m), &v)
+	err := json.Unmarshal([]byte(m), &v)
+	return v, err
 }
 
 // jsSlice cuts s to n UTF-16 code units, as String.prototype.slice(0, n) does.
