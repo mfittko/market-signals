@@ -99,9 +99,19 @@ It runs both orders below on synthetic bars with disposable stores, a fake notif
 
 Run the live commands from `platform/` of the main checkout. Check these points before the start:
 
-- https://github.com/mfittko/market-signals/issues/609 is merged, and the running api is built from this checkout. The
-  import migrates the Go store even in a dry run, and an older api would then run on a newer schema. Both commands must
-  print the same commit. If they differ, deploy with `switch-launchd.sh up` before the handover:
+- This checkout contains https://github.com/mfittko/market-signals/issues/609. An api without that change records flips
+  and sends nothing. Pull `main` first. Take the merge commit from the pull request that closes the issue. The second
+  command must print `contained`:
+
+  ```sh
+  git switch main && git pull --ff-only
+  git merge-base --is-ancestor <merge-commit> HEAD && echo contained
+  ```
+
+- The running api is built from this checkout. The import migrates the Go store even in a dry run, and an older api
+  would then run on a newer schema. Both commands must print the same commit. Equal commits alone do not prove that the
+  api contains issue 609, because the checkout may be old. If they differ, deploy with `switch-launchd.sh up` before the
+  handover:
 
   ```sh
   curl -s http://<api-host>/api/v1/health | jq -r .build.commit
@@ -156,7 +166,7 @@ recorded, and its delivery ends `failed` with `stale`.
    `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`. The newest line of
    `grep 'control plane listening' .dev/api.launchd.log` must carry a time before the next second 5. The candle keeper
    then stores the missed bars at second 5, before the first cycle at second 50. If the line is late or missing, stop
-   the api as in step 1 and repeat this step.
+   the api as in step 1 and repeat this step once. If it is late or missing again, follow the failure steps below.
 5. `PUT` the body `{"alerts": "go"}` before that cycle. A cycle that runs while the flag is `node` finishes its bars
    without an alert.
 6. `GET` the job owners and check that `owners.alerts` is `go`. The `curl` commands above exit with 0 on an error
@@ -165,6 +175,9 @@ recorded, and its delivery ends `failed` with `stale`.
 Keep the engine stopped while the flag is `go`. The next login loads its LaunchAgent again, which adds a second sender.
 `launchctl disable gui/$(id -u)/com.market-signals.signal-server` blocks that until you run `launchctl enable` with the
 same target.
+
+About 10 to 15 minutes after the api start in step 4, the watchdog sends `Pipeline degraded: engine_unreachable`. This
+notice is expected, because the engine is stopped. It is no reason to start the engine.
 
 Do not run `switch-launchd.sh up` or `switch-launchd.sh rollback` while the flag is `go`. With the engine enabled,
 `up` starts it as a second sender, and `rollback` removes the api job and starts the engine without the bar wait below.
@@ -214,6 +227,12 @@ Node has no row for an alert that Go sent. If Node returns while that flip is st
 time. Wait until the newest Go-sent flip is older than `freshBars`+1 bars, and apply the same check to the newest
 Go-sent impulse. Go keeps ownership during the wait.
 
+The rollback needs a running api. The candle keeper inside the api writes the bars that step 1 counts, and the api
+serves the owner routes. Check that `curl -fsS http://<api-host>/api/v1/health` answers. If the api is down, no stack
+sends. Start it with the `launchctl bootstrap` command of step 4 of the handover. If that fails, or the api still does
+not answer, find the cause in `.dev/api.launchd.log` and repair it. Do not start the engine before step 5. The stored
+flag is still `go`, so the next api start would add a second sender.
+
 1. Count the complete bars after the newest sent alert of each watched pair and kind:
 
    ```sh
@@ -233,13 +252,21 @@ Go-sent impulse. Go keeps ownership during the wait.
 4. Run the query of step 1 again, because Go can send an alert between steps 1 and 2. If a count is too low now, wait
    until it is high enough. Neither stack sends during that wait. To avoid the gap, `PUT` the body `{"alerts": "go"}`
    and start again at step 1.
-5. Start the engine with the `launchctl bootstrap` command above. If you disabled its LaunchAgent, run
-   `launchctl enable` first. This also starts the Node paper bot.
+5. Start the engine with the `launchctl bootstrap` command of the handover's failure steps. If you disabled its
+   LaunchAgent, run `launchctl enable` first. This also starts the Node paper bot.
 6. Check that `curl -fsS http://127.0.0.1:8787/api/health` answers within 30 seconds. If it does not, neither stack
-   sends. Stop the engine job as in step 2 of the handover and check that it is gone. Then `PUT` the body
-   `{"alerts": "go"}` and check it with `GET`, so Go sends again. Repair the engine and start again at step 1. If the
-   engine recorded a new alert before it failed, run the full handover in place of the `PUT`. Go does not know that
-   alert and could repeat it.
+   sends. Stop the engine job as in step 2 of the handover and check that it is gone. The engine may have sent an alert
+   before it failed. Go does not know that alert and could repeat it. List the newest Node-sent alerts:
+
+   ```sh
+   sqlite3 -readonly ../data/candles.db "SELECT instrument, granularity, kind, max(time) FROM signals
+     WHERE notified = 1 GROUP BY 1, 2, 3"
+   ```
+
+   Compare each time with `newest` of the same row in the last result of the step 1 query. Both times are UTC. Node
+   stores nine decimals and Go stores six, so compare only the first 19 characters, through the seconds. If a Node time
+   is newer, or step 1 has no such row, run the full [Alert handover](#alert-handover). Otherwise `PUT` the body
+   `{"alerts": "go"}` and check it with `GET`, so Go sends again. Then repair the engine and start again at step 1.
 
 After a rollback Node does not know the impulse cooldown of Go (`impulseCooldownBars`, default 10). A new impulse soon
 after a Go-sent one can alert again.
