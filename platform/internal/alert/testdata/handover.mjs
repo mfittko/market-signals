@@ -2,7 +2,8 @@
 // settings.json names. Runs one Node alert cycle per bar from..to of A/USD M5 on node.db, as runOne does.
 import { readFileSync } from 'node:fs';
 
-process.env.MS_NO_NOTIFY = '1'; // no Pushover call and no fallback notifier; the configured notifierBin still runs
+process.env.MS_NO_NOTIFY = '1'; // no Pushover call; the configured notifierBin still runs
+process.env.PATH = ''; // a failing notifierBin falls back to osascript, which then is not found
 const { backtestFlips, computeSupertrend, detectFlips, loadRecentCandles, processImpulseAlert, processSignal, storeCandles } =
   await import('../../../../scripts/supertrend.mjs');
 const { botConfig, portfolioView } = await import('../../../../scripts/portfolio.mjs');

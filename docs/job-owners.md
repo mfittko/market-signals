@@ -99,7 +99,28 @@ It runs both orders below on synthetic bars with disposable stores, a fake notif
 
 Run the live commands from `platform/` of the main checkout. Check these points before the start:
 
-- https://github.com/mfittko/market-signals/issues/609 is merged and the running api contains it.
+- https://github.com/mfittko/market-signals/issues/609 is merged, and the running api is built from this checkout. The
+  import migrates the Go store even in a dry run, and an older api would then run on a newer schema. Both commands must
+  print the same commit. If they differ, deploy with `switch-launchd.sh up` before the handover:
+
+  ```sh
+  curl -s http://<api-host>/api/v1/health | jq -r .build.commit
+  git rev-parse HEAD
+  ```
+
+- The operator token works. `GET` the [job owners](#how-the-flags-work) and check that `owners.alerts` is `node`. An
+  `unauthorized` answer means that the token is wrong or that the api has none, and step 5 would fail.
+- Pushover is on in the Go settings store, where Go reads it. The query prints no values. It must print three rows that
+  end in `1`:
+
+  ```sh
+  sqlite3 -readonly .dev/ms.db "SELECT key, CASE key WHEN 'PUSHOVER_ENABLED' THEN value IN ('true', '\"1\"')
+    ELSE json_extract(value, '\$') <> '' END FROM settings WHERE key LIKE 'PUSHOVER_%'"
+  ```
+
+  With Pushover off, Go records an alert with `notified` = 1 and sends nothing. The api start copies
+  `data/settings.json` into this store, so restart the api after a change. Node also reads the three values from its
+  environment, and Go does not. Desktop notices end with the engine, because Go sends only through Pushover.
 - The Node paper book has no open position. The import refuses to commit otherwise. This query must return 0:
 
   ```sh
@@ -120,30 +141,57 @@ recorded, and its delivery ends `failed` with `stale`.
 
 1. Stop the api: `launchctl bootout gui/$(id -u)/com.market-signals.platform-api`. The import needs its stack lock.
 2. Repeat the verdict check, then stop the engine:
-   `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. This also stops the Node paper bot.
+   `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. This also stops the Node paper bot. The command
+   can return before the job is gone. Continue when
+   `launchctl print gui/$(id -u)/com.market-signals.signal-server` reports that it finds no such service. Then run the
+   verdict query once more. If the newest flip of a watched pair has no verdict now, neither stack sends that flip.
+   Read it by hand.
 3. Import as a dry run. Read the result as described below, then run the same command with `--commit`:
 
    ```sh
    go run ./cmd/import --sqlite ../data/candles.db --settings ../data/settings.json --db .dev/ms.db
    ```
 
-4. Start the api between second 50 and second 5 of a minute:
-   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`. The candle keeper
-   then stores the missed bars at second 5, before the first cycle at second 50.
+4. Start the api right after second 50 of a minute:
+   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`. The newest line of
+   `grep 'control plane listening' .dev/api.launchd.log` must carry a time before the next second 5. The candle keeper
+   then stores the missed bars at second 5, before the first cycle at second 50. If the line is late or missing, stop
+   the api as in step 1 and repeat this step.
 5. `PUT` the body `{"alerts": "go"}` before that cycle. A cycle that runs while the flag is `node` finishes its bars
    without an alert.
-6. Verify as in step 4 of the list above.
+6. `GET` the job owners and check that `owners.alerts` is `go`. The `curl` commands above exit with 0 on an error
+   answer, so the `PUT` alone proves nothing. If it is not `go`, follow the failure steps below.
 
-Keep the engine stopped while the flag is `go`. `switch-launchd.sh up` and the next login both load its LaunchAgent
-again, which adds a second sender. `launchctl disable gui/$(id -u)/com.market-signals.signal-server` blocks both until
-you run `launchctl enable` with the same target.
+Keep the engine stopped while the flag is `go`. The next login loads its LaunchAgent again, which adds a second sender.
+`launchctl disable gui/$(id -u)/com.market-signals.signal-server` blocks that until you run `launchctl enable` with the
+same target.
 
-A failed check in the dry run prints `FAIL` and exits with code 3. These failures are expected, and the commit keeps
-the Go row:
+Do not run `switch-launchd.sh up` or `switch-launchd.sh rollback` while the flag is `go`. With the engine enabled,
+`up` starts it as a second sender, and `rollback` removes the api job and starts the engine without the bar wait below.
+With the engine disabled, `up` fails at the engine load, before it deploys the console stack, and tells you to run
+`rollback`. That command removes the api job and then fails at the same load, so no stack sends. A deploy while Go owns
+alerts has no command yet, and this gap is open. Until it is closed, follow [Alert rollback](#alert-rollback), run `up`,
+and repeat the handover.
+
+A failed check in the dry run prints `FAIL`. The import exits with code 3, but `go run` prints `exit status 3` and gives
+the shell code 1. These failures are expected, and the commit keeps the Go row:
 
 - `content:news` and `content:candles`, where both stacks stored the same headline or bar with different values.
 - `content:strategies`, `content:standing_rules` and `content:chat_threads`, where Node changed a row after an earlier
   import or mirror run.
+- `content:signals`, only after an earlier period with Go as the owner and only on Node rows with the verdict
+  `backfill`. The engine adds such a row for an older signal when a chart is opened, and Go may hold that signal with
+  its own verdict. This query lists every other conflict and must print nothing. It opens the Go store without
+  `-readonly`, because a read-only open can fail while the api is stopped:
+
+  ```sh
+  sqlite3 .dev/ms.db "ATTACH 'file:../data/candles.db?mode=ro' AS node;
+    SELECT n.instrument, n.granularity, n.kind, n.time, n.verdict, g.verdict FROM node.signals n JOIN main.signals g
+      ON g.instrument = n.instrument AND g.granularity = n.granularity AND g.kind = n.kind
+        AND strftime('%s', g.time) = strftime('%s', n.time)
+      WHERE n.verdict IS NOT 'backfill' AND (n.signal, n.price, n.win_rate, n.verdict, n.reason, coalesce(n.notified, 0))
+        IS NOT (g.signal, g.price, g.win_rate, g.verdict, g.reason, g.notified)"
+  ```
 
 Every other failure stops the handover. `content:signals` and `content:signal_snapshots` need this rule most, because
 the commit does not repeat the comparison and would go through. The commit itself refuses on a failed `rows:` check,
@@ -151,9 +199,14 @@ the commit does not repeat the comparison and would go through. The commit itsel
 `legacy strategy versions kept intact`, `every trade has a journal open entry` or
 `every bot strategy exists and is active`.
 
-If a step before step 5 fails, start the engine again:
+If a step before step 5 fails, or `GET` still shows `node` after step 5, start the engine again:
 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`. Go has sent nothing
-at that point, so Node continues as the one sender. Start the api again with the flag `node`.
+at that point, so Node continues as the one sender. Keep the api running with the flag `node`, or start it again. Check
+that `curl -fsS http://127.0.0.1:8787/api/health` answers. Until it does, no stack sends.
+
+If `GET` gives no owners, read the flag from the store: `sqlite3 .dev/ms.db "SELECT value FROM settings WHERE key =
+'jobOwner.alerts'"`. No row and `"node"` both mean `node`. Once the flag is `go`, Go may have sent an alert. Keep the
+engine stopped then and follow [Alert rollback](#alert-rollback).
 
 ### Alert rollback
 
@@ -175,9 +228,18 @@ Go-sent impulse. Go keeps ownership during the wait.
    clock: `time` is the open of the bar, so a clock age ends the wait one bar early, and it keeps running while the
    market is closed.
 2. `PUT` the body `{"alerts": "node"}`.
-3. Start the engine with the `launchctl bootstrap` command above. If you disabled its LaunchAgent, run
+3. `GET` the job owners and check that `owners.alerts` is `node`. If it is not, keep the engine stopped and repeat
+   step 2. An engine start at this point adds a second sender.
+4. Run the query of step 1 again, because Go can send an alert between steps 1 and 2. If a count is too low now, wait
+   until it is high enough. Neither stack sends during that wait. To avoid the gap, `PUT` the body `{"alerts": "go"}`
+   and start again at step 1.
+5. Start the engine with the `launchctl bootstrap` command above. If you disabled its LaunchAgent, run
    `launchctl enable` first. This also starts the Node paper bot.
-4. Verify with `GET` that `owners.alerts` is `node`.
+6. Check that `curl -fsS http://127.0.0.1:8787/api/health` answers within 30 seconds. If it does not, neither stack
+   sends. Stop the engine job as in step 2 of the handover and check that it is gone. Then `PUT` the body
+   `{"alerts": "go"}` and check it with `GET`, so Go sends again. Repair the engine and start again at step 1. If the
+   engine recorded a new alert before it failed, run the full handover in place of the `PUT`. Go does not know that
+   alert and could repeat it.
 
 After a rollback Node does not know the impulse cooldown of Go (`impulseCooldownBars`, default 10). A new impulse soon
 after a Go-sent one can alert again.
@@ -185,7 +247,8 @@ after a Go-sent one can alert again.
 ### Alert delays
 
 `TestFlipRecordDelayAtTheCycleOffset` measures the time from the bar close to the stored row on a fake clock with an
-instant verdict. A filter reply adds its own time.
+instant verdict. A filter reply adds its own time. The figures hold for the first judged pair of a timeframe. The cycle
+judges its pairs one after another, so each later pair also waits for the replies before it.
 
 | M1 case | Delay |
 |---|---|
@@ -195,9 +258,12 @@ instant verdict. A filter reply adds its own time.
 A pair that is ready 5 s after the close still waits for the cycle at second 50. M5 and longer pairs with the default
 cadence run in the second minute after the close, so their delay is 1 min 50 s.
 
-An M1 alert must be sent within 2 minutes of the close. The filter and the send therefore have 70 s after a normal
-sweep and 10 s after a slow one. A slower filter reply drops the alert as `stale`. This M1 margin is accepted. If every
-sweep stores the M1 bar after second 50, no cycle finds its last closed bar and the pair records no flip.
+An M1 alert must be sent within 2 minutes of the close. The M1 cycle has a deadline of 45 s
+(`platform/internal/scheduler/runner.go`). After a normal sweep, that deadline cuts a slow filter 1 min 35 s after the
+close. The alert then goes out unfiltered, with a `filter error:` reason. A pair that the cycle did not reach waits for
+the next one. There, as after a slow sweep, the filter and the send have 10 s, and a slower reply drops the alert as
+`stale`. This M1 margin is accepted. If every sweep stores the M1 bar after second 50, no cycle finds its last closed
+bar and the pair records no flip.
 
 ## bot
 
