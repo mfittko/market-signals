@@ -131,7 +131,14 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   With Pushover off, Go records an alert with `notified` = 1 and sends nothing. The api start copies
   `data/settings.json` into this store, so restart the api after a change. Node also reads the three values from its
   environment, and Go does not. Desktop notices end with the engine, because Go sends only through Pushover.
-- The Node paper book has no open position. The import refuses to commit otherwise. This query must return 0:
+- The Go paper bot runs. This check is required, because the engine stop in step 2 also stops the Node paper bot. `GET`
+  the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. The flag alone moves only the
+  [bot](#bot) reads, so the running build must also contain a Go bot job. None exists yet, so the live handover waits.
+  [Offline paper handoff](#offline-paper-handoff) describes the order that moves the bot. After that move, keep every
+  Node combo disabled while `owners.bot` is `go`.
+- The Node paper book is flat. This check is required, because the import refuses to commit with an open position and
+  has no signals-only mode. A disabled Node combo no longer closes its position, so let each position close before you
+  disable its combo. This query must return 0:
 
   ```sh
   sqlite3 -readonly ../data/candles.db "SELECT count(*) FROM positions"
@@ -151,8 +158,8 @@ recorded, and its delivery ends `failed` with `stale`.
 
 1. Stop the api: `launchctl bootout gui/$(id -u)/com.market-signals.platform-api`. The import needs its stack lock.
 2. Repeat the verdict check, then stop the engine:
-   `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. This also stops the Node paper bot. The command
-   can return before the job is gone. Continue when
+   `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. This also stops the Node paper bot, which the Go
+   paper bot has replaced by then. The command can return before the job is gone. Continue when
    `launchctl print gui/$(id -u)/com.market-signals.signal-server` reports that it finds no such service. Then run the
    verdict query once more. If the newest flip of a watched pair has no verdict now, neither stack sends that flip.
    Read it by hand.
@@ -214,8 +221,10 @@ the commit does not repeat the comparison and would go through. The commit itsel
 
 If a step before step 5 fails, or `GET` still shows `node` after step 5, start the engine again:
 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`. Go has sent nothing
-at that point, so Node continues as the one sender. Keep the api running with the flag `node`, or start it again. Check
-that `curl -fsS http://127.0.0.1:8787/api/health` answers. Until it does, no stack sends.
+at that point, so Node continues as the one sender. The engine start also starts the Node paper bot for each combo that
+is enabled in Node. The paper bot stays with Go, so keep the Node combos disabled. Keep the api running with the flag
+`node`, or start it again. Check that `curl -fsS http://127.0.0.1:8787/api/health` answers. Until it does, no stack
+sends.
 
 If `GET` gives no owners, read the flag from the store: `sqlite3 .dev/ms.db "SELECT value FROM settings WHERE key =
 'jobOwner.alerts'"`. No row and `"node"` both mean `node`. Once the flag is `go`, Go may have sent an alert. Keep the
@@ -253,7 +262,8 @@ flag is still `go`, so the next api start would add a second sender.
    until it is high enough. Neither stack sends during that wait. To avoid the gap, `PUT` the body `{"alerts": "go"}`
    and start again at step 1.
 5. Start the engine with the `launchctl bootstrap` command of the handover's failure steps. If you disabled its
-   LaunchAgent, run `launchctl enable` first. This also starts the Node paper bot.
+   LaunchAgent, run `launchctl enable` first. This also starts the Node paper bot for each combo that is enabled in
+   Node. The alert rollback leaves the paper bot with Go, so keep the Node combos disabled.
 6. Check that `curl -fsS http://127.0.0.1:8787/api/health` answers within 30 seconds. If it does not, neither stack
    sends. Stop the engine job as in step 2 of the handover and check that it is gone. The engine may have sent an alert
    before it failed. Go does not know that alert and could repeat it. List the newest Node-sent alerts:
