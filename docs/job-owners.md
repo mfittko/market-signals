@@ -110,8 +110,8 @@ Run the live commands from `platform/` of the main checkout. Check these points 
 
 - The running api is built from this checkout. The import migrates the Go store even in a dry run, and an older api
   would then run on a newer schema. Both commands must print the same commit. Equal commits alone do not prove that the
-  api contains issue 609, because the checkout may be old. If they differ, deploy with `switch-launchd.sh up` before the
-  handover:
+  api contains issue 609, because the checkout may be old. If they differ, deploy with
+  `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` before the handover:
 
   ```sh
   curl -s http://<api-host>/api/v1/health | jq -r .build.commit
@@ -190,8 +190,8 @@ Do not run `switch-launchd.sh up` or `switch-launchd.sh rollback` while the flag
 `up` starts it as a second sender, and `rollback` removes the api job and starts the engine without the bar wait below.
 With the engine disabled, `up` fails at the engine load, before it deploys the console stack, and tells you to run
 `rollback`. That command removes the api job and then fails at the same load, so no stack sends. A deploy while Go owns
-alerts has no command yet, and this gap is open. Until it is closed, follow [Alert rollback](#alert-rollback), run `up`,
-and repeat the handover.
+alerts has no command yet, and this gap is open. Until it is closed, follow [Alert rollback](#alert-rollback), run
+`MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up`, and repeat the handover.
 
 A failed check in the dry run prints `FAIL`. The import exits with code 3, but `go run` prints `exit status 3` and gives
 the shell code 1. These failures are expected, and the commit keeps the Go row:
