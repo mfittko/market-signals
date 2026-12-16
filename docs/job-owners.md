@@ -36,8 +36,8 @@ changes Node code.
 - A new Go alerts or bot job must read its `jobOwner.<kind>` flag and idle unless the flag is `go`. The Go flip
   hook does this: it records flips only when `jobOwner.alerts` is `go` (`platform/internal/alert/flips.go`).
 - The Node and Go stores are separate SQLite files. Two stacks that run the same job write no shared row.
-- Stopping the engine LaunchAgent stops every Node job at once. Alerts and news have no Node off switch and move to Go
-  with the engine stop in https://github.com/mfittko/market-signals/issues/366.
+- Stopping the engine LaunchAgent stops every Node job at once. Alerts and news have no Node off switch, so their Node
+  jobs stop only with the engine. Alerts move to Go with the engine stop of the [Alert handover](#alert-handover).
 
 ## candles
 
