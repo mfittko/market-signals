@@ -171,7 +171,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | The engine keeps deciding when the control plane is down | `test/control-plane.test.mjs` |
 | A settings write with an unknown key, a wrong type or a path is refused and stores nothing; secrets read masked | `settings/store_test.go`, `api/settings_test.go` |
 | The settings import is idempotent and a changed file adds one revision with only the changed keys | `settings/store_test.go` |
-| An enabled bot without its watcher pair is refused in the write transaction; job owner flags change only through the operator route | `settings/store_test.go`, `api/settings_test.go` |
+| An enabled bot without its watcher pair is refused in the write transaction; job owner flags and `botModelCalls` change only through the operator routes | `settings/store_test.go`, `api/settings_test.go` |
 | A failed ledger operation writes nothing | `ledger/ledger_test.go` `TestInjectedErrorLeavesLedgerUnchanged` |
 | A repeated ledger idempotency key books nothing twice; a key reused for another position is refused | `ledger/ledger_test.go` `TestSameKeyBooksOnce`, `TestKeyBoundToTarget` |
 | A second close of a position is refused by the UNIQUE key and leaves one trade | `ledger/ledger_test.go` `TestSecondCloseRefusedByUniqueKey` |

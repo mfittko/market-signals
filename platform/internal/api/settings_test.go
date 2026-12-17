@@ -85,8 +85,11 @@ func TestBotModelCallsOnlyThroughTheOperatorRoute(t *testing.T) {
 		}
 		return snap
 	}
-	if code, out := call(t, "PATCH", hs.URL+"/api/v1/settings", "", `{"botModelCalls":true}`, nil); code != http.StatusBadRequest {
+	if code, out := call(t, "PATCH", hs.URL+"/api/v1/settings", "", `{"botModelCalls":true}`, nil); code != http.StatusBadRequest || out["code"] != "invalid_setting" {
 		t.Fatal("settings route wrote botModelCalls:", code, out)
+	}
+	if code, out := call(t, "PUT", hs.URL+"/api/v1/operator/job-owners", "op", `{"botModelCalls":true}`, nil); code != http.StatusBadRequest {
+		t.Fatal("job-owners route wrote botModelCalls:", code, out)
 	}
 	for _, token := range []string{"", "wrong"} {
 		if code, _ := call(t, "PUT", url, token, `{"botModelCalls":true}`, nil); code != http.StatusUnauthorized {

@@ -363,6 +363,14 @@ func TestImportKeepsTheStoredBotWhileGoOwnsTheBot(t *testing.T) {
 	if v := load(t, pool).Values["bot"]; string(mustJSON(v)) != string(mustJSON(disabled)) {
 		t.Fatalf("flag node: stored bot %s, want the file value", mustJSON(v))
 	}
+	// Under node a file without a bot block deletes the stored bot.
+	writeFile(t, path, map[string]any{"watchers": "WTICO/USD|M5"})
+	if _, err := settings.Import(ctx, pool, path); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := load(t, pool).Values["bot"]; ok {
+		t.Fatalf("flag node: the import kept bot %s, want it deleted", mustJSON(v))
+	}
 }
 
 func TestSameBaseConcurrentWritesGiveOneSuccess(t *testing.T) {
