@@ -13,6 +13,11 @@
 #
 # `up` repoints the live KeepAlive server, which the spike itself must never do. It refuses to run
 # unless MS_ALLOW_LIVE_SWITCH=1 is set, so only an explicit operator decision can move the live engine.
+#
+# Both commands read jobOwner.alerts from platform/.dev/ms.db in the main checkout before they change anything. While
+# Go owns alerts, `up` deploys the api, the worker and the console, updates the engine plist and leaves the engine
+# stopped, and `rollback` refuses until docs/job-owners.md#alert-rollback sets the flag to node. A store that exists
+# and cannot be read stops both commands.
 set -euo pipefail
 
 WT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"                  # worktree root, physical like MAIN
@@ -56,6 +61,29 @@ load() {
 wait_health() {
   for _ in $(seq 1 30); do curl -fsS -m 3 "$API/api/health" >/dev/null 2>&1 && return 0; sleep 1; done
   return 1
+}
+
+# alert_owner prints go only when the stored JSON value decodes to "go"; no row, "node" and a missing store mean node,
+# as in the api. It reads the live store in the main checkout, so a run from a worktree sees the live owner.
+# -init /dev/null and the output flags keep an owner sqlite3 rc file from changing the answer. A value that is not
+# JSON fails the query. -readonly keeps sqlite3 from creating a file behind a dangling link, which then fails too.
+alert_owner() {
+  local db="$MAIN/platform/.dev/ms.db" v
+  [ -e "$db" ] || [ -L "$db" ] || { echo node; return 0; }
+  v="$(sqlite3 -init /dev/null -batch -noheader -list -readonly "$db" "SELECT json_extract(value, '\$') FROM settings WHERE key = 'jobOwner.alerts'")" || {
+    echo "error: could not read jobOwner.alerts from $db; repair the store or the sqlite3 install, then run the command again" >&2
+    return 1
+  }
+  if [ "$v" = go ]; then echo go; else echo node; fi
+}
+
+# reload_engine owner: while Go owns alerts the engine stays stopped, because it would be a second alert sender.
+reload_engine() {
+  [ "$1" = go ] && return 0
+  # a changed plist only takes effect after a full unload and load; kickstart alone would keep the old directory
+  unload "$SRV"
+  load "$SRV"
+  wait_health || die "engine did not answer within 30 seconds; run: $0 rollback"
 }
 
 # --- console stack: three KeepAlive jobs that run `dev.sh run <name>` ---
@@ -222,11 +250,16 @@ up() {
   command -v jq >/dev/null || die "jq is required"
   [ -f "$LA/$SRV.plist" ] || [ -f "$BK/$SRV.plist" ] || die "no $SRV plist found"
   [ -f "$WT/scripts/signal-server.mjs" ] || die "worktree has no engine scripts"
+  local owner; owner="$(alert_owner)" || exit 1
   status; echo
   echo "This will:"
   echo "  1. back up the two plists to $BK (only when no backup exists)"
   echo "  2. keep $MAIN/data as it is (this is the main checkout)"
-  echo "  3. point $SRV at $WT and reload it"
+  if [ "$owner" = go ]; then
+    echo "  3. point the $SRV plist at $WT and not reload the job, because Go owns alerts"
+  else
+    echo "  3. point $SRV at $WT and reload it"
+  fi
   echo "  4. stop and disable $WATCH (the old five-minute watcher)"
   echo "  5. set consoleUrl in $SETTINGS to http://127.0.0.1:$PORT when it is unset or a http://127.0.0.1 loopback URL,"
   echo "     so alerts open the new console; any other owner-set value is kept"
@@ -254,11 +287,7 @@ up() {
 
   edit_settings --arg u "http://127.0.0.1:$PORT" '.consoleUrl |= (if ((. // "") | tostring | test("^\\s*$|^http://127\\.0\\.0\\.1:[0-9]+/?$")) then $u else . end)' || die "could not edit $SETTINGS"
 
-  # a changed plist only takes effect after a full unload and load; kickstart alone would keep the old directory
-  unload "$SRV"
-  load "$SRV"
-
-  wait_health || die "engine did not answer within 30 seconds; run: $0 rollback"
+  reload_engine "$owner"
   BACKUP_DIR="$(jq -r '.backupDir // empty' "$SETTINGS")" # the api reports the newest backup in its health
   [ -n "$BACKUP_DIR" ] || echo "warning: backupDir is not set in $SETTINGS; the daily backup job will fail until it is, and health reports it only after you run up again" >&2
   install_console
@@ -271,6 +300,9 @@ up() {
 # The old five-minute watcher is restored only with --with-watcher: the server already
 # watches every pair, and two cycle owners send duplicate alerts.
 rollback() {
+  local owner; owner="$(alert_owner)" || exit 1
+  # the engine start below skips the bar wait of the alert rollback, so Node could send a fresh Go flip again
+  [ "$owner" = node ] || die "Go owns alerts (jobOwner.alerts is go in $MAIN/platform/.dev/ms.db); follow docs/job-owners.md#alert-rollback, which sets the flag to node, then run rollback again; nothing changed"
   [ -f "$BK/$SRV.plist" ] || die "no backup at $BK"
   remove_console
   edit_settings 'del(.consoleUrl)' || echo "warning: could not clear consoleUrl from settings; continuing rollback" >&2
