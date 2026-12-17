@@ -36,8 +36,8 @@ changes Node code.
 - A new Go alerts or bot job must read its `jobOwner.<kind>` flag and idle unless the flag is `go`. The Go flip
   hook does this: it records flips only when `jobOwner.alerts` is `go` (`platform/internal/alert/flips.go`).
 - The Node and Go stores are separate SQLite files. Two stacks that run the same job write no shared row.
-- Stopping the engine LaunchAgent stops every Node job at once. Alerts and news have no Node off switch and move to Go
-  with the engine stop in https://github.com/mfittko/market-signals/issues/366.
+- Stopping the engine LaunchAgent stops every Node job at once. Alerts and news have no Node off switch, so their Node
+  jobs stop only with the engine. Alerts move to Go with the engine stop of the [Alert handover](#alert-handover).
 
 ## candles
 
@@ -77,14 +77,232 @@ with the flag `go`. Unless the flag is `go`, including when it is unset, it answ
 engine's `POST /api/recheck` stays the one writer of recheck history. No console page calls the Go route yet, and the api start wires no recheck model,
 so the route answers `no LLM provider configured`.
 
-1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. Go then records flips but sends no push, and the Go signal
-   reads show the Go rows. Keep the flag `node` until the Go filter and push ship.
+1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. Until https://github.com/mfittko/market-signals/issues/609 is
+   merged, Go then records flips but sends no push, and the Go signal reads show the Go rows. Keep the flag `node`
+   until then. After the merge, follow [Alert handover](#alert-handover).
 2. Node switch: none. Do not empty the Node watcher list to stop Node alerts. An empty list falls back to the default
    combo, and the Go candle keeper reads the same `watchers` key. Node alerts stop with the engine stop.
-3. Shadow overlap: none today. The flip hook idles while the flag is `node`. Once the Go push ships, Node and Go both
-   alert on the same flips until the engine stops.
+3. Shadow overlap: none while the flag is `node`, because the flip hook idles. With the flag `go` and the judge wired,
+   a running engine sends every alert a second time. Stop the engine before you set the flag.
 4. Verify: `GET` the job owners and check that `owners.alerts` is `go`.
-5. Revert: `PUT` the body `{"alerts": "node"}`.
+5. Revert: `PUT` the body `{"alerts": "node"}`. After a handover, follow [Alert rollback](#alert-rollback).
+
+### Alert handover
+
+Run the offline rehearsal from `platform/`, with Node supporting `node:sqlite`:
+
+```sh
+go test -count=1 -v -run '^(TestAlertHandoverKeepsOneSender|TestFlipRecordDelayAtTheCycleOffset)$' ./internal/alert
+```
+
+It runs both orders below on synthetic bars with disposable stores, a fake notifier, a fake judge and a fake adapter.
+
+Run the live commands from `platform/` of the main checkout. Check these points before the start:
+
+- This checkout contains https://github.com/mfittko/market-signals/issues/609. An api without that change records flips
+  and sends nothing. Pull `main` first. Take the merge commit from the pull request that closes the issue. The second
+  command must print `contained`:
+
+  ```sh
+  git switch main && git pull --ff-only
+  git merge-base --is-ancestor <merge-commit> HEAD && echo contained
+  ```
+
+- The running api is built from this checkout. The import migrates the Go store even in a dry run, and an older api
+  would then run on a newer schema. Both commands must print the same commit. Equal commits alone do not prove that the
+  api contains issue 609, because the checkout may be old. If they differ, deploy with
+  `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` before the handover:
+
+  ```sh
+  curl -s http://<api-host>/api/v1/health | jq -r .build.commit
+  git rev-parse HEAD
+  ```
+
+- The operator token works. `GET` the [job owners](#how-the-flags-work) and check that `owners.alerts` is `node`. An
+  `unauthorized` answer means that the token is wrong or that the api has none, and step 5 would fail.
+- Pushover is on in the Go settings store, where Go reads it. The query prints no values. It must print three rows that
+  end in `1`:
+
+  ```sh
+  sqlite3 -readonly .dev/ms.db "SELECT key, CASE key WHEN 'PUSHOVER_ENABLED' THEN value IN ('true', '\"1\"')
+    ELSE json_extract(value, '\$') <> '' END FROM settings WHERE key LIKE 'PUSHOVER_%'"
+  ```
+
+  With Pushover off, Go records an alert with `notified` = 1 and sends nothing. The api start copies
+  `data/settings.json` into this store, so restart the api after a change. Node also reads the three values from its
+  environment, and Go does not. Desktop notices end with the engine, because Go sends only through Pushover.
+- The Go paper bot runs. This check is required, because the engine stop in step 2 also stops the Node paper bot. `GET`
+  the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. The flag alone moves only the
+  [bot](#bot) reads, so the running build must also contain a Go bot job. None exists yet, so the live handover waits.
+  [Offline paper handoff](#offline-paper-handoff) describes the order that moves the bot. After that move, keep every
+  Node combo disabled while `owners.bot` is `go`. Each api start copies the `bot` key of `data/settings.json` over the
+  Go settings store, so a combo that is disabled in Node is also disabled in Go after step 4. The live handover
+  therefore also waits until the Go bot job has an enable switch that this copy does not overwrite.
+- The Node paper book is flat. This check is required, because the import refuses to commit with an open position and
+  has no signals-only mode. A disabled Node combo no longer closes its position, so let each position close before you
+  disable its combo. This query must return 0:
+
+  ```sh
+  sqlite3 -readonly ../data/candles.db "SELECT count(*) FROM positions"
+  ```
+
+- The newest Node flip of each watched pair has a verdict. Node stores the flip before its filter answers. An imported
+  flip without a verdict counts as processed, so Go never sends it. The last column must not be empty:
+
+  ```sh
+  sqlite3 -readonly ../data/candles.db "SELECT instrument, granularity, max(time), verdict FROM signals
+    WHERE kind = 'supertrend-flip' GROUP BY 1, 2"
+  ```
+
+Then run this order. Keep the time between steps 2 and 5 short. Go sends an alert only while its bar opened at most
+3 bars ago, which is 2 minutes after the close on M1 and 10 minutes after it on M5. An alert that waits longer is
+recorded, and its delivery ends `failed` with `stale`.
+
+1. Stop the api: `launchctl bootout gui/$(id -u)/com.market-signals.platform-api`. The import needs its stack lock.
+2. Repeat the verdict check, then stop the engine:
+   `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. This also stops the Node paper bot, which the Go
+   paper bot has replaced by then. The command can return before the job is gone. Continue when
+   `launchctl print gui/$(id -u)/com.market-signals.signal-server` reports that it finds no such service. Then run the
+   verdict query once more. If the newest flip of a watched pair has no verdict now, neither stack sends that flip.
+   Read it by hand.
+3. Import as a dry run. Read the result as described below, then run the same command with `--commit`:
+
+   ```sh
+   go run ./cmd/import --sqlite ../data/candles.db --settings ../data/settings.json --db .dev/ms.db
+   ```
+
+4. Start the api right after second 50 of a minute:
+   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`. The newest line of
+   `grep 'control plane listening' .dev/api.launchd.log` must carry a time before the next second 5. The candle keeper
+   then stores the missed bars at second 5, before the first cycle at second 50. If the line is late or missing, stop
+   the api as in step 1 and repeat this step once. If it is late or missing again, follow the failure steps below.
+5. `PUT` the body `{"alerts": "go"}` before that cycle. A cycle that runs while the flag is `node` finishes its bars
+   without an alert.
+6. `GET` the job owners and check that `owners.alerts` is `go`. The `curl` commands above exit with 0 on an error
+   answer, so the `PUT` alone proves nothing. If it is not `go`, follow the failure steps below.
+
+Keep the engine stopped while the flag is `go`. The next login loads its LaunchAgent again, which adds a second sender.
+`launchctl disable gui/$(id -u)/com.market-signals.signal-server` blocks that until you run `launchctl enable` with the
+same target.
+
+About 10 to 15 minutes after the api start in step 4, the watchdog sends `Pipeline degraded: engine_unreachable`. This
+notice is expected, because the engine is stopped. It is no reason to start the engine.
+
+Do not run `switch-launchd.sh up` or `switch-launchd.sh rollback` while the flag is `go`. With the engine enabled,
+`up` starts it as a second sender, and `rollback` removes the api job and starts the engine without the bar wait below.
+With the engine disabled, `up` fails at the engine load, before it deploys the console stack, and tells you to run
+`rollback`. That command removes the api job and then fails at the same load, so no stack sends. A deploy while Go owns
+alerts has no command yet, and this gap is open. Until it is closed, follow [Alert rollback](#alert-rollback), run
+`MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up`, and repeat the handover.
+
+A failed check in the dry run prints `FAIL`. The import exits with code 3, but `go run` prints `exit status 3` and gives
+the shell code 1. These failures are expected, and the commit keeps the Go row:
+
+- `content:news` and `content:candles`, where both stacks stored the same headline or bar with different values.
+- `content:strategies`, `content:standing_rules` and `content:chat_threads`, where Node changed a row after an earlier
+  import or mirror run.
+- `content:signals`, only after an earlier period with Go as the owner and only on Node rows with the verdict
+  `backfill`. The engine adds such a row for an older signal when a chart is opened, and Go may hold that signal with
+  its own verdict. This query lists every other conflict and must print nothing. It opens the Go store without
+  `-readonly`, because a read-only open can fail while the api is stopped:
+
+  ```sh
+  sqlite3 .dev/ms.db "ATTACH 'file:../data/candles.db?mode=ro' AS node;
+    SELECT n.instrument, n.granularity, n.kind, n.time, n.verdict, g.verdict FROM node.signals n JOIN main.signals g
+      ON g.instrument = n.instrument AND g.granularity = n.granularity AND g.kind = n.kind
+        AND strftime('%s', g.time) = strftime('%s', n.time)
+      WHERE n.verdict IS NOT 'backfill' AND (n.signal, n.price, n.win_rate, n.verdict, n.reason, coalesce(n.notified, 0))
+        IS NOT (g.signal, g.price, g.win_rate, g.verdict, g.reason, g.notified)"
+  ```
+
+Every other failure stops the handover. `content:signals` and `content:signal_snapshots` need this rule most, because
+the commit does not repeat the comparison and would go through. The commit itself refuses on a failed `rows:` check,
+`cash reconciles with realized profit`, `candles per instrument and granularity`, `content:news_provider_state`,
+`legacy strategy versions kept intact`, `every trade has a journal open entry` or
+`every bot strategy exists and is active`.
+
+If a step before step 5 fails, or `GET` still shows `node` after step 5, start the engine again:
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`. Go has sent nothing
+at that point, so Node continues as the one sender. The engine start also starts the Node paper bot for each combo that
+is enabled in Node. The paper bot stays with Go, so keep the Node combos disabled. Keep the api running with the flag
+`node`, or start it again. Check that `curl -fsS http://127.0.0.1:8787/api/health` answers. Until it does, no stack
+sends.
+
+If `GET` gives no owners, read the flag from the store: `sqlite3 .dev/ms.db "SELECT value FROM settings WHERE key =
+'jobOwner.alerts'"`. No row and `"node"` both mean `node`. Once the flag is `go`, Go may have sent an alert. Keep the
+engine stopped then and follow [Alert rollback](#alert-rollback).
+
+### Alert rollback
+
+Node has no row for an alert that Go sent. If Node returns while that flip is still fresh, it sends the flip a second
+time. Wait until the newest Go-sent flip is older than `freshBars`+1 bars, and apply the same check to the newest
+Go-sent impulse. Go keeps ownership during the wait.
+
+The rollback needs a running api. The candle keeper inside the api writes the bars that step 1 counts, and the api
+serves the owner routes. Check that `curl -fsS http://<api-host>/api/v1/health` answers. If the api is down, no stack
+sends. Start it with the `launchctl bootstrap` command of step 4 of the handover. If that fails, or the api still does
+not answer, find the cause in `.dev/api.launchd.log` and repair it. Do not start the engine before step 5. The stored
+flag is still `go`, so the next api start would add a second sender.
+
+1. Count the complete bars after the newest sent alert of each watched pair and kind:
+
+   ```sh
+   sqlite3 -readonly .dev/ms.db "SELECT s.instrument, s.granularity, s.kind, s.newest, count(c.time) AS bars_after
+     FROM (SELECT instrument, granularity, kind, max(time) AS newest FROM signals WHERE notified = 1 GROUP BY 1, 2, 3) s
+     LEFT JOIN candles c ON c.instrument = s.instrument AND c.granularity = s.granularity AND c.time > s.newest
+     GROUP BY 1, 2, 3, 4"
+   ```
+
+   Continue when `bars_after` is greater than `freshBars`+1 in every row of a watched pair. With the default
+   `freshBars` of 1 that is 3 or more. A new alert during the wait restarts the count. Use the bar count and ignore the
+   clock: `time` is the open of the bar, so a clock age ends the wait one bar early, and it keeps running while the
+   market is closed.
+2. `PUT` the body `{"alerts": "node"}`.
+3. `GET` the job owners and check that `owners.alerts` is `node`. If it is not, keep the engine stopped and repeat
+   step 2. An engine start at this point adds a second sender.
+4. Run the query of step 1 again, because Go can send an alert between steps 1 and 2. If a count is too low now, wait
+   until it is high enough. Neither stack sends during that wait. To avoid the gap, `PUT` the body `{"alerts": "go"}`
+   and start again at step 1.
+5. Start the engine with the `launchctl bootstrap` command of the handover's failure steps. If you disabled its
+   LaunchAgent, run `launchctl enable` first. This also starts the Node paper bot for each combo that is enabled in
+   Node. The alert rollback leaves the paper bot with Go, so keep the Node combos disabled.
+6. Check that `curl -fsS http://127.0.0.1:8787/api/health` answers within 30 seconds. If it does not, neither stack
+   sends. Stop the engine job as in step 2 of the handover and check that it is gone. The engine may have sent an alert
+   before it failed. Go does not know that alert and could repeat it. List the newest Node-sent alerts:
+
+   ```sh
+   sqlite3 -readonly ../data/candles.db "SELECT instrument, granularity, kind, max(time) FROM signals
+     WHERE notified = 1 GROUP BY 1, 2, 3"
+   ```
+
+   Compare each time with `newest` of the same row in the last result of the step 1 query. Both times are UTC. Node
+   stores nine decimals and Go stores six, so compare only the first 19 characters, through the seconds. If a Node time
+   is newer, or step 1 has no such row, run the full [Alert handover](#alert-handover). Otherwise `PUT` the body
+   `{"alerts": "go"}` and check it with `GET`, so Go sends again. Then repair the engine and start again at step 1.
+
+After a rollback Node does not know the impulse cooldown of Go (`impulseCooldownBars`, default 10). A new impulse soon
+after a Go-sent one can alert again.
+
+### Alert delays
+
+`TestFlipRecordDelayAtTheCycleOffset` measures the time from the bar close to the stored row on a fake clock with an
+instant verdict. A filter reply adds its own time. The figures hold for the first judged pair of a timeframe. The cycle
+judges its pairs one after another, so each later pair also waits for the replies before it.
+
+| M1 case | Delay |
+|---|---|
+| Bar stored 5 s or 35 s after the close, two closes in a row | 50 s each |
+| Slow sweep stores the bar 55 s after the close, after the tick | 1 min 50 s |
+
+A pair that is ready 5 s after the close still waits for the cycle at second 50. M5 and longer pairs with the default
+cadence run in the second minute after the close, so their delay is 1 min 50 s.
+
+An M1 alert must be sent within 2 minutes of the close. The M1 cycle has a deadline of 45 s
+(`platform/internal/scheduler/runner.go`). After a normal sweep, that deadline cuts a slow filter 1 min 35 s after the
+close. The alert then goes out unfiltered, with a `filter error:` reason. A pair that the cycle did not reach waits for
+the next one. There, as after a slow sweep, the filter and the send have 10 s, and a slower reply drops the alert as
+`stale`. This M1 margin is accepted. If every sweep stores the M1 bar after second 50, no cycle finds its last closed
+bar and the pair records no flip.
 
 ## bot
 
