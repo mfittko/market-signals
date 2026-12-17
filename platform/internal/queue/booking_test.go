@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
 type haltStub []alert.Event
@@ -246,7 +250,6 @@ func TestBookPaperDecisionRejectsBrokenLink(t *testing.T) {
 		"legacy":      "UPDATE ledger_journal SET context=json_remove(context,'$.outcome') WHERE action='decision'",
 		"duplicate":   "INSERT INTO ledger_journal(at,action,context,idempotency_key) SELECT at,action,context,idempotency_key FROM ledger_journal WHERE action='decision'",
 		"price":       "UPDATE candles SET close=101",
-		"foreign":     "UPDATE ledger_journal SET context=json_set(context,'$.proposal',json_object('action','close','positionId',1)) WHERE action='decision'",
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := bookingStore(t)
@@ -274,4 +277,83 @@ func TestBookPaperDecisionInvalidEntry(t *testing.T) {
 		t.Fatal("marked before validating entry terms")
 	}
 	must(t, book(t, s, at))
+}
+
+func TestResolvePaperTerms(t *testing.T) {
+	spreads := filepath.Join(t.TempDir(), "spreads.json")
+	must(t, os.WriteFile(spreads, []byte(`{"WTICO/USD":0.06,"NEG/USD":-1,"TEXT/USD":"0.1"}`), 0o600))
+	settings := map[string]any{"bot": map[string]any{"riskPct": 2.0, "maxPositions": 5.0, "killSwitchDrawdownPct": 15.0,
+		"leverage": map[string]any{"WTICO/USD": 30.0, "NEG/USD": 5.0}}}
+	for _, c := range []struct {
+		name, instrument string
+		settings         map[string]any
+		bot              strategy.BotFor
+		want             PaperTerms
+	}{
+		{"node defaults", "EUR/USD", nil, strategy.BotFor{}, PaperTerms{Leverage: 10, RiskPct: 1, MaxPositions: 3, KillSwitchDrawdownPct: 20}},
+		{"bot block, leverage cap", "WTICO/USD", settings, strategy.BotFor{},
+			PaperTerms{Spread: 0.06, Leverage: 20, RiskPct: 2, MaxPositions: 5, KillSwitchDrawdownPct: 15}},
+		{"combo over bot block", "NEG/USD", settings, strategy.BotFor{RiskPct: new(0.5), AllocationPct: new(40.0), KillSwitchDrawdownPct: new(10.0)},
+			PaperTerms{Leverage: 5, RiskPct: 0.5, AllocationPct: 40, MaxPositions: 5, KillSwitchDrawdownPct: 10}},
+		{"spread not a number", "TEXT/USD", nil, strategy.BotFor{}, PaperTerms{Leverage: 10, RiskPct: 1, MaxPositions: 3, KillSwitchDrawdownPct: 20}},
+	} {
+		got, err := ResolvePaperTerms(c.settings, c.bot, c.instrument, spreads)
+		if err != nil || got != c.want {
+			t.Fatalf("%s: %+v, %v", c.name, got, err)
+		}
+	}
+	bad := filepath.Join(t.TempDir(), "bad.json")
+	must(t, os.WriteFile(bad, []byte(`{`), 0o600))
+	for _, path := range []string{bad, filepath.Join(t.TempDir(), "missing.json")} {
+		if _, err := ResolvePaperTerms(nil, strategy.BotFor{}, "WTICO/USD", path); err == nil {
+			t.Fatalf("%s: want an error", path)
+		}
+	}
+}
+
+func TestBookPaperDecisionSizesOpen(t *testing.T) {
+	// openPosition at equity 1000: the 1% risk cap gives a margin of 10, so 1000 sizes down to 100 at leverage 10.
+	s := bookingStore(t)
+	at := recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful)
+	must(t, s.BookPaperDecision(t.Context(), "WTICO/USD", "M5", at, PaperTerms{Leverage: 10, Spread: 0.06, RiskPct: 1, MaxPositions: 3}))
+	var notional, margin, entry, cash float64
+	must(t, s.DB.QueryRow(`SELECT notional, margin, entry_price, cash FROM ledger_positions, ledger_account`).Scan(&notional, &margin, &entry, &cash))
+	if math.Abs(notional-100) > 1e-9 || math.Abs(margin-10) > 1e-9 || math.Abs(entry-100.06) > 1e-9 || math.Abs(cash-990) > 1e-9 {
+		t.Fatalf("notional %v margin %v entry %v cash %v", notional, margin, entry, cash)
+	}
+}
+
+func TestBookPaperDecisionRefusalsJournalOnce(t *testing.T) {
+	m1 := "M1"
+	sized := PaperTerms{Leverage: 10, Spread: 0.06, RiskPct: 1, MaxPositions: 3}
+	for _, c := range []struct {
+		name, reason string
+		d            domain.Decision
+		terms        PaperTerms
+	}{
+		{"exhausted budget", "no budget (allocation cap exhausted)", bookingOpen, PaperTerms{Leverage: 10, RiskPct: 1, AllocationPct: 1, MaxPositions: 3}},
+		{"max positions", "max 1 concurrent positions", bookingOpen, PaperTerms{Leverage: 10, MaxPositions: 1}},
+		{"insufficient cash", "insufficient cash", bookingOpen, PaperTerms{Leverage: 10, Commission: 1000, MaxPositions: 3}},
+		{"stop side", "wrong side of the entry", domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 105}, sized},
+		{"target side", "wrong side of the entry", domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 95, Target: new(100.03)}, sized},
+		{"close outside the combo", "no position of the combo", domain.Decision{Action: "close", PositionID: 1}, sized},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := bookingStore(t)
+			// One open position of the instrument on another granularity, margin 10 = 1% of the equity.
+			_, err := ledger.Open(t.Context(), s.DB, "m1", ledger.OpenInput{Instrument: "WTICO/USD", Granularity: &m1,
+				Price: 100, Side: "long", Notional: 100, Leverage: 10, Stop: 95}, bookingStart)
+			must(t, err)
+			at := recordBar(t, s, 0, 100, 99, c.d, ledger.DecisionSuccessful)
+			must(t, s.BookPaperDecision(t.Context(), "WTICO/USD", "M5", at, c.terms))
+			journal := count(t, s, "SELECT count(*) FROM ledger_journal")
+			must(t, s.BookPaperDecision(t.Context(), "WTICO/USD", "M5", at, c.terms))
+			if count(t, s, "SELECT count(*) FROM ledger_positions") != 1 || count(t, s, "SELECT count(*) FROM ledger_trades") != 0 ||
+				count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='skip'") != 1 ||
+				count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='skip' AND instr(reason, ?) > 0", c.reason) != 1 ||
+				count(t, s, "SELECT count(*) FROM ledger_journal") != journal {
+				t.Fatal("a refusal booked an effect or journaled other than once")
+			}
+		})
+	}
 }

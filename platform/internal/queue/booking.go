@@ -3,25 +3,78 @@ package queue
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"os"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
-// PaperTerms supplies synthetic entry terms and the resolved drawdown limit for an offline cycle.
+// PaperTerms supplies the entry terms, the sizing caps and the resolved drawdown limit for an offline cycle.
+// A zero cap means no cap.
 type PaperTerms struct {
 	Spread, Commission, Leverage float64
 	KillSwitchDrawdownPct        float64
+	RiskPct, AllocationPct       float64
+	MaxPositions                 int
+}
+
+// ResolvePaperTerms resolves the terms of the Node bot for one combo: botConfig in scripts/portfolio.mjs
+// (leverage min(bot.leverage[instrument] or 10, 20), commission 0, bot.riskPct or 1, bot.maxPositions or 3),
+// the per-combo riskPct, allocationPct and killSwitchDrawdownPct of b over the bot block, and the
+// instrument spread of the spreads file (config/spreads.json, 0 when absent or not a number >= 0).
+func ResolvePaperTerms(settings map[string]any, b strategy.BotFor, instrument, spreadsPath string) (PaperTerms, error) {
+	raw, err := os.ReadFile(spreadsPath)
+	if err != nil {
+		return PaperTerms{}, err
+	}
+	var spreads map[string]any
+	if err := json.Unmarshal(raw, &spreads); err != nil {
+		return PaperTerms{}, fmt.Errorf("%s: %w", spreadsPath, err)
+	}
+	bot, _ := settings["bot"].(map[string]any)
+	leverage, _ := bot["leverage"].(map[string]any)
+	t := PaperTerms{
+		Leverage:              math.Min(positiveOr(leverage[instrument], 10), 20),
+		RiskPct:               positiveOr(bot["riskPct"], 1),
+		MaxPositions:          int(positiveOr(bot["maxPositions"], 3)),
+		KillSwitchDrawdownPct: positiveOr(bot["killSwitchDrawdownPct"], 20),
+	}
+	if s, ok := spreads[instrument].(float64); ok && s >= 0 {
+		t.Spread = s
+	}
+	if b.RiskPct != nil {
+		t.RiskPct = *b.RiskPct
+	}
+	if b.AllocationPct != nil {
+		t.AllocationPct = *b.AllocationPct
+	}
+	if b.KillSwitchDrawdownPct != nil {
+		t.KillSwitchDrawdownPct = *b.KillSwitchDrawdownPct
+	}
+	return t, nil
+}
+
+// positiveOr reads v as the engine reads Number.isFinite(v) && v > 0, else it returns def.
+func positiveOr(v any, def float64) float64 {
+	if n, ok := v.(float64); ok && n > 0 && !math.IsInf(n, 1) {
+		return n
+	}
+	return def
 }
 
 // BookPaperDecision applies one frozen decision. The single offline writer supplies
 // completed candles through asOf (the bar start) and finishes any interrupted cycle
 // with identical terms before advancing. Each ledger operation commits separately.
+// An open the ledger refuses and a close of a position outside the combo book nothing
+// and journal one skip with the reason, once per bar.
 func (s *Store) BookPaperDecision(ctx context.Context, instrument, granularity string, asOf time.Time, terms PaperTerms) error {
 	length, err := domain.GranularityDuration(granularity)
 	if err != nil {
@@ -34,22 +87,30 @@ func (s *Store) BookPaperDecision(ctx context.Context, instrument, granularity s
 		return err
 	}
 	var entry ledger.OpenInput
+	var skip string
 	switch d.Action {
 	case "open":
 		entry = ledger.OpenInput{
 			Instrument: instrument, Granularity: &granularity, Price: price,
 			Side: d.Side, Notional: d.Notional, Stop: d.Stop, Target: d.Target,
 			Leverage: terms.Leverage, Spread: terms.Spread, Commission: terms.Commission,
+			RiskPct: terms.RiskPct, AllocationPct: terms.AllocationPct, MaxPositions: terms.MaxPositions,
 		}
-		if err := entry.Validate(at); err != nil {
+		// Invalid terms stop before any ledger write; a misplaced stop or target is the decision's refusal.
+		if err := entry.Validate(at); errors.Is(err, ledger.ErrSide) {
+			skip = err.Error()
+		} else if err != nil {
 			return err
 		}
 	case "close":
 		var id int64
-		if err := s.DB.QueryRowContext(ctx, `SELECT id FROM ledger_positions
+		err := s.DB.QueryRowContext(ctx, `SELECT id FROM ledger_positions
 			WHERE id=? AND instrument=? AND granularity=? AND entry_time<?`,
-			d.PositionID, instrument, granularity, db.TS(at)).Scan(&id); err != nil {
-			return fmt.Errorf("invalid paper close target: %w", err)
+			d.PositionID, instrument, granularity, db.TS(at)).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			skip = fmt.Sprintf("close target %d is no position of the combo", d.PositionID)
+		} else if err != nil {
+			return err
 		}
 	}
 
@@ -84,10 +145,14 @@ func (s *Store) BookPaperDecision(ctx context.Context, instrument, granularity s
 	if err != nil || halted {
 		return err
 	}
-	switch d.Action {
-	case "open":
-		_, err = ledger.Open(ctx, s.DB, key+":open", entry, at)
-	case "close":
+	switch {
+	case skip != "":
+		err = ledger.Skip(ctx, s.DB, key+":skip", skip, at)
+	case d.Action == "open":
+		if _, err = ledger.Open(ctx, s.DB, key+":open", entry, at); errors.Is(err, ledger.ErrRefused) {
+			return nil // The ledger journaled the reason.
+		}
+	case d.Action == "close":
 		err = ledger.Close(ctx, s.DB, key+":close", d.PositionID, price, "decision", at)
 		if errors.Is(err, ledger.ErrClosed) {
 			return nil // Replay or margin liquidation took precedence.

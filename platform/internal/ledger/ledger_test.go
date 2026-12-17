@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -635,4 +636,113 @@ func TestHaltClosesAtLastMark(t *testing.T) {
 		t.Fatalf("halt close: %v %v", price, err)
 	}
 	near(t, "cash", cash(t, pool), 10000+20)
+}
+
+// The wanted values follow openPosition in scripts/portfolio.mjs at equity 10000, price 70, spread 0.06 and
+// leverage 10: maxMargin = min(riskPct% of equity, allocationPct% of equity - locked), notional sized down to
+// maxMargin * leverage, margin = notional / leverage, entry = price + spread, cash = 10000 - locked - margin.
+func TestCappedOpenFollowsNodeSizing(t *testing.T) {
+	for _, c := range []struct {
+		name                         string
+		locked, risk, alloc, request float64
+		notional, cash               float64
+		refusal                      string
+	}{
+		{name: "within budget", risk: 1, alloc: 50, request: 500, notional: 500, cash: 9950},
+		{name: "risk cap", risk: 1, alloc: 50, request: 5000, notional: 1000, cash: 9900},
+		{name: "allocation cap", locked: 400, risk: 2, alloc: 5, request: 5000, notional: 1000, cash: 9500},
+		{name: "exhausted budget", locked: 400, risk: 2, alloc: 4, request: 5000, cash: 9600, refusal: "no budget (allocation cap exhausted)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := setup(t, 10000)
+			if c.locked > 0 { // spread 0 keeps the equity at 10000
+				mustOpen(t, d, "locked", OpenInput{Instrument: "WTICO/USD", Notional: c.locked * 10, Price: 70, Leverage: 10, Stop: 60})
+			}
+			in := OpenInput{Instrument: "WTICO/USD", Side: "long", Notional: c.request, Price: 70, Spread: 0.06, Leverage: 10,
+				Stop: 60, RiskPct: c.risk, AllocationPct: c.alloc, MaxPositions: 3}
+			id, err := Open(ctx, d, "sized", in, t0)
+			near(t, "cash", cash(t, d), c.cash)
+			if c.refusal != "" {
+				if !errors.Is(err, ErrRefused) || count(t, d, `SELECT count(*) FROM ledger_journal WHERE action='skip' AND idempotency_key='sized' AND reason='`+c.refusal+`'`) != 1 {
+					t.Fatalf("want refusal %q, got %v", c.refusal, err)
+				}
+				return
+			}
+			var notional, margin, entry float64
+			if err != nil || d.QueryRowContext(ctx, `SELECT notional, margin, entry_price FROM ledger_positions WHERE id=?`, id).Scan(&notional, &margin, &entry) != nil {
+				t.Fatal(err)
+			}
+			near(t, "notional", notional, c.notional)
+			near(t, "margin", margin, c.notional/10)
+			near(t, "entry", entry, 70.06)
+		})
+	}
+}
+
+func TestCappedOpenRefusalsJournalOnce(t *testing.T) {
+	for _, c := range []struct {
+		name, reason string
+		in           OpenInput
+	}{
+		{"max positions", "max 1 concurrent positions", OpenInput{MaxPositions: 1}},
+		{"insufficient cash", "insufficient cash for margin + commission", OpenInput{Commission: 10000, MaxPositions: 3}},
+		{"risk cap exhausted", "no budget (risk cap exhausted)", OpenInput{RiskPct: 1e-12}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := setup(t, 10000)
+			mustOpen(t, d, "first", OpenInput{Notional: 100, Price: 100, Leverage: 10, Stop: 95})
+			in := c.in
+			in.Instrument, in.Side, in.Notional, in.Price, in.Leverage, in.Stop = "WTI", "long", 100, 100, 10, 95
+			for range 2 {
+				if _, err := Open(ctx, d, "refused", in, t0); !errors.Is(err, ErrRefused) {
+					t.Fatalf("want ErrRefused, got %v", err)
+				}
+				if count(t, d, `SELECT count(*) FROM ledger_journal WHERE action='skip' AND reason='`+c.reason+`'`) != 1 ||
+					count(t, d, `SELECT count(*) FROM ledger_journal`) != 3 || count(t, d, `SELECT count(*) FROM ledger_positions`) != 1 {
+					t.Fatal("a refusal booked a position or journaled more than once")
+				}
+			}
+			near(t, "cash", cash(t, d), 9990)
+		})
+	}
+	d := setup(t, 10)
+	before := dump(t, d)
+	in := OpenInput{Instrument: "WTI", Side: "long", Notional: 1000, Price: 100, Leverage: 10, Stop: 95}
+	if _, err := Open(ctx, d, "uncapped", in, t0); !errors.Is(err, ErrInvalid) || errors.Is(err, ErrRefused) || dump(t, d) != before {
+		t.Fatalf("an uncapped open without cash must fail and write nothing: %v", err)
+	}
+	in.RiskPct = -1
+	if _, err := Open(ctx, d, "negative", in, t0); !errors.Is(err, ErrInvalid) || dump(t, d) != before {
+		t.Fatalf("negative cap: %v", err)
+	}
+	in.RiskPct, in.Stop = 0, 101
+	if err := in.Validate(t0); !errors.Is(err, ErrSide) || !errors.Is(err, ErrInvalid) {
+		t.Fatalf("misplaced stop: %v", err)
+	}
+	if err := Skip(ctx, d, "blank", " ", t0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("skip without reason: %v", err)
+	}
+}
+
+func TestCappedOpenParallelKeepsMaxPositions(t *testing.T) {
+	d := setup(t, 10000)
+	mustOpen(t, d, "first", OpenInput{Notional: 100, Price: 100, Leverage: 10, Stop: 95})
+	in := OpenInput{Instrument: "WTI", Side: "long", Notional: 100, Price: 100, Leverage: 10, Stop: 95, MaxPositions: 2}
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { _, errs[i] = Open(ctx, d, fmt.Sprintf("granularity%d", i), in, t0) })
+	}
+	wg.Wait()
+	refused := 0
+	for _, err := range errs {
+		if errors.Is(err, ErrRefused) {
+			refused++
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if refused != 1 || count(t, d, `SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL`) != 2 {
+		t.Fatalf("parallel opens passed max positions: %d refused", refused)
+	}
 }
