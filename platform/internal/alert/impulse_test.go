@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 type nodeImpulseCase struct {
@@ -79,6 +80,41 @@ func TestImpulseMatchesNode(t *testing.T) {
 				t.Errorf("replay %+v", again)
 			}
 		})
+	}
+}
+
+// The bot's impulse event is the Node rule's recorded, unmuted impulse, whatever the notify path did with it.
+func TestBotImpulseMatchesNode(t *testing.T) {
+	tx, err := testutil.DB(t).BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	seen := map[string]int{}
+	for _, c := range nodeImpulseCases(t) {
+		t.Run(c.Name, func(t *testing.T) {
+			closed := c.closed()
+			got, err := BotImpulse(t.Context(), tx, c.Settings, c.Instrument, c.Granularity, closed, c.History)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := c.Want.Row
+			if r == nil || r.Verdict != nil && *r.Verdict == "muted" {
+				if got != nil {
+					t.Fatalf("event without a recorded impulse (%s): %+v", c.Want.Reason, got)
+				}
+				seen[c.Want.Reason]++
+				return
+			}
+			want := map[string]string{"buy": "up", "sell": "down"}[r.Signal]
+			if got == nil || got.Direction != want || got.Price != *r.Price || got.Time != closed[len(closed)-1].Time.Format(marketdata.EngineTime) {
+				t.Fatalf("got %+v, want the %s impulse of row %+v", got, want, r)
+			}
+			seen["event"]++
+		})
+	}
+	if seen["event"] == 0 || seen["impulse cooldown"] == 0 {
+		t.Fatalf("cases miss an event or a cooldown: %v", seen)
 	}
 }
 

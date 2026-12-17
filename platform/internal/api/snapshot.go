@@ -82,21 +82,17 @@ func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawM
 	return domain.EncodeSnapshot(snap)
 }
 
-// storeChart builds the chart fields from cs, the newest stored bars, at least 120: the newest 30 bars, the
-// Supertrend and the axis gate over the newest 120 (the engine chart window, so the axis gate has no regime or H1
-// vote), the indicator summary over all of cs, the live mid as a provisional quote, the newest flip row, and the
-// active bot strategy reference. EngineStrategy stays unset when no bot strategy resolves. A
-// failed price read quotes the newest close with provisional false.
-func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.Candle) domain.SnapshotFields {
-	bars := indicatorBars(cs)
-	last, win := bars[len(bars)-1], bars[len(bars)-120:]
+// chartFields builds the chart fields of bars, the stored bars oldest first: the newest 30 bars, the Supertrend
+// and the axis gate over the newest 120 (the engine chart window, so the axis gate has no regime or H1 vote), the
+// indicator summary over all bars and the newest close as a closed-bar quote. A field without enough bars stays unset.
+func chartFields(bars []indicator.Candle, instrument, granularity string) domain.SnapshotFields {
+	last, win := bars[len(bars)-1], bars[max(0, len(bars)-120):]
 	f := domain.SnapshotFields{
-		AsOf: last.Time, Close: last.Close, Candles: bars[len(bars)-30:],
-		Quote:    map[string]any{"last": last.Close, "provisional": false},
-		AxisGate: indicator.AxisSnapshot(win, a.Instrument, a.Granularity, ""),
+		AsOf: last.Time, Close: last.Close, Candles: bars[max(0, len(bars)-30):],
+		Quote: map[string]any{"last": last.Close, "provisional": false},
 	}
-	if p, err := s.prices.Price(ctx, a.Instrument); err == nil {
-		f.Quote = map[string]any{"last": p.Mid, "provisional": true}
+	if ax := indicator.AxisSnapshot(win, instrument, granularity, ""); ax != nil {
+		f.AxisGate = ax
 	}
 	if st := indicator.SupertrendSeries(win); len(st) > 0 {
 		f.Supertrend, f.Trend = st[len(st)-1].Value, st[len(st)-1].Trend
@@ -104,7 +100,20 @@ func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.
 	if sum := indicator.Summary(bars); sum != nil {
 		f.Indicators = sum
 	}
+	return f
+}
+
+// storeChart builds the chart fields of chartFields from cs, the newest stored bars, at least 120, with the live mid
+// as a provisional quote, the newest flip row, and the active bot strategy reference. EngineStrategy stays unset when
+// no bot strategy resolves. A failed price read keeps the closed-bar quote.
+func (s *Server) storeChart(ctx context.Context, a queue.Agent, cs []marketdata.Candle) domain.SnapshotFields {
+	bars := indicatorBars(cs)
+	f := chartFields(bars, a.Instrument, a.Granularity)
+	if p, err := s.prices.Price(ctx, a.Instrument); err == nil {
+		f.Quote = map[string]any{"last": p.Mid, "provisional": true}
+	}
 	if fl := s.newestFlip(ctx, a, cs[len(cs)-1].Time); fl != nil {
+		win := bars[len(bars)-120:]
 		// a flip's age is measured in bars of the engine chart window since it printed; both times are in the engine form
 		barsAgo := 0
 		for _, b := range win {
@@ -136,10 +145,12 @@ func strategyReference(act strategy.Active, resolvedAt time.Time) map[string]any
 
 // PaperEvent supplies the completed bar's open and availability times and the
 // strategy already resolved for this decision. Never serialize its prompt.
+// Flip, VolumeImpulse and Backtest come from DetectPaperEvent; an unset one stays out of the snapshot.
 type PaperEvent struct {
 	Instrument, Feed, Granularity, Event string
 	AsOf, AvailableAt, ResolvedAt        time.Time
 	Strategy                             strategy.Active `json:"-"`
+	Flip, VolumeImpulse, Backtest        any
 }
 
 // CapturePaperSnapshot freezes one decision input. Retry with the returned bytes.
@@ -161,13 +172,16 @@ func CapturePaperSnapshot(ctx context.Context, d *sql.DB, e PaperEvent) (json.Ra
 	if len(cs) == 0 || !cs[len(cs)-1].Time.Equal(e.AsOf) {
 		return nil, errors.New("missing completed event bar")
 	}
-	bars := indicatorBars(cs)
-	last := bars[len(bars)-1]
-	snap := domain.Snapshot(domain.SnapshotFields{
-		Instrument: e.Instrument, Granularity: e.Granularity, Event: e.Event,
-		AsOf: last.Time, Close: last.Close, Candles: bars[max(0, len(bars)-30):],
-		EngineStrategy: strategyReference(e.Strategy, e.ResolvedAt),
-	})
+	f := chartFields(indicatorBars(cs), e.Instrument, e.Granularity)
+	f.Instrument, f.Granularity, f.Event, f.Flip = e.Instrument, e.Granularity, e.Event, e.Flip
+	f.EngineStrategy = strategyReference(e.Strategy, e.ResolvedAt)
+	snap := domain.Snapshot(f)
+	for k, v := range map[string]any{"volumeImpulse": e.VolumeImpulse, "backtest": e.Backtest} {
+		if v != nil {
+			snap[k] = v
+		}
+	}
+	// The caller settles the bar first, so the portfolio holds its fills and marks.
 	portfolio, err := ledger.PaperPortfolio(ctx, d)
 	if err != nil {
 		return nil, err
@@ -177,8 +191,8 @@ func CapturePaperSnapshot(ctx context.Context, d *sql.DB, e PaperEvent) (json.Ra
 	}
 	snap["feed"], snap["availableAt"] = e.Feed, e.AvailableAt.UTC()
 	snap["indicatorsSource"] = "missing"
-	if sum := indicator.Summary(bars); sum != nil {
-		snap["indicators"], snap["indicatorsSource"], snap["indicatorsAsOf"] = sum, "store", last.Time
+	if f.Indicators != nil {
+		snap["indicatorsSource"], snap["indicatorsAsOf"] = "store", f.AsOf
 	}
 	rules, err := memory.Context(ctx, d)
 	if err != nil {

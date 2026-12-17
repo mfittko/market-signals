@@ -68,10 +68,7 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 			log.Warn("flip hook skips an unknown granularity", "granularity", c.Granularity, "err", err)
 			return nil
 		}
-		fresh := 1
-		if v, ok := snap.Values["freshBars"].(float64); ok {
-			fresh = int(v)
-		}
+		fresh := FreshBars(snap.Values)
 		w, _ := snap.Values["watchers"].(string)
 		for _, p := range slices.Sorted(maps.Keys(settings.PairSet(w))) {
 			inst, rest, _ := strings.Cut(p, "|")
@@ -85,6 +82,14 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 		}
 		return nil
 	}}
+}
+
+// FreshBars is the newest bar age, in bars, at which a flip still counts as fresh: the freshBars setting, else 1.
+func FreshBars(values map[string]any) int {
+	if v, ok := values["freshBars"].(float64); ok {
+		return int(v)
+	}
+	return 1
 }
 
 // flipCandidate is the fresh last flip of a pair's window.

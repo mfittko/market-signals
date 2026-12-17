@@ -110,25 +110,10 @@ type impulseDecision struct {
 func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision {
 	const kind = "volume-impulse"
 	k := impulseKnobs(in.Settings)
-	if len(closed) < 3 || (in.longWindowMean == nil && k.Period > float64(len(closed)-2)) {
-		return impulseDecision{Reason: "insufficient history"}
+	hit, reason := impulseHit(in, closed)
+	if reason != "" {
+		return impulseDecision{Reason: reason}
 	}
-	// Exactly one candidate. Recorded history, not earlier detections, controls cooldown.
-	period := int(k.Period)
-	var tail []indicator.Candle
-	if in.longWindowMean != nil {
-		// Only the mean enters impulse detection. Keep the original bars for ATR.
-		period = 1
-		tail = marketdata.IndicatorCandles(closed[len(closed)-3:])
-		tail[0].Volume = *in.longWindowMean
-	} else {
-		tail = marketdata.IndicatorCandles(closed[len(closed)-period-2:])
-	}
-	hits := indicator.Impulses(tail, k.Mult, period, 0)
-	if len(hits) == 0 {
-		return impulseDecision{Reason: "no impulse"}
-	}
-	hit := hits[0]
 	at := closed[len(closed)-1].Time
 	var latest time.Time
 	for _, s := range in.History {
@@ -186,6 +171,45 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 		Instrument: in.Instrument, Timeframe: in.Granularity, Kind: kind, BarTime: at, Message: msg,
 		DeepLink: DeepLink(base, in.Instrument, in.Granularity, at, kind),
 	}}
+}
+
+// impulseHit is the one impulse candidate on the last closed bar, or the reason there is none.
+func impulseHit(in impulseInput, closed []marketdata.Candle) (indicator.Impulse, string) {
+	k := impulseKnobs(in.Settings)
+	if len(closed) < 3 || (in.longWindowMean == nil && k.Period > float64(len(closed)-2)) {
+		return indicator.Impulse{}, "insufficient history"
+	}
+	// Exactly one candidate. Recorded history, not earlier detections, controls cooldown.
+	period := int(k.Period)
+	var tail []indicator.Candle
+	if in.longWindowMean != nil {
+		// Only the mean enters impulse detection. Keep the original bars for ATR.
+		period = 1
+		tail = marketdata.IndicatorCandles(closed[len(closed)-3:])
+		tail[0].Volume = *in.longWindowMean
+	} else {
+		tail = marketdata.IndicatorCandles(closed[len(closed)-period-2:])
+	}
+	hits := indicator.Impulses(tail, k.Mult, period, 0)
+	if len(hits) == 0 {
+		return indicator.Impulse{}, "no impulse"
+	}
+	return hits[0], ""
+}
+
+// BotImpulse applies the impulse rule with notify off to the last bar of closed, the pair's signal window through
+// that bar. history replaces the stored signals as the cooldown source. It returns the impulse when the rule records
+// it unmuted, else nil. tx reads the long-window mean when the configured period exceeds the window.
+func BotImpulse(ctx context.Context, tx *sql.Tx, values map[string]any, inst, gran string, closed []marketdata.Candle, history []Signal) (*indicator.Impulse, error) {
+	in := impulseInput{Instrument: inst, Granularity: gran, Settings: values, History: history}
+	if ok, err := impulseMean(ctx, tx, &in, closed); err != nil || !ok {
+		return nil, err
+	}
+	if r := decideImpulse(in, closed).Row; r == nil || r.Verdict != nil {
+		return nil, nil
+	}
+	hit, _ := impulseHit(in, closed)
+	return &hit, nil
 }
 
 // The notify-off hook stores only newly muted impulses. Other candidates retain their replay-only behavior.

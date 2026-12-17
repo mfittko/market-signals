@@ -76,7 +76,9 @@ func positiveOr(v any, def float64) float64 {
 
 // BookPaperDecision applies one frozen decision. The single offline writer supplies
 // completed candles through asOf (the bar start) and finishes any interrupted cycle
-// with identical terms before advancing. Each ledger operation commits separately.
+// with identical terms before advancing. It settles the bar with SettlePaperBar, which
+// a caller may already have run, and books nothing on a halted account. Each ledger
+// operation commits separately.
 // An open the ledger refuses and a close of a position outside the combo book nothing
 // and journal one skip with the reason, once per bar.
 func (s *Store) BookPaperDecision(ctx context.Context, instrument, granularity string, asOf time.Time, terms PaperTerms) error {
@@ -118,34 +120,7 @@ func (s *Store) BookPaperDecision(ctx context.Context, instrument, granularity s
 		}
 	}
 
-	// A committed mark proves replay finished. Never enumerate positions opened
-	// by this or a later cycle on a retry.
-	markKey := key + ":mark"
-	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM ledger_positions
-		WHERE instrument=? AND granularity=? AND closed_at IS NULL
-		AND NOT EXISTS (SELECT 1 FROM ledger_requests WHERE idempotency_key=? AND op='mark')
-		ORDER BY id`, instrument, granularity, markKey)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if _, err := ledger.Replay(ctx, s.DB, fmt.Sprintf("%s:replay:%d", key, id), id, asOf); err != nil {
-			return err
-		}
-	}
-	halted, err := ledger.MarkCombo(ctx, s.DB, markKey, instrument, granularity, price, terms.KillSwitchDrawdownPct, asOf, at)
+	halted, err := s.SettlePaperBar(ctx, instrument, granularity, asOf, terms)
 	if err != nil || halted {
 		return err
 	}
@@ -163,6 +138,55 @@ func (s *Store) BookPaperDecision(ctx context.Context, instrument, granularity s
 		}
 	}
 	return err
+}
+
+// SettlePaperBar replays the open positions of the combo through the stored bar asOf, then marks the combo at the
+// bar's close with the drawdown kill switch of terms. It uses the keys of BookPaperDecision, so a settled bar is never
+// replayed or marked again, and it returns the account halt at that bar, also on a rerun.
+func (s *Store) SettlePaperBar(ctx context.Context, instrument, granularity string, asOf time.Time, terms PaperTerms) (bool, error) {
+	length, err := domain.GranularityDuration(granularity)
+	if err != nil {
+		return false, err
+	}
+	var bar time.Time
+	var price float64
+	err = s.DB.QueryRowContext(ctx, `SELECT time, close FROM candles WHERE instrument=? AND granularity=? AND time=?`,
+		instrument, granularity, db.TS(asOf)).Scan(&bar, &price)
+	if err == nil && !bar.Equal(asOf) {
+		err = sql.ErrNoRows // the store keeps microseconds
+	}
+	if err != nil {
+		return false, fmt.Errorf("missing paper bar: %w", err)
+	}
+	key := PaperDecisionKey(instrument, granularity, asOf)
+	// A committed mark proves replay finished. Never enumerate positions opened
+	// by this or a later cycle on a retry.
+	markKey := key + ":mark"
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM ledger_positions
+		WHERE instrument=? AND granularity=? AND closed_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM ledger_requests WHERE idempotency_key=? AND op='mark')
+		ORDER BY id`, instrument, granularity, markKey)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return false, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		if _, err := ledger.Replay(ctx, s.DB, fmt.Sprintf("%s:replay:%d", key, id), id, asOf); err != nil {
+			return false, err
+		}
+	}
+	return ledger.MarkCombo(ctx, s.DB, markKey, instrument, granularity, price, terms.KillSwitchDrawdownPct, asOf, asOf.UTC().Add(length))
 }
 
 func (s *Store) bookingDecision(ctx context.Context, key, instrument, granularity string, asOf time.Time) (domain.Decision, float64, error) {

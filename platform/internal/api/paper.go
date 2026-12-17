@@ -6,10 +6,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"strconv"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
@@ -100,6 +103,144 @@ func PaperHook(st *queue.Store, llm *runtime.LLM, event PaperEvent, timeout time
 		_, err = llm.RunDecision(ctx, st, raw, e.Strategy.Prompt, timeout)
 		return err
 	}}
+}
+
+// DetectPaperEvent reads the bot event of the combo at its stored bar asOf, in the Node order: a fresh flip, else a
+// volume impulse, else a review. Event stays "" without one; the caller sets the feed, the times and the strategy.
+// Only earlier bot decisions of the combo count, so a rerun of the bar finds its own event again.
+//   - flip: the newest Supertrend (10, 3) flip of the full signal window through asOf, at most alert.FreshBars bars
+//     old, that no earlier decision carries by its time or by a flip of the same direction within 3 bars.
+//   - impulse: alert.BotImpulse on the same window, with the newest impulse of an earlier decision as the cooldown.
+//     A flip takes precedence, and the event still carries the impulse.
+//   - review: an open position on the instrument adverse by more than bot.reviewTriggerPct (default 1) at its last mark.
+//
+// The full window also gives the backtest of its flips.
+func DetectPaperEvent(ctx context.Context, d *sql.DB, values map[string]any, instrument, granularity string, asOf time.Time) (PaperEvent, error) {
+	bar, err := domain.GranularityDuration(granularity)
+	if err != nil {
+		return PaperEvent{}, err
+	}
+	e := PaperEvent{Instrument: instrument, Granularity: granularity, AsOf: asOf.UTC()}
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return PaperEvent{}, err
+	}
+	defer tx.Rollback()
+	cs, err := marketdata.Through(ctx, tx, instrument, granularity, asOf, marketdata.SignalWindow)
+	if err != nil {
+		return PaperEvent{}, err
+	}
+	if len(cs) == 0 || !cs[len(cs)-1].Time.Equal(asOf) {
+		return PaperEvent{}, errors.New("missing completed event bar")
+	}
+	engine := func(t time.Time) string { return t.UTC().Format(marketdata.EngineTime) }
+	earlier := `FROM snapshots WHERE source='engine' AND instrument=? AND granularity=? AND substr(idem_key,1,6)='paper:'
+		AND payload->>'asOf' < ?`
+	if len(cs) == marketdata.SignalWindow {
+		candles := marketdata.IndicatorCandles(cs)
+		st, err := indicator.Supertrend(candles, 10, 3)
+		if err != nil {
+			return PaperEvent{}, err
+		}
+		flips := indicator.Flips(candles, st)
+		e.Backtest = paperBacktest(flips, candles[len(candles)-1].Close)
+		if n := len(flips); n > 0 && len(cs)-1-flips[n-1].Index <= alert.FreshBars(values) {
+			f, at := flips[n-1], cs[flips[n-1].Index].Time
+			var seen bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 `+earlier+` AND (payload->>'$.flip.time' = ?
+				OR payload->>'$.flip.signal' = ? AND payload->>'$.flip.time' BETWEEN ? AND ?))`,
+				instrument, granularity, engine(asOf), f.Time, f.Signal, engine(at.Add(-3*bar)), engine(at.Add(3*bar))).Scan(&seen); err != nil {
+				return PaperEvent{}, err
+			}
+			if !seen {
+				e.Event = "flip"
+				e.Flip = map[string]any{"time": f.Time, "signal": f.Signal, "price": f.Price, "barsAgo": len(cs) - 1 - f.Index, "fresh": true}
+			}
+		}
+	}
+	var last sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT max(payload->>'$.volumeImpulse.time') `+earlier,
+		instrument, granularity, engine(asOf)).Scan(&last); err != nil {
+		return PaperEvent{}, err
+	}
+	var history []alert.Signal
+	if last.Valid {
+		t, err := time.Parse(time.RFC3339Nano, last.String)
+		if err != nil {
+			return PaperEvent{}, err
+		}
+		history = []alert.Signal{{Instrument: instrument, Granularity: granularity, Kind: "volume-impulse", Time: t}}
+	}
+	hit, err := alert.BotImpulse(ctx, tx, values, instrument, granularity, cs, history)
+	if err != nil {
+		return PaperEvent{}, err
+	}
+	if hit != nil {
+		e.VolumeImpulse = hit
+		if e.Event == "" {
+			e.Event = "impulse"
+		}
+	}
+	if e.Event != "" {
+		return e, nil
+	}
+	// botLoopConfig in scripts/bot.mjs: a finite reviewTriggerPct > 0, else 1.
+	bot, _ := values["bot"].(map[string]any)
+	trigger, ok := bot["reviewTriggerPct"].(float64)
+	if !ok || !(trigger > 0) || math.IsInf(trigger, 1) {
+		trigger = 1
+	}
+	var adverse bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM ledger_positions WHERE instrument=? AND closed_at IS NULL
+		AND (CASE side WHEN 'long' THEN entry_price-last_mark ELSE last_mark-entry_price END)/entry_price*100 > ?)`,
+		instrument, trigger).Scan(&adverse); err != nil {
+		return PaperEvent{}, err
+	}
+	if adverse {
+		e.Event = "review"
+	}
+	return e, nil
+}
+
+type backtestTrade struct {
+	Signal     string  `json:"signal"`
+	EntryTime  string  `json:"entryTime"`
+	EntryPrice float64 `json:"entryPrice"`
+	ExitPrice  float64 `json:"exitPrice"`
+	Open       bool    `json:"open"`
+	ReturnPct  float64 `json:"returnPct"`
+}
+
+type backtestResult struct {
+	Trades         int             `json:"trades"`
+	Closed         int             `json:"closed"`
+	WinRatePct     *float64        `json:"winRatePct"`
+	TotalReturnPct float64         `json:"totalReturnPct"`
+	PerTrade       []backtestTrade `json:"perTrade"`
+}
+
+// paperBacktest is backtestFlips of scripts/supertrend.mjs: each flip enters at its price and exits at the next
+// flip's price; the last trade exits at lastClose and stays open. The win rate is indicator.WinRate.
+func paperBacktest(flips []indicator.Flip, lastClose float64) backtestResult {
+	r := backtestResult{Trades: len(flips), Closed: max(0, len(flips)-1), WinRatePct: indicator.WinRate(flips), PerTrade: []backtestTrade{}}
+	total := 0.0
+	for i, f := range flips {
+		t := backtestTrade{Signal: f.Signal, EntryTime: f.Time, EntryPrice: f.Price, ExitPrice: lastClose, Open: i == len(flips)-1}
+		if !t.Open {
+			t.ExitPrice = flips[i+1].Price
+		}
+		dir := 1.0
+		if f.Signal != "buy" {
+			dir = -1
+		}
+		t.ReturnPct = indicator.ToFixed(dir*(t.ExitPrice-f.Price)/f.Price*100, 3)
+		if !t.Open {
+			total += t.ReturnPct
+		}
+		r.PerTrade = append(r.PerTrade, t)
+	}
+	r.TotalReturnPct = indicator.ToFixed(total, 3)
+	return r
 }
 
 // Match the exact JSON keys RunDecision reads, ignoring volatile observation times.
