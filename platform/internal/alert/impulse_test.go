@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -99,7 +100,7 @@ func TestBotImpulseMatchesNode(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := c.Want.Row
-			if r == nil || r.Verdict != nil && *r.Verdict == "muted" {
+			if r == nil {
 				if got != nil {
 					t.Fatalf("event without a recorded impulse (%s): %+v", c.Want.Reason, got)
 				}
@@ -115,6 +116,48 @@ func TestBotImpulseMatchesNode(t *testing.T) {
 	}
 	if seen["event"] == 0 || seen["impulse cooldown"] == 0 {
 		t.Fatalf("cases miss an event or a cooldown: %v", seen)
+	}
+}
+
+// The no-trade gate mutes the alert, but the bot still sees the impulse and later bars cool down on it.
+func TestBotImpulseIgnoresNoTradeGate(t *testing.T) {
+	tx, err := testutil.DB(t).BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	at := time.Date(2026, 10, 1, 21, 55, 0, 0, time.UTC) // closes at 22:00, a WTI thin hour
+	closed := []marketdata.Candle{
+		{Time: at.Add(-10 * time.Minute), Volume: 10, Complete: true},
+		{Time: at.Add(-5 * time.Minute), Open: 1, Close: 2, Volume: 20, Complete: true},
+		{Time: at, Open: 1, Close: 2, Volume: 20, Complete: true},
+	}
+	values := map[string]any{"impulseVolWindow": 1.0}
+	in := impulseInput{Instrument: "WTICO/USD", Granularity: "M5", Settings: values}
+	if got := decideImpulse(in, closed); got.Reason != "thin hour" {
+		t.Fatalf("alert rule should mute the thin hour: %+v", got)
+	}
+	got, err := BotImpulse(t.Context(), tx, values, "WTICO/USD", "M5", closed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Direction != "up" || got.Time != at.Format(marketdata.EngineTime) {
+		t.Fatalf("gated impulse is no bot event: %+v", got)
+	}
+	if values[settings.NoTradeGate] != nil {
+		t.Fatalf("BotImpulse changed the caller's settings: %v", values)
+	}
+	next := make([]marketdata.Candle, len(closed))
+	for i, c := range closed {
+		c.Time = c.Time.Add(10 * time.Minute)
+		next[i] = c
+	}
+	if fresh, err := BotImpulse(t.Context(), tx, values, "WTICO/USD", "M5", next, nil); err != nil || fresh == nil {
+		t.Fatalf("later bar has no impulse to cool down: %+v %v", fresh, err)
+	}
+	history := []Signal{{Instrument: "WTICO/USD", Granularity: "M5", Kind: "volume-impulse", Time: at}}
+	if again, err := BotImpulse(t.Context(), tx, values, "WTICO/USD", "M5", next, history); err != nil || again != nil {
+		t.Fatalf("gated impulse set no cooldown: %+v %v", again, err)
 	}
 }
 

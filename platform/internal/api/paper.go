@@ -108,6 +108,7 @@ func PaperHook(st *queue.Store, llm *runtime.LLM, event PaperEvent, timeout time
 // DetectPaperEvent reads the bot event of the combo at its stored bar asOf, in the Node order: a fresh flip, else a
 // volume impulse, else a review. Event stays "" without one; the caller sets the feed, the times and the strategy.
 // Only earlier bot decisions of the combo count, so a rerun of the bar finds its own event again.
+// The caller settles the bar with queue.SettlePaperBar before detecting, because the review reads last_mark.
 //   - flip: the newest Supertrend (10, 3) flip of the full signal window through asOf, at most alert.FreshBars bars
 //     old, that no earlier decision carries by its time or by a flip of the same direction within 3 bars.
 //   - impulse: alert.BotImpulse on the same window, with the newest impulse of an earlier decision as the cooldown.
@@ -134,8 +135,11 @@ func DetectPaperEvent(ctx context.Context, d *sql.DB, values map[string]any, ins
 		return PaperEvent{}, errors.New("missing completed event bar")
 	}
 	engine := func(t time.Time) string { return t.UTC().Format(marketdata.EngineTime) }
-	earlier := `FROM snapshots WHERE source='engine' AND instrument=? AND granularity=? AND substr(idem_key,1,6)='paper:'
-		AND payload->>'asOf' < ?`
+	// The paper keys of the combo before asOf, from the first accepted year on. Their fixed-width times sort as
+	// text, so the unique idem_key index serves the range.
+	earlier := `FROM snapshots WHERE source='engine' AND idem_key >= ? AND idem_key < ?`
+	first := queue.PaperDecisionKey(instrument, granularity, time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC))
+	before := queue.PaperDecisionKey(instrument, granularity, asOf)
 	if len(cs) == marketdata.SignalWindow {
 		candles := marketdata.IndicatorCandles(cs)
 		st, err := indicator.Supertrend(candles, 10, 3)
@@ -149,7 +153,7 @@ func DetectPaperEvent(ctx context.Context, d *sql.DB, values map[string]any, ins
 			var seen bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 `+earlier+` AND (payload->>'$.flip.time' = ?
 				OR payload->>'$.flip.signal' = ? AND payload->>'$.flip.time' BETWEEN ? AND ?))`,
-				instrument, granularity, engine(asOf), f.Time, f.Signal, engine(at.Add(-3*bar)), engine(at.Add(3*bar))).Scan(&seen); err != nil {
+				first, before, f.Time, f.Signal, engine(at.Add(-3*bar)), engine(at.Add(3*bar))).Scan(&seen); err != nil {
 				return PaperEvent{}, err
 			}
 			if !seen {
@@ -160,7 +164,7 @@ func DetectPaperEvent(ctx context.Context, d *sql.DB, values map[string]any, ins
 	}
 	var last sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT max(payload->>'$.volumeImpulse.time') `+earlier,
-		instrument, granularity, engine(asOf)).Scan(&last); err != nil {
+		first, before).Scan(&last); err != nil {
 		return PaperEvent{}, err
 	}
 	var history []alert.Signal

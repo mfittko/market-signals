@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"strconv"
@@ -197,15 +198,20 @@ func impulseHit(in impulseInput, closed []marketdata.Candle) (indicator.Impulse,
 	return hits[0], ""
 }
 
-// BotImpulse applies the impulse rule with notify off to the last bar of closed, the pair's signal window through
-// that bar. history replaces the stored signals as the cooldown source. It returns the impulse when the rule records
-// it unmuted, else nil. tx reads the long-window mean when the configured period exceeds the window.
+// BotImpulse applies the impulse rule with notify off and the no-trade gate off to the last bar of closed, the
+// pair's signal window through that bar. Node's processImpulseAlert has no no-trade mute, so a thin-hour or
+// wide-spread impulse is a bot event and starts the cooldown; the paper gate still refuses the open. history
+// replaces the stored signals as the cooldown source. It returns the impulse when the rule records it, else nil.
+// tx reads the long-window mean when the configured period exceeds the window.
 func BotImpulse(ctx context.Context, tx *sql.Tx, values map[string]any, inst, gran string, closed []marketdata.Candle, history []Signal) (*indicator.Impulse, error) {
-	in := impulseInput{Instrument: inst, Granularity: gran, Settings: values, History: history}
+	ungated := map[string]any{}
+	maps.Copy(ungated, values)
+	ungated[settings.NoTradeGate] = false
+	in := impulseInput{Instrument: inst, Granularity: gran, Settings: ungated, History: history}
 	if ok, err := impulseMean(ctx, tx, &in, closed); err != nil || !ok {
 		return nil, err
 	}
-	if r := decideImpulse(in, closed).Row; r == nil || r.Verdict != nil {
+	if decideImpulse(in, closed).Row == nil {
 		return nil, nil
 	}
 	hit, _ := impulseHit(in, closed)

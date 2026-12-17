@@ -179,6 +179,28 @@ func TestSettlePaperBarSharesBookingKeys(t *testing.T) {
 	}
 }
 
+func TestSettlePaperBarThenBookOpens(t *testing.T) {
+	ctx := t.Context()
+	s := bookingStore(t)
+	terms := PaperTerms{Leverage: 10}
+	must(t, s.BookPaperDecision(ctx, "WTICO/USD", "M5", recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful), terms))
+	// The low of 98 stays above the stop at 95, so the account stays healthy.
+	at := recordBar(t, s, 1, 101, 98, bookingOpen, ledger.DecisionSuccessful)
+	halted, err := s.SettlePaperBar(ctx, "WTICO/USD", "M5", at, terms)
+	if err != nil || halted {
+		t.Fatalf("settle: halted %v, %v", halted, err)
+	}
+	replays := count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='replay'")
+	must(t, s.BookPaperDecision(ctx, "WTICO/USD", "M5", at, terms))
+	key := PaperDecisionKey("WTICO/USD", "M5", at)
+	if replays != 1 || count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='replay'") != replays ||
+		count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='mark' AND idempotency_key=?", key+":mark") != 1 ||
+		count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='open' AND idempotency_key=?", key+":open") != 1 ||
+		count(t, s, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 2 {
+		t.Fatal("the book after a settle replayed or marked again or missed the open")
+	}
+}
+
 func TestSettlePaperBarNeedsTheExactBar(t *testing.T) {
 	s := bookingStore(t)
 	at := recordBar(t, s, 0, 100, 99, domain.Hold("wait"), ledger.DecisionSuccessful)

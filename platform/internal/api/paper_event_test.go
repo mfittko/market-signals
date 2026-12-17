@@ -119,13 +119,18 @@ func TestDetectPaperFlip(t *testing.T) {
 		}
 	})
 	for _, c := range []struct {
-		signal string
-		event  bool
-	}{{"sell", false}, {"buy", true}} {
-		t.Run(c.signal+" decision within 3 bars", func(t *testing.T) {
+		name, signal string
+		flipBar      int
+		event        bool
+	}{
+		{"sell decision within 3 bars", "sell", 515, false},
+		{"buy decision within 3 bars", "buy", 515, true},
+		{"sell decision 4 bars earlier", "sell", 514, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			st := eventStore(t)
 			recordDecision(t, st, PaperEvent{AsOf: eventBar(517), Event: "flip",
-				Flip: map[string]any{"time": eventBar(515).Format(marketdata.EngineTime), "signal": c.signal}})
+				Flip: map[string]any{"time": eventBar(c.flipBar).Format(marketdata.EngineTime), "signal": c.signal}})
 			e := detect(t, st, nil, 518)
 			if (e.Flip != nil) != c.event || c.event && e.Event != "flip" || !c.event && e.Event != "impulse" {
 				t.Fatalf("got %+v, want a flip event %v", e, c.event)
