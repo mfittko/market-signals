@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"strconv"
@@ -90,6 +91,9 @@ func impulseKnobs(values map[string]any) impulseSettings {
 	}
 }
 
+// ImpulseCooldownBars is the impulse cooldown in bars that the impulse rule applies for values.
+func ImpulseCooldownBars(values map[string]any) float64 { return impulseKnobs(values).CooldownBars }
+
 type impulseInput struct {
 	Instrument, Granularity string
 	Settings                map[string]any
@@ -108,27 +112,19 @@ type impulseDecision struct {
 // decideImpulse replays closed candles in ascending order with an explicit local zone.
 // Row assumes success when Event is present. Neither result is persisted or sent.
 func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision {
+	d, _ := decideImpulseHit(in, closed)
+	return d
+}
+
+// decideImpulseHit is decideImpulse that also returns the impulse hit it decided on. The hit stays out of
+// impulseDecision because the Node fixture tests compare the decision as a whole.
+func decideImpulseHit(in impulseInput, closed []marketdata.Candle) (impulseDecision, indicator.Impulse) {
 	const kind = "volume-impulse"
 	k := impulseKnobs(in.Settings)
-	if len(closed) < 3 || (in.longWindowMean == nil && k.Period > float64(len(closed)-2)) {
-		return impulseDecision{Reason: "insufficient history"}
+	hit, reason := impulseHit(in, closed)
+	if reason != "" {
+		return impulseDecision{Reason: reason}, hit
 	}
-	// Exactly one candidate. Recorded history, not earlier detections, controls cooldown.
-	period := int(k.Period)
-	var tail []indicator.Candle
-	if in.longWindowMean != nil {
-		// Only the mean enters impulse detection. Keep the original bars for ATR.
-		period = 1
-		tail = marketdata.IndicatorCandles(closed[len(closed)-3:])
-		tail[0].Volume = *in.longWindowMean
-	} else {
-		tail = marketdata.IndicatorCandles(closed[len(closed)-period-2:])
-	}
-	hits := indicator.Impulses(tail, k.Mult, period, 0)
-	if len(hits) == 0 {
-		return impulseDecision{Reason: "no impulse"}
-	}
-	hit := hits[0]
 	at := closed[len(closed)-1].Time
 	var latest time.Time
 	for _, s := range in.History {
@@ -137,10 +133,10 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 		}
 	}
 	if latest.Equal(at) {
-		return impulseDecision{Reason: "already processed"}
+		return impulseDecision{Reason: "already processed"}, hit
 	}
 	if !latest.IsZero() && float64(at.UnixMilli()-latest.UnixMilli()) <= k.CooldownBars*indicator.GranularityMillis(in.Granularity) {
-		return impulseDecision{Reason: "impulse cooldown"}
+		return impulseDecision{Reason: "impulse cooldown"}, hit
 	}
 
 	row := &Signal{Instrument: in.Instrument, Granularity: in.Granularity, Kind: kind, Time: at, Signal: "buy", Price: &hit.Price}
@@ -150,7 +146,7 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 	if reason := marketdata.NoTradeReason(in.Settings, in.Instrument, in.Granularity, at, closed); reason != "" {
 		verdict := "muted"
 		row.Verdict, row.Reason = &verdict, &reason
-		return impulseDecision{Reason: reason, Row: row}
+		return impulseDecision{Reason: reason, Row: row}, hit
 	}
 	if in.FlipSent || !in.Notify {
 		reason := "recorded (notify off)"
@@ -158,7 +154,7 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 			reason = "flip alert already sent"
 		}
 		row.Reason = &reason
-		return impulseDecision{Reason: reason, Row: row}
+		return impulseDecision{Reason: reason, Row: row}, hit
 	}
 
 	// Either timeframe can be processed first, regardless of bar time.
@@ -167,7 +163,7 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 			s.Granularity != row.Granularity && at.Sub(s.Time).Abs() <= impulseFoldWindow {
 			reason := "impulse alert already sent on " + s.Granularity
 			row.Reason = &reason
-			return impulseDecision{Reason: reason, Row: row}
+			return impulseDecision{Reason: reason, Row: row}, hit
 		}
 	}
 
@@ -185,7 +181,51 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 	return impulseDecision{Row: row, Event: &Event{
 		Instrument: in.Instrument, Timeframe: in.Granularity, Kind: kind, BarTime: at, Message: msg,
 		DeepLink: DeepLink(base, in.Instrument, in.Granularity, at, kind),
-	}}
+	}}, hit
+}
+
+// impulseHit is the one impulse candidate on the last closed bar, or the reason there is none.
+func impulseHit(in impulseInput, closed []marketdata.Candle) (indicator.Impulse, string) {
+	k := impulseKnobs(in.Settings)
+	if len(closed) < 3 || (in.longWindowMean == nil && k.Period > float64(len(closed)-2)) {
+		return indicator.Impulse{}, "insufficient history"
+	}
+	// Exactly one candidate. Recorded history, not earlier detections, controls cooldown.
+	period := int(k.Period)
+	var tail []indicator.Candle
+	if in.longWindowMean != nil {
+		// Only the mean enters impulse detection. Keep the original bars for ATR.
+		period = 1
+		tail = marketdata.IndicatorCandles(closed[len(closed)-3:])
+		tail[0].Volume = *in.longWindowMean
+	} else {
+		tail = marketdata.IndicatorCandles(closed[len(closed)-period-2:])
+	}
+	hits := indicator.Impulses(tail, k.Mult, period, 0)
+	if len(hits) == 0 {
+		return indicator.Impulse{}, "no impulse"
+	}
+	return hits[0], ""
+}
+
+// BotImpulse applies the impulse rule with notify off and the no-trade gate off to the last bar of closed, the
+// pair's signal window through that bar. Node's processImpulseAlert has no no-trade mute, so a thin-hour or
+// wide-spread impulse is a bot event and starts the cooldown; the paper gate still refuses the open. history
+// replaces the stored signals as the cooldown source. It returns the impulse when the rule records it, else nil.
+// tx reads the long-window mean when the configured period exceeds the window.
+func BotImpulse(ctx context.Context, tx *sql.Tx, values map[string]any, inst, gran string, closed []marketdata.Candle, history []Signal) (*indicator.Impulse, error) {
+	ungated := map[string]any{}
+	maps.Copy(ungated, values)
+	ungated[settings.NoTradeGate] = false
+	in := impulseInput{Instrument: inst, Granularity: gran, Settings: ungated, History: history}
+	if ok, err := impulseMean(ctx, tx, &in, closed); err != nil || !ok {
+		return nil, err
+	}
+	d, hit := decideImpulseHit(in, closed)
+	if d.Row == nil {
+		return nil, nil
+	}
+	return &hit, nil
 }
 
 // The notify-off hook stores only newly muted impulses. Other candidates retain their replay-only behavior.

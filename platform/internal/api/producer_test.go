@@ -112,12 +112,19 @@ func TestCapturePaperSnapshotFreezesEventWindowAndStrategy(t *testing.T) {
 	}
 	bars := indicatorBars(cs[1:301])
 	last := bars[299]
+	chart := chartFields(bars, e.Instrument, e.Granularity)
 	want := map[string]any{
 		"instrument": e.Instrument, "feed": e.Feed, "granularity": e.Granularity, "event": e.Event,
 		"asOf": last.Time, "close": last.Close, "candles": bars[270:], "availableAt": newest, "capturedAt": captured,
 		"envelopeVersion": 1, "contextStatus": "complete", "indicators": indicator.Summary(bars),
 		"indicatorsSource": "store", "indicatorsAsOf": last.Time,
 		"engineStrategy": map[string]any{"name": "trend", "dbVersion": 1, "version": "0f0b251b", "resolvedAt": e.ResolvedAt.UTC().Format(time.RFC3339)},
+		// The chart fields shared with storeChart, with the closed-bar quote.
+		"quote": map[string]any{"last": last.Close, "provisional": false}, "supertrend": chart.Supertrend, "trend": chart.Trend,
+		"axisGate": chart.AxisGate,
+	}
+	if chart.Supertrend == nil || chart.Trend == nil || chart.AxisGate == nil {
+		t.Fatalf("the window gives no chart fields: %+v", chart)
 	}
 	before, err := queue.PreparePaperDecision(raw)
 	if err != nil || !sameValue(m, want) || bytes.Contains(raw, []byte(e.Strategy.Prompt)) {

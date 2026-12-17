@@ -68,10 +68,7 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 			log.Warn("flip hook skips an unknown granularity", "granularity", c.Granularity, "err", err)
 			return nil
 		}
-		fresh := 1
-		if v, ok := snap.Values["freshBars"].(float64); ok {
-			fresh = int(v)
-		}
+		fresh := FreshBars(snap.Values)
 		w, _ := snap.Values["watchers"].(string)
 		for _, p := range slices.Sorted(maps.Keys(settings.PairSet(w))) {
 			inst, rest, _ := strings.Cut(p, "|")
@@ -85,6 +82,14 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 		}
 		return nil
 	}}
+}
+
+// FreshBars is the newest bar age, in bars, at which a flip still counts as fresh: the freshBars setting, else 1.
+func FreshBars(values map[string]any) int {
+	if v, ok := values["freshBars"].(float64); ok {
+		return int(v)
+	}
+	return 1
 }
 
 // flipCandidate is the fresh last flip of a pair's window.
@@ -229,24 +234,29 @@ func closedWindow(ctx context.Context, tx *sql.Tx, log *slog.Logger, inst, gran 
 	return snap.Values, cs, nil
 }
 
-// freshFlip returns the last flip of a full window when it is at most fresh bars old, or nil.
-func freshFlip(ctx context.Context, tx *sql.Tx, inst, gran string, bar time.Duration, fresh int, values map[string]any, cs []marketdata.Candle) (*flipCandidate, error) {
+// WindowFlips returns the Supertrend (10, 3) flips of a full signal window cs, and whether the newest flip is at most
+// fresh bars old. A window shorter than marketdata.SignalWindow has no flips.
+func WindowFlips(cs []marketdata.Candle, fresh int) ([]indicator.Flip, bool, error) {
 	if len(cs) != marketdata.SignalWindow {
-		return nil, nil
+		return nil, false, nil
 	}
 	candles := marketdata.IndicatorCandles(cs)
 	st, err := indicator.Supertrend(candles, 10, 3)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	flips := indicator.Flips(candles, st)
-	if len(flips) == 0 {
-		return nil, nil
+	n := len(flips)
+	return flips, n > 0 && len(cs)-1-flips[n-1].Index <= fresh, nil
+}
+
+// freshFlip returns the last flip of a full window when it is at most fresh bars old, or nil.
+func freshFlip(ctx context.Context, tx *sql.Tx, inst, gran string, bar time.Duration, fresh int, values map[string]any, cs []marketdata.Candle) (*flipCandidate, error) {
+	flips, ok, err := WindowFlips(cs, fresh)
+	if err != nil || !ok {
+		return nil, err
 	}
 	c := &flipCandidate{f: flips[len(flips)-1], winRate: indicator.WinRate(flips)}
-	if len(cs)-1-c.f.Index > fresh {
-		return nil, nil
-	}
 	c.at = cs[c.f.Index].Time
 	through := cs
 	if c.f.Index != len(cs)-1 {

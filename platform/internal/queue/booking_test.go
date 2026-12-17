@@ -151,6 +151,72 @@ func reopenBook(t *testing.T, s *Store) (*Store, string) {
 	return NewDB(d), path
 }
 
+func TestSettlePaperBarSharesBookingKeys(t *testing.T) {
+	ctx := t.Context()
+	s := bookingStore(t)
+	terms := PaperTerms{Leverage: 10, KillSwitchDrawdownPct: 2}
+	must(t, s.BookPaperDecision(ctx, "WTICO/USD", "M5", recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful), terms))
+	// The stop at 95 fills on the next bar: equity 950 is a 5% drawdown from the peak of 1000.
+	at := recordBar(t, s, 1, 96, 94, bookingOpen, ledger.DecisionSuccessful)
+	for _, step := range []string{"settle", "book", "settle again"} {
+		if step == "book" {
+			must(t, s.BookPaperDecision(ctx, "WTICO/USD", "M5", at, terms))
+			continue
+		}
+		halted, err := s.SettlePaperBar(ctx, "WTICO/USD", "M5", at, terms)
+		if err != nil || !halted {
+			t.Fatalf("%s: halted %v, %v", step, halted, err)
+		}
+	}
+	mark := PaperDecisionKey("WTICO/USD", "M5", at) + ":mark"
+	if count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='replay'") != 1 ||
+		count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='mark' AND idempotency_key=?", mark) != 1 ||
+		count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='mark'") != 2 ||
+		count(t, s, "SELECT count(*) FROM ledger_trades WHERE close_price=95") != 1 ||
+		count(t, s, "SELECT count(*) FROM ledger_positions") != 1 ||
+		count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='halt'") != 1 {
+		t.Fatal("the bar was settled twice or the halted account booked the open")
+	}
+}
+
+func TestSettlePaperBarThenBookOpens(t *testing.T) {
+	ctx := t.Context()
+	s := bookingStore(t)
+	terms := PaperTerms{Leverage: 10}
+	must(t, s.BookPaperDecision(ctx, "WTICO/USD", "M5", recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful), terms))
+	// The low of 98 stays above the stop at 95, so the account stays healthy.
+	at := recordBar(t, s, 1, 101, 98, bookingOpen, ledger.DecisionSuccessful)
+	halted, err := s.SettlePaperBar(ctx, "WTICO/USD", "M5", at, terms)
+	if err != nil || halted {
+		t.Fatalf("settle: halted %v, %v", halted, err)
+	}
+	replays := count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='replay'")
+	must(t, s.BookPaperDecision(ctx, "WTICO/USD", "M5", at, terms))
+	key := PaperDecisionKey("WTICO/USD", "M5", at)
+	if replays != 1 || count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='replay'") != replays ||
+		count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='mark' AND idempotency_key=?", key+":mark") != 1 ||
+		count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='open' AND idempotency_key=?", key+":open") != 1 ||
+		count(t, s, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 2 {
+		t.Fatal("the book after a settle replayed or marked again or missed the open")
+	}
+}
+
+func TestSettlePaperBarNeedsTheExactBar(t *testing.T) {
+	s := bookingStore(t)
+	at := recordBar(t, s, 0, 100, 99, domain.Hold("wait"), ledger.DecisionSuccessful)
+	for _, missing := range []time.Time{at.Add(time.Nanosecond), at.Add(5 * time.Minute)} {
+		if _, err := s.SettlePaperBar(t.Context(), "WTICO/USD", "M5", missing, bookingTerms); err == nil {
+			t.Fatalf("settled %v without its stored bar", missing)
+		}
+	}
+	if _, err := s.SettlePaperBar(t.Context(), "WTICO/USD", "M7", at, bookingTerms); err == nil {
+		t.Fatal("settled an unknown granularity")
+	}
+	if count(t, s, "SELECT count(*) FROM ledger_requests") != 0 {
+		t.Fatal("a refused settle wrote a request")
+	}
+}
+
 func TestBookPaperDecisionRequiresExactCandleTime(t *testing.T) {
 	s := bookingStore(t)
 	at := recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful)
