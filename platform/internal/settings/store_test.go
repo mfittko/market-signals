@@ -294,20 +294,74 @@ func TestNoTradeGateSurvivesLegacyImport(t *testing.T) {
 	}
 }
 
-func TestImportKeepsJobOwnerFlags(t *testing.T) {
+func TestImportKeepsOperatorOnlyKeys(t *testing.T) {
 	pool := testutil.DB(t)
 	ctx := context.Background()
-	if _, _, err := settings.Write(ctx, pool, settings.FromOperator, map[string]any{"jobOwner.news": "go"}, nil); err != nil {
+	if _, _, err := settings.Write(ctx, pool, settings.FromOperator, map[string]any{"jobOwner.news": "go", "botModelCalls": true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "settings.json")
-	writeFile(t, path, map[string]any{"port": 1, "jobOwner.news": "node"})
+	writeFile(t, path, map[string]any{"port": 1, "jobOwner.news": "node", "botModelCalls": false})
 	rep, err := settings.Import(ctx, pool, path)
-	if err != nil || len(rep.Skipped) != 1 {
+	if err != nil || len(rep.Skipped) != 2 {
 		t.Fatalf("%+v %v", rep, err)
 	}
-	if v := load(t, pool).Values["jobOwner.news"]; v != "go" {
-		t.Fatalf("job owner flag changed by the import: %v", v)
+	if v := load(t, pool).Values; v["jobOwner.news"] != "go" || v["botModelCalls"] != true {
+		t.Fatalf("operator key changed by the import: %v", v)
+	}
+	// A file without the keys deletes neither.
+	writeFile(t, path, map[string]any{"port": 1})
+	if _, err := settings.Import(ctx, pool, path); err != nil {
+		t.Fatal(err)
+	}
+	if v := load(t, pool).Values; v["jobOwner.news"] != "go" || v["botModelCalls"] != true {
+		t.Fatalf("operator key deleted by the import: %v", v)
+	}
+}
+
+func TestImportKeepsTheStoredBotWhileGoOwnsTheBot(t *testing.T) {
+	pool := testutil.DB(t)
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "settings.json")
+	combo := func(on bool) map[string]any {
+		return map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": on, "strategyName": "flip"}}}
+	}
+	enabled, disabled := combo(true), combo(false)
+	importBot := func(bot map[string]any) {
+		t.Helper()
+		writeFile(t, path, map[string]any{"watchers": "WTICO/USD|M5", "bot": bot})
+		if _, err := settings.Import(ctx, pool, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setOwner := func(owner string) {
+		t.Helper()
+		if _, _, err := settings.Write(ctx, pool, settings.FromOperator, map[string]any{"jobOwner.bot": owner}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Flag unset: the import mirrors the file.
+	importBot(enabled)
+	if v := load(t, pool).Values["bot"]; string(mustJSON(v)) != string(mustJSON(enabled)) {
+		t.Fatalf("unset flag: stored bot %s", mustJSON(v))
+	}
+	setOwner("go")
+	importBot(disabled)
+	if v := load(t, pool).Values["bot"]; string(mustJSON(v)) != string(mustJSON(enabled)) {
+		t.Fatalf("flag go: the import changed the stored bot to %s", mustJSON(v))
+	}
+	// A file without a bot block deletes nothing either.
+	writeFile(t, path, map[string]any{"watchers": "WTICO/USD|M5"})
+	if _, err := settings.Import(ctx, pool, path); err != nil {
+		t.Fatal(err)
+	}
+	if v := load(t, pool).Values["bot"]; string(mustJSON(v)) != string(mustJSON(enabled)) {
+		t.Fatalf("flag go: the import deleted the stored bot: %v", v)
+	}
+	setOwner("node")
+	importBot(disabled)
+	if v := load(t, pool).Values["bot"]; string(mustJSON(v)) != string(mustJSON(disabled)) {
+		t.Fatalf("flag node: stored bot %s, want the file value", mustJSON(v))
 	}
 }
 

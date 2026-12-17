@@ -71,6 +71,51 @@ func TestJobOwnerFlagsOnlyThroughTheOperatorRoute(t *testing.T) {
 	}
 }
 
+func TestBotModelCallsOnlyThroughTheOperatorRoute(t *testing.T) {
+	pool := testutil.DB(t)
+	srv := New(Config{OperatorToken: "op"}, queue.NewDB(pool), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(hs.Close)
+	url := hs.URL + "/api/v1/operator/bot-model-calls"
+	stored := func() settings.Snapshot {
+		t.Helper()
+		snap, err := settings.Load(t.Context(), pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snap
+	}
+	if code, out := call(t, "PATCH", hs.URL+"/api/v1/settings", "", `{"botModelCalls":true}`, nil); code != http.StatusBadRequest {
+		t.Fatal("settings route wrote botModelCalls:", code, out)
+	}
+	for _, token := range []string{"", "wrong"} {
+		if code, _ := call(t, "PUT", url, token, `{"botModelCalls":true}`, nil); code != http.StatusUnauthorized {
+			t.Fatalf("token %q: got %d, want 401", token, code)
+		}
+	}
+	for _, body := range []string{`{}`, `null`, `{"botModelCalls":null}`, `{"botModelCalls":"1"}`, `{"botModelCalls":1}`, `{"botModelCalls":true,"jobOwner.bot":"go"}`, `{`} {
+		if code, out := call(t, "PUT", url, "op", body, nil); code != http.StatusBadRequest {
+			t.Fatal(body, code, out)
+		}
+	}
+	if snap := stored(); snap.Revision != 0 || len(snap.Values) != 0 {
+		t.Fatal("a refused request stored a value:", snap)
+	}
+	for _, on := range []bool{true, false} {
+		body := `{"botModelCalls":false}`
+		if on {
+			body = `{"botModelCalls":true}`
+		}
+		code, out := call(t, "PUT", url, "op", body, nil)
+		if code != http.StatusOK || out["botModelCalls"] != on || stored().Values["botModelCalls"] != on {
+			t.Fatal(body, code, out, stored())
+		}
+	}
+	if _, out := call(t, "GET", hs.URL+"/api/v1/settings", "", "", nil); len(out["settings"].(map[string]any)) != 0 {
+		t.Fatal("botModelCalls visible on the settings route:", out)
+	}
+}
+
 func TestSettingsWriteNeedsTheCurrentBaseRevision(t *testing.T) {
 	api := settingsServer(t)
 	// Only a write at revision 0 may omit the base.
