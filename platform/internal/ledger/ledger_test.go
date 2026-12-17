@@ -638,25 +638,33 @@ func TestHaltClosesAtLastMark(t *testing.T) {
 	near(t, "cash", cash(t, pool), 10000+20)
 }
 
-// The wanted values follow openPosition in scripts/portfolio.mjs at equity 10000, price 70, spread 0.06 and
-// leverage 10: maxMargin = min(riskPct% of equity, allocationPct% of equity - locked), notional sized down to
+// The wanted values follow openPosition in scripts/portfolio.mjs at price 70, spread 0.06 and leverage 10:
+// equity = cash + locked margin + unrealized at the last mark (10000 without a mark),
+// maxMargin = min(riskPct% of equity, allocationPct% of equity - locked), notional sized down to
 // maxMargin * leverage, margin = notional / leverage, entry = price + spread, cash = 10000 - locked - margin.
 func TestCappedOpenFollowsNodeSizing(t *testing.T) {
 	for _, c := range []struct {
-		name                         string
-		locked, risk, alloc, request float64
-		notional, cash               float64
-		refusal                      string
+		name                               string
+		locked, mark, risk, alloc, request float64
+		notional, cash                     float64
+		refusal                            string
 	}{
 		{name: "within budget", risk: 1, alloc: 50, request: 500, notional: 500, cash: 9950},
 		{name: "risk cap", risk: 1, alloc: 50, request: 5000, notional: 1000, cash: 9900},
 		{name: "allocation cap", locked: 400, risk: 2, alloc: 5, request: 5000, notional: 1000, cash: 9500},
 		{name: "exhausted budget", locked: 400, risk: 2, alloc: 4, request: 5000, cash: 9600, refusal: "no budget (allocation cap exhausted)"},
+		// Marked at 71.23: unrealized 4000/70*1.23 = 70.2857..., equity 10070.2857..., risk cap 1% = 100.702857... margin.
+		{name: "risk cap over unrealized", locked: 400, mark: 71.23, risk: 1, alloc: 50, request: 5000, notional: 1007.0285714285714, cash: 9499.297142857143},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := setup(t, 10000)
-			if c.locked > 0 { // spread 0 keeps the equity at 10000
+			if c.locked > 0 { // spread 0 keeps the equity at 10000 until a mark
 				mustOpen(t, d, "locked", OpenInput{Instrument: "WTICO/USD", Notional: c.locked * 10, Price: 70, Leverage: 10, Stop: 60})
+			}
+			if c.mark > 0 {
+				if err := Mark(ctx, d, "mark", map[string]float64{"WTICO/USD": c.mark}, t0); err != nil {
+					t.Fatal(err)
+				}
 			}
 			in := OpenInput{Instrument: "WTICO/USD", Side: "long", Notional: c.request, Price: 70, Spread: 0.06, Leverage: 10,
 				Stop: 60, RiskPct: c.risk, AllocationPct: c.alloc, MaxPositions: 3}

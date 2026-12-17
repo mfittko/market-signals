@@ -304,7 +304,9 @@ func TestResolvePaperTerms(t *testing.T) {
 	}
 	bad := filepath.Join(t.TempDir(), "bad.json")
 	must(t, os.WriteFile(bad, []byte(`{`), 0o600))
-	for _, path := range []string{bad, filepath.Join(t.TempDir(), "missing.json")} {
+	null := filepath.Join(t.TempDir(), "null.json")
+	must(t, os.WriteFile(null, []byte(`null`), 0o600))
+	for _, path := range []string{bad, null, filepath.Join(t.TempDir(), "missing.json")} {
 		if _, err := ResolvePaperTerms(nil, strategy.BotFor{}, "WTICO/USD", path); err == nil {
 			t.Fatalf("%s: want an error", path)
 		}
@@ -324,25 +326,32 @@ func TestBookPaperDecisionSizesOpen(t *testing.T) {
 }
 
 func TestBookPaperDecisionRefusalsJournalOnce(t *testing.T) {
-	m1 := "M1"
+	m1, m5 := "M1", "M5"
 	sized := PaperTerms{Leverage: 10, Spread: 0.06, RiskPct: 1, MaxPositions: 3}
 	for _, c := range []struct {
 		name, reason string
 		d            domain.Decision
 		terms        PaperTerms
+		// other seeds the position on another instrument with the combo's granularity, opened before the bar.
+		other bool
 	}{
-		{"exhausted budget", "no budget (allocation cap exhausted)", bookingOpen, PaperTerms{Leverage: 10, RiskPct: 1, AllocationPct: 1, MaxPositions: 3}},
-		{"max positions", "max 1 concurrent positions", bookingOpen, PaperTerms{Leverage: 10, MaxPositions: 1}},
-		{"insufficient cash", "insufficient cash", bookingOpen, PaperTerms{Leverage: 10, Commission: 1000, MaxPositions: 3}},
-		{"stop side", "wrong side of the entry", domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 105}, sized},
-		{"target side", "wrong side of the entry", domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 95, Target: new(100.03)}, sized},
-		{"close outside the combo", "no position of the combo", domain.Decision{Action: "close", PositionID: 1}, sized},
+		{"exhausted budget", "no budget (allocation cap exhausted)", bookingOpen, PaperTerms{Leverage: 10, RiskPct: 1, AllocationPct: 1, MaxPositions: 3}, false},
+		{"max positions", "max 1 concurrent positions", bookingOpen, PaperTerms{Leverage: 10, MaxPositions: 1}, false},
+		{"insufficient cash", "insufficient cash", bookingOpen, PaperTerms{Leverage: 10, Commission: 1000, MaxPositions: 3}, false},
+		{"stop side", "wrong side of the entry", domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 105}, sized, false},
+		{"target side", "wrong side of the entry", domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 95, Target: new(100.03)}, sized, false},
+		{"close outside the combo", "no position of the combo", domain.Decision{Action: "close", PositionID: 1}, sized, false},
+		{"close on another instrument", "no position of the combo", domain.Decision{Action: "close", PositionID: 1}, sized, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := bookingStore(t)
 			// One open position of the instrument on another granularity, margin 10 = 1% of the equity.
-			_, err := ledger.Open(t.Context(), s.DB, "m1", ledger.OpenInput{Instrument: "WTICO/USD", Granularity: &m1,
-				Price: 100, Side: "long", Notional: 100, Leverage: 10, Stop: 95}, bookingStart)
+			seed, seedAt := ledger.OpenInput{Instrument: "WTICO/USD", Granularity: &m1,
+				Price: 100, Side: "long", Notional: 100, Leverage: 10, Stop: 95}, bookingStart
+			if c.other {
+				seed.Instrument, seed.Granularity, seedAt = "other", &m5, bookingStart.Add(-time.Minute)
+			}
+			_, err := ledger.Open(t.Context(), s.DB, "m1", seed, seedAt)
 			must(t, err)
 			at := recordBar(t, s, 0, 100, 99, c.d, ledger.DecisionSuccessful)
 			must(t, s.BookPaperDecision(t.Context(), "WTICO/USD", "M5", at, c.terms))

@@ -253,7 +253,8 @@ func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time
 			return nil, err
 		}
 		return &id, journal(ctx, tx, at, "open", &id, "", key, map[string]any{
-			"price": in.Price, "entry": entry, "spread": in.Spread, "margin": margin, "commission": in.Commission})
+			"price": in.Price, "entry": entry, "spread": in.Spread, "margin": margin, "commission": in.Commission,
+			"requestedNotional": in.Notional})
 	})
 	if err != nil {
 		return 0, err

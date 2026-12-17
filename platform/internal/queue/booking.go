@@ -29,7 +29,8 @@ type PaperTerms struct {
 // ResolvePaperTerms resolves the terms of the Node bot for one combo: botConfig in scripts/portfolio.mjs
 // (leverage min(bot.leverage[instrument] or 10, 20), commission 0, bot.riskPct or 1, bot.maxPositions or 3),
 // the per-combo riskPct, allocationPct and killSwitchDrawdownPct of b over the bot block, and the
-// instrument spread of the spreads file (config/spreads.json, 0 when absent or not a number >= 0).
+// instrument spread of the spreads file (config/spreads.json). The file must exist and hold a JSON object,
+// else it returns an error. Only the instrument key may be absent or not a number >= 0, which gives spread 0.
 func ResolvePaperTerms(settings map[string]any, b strategy.BotFor, instrument, spreadsPath string) (PaperTerms, error) {
 	raw, err := os.ReadFile(spreadsPath)
 	if err != nil {
@@ -38,6 +39,8 @@ func ResolvePaperTerms(settings map[string]any, b strategy.BotFor, instrument, s
 	var spreads map[string]any
 	if err := json.Unmarshal(raw, &spreads); err != nil {
 		return PaperTerms{}, fmt.Errorf("%s: %w", spreadsPath, err)
+	} else if spreads == nil {
+		return PaperTerms{}, fmt.Errorf("%s: want a JSON object", spreadsPath)
 	}
 	bot, _ := settings["bot"].(map[string]any)
 	leverage, _ := bot["leverage"].(map[string]any)
