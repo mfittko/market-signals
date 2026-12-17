@@ -135,7 +135,9 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. The flag alone moves only the
   [bot](#bot) reads, so the running build must also contain a Go bot job. None exists yet, so the live handover waits.
   [Offline paper handoff](#offline-paper-handoff) describes the order that moves the bot. After that move, keep every
-  Node combo disabled while `owners.bot` is `go`.
+  Node combo disabled while `owners.bot` is `go`. Each api start copies the `bot` key of `data/settings.json` over the
+  Go settings store, so a combo that is disabled in Node is also disabled in Go after step 4. The live handover
+  therefore also waits until the Go bot job has an enable switch that this copy does not overwrite.
 - The Node paper book is flat. This check is required, because the import refuses to commit with an open position and
   has no signals-only mode. A disabled Node combo no longer closes its position, so let each position close before you
   disable its combo. This query must return 0:
