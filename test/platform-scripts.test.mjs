@@ -868,6 +868,140 @@ test('rollback removal unloads the backup job and deletes its plist and the watc
   }
 });
 
+// A scratch live store <dir>/platform/.dev/ms.db (the script reads it under MAIN) built with the real sqlite3, holding
+// the stored jobOwner.alerts value (null: no row, undefined: no file, a string starting with "!": that text as a
+// non-database file).
+const storeAlertOwner = (dir, value) => {
+  const dev = join(dir, 'platform', '.dev');
+  mkdirSync(dev, { recursive: true });
+  const db = join(dev, 'ms.db');
+  rmSync(db, { force: true });
+  if (value === undefined) return;
+  if (typeof value === 'string' && value.startsWith('!')) { writeFileSync(db, value.slice(1)); return; }
+  const insert = value === null ? '' : `INSERT INTO settings VALUES ('jobOwner.alerts', '${value}');`;
+  const r = spawnSync('sqlite3', ['-init', '/dev/null', db, `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); ${insert}`], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+};
+
+test('alert_owner reads the live store under MAIN: go only for a stored JSON "go", node for "node", no row and no file, and fails on a store it cannot read', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-owner-'));
+  try {
+    // an owner rc file prints a line that the helper's flags do not override; it must not reach the answer
+    const rc = join(dir, 'xdg', 'sqlite3');
+    mkdirSync(rc, { recursive: true });
+    writeFileSync(join(rc, 'sqliterc'), '.print rc\n');
+    writeFileSync(join(dir, '.sqliterc'), '.print rc\n');
+    const env = { DIR: dir, HOME: dir, XDG_CONFIG_HOME: join(dir, 'xdg') };
+    const db = join(dir, 'platform', '.dev', 'ms.db');
+    // PLAT points at a worktree without a store, so only the read under MAIN can see the stored value
+    const owner = () => sh('source platform/scripts/switch-launchd.sh; PLAT="$DIR/worktree/platform"; MAIN="$DIR"; alert_owner', env);
+    for (const [value, want] of [['"go"', 'go'], [' "go" ', 'go'], ['"node"', 'node'], [null, 'node'], [undefined, 'node'], ['"Go"', 'node']]) {
+      storeAlertOwner(dir, value);
+      if (value === '"go"') {
+        const plain = sh('sqlite3 "$DB" "SELECT 1"', { ...env, DB: db });
+        assert.match(plain.stdout, /^rc$/m, 'a plain sqlite3 call shows the rc output');
+      }
+      const r = owner();
+      assert.equal(r.status, 0, `${value}: ${r.stderr}`);
+      assert.equal(r.stdout, `${want}\n`, String(value));
+    }
+    const refuses = (label) => {
+      const r = owner();
+      assert.notEqual(r.status, 0, label);
+      assert.equal(r.stdout, '', label);
+      assert.ok(r.stderr.includes(`could not read jobOwner.alerts from ${db}; repair the store or the sqlite3 install`), r.stderr);
+      return r.stderr;
+    };
+    storeAlertOwner(dir, '!not a database, just text that is long enough to fill the sqlite header bytes');
+    assert.match(refuses('non-database file'), /not a database/);
+    storeAlertOwner(dir, 'go');
+    assert.match(refuses('non-JSON value'), /malformed JSON/);
+    storeAlertOwner(dir, undefined);
+    symlinkSync(join(dir, 'gone.db'), db);
+    assert.match(refuses('dangling link'), /unable to open/);
+    assert.equal(existsSync(join(dir, 'gone.db')), false, 'the read creates no file behind the link');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Stand-in launchctl and curl that log each call; a job counts as loaded while its loaded-<label> file exists.
+const engineStubs = (dir) => {
+  const bin = join(dir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\necho "$*" >>"$DIR/launchctl.log"\ncase "$1" in print) [ -f "$DIR/loaded-${2##*/}" ] ;; bootout) rm -f "$DIR/loaded-${2##*/}" ;; esac\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'curl'), '#!/bin/sh\necho "$*" >>"$DIR/curl.log"\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8') : '');
+  return { PATH: `${bin}:${process.env.PATH}`, read };
+};
+
+test('reload_engine leaves the engine job alone and probes no health while Go owns alerts, and reloads it and waits for health while Node owns them', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-engine-'));
+  try {
+    const uid = spawnSync('id', ['-u'], { encoding: 'utf8' }).stdout.trim();
+    for (const owner of ['go', 'node']) {
+      const caseDir = join(dir, owner);
+      mkdirSync(caseDir);
+      const { PATH, read } = engineStubs(caseDir);
+      writeFileSync(join(caseDir, 'loaded-com.market-signals.signal-server'), '');
+      const r = sh(`source platform/scripts/switch-launchd.sh; LA="$DIR/la"; reload_engine ${owner}`, { DIR: caseDir, PATH });
+      assert.equal(r.status, 0, `${owner}: ${r.stderr}`);
+      if (owner === 'go') {
+        assert.doesNotMatch(read('launchctl.log'), /signal-server/);
+        assert.equal(read('curl.log'), '');
+      } else {
+        const log = read('launchctl.log');
+        assert.ok(log.includes(`bootout gui/${uid}/com.market-signals.signal-server\n`), log);
+        assert.ok(log.includes(`bootstrap gui/${uid} ${caseDir}/la/com.market-signals.signal-server.plist\n`), log);
+        assert.match(read('curl.log'), /\/api\/health/);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rollback refuses before any change while Go owns alerts or the store cannot be read, and runs to the engine bootstrap while Node owns them', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-rollback-'));
+  try {
+    const uid = spawnSync('id', ['-u'], { encoding: 'utf8' }).stdout.trim();
+    const cases = [
+      ['"go"', /Go owns alerts \(jobOwner\.alerts is go in .*ms\.db\); follow docs\/job-owners\.md#alert-rollback, which sets the flag to node, then run rollback again; nothing changed/],
+      ['!not a database, just text that is long enough to fill the sqlite header bytes', /not a database[\s\S]*could not read jobOwner\.alerts/],
+      ['"node"', null],
+    ];
+    for (const [i, [value, refusal]] of cases.entries()) {
+      const caseDir = join(dir, String(i));
+      const la = join(caseDir, 'la'), bk = join(la, '.ms-backup');
+      mkdirSync(bk, { recursive: true });
+      const { PATH, read } = engineStubs(caseDir);
+      const files = {
+        [join(la, 'com.market-signals.signal-server.plist')]: 'engine plist',
+        [join(bk, 'com.market-signals.signal-server.plist')]: 'original engine plist',
+        [join(la, 'com.market-signals.platform-api.plist')]: 'api plist',
+        [join(la, 'com.market-signals.platform-backup.plist')]: 'backup plist',
+        [join(caseDir, 'settings.json')]: '{"consoleUrl":"http://127.0.0.1:3737"}',
+      };
+      for (const [f, body] of Object.entries(files)) writeFileSync(f, body);
+      storeAlertOwner(caseDir, value);
+      const r = sh('source platform/scripts/switch-launchd.sh; LA="$DIR/la"; BK="$LA/.ms-backup"; SETTINGS="$DIR/settings.json"; PLAT="$DIR/plat"; MAIN="$DIR"; rollback', { DIR: caseDir, PATH });
+      if (refusal) {
+        assert.notEqual(r.status, 0, value);
+        assert.match(r.stderr, refusal);
+        assert.equal(read('launchctl.log'), '', value);
+        for (const [f, body] of Object.entries(files)) assert.equal(readFileSync(f, 'utf8'), body, `${value} ${f}`);
+      } else {
+        assert.equal(r.status, 0, r.stderr);
+        assert.ok(read('launchctl.log').includes(`bootstrap gui/${uid} ${la}/com.market-signals.signal-server.plist\n`), read('launchctl.log'));
+        assert.equal(readFileSync(join(la, 'com.market-signals.signal-server.plist'), 'utf8'), 'original engine plist');
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // A scratch platform tree with an old build, and stand-in go, pnpm, launchctl, curl, git and sleep first on PATH.
 // go writes the api binary before it can fail, and pnpm writes a half build before it fails, like a real broken build.
 // curl serves STUB_SERVED as the console's build.commit; git reports HEAD as "want".
