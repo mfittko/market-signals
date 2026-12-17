@@ -1,7 +1,8 @@
 // Package ledger is the Go paper ledger in the control-plane database. Every keyed operation
 // (all but Seed) runs in one serial write transaction (db.Write) and records its idempotency key
 // with its target position, so a failed operation writes nothing and a repeated key books
-// nothing twice. The account read takes no row lock: cmd/ledger-import is the only ledger
+// nothing twice. A capped Open that the caps or the cash refuse, and Skip, book nothing and
+// journal one skip under their key. The account read takes no row lock: cmd/ledger-import is the only ledger
 // writer and holds the stack lock, so no api writes beside it. Seed takes no key: it is
 // idempotent through ON CONFLICT DO NOTHING on the single account row. The money rules follow
 // the Node ledger in scripts/portfolio.mjs.
@@ -29,6 +30,10 @@ var (
 	ErrHalted    = errors.New("ledger: account halted")
 	ErrInvalid   = errors.New("ledger: invalid input")
 	ErrClosed    = errors.New("ledger: position already closed")
+	// ErrSide is a stop or target on the wrong side of the entry. It also matches ErrInvalid.
+	ErrSide = fmt.Errorf("%w: stop or target on the wrong side of the entry", ErrInvalid)
+	// ErrRefused is a capped open that booked nothing and journaled its reason as a skip.
+	ErrRefused = errors.New("ledger: open refused")
 )
 
 // beforeCommit runs after an operation's writes and before its commit. Tests set it to inject an error.
@@ -41,12 +46,20 @@ func commitHook(op string) error {
 	return beforeCommit(op)
 }
 
-// OpenInput is one position request. Sizing caps (risk, allocation, max positions) are caller policy.
+// OpenInput is one position request. RiskPct, AllocationPct and MaxPositions are optional caps, where zero
+// means no cap. With any cap set, Open sizes the notional down as openPosition in scripts/portfolio.mjs does
+// and books a refusal as one skip journal entry.
 type OpenInput struct {
 	Instrument, Side                                    string
 	Notional, Price, Spread, Leverage, Commission, Stop float64
 	Target                                              *float64
 	Granularity                                         *string
+	RiskPct, AllocationPct                              float64
+	MaxPositions                                        int
+}
+
+func (in OpenInput) capped() bool {
+	return in.RiskPct > 0 || in.AllocationPct > 0 || in.MaxPositions > 0
 }
 
 // Bar is the part of one candle that fill.Check reads.
@@ -174,24 +187,28 @@ func (in OpenInput) Validate(at time.Time) error {
 		return invalid("leverage must be > 0")
 	case !positive(in.Stop) || (in.Target != nil && !positive(*in.Target)):
 		return invalid("stop must be > 0, and target when set")
-	case in.Side == "long" && (!(in.Stop < in.Price) || (in.Target != nil && !(*in.Target > in.Price))),
-		in.Side == "short" && (!(in.Stop > in.Price) || (in.Target != nil && !(*in.Target < in.Price))):
-		return invalid("stop and target must be on the loss and profit side of the price")
 	case !(in.Spread >= 0) || math.IsInf(in.Spread, 1) || !(in.Commission >= 0) || math.IsInf(in.Commission, 1):
 		return invalid("spread and commission must be >= 0")
 	case !(in.Spread < in.Price):
 		return invalid("spread must be below the price")
+	case !(in.RiskPct >= 0) || math.IsInf(in.RiskPct, 1) || !(in.AllocationPct >= 0) || math.IsInf(in.AllocationPct, 1) || in.MaxPositions < 0:
+		return invalid("caps must be >= 0")
+	case at.IsZero():
+		return errNoTime
+	// The side rules come last, so ErrSide always means valid terms with a misplaced stop or target.
+	case in.Side == "long" && (!(in.Stop < in.Price) || (in.Target != nil && !(*in.Target > in.Price))),
+		in.Side == "short" && (!(in.Stop > in.Price) || (in.Target != nil && !(*in.Target < in.Price))):
+		return fmt.Errorf("%w: stop and target must be on the loss and profit side of the price", ErrSide)
 	// The entry bar is judged with the entry as its open, so a target at or before the entry would gap-fill at once.
 	case in.Target != nil && (in.Side == "long" && !(*in.Target > in.Price+in.Spread) ||
 		in.Side == "short" && !(*in.Target < in.Price-in.Spread)):
-		return invalid("target must lie beyond the entry price after spread")
-	case at.IsZero():
-		return errNoTime
+		return fmt.Errorf("%w: target must lie beyond the entry price after spread", ErrSide)
 	}
 	return nil
 }
 
-// Open books a position and returns its id. A replayed key returns the same id.
+// Open books a position and returns its id. A replayed key returns the same id. A capped open that the
+// caps or the cash refuse books nothing, journals one skip under key and returns ErrRefused, also on replay.
 func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time) (int64, error) {
 	if err := in.Validate(at); err != nil {
 		return 0, err
@@ -201,32 +218,102 @@ func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time
 		if halted {
 			return nil, ErrHalted
 		}
-		margin := in.Notional / in.Leverage
-		res, err := tx.ExecContext(ctx, `UPDATE ledger_account SET cash = cash - $1 WHERE id = 1 AND cash >= $1`, margin+in.Commission)
-		if err != nil {
-			return nil, err
+		notional, refusal := in.Notional, ""
+		if in.capped() {
+			var err error
+			if notional, refusal, err = sizeIn(ctx, tx, instrument, in); err != nil {
+				return nil, err
+			}
 		}
-		if n, err := res.RowsAffected(); err != nil {
-			return nil, err
-		} else if n == 0 {
-			return nil, invalid("insufficient cash for margin + commission")
+		margin := notional / in.Leverage
+		if refusal == "" {
+			res, err := tx.ExecContext(ctx, `UPDATE ledger_account SET cash = cash - $1 WHERE id = 1 AND cash >= $1`, margin+in.Commission)
+			if err != nil {
+				return nil, err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return nil, err
+			} else if n == 0 {
+				refusal = "insufficient cash for margin + commission"
+			}
+		}
+		if refusal != "" {
+			if !in.capped() {
+				return nil, invalid(refusal)
+			}
+			return nil, journal(ctx, tx, at, "skip", nil, refusal, key, map[string]any{
+				"instrument": instrument, "side": in.Side, "requestedNotional": in.Notional})
 		}
 		entry := EntryPrice(in.Side, in.Price, in.Spread)
 		var id int64
 		if err := tx.QueryRowContext(ctx, `INSERT INTO ledger_positions (instrument, side, notional, units, entry_price, entry_time,
 			leverage, margin, stop, target, last_mark, last_mark_at, granularity)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $6, $12) RETURNING id`,
-			instrument, in.Side, in.Notional, in.Notional/in.Price, entry, db.TS(at), in.Leverage, margin, in.Stop, in.Target,
+			instrument, in.Side, notional, notional/in.Price, entry, db.TS(at), in.Leverage, margin, in.Stop, in.Target,
 			in.Price, in.Granularity).Scan(&id); err != nil {
 			return nil, err
 		}
 		return &id, journal(ctx, tx, at, "open", &id, "", key, map[string]any{
-			"price": in.Price, "entry": entry, "spread": in.Spread, "margin": margin, "commission": in.Commission})
+			"price": in.Price, "entry": entry, "spread": in.Spread, "margin": margin, "commission": in.Commission,
+			"requestedNotional": in.Notional})
 	})
 	if err != nil {
 		return 0, err
 	}
+	if id == nil {
+		return 0, ErrRefused
+	}
 	return *id, nil
+}
+
+// sizeIn applies the caps of openPosition in scripts/portfolio.mjs to the ledger state inside the write
+// transaction: the open-position count, then the margin budget of the risk cap (riskPct of equity) and the
+// allocation cap (allocationPct of equity minus the margin locked on the instrument). It returns the notional
+// sized down to the budget, or a refusal.
+func sizeIn(ctx context.Context, tx *sql.Tx, instrument string, in OpenInput) (float64, string, error) {
+	equity, open, err := currentEquity(ctx, tx)
+	if err != nil {
+		return 0, "", err
+	}
+	if in.MaxPositions > 0 && len(open) >= in.MaxPositions {
+		return 0, fmt.Sprintf("max %d concurrent positions", in.MaxPositions), nil
+	}
+	locked := 0.0
+	for _, p := range open {
+		if p.instrument == instrument {
+			locked += p.margin
+		}
+	}
+	riskCap, allocCap := math.Inf(1), math.Inf(1)
+	if in.RiskPct > 0 {
+		riskCap = (in.RiskPct / 100) * equity
+	}
+	if in.AllocationPct > 0 {
+		allocCap = (in.AllocationPct/100)*equity - locked
+	}
+	maxMargin := math.Min(riskCap, allocCap)
+	if maxMargin <= 1e-9 {
+		bound := "allocation"
+		if riskCap <= allocCap {
+			bound = "risk"
+		}
+		return 0, fmt.Sprintf("no budget (%s cap exhausted)", bound), nil
+	}
+	return math.Min(in.Notional, maxMargin*in.Leverage), "", nil
+}
+
+// Skip journals a refused decision once per key and books nothing.
+func Skip(ctx context.Context, d *sql.DB, key, reason string, at time.Time) error {
+	if strings.TrimSpace(reason) == "" {
+		return invalid("skip needs a reason")
+	}
+	if at.IsZero() {
+		return errNoTime
+	}
+	_, err := run(ctx, d, "skip", key, nil, func(tx *sql.Tx, _ bool) (*int64, error) {
+		return nil, journal(ctx, tx, at, "skip", nil, reason, key, nil)
+	})
+	return err
 }
 
 // Close closes a position at price. A second close of the same position fails with ErrClosed.
@@ -453,7 +540,7 @@ func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 				remaining--
 			}
 		}
-		equity, err := currentEquity(ctx, tx)
+		equity, _, err := currentEquity(ctx, tx)
 		if err != nil {
 			return nil, err
 		}
@@ -518,7 +605,7 @@ func ResetHalt(ctx context.Context, d *sql.DB, key string, at time.Time) error {
 		if !halted {
 			return nil, nil
 		}
-		equity, err := currentEquity(ctx, tx)
+		equity, _, err := currentEquity(ctx, tx)
 		if err != nil {
 			return nil, err
 		}
@@ -580,16 +667,17 @@ func settleClose(ctx context.Context, tx *sql.Tx, key string, p position, price 
 	return journal(ctx, tx, at, "close", &p.id, reason, key, map[string]any{"price": price, "realized": realized})
 }
 
-func currentEquity(ctx context.Context, tx *sql.Tx) (float64, error) {
+// currentEquity returns the equity and the open positions it was computed from.
+func currentEquity(ctx context.Context, tx *sql.Tx) (float64, []position, error) {
 	var cash float64
 	if err := tx.QueryRowContext(ctx, "SELECT cash FROM ledger_account WHERE id=1").Scan(&cash); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	open, err := openPositions(ctx, tx)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return portfolioEquity(cash, open), nil
+	return portfolioEquity(cash, open), open, nil
 }
 
 // Match Node's separate sums in position ID order. Regrouping can turn equality into a breach.
