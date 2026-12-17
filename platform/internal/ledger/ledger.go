@@ -270,18 +270,14 @@ func Open(ctx context.Context, d *sql.DB, key string, in OpenInput, at time.Time
 // allocation cap (allocationPct of equity minus the margin locked on the instrument). It returns the notional
 // sized down to the budget, or a refusal.
 func sizeIn(ctx context.Context, tx *sql.Tx, instrument string, in OpenInput) (float64, string, error) {
-	var cash float64
-	if err := tx.QueryRowContext(ctx, "SELECT cash FROM ledger_account WHERE id=1").Scan(&cash); err != nil {
-		return 0, "", err
-	}
-	open, err := openPositions(ctx, tx)
+	equity, open, err := currentEquity(ctx, tx)
 	if err != nil {
 		return 0, "", err
 	}
 	if in.MaxPositions > 0 && len(open) >= in.MaxPositions {
 		return 0, fmt.Sprintf("max %d concurrent positions", in.MaxPositions), nil
 	}
-	equity, locked := portfolioEquity(cash, open), 0.0
+	locked := 0.0
 	for _, p := range open {
 		if p.instrument == instrument {
 			locked += p.margin
@@ -543,7 +539,7 @@ func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 				remaining--
 			}
 		}
-		equity, err := currentEquity(ctx, tx)
+		equity, _, err := currentEquity(ctx, tx)
 		if err != nil {
 			return nil, err
 		}
@@ -608,7 +604,7 @@ func ResetHalt(ctx context.Context, d *sql.DB, key string, at time.Time) error {
 		if !halted {
 			return nil, nil
 		}
-		equity, err := currentEquity(ctx, tx)
+		equity, _, err := currentEquity(ctx, tx)
 		if err != nil {
 			return nil, err
 		}
@@ -670,16 +666,17 @@ func settleClose(ctx context.Context, tx *sql.Tx, key string, p position, price 
 	return journal(ctx, tx, at, "close", &p.id, reason, key, map[string]any{"price": price, "realized": realized})
 }
 
-func currentEquity(ctx context.Context, tx *sql.Tx) (float64, error) {
+// currentEquity returns the equity and the open positions it was computed from.
+func currentEquity(ctx context.Context, tx *sql.Tx) (float64, []position, error) {
 	var cash float64
 	if err := tx.QueryRowContext(ctx, "SELECT cash FROM ledger_account WHERE id=1").Scan(&cash); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	open, err := openPositions(ctx, tx)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return portfolioEquity(cash, open), nil
+	return portfolioEquity(cash, open), open, nil
 }
 
 // Match Node's separate sums in position ID order. Regrouping can turn equality into a breach.

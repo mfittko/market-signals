@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
@@ -101,7 +102,7 @@ func (s *Store) BookPaperDecision(ctx context.Context, instrument, granularity s
 		}
 		// Invalid terms stop before any ledger write; a misplaced stop or target is the decision's refusal.
 		if err := entry.Validate(at); errors.Is(err, ledger.ErrSide) {
-			skip = err.Error()
+			skip = strings.TrimPrefix(err.Error(), ledger.ErrSide.Error()+": ")
 		} else if err != nil {
 			return err
 		}

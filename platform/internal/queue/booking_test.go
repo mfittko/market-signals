@@ -338,8 +338,8 @@ func TestBookPaperDecisionRefusalsJournalOnce(t *testing.T) {
 		{"exhausted budget", "no budget (allocation cap exhausted)", bookingOpen, PaperTerms{Leverage: 10, RiskPct: 1, AllocationPct: 1, MaxPositions: 3}, false},
 		{"max positions", "max 1 concurrent positions", bookingOpen, PaperTerms{Leverage: 10, MaxPositions: 1}, false},
 		{"insufficient cash", "insufficient cash", bookingOpen, PaperTerms{Leverage: 10, Commission: 1000, MaxPositions: 3}, false},
-		{"stop side", "wrong side of the entry", domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 105}, sized, false},
-		{"target side", "wrong side of the entry", domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 95, Target: new(100.03)}, sized, false},
+		{"stop side", "stop and target must be on the loss and profit side of the price", domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 105}, sized, false},
+		{"target side", "target must lie beyond the entry price after spread", domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 95, Target: new(100.03)}, sized, false},
 		{"close outside the combo", "no position of the combo", domain.Decision{Action: "close", PositionID: 1}, sized, false},
 		{"close on another instrument", "no position of the combo", domain.Decision{Action: "close", PositionID: 1}, sized, true},
 	} {
@@ -359,7 +359,7 @@ func TestBookPaperDecisionRefusalsJournalOnce(t *testing.T) {
 			must(t, s.BookPaperDecision(t.Context(), "WTICO/USD", "M5", at, c.terms))
 			if count(t, s, "SELECT count(*) FROM ledger_positions") != 1 || count(t, s, "SELECT count(*) FROM ledger_trades") != 0 ||
 				count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='skip'") != 1 ||
-				count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='skip' AND instr(reason, ?) > 0", c.reason) != 1 ||
+				count(t, s, "SELECT count(*) FROM ledger_journal WHERE action='skip' AND instr(reason, ?) > 0 AND reason NOT LIKE 'ledger:%'", c.reason) != 1 ||
 				count(t, s, "SELECT count(*) FROM ledger_journal") != journal {
 				t.Fatal("a refusal booked an effect or journaled other than once")
 			}
