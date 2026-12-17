@@ -81,7 +81,7 @@ func Load(ctx context.Context, q querier) (Snapshot, error) {
 	return snap, rows.Err()
 }
 
-// Masked is the console view: every secret is replaced by Mask and job owner flags are left out.
+// Masked is the console view: every secret is replaced by Mask and goOnly keys are left out.
 func Masked(vals map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range vals {
@@ -122,6 +122,8 @@ func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base 
 			old, had := cur.Values[k]
 			switch {
 			case IsSecret(k) && v == Mask:
+			// While Go owns the bot, the stored bot block is its combo switch; the flag is read in this transaction.
+			case o == FromImport && k == "bot" && cur.Values[JobOwnerKey("bot")] == "go":
 			case Cleared(k, v):
 				if had {
 					delete(next, k)
@@ -195,8 +197,8 @@ type ImportReport struct {
 
 // Import mirrors a legacy settings.json into the store, one way. A schema key absent from
 // the file is deleted; a refused key keeps its stored value and is reported, except that a
-// refused OPENAI_BASE_URL or OPENAI_API_KEY removes OPENAI_API_KEY (see importPatch). Job owners and the Go gate are never
-// touched. Rerunning it on an unchanged file adds no revision.
+// refused OPENAI_BASE_URL or OPENAI_API_KEY removes OPENAI_API_KEY (see importPatch). Job owners, BotModelCalls and the
+// Go gate are never touched, nor is bot while jobOwner.bot is "go". Rerunning it on an unchanged file adds no revision.
 func Import(ctx context.Context, d *sql.DB, path string) (ImportReport, error) {
 	rep := ImportReport{Changed: []string{}, Skipped: []string{}, Notes: []string{}}
 	b, err := os.ReadFile(path)

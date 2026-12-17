@@ -23,8 +23,8 @@ type Origin string
 
 const (
 	FromImport   Origin = "import"   // the settings.json mirror; may carry the engine's file paths
-	FromAPI      Origin = "api"      // the console route; refuses paths and job owner flags
-	FromOperator Origin = "operator" // the operator route; job owner flags only
+	FromAPI      Origin = "api"      // the console route; refuses paths and goOnly keys
+	FromOperator Origin = "operator" // the operator routes; goOnly keys only
 )
 
 // Mask replaces each stored secret on read. A write that sends Mask keeps the stored secret.
@@ -40,16 +40,20 @@ type spec struct {
 	check  func(any) error
 	secret bool // masked on read
 	path   bool // an executable or file path: accepted only from the import
-	goOnly bool // a job owner flag: accepted only from the operator route
+	goOnly bool // a job owner flag or BotModelCalls: accepted only from the operator routes
 }
 
 var providers = []string{"pi", "claude-code", "none", "anthropic", "openai", "openai-compatible"}
 
 const NoTradeGate = "noTradeGateEnabled"
 
+// BotModelCalls allows the paid model calls of the Go bot. An unset key reads as off.
+const BotModelCalls = "botModelCalls"
+
 var schema = func() map[string]spec {
 	s := map[string]spec{
 		NoTradeGate:                 {check: boolean},
+		BotModelCalls:               {check: boolean, goOnly: true},
 		"provider":                  {check: oneOf(providers...)},
 		"llmFallbackProvider":       {check: oneOf(providers...)},
 		"anthropicThinking":         {check: oneOf("adaptive", "disabled")},
@@ -123,7 +127,7 @@ func Check(o Origin, key string, v any) error {
 		if sp.goOnly {
 			return fmt.Errorf("%s: writable only through the operator route", key)
 		}
-		return fmt.Errorf("%s: the operator route writes only job owner flags", key)
+		return fmt.Errorf("%s: the operator routes write only job owner flags and %s", key, BotModelCalls)
 	case sp.path && o != FromImport:
 		return fmt.Errorf("%s: a file or executable path is not accepted over HTTP", key)
 	case Cleared(key, v):

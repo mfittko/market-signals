@@ -65,6 +65,12 @@ func TestCheck(t *testing.T) {
 		{FromOperator, "jobOwner.bot", "go", ""},
 		{FromOperator, "jobOwner.bot", "rust", "must be one of"},
 		{FromOperator, "port", float64(1), "only job owner flags"},
+		// the paid-call switch of the Go bot: operator route only, a boolean
+		{FromAPI, "botModelCalls", true, "operator route"},
+		{FromImport, "botModelCalls", true, "operator route"},
+		{FromOperator, "botModelCalls", true, ""},
+		{FromOperator, "botModelCalls", false, ""},
+		{FromOperator, "botModelCalls", "1", "must be true or false"},
 		// model spend cap and price table
 		{FromAPI, "llmDailyCapUsd", float64(5), ""},
 		{FromAPI, "llmDailyCapUsd", float64(1000), ""},
@@ -141,12 +147,14 @@ func TestCheckAllListsEveryRefusal(t *testing.T) {
 }
 
 func TestMaskedHidesSecretsAndJobOwners(t *testing.T) {
-	out := Masked(map[string]any{"OPENAI_API_KEY": "sk-fake", "PUSHOVER_USER": "u-fake", "port": float64(1), "jobOwner.bot": "go"})
+	out := Masked(map[string]any{"OPENAI_API_KEY": "sk-fake", "PUSHOVER_USER": "u-fake", "port": float64(1), "jobOwner.bot": "go", "botModelCalls": true})
 	if out["OPENAI_API_KEY"] != Mask || out["PUSHOVER_USER"] != Mask || out["port"] != float64(1) {
 		t.Fatal(out)
 	}
-	if _, ok := out["jobOwner.bot"]; ok {
-		t.Fatal("job owner flag leaked into the console view")
+	for _, k := range []string{"jobOwner.bot", "botModelCalls"} {
+		if _, ok := out[k]; ok {
+			t.Fatalf("operator key %s leaked into the console view", k)
+		}
 	}
 }
 

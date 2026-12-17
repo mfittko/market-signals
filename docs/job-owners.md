@@ -7,13 +7,13 @@ changes Node code.
 ## How the flags work
 
 - The flag of a job kind is the settings key `jobOwner.<kind>`. The flags live in the Go settings store only. The
-  settings import leaves them alone (`platform/internal/settings/schema.go:33-37`, `:98-99`,
-  `platform/internal/settings/store.go:219-224`).
+  settings import leaves them alone (`platform/internal/settings/schema.go:33-37`, `:105-106`,
+  `platform/internal/settings/store.go:227-231`).
 - An unset flag reads as `node`, so a Go alerts or bot job ships disabled
   (`platform/internal/api/settings.go:159-169`). Candles and news ignore the flag; see [candles](#candles) and
   [news](#news).
 - `GET` and `PUT /api/v1/operator/job-owners` read and set the flags. Both routes need the operator token
-  (`platform/internal/api/server.go:230-231`). Read the current owners:
+  (`platform/internal/api/server.go:275-276`). Read the current owners:
 
   ```sh
   curl -s -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/job-owners
@@ -132,12 +132,11 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   `data/settings.json` into this store, so restart the api after a change. Node also reads the three values from its
   environment, and Go does not. Desktop notices end with the engine, because Go sends only through Pushover.
 - The Go paper bot runs. This check is required, because the engine stop in step 2 also stops the Node paper bot. `GET`
-  the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. The flag alone moves only the
-  [bot](#bot) reads, so the running build must also contain a Go bot job. None exists yet, so the live handover waits.
+  the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. The flag alone runs no
+  Go bot job, so the running build must also contain one. None exists yet, so the live handover waits.
   [Offline paper handoff](#offline-paper-handoff) describes the order that moves the bot. After that move, keep every
-  Node combo disabled while `owners.bot` is `go`. Each api start copies the `bot` key of `data/settings.json` over the
-  Go settings store, so a combo that is disabled in Node is also disabled in Go after step 4. The live handover
-  therefore also waits until the Go bot job has an enable switch that this copy does not overwrite.
+  Node combo disabled while `owners.bot` is `go`. While `owners.bot` is `go`, each api start keeps the stored Go `bot`
+  block, so disabling a Node combo does not disable the Go combo.
 - The Node paper book is flat. This check is required, because the import refuses to commit with an open position and
   has no signals-only mode. A disabled Node combo no longer closes its position, so let each position close before you
   disable its combo. This query must return 0:
@@ -315,7 +314,8 @@ empty book. Keep the flag `node` until the Node book is imported into the Go led
 the body `{"bot": "node"}`.
 
 Node remains the production writer. No Go bot job runs yet. The job-wide `jobOwner.bot` flag defaults to
-`node`. It moves only the reads above. It cannot stop Node, select a combo or move the book. Node checks
+`node`. It moves the reads above. While it is `go`, each api start keeps the stored Go `bot` block
+(`platform/internal/settings/store.go:126`). It cannot stop Node, select a combo or move the book. Node checks
 `bot.bots` per combo. Leave live settings unchanged. Production cutover belongs to #366.
 
 ### Offline paper handoff
