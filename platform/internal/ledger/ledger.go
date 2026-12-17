@@ -1,7 +1,8 @@
 // Package ledger is the Go paper ledger in the control-plane database. Every keyed operation
 // (all but Seed) runs in one serial write transaction (db.Write) and records its idempotency key
 // with its target position, so a failed operation writes nothing and a repeated key books
-// nothing twice. The account read takes no row lock: cmd/ledger-import is the only ledger
+// nothing twice. A capped Open that the caps or the cash refuse, and Skip, book nothing and
+// journal one skip under their key. The account read takes no row lock: cmd/ledger-import is the only ledger
 // writer and holds the stack lock, so no api writes beside it. Seed takes no key: it is
 // idempotent through ON CONFLICT DO NOTHING on the single account row. The money rules follow
 // the Node ledger in scripts/portfolio.mjs.
