@@ -267,12 +267,16 @@ stays the live source until the Go store owns settings writes
   `GET` and `PUT /api/v1/operator/job-owners` read and set them with `Authorization: Bearer $MS_OPERATOR_TOKEN`.
   Without `MS_OPERATOR_TOKEN` the operator routes answer 401. The steps to switch each job kind are in
   [docs/job-owners.md](../docs/job-owners.md).
+  `PUT /api/v1/operator/bot-model-calls` with the same token sets `botModelCalls` (`{"botModelCalls": true}` or
+  `false`) and returns the stored value. This Go-only switch gates the paid model calls of the Go bot and reads
+  as off when unset. The console `PATCH` and the import cannot write it.
 - Startup import: when `MS_SETTINGS` is set, the api imports that file into the store after the migration and
   before it serves, and logs the import report (`settings imported` with the changed and skipped keys, never a
   value). A failed import is logged and the stored values stay. It applies the `cmd/settings-import` rules above,
   including the fail-closed removal of `OPENAI_API_KEY` when `OPENAI_BASE_URL` is refused. For mirrored keys,
-  imports overwrite store-only `PATCH` values and delete keys the file lacks. Job owner flags and
-  `noTradeGateEnabled` are untouched. Console edits that write `settings.json` reach Go at the next api start.
+  imports overwrite store-only `PATCH` values and delete keys the file lacks. Job owner flags,
+  `noTradeGateEnabled` and `botModelCalls` are untouched. While `jobOwner.bot` is `go`, the import also keeps the
+  stored `bot` block. Console edits that write `settings.json` reach Go at the next api start.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
   rule), so a store change applies on the next call. The control plane reads the store directly. The worker
