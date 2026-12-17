@@ -109,11 +109,18 @@ type impulseDecision struct {
 // decideImpulse replays closed candles in ascending order with an explicit local zone.
 // Row assumes success when Event is present. Neither result is persisted or sent.
 func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision {
+	d, _ := decideImpulseHit(in, closed)
+	return d
+}
+
+// decideImpulseHit is decideImpulse that also returns the impulse hit it decided on. The hit stays out of
+// impulseDecision because the Node fixture tests compare the decision as a whole.
+func decideImpulseHit(in impulseInput, closed []marketdata.Candle) (impulseDecision, indicator.Impulse) {
 	const kind = "volume-impulse"
 	k := impulseKnobs(in.Settings)
 	hit, reason := impulseHit(in, closed)
 	if reason != "" {
-		return impulseDecision{Reason: reason}
+		return impulseDecision{Reason: reason}, hit
 	}
 	at := closed[len(closed)-1].Time
 	var latest time.Time
@@ -123,10 +130,10 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 		}
 	}
 	if latest.Equal(at) {
-		return impulseDecision{Reason: "already processed"}
+		return impulseDecision{Reason: "already processed"}, hit
 	}
 	if !latest.IsZero() && float64(at.UnixMilli()-latest.UnixMilli()) <= k.CooldownBars*indicator.GranularityMillis(in.Granularity) {
-		return impulseDecision{Reason: "impulse cooldown"}
+		return impulseDecision{Reason: "impulse cooldown"}, hit
 	}
 
 	row := &Signal{Instrument: in.Instrument, Granularity: in.Granularity, Kind: kind, Time: at, Signal: "buy", Price: &hit.Price}
@@ -136,7 +143,7 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 	if reason := marketdata.NoTradeReason(in.Settings, in.Instrument, in.Granularity, at, closed); reason != "" {
 		verdict := "muted"
 		row.Verdict, row.Reason = &verdict, &reason
-		return impulseDecision{Reason: reason, Row: row}
+		return impulseDecision{Reason: reason, Row: row}, hit
 	}
 	if in.FlipSent || !in.Notify {
 		reason := "recorded (notify off)"
@@ -144,7 +151,7 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 			reason = "flip alert already sent"
 		}
 		row.Reason = &reason
-		return impulseDecision{Reason: reason, Row: row}
+		return impulseDecision{Reason: reason, Row: row}, hit
 	}
 
 	// Either timeframe can be processed first, regardless of bar time.
@@ -153,7 +160,7 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 			s.Granularity != row.Granularity && at.Sub(s.Time).Abs() <= impulseFoldWindow {
 			reason := "impulse alert already sent on " + s.Granularity
 			row.Reason = &reason
-			return impulseDecision{Reason: reason, Row: row}
+			return impulseDecision{Reason: reason, Row: row}, hit
 		}
 	}
 
@@ -171,7 +178,7 @@ func decideImpulse(in impulseInput, closed []marketdata.Candle) impulseDecision 
 	return impulseDecision{Row: row, Event: &Event{
 		Instrument: in.Instrument, Timeframe: in.Granularity, Kind: kind, BarTime: at, Message: msg,
 		DeepLink: DeepLink(base, in.Instrument, in.Granularity, at, kind),
-	}}
+	}}, hit
 }
 
 // impulseHit is the one impulse candidate on the last closed bar, or the reason there is none.
@@ -211,10 +218,10 @@ func BotImpulse(ctx context.Context, tx *sql.Tx, values map[string]any, inst, gr
 	if ok, err := impulseMean(ctx, tx, &in, closed); err != nil || !ok {
 		return nil, err
 	}
-	if decideImpulse(in, closed).Row == nil {
+	d, hit := decideImpulseHit(in, closed)
+	if d.Row == nil {
 		return nil, nil
 	}
-	hit, _ := impulseHit(in, closed)
 	return &hit, nil
 }
 

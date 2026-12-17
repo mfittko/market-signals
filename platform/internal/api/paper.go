@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
 	"strconv"
 	"time"
 
@@ -140,15 +139,14 @@ func DetectPaperEvent(ctx context.Context, d *sql.DB, values map[string]any, ins
 	earlier := `FROM snapshots WHERE source='engine' AND idem_key >= ? AND idem_key < ?`
 	first := queue.PaperDecisionKey(instrument, granularity, time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC))
 	before := queue.PaperDecisionKey(instrument, granularity, asOf)
+	flips, fresh, err := alert.WindowFlips(cs, alert.FreshBars(values))
+	if err != nil {
+		return PaperEvent{}, err
+	}
 	if len(cs) == marketdata.SignalWindow {
-		candles := marketdata.IndicatorCandles(cs)
-		st, err := indicator.Supertrend(candles, 10, 3)
-		if err != nil {
-			return PaperEvent{}, err
-		}
-		flips := indicator.Flips(candles, st)
-		e.Backtest = paperBacktest(flips, candles[len(candles)-1].Close)
-		if n := len(flips); n > 0 && len(cs)-1-flips[n-1].Index <= alert.FreshBars(values) {
+		e.Backtest = paperBacktest(flips, cs[len(cs)-1].Close)
+		if fresh {
+			n := len(flips)
 			f, at := flips[n-1], cs[flips[n-1].Index].Time
 			var seen bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 `+earlier+` AND (payload->>'$.flip.time' = ?
@@ -190,10 +188,7 @@ func DetectPaperEvent(ctx context.Context, d *sql.DB, values map[string]any, ins
 	}
 	// botLoopConfig in scripts/bot.mjs: a finite reviewTriggerPct > 0, else 1.
 	bot, _ := values["bot"].(map[string]any)
-	trigger, ok := bot["reviewTriggerPct"].(float64)
-	if !ok || !(trigger > 0) || math.IsInf(trigger, 1) {
-		trigger = 1
-	}
+	trigger := queue.PositiveOr(bot["reviewTriggerPct"], 1)
 	var adverse bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM ledger_positions WHERE instrument=? AND closed_at IS NULL
 		AND (CASE side WHEN 'long' THEN entry_price-last_mark ELSE last_mark-entry_price END)/entry_price*100 > ?)`,

@@ -46,10 +46,10 @@ func ResolvePaperTerms(settings map[string]any, b strategy.BotFor, instrument, s
 	bot, _ := settings["bot"].(map[string]any)
 	leverage, _ := bot["leverage"].(map[string]any)
 	t := PaperTerms{
-		Leverage:              math.Min(positiveOr(leverage[instrument], 10), 20),
-		RiskPct:               positiveOr(bot["riskPct"], 1),
-		MaxPositions:          int(positiveOr(bot["maxPositions"], 3)),
-		KillSwitchDrawdownPct: positiveOr(bot["killSwitchDrawdownPct"], 20),
+		Leverage:              math.Min(PositiveOr(leverage[instrument], 10), 20),
+		RiskPct:               PositiveOr(bot["riskPct"], 1),
+		MaxPositions:          int(PositiveOr(bot["maxPositions"], 3)),
+		KillSwitchDrawdownPct: PositiveOr(bot["killSwitchDrawdownPct"], 20),
 	}
 	if s, ok := spreads[instrument].(float64); ok && s >= 0 {
 		t.Spread = s
@@ -66,8 +66,8 @@ func ResolvePaperTerms(settings map[string]any, b strategy.BotFor, instrument, s
 	return t, nil
 }
 
-// positiveOr reads v as the engine reads Number.isFinite(v) && v > 0, else it returns def.
-func positiveOr(v any, def float64) float64 {
+// PositiveOr reads v as the engine reads Number.isFinite(v) && v > 0, else it returns def.
+func PositiveOr(v any, def float64) float64 {
 	if n, ok := v.(float64); ok && n > 0 && !math.IsInf(n, 1) {
 		return n
 	}
