@@ -91,6 +91,9 @@ func impulseKnobs(values map[string]any) impulseSettings {
 	}
 }
 
+// ImpulseCooldownBars is the impulse cooldown in bars that the impulse rule applies for values.
+func ImpulseCooldownBars(values map[string]any) float64 { return impulseKnobs(values).CooldownBars }
+
 type impulseInput struct {
 	Instrument, Granularity string
 	Settings                map[string]any

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,11 +67,18 @@ func detect(t *testing.T, st *queue.Store, values map[string]any, i int) PaperEv
 	return e
 }
 
-// recordDecision records a bot hold at e.AsOf whose snapshot carries the event fields of e.
+// recordDecision records a bot hold at e.AsOf whose snapshot carries the event fields of e, on M5 by default.
 func recordDecision(t *testing.T, st *queue.Store, e PaperEvent) {
 	t.Helper()
-	e.Instrument, e.Granularity, e.Feed = "WTICO/USD", "M5", "oanda"
-	e.AvailableAt, e.ResolvedAt = e.AsOf.Add(5*time.Minute), e.AsOf
+	if e.Granularity == "" {
+		e.Granularity = "M5"
+	}
+	bar, err := domain.GranularityDuration(e.Granularity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Instrument, e.Feed = "WTICO/USD", "oanda"
+	e.AvailableAt, e.ResolvedAt = e.AsOf.Add(bar), e.AsOf
 	e.Strategy = strategy.Active{Name: "trend", Version: 1, Prompt: "rules"}
 	if e.Event == "" {
 		e.Event = "review"
@@ -118,6 +126,32 @@ func TestDetectPaperFlip(t *testing.T) {
 			t.Fatalf("freshBars 2: %+v", e)
 		}
 	})
+	t.Run("sell decision at its own bar 3 bars earlier", func(t *testing.T) {
+		st := eventStore(t)
+		recordDecision(t, st, PaperEvent{AsOf: eventBar(515), Event: "flip",
+			Flip: map[string]any{"time": eventBar(515).Format(marketdata.EngineTime), "signal": "sell"}})
+		if e := detect(t, st, nil, 518); e.Flip != nil || e.Event != "impulse" {
+			t.Fatalf("the decision at the lower bound did not suppress the flip: %+v", e)
+		}
+	})
+	t.Run("a decision of another combo", func(t *testing.T) {
+		st := eventStore(t)
+		at := eventBar(516) // an M15 bar open
+		if _, err := marketdata.Upsert(t.Context(), st.DB, "WTICO/USD", "M15", []marketdata.Candle{{Time: at, Open: 105, High: 105.2,
+			Low: 104.9, Close: 105.1, Volume: 10, Complete: true}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpsertAgent(t.Context(), queue.Agent{ID: "bot-m15", Name: "bot-m15", Instrument: "WTICO/USD", Granularity: "M15",
+			Runtime: "mock", AllowedTools: []string{}, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		recordDecision(t, st, PaperEvent{Granularity: "M15", AsOf: at, Event: "flip",
+			Flip:          map[string]any{"time": eventBar(518).Format(marketdata.EngineTime), "signal": "sell"},
+			VolumeImpulse: &indicator.Impulse{Time: at.Format(marketdata.EngineTime), Direction: "down"}})
+		if e := detect(t, st, nil, 518); e.Event != "flip" || flipAt(e) != flip || e.VolumeImpulse == nil {
+			t.Fatalf("an M15 decision suppressed the M5 flip or impulse: %+v", e)
+		}
+	})
 	for _, c := range []struct {
 		name, signal string
 		flipBar      int
@@ -152,6 +186,15 @@ func TestDetectPaperImpulse(t *testing.T) {
 	recordDecision(t, st, e)
 	if next := detect(t, st, nil, 506); next.Event != "" || next.VolumeImpulse != nil {
 		t.Fatalf("a recorded impulse sets no cooldown: %+v", next)
+	}
+	// The 505 impulse lies 13 bars before 518; a cooldown past the Duration range still reads it.
+	for _, c := range []struct {
+		bars    float64
+		impulse bool
+	}{{12, true}, {13, false}, {1e9, false}} {
+		if got := detect(t, st, map[string]any{"impulseCooldownBars": c.bars}, 518); (got.VolumeImpulse != nil) != c.impulse {
+			t.Fatalf("cooldown %v bars: %+v", c.bars, got)
+		}
 	}
 	// Flip precedence: the crash bar is a flip event that still carries its impulse, 13 bars after the cooldown start.
 	flip := detect(t, st, nil, 518)
@@ -231,6 +274,16 @@ func TestPaperBacktestMatchesNode(t *testing.T) {
 	}
 	if empty := mustJSON(t, paperBacktest(nil, 1)); !sameJSON(empty, `{"trades":0,"closed":0,"winRatePct":null,"totalReturnPct":0,"perTrade":[]}`) {
 		t.Fatalf("no flips: %s", empty)
+	}
+	// A closed loss of 0.0004 % and a total of float noise (0.3 - 0.1 - 0.2) encode as 0, as in Node.
+	for _, flips := range [][]indicator.Flip{
+		{{Time: "a", Signal: "buy", Price: 100000}, {Time: "b", Signal: "sell", Price: 99999.6}},
+		{{Time: "a", Signal: "buy", Price: 100}, {Time: "b", Signal: "sell", Price: 100.3}, {Time: "c", Signal: "buy", Price: 100.4003},
+			{Time: "d", Signal: "sell", Price: 100.1994994}},
+	} {
+		if s := mustJSON(t, paperBacktest(flips, flips[len(flips)-1].Price)); strings.Contains(s, "-0,") || strings.Contains(s, "-0}") {
+			t.Fatalf("negative zero: %s", s)
+		}
 	}
 }
 

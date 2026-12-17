@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"strconv"
 	"time"
 
@@ -134,11 +135,12 @@ func DetectPaperEvent(ctx context.Context, d *sql.DB, values map[string]any, ins
 		return PaperEvent{}, errors.New("missing completed event bar")
 	}
 	engine := func(t time.Time) string { return t.UTC().Format(marketdata.EngineTime) }
-	// The paper keys of the combo before asOf, from the first accepted year on. Their fixed-width times sort as
-	// text, so the unique idem_key index serves the range.
+	// The paper keys of the combo from a lower bound up to asOf. Their fixed-width times sort as text, so the
+	// unique idem_key index serves the range. A decision carries its flip and impulse at or before its own bar,
+	// so each query starts at the oldest bar whose decision can still match.
 	earlier := `FROM snapshots WHERE source='engine' AND idem_key >= ? AND idem_key < ?`
-	first := queue.PaperDecisionKey(instrument, granularity, time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC))
-	before := queue.PaperDecisionKey(instrument, granularity, asOf)
+	key := func(t time.Time) string { return queue.PaperDecisionKey(instrument, granularity, t) }
+	before := key(asOf)
 	flips, fresh, err := alert.WindowFlips(cs, alert.FreshBars(values))
 	if err != nil {
 		return PaperEvent{}, err
@@ -151,7 +153,7 @@ func DetectPaperEvent(ctx context.Context, d *sql.DB, values map[string]any, ins
 			var seen bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 `+earlier+` AND (payload->>'$.flip.time' = ?
 				OR payload->>'$.flip.signal' = ? AND payload->>'$.flip.time' BETWEEN ? AND ?))`,
-				first, before, f.Time, f.Signal, engine(at.Add(-3*bar)), engine(at.Add(3*bar))).Scan(&seen); err != nil {
+				key(at.Add(-3*bar)), before, f.Time, f.Signal, engine(at.Add(-3*bar)), engine(at.Add(3*bar))).Scan(&seen); err != nil {
 				return PaperEvent{}, err
 			}
 			if !seen {
@@ -160,9 +162,15 @@ func DetectPaperEvent(ctx context.Context, d *sql.DB, values map[string]any, ins
 			}
 		}
 	}
+	// An impulse more than the cooldown before asOf suppresses nothing. A cooldown past the Duration range reads
+	// the combo from year 0 on.
+	from := key(time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC))
+	if n := alert.ImpulseCooldownBars(values); n < float64(math.MaxInt64/int64(bar)) {
+		from = key(asOf.Add(-time.Duration(n) * bar))
+	}
 	var last sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT max(payload->>'$.volumeImpulse.time') `+earlier,
-		first, before).Scan(&last); err != nil {
+		from, before).Scan(&last); err != nil {
 		return PaperEvent{}, err
 	}
 	var history []alert.Signal
@@ -232,13 +240,17 @@ func paperBacktest(flips []indicator.Flip, lastClose float64) backtestResult {
 		if f.Signal != "buy" {
 			dir = -1
 		}
-		t.ReturnPct = indicator.ToFixed(dir*(t.ExitPrice-f.Price)/f.Price*100, 3)
+		if t.ReturnPct = indicator.ToFixed(dir*(t.ExitPrice-f.Price)/f.Price*100, 3); t.ReturnPct == 0 {
+			t.ReturnPct = 0 // JSON writes a negative zero as -0, Node writes 0
+		}
 		if !t.Open {
 			total += t.ReturnPct
 		}
 		r.PerTrade = append(r.PerTrade, t)
 	}
-	r.TotalReturnPct = indicator.ToFixed(total, 3)
+	if r.TotalReturnPct = indicator.ToFixed(total, 3); r.TotalReturnPct == 0 {
+		r.TotalReturnPct = 0
+	}
 	return r
 }
 
