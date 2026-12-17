@@ -14,9 +14,10 @@
 # `up` repoints the live KeepAlive server, which the spike itself must never do. It refuses to run
 # unless MS_ALLOW_LIVE_SWITCH=1 is set, so only an explicit operator decision can move the live engine.
 #
-# Both commands read jobOwner.alerts from platform/.dev/ms.db first. While Go owns alerts, `up` deploys the api, the
-# worker and the console, updates the engine plist and leaves the engine stopped, and `rollback` refuses until
-# docs/job-owners.md#alert-rollback sets the flag to node. A store that exists and cannot be read stops both commands.
+# Both commands read jobOwner.alerts from platform/.dev/ms.db in the main checkout before they change anything. While
+# Go owns alerts, `up` deploys the api, the worker and the console, updates the engine plist and leaves the engine
+# stopped, and `rollback` refuses until docs/job-owners.md#alert-rollback sets the flag to node. A store that exists
+# and cannot be read stops both commands.
 set -euo pipefail
 
 WT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"                  # worktree root, physical like MAIN
@@ -62,16 +63,18 @@ wait_health() {
   return 1
 }
 
-# alert_owner prints go only for the stored value "go"; no row, "node" and a missing store mean node, as in the api.
-# -init /dev/null and the output flags keep an owner sqlite3 rc file from changing the answer.
+# alert_owner prints go only when the stored JSON value decodes to "go"; no row, "node" and a missing store mean node,
+# as in the api. It reads the live store in the main checkout, so a run from a worktree sees the live owner.
+# -init /dev/null and the output flags keep an owner sqlite3 rc file from changing the answer. A value that is not
+# JSON fails the query. -readonly keeps sqlite3 from creating a file behind a dangling link, which then fails too.
 alert_owner() {
-  local db="$PLAT/.dev/ms.db" v
-  [ -e "$db" ] || { echo node; return 0; }
-  v="$(sqlite3 -init /dev/null -batch -noheader -list "$db" "SELECT value FROM settings WHERE key = 'jobOwner.alerts'")" || {
+  local db="$MAIN/platform/.dev/ms.db" v
+  [ -e "$db" ] || [ -L "$db" ] || { echo node; return 0; }
+  v="$(sqlite3 -init /dev/null -batch -noheader -list -readonly "$db" "SELECT json_extract(value, '\$') FROM settings WHERE key = 'jobOwner.alerts'")" || {
     echo "error: could not read jobOwner.alerts from $db; repair the store or the sqlite3 install, then run the command again" >&2
     return 1
   }
-  if [ "$v" = '"go"' ]; then echo go; else echo node; fi
+  if [ "$v" = go ]; then echo go; else echo node; fi
 }
 
 # reload_engine owner: while Go owns alerts the engine stays stopped, because it would be a second alert sender.
@@ -299,7 +302,7 @@ up() {
 rollback() {
   local owner; owner="$(alert_owner)" || exit 1
   # the engine start below skips the bar wait of the alert rollback, so Node could send a fresh Go flip again
-  [ "$owner" = node ] || die "Go owns alerts (jobOwner.alerts is go in $PLAT/.dev/ms.db); follow docs/job-owners.md#alert-rollback, which sets the flag to node, then run rollback again; nothing changed"
+  [ "$owner" = node ] || die "Go owns alerts (jobOwner.alerts is go in $MAIN/platform/.dev/ms.db); follow docs/job-owners.md#alert-rollback, which sets the flag to node, then run rollback again; nothing changed"
   [ -f "$BK/$SRV.plist" ] || die "no backup at $BK"
   remove_console
   edit_settings 'del(.consoleUrl)' || echo "warning: could not clear consoleUrl from settings; continuing rollback" >&2

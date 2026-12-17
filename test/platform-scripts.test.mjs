@@ -868,40 +868,58 @@ test('rollback removal unloads the backup job and deletes its plist and the watc
   }
 });
 
-// A scratch platform/.dev/ms.db built with the real sqlite3, holding the stored jobOwner.alerts value (null: no row,
-// undefined: no file, a string starting with "!": that text as a non-database file).
+// A scratch live store <dir>/platform/.dev/ms.db (the script reads it under MAIN) built with the real sqlite3, holding
+// the stored jobOwner.alerts value (null: no row, undefined: no file, a string starting with "!": that text as a
+// non-database file).
 const storeAlertOwner = (dir, value) => {
-  const dev = join(dir, 'plat', '.dev');
+  const dev = join(dir, 'platform', '.dev');
   mkdirSync(dev, { recursive: true });
   const db = join(dev, 'ms.db');
   rmSync(db, { force: true });
   if (value === undefined) return;
   if (typeof value === 'string' && value.startsWith('!')) { writeFileSync(db, value.slice(1)); return; }
   const insert = value === null ? '' : `INSERT INTO settings VALUES ('jobOwner.alerts', '${value}');`;
-  const r = spawnSync('sqlite3', [db, `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); ${insert}`], { encoding: 'utf8' });
+  const r = spawnSync('sqlite3', ['-init', '/dev/null', db, `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); ${insert}`], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
 };
 
-test('alert_owner reports go only for the stored "go", node for "node", no row and no file, and fails on a store it cannot read', () => {
+test('alert_owner reads the live store under MAIN: go only for a stored JSON "go", node for "node", no row and no file, and fails on a store it cannot read', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-owner-'));
   try {
-    // an owner rc file that turns headers on must not change the answer
+    // an owner rc file prints a line that the helper's flags do not override; it must not reach the answer
     const rc = join(dir, 'xdg', 'sqlite3');
     mkdirSync(rc, { recursive: true });
-    writeFileSync(join(rc, 'sqliterc'), '.headers on\n.mode line\n');
-    const owner = () => sh('source platform/scripts/switch-launchd.sh; PLAT="$DIR/plat"; alert_owner', { DIR: dir, XDG_CONFIG_HOME: join(dir, 'xdg') });
-    for (const [value, want] of [['"go"', 'go'], ['"node"', 'node'], [null, 'node'], [undefined, 'node'], ['"Go"', 'node']]) {
+    writeFileSync(join(rc, 'sqliterc'), '.print rc\n');
+    writeFileSync(join(dir, '.sqliterc'), '.print rc\n');
+    const env = { DIR: dir, HOME: dir, XDG_CONFIG_HOME: join(dir, 'xdg') };
+    const db = join(dir, 'platform', '.dev', 'ms.db');
+    // PLAT points at a worktree without a store, so only the read under MAIN can see the stored value
+    const owner = () => sh('source platform/scripts/switch-launchd.sh; PLAT="$DIR/worktree/platform"; MAIN="$DIR"; alert_owner', env);
+    for (const [value, want] of [['"go"', 'go'], [' "go" ', 'go'], ['"node"', 'node'], [null, 'node'], [undefined, 'node'], ['"Go"', 'node']]) {
       storeAlertOwner(dir, value);
+      if (value === '"go"') {
+        const plain = sh('sqlite3 "$DB" "SELECT 1"', { ...env, DB: db });
+        assert.match(plain.stdout, /^rc$/m, 'a plain sqlite3 call shows the rc output');
+      }
       const r = owner();
       assert.equal(r.status, 0, `${value}: ${r.stderr}`);
       assert.equal(r.stdout, `${want}\n`, String(value));
     }
+    const refuses = (label) => {
+      const r = owner();
+      assert.notEqual(r.status, 0, label);
+      assert.equal(r.stdout, '', label);
+      assert.ok(r.stderr.includes(`could not read jobOwner.alerts from ${db}; repair the store or the sqlite3 install`), r.stderr);
+      return r.stderr;
+    };
     storeAlertOwner(dir, '!not a database, just text that is long enough to fill the sqlite header bytes');
-    const r = owner();
-    assert.notEqual(r.status, 0);
-    assert.equal(r.stdout, '');
-    assert.match(r.stderr, /not a database/);
-    assert.ok(r.stderr.includes(`could not read jobOwner.alerts from ${join(dir, 'plat', '.dev', 'ms.db')}; repair the store or the sqlite3 install`), r.stderr);
+    assert.match(refuses('non-database file'), /not a database/);
+    storeAlertOwner(dir, 'go');
+    assert.match(refuses('non-JSON value'), /malformed JSON/);
+    storeAlertOwner(dir, undefined);
+    symlinkSync(join(dir, 'gone.db'), db);
+    assert.match(refuses('dangling link'), /unable to open/);
+    assert.equal(existsSync(join(dir, 'gone.db')), false, 'the read creates no file behind the link');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -967,7 +985,7 @@ test('rollback refuses before any change while Go owns alerts or the store canno
       };
       for (const [f, body] of Object.entries(files)) writeFileSync(f, body);
       storeAlertOwner(caseDir, value);
-      const r = sh('source platform/scripts/switch-launchd.sh; LA="$DIR/la"; BK="$LA/.ms-backup"; SETTINGS="$DIR/settings.json"; PLAT="$DIR/plat"; rollback', { DIR: caseDir, PATH });
+      const r = sh('source platform/scripts/switch-launchd.sh; LA="$DIR/la"; BK="$LA/.ms-backup"; SETTINGS="$DIR/settings.json"; PLAT="$DIR/plat"; MAIN="$DIR"; rollback', { DIR: caseDir, PATH });
       if (refusal) {
         assert.notEqual(r.status, 0, value);
         assert.match(r.stderr, refusal);
