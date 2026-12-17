@@ -188,12 +188,12 @@ same target.
 About 10 to 15 minutes after the api start in step 4, the watchdog sends `Pipeline degraded: engine_unreachable`. This
 notice is expected, because the engine is stopped. It is no reason to start the engine.
 
-Do not run `switch-launchd.sh up` or `switch-launchd.sh rollback` while the flag is `go`. With the engine enabled,
-`up` starts it as a second sender, and `rollback` removes the api job and starts the engine without the bar wait below.
-With the engine disabled, `up` fails at the engine load, before it deploys the console stack, and tells you to run
-`rollback`. That command removes the api job and then fails at the same load, so no stack sends. A deploy while Go owns
-alerts has no command yet, and this gap is open. Until it is closed, follow [Alert rollback](#alert-rollback), run
-`MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up`, and repeat the handover.
+`switch-launchd.sh up` and `switch-launchd.sh rollback` read the flag from `.dev/ms.db` before they change anything.
+While the flag is `go`, `up` deploys the api, the worker and the console, updates the engine plist and leaves the engine
+stopped. `rollback` refuses while the flag is `go`, because it would start the engine without the bar wait of
+[Alert rollback](#alert-rollback). That runbook sets the flag to `node`, after which `rollback` runs. When `.dev/ms.db`
+exists and sqlite3 cannot read it, both commands stop with the sqlite3 error. Repair the store or the sqlite3 install,
+then run the command again.
 
 A failed check in the dry run prints `FAIL`. The import exits with code 3, but `go run` prints `exit status 3` and gives
 the shell code 1. These failures are expected, and the commit keeps the Go row:
