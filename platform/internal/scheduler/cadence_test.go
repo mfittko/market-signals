@@ -150,3 +150,13 @@ func TestGranularitiesMatchNode(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchedReadsGranularitiesPairs(t *testing.T) {
+	vals := map[string]any{"watchers": "WTICO/USD| M5 |x, BCO/USD|M5, WTICO/USD|M5, XAU/USD|M15, SPX, |M5"}
+	if got, want := Watched(vals, "M5"), []string{"BCO/USD", "SPX", "WTICO/USD"}; !slices.Equal(got, want) {
+		t.Errorf("Watched M5 = %v, want %v", got, want)
+	}
+	if got := Watched(vals, "H1"); len(got) != 0 {
+		t.Errorf("Watched H1 = %v, want none", got)
+	}
+}

@@ -206,7 +206,7 @@ func TestBotHookSkips(t *testing.T) {
 			r.write(settings.FromAPI, map[string]any{"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": false}}}})
 		}, false},
 		// Only the import may store an enabled bot without a watcher.
-		{"unwatched", "", func(r *botRig) { r.write(settings.FromImport, map[string]any{"watchers": "WTICO/USD|M1"}) }, false},
+		{"unwatched", "not watched", func(r *botRig) { r.write(settings.FromImport, map[string]any{"watchers": "WTICO/USD|M1"}) }, false},
 		{"halted", "halted", func(r *botRig) { r.exec("UPDATE ledger_account SET halted=true") }, true},
 		{"no event", "no event", func(r *botRig) { r.now = eventBar(511).Add(time.Minute) }, true},
 		{"no strategy", "no strategy assigned to this bot", func(r *botRig) { r.exec("UPDATE strategies SET active=false") }, true},
@@ -232,6 +232,9 @@ func TestBotHookSkips(t *testing.T) {
 			}
 			if logs := r.logs.String(); c.reason != "" && !strings.Contains(logs, "reason=\""+c.reason+"\"") && !strings.Contains(logs, "reason="+c.reason) {
 				t.Fatalf("missing skip reason %q in %s", c.reason, logs)
+			}
+			if logs := r.logs.String(); c.reason != "not watched" && strings.Contains(logs, "not watched") {
+				t.Fatalf("a watched combo logged not watched: %s", logs)
 			}
 		})
 	}

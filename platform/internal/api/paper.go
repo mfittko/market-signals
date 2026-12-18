@@ -121,11 +121,12 @@ const botModelFloor = time.Second
 
 // BotHook is the Go paper bot on the cycle runner. It returns at once unless jobOwner.bot is go, and for a catch-up
 // bucket, whose end is not after the tick time of the cycle: the replay of the current bucket judges every missed bar.
-// Per watched pair of the cycle granularity, in pair order, it handles the last completed bar in this order: an
+// Per watched instrument of the cycle granularity, in instrument order, it handles the last completed bar in this order: an
 // enabled bot entry, the stored bar, the settle (replay, combo mark, kill switch) and no halt. A decision the bar
 // already has is booked again, which repeats nothing. Else it requires an event, an active strategy whose scope holds
 // the combo and botModelCalls, then captures the snapshot after the settle, decides with at most one model call and
-// books. Each skip is logged with its reason. An error of one pair is logged and the later pairs still run; the hook
+// books. Each skip is logged with its reason, and so is each enabled bot.bots entry of the cycle granularity whose
+// pair is not watched. An error of one pair is logged and the later pairs still run; the hook
 // returns the joined errors. spreadsPath names the spreads file of ResolvePaperTerms. now (nil means time.Now) gives
 // the observation times of the snapshot.
 func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
@@ -150,19 +151,25 @@ func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath st
 			return err
 		}
 		asOf := paperClose(c.Start, bar).Add(-bar)
-		w, _ := snap.Values["watchers"].(string)
+		insts := scheduler.Watched(snap.Values, c.Granularity)
 		var errs []error
-		for _, p := range slices.Sorted(maps.Keys(settings.PairSet(w))) {
-			inst, rest, _ := strings.Cut(p, "|")
-			gran, _, _ := strings.Cut(rest, "|") // the scheduler's Granularities reading
-			if inst == "" || strings.TrimSpace(gran) != c.Granularity {
-				continue
-			}
+		for _, inst := range insts {
 			b := botCombo{st: st, llm: llm, log: log.With("instrument", inst, "granularity", c.Granularity, "bar", asOf),
 				values: snap.Values, instrument: inst, granularity: c.Granularity, asOf: asOf, now: at}
 			if err := b.run(ctx, spreadsPath, timeout); err != nil {
+				p := inst + "|" + c.Granularity
 				log.Error("bot pair failed", "pair", p, "err", err)
 				errs = append(errs, fmt.Errorf("%s: %w", p, err))
+			}
+		}
+		// An enabled combo of this granularity whose pair is not watched never decides; name it each cycle.
+		bot, _ := snap.Values["bot"].(map[string]any)
+		bots, _ := bot["bots"].(map[string]any)
+		for _, k := range slices.Sorted(maps.Keys(bots)) {
+			e, _ := bots[k].(map[string]any)
+			inst, gran, _ := strings.Cut(settings.NormPair(k), "|")
+			if e["enabled"] == true && gran == c.Granularity && !slices.Contains(insts, inst) {
+				log.Info("bot skips the bar", "reason", "not watched", "instrument", inst, "granularity", gran, "bar", asOf)
 			}
 		}
 		return errors.Join(errs...)

@@ -547,7 +547,8 @@ The offset leaves bucket boundaries, cycle deadlines and health thresholds uncha
   Else the hook needs a flip, impulse or review event, an active strategy whose `instruments` scope holds the combo, and
   `botModelCalls` on. It then captures the paper snapshot, makes one model call and books the decision with the
   Node sizing rule. A decision needs no queue agent; an enabled agent of the combo still gets one run. Each skip is
-  logged with its reason (`bot skips the bar`). The spreads come from `config/spreads.json`; the hook fails when the
+  logged with its reason (`bot skips the bar`). An enabled combo of the cycle's granularity whose pair is not watched
+  logs the reason `not watched`. The spreads come from `config/spreads.json`; the hook fails when the
   file does not load.
 
 - A cycle start clears only the finish time. The row keeps the outcome of the last finished cycle until the

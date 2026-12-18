@@ -77,13 +77,9 @@ func InPhase(b int64, n int) (time.Time, bool) {
 // Granularities is the sorted distinct granularities of the watchers. With no watcher it is the settings
 // granularity, else M5. Bot keys add none.
 func Granularities(vals map[string]any) []string {
-	w, _ := vals["watchers"].(string)
 	set := map[string]bool{}
-	for p := range settings.PairSet(w) {
-		if inst, gran, _ := strings.Cut(p, "|"); inst != "" {
-			gran, _, _ = strings.Cut(gran, "|") // Node takes the second part of "A|M5|x"
-			set[strings.TrimSpace(gran)] = true
-		}
+	for _, p := range watched(vals) {
+		set[p[1]] = true
 	}
 	if len(set) == 0 {
 		if g, ok := vals["granularity"].(string); ok {
@@ -92,4 +88,28 @@ func Granularities(vals map[string]any) []string {
 		return []string{"M5"}
 	}
 	return slices.Sorted(maps.Keys(set))
+}
+
+// Watched is the sorted distinct instruments of the watchers whose granularity is gran.
+func Watched(vals map[string]any, gran string) []string {
+	set := map[string]bool{}
+	for _, p := range watched(vals) {
+		if p[1] == gran {
+			set[p[0]] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+// watched is the instrument and trimmed granularity of each watcher pair that has an instrument.
+func watched(vals map[string]any) [][2]string {
+	w, _ := vals["watchers"].(string)
+	var out [][2]string
+	for p := range settings.PairSet(w) {
+		if inst, gran, _ := strings.Cut(p, "|"); inst != "" {
+			gran, _, _ = strings.Cut(gran, "|") // Node takes the second part of "A|M5|x"
+			out = append(out, [2]string{inst, strings.TrimSpace(gran)})
+		}
+	}
+	return out
 }
