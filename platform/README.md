@@ -627,8 +627,8 @@ restart neither skips nor re-judges a bar. A bar that opened before the entry is
 open, so the gap rules cannot fire on it, and a fill on it is dated at the entry time. A bar that opens exactly at the
 entry time is judged with its own open, so a gap fill can fire on it. The caller replays only once every bar
 up to that bar is stored, and before any partial close of that position, and its idempotency key names the position
-and that bar. The Node ledger stays live until a
-later slice of https://github.com/mfittko/market-signals/issues/343 switches the bots.
+and that bar. The Node ledger stays the writer until the owner runs the
+[live switch](../docs/job-owners.md#live-switch).
 
 `go run ./cmd/ledger-import --book <node book SQLite file>` copies the Node paper book (account and open positions)
 into the ledger and prints a JSON reconciliation report: Node and Go cash, equity and open positions, and one line
