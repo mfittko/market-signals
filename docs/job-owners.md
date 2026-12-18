@@ -131,14 +131,10 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   With Pushover off, Go records an alert with `notified` = 1 and sends nothing. The api start copies
   `data/settings.json` into this store, so restart the api after a change. Node also reads the three values from its
   environment, and Go does not. Desktop notices end with the engine, because Go sends only through Pushover.
-- The Go paper bot runs. This check is required, because the engine stop in step 2 also stops the Node paper bot. `GET`
-  the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. With the flag
-  `go`, the Go `bot` cycle hook settles bars and books stored decisions. With `botModelCalls` on, it also decides each
-  event bar of an enabled Go combo with one model call and books the decision. The live handover still waits for the
-  live switch steps (peak equity import, halt reset route and runbook) that a later change adds.
-  [Offline paper handoff](#offline-paper-handoff) describes the order that moves the bot. After that move, keep every
-  Node combo disabled while `owners.bot` is `go`. While `owners.bot` is `go`, each api start keeps the stored Go `bot`
-  block, so disabling a Node combo does not disable the Go combo.
+- The Go paper bot runs. This check is required, because the engine stop in step 2 also stops the Node paper bot. Move
+  the paper bot first with the [live switch](#live-switch) steps of the `bot` section, including its verification.
+  Then `GET` the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. Keep every Node combo disabled
+  while `owners.bot` is `go`.
 - The Node paper book is flat. This check is required, because the import refuses to commit with an open position and
   has no signals-only mode. A disabled Node combo no longer closes its position, so let each position close before you
   disable its combo. This query must return 0:
@@ -315,12 +311,120 @@ portfolio route returns 503 with `paper account not seeded`, and the chart heade
 empty book. Keep the flag `node` until the Node book is imported into the Go ledger. To revert the reads, `PUT`
 the body `{"bot": "node"}`.
 
-Node remains the production writer. With the flag `go`, the Go `bot` cycle hook settles bars and books stored
-decisions. With `botModelCalls` on, it also decides each event bar of an enabled Go combo with one model call and
-books the decision. The job-wide `jobOwner.bot` flag defaults to
-`node`. It moves the reads above. While it is `go`, each api start keeps the stored Go `bot` block
-(`platform/internal/settings/store.go:126`). It cannot stop Node, select a combo or move the book. Node checks
-`bot.bots` per combo. Leave live settings unchanged. Production cutover belongs to #366.
+Go job: the `bot` hook of the api's cycle runner, which runs after the flip hook (`platform/internal/api/paper.go`,
+`platform/cmd/api/main.go`). Node stays the writer of its own book until the owner runs the [live switch](#live-switch).
+Removing the Node bot code belongs to https://github.com/mfittko/market-signals/issues/366.
+
+The hook reads `jobOwner.bot` at every cycle and returns at once unless it is `go`. It also returns at once for a
+catch-up bucket after an outage; the replay of the current bucket then judges every missed bar. Per watched pair of
+the cycle granularity, it handles the last completed bar in this order:
+
+1. The Go `bot.bots` entry of the combo is enabled.
+2. The Go candle store holds the bar.
+3. Settle the bar: replay the stops and targets, mark the combo and apply the drawdown kill switch.
+4. Stop when the Go paper account is halted.
+5. Detect the event: a fresh flip, else a volume impulse, else a review of an adverse open position.
+6. Require an active strategy whose scope includes the combo.
+7. Require `botModelCalls`.
+8. Capture the decision snapshot, decide with one model call and book the decision with the Node sizing rule.
+
+Each skipped bar logs `bot skips the bar` with a `reason`: `disabled`, `not watched`, `no stored bar`, `halted`,
+`no event`, `no strategy assigned to this bot`, `combo not in active strategy scope` or `paid model calls are off`.
+For the two strategy reasons, assign a strategy whose scope includes the combo; the next event decides. A failed pair
+logs `bot pair failed`, and the health route then lists `cycle_hook_error` with the hook name `bot`.
+
+Two switches control the Go bot:
+
+- `jobOwner.bot`, set with `PUT /api/v1/operator/job-owners`, moves the reads above and lets the hook settle bars,
+  write ledger rows and book stored decisions. While it is `go`, each api start keeps the stored Go `bot` block
+  (`platform/internal/settings/store.go`), so the `bot.bots` entries of the Go store select the Go combos.
+- `botModelCalls`, set with `PUT /api/v1/operator/bot-model-calls`, allows the paid model calls. It reads as off when
+  unset. With it off, an event bar writes no snapshot, no decision and no queue run. The flag `go` alone allows no
+  paid call.
+
+```sh
+curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: application/json" \
+  -d '{"botModelCalls": true}' http://<api-host>/api/v1/operator/bot-model-calls
+```
+
+The response carries the stored value in `botModelCalls`.
+
+A halted Go account skips every bar with the reason `halted`. To clear the halt, call the reset route. It sets the
+peak equity to the current equity, as the Node halt reset does. A healthy account stays unchanged:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/paper/reset-halt
+```
+
+A success answers 200 with `{"ok": true}`, also when the account was not halted. The route answers 503 with
+`paper account not seeded` while the Go store has no paper account. After the call, the
+health route field `halted` shows the result.
+
+### Live switch
+
+These are owner steps. No writer runs during the transfer, and only the selected Go combos write after it. The
+switch starts from a flat Node book: a disabled Node combo never closes its positions, and the
+[Alert handover](#alert-handover) needs a flat Node book. Run the commands from `platform/` of the main checkout.
+
+1. Wait until the Node book has no open position. This query must return 0:
+
+   ```sh
+   sqlite3 -readonly ../data/candles.db "SELECT count(*) FROM positions"
+   ```
+
+   Then disable every Node bot combo: set `enabled` to `false` in each `bot.bots` entry of `data/settings.json`.
+   Run the query again. If a position opened in between, enable its combo again, wait until it closes and retry.
+2. Stop the api: `launchctl bootout gui/$(id -u)/com.market-signals.platform-api`. The import needs its stack lock.
+   Run the import as a dry run:
+
+   ```sh
+   go run ./cmd/ledger-import --book ../data/candles.db --db .dev/ms.db
+   ```
+
+   The report must show `"accountCreated": true` and an empty `differences` list. Then run the same command with
+   `--commit`. The import carries the Node cash and the Node peak equity into the new Go account.
+
+   If the dry run reports a difference or `"accountCreated": false`, do not commit, and keep Node as the writer.
+   Start the api with the `launchctl bootstrap` command of step 3. Leave `owners.bot` at `node`. Enable the Node
+   combos in `data/settings.json` again. Open a new issue for the Go store: it already holds a paper account from an
+   earlier import, and these steps do not change an existing account.
+3. Start the api: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`.
+   Then `PUT` the body `{"bot": "go"}` to the [job owners](#how-the-flags-work) and `GET` them. `owners.bot` must be
+   `go`. The api start copied the disabled Node combos into the Go store, so no Go combo writes yet.
+4. Enable the Go combos with `PATCH /api/v1/settings`. Read the current `revision` and `bot` block with
+   `GET http://<api-host>/api/v1/settings`. Set `enabled` to `true` in the `bot.bots` entries of the selected combos
+   and send the whole block back with that revision:
+
+   ```sh
+   curl -s -X PATCH -H "Content-Type: application/json" \
+     -d '{"baseRevision": <revision>, "bot": <edited bot block>}' http://<api-host>/api/v1/settings
+   ```
+
+   A `409` answer names its cause in `code`. With `stale_base_revision`, read the settings again and repeat the step.
+   With `bot_needs_pair`, the combo pair is missing from `watchers`, and `pairs` lists it. Add the pair to
+   `watchers` first, then repeat the step.
+5. Verify. `GET http://<api-host>/api/v1/engine/portfolio` returns the Go book with the cash of the import report.
+   `GET http://<api-host>/api/v1/health` lists each enabled combo under `bots`, shows `halted` as `false`, and its
+   `degraded` list has no `cycle_hook_error` that names `bot`. After the next bar of each combo,
+   `grep 'bot skips the bar' .dev/api.launchd.log` shows the combo. On an event bar of a combo with an active strategy
+   whose scope includes the combo, the reason is `paid model calls are off`. If the reason is
+   `no strategy assigned to this bot` or `combo not in active strategy scope`, assign a strategy whose scope includes
+   the combo before step 6. If `halted` is `true`, the Node book was halted at the import. Clear the halt with the
+   reset route above only if you would have reset it in Node.
+6. Turn on paid calls: `PUT` the body `{"botModelCalls": true}` as shown above. After the next event bar, the health
+   route shows a time in `llm.lastOkAt` and in `lastDecisionAt` of the combo. If `lastDecisionAt` moves and
+   `llm.lastOkAt` stays empty, the model call failed. Turn paid calls off with `{"botModelCalls": false}` and read
+   `.dev/api.launchd.log`.
+
+Rollback:
+
+1. Turn off paid calls: `PUT` the body `{"botModelCalls": false}`.
+2. Disable the Go combos with `PATCH /api/v1/settings` as in step 4, with `enabled` set to `false`.
+3. `PUT` the body `{"bot": "node"}` to the job owners and `GET` them. `owners.bot` must be `node`.
+4. Enable the Node combos in `data/settings.json`.
+
+Node resumes its book as it was at the switch. The Go-era paper trades stay in the Go ledger only. A Go position that
+is open at the rollback stays open in the Go ledger, and no hook settles it while the flag is `node`.
 
 ### Offline paper handoff
 

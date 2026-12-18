@@ -1,0 +1,1 @@
+- Platform: `cmd/ledger-import` carries the Node peak equity into a new Go paper account, `POST /api/v1/operator/paper/reset-halt` with the operator token clears a Go paper halt and re-baselines the peak, and `docs/job-owners.md` documents the Go bot hook, both switches and the owner steps to move the paper bot to Go, verify it and roll it back (#613)

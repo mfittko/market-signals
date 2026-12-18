@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -38,6 +39,21 @@ func (s *Server) portfolio(engine http.Handler) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "portfolio": view})
 	}
+}
+
+// resetHalt clears a Go paper halt and re-baselines the peak at the current equity. A healthy account stays unchanged.
+func (s *Server) resetHalt(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	err := ledger.ResetHalt(r.Context(), s.st.DB, "operator:reset-halt:"+now.UTC().Format(time.RFC3339Nano), now)
+	if errors.Is(err, ledger.ErrNoAccount) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "paper account not seeded"})
+		return
+	}
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 const linkedDecisions = ` FROM ledger_journal j JOIN snapshots s

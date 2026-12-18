@@ -270,6 +270,9 @@ stays the live source until the Go store owns settings writes
   `PUT /api/v1/operator/bot-model-calls` with the same token sets `botModelCalls` (`{"botModelCalls": true}` or
   `false`) and returns the stored value. This Go-only switch gates the paid model calls of the Go bot and reads
   as off when unset. The console `PATCH` and the import cannot write it.
+  `POST /api/v1/operator/paper/reset-halt` with the same token clears a halt of the Go paper account and sets its
+  peak equity to the current equity. A healthy account stays unchanged. A success answers 200 with `{"ok": true}`,
+  also for a healthy account. Without a seeded account it answers 503.
 - Startup import: when `MS_SETTINGS` is set, the api imports that file into the store after the migration and
   before it serves, and logs the import report (`settings imported` with the changed and skipped keys, never a
   value). A failed import is logged and the stored values stay. It applies the `cmd/settings-import` rules above,
@@ -624,8 +627,8 @@ restart neither skips nor re-judges a bar. A bar that opened before the entry is
 open, so the gap rules cannot fire on it, and a fill on it is dated at the entry time. A bar that opens exactly at the
 entry time is judged with its own open, so a gap fill can fire on it. The caller replays only once every bar
 up to that bar is stored, and before any partial close of that position, and its idempotency key names the position
-and that bar. The Node ledger stays live until a
-later slice of https://github.com/mfittko/market-signals/issues/343 switches the bots.
+and that bar. The Node ledger stays the writer until the owner runs the
+[live switch](../docs/job-owners.md#live-switch).
 
 `go run ./cmd/ledger-import --book <node book SQLite file>` copies the Node paper book (account and open positions)
 into the ledger and prints a JSON reconciliation report: Node and Go cash, equity and open positions, and one line
@@ -633,8 +636,10 @@ per difference. It takes the control-plane stack lock first, so it refuses with 
 database, also for a dry run. It reads a private copy of the file and writes nothing to it. Without `--commit` it
 is a dry run that rolls back; the report shows the would-be result. It exits 3 when the report lists a difference. With `--commit` the
 import writes even when the report lists a difference, and the report's `committed` field shows the write. A new
-account takes the Node cash. Into an existing account, each newly booked position's margin is taken from Go cash, as
-Open does, and a position whose margin exceeds that cash is refused; a remaining cash difference shows in the report.
+account takes the Node cash and the Node peak equity (`bot_state.peak_equity`, unset when Node has none), and an
+unreadable or non-finite peak refuses the import. An existing account keeps its own peak. Into an existing account,
+each newly booked position's margin is taken from Go cash, as Open does, and a position whose margin exceeds that
+cash is refused; a remaining cash difference shows in the report.
 A halted existing account refuses each position not imported before, as Open does. A
 position with no stop, a stop not on the loss side of the entry price, a target not beyond the entry price, a
 non-positive number, an unparseable time, an unknown side, or an empty or space-padded instrument is refused and listed
