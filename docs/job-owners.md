@@ -406,8 +406,10 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
 5. Verify. `GET http://<api-host>/api/v1/engine/portfolio` returns the Go book with the cash of the import report.
    `GET http://<api-host>/api/v1/health` lists each enabled combo under `bots`, shows `halted` as `false`, and its
    `degraded` list has no `cycle_hook_error` that names `bot`. After the next bar of each combo,
-   `grep 'bot skips the bar' .dev/api.launchd.log` shows the combo; on an event bar the reason is
-   `paid model calls are off`. If `halted` is `true`, the Node book was halted at the import. Clear the halt with the
+   `grep 'bot skips the bar' .dev/api.launchd.log` shows the combo. On an event bar of a combo with an active strategy
+   whose scope includes the combo, the reason is `paid model calls are off`. If the reason is
+   `no strategy assigned to this bot` or `combo not in active strategy scope`, assign a strategy whose scope includes
+   the combo before step 6. If `halted` is `true`, the Node book was halted at the import. Clear the halt with the
    reset route above only if you would have reset it in Node.
 6. Turn on paid calls: `PUT` the body `{"botModelCalls": true}` as shown above. After the next event bar, the health
    route shows a time in `llm.lastOkAt` and in `lastDecisionAt` of the combo. If `lastDecisionAt` moves and
