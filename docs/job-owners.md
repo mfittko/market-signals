@@ -320,12 +320,13 @@ catch-up bucket after an outage; the replay of the current bucket then judges ev
 the cycle granularity, it handles the last completed bar in this order:
 
 1. The Go `bot.bots` entry of the combo is enabled.
-2. Settle the bar: replay the stops and targets, mark the combo and apply the drawdown kill switch.
-3. Stop when the Go paper account is halted.
-4. Detect the event: a fresh flip, else a volume impulse, else a review of an adverse open position.
-5. Require an active strategy whose scope includes the combo.
-6. Require `botModelCalls`.
-7. Capture the decision snapshot, decide with one model call and book the decision with the Node sizing rule.
+2. The Go candle store holds the bar.
+3. Settle the bar: replay the stops and targets, mark the combo and apply the drawdown kill switch.
+4. Stop when the Go paper account is halted.
+5. Detect the event: a fresh flip, else a volume impulse, else a review of an adverse open position.
+6. Require an active strategy whose scope includes the combo.
+7. Require `botModelCalls`.
+8. Capture the decision snapshot, decide with one model call and book the decision with the Node sizing rule.
 
 Each skipped bar logs `bot skips the bar` with a `reason`: `disabled`, `not watched`, `no stored bar`, `halted`,
 `no event`, `no strategy assigned to this bot`, `combo not in active strategy scope` or `paid model calls are off`.
@@ -355,6 +356,9 @@ peak equity to the current equity, as the Node halt reset does. A healthy accoun
 curl -s -X POST -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/paper/reset-halt
 ```
 
+The route answers 503 with `paper account not seeded` while the Go store has no paper account. After the call, the
+health route field `halted` shows the result.
+
 ### Live switch
 
 These are owner steps. No writer runs during the transfer, and only the selected Go combos write after it. The
@@ -377,11 +381,12 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
    ```
 
    The report must show `"accountCreated": true` and an empty `differences` list. Then run the same command with
-   `--commit`. The import carries the Node cash and the Node peak equity into the new Go account. If the dry run
-   reports a difference, do not commit and keep Node as the writer: start the api as in step 3 and enable the Node
-   combos again. A cash or equity difference, or `"accountCreated": false`, means that the Go store already holds a
-   paper account from an earlier import. Open a new issue for that store. These steps do not change an existing
-   account.
+   `--commit`. The import carries the Node cash and the Node peak equity into the new Go account.
+
+   If the dry run reports a difference or `"accountCreated": false`, do not commit, and keep Node as the writer.
+   Start the api with the `launchctl bootstrap` command of step 3. Leave `owners.bot` at `node`. Enable the Node
+   combos in `data/settings.json` again. Open a new issue for the Go store: it already holds a paper account from an
+   earlier import, and these steps do not change an existing account.
 3. Start the api: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`.
    Then `PUT` the body `{"bot": "go"}` to the [job owners](#how-the-flags-work) and `GET` them. `owners.bot` must be
    `go`. The api start copied the disabled Node combos into the Go store, so no Go combo writes yet.
@@ -394,14 +399,19 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
      -d '{"baseRevision": <revision>, "bot": <edited bot block>}' http://<api-host>/api/v1/settings
    ```
 
-   A `409` answer means that the revision is stale. Read the settings again and repeat the step.
+   A `409` answer names its cause in `code`. With `stale_base_revision`, read the settings again and repeat the step.
+   With `bot_needs_pair`, the combo pair is missing from `watchers`, and `pairs` lists it. Add the pair to
+   `watchers` first, then repeat the step.
 5. Verify. `GET http://<api-host>/api/v1/engine/portfolio` returns the Go book with the cash of the import report.
    `GET http://<api-host>/api/v1/health` lists each enabled combo under `bots`, shows `halted` as `false`, and its
    `degraded` list has no `cycle_hook_error` that names `bot`. After the next bar of each combo,
    `grep 'bot skips the bar' .dev/api.launchd.log` shows the combo; on an event bar the reason is
-   `paid model calls are off`.
+   `paid model calls are off`. If `halted` is `true`, the Node book was halted at the import. Clear the halt with the
+   reset route above only if you would have reset it in Node.
 6. Turn on paid calls: `PUT` the body `{"botModelCalls": true}` as shown above. After the next event bar, the health
-   route shows a time in `llm.lastOkAt` and in `lastDecisionAt` of the combo.
+   route shows a time in `llm.lastOkAt` and in `lastDecisionAt` of the combo. If `lastDecisionAt` moves and
+   `llm.lastOkAt` stays empty, the model call failed. Turn paid calls off with `{"botModelCalls": false}` and read
+   `.dev/api.launchd.log`.
 
 Rollback:
 

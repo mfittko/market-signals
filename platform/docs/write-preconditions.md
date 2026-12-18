@@ -68,7 +68,7 @@ The settings import and the operator routes `PUT /api/v1/operator/job-owners` an
 
 The console checkbox under **Settings → Alerts and notifications** sends `noTradeGateEnabled` and the loaded `baseRevision` to `PATCH /api/v1/settings`. Startup and manual imports ignore this key. A disabled gate stays off across restarts until you enable it again.
 
-Other console settings and the legacy dashboard still use the Node engine route `POST /api/settings` without a revision. https://github.com/mfittko/market-signals/issues/365 covers moving the remaining console writes to Go. `bot.resetHalt` is a Node engine action with no Go settings key.
+Other console settings and the legacy dashboard still use the Node engine route `POST /api/settings` without a revision. https://github.com/mfittko/market-signals/issues/365 covers moving the remaining console writes to Go. `bot.resetHalt` is a Node engine action with no Go settings key. The Go paper account has its own reset route, `POST /api/v1/operator/paper/reset-halt` (see [Job owners](../../docs/job-owners.md#bot)).
 
 ## Console
 

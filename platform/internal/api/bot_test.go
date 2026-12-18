@@ -49,6 +49,16 @@ func TestResetHaltOnlyThroughTheOperatorRoute(t *testing.T) {
 		}
 		return halted, peak, resets
 	}
+	unauthorized := func() {
+		t.Helper()
+		for _, token := range []string{"", "wrong"} {
+			if code, _ := call(t, "POST", url, token, "", nil); code != http.StatusUnauthorized {
+				t.Fatalf("token %q: got %d, want 401", token, code)
+			}
+		}
+	}
+	// The token check comes before the account check.
+	unauthorized()
 	if code, out := call(t, "POST", url, "op", "", nil); code != http.StatusServiceUnavailable {
 		t.Fatal("reset without an account:", code, out)
 	}
@@ -65,11 +75,7 @@ func TestResetHaltOnlyThroughTheOperatorRoute(t *testing.T) {
 	if _, err := pool.ExecContext(ctx, `UPDATE ledger_account SET peak_equity = 1200`); err != nil {
 		t.Fatal(err)
 	}
-	for _, token := range []string{"", "wrong"} {
-		if code, _ := call(t, "POST", url, token, "", nil); code != http.StatusUnauthorized {
-			t.Fatalf("token %q: got %d, want 401", token, code)
-		}
-	}
+	unauthorized()
 	if halted, _, resets := account(); !halted || resets != 0 {
 		t.Fatal("a refused request reset the halt")
 	}

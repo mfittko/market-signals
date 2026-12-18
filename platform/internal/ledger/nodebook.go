@@ -148,14 +148,14 @@ func readNodeBook(path string) (nodeAccount, []nodePosition, error) {
 	return a, out, rows.Err()
 }
 
-// ImportNode copies the Node paper book at path (a SQLite file, read through a private copy) into the
-// ledger in one transaction and reconciles cash, equity and open positions. It commits only when commit
-// is set, also when the report lists a difference; a dry run computes the same report and rolls back. A
-// new account takes the Node cash and the Node peak equity (bot_state.peak_equity). Into an existing account, each newly booked position's margin is taken
-// from cash, a position whose margin exceeds the cash is refused, and a halted account refuses every
-// position not imported before. A position the Go ledger cannot hold
-// is refused and listed in the report unchanged. Each position is booked once under the key
-// node-import:position:<node id>:<entry time>, so a repeated import books nothing new.
+// ImportNode copies the Node paper book at path (a SQLite file, read through a private copy) into the ledger in one
+// transaction and reconciles cash, equity and open positions. It commits only when commit is set, also when the
+// report lists a difference; a dry run computes the same report and rolls back. A new account takes the Node cash
+// and the Node peak equity (bot_state.peak_equity). Into an existing account, each newly booked position's margin is
+// taken from cash, a position whose margin exceeds the cash is refused, and a halted account refuses every position
+// not imported before. A position the Go ledger cannot hold is refused and listed in the report unchanged. Each
+// position is booked once under the key node-import:position:<node id>:<entry time>, so a repeated import books
+// nothing new.
 func ImportNode(ctx context.Context, d *sql.DB, path string, commit bool, at time.Time) (*ImportReport, error) {
 	if at.IsZero() {
 		return nil, errNoTime
@@ -204,8 +204,12 @@ func importTx(ctx context.Context, tx *sql.Tx, rep *ImportReport, acct nodeAccou
 		return err
 	}
 	if rep.AccountCreated = created == 1; rep.AccountCreated {
+		var peak any // nil when Node has no peak
+		if acct.peak.Valid {
+			peak = acct.peak.Float64
+		}
 		if err := journal(ctx, tx, at, "import", nil, "", "", map[string]any{
-			"source": "node", "startingBalance": acct.startingBalance, "cash": acct.cash}); err != nil {
+			"source": "node", "startingBalance": acct.startingBalance, "cash": acct.cash, "peak": peak}); err != nil {
 			return err
 		}
 	}

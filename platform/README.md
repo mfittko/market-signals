@@ -636,8 +636,9 @@ database, also for a dry run. It reads a private copy of the file and writes not
 is a dry run that rolls back; the report shows the would-be result. It exits 3 when the report lists a difference. With `--commit` the
 import writes even when the report lists a difference, and the report's `committed` field shows the write. A new
 account takes the Node cash and the Node peak equity (`bot_state.peak_equity`, unset when Node has none), and an
-unreadable or non-finite peak refuses the import. An existing account keeps its own peak. Into an existing account, each newly booked position's margin is taken from Go cash, as
-Open does, and a position whose margin exceeds that cash is refused; a remaining cash difference shows in the report.
+unreadable or non-finite peak refuses the import. An existing account keeps its own peak. Into an existing account,
+each newly booked position's margin is taken from Go cash, as Open does, and a position whose margin exceeds that
+cash is refused; a remaining cash difference shows in the report.
 A halted existing account refuses each position not imported before, as Open does. A
 position with no stop, a stop not on the loss side of the entry price, a target not beyond the entry price, a
 non-positive number, an unparseable time, an unknown side, or an empty or space-padded instrument is refused and listed
