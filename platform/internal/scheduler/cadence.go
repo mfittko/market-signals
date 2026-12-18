@@ -74,18 +74,11 @@ func InPhase(b int64, n int) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// Granularities is the sorted distinct granularities of the watchers. With no watcher it is the settings
-// granularity, else M5. Bot keys add none.
+// Granularities is the sorted distinct granularities of the watched pairs. Bot keys add none.
 func Granularities(vals map[string]any) []string {
 	set := map[string]bool{}
 	for _, p := range watched(vals) {
 		set[p[1]] = true
-	}
-	if len(set) == 0 {
-		if g, ok := vals["granularity"].(string); ok {
-			return []string{g}
-		}
-		return []string{"M5"}
 	}
 	return slices.Sorted(maps.Keys(set))
 }
@@ -101,7 +94,8 @@ func Watched(vals map[string]any, gran string) []string {
 	return slices.Sorted(maps.Keys(set))
 }
 
-// watched is the instrument and trimmed granularity of each watcher pair that has an instrument.
+// watched is the instrument and trimmed granularity of each watcher pair that has an instrument. When no pair has
+// one, it is the settings instrument and granularity (defaults BCO/USD and M5), as Node parseWatchers.
 func watched(vals map[string]any) [][2]string {
 	w, _ := vals["watchers"].(string)
 	var out [][2]string
@@ -110,6 +104,16 @@ func watched(vals map[string]any) [][2]string {
 			gran, _, _ = strings.Cut(gran, "|") // Node takes the second part of "A|M5|x"
 			out = append(out, [2]string{inst, strings.TrimSpace(gran)})
 		}
+	}
+	if len(out) == 0 {
+		inst, gran := "BCO/USD", "M5"
+		if s, ok := vals["instrument"].(string); ok {
+			inst = s
+		}
+		if s, ok := vals["granularity"].(string); ok {
+			gran = s
+		}
+		out = append(out, [2]string{inst, gran})
 	}
 	return out
 }
