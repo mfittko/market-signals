@@ -3,11 +3,13 @@ package queue
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 )
 
 const decisionSnapshot = `{"instrument":"WTICO/USD","granularity":"M5","event":"flip","envelopeVersion":1,"contextStatus":"missing"}`
@@ -37,8 +39,8 @@ func TestLookupDecisionOriginalTargets(t *testing.T) {
 	}
 	exec(t, s, "DELETE FROM run_events")
 	exec(t, s, "DELETE FROM runs")
-	if _, err := s.LookupDecision(ctx, in); !errors.Is(err, ErrDigestConflict) {
-		t.Fatalf("missing runs: %v", err)
+	if got, err := s.LookupDecision(ctx, in); err != nil || got.SnapshotID != want.SnapshotID || len(got.Runs) != 0 {
+		t.Fatalf("a run-less decision: %+v %v", got, err)
 	}
 	must(t, s.DB.Close())
 	if _, err := s.LookupDecision(ctx, in); err == nil {
@@ -167,9 +169,6 @@ func TestRecordDecisionRejectsUnsafeSnapshots(t *testing.T) {
 func TestRecordDecisionRollback(t *testing.T) {
 	s, ctx := lite(t)
 	snap, d := json.RawMessage(decisionSnapshot), domain.Hold("wait")
-	if _, err := s.RecordDecision(ctx, "bar", snap, d); err == nil {
-		t.Fatal("accepted no matching agent")
-	}
 	must(t, s.UpsertAgent(ctx, agent("a")))
 	for _, bad := range []string{"{", "null", "{}", decisionSnapshot + "{}", strings.Replace(decisionSnapshot, ":1", ":2", 1),
 		strings.Replace(decisionSnapshot, "{", `{"late":true,`, 1),
@@ -199,6 +198,38 @@ func TestRecordDecisionRollback(t *testing.T) {
 		if count(t, s, "SELECT count(*) FROM "+table) != 0 {
 			t.Errorf("partial write in %s", table)
 		}
+	}
+}
+
+// A paper decision needs no queue agent; an enabled agent still gets exactly one run.
+func TestPaperDecisionWithoutAgent(t *testing.T) {
+	for _, agents := range []int{0, 1} {
+		t.Run(fmt.Sprint(agents, " agents"), func(t *testing.T) {
+			s, ctx := lite(t)
+			if agents == 1 {
+				must(t, s.UpsertAgent(ctx, agent("bot")))
+			}
+			must(t, ledger.Seed(ctx, s.DB, 1000, bookingStart))
+			at := recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful)
+			must(t, book(t, s, at))
+			var raw []byte
+			must(t, s.DB.QueryRow("SELECT payload FROM snapshots").Scan(&raw))
+			in, err := PreparePaperDecision(raw)
+			must(t, err)
+			res, err := s.LookupDecision(ctx, in)
+			if err != nil || res.SnapshotID == 0 || len(res.Runs) != agents {
+				t.Fatalf("lookup: %+v %v", res, err)
+			}
+			for q, want := range map[string]int{
+				"SELECT count(*) FROM ledger_journal WHERE action='decision'":   1,
+				"SELECT count(*) FROM runs":                                     agents,
+				"SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL": 1,
+			} {
+				if got := count(t, s, q); got != want {
+					t.Errorf("%s = %d, want %d", q, got, want)
+				}
+			}
+		})
 	}
 }
 

@@ -303,19 +303,18 @@ func TestBookPaperDecisionReplay(t *testing.T) {
 
 func TestBookPaperDecisionRejectsBrokenLink(t *testing.T) {
 	for name, sql := range map[string]string{
-		"missing run": "DELETE FROM run_events; DELETE FROM runs",
-		"digest":      "DROP TRIGGER snapshots_no_update; UPDATE snapshots SET digest='bad'",
-		"event":       "DROP TRIGGER snapshots_no_update; UPDATE snapshots SET event='other'",
-		"asOf":        "DROP TRIGGER snapshots_no_update; UPDATE snapshots SET payload=json_set(payload,'$.asOf','2026-01-02T03:05:00.000000000Z')",
-		"combo":       "DROP TRIGGER snapshots_no_update; UPDATE snapshots SET granularity='M1'",
-		"reason":      "UPDATE ledger_journal SET reason='different' WHERE action='decision'",
-		"malformed":   "UPDATE ledger_journal SET context=json_set(context,'$.proposal.stop','bad') WHERE action='decision'",
-		"snapshot":    "UPDATE ledger_journal SET context=json_set(context,'$.snapshotId',99) WHERE action='decision'",
-		"shape":       "UPDATE ledger_journal SET context=json_remove(context,'$.proposal.stop') WHERE action='decision'",
-		"outcome":     "UPDATE ledger_journal SET context=json_set(context,'$.outcome','failed') WHERE action='decision'",
-		"legacy":      "UPDATE ledger_journal SET context=json_remove(context,'$.outcome') WHERE action='decision'",
-		"duplicate":   "INSERT INTO ledger_journal(at,action,context,idempotency_key) SELECT at,action,context,idempotency_key FROM ledger_journal WHERE action='decision'",
-		"price":       "UPDATE candles SET close=101",
+		"digest":    "DROP TRIGGER snapshots_no_update; UPDATE snapshots SET digest='bad'",
+		"event":     "DROP TRIGGER snapshots_no_update; UPDATE snapshots SET event='other'",
+		"asOf":      "DROP TRIGGER snapshots_no_update; UPDATE snapshots SET payload=json_set(payload,'$.asOf','2026-01-02T03:05:00.000000000Z')",
+		"combo":     "DROP TRIGGER snapshots_no_update; UPDATE snapshots SET granularity='M1'",
+		"reason":    "UPDATE ledger_journal SET reason='different' WHERE action='decision'",
+		"malformed": "UPDATE ledger_journal SET context=json_set(context,'$.proposal.stop','bad') WHERE action='decision'",
+		"snapshot":  "UPDATE ledger_journal SET context=json_set(context,'$.snapshotId',99) WHERE action='decision'",
+		"shape":     "UPDATE ledger_journal SET context=json_remove(context,'$.proposal.stop') WHERE action='decision'",
+		"outcome":   "UPDATE ledger_journal SET context=json_set(context,'$.outcome','failed') WHERE action='decision'",
+		"legacy":    "UPDATE ledger_journal SET context=json_remove(context,'$.outcome') WHERE action='decision'",
+		"duplicate": "INSERT INTO ledger_journal(at,action,context,idempotency_key) SELECT at,action,context,idempotency_key FROM ledger_journal WHERE action='decision'",
+		"price":     "UPDATE candles SET close=101",
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := bookingStore(t)
