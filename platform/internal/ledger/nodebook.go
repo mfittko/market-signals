@@ -97,6 +97,7 @@ type nodeAccount struct {
 	startingBalance, cash float64
 	halted                bool
 	createdAt             time.Time
+	peak                  sql.NullFloat64
 }
 
 func readNodeBook(path string) (nodeAccount, []nodePosition, error) {
@@ -116,6 +117,18 @@ func readNodeBook(path string) (nodeAccount, []nodePosition, error) {
 	}
 	if !positive(a.startingBalance) || math.IsNaN(a.cash) || math.IsInf(a.cash, 0) {
 		return a, nil, invalid("node portfolio needs a starting balance > 0 and a finite cash")
+	}
+	// The engine creates bot_state on first use. A malformed value is not a missing peak.
+	var hasState int
+	if err := src.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='bot_state' COLLATE NOCASE`).
+		Scan(&hasState); err != nil {
+		return a, nil, fmt.Errorf("node bot_state: %w", err)
+	}
+	if hasState > 0 {
+		err := src.QueryRow(`SELECT value FROM bot_state WHERE key='peak_equity'`).Scan(&a.peak)
+		if (err != nil && !errors.Is(err, sql.ErrNoRows)) || math.IsNaN(a.peak.Float64) || math.IsInf(a.peak.Float64, 0) {
+			return a, nil, invalid("invalid or unreadable node peak_equity")
+		}
 	}
 	rows, err := src.Query(`SELECT id, instrument, side, notional, units, entry_price, entry_time, leverage, margin,
 		stop, target, last_mark, last_mark_at, granularity FROM positions ORDER BY id`)
@@ -138,7 +151,7 @@ func readNodeBook(path string) (nodeAccount, []nodePosition, error) {
 // ImportNode copies the Node paper book at path (a SQLite file, read through a private copy) into the
 // ledger in one transaction and reconciles cash, equity and open positions. It commits only when commit
 // is set, also when the report lists a difference; a dry run computes the same report and rolls back. A
-// new account takes the Node cash. Into an existing account, each newly booked position's margin is taken
+// new account takes the Node cash and the Node peak equity (bot_state.peak_equity). Into an existing account, each newly booked position's margin is taken
 // from cash, a position whose margin exceeds the cash is refused, and a halted account refuses every
 // position not imported before. A position the Go ledger cannot hold
 // is refused and listed in the report unchanged. Each position is booked once under the key
@@ -180,8 +193,9 @@ var errDryRun = errors.New("ledger: dry run")
 // importTx books the node book in tx and fills the Go side of rep. db.Write makes it the only writer for its
 // transaction, so no keyed operation runs in between.
 func importTx(ctx context.Context, tx *sql.Tx, rep *ImportReport, acct nodeAccount, nodes []nodePosition, at time.Time) error {
-	res, err := tx.ExecContext(ctx, `INSERT INTO ledger_account (id, starting_balance, cash, halted, created_at) VALUES (1, $1, $2, $3, $4)
-		ON CONFLICT DO NOTHING`, acct.startingBalance, acct.cash, acct.halted, db.TS(acct.createdAt))
+	// Only a new account takes the Node peak; an existing account keeps its own.
+	res, err := tx.ExecContext(ctx, `INSERT INTO ledger_account (id, starting_balance, cash, halted, created_at, peak_equity)
+		VALUES (1, $1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, acct.startingBalance, acct.cash, acct.halted, db.TS(acct.createdAt), acct.peak)
 	if err != nil {
 		return err
 	}

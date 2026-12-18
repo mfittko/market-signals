@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"database/sql"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -128,6 +129,64 @@ func TestImportNodeTwiceBooksNothingNew(t *testing.T) {
 	if !hasDifference(rep, "node position 1 WTI long", "missing from go") ||
 		!hasDifference(rep, "node position 2 BRENT short: go position 2 stop: node 105, go 106") {
 		t.Fatalf("differences %q", rep.Differences)
+	}
+}
+
+// setNodePeak writes the Node bot_state peak equity, creating the table as the Node engine does on first use.
+func setNodePeak(t *testing.T, path string, peak any) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, value REAL);
+		INSERT OR REPLACE INTO bot_state VALUES ('peak_equity', ?)`, peak); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestImportNodeCarriesPeakOntoNewAccount(t *testing.T) {
+	pool := testutil.DB(t)
+	path := nodeBook(t, 9850, cleanPositions...)
+	setNodePeak(t, path, 10100)
+	if rep := importNode(t, pool, path, true); !rep.OK() || !rep.AccountCreated {
+		t.Fatalf("report %+v", rep)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM ledger_account WHERE peak_equity = 10100`); n != 1 {
+		t.Fatalf("accounts with the node peak = %d", n)
+	}
+	// A repeated import changes nothing, also when the Node peak moved since.
+	setNodePeak(t, path, 10200)
+	before := dump(t, pool)
+	if rep := importNode(t, pool, path, true); !rep.OK() || rep.AccountCreated {
+		t.Fatalf("second import %+v", rep)
+	}
+	if dump(t, pool) != before {
+		t.Fatal("the second import changed the ledger")
+	}
+}
+
+func TestImportNodeWithoutBotStateLeavesPeakUnset(t *testing.T) {
+	pool := testutil.DB(t)
+	importNode(t, pool, nodeBook(t, 9850, cleanPositions...), true)
+	if n := count(t, pool, `SELECT count(*) FROM ledger_account WHERE peak_equity IS NULL`); n != 1 {
+		t.Fatalf("accounts without a peak = %d", n)
+	}
+}
+
+func TestImportNodeRefusesInvalidPeak(t *testing.T) {
+	for _, peak := range []any{"private-value", "NaN", math.Inf(1)} {
+		pool := testutil.DB(t)
+		path := nodeBook(t, 9850)
+		setNodePeak(t, path, peak)
+		_, err := ImportNode(ctx, pool, path, true, t0)
+		if err == nil || !strings.Contains(err.Error(), "peak_equity") || strings.Contains(err.Error(), "private-value") {
+			t.Fatalf("peak %v: err = %v", peak, err)
+		}
+		if n := count(t, pool, `SELECT count(*) FROM ledger_account`); n != 0 {
+			t.Fatalf("peak %v: accounts = %d", peak, n)
+		}
 	}
 }
 

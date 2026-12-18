@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +12,10 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 func TestBotHealthSurvivesEngineTimeout(t *testing.T) {
@@ -29,6 +32,62 @@ func TestBotHealthSurvivesEngineTimeout(t *testing.T) {
 	code, h := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
 	if code != 200 || h["bots"] == nil || h["engine"].(map[string]any)["reachable"] != false {
 		t.Fatal(code, h)
+	}
+}
+
+func TestResetHaltOnlyThroughTheOperatorRoute(t *testing.T) {
+	pool := testutil.DB(t)
+	hs := httptest.NewServer(New(Config{OperatorToken: "op"}, queue.NewDB(pool), slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	t.Cleanup(hs.Close)
+	url := hs.URL + "/api/v1/operator/paper/reset-halt"
+	ctx, at := t.Context(), time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	account := func() (halted bool, peak *float64, resets int) {
+		t.Helper()
+		if err := pool.QueryRowContext(ctx, `SELECT halted, peak_equity, (SELECT count(*) FROM ledger_journal WHERE action='reset')
+			FROM ledger_account`).Scan(&halted, &peak, &resets); err != nil {
+			t.Fatal(err)
+		}
+		return halted, peak, resets
+	}
+	if code, out := call(t, "POST", url, "op", "", nil); code != http.StatusServiceUnavailable {
+		t.Fatal("reset without an account:", code, out)
+	}
+	if err := ledger.Seed(ctx, pool, 1000, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Open(ctx, pool, "open", ledger.OpenInput{Instrument: "WTI", Side: "long", Notional: 200, Price: 100,
+		Leverage: 2, Stop: 95}, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Halt(ctx, pool, "stop", "test", at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(ctx, `UPDATE ledger_account SET peak_equity = 1200`); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{"", "wrong"} {
+		if code, _ := call(t, "POST", url, token, "", nil); code != http.StatusUnauthorized {
+			t.Fatalf("token %q: got %d, want 401", token, code)
+		}
+	}
+	if halted, _, resets := account(); !halted || resets != 0 {
+		t.Fatal("a refused request reset the halt")
+	}
+	if code, out := call(t, "POST", url, "op", "", nil); code != http.StatusOK || out["ok"] != true {
+		t.Fatal(code, out)
+	}
+	// The halt closed the position at its entry, so the new peak is the cash.
+	if halted, peak, resets := account(); halted || peak == nil || *peak != 1000 || resets != 1 {
+		t.Fatalf("after reset: halted %t, peak %v, resets %d", halted, peak, resets)
+	}
+	if _, err := pool.ExecContext(ctx, `UPDATE ledger_account SET peak_equity = 1100`); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := call(t, "POST", url, "op", "", nil); code != http.StatusOK {
+		t.Fatal(code, out)
+	}
+	if halted, peak, resets := account(); halted || *peak != 1100 || resets != 1 {
+		t.Fatalf("a healthy account changed: halted %t, peak %v, resets %d", halted, *peak, resets)
 	}
 }
 
@@ -82,7 +141,7 @@ func TestSwitchedBotReads(t *testing.T) {
 		"bot": map[string]any{"bots": map[string]any{
 			// A padded key names the same bot as the journal's canonical combo.
 			"WTICO/USD | M5": map[string]any{"enabled": true, "strategyName": "trend"},
-			"WTICO/USD|M1": map[string]any{"enabled": false},
+			"WTICO/USD|M1":   map[string]any{"enabled": false},
 		}},
 	}, nil)
 	check(err)
