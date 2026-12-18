@@ -6,8 +6,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
@@ -17,6 +21,8 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
+	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
 // paperClose aligns the last full bar to the scheduler's Unix epoch grid.
@@ -103,6 +109,130 @@ func PaperHook(st *queue.Store, llm *runtime.LLM, event PaperEvent, timeout time
 		_, err = llm.RunDecision(ctx, st, raw, e.Strategy.Prompt, timeout)
 		return err
 	}}
+}
+
+// BotHook is the Go paper bot on the cycle runner. It returns at once unless jobOwner.bot is go, and for a catch-up
+// bucket, whose end is not after now (nil means time.Now): the replay of the current bucket judges every missed bar.
+// Per watched pair of the cycle granularity, in pair order, it handles the last completed bar in this order: an
+// enabled bot entry, the stored bar, the settle (replay, combo mark, kill switch) and no halt. A decision the bar
+// already has is booked again, which repeats nothing. Else it requires an event, an active strategy whose scope holds
+// the combo and botModelCalls, then captures the snapshot after the settle, decides with at most one model call and
+// books. Each skip is logged with its reason. spreadsPath names the spreads file of ResolvePaperTerms.
+func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
+	if now == nil {
+		now = time.Now
+	}
+	return scheduler.Hook{Name: "bot", Run: func(ctx context.Context, c scheduler.Cycle) error {
+		snap, err := settings.Load(ctx, st.DB)
+		if err != nil {
+			return err
+		}
+		if snap.Values[settings.JobOwnerKey("bot")] != "go" {
+			return nil
+		}
+		at := now()
+		if !c.End.After(at) {
+			log.Info("bot skips a catch-up bucket", "granularity", c.Granularity, "bucket", c.Bucket)
+			return nil
+		}
+		bar, err := domain.GranularityDuration(c.Granularity)
+		if err != nil {
+			return err
+		}
+		asOf := paperClose(c.Start, bar).Add(-bar)
+		w, _ := snap.Values["watchers"].(string)
+		for _, p := range slices.Sorted(maps.Keys(settings.PairSet(w))) {
+			inst, rest, _ := strings.Cut(p, "|")
+			gran, _, _ := strings.Cut(rest, "|") // the scheduler's Granularities reading
+			if inst == "" || strings.TrimSpace(gran) != c.Granularity {
+				continue
+			}
+			b := botCombo{st: st, llm: llm, log: log.With("instrument", inst, "granularity", c.Granularity, "bar", asOf),
+				values: snap.Values, instrument: inst, granularity: c.Granularity, asOf: asOf, now: at}
+			if err := b.run(ctx, spreadsPath, timeout); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+}
+
+type botCombo struct {
+	st                      *queue.Store
+	llm                     *runtime.LLM
+	log                     *slog.Logger
+	values                  map[string]any
+	instrument, granularity string
+	asOf, now               time.Time
+}
+
+func (b botCombo) skip(reason string) error {
+	b.log.Info("bot skips the bar", "reason", reason)
+	return nil
+}
+
+func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Duration) error {
+	lk := strategy.Store{Q: b.st.DB}
+	bot, err := strategy.ResolveBotFor(ctx, b.values, b.instrument, b.granularity, lk)
+	if err != nil {
+		return err
+	}
+	if !bot.Enabled {
+		return b.skip("disabled")
+	}
+	cs, err := marketdata.Through(ctx, b.st.DB, b.instrument, b.granularity, b.asOf, 1)
+	if err != nil {
+		return err
+	}
+	if len(cs) == 0 || !cs[0].Time.Equal(b.asOf) {
+		return b.skip("no stored bar")
+	}
+	terms, err := queue.ResolvePaperTerms(b.values, bot, b.instrument, spreadsPath)
+	if err != nil {
+		return err
+	}
+	halted, err := b.st.SettlePaperBar(ctx, b.instrument, b.granularity, b.asOf, terms)
+	if err != nil {
+		return err
+	}
+	if halted {
+		return b.skip("halted")
+	}
+	// A stored decision of the bar stands as recorded, so a rerun never detects or decides again.
+	var decided bool
+	if err := b.st.DB.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM snapshots WHERE idem_key=?)",
+		queue.PaperDecisionKey(b.instrument, b.granularity, b.asOf)).Scan(&decided); err != nil {
+		return err
+	}
+	if !decided {
+		e, err := DetectPaperEvent(ctx, b.st.DB, b.values, b.instrument, b.granularity, b.asOf)
+		if err != nil {
+			return err
+		}
+		if e.Event == "" {
+			return b.skip("no event")
+		}
+		act, ok, err := strategy.ResolvedStrategy(ctx, lk, bot)
+		switch {
+		case err != nil:
+			return err
+		case !ok:
+			return b.skip("no strategy assigned to this bot")
+		case !act.InScope(b.instrument, b.granularity):
+			return b.skip("combo not in active strategy scope")
+		case b.values[settings.BotModelCalls] != true:
+			return b.skip("paid model calls are off")
+		}
+		e.Feed, e.Strategy, e.AvailableAt, e.ResolvedAt = "oanda", act, b.now, b.now
+		raw, err := CapturePaperSnapshot(ctx, b.st.DB, e)
+		if err != nil {
+			return err
+		}
+		if _, err := b.llm.RunDecision(ctx, b.st, raw, act.Prompt, timeout); err != nil {
+			return err
+		}
+	}
+	return b.st.BookPaperDecision(ctx, b.instrument, b.granularity, b.asOf, terms)
 }
 
 // DetectPaperEvent reads the bot event of the combo at its stored bar asOf, in the Node order: a fresh flip, else a

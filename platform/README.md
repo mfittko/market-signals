@@ -522,7 +522,7 @@ with `-commit`, start the api, and check that the api log has no `news poll off`
 
 `internal/scheduler` runs the decision cycle per granularity with the Node keep-fresh cadence and keeps one
 row per granularity in the table that migration 002 adds, as its cursor and health record. The api starts it with
-one hook, `flips` (`internal/alert/flips.go`). The runner ticks 50 seconds past the minute, giving the keeper
+two hooks in this order: `flips` (`internal/alert/flips.go`) and `bot` (`BotHook` in `internal/api/paper.go`). The runner ticks 50 seconds past the minute, giving the keeper
 45 seconds to store closed M1 bars as it works through pairs in sequence. A slower sweep can still miss a cycle.
 The offset leaves bucket boundaries, cycle deadlines and health thresholds unchanged.
 
@@ -540,6 +540,15 @@ The offset leaves bucket boundaries, cycle deadlines and health thresholds uncha
   `signals` once, with the win rate; a flip of the same signal within 3 bars of one of the pair's newest 10 stored
   flips gets the verdict `duplicate`. A pair without that bar or without 500 bars is skipped until a later cycle. The
   hook sends no push and runs no filter.
+- The `bot` hook idles unless `jobOwner.bot` is `go`. It also returns at once for a catch-up bucket, whose end is not
+  after the run time. For each watched pair of the cycle's granularity whose Go `bot.bots` entry is enabled, it takes
+  the bar that closed before the cycle start. It settles that bar (replay of the open positions, combo mark, drawdown
+  kill switch) and stops on a halted account. A bar that already has a decision is booked again, which repeats nothing.
+  Else the hook needs a flip, impulse or review event, an active strategy whose `instruments` scope holds the combo, and
+  `botModelCalls` on. It then captures the paper snapshot, makes one model call and books the decision with the
+  Node sizing rule. A decision needs no queue agent; an enabled agent of the combo still gets one run. Each skip is
+  logged with its reason (`bot skips the bar`). The spreads come from `config/spreads.json`; the hook fails when the
+  file does not load.
 
 - A cycle start clears only the finish time. The row keeps the outcome of the last finished cycle until the
   next cycle finishes.

@@ -1,0 +1,336 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/runtime"
+	"github.com/mfittko/market-signals/platform/internal/scheduler"
+	"github.com/mfittko/market-signals/platform/internal/settings"
+)
+
+// botFlipNow is a minute into the M5 bucket whose last completed bar is bar 518 of eventStore, the sell flip.
+var botFlipNow = eventBar(519).Add(time.Minute)
+
+const botOpen = `{"action":"open","side":"short","notional":5000,"stop":110,"target":null,"reasoning":"flip"}`
+
+// lockedBuffer is a log sink the runner goroutine writes while the test reads.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// botRig is an eventStore with a 1000 paper book, the active strategy trend, an enabled WTICO/USD|M5 bot,
+// jobOwner.bot go, botModelCalls on and a counting fake model that answers reply.
+type botRig struct {
+	t       *testing.T
+	st      *queue.Store
+	calls   atomic.Int32
+	reply   string
+	llm     *runtime.LLM
+	logs    lockedBuffer
+	spreads string
+	now     time.Time
+}
+
+func newBotRig(t *testing.T, reply string) *botRig {
+	t.Helper()
+	r := &botRig{t: t, st: eventStore(t), reply: reply, now: botFlipNow}
+	if err := ledger.Seed(t.Context(), r.st.DB, 1000, eventStart); err != nil {
+		t.Fatal(err)
+	}
+	r.strategy("")
+	r.write(settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5", "bot": map[string]any{"bots": map[string]any{
+		"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "trend"}}}})
+	r.write(settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): "go", settings.BotModelCalls: true})
+	r.spreads = filepath.Join(t.TempDir(), "spreads.json")
+	if err := os.WriteFile(r.spreads, []byte(`{"WTICO/USD":0.04}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		r.calls.Add(1)
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`, r.reply)
+	}))
+	t.Cleanup(srv.Close)
+	gw := runtime.NewGateway(func(context.Context) (runtime.ProviderConfig, error) {
+		return runtime.ProviderConfig{Configured: true, BaseURL: srv.URL, APIKey: "test", Model: "m"}, nil
+	}, nil)
+	gw.Record = RecordSpend(r.st.DB)
+	r.llm = &runtime.LLM{GW: gw}
+	return r
+}
+
+func (r *botRig) write(o settings.Origin, patch map[string]any) {
+	r.t.Helper()
+	if _, _, err := settings.Write(r.t.Context(), r.st.DB, o, patch, nil); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// strategy makes version 1 of trend, scoped to instruments when it is not empty, the active one.
+func (r *botRig) strategy(instruments string) {
+	r.t.Helper()
+	var scope any
+	if instruments != "" {
+		scope = instruments
+	}
+	r.exec(`DELETE FROM strategies; INSERT INTO strategies (name,version,prompt,instruments,created_by,created_at,active,archived,dedicated)
+		VALUES ('trend',1,'rules',?,'test',?,true,false,false)`, scope, db.TS(eventStart))
+}
+
+func (r *botRig) exec(q string, args ...any) {
+	r.t.Helper()
+	if _, err := r.st.DB.Exec(q, args...); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *botRig) count(q string, args ...any) int {
+	r.t.Helper()
+	var n int
+	if err := r.st.DB.QueryRow(q, args...).Scan(&n); err != nil {
+		r.t.Fatal(err)
+	}
+	return n
+}
+
+func (r *botRig) hook() scheduler.Hook {
+	return BotHook(r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), r.spreads, time.Second, func() time.Time { return r.now })
+}
+
+// run runs the hook once for the M5 bucket of r.now.
+func (r *botRig) run() error {
+	start := r.now.Truncate(5 * time.Minute)
+	return r.hook().Run(r.t.Context(), scheduler.Cycle{Granularity: "M5", Minutes: 5, Start: start, End: start.Add(5 * time.Minute)})
+}
+
+// tick runs one runner tick at r.now with the hook and waits for its cycles.
+func (r *botRig) tick() {
+	r.t.Helper()
+	runner := scheduler.Runner{DB: r.st.DB, Log: slog.New(slog.NewTextHandler(&r.logs, nil)), Hooks: []scheduler.Hook{r.hook()}, Now: func() time.Time { return r.now }}
+	if err := runner.Tick(r.t.Context(), r.now); err != nil {
+		r.t.Fatal(err)
+	}
+	runner.Wait()
+}
+
+// openPosition opens a long WTICO/USD M5 position at the close of bar i, with the stop at stop.
+func (r *botRig) openPosition(i int, stop float64) {
+	r.t.Helper()
+	m5 := "M5"
+	price := 100 + 0.01*float64(i)
+	if _, err := ledger.Open(r.t.Context(), r.st.DB, fmt.Sprint("seed:", i), ledger.OpenInput{Instrument: "WTICO/USD", Granularity: &m5,
+		Side: "long", Price: price, Notional: 100, Leverage: 10, Stop: stop}, eventBar(i+1)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+var botTables = []string{"ledger_journal", "ledger_requests", "ledger_positions", "snapshots", "runs", "model_spend"}
+
+func (r *botRig) rows() map[string]int {
+	out := map[string]int{}
+	for _, table := range botTables {
+		out[table] = r.count("SELECT count(*) FROM " + table)
+	}
+	return out
+}
+
+func TestBotHookIdlesUnlessGo(t *testing.T) {
+	for _, owner := range []any{nil, "node"} {
+		t.Run(fmt.Sprint(owner), func(t *testing.T) {
+			r := newBotRig(t, botOpen)
+			r.openPosition(510, 90)
+			r.write(settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): owner})
+			before := r.rows()
+			r.tick()
+			if after := r.rows(); fmt.Sprint(after) != fmt.Sprint(before) || r.calls.Load() != 0 {
+				t.Fatalf("an idle hook wrote %v (before %v) or called the model %d times", after, before, r.calls.Load())
+			}
+			if r.count("SELECT count(*) FROM cycle_cursor WHERE outcome='ok'") != 1 {
+				t.Fatal("the cycle did not run")
+			}
+		})
+	}
+}
+
+func TestBotHookSkips(t *testing.T) {
+	for _, c := range []struct {
+		name, reason string
+		setup        func(r *botRig)
+		settled      bool
+	}{
+		{"disabled", "disabled", func(r *botRig) {
+			r.write(settings.FromAPI, map[string]any{"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": false}}}})
+		}, false},
+		// Only the import may store an enabled bot without a watcher.
+		{"unwatched", "", func(r *botRig) { r.write(settings.FromImport, map[string]any{"watchers": "WTICO/USD|M1"}) }, false},
+		{"halted", "halted", func(r *botRig) { r.exec("UPDATE ledger_account SET halted=true") }, true},
+		{"no event", "no event", func(r *botRig) { r.now = eventBar(511).Add(time.Minute) }, true},
+		{"no strategy", "no strategy assigned to this bot", func(r *botRig) { r.exec("UPDATE strategies SET active=false") }, true},
+		{"out of scope", "combo not in active strategy scope", func(r *botRig) { r.strategy("WTICO/USD|M1, EUR/USD|M5") }, true},
+		{"paid calls off", "paid model calls are off", func(r *botRig) {
+			r.write(settings.FromOperator, map[string]any{settings.BotModelCalls: false})
+		}, true},
+		{"paid calls unset", "paid model calls are off", func(r *botRig) {
+			r.write(settings.FromOperator, map[string]any{settings.BotModelCalls: nil})
+		}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newBotRig(t, botOpen)
+			c.setup(r)
+			if err := r.run(); err != nil {
+				t.Fatal(err)
+			}
+			if r.calls.Load() != 0 || r.count("SELECT count(*) FROM snapshots") != 0 || r.count("SELECT count(*) FROM runs") != 0 {
+				t.Fatalf("a skip called the model %d times or wrote a snapshot", r.calls.Load())
+			}
+			if settled := r.count("SELECT count(*) FROM ledger_requests WHERE op='mark'") == 1; settled != c.settled {
+				t.Fatalf("settled %v, want %v", settled, c.settled)
+			}
+			if logs := r.logs.String(); c.reason != "" && !strings.Contains(logs, "reason=\""+c.reason+"\"") && !strings.Contains(logs, "reason="+c.reason) {
+				t.Fatalf("missing skip reason %q in %s", c.reason, logs)
+			}
+		})
+	}
+}
+
+// A strategy skip recovers once the strategy scope holds the combo: the next run of the event bar decides.
+func TestBotHookStrategyRecovery(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.strategy("WTICO/USD|M1")
+	if err := r.run(); err != nil || r.calls.Load() != 0 {
+		t.Fatalf("out of scope: %v calls=%d", err, r.calls.Load())
+	}
+	r.strategy("WTICO/USD|M5")
+	if err := r.run(); err != nil || r.calls.Load() != 1 || r.count("SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 1 {
+		t.Fatalf("recovery: %v calls=%d", err, r.calls.Load())
+	}
+}
+
+func TestBotHookDecidesAndBooks(t *testing.T) {
+	for _, agents := range []int{0, 1} {
+		t.Run(fmt.Sprint(agents, " agents"), func(t *testing.T) {
+			r := newBotRig(t, botOpen)
+			if agents == 0 {
+				r.exec("DELETE FROM sessions; DELETE FROM agents")
+			}
+			for range 2 {
+				if err := r.run(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// botConfig in scripts/portfolio.mjs: the margin is capped at riskPct 1 of the equity 1000, so 10 at leverage 10.
+			if r.calls.Load() != 1 || r.count("SELECT count(*) FROM ledger_journal WHERE action='decision'") != 1 ||
+				r.count("SELECT count(*) FROM runs") != agents ||
+				r.count("SELECT count(*) FROM ledger_positions WHERE side='short' AND notional=100 AND margin=10 AND closed_at IS NULL") != 1 ||
+				r.count("SELECT count(*) FROM snapshots WHERE event='flip' AND payload->>'$.flip.signal'='sell'") != 1 ||
+				r.count("SELECT count(*) FROM model_spend") != 1 {
+				t.Fatalf("calls=%d rows=%v", r.calls.Load(), r.rows())
+			}
+		})
+	}
+}
+
+// After an outage the runner catches up three buckets. Only the current bucket settles, and its replay fills the stop
+// that a missed bar touched.
+func TestBotHookCatchUp(t *testing.T) {
+	r := newBotRig(t, `{"action":"hold","reasoning":"wait"}`)
+	// Bars 514 to 517 reach down to 105.03; the first bar after the entry at the close of 514 is 515.
+	r.openPosition(514, 105.05)
+	last := scheduler.Bucket(eventBar(515), 5)
+	r.exec(`INSERT INTO cycle_cursor (granularity, minutes, bucket, started_at, finished_at, outcome) VALUES ('M5',5,?,?,?,'ok')`,
+		last, db.TS(eventBar(515)), db.TS(eventBar(515)))
+	r.tick()
+	if got := r.count("SELECT bucket FROM cycle_cursor WHERE granularity='M5' AND outcome='ok'"); got != int(last)+4 {
+		t.Fatalf("cursor at %d, want %d", got, last+4)
+	}
+	key := queue.PaperDecisionKey("WTICO/USD", "M5", eventBar(518))
+	if r.count("SELECT count(*) FROM ledger_requests WHERE op='mark'") != 1 ||
+		r.count("SELECT count(*) FROM ledger_requests WHERE op='mark' AND idempotency_key=?", key+":mark") != 1 ||
+		r.count("SELECT count(*) FROM ledger_trades WHERE close_price=105.05 AND close_time<?", db.TS(eventBar(518))) != 1 ||
+		r.calls.Load() != 1 {
+		t.Fatalf("calls=%d rows=%v", r.calls.Load(), r.rows())
+	}
+}
+
+// A failure after the decision commit and a stop after the open commit each rerun the bucket without a second
+// decision, position or model call.
+func TestBotHookRerunAfterCrash(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.exec(`CREATE TRIGGER fail_open BEFORE INSERT ON ledger_requests WHEN NEW.op='open' BEGIN SELECT RAISE(ABORT,'open failed'); END`)
+	r.tick()
+	if r.calls.Load() != 1 || r.count("SELECT count(*) FROM ledger_journal WHERE action='decision'") != 1 ||
+		r.count("SELECT count(*) FROM ledger_positions") != 0 || r.count("SELECT count(*) FROM cycle_cursor WHERE outcome='hook_error'") != 1 {
+		t.Fatalf("injected open failure: calls=%d rows=%v", r.calls.Load(), r.rows())
+	}
+	r.exec("DROP TRIGGER fail_open")
+	for range 2 {
+		r.exec("UPDATE cycle_cursor SET finished_at=NULL") // a crash before the finish write
+		r.tick()
+		if r.calls.Load() != 1 || r.count("SELECT count(*) FROM ledger_journal WHERE action='decision'") != 1 ||
+			r.count("SELECT count(*) FROM ledger_positions") != 1 || r.count("SELECT count(*) FROM cycle_cursor WHERE outcome='ok'") != 1 {
+			t.Fatalf("rerun: calls=%d rows=%v", r.calls.Load(), r.rows())
+		}
+	}
+}
+
+// A position adverse by more than 1 % is a review event whose close books once; the rerun repeats nothing.
+func TestBotHookReviewClosesOnce(t *testing.T) {
+	r := newBotRig(t, `{"action":"close","positionId":1,"reasoning":"adverse"}`)
+	r.openPosition(500, 90)
+	// Bar 510 has no flip and no impulse. Its close 105.10 is 1.8 % below a long entry at 107.
+	r.exec("UPDATE ledger_positions SET entry_price=107")
+	r.now = eventBar(511).Add(time.Minute)
+	for range 2 {
+		if err := r.run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r.calls.Load() != 1 || r.count("SELECT count(*) FROM snapshots WHERE event='review'") != 1 ||
+		r.count("SELECT count(*) FROM ledger_trades") != 1 || r.count("SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 0 {
+		t.Fatalf("calls=%d rows=%v", r.calls.Load(), r.rows())
+	}
+}
+
+func TestBotHookErrors(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.spreads = filepath.Join(t.TempDir(), "missing.json")
+	if err := r.run(); err == nil || r.count("SELECT count(*) FROM ledger_requests") != 0 {
+		t.Fatalf("a missing spreads file: %v", err)
+	}
+	r = newBotRig(t, botOpen)
+	r.exec("DELETE FROM candles WHERE time=?", db.TS(eventBar(518)))
+	if err := r.run(); err != nil || r.count("SELECT count(*) FROM ledger_requests") != 0 || !strings.Contains(r.logs.String(), "no stored bar") {
+		t.Fatalf("a missing bar: %v %s", err, r.logs.String())
+	}
+	r.exec("ALTER TABLE settings RENAME TO hidden")
+	if err := r.run(); err == nil {
+		t.Fatal("a settings read error")
+	}
+}
