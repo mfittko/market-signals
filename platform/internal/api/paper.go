@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"math"
@@ -111,13 +112,22 @@ func PaperHook(st *queue.Store, llm *runtime.LLM, event PaperEvent, timeout time
 	}}
 }
 
+// botWriteTime is the time a decision record or a booking gets after the model call: the model deadline ends this
+// long before the cycle deadline, and a booking runs this long past it.
+const botWriteTime = 10 * time.Second
+
+// botModelFloor is the shortest model deadline botModelTimeout gives.
+const botModelFloor = time.Second
+
 // BotHook is the Go paper bot on the cycle runner. It returns at once unless jobOwner.bot is go, and for a catch-up
-// bucket, whose end is not after now (nil means time.Now): the replay of the current bucket judges every missed bar.
+// bucket, whose end is not after the tick time of the cycle: the replay of the current bucket judges every missed bar.
 // Per watched pair of the cycle granularity, in pair order, it handles the last completed bar in this order: an
 // enabled bot entry, the stored bar, the settle (replay, combo mark, kill switch) and no halt. A decision the bar
 // already has is booked again, which repeats nothing. Else it requires an event, an active strategy whose scope holds
 // the combo and botModelCalls, then captures the snapshot after the settle, decides with at most one model call and
-// books. Each skip is logged with its reason. spreadsPath names the spreads file of ResolvePaperTerms.
+// books. Each skip is logged with its reason. An error of one pair is logged and the later pairs still run; the hook
+// returns the joined errors. spreadsPath names the spreads file of ResolvePaperTerms. now (nil means time.Now) gives
+// the observation times of the snapshot.
 func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
 	if now == nil {
 		now = time.Now
@@ -130,17 +140,18 @@ func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath st
 		if snap.Values[settings.JobOwnerKey("bot")] != "go" {
 			return nil
 		}
-		at := now()
-		if !c.End.After(at) {
+		if !c.End.After(c.At) {
 			log.Info("bot skips a catch-up bucket", "granularity", c.Granularity, "bucket", c.Bucket)
 			return nil
 		}
+		at := now()
 		bar, err := domain.GranularityDuration(c.Granularity)
 		if err != nil {
 			return err
 		}
 		asOf := paperClose(c.Start, bar).Add(-bar)
 		w, _ := snap.Values["watchers"].(string)
+		var errs []error
 		for _, p := range slices.Sorted(maps.Keys(settings.PairSet(w))) {
 			inst, rest, _ := strings.Cut(p, "|")
 			gran, _, _ := strings.Cut(rest, "|") // the scheduler's Granularities reading
@@ -150,11 +161,21 @@ func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath st
 			b := botCombo{st: st, llm: llm, log: log.With("instrument", inst, "granularity", c.Granularity, "bar", asOf),
 				values: snap.Values, instrument: inst, granularity: c.Granularity, asOf: asOf, now: at}
 			if err := b.run(ctx, spreadsPath, timeout); err != nil {
-				return err
+				log.Error("bot pair failed", "pair", p, "err", err)
+				errs = append(errs, fmt.Errorf("%s: %w", p, err))
 			}
 		}
-		return nil
+		return errors.Join(errs...)
 	}}
+}
+
+// botModelTimeout caps timeout at the time left before the deadline of ctx minus botWriteTime, and at least
+// botModelFloor, so the model call ends first and RunDecision still journals its hold.
+func botModelTimeout(ctx context.Context, timeout time.Duration) time.Duration {
+	if d, ok := ctx.Deadline(); ok {
+		return min(timeout, max(time.Until(d)-botWriteTime, botModelFloor))
+	}
+	return timeout
 }
 
 type botCombo struct {
@@ -228,11 +249,16 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 		if err != nil {
 			return err
 		}
-		if _, err := b.llm.RunDecision(ctx, b.st, raw, act.Prompt, timeout); err != nil {
+		res, err := b.llm.RunDecision(ctx, b.st, raw, act.Prompt, botModelTimeout(ctx, timeout))
+		if err != nil {
 			return err
 		}
+		b.log.Info("bot decided", "snapshot", res.SnapshotID)
 	}
-	return b.st.BookPaperDecision(ctx, b.instrument, b.granularity, b.asOf, terms)
+	// The end of the cycle deadline must not leave a committed decision unbooked: a later bucket decides a later bar.
+	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), botWriteTime)
+	defer cancel()
+	return b.st.BookPaperDecision(bctx, b.instrument, b.granularity, b.asOf, terms)
 }
 
 // DetectPaperEvent reads the bot event of the combo at its stored bar asOf, in the Node order: a fresh flip, else a

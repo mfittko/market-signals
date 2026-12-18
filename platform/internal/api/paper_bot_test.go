@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
@@ -73,8 +75,13 @@ func newBotRig(t *testing.T, reply string) *botRig {
 	if err := os.WriteFile(r.spreads, []byte(`{"WTICO/USD":0.04}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.calls.Add(1)
+		if r.reply == "" { // a model that never answers
+			io.Copy(io.Discard, req.Body) // the server sees the client go away only after the body is read
+			<-req.Context().Done()
+			return
+		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`, r.reply)
 	}))
 	t.Cleanup(srv.Close)
@@ -124,11 +131,21 @@ func (r *botRig) hook() scheduler.Hook {
 	return BotHook(r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), r.spreads, time.Second, func() time.Time { return r.now })
 }
 
+// cycle is the M5 bucket of r.now, ticked at r.now.
+func (r *botRig) cycle() scheduler.Cycle {
+	start := r.now.Truncate(5 * time.Minute)
+	return scheduler.Cycle{Granularity: "M5", Minutes: 5, Start: start, End: start.Add(5 * time.Minute), At: r.now}
+}
+
 // run runs the hook once for the M5 bucket of r.now.
 func (r *botRig) run() error {
-	start := r.now.Truncate(5 * time.Minute)
-	return r.hook().Run(r.t.Context(), scheduler.Cycle{Granularity: "M5", Minutes: 5, Start: start, End: start.Add(5 * time.Minute)})
+	return r.hook().Run(r.t.Context(), r.cycle())
 }
+
+// writerFunc is a log sink that acts on each log line.
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // tick runs one runner tick at r.now with the hook and waits for its cycles.
 func (r *botRig) tick() {
@@ -296,6 +313,84 @@ func TestBotHookRerunAfterCrash(t *testing.T) {
 		if r.calls.Load() != 1 || r.count("SELECT count(*) FROM ledger_journal WHERE action='decision'") != 1 ||
 			r.count("SELECT count(*) FROM ledger_positions") != 1 || r.count("SELECT count(*) FROM cycle_cursor WHERE outcome='ok'") != 1 {
 			t.Fatalf("rerun: calls=%d rows=%v", r.calls.Load(), r.rows())
+		}
+	}
+}
+
+// A cycle deadline that ends right after the decision commit still books the decision.
+func TestBotHookBooksAfterTheCycleEnds(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	log := slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		if bytes.Contains(p, []byte("bot decided")) {
+			cancel()
+		}
+		return len(p), nil
+	}), nil))
+	if err := BotHook(r.st, r.llm, log, r.spreads, time.Second, func() time.Time { return r.now }).Run(ctx, r.cycle()); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() == nil || r.calls.Load() != 1 || r.count("SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 1 {
+		t.Fatalf("ctx %v calls=%d rows=%v", ctx.Err(), r.calls.Load(), r.rows())
+	}
+}
+
+// The error of the first pair in sort order is returned, and the second pair still settles and decides.
+func TestBotHookRunsEveryPairAfterAnError(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.write(settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5,WTICO/USD|M5", "bot": map[string]any{"bots": map[string]any{
+		"EUR/USD|M5":   map[string]any{"enabled": true, "strategyName": "trend"},
+		"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "trend"}}}})
+	if _, err := marketdata.Upsert(t.Context(), r.st.DB, "EUR/USD", "M5", []marketdata.Candle{{Time: eventBar(518), Open: 1, High: 1.1,
+		Low: 0.9, Close: 1, Volume: 10, Complete: true}}); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(`CREATE TRIGGER fail_eur BEFORE INSERT ON ledger_requests WHEN NEW.idempotency_key LIKE 'paper:EUR/USD:%'
+		BEGIN SELECT RAISE(ABORT,'eur failed'); END`)
+	err := r.run()
+	if err == nil || !strings.Contains(err.Error(), "EUR/USD|M5: ") || !strings.Contains(r.logs.String(), "pair=EUR/USD|M5") {
+		t.Fatalf("err %v logs %s", err, r.logs.String())
+	}
+	if r.count("SELECT count(*) FROM ledger_requests WHERE op='mark' AND idempotency_key LIKE 'paper:WTICO/USD:%'") != 1 ||
+		r.calls.Load() != 1 || r.count("SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 1 {
+		t.Fatalf("calls=%d rows=%v", r.calls.Load(), r.rows())
+	}
+}
+
+// With a short cycle deadline the model deadline ends first, so a model that never answers becomes a journaled hold.
+func TestBotHookModelTimeoutEndsBeforeTheCycle(t *testing.T) {
+	r := newBotRig(t, "")
+	ctx, cancel := context.WithTimeout(t.Context(), botWriteTime+botModelFloor+500*time.Millisecond)
+	defer cancel()
+	if err := BotHook(r.st, r.llm, slog.New(slog.NewTextHandler(&r.logs, nil)), r.spreads, time.Hour,
+		func() time.Time { return r.now }).Run(ctx, r.cycle()); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil || r.count("SELECT count(*) FROM ledger_journal WHERE action='decision' AND reason LIKE '%model timeout%'") != 1 {
+		t.Fatalf("ctx %v rows=%v", ctx.Err(), r.rows())
+	}
+}
+
+func TestBotModelTimeout(t *testing.T) {
+	far, farCancel := context.WithTimeout(t.Context(), time.Hour)
+	defer farCancel()
+	near, nearCancel := context.WithTimeout(t.Context(), botWriteTime)
+	defer nearCancel()
+	short, shortCancel := context.WithTimeout(t.Context(), botWriteTime+30*time.Second)
+	defer shortCancel()
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		want func(time.Duration) bool
+	}{
+		{"no deadline", t.Context(), func(d time.Duration) bool { return d == time.Minute }},
+		{"far deadline", far, func(d time.Duration) bool { return d == time.Minute }},
+		{"short deadline", short, func(d time.Duration) bool { return d > 29*time.Second && d <= 30*time.Second }},
+		{"floor", near, func(d time.Duration) bool { return d == botModelFloor }},
+	} {
+		if got := botModelTimeout(c.ctx, time.Minute); !c.want(got) {
+			t.Errorf("%s: %v", c.name, got)
 		}
 	}
 }
