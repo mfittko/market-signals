@@ -271,7 +271,8 @@ stays the live source until the Go store owns settings writes
   `false`) and returns the stored value. This Go-only switch gates the paid model calls of the Go bot and reads
   as off when unset. The console `PATCH` and the import cannot write it.
   `POST /api/v1/operator/paper/reset-halt` with the same token clears a halt of the Go paper account and sets its
-  peak equity to the current equity. A healthy account stays unchanged. Without a seeded account it answers 503.
+  peak equity to the current equity. A healthy account stays unchanged. A success answers 200 with `{"ok": true}`,
+  also for a healthy account. Without a seeded account it answers 503.
 - Startup import: when `MS_SETTINGS` is set, the api imports that file into the store after the migration and
   before it serves, and logs the import report (`settings imported` with the changed and skipped keys, never a
   value). A failed import is logged and the stored values stay. It applies the `cmd/settings-import` rules above,

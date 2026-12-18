@@ -356,7 +356,8 @@ peak equity to the current equity, as the Node halt reset does. A healthy accoun
 curl -s -X POST -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/paper/reset-halt
 ```
 
-The route answers 503 with `paper account not seeded` while the Go store has no paper account. After the call, the
+A success answers 200 with `{"ok": true}`, also when the account was not halted. The route answers 503 with
+`paper account not seeded` while the Go store has no paper account. After the call, the
 health route field `halted` shows the result.
 
 ### Live switch
