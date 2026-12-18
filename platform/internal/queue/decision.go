@@ -117,11 +117,7 @@ func (s *Store) LookupDecision(ctx context.Context, in IngestInput) (IngestResul
 	if !linked || digest != in.Digest {
 		return IngestResult{}, ErrDigestConflict
 	}
-	res, err = originalRuns(ctx, s.DB, res, "")
-	if err == nil && len(res.Runs) == 0 {
-		return IngestResult{}, ErrDigestConflict
-	}
-	return res, err
+	return originalRuns(ctx, s.DB, res, "")
 }
 
 // RecordDecision records a valid paper proposal supplied directly by the caller.
@@ -130,7 +126,9 @@ func (s *Store) RecordDecision(ctx context.Context, key string, snapshot json.Ra
 }
 
 // RecordDecisionOutcome freezes the engine snapshot and journals the proposal
-// and its runtime outcome with the runs. Replays must match the original.
+// and its runtime outcome. Each enabled agent of the combo gets one run; a
+// decision without such an agent has none, since agent runs are opt-in.
+// Replays must match the original.
 func (s *Store) RecordDecisionOutcome(ctx context.Context, key string, snapshot json.RawMessage, proposal domain.Decision, outcome ledger.DecisionOutcome) (IngestResult, error) {
 	if key == "" {
 		return IngestResult{}, errors.New("decision key is required")
@@ -151,9 +149,6 @@ func (s *Store) RecordDecisionOutcome(ctx context.Context, key string, snapshot 
 		res, err := s.ingestTx(ctx, tx, in)
 		if err != nil {
 			return IngestResult{}, err
-		}
-		if len(res.Runs) == 0 {
-			return IngestResult{}, errors.New("decision requires a matching run")
 		}
 		var blocked *domain.Decision
 		if proposal.Action == "open" {

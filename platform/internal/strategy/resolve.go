@@ -24,9 +24,24 @@ type BotFor struct {
 
 // Active is the active version of one strategy name.
 type Active struct {
-	Name    string
-	Version int
-	Prompt  string
+	Name        string
+	Version     int
+	Prompt      string
+	Instruments string // the combo scope CSV; empty holds every combo
+}
+
+// InScope ports the scope check of runBot in scripts/bot.mjs: an empty Instruments holds every combo, else the
+// normalized CSV must list instrument|granularity.
+func (a Active) InScope(instrument, granularity string) bool {
+	if a.Instruments == "" {
+		return true
+	}
+	for _, c := range strings.Split(a.Instruments, ",") {
+		if normCombo(c) == instrument+"|"+granularity {
+			return true
+		}
+	}
+	return false
 }
 
 // Lookup reads the strategy store. Each found flag is false when no row matches.
@@ -185,6 +200,7 @@ func (s Store) NameByEngineID(ctx context.Context, id int64) (string, bool, erro
 // the engine's unordered read takes the first row in id order there, so the two differ only then.
 func (s Store) ActiveByName(ctx context.Context, name string) (Active, bool, error) {
 	var a Active
-	err := s.Q.QueryRowContext(ctx, `SELECT name, version, prompt FROM strategies WHERE name=$1 AND active ORDER BY version DESC LIMIT 1`, name).Scan(&a.Name, &a.Version, &a.Prompt)
+	err := s.Q.QueryRowContext(ctx, `SELECT name, version, prompt, coalesce(instruments,'') FROM strategies
+		WHERE name=$1 AND active ORDER BY version DESC LIMIT 1`, name).Scan(&a.Name, &a.Version, &a.Prompt, &a.Instruments)
 	return found(a, err)
 }

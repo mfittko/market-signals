@@ -23,6 +23,7 @@ type Cycle struct {
 	Minutes     int
 	Bucket      int64
 	Start, End  time.Time
+	At          time.Time // the tick time that started the cycle; End not after At marks a catch-up bucket
 }
 
 // Hook is one step of a cycle. Run gets the cycle deadline in ctx and must return when ctx ends; the runner waits
@@ -126,7 +127,7 @@ func (r *Runner) Tick(ctx context.Context, now time.Time) error {
 			}()
 			for _, b := range buckets {
 				start := time.Unix(b*int64(n)*60, 0).UTC()
-				c := Cycle{Granularity: gran, Minutes: n, Bucket: b, Start: start, End: start.Add(time.Duration(n) * time.Minute)}
+				c := Cycle{Granularity: gran, Minutes: n, Bucket: b, Start: start, End: start.Add(time.Duration(n) * time.Minute), At: now}
 				if !r.cycle(ctx, c) {
 					return
 				}

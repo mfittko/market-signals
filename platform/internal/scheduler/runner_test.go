@@ -133,7 +133,7 @@ func TestOverrunLosesNoBar(t *testing.T) {
 		t.Fatalf("cursor %+v, want bucket k+2 finished ok", c)
 	}
 	start := time.Unix(k*5*60, 0).UTC()
-	if c := rec.cycles[0]; c != (Cycle{Granularity: "M5", Minutes: 5, Bucket: k, Start: start, End: start.Add(5 * time.Minute)}) {
+	if c := rec.cycles[0]; c != (Cycle{Granularity: "M5", Minutes: 5, Bucket: k, Start: start, End: start.Add(5 * time.Minute), At: tick(k)}) {
 		t.Fatalf("first cycle %+v", c)
 	}
 }

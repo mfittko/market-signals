@@ -6,9 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"maps"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
@@ -69,13 +66,7 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 			return nil
 		}
 		fresh := FreshBars(snap.Values)
-		w, _ := snap.Values["watchers"].(string)
-		for _, p := range slices.Sorted(maps.Keys(settings.PairSet(w))) {
-			inst, rest, _ := strings.Cut(p, "|")
-			gran, _, _ := strings.Cut(rest, "|") // the scheduler's Granularities reading
-			if inst == "" || strings.TrimSpace(gran) != c.Granularity {
-				continue
-			}
+		for _, inst := range scheduler.Watched(snap.Values, c.Granularity) {
 			if err := recordSignals(ctx, d, log, n, inst, c.Granularity, bar, fresh, c.Start); err != nil {
 				return err
 			}

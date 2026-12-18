@@ -14,12 +14,28 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/news"
+	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
 func TestNewsQueriesPathLoadsFromPlatform(t *testing.T) {
 	// the api runs in platform/ and this test in platform/cmd/api
 	if q, err := news.LoadQueries(filepath.Join("../..", newsQueries)); err != nil || len(q) == 0 {
 		t.Fatalf("queries %v: %v", q, err)
+	}
+}
+
+func TestCycleHooksRunTheBotAfterTheFlips(t *testing.T) {
+	var names []string
+	for _, h := range cycleHooks(queue.NewDB(nil), nil, slog.Default()) {
+		names = append(names, h.Name)
+	}
+	if !slices.Equal(names, []string{"flips", "bot"}) {
+		t.Fatalf("cycle hooks %q", names)
+	}
+	// the api runs in platform/ and this test in platform/cmd/api
+	if _, err := queue.ResolvePaperTerms(nil, strategy.BotFor{}, "WTICO/USD", filepath.Join("../..", spreadsFile)); err != nil {
+		t.Fatal(err)
 	}
 }
 

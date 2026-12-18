@@ -57,7 +57,7 @@ func (m memLookup) NameByEngineID(_ context.Context, id int64) (string, bool, er
 func (m memLookup) ActiveByName(_ context.Context, name string) (Active, bool, error) {
 	for _, r := range m {
 		if r.active && r.name == name {
-			return Active{r.name, r.version, ""}, true, nil
+			return Active{Name: r.name, Version: r.version}, true, nil
 		}
 	}
 	return Active{}, false, nil
@@ -110,6 +110,32 @@ func TestResolveDropsAStrategyIdBeyond2To53(t *testing.T) {
 
 func TestGoldenResolve(t *testing.T) {
 	replayResolve(t, func(_ *testing.T, rows []row) Lookup { return memLookup(rows) })
+}
+
+// The instruments CSV of the active version limits the combos it decides, as runBot in scripts/bot.mjs reads it.
+func TestActiveScope(t *testing.T) {
+	d := testutil.DB(t)
+	ctx := context.Background()
+	for _, c := range []struct {
+		instruments any
+		in          bool
+	}{
+		{nil, true},
+		{"", true},
+		{"WTICO/USD|M5", true},
+		{" EUR/USD|H1 , WTICO/USD | M5 ", true},
+		{"WTICO/USD|M1,EUR/USD|M5", false},
+		{",|", false},
+	} {
+		if _, err := d.ExecContext(ctx, `DELETE FROM strategies; INSERT INTO strategies (name,version,prompt,instruments,created_by,created_at,active,archived,dedicated)
+			VALUES ('trend',1,'rules',$1,'test',$2,true,false,false)`, c.instruments, created); err != nil {
+			t.Fatal(err)
+		}
+		a, ok, err := Store{d}.ActiveByName(ctx, "trend")
+		if err != nil || !ok || a.InScope("WTICO/USD", "M5") != c.in {
+			t.Errorf("%v: %+v in scope %v, want %v (%v)", c.instruments, a, a.InScope("WTICO/USD", "M5"), c.in, err)
+		}
+	}
 }
 
 // TestGoldenResolveStore replays the same cases through the database Lookup.

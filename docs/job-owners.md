@@ -132,8 +132,10 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   `data/settings.json` into this store, so restart the api after a change. Node also reads the three values from its
   environment, and Go does not. Desktop notices end with the engine, because Go sends only through Pushover.
 - The Go paper bot runs. This check is required, because the engine stop in step 2 also stops the Node paper bot. `GET`
-  the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. The flag alone runs no
-  Go bot job, so the running build must also contain one. None exists yet, so the live handover waits.
+  the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. With the flag
+  `go`, the Go `bot` cycle hook settles bars and books stored decisions. With `botModelCalls` on, it also decides each
+  event bar of an enabled Go combo with one model call and books the decision. The live handover still waits for the
+  live switch steps (peak equity import, halt reset route and runbook) that a later change adds.
   [Offline paper handoff](#offline-paper-handoff) describes the order that moves the bot. After that move, keep every
   Node combo disabled while `owners.bot` is `go`. While `owners.bot` is `go`, each api start keeps the stored Go `bot`
   block, so disabling a Node combo does not disable the Go combo.
@@ -313,7 +315,9 @@ portfolio route returns 503 with `paper account not seeded`, and the chart heade
 empty book. Keep the flag `node` until the Node book is imported into the Go ledger. To revert the reads, `PUT`
 the body `{"bot": "node"}`.
 
-Node remains the production writer. No Go bot job runs yet. The job-wide `jobOwner.bot` flag defaults to
+Node remains the production writer. With the flag `go`, the Go `bot` cycle hook settles bars and books stored
+decisions. With `botModelCalls` on, it also decides each event bar of an enabled Go combo with one model call and
+books the decision. The job-wide `jobOwner.bot` flag defaults to
 `node`. It moves the reads above. While it is `go`, each api start keeps the stored Go `bot` block
 (`platform/internal/settings/store.go:126`). It cannot stop Node, select a combo or move the book. Node checks
 `bot.bots` per combo. Leave live settings unchanged. Production cutover belongs to #366.

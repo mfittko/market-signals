@@ -150,3 +150,28 @@ func TestGranularitiesMatchNode(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchedReadsGranularitiesPairs(t *testing.T) {
+	vals := map[string]any{"watchers": "WTICO/USD| M5 |x, BCO/USD|M5, WTICO/USD|M5, XAU/USD|M15, SPX, |M5"}
+	if got, want := Watched(vals, "M5"), []string{"BCO/USD", "SPX", "WTICO/USD"}; !slices.Equal(got, want) {
+		t.Errorf("Watched M5 = %v, want %v", got, want)
+	}
+	if got := Watched(vals, "H1"); len(got) != 0 {
+		t.Errorf("Watched H1 = %v, want none", got)
+	}
+	// A list with no instrument falls back to the settings pair, as Node parseWatchers does.
+	for _, c := range []struct {
+		name, gran string
+		vals       map[string]any
+		want       []string
+	}{
+		{"empty watchers", "M5", map[string]any{"watchers": "", "instrument": "WTICO/USD", "granularity": "M5"}, []string{"WTICO/USD"}},
+		{"no-pair watchers", "H1", map[string]any{"watchers": " , |M5", "instrument": "SPX", "granularity": "H1"}, []string{"SPX"}},
+		{"no settings", "M5", nil, []string{"BCO/USD"}},
+		{"fallback of another granularity", "M5", map[string]any{"instrument": "SPX", "granularity": "H1"}, nil},
+	} {
+		if got := Watched(c.vals, c.gran); !slices.Equal(got, c.want) {
+			t.Errorf("%s: Watched %s = %v, want %v", c.name, c.gran, got, c.want)
+		}
+	}
+}

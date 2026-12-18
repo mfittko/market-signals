@@ -96,7 +96,8 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	maxTok, _ := strconv.Atoi(os.Getenv("MS_LLM_MAX_TOKENS"))
 	gw := runtime.NewGateway(storeSource(st.DB), log)
 	gw.Record = api.RecordSpend(st.DB)
-	cfg.Complete, cfg.ModelConfigured = (&runtime.LLM{GW: gw, MaxTokens: maxTok}).Complete, gw.Configured
+	llm := &runtime.LLM{GW: gw, MaxTokens: maxTok}
+	cfg.Complete, cfg.ModelConfigured = llm.Complete, gw.Configured
 	if engine != "" {
 		cfg.MonitorLastPass = &monitor.LastPass{}
 	}
@@ -117,8 +118,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 		p.news = (&news.Poller{DB: st.DB, Sources: &news.Sources{Client: client, Log: log}, Queries: queries, Log: log}).Run
 	}
 	// after the stack lock, so one runner keeps the cycle cursors per database
-	// No judge yet: the hook records with notify off, so no cycle enqueues a flip or an impulse.
-	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: []scheduler.Hook{alert.FlipHook(st.DB, log, nil)}, Log: log}).Run
+	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: cycleHooks(st, llm, log), Log: log}).Run
 	if engine != "" {
 		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 		p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
@@ -221,6 +221,20 @@ const pullbackSpec = "../docs/research/experiments/pullback/spec.json"
 
 // newsQueries is the per-instrument news queries file, relative to platform/ as pullbackSpec is.
 const newsQueries = "../config/news-queries.json"
+
+// spreadsFile is the instrument spread file of the paper bot, relative to platform/ as pullbackSpec is.
+const spreadsFile = "../config/spreads.json"
+
+// botDecisionTimeout is the model deadline of one paper bot decision, the Node decision timeout. The cycle deadline
+// caps it.
+const botDecisionTimeout = 3 * time.Minute
+
+// cycleHooks are the steps of each cycle in order. The bot runs after the flips, as the Node cycle runs the bot of a
+// combo after its alerts. No judge yet: the flip hook records with notify off, so no cycle enqueues a flip or an
+// impulse.
+func cycleHooks(st *queue.Store, llm *runtime.LLM, log *slog.Logger) []scheduler.Hook {
+	return []scheduler.Hook{alert.FlipHook(st.DB, log, nil), api.BotHook(st, llm, log, spreadsFile, botDecisionTimeout, nil)}
+}
 
 // pullbackLoop returns the prospective pullback journal loop, which ticks hourly. It returns nil, so the api
 // makes no daily fetch, unless both MS_PULLBACK_JOURNAL (the journal file) and MS_PULLBACK_START (the go-live
