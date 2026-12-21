@@ -56,6 +56,7 @@ try {
       ? { strategies: ['Trend', 'Fresh'].map(name => ({ name, activeVersion: 2, versions: 2, agents: 1, updatedAt: '2026-01-02T03:00:00Z', archived: false })) }
       : { versions: [version(2, 'spec'), version(1, 'prompt-only')], scopes: [] } }));
     const openStrategies = async (json, status = 200) => {
+      methods.length = 0;
       response = { json, status, headers: { 'X-MS-Contract': '1' } };
       await page.goto((process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000') + '/strategies');
     };
@@ -71,6 +72,7 @@ try {
     if (process.env.E2E_OUT) await page.screenshot({ path: `${process.env.E2E_OUT}/strategies-${width}.png`, fullPage: true });
     await page.getByRole('button', { name: /^Fresh/ }).click();
     await card('Paper scorecard').getByText('The Go paper bot has closed no trade with this strategy.').waitFor();
+    assert.deepEqual(methods, ['GET']); // one response holds the rows of all strategies
     await openStrategies({ error: 'private' }, 500);
     await card('Paper scorecard').getByRole('alert').getByText('Scorecard unavailable.').waitFor();
     assert.equal((await cells('Versions')).length, 2);

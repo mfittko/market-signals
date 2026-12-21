@@ -147,9 +147,9 @@ type strategyVersion struct {
 
 func (s *Server) getStrategy(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	// A JSON null is no spec, as in saveVersion.
+	// A spec is a JSON object. NULL and any other JSON value count as no spec.
 	rows, err := s.st.DB.QueryContext(r.Context(),
-		`SELECT version, prompt, CASE WHEN COALESCE(spec,'null')='null' THEN 'prompt-only' ELSE 'spec' END,
+		`SELECT version, prompt, CASE WHEN json_type(spec)='object' THEN 'spec' ELSE 'prompt-only' END,
 		active AND NOT archived, created_by, created_at FROM strategies WHERE name=$1 ORDER BY version DESC`, name)
 	if err != nil {
 		s.fail500(w, err)

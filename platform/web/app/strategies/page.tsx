@@ -13,13 +13,7 @@ const FILTERS: [Filter, string][] = [["inuse", "In use"], ["unused", "Unused"], 
 const matches = (s: Summary, f: Filter) => f === "all" || (f === "archived" ? s.archived : f === "inuse" ? !s.archived && s.agents > 0 : !s.archived && s.agents === 0);
 type Version = { version: number; prompt: string; kind: 'spec' | 'prompt-only'; active: boolean; createdBy: string; createdAt: string };
 
-function Scorecard({ name }: { name: string }) {
-  const [board, setBoard] = useState<Evaluation['scoreboard'] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    api('/evaluation', undefined, evaluationSchema).then((r) => setBoard(r.scoreboard),
-      (e) => setError(e instanceof ContractError ? e.message : 'Scorecard unavailable. Check the API connection and reload the page.'));
-  }, []);
+function Scorecard({ name, board, error }: { name: string; board: Evaluation['scoreboard'] | null; error: string | null }) {
   if (error) return <p role="alert" className="msg err">{error}</p>;
   if (!board) return <Loading />;
   const rows = board.filter((r) => r.strategyName === name).sort((a, b) => b.strategyDbVersion! - a.strategyDbVersion!);
@@ -66,6 +60,8 @@ export default function StrategiesPage() {
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState<Filter>("inuse");
   const [q, setQ] = useState("");
+  const [board, setBoard] = useState<Evaluation['scoreboard'] | null>(null);
+  const [boardError, setBoardError] = useState<string | null>(null);
   const latest = useRef<string | null>(null);
   const msgEl = useRef<HTMLParagraphElement>(null);
   const archiveDialog = useRef<HTMLDialogElement>(null);
@@ -97,6 +93,11 @@ export default function StrategiesPage() {
       if (first) void open(first);
     }).catch((e) => setMsg({ ok: false, text: String(e.message ?? e) }));
   }, [loadList, open]);
+  // one response holds the rows of all strategies, so the page loads it once
+  useEffect(() => {
+    api('/evaluation', undefined, evaluationSchema).then((r) => setBoard(r.scoreboard),
+      (e) => setBoardError(e instanceof ContractError ? e.message : 'Scorecard unavailable. Check the API connection and reload the page.'));
+  }, []);
 
   const shown = (list ?? []).filter((s) => matches(s, filter) && s.name.toLowerCase().includes(q.trim().toLowerCase()));
   const cur = list?.find((s) => s.name === sel);
@@ -190,7 +191,7 @@ export default function StrategiesPage() {
                 <Sharpen name={sel} mode="refine" draft={draft} scopes={scopes} onApply={(p) => setDraft(p)} />
               </Card>
             )}
-            <Card title="Paper scorecard"><Scorecard name={sel} /></Card>
+            <Card title="Paper scorecard"><Scorecard name={sel} board={board} error={boardError} /></Card>
             <Card title="Versions">
               <div className="scroll"><table>
                 <thead><tr><th>Version</th><th>Saved</th><th>By</th><th /></tr></thead>

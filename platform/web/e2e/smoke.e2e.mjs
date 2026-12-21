@@ -114,7 +114,7 @@ const runningAnimations = (page) => page.evaluate(() => document.getAnimations()
 const openStrategies = async (page, archive) => {
   const sent = [];
   let archived = false;
-  const version = (v) => ({ version: v, prompt: `Prompt ${v}`, active: v === 2, createdBy: 'e2e', createdAt: '2026-11-20T11:40:00Z' });
+  const version = (v) => ({ version: v, kind: 'prompt-only', prompt: `Prompt ${v}`, active: v === 2, createdBy: 'e2e', createdAt: '2026-11-20T11:40:00Z' });
   await page.route(/\/api\/v1\/strategies(?:\/|$)/, async (route) => {
     const req = route.request();
     const key = `${req.method()} ${new URL(req.url()).pathname.slice('/api/v1'.length)}`;
