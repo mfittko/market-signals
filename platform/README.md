@@ -380,8 +380,9 @@ No live job feeds the replay or delivers notifications.
 is `go`, the flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter
 judges the flip outside the write lock (`internal/api/flip_judge.go`). Otherwise the hook makes no model call and
 writes no row, and the Node engine sends the alerts. Setting `jobOwner.alerts` to `go` therefore also starts the paid
-filter calls, unless the `provider` setting is `none`; `botModelCalls` does not cover them. With `none`, flips go out
-unfiltered. [Job owners](../docs/job-owners.md#alerts) lists the providers and the check before the handover.
+filter calls, unless the provider settings turn the filter off; `botModelCalls` does not cover them. When the filter is
+off, flips go out unfiltered. [Job owners](../docs/job-owners.md#alerts) lists the provider settings and the check
+before the handover.
 
 - `alert.Enqueue` writes one `pending` row in `alert_deliveries` per enabled adapter, inside the producer's
   transaction. The only adapter is Pushover, enabled by `PUSHOVER_ENABLED`. It reads `PUSHOVER_TOKEN` and
@@ -546,9 +547,9 @@ The offset leaves bucket boundaries, cycle deadlines and health thresholds uncha
   supertrend period 10 and multiplier 3. A fresh last flip (at most `freshBars` bars back, default 1) is recorded in
   `signals` once, with the win rate; a flip of the same signal within 3 bars of one of the pair's newest 10 stored
   flips gets the verdict `duplicate`. A pair without that bar or without 500 bars is skipped until a later cycle. The
-  hook sends each new tradeable flip to the LLM filter, unless the `provider` setting is `none`. It enqueues the flip
-  alerts that the filter does not suppress, and the impulse alerts. [Alert delivery](#alert-delivery) describes the
-  paid filter calls.
+  hook sends each new tradeable flip to the LLM filter, unless the
+  [provider settings](../docs/job-owners.md#alerts) turn the filter off. It enqueues the flip alerts that the filter
+  does not suppress, and the impulse alerts. [Alert delivery](#alert-delivery) describes the paid filter calls.
 - The `bot` hook idles unless `jobOwner.bot` is `go`. It also returns at once for a catch-up bucket, whose end is not
   after the run time. For each watched pair of the cycle's granularity whose Go `bot.bots` entry is enabled, it takes
   the bar that closed before the cycle start. It settles that bar (replay of the open positions, combo mark, drawdown
