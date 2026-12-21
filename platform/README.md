@@ -374,10 +374,12 @@ No live job feeds the replay or delivers notifications.
 
 ## Alert delivery
 
-`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. The flip hook can
-enqueue flip and impulse alerts in the transaction that records them, after a judge decides the flip outside the
-write lock. The api start wires no judge, so the hook records with notify off and the Node engine keeps sending
-flip and impulse alerts.
+`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. While `jobOwner.alerts`
+is `go`, the flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter
+judges the flip outside the write lock (`internal/api/flip_judge.go`). Otherwise the hook makes no model call and
+writes no row, and the Node engine sends the alerts. Setting `jobOwner.alerts` to `go` therefore also starts the paid
+filter calls, unless the `provider` setting is `none`; `botModelCalls` does not cover them. With `none`, flips go out
+unfiltered. [Job owners](../docs/job-owners.md#alerts) lists the providers and the check before the handover.
 
 - `alert.Enqueue` writes one `pending` row in `alert_deliveries` per enabled adapter, inside the producer's
   transaction. The only adapter is Pushover, enabled by `PUSHOVER_ENABLED`. It reads `PUSHOVER_TOKEN` and

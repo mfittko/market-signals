@@ -34,8 +34,17 @@ func GoOwnsAlerts(ctx context.Context, d *sql.DB) bool {
 // RecentSignals returns the newest limit stored signals of every kind for one pair, newest first. On one bar the
 // kinds come in descending order, as the engine's read returns them.
 func RecentSignals(ctx context.Context, d *sql.DB, instrument, granularity string, limit int) ([]Signal, error) {
+	return recent(ctx, d, instrument, granularity, "", limit)
+}
+
+// RecentFlips is RecentSignals with only the supertrend flips.
+func RecentFlips(ctx context.Context, d *sql.DB, instrument, granularity string, limit int) ([]Signal, error) {
+	return recent(ctx, d, instrument, granularity, ` AND kind = 'supertrend-flip'`, limit)
+}
+
+func recent(ctx context.Context, d *sql.DB, instrument, granularity, filter string, limit int) ([]Signal, error) {
 	rows, err := d.QueryContext(ctx, `SELECT time, kind, signal, price, win_rate, verdict, reason, notified FROM signals
-		WHERE instrument = $1 AND granularity = $2 ORDER BY time DESC, kind DESC LIMIT $3`, instrument, granularity, limit)
+		WHERE instrument = $1 AND granularity = $2`+filter+` ORDER BY time DESC, kind DESC LIMIT $3`, instrument, granularity, limit)
 	if err != nil {
 		return nil, err
 	}

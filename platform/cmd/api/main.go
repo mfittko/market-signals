@@ -92,7 +92,8 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	cfg.STTBin = os.Getenv("MS_STT_BIN")
 	cfg.SettingsPath = settingsPath
 	home, _ := os.UserHomeDir()
-	configureChat(&cfg, st.DB, runtime.FindClaude(home, os.Getenv("PATH")), log)
+	claude := runtime.FindClaude(home, os.Getenv("PATH"))
+	configureChat(&cfg, st.DB, claude, log)
 	maxTok, _ := strconv.Atoi(os.Getenv("MS_LLM_MAX_TOKENS"))
 	gw := runtime.NewGateway(storeSource(st.DB), log)
 	gw.Record = api.RecordSpend(st.DB)
@@ -118,7 +119,8 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 		p.news = (&news.Poller{DB: st.DB, Sources: &news.Sources{Client: client, Log: log}, Queries: queries, Log: log}).Run
 	}
 	// after the stack lock, so one runner keeps the cycle cursors per database
-	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: cycleHooks(st, llm, log), Log: log}).Run
+	zone := machineZone(os.Getenv("TZ"), "/etc/localtime", log)
+	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: cycleHooks(st, gw, llm, claude, zone, log), Log: log}).Run
 	if engine != "" {
 		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 		p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
@@ -229,11 +231,33 @@ const spreadsFile = "../config/spreads.json"
 // caps it.
 const botDecisionTimeout = 3 * time.Minute
 
+// notesRoot is the repository root, where a relative notesFile starts, relative to platform/ as pullbackSpec is.
+const notesRoot = ".."
+
 // cycleHooks are the steps of each cycle in order. The bot runs after the flips, as the Node cycle runs the bot of a
-// combo after its alerts. No judge yet: the flip hook records with notify off, so no cycle enqueues a flip or an
-// impulse.
-func cycleHooks(st *queue.Store, llm *runtime.LLM, log *slog.Logger) []scheduler.Hook {
-	return []scheduler.Hook{alert.FlipHook(st.DB, log, nil), api.BotHook(st, llm, log, spreadsFile, botDecisionTimeout, nil)}
+// combo after its alerts. While jobOwner.alerts is go, the flip hook makes the paid filter calls through gw or the
+// claude binary; botModelCalls covers only the bot.
+func cycleHooks(st *queue.Store, gw *runtime.Gateway, llm *runtime.LLM, claude string, zone *time.Location, log *slog.Logger) []scheduler.Hook {
+	judge := &api.FlipJudge{DB: st.DB, Gateway: gw, Claude: runtime.NewClaudeCode(claude, gw.Record, log), Root: notesRoot, Zone: zone, Log: log, Now: time.Now}
+	return []scheduler.Hook{alert.FlipHook(st.DB, log, &alert.Notify{Judge: judge.Decide, Location: zone}),
+		api.BotHook(st, llm, log, spreadsFile, botDecisionTimeout, nil)}
+}
+
+// machineZone returns the IANA zone named by tz, else by the target of the zone link, else UTC with a warning.
+// time.Local has no name, and the filter payload needs one.
+func machineZone(tz, link string, log *slog.Logger) *time.Location {
+	target, _ := os.Readlink(link)
+	_, linked, _ := strings.Cut(target, "zoneinfo/")
+	for _, name := range []string{tz, linked} {
+		if name == "" || name == "Local" { // LoadLocation reads "" as UTC and "Local" as the unnamed local zone
+			continue
+		}
+		if z, err := time.LoadLocation(name); err == nil {
+			return z
+		}
+	}
+	log.Warn("the machine zone has no IANA name; alert times use UTC", "tz", tz, "link", target)
+	return time.UTC
 }
 
 // pullbackLoop returns the prospective pullback journal loop, which ticks hourly. It returns nil, so the api

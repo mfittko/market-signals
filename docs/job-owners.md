@@ -65,25 +65,43 @@ Go reader: the Go signal reads. With the flag `go`, `/live`, the Desk row, the i
 (`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream and the agent tool
 `get_recent_signals` read the Go `signals` table and stop asking the engine
 (`platform/internal/alert/signals.go`). Go job: the flip hook of the api's cycle runner
-(`platform/internal/alert/flips.go`). With the flag `go`, it records each fresh supertrend flip of the watched pairs
-from the Go candle store in that table, with the win rate and the re-detection mark, as the Node cycle does with
-notify off: no filter verdict and no push. The hook has a notify path that judges each new flip outside the write
-lock and commits the flip, its snapshot, the impulse and their delivery rows in one transaction. The api start wires
-no judge, so the hook enqueues no flip or impulse alert. The Go Pushover dispatcher delivers only rows that Go
-enqueued; today only the paper ledger's drawdown halt notice enqueues one. `PUSHOVER_ENABLED` decides at enqueue time
-whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`).
+(`platform/internal/alert/flips.go`). With the flag `go`, it takes each fresh supertrend flip of the watched pairs from
+the Go candle store and judges it with the LLM filter (`platform/internal/api/flip_judge.go`). One transaction then
+commits the flip with its verdict, its snapshot, the impulse and their delivery rows. The Go Pushover dispatcher
+delivers these rows. `PUSHOVER_ENABLED` decides at enqueue time whether a row gets a Pushover delivery
+(`platform/internal/alert/store.go:37-49`).
+
+**Setting `jobOwner.alerts` to `go` also starts the paid filter calls, unless the provider is `none`.**
+`botModelCalls` does not cover these calls. While the flag is not `go`, the hook makes no model call and writes no row.
+With the flag `go`, one new tradeable flip makes one filter decision, with at most one fallback call. If the flip
+changes during the decision, the hook decides once more. Each billed call writes one `model_spend` row with the call
+site `alert_filter`. When the spend of the day reaches `llmDailyCapUsd`, Go makes no OpenAI call, and the alert goes
+out with a `filter error:` reason. `claude-code` calls cost 0, so the cap does not stop them.
+
+`provider` and `llmFallbackProvider` in the Go settings store select the filter model:
+
+| Value | Filter |
+|---|---|
+| `openai`, `openai-compatible` | The OpenAI-shaped endpoint of the settings |
+| `claude-code` | The local `claude` binary that the api found at its start. Another path in `claudeBin` fails the call. |
+| `none` | Off. Go sends every flip unfiltered, as Node does. |
+| `pi`, `anthropic` | No Go backend. The call fails, and the fallback is tried. |
+
+When every configured model fails, the alert goes out with a `filter error:` reason. The filter reads stored news only
+and fetches none. The payload and the alert messages use the machine zone from `TZ`, else from the `/etc/localtime`
+link. Without a zone name the api logs a warning and uses UTC.
+
 The Go recheck route `POST /api/v1/recheck` (`platform/internal/api/recheck.go`) stores a new `rechecks` row only
 with the flag `go`. Unless the flag is `go`, including when it is unset, it answers 409 and writes nothing, so the
 engine's `POST /api/recheck` stays the one writer of recheck history. No console page calls the Go route yet, and the api start wires no recheck model,
 so the route answers `no LLM provider configured`.
 
-1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. Until https://github.com/mfittko/market-signals/issues/609 is
-   merged, Go then records flips but sends no push, and the Go signal reads show the Go rows. Keep the flag `node`
-   until then. After the merge, follow [Alert handover](#alert-handover).
+1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. This starts the alerts and the paid filter calls. Set it only as
+   step 5 of the [Alert handover](#alert-handover).
 2. Node switch: none. Do not empty the Node watcher list to stop Node alerts. An empty list falls back to the default
    combo, and the Go candle keeper reads the same `watchers` key. Node alerts stop with the engine stop.
-3. Shadow overlap: none while the flag is `node`, because the flip hook idles. With the flag `go` and the judge wired,
-   a running engine sends every alert a second time. Stop the engine before you set the flag.
+3. Shadow overlap: none while the flag is `node`, because the flip hook idles. With the flag `go`, a running engine
+   sends every alert a second time. Stop the engine before you set the flag.
 4. Verify: `GET` the job owners and check that `owners.alerts` is `go`.
 5. Revert: `PUT` the body `{"alerts": "node"}`. After a handover, follow [Alert rollback](#alert-rollback).
 
@@ -131,6 +149,16 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   With Pushover off, Go records an alert with `notified` = 1 and sends nothing. The api start copies
   `data/settings.json` into this store, so restart the api after a change. Node also reads the three values from its
   environment, and Go does not. Desktop notices end with the engine, because Go sends only through Pushover.
+- The filter provider has a Go backend. This query prints `provider` and `llmFallbackProvider` from the Go store:
+
+  ```sh
+  sqlite3 -readonly .dev/ms.db "SELECT key, value FROM settings WHERE key IN ('provider', 'llmFallbackProvider')"
+  ```
+
+  Each value must be `openai`, `openai-compatible` or `claude-code`. A missing `llmFallbackProvider` row is allowed and
+  means no fallback. The value `none` in `provider` means that Go sends every flip unfiltered and makes no filter call.
+  With any other provider, step 5 also starts the paid filter calls. If `provider` has no row or another value, set it
+  in `data/settings.json` and restart the api.
 - The Go paper bot runs. This check is required, because the engine stop in step 2 also stops the Node paper bot. Move
   the paper bot first with the [live switch](#live-switch) steps of the `bot` section, including its verification.
   Then `GET` the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. Keep every Node combo disabled
@@ -173,7 +201,7 @@ recorded, and its delivery ends `failed` with `stale`.
    `grep 'control plane listening' .dev/api.launchd.log` must carry a time before the next second 5. The candle keeper
    then stores the missed bars at second 5, before the first cycle at second 50. If the line is late or missing, stop
    the api as in step 1 and repeat this step once. If it is late or missing again, follow the failure steps below.
-5. `PUT` the body `{"alerts": "go"}` before that cycle. A cycle that runs while the flag is `node` finishes its bars
+5. `PUT` the body `{"alerts": "go"}` before that cycle. This also starts the paid filter calls. A cycle that runs while the flag is `node` finishes its bars
    without an alert.
 6. `GET` the job owners and check that `owners.alerts` is `go`. The `curl` commands above exit with 0 on an error
    answer, so the `PUT` alone proves nothing. If it is not `go`, follow the failure steps below.

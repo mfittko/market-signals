@@ -79,6 +79,17 @@ func TestRecentSignalsWithOutcomesMatchTheEngine(t *testing.T) {
 		t.Fatalf("got\n%v\nwant\n%v", got, want)
 	}
 
+	// the newest 3 rows hold 2 impulses, which take no place in the flip limit
+	flips, err := RecentFlips(ctx, d, "WTICO/USD", "M5", 3)
+	if err != nil || len(flips) != 3 {
+		t.Fatalf("the newest 3 flips: %v %+v", err, flips)
+	}
+	for i, b := range []int{8, 7, 3} {
+		if flips[i].Kind != "supertrend-flip" || !flips[i].Time.Equal(bar(b)) {
+			t.Fatalf("flip %d: %+v", i, flips[i])
+		}
+	}
+
 	limited, err := RecentSignals(ctx, d, "WTICO/USD", "M5", 3)
 	if err != nil || len(limited) != 3 || !limited[2].Time.Equal(bar(8)) || limited[0].OutcomePct != nil {
 		t.Fatalf("the newest 3, without outcomes: %v %+v", err, limited)
