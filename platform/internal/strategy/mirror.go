@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/legacy"
@@ -23,7 +24,7 @@ type MirrorReport struct {
 	Inserted  int     `json:"inserted"`
 	Skipped   int     `json:"skipped"` // already stored with the same prompt
 	Clashes   []Clash `json:"clashes"`
-	Recreated []Clash `json:"recreated"` // was stored under another engine id; the engine's new row replaced it
+	Recreated []Clash `json:"recreated"` // was released or stored under another engine id; the engine's row replaced it
 }
 
 // Mirror copies the engine strategy versions that the store does not hold yet, with the engine's
@@ -39,6 +40,10 @@ func Mirror(ctx context.Context, d *sql.DB, sqlitePath string) (MirrorReport, er
 	rows, err := legacy.ReadStrategies(ctx, sqlitePath)
 	if err != nil {
 		return MirrorReport{}, err
+	}
+	// the engine seeds an empty table, so a source without versions is a wrong file and must release nothing
+	if len(rows) == 0 {
+		return MirrorReport{}, fmt.Errorf("engine database %s holds no strategies", sqlitePath)
 	}
 	rep := MirrorReport{Source: len(rows), Clashes: []Clash{}, Recreated: []Clash{}}
 	err = db.Write(ctx, d, func(tx *sql.Tx) error {
@@ -60,7 +65,7 @@ func Mirror(ctx context.Context, d *sql.DB, sqlitePath string) (MirrorReport, er
 				clashed[s.Name] = true
 			}
 		}
-		// empty lists must encode as [], because json_each reads null as one NULL row
+		// an empty list must encode as [], because json_each reads null as one NULL row
 		live, clashes := make([]int64, 0, len(rows)), []string{}
 		for _, s := range rows {
 			live = append(live, s.ID)

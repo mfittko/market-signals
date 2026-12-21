@@ -182,10 +182,12 @@ func found[T any](v T, err error) (T, bool, error) {
 	return v, err == nil, err
 }
 
-// ActiveName picks the first active row in engine order, as the engine's unordered SQLite read does.
+// ActiveName picks the first active row in engine id order, as the engine's unordered SQLite read does. Rows the
+// engine does not hold, with a missing or negative engine id, follow in name and version order.
 func (s Store) ActiveName(ctx context.Context) (string, bool, error) {
 	var n string
-	err := s.Q.QueryRowContext(ctx, `SELECT name FROM strategies WHERE active ORDER BY engine_id NULLS LAST, name, version LIMIT 1`).Scan(&n)
+	err := s.Q.QueryRowContext(ctx, `SELECT name FROM strategies WHERE active
+		ORDER BY CASE WHEN engine_id>0 THEN engine_id END NULLS LAST, name, version LIMIT 1`).Scan(&n)
 	return found(n, err)
 }
 

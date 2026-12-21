@@ -294,6 +294,20 @@ func TestMirrorReleasesADeletedVersionAndTakesItsRecreation(t *testing.T) {
 				unmapped(2, -2)
 			}
 
+			// the engine row returns with its original id
+			mirror(`INSERT INTO strategies (id,name,version,prompt,active,created_by,created_at)
+				VALUES (2,'alpha',2,'alpha two',1,'`+createdBy+`','2026-01-05T00:00:00.000Z')`,
+				MirrorReport{Source: 2, Skipped: 1, Recreated: []Clash{{"alpha", 2}}})
+			if n, ok, err := st.NameByEngineID(ctx, 2); err != nil || !ok || n != "alpha" {
+				t.Fatalf("returned engine id: %q %v %v", n, ok, err)
+			}
+			if a, ok, err := st.ActiveByName(ctx, "alpha"); err != nil || !ok || a != (Active{"alpha", 2, "alpha two", ""}) {
+				t.Fatalf("returned version: %+v %v %v", a, ok, err)
+			}
+			unmapped(-2)
+			mirror(`DELETE FROM strategies WHERE id=2`, MirrorReport{Source: 1, Skipped: 1})
+			unmapped(2, -2)
+
 			engineDB(t, path, [4]any{"alpha", 2, "alpha two b", 0})
 			mirror(`UPDATE strategies SET active=1, instruments='WTICO/USD|M5', created_by='`+createdBy+`' WHERE id=3`,
 				MirrorReport{Source: 2, Skipped: 1, Recreated: []Clash{{"alpha", 2}}})
@@ -312,12 +326,15 @@ func TestMirrorReleasesADeletedVersionAndTakesItsRecreation(t *testing.T) {
 				t.Fatalf("a repeat import changed the store:\n%s\n%s", before, after)
 			}
 
-			// an engine without versions releases its rows and leaves the console-only version active
-			mirror(`DELETE FROM strategies`, MirrorReport{})
-			var rows int
-			var active string
-			if err := d.QueryRow(`SELECT count(*), string_agg(name, ' ') FILTER (WHERE active) FROM strategies`).Scan(&rows, &active); err != nil || rows != 3 || active != "local" {
-				t.Fatalf("empty engine: %d rows, active %q %v", rows, active, err)
+			// an engine without versions is a wrong file: the import fails and changes nothing
+			if _, err := engine.Exec(`DELETE FROM strategies`); err != nil {
+				t.Fatal(err)
+			}
+			if rep, err := Mirror(ctx, d, path); err == nil || !strings.Contains(err.Error(), "holds no strategies") {
+				t.Fatalf("empty engine: %+v %v", rep, err)
+			}
+			if after := dump(t, d); after != before {
+				t.Fatalf("an empty engine changed the store:\n%s\n%s", before, after)
 			}
 		})
 	}

@@ -588,6 +588,8 @@ https://github.com/mfittko/market-signals/issues/365.
 - When the engine deleted a version, the mirror releases the stored row: it negates `engine_id` and clears `active`. The
   row and its text stay. No legacy `strategyId` resolves to a released row. When the engine saves the same name and
   version again under a new id, the engine's row replaces the stored one.
+- An engine database without strategies is a wrong file, because the engine seeds an empty table. `strategies-import`
+  then prints an error, changes nothing and exits with 1.
 - A clashed name is never touched. The mirror finds every clashed name before its first write, then inserts nothing and
   changes no flag or `engine_id` for that name. A name clashes when one of its engine versions is stored with another
   prompt, when its `engine_id` is stored on another version, or when it differs only in case
@@ -596,21 +598,32 @@ https://github.com/mfittko/market-signals/issues/365.
   `engine_id`), even when the prompts match. Imported chat versions already have an `engine_id` and still sync.
   The JSON report counts inserted and skipped versions and lists two other kinds of version:
   - `clashes`: every engine version of a clashed name.
-  - `recreated`: a version the engine deleted and saved again under a new id. This run replaced the stored row.
+  - `recreated`: a version the engine deleted and holds again, under a new id or its original one. This run replaced
+    the stored row.
 - While a clash remains, `strategies-import` prints the report and exits with 1. This exit has already stored every other
-  name. An exit 1 without a report stored nothing. To correct a clash, delete the clashing engine version. These
-  commands use the engine database, so run them from the repository root of the checkout that owns it:
-  1. Find the clashing version. The report lists every engine version of the name, so compare their prompts with the
-     versions of that name on the console strategies page. Then list the engine versions to get its `id` and `active`
-     value:
+  name. An exit 1 without a report stored nothing. An `engine_id` stored on another version, or a `UNIQUE` failure, means
+  a replaced or restored engine database: stop, ask the owner and delete nothing. To correct any other clash, delete the
+  clashing engine version. These commands use the engine database, so run them from the repository root of the checkout
+  that owns it:
+  1. Find the clashing version. The report lists every engine version of the name. Print them with their full prompts.
+     Replace `<name>` with the name from the report:
 
      ```sh
-     node --input-type=module -e "import { listStrategies } from './scripts/strategies.mjs'; console.table(listStrategies('data/candles.db', { includeArchived: true }), ['id', 'name', 'version', 'active', 'archived', 'promptPreview'])"
+     sqlite3 -readonly -line data/candles.db "SELECT id, version, active, archived, prompt FROM strategies WHERE name='<name>' ORDER BY version"
      ```
 
-  2. If `active` is 1, stop and ask the owner. For a case clash, select every engine version of that name, and stop if
-     one of them is active.
-  3. Delete each selected version. Replace `<id>` with its `id`:
+     Compare the prompts with the versions of that name on the console strategies page. A local console draft (creator
+     `chat`) clashes also with an equal prompt. For a case clash, select every engine version of that name. If no single
+     version is clearly the cause of another clash, stop and ask the owner.
+  2. If `active` is 1 for a selected version, stop and ask the owner.
+  3. Before the first delete, count the engine journal rows of every selected version. Replace both `<id>` with its `id`:
+
+     ```sh
+     sqlite3 -readonly data/candles.db "SELECT count(*) FROM bot_journal WHERE context LIKE '%\"strategyId\":<id>,%' OR context LIKE '%\"strategyId\":<id>}%'"
+     ```
+
+     If a count is above 0 or the command fails, stop and ask the owner.
+  4. Delete each selected version. Replace `<id>` with its `id`:
 
      ```sh
      node --input-type=module -e "import { deleteStrategy } from './scripts/strategies.mjs'; console.log(deleteStrategy('data/candles.db', Number(process.argv[1])))" <id>
@@ -618,7 +631,7 @@ https://github.com/mfittko/market-signals/issues/365.
 
      If the command fails with `strategy has journal references`, the engine journal uses the version. Stop and ask the
      owner.
-  4. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
+  5. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
 - A mirror run can archive or deactivate the active version of a name an agent uses. Run ingest freezes only the
   highest active, unarchived version of that name. Without such a version the engine's strategy governs, so an inactive
   draft never reaches a run. Deploy this ingest rule
