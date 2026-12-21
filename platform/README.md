@@ -601,10 +601,10 @@ https://github.com/mfittko/market-signals/issues/365.
   - `recreated`: a version the engine deleted and holds again, under a new id or its original one. This run replaced
     the stored row.
 - While a clash remains, `strategies-import` prints the report and exits with 1. This exit has already stored every other
-  name. An exit 1 without a report stored nothing. An `engine_id` stored on another version, or a `UNIQUE` failure, means
-  a replaced or restored engine database: stop, ask the owner and delete nothing. To correct any other clash, delete the
-  clashing engine version. These commands use the engine database, so run them from the repository root of the checkout
-  that owns it:
+  name. An exit 1 without a report stored nothing. An `engine_id` stored on another version, the same `engine_id` stored
+  with another prompt, or a `UNIQUE` failure means a replaced or restored engine database: stop, ask the owner and delete
+  nothing. Step 4 finds both `engine_id` cases. To correct any other clash, delete the clashing engine version. Run these
+  commands from the repository root of the checkout that owns the engine database:
   1. Find the clashing version. The report lists every engine version of the name. Print them with their full prompts.
      Replace `<name>` with the name from the report:
 
@@ -623,7 +623,16 @@ https://github.com/mfittko/market-signals/issues/365.
      ```
 
      If a count is above 0 or the command fails, stop and ask the owner.
-  4. Delete each selected version. Replace `<id>` with its `id`:
+  4. Before the first delete, find the Go row that stores the `id` of each selected version. Replace `<id>` with its `id`
+     and `<go-db>` with the absolute path of the file that `MS_DB_PATH` or `-db` names:
+
+     ```sh
+     sqlite3 -readonly -line <go-db> "SELECT name, version, engine_id, prompt FROM strategies WHERE abs(engine_id)=<id>"
+     ```
+
+     If a returned row has another name, version or prompt than the engine version from step 1, or if the command fails,
+     stop, ask the owner and delete nothing. No output means that no Go row stores this `id`: continue.
+  5. Delete each selected version. Replace `<id>` with its `id`:
 
      ```sh
      node --input-type=module -e "import { deleteStrategy } from './scripts/strategies.mjs'; console.log(deleteStrategy('data/candles.db', Number(process.argv[1])))" <id>
@@ -631,7 +640,7 @@ https://github.com/mfittko/market-signals/issues/365.
 
      If the command fails with `strategy has journal references`, the engine journal uses the version. Stop and ask the
      owner.
-  5. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
+  6. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
      If the recovery deleted the engine's only strategy, the rerun exits with 1 until the engine seeds its table again.
 - A mirror run can archive or deactivate the active version of a name an agent uses. Run ingest freezes only the
   highest active, unarchived version of that name. Without such a version the engine's strategy governs, so an inactive
