@@ -57,7 +57,15 @@ test('button, wizard, tab and chart price label text uses no literal white', () 
   assert.match(label[0], /fill="var\(--on-accent\)"/);
 });
 
+const pills = rules.filter(({ selector }) => /\.(?:pill|chip|bot-on|[sc]-[a-z_]+)\b/.test(selector));
+
 test('no pill rule sets an opacity', () => {
-  const faded = rules.filter(({ selector, decl }) => /\.(?:pill|chip|bot-on|[sc]-[a-z_]+)\b/.test(selector) && 'opacity' in decl).map((r) => r.selector);
+  assert.deepEqual(pills.filter(({ decl }) => 'opacity' in decl).map((r) => r.selector), []);
+});
+
+test('no pill rule runs an animation that changes the opacity', () => {
+  const fading = [...css.matchAll(/@keyframes\s+([\w-]+)\s*\{((?:[^{}]*\{[^{}]*\})*)/g)].filter(([, , frames]) => /\bopacity\s*:/.test(frames)).map(([, name]) => name);
+  assert.ok(fading.includes('pulse'), 'the scan does not see the fading keyframes of the status dots');
+  const faded = pills.filter(({ decl }) => `${decl.animation ?? ''} ${decl['animation-name'] ?? ''}`.split(/[\s,]+/).some((word) => fading.includes(word))).map((r) => r.selector);
   assert.deepEqual(faded, []);
 });

@@ -141,8 +141,9 @@ const confirmArchive = async (page, dialog) => {
 const expectOneArchive = (sent) => expect(JSON.stringify(sent) === '[{"archived":true,"baseVersion":3}]', `archive requests: ${JSON.stringify(sent)}`);
 
 const PAGE_CHECKS = {
-  'catalogue shows the loading, empty, error and stale states': async (page) => {
+  'catalogue shows every card and the loading, empty, error and stale states': async (page) => {
     await page.goto(BASE + '/catalogue', { waitUntil: 'load' });
+    for (const name of ['Buttons', 'Fields', 'Table', 'Pills', 'Chips', 'Messages', 'Dialog', 'Loading state', 'Empty state', 'Error state', 'Stale state']) await page.getByRole('heading', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     for (const text of ['Loading…', 'No signals.', 'Cannot reach the control plane', 'Stale candles']) await page.getByText(text).waitFor({ timeout: SETTLE_CAP_MS });
   },
   'catalogue text fields show the focus outline': async (page) => {

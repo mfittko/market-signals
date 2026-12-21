@@ -43,12 +43,12 @@ h2 { font-size: 13px; margin: 0; text-transform: uppercase; letter-spacing: 0.06
 .stat-h { color: var(--muted); font-size: 11px; margin-top: 2px; }
 .stat.good .stat-v { color: var(--good); } .stat.warn .stat-v { color: var(--warn); } .stat.bad .stat-v { color: var(--bad); }
 .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: var(--fs-small); font-weight: 600; white-space: nowrap; background: var(--neutral-bg); color: var(--muted); }
-.s-running { background: var(--info-bg); color: var(--info); animation: pulse 1.6s ease-in-out infinite; }
+.s-running { background: var(--info-bg); color: var(--info); animation: ring 1.6s ease-in-out infinite; }
 .s-waiting_for_event, .s-awaiting_approval { background: var(--warn-bg); color: var(--warn); }
 .s-succeeded { background: var(--good-bg); color: var(--good); }
 .s-failed, .s-expired { background: var(--bad-bg); color: var(--bad); }
 .c-agree { background: var(--good-bg); color: var(--good); } .c-differ { background: var(--warn-bg); color: var(--warn); }
-@keyframes pulse { 50% { opacity: .55; } }
+@keyframes ring { 50% { box-shadow: 0 0 0 2px var(--info); } }
 @media (prefers-reduced-motion: reduce) { .s-running { animation: none; } }
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
