@@ -73,11 +73,11 @@ delivers these rows. `PUSHOVER_ENABLED` decides at enqueue time whether a row ge
 
 **Setting `jobOwner.alerts` to `go` also starts the paid filter calls, unless the table below turns the filter off.**
 `botModelCalls` does not cover these calls. While the flag is not `go`, the hook makes no model call and writes no row.
-With the flag `go`, one new tradeable flip makes one filter decision, with at most one fallback call. If the flip
-changes during the decision, the hook decides once more. Each billed call writes one `model_spend` row with the call
-site `alert_filter`. When the spend of the day reaches `llmDailyCapUsd`, Go makes no OpenAI call. `claude-code` calls
-cost 0, so the cap does not stop them. If a configured `claude-code` provider answers, its answer decides the alert and
-can suppress it. Otherwise the alert goes out with a `filter error:` reason.
+With the flag `go` and the filter on, one new tradeable flip makes one filter decision, with at most one fallback call.
+If the flip changes during the decision, the hook decides once more. Each billed call writes one `model_spend` row
+with the call site `alert_filter`. When the spend of the day reaches `llmDailyCapUsd`, Go makes no OpenAI call.
+`claude-code` calls cost 0, so the cap does not stop them. If a configured `claude-code` provider answers, its answer
+decides the alert and can suppress it. Otherwise the alert goes out with a `filter error:` reason.
 
 `provider` and `llmFallbackProvider` in the Go settings store select the filter model:
 
@@ -99,8 +99,8 @@ with the flag `go`. Unless the flag is `go`, including when it is unset, it answ
 engine's `POST /api/recheck` stays the one writer of recheck history. No console page calls the Go route yet, and the api start wires no recheck model,
 so the route answers `no LLM provider configured`.
 
-1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. This starts the alerts and the paid filter calls. Set it only as
-   step 5 of the [Alert handover](#alert-handover).
+1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. This starts the alerts. It also starts the paid filter calls,
+   unless the provider settings turn the filter off. Set it only as step 5 of the [Alert handover](#alert-handover).
 2. Node switch: none. Do not empty the Node watcher list to stop Node alerts. An empty list falls back to the default
    combo, and the Go candle keeper reads the same `watchers` key. Node alerts stop with the engine stop.
 3. Shadow overlap: none while the flag is `node`, because the flip hook idles. With the flag `go`, a running engine
@@ -159,9 +159,11 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   ```
 
   Each value must be `openai`, `openai-compatible` or `claude-code`. A missing `llmFallbackProvider` row or the value
-  `none` in it is allowed and means no fallback. The value `none` in `provider` means that Go sends every flip
-  unfiltered and makes no filter call. With any other provider, step 5 also starts the paid filter calls. If `provider`
-  has no row, or either key has another value, correct that key in `data/settings.json` and restart the api.
+  `none` in it is allowed and means no fallback. The value `none` in `provider` is also allowed. The filter is off in
+  two cases: `provider` is `none`, or `provider` has no row and neither `ANTHROPIC_API_KEY` nor `OPENAI_API_KEY` is
+  stored. Go then sends every flip unfiltered and makes no filter call. When the filter is on, step 5 also starts the
+  paid filter calls. If `provider` has no row, even when no API key is stored, or either key has another value, correct
+  that key in `data/settings.json` and restart the api before the handover.
 - The filter provider is configured. The query above proves the provider names only. This query prints `1` for each
   setting that has a value in the Go store, and never the value. The `models` row covers only its `openai-compatible`
   entry:
@@ -222,8 +224,8 @@ recorded, and its delivery ends `failed` with `stale`.
    `grep 'control plane listening' .dev/api.launchd.log` must carry a time before the next second 5. The candle keeper
    then stores the missed bars at second 5, before the first cycle at second 50. If the line is late or missing, stop
    the api as in step 1 and repeat this step once. If it is late or missing again, follow the failure steps below.
-5. `PUT` the body `{"alerts": "go"}` before that cycle. This also starts the paid filter calls. A cycle that runs while
-   the flag is `node` finishes its bars without an alert.
+5. `PUT` the body `{"alerts": "go"}` before that cycle. This also starts the paid filter calls, unless the provider
+   settings turn the filter off. A cycle that runs while the flag is `node` finishes its bars without an alert.
 6. `GET` the job owners and check that `owners.alerts` is `go`. The `curl` commands above exit with 0 on an error
    answer, so the `PUT` alone proves nothing. If it is not `go`, follow the failure steps below.
 
