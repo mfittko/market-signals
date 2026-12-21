@@ -632,6 +632,7 @@ https://github.com/mfittko/market-signals/issues/365.
      If the command fails with `strategy has journal references`, the engine journal uses the version. Stop and ask the
      owner.
   5. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
+     If the recovery deleted the engine's only strategy, the rerun exits with 1 until the engine seeds its table again.
 - A mirror run can archive or deactivate the active version of a name an agent uses. Run ingest freezes only the
   highest active, unarchived version of that name. Without such a version the engine's strategy governs, so an inactive
   draft never reaches a run. Deploy this ingest rule
