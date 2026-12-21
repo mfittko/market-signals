@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -272,6 +274,48 @@ func TestImportKeepsTheStoredValueOfARefusedKey(t *testing.T) {
 	}
 	if v := load(t, pool).Values["port"]; v != float64(8787) {
 		t.Fatalf("refused key lost its stored value: %v", v)
+	}
+}
+
+func TestImportRefusesNULAndKeepsTheFailClosedKeyRule(t *testing.T) {
+	stored := map[string]any{"port": 8787, "model": "m1", "PUSHOVER_TOKEN": "p1", "OPENAI_BASE_URL": "https://one.example/v1", "OPENAI_API_KEY": "sk-one",
+		"llmModelPrices": map[string]any{"m1": map[string]any{"inputPerMTok": 1, "outputPerMTok": 2}}}
+	for key, tc := range map[string]struct {
+		value   any
+		dropKey bool // the refusal also removes the stored OPENAI_API_KEY
+	}{
+		"model":           {value: "m2\x00"},
+		"PUSHOVER_TOKEN":  {value: "secret-two\x00"},
+		"llmModelPrices":  {value: map[string]any{"m2\x00": map[string]any{"inputPerMTok": 1, "outputPerMTok": 2}}},
+		"OPENAI_BASE_URL": {value: "https://two.example/\x00", dropKey: true},
+		"OPENAI_API_KEY":  {value: "secret-two\x00", dropKey: true},
+	} {
+		t.Run(key, func(t *testing.T) {
+			pool := testutil.DB(t)
+			path := filepath.Join(t.TempDir(), "settings.json")
+			writeFile(t, path, stored)
+			if _, err := settings.Import(t.Context(), pool, path); err != nil {
+				t.Fatal(err)
+			}
+			want := load(t, pool).Values
+			next := maps.Clone(stored)
+			next["port"], next[key] = 8788, tc.value
+			writeFile(t, path, next)
+			rep, err := settings.Import(t.Context(), pool, path)
+			if err != nil || !slices.ContainsFunc(rep.Skipped, func(s string) bool { return strings.HasPrefix(s, key+": ") }) {
+				t.Fatalf("%+v %v", rep, err)
+			}
+			if strings.Contains(string(mustJSON(rep)), "secret-two") {
+				t.Fatalf("the report shows a secret: %+v", rep)
+			}
+			want["port"] = float64(8788)
+			if tc.dropKey {
+				delete(want, "OPENAI_API_KEY")
+			}
+			if got := load(t, pool).Values; !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+		})
 	}
 }
 

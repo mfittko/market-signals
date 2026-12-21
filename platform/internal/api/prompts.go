@@ -39,7 +39,7 @@ func (s *Server) gatePrompts(w http.ResponseWriter, r *http.Request) {
 	var name, text string
 	var version int
 	err = d.QueryRowContext(ctx, `SELECT name,version,prompt FROM strategies WHERE active
-		ORDER BY engine_id NULLS LAST,name,version LIMIT 1`).Scan(&name, &version, &text)
+		ORDER BY CASE WHEN engine_id>0 THEN engine_id END NULLS LAST, name, version LIMIT 1`).Scan(&name, &version, &text)
 	if err == nil {
 		bot["strategyName"] = fmt.Sprintf("%s v%d", name, version)
 		bot["prompt"] = text

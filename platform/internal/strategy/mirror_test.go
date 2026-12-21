@@ -191,11 +191,11 @@ func testMirrorReportsAnEngineIDStoredOnAnotherVersionAsAClash(t *testing.T, d *
 	}
 }
 
-func TestMirrorReportsARecreatedVersionAndKeepsImportingTheName(t *testing.T) {
-	testMirrorReportsARecreatedVersionAndKeepsImportingTheName(t, testutil.DB(t))
+func TestMirrorReplacesARecreatedVersionAndKeepsImportingTheName(t *testing.T) {
+	testMirrorReplacesARecreatedVersionAndKeepsImportingTheName(t, testutil.DB(t))
 }
 
-func testMirrorReportsARecreatedVersionAndKeepsImportingTheName(t *testing.T, d *sql.DB) {
+func testMirrorReplacesARecreatedVersionAndKeepsImportingTheName(t *testing.T, d *sql.DB) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "engine.db")
 	engineDB(t, path, [4]any{"alpha", 1, "alpha one", 0}, [4]any{"alpha", 2, "alpha two", 0}, [4]any{"beta", 1, "beta one", 0})
@@ -220,21 +220,169 @@ func testMirrorReportsARecreatedVersionAndKeepsImportingTheName(t *testing.T, d 
 		t.Fatalf("%+v %v, want %+v", rep, err, want)
 	}
 	st := Store{d}
-	// the same prompt moves the engine id; another prompt keeps the stored row and its old id
-	for id, name := range map[int64]string{1: "alpha", 2: "alpha", 5: "beta", 6: "alpha"} {
+	for id, name := range map[int64]string{1: "alpha", 4: "alpha", 5: "beta", 6: "alpha"} {
 		if n, ok, err := st.NameByEngineID(ctx, id); err != nil || !ok || n != name {
 			t.Fatalf("engine id %d: %q %v %v", id, n, ok, err)
 		}
 	}
-	for _, id := range []int64{3, 4} {
+	for _, id := range []int64{2, 3, -2, -3} {
 		if _, ok, err := st.NameByEngineID(ctx, id); ok || err != nil {
 			t.Fatalf("engine id %d is mapped: %v %v", id, ok, err)
 		}
 	}
-	// a rerun reports only the recreated version whose prompt differs
-	want = MirrorReport{Source: 4, Skipped: 3, Clashes: []Clash{}, Recreated: []Clash{{"alpha", 2}}}
+	var prompt string
+	if err := d.QueryRow(`SELECT prompt FROM strategies WHERE engine_id=4`).Scan(&prompt); err != nil || prompt != "alpha two b" {
+		t.Fatalf("recreated prompt: %q %v", prompt, err)
+	}
+	want = MirrorReport{Source: 4, Skipped: 4, Clashes: []Clash{}, Recreated: []Clash{}}
 	if rep, err := Mirror(ctx, d, path); err != nil || !reflect.DeepEqual(rep, want) {
 		t.Fatalf("rerun: %+v %v, want %+v", rep, err, want)
+	}
+}
+
+func TestMirrorReleasesADeletedVersionAndTakesItsRecreation(t *testing.T) {
+	for _, createdBy := range []string{"manual", "chat"} {
+		t.Run(createdBy, func(t *testing.T) {
+			ctx, d := t.Context(), testutil.DB(t)
+			st := Store{d}
+			path := filepath.Join(t.TempDir(), "engine.db")
+			engineDB(t, path, [4]any{"alpha", 1, "alpha one", 0}, [4]any{"alpha", 2, "alpha two", 1})
+			engine, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer engine.Close()
+			// mirror runs one engine statement and one import
+			mirror := func(stmt string, want MirrorReport) {
+				t.Helper()
+				if _, err := engine.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+				want.Clashes = []Clash{}
+				if want.Recreated == nil {
+					want.Recreated = []Clash{}
+				}
+				if rep, err := Mirror(ctx, d, path); err != nil || !reflect.DeepEqual(rep, want) {
+					t.Fatalf("%s: %+v %v, want %+v", stmt, rep, err, want)
+				}
+			}
+			unmapped := func(ids ...int64) {
+				t.Helper()
+				for _, id := range ids {
+					if n, ok, err := st.NameByEngineID(ctx, id); ok || err != nil {
+						t.Fatalf("engine id %d resolves to %q: %v", id, n, err)
+					}
+				}
+			}
+			mirror(`UPDATE strategies SET created_by='`+createdBy+`'`, MirrorReport{Source: 2, Inserted: 2})
+			if _, err := d.Exec(`INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated)
+				VALUES ('local',1,'console only','console',$1,true,false,false)`, created); err != nil {
+				t.Fatal(err)
+			}
+
+			// the second run also undoes a console activation of the released version
+			for _, console := range []string{``, `UPDATE strategies SET active=(version=2) WHERE name='alpha'`} {
+				if _, err := d.Exec(console); err != nil {
+					t.Fatal(err)
+				}
+				mirror(`DELETE FROM strategies WHERE id=2`, MirrorReport{Source: 1, Skipped: 1})
+				var prompt string
+				var active bool
+				if err := d.QueryRow(`SELECT prompt, active FROM strategies WHERE name='alpha' AND version=2`).Scan(&prompt, &active); err != nil || prompt != "alpha two" || active {
+					t.Fatalf("released row: %q active %v %v", prompt, active, err)
+				}
+				unmapped(2, -2)
+			}
+
+			// the engine row returns with its original id
+			mirror(`INSERT INTO strategies (id,name,version,prompt,active,created_by,created_at)
+				VALUES (2,'alpha',2,'alpha two',1,'`+createdBy+`','2026-01-05T00:00:00.000Z')`,
+				MirrorReport{Source: 2, Skipped: 1, Recreated: []Clash{{"alpha", 2}}})
+			if n, ok, err := st.NameByEngineID(ctx, 2); err != nil || !ok || n != "alpha" {
+				t.Fatalf("returned engine id: %q %v %v", n, ok, err)
+			}
+			if a, ok, err := st.ActiveByName(ctx, "alpha"); err != nil || !ok || a != (Active{"alpha", 2, "alpha two", ""}) {
+				t.Fatalf("returned version: %+v %v %v", a, ok, err)
+			}
+			unmapped(-2)
+			mirror(`DELETE FROM strategies WHERE id=2`, MirrorReport{Source: 1, Skipped: 1})
+			unmapped(2, -2)
+
+			engineDB(t, path, [4]any{"alpha", 2, "alpha two b", 0})
+			mirror(`UPDATE strategies SET active=1, instruments='WTICO/USD|M5', created_by='`+createdBy+`' WHERE id=3`,
+				MirrorReport{Source: 2, Skipped: 1, Recreated: []Clash{{"alpha", 2}}})
+			before := dump(t, d)
+			for range 2 {
+				if a, ok, err := st.ActiveByName(ctx, "alpha"); err != nil || !ok || a != (Active{"alpha", 2, "alpha two b", "WTICO/USD|M5"}) {
+					t.Fatalf("recreated version: %+v %v %v", a, ok, err)
+				}
+				if n, ok, err := st.NameByEngineID(ctx, 3); err != nil || !ok || n != "alpha" {
+					t.Fatalf("new engine id: %q %v %v", n, ok, err)
+				}
+				unmapped(2, -2)
+				mirror(``, MirrorReport{Source: 2, Skipped: 2})
+			}
+			if after := dump(t, d); after != before {
+				t.Fatalf("a repeat import changed the store:\n%s\n%s", before, after)
+			}
+
+			// an engine without versions is a wrong file: the import fails and changes nothing
+			if _, err := engine.Exec(`DELETE FROM strategies`); err != nil {
+				t.Fatal(err)
+			}
+			if rep, err := Mirror(ctx, d, path); err == nil || !strings.Contains(err.Error(), "holds no strategies") {
+				t.Fatalf("empty engine: %+v %v", rep, err)
+			}
+			if after := dump(t, d); after != before {
+				t.Fatalf("an empty engine changed the store:\n%s\n%s", before, after)
+			}
+		})
+	}
+}
+
+func TestMirrorRecreationOfAConsoleCreatedVersion(t *testing.T) {
+	for _, released := range []bool{false, true} {
+		for prompt, clash := range map[string]bool{"alpha one": false, "alpha one b": true} {
+			t.Run(fmt.Sprintf("released %v, %s", released, prompt), func(t *testing.T) {
+				ctx, d := t.Context(), testutil.DB(t)
+				id := 1
+				if released {
+					id = -1
+				}
+				if _, err := d.Exec(`INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated)
+					VALUES ($1,'alpha',1,'alpha one','console',$2,false,false,false)`, id, created); err != nil {
+					t.Fatal(err)
+				}
+				before := dump(t, d)
+				path := filepath.Join(t.TempDir(), "engine.db")
+				engineDB(t, path, [4]any{"alpha", 1, prompt, 1})
+				engine, err := sql.Open("sqlite", path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer engine.Close()
+				if _, err := engine.Exec(`UPDATE strategies SET id=2`); err != nil {
+					t.Fatal(err)
+				}
+				want := MirrorReport{Source: 1, Clashes: []Clash{}, Recreated: []Clash{{"alpha", 1}}}
+				if clash {
+					want.Clashes, want.Recreated = want.Recreated, want.Clashes
+				}
+				if rep, err := Mirror(ctx, d, path); err != nil || !reflect.DeepEqual(rep, want) {
+					t.Fatalf("%+v %v, want %+v", rep, err, want)
+				}
+				if clash {
+					if after := dump(t, d); after != before {
+						t.Fatalf("a clashed name changed:\n%s\n%s", before, after)
+					}
+					return
+				}
+				var n int
+				if err := d.QueryRow(`SELECT count(*) FROM strategies WHERE engine_id=2 AND active AND spec IS NOT NULL`).Scan(&n); err != nil || n != 1 {
+					t.Fatalf("the engine content is not stored: %s %v", dump(t, d), err)
+				}
+			})
+		}
 	}
 }
 
@@ -244,10 +392,11 @@ func TestMirrorFollowsEngineActivationRollbackAndArchive(t *testing.T) {
 
 func testMirrorFollowsEngineActivationRollbackAndArchive(t *testing.T, d *sql.DB) {
 	ctx := context.Background()
-	// alpha v5 exists only in the console; beta v1 is a console row with the engine's prompt; gamma v1 came in without an engine id
+	// alpha v5 and beta v2 exist only in the console; beta v1 is a console row with the engine's prompt; gamma v1 came in without an engine id
 	if _, err := d.ExecContext(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
 		('alpha',5,'console five','console',$1,true,false,false),
 		('beta',1,'beta one','console',$1,false,false,false),
+		('beta',2,'beta two','console',$1,true,false,false),
 		('gamma',1,'gamma one','manual',$1,true,false,false)`, created); err != nil {
 		t.Fatal(err)
 	}
@@ -260,15 +409,15 @@ func testMirrorFollowsEngineActivationRollbackAndArchive(t *testing.T, d *sql.DB
 	defer engine.Close()
 
 	for _, step := range []struct{ name, engine, console, active, archived string }{
-		{name: "save", active: "alpha5"},
-		{name: "activate", engine: `UPDATE strategies SET active=1 WHERE id IN (1,3)`, active: "alpha1"},
-		{name: "activate a newer version", engine: `UPDATE strategies SET active=(id=2) WHERE name='alpha'`, active: "alpha2"},
-		{name: "roll back", engine: `UPDATE strategies SET active=(id=1) WHERE name='alpha'`, active: "alpha1"},
-		{name: "console activates its own version", console: `UPDATE strategies SET active=(version=5) WHERE name='alpha'`, active: "alpha1"},
-		{name: "console activates an engine version", console: `UPDATE strategies SET active=(version=2) WHERE name='alpha'`, active: "alpha1"},
-		{name: "archive", engine: `UPDATE strategies SET active=0, archived=1 WHERE id=1`, archived: "alpha1"},
-		{name: "console restores", console: `UPDATE strategies SET archived=false WHERE name='alpha'`, archived: "alpha1"},
-		{name: "recreate and activate", engine: `UPDATE strategies SET id=5, active=1 WHERE id=2`, active: "alpha2", archived: "alpha1"},
+		{name: "save", active: "alpha5 beta2"},
+		{name: "activate", engine: `UPDATE strategies SET active=1 WHERE id IN (1,3)`, active: "alpha1 beta1"},
+		{name: "activate a newer version", engine: `UPDATE strategies SET active=(id=2) WHERE name='alpha'`, active: "alpha2 beta1"},
+		{name: "roll back", engine: `UPDATE strategies SET active=(id=1) WHERE name='alpha'`, active: "alpha1 beta1"},
+		{name: "console activates its own version", console: `UPDATE strategies SET active=(version=5) WHERE name='alpha'`, active: "alpha1 beta1"},
+		{name: "console activates an engine version", console: `UPDATE strategies SET active=(version=2) WHERE name='alpha'`, active: "alpha1 beta1"},
+		{name: "archive", engine: `UPDATE strategies SET active=0, archived=1 WHERE id IN (1,3)`, archived: "alpha1 beta1"},
+		{name: "console restores", console: `UPDATE strategies SET archived=false`, archived: "alpha1 beta1"},
+		{name: "recreate and activate", engine: `UPDATE strategies SET id=5, active=1 WHERE id=2`, active: "alpha2", archived: "alpha1 beta1"},
 	} {
 		if step.engine != "" {
 			if _, err := engine.Exec(step.engine); err != nil {
@@ -332,11 +481,14 @@ func TestMirrorNeverTouchesAClashedName(t *testing.T) {
 
 func testMirrorNeverTouchesAClashedName(t *testing.T, d *sql.DB) {
 	ctx := context.Background()
-	// alpha v1 is mirrored, alpha v2 clashes, alpha v4 lacks its engine id; Trend differs from the engine's trend only in case
+	// alpha v1 is mirrored, alpha v2 clashes, alpha v4 lacks its engine id, the engine deleted alpha v5 and v6 and only v6
+	// is released yet; Trend differs from the engine's trend only in case
 	if _, err := d.ExecContext(ctx, `INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
 		(1,'alpha',1,'alpha one','manual',$1,false,false,false),
-		(NULL,'alpha',2,'console two','console',$1,true,false,false),
+		(NULL,'alpha',2,'console two','console',$1,false,false,false),
 		(NULL,'alpha',4,'alpha four','manual',$1,false,false,false),
+		(50,'alpha',5,'alpha five','manual',$1,true,false,false),
+		(-60,'alpha',6,'alpha six','manual',$1,false,false,false),
 		(NULL,'Trend',1,'trend one','console',$1,true,false,false)`, created); err != nil {
 		t.Fatal(err)
 	}
