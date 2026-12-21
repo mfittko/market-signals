@@ -199,7 +199,7 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
         <div className="seg">
           <button type="button" aria-pressed={showBands} onClick={toggleBands}
-            style={{ color: showBands ? 'var(--surface)' : undefined, outlineOffset: -4, outlineColor: 'currentColor' }}>
+            style={{ outlineOffset: -4, outlineColor: 'currentColor' }}>
             Bollinger (20, 2)
           </button>
         </div>
@@ -293,7 +293,7 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
           <g>
             <line x1={PAD.l} x2={W - PAD.r} y1={y(lastPrice)} y2={y(lastPrice)} stroke="var(--accent)" strokeWidth={1} strokeDasharray="3 3" />
             <rect x={W - PAD.r + 4} y={y(lastPrice) - 9} width={narrow ? 66 : 74} height={18} rx={4} fill="var(--accent)" />
-            <text x={W - PAD.r + 9} y={y(lastPrice) + 4} fontSize={11} fill="#fff" fontWeight={700} className="num">{fmt(lastPrice)}</text>
+            <text x={W - PAD.r + 9} y={y(lastPrice) + 4} fontSize={11} fill="var(--on-accent)" fontWeight={700} className="num">{fmt(lastPrice)}</text>
           </g>
         ) : null}
         {[...engineLv.map((l) => ({ ...l, who: 'engine' as const })), ...agentLv.map((l) => ({ ...l, who: 'agent' as const }))].map((l) => {
