@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode, type Ref } from 'react';
 import { modeLabel, type Status } from '@/lib/api';
 import { useNow } from '@/lib/live';
 
@@ -82,6 +82,22 @@ export function Json({ value, max = 40 }: { value: unknown; max?: number }) {
       <summary>{lines.length > max ? `${lines.length} lines` : 'JSON'}</summary>
       <pre>{text}</pre>
     </details>
+  );
+}
+
+// The opener focuses itself, because Safari does not focus a clicked button, and calls ref.current.showModal().
+// The browser then keeps the focus inside, closes on Escape and returns the focus. The dialog closes before onConfirm runs, so an opener that onConfirm disables gets the focus first.
+export function ConfirmDialog({ ref, title, confirmLabel, onConfirm, children }: { ref: Ref<HTMLDialogElement>; title: string; confirmLabel: string; onConfirm: () => void; children: ReactNode }) {
+  const id = useId();
+  return (
+    <dialog ref={ref} aria-labelledby={`${id}-title`} aria-describedby={`${id}-text`}>
+      <h2 id={`${id}-title`}>{title}</h2>
+      <p id={`${id}-text`}>{children}</p>
+      <div className="dialog-actions">
+        <button type="button" className="ghost" onClick={(e) => e.currentTarget.closest('dialog')!.close()}>Cancel</button>
+        <button type="button" onClick={(e) => { e.currentTarget.closest('dialog')!.close(); onConfirm(); }}>{confirmLabel}</button>
+      </div>
+    </dialog>
   );
 }
 
