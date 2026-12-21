@@ -118,17 +118,20 @@ func TestImpulseEventCarriesTheFactsInBothDirections(t *testing.T) {
 	}
 }
 
-// 09-30 23:00 to 10-01 12:00 on M1. The 500-bar window starts at 03:41, after the day high of 101 at 03:00 and after
-// the two hours at 98. The day VWAP is (120*98 + 598*100 + 100.3167 + 10*100 + 10*100.0133) / 739 = 99.6758, and the
-// ATR is 0.1.
+// 09-30 23:59 to 10-01 23:59 on M1: the 1440 bars of the day and the one earlier bar that shows that the day is
+// complete. The bars before 02:00 close at 98, and the 00:00 bar holds the day high of 101.
+// The typical price of the 00:00 bar is (101 + 97.95 + 98) / 3 = 98.9833 and of the last bar 100.0133. The day VWAP is
+// (98.9833 + 119*98 + 1318*100 + 10*100 + 10*100.0133) / (1438 + 20) = 145561.1167 / 1458 = 99.8362.
+// The ATR is 0.1 again at the end of the day, so the close of 100.04 is (100.04 - 99.8362) / 0.1 = 2.04 ATR above the
+// VWAP and (101 - 100.04) / 0.1 = 9.60 ATR below the day high. The invalidation is 100 - 3*0.1.
 func TestImpulseDayFactsCoverTheWholeM1Day(t *testing.T) {
-	last := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	bars := flatBars(781, time.Minute, last, 100, 0.05, 0.04)
-	shift(bars[:180], -2)
-	bars[240].High = 101
+	last := time.Date(2026, 10, 1, 23, 59, 0, 0, time.UTC)
+	bars := flatBars(1441, time.Minute, last, 100, 0.05, 0.04)
+	shift(bars[:121], -2)
+	bars[1].High = 101
 	ev := notifyImpulse(t, testutil.DB(t), "WTICO/USD", "M1", bars)
 	_, facts, _ := strings.Cut(ev.Message, "\n")
-	if want := "bull regime, ADX 100.0, VWAP +3.64 ATR, RSI 100.0, 9.60 ATR below day high, invalidation 99.7"; facts != want {
+	if want := "bull regime, ADX 100.0, VWAP +2.04 ATR, RSI 100.0, 9.60 ATR below day high, invalidation 99.7"; facts != want {
 		t.Fatalf("facts %q, want %q", facts, want)
 	}
 }
@@ -153,6 +156,11 @@ func TestImpulseLeavesOutFactsWithoutAValue(t *testing.T) {
 	for i := range noRange {
 		noRange[i].High, noRange[i].Low, noRange[i].Close = 100, 100, 100
 	}
+	// The last bar closes above the upper band of 100.3, so the trend flips up. Its wick lifts the middle of the bar to
+	// 104.975 and the ATR(10) to 1.095, which puts the lower band at 101.69, above the close of 100.4.
+	wick := flat(250)
+	shift(wick[:20], 2)
+	wick[249].High, wick[249].Close = 110, 100.4
 	const vwapOn, dayOn, line = "VWAP +0.35 ATR", "0.10 ATR below day high", "invalidation 99.7"
 	for _, c := range []struct {
 		name, facts string
@@ -169,7 +177,12 @@ func TestImpulseLeavesOutFactsWithoutAValue(t *testing.T) {
 		{"no bar before the UTC day", "bull regime, ADX 0.0, RSI 100.0, " + line,
 			flatBars(250, 5*time.Minute, last.Truncate(24*time.Hour).Add(249*5*time.Minute), 100, 0.05, 0.04)},
 		{"supertrend against the impulse", "bear regime, ADX 100.0, " + vwapOn + ", RSI 100.0, " + dayOn, falling},
-		{"no price range", "RSI 50.0, invalidation 100", noRange},
+		{"supertrend line above the close after an up flip",
+			"bear regime, ADX 100.0, VWAP -1.21 ATR, RSI 100.0, 11.84 ATR below day high", wick},
+		// Here the close is beyond both bands. The supertrend checks the upper band first, so its trend is up.
+		{"the same wick on a down impulse",
+			"bull regime, ADX 100.0, VWAP +1.21 ATR, RSI 0.0, 11.84 ATR above day low", mirror(wick)},
+		{"no price range and a line at the close", "RSI 50.0, invalidation 100", noRange},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			msg := notifyImpulse(t, testutil.DB(t), "WTICO/USD", "M5", c.bars).Message

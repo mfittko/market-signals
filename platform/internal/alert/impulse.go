@@ -309,10 +309,14 @@ func impulseFacts(r *Signal, window, history []marketdata.Candle) string {
 			add("%.2f ATR above day low", (s.Close-s.Extremes.DayLow)/atr)
 		}
 	}
-	// An error means fewer bars than the supertrend needs. A trend against the impulse puts the line on the wrong side.
+	// An error means fewer bars than the supertrend needs. The printed line has the trend of the impulse and is never on
+	// the winning side of the close. The trend alone does not ensure this: a long wick on a flip bar can lift the lower
+	// band above the close.
 	if st, err := indicator.Supertrend(marketdata.IndicatorCandles(window), 10, 3); err == nil {
-		if last := st[len(st)-1]; (last.Trend == "up") == up {
-			add("invalidation %s", strconv.FormatFloat(indicator.ToFixed(last.Value, 5), 'f', -1, 64))
+		last, price := st[len(st)-1], window[len(window)-1].Close
+		line := indicator.ToFixed(last.Value, 5)
+		if (last.Trend == "up") == up && (line == price || (line < price) == up) {
+			add("invalidation %s", strconv.FormatFloat(line, 'f', -1, 64))
 		}
 	}
 	return strings.Join(facts, ", ")
