@@ -114,20 +114,38 @@ func sentinelContext(ctx context.Context, d *sql.DB, items []newsItem) (any, err
 	if err != nil {
 		return nil, err
 	}
-	fn, set := snap.Values["sentinelSourceFootnotes"]
-	footnotes := !set || fn == true || fn == "1"
-	escalation := false
-	headlines := make([]map[string]any, len(items))
-	for i, it := range items {
-		escalation = escalation || it.Escalation
-		h := map[string]any{"title": it.Title, "source": it.Source, "time": it.Time}
-		if it.URL != nil {
-			h["url"] = *it.URL
-		}
-		if footnotes && it.Provider != nil && *it.Provider != "" {
-			h["provider"] = *it.Provider
-		}
-		headlines[i] = h
+	return newSentinelBlock(items, snap.Values), nil
+}
+
+// The sentinel types hold the fields in the key order of the engine's newsContextFor, so the filter payload text
+// equals the engine's.
+type (
+	sentinelBlock struct {
+		Escalation bool               `json:"escalation"`
+		Headlines  []sentinelHeadline `json:"headlines"`
+		AsOf       string             `json:"asOf"`
 	}
-	return map[string]any{"escalation": escalation, "headlines": headlines, "asOf": items[0].Time}, nil
+	sentinelHeadline struct {
+		Title    string  `json:"title"`
+		Source   string  `json:"source"`
+		Time     string  `json:"time"`
+		URL      *string `json:"url,omitempty"`
+		Provider string  `json:"provider,omitempty"`
+	}
+)
+
+// newSentinelBlock builds the block of items, which must hold at least one headline, newest first.
+func newSentinelBlock(items []newsItem, values map[string]any) sentinelBlock {
+	fn, set := values["sentinelSourceFootnotes"]
+	footnotes := !set || fn == true || fn == "1"
+	b := sentinelBlock{AsOf: items[0].Time}
+	for _, it := range items {
+		b.Escalation = b.Escalation || it.Escalation
+		h := sentinelHeadline{Title: it.Title, Source: it.Source, Time: it.Time, URL: it.URL}
+		if footnotes && it.Provider != nil {
+			h.Provider = *it.Provider
+		}
+		b.Headlines = append(b.Headlines, h)
+	}
+	return b
 }

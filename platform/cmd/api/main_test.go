@@ -2,20 +2,33 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/api"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/news"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/runtime"
+	"github.com/mfittko/market-signals/platform/internal/scheduler"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 func TestNewsQueriesPathLoadsFromPlatform(t *testing.T) {
@@ -27,7 +40,7 @@ func TestNewsQueriesPathLoadsFromPlatform(t *testing.T) {
 
 func TestCycleHooksRunTheBotAfterTheFlips(t *testing.T) {
 	var names []string
-	for _, h := range cycleHooks(queue.NewDB(nil), nil, slog.Default()) {
+	for _, h := range cycleHooks(queue.NewDB(nil), runtime.NewGateway(nil, nil), nil, "", time.UTC, slog.Default()) {
 		names = append(names, h.Name)
 	}
 	if !slices.Equal(names, []string{"flips", "bot"}) {
@@ -36,6 +49,210 @@ func TestCycleHooksRunTheBotAfterTheFlips(t *testing.T) {
 	// the api runs in platform/ and this test in platform/cmd/api
 	if _, err := queue.ResolvePaperTerms(nil, strategy.BotFor{}, "WTICO/USD", filepath.Join("../..", spreadsFile)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+var flipStart = time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+
+// flipRig holds the wired hooks on a store whose newest A/USD M5 bar, bar 499, is a fresh buy flip. Every model
+// request reaches one fake provider server, which counts it by the host it was sent to.
+type flipRig struct {
+	d     *sql.DB
+	hooks []scheduler.Hook
+	reply string
+	mu    sync.Mutex
+	hosts []string
+}
+
+func newFlipRig(t *testing.T, values map[string]any) *flipRig {
+	t.Helper()
+	r := &flipRig{d: testutil.DB(t), reply: `{"alert": true, "reason": "volume"}`}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.hosts = append(r.hosts, req.Host)
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": r.reply}}},
+			"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5}})
+	}))
+	t.Cleanup(srv.Close)
+	r.set(t, settings.FromAPI, map[string]any{"watchers": "A/USD|M5", "PUSHOVER_ENABLED": true, "OPENAI_API_KEY": "k"})
+	r.set(t, settings.FromAPI, values)
+	price := 1000.0
+	var cs []marketdata.Candle
+	for i := range 501 { // falls 0.25 a bar, jumps 5 on bar 499 and holds on bar 500
+		open := price
+		switch {
+		case i < 499:
+			price -= 0.25
+		case i == 499:
+			price += 5
+		}
+		cs = append(cs, marketdata.Candle{Time: flipStart.Add(time.Duration(i) * 5 * time.Minute), Open: open, High: max(open, price) + 0.125,
+			Low: min(open, price) - 0.125, Close: price, Volume: 1, Complete: true})
+	}
+	if _, err := marketdata.Upsert(t.Context(), r.d, "A/USD", "M5", cs); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.DiscardHandler)
+	gw := runtime.NewGateway(storeSource(r.d), log)
+	gw.Record = api.RecordSpend(r.d)
+	gw.HTTP = &http.Client{Transport: toServer(strings.TrimPrefix(srv.URL, "http://"))}
+	r.hooks = cycleHooks(queue.NewDB(r.d), gw, &runtime.LLM{GW: gw}, "", time.UTC, log)
+	return r
+}
+
+// toServer sends every request to the test server at this address and keeps the original host in the Host header.
+type toServer string
+
+func (s toServer) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Host, req.URL.Scheme, req.URL.Host = req.URL.Host, "http", string(s)
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func (r *flipRig) set(t *testing.T, o settings.Origin, patch map[string]any) {
+	t.Helper()
+	if _, _, err := settings.Write(t.Context(), r.d, o, patch, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *flipRig) owner(t *testing.T, v string) {
+	r.set(t, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): v})
+}
+
+// cycle runs every hook for the M5 cycle that starts when bar i closes, and returns their joined errors.
+func (r *flipRig) cycle(t *testing.T, i int) error {
+	t.Helper()
+	start := flipStart.Add(time.Duration(i+1) * 5 * time.Minute)
+	var errs []error
+	for _, h := range r.hooks {
+		errs = append(errs, h.Run(t.Context(), scheduler.Cycle{Granularity: "M5", Minutes: 5, Bucket: scheduler.Bucket(start, 5),
+			Start: start, End: start.Add(5 * time.Minute), At: start}))
+	}
+	return errors.Join(errs...)
+}
+
+// state is the model requests, the row counts and the flip row.
+func (r *flipRig) state(t *testing.T) string {
+	t.Helper()
+	var s string
+	if err := r.d.QueryRow(`SELECT 'signals=' || (SELECT count(*) FROM signals) || ' snapshots=' || (SELECT count(*) FROM signal_snapshots) ||
+		' pending=' || (SELECT count(*) FROM alert_deliveries WHERE adapter = 'pushover' AND status = 'pending') ||
+		' deliveries=' || (SELECT count(*) FROM alert_deliveries) || ' spend=' || (SELECT count(*) FROM model_spend WHERE call_site = 'alert_filter') ||
+		'/' || (SELECT count(*) FROM model_spend) ||
+		coalesce((SELECT ' ' || verdict || ' ' || coalesce(reason, '-') || ' ' || notified FROM signals WHERE kind = 'supertrend-flip'), '')`).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return fmt.Sprintf("requests=%d %s", len(r.hosts), s)
+}
+
+func TestCycleHooksJudgeAFlipOnlyWhileGoOwnsAlerts(t *testing.T) {
+	const idle = "requests=0 signals=0 snapshots=0 pending=0 deliveries=0 spend=0/0"
+	for _, tc := range []struct{ reply, want string }{
+		{`{"alert": true, "reason": "volume"}`, "requests=1 signals=1 snapshots=1 pending=1 deliveries=1 spend=1/1 alert volume 1"},
+		{`{"alert": false, "reason": "chop"}`, "requests=1 signals=1 snapshots=1 pending=0 deliveries=0 spend=1/1 suppress chop 0"},
+	} {
+		r := newFlipRig(t, map[string]any{"provider": "openai"})
+		r.reply = tc.reply
+		for _, owner := range []string{"", "node"} { // "" leaves the flag unset
+			if owner != "" {
+				r.owner(t, owner)
+			}
+			if err := r.cycle(t, 499); err != nil || r.state(t) != idle {
+				t.Fatalf("owner %q: %s %v", owner, r.state(t), err)
+			}
+		}
+		r.owner(t, "go")
+		for run := range 2 { // the second run repeats the cycle
+			if err := r.cycle(t, 499); err != nil || r.state(t) != tc.want {
+				t.Fatalf("run %d: got %s %v\nwant %s", run, r.state(t), err, tc.want)
+			}
+		}
+		if r.hosts[0] != "api.openai.com" {
+			t.Fatalf("request to %v", r.hosts)
+		}
+	}
+}
+
+func TestCycleHooksSendFlipsUnfilteredWithoutAProvider(t *testing.T) {
+	r := newFlipRig(t, map[string]any{"provider": "none"})
+	r.owner(t, "go")
+	if err := r.cycle(t, 499); err != nil || r.state(t) != "requests=0 signals=1 snapshots=1 pending=1 deliveries=1 spend=0/0 unfiltered - 1" {
+		t.Fatalf("%s %v", r.state(t), err)
+	}
+}
+
+func TestCycleHooksKeepTheAlertAtTheDailyCap(t *testing.T) {
+	r := newFlipRig(t, map[string]any{"provider": "openai-compatible", "OPENAI_BASE_URL": "https://compat.example", "model": "m",
+		"llmFallbackProvider": "openai", "llmDailyCapUsd": 1.0})
+	r.owner(t, "go")
+	if _, err := r.d.Exec(`INSERT INTO model_spend (call_site, provider, model, priced_as, prompt_tokens, completion_tokens, cost_usd)
+		VALUES ('chat', 'p', 'm', 'm', 1, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	const want = "requests=0 signals=1 snapshots=1 pending=1 deliveries=1 spend=0/1 alert filter error: "
+	if err := r.cycle(t, 499); err != nil || !strings.HasPrefix(r.state(t), want) {
+		t.Fatalf("%s %v", r.state(t), err)
+	}
+	// below the cap the same settings reach the primary endpoint
+	if _, err := r.d.Exec(`DELETE FROM model_spend; DELETE FROM signals`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.cycle(t, 499); err != nil || !slices.Equal(r.hosts, []string{"compat.example"}) {
+		t.Fatalf("%v %v", r.hosts, err)
+	}
+}
+
+func TestCycleHooksJudgeAFlipAfterAFailedPromptRead(t *testing.T) {
+	r := newFlipRig(t, map[string]any{"provider": "openai"})
+	r.owner(t, "go")
+	if _, err := r.d.Exec(`ALTER TABLE prompt_versions RENAME TO hidden`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.cycle(t, 499); err == nil || !strings.Contains(err.Error(), "prompt_versions") ||
+		r.state(t) != "requests=0 signals=0 snapshots=0 pending=0 deliveries=0 spend=0/0" {
+		t.Fatalf("%s %v", r.state(t), err)
+	}
+	if _, err := r.d.Exec(`ALTER TABLE hidden RENAME TO prompt_versions`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.cycle(t, 500); err != nil || r.state(t) != "requests=1 signals=1 snapshots=1 pending=1 deliveries=1 spend=1/1 alert volume 1" {
+		t.Fatalf("%s %v", r.state(t), err)
+	}
+}
+
+func TestMachineZone(t *testing.T) {
+	dir := t.TempDir()
+	link := func(name, target string) string {
+		p := filepath.Join(dir, name)
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	berlin, odd := link("berlin", "/var/db/timezone/zoneinfo/Europe/Berlin"), link("odd", "/etc/zone")
+	for _, tc := range []struct {
+		tz, link, want string
+		warn           bool
+	}{
+		{"America/New_York", berlin, "America/New_York", false},
+		{":America/New_York", berlin, "America/New_York", false},
+		{"", berlin, "Europe/Berlin", false},
+		{":", berlin, "Europe/Berlin", false},
+		{"Local", berlin, "Europe/Berlin", false},
+		{"No/Zone", berlin, "Europe/Berlin", true},
+		{"No/Zone", odd, "UTC", true},
+		{"", odd, "UTC", true},
+		{"", filepath.Join(dir, "missing"), "UTC", true},
+	} {
+		var log strings.Builder
+		if z := machineZone(tc.tz, tc.link, slog.New(slog.NewTextHandler(&log, nil))); z.String() != tc.want ||
+			strings.Contains(log.String(), "level=WARN") != tc.warn || strings.Contains(log.String(), "zone="+tc.want) != tc.warn {
+			t.Errorf("TZ %q, link %s: %s, log %q", tc.tz, tc.link, z, log.String())
+		}
 	}
 }
 
