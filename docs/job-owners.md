@@ -75,8 +75,9 @@ delivers these rows. `PUSHOVER_ENABLED` decides at enqueue time whether a row ge
 `botModelCalls` does not cover these calls. While the flag is not `go`, the hook makes no model call and writes no row.
 With the flag `go`, one new tradeable flip makes one filter decision, with at most one fallback call. If the flip
 changes during the decision, the hook decides once more. Each billed call writes one `model_spend` row with the call
-site `alert_filter`. When the spend of the day reaches `llmDailyCapUsd`, Go makes no OpenAI call, and the alert goes
-out with a `filter error:` reason. `claude-code` calls cost 0, so the cap does not stop them.
+site `alert_filter`. When the spend of the day reaches `llmDailyCapUsd`, Go makes no OpenAI call. `claude-code` calls
+cost 0, so the cap does not stop them. If a configured `claude-code` provider answers, its answer decides the alert and
+can suppress it. Otherwise the alert goes out with a `filter error:` reason.
 
 `provider` and `llmFallbackProvider` in the Go settings store select the filter model:
 
