@@ -33,6 +33,7 @@ PLAT="$WT/platform"
 PORT="${MS_CONSOLE_PORT:-3737}"          # the console; 3000 stays free for other projects
 PLAT_JOBS="api worker web"
 SETTINGS="$MAIN/data/settings.json"
+RECOVERY="run: $0 rollback"              # up replaces it while Go owns alerts, because rollback then refuses
 
 die() { echo "error: $*" >&2; exit 1; }
 loaded() { launchctl print "gui/$UID_/$1" >/dev/null 2>&1; }
@@ -53,7 +54,7 @@ unload() {
 load() {
   local n=0
   until launchctl bootstrap "gui/$UID_" "$LA/$1.plist" 2>/dev/null; do
-    n=$((n + 1)); [ "$n" -ge 5 ] && die "$1 did not load; run: $0 rollback"
+    n=$((n + 1)); [ "$n" -ge 5 ] && die "$1 did not load; $RECOVERY"
     sleep 1
   done
 }
@@ -251,6 +252,7 @@ up() {
   [ -f "$LA/$SRV.plist" ] || [ -f "$BK/$SRV.plist" ] || die "no $SRV plist found"
   [ -f "$WT/scripts/signal-server.mjs" ] || die "worktree has no engine scripts"
   local owner; owner="$(alert_owner)" || exit 1
+  if [ "$owner" = go ]; then RECOVERY="fix the cause, then run up again"; fi
   status; echo
   echo "This will:"
   echo "  1. back up the two plists to $BK (only when no backup exists)"
@@ -280,7 +282,7 @@ up() {
   /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables dict" "$LA/$SRV.plist" 2>/dev/null || true
   /usr/libexec/PlistBuddy -c "Set :EnvironmentVariables:PATH $ENGINE_PATH" "$LA/$SRV.plist" 2>/dev/null \
     || /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:PATH string $ENGINE_PATH" "$LA/$SRV.plist"
-  plutil -lint "$LA/$SRV.plist" >/dev/null || die "plist is invalid; run: $0 rollback"
+  plutil -lint "$LA/$SRV.plist" >/dev/null || die "plist is invalid; $RECOVERY"
 
   if loaded "$WATCH"; then launchctl bootout "gui/$UID_/$WATCH"; fi
   [ -f "$LA/$WATCH.plist" ] && command mv "$LA/$WATCH.plist" "$BK/$WATCH.plist.disabled"
@@ -293,7 +295,9 @@ up() {
   install_console
   after="$(equity || echo unavailable)"
   echo; echo "portfolio before: $before"; echo "portfolio after:  $after"
-  [ "$before" = "$after" ] && echo "portfolio unchanged: ok" || echo "note: figures differ. A trade or a price move can explain a small change; compare before deciding."
+  if [ "$before" = unavailable ] || [ "$after" = unavailable ]; then echo "portfolio not compared: the engine gave no reading"
+  elif [ "$before" = "$after" ]; then echo "portfolio unchanged: ok"
+  else echo "note: figures differ. A trade or a price move can explain a small change; compare before deciding."; fi
   echo; status
 }
 
