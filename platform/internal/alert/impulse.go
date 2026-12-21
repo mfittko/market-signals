@@ -22,6 +22,9 @@ import (
 
 const impulseFoldWindow = 10 * time.Minute
 
+// impulseFactBars holds a full UTC day of M1 bars and one earlier bar, which shows that the day is complete.
+const impulseFactBars = 1441
+
 type impulseSettings struct {
 	Mult, Period, CooldownBars float64
 }
@@ -262,7 +265,61 @@ func sendImpulse(ctx context.Context, tx *sql.Tx, n *Notify, inst, gran string, 
 	if err != nil || dec.Event == nil {
 		return err
 	}
+	history, err := marketdata.Through(ctx, tx, inst, gran, dec.Event.BarTime, impulseFactBars)
+	if err != nil {
+		return err
+	}
+	if facts := impulseFacts(dec.Row, cs, history); facts != "" {
+		dec.Event.Message += "\n" + facts
+	}
 	return Enqueue(ctx, tx, *dec.Event)
+}
+
+// impulseFacts is the second line of the sent impulse text, "" when no fact has a value. window is the signal
+// window of the impulse bar and gives the invalidation. history holds the newest impulseFactBars stored bars
+// through the same bar and gives the other facts.
+func impulseFacts(r *Signal, window, history []marketdata.Candle) string {
+	var facts []string
+	add := func(format string, args ...any) { facts = append(facts, fmt.Sprintf(format, args...)) }
+	up, bars := r.Signal == "buy", marketdata.IndicatorCandles(history)
+	// Without a bar before the UTC day, the start of the day can be missing from the store.
+	wholeDay := history[0].Time.Before(r.Time.Truncate(24 * time.Hour))
+	if s := indicator.AxisSnapshot(bars, r.Instrument, r.Granularity, ""); s != nil {
+		if v := s.Axes.Direction.EMARegime; v != nil {
+			add("%s regime", *v)
+		}
+		if v := s.Axes.TrendStrength.ADX; v != nil {
+			add("ADX %.1f", *v)
+		}
+		if v := s.Axes.Location.VWAPDistATR; v != nil && wholeDay {
+			add("VWAP %+.2f ATR", *v)
+		}
+		if v := s.Axes.Exhaustion.RSI; v != nil {
+			add("RSI %.1f", *v)
+		}
+	}
+	if s := indicator.Summary(bars); s != nil && wholeDay {
+		// The summary rounds its ATR to four decimals, too coarse for an FX pair on M1.
+		atr := indicator.ATR(bars, 14)[len(bars)-1]
+		switch {
+		case !(atr > 0):
+		case up:
+			add("%.2f ATR below day high", (s.Extremes.DayHigh-s.Close)/atr)
+		default:
+			add("%.2f ATR above day low", (s.Close-s.Extremes.DayLow)/atr)
+		}
+	}
+	// An error means fewer bars than the supertrend needs. The printed line has the trend of the impulse and is never on
+	// the winning side of the close. The trend alone does not ensure this: a long wick on a flip bar can lift the lower
+	// band above the close.
+	if st, err := indicator.Supertrend(marketdata.IndicatorCandles(window), 10, 3); err == nil {
+		last, price := st[len(st)-1], window[len(window)-1].Close
+		line := indicator.ToFixed(last.Value, 5)
+		if (last.Trend == "up") == up && (line == price || (line < price) == up) {
+			add("invalidation %s", strconv.FormatFloat(line, 'f', -1, 64))
+		}
+	}
+	return strings.Join(facts, ", ")
 }
 
 // impulseMean sets in.longWindowMean when the configured period exceeds the flip window. It aggregates only the

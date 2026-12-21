@@ -1,0 +1,1 @@
+- Platform: the volume-impulse alert that Go sends gets a second line with the EMA regime, ADX, VWAP distance, RSI, distance to the day high or low and the supertrend invalidation level. The notify path is not wired yet, so live alerts are unchanged (#276)
