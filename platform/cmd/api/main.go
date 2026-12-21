@@ -243,9 +243,10 @@ func cycleHooks(st *queue.Store, gw *runtime.Gateway, llm *runtime.LLM, claude s
 		api.BotHook(st, llm, log, spreadsFile, botDecisionTimeout, nil)}
 }
 
-// machineZone returns the IANA zone named by tz, else by the target of the zone link, else UTC with a warning.
-// time.Local has no name, and the filter payload needs one.
+// machineZone returns the IANA zone named by tz, else by the target of the zone link, else UTC with a warning. A set tz
+// that does not load also logs a warning. time.Local has no name, and the filter payload needs one.
 func machineZone(tz, link string, log *slog.Logger) *time.Location {
+	tz = strings.TrimPrefix(tz, ":") // POSIX allows the colon before a zone name
 	target, _ := os.Readlink(link)
 	_, linked, _ := strings.Cut(target, "zoneinfo/")
 	for _, name := range []string{tz, linked} {
@@ -253,10 +254,13 @@ func machineZone(tz, link string, log *slog.Logger) *time.Location {
 			continue
 		}
 		if z, err := time.LoadLocation(name); err == nil {
+			if tz != "" && tz != "Local" && name != tz {
+				log.Warn("TZ names no known zone; alert times use the zone of the link", "tz", tz, "zone", name)
+			}
 			return z
 		}
 	}
-	log.Warn("the machine zone has no IANA name; alert times use UTC", "tz", tz, "link", target)
+	log.Warn("the machine zone has no IANA name; alert times use UTC", "tz", tz, "link", target, "zone", "UTC")
 	return time.UTC
 }
 

@@ -89,7 +89,8 @@ out with a `filter error:` reason. `claude-code` calls cost 0, so the cap does n
 
 When every configured model fails, the alert goes out with a `filter error:` reason. The filter reads stored news only
 and fetches none. The payload and the alert messages use the machine zone from `TZ`, else from the `/etc/localtime`
-link. Without a zone name the api logs a warning and uses UTC.
+link. If `TZ` is set and names no known zone, the api logs a warning with the zone that it uses instead. Without a zone
+name the api logs a warning and uses UTC.
 
 The Go recheck route `POST /api/v1/recheck` (`platform/internal/api/recheck.go`) stores a new `rechecks` row only
 with the flag `go`. Unless the flag is `go`, including when it is unset, it answers 409 and writes nothing, so the
@@ -155,10 +156,26 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   sqlite3 -readonly .dev/ms.db "SELECT key, value FROM settings WHERE key IN ('provider', 'llmFallbackProvider')"
   ```
 
-  Each value must be `openai`, `openai-compatible` or `claude-code`. A missing `llmFallbackProvider` row is allowed and
-  means no fallback. The value `none` in `provider` means that Go sends every flip unfiltered and makes no filter call.
-  With any other provider, step 5 also starts the paid filter calls. If `provider` has no row or another value, set it
-  in `data/settings.json` and restart the api.
+  Each value must be `openai`, `openai-compatible` or `claude-code`. A missing `llmFallbackProvider` row or the value
+  `none` in it is allowed and means no fallback. The value `none` in `provider` means that Go sends every flip
+  unfiltered and makes no filter call. With any other provider, step 5 also starts the paid filter calls. If `provider`
+  has no row, or either key has another value, correct that key in `data/settings.json` and restart the api.
+- The filter provider is configured. The query above proves the provider names only. This query prints `1` for each
+  setting that has a value in the Go store, and never the value. The `models` row covers only its `openai-compatible`
+  entry:
+
+  ```sh
+  sqlite3 -readonly .dev/ms.db "SELECT key, coalesce(json_extract(value,
+    CASE key WHEN 'models' THEN '\$.openai-compatible' ELSE '\$' END), '') <> '' FROM settings
+    WHERE key IN ('OPENAI_API_KEY', 'OPENAI_BASE_URL', 'model', 'models')"
+  ```
+
+  `openai` needs `OPENAI_API_KEY` and has a default model. `openai-compatible` needs `OPENAI_API_KEY`,
+  `OPENAI_BASE_URL` and a model: `models`, or `model` when it is the `provider`. A `provider` of `openai` counts as
+  `openai-compatible` while `OPENAI_BASE_URL` is set. A needed row that is missing or ends in `0` makes every call of
+  that provider fail. `claude-code` fails the same way when the api found no `claude` binary at its start, or when
+  `claudeBin` names another path than the binary it found. If no configured provider works, every flip goes out with a
+  `filter error:` reason. Correct the values in `data/settings.json` and restart the api.
 - The Go paper bot runs. This check is required, because the engine stop in step 2 also stops the Node paper bot. Move
   the paper bot first with the [live switch](#live-switch) steps of the `bot` section, including its verification.
   Then `GET` the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. Keep every Node combo disabled
@@ -201,8 +218,8 @@ recorded, and its delivery ends `failed` with `stale`.
    `grep 'control plane listening' .dev/api.launchd.log` must carry a time before the next second 5. The candle keeper
    then stores the missed bars at second 5, before the first cycle at second 50. If the line is late or missing, stop
    the api as in step 1 and repeat this step once. If it is late or missing again, follow the failure steps below.
-5. `PUT` the body `{"alerts": "go"}` before that cycle. This also starts the paid filter calls. A cycle that runs while the flag is `node` finishes its bars
-   without an alert.
+5. `PUT` the body `{"alerts": "go"}` before that cycle. This also starts the paid filter calls. A cycle that runs while
+   the flag is `node` finishes its bars without an alert.
 6. `GET` the job owners and check that `owners.alerts` is `go`. The `curl` commands above exit with 0 on an error
    answer, so the `PUT` alone proves nothing. If it is not `go`, follow the failure steps below.
 

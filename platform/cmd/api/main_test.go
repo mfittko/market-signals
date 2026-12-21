@@ -239,14 +239,18 @@ func TestMachineZone(t *testing.T) {
 		warn           bool
 	}{
 		{"America/New_York", berlin, "America/New_York", false},
+		{":America/New_York", berlin, "America/New_York", false},
 		{"", berlin, "Europe/Berlin", false},
+		{":", berlin, "Europe/Berlin", false},
 		{"Local", berlin, "Europe/Berlin", false},
-		{"No/Zone", berlin, "Europe/Berlin", false},
+		{"No/Zone", berlin, "Europe/Berlin", true},
+		{"No/Zone", odd, "UTC", true},
 		{"", odd, "UTC", true},
 		{"", filepath.Join(dir, "missing"), "UTC", true},
 	} {
 		var log strings.Builder
-		if z := machineZone(tc.tz, tc.link, slog.New(slog.NewTextHandler(&log, nil))); z.String() != tc.want || strings.Contains(log.String(), "level=WARN") != tc.warn {
+		if z := machineZone(tc.tz, tc.link, slog.New(slog.NewTextHandler(&log, nil))); z.String() != tc.want ||
+			strings.Contains(log.String(), "level=WARN") != tc.warn || strings.Contains(log.String(), "zone="+tc.want) != tc.warn {
 			t.Errorf("TZ %q, link %s: %s, log %q", tc.tz, tc.link, z, log.String())
 		}
 	}
