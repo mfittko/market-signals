@@ -1,0 +1,1 @@
+- Platform: the settings store refuses NUL characters in strings and object keys. `strategies-import` follows engine deletions, recreations, activations and archives, console-created rows with the engine's prompt included, and exits with 1 while a clashed name remains, after it stored the other names (#365)

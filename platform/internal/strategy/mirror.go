@@ -3,15 +3,17 @@ package strategy
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/legacy"
 )
 
 // Clash is an engine version of a clashed name. A name clashes when one of its engine versions is
-// stored as a local chat draft or with a different prompt, when the engine id of a version to insert is stored on another
-// version, or when it differs only in case from a console name.
-// Recreated uses the same shape for a version the engine deleted and saved again under a new id.
+// stored as a local chat draft or with a different prompt, when its engine id is stored on another
+// version, or when it differs only in case from a console name. A different prompt is no clash for a version that
+// the engine created, deleted and saved again under a new id; Recreated lists such a version in the same shape.
 type Clash struct {
 	Name    string `json:"name"`
 	Version int    `json:"version"`
@@ -22,22 +24,26 @@ type MirrorReport struct {
 	Inserted  int     `json:"inserted"`
 	Skipped   int     `json:"skipped"` // already stored with the same prompt
 	Clashes   []Clash `json:"clashes"`
-	Recreated []Clash `json:"recreated"` // stored under another engine id; the prompt is kept
+	Recreated []Clash `json:"recreated"` // was released or stored under another engine id; the engine's row replaced it
 }
 
 // Mirror copies the engine strategy versions that the store does not hold yet, with the engine's
-// flags and row id, so a rerun on unchanged input inserts nothing. For a version it took from the
-// engine (the same engine id, not created by the console) each run copies `active` and `archived`,
-// and an active one clears `active` on every other version of the name, so for these versions the
-// engine wins over the console until it stops writing. The flags of a console-created version never
-// change, even when it carries an engine id. Mirror also fills a missing engine id and moves the engine id
-// of a recreated version with the same prompt. It finds every clashed name before the first write
-// and leaves such a name untouched, so one name never mixes console and engine histories. A
-// recreated version does not stop the name. Specs are mirrored as the engine stores them.
+// flags and row id, so a rerun on unchanged input inserts nothing. Each run copies `active` and `archived`
+// for every engine version, also when the console created the stored row, and fills a missing engine id. An
+// active engine version clears `active` on every other version of the name, so the engine wins over the
+// console until it stops writing. Mirror releases a version the engine deleted: it negates the engine id and
+// clears `active`, and the row keeps its text. When the engine saves that version again under a new id, the
+// engine's row replaces the stored one. Mirror finds every clashed name before the first write
+// and leaves such a name untouched, so one name never mixes console and engine histories. Specs are
+// mirrored as the engine stores them.
 func Mirror(ctx context.Context, d *sql.DB, sqlitePath string) (MirrorReport, error) {
 	rows, err := legacy.ReadStrategies(ctx, sqlitePath)
 	if err != nil {
 		return MirrorReport{}, err
+	}
+	// the engine seeds an empty table, so a source without versions is a wrong file and must release nothing
+	if len(rows) == 0 {
+		return MirrorReport{}, fmt.Errorf("engine database %s holds no strategies", sqlitePath)
 	}
 	rep := MirrorReport{Source: len(rows), Clashes: []Clash{}, Recreated: []Clash{}}
 	err = db.Write(ctx, d, func(tx *sql.Tx) error {
@@ -50,8 +56,8 @@ func Mirror(ctx context.Context, d *sql.DB, sqlitePath string) (MirrorReport, er
 				EXISTS (SELECT 1 FROM strategies WHERE name<>$1 AND lower(name)=lower($1) AND created_by='console')
 				OR EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND version=$2 AND (
 					(created_by='chat' AND engine_id IS NULL)
-					OR (prompt<>$3 AND (engine_id IS NULL OR engine_id=$4))))
-				OR (EXISTS (SELECT 1 FROM strategies WHERE engine_id=$4) AND NOT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND version=$2))`,
+					OR (prompt<>$3 AND (engine_id IS NULL OR engine_id=$4 OR created_by='console'))))
+				OR EXISTS (SELECT 1 FROM strategies WHERE engine_id=$4 AND (name<>$1 OR version<>$2))`,
 				s.Name, s.Version, s.Prompt, s.ID).Scan(&clash); err != nil {
 				return err
 			}
@@ -59,46 +65,56 @@ func Mirror(ctx context.Context, d *sql.DB, sqlitePath string) (MirrorReport, er
 				clashed[s.Name] = true
 			}
 		}
+		// an empty list must encode as [], because json_each reads null as one NULL row
+		live, clashes := make([]int64, 0, len(rows)), []string{}
+		for _, s := range rows {
+			live = append(live, s.ID)
+		}
+		for name := range clashed {
+			clashes = append(clashes, name)
+		}
+		liveJSON, err := json.Marshal(live)
+		if err != nil {
+			return err
+		}
+		clashesJSON, err := json.Marshal(clashes)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE strategies SET engine_id=-abs(engine_id), active=false
+			WHERE engine_id IS NOT NULL AND engine_id NOT IN (SELECT value FROM json_each($1))
+			AND name NOT IN (SELECT value FROM json_each($2))`, string(liveJSON), string(clashesJSON)); err != nil {
+			return err
+		}
 		for _, s := range rows {
 			if clashed[s.Name] {
 				rep.Clashes = append(rep.Clashes, Clash{s.Name, s.Version})
 				continue
 			}
-			n, err := affected(tx.ExecContext(ctx, legacy.StrategyInsert, s.Args()...))
+			// the engine deleted this version and saved it again under a new id; no journal row used the old one
+			replaced, err := affected(tx.ExecContext(ctx, `DELETE FROM strategies WHERE name=$1 AND version=$2 AND engine_id<>$3`, s.Name, s.Version, s.ID))
 			if err != nil {
 				return err
 			}
-			if n == 1 {
-				rep.Inserted++
-			} else {
-				var same bool
-				var engineID *int64
-				if err := tx.QueryRowContext(ctx, `SELECT prompt = $3, engine_id FROM strategies WHERE name=$1 AND version=$2`, s.Name, s.Version, s.Prompt).Scan(&same, &engineID); err != nil {
-					return err
-				}
-				if engineID != nil && *engineID != s.ID {
-					// the engine deleted this version and saved it again under a new id
-					rep.Recreated = append(rep.Recreated, Clash{s.Name, s.Version})
-				} else {
-					rep.Skipped++
-				}
-				// a version stored before engine ids existed gets its id now; the deleted id of a
-				// recreated version carried no journal row, so the new id takes its place
-				if same {
-					if _, err := tx.ExecContext(ctx, `UPDATE strategies SET engine_id=$3 WHERE name=$1 AND version=$2
-						AND NOT EXISTS (SELECT 1 FROM strategies WHERE engine_id=$3)`, s.Name, s.Version, s.ID); err != nil {
-						return err
-					}
-				}
-			}
-			// a console row can carry an engine id for journal attribution; its flags stay the console's
-			n, err = affected(tx.ExecContext(ctx, `UPDATE strategies SET active=$4, archived=$5
-				WHERE name=$1 AND version=$2 AND engine_id=$3 AND created_by<>'console'`, s.Name, s.Version, s.ID, s.Active, s.Archived))
+			inserted, err := affected(tx.ExecContext(ctx, legacy.StrategyInsert, s.Args()...))
 			if err != nil {
+				return err
+			}
+			switch {
+			case replaced == 1:
+				rep.Recreated = append(rep.Recreated, Clash{s.Name, s.Version})
+			case inserted == 1:
+				rep.Inserted++
+			default:
+				rep.Skipped++
+			}
+			// a version stored without an engine id gets its id here
+			if _, err := tx.ExecContext(ctx, `UPDATE strategies SET engine_id=$3, active=$4, archived=$5
+				WHERE name=$1 AND version=$2`, s.Name, s.Version, s.ID, s.Active, s.Archived); err != nil {
 				return err
 			}
 			// one active version per name, as the engine and the console keep it
-			if s.Active && n == 1 {
+			if s.Active {
 				if _, err := tx.ExecContext(ctx, `UPDATE strategies SET active=false WHERE name=$1 AND version<>$2 AND active`, s.Name, s.Version); err != nil {
 					return err
 				}

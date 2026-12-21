@@ -94,6 +94,15 @@ func TestGatePrompts(t *testing.T) {
 		!reflect.DeepEqual(row, map[string]any{"id": 1.0, "gate": "filter", "version": 1.0, "prompt": "x", "active": 1.0, "created_by": "manual"}) {
 		t.Fatal(filter)
 	}
+	// a negative engine_id marks a version the engine deleted; it sorts after the ones the engine holds
+	if _, err := st.DB.Exec(`UPDATE strategies SET engine_id=-2 WHERE name='alpha';
+		INSERT INTO strategies(name,version,prompt,created_by,created_at,active,archived,dedicated,engine_id)
+		VALUES('beta',1,'beta rules','manual','2026-01-01T00:00:00.000000Z',1,0,0,7)`); err != nil {
+		t.Fatal(err)
+	}
+	if bot = get()["bot"].(map[string]any); bot["strategyName"] != "beta v1" || bot["prompt"] != "beta rules" {
+		t.Fatal(bot)
+	}
 	post(`{"action":"deactivate","id":1}`, 200, `{"ok":true,"id":1,"active":false}`)
 	const save = `{"action":"save","gate":"filter","prompt":"x"}`
 	post("\ufeff\ufeff"+save, 400, `{"ok":false,"error":"invalid JSON"}`)

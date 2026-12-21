@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/mfittko/market-signals/platform/internal/queue"
@@ -39,6 +40,27 @@ func TestSettingsRouteMasksSecretsAndRefusesPaths(t *testing.T) {
 	code, out = call(t, "PATCH", api+"/settings", "", `{"baseRevision":1,"bot":{"bots":{"XAU/USD|H1":{"enabled":true}}}}`, nil)
 	if code != http.StatusConflict || out["code"] != "bot_needs_pair" {
 		t.Fatal(code, out)
+	}
+}
+
+func TestSettingsRouteRefusesNULAndStoresNothing(t *testing.T) {
+	api := settingsServer(t)
+	if code, out := call(t, "PATCH", api+"/settings", "", `{"port":8787,"model":"m1"}`, nil); code != http.StatusOK {
+		t.Fatal(code, out)
+	}
+	_, before := call(t, "GET", api+"/settings", "", "", nil)
+	for _, field := range []string{
+		`"model":"a\u0000b"`,
+		`"models":{"openai":"a\u0000"}`,
+		`"llmModelPrices":{"a\u0000":{"inputPerMTok":1,"outputPerMTok":2}}`,
+	} {
+		code, out := call(t, "PATCH", api+"/settings", "", `{"baseRevision":1,"port":9000,`+field+`}`, nil)
+		if code != http.StatusBadRequest || out["code"] != "invalid_setting" {
+			t.Fatal(field, code, out)
+		}
+		if _, after := call(t, "GET", api+"/settings", "", "", nil); !reflect.DeepEqual(after, before) {
+			t.Fatalf("%s changed the settings: %v, want %v", field, after, before)
+		}
 	}
 }
 

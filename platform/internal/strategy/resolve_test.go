@@ -138,6 +138,24 @@ func TestActiveScope(t *testing.T) {
 	}
 }
 
+func TestActiveNameSortsAReleasedVersionLikeOneWithoutEngineID(t *testing.T) {
+	d := testutil.DB(t)
+	if _, err := d.Exec(`INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
+		(-5,'gamma',1,'released','manual',$1,true,false,false),
+		(NULL,'beta',1,'console','console',$1,true,false,false),
+		(7,'zeta',1,'engine','manual',$1,true,false,false)`, created); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"zeta", "beta", "gamma"} {
+		if n, ok, err := (Store{d}).ActiveName(t.Context()); err != nil || !ok || n != want {
+			t.Fatalf("active name %q %v %v, want %q", n, ok, err, want)
+		}
+		if _, err := d.Exec(`UPDATE strategies SET active=false WHERE name=$1`, want); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestGoldenResolveStore replays the same cases through the database Lookup.
 func TestGoldenResolveStore(t *testing.T) {
 	d := testutil.DB(t)
