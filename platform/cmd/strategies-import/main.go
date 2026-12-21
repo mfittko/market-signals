@@ -1,6 +1,7 @@
 // Command strategies-import mirrors the engine's strategy versions into the Go strategy store.
-// It is one way and rerunnable: only versions the store does not hold are inserted, and the active and archived
-// flags of versions taken from the engine follow the engine. The engine stays the writer.
+// It is one way and rerunnable: it follows the engine's saves, deletions, recreations, activations and archives.
+// The engine stays the writer. A clashed name stays untouched, and the command then stores the other names, prints
+// the report and exits with 1.
 //
 //	go run ./cmd/strategies-import --sqlite ../data/candles.db
 package main
@@ -45,4 +46,9 @@ func main() {
 	// The report names versions only, never a prompt.
 	b, _ := json.MarshalIndent(rep, "", "  ")
 	fmt.Println(string(b))
+	if len(rep.Clashes) > 0 {
+		log.Error("clashed names were left untouched; every other name is stored", "versions", len(rep.Clashes))
+		release()
+		os.Exit(1)
+	}
 }

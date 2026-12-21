@@ -248,14 +248,15 @@ stays the live source until the Go store owns settings writes
   `MS_DB_PATH` or `-db`. It takes the control-plane stack lock first, so it refuses with exit 1 while an api
   runs on that database, and an api that starts during the import refuses to start and exits with code 1; the api imports
   the file itself at start when `MS_SETTINGS` is set. An unchanged file adds no revision. A changed file adds one revision that names only
-  the changed keys. Unknown or invalid keys keep their stored value. The import trims `OPENAI_BASE_URL` and
+  the changed keys. Unknown or invalid keys keep their stored value. A NUL character in a string or an object key,
+  nested ones included, makes the settings key invalid. The import trims `OPENAI_BASE_URL` and
   `consoleUrl`, and a blank value clears the stored one. A refused `OPENAI_BASE_URL` keeps its stored value and removes
   `OPENAI_API_KEY` from the store (fail closed). A refused `OPENAI_API_KEY`, such as a number or an object, also
   removes the stored key. In both cases model calls report `not_configured` and no key goes to a stale endpoint
   or to official OpenAI. The report lists each refused key with the reason it was refused, never a
   value.
 - `GET /api/v1/settings` returns the store and its `revision`, with every secret masked. `PATCH /api/v1/settings`
-  refuses unknown keys, wrong types, any file or executable path, and an enabled bot whose pair is not in the
+  refuses unknown keys, wrong types, NUL characters, any file or executable path, and an enabled bot whose pair is not in the
   watcher list. Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
   (`docs/write-preconditions.md`).
@@ -574,34 +575,76 @@ The offset leaves bucket boundaries, cycle deadlines and health thresholds uncha
 `internal/strategy` holds the Go strategy rules. The engine stays the strategy writer until
 https://github.com/mfittko/market-signals/issues/365.
 
-- `go run ./cmd/strategies-import --sqlite ../data/candles.db` mirrors the engine strategy versions. It inserts only
-  versions the Go store does not hold, with the engine flags and row id (`engine_id`). It also fills a missing `engine_id`
-  and moves the `engine_id` of a recreated version with the same prompt. It reads `MS_DB_PATH` or `-db` and takes
+- `go run ./cmd/strategies-import --sqlite ../data/candles.db` mirrors the engine strategy versions. It inserts
+  versions the Go store does not hold, with the engine flags and row id (`engine_id`), and fills a missing `engine_id`.
+  It reads `MS_DB_PATH` or `-db` and takes
   the control-plane stack lock first, so it refuses with exit 1 while an api runs on that database; console saves
   run serially through db.Write inside the api.
-- On each run the mirror copies `active` and `archived` for the versions it took from the engine: rows with the engine's
-  `engine_id` and a `created_by` other than `console`. An active one clears `active` on every other version of that
-  name, a console version included. For these rows the engine wins until the ownership switch, so a run can undo a
-  console activation, archive or restore. The mirror never changes the flags of a console-created row.
+- On each run the mirror copies `active` and `archived` for every engine version, also when the console created the
+  stored row with the same prompt. An active engine version clears `active` on every other version of that name, a
+  console version included. The engine wins until the ownership switch, so a run can undo a console activation,
+  archive or restore. A version that exists only in the console keeps its state while the engine has no active version
+  of that name.
+- When the engine deleted a version, the mirror releases the stored row: it negates `engine_id` and clears `active`. The
+  row and its text stay. No legacy `strategyId` resolves to a released row. When the engine saves the same name and
+  version again under a new id, the engine's row replaces the stored one.
+- An engine database without strategies is a wrong file, because the engine seeds an empty table. `strategies-import`
+  then prints an error, changes nothing and exits with 1.
 - A clashed name is never touched. The mirror finds every clashed name before its first write, then inserts nothing and
   changes no flag or `engine_id` for that name. A name clashes when one of its engine versions is stored with another
-  prompt, when the `engine_id` of a version to insert is stored on another version, or when it differs only in case
-  from a console name. A matching name and version also clash with a local chat draft (`created_by='chat'` and no
+  prompt, when its `engine_id` is stored on another version, or when it differs only in case
+  from a console name. A version that the engine recreated with another prompt clashes only when the console created the
+  stored row. A matching name and version also clash with a local chat draft (`created_by='chat'` and no
   `engine_id`), even when the prompts match. Imported chat versions already have an `engine_id` and still sync.
   The JSON report counts inserted and skipped versions and lists two other kinds of version:
   - `clashes`: every engine version of a clashed name.
-  - `recreated`: a version the engine deleted and saved again under a new id, while the Go store still holds the old id.
-    The name keeps importing. With the same prompt the stored version takes the new `engine_id`. With another prompt
-    the stored version stays as it is; to take the engine's version, delete the stored row and run the import again.
-- The mirror has three known gaps, which https://github.com/mfittko/market-signals/issues/365 must settle:
-  - The engine deletes its active version, and Go keeps that version active.
-  - The engine recreates a version with another prompt and activates it. The stored version keeps its flags while the
-    previously active engine version becomes inactive. A console version saved after the last run then stays active;
-    otherwise no version of that name is active.
-  - The engine activates a version that the Go store holds as a console-created row, because the console saved the same
-    prompt first. The mirror fills its `engine_id` but never changes the flags of a console-created row. That row stays
-    as the console left it, and the other versions of the name keep their flags: the previous engine version becomes
-    inactive and a console version stays active.
+  - `recreated`: a version the engine deleted and holds again, under a new id or its original one. This run replaced
+    the stored row.
+- While a clash remains, `strategies-import` prints the report and exits with 1. This exit has already stored every other
+  name. An exit 1 without a report stored nothing. An `engine_id` stored on another version, the same `engine_id` stored
+  with another prompt, or a `UNIQUE` failure means a replaced or restored engine database: stop, ask the owner and delete
+  nothing. Step 4 finds both `engine_id` cases. To correct any other clash, delete the clashing engine version. Run these
+  commands from the repository root of the checkout that owns the engine database:
+  1. Find the clashing version. The report lists every engine version of the name. Print them with their full prompts.
+     Replace `<name>` with the name from the report:
+
+     ```sh
+     sqlite3 -readonly -line data/candles.db "SELECT id, version, active, archived, prompt FROM strategies WHERE name='<name>' ORDER BY version"
+     ```
+
+     Compare the prompts with the versions of that name on the console strategies page. A local console draft (creator
+     `chat`) clashes also with an equal prompt. For a case clash, select every engine version of that name. If no single
+     version is clearly the cause of another clash, stop and ask the owner.
+  2. If `active` is 1 for a selected version, stop and ask the owner.
+  3. Before the first delete, count the engine journal rows of every selected version. Replace both `<id>` with its `id`:
+
+     ```sh
+     sqlite3 -readonly data/candles.db "SELECT count(*) FROM bot_journal WHERE context LIKE '%\"strategyId\":<id>,%' OR context LIKE '%\"strategyId\":<id>}%'"
+     ```
+
+     If a count is above 0 or the command fails, stop and ask the owner.
+  4. Before the first delete, find the Go row that stores the `id` of every engine version in the `clashes` list, also
+     of the versions you did not select. Step 1 prints these ids when you run its query once for each reported name. Run
+     this command once for each `id`. Replace `<id>` with the `id` and `<go-db>` with the absolute path of the file that
+     `MS_DB_PATH` or `-db` names:
+
+     ```sh
+     sqlite3 -readonly -line <go-db> "SELECT name, version, engine_id, prompt FROM strategies WHERE abs(engine_id)=<id>"
+     ```
+
+     If any returned row has another name, version or prompt than the engine version with that `id`, or if a command
+     fails, stop, ask the owner and delete nothing. No output means that no Go row stores that `id`. Continue only when
+     no lookup requires a stop.
+  5. Delete each selected version. Replace `<id>` with its `id`:
+
+     ```sh
+     node --input-type=module -e "import { deleteStrategy } from './scripts/strategies.mjs'; console.log(deleteStrategy('data/candles.db', Number(process.argv[1])))" <id>
+     ```
+
+     If the command fails with `strategy has journal references`, the engine journal uses the version. Stop and ask the
+     owner.
+  6. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
+     If the recovery deleted the engine's only strategy, the rerun exits with 1 until the engine seeds its table again.
 - A mirror run can archive or deactivate the active version of a name an agent uses. Run ingest freezes only the
   highest active, unarchived version of that name. Without such a version the engine's strategy governs, so an inactive
   draft never reaches a run. Deploy this ingest rule

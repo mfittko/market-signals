@@ -132,6 +132,8 @@ func Check(o Origin, key string, v any) error {
 		return fmt.Errorf("%s: a file or executable path is not accepted over HTTP", key)
 	case Cleared(key, v):
 		return nil
+	case hasNUL(v):
+		return fmt.Errorf("%s: a NUL character is not allowed", key)
 	}
 	if err := sp.check(v); err != nil {
 		return fmt.Errorf("%s: %w", key, err)
@@ -158,6 +160,21 @@ func CheckAll(o Origin, patch map[string]any) error {
 	}
 	sort.Strings(errs)
 	return errors.New(strings.Join(errs, "; "))
+}
+
+// hasNUL reports whether a string inside v, map keys included, holds a NUL character. No key accepts an array.
+func hasNUL(v any) bool {
+	switch t := v.(type) {
+	case string:
+		return strings.Contains(t, "\x00")
+	case map[string]any:
+		for k, x := range t {
+			if hasNUL(k) || hasNUL(x) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // findPath returns the first string inside v, map keys included, that names a file system location.
