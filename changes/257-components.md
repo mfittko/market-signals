@@ -1,0 +1,1 @@
+- Console: text on accent, danger and success fills and on the `Expired` pill now has a contrast of at least 4.5 to 1 in light and dark, text fields show the keyboard focus ring, Archive on the Strategies page asks in an accessible dialog instead of the browser prompt, and the unlinked page `/catalogue` shows the building blocks with example data (#257)

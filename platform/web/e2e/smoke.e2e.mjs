@@ -3,10 +3,13 @@
 // proxies /api/v1 to an isolated Go API. Engine-backed routes are answered from
 // fixtures/engine.json inside the browser, so no engine process runs. Label checks read the mode chip
 // on / and /runs and the execution text, snapshot source and proposal text on the run page. One more check answers one
-// run detail with a malformed body and expects the compatibility error on the run page.
+// run detail with a malformed body and expects the compatibility error on the run page. The catalogue checks read
+// touch sizes, focus outlines, running animations and api requests; the archive checks drive the confirmation
+// dialog of /strategies with the keyboard against stubbed strategy routes.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
+//   PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH  another WebKit build (default: the one Playwright pins)
 // Exits non-zero on any failure. A missing browser is a failure, never a skip.
 import { mkdirSync, readFileSync, readdirSync, appendFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -36,6 +39,7 @@ const getJSON = async (path) => {
 const ROUTES = {
   '/': async () => '/',
   '/alerts': async () => '/alerts',
+  '/catalogue': async () => '/catalogue',
   '/evaluation': async () => '/evaluation',
   '/instruments/[slug]': async () => '/instruments/smoke-test',
   '/portfolio': async () => '/portfolio',
@@ -91,9 +95,111 @@ const TEXT_CHECKS = [
   { path: runPath, text: 'follow the sell flip; stop beyond the supertrend line, target 1.5R', exact: false },
 ];
 
+// WebKit on macOS skips buttons on a plain Tab unless the system setting for keyboard navigation is on
+const TAB = process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+const expect = (ok, msg) => { if (!ok) throw new Error(msg); };
+const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
+const tabTo = async (page, locator) => {
+  await locator.waitFor({ timeout: SETTLE_CAP_MS });
+  for (let i = 0; i < 80; i++) {
+    if (await focused(locator)) return;
+    await page.keyboard.press(TAB);
+  }
+  throw new Error(`Tab never reached ${locator}`);
+};
+const runningAnimations = (page) => page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length);
+
+// Opens /strategies with one unused strategy. Its newest version is 3 and its active version is 2. `archive` answers
+// the archive request; the returned `sent` holds the body of each one.
+const openStrategies = async (page, archive) => {
+  const sent = [];
+  let archived = false;
+  const version = (v) => ({ version: v, prompt: `Prompt ${v}`, active: v === 2, createdBy: 'e2e', createdAt: '2026-11-20T11:40:00Z' });
+  await page.route(/\/api\/v1\/strategies(?:\/|$)/, async (route) => {
+    const req = route.request();
+    const key = `${req.method()} ${new URL(req.url()).pathname.slice('/api/v1'.length)}`;
+    if (key === 'GET /strategies') return route.fulfill({ json: { strategies: [{ name: 'alpha', activeVersion: 2, versions: 3, agents: 0, updatedAt: '2026-11-20T11:40:00Z', archived }] } });
+    if (key === 'GET /strategies/alpha') return route.fulfill({ json: { versions: [3, 2, 1].map(version), scopes: [] } });
+    if (key !== 'POST /strategies/alpha/archive') return route.fulfill({ status: 501, json: { error: `no stub for ${key}` } });
+    sent.push(req.postDataJSON());
+    archived = archive.status === 200;
+    return route.fulfill(archive);
+  });
+  await page.goto(BASE + '/strategies', { waitUntil: 'load' });
+  const opener = page.getByRole('button', { name: 'Archive', exact: true });
+  await tabTo(page, opener);
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Archive alpha?' });
+  await dialog.waitFor({ timeout: SETTLE_CAP_MS });
+  return { sent, opener, dialog };
+};
+const confirmArchive = async (page, dialog) => {
+  await tabTo(page, dialog.getByRole('button', { name: 'Archive', exact: true }));
+  await page.keyboard.press('Enter');
+  await dialog.waitFor({ state: 'hidden', timeout: SETTLE_CAP_MS });
+};
+const expectOneArchive = (sent) => expect(JSON.stringify(sent) === '[{"archived":true,"baseVersion":3}]', `archive requests: ${JSON.stringify(sent)}`);
+
+const PAGE_CHECKS = {
+  'catalogue shows the loading, empty, error and stale states': async (page) => {
+    await page.goto(BASE + '/catalogue', { waitUntil: 'load' });
+    for (const text of ['Loading…', 'No signals.', 'Cannot reach the control plane', 'Stale candles']) await page.getByText(text).waitFor({ timeout: SETTLE_CAP_MS });
+  },
+  'catalogue text fields show the focus outline': async (page) => {
+    await page.goto(BASE + '/catalogue', { waitUntil: 'load' });
+    for (const name of ['Text', 'Text area']) {
+      const field = page.getByRole('textbox', { name, exact: true });
+      await tabTo(page, field);
+      const outline = await field.evaluate((el) => { const s = getComputedStyle(el); return `${s.outlineStyle} ${s.outlineWidth}`; });
+      expect(outline === 'solid 2px', `${name} has the outline ${outline}`);
+    }
+  },
+  'catalogue runs no animation with reduced motion': async (page) => {
+    await page.goto(BASE + '/catalogue', { waitUntil: 'load' });
+    // the same page without the preference proves that the check can see an animation
+    expect(await runningAnimations(page) > 0, 'no animation runs without reduced motion');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const running = await runningAnimations(page);
+    expect(running === 0, `${running} animations run`);
+  },
+  'archive dialog keeps the focus, and Escape and Cancel send nothing and return it': async (page) => {
+    const { sent, opener, dialog } = await openStrategies(page, { status: 200, json: {} });
+    expect(await focused(dialog.getByRole('button', { name: 'Cancel' })), 'the dialog did not focus Cancel');
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press(TAB);
+      const outside = await page.evaluate(() => {
+        const el = document.activeElement;
+        return el && el !== document.body && !el.closest('dialog[open]') ? el.outerHTML.slice(0, 120) : null;
+      });
+      expect(!outside, `Tab ${i + 1} moved the focus to ${outside}`);
+    }
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden', timeout: SETTLE_CAP_MS });
+    expect(await focused(opener), 'the focus did not return to Archive');
+    await opener.click();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'hidden', timeout: SETTLE_CAP_MS });
+    expect(await focused(opener), 'the focus did not return to Archive after a click');
+    expect(sent.length === 0, `Escape or Cancel sent ${JSON.stringify(sent)}`);
+  },
+  'archive dialog confirms once with the loaded base version': async (page) => {
+    const { sent, dialog } = await openStrategies(page, { status: 200, json: {} });
+    await confirmArchive(page, dialog);
+    await page.getByRole('status').filter({ hasText: 'Archived. Find it under the Archived filter.' }).waitFor({ timeout: SETTLE_CAP_MS });
+    expectOneArchive(sent);
+  },
+  'refused archive shows the conflict with Reload': async (page) => {
+    const { sent, dialog } = await openStrategies(page, { status: 409, json: { error: 'strategy changed', hint: 'reload it', code: 'stale_base_version', currentVersion: 4 } });
+    await confirmArchive(page, dialog);
+    const alert = page.getByRole('alert').filter({ hasText: 'The current version is v4.' });
+    await alert.getByRole('button', { name: 'Reload' }).waitFor({ timeout: SETTLE_CAP_MS });
+    expectOneArchive(sent);
+  },
+};
+
 mkdirSync(OUT, { recursive: true });
 for (const f of readdirSync(OUT)) if (f === 'failures.jsonl' || f.endsWith('.png')) rmSync(join(OUT, f), { force: true });
-const browser = await webkit.launch();
+const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
 try {
   for (const [vp, viewport] of Object.entries(VIEWPORTS)) {
@@ -128,6 +234,7 @@ try {
         };
         page.on('request', (r) => {
           if (tracked(r)) { inflight.add(r); quietSince = Date.now(); }
+          if (route === '/catalogue' && new URL(r.url()).pathname.startsWith('/api/')) record(`the catalogue requested ${r.method()} ${r.url()}`);
         });
         page.on('requestfinished', (r) => {
           if (tracked(r)) { inflight.delete(r); quietSince = Date.now(); }
@@ -173,6 +280,14 @@ try {
           if (found.contractError) note(`contract error shown: the page did not parse an api response`);
           if (found.scrollWidth > found.innerWidth) note(`horizontal overflow: scrollWidth ${found.scrollWidth} > ${found.innerWidth}`);
           for (const u of found.unnamed) note(`control without an accessible name: ${u}`);
+          if (route === '/catalogue' && vp === 'phone') {
+            const controls = await page.locator('main').locator('button, select, textarea, input:not([type=checkbox])').filter({ visible: true }).all();
+            if (!controls.length) note('no control to measure');
+            for (const c of controls) {
+              const box = await c.boundingBox();
+              if (box.width < 24 || box.height < 24) note(`control smaller than 24 by 24: ${box.width} by ${box.height} ${await c.evaluate((el) => el.outerHTML.slice(0, 120))}`);
+            }
+          }
         } catch (e) {
           note(`check aborted: ${e.message}`);
         }
@@ -214,6 +329,22 @@ try {
     await context.close();
   }
 
+  for (const [i, [label, check]] of Object.entries(PAGE_CHECKS).entries()) {
+    const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
+    const page = await context.newPage();
+    try {
+      await check(page);
+      console.log(`ok   ${label}`);
+    } catch (e) {
+      failed++;
+      const shot = join(OUT, `page_check_${i}-desktop-light.png`);
+      await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
+      appendFileSync(join(OUT, 'failures.jsonl'), JSON.stringify({ route: label, path: page.url(), theme: 'light', viewport: 'desktop', width: VIEWPORTS.desktop.width, problems: [e.message], screenshot: shot }) + '\n');
+      console.log(`FAIL ${label}: ${e.message}`);
+    }
+    await context.close();
+  }
+
   // Contract check: a malformed run detail for this one page shows the compatibility error, never the run.
   const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
   const page = await context.newPage();
@@ -234,6 +365,6 @@ try {
 } finally {
   await browser.close();
 }
-const total = appRoutes.length * Object.keys(VIEWPORTS).length * THEMES.length + TEXT_CHECKS.length + 1;
+const total = appRoutes.length * Object.keys(VIEWPORTS).length * THEMES.length + TEXT_CHECKS.length + Object.keys(PAGE_CHECKS).length + 1;
 console.log(failed ? `${failed} of ${total} page checks failed; artifacts in ${OUT}` : `all ${total} page checks passed`);
 if (failed) process.exitCode = 1;
