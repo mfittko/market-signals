@@ -124,7 +124,7 @@ export default function Desk() {
         <div className="tools">
           {r.agents.length === 0 && <span className="muted small">No agents</span>}
           {r.agents.map((a) => (
-            <span className="tool" key={a.id} title={`${a.name}${a.strategy ? ` · ${a.strategy}` : ''}`} style={{ opacity: a.enabled ? 1 : 0.5 }}>
+            <span className="tool" key={a.id} title={`${a.name}${a.strategy ? ` · ${a.strategy}` : ''}`}>
               {a.granularity} {a.runtime}{a.enabled ? '' : ' off'}
             </span>
           ))}

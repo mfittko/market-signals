@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type ApiError } from '@/lib/api';
 import { strategyConflict } from '@/lib/strategy-conflict';
-import { Card, Loading } from '@/components/ui';
+import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { Sharpen, type Scope } from '@/components/AutoGrill';
 import { StrategyWizard } from '@/components/StrategyWizard';
 
@@ -43,6 +43,7 @@ export default function StrategiesPage() {
   const [q, setQ] = useState("");
   const latest = useRef<string | null>(null);
   const msgEl = useRef<HTMLParagraphElement>(null);
+  const archiveDialog = useRef<HTMLDialogElement>(null);
   // a conflict appears above the editor; bring it into view on a phone where the editor fills the screen
   useEffect(() => { if (msg?.reload) msgEl.current?.scrollIntoView({ block: 'center' }); }, [msg]);
 
@@ -119,7 +120,7 @@ export default function StrategiesPage() {
                 <li key={s.name}>
                   <button className={s.name === sel ? '' : 'ghost'} style={{ width: '100%', textAlign: 'left' }} onClick={() => void open(s.name)} aria-current={s.name === sel}>
                     <strong>{s.name}</strong>
-                    <div className="small" style={{ opacity: 0.8 }}>{s.archived ? "archived" : (s.activeVersion == null ? "no active version" : `v${s.activeVersion} active`)} · {s.versions} version{s.versions === 1 ? '' : 's'} · {s.agents} agent{s.agents === 1 ? '' : 's'}</div>
+                    <div className="small">{s.archived ? "archived" : (s.activeVersion == null ? "no active version" : `v${s.activeVersion} active`)} · {s.versions} version{s.versions === 1 ? '' : 's'} · {s.agents} agent{s.agents === 1 ? '' : 's'}</div>
                   </button>
                 </li>
               ))}
@@ -129,7 +130,7 @@ export default function StrategiesPage() {
         </Card>
 
         {wizard ? (
-          <div ref={(el) => { el?.scrollIntoView({ block: "start", behavior: "smooth" }); }}><Card title="New strategy">
+          <div ref={(el) => { el?.scrollIntoView({ block: "start" }); }}><Card title="New strategy">
             <StrategyWizard existing={(list ?? []).map((s) => s.name)} onCancel={() => setWizard(false)}
               onDone={(n) => { setWizard(false); void loadList().then(() => { setFilter("all"); return open(n); }).then(() => setMsg({ ok: true, text: `Created ${n}.` })).catch((e) => setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) })); }} />
           </Card></div>
@@ -138,7 +139,7 @@ export default function StrategiesPage() {
             <Card title={`${sel} · ${archived ? "archived" : active.active ? `v${active.version} active` : `no active version, showing v${active.version}`}`} aside={archived
               ? <button className="ghost" disabled={busy} onClick={() => void run(() => api(`/strategies/${encodeURIComponent(sel)}/archive`, { method: "POST", body: JSON.stringify({ archived: false, baseVersion }) }), "Restored.")}>Restore</button>
               : <button className="ghost" disabled={busy || (cur?.agents ?? 0) > 0} title={(cur?.agents ?? 0) > 0 ? "Assign its agents another strategy first" : "Archive this strategy"}
-                  onClick={() => { if (confirm(`Archive ${sel}? It leaves the default list and no agent can use it. You can restore it later.`)) void run(() => api(`/strategies/${encodeURIComponent(sel)}/archive`, { method: "POST", body: JSON.stringify({ archived: true, baseVersion }) }), "Archived. Find it under the Archived filter."); }}>Archive</button>}>
+                  onClick={(e) => { e.currentTarget.focus(); archiveDialog.current?.showModal(); }}>Archive</button>}>
               {archived && <p className="msg" style={{ marginTop: 0 }}>This strategy is archived. It is read-only and no agent can use it.</p>}
               {!archived && (cur?.agents ?? 0) > 0 && <p className="muted small" style={{ marginTop: 0 }}>Used by {cur!.agents} agent{cur!.agents === 1 ? "" : "s"}. Archive unlocks when none use it.</p>}
               <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} aria-label="Strategy prompt" readOnly={archived}
@@ -181,6 +182,10 @@ export default function StrategiesPage() {
               </table></div>
               <p className="muted small" style={{ marginBottom: 0 }}>Load copies a version into the editor, so you can review it or save it as a new version.</p>
             </Card>
+            <ConfirmDialog ref={archiveDialog} title={`Archive ${sel}?`} confirmLabel="Archive"
+              onConfirm={() => void run(() => api(`/strategies/${encodeURIComponent(sel)}/archive`, { method: "POST", body: JSON.stringify({ archived: true, baseVersion }) }), "Archived. Find it under the Archived filter.")}>
+              It leaves the default list and no agent can use it. You can restore it later.
+            </ConfirmDialog>
           </div>
         )}
       </div>

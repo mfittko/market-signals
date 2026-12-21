@@ -150,7 +150,7 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
       {err && <p className="msg err" role="alert">{err}</p>}
       {!p && !err && <p className="small muted">Predicts whether to enter long, short or not at all on the current {granularity} candle, judged over the next 3 candles. Advisory only.</p>}
       {p && (
-        <div aria-live="polite" style={expired(p) ? { opacity: 0.6 } : undefined}>
+        <div aria-live="polite">
           {!isLatest && <p className="small muted" style={{ margin: '6px 0' }}>Showing an earlier run. <button className="linkish" onClick={() => setShownId(null)}>Back to latest</button></p>}
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', marginTop: 6 }}>
             <strong style={{ fontSize: 22, color: TONE[p.action] }}>{LABEL[p.action]}</strong>
