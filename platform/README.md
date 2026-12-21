@@ -283,7 +283,9 @@ stays the live source until the Go store owns settings writes
   stored `bot` block. Console edits that write `settings.json` reach Go at the next api start.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
-  rule), so a store change applies on the next call. The control plane reads the store directly. The worker
+  rule), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but
+  the filter selects its own primary and fallback from `provider` and `llmFallbackProvider`
+  ([provider table](../docs/job-owners.md#alerts)). The control plane reads the store directly. The worker
   reads `GET /api/v1/runtime/llm-config`, which needs the worker token, answers 404 to a non-loopback peer or a
   proxied request, sends `Cache-Control: no-store` and returns only `configured`, `baseUrl`, `apiKey`, `model`
   and `capReached`. The console proxy does not forward `/api/v1/runtime/`. `MS_LLM_MAX_TOKENS` stays an environment
@@ -375,10 +377,13 @@ No live job feeds the replay or delivers notifications.
 
 ## Alert delivery
 
-`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. The flip hook can
-enqueue flip and impulse alerts in the transaction that records them, after a judge decides the flip outside the
-write lock. The api start wires no judge, so the hook records with notify off and the Node engine keeps sending
-flip and impulse alerts.
+`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. While `jobOwner.alerts`
+is `go`, the flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter
+judges the flip outside the write lock (`internal/api/flip_judge.go`). Otherwise the hook makes no model call and
+writes no row, and the Node engine sends the alerts. Setting `jobOwner.alerts` to `go` therefore also starts the paid
+filter calls, unless the provider settings turn the filter off; `botModelCalls` does not cover them. When the filter is
+off, flips go out unfiltered. [Job owners](../docs/job-owners.md#alerts) lists the provider settings and the check
+before the handover.
 
 - `alert.Enqueue` writes one `pending` row in `alert_deliveries` per enabled adapter, inside the producer's
   transaction. The only adapter is Pushover, enabled by `PUSHOVER_ENABLED`. It reads `PUSHOVER_TOKEN` and
@@ -543,7 +548,9 @@ The offset leaves bucket boundaries, cycle deadlines and health thresholds uncha
   supertrend period 10 and multiplier 3. A fresh last flip (at most `freshBars` bars back, default 1) is recorded in
   `signals` once, with the win rate; a flip of the same signal within 3 bars of one of the pair's newest 10 stored
   flips gets the verdict `duplicate`. A pair without that bar or without 500 bars is skipped until a later cycle. The
-  hook sends no push and runs no filter.
+  hook sends each new tradeable flip to the LLM filter, unless the
+  [provider settings](../docs/job-owners.md#alerts) turn the filter off. It enqueues the flip alerts that the filter
+  does not suppress, and the impulse alerts. [Alert delivery](#alert-delivery) describes the paid filter calls.
 - The `bot` hook idles unless `jobOwner.bot` is `go`. It also returns at once for a catch-up bucket, whose end is not
   after the run time. For each watched pair of the cycle's granularity whose Go `bot.bots` entry is enabled, it takes
   the bar that closed before the cycle start. It settles that bar (replay of the open positions, combo mark, drawdown
