@@ -248,14 +248,15 @@ stays the live source until the Go store owns settings writes
   `MS_DB_PATH` or `-db`. It takes the control-plane stack lock first, so it refuses with exit 1 while an api
   runs on that database, and an api that starts during the import refuses to start and exits with code 1; the api imports
   the file itself at start when `MS_SETTINGS` is set. An unchanged file adds no revision. A changed file adds one revision that names only
-  the changed keys. Unknown or invalid keys keep their stored value. The import trims `OPENAI_BASE_URL` and
+  the changed keys. Unknown or invalid keys keep their stored value. A NUL character in a string or an object key,
+  nested ones included, makes the settings key invalid. The import trims `OPENAI_BASE_URL` and
   `consoleUrl`, and a blank value clears the stored one. A refused `OPENAI_BASE_URL` keeps its stored value and removes
   `OPENAI_API_KEY` from the store (fail closed). A refused `OPENAI_API_KEY`, such as a number or an object, also
   removes the stored key. In both cases model calls report `not_configured` and no key goes to a stale endpoint
   or to official OpenAI. The report lists each refused key with the reason it was refused, never a
   value.
 - `GET /api/v1/settings` returns the store and its `revision`, with every secret masked. `PATCH /api/v1/settings`
-  refuses unknown keys, wrong types, any file or executable path, and an enabled bot whose pair is not in the
+  refuses unknown keys, wrong types, NUL characters, any file or executable path, and an enabled bot whose pair is not in the
   watcher list. Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
   (`docs/write-preconditions.md`).
@@ -574,34 +575,50 @@ The offset leaves bucket boundaries, cycle deadlines and health thresholds uncha
 `internal/strategy` holds the Go strategy rules. The engine stays the strategy writer until
 https://github.com/mfittko/market-signals/issues/365.
 
-- `go run ./cmd/strategies-import --sqlite ../data/candles.db` mirrors the engine strategy versions. It inserts only
-  versions the Go store does not hold, with the engine flags and row id (`engine_id`). It also fills a missing `engine_id`
-  and moves the `engine_id` of a recreated version with the same prompt. It reads `MS_DB_PATH` or `-db` and takes
+- `go run ./cmd/strategies-import --sqlite ../data/candles.db` mirrors the engine strategy versions. It inserts
+  versions the Go store does not hold, with the engine flags and row id (`engine_id`), and fills a missing `engine_id`.
+  It reads `MS_DB_PATH` or `-db` and takes
   the control-plane stack lock first, so it refuses with exit 1 while an api runs on that database; console saves
   run serially through db.Write inside the api.
-- On each run the mirror copies `active` and `archived` for the versions it took from the engine: rows with the engine's
-  `engine_id` and a `created_by` other than `console`. An active one clears `active` on every other version of that
-  name, a console version included. For these rows the engine wins until the ownership switch, so a run can undo a
-  console activation, archive or restore. The mirror never changes the flags of a console-created row.
+- On each run the mirror copies `active` and `archived` for every engine version, also when the console created the
+  stored row with the same prompt. An active engine version clears `active` on every other version of that name, a
+  console version included. The engine wins until the ownership switch, so a run can undo a console activation,
+  archive or restore. A version that exists only in the console keeps its state while the engine has no active version
+  of that name.
+- When the engine deleted a version, the mirror releases the stored row: it negates `engine_id` and clears `active`. The
+  row and its text stay. No legacy `strategyId` resolves to a released row. When the engine saves the same name and
+  version again under a new id, the engine's row replaces the stored one.
 - A clashed name is never touched. The mirror finds every clashed name before its first write, then inserts nothing and
   changes no flag or `engine_id` for that name. A name clashes when one of its engine versions is stored with another
-  prompt, when the `engine_id` of a version to insert is stored on another version, or when it differs only in case
-  from a console name. A matching name and version also clash with a local chat draft (`created_by='chat'` and no
+  prompt, when its `engine_id` is stored on another version, or when it differs only in case
+  from a console name. A version that the engine recreated with another prompt clashes only when the console created the
+  stored row. A matching name and version also clash with a local chat draft (`created_by='chat'` and no
   `engine_id`), even when the prompts match. Imported chat versions already have an `engine_id` and still sync.
   The JSON report counts inserted and skipped versions and lists two other kinds of version:
   - `clashes`: every engine version of a clashed name.
-  - `recreated`: a version the engine deleted and saved again under a new id, while the Go store still holds the old id.
-    The name keeps importing. With the same prompt the stored version takes the new `engine_id`. With another prompt
-    the stored version stays as it is; to take the engine's version, delete the stored row and run the import again.
-- The mirror has three known gaps, which https://github.com/mfittko/market-signals/issues/365 must settle:
-  - The engine deletes its active version, and Go keeps that version active.
-  - The engine recreates a version with another prompt and activates it. The stored version keeps its flags while the
-    previously active engine version becomes inactive. A console version saved after the last run then stays active;
-    otherwise no version of that name is active.
-  - The engine activates a version that the Go store holds as a console-created row, because the console saved the same
-    prompt first. The mirror fills its `engine_id` but never changes the flags of a console-created row. That row stays
-    as the console left it, and the other versions of the name keep their flags: the previous engine version becomes
-    inactive and a console version stays active.
+  - `recreated`: a version the engine deleted and saved again under a new id. This run replaced the stored row.
+- While a clash remains, `strategies-import` prints the report and exits with 1. This exit has already stored every other
+  name. An exit 1 without a report stored nothing. To correct a clash, delete the clashing engine version. These
+  commands use the engine database, so run them from the repository root of the checkout that owns it:
+  1. Find the clashing version. The report lists every engine version of the name, so compare their prompts with the
+     versions of that name on the console strategies page. Then list the engine versions to get its `id` and `active`
+     value:
+
+     ```sh
+     node --input-type=module -e "import { listStrategies } from './scripts/strategies.mjs'; console.table(listStrategies('data/candles.db', { includeArchived: true }), ['id', 'name', 'version', 'active', 'archived', 'promptPreview'])"
+     ```
+
+  2. If `active` is 1, stop and ask the owner. For a case clash, select every engine version of that name, and stop if
+     one of them is active.
+  3. Delete each selected version. Replace `<id>` with its `id`:
+
+     ```sh
+     node --input-type=module -e "import { deleteStrategy } from './scripts/strategies.mjs'; console.log(deleteStrategy('data/candles.db', Number(process.argv[1])))" <id>
+     ```
+
+     If the command fails with `strategy has journal references`, the engine journal uses the version. Stop and ask the
+     owner.
+  4. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
 - A mirror run can archive or deactivate the active version of a name an agent uses. Run ingest freezes only the
   highest active, unarchived version of that name. Without such a version the engine's strategy governs, so an inactive
   draft never reaches a run. Deploy this ingest rule

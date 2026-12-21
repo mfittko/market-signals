@@ -191,7 +191,8 @@ func (s Store) ActiveName(ctx context.Context) (string, bool, error) {
 
 func (s Store) NameByEngineID(ctx context.Context, id int64) (string, bool, error) {
 	var n string
-	err := s.Q.QueryRowContext(ctx, `SELECT name FROM strategies WHERE engine_id=$1`, id).Scan(&n)
+	// a negative engine_id marks a version the engine deleted
+	err := s.Q.QueryRowContext(ctx, `SELECT name FROM strategies WHERE engine_id=$1 AND engine_id>0`, id).Scan(&n)
 	return found(n, err)
 }
 
