@@ -50,6 +50,7 @@ function parseArgs(argv) {
       gold: 'co-gold',
       silver: 'co-silver',
       platinum: 'co-platinum',
+      // Keep `spx` here: FXEmpire tags S&P 500 articles `i-spx`, although its rates slug is `spx500-usd`.
       spx: 'i-spx',
       'tech100-usd': 'i-tech100-usd',
       'us30-usd': 'i-us30-usd',

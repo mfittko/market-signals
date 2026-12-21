@@ -49,14 +49,13 @@ function classifyInstrument(slug) {
   ]);
 
   const indexSet = new Set([
-    'spx',
+    'spx500-usd',
     'tech100-usd',
     'us30-usd',
     'de30-eur',
     'uk100-gbp',
     'jp225-usd',
     'fr40-eur',
-    'vix',
   ]);
 
   const currencySet = new Set([

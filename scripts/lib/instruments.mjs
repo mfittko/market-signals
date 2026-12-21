@@ -59,7 +59,7 @@ export const SYMBOL_TO_SLUG = {
   'XAG/USD': 'silver',
   'XPT/USD': 'platinum',
   'NATGAS/USD': 'natural-gas',
-  'SPX500/USD': 'spx',
+  'SPX500/USD': 'spx500-usd',
 };
 
 export function sentinelConfigForInstrument(instrument, cfg = loadInstrumentsConfig()) {

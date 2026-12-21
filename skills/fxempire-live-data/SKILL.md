@@ -55,7 +55,7 @@ node skills/fxempire-live-data/scripts/fxempire_live_data.mjs \
 node skills/fxempire-live-data/scripts/fxempire_live_data.mjs \
   --mode rates \
   --market indices \
-  --slugs spx,tech100-usd,us30-usd
+  --slugs spx500-usd,tech100-usd,us30-usd
 
 node skills/fxempire-live-data/scripts/fxempire_live_data.mjs \
   --mode rates \
