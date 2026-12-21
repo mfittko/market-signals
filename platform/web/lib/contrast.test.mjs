@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
 const chart = readFileSync(new URL('../components/CandleChart.tsx', import.meta.url), 'utf8');
@@ -61,6 +61,14 @@ const pills = rules.filter(({ selector }) => /\.(?:pill|chip|bot-on|[sc]-[a-z_]+
 
 test('no pill rule sets an opacity', () => {
   assert.deepEqual(pills.filter(({ decl }) => 'opacity' in decl).map((r) => r.selector), []);
+});
+
+test('no inline style of a page or component sets an opacity', () => {
+  const root = new URL('../', import.meta.url);
+  const files = ['app', 'components'].flatMap((dir) => readdirSync(new URL(dir, root), { recursive: true }).filter((f) => f.endsWith('.tsx')).map((f) => `${dir}/${f}`));
+  assert.ok(files.includes('app/page.tsx') && files.includes('components/PredictionPanel.tsx'), 'the scan does not see the pages and components');
+  // an SVG attribute is written opacity=, a style property opacity:
+  assert.deepEqual(files.filter((f) => /\bopacity\s*:/.test(readFileSync(new URL(f, root), 'utf8'))).sort(), []);
 });
 
 test('no pill rule runs an animation that changes the opacity', () => {

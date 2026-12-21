@@ -196,6 +196,12 @@ const PAGE_CHECKS = {
     await alert.getByRole('button', { name: 'Reload' }).waitFor({ timeout: SETTLE_CAP_MS });
     expectOneArchive(sent);
   },
+  // a malformed run detail for this one page shows the compatibility error, never the run
+  'malformed run detail shows the compatibility error': async (page) => {
+    await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ status: 200, headers: { 'X-MS-Contract': '1' }, json: { run: { id: 'not a number' } } }));
+    await page.goto(BASE + runPath, { waitUntil: 'load' });
+    await page.getByRole('alert').filter({ hasText: CONTRACT_RECOVERY }).waitFor({ timeout: SETTLE_CAP_MS });
+  },
 };
 
 mkdirSync(OUT, { recursive: true });
@@ -345,27 +351,9 @@ try {
     }
     await context.close();
   }
-
-  // Contract check: a malformed run detail for this one page shows the compatibility error, never the run.
-  const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
-  const page = await context.newPage();
-  await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ status: 200, headers: { 'X-MS-Contract': '1' }, json: { run: { id: 'not a number' } } }));
-  try {
-    await page.goto(BASE + runPath, { waitUntil: 'load' });
-    await page.getByRole('alert').filter({ hasText: CONTRACT_RECOVERY }).waitFor({ timeout: SETTLE_CAP_MS });
-    console.log(`ok   malformed run detail shows the compatibility error (${runPath})`);
-  } catch (e) {
-    failed++;
-    const shot = join(OUT, 'malformed_run_detail-desktop-light.png');
-    await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
-    const problems = [`compatibility error not shown: ${e.message}`];
-    appendFileSync(join(OUT, 'failures.jsonl'), JSON.stringify({ route: 'malformed run detail', path: runPath, theme: 'light', viewport: 'desktop', width: VIEWPORTS.desktop.width, problems, screenshot: shot }) + '\n');
-    console.log(`FAIL malformed run detail shows the compatibility error (${runPath}): ${e.message}`);
-  }
-  await context.close();
 } finally {
   await browser.close();
 }
-const total = appRoutes.length * Object.keys(VIEWPORTS).length * THEMES.length + TEXT_CHECKS.length + Object.keys(PAGE_CHECKS).length + 1;
+const total = appRoutes.length * Object.keys(VIEWPORTS).length * THEMES.length + TEXT_CHECKS.length + Object.keys(PAGE_CHECKS).length;
 console.log(failed ? `${failed} of ${total} page checks failed; artifacts in ${OUT}` : `all ${total} page checks passed`);
 if (failed) process.exitCode = 1;
