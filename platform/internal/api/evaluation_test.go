@@ -122,7 +122,7 @@ func TestEvaluationRoute(t *testing.T) {
 		"strategyDbVersion":null,"toolTrace":[],"snapshot":null,"news":null}`), &filteredEntry))
 	check(json.Unmarshal([]byte(`[{"strategyId":null,"strategyName":null,"strategyDbVersion":null,"strategyVersion":null,
 		"trades":1,"wins":1,"losses":0,"winRatePct":100,"avgWin":5,"avgLoss":null,"profitFactor":"inf",
-		"totalRealized":5,"maxDrawdownPct":0,"equityCurve":[500,505],
+		"totalRealized":5,"maxDrawdownPct":0,"equityCurve":[500,505],"days":1,"meanR":0.5,
 		"firstTrade":"2026-01-01T10:00:00.000000000Z","lastTrade":"2026-01-01T11:00:00.000000000Z"}]`), &board))
 	check(json.Unmarshal([]byte(`{"window":{"candles":20,"from":"2025-12-31T15:00:00.000000000Z","to":"2026-01-01T10:00:00.000000000Z"},
 		"flipFollowing":{"trades":0,"totalReturnPct":0,"winRatePct":null},"buyAndHold":{"totalReturnPct":0}}`), &baselines))

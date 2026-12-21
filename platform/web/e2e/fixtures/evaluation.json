@@ -3,7 +3,7 @@
   "scoreboard": [{
     "strategyId": null, "strategyName": null, "strategyDbVersion": null, "strategyVersion": null,
     "trades": 1, "wins": 1, "losses": 0, "winRatePct": 100, "avgWin": 5, "avgLoss": null,
-    "profitFactor": "inf", "totalRealized": 5, "maxDrawdownPct": 0, "equityCurve": [500, 505],
+    "profitFactor": "inf", "totalRealized": 5, "maxDrawdownPct": 0, "equityCurve": [500, 505], "days": 1, "meanR": 0.5,
     "firstTrade": "2026-01-02T03:00:00Z", "lastTrade": "2026-01-02T03:10:00Z"
   }],
   "baselines": {

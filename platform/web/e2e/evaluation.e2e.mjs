@@ -49,6 +49,32 @@ try {
       }
       assert.doesNotMatch(error, /No recorded trades|private/);
     }
+
+    // Strategies page: the scorecard of the selected strategy and the type of each version.
+    const version = (n, kind) => ({ version: n, kind, prompt: `rules ${n}`, active: n === 2, createdBy: 'console', createdAt: '2026-01-02T03:00:00Z' });
+    await page.route(/\/api\/v1\/strategies(\/|$)/, route => route.fulfill({ json: route.request().url().endsWith('/strategies')
+      ? { strategies: ['Trend', 'Fresh'].map(name => ({ name, activeVersion: 2, versions: 2, agents: 1, updatedAt: '2026-01-02T03:00:00Z', archived: false })) }
+      : { versions: [version(2, 'spec'), version(1, 'prompt-only')], scopes: [] } }));
+    const openStrategies = async (json, status = 200) => {
+      response = { json, status, headers: { 'X-MS-Contract': '1' } };
+      await page.goto((process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000') + '/strategies');
+    };
+    const card = title => page.locator('section.card').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+    const cells = title => card(title).locator('tbody tr').evaluateAll(rows => rows.map(r => [...r.cells].map(c => c.innerText)));
+    const row = (strategyDbVersion, trades, days, meanR) =>
+      ({ ...report.scoreboard[0], strategyName: 'Trend', strategyDbVersion, trades, days, meanR });
+    await openStrategies({ ...report, scoreboard: [report.scoreboard[0], row(1, 3, 2, -0.256), row(2, 1, 1, null)] });
+    await card('Paper scorecard').getByRole('table').waitFor();
+    assert.deepEqual(await cells('Paper scorecard'), [['v2', '1', '1', '—'], ['v1', '3', '2', '-0.26']]);
+    assert.deepEqual(await card('Versions').locator('td .pill:last-child').allInnerTexts(), ['spec', 'prompt-only']);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.E2E_OUT) await page.screenshot({ path: `${process.env.E2E_OUT}/strategies-${width}.png`, fullPage: true });
+    await page.getByRole('button', { name: /^Fresh/ }).click();
+    await card('Paper scorecard').getByText('The Go paper bot has closed no trade with this strategy.').waitFor();
+    await openStrategies({ error: 'private' }, 500);
+    await card('Paper scorecard').getByRole('alert').getByText('Scorecard unavailable.').waitFor();
+    assert.equal((await cells('Versions')).length, 2);
+    assert.ok(await page.getByLabel('Strategy prompt').isEditable());
     await page.close();
   }
 } finally {

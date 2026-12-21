@@ -693,9 +693,21 @@ last judged bar, so its first replay starts at the bar that contains its entry.
 ## Paper evaluation
 
 Open **Portfolio → Evaluation** (`/evaluation`) for a read-only snapshot from `GET /api/v1/evaluation`.
-The scoreboard counts recorded paper trades across the whole account. Trades without a known strategy stay
-unattributed. Even when the scoreboard is empty, the decision audit can show Go proposals alongside halts
-and resets. The other sections show baselines, gate disagreement and axis expectancy.
+The scoreboard counts recorded paper trades across the whole account, one row per strategy name and version. A
+trade belongs to the version in the snapshot of the bot decision that opened it. A manual, imported or otherwise
+unlinked trade stays unattributed. Even when the scoreboard is empty, the decision audit can show Go proposals
+alongside halts and resets. The other sections show baselines, gate disagreement and axis expectancy.
+
+The Strategies page shows the rows of the selected strategy in its `Paper scorecard` card:
+
+- `Trades` counts closed trades. Each part of a partial close is one trade.
+- `Days` (`days`) counts the distinct UTC entry days.
+- `Mean R after costs` (`meanR`) is the mean of the realized profit divided by the initial risk, which is the
+  distance from the entry price to the stop times the units. The entry price includes the spread. The ledger books
+  no financing, so R leaves it out. A trade without a usable stop has no R and does not count in the mean. Without
+  any R the value is `null`, shown as `—`.
+
+Each version in `GET /api/v1/strategies/{name}` has a `kind`: `spec` when it stores a spec, else `prompt-only`.
 
 The console uses the saved `instrument` and `granularity`, falling back to `WTICO/USD` and `M5` respectively.
 API callers can override either query parameter. A positive `strategy` ID filters only decisions in the audit.

@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type ApiError } from '@/lib/api';
+import { ContractError, evaluationSchema, type Evaluation } from '@/lib/contract';
 import { strategyConflict } from '@/lib/strategy-conflict';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { Sharpen, type Scope } from '@/components/AutoGrill';
@@ -10,7 +11,31 @@ type Summary = { name: string; activeVersion: number | null; versions: number; a
 type Filter = "inuse" | "unused" | "archived" | "all";
 const FILTERS: [Filter, string][] = [["inuse", "In use"], ["unused", "Unused"], ["archived", "Archived"], ["all", "All"]];
 const matches = (s: Summary, f: Filter) => f === "all" || (f === "archived" ? s.archived : f === "inuse" ? !s.archived && s.agents > 0 : !s.archived && s.agents === 0);
-type Version = { version: number; prompt: string; active: boolean; createdBy: string; createdAt: string };
+type Version = { version: number; prompt: string; kind: 'spec' | 'prompt-only'; active: boolean; createdBy: string; createdAt: string };
+
+function Scorecard({ name }: { name: string }) {
+  const [board, setBoard] = useState<Evaluation['scoreboard'] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api('/evaluation', undefined, evaluationSchema).then((r) => setBoard(r.scoreboard),
+      (e) => setError(e instanceof ContractError ? e.message : 'Scorecard unavailable. Check the API connection and reload the page.'));
+  }, []);
+  if (error) return <p role="alert" className="msg err">{error}</p>;
+  if (!board) return <Loading />;
+  const rows = board.filter((r) => r.strategyName === name).sort((a, b) => b.strategyDbVersion! - a.strategyDbVersion!);
+  if (!rows.length) return <p className="muted">The Go paper bot has closed no trade with this strategy.</p>;
+  return (
+    <div className="scroll"><table>
+      <thead><tr><th>Version</th><th>Trades</th><th>Days</th><th>Mean R after costs</th></tr></thead>
+      <tbody>{rows.map((r) => (
+        <tr key={r.strategyDbVersion}>
+          <td>v{r.strategyDbVersion}</td><td className="num">{r.trades}</td><td className="num">{r.days}</td>
+          <td className="num">{r.meanR == null ? '—' : r.meanR.toFixed(2)}</td>
+        </tr>
+      ))}</tbody>
+    </table></div>
+  );
+}
 
 // Line diff by longest common subsequence. Prompts are short, so O(n*m) is fine.
 function diffLines(a: string, b: string): { t: ' ' | '+' | '-'; s: string }[] {
@@ -165,12 +190,13 @@ export default function StrategiesPage() {
                 <Sharpen name={sel} mode="refine" draft={draft} scopes={scopes} onApply={(p) => setDraft(p)} />
               </Card>
             )}
+            <Card title="Paper scorecard"><Scorecard name={sel} /></Card>
             <Card title="Versions">
               <div className="scroll"><table>
                 <thead><tr><th>Version</th><th>Saved</th><th>By</th><th /></tr></thead>
                 <tbody>{versions.map((v) => (
                   <tr key={v.version}>
-                    <td>v{v.version}{v.active && <span className="pill s-succeeded" style={{ marginLeft: 8 }}>Active</span>}</td>
+                    <td>v{v.version}{v.active && <span className="pill s-succeeded" style={{ marginLeft: 8 }}>Active</span>} <span className="pill">{v.kind}</span></td>
                     <td style={{ whiteSpace: 'nowrap' }}>{new Date(v.createdAt).toLocaleDateString()}</td>
                     <td>{v.createdBy}</td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>

@@ -61,7 +61,7 @@ export const evaluationSchema = z.object({
   scoreboard: z.array(attribution.extend({
     strategyVersion: z.string().nullable(), trades: count, wins: count, losses: count,
     winRatePct: metric, avgWin: metric, avgLoss: metric, profitFactor: z.union([metric, z.literal('inf')]),
-    totalRealized: z.number(), maxDrawdownPct: z.number(),
+    totalRealized: z.number(), maxDrawdownPct: z.number(), days: count, meanR: metric,
   })),
   baselines: z.object({
     window: z.object({ from: z.iso.datetime(), to: z.iso.datetime(), candles: count }),
