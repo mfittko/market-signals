@@ -282,7 +282,9 @@ stays the live source until the Go store owns settings writes
   stored `bot` block. Console edits that write `settings.json` reach Go at the next api start.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
-  rule), so a store change applies on the next call. The control plane reads the store directly. The worker
+  rule), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but
+  the filter selects its own primary and fallback from `provider` and `llmFallbackProvider`
+  ([provider table](../docs/job-owners.md#alerts)). The control plane reads the store directly. The worker
   reads `GET /api/v1/runtime/llm-config`, which needs the worker token, answers 404 to a non-loopback peer or a
   proxied request, sends `Cache-Control: no-store` and returns only `configured`, `baseUrl`, `apiKey`, `model`
   and `capReached`. The console proxy does not forward `/api/v1/runtime/`. `MS_LLM_MAX_TOKENS` stays an environment

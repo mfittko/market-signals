@@ -71,7 +71,7 @@ commits the flip with its verdict, its snapshot, the impulse and their delivery 
 delivers these rows. `PUSHOVER_ENABLED` decides at enqueue time whether a row gets a Pushover delivery
 (`platform/internal/alert/store.go:37-49`).
 
-**Setting `jobOwner.alerts` to `go` also starts the paid filter calls, unless the provider is `none`.**
+**Setting `jobOwner.alerts` to `go` also starts the paid filter calls, unless the table below turns the filter off.**
 `botModelCalls` does not cover these calls. While the flag is not `go`, the hook makes no model call and writes no row.
 With the flag `go`, one new tradeable flip makes one filter decision, with at most one fallback call. If the flip
 changes during the decision, the hook decides once more. Each billed call writes one `model_spend` row with the call
@@ -83,10 +83,11 @@ can suppress it. Otherwise the alert goes out with a `filter error:` reason.
 
 | Value | Filter |
 |---|---|
-| `openai`, `openai-compatible` | The OpenAI-shaped endpoint of the settings |
+| `openai`, `openai-compatible` | The OpenAI-shaped endpoint of the settings. `openai` as `llmFallbackProvider` always uses the official OpenAI endpoint, also when `OPENAI_BASE_URL` is set. |
 | `claude-code` | The local `claude` binary that the api found at its start. Another path in `claudeBin` fails the call. |
 | `none` | Off. Go sends every flip unfiltered, as Node does. |
 | `pi`, `anthropic` | No Go backend. The call fails, and the fallback is tried. |
+| `provider` unset | With `ANTHROPIC_API_KEY`, Go selects `anthropic`, which has no Go backend. Otherwise, with `OPENAI_API_KEY`, Go selects `openai`, or `openai-compatible` when `OPENAI_BASE_URL` is set. With neither key, the filter is off and Go sends every flip unfiltered. |
 
 When every configured model fails, the alert goes out with a `filter error:` reason. The filter reads stored news only
 and fetches none. The payload and the alert messages use the machine zone from `TZ`, else from the `/etc/localtime`
@@ -173,7 +174,9 @@ Run the live commands from `platform/` of the main checkout. Check these points 
 
   `openai` needs `OPENAI_API_KEY` and has a default model. `openai-compatible` needs `OPENAI_API_KEY`,
   `OPENAI_BASE_URL` and a model: `models`, or `model` when it is the `provider`. A `provider` of `openai` counts as
-  `openai-compatible` while `OPENAI_BASE_URL` is set. A needed row that is missing or ends in `0` makes every call of
+  `openai-compatible` while `OPENAI_BASE_URL` is set. An `llmFallbackProvider` of `openai` always calls the official
+  OpenAI endpoint. `OPENAI_API_KEY` must then be valid at that endpoint, because both providers use the same key. The
+  query does not check this. A needed row that is missing or ends in `0` makes every call of
   that provider fail. `claude-code` fails the same way when the api found no `claude` binary at its start, or when
   `claudeBin` names another path than the binary it found. If no configured provider works, every flip goes out with a
   `filter error:` reason. Correct the values in `data/settings.json` and restart the api.
