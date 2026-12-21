@@ -623,15 +623,18 @@ https://github.com/mfittko/market-signals/issues/365.
      ```
 
      If a count is above 0 or the command fails, stop and ask the owner.
-  4. Before the first delete, find the Go row that stores the `id` of each selected version. Replace `<id>` with its `id`
-     and `<go-db>` with the absolute path of the file that `MS_DB_PATH` or `-db` names:
+  4. Before the first delete, find the Go row that stores the `id` of every engine version in the `clashes` list, also
+     of the versions you did not select. Step 1 prints these ids when you run its query once for each reported name. Run
+     this command once for each `id`. Replace `<id>` with the `id` and `<go-db>` with the absolute path of the file that
+     `MS_DB_PATH` or `-db` names:
 
      ```sh
      sqlite3 -readonly -line <go-db> "SELECT name, version, engine_id, prompt FROM strategies WHERE abs(engine_id)=<id>"
      ```
 
-     If a returned row has another name, version or prompt than the engine version from step 1, or if the command fails,
-     stop, ask the owner and delete nothing. No output means that no Go row stores this `id`: continue.
+     If any returned row has another name, version or prompt than the engine version with that `id`, or if a command
+     fails, stop, ask the owner and delete nothing. No output means that no Go row stores that `id`. Continue only when
+     no lookup requires a stop.
   5. Delete each selected version. Replace `<id>` with its `id`:
 
      ```sh
