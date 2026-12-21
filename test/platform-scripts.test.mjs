@@ -1015,7 +1015,13 @@ const deployFixture = (dir) => {
   stub(join(bin, 'go'), 'while [ "$1" != -o ]; do shift; done; mkdir -p "$2"; echo new >"$2/api"; [ -z "$STUB_GO_FAIL" ] || exit 1; echo new >"$2/worker"');
   stub(join(bin, 'pnpm'), '[ -z "$STUB_PNPM_TERM" ] || { echo half >.next/BUILD; kill -TERM "$DEPLOY_PID"; exit 1; }; [ -z "$STUB_PNPM_FAIL" ] || { echo half >.next/BUILD; exit 1; }; echo new >.next/BUILD');
   stub(join(bin, 'launchctl'), '[ "$1" = bootstrap ] && { [ -z "$STUB_BOOTSTRAP_FAIL" ] || exit 1; echo "bootstrap ${3##*/}" >>"$DIR/launchctl.log"; }; [ "$1" != print ]');
-  stub(join(bin, 'curl'), 'echo "{\\"build\\":{\\"commit\\":\\"$STUB_SERVED\\"}}"');
+  // the engine answers /api/portfolio with STUB_CASH_BEFORE until a job is loaded, then with STUB_CASH_AFTER; unset: no answer
+  stub(join(bin, 'curl'), `case "$*" in
+  */api/portfolio) cash="$STUB_CASH_BEFORE"; [ ! -f "$DIR/launchctl.log" ] || cash="$STUB_CASH_AFTER"
+    [ -n "$cash" ] || exit 7; echo "{\\"portfolio\\":{\\"equity\\":$cash,\\"cash\\":$cash,\\"trades\\":[],\\"positions\\":[]}}" ;;
+  *) echo "{\\"build\\":{\\"commit\\":\\"$STUB_SERVED\\"}}" ;;
+esac`);
+  stub(join(bin, 'plutil'), '[ -z "$STUB_PLUTIL_FAIL" ]');
   stub(join(bin, 'git'), 'case "$*" in *"rev-parse HEAD") echo want ;; *) exec /usr/bin/git "$@" ;; esac');
   stub(join(bin, 'sleep'), 'exit 0');
   // STUB_CP_TERM sends TERM while restore_build copies a .prev folder back
@@ -1053,6 +1059,49 @@ test('install_console keeps the previous build, restores it after a failed build
       assert.equal(read('web', '.next.prev', 'BUILD'), 'old');
       if (!env.STUB_BOOTSTRAP_FAIL) for (const j of ['api', 'worker', 'web']) assert.match(log(),new RegExp(`bootstrap com\\.market-signals\\.platform-${j}\\.plist`));
       if (status === 0) assert.match(log(), /bootstrap com\.market-signals\.platform-rotate-logs\.plist/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Runs up -y in a scratch checkout. The function named /usr/libexec/PlistBuddy replaces the macOS binary, also on Linux.
+test('up names a recovery that works for the alert owner when a job does not load or the engine plist is invalid, and compares the portfolio only when both readings exist', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-up-'));
+  try {
+    const goHint = 'fix the cause, then run up again', nodeHint = 'run: .* rollback';
+    const notCompared = 'portfolio not compared: the engine gave no reading', unchanged = 'portfolio unchanged: ok', differ = 'note: figures differ';
+    const cases = [
+      ['go', { STUB_BOOTSTRAP_FAIL: '1' }, 1, `platform-api did not load; ${goHint}`],
+      ['go', { STUB_PLUTIL_FAIL: '1' }, 1, `plist is invalid; ${goHint}`],
+      ['node', { STUB_BOOTSTRAP_FAIL: '1' }, 1, `signal-server did not load; ${nodeHint}`],
+      ['node', { STUB_PLUTIL_FAIL: '1' }, 1, `plist is invalid; ${nodeHint}`],
+      ['go', {}, 0, notCompared],
+      ['node', { STUB_CASH_BEFORE: '1000' }, 0, notCompared],
+      ['node', { STUB_CASH_AFTER: '1000' }, 0, notCompared],
+      ['node', { STUB_CASH_BEFORE: '1000', STUB_CASH_AFTER: '1000' }, 0, unchanged],
+      ['node', { STUB_CASH_BEFORE: '1000', STUB_CASH_AFTER: '1001' }, 0, differ],
+    ];
+    for (const [i, [owner, env, status, want]] of cases.entries()) {
+      const label = `${owner} ${JSON.stringify(env)}`;
+      const caseDir = join(dir, String(i));
+      mkdirSync(join(caseDir, 'scripts'), { recursive: true });
+      deployFixture(caseDir);
+      writeFileSync(join(caseDir, 'scripts', 'signal-server.mjs'), '');
+      writeFileSync(join(caseDir, 'settings.json'), '{}');
+      for (const job of ['signal-server', 'supertrend']) writeFileSync(join(caseDir, 'la', `com.market-signals.${job}.plist`), 'plist');
+      storeAlertOwner(caseDir, `"${owner}"`);
+      const r = sh(`source platform/scripts/switch-launchd.sh
+        /usr/libexec/PlistBuddy() { :; }
+        WT="$DIR"; MAIN="$DIR"; PLAT="$DIR/plat"; LA="$DIR/la"; BK="$LA/.ms-backup"; SETTINGS="$DIR/settings.json"
+        up -y`, { DIR: caseDir, HOME: caseDir, PATH: `${join(caseDir, 'bin')}:${process.env.PATH}`, MS_ALLOW_LIVE_SWITCH: '1', STUB_SERVED: 'want', ...env });
+      assert.equal(r.status, status, `${label}: ${r.stderr}`);
+      if (status) {
+        assert.match(r.stderr, new RegExp(want), label);
+        if (owner === 'go') assert.doesNotMatch(r.stdout + r.stderr, /rollback/, label);
+      } else {
+        assert.deepEqual([notCompared, unchanged, differ].filter((line) => r.stdout.includes(line)), [want], label);
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
