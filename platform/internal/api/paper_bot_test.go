@@ -438,7 +438,7 @@ func (r *botRig) runDisabled(i int, reason string) {
 	after := r.rows()
 	if r.calls.Load() != calls || r.count(opens) != opened || after["snapshots"] != before["snapshots"] ||
 		after["runs"] != before["runs"] || after["model_spend"] != before["model_spend"] {
-		r.t.Fatalf("a disabled or paused combo decided:calls=%d rows=%v, before calls=%d rows=%v", r.calls.Load(), after, calls, before)
+		r.t.Fatalf("a disabled or paused combo decided: calls=%d rows=%v, before calls=%d rows=%v", r.calls.Load(), after, calls, before)
 	}
 	lines := strings.Split(strings.TrimSpace(r.logs.String()), "\n")
 	if last := strings.ReplaceAll(lines[len(lines)-1], `"`, ""); !strings.Contains(last, "reason="+reason+" ") && !strings.HasSuffix(last, "reason="+reason) {

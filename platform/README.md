@@ -907,7 +907,9 @@ https://github.com/mfittko/market-signals/issues/365.
 partial close, fill, mark, halt, halt reset and balance reset (`ResetBalance`) each run in one transaction and take an idempotency key: a repeated key
 books nothing, and a failed operation writes nothing. A capped Open refused by the caps or the cash, and Skip, book
 nothing, journal one skip entry with the reason under their key, and Open returns `ErrRefused`, also on replay. A key is bound to its operation and target position, so a key
-reused for another position is refused. Seed takes no key; it creates the single account row once (`ON CONFLICT DO
+reused for another position is refused. A mark also pauses a bot above its [loss limit](../docs/job-owners.md#bot-pause)
+in the same transaction. The resume of a pause (`ResumePause`) runs in its own transaction under a key with the pause ID.
+Seed takes no key; it creates the single account row once (`ON CONFLICT DO
 NOTHING`). Fills use the shared fill function (`internal/fill`). A second
 close of a position is refused by the UNIQUE key on `ledger_trades.position_id`. Replay (the
 `last_judged_at` column in `migrations/sqlite/001_schema.sql`) judges every stored candle of a position's instrument and granularity after its last judged

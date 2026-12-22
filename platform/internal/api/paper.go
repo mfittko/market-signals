@@ -122,15 +122,15 @@ const botModelFloor = time.Second
 
 // BotHook is the Go paper bot on the cycle runner. It returns at once unless jobOwner.bot is go, and for a catch-up
 // bucket, whose end is not after the tick time of the cycle: the replay of the current bucket judges every missed bar.
-// Per watched instrument of the cycle granularity, in instrument order, it handles the last completed bar in this order: an
-// enabled bot entry, the stored bar, the settle (replay, combo mark, kill switch, bot loss limit), no halt and no pause
-// of the bot. A disabled combo, also one without an entry, settles the bar while it has an open position; it decides and
-// books nothing. A decision the bar of an enabled combo already has is booked again, which repeats nothing. Else it
-// requires an event, an active strategy whose scope holds the combo and botModelCalls, then captures the snapshot after the settle, decides with at most one
-// model call and books. Each skip is logged with its reason, and so is each enabled bot.bots entry of the cycle
-// granularity whose pair is not watched. An error of one pair is logged and the later pairs still run; the hook returns
-// the joined errors. spreadsPath names the spreads file of ResolvePaperTerms. now (nil means time.Now) gives the
-// observation times of the snapshot.
+// Per watched instrument of the cycle granularity, in instrument order, it handles the last completed bar in this
+// order: an enabled bot entry, the stored bar, the settle (replay, combo mark, kill switch, bot loss limit), no halt and
+// no pause of the bot. A disabled combo, also one without an entry, settles the bar while it has an open position; it
+// decides and books nothing. A decision the bar of an enabled combo already has is booked again, which repeats nothing.
+// Else it requires an event, an active strategy whose scope holds the combo and botModelCalls, then captures the
+// snapshot after the settle, decides with at most one model call and books. Each skip is logged with its reason, and so
+// is each enabled bot.bots entry of the cycle granularity whose pair is not watched. An error of one pair is logged and
+// the later pairs still run; the hook returns the joined errors. spreadsPath names the spreads file of
+// ResolvePaperTerms. now (nil means time.Now) gives the observation times of the snapshot.
 func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath string, timeout time.Duration, now func() time.Time) scheduler.Hook {
 	if now == nil {
 		now = time.Now

@@ -482,10 +482,13 @@ health route field `halted` shows the result.
 
 ### Bot pause
 
-One bot is one instrument and one timeframe. Its loss is the distance from the highest sum of its closed trades to the
-current sum. When this loss is above `killSwitchDrawdownPct / maxPositions` percent of the starting balance, the bot is
-paused at that bar. With the defaults 20 and 3 this is 6.7%. A `killSwitchDrawdownPct` in the `bot.bots` entry applies
-to that bot. Open losses do not count.
+One bot is one instrument and one timeframe. The sum of its closed trades starts at 0 after the newest balance reset or
+the newest resume of the bot. Its loss is the distance from the highest sum so far, which is at least 0, to the current
+sum. On the first run, the closed trades since the newest balance reset count. Open losses do not count.
+
+When this loss is above `killSwitchDrawdownPct / maxPositions` percent of the starting balance, the bot is paused at
+that bar. With the defaults 20 and 3 this is 6.7%. A `killSwitchDrawdownPct` in the `bot.bots` entry applies to that
+bot.
 
 A paused bot skips each bar with the reason `paused` and makes no model call. Its open position keeps its stop and
 target. The other bots keep trading. With `PUSHOVER_ENABLED` on, each pause sends one message. A pause does not end when
@@ -507,12 +510,11 @@ ends every pause and restarts the sum of each bot.
 ### Balance reset
 
 A balance reset starts the Go paper account afresh. In one transaction it closes every open position with the reason
-`reset`, sets cash and peak equity to the starting balance, clears a halt and ends every
-[bot pause](#bot-pause). A position closes at the newest stored
-bar close of its instrument and granularity, or at its last mark when no such bar is stored. Realized profit, trade
-statistics, the equity curve and the scoreboard then count from the reset. Older trades stay in the closed-trades table
-with the label `before reset`. The bots keep running on the new balance. A reset has no undo, and each call is a new
-reset.
+`reset`, sets cash and peak equity to the starting balance, clears a halt and ends every [bot pause](#bot-pause). A
+position closes at the newest stored bar close of its instrument and granularity, or at its last mark when no such bar
+is stored. Realized profit, trade statistics, the equity curve and the scoreboard then count from the reset. Older
+trades stay in the closed-trades table with the label `before reset`. The bots keep running on the new balance. A reset
+has no undo, and each call is a new reset.
 
 On the Portfolio page, press `Reset paper balance`. The dialog shows the number of open positions and the starting
 balance and asks for the operator token. The console sends the token once and does not keep it. The button shows only

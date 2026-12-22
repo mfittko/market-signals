@@ -29,6 +29,7 @@ type Pause struct {
 
 // Pauses returns the active pauses by combo, "<instrument>|<granularity>". A pause is active while no later resume of
 // the combo and no later balance reset is in the journal.
+// shortcut: scans the whole journal, add an index on action when a mark becomes slow.
 func Pauses(ctx context.Context, q bookReader) (map[string]*Pause, error) {
 	rows, err := q.QueryContext(ctx, `SELECT p.context->>'instrument', p.context->>'granularity', p.id, p.at, p.reason,
 		p.context->>'loss', p.context->>'limit', p.context->>'startingBalance' FROM ledger_journal p
