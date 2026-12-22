@@ -9,7 +9,7 @@ description: How to run Market Signals on your own machine, and what a trading d
 
 ## Start the engine and the console
 
-The engine serves its own dashboard on http://127.0.0.1:8787 and runs the decision cycle on every candle. The engine is end of life. You still need it until the Go control plane takes over all of its jobs in v0.13.0.
+The engine serves its own dashboard on http://127.0.0.1:8787 and runs the decision cycle on every candle. The engine is end of life. You still need it until the Go control plane takes over all of its jobs in v0.12.0.
 
 ```sh
 git clone https://github.com/mfittko/market-signals
