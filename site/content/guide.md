@@ -86,7 +86,7 @@ A strategy is a versioned prompt. You can edit it, compare it with an earlier ve
 
 ## Follow the alerts
 
-The alerts page puts signals, agent proposals and paper trades on one time line. A desktop notification opens the matching instrument page.
+The alerts page puts signals, agent proposals, paper trades and alert rule fires on one time line. A desktop notification opens the matching instrument page.
 
 ![The alerts page.](screen:alerts "Signals and other alerts in time order.")
 

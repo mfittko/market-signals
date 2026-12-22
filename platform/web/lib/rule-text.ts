@@ -45,6 +45,7 @@ export const modeText = (r: Pick<AlertRule, 'mode' | 'cooldownBars'>) =>
 // The pill label, its class and a sentence for a rule that cannot fire now.
 export function ruleState({ state, reason }: Pick<AlertRule, 'state' | 'reason'>): { label: string; cls: string; note?: string } {
   const unwatched = reason === 'pair not watched' ? 'This instrument and timeframe are not watched, so the rule is not evaluated.' : undefined;
+  if (state === 'fired') return { label: 'Fired', cls: '', note: unwatched };
   if (state === 'expired') return { label: 'Expired', cls: 's-expired', note: unwatched };
   if (state === 'muted') return { label: 'Muted', cls: '', note: unwatched };
   if (unwatched) return { label: 'Not watched', cls: 's-waiting_for_event', note: unwatched };

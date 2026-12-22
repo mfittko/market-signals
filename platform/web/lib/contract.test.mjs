@@ -236,10 +236,22 @@ test('an alert rule keeps unknown condition fields, and an unknown state or a mi
   };
   const read = (r) => { stub({ ok: true, rules: [r] }); return api('/alert-rules', undefined, alertRulesSchema); };
   assert.deepEqual((await read(rule)).rules, [rule]);
-  const fire = { barTime: '2026-12-22T10:00:00Z', close: 91.5 };
-  assert.deepEqual((await read({ ...rule, lastFire: fire })).rules[0].lastFire, fire);
   assert.equal((await contractError(read({ ...rule, state: 'paused' }))).field, 'rules.0.state');
   assert.equal((await contractError(read({ ...rule, conditions: [{ kind: 'rsi' }] }))).field, 'rules.0.conditions.0.threshold');
+});
+
+test('a fired alert rule keeps the delivery of its last fire, and a fire without the field fails closed', async () => {
+  const fire = { barTime: '2026-12-22T10:00:00Z', close: 91.5 };
+  const read = (lastFire) => {
+    stub({ ok: true, rules: [{ id: 3, version: 1, instrument: 'WTICO/USD', timeframe: 'M5', conditions: [], cooldownBars: 5, mode: 'once', expiresAt: '2026-12-22T10:05:00Z', muted: false, state: 'fired', reason: '', lastFire }] });
+    return api('/alert-rules', undefined, alertRulesSchema);
+  };
+  for (const delivery of ['', 'pending', 'sent', 'failed']) {
+    const [rule] = (await read({ ...fire, delivery })).rules;
+    assert.equal(rule.state, 'fired');
+    assert.deepEqual(rule.lastFire, { ...fire, delivery });
+  }
+  assert.equal((await contractError(read(fire))).field, 'rules.0.lastFire.delivery');
 });
 
 test('an error status keeps the api error, not a contract error', async () => {

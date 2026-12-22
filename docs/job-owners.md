@@ -34,7 +34,8 @@ changes Node code.
   the same file refuses to start (`platform/cmd/api/main.go:72-77`, `platform/internal/db/stacklock.go:15-20`). This
   lock is the single-instance guarantee for every Go job. No job kind needs its own lease.
 - A new Go alerts or bot job must read its `jobOwner.<kind>` flag and idle unless the flag is `go`. The Go flip
-  hook does this: it records flips only when `jobOwner.alerts` is `go` (`platform/internal/alert/flips.go`).
+  hook does this: it records flips only when `jobOwner.alerts` is `go` (`platform/internal/alert/flips.go`). The rules
+  hook evaluates alert rules under both owners, because Node has none, and reads the flag only to queue a message.
 - The Node and Go stores are separate SQLite files. Two stacks that run the same job write no shared row.
 - Stopping the engine LaunchAgent stops every Node job at once. Alerts and news have no Node off switch, so their Node
   jobs stop only with the engine. Alerts move to Go with the engine stop of the [Alert handover](#alert-handover).
@@ -73,10 +74,14 @@ fresh supertrend flip of the watched pairs from the Go candle store and judges i
 impulse and their delivery rows. The Go Pushover dispatcher delivers these rows. `PUSHOVER_ENABLED` decides at enqueue
 time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`).
 
+The flag `go` also enables Pushover messages for new fires of the [alert rules](../platform/README.md#alert-rules)
+(`platform/internal/rules/evaluate.go`). These messages need no model call. A fire that was stored while the flag was
+`node` or unset is never sent later. A message that is already queued when the flag returns to `node` is still sent.
+
 **Setting `jobOwner.alerts` to `go` also starts the paid filter calls, unless the table below turns the filter off.**
-`botModelCalls` does not cover these calls. While the flag is not `go`, the hook makes no model call and writes no row.
-With the flag `go` and the filter on, one new tradeable flip makes one filter decision, with at most one fallback call.
-If the flip changes during the decision, the hook decides once more. Each billed call writes one `model_spend` row
+`botModelCalls` does not cover these calls. While the flag is not `go`, the flip hook makes no model call and writes
+no row. With the flag `go` and the filter on, one new tradeable flip makes one filter decision, with at most one
+fallback call. If the flip changes during the decision, the hook decides once more. Each billed call writes one `model_spend` row
 with the call site `alert_filter`. When the spend of the day reaches `llmDailyCapUsd`, Go makes no OpenAI call.
 `claude-code` calls cost 0, so the cap does not stop them. If a configured `claude-code` provider answers, its answer
 decides the alert and can suppress it. Otherwise the alert goes out with a `filter error:` reason.
@@ -101,8 +106,9 @@ with the flag `go`. Unless the flag is `go`, including when it is unset, it answ
 engine's `POST /api/recheck` stays the one writer of recheck history. No console page calls the Go route yet, and the api start wires no recheck model,
 so the route answers `no LLM provider configured`.
 
-1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. This starts the alerts. It also starts the paid filter calls,
-   unless the provider settings turn the filter off. Set it only as step 5 of the [Alert handover](#alert-handover).
+1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. This starts the alerts and the rule messages. It also
+   starts the paid filter calls, unless the provider settings turn the filter off. Set it only as step 5 of the
+   [Alert handover](#alert-handover).
 2. Node switch: none. Do not empty the Node watcher list to stop Node alerts. An empty list falls back to the default
    combo, and the Go candle keeper reads the same `watchers` key. Node alerts stop with the engine stop.
 3. Shadow overlap: none while the flag is `node`, because the flip hook idles. With the flag `go`, a running engine
@@ -161,11 +167,12 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   notifications remain.
 - The console notifications are on, if you want them after the handover. Do this while the engine runs, because the
   settings page needs it until https://github.com/mfittko/market-signals/issues/365 moves that page. Open Settings in
-  each browser that you use. Under "Alerts and notifications", allow notifications and tick "Signals sent as alerts".
-  The console raises a notification only while one of its tabs is open. Under "Signal alerts per market", tick each
-  pair that you want alerts for. The console reads only the pairs in this list (`watchers`). When the list is empty, Go
-  still watches the default pair, which is `instrument` and `granularity` of the settings, else `BCO/USD` on M5
-  (`platform/internal/scheduler/cadence.go`). The console then shows no signal and raises no notification for it.
+  each browser that you use. Under "Alerts and notifications", allow notifications and tick "Signals sent as
+  alerts, and new alert rule fires". The console raises a notification only while one of its tabs is open. Under
+  "Signal alerts per market", tick each pair that you want alerts for. The console reads signals only for the pairs in
+  this list (`watchers`). When the list is empty, Go still watches the default pair, which is `instrument` and
+  `granularity` of the settings, else `BCO/USD` on M5 (`platform/internal/scheduler/cadence.go`). The console then
+  shows no signal and raises no signal notification for it.
 - The filter provider has a Go backend. This query prints `provider` and `llmFallbackProvider` from the Go store:
 
   ```sh
@@ -253,6 +260,11 @@ same target.
 
 About 10 to 15 minutes after the api start in step 4, the watchdog sends `Pipeline degraded: engine_unreachable`. This
 notice is expected, because the engine is stopped. It is no reason to start the engine.
+
+Health can also list `filter_failing` right after step 5, because failed flips that Node stored and the import copied
+count too. While only such flips count, the condition says nothing about the filter calls of Go. Check the filter
+provider with the two provider queries of the preparation list above. The condition clears when Go gets a verdict for a
+new flip; the [alert delivery section](../platform/README.md#alert-delivery) lists the other cases.
 
 `switch-launchd.sh up` and `switch-launchd.sh rollback` read the flag from `.dev/ms.db` before they change anything.
 While the flag is `go`, `up` deploys the api, the worker and the console, updates the engine plist and leaves the engine

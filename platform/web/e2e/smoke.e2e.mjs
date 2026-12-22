@@ -322,13 +322,15 @@ Object.assign(PAGE_CHECKS, {
       version: 1, instrument: 'SMOKE/TEST', timeframe: 'M5', cooldownBars: 5, mode: 'once', expiresAt: '2026-12-29T10:00:00.123456Z', muted: false, state: 'active', reason: '', lastFire: null,
       conditions: [{ kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0 }, { kind: 'volume_ratio', threshold: 1.5 }],
     };
+    const fire = { barTime: '2026-12-22T10:00:00Z', close: 91.5 };
     const rules = [
-      { ...base, id: 1, mode: 'repeat', lastFire: { barTime: '2026-12-22T10:00:00Z', close: 91.5 } },
+      { ...base, id: 1, mode: 'repeat', lastFire: { ...fire, delivery: 'sent' } },
       { ...base, id: 2, reason: 'waiting for data' },
       { ...base, id: 3, reason: 'news_escalation disabled', conditions: [{ kind: 'news_escalation', threshold: 0 }] },
       { ...base, id: 4, reason: 'pair not watched' },
       { ...base, id: 5, state: 'muted', muted: true },
-      { ...base, id: 6, state: 'expired' },
+      { ...base, id: 6, state: 'expired', lastFire: { ...fire, delivery: 'failed' } },
+      { ...base, id: 7, state: 'fired', lastFire: { ...fire, delivery: '' } },
     ];
     let answer = [];
     await page.route(RULES, async (route) => {
@@ -342,16 +344,18 @@ Object.assign(PAGE_CHECKS, {
     await page.setViewportSize(VIEWPORTS.phone);
     await page.reload({ waitUntil: 'load' });
     await seeRule(page, 1, 'Fires when the bar closes below 91.69 and volume is at least 1.5 times the average of the 20 bars before.');
-    await seeRule(page, 1, /Repeats, silent for 5 bars after a fire · Last fire: bar of .+, close 91\.5 · Expires /);
+    await seeRule(page, 1, /Repeats, silent for 5 bars after a fire · Last fire: bar of .+, close 91\.5, message sent · Expires /);
     for (const [id, label, text] of [
       [1, 'Active', 'Rule 1'], [2, 'Waiting for data', 'missing or not usable yet'], [3, 'Disabled', 'never fires'], [4, 'Not watched', 'not watched, so the rule is not evaluated'],
-      [5, 'Muted', 'No fire yet'], [6, 'Expired', /· Expired .*\d/],
+      [5, 'Muted', 'No fire yet'], [6, 'Expired', /message failed · Expired .*\d/], [7, 'Fired', /message not sent · Ended .*\d/],
     ]) {
       const pill = await ruleRow(page, id).locator('.pill').textContent();
       expect(pill === label, `rule ${id} shows ${pill}, want ${label}`);
       await seeRule(page, id, text);
     }
-    await rulesCard(page).getByText('It sends no message yet.').waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await ruleRow(page, 7).locator('.pill').evaluate((el) => el.classList.length) === 1, 'the pill of a fired rule is not neutral');
+    await rulesCard(page).getByText('A new fire sends a Pushover message while Pushover is on and Go owns the alerts. Browser notifications follow the signal preference in Settings.').waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await rulesCard(page).getByText('It sends no message yet').count() === 0, 'the card still says that a rule sends no message');
     await rulesCard(page).getByText('a bar that opened more than three bars before the check is never evaluated').waitFor({ timeout: SETTLE_CAP_MS });
     await seeFeed(page);
     await page.getByRole('button', { name: 'Edit rule 1', exact: true }).click();
@@ -361,7 +365,7 @@ Object.assign(PAGE_CHECKS, {
   'a failed rules load names a possible cause and keeps the feed': async (page) => {
     // the console proxy answers a plain-text 500 while the api is down
     for (const [answer, text] of [
-      [{ json: { error: 'internal error' } }, 'A stored rule that the api cannot read is a possible cause.'],
+      [{ json: { error: 'internal error' } }, 'A stored rule that the api cannot read is a possible cause. The api log holds the error. The other alerts below still load.'],
       [{ contentType: 'text/plain', body: 'Internal Server Error' }, 'The rules cannot be loaded: request failed (500)'],
     ]) {
       await page.route(RULES, (route) => route.fulfill({ status: 500, ...answer }));

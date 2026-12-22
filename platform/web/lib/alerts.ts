@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { api, type RunRow } from '@/lib/api';
+import { alertRulesSchema } from '@/lib/contract';
 import { isAlerted, notAlertedLabel, notifiesSignal, signalId, signalTitle } from '@/lib/signal-class';
 import { toggleWatcher, validPair, watcherEntries } from '@/lib/watcher-merge';
 
-export type AlertKind = 'signal' | 'proposal' | 'trade';
+export type AlertKind = 'signal' | 'proposal' | 'trade' | 'rule';
 export type AlertEvent = {
   id: string; kind: AlertKind; at: string; title: string; detail: string;
   href?: string; tone?: 'good' | 'bad' | 'warn'; alerted?: boolean; why?: string;
-  notifies?: boolean; // signals only: sent and still new
+  notifies?: boolean; // signals: sent and still new; rule fires: still new
+  delivery?: string; // rule fires only
 };
 
 type Signal = { kind?: string; instrument: string; granularity: string; time: string; signal: string; price: number; verdict: string; reason: string; notified: number };
@@ -23,20 +25,21 @@ const money = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`;
 const combos = (csv: string | undefined) => [...new Set(watcherEntries(csv))].map((c) => c.split('|')).filter((c) => c.length === 2 && c[0] && c[1]);
 
 // One feed for the alerts page and the desktop notifier: signals the filter let
-// through, agent proposals that ask for a trade, and paper-portfolio activity.
+// through, agent proposals that ask for a trade, paper-portfolio activity, and the last fire of each alert rule.
 // A failed read adds its kind to `failed`; the other sources still give their events.
 export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set<AlertKind> }> {
   const out: AlertEvent[] = [];
   const failed = new Set<AlertKind>();
   const fail = (kind: AlertKind) => () => { failed.add(kind); return null; };
   // api() gives {} for a body that is not JSON; the spreads and field reads before each catch throw then, so the read counts as failed; /engine/settings accepts {}, because its watched pairs are optional
-  const [settings, runs, pf] = await Promise.all([
+  const [settings, runs, pf, rules] = await Promise.all([
     // the engine is stopped once Go owns the alerts, so the Go settings name the watched pairs then
     api<{ watchers?: string }>('/engine/settings')
       .catch(() => api<{ settings: { watchers?: string } }>('/settings').then((r) => ({ watchers: r.settings.watchers })))
       .catch(fail('signal')),
     api<{ runs: RunRow[] }>('/runs?limit=40').then((r) => [...r.runs]).catch(fail('proposal')),
     api<{ portfolio: { trades: Trade[]; positions: Open[] } }>('/engine/portfolio').then(({ portfolio: p }) => ({ trades: p.trades.slice(0, 15), positions: [...p.positions] })).catch(fail('trade')),
+    api('/alert-rules', undefined, alertRulesSchema).then((r) => r.rules).catch(fail('rule')),
   ]);
   const lists = await Promise.all(combos(settings?.watchers).map(([i, g]) =>
     api<{ signals: Signal[] }>(`/engine/signals?instrument=${encodeURIComponent(i)}&granularity=${g}&limit=6`).then((r) => [...r.signals]).catch(fail('signal'))));
@@ -62,6 +65,15 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   }
   for (const o of pf?.positions ?? []) {
     out.push({ id: `o:${o.id}`, kind: 'trade', at: o.entry_time, title: `Paper ${o.side} opened on ${o.instrument} at ${o.entry_price}`, detail: 'Open position', href: `/instruments/${slug(o.instrument)}`, tone: 'warn' });
+  }
+  for (const { id, instrument, timeframe, lastFire } of rules ?? []) {
+    if (!lastFire) continue;
+    out.push({
+      id: `rule:${id}:${lastFire.barTime}`, kind: 'rule', at: lastFire.barTime, delivery: lastFire.delivery || 'not sent',
+      // a fire notifies whether or not it queued a push
+      notifies: notifiesSignal({ notified: 1, granularity: timeframe }, Date.now() - timeMs(lastFire.barTime)),
+      title: `${instrument} ${timeframe} alert rule ${id} fired at close ${lastFire.close}`, detail: '', href: `/instruments/${slug(instrument)}?granularity=${encodeURIComponent(timeframe)}`,
+    });
   }
   // ids must be unique: React keys and the notifier's "already seen" set both rely on it
   const unique = [...new Map(out.map((e) => [e.id, e])).values()];

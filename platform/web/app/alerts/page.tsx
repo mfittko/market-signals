@@ -5,7 +5,8 @@ import { fetchAlerts, type AlertKind } from '@/lib/alerts';
 import { AlertRules, when } from '@/components/AlertRules';
 import { Card, Loading } from '@/components/ui';
 
-const LABEL: Record<AlertKind, string> = { signal: 'Signals', proposal: 'Agent proposals', trade: 'Paper trades' };
+const LABEL: Record<AlertKind, string> = { signal: 'Signals', proposal: 'Agent proposals', trade: 'Paper trades', rule: 'Alert rules' };
+const TYPE: Record<AlertKind, string> = { signal: 'Signal', proposal: 'Proposal', trade: 'Trade', rule: 'Alert rule' };
 const KINDS = Object.keys(LABEL) as AlertKind[];
 
 export default function AlertsPage() {
@@ -23,7 +24,7 @@ export default function AlertsPage() {
   const shown = (feed?.events ?? []).filter((e) => (kind === 'all' || e.kind === kind) && !(passedOnly && e.kind === 'signal' && !e.tone)).slice(0, 60);
   return (
     <main className="wrap grid">
-      <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the engine and the agents flagged. <Link href="/settings">Choose markets and channels in Settings.</Link></span></div></div>
+      <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the engine, the agents and your alert rules flagged. <Link href="/settings">Choose markets and channels in Settings.</Link></span></div></div>
       <AlertRules />
       <Card title="Recent" aside={
         <span className="small">
@@ -39,9 +40,9 @@ export default function AlertsPage() {
             <tbody>{shown.map((e) => (
               <tr key={e.id}>
                 <td style={{ whiteSpace: 'nowrap' }}>{when(e.at)}</td>
-                <td>{e.kind === 'signal' ? 'Signal' : e.kind === 'proposal' ? 'Proposal' : 'Trade'}</td>
+                <td>{TYPE[e.kind]}</td>
                 <td><Link href={e.href ?? '#'} style={{ color: e.tone ? `var(--${e.tone})` : undefined }}>{e.title}</Link><div className="small muted">{e.detail}</div></td>
-                <td>{e.kind === 'signal' ? (e.alerted ? 'sent' : e.tone ? 'not sent' : (e.why ?? 'not alerted').toLowerCase()) : ''}</td>
+                <td>{e.kind === 'signal' ? (e.alerted ? 'sent' : e.tone ? 'not sent' : (e.why ?? 'not alerted').toLowerCase()) : e.delivery}</td>
               </tr>
             ))}</tbody>
           </table></div>
