@@ -19,12 +19,12 @@ const steps = [
     ? ["unit tests (isolation check)", process.execPath, ["scripts/check-test-isolation.mjs"], root, process.env]
     : ["unit tests", process.execPath, ["--test", ...testFiles], root, npmTestEnv()],
 ];
-const hasCmd = (cmd) => spawnSync(cmd, ["--version"], { stdio: "ignore" }).status === 0;
+const hasCmd = (cmd, probe = "--version") => spawnSync(cmd, [probe], { stdio: "ignore" }).status === 0;
 if (!process.env.CI) {
   if (existsSync(join(root, "platform/web/node_modules")) && hasCmd("npx")) steps.push(["console typecheck", "npx", ["tsc", "--noEmit"], join(root, "platform/web"), process.env]);
   else console.log("skip console typecheck: platform/web dependencies not installed");
   // every Go test opens its own temporary SQLite file, so no database service is needed.
-  if (hasCmd("go")) steps.push(["go tests", "go", ["test", "-p", "1", "./..."], join(root, "platform"), process.env]);
+  if (hasCmd("go", "version")) steps.push(["go tests", "go", ["test", "-p", "1", "./..."], join(root, "platform"), process.env]);
   else console.log("skip go tests: go not installed");
 }
 
