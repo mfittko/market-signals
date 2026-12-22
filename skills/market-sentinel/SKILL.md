@@ -76,10 +76,12 @@ byte-for-byte the free stack. Never a single point of failure: any error/timeout
 sources, and news stays advisory — it never bypasses the deterministic risk clamps or opens a trade.
 
 **Primary path is on-demand at decision points.** A fresh flip being filtered, or a bot deliberation, triggers
-a live NewsAPI.ai pull (`getArticles`, query-filtered) at that moment via `sentinelDecisionContext` — so a
-trial token is spent when a decision is actually weighed, not on every tick. The filter + bot judging the same
-flip share one pull (a ~5-min throttle). The persisted budget hard-caps spend and, once exhausted, silently
-falls back to the free stack.
+a live NewsAPI.ai pull (`getArticles`, query-filtered) at that moment via `sentinelDecisionContext`. A
+`sentinel_news` tool call also fetches live. So a trial token is spent when a decision is weighed or the tool is
+called. The filter + bot judging the same flip share one pull (a ~5-min throttle). The persisted budget caps only
+the engine's own pulls. When it is used up, these pulls stop, and decisions use the other providers and the
+articles already stored. `sentinel_news` requests are not counted against the budget and continue after it is
+used up.
 
 Config lives in **`data/settings.json`** (like `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`) — the running watcher/bot resolve it from settings first, then the process env as a fallback (the LaunchAgent never loads `.env`). Set it in the settings modal or by hand; in `auto` mode adding the key is the only opt-in needed:
 
@@ -89,7 +91,7 @@ Config lives in **`data/settings.json`** (like `OPENAI_API_KEY`/`ANTHROPIC_API_K
   "NEWSAPI_AI_KEY": "<trial key>",       // enables NewsAPI.ai
   "NEWSAPI_AI_MODE": "auto",             // auto | shadow | off
   "NEWSAPI_AI_INSTRUMENTS": "WTICO/USD", // allowlist; empty ⇒ all sentinel instruments
-  "NEWSAPI_AI_REQUEST_BUDGET": "1800",   // persisted global chargeable-request cap
+  "NEWSAPI_AI_REQUEST_BUDGET": "1800",   // persisted global cap on the engine's own pulls; sentinel_news is not counted
   "NEWSAPI_AI_BACKGROUND": "1"           // OPT-IN: also poll every tick (off by default; latency benchmark)
 }
 ```
