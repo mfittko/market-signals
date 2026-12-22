@@ -14,9 +14,9 @@
   },
   "population": {
     "runs": {
-      "rule": "one stored run of the panel is one row; the export holds every row of the platform table predictions plus every engine row whose id is no engine_id there; overlapping runs all count with equal weight, because the day blocks of the bootstrap carry their dependence; each export is made once, with the candle range of the README; the first completed run is published whatever it shows; a later export is a new study",
+      "rule": "one stored run of the panel is one row; only runs with the provider typesafe-jev are exported; the export holds every such row of the platform table predictions plus every such engine row whose id is no engine_id there; overlapping runs all count with equal weight, because the day blocks of the bootstrap carry their dependence; each export is made once, with the candle range of the README; the first completed run is published whatever it shows; a later export is a new study",
       "label": "assumed",
-      "source": "issue 429 Decided approach, Data and Population; the publication rule and the rule on a later export are chosen in this preregistration"
+      "source": "issue 429 Decided approach, Data and Population; the limit to the provider typesafe-jev is the orchestrator decision of 2026-12-22 in Data, set after the row counts per provider, action, pair and day of an older export were known and before any outcome was computed; the publication rule and the rule on a later export are chosen in this preregistration"
     },
     "success": {
       "rule": "every stored row counts as a successful run, because both writers store a row only after a successful provider answer; their state column holds the chart state and is no success flag",
