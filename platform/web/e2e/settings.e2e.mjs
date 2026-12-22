@@ -1,6 +1,7 @@
 // Settings page checks of the built console in WebKit. Each scenario starts its own api on a free port with its own
 // database, engine fixture and engine settings file in a temporary directory. The browser sends every /api/v1 request
-// to that api, so the shared stack of the other tests is never read or changed.
+// to that api, so the shared stack of the other tests is never changed. Only the console server reads it, to check that
+// the address of an instrument page exists, so such a page must use the instrument of seed.sh.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_API_BIN   the built api, go build -o <file> ./cmd/api (required)
 //   E2E_OUT       screenshots of the card and of each failing scenario
@@ -79,7 +80,7 @@ async function startStack(owner) {
       await delay(100);
     }
     const store = new DatabaseSync(db);
-    store.exec("PRAGMA busy_timeout = 5000; INSERT INTO instruments (symbol, name, market) VALUES ('WTICO/USD', 'WTI oil', 'test'), ('XAU/USD', 'Gold', 'test'), ('BTC/USD', 'Bitcoin', 'test') ON CONFLICT DO NOTHING");
+    store.exec("PRAGMA busy_timeout = 5000; INSERT INTO instruments (symbol, name, market) VALUES ('WTICO/USD', 'WTI oil', 'test'), ('XAU/USD', 'Gold', 'test'), ('BTC/USD', 'Bitcoin', 'test'), ('SMOKE/TEST', 'Smoke test', 'test') ON CONFLICT DO NOTHING");
     store.close();
     if (owner) await call('PUT', '/operator/job-owners', { bot: owner });
   } catch (e) { await stack.stop(); throw e; }
@@ -419,13 +420,14 @@ await scenario('a failed reload keeps the conflict', 'go', 1280, async ({ open }
 });
 
 await scenario('the alerts box of an instrument page saves in turn with the Settings page', 'go', 1280, async ({ stack, open }) => {
-  const page = await open('/instruments/btc-usd');
+  const page = await open('/instruments/smoke-test');
   let release;
   const held = new Promise((done) => { release = done; });
   await page.route('**/api/v1/engine/settings', async (route) => { if (route.request().method() === 'POST') await held; await route.fallback(); });
-  const posted = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/engine/settings'));
-  await page.getByRole('checkbox', { name: 'Signal alerts M5', exact: true }).click();
-  await posted;
+  await Promise.all([
+    page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/engine/settings')),
+    page.getByRole('checkbox', { name: 'Signal alerts M5', exact: true }).click(),
+  ]);
   let reads = 0;
   page.on('request', (r) => { if (r.method() === 'GET' && r.url().endsWith('/api/v1/settings')) reads++; });
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
@@ -438,7 +440,7 @@ await scenario('the alerts box of an instrument page saves in turn with the Sett
   await box.click();
   await says(cardOf(page), 'status', 'The XAU/USD H1 paper bot is on.');
   const { settings } = await stack.stored();
-  assert.match(settings.watchers, /BTC\/USD\|M5/);
+  assert.match(settings.watchers, /SMOKE\/TEST\|M5/);
   assert.equal(settings.bot.bots['XAU/USD|H1'].enabled, true);
 });
 
