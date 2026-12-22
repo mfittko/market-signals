@@ -1,18 +1,18 @@
 'use client';
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/lib/api';
+import { inTurn, loadSettings, useGoSave, useSettings, type Bots } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
 import { llmPatch } from '@/lib/llm-patch';
 import { Card, Loading } from '@/components/ui';
-import { AlertsCard, FilterCard, PredictionCard, WatchersCard } from '@/components/MoreSettings';
+import { AlertsCard, FilterCard, PredictionCard, SaveNote, WatchersCard } from '@/components/MoreSettings';
 
-type BotEntry = { enabled?: boolean; allocationPct?: number | null; strategyName?: string; riskPct?: number | null };
 type Settings = {
   provider?: string; activeProvider?: string; models?: Record<string, string>; providerDefaultModels?: Record<string, string>;
   OPENAI_BASE_URL?: string; OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: string; maxCompletionTokens?: number;
   NEWSAPI_AI_MODE?: string; GNEWS_MODE?: string; sentinelSourceFootnotes?: string;
-  bot?: { bots?: Record<string, BotEntry> };
+  bot?: { bots?: Bots };
 };
 const PROVIDERS = ['openai-compatible', 'openai', 'anthropic', 'claude-code', 'pi', 'none'];
 const MASK = '•••';
@@ -32,8 +32,10 @@ function useSave(reload: () => Promise<void>) {
     setBusy(true); setMsg(null);
     try {
       // Re-read just before writing. Send only what the operator changed against the card baseline: the values it last loaded or saved.
-      const fresh = await api<Settings>('/engine/settings');
-      await save(changedPatch(base.current, fresh as Record<string, unknown>, patch as Record<string, unknown>));
+      await inTurn(async () => {
+        const fresh = await api<Settings>('/engine/settings');
+        await save(changedPatch(base.current, fresh as Record<string, unknown>, patch as Record<string, unknown>));
+      });
       Object.assign(base.current, patch);
       setMsg({ ok: true, text }); await reload(); return true;
     }
@@ -50,26 +52,41 @@ export default function SettingsPage() {
     try { setS(await api<Settings>('/engine/settings')); setError(null); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   }, []);
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => { void reload(); void loadSettings(); }, [reload]);
   const { run, busy, msg } = useSave(reload);
+  const go = useSettings();
+  const goBot = go.data?.owners?.bot === 'go';
+  // the Reload action of a conflict: the engine cards start again from the values just read
+  const [epoch, setEpoch] = useState(0);
+  const watchers = useRef<HTMLDivElement>(null);
+  const reloadAll = useCallback(async () => {
+    const [ok] = await Promise.all([loadSettings(), reload()]);
+    // the watcher list is empty until its own read answers; keep its height, so the page does not jump
+    if (watchers.current) watchers.current.style.minHeight = `${watchers.current.offsetHeight}px`;
+    setEpoch((n) => n + 1);
+    return ok;
+  }, [reload]);
 
-  if (error) return <main className="wrap"><h1>Settings</h1><div className="msg err" role="alert">{error}</div></main>;
-  if (!s) return <main className="wrap"><Loading full /></main>;
+  // The bot card of the Go bot needs no engine.
+  if (error && !goBot) return <main className="wrap"><h1>Settings</h1><div className="msg err" role="alert">{error}</div></main>;
+  if (!s && !goBot) return <main className="wrap"><Loading full /></main>;
+  const engine = error ? null : s;
 
   return (
     <main className="wrap">
-      <div className="top"><div className="left"><h1>Settings</h1><span className="muted">These edit the trading engine&apos;s own settings file.</span></div></div>
+      <div className="top"><div className="left"><h1>Settings</h1>{engine && <span className="muted">These edit the trading engine&apos;s own settings file.</span>}</div></div>
       <div aria-live="polite">{msg && <div className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}</div>}</div>
+      {error && <p className="msg err" role="alert">The other settings need the engine, which did not answer: {error}</p>}
       <div className="grid two">
+        {engine && <div className="grid">
+          <LlmCard key={`llm${epoch}`} s={engine} run={run} busy={busy} />
+          <AlertsCard s={engine} run={run} busy={busy} epoch={epoch} reload={reloadAll} />
+          <FilterCard key={`filter${epoch}`} s={engine} run={run} busy={busy} />
+          <PredictionCard key={`prediction${epoch}`} s={engine} run={run} busy={busy} />
+        </div>}
         <div className="grid">
-          <LlmCard s={s} run={run} busy={busy} />
-          <AlertsCard s={s} run={run} busy={busy} />
-          <FilterCard s={s} run={run} busy={busy} />
-          <PredictionCard s={s} run={run} busy={busy} />
-        </div>
-        <div className="grid">
-          <WatchersCard />
-          <BotsCard s={s} />
+          {engine && <div ref={watchers}><WatchersCard key={epoch} /></div>}
+          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} /> : engine && (go.data || go.error) && <BotsCard s={engine} />}
         </div>
       </div>
     </main>
@@ -130,25 +147,54 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
 // Read-only: the console proxy accepts only the settings this page writes and refuses bot writes, because the switch and the allocation
 // change what the engine trades on the paper ledger. Console agents only advise.
 function BotsCard({ s }: { s: Settings }) {
-  const bots = Object.entries(s.bot?.bots ?? {});
   return (
-    <Card title="Engine bots (paper)" aside={<span className="muted small">{bots.filter(([, b]) => b.enabled).length} of {bots.length} on</span>}>
-      {bots.length === 0 ? <div className="empty">No bots configured.</div> : (
+    <BotTable title="Engine bots (paper)" bots={s.bot?.bots ?? {}}>
+      <p className="small muted">Paper trading only. Switch bots and change allocation in the engine&apos;s own settings page. Agents on this console only advise. They never place orders on the paper portfolio.</p>
+    </BotTable>
+  );
+}
+
+// While Go owns the bot, the switch saves to the Go settings. The patch carries the whole stored bot block,
+// because the api replaces it, and changes one enabled field.
+function GoBotsCard({ bots, loading, reload }: { bots: Bots; loading: boolean; reload: () => Promise<boolean> }) {
+  const saving = useGoSave();
+  const card = useRef<HTMLDivElement>(null);
+  const flip = (combo: string, enabled: boolean) => void saving.save(({ bot }) => ({
+    bot: { ...bot, bots: { ...bot?.bots, [combo]: { ...bot?.bots?.[combo], enabled } } },
+  }), `Saved. The ${combo.replace('|', ' ')} paper bot is ${enabled ? 'on' : 'off'}.`);
+  return (
+    <div ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
+      <BotTable title="Paper bots" bots={bots} control={(combo, name, on) => (
+        <input type="checkbox" checked={on} disabled={loading} onChange={(e) => flip(combo, e.target.checked)} aria-label={`${name} paper bot`} />
+      )}>
+        <SaveNote saving={saving} reload={reload} card={card} />
+        <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. This card changes only on and off. Change allocation, risk, leverage and strategy with PATCH /api/v1/settings. Agents on this console only advise. They never place orders on the paper portfolio.</p>
+      </BotTable>
+    </div>
+  );
+}
+
+type BotControl = (combo: string, name: string, on: boolean) => ReactNode;
+function BotTable({ title, bots, control, children }: { title: string; bots: Bots; control?: BotControl; children: ReactNode }) {
+  const rows = Object.entries(bots);
+  return (
+    <Card title={title} aside={<span className="muted small">{rows.filter(([, b]) => b?.enabled).length} of {rows.length} on</span>}>
+      {rows.length === 0 ? <div className="empty">No bots configured.</div> : (
         <div className="scroll"><table>
           <thead><tr><th>Bot</th><th>On</th><th>Allocation %</th></tr></thead>
-          <tbody>{bots.map(([combo, b]) => {
-            const [inst, gran] = combo.split('|');
+          <tbody>{rows.map(([combo, b]) => {
+            const [inst, gran] = combo.split('|').map((p) => p.trim());
             return (
               <tr key={combo}>
-                <td><Link href={`/instruments/${inst.toLowerCase().replace('/', '-')}`}>{inst} {gran}</Link><div className="small muted">{b.strategyName}</div></td>
-                <td>{b.enabled ? 'on' : 'off'}</td>
-                <td className="num">{b.allocationPct == null ? '–' : b.allocationPct}</td>
+                <td><Link href={`/instruments/${inst.toLowerCase().replace('/', '-')}`}>{inst} {gran}</Link><div className="small muted">{b?.strategyName}</div></td>
+                <td>{control ? control(combo, `${inst} ${gran}`, !!b?.enabled) : b?.enabled ? 'on' : 'off'}</td>
+                <td className="num">{b?.allocationPct ?? '–'}</td>
               </tr>
             );
           })}</tbody>
         </table></div>
       )}
-      <p className="small muted">Paper trading only. Switch bots and change allocation in the engine&apos;s own settings page. Agents on this console only advise. They never place orders on the paper portfolio.</p>
+      {children}
     </Card>
   );
 }

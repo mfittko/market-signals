@@ -78,7 +78,8 @@ jobs:
     # swing trade lines and runs the operator workflow scenarios; the last scenario stops the worker.
     # Only a test database file (/tmp/ms-console-e2e.db), test ports (API 18080, console 13000) and test
     # tokens. MS_ENGINE_URL stays unset and no provider key or notification token is set: the smoke and
-    # workflow tests stub the engine routes in the browser, and the swing test stubs only its own route.
+    # workflow tests stub the engine routes in the browser, and the swing test stubs only its own route. The
+    # settings test starts its own api on a free port, with a temporary database and its own engine fixture.
     runs-on: ubuntu-latest
     # green runs take 3 to 5 min; a WebKit install hang ran for 40+ min and must fail instead
     timeout-minutes: 20
@@ -161,6 +162,11 @@ jobs:
       - name: Swing trade lines on the Desk (WebKit)
         run: pnpm e2e:swing
         env:
+          E2E_OUT: ${{ runner.temp }}/console-e2e
+      - name: Settings and paper bot saves (WebKit)
+        run: pnpm e2e:settings
+        env:
+          E2E_API_BIN: ${{ runner.temp }}/ms-api
           E2E_OUT: ${{ runner.temp }}/console-e2e
       # runs last: its last scenario stops the worker
       - name: Operator workflows (WebKit)

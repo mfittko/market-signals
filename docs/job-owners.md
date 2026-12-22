@@ -227,9 +227,10 @@ Run the live commands from `platform/` of the main checkout. Check these points 
     WHERE kind = 'supertrend-flip' GROUP BY 1, 2"
   ```
 
-After step 2 stops the engine, the console Settings page shows only "engine unreachable". Until
-https://github.com/mfittko/market-signals/issues/365 moves that page, edit settings and watched pairs in
-data/settings.json and restart the api, except the bot block, which Go owns by then.
+After step 2 stops the engine, the console Settings page shows "engine unreachable" and the **Paper bots** card. The
+card switches a Go bot on or off. Until https://github.com/mfittko/market-signals/issues/365 moves the other cards,
+edit the other settings and the watched pairs in data/settings.json and restart the api. Change the other values of
+the bot block, which Go owns by then, with `PATCH /api/v1/settings`.
 
 Then run this order. Keep the time between steps 2 and 5 short. Go sends an alert only while its bar opened at most
 3 bars ago, which is 2 minutes after the close on M1 and 10 minutes after it on M5. An alert that waits longer is

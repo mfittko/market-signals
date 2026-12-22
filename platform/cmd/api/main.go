@@ -301,8 +301,8 @@ func pullbackLoop(getenv func(string) string, specPath string, d *sql.DB, zone *
 	return func(ctx context.Context) { pb.Run(ctx, time.Hour) }
 }
 
-// importSettings mirrors the settings file into the store, so a console edit of the file reaches Go at the
-// next api start. The mirror resets every mirrored schema key to the file. It leaves the job owner flags,
+// importSettings mirrors the settings file into the store, so an edit of the file by hand reaches Go at the
+// next api start. The engine proxy runs the same import after each console save. The mirror resets every mirrored schema key to the file. It leaves the job owner flags,
 // botModelCalls and noTradeGateEnabled alone, and keeps bot while jobOwner.bot is go. A failed import is
 // logged and the stored values stay.
 func importSettings(ctx context.Context, d *sql.DB, path string, log *slog.Logger) {

@@ -1,6 +1,7 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { api } from '@/lib/api';
+import { inTurn, useGoSave, useSettings } from '@/lib/settings';
 import { Card } from '@/components/ui';
 import { DEFAULT_PREFS, loadPrefs, savePrefs, useWatchers, type NotifyPrefs } from '@/lib/alerts';
 
@@ -25,7 +26,7 @@ export function WatchersCard() {
   const { watched: got, toggle: flip, busy, err } = useWatchers(); // the toggle re-reads the list just before writing
   const watched = got ?? new Set<string>();
   const all = Array.from(new Set([...symbols, ...[...watched].map((c) => c.split('|')[0])])).sort();
-  const toggle = (sym: string, g: string) => void flip(sym, g);
+  const toggle = (sym: string, g: string) => void inTurn(() => flip(sym, g));
   return (
     <Card title={`Signal alerts per market (${watched.size} watched)`}>
       <p className="small muted">A ticked box means the engine looks for flips on that instrument and timeframe and alerts you when the filter passes one. While the paper bot is on or holds a position there, the console keeps the box ticked.</p>
@@ -43,45 +44,53 @@ export function WatchersCard() {
 }
 
 // This switch belongs to the Go cycles. The engine settings proxy writes the legacy file.
-function NoTradeGate() {
-  type State = { revision: number; settings: { noTradeGateEnabled?: boolean } };
-  const [state, setState] = useState<State>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    api<State>('/settings').then(setState).catch((e) => setError(e.message));
-  }, []);
-  const save = async (enabled: boolean) => {
-    if (!state || busy) return;
-    setBusy(true); setError('');
-    try {
-      setState(await api<State>('/settings', {
-        method: 'PATCH', body: JSON.stringify({ baseRevision: state.revision, noTradeGateEnabled: enabled }),
-      }));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save the Go setting.');
-    } finally { setBusy(false); }
-  };
-  return <>
-    <label><span><input type="checkbox" disabled={!state || busy} checked={state?.settings.noTradeGateEnabled ?? true}
-      onChange={(e) => void save(e.target.checked)} /> Mute alerts and block new paper entries during wide spreads or thin hours</span></label>
+function NoTradeGate({ reload }: { reload: Reload }) {
+  const { data, loading } = useSettings();
+  const saving = useGoSave();
+  const card = useRef<HTMLDivElement>(null);
+  return <div className="form" ref={card} tabIndex={-1} role="group" aria-label="No-trade gate">
+    <label><span><input type="checkbox" disabled={!data || loading > 0} checked={data?.settings.noTradeGateEnabled ?? true}
+      onChange={(e) => { const noTradeGateEnabled = e.target.checked; void saving.save(() => ({ noTradeGateEnabled }), 'Saved.'); }} /> Mute alerts and block new paper entries during wide spreads or thin hours</span></label>
     <span className="small muted">Applies to Go alerts and paper decisions only. Alert rules are not muted.</span>
-    {error && <p className="msg err" role="alert">{error}</p>}
-  </>;
+    <SaveNote saving={saving} reload={reload} card={card} />
+  </div>;
+}
+
+type Reload = () => Promise<boolean>;
+// The result of a Go save, beside the control that saved. Both regions stay mounted, so a screen reader announces a change.
+export function SaveNote({ saving: { note: saved, setNote }, reload, card }: { saving: ReturnType<typeof useGoSave>; reload: Reload; card: RefObject<HTMLDivElement | null> }) {
+  const { error } = useSettings();
+  const note = saved ?? (error ? { ok: false, text: `The settings could not be read: ${error}`, conflict: true } : null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (saved?.conflict) button.current?.focus(); }, [saved]);
+  const again = async () => {
+    setNote(note && { ...note, stale: undefined }); // this conflict stays until the result replaces it, so the page keeps its height
+    if (!await reload()) return setNote({ ok: false, text: 'The settings could not be read again. Try Reload again.', conflict: true });
+    setNote({ ok: true, text: 'Settings reloaded.' });
+    card.current?.focus({ preventScroll: true });
+  };
+  return <div>
+    <div role="status">{note?.ok && <p className="msg ok">{note.text}</p>}</div>
+    <div role="alert">{note && !note.ok && <p className="msg err">{note.text}</p>}</div>
+    {note?.conflict && <button type="button" ref={button} onClick={() => void again()}>Reload</button>}
+  </div>;
 }
 
 // Channels: desktop notification from this console, Pushover, and the macOS alert that only the Node engine sends.
-export function AlertsCard({ s, run, busy }: { s: MoreSettingsData; run: Run; busy: boolean }) {
+export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsData; run: Run; busy: boolean; epoch: number; reload: Reload }) {
   const [perm, setPerm] = useState<string>(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
   const [prefs, setPrefs] = useState<NotifyPrefs>(DEFAULT_PREFS);
   useEffect(() => setPrefs(loadPrefs()), []);
   const [user, setUser] = useState(''); const [token, setToken] = useState('');
-  const bl = useRef<Record<string, unknown>>({ PUSHOVER_ENABLED: on(s.PUSHOVER_ENABLED) ? '1' : '0', PUSHOVER_USER: s.PUSHOVER_USER, PUSHOVER_TOKEN: s.PUSHOVER_TOKEN });
+  const baseline = () => ({ PUSHOVER_ENABLED: on(s.PUSHOVER_ENABLED) ? '1' : '0', PUSHOVER_USER: s.PUSHOVER_USER, PUSHOVER_TOKEN: s.PUSHOVER_TOKEN });
+  const bl = useRef<Record<string, unknown>>(baseline());
+  // Reload resets this card in place, because the no-trade gate in it keeps the focus and its message.
+  useEffect(() => { bl.current = baseline(); setUser(''); setToken(''); }, [epoch]);
   const set = (k: keyof NotifyPrefs, v: boolean) => { const p = { ...prefs, [k]: v }; setPrefs(p); savePrefs(p); };
   return (
     <Card title="Alerts and notifications">
       <div className="form">
-        <NoTradeGate />
+        <NoTradeGate reload={reload} />
         <div>
           <strong>Desktop notifications from this console</strong>
           {perm === 'unsupported' && <p className="small muted">This browser has no notification support.</p>}
