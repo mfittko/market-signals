@@ -47,8 +47,8 @@ type ShadowAgent struct {
 type shadowEvent struct {
 	instrument, granularity string
 	bar, at                 time.Time
-	snapshot                int64 // 0 when the decision links no snapshot
-	usable, late            bool
+	snapshot                int64 // 0 when no snapshot has the decision key
+	usable, late            bool  // a decision that links another snapshot is not usable
 	duplicates              int
 }
 
@@ -61,21 +61,18 @@ type shadowRun struct {
 }
 
 // ReadShadow reads the database file at path in one read transaction. It never creates or migrates the file.
-func ReadShadow(ctx context.Context, path string) (Shadow, error) {
+func ReadShadow(ctx context.Context, path string) (r Shadow, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("read %s: %w", path, err)
+		}
+	}()
 	uri := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(path)
 	d, err := sql.Open("sqlite", "file:"+uri+"?mode=ro&_pragma=busy_timeout(10000)")
 	if err != nil {
 		return Shadow{}, err
 	}
 	defer d.Close()
-	r, err := readShadow(ctx, d)
-	if err != nil {
-		return Shadow{}, fmt.Errorf("read %s: %w", path, err)
-	}
-	return r, nil
-}
-
-func readShadow(ctx context.Context, d *sql.DB) (Shadow, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Shadow{}, err
@@ -85,7 +82,7 @@ func readShadow(ctx context.Context, d *sql.DB) (Shadow, error) {
 	if err != nil {
 		return Shadow{}, err
 	}
-	r := Shadow{Events: len(events)}
+	r.Events = len(events)
 	agents, runs, err := shadowRuns(ctx, tx)
 	if err != nil {
 		return Shadow{}, err
@@ -109,10 +106,11 @@ func shadowEvents(ctx context.Context, tx *sql.Tx) ([]shadowEvent, error) {
 		opens AS (SELECT idempotency_key AS key, count(*) AS copies FROM ledger_journal
 		WHERE action='open' AND idempotency_key GLOB 'paper:*' GROUP BY idempotency_key)
 		SELECT j.key, CAST(j.at AS TEXT), coalesce(s.id,0),
-			coalesce(s.payload->>'contextStatus'='complete' AND j.context->>'outcome'='successful',0),
+			coalesce(s.id=j.context->>'snapshotId' AND s.payload->>'contextStatus'='complete'
+				AND j.context->>'outcome'='successful',0),
 			j.copies-1+coalesce(o.copies-1,0)
 		FROM decisions j
-		LEFT JOIN snapshots s ON s.idem_key=j.key AND s.id=j.context->>'snapshotId'
+		LEFT JOIN snapshots s ON s.idem_key=j.key
 		LEFT JOIN opens o ON o.key=j.key||':open'
 		WHERE j.n=1 AND j.at>=? ORDER BY j.at, j.id`, db.TS(shadowStart))
 	if err != nil {

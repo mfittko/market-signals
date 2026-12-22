@@ -123,6 +123,7 @@ func TestShadowClassesPartitionTheSample(t *testing.T) {
 	add("", 0, known, ledger.DecisionFailed) // missing wins over pending
 	unlinked := add("succeeded", 0, known, ok)
 	exec(t, f.d, "UPDATE ledger_journal SET context=json_set(context,'$.snapshotId',99999) WHERE context->>'snapshotId'=?", unlinked)
+	exec(t, f.d, `UPDATE runs SET validation=json_set(validation,'$.committed',json('true')) WHERE snapshot_id=?`, unlinked)
 	add("succeeded", twoBars+time.Microsecond, known, ok) // late
 	add("", 0, known, ok)                                 // queued
 	waiting := add("", 0, known, ok)
@@ -139,6 +140,44 @@ func TestShadowClassesPartitionTheSample(t *testing.T) {
 	if a.Complete != 2 || a.Missing != 8 || a.Late != 2 || a.Pending != 2 || a.Days != 1 || a.Invalid != 0 {
 		t.Fatalf("classes: %+v", a)
 	}
+	if a.Violations != 1 {
+		t.Fatalf("a violation on an event with a broken decision link: %+v", a)
+	}
+}
+
+func TestShadowLeavesOtherRunsOutOfTheSample(t *testing.T) {
+	f := newShadow(t)
+	f.agent("a", "X")
+	f.agent("moved", "X")
+	const committed = `{"valid":true,"freshnessSeconds":10,"committed":true}`
+	id := f.decide("X", shadowStart, 0, known, ledger.DecisionSuccessful)
+	f.finish("a", id, "succeeded", valid, time.Second)
+	f.finish("moved", id, "succeeded", committed, time.Second)
+	res, err := queue.NewDB(f.d).Ingest(t.Context(), queue.IngestInput{IdemKey: "operator:1", Instrument: "X", Granularity: "M5",
+		Event: "operator", Source: "operator", Payload: []byte(`{"close":1}`), AgentID: "a"})
+	if err != nil || len(res.Runs) != 1 {
+		t.Fatalf("operator run: %v %+v", err, res)
+	}
+	f.finish("a", res.SnapshotID, "succeeded", committed, time.Second)
+	f.agent("moved", "Y")
+	f.finish("moved", f.decide("Y", shadowStart, 0, known, ledger.DecisionSuccessful), "succeeded", valid, time.Second)
+
+	check := func(instrument string, violations int) {
+		t.Helper()
+		got := f.read()
+		if got.Events != 2 || len(got.Agents) != 2 {
+			t.Fatalf("report: %+v", got)
+		}
+		if a := got.Agents[0]; a.ID != "a" || a.Complete != 1 || a.Missing != 0 || a.Violations != 0 {
+			t.Errorf("the operator run counts: %+v", a)
+		}
+		if m := got.Agents[1]; m.Instrument != instrument || m.Complete != 1 || m.Missing != 0 || m.Violations != violations {
+			t.Errorf("the moved agent on %s: %+v", instrument, m)
+		}
+	}
+	check("Y", 0)
+	f.agent("moved", "X")
+	check("X", 1) // a move back resumes the old sample with its violation
 }
 
 func TestShadowCountsViolationsAndDuplicates(t *testing.T) {

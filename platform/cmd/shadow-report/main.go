@@ -10,8 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/mfittko/market-signals/platform/internal/evaluation"
 )
@@ -23,9 +21,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	report, err := evaluation.ReadShadow(ctx, *path)
+	report, err := evaluation.ReadShadow(context.Background(), *path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "shadow-report:", err)
 		os.Exit(1)
