@@ -90,6 +90,11 @@ In the console:
    bot's deliberation read that note as advisory text. It can also save strategy and gate-prompt drafts,
    which stay inactive until the operator activates them in the engine. Chat cannot place, close or change a
    trade, and it cannot change the paper bot settings.
+   `engine.requests` in `/api/v1/health` counts each request that the api sent to the engine since it started, also a
+   failed one. The key is the method and the engine path, such as `GET /api/settings`. `uptimeSeconds` gives the covered
+   time. Each health read asks the engine for `GET /api/health`, so that count is never 0 while an engine URL is set.
+   `test/engine-inventory.test.mjs` lists the engine calls of the console and the engine paths in Go per file. A change
+   that adds, moves or removes such a call updates the list in the same pull request.
 3. Open a run to see the audit trail: tool calls, model rounds, the proposal, the deterministic checks and the frozen snapshot.
    Each model round names the model and the provider endpoint (without credentials or query) that the gateway resolved for it.
 4. Cancel a run from its page. A queued run stops at once. A running one stops at its next heartbeat.
