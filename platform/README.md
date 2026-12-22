@@ -1,8 +1,8 @@
-# Agent control plane (spike)
+# Agent control plane
 
-Prototype of the agent-native runtime from the stack-migration epic. It runs beside the existing Node
-engine in shadow mode. Agents propose decisions, and the engine decides and executes them as it does today.
-The control plane has no write path to the portfolio.
+The Go control plane takes over from the end-of-life Node engine one job kind at a time.
+[docs/job-owners.md](../docs/job-owners.md) describes the switches. Agent runs only propose. The Go paper bot books
+to the [Go paper ledger](#paper-ledger) only when `jobOwner.bot` is `go`. Until then the Node engine decides and books.
 
 ```
 Node engine ──snapshot──▶ Go control plane ──claim (lease + fence)──▶ Go worker ──▶ runtime (mock | llm | claude-code)
@@ -202,7 +202,7 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 | Pi runtime | not built; see the spike findings |
 | Checkpoint and resume | reported as unsupported; an interrupted attempt is recorded and a bounded replacement starts fresh |
 | Auth | loopback only, bearer tokens for worker and engine endpoints, origin guard on browser writes |
-| Go port of the portfolio engine | not built |
+| Go port of the portfolio engine | the Go paper ledger is built; see [Paper ledger](#paper-ledger) |
 
 ## Console contract
 

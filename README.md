@@ -4,9 +4,9 @@ Market Signals is a signal desk for one trader. It alerts you when a market move
 
 Project site: https://market-signals.io (vision, architecture and a usage guide).
 
-Version 0.1.0. No release is tagged yet. Stage: advisory prototype. Agents propose and the trader decides. Version numbers stay below 1.0 until the system is stable. Milestone v0.2.0 is closed, and v0.3.0 is the next milestone to close (see [Roadmap](#roadmap)).
+Version 0.1.0. No release is tagged yet. Stage: advisory prototype. Agents propose and the trader decides. Version numbers stay below 1.0 until the system is stable. The [Roadmap](#roadmap) lists the milestones.
 
-The Node engine is end of life since 2026-11-20. It gets no new features and no architectural fixes; those are built in Go. The Go control plane on SQLite takes over its work domain by domain, and milestone v0.13.0 removes Node (https://github.com/mfittko/market-signals/issues/345).
+The Node engine is end of life since 2026-11-20. It gets no new features and no architectural fixes; those are built in Go. The Go control plane on SQLite takes over its work domain by domain, and milestone v0.12.0 removes Node (https://github.com/mfittko/market-signals/issues/345).
 
 ## Architecture
 
@@ -157,10 +157,10 @@ The milestones and their issues are public at https://github.com/mfittko/market-
 | [v0.7.0](https://github.com/mfittko/market-signals/milestone/7) | Console contracts |
 | [v0.8.0](https://github.com/mfittko/market-signals/milestone/13) | Go market data and scheduler |
 | [v0.9.0](https://github.com/mfittko/market-signals/milestone/14) | Go news |
-| [v0.10.0](https://github.com/mfittko/market-signals/milestone/8) | Research: entry ladder, exits and multi-week |
-| [v0.11.0](https://github.com/mfittko/market-signals/milestone/15) | Go alert and bot cycles |
-| [v0.12.0](https://github.com/mfittko/market-signals/milestone/16) | Go chat, predictions and store ownership |
-| [v0.13.0](https://github.com/mfittko/market-signals/milestone/17) | Node cutover |
+| [v0.10.0](https://github.com/mfittko/market-signals/milestone/15) | Go alert and bot cycles |
+| [v0.11.0](https://github.com/mfittko/market-signals/milestone/16) | Go chat, predictions and store ownership |
+| [v0.12.0](https://github.com/mfittko/market-signals/milestone/17) | Node cutover |
+| [v0.13.0](https://github.com/mfittko/market-signals/milestone/8) | Research: entry ladder, exits and multi-week |
 | [v0.14.0](https://github.com/mfittko/market-signals/milestone/3) | Alert quality: follow-through, metric rules and gates |
 | [v0.15.0](https://github.com/mfittko/market-signals/milestone/11) | Shadow accounting |
 | [v0.16.0](https://github.com/mfittko/market-signals/milestone/5) | Paper execution, opt-in |
@@ -169,6 +169,6 @@ The milestones and their issues are public at https://github.com/mfittko/market-
 | [v0.19.0](https://github.com/mfittko/market-signals/milestone/19) | News and market-data extensions |
 | [v0.20.0](https://github.com/mfittko/market-signals/milestone/20) | Operator console, admin CLI and research campaigns |
 
-The Node engine is end of life. Most milestones from v0.4.0 to v0.13.0 move its work to Go, and v0.13.0 removes Node. The plan and the parity inventory are in https://github.com/mfittko/market-signals/issues/345.
+The Node engine is end of life. Most milestones from v0.4.0 to v0.12.0 move its work to Go, and v0.12.0 removes Node. The plan and the parity inventory are in https://github.com/mfittko/market-signals/issues/345.
 
 The agent platform arrived in https://github.com/mfittko/market-signals/pull/232. The umbrella epic is https://github.com/mfittko/market-signals/issues/229.
