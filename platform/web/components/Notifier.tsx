@@ -16,11 +16,12 @@ export function Notifier() {
       const seen = loadSeen();
       const next = new Set(seen ?? []);
       for (const e of events) {
-        if (next.has(e.id)) continue;
+        // an unsent signal stays unseen, because its owner can still mark it as sent
+        if (e.notifies === false || next.has(e.id)) continue;
         next.add(e.id);
-        // a signal older than 30 minutes is history, not news
-        const fresh = Date.now() - timeMs(e.at) < 30 * 60_000;
-        if (seen && fresh && prefs[e.kind] && (e.kind !== 'signal' || e.tone)) {
+        // a proposal or trade older than 30 minutes is history; a signal carries its own rule
+        const fresh = e.notifies ?? Date.now() - timeMs(e.at) < 30 * 60_000;
+        if (seen && fresh && prefs[e.kind]) {
           const n = new Notification(e.title, { body: e.detail.slice(0, 180), tag: e.id });
           n.onclick = () => { window.focus(); if (e.href) window.location.href = e.href; n.close(); };
         }

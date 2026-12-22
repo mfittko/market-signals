@@ -238,6 +238,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/instruments/{slug}/price", s.price)
 	ep := s.engineProxy()
 	m.Handle("GET /api/v1/engine/portfolio", s.portfolio(ep))
+	m.Handle("GET /api/v1/engine/signals", s.signalFeed(ep))
 	for _, method := range []string{"GET", "POST", "DELETE"} {
 		m.Handle(method+" /api/v1/engine/{path...}", ep)
 	}
