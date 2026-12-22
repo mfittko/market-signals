@@ -41,26 +41,29 @@ if (typeof window !== 'undefined') window.addEventListener('ms-settings-imported
 });
 
 const pairList = (e: ApiError) => (Array.isArray(e.body?.pairs) ? e.body.pairs as string[] : []).map((p) => p.replace('|', ' ')).join(', ');
-function refusal(e: ApiError): string {
+function refusal(e: ApiError, watcherCard: boolean): string {
   switch (e.code) {
     case 'stale_base_revision': return 'Not saved. Another tab or client changed the settings. Reload to see the current settings, then repeat your change.';
-    case 'bot_needs_pair': return `Not saved. ${pairList(e)} is not watched, and a bot trades only a watched pair. Tick ${pairList(e)} under "Signal alerts per market", then switch the bot on again. If that list is not available, add the pair to "watchers" in data/settings.json and restart the api.`;
+    case 'bot_needs_pair': return `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. ${watcherCard ? 'Tick each of these pairs under "Signal alerts per market"' : 'Add each of these pairs to "watchers" in data/settings.json and restart the api'}, then repeat your change.`;
     case 'position_needs_pair': return `Not saved. The paper bot holds an open position on ${pairList(e)}, and its stop and target are checked only while the pair is watched. Keep the pair watched until the position closes.`;
     default: return `Not saved. ${e.message || 'The settings could not be written.'}`;
   }
 }
 
-export type Note = { ok: boolean; text: string; conflict?: boolean; stale?: number };
+export type Note = { ok: boolean; text: string; conflict?: boolean; stale?: number; reload?: boolean };
 // The saves of one control and their note. A stale save is never repeated against a fresh revision.
-export function useGoSave() {
+// watcherCard: the page shows the watcher card, so a refusal can point to it.
+export function useGoSave(watcherCard = true) {
   const [last, setNote] = useState<Note | null>(null);
   const { data } = useSettings();
   // a reload from any card ends the conflict of every card
   const note = last?.stale !== undefined && last.stale !== data?.revision ? null : last;
   const save = async (patch: (current: Values) => Values, done: string) => {
-    setNote(null);
+    const saving = () => setNote({ ok: true, text: 'Saving…' });
+    saving();
     try {
       await inTurn(async () => {
+        saving(); // again, because an earlier save of this control may have ended while this one waited
         if (!held.data) throw new Error('The settings are not loaded.');
         const body = JSON.stringify({ ...patch(held.data.settings), baseRevision: held.data.revision });
         const { revision, settings } = await api<GoSettings>('/settings', { method: 'PATCH', body });
@@ -70,7 +73,7 @@ export function useGoSave() {
     } catch (e) {
       const err = e as ApiError;
       const conflict = err.code === 'stale_base_revision';
-      setNote({ ok: false, text: refusal(err), conflict, stale: conflict ? held.data?.revision : undefined });
+      setNote({ ok: false, text: refusal(err, watcherCard), conflict, stale: conflict ? held.data?.revision : undefined });
     }
   };
   return { note, setNote, save };

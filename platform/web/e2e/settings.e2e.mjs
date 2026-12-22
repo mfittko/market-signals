@@ -101,7 +101,7 @@ async function scenario(name, owner, width, run) {
   const pages = [];
   const open = async (path = '/settings') => { const page = await context.newPage(); pages.push(page); await page.goto(BASE + path); return page; };
   try {
-    await run({ stack, open });
+    await run({ stack, open, context });
     console.log(`ok   ${name} (${width} px)`);
   } catch (e) {
     failed++;
@@ -138,6 +138,55 @@ for (const owner of ['', 'node']) {
   });
 }
 
+await scenario('the bot card and the badges read the engine when the Go settings cannot be read', 'node', 1280, async ({ open, context }) => {
+  await context.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'down' } }));
+  const page = await open();
+  const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Engine bots (paper)' }) });
+  await card.getByText('1 of 3 on', { exact: true }).waitFor();
+  await badge(await open('/'), 'WTI oil').waitFor();
+});
+
+await scenario('a watcher toggle runs once and a waiting bot save says so', 'go', 390, async ({ stack, open }) => {
+  const page = await open();
+  await page.getByText('Most of these cards edit', { exact: false }).waitFor();
+  const pair = page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true });
+  const box = botBox(page, 'BTC/USD M5');
+  await ticked(pair, false);
+  await ticked(box, false);
+
+  // the refusal appears below the control, outside a short window, and must scroll into view
+  await page.setViewportSize({ width: 390, height: 260 });
+  await box.focus();
+  await box.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+  await page.keyboard.press('Space');
+  await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per market", then repeat your change.');
+  assert.doesNotMatch(await cardOf(page).innerText(), /data\/settings\.json/);
+  const [top, bottom, height] = await cardOf(page).getByRole('alert').evaluate((el) => { const r = el.getBoundingClientRect(); return [r.top, r.bottom, innerHeight]; });
+  assert.ok(top >= 0 && bottom <= height, `the refusal is outside the window: ${top} to ${bottom} of ${height}`);
+
+  let release;
+  const held = new Promise((done) => { release = done; });
+  await page.route('**/api/v1/engine/settings', async (route) => { if (route.request().method() === 'POST') await held; await route.fallback(); });
+  const posted = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/engine/settings'));
+  await pair.focus();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Space');
+  await posted;
+  await page.keyboard.press('Space');
+  assert.ok(await focused(pair), 'the box keeps the focus while its toggle runs');
+  assert.ok(await pair.isEnabled());
+  const label = box.locator('..');
+  const size = await label.boundingBox();
+  assert.ok(size.width >= 24 && size.height >= 24, `the hit area is ${size.width} x ${size.height} px`);
+  await label.click({ position: { x: 1, y: 1 } });
+  await says(cardOf(page), 'status', 'Saving…');
+  assert.ok(await box.isEnabled());
+  release();
+  await says(cardOf(page), 'status', 'The BTC/USD M5 paper bot is on.');
+  await ticked(pair, true);
+  assert.equal(stack.enginePosts.length, 1, 'a click during the toggle was queued');
+});
+
 for (const width of [1280, 390]) {
   await scenario('a Go bot is switched by keyboard without the engine', 'go', width, async ({ stack, open }) => {
     stack.engineDown = true;
@@ -173,7 +222,7 @@ for (const width of [1280, 390]) {
     const refused = botBox(page, 'BTC/USD M5');
     await refused.focus();
     await page.keyboard.press('Space');
-    await says(card, 'alert', 'BTC/USD M5 is not watched, and a bot trades only a watched pair.');
+    await says(card, 'alert', 'Each bot that is on needs its watched pair. Not watched: BTC/USD M5. Add each of these pairs to "watchers" in data/settings.json');
     assert.doesNotMatch(await card.innerText(), /bot_needs_pair|BTC\/USD\|M5/);
     assert.ok(await focused(refused), 'the checkbox keeps the focus after a refusal');
     await ticked(refused, false);

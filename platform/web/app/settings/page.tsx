@@ -60,7 +60,8 @@ export default function SettingsPage() {
   const [epoch, setEpoch] = useState(0);
   const watchers = useRef<HTMLDivElement>(null);
   const reloadAll = useCallback(async () => {
-    const [ok] = await Promise.all([loadSettings(), reload()]);
+    const ok = await loadSettings(); // runs after the waiting saves, so the engine read below sees them
+    await reload();
     // the watcher list is empty until its own read answers; keep its height, so the page does not jump
     if (watchers.current) watchers.current.style.minHeight = `${watchers.current.offsetHeight}px`;
     setEpoch((n) => n + 1);
@@ -74,7 +75,7 @@ export default function SettingsPage() {
 
   return (
     <main className="wrap">
-      <div className="top"><div className="left"><h1>Settings</h1>{engine && <span className="muted">These edit the trading engine&apos;s own settings file.</span>}</div></div>
+      <div className="top"><div className="left"><h1>Settings</h1>{engine && <span className="muted">{goBot ? 'Most of these cards edit' : 'These edit'} the trading engine&apos;s own settings file.</span>}</div></div>
       <div aria-live="polite">{msg && <div className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}</div>}</div>
       {error && <p className="msg err" role="alert">The other settings need the engine, which did not answer: {error}</p>}
       <div className="grid two">
@@ -86,7 +87,7 @@ export default function SettingsPage() {
         </div>}
         <div className="grid">
           {engine && <div ref={watchers}><WatchersCard key={epoch} /></div>}
-          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} /> : engine && (go.data || go.error) && <BotsCard s={engine} />}
+          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} watcherCard={!!engine} /> : engine && (go.data || go.error) && <BotsCard s={engine} />}
         </div>
       </div>
     </main>
@@ -156,8 +157,8 @@ function BotsCard({ s }: { s: Settings }) {
 
 // While Go owns the bot, the switch saves to the Go settings. The patch carries the whole stored bot block,
 // because the api replaces it, and changes one enabled field.
-function GoBotsCard({ bots, loading, reload }: { bots: Bots; loading: boolean; reload: () => Promise<boolean> }) {
-  const saving = useGoSave();
+function GoBotsCard({ bots, loading, reload, watcherCard }: { bots: Bots; loading: boolean; reload: () => Promise<boolean>; watcherCard: boolean }) {
+  const saving = useGoSave(watcherCard);
   const card = useRef<HTMLDivElement>(null);
   const flip = (combo: string, enabled: boolean) => void saving.save(({ bot }) => ({
     bot: { ...bot, bots: { ...bot?.bots, [combo]: { ...bot?.bots?.[combo], enabled } } },
@@ -165,7 +166,9 @@ function GoBotsCard({ bots, loading, reload }: { bots: Bots; loading: boolean; r
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
       <BotTable title="Paper bots" bots={bots} control={(combo, name, on) => (
-        <input type="checkbox" checked={on} disabled={loading} onChange={(e) => flip(combo, e.target.checked)} aria-label={`${name} paper bot`} />
+        <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 24, minHeight: 24 }}>
+          <input type="checkbox" checked={on} disabled={loading} onChange={(e) => flip(combo, e.target.checked)} aria-label={`${name} paper bot`} />
+        </label>
       )}>
         <SaveNote saving={saving} reload={reload} card={card} />
         <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. This card changes only on and off. Change allocation, risk, leverage and strategy with PATCH /api/v1/settings. Agents on this console only advise. They never place orders on the paper portfolio.</p>

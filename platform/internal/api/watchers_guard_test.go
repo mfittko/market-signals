@@ -118,7 +118,7 @@ func TestWatcherGuardReadsEntriesTheWayTheEngineDoes(t *testing.T) {
 
 // The Node book is empty and every Node bot is off, as after the live switch.
 func TestWatcherGuardReadsTheGoBotAndPositionsWhileGoOwnsTheBot(t *testing.T) {
-	const patchRoute = "PATCH /api/v1/settings"
+	const botCard = "in the Paper bots card in Settings"
 	on := map[string]any{"enabled": true}
 	perCombo := map[string]any{"bots": map[string]any{"XAU/USD | H1": on, "WTICO/USD|M5": map[string]any{"enabled": false}}}
 	flat := map[string]any{"enabled": true, "watchers": "XAU/USD|H1"}
@@ -131,8 +131,8 @@ func TestWatcherGuardReadsTheGoBotAndPositionsWhileGoOwnsTheBot(t *testing.T) {
 		posted   string
 		refused  string // part of the refusal; "" means allowed
 	}{
-		"enabled bot":                  {"go", twoPairs, perCombo, "-", "", "WTICO/USD|M5", patchRoute},
-		"flat bot":                     {"go", twoPairs, flat, "-", "", "WTICO/USD|M5", patchRoute},
+		"enabled bot":                  {"go", twoPairs, perCombo, "-", "", "WTICO/USD|M5", botCard},
+		"flat bot":                     {"go", twoPairs, flat, "-", "", "WTICO/USD|M5", botCard},
 		"disabled bot":                 {"go", twoPairs, perCombo, "-", "", "XAU/USD|H1", ""},
 		"enabled bot, owner node":      {"node", twoPairs, perCombo, "-", "", "WTICO/USD|M5", ""},
 		"enabled bot, no owner":        {"", twoPairs, perCombo, "-", "", "WTICO/USD|M5", ""},
@@ -141,7 +141,7 @@ func TestWatcherGuardReadsTheGoBotAndPositionsWhileGoOwnsTheBot(t *testing.T) {
 		"position without a timeframe": {"go", twoPairs, nil, "", "", "WTICO/USD|M5", "only a balance reset closes it, together with every other open position"},
 		"position elsewhere":           {"go", twoPairs, nil, "H1", "", "XAU/USD|H1", ""},
 		"open position, owner node":    {"node", twoPairs, nil, "H1", "", "WTICO/USD|M5", ""},
-		"default pair":                 {"go", `"watchers":"","instrument":"XAU/USD","granularity":"H1"`, perCombo, "-", "", "WTICO/USD|M5", patchRoute},
+		"default pair":                 {"go", `"watchers":"","instrument":"XAU/USD","granularity":"H1"`, perCombo, "-", "", "WTICO/USD|M5", botCard},
 		"addition":                     {"go", twoPairs, perCombo, "H1", "", "WTICO/USD|M5, XAU/USD|H1, BTC/USD|M5", ""},
 		"unreadable positions":         {"go", twoPairs, nil, "-", "ledger_positions", "WTICO/USD|M5", "could not be read"},
 		"unreadable bot":               {"go", twoPairs, flat, "-", "strategies", "WTICO/USD|M5", "could not be read"},
@@ -182,8 +182,11 @@ func TestWatcherGuardReadsTheGoBotAndPositionsWhileGoOwnsTheBot(t *testing.T) {
 			if tc.refused != "" && (code != http.StatusConflict || !strings.Contains(msg, tc.refused)) {
 				t.Fatalf("got %d %q, want a refusal with %q", code, msg, tc.refused)
 			}
-			if tc.position != "-" && code == http.StatusConflict && !strings.Contains(msg, patchRoute) {
-				t.Fatalf("the refusal does not say where the bot is switched off: %q", msg)
+			if tc.position != "-" && code == http.StatusConflict && (!strings.Contains(msg, botCard) || !strings.Contains(msg, "stay on for XAU/USD H1 while")) {
+				t.Fatalf("the refusal does not name the pair and where the bot is switched off: %q", msg)
+			}
+			if strings.Contains(msg, "balance reset") != (tc.position == "" && code == http.StatusConflict) {
+				t.Fatalf("only a position without a timeframe needs a balance reset: %q", msg)
 			}
 		})
 	}

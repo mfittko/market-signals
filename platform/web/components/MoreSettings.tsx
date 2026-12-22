@@ -23,10 +23,15 @@ const num = (v: string) => (v.trim() === '' ? null : Number(v));
 export function WatchersCard() {
   const [symbols, setSymbols] = useState<string[]>([]);
   useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol))).catch(() => {}); }, []);
-  const { watched: got, toggle: flip, busy, err } = useWatchers(); // the toggle re-reads the list just before writing
+  const { watched: got, toggle: flip, err } = useWatchers(); // the toggle re-reads the list just before writing
+  const waiting = useRef(false); // a click while a toggle waits or runs is ignored; the box stays enabled to keep the focus
   const watched = got ?? new Set<string>();
   const all = Array.from(new Set([...symbols, ...[...watched].map((c) => c.split('|')[0])])).sort();
-  const toggle = (sym: string, g: string) => void inTurn(() => flip(sym, g));
+  const toggle = (sym: string, g: string) => {
+    if (waiting.current) return;
+    waiting.current = true;
+    void inTurn(() => flip(sym, g)).finally(() => { waiting.current = false; });
+  };
   return (
     <Card title={`Signal alerts per market (${watched.size} watched)`}>
       <p className="small muted">A ticked box means the engine looks for flips on that instrument and timeframe and alerts you when the filter passes one. While the paper bot is on or holds a position there, the console keeps the box ticked.</p>
@@ -34,7 +39,7 @@ export function WatchersCard() {
         <thead><tr><th>Instrument</th>{GRANS.map((g) => <th key={g}>{g}</th>)}</tr></thead>
         <tbody>{all.map((sym) => (
           <tr key={sym}><td>{sym}</td>{GRANS.map((g) => (
-            <td key={g}><input type="checkbox" checked={watched.has(`${sym}|${g}`)} disabled={busy || !got} onChange={() => toggle(sym, g)} aria-label={`${sym} ${g} alerts`} /></td>
+            <td key={g}><input type="checkbox" checked={watched.has(`${sym}|${g}`)} disabled={!got} onChange={() => toggle(sym, g)} aria-label={`${sym} ${g} alerts`} /></td>
           ))}</tr>
         ))}</tbody>
       </table></div>
@@ -62,14 +67,18 @@ export function SaveNote({ saving: { note: saved, setNote }, reload, card }: { s
   const { error } = useSettings();
   const note = saved ?? (error ? { ok: false, text: `The settings could not be read: ${error}`, conflict: true } : null);
   const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => { if (saved?.conflict) button.current?.focus(); }, [saved]);
+  const region = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (saved && !saved.reload) region.current?.scrollIntoView({ block: 'nearest' }); // Reload keeps the scroll position
+    if (saved?.conflict) button.current?.focus();
+  }, [saved]);
   const again = async () => {
-    setNote(note && { ...note, stale: undefined }); // this conflict stays until the result replaces it, so the page keeps its height
-    if (!await reload()) return setNote({ ok: false, text: 'The settings could not be read again. Try Reload again.', conflict: true });
-    setNote({ ok: true, text: 'Settings reloaded.' });
+    setNote(note && { ...note, stale: undefined, reload: true }); // this conflict stays until the result replaces it, so the page keeps its height
+    if (!await reload()) return setNote({ ok: false, text: 'The settings could not be read again. Try Reload again.', conflict: true, reload: true });
+    setNote({ ok: true, text: 'Settings reloaded.', reload: true });
     card.current?.focus({ preventScroll: true });
   };
-  return <div>
+  return <div ref={region}>
     <div role="status">{note?.ok && <p className="msg ok">{note.text}</p>}</div>
     <div role="alert">{note && !note.ok && <p className="msg err">{note.text}</p>}</div>
     {note?.conflict && <button type="button" ref={button} onClick={() => void again()}>Reload</button>}
