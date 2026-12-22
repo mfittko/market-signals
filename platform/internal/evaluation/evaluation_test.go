@@ -398,6 +398,44 @@ func TestScorecardCountsAPartialCloseForTheOpen(t *testing.T) {
 	}
 }
 
+func TestBotAndScorecardRestartAtTheBalanceReset(t *testing.T) {
+	ctx, d := t.Context(), seeded(t)
+	long := domain.Decision{Action: "open", Side: "long", Notional: 100, Stop: 91}
+	closing := func(id int64) domain.Decision { return domain.Decision{Action: "close", PositionID: id} }
+	count := func(q string, want int) {
+		t.Helper()
+		var n int
+		if err := d.QueryRowContext(ctx, q).Scan(&n); err != nil || n != want {
+			t.Fatalf("%s: %d, want %d, %v", q, n, want, err)
+		}
+	}
+	bookBar(t, d, 0, 100, 1, long)
+	bookBar(t, d, 1, 106, 1, closing(1))
+	bookBar(t, d, 2, 100, 1, long)
+	if board := report(t, d, 0).Scoreboard; len(board) != 1 || board[0].Trades != 1 {
+		t.Fatalf("before the reset: %+v", board)
+	}
+	if err := ledger.ResetBalance(ctx, d, "reset", bar(3)); err != nil {
+		t.Fatal(err)
+	}
+	if board := report(t, d, 0).Scoreboard; len(board) != 0 {
+		t.Fatalf("after the reset: %+v", board)
+	}
+
+	// The next bar settles, and its close decision targets the position that the reset closed.
+	bookBar(t, d, 3, 103, 1, closing(2))
+	count(`SELECT count(*) FROM ledger_trades`, 2)
+	count(`SELECT count(*) FROM ledger_requests WHERE op='mark'`, 4)
+	bookBar(t, d, 4, 100, 2, long)
+	count(`SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL`, 1)
+	bookBar(t, d, 5, 106, 2, closing(3))
+	board := report(t, d, 0).Scoreboard
+	if len(board) != 1 || *board[0].DBVersion != 2 || board[0].Trades != 1 || board[0].TotalRealized != 5 ||
+		board[0].EquityCurve[0] != 1000 || !near(board[0].MeanR, 0.5) {
+		t.Fatalf("trades after the reset: %+v", board)
+	}
+}
+
 func TestScorecardKeepsUnprovenTradesUnattributed(t *testing.T) {
 	ctx := t.Context()
 	d := seeded(t)

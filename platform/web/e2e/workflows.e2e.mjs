@@ -140,6 +140,101 @@ scenario('failed model run from the console', async (page, problems) => {
   await see(page.getByText('fail-safe hold recorded; nothing to execute', { exact: true }), 'fail-safe hold recorded; nothing to execute', 'worker.log');
 });
 
+scenario('reset the paper balance from the Portfolio page', async (page) => {
+  const trade = (id, realized, more) => ({ id, instrument: 'SMOKE/TEST', side: 'long', notional: 100, entry_price: 100, entry_time: '2026-01-05T10:00:00Z', close_price: 100 + realized, close_time: `2026-01-05T1${id}:00:00Z`, leverage: 2, realized, close_reason: 'decision', granularity: 'M5', ...more });
+  const book = { startingBalance: 10000, cash: 9900, marginLocked: 100, unrealized: 3, equity: 10010, halted: true, dayPnl: 10, realizedTotal: 7, positions: [{ id: 3, instrument: 'SMOKE/TEST', side: 'long', entry_price: 100, notional: 100, unrealized: 3 }] };
+  let portfolio = { ...book, trades: [trade(1, 7)] };
+  let held; // a held read fails once it is released
+  await page.route('**/api/v1/engine/portfolio', async (route) => {
+    if (!held) return route.fulfill({ status: 200, json: { ok: true, portfolio } });
+    await held.promise;
+    return route.fulfill({ status: 500, json: { error: 'read failed' } });
+  });
+  const answers = [[409, { error: 'no backup newer than 26 hours in MS_BACKUP_DIR' }], [200, { ok: true }]];
+  const sent = [];
+  let release;
+  await page.route('**/api/v1/operator/paper/reset-balance', async (route) => {
+    sent.push(route.request().headers().authorization);
+    await new Promise((ok) => { release = ok; });
+    const [status, json] = answers.shift();
+    await route.fulfill({ status, json });
+  });
+  const want = (ok, text) => { if (!ok) throw new Error(`${current}: ${text}`); };
+  const opener = page.getByRole('button', { name: 'Reset paper balance', exact: true });
+  const realized = (hint) => see(page.locator('.stat', { hasText: 'Realized' }).getByText(hint, { exact: true }), hint, 'console.log');
+
+  // the Node book sends no resetAt
+  await page.clock.install(); // time still runs; the poll checks below jump over the 15 s interval
+  await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
+  await realized('1 of 1 trades won');
+  want(await opener.count() === 0, 'the reset button shows for a Node book');
+
+  portfolio = { ...portfolio, resetAt: null };
+  await page.reload({ waitUntil: 'load' });
+  await press(opener, 'Reset paper balance', 'console.log');
+  const dialog = page.getByRole('dialog', { name: 'Reset paper balance?' });
+  await see(dialog.getByText(/^This closes 1 open position and sets the cash to the starting balance of 10.000.00\. It also turns off the kill switch\./), 'This closes 1 open position', 'console.log');
+  const token = dialog.getByLabel('Operator token');
+  want(await token.getAttribute('type') === 'password', 'the token field shows its text');
+  await token.fill('typed');
+  await page.keyboard.press('Escape');
+  want(await opener.evaluate((el) => el === document.activeElement), 'Escape did not return the focus to the button');
+  await opener.click();
+  want(await token.inputValue() === '', 'a cancelled dialog kept the token');
+
+  // a poll that began before the dialog opened fails, and the next one updates the open dialog
+  const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+  await cancel.click();
+  held = Promise.withResolvers();
+  await Promise.all([page.waitForRequest('**/api/v1/engine/portfolio'), page.clock.fastForward(16000)]);
+  await opener.click();
+  await token.fill('typed');
+  const failedRead = page.waitForResponse('**/api/v1/engine/portfolio');
+  held.resolve();
+  await (await failedRead).finished();
+  held = undefined;
+  // this read ends after the page has handled the failed one
+  await page.evaluate(() => fetch('/api/v1/engine/portfolio').then((r) => r.text()));
+  want(await token.isVisible() && await token.inputValue() === 'typed', 'a failed poll closed the dialog or lost the token');
+  portfolio = { ...portfolio, halted: false, positions: [...book.positions, { ...book.positions[0], id: 4 }] };
+  await page.clock.fastForward(16000);
+  await see(dialog.getByText(/^This closes 2 open positions /), 'This closes 2 open positions', 'console.log');
+  want(await dialog.getByText('kill switch').count() === 0, 'the open dialog still names the kill switch after it turned off');
+  want(await token.inputValue() === 'typed', 'a poll lost the typed token');
+
+  const submit = dialog.getByRole('button', { name: 'Reset balance', exact: true });
+  const send = async (value) => {
+    await token.fill(value);
+    await Promise.all([page.waitForRequest('**/api/v1/operator/paper/reset-balance'), submit.click()]);
+    want(await submit.isDisabled(), 'the submit button stays enabled while the request runs');
+    want(await token.inputValue() === '', 'the page kept the token after the request');
+    want(await cancel.isDisabled(), 'Cancel stays enabled while the request runs');
+    for (let i = 0; i < 2; i++) await page.keyboard.press('Escape');
+    want(await dialog.isVisible(), 'Escape closed the dialog while the request runs');
+    release();
+  };
+  await send('first');
+  await see(dialog.getByRole('alert').getByText('no backup newer than 26 hours'), 'no backup newer than 26 hours', 'console.log');
+  want(await token.evaluate((el) => el === document.activeElement), 'the token field has no focus after a refusal');
+  await cancel.click();
+  await opener.click();
+  want(await dialog.isVisible() && await dialog.getByRole('alert').count() === 0, 'a reopened dialog still shows the last refusal');
+
+  // the reset closed the position as trade 2, and trade 3 closed after it
+  portfolio = { ...book, cash: 9998, marginLocked: 0, unrealized: 0, equity: 9998, halted: false, dayPnl: -2, realizedTotal: -2, positions: [], resetAt: '2026-01-05T12:00:00Z', trades: [trade(3, -2), trade(2, 3, { close_reason: 'reset', beforeReset: true }), trade(1, 7, { beforeReset: true })] };
+  await send('second');
+  await dialog.waitFor({ state: 'hidden', timeout: WAIT_MS });
+  await realized('0 of 1 trades won');
+  await realized('-2.00');
+  want(sent.join() === 'Bearer first,Bearer second', `the page sent ${sent.length} requests with unexpected tokens`);
+  const rows = page.locator('section.card', { has: page.getByRole('heading', { name: /^Closed trades/ }) }).locator('tbody tr');
+  const labels = await rows.evaluateAll((all) => all.map((r) => r.textContent.includes('before reset')).join());
+  want(labels === 'false,true,true', `before reset labels: ${labels}`);
+  // the curve starts at the starting balance: the older results are not in it
+  await page.getByRole('img', { name: /Equity from/ }).hover({ position: { x: 1, y: 20 } });
+  await see(page.locator('strong').filter({ hasText: /^10.000.00$/ }), '10,000.00 at the start of the curve', 'console.log');
+});
+
 scenario('cancel a queued run', async (page) => {
   await api('POST', '/agents', { id: 'e2e-claude-queued', name: 'E2E queued agent', instrument: 'SMOKE/TEST', granularity: 'M5', runtime: 'claude-code', enabled: false });
   const { runs } = await api('POST', '/runs', { agentId: 'e2e-claude-queued', source: 'demo' });

@@ -43,7 +43,7 @@ const snapshotTooLargeHint = "the snapshot, alone or with the agent's strategy p
 type Config struct {
 	WorkerToken string
 	IngestToken string
-	// OperatorToken guards the operator routes (job owner flags, bot model calls, paper halt reset). Empty disables them.
+	// OperatorToken guards the operator routes (job owner flags, bot model calls, paper halt and balance resets). Empty disables them.
 	OperatorToken  string
 	EngineURL      string
 	SettingsPath   string // engine settings file used to verify prediction consent before each paid attempt
@@ -277,6 +277,7 @@ func (s *Server) routes() {
 	m.Handle("PUT /api/v1/operator/job-owners", s.bearer(s.cfg.OperatorToken, s.putJobOwners))
 	m.Handle("PUT /api/v1/operator/bot-model-calls", s.bearer(s.cfg.OperatorToken, s.putBotModelCalls))
 	m.Handle("POST /api/v1/operator/paper/reset-halt", s.bearer(s.cfg.OperatorToken, s.resetHalt))
+	m.Handle("POST /api/v1/operator/paper/reset-balance", s.bearer(s.cfg.OperatorToken, s.resetBalance))
 	m.HandleFunc("GET /api/v1/stream", s.stream)
 	// alert rules (origin-guarded, no token)
 	m.HandleFunc("GET /api/v1/alert-rules", s.listRules)
@@ -541,7 +542,7 @@ func degradedConditions(engineConfigured, engineReachable bool, workers []queue.
 const backupStamp = "20060102-150405"
 
 // backupStatus reports the newest timestamp folder under dir that holds the .ms-backup marker.
-// It never fails: a missing or unreadable dir reports a null newestAt.
+// It ignores a folder dated after now. It never fails: a missing or unreadable dir reports a null newestAt.
 func backupStatus(dir string, now time.Time) map[string]any {
 	out := map[string]any{"configured": dir != "", "newestAt": nil, "ageSeconds": nil}
 	if dir == "" {
@@ -551,7 +552,7 @@ func backupStatus(dir string, now time.Time) map[string]any {
 	var newest time.Time
 	for _, e := range entries {
 		t, err := time.ParseInLocation(backupStamp, e.Name(), time.Local)
-		if err != nil || !e.IsDir() || !t.After(newest) {
+		if err != nil || !e.IsDir() || !t.After(newest) || t.After(now) {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(dir, e.Name(), ".ms-backup")); err == nil {

@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,6 +96,88 @@ func TestResetHaltOnlyThroughTheOperatorRoute(t *testing.T) {
 	}
 	if halted, peak, resets := account(); halted || *peak != 1100 || resets != 1 {
 		t.Fatalf("a healthy account changed: halted %t, peak %v, resets %d", halted, *peak, resets)
+	}
+}
+
+func TestResetBalanceRefusals(t *testing.T) {
+	d, dir := testutil.DB(t), t.TempDir()
+	hs := httptest.NewServer(New(Config{OperatorToken: "op", BackupDir: dir}, queue.NewDB(d), slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	t.Cleanup(hs.Close)
+	ctx, at := t.Context(), time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	book := func() (s string) {
+		t.Helper()
+		check(d.QueryRowContext(ctx, `SELECT json_array((SELECT json_array(cash,peak_equity,halted) FROM ledger_account),
+			(SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL), (SELECT count(*) FROM ledger_trades),
+			(SELECT count(*) FROM ledger_journal), (SELECT count(*) FROM ledger_requests))`).Scan(&s))
+		return s
+	}
+	post := func(token string, want int, message string) {
+		t.Helper()
+		before := book()
+		code, out := call(t, "POST", hs.URL+"/api/v1/operator/paper/reset-balance", token, "", nil)
+		text, _ := out["error"].(string)
+		if code != want || !strings.Contains(text, message) || (code == 200) != (out["ok"] == true) {
+			t.Fatalf("got %d %v, want %d with %q", code, out, want, message)
+		}
+		if code != 200 && book() != before {
+			t.Fatalf("a refused reset changed the book: %s, was %s", book(), before)
+		}
+	}
+	backup := func(age time.Duration, marked bool) {
+		t.Helper()
+		folder := filepath.Join(dir, time.Now().Add(-age).Format(backupStamp))
+		check(os.Mkdir(folder, 0o700))
+		if marked {
+			check(os.WriteFile(filepath.Join(folder, ".ms-backup"), nil, 0o600))
+		}
+	}
+	owner := func(o string) {
+		t.Helper()
+		_, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{"jobOwner.bot": o}, nil)
+		check(err)
+	}
+
+	post("", 401, "unauthorized")
+	post("wrong", 401, "unauthorized")
+	post("op", 409, "live switch") // an unset owner reads as Node
+	owner("go")
+	post("op", 409, "platform/scripts/backup.sh") // no backup at all
+	backup(27*time.Hour, true)
+	backup(2*time.Hour, false)
+	post("op", 409, "platform/scripts/backup.sh") // the marked one is stale, the fresh one is unmarked
+	backup(time.Hour, true)
+	post("op", 503, "paper account not seeded")
+
+	check(ledger.Seed(ctx, d, 1000, at))
+	in := ledger.OpenInput{Instrument: "WTI", Side: "long", Notional: 200, Price: 100, Leverage: 2, Stop: 95}
+	_, err := ledger.Open(ctx, d, "open", in, at)
+	check(err)
+	post("", 401, "unauthorized")
+	owner("node")
+	post("op", 409, "live switch")
+	owner("go")
+	check(os.RemoveAll(dir))
+	post("op", 409, "platform/scripts/backup.sh")
+	check(os.Mkdir(dir, 0o700))
+	backup(-48*time.Hour, true)
+	post("op", 409, "platform/scripts/backup.sh") // a folder dated in the future proves no backup
+	backup(time.Hour, true)
+	post("op", 200, "") // and it does not hide the fresh one
+	if got := book(); !strings.HasPrefix(got, "[[1000.0,1000.0,0],0,1,") {
+		t.Fatalf("after the reset: %s", got)
+	}
+	// Each call is a new reset.
+	_, err = ledger.Open(ctx, d, "again", in, at)
+	check(err)
+	post("op", 200, "")
+	if got := book(); !strings.HasPrefix(got, "[[1000.0,1000.0,0],0,2,") {
+		t.Fatalf("after the second reset: %s", got)
 	}
 }
 
