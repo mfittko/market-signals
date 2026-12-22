@@ -1,5 +1,5 @@
-// Package watch decides how a move continued after a volume impulse, from supplied impulses and M1 bars. It stores
-// each decision and delivers nothing.
+// Package watch decides how a move continued after a volume impulse. Its cycle hook feeds it the stored impulses and M1
+// bars. It stores each decision and queues the message of an update or a conclusion with it.
 package watch
 
 import (
@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 const idle = 90 * time.Minute
@@ -75,9 +77,10 @@ func Impulse(ctx context.Context, d *sql.DB, now time.Time, s *alert.Signal) err
 	})
 }
 
-// Tick decides each newly completed M1 bar that closes after the opening. bars is in time order. A late tick needs
-// marketdata.SignalWindow bars through its oldest undecided bar to see the same window as a punctual one. The signals
-// of the bars must be stored first, because a sent flip changes the judged alert.
+// Tick decides each newly completed M1 bar that closes after the opening, and queues the message of a decision in the
+// transaction that stores it. bars is in time order. A late tick needs marketdata.SignalWindow bars through its oldest
+// undecided bar to see the same window as a punctual one. The signals of the bars must be stored first, because a sent
+// flip changes the judged alert.
 func Tick(ctx context.Context, d *sql.DB, now time.Time, instrument string, bars []indicator.Candle) error {
 	return db.Write(ctx, d, func(tx *sql.Tx) error {
 		w, p, decided, err := active(ctx, tx, instrument)
@@ -126,7 +129,7 @@ func Tick(ctx context.Context, d *sql.DB, now time.Time, instrument string, bars
 			if err != nil {
 				return err
 			}
-			if err := store(ctx, tx, w.ID, at, closed[i], decision, in); err != nil {
+			if err := record(ctx, tx, w, at, Entry{Candle: closed[i], Decision: decision, Inputs: in}); err != nil {
 				return err
 			}
 			switch decision {
@@ -174,9 +177,10 @@ func Tick(ctx context.Context, d *sql.DB, now time.Time, instrument string, bars
 	})
 }
 
-// active loads the instrument's active watch, its progress and the time of its newest decided bar, "" when it has none.
+// active loads the instrument's active watch with only its opening trigger, its progress and the time of its newest
+// decided bar, "" when it has none.
 func active(ctx context.Context, tx *sql.Tx, instrument string) (w Watch, p progress, decided string, err error) {
-	p.opening.Kind = "volume-impulse"
+	w.Instrument, p.opening.Kind = instrument, "volume-impulse"
 	var barTime string
 	err = tx.QueryRowContext(ctx, `SELECT w.id,w.opened_at,w.deadline,w.hard_deadline,w.state,t.granularity,t.bar_time,t.signal,
 		(SELECT coalesce(max(bar_time),'') FROM watch_audit WHERE watch_id=w.id),
@@ -189,6 +193,7 @@ func active(ctx context.Context, tx *sql.Tx, instrument string) (w Watch, p prog
 	if err != nil {
 		return
 	}
+	w.Triggers = []Trigger{{Granularity: p.opening.Granularity, BarTime: barTime, Signal: p.opening.Signal}}
 	if p.opening.BarTime, err = time.Parse(time.RFC3339Nano, barTime); err != nil {
 		return
 	}
@@ -216,16 +221,43 @@ func counterFlips(ctx context.Context, tx *sql.Tx, instrument string, p progress
 	return flips, rows.Err()
 }
 
-func store(ctx context.Context, tx *sql.Tx, id int64, at time.Time, bar indicator.Candle, decision string, in Inputs) error {
-	candle, err := json.Marshal(bar)
+// record stores the decision of the bar at and queues its text while Go owns the alerts. A no-trade reason of the bar
+// keeps the message back and is stored with the inputs.
+func record(ctx context.Context, tx *sql.Tx, w Watch, at time.Time, e Entry) error {
+	text := Message(w, e)
+	if text == "" {
+		return store(ctx, tx, w.ID, at, e)
+	}
+	cfg, err := settings.Load(ctx, tx)
 	if err != nil {
 		return err
 	}
-	inputs, err := json.Marshal(in)
+	cs, err := marketdata.Through(ctx, tx, w.Instrument, "M1", at, marketdata.SignalWindow) // bars holds no spread
+	if err != nil {
+		return err
+	}
+	e.Inputs.Muted = marketdata.NoTradeReason(cfg.Values, w.Instrument, "M1", at, cs)
+	if err := store(ctx, tx, w.ID, at, e); err != nil {
+		return err
+	}
+	if e.Inputs.Muted != "" || cfg.Values[settings.JobOwnerKey("alerts")] != "go" {
+		return nil
+	}
+	base, _ := cfg.Values["consoleUrl"].(string)
+	return alert.Enqueue(ctx, tx, alert.Event{Kind: fmt.Sprintf("watch-%d", w.ID), Instrument: w.Instrument, Timeframe: "M1",
+		BarTime: at, Message: text, DeepLink: alert.DeepLink(base, w.Instrument, "M1", at, "")})
+}
+
+func store(ctx context.Context, tx *sql.Tx, id int64, at time.Time, e Entry) error {
+	candle, err := json.Marshal(e.Candle)
+	if err != nil {
+		return err
+	}
+	inputs, err := json.Marshal(e.Inputs)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO watch_audit(watch_id,bar_time,candle,decision,inputs) VALUES(?,?,?,?,?)`,
-		id, db.TS(at), string(candle), decision, string(inputs))
+		id, db.TS(at), string(candle), e.Decision, string(inputs))
 	return err
 }
