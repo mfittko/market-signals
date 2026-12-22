@@ -68,7 +68,7 @@ Two more rules protect the watched pairs. They compare `watchers`, or the defaul
 
 | Case | `code` | Recovery |
 |---|---|---|
-| The write removes the watched pair of an open Go paper position. A position without a timeframe needs every watched pair of its instrument. | `position_needs_pair` | Keep the pair and its bot until the position closes. |
+| The write removes the watched pair of an open Go paper position. A position without a timeframe needs every watched pair of its instrument. | `position_needs_pair` | Keep the pair and its bot until the position closes. A Go position left open after a [rollback to Node](../../docs/job-owners.md#live-switch) closes only after `jobOwner.bot` is `go` again. Until then, only the settings import can remove its pair. |
 | The write leaves an enabled bot without its watched pair. | `bot_needs_pair` | Add the pair to `watchers`, or disable the bot in the same write. |
 
 The settings import mirrors the engine file and is exempt from both rules.

@@ -457,9 +457,9 @@ func PairSet(csv string) map[string]bool {
 	return out
 }
 
-// watchedPairs is the pairs that the scheduler watches: the entries with an instrument, cut after the timeframe,
-// or the default pair when no entry has an instrument.
-func watchedPairs(vals map[string]any) map[string]bool {
+// WatchedPairs is the pairs that the scheduler watches: the entries with an instrument, cut after the timeframe,
+// or the default pair when no entry has an instrument, as Node parseWatchers.
+func WatchedPairs(vals map[string]any) map[string]bool {
 	w, _ := vals["watchers"].(string)
 	watched := map[string]bool{}
 	for p := range PairSet(w) {
@@ -483,7 +483,7 @@ func watchedPairs(vals map[string]any) map[string]bool {
 
 // RemovedPairs lists the pairs that before watches and after does not, sorted.
 func RemovedPairs(before, after map[string]any) []string {
-	removed, kept := watchedPairs(before), watchedPairs(after)
+	removed, kept := WatchedPairs(before), WatchedPairs(after)
 	maps.DeleteFunc(removed, func(p string, _ bool) bool { return kept[p] })
 	return slices.Sorted(maps.Keys(removed))
 }
@@ -493,7 +493,7 @@ func RemovedPairs(before, after map[string]any) []string {
 // shortcut: the legacy flat bot (bot.enabled without a bots map) is not checked; the
 // console has written the bots map since per-combo bots shipped.
 func botsWithoutPair(vals map[string]any) []string {
-	watched := watchedPairs(vals)
+	watched := WatchedPairs(vals)
 	b, _ := vals["bot"].(map[string]any)
 	bm, _ := b["bots"].(map[string]any)
 	var missing []string

@@ -14,7 +14,8 @@ import (
 
 // The engine runs the paper bot only for watched pairs, so dropping a pair stops the
 // bot's stop and target fills on its open positions. The console may add pairs freely.
-// It may remove one only when the bot is off and holds nothing on that instrument.
+// While Node owns the bot, it may remove one only when the bot is off and holds nothing on that instrument.
+// While Go owns the bot, goRemovalRefusal checks each removed pair.
 
 func (s *Server) engineGetJSON(ctx context.Context, path string, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
