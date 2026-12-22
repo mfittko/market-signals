@@ -3,8 +3,9 @@ import { api, type ApiError } from '@/lib/api';
 
 export type BotEntry = { enabled?: boolean; allocationPct?: number | null; strategyName?: string; riskPct?: number | null };
 export type Bots = Record<string, BotEntry>;
-type Values = { bot?: { bots?: Bots }; noTradeGateEnabled?: boolean };
-export type GoSettings = { revision: number; settings: Values; owners?: { bot?: string } };
+type Values = { bot?: { bots?: Bots }; noTradeGateEnabled?: boolean; [key: string]: unknown };
+// engineFile: the api mirrors an engine settings file, so the settings cards save through the engine.
+export type GoSettings = { revision: number; settings: Values; owners?: { bot?: string }; engineFile?: boolean };
 type Held = { data?: GoSettings; loading: number; error: string };
 
 // The Go settings that this tab holds. The controls show these values, so an edit is always based on this revision.
@@ -14,6 +15,9 @@ const listeners = new Set<() => void>();
 const set = (next: Partial<Held>) => { held = { ...held, ...next }; listeners.forEach((f) => f()); };
 const subscribe = (f: () => void) => { listeners.add(f); return () => { listeners.delete(f); }; };
 export const useSettings = () => useSyncExternalStore(subscribe, () => held, () => initial);
+// True when Go has no engine file. Before the first successful read this is false, and the engine answers as before.
+export const goOnly = () => held.data?.engineFile === false;
+export const useGoOnly = () => useSettings().data?.engineFile === false;
 
 // Settings requests of one tab run in turn, so its own saves never conflict with each other.
 let tail: Promise<unknown> = Promise.resolve();
@@ -41,10 +45,20 @@ if (typeof window !== 'undefined') window.addEventListener('ms-settings-imported
 });
 
 const pairList = (e: ApiError) => (Array.isArray(e.body?.pairs) ? e.body.pairs as string[] : []).map((p) => p.replace('|', ' ')).join(', ');
+// The labels of the fields whose typed value the api can refuse.
+export const LABELS = {
+  models: 'Model', OPENAI_BASE_URL: 'Base URL', maxCompletionTokens: 'Max completion tokens', ind: 'Chart indicators', freshBars: 'Fresh flip window',
+  impulseVolMult: 'Impulse volume multiple', impulseVolWindow: 'Impulse volume window', impulseCooldownBars: 'Impulse cooldown',
+  filterMaxCompletionTokens: 'Filter completion token limit',
+};
+const labelled = (text: string) => text.replace(/^invalid settings: /, '').replace(/(^|; )(\w+):/g, (_, start, key) => `${start}${LABELS[key as keyof typeof LABELS] ?? key}:`);
 function refusal(e: ApiError, watcherCard: boolean): string {
   switch (e.code) {
     case 'stale_base_revision': return 'Not saved. Another tab or client changed the settings. Reload to see the current settings, then repeat your change.';
-    case 'bot_needs_pair': return `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. ${watcherCard ? 'Tick each of these pairs under "Signal alerts per market"' : 'Add each of these pairs to "watchers" in data/settings.json and restart the api'}, then repeat your change.${watcherCard ? ' A pair without a box there goes to "watchers" in data/settings.json. Then restart the api.' : ''}`;
+    case 'invalid_setting': return `Not saved. ${labelled(e.message)}. Correct the value, then save again.`;
+    case 'bot_needs_pair': return goOnly()
+      ? `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. Add each of these pairs to "watchers" with PATCH /api/v1/settings. Then reload this page and repeat your change.`
+      : `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. ${watcherCard ? 'Tick each of these pairs under "Signal alerts per market"' : 'Add each of these pairs to "watchers" in data/settings.json and restart the api'}, then repeat your change.${watcherCard ? ' A pair without a box there goes to "watchers" in data/settings.json. Then restart the api.' : ''}`;
     default: return `Not saved. ${e.message || 'The settings could not be written.'}`;
   }
 }
@@ -67,7 +81,8 @@ export function useGoSave(watcherCard = true) {
     if (next === SAVING || unread.text.includes(next.text)) return unread;
     return { ...next, ok: false, text: `${unread.text} ${next.text}`, conflict: unread.conflict || next.conflict, stale: next.stale ?? unread.stale };
   });
-  const save = async (patch: (current: Values) => Values, done: string) => {
+  // stored runs before the next waiting save, so that save sees the new baseline. The result says whether this save was stored.
+  const save = async (patch: (current: Values) => object, done: string, stored?: () => void): Promise<boolean> => {
     saves.current++;
     setLast(SAVING);
     try {
@@ -77,12 +92,15 @@ export function useGoSave(watcherCard = true) {
         const body = JSON.stringify({ ...patch(held.data.settings), baseRevision: held.data.revision });
         const { revision, settings } = await api<GoSettings>('/settings', { method: 'PATCH', body });
         set({ data: { ...held.data, revision, settings } });
+        stored?.();
       });
       setNote({ ok: true, text: done });
+      return true;
     } catch (e) {
       const err = e as ApiError;
       const conflict = err.code === 'stale_base_revision';
       setNote({ ok: false, text: refusal(err, watcherCard), conflict, stale: conflict ? held.data?.revision : undefined });
+      return false;
     }
   };
   return { note, setNote: setLast, saves, save };

@@ -77,11 +77,15 @@ The settings import and the operator routes `PUT /api/v1/operator/job-owners` an
 
 The console checkbox under **Settings → Alerts and notifications** sends `noTradeGateEnabled` and the loaded `baseRevision` to `PATCH /api/v1/settings`. Startup and manual imports ignore this key. A disabled gate stays off across restarts until you enable it again.
 
-While `jobOwner.bot` is `go`, each checkbox of the **Paper bots** card sends the loaded `bot` block with one changed `enabled` field and the loaded `baseRevision`. One browser tab holds one settings revision for the gate and the bots. On `stale_base_revision`, the control shows the conflict and a Reload button. The tab keeps its old revision until the operator presses Reload, so it never repeats a save against a fresh revision. Reload discards the drafts of every card.
+While `jobOwner.bot` is `go`, each checkbox of the **Paper bots** card sends the loaded `bot` block with one changed `enabled` field and the loaded `baseRevision`. One browser tab holds one settings revision for every control that saves to Go. On `stale_base_revision`, the control shows the conflict and a Reload button. The tab keeps its old revision until the operator presses Reload, so it never repeats a save against a fresh revision. Reload discards the drafts of every card.
 
 `POST /api/v1/engine/settings` imports the engine file after the engine accepts the save. The response then carries `X-MS-Settings-Revision: <before> <after>`, the store revisions before and after that import. A tab that holds `<before>` moves to `<after>`, so its own engine save causes no conflict. A tab that holds an older revision keeps it. Without the header, no import succeeded.
 
-Other console settings and the legacy dashboard still use the Node engine route `POST /api/settings` without a revision. https://github.com/mfittko/market-signals/issues/365 covers moving the remaining console writes to Go. `bot.resetHalt` is a Node engine action with no Go settings key. The Go paper account has its own reset route, `POST /api/v1/operator/paper/reset-halt` (see [Job owners](../../docs/job-owners.md#bot)).
+`GET /api/v1/settings` also returns `engineFile`, which is true while `MS_SETTINGS` names an engine settings file. When it is false, the model, notification, filter and prediction cards of the Settings page save their changed fields through `PATCH /api/v1/settings` with the loaded `baseRevision`, under the rules above. A refused save keeps the draft. The page then hides the watcher card and the fields `keepFresh` and `ind`. `watchers` changes through `PATCH /api/v1/settings`.
+
+Go uses the flat `model` value for the active provider when `models` has no entry for it. Without an engine file, the model card shows that value. Its next save moves the value into `models` and clears `model`.
+
+When `engineFile` is true, these cards and the watcher card save through the Node engine route `POST /api/settings` without a revision. The alert toggle on an instrument page and the legacy dashboard always use that route. https://github.com/mfittko/market-signals/issues/365 covers moving the remaining console writes to Go. `bot.resetHalt` is a Node engine action with no Go settings key. The Go paper account has its own reset route, `POST /api/v1/operator/paper/reset-halt` (see [Job owners](../../docs/job-owners.md#bot)).
 
 ## Console
 

@@ -2,14 +2,14 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/lib/api';
-import { inTurn, loadSettings, useGoSave, useSettings, type Bots } from '@/lib/settings';
+import { goOnly, inTurn, loadSettings, useGoOnly, useGoSave, useSettings, type Bots } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
-import { llmPatch } from '@/lib/llm-patch';
+import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, Loading } from '@/components/ui';
-import { AlertsCard, FilterCard, PredictionCard, SaveNote, WatchersCard } from '@/components/MoreSettings';
+import { AlertsCard, CardSave, FilterCard, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Base, type Run } from '@/components/MoreSettings';
 
 type Settings = {
-  provider?: string; activeProvider?: string; models?: Record<string, string>; providerDefaultModels?: Record<string, string>;
+  provider?: string; activeProvider?: string; model?: string; models?: Record<string, string>; providerDefaultModels?: Record<string, string>;
   OPENAI_BASE_URL?: string; OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: string; maxCompletionTokens?: number;
   NEWSAPI_AI_MODE?: string; GNEWS_MODE?: string; sentinelSourceFootnotes?: string;
   bot?: { bots?: Bots };
@@ -23,18 +23,18 @@ async function save(patch: object) {
   return api<{ ok: boolean; error?: string }>('/engine/settings', { method: 'POST', body: JSON.stringify(patch) });
 }
 
-type Base = { current: Record<string, unknown> };
 function useSave(reload: () => Promise<void>) {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const run = async (patch: object, text = 'Saved.', base: Base): Promise<boolean> => {
+  const run = async (build: () => Record<string, unknown>, text = 'Saved.', base: Base): Promise<boolean> => {
     if (busy) return false;
+    const patch = build();
     setBusy(true); setMsg(null);
     try {
       // Re-read just before writing. Send only what the operator changed against the card baseline: the values it last loaded or saved.
       await inTurn(async () => {
         const fresh = await api<Settings>('/engine/settings');
-        await save(changedPatch(base.current, fresh as Record<string, unknown>, patch as Record<string, unknown>));
+        await save(changedPatch(base.current, fresh as Record<string, unknown>, patch));
       });
       Object.assign(base.current, patch);
       setMsg({ ok: true, text }); await reload(); return true;
@@ -52,67 +52,84 @@ export default function SettingsPage() {
     try { setS(await api<Settings>('/engine/settings')); setError(null); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   }, []);
-  useEffect(() => { void reload(); void loadSettings(); }, [reload]);
+  // The Go settings say whether an engine file is set, so they are read first. They also wait for the queued saves.
+  const [loaded, setLoaded] = useState(false);
+  const load = useCallback(async () => {
+    const ok = await loadSettings();
+    if (!goOnly()) await reload();
+    setLoaded(true);
+    return ok;
+  }, [reload]);
+  useEffect(() => { void load(); }, [load]);
   const { run, busy, msg } = useSave(reload);
   const go = useSettings();
+  const noEngine = useGoOnly();
   const goBot = go.data?.owners?.bot === 'go';
-  // the Reload action of a conflict: the engine cards start again from the values just read
+  // the Reload action of a conflict: the cards start again from the values just read
   const [epoch, setEpoch] = useState(0);
   const watchers = useRef<HTMLDivElement>(null);
   const reloadAll = useCallback(async () => {
-    const ok = await loadSettings(); // runs after the waiting saves, so the engine read below sees them
-    await reload();
+    const ok = await load();
     // the watcher list is empty until its own read answers; keep its height, so the page does not jump
     if (watchers.current) watchers.current.style.minHeight = `${watchers.current.offsetHeight}px`;
-    setEpoch((n) => n + 1);
+    if (ok || !goOnly()) setEpoch((n) => n + 1); // a failed read of the only source keeps the drafts
     return ok;
-  }, [reload]);
+  }, [load]);
 
   // The bot card of the Go bot needs no engine.
-  if (error && !goBot) return <main className="wrap"><h1>Settings</h1><div className="msg err" role="alert">{error}</div></main>;
-  if (!s && !goBot) return <main className="wrap"><Loading full /></main>;
-  const engine = error ? null : s;
+  if (!noEngine && error && !goBot) return <main className="wrap"><h1>Settings</h1><div className="msg err" role="alert">{error}</div></main>;
+  // Without an engine file, the cards start only from the values of this visit; the tab may still hold older ones.
+  if (noEngine ? !loaded : !s && !goBot) return <main className="wrap"><Loading full /></main>;
+  const engine = noEngine || error ? null : s;
+  const stored: Settings = go.data?.settings ?? {};
+  const values = noEngine ? { ...stored, activeProvider: activeProvider(stored) } : engine;
+  const saver = { run, busy, reload: reloadAll };
 
   return (
     <main className="wrap">
       <div className="top"><div className="left"><h1>Settings</h1>{engine && <span className="muted">{goBot ? 'Most of these cards edit' : 'These edit'} the trading engine&apos;s own settings file.</span>}</div></div>
       <div aria-live="polite">{msg && <div className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}</div>}</div>
-      {error && <p className="msg err" role="alert">The other settings need the engine, which did not answer: {error}</p>}
+      {!noEngine && error && <p className="msg err" role="alert">The other settings need the engine, which did not answer: {error}</p>}
       <div className="grid two">
-        {engine && <div className="grid">
-          <LlmCard key={`llm${epoch}`} s={engine} run={run} busy={busy} />
-          <AlertsCard s={engine} run={run} busy={busy} epoch={epoch} reload={reloadAll} />
-          <FilterCard key={`filter${epoch}`} s={engine} run={run} busy={busy} />
-          <PredictionCard key={`prediction${epoch}`} s={engine} run={run} busy={busy} />
+        {values && <div className="grid">
+          <CardSave name="Chat and model" {...saver}>{(save) => <LlmCard key={epoch} s={values} {...save} />}</CardSave>
+          <CardSave name="Alerts and notifications" {...saver}>{(save) => <AlertsCard s={values} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>
+          <CardSave name="Signal filter and news" {...saver}>{(save) => <FilterCard key={epoch} s={values} {...save} />}</CardSave>
+          <CardSave name="Prediction model" {...saver}>{(save) => <PredictionCard key={epoch} s={values} {...save} />}</CardSave>
         </div>}
         <div className="grid">
           {engine && <div ref={watchers}><WatchersCard key={epoch} /></div>}
-          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} watcherCard={!!engine} /> : engine && (go.data || go.error) && <BotsCard s={engine} />}
+          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} watcherCard={!!engine} /> : values && (go.data || go.error) && <BotsCard s={values} />}
         </div>
       </div>
     </main>
   );
 }
 
-type Run = (patch: object, text: string | undefined, base: Base) => Promise<boolean>;
-
 function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
+  const noEngine = useGoOnly();
   const active = s.activeProvider ?? s.provider ?? 'none';
+  const flat = noEngine ? s.model : undefined; // the engine moves the flat model itself
+  const models = withFlatModel(s.models ?? {}, active, flat);
   const [provider, setProvider] = useState(active);
-  const [model, setModel] = useState(s.models?.[active] ?? '');
+  const [model, setModel] = useState(models[active] ?? '');
   const [base, setBase] = useState(s.OPENAI_BASE_URL ?? '');
   const [key, setKey] = useState('');
   const [akey, setAkey] = useState('');
   const [tokens, setTokens] = useState(String(s.maxCompletionTokens ?? ''));
   const needsBase = provider === 'openai-compatible';
   // baseline: what this card last loaded or saved, advanced by run() after each successful save
-  const bl = useRef<Record<string, unknown>>({ provider: active, models: s.models ?? {}, OPENAI_BASE_URL: s.OPENAI_BASE_URL ?? '', maxCompletionTokens: s.maxCompletionTokens });
-  const onProvider = (p: string) => { setProvider(p); setModel(s.models?.[p] ?? ''); };
+  const bl = useRef<Record<string, unknown>>({ provider: active, model: flat, models: s.models ?? {}, OPENAI_BASE_URL: s.OPENAI_BASE_URL ?? '', maxCompletionTokens: s.maxCompletionTokens });
+  const onProvider = (p: string) => { setProvider(p); setModel(models[p] ?? ''); };
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    const patch = llmPatch({ provider, model, tokens, base, needsBase, key, akey, models: (bl.current.models ?? {}) as Record<string, string> });
-    void run(patch, 'Saved. The engine uses the new provider for chat, the signal filter and the bot from their next call.', bl).then(() => { setKey(''); setAkey(''); });
+    const patch = () => {
+      const last = bl.current as { provider: string; model?: string; models?: Record<string, string> };
+      return llmPatch({ provider, model, tokens, base, needsBase, key, akey, models: last.models ?? {}, active: last.provider, flat: last.model });
+    };
+    void run(patch, noEngine ? 'Saved. Chat, the signal filter and the bot use these settings from their next call.' : 'Saved. The engine uses the new provider for chat, the signal filter and the bot from their next call.', bl)
+      .then((ok) => { if (ok) { setKey(unlessEdited(key)); setAkey(unlessEdited(akey)); } });
   };
 
   return (
@@ -126,7 +143,8 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
             <input value={model} onChange={(e) => setModel(e.target.value)} placeholder={s.providerDefaultModels?.[provider] ?? ''} autoCapitalize="off" spellCheck={false} />
           </label>
         )}
-        {needsBase && <label>Base URL<input value={base} onChange={(e) => setBase(e.target.value)} inputMode="url" autoCapitalize="off" spellCheck={false} /></label>}
+        {needsBase && <label>Base URL<input value={base} onChange={(e) => setBase(e.target.value)} inputMode="url" autoCapitalize="off" spellCheck={false}
+          {...(noEngine ? { required: true, pattern: '\\s*https?://\\S+\\s*', title: 'an address that starts with http:// or https://' } : {})} /></label>}
         {(provider === 'openai' || provider === 'openai-compatible') && (
           <label>API key {s.OPENAI_API_KEY === MASK && <span className="muted small">(stored, leave blank to keep)</span>}
             <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" placeholder={s.OPENAI_API_KEY === MASK ? MASK : ''} />
@@ -145,12 +163,13 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
   );
 }
 
-// Read-only: the console proxy accepts only the settings this page writes and refuses bot writes, because the switch and the allocation
-// change what the engine trades on the paper ledger. Console agents only advise.
+// Read-only while Node owns the bot: the console proxy accepts only the settings this page writes and refuses bot writes, because the switch
+// and the allocation change what the engine trades on the paper ledger. Console agents only advise.
 function BotsCard({ s }: { s: Settings }) {
+  const noEngine = useGoOnly();
   return (
-    <BotTable title="Engine bots (paper)" bots={s.bot?.bots ?? {}}>
-      <p className="small muted">Paper trading only. Switch bots and change allocation in the engine&apos;s own settings page. Agents on this console only advise. They never place orders on the paper portfolio.</p>
+    <BotTable title={noEngine ? 'Paper bots' : 'Engine bots (paper)'} bots={s.bot?.bots ?? {}}>
+      <p className="small muted">Paper trading only. {noEngine ? 'This card is read-only until Go owns the paper bot.' : <>Switch bots and change allocation in the engine&apos;s own settings page.</>} Agents on this console only advise. They never place orders on the paper portfolio.</p>
     </BotTable>
   );
 }
