@@ -16,7 +16,8 @@ export function Notifier() {
       const seen = loadSeen();
       const next = new Set(seen ?? []);
       for (const e of events) {
-        if (next.has(e.id)) continue;
+        // an unsent signal stays unseen, because its owner can still mark it as sent
+        if (e.notifies === false || next.has(e.id)) continue;
         next.add(e.id);
         // a proposal or trade older than 30 minutes is history; a signal carries its own rule
         const fresh = e.notifies ?? Date.now() - timeMs(e.at) < 30 * 60_000;

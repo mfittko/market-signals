@@ -3,7 +3,7 @@ import { barMs } from './forming-bar.ts';
 // The alert owner records a verdict on every signal row. 'alert' (the filter said yes) and 'unfiltered' (the filter is
 // off) passed; the notified field tells whether the alert was sent.
 // Other values: 'suppress' (filter said no), 'duplicate' (re-detected flip), 'backfill' (history loaded at start-up),
-// and null (not judged yet, or an impulse the notify rules held back).
+// 'muted' (held back by the no-trade gate), and null (not judged yet, or an impulse the notify rules held back).
 export const isAlerted = (s: { verdict?: string | null }) => s.verdict === 'alert' || s.verdict === 'unfiltered';
 
 // Only a sent signal raises a browser notification, and only while it is new. The age counts from the open of the bar,

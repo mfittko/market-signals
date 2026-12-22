@@ -154,9 +154,10 @@ scenario('a sent signal raises one browser notification while the engine is stop
   const time = new Date(Math.floor(Date.now() / 3600e3 - 1) * 3600e3).toISOString();
   await page.route('**/api/v1/engine/settings', (route) => route.fulfill({ status: 502, json: { error: 'engine unreachable' } }));
   await page.route('**/api/v1/settings', (route) => route.fulfill({ status: 200, json: { revision: 1, settings: { watchers: 'SMOKE/TEST|H1' } } }));
+  let sent = false; // the owner stores the row first and marks it as sent later
   await page.route('**/api/v1/engine/signals?*', (route) => {
     const q = new URL(route.request().url()).searchParams;
-    const row = { instrument: 'SMOKE/TEST', granularity: 'H1', time, kind: 'supertrend-flip', signal: 'buy', price: 70, verdict: 'alert', reason: 'trend agrees', notified: 1 };
+    const row = { instrument: 'SMOKE/TEST', granularity: 'H1', time, kind: 'supertrend-flip', signal: 'buy', price: 70, verdict: sent ? 'unfiltered' : null, reason: null, notified: sent ? 1 : 0 };
     return route.fulfill({ status: 200, json: { signals: q.get('instrument') === 'SMOKE/TEST' && q.get('granularity') === 'H1' ? [row] : [] } });
   });
   await page.addInitScript(() => {
@@ -173,8 +174,16 @@ scenario('a sent signal raises one browser notification while the engine is stop
     return page.evaluate(() => window.raised.map((n) => n.title).join());
   };
   const title = 'Buy flip SMOKE/TEST H1 at 70';
+  const row = page.locator('tr', { hasText: title });
   await page.goto(BASE + '/alerts', { waitUntil: 'load' });
-  await see(page.locator('tr', { hasText: title }).getByText('sent', { exact: true }), 'sent', 'console.log');
+  await page.getByLabel('hide filtered-out signals').uncheck();
+  await see(row.getByText('not alerted', { exact: true }), 'not alerted', 'console.log');
+  const unsent = await raised();
+  if (unsent) throw new Error(`${current}: raised "${unsent}" for an unsent signal`);
+  sent = true;
+  await page.reload({ waitUntil: 'load' });
+  await see(row.getByText('sent', { exact: true }), 'sent', 'console.log');
+  await see(row.getByText('Unfiltered', { exact: true }), 'Unfiltered', 'console.log');
   const first = await raised();
   if (first !== title) throw new Error(`${current}: raised "${first}", want one "${title}"`);
   await page.evaluate(() => window.raised[0].onclick());

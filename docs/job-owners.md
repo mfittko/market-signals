@@ -67,11 +67,11 @@ Go reader: the Go signal reads. With the flag `go`, `/live`, the Desk row, the i
 asking the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
 use this feed. When the engine settings do not answer, the feed takes the watched pairs from the Go settings.
 
-Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each fresh supertrend flip of the watched pairs from
-the Go candle store and judges it with the LLM filter (`platform/internal/api/flip_judge.go`). One transaction then
-commits the flip with its verdict, its snapshot, the impulse and their delivery rows. The Go Pushover dispatcher
-delivers these rows. `PUSHOVER_ENABLED` decides at enqueue time whether a row gets a Pushover delivery
-(`platform/internal/alert/store.go:37-49`).
+Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each
+fresh supertrend flip of the watched pairs from the Go candle store and judges it with the LLM filter
+(`platform/internal/api/flip_judge.go`). One transaction then commits the flip with its verdict, its snapshot, the
+impulse and their delivery rows. The Go Pushover dispatcher delivers these rows. `PUSHOVER_ENABLED` decides at enqueue
+time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`).
 
 **Setting `jobOwner.alerts` to `go` also starts the paid filter calls, unless the table below turns the filter off.**
 `botModelCalls` does not cover these calls. While the flag is not `go`, the hook makes no model call and writes no row.
@@ -158,7 +158,10 @@ Run the live commands from `platform/` of the main checkout. Check these points 
 - The console notifications are on, if you want them after the handover. Do this while the engine runs, because the
   settings page needs it until https://github.com/mfittko/market-signals/issues/365 moves that page. Open Settings in
   each browser that you use. Under "Alerts and notifications", allow notifications and tick "Signals sent as alerts".
-  The console raises a notification only while one of its tabs is open.
+  The console raises a notification only while one of its tabs is open. Under "Signal alerts per market", tick each
+  pair that you want alerts for. The console reads only the pairs in this list (`watchers`). When the list is empty, Go
+  still watches the default pair, which is `instrument` and `granularity` of the settings, else `BCO/USD` on M5
+  (`platform/internal/scheduler/cadence.go`). The console then shows no signal and raises no notification for it.
 - The filter provider has a Go backend. This query prints `provider` and `llmFallbackProvider` from the Go store:
 
   ```sh

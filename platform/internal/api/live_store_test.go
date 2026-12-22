@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -37,6 +38,7 @@ type storeEnv struct {
 	upRaw      string           // when set, the provider sends this body instead of upBars
 	engSignals []map[string]any // the engine's /api/signals rows
 	sigCalls   atomic.Int32     // engine /api/signals requests
+	sigQuery   atomic.Value     // the url.Values of the last one
 }
 
 func newStoreEnv(t *testing.T) *storeEnv {
@@ -49,6 +51,7 @@ func newStoreEnv(t *testing.T) *storeEnv {
 			io.WriteString(w, `{"candles":[{"time":"2026-01-01T10:00:00Z","open":1,"high":2,"low":1,"close":1.5,"volume":1}],"quote":{"last":1.5}}`)
 		case "/api/signals":
 			e.sigCalls.Add(1)
+			e.sigQuery.Store(r.URL.Query())
 			json.NewEncoder(w).Encode(map[string]any{"signals": e.engSignals})
 		default:
 			http.NotFound(w, r)
@@ -615,6 +618,9 @@ func TestConsoleSignalFeedFollowsTheAlertsOwner(t *testing.T) {
 		code, got := get("6")
 		if code != 200 || len(got) != 1 || got[0].(map[string]any)["signal"] != "from the engine" || int(e.sigCalls.Load()) != i+1 {
 			t.Fatalf("owner %q reads the engine: %d %v, %d calls", owner, code, got, e.sigCalls.Load())
+		}
+		if q, want := e.sigQuery.Load(), (url.Values{"instrument": {"WTICO/USD"}, "granularity": {"M5"}, "limit": {"6"}}); !reflect.DeepEqual(q, want) {
+			t.Fatalf("owner %q: the engine got the query %v, want %v", owner, q, want)
 		}
 	}
 
