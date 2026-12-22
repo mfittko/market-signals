@@ -30,6 +30,7 @@ type ToolGateway struct {
 	Archive    func(ctx context.Context) ([]byte, error)
 	Rates      func(ctx context.Context, requestURL string) ([]byte, error)
 	Proposals  []MemoryProposal
+	Rules      []RuleDraft
 	Progress   func(name, state string) error
 }
 
@@ -116,6 +117,8 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 			draftProperties("save_memory"), "content"),
 		def("save_gate_prompt", "Draft inactive gate rules.",
 			draftProperties("save_gate_prompt"), "gate", "prompt"),
+		def("draft_alert_rule", "Draft an alert rule on completed bars. It is not saved. Only the operator's Create click saves it. The instrument and timeframe default to the current view.",
+			ruleProperties(), "conditions"),
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -157,11 +160,15 @@ func (g *ToolGateway) call(ctx context.Context, name string, args json.RawMessag
 	}
 	var out string
 	var proposal *MemoryProposal
+	var rule *RuleDraft
 	var err error
-	if props := draftProperties(name); props != nil {
-		if g.DB == nil {
-			return toolOutput("draft storage unavailable"), true, nil
-		}
+	props := draftProperties(name)
+	if g.DB == nil && (props != nil || name == "draft_alert_rule") {
+		return toolOutput("draft storage unavailable"), true, nil
+	}
+	if name == "draft_alert_rule" {
+		out, rule, err = draftRule(ctx, g.DB, g.View, a)
+	} else if props != nil {
 		// JSON.parse keys are case-sensitive, but Go struct decoding folds case.
 		for key := range a {
 			if _, allowed := props[key]; !allowed {
@@ -191,11 +198,17 @@ func (g *ToolGateway) call(ctx context.Context, name string, args json.RawMessag
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
+	if refused, ok := errors.AsType[refusal](err); ok {
+		return toolOutput(refused.Error()), true, nil
+	}
 	if err != nil {
 		return toolOutput("tool unavailable or invalid arguments"), true, nil
 	}
 	if proposal != nil {
 		g.Proposals = append(g.Proposals, *proposal)
+	}
+	if rule != nil {
+		g.Rules = append(g.Rules, *rule)
 	}
 	return out, false, nil
 }

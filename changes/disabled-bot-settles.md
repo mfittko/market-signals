@@ -1,0 +1,1 @@
+- Platform: a disabled Go paper bot still closes its open position at the stop or target, and the position still counts for the kill switch. Switching a bot off stops new decisions only (#672)
