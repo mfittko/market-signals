@@ -468,10 +468,10 @@ before the handover.
   "attempts", "lastError"}]}`, one entry per row. It answers 404 for an unknown id and 400 for a missing or blank
   `alert` parameter. The id is `<instrument>|<timeframe>|<bar time RFC 3339 UTC>|<kind>`, URL-encoded.
 - A rule fire has the kind `rule-<rule id>`, so two rules on one bar give two messages. The text is
-  `WTICO/USD M5 alert rule 3 fired at close 91.5`, and the link opens the chart at the bar. The fire and its row commit
-  in one transaction, which also reads the owner and the Pushover flag. A fire that was stored without a row never gets
-  one later. A queued message is still sent after a mute, an edit or a delete of the rule and after the owner returns to
-  `node`. A failed send changes no fire and no later evaluation.
+  `WTICO/USD M5 alert rule 3 fired at close 91.5`, and the link opens the instrument at the timeframe. The fire and its
+  row commit in one transaction, which also reads the owner and the Pushover flag. A fire that was stored without a row
+  never gets one later. A queued message is still sent after a mute, an edit or a delete of the rule and after the owner
+  returns to `node`. A failed send changes no fire and no later evaluation.
 - `POST /api/v1/recheck` takes `{"instrument", "granularity", "tz"}`, all required, with `tz` an IANA zone name.
   It asks the recheck gate about the newest supertrend flip of the view, or the flip at `?signal=<time>`. It
   writes one `rechecks` row and never changes the `signals` or `signal_snapshots` rows. It returns `{"ok": true,
