@@ -16,8 +16,10 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
@@ -173,6 +175,61 @@ func TestHaltedEngineClosesAtTheBarClose(t *testing.T) {
 	r.tick()
 	if p := r.pos(); p.Status != "closed" || p.ExitReason != "kill_switch" || *p.ExitPrice != 100.2 {
 		t.Fatalf("%+v", p)
+	}
+}
+
+// With the engine unreachable and Go as the bot owner, a tick skips while the paper account is missing, and the next
+// tick after the seed judges the stop, or closes at the bar close when the account is halted.
+func TestGoOwnedTickJudgesThePositionWithoutAnEngine(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		halted       bool
+		low, exit    float64
+	}{
+		{"healthy account fills the stop", "stop", false, 97, 98},
+		{"halted account closes the position", "kill_switch", true, 99.8, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, &domain.Plan{})
+			var logs strings.Builder
+			r.svc.Log = slog.New(slog.NewTextHandler(&logs, nil))
+			now := time.Now().UTC()
+			r.svc.Feed = EngineFeed{Eng: tools.NewEngine("http://127.0.0.1:1"), DB: r.st.DB, Now: func() time.Time { return now }}
+			end := now.Truncate(time.Minute)
+			m1 := make([]marketdata.Candle, 30)
+			for i := range m1 {
+				m1[i] = marketdata.Candle{Time: end.Add(time.Duration(i-30) * time.Minute), Open: 100, High: 100.2, Low: 99.8, Close: 100, Volume: 10, Complete: true}
+			}
+			m1[29].Low = tc.low
+			for g, cs := range map[string][]marketdata.Candle{"M1": m1, "M5": series(310, 5*time.Minute, now.Truncate(5*time.Minute))} {
+				if _, err := marketdata.Upsert(r.ctx, r.st.DB, "WTICO/USD", g, cs); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.st.DB.Exec("UPDATE shadow_positions SET entry_time=?", db.TS(end.Add(-2*time.Minute))); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := settings.Write(r.ctx, r.st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): "go"}, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			r.tick()
+			if p := r.pos(); p.Status != "open" || p.LastBarTime != nil || !strings.Contains(logs.String(), "paper account not seeded") {
+				t.Fatalf("a missing account skips the tick and logs why: %+v %s", p, logs.String())
+			}
+			if err := ledger.Seed(r.ctx, r.st.DB, 1000, now); err != nil {
+				t.Fatal(err)
+			}
+			if tc.halted {
+				if err := ledger.Halt(r.ctx, r.st.DB, "stop", "test", now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.tick()
+			if p := r.pos(); p.Status != "closed" || p.ExitReason != tc.reason || p.ExitPrice == nil || *p.ExitPrice != tc.exit {
+				t.Fatalf("want %s at %v: %+v %s", tc.reason, tc.exit, p, logs.String())
+			}
+		})
 	}
 }
 

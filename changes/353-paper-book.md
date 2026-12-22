@@ -1,0 +1,1 @@
+- Platform: while `jobOwner.bot` is `go`, the position monitor, operator runs and the `get_portfolio` agent tool read the Go paper account, operator runs read the Go standing rules, and no indicator fallback asks the engine. A missing or unreadable account is an error. The monitor also starts without an engine URL (#353)

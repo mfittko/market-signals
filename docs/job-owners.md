@@ -131,6 +131,10 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   git merge-base --is-ancestor <merge-commit> HEAD && echo contained
   ```
 
+- This checkout contains https://github.com/mfittko/market-signals/issues/353. Without that change the position monitor
+  skips every tick once the engine stops, so no stop or target of an advisory position is judged. Run the
+  `git merge-base` check above with the merge commit of the pull request that closes that issue. It must print
+  `contained`.
 - The running api is built from this checkout. The import migrates the Go store even in a dry run, and an older api
   would then run on a newer schema. Both commands must print the same commit. Equal commits alone do not prove that the
   api contains issue 609, because the checkout may be old. If they differ, deploy with

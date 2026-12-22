@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -477,5 +479,70 @@ func TestFeedStoreBranchFailsWithoutTheKillSwitch(t *testing.T) {
 	}
 	if got := seen.list(); !slices.Equal(got, []string{"/api/portfolio "}) {
 		t.Fatalf("the store branch reads only the portfolio: %v", got)
+	}
+}
+
+// While Go owns the bot, the kill switch comes from the Go paper account. The engine always answers halted here, so a
+// healthy market proves the source. Each failed read is an error, and the next attempt succeeds once it is repaired.
+func TestFeedReadsTheKillSwitchFromTheGoAccount(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	end := now.Add(-20 * time.Second)
+	f, seen := goStore(t, now)
+	put(t, f, "M1", series(30, time.Minute, end))
+	put(t, f, "M5", series(310, 5*time.Minute, end))
+	exec := func(q string) {
+		t.Helper()
+		if _, err := f.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	halted := func(want bool) {
+		t.Helper()
+		if m, err := f.Market(t.Context(), storeInstrument, "M5"); err != nil || m.Stale || m.Halted != want {
+			t.Fatalf("halted %t, want %t: %v", m.Halted, want, err)
+		}
+	}
+	fails := func(want string) {
+		t.Helper()
+		if _, err := f.Market(t.Context(), storeInstrument, "M5"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %v, want %q", err, want)
+		}
+	}
+	owner := func(v string) {
+		t.Helper()
+		if _, _, err := settings.Write(t.Context(), f.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): v}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	owner("go")
+	fails("paper account not seeded")
+	if err := ledger.Seed(t.Context(), f.DB, 1000, now); err != nil {
+		t.Fatal(err)
+	}
+	halted(false)
+	if err := ledger.Halt(t.Context(), f.DB, "stop", "test", now); err != nil {
+		t.Fatal(err)
+	}
+	halted(true)
+	exec("ALTER TABLE ledger_account RENAME TO away")
+	fails("ledger_account")
+	exec("ALTER TABLE away RENAME TO ledger_account")
+	halted(true)
+	exec("ALTER TABLE settings RENAME TO away")
+	fails("settings")
+	exec("ALTER TABLE away RENAME TO settings")
+	halted(true)
+	if got := seen.list(); len(got) != 0 {
+		t.Fatalf("the engine got requests while Go owns the bot: %v", got)
+	}
+
+	if err := ledger.ResetHalt(t.Context(), f.DB, "reset", now); err != nil {
+		t.Fatal(err)
+	}
+	owner("node")
+	halted(true)
+	if got := seen.list(); !slices.Equal(got, []string{"/api/portfolio "}) {
+		t.Fatalf("with node the kill switch comes from the engine: %v", got)
 	}
 }
