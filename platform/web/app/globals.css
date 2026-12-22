@@ -182,6 +182,8 @@ input:not([type=checkbox]) { background: var(--surface); color: var(--text); bor
 /* strategies */
 .strat { grid-template-columns: 300px minmax(0, 1fr); align-items: start; }
 @media (max-width: 900px) { .strat { grid-template-columns: 1fr; } }
+/* all columns and both row buttons fit a phone without scrolling */
+@media (max-width: 560px) { .versions :is(th, td) { padding-inline: 4px; } .versions td { font-size: var(--fs-small); } .versions .pill { padding-inline: 6px; } .versions button { display: block; margin: 0 0 4px auto; padding-inline: 8px; } }
 textarea { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; font: inherit; max-width: 100%; }
 .diff { margin: 6px 0 0; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); overflow-x: auto; font-size: var(--fs-small); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff div { white-space: pre-wrap; }
