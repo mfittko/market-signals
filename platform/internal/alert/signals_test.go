@@ -2,12 +2,15 @@ package alert
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -122,6 +125,84 @@ func TestGoOwnsAlertsReadsTheFlag(t *testing.T) {
 	}
 	if GoOwnsAlerts(ctx, d) {
 		t.Fatal("a settings read error is node")
+	}
+}
+
+func TestFilterFailing(t *testing.T) {
+	ctx := context.Background()
+	const wti, xau = "WTICO/USD", "XAU/USD"
+	const down = "filter error: openai HTTP 401"
+	const capOne = "filter error: model gateway: cap_reached (https://api.openai.com/v1/chat/completions)"
+	const capBoth = "filter error: both failed (claude-code+openai-compatible) [other]: model gateway: cap_reac" // cut at 90 units
+	t0 := time.Date(2026, 1, 5, 22, 0, 0, 0, time.UTC)
+	type row struct {
+		inst, gran      string
+		closed          int // minutes from t0 to the close of the bar
+		verdict, reason string
+	}
+	failed := func(closed int) row { return row{wti, "M5", closed, "alert", down} }
+	three := []row{failed(5), failed(10), failed(15)}
+	after := func(rows ...row) []row { return append(append([]row{}, three...), rows...) }
+	for _, tc := range []struct {
+		name string
+		rows []row
+		age  time.Duration // from t0 to now
+		want bool
+	}{
+		{"no rows", nil, time.Hour, false},
+		{"two failed close times", three[:2], time.Hour, false},
+		{"three failed close times", three, time.Hour, true},
+		{"three failures after a verdict", append([]row{{wti, "M5", 0, "suppress", "chop"}}, three...), time.Hour, true},
+		{"one flaky call between verdicts", []row{{wti, "M5", 5, "alert", "trend"}, failed(10), {wti, "M5", 15, "suppress", "chop"}}, time.Hour, false},
+		{"three timeframes with one close time", []row{{wti, "M5", 60, "alert", down}, {wti, "M15", 60, "alert", down}, {wti, "H1", 60, "alert", down}}, time.Hour, false},
+		{"a verdict at the close time of a failure", after(row{xau, "M5", 15, "suppress", "chop"}), time.Hour, false},
+		{"two instruments and two timeframes", []row{failed(5), {xau, "M5", 10, "alert", down}, {xau, "H1", 60, "alert", down}}, time.Hour, true},
+		{"an H1 verdict that opened first and closed last", after(row{wti, "H1", 60, "suppress", "chop"}), time.Hour, false},
+		{"a fallback answer", after(row{wti, "M5", 20, "alert", "trend [fallback: b]"}), time.Hour, false},
+		{"the filter is off", after(row{wti, "M5", 20, "unfiltered", ""}), time.Hour, false},
+		{"the daily cap, one provider", []row{{wti, "M5", 5, "alert", capOne}, {wti, "M5", 10, "alert", capOne}, {wti, "M5", 15, "alert", capOne}}, time.Hour, false},
+		{"the daily cap after midnight UTC", []row{{wti, "M5", 5, "alert", capOne}, {wti, "M5", 10, "alert", capOne}, {wti, "M5", 15, "alert", capOne}}, 3 * time.Hour, false},
+		{"the daily cap, two providers", []row{{wti, "M5", 5, "alert", capBoth}, {wti, "M5", 10, "alert", capBoth}, {wti, "M5", 15, "alert", capBoth}}, time.Hour, false},
+		{"the daily cap after three failures", after(row{wti, "M5", 20, "alert", capOne}, row{wti, "M5", 25, "alert", capBoth}), time.Hour, true},
+		{"rows without a filter verdict", after(row{wti, "M5", 20, "muted", "no-trade"}, row{wti, "M5", 25, "duplicate", ""}, row{wti, "M5", 30, "impulse", "volume"}), time.Hour, true},
+		{"the newest failure is 24 hours old", append([]row{failed(-4000), failed(-3000)}, failed(0)), 24 * time.Hour, true},
+		{"the newest failure is older", append([]row{failed(-4000), failed(-3000)}, failed(0)), 24*time.Hour + time.Millisecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testutil.DB(t)
+			for _, r := range tc.rows {
+				bar, err := domain.GranularityDuration(r.gran)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := &flipCandidate{f: indicator.Flip{Signal: "buy", Price: 70}, at: t0.Add(time.Duration(r.closed)*time.Minute - bar)}
+				if err := db.Write(ctx, d, func(tx *sql.Tx) error {
+					switch r.verdict {
+					case "muted":
+						c.reason = r.reason
+						return markFlip(ctx, tx, r.inst, r.gran, c)
+					case "duplicate":
+						c.near = &t0
+						return markFlip(ctx, tx, r.inst, r.gran, c)
+					case "impulse":
+						_, err := tx.Exec(`INSERT INTO signals (instrument, granularity, time, kind, signal, verdict, reason) VALUES (?, ?, ?, 'volume-impulse', 'buy', 'alert', ?)`,
+							r.inst, r.gran, db.TS(c.at), r.reason)
+						return err
+					}
+					dec := FlipDecision{Row: Signal{Verdict: &r.verdict}}
+					if r.reason != "" {
+						dec.Row.Reason = &r.reason
+					}
+					_, err := commitFlip(ctx, tx, r.inst, r.gran, c, dec)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := FilterFailing(ctx, d, t0.Add(tc.age)); err != nil || got != tc.want {
+				t.Fatalf("got %v %v, want %v", got, err, tc.want)
+			}
+		})
 	}
 }
 
