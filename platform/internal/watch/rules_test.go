@@ -425,6 +425,32 @@ func TestWatchEndsOnceAtTheRightBar(t *testing.T) {
 	expect(t, d, "discarded", "lifetime", 91, 91, map[string]int{"confirmed": 1})
 }
 
+func TestNewestSentCounterFlipIsJudged(t *testing.T) {
+	d, bars := openWatch(t)
+	flip := func(minute int) Alert {
+		return Alert{"M1", start.Add(time.Duration(minute-1) * time.Minute), "supertrend-flip", "sell"}
+	}
+	// The later flip is stored first, so that insertion order cannot hide a missing sort.
+	for _, minute := range []int{20, 5} {
+		f := flip(minute)
+		storeSignal(t, d, alert.Signal{Instrument: "EUR_USD", Granularity: f.Granularity, Time: f.BarTime, Kind: f.Kind, Signal: f.Signal, Notified: 1})
+	}
+	for minute := 1; minute <= 21; minute++ {
+		bars = after(bars, minute, flat(1, 100)[0])
+	}
+	tickAt(t, d, 21, bars)
+	expect(t, d, "open", "", 90, 21, nil)
+	_, audits := stored(t, d)
+	if len(audits[0]) != 21 {
+		t.Fatalf("%d rows, want 21", len(audits[0]))
+	}
+	for minute, want := range map[int]Alert{5: flip(5), 12: flip(5), 19: flip(5), 20: flip(20), 21: flip(20)} {
+		if got := audits[0][minute-1].Inputs.Judged; got != want {
+			t.Errorf("minute %d judges %+v, want %+v", minute, got, want)
+		}
+	}
+}
+
 func TestStaleFeedGivesNoConclusion(t *testing.T) {
 	d, bars := openWatch(t)
 	bars = after(bars, 1, flat(1, 100)[0])
