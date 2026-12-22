@@ -837,7 +837,7 @@ for (const width of [1280, 390]) {
     const bot = 'Not saved. Each bot that is on needs its watched pair. Not watched: WTICO/USD M5. First switch each of these bots off under "Paper bots" on the Settings page, then repeat your change.';
     await refuses(card, pairBox(page, 'WTICO/USD M5'), bot);
     stack.holdPosition('XAU/USD', 'H1');
-    const position = (pair) => `Not saved. The paper bot holds an open position on ${pair}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change.`;
+    const position = (pair) => `Not saved. The paper bot holds an open position on ${pair}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change. A position without a timeframe closes only with a balance reset.`;
     await refuses(card, pairBox(page, 'XAU/USD H1'), position('XAU/USD H1'));
     await page.screenshot({ path: join(OUT, `settings-watchers-${width}.png`), fullPage: true });
 
@@ -863,7 +863,7 @@ await scenario('a toggle refusal while Node owns the bot names a way that works'
   await says(watchersOf(page), 'alert', 'Not watched: WTICO/USD M5. First switch each of these bots off in "bot" with PATCH /api/v1/settings and reload this page, then repeat your change.');
   stack.holdPosition('XAU/USD', 'H1');
   await pairBox(page, 'XAU/USD H1').click();
-  await says(watchersOf(page), 'alert', 'then repeat your change. The position closes only while Go owns the paper bot.');
+  await says(watchersOf(page), 'alert', 'then repeat your change. A position without a timeframe closes only with a balance reset. The position closes only while Go owns the paper bot.');
 }, GO_SETTINGS);
 
 await scenario('without an engine file a refusal at a toggle leads to the bot card', 'go', 1280, async ({ stack, open }) => {
@@ -900,7 +900,7 @@ await scenario('without an engine file a refusal at a toggle leads to the bot ca
   await says(cardOf(page), 'status', 'The SMOKE/TEST M5 paper bot is off.');
   stack.holdPosition('SMOKE/TEST', 'M5');
   await pair.click();
-  await says(watchersOf(page), 'alert', /open position on SMOKE\/TEST M5\..*then repeat your change\.$/);
+  await says(watchersOf(page), 'alert', /open position on SMOKE\/TEST M5\..*only with a balance reset\.$/);
   // a row without another watched pair stays, so its box keeps the focus
   await pressed(page, pairBox(page, 'BTC/USD H1'));
   await says(watchersOf(page), 'status', 'Signal alerts for BTC/USD H1 are off.');
@@ -1027,6 +1027,117 @@ await scenario('with an engine file a Reload during a toggle shows the new box',
   await ticked(pair, true);
   await ready(pair);
   assert.match((await stack.stored()).settings.watchers, /BTC\/USD\|M5/);
+});
+
+await scenario('without an engine file and a watched pair the console shows the default pair of Go', 'go', 1280, async ({ stack, open, context }) => {
+  const page = await open();
+  const [sent, card] = [patchesOf(page), watchersOf(page)];
+  const [usual, smoke] = [pairBox(page, 'BCO/USD M5'), pairBox(page, 'SMOKE/TEST M5')];
+  const last = 'Not saved. One pair stays watched. Tick another pair first, then repeat your change.';
+  await ready(usual);
+  await ticked(usual, true);
+  await card.getByText('Signal alerts per market (1 watched)', { exact: true }).waitFor();
+  const { revision } = await stack.stored();
+  await pressed(page, usual);
+  await says(card, 'alert', last);
+  assert.equal(await card.getByRole('alert').innerText(), last);
+  assert.ok(await focused(usual), 'the box keeps the focus after the refusal');
+  await ticked(usual, true);
+  assert.deepEqual([sent.length, (await stack.stored()).revision], [0, revision], 'the last pair was sent or stored');
+  await smoke.click();
+  await says(card, 'status', 'Signal alerts for SMOKE/TEST M5 are on.');
+  await usual.click();
+  await says(card, 'status', 'Signal alerts for BCO/USD M5 are off.');
+  assert.deepEqual(sent.map((p) => p.watchers), ['BCO/USD|M5, SMOKE/TEST|M5', 'SMOKE/TEST|M5']);
+
+  const chart = await open('/instruments/smoke-test');
+  await ready(alertsBox(chart));
+  await alertsBox(chart).click();
+  await says(alertsOf(chart), 'alert', last);
+  await ticked(alertsBox(chart), true);
+  assert.equal((await stack.stored()).settings.watchers, 'SMOKE/TEST|M5');
+
+  // entries without an instrument name no pair, so the stored default counts
+  await stack.call('PATCH', '/settings', { watchers: ' , |H1', instrument: 'XAU/USD', granularity: 'H1', baseRevision: (await stack.stored()).revision });
+  const pairs = [];
+  await context.route('**/api/v1/engine/signals?*', (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    pairs.push(`${q.get('instrument')}|${q.get('granularity')}`);
+    return route.fulfill({ json: { signals: [] } });
+  });
+  await (await open('/alerts')).getByRole('heading', { name: 'Recent', exact: true }).waitFor();
+  for (let i = 0; !pairs.length && i < 50; i++) await delay(100);
+  assert.deepEqual(pairs, ['XAU/USD|H1']);
+  await page.reload();
+  await ticked(pairBox(page, 'XAU/USD H1'), true);
+  await ready(smoke);
+  await smoke.click();
+  await says(card, 'status', 'Signal alerts for SMOKE/TEST M5 are on.');
+  assert.equal(sent.at(-1).watchers, 'XAU/USD|H1, SMOKE/TEST|M5');
+}, { ...GO_SETTINGS, watchers: undefined, bot: undefined });
+
+for (const engineFile of [false, true]) {
+  await scenario(`the alerts box of an instrument page recovers from two failed reads, engine file ${engineFile}`, 'node', 1280, async ({ stack, open, context, engineCalls }) => {
+    let down = true;
+    await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
+    stack.engineDown = true;
+    const page = await open('/instruments/smoke-test');
+    const [region, box] = [alertsOf(page), alertsBox(page)];
+    const again = saveIn(region, 'Reload');
+    const title = () => region.locator('label').getAttribute('title');
+    await says(region, 'alert', 'The settings could not be read: store down');
+    assert.ok(await box.isDisabled());
+    assert.doesNotMatch(await title(), /engine/i, 'the title names the engine before the source is known');
+    down = false;
+    if (engineFile) {
+      // Go answers now and names the engine as the source, which still fails
+      await pressed(page, again);
+      await says(region, 'alert', /^The settings could not be read: (?!store down)/);
+      assert.ok(await box.isDisabled() && await focused(again), 'Reload lost the focus after a failed read');
+      stack.engineDown = false;
+    }
+    engineCalls.length = 0;
+    await pressed(page, again);
+    await says(region, 'status', 'Settings reloaded.');
+    await ready(box);
+    assert.ok(await focused(region), 'Reload moves the focus to the control');
+    assert.equal(await region.getByRole('alert').innerText(), '');
+    assert.equal(/engine/i.test(await title()), engineFile);
+    assert.equal(engineCalls.length, engineFile ? 1 : 0);
+    await box.click();
+    await ticked(box, true);
+  }, engineFile ? undefined : GO_SETTINGS);
+}
+
+await scenario('with an engine file a held read of the watched pairs does not hold a Go save', 'go', 1280, async ({ open, context }) => {
+  const read = Promise.withResolvers();
+  let reads = 0;
+  // the page reads first, then the watcher card
+  await context.route('**/api/v1/engine/settings', async (route) => { if (++reads === 2) await read.promise; await route.fallback(); });
+  const page = await open();
+  const gate = gateOf(page).getByRole('checkbox');
+  await ready(gate);
+  for (let i = 0; reads < 2 && i < 50; i++) await delay(100);
+  assert.equal(reads, 2);
+  await gate.click();
+  await says(gateOf(page), 'status', 'Saved.');
+  assert.ok(await pairBox(page, 'BTC/USD M5').isDisabled(), 'the watched pairs were read before the save ended');
+  read.resolve();
+  await ready(pairBox(page, 'BTC/USD M5'));
+});
+
+await scenario('with an engine file and a stopped engine the alert feed asks Go once', 'go', 1280, async ({ stack, open, context }) => {
+  const pairs = [];
+  await context.route('**/api/v1/engine/signals?*', (route) => {
+    pairs.push(new URL(route.request().url()).searchParams.get('instrument'));
+    return route.fulfill({ json: { signals: [] } });
+  });
+  stack.engineDown = true;
+  let reads = 0;
+  context.on('request', (r) => { if (r.url().endsWith('/api/v1/settings')) reads++; });
+  await open('/alerts');
+  for (let i = 0; pairs.length < 2 && i < 50; i++) await delay(100);
+  assert.deepEqual([pairs.sort(), reads], [['WTICO/USD', 'XAU/USD'], 1]);
 });
 
 await browser.close();

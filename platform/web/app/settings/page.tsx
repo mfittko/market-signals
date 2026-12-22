@@ -72,7 +72,7 @@ export default function SettingsPage() {
   const reloadAll = useCallback(async () => {
     const ok = await load();
     // the engine watcher list is empty until its own read answers; keep its height, so the page does not jump
-    if (!goOnly() && watchers.current)watchers.current.style.minHeight = `${watchers.current.offsetHeight}px`;
+    if (!goOnly() && watchers.current) watchers.current.style.minHeight = `${watchers.current.offsetHeight}px`;
     if (ok || !goOnly()) setEpoch((n) => n + 1); // a failed read of the only source keeps the drafts
     return ok;
   }, [load]);

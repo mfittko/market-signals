@@ -68,8 +68,9 @@ function NoTradeGate({ reload }: { reload: Reload }) {
 
 type Reload = () => Promise<boolean>;
 // The result of a Go save, beside the control that saved. Both regions stay mounted, so a screen reader announces a change.
-export function SaveNote({ saving: { note: saved, setNote, saves }, reload, card }: { saving: ReturnType<typeof useGoSave>; reload: Reload; card: RefObject<HTMLDivElement | null> }) {
-  const { error } = useSettings();
+// readErr: the error of a settings read from the engine, which this control also needs.
+export function SaveNote({ saving: { note: saved, setNote, saves }, readErr, reload, card }: { saving: ReturnType<typeof useGoSave>; readErr?: string | null; reload: Reload; card: RefObject<HTMLDivElement | null> }) {
+  const error = useSettings().error || readErr;
   const note = saved ?? (error ? { ok: false, text: `The settings could not be read: ${error}`, conflict: true } : null);
   const button = useRef<HTMLButtonElement>(null);
   const region = useRef<HTMLDivElement>(null);

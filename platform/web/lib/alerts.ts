@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api, type RunRow } from '@/lib/api';
 import { alertRulesSchema, watchesSchema, type WatchEvent } from '@/lib/contract';
 import { goOnly, inTurn, loadSettings, useGoOnly, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
@@ -25,6 +25,13 @@ export const timeMs = (t: string) => Date.parse(t.replace(/(\.\d{3})\d+/, '$1'))
 const money = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`;
 const combos = (csv: string | undefined) => [...new Set(watcherEntries(csv))].map((c) => c.split('|')).filter((c) => c.length === 2 && c[0] && c[1]);
 
+// The pairs that Go watches, by the rule of WatchedPairs in internal/settings/schema.go: the entries with an instrument,
+// or the default pair when there is none.
+const goPairs = ({ watchers, instrument = 'BCO/USD', granularity = 'M5' }: GoSettings['settings']) => {
+  const list = watcherEntries(watchers).filter((p) => !p.startsWith('|'));
+  return list.length ? list : [`${instrument.trim()}|${granularity.trim()}`];
+};
+
 // What happened to the message of a watch event, with the stored reason of a muted one in plain words.
 export const watchDelivery = ({ delivery, inputs: { muted } }: WatchEvent) =>
   delivery || (muted ? `muted: ${muted.replace('spread wide', 'wide spread').replace('thin hour', 'thin trading hour')}` : 'not sent');
@@ -39,10 +46,9 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   // api() gives {} for a body that is not JSON; the spreads and field reads before each catch throw then, so the read counts as failed; /engine/settings accepts {}, because its watched pairs are optional
   const [settings, runs, pf, rules, watches] = await Promise.all([
     // Without an engine file, only the Go settings are read. This read never moves the revision that the tab holds, so a stale save still conflicts.
-    api<GoSettings>('/settings').catch(() => null).then((go) => (go?.engineFile === false ? go.settings
+    api<GoSettings>('/settings').catch(() => null).then((go) => (go?.engineFile === false ? { watchers: goPairs(go.settings).join(', ') }
       // the engine is stopped once Go owns the alerts, so the Go settings name the watched pairs then
-      : api<{ watchers?: string }>('/engine/settings')
-        .catch(() => api<GoSettings>('/settings').then((r) => ({ watchers: r.settings.watchers })))))
+      : api<{ watchers?: string }>('/engine/settings').catch((e) => { if (!go) throw e; return { watchers: go.settings.watchers }; })))
       .catch(fail('signal')),
     api<{ runs: RunRow[] }>('/runs?limit=40').then((r) => [...r.runs]).catch(fail('proposal')),
     api<{ portfolio: { trades: Trade[]; positions: Open[] } }>('/engine/portfolio').then(({ portfolio: p }) => ({ trades: p.trades.slice(0, 15), positions: [...p.positions] })).catch(fail('trade')),
@@ -121,29 +127,40 @@ export function useWatchers(read = false) {
   const [engine, setEngine] = useState<Set<string> | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [readErr, setReadErr] = useState<string | null>(null); // null until an engine read fails, then '' while no read error is left
+  const load = useCallback(async (alive: () => boolean = () => true): Promise<boolean> => {
+    const ok = read && await loadSettings();
+    if (!alive()) return false;
+    setLoaded(true);
+    setReadErr((e) => e && '');
+    if (goOnly()) return ok;
+    try {
+      // waits for a toggle that still runs, so this read sees it, but never holds the next save
+      await inTurn(async () => {});
+      if (!alive()) return false;
+      const s = await api<{ watchers?: string }>('/engine/settings');
+      if (!alive()) return false;
+      setEngine(new Set(watcherEntries(s.watchers)));
+      return true;
+    } catch (e) { if (alive()) setReadErr(e instanceof Error ? e.message : String(e)); return false; }
+  }, [read]);
   useEffect(() => {
     let alive = true;
-    const start = async () => {
-      if (read) await loadSettings();
-      if (!alive) return;
-      setLoaded(true);
-      if (goOnly()) return;
-      // in turn, so this read sees a toggle that still runs
-      const s = await inTurn(() => api<{ watchers?: string }>('/engine/settings'));
-      if (alive) setEngine(new Set(watcherEntries(s.watchers)));
-    };
-    start().catch(() => {});
+    void load(() => alive);
     return () => { alive = false; };
-  }, [read]);
-  const watched = !noEngine ? engine : loaded && data ? new Set(watcherEntries(data.settings.watchers)) : null;
+  }, [load]);
+  const watched = !noEngine ? engine : loaded && data ? new Set(goPairs(data.settings)) : null;
   const toggle = async (symbol: string, gran: string, on: boolean) => {
     const pair = `${symbol}|${gran}`;
     if (!watched || busy || !validPair(pair)) return;
     if (noEngine) {
       // the list is built when the save runs, so it keeps the change of a save that waited before it
-      await saving.save(({ watchers }) => {
-        const list = watcherEntries(watchers);
-        return { watchers: (list.includes(pair) === on ? list : toggleWatcher(watchers, pair)).join(', ') };
+      await saving.save((current) => {
+        const list = goPairs(current);
+        const next = list.includes(pair) === on ? list : toggleWatcher(list.join(', '), pair);
+        // Go watches the default pair for an empty list, so the box could not stay clear
+        if (!next.length) throw new Error('One pair stays watched. Tick another pair first, then repeat your change.');
+        return { watchers: next.join(', ') };
       }, `Saved. Signal alerts for ${symbol} ${gran} are ${on ? 'on' : 'off'}.`);
       return;
     }
@@ -159,5 +176,6 @@ export function useWatchers(read = false) {
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
   // without an engine file, busy means that the settings are read; a box stays enabled during its save to keep the focus
-  return { watched, toggle, busy: noEngine ? loading > 0 : busy, err, saving: noEngine ? saving : null };
+  // readNote: the page also shows the result of the settings read, with load as its Reload action
+  return { watched, toggle, busy: noEngine ? loading > 0 : busy, err, saving: noEngine ? saving : null, readNote: noEngine || readErr !== null ? { saving, readErr, reload: load } : null };
 }

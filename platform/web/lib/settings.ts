@@ -3,7 +3,7 @@ import { api, type ApiError } from '@/lib/api';
 
 export type BotEntry = { enabled?: boolean; allocationPct?: number | null; strategyName?: string; riskPct?: number | null };
 export type Bots = Record<string, BotEntry>;
-type Values = { watchers?: string; bot?: { bots?: Bots }; noTradeGateEnabled?: boolean; [key: string]: unknown };
+type Values = { watchers?: string; instrument?: string; granularity?: string; bot?: { bots?: Bots }; noTradeGateEnabled?: boolean; [key: string]: unknown };
 // engineFile: the api mirrors an engine settings file, so the settings cards save through the engine.
 export type GoSettings = { revision: number; settings: Values; owners?: { bot?: string }; engineFile?: boolean };
 type Held = { data?: GoSettings; loading: number; error: string };
@@ -57,7 +57,7 @@ function refusal(e: ApiError, watcherCard: boolean, toggle: boolean): string {
   switch (e.code) {
     case 'stale_base_revision': return 'Not saved. Another tab or client changed the settings. Reload to see the current settings, then repeat your change.';
     case 'invalid_setting': return `Not saved. ${labelled(e.message)}. Correct the value, then save again.`;
-    case 'position_needs_pair': return `Not saved. The paper bot holds an open position on ${pairList(e)}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change.${goBot ? '' : ' The position closes only while Go owns the paper bot.'}`;
+    case 'position_needs_pair': return `Not saved. The paper bot holds an open position on ${pairList(e)}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change. A position without a timeframe closes only with a balance reset.${goBot ? '' : ' The position closes only while Go owns the paper bot.'}`;
     case 'bot_needs_pair': return `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. ${toggle
       ? `First switch each of these bots off ${goBot ? 'under "Paper bots" on the Settings page' : 'in "bot" with PATCH /api/v1/settings and reload this page'}, then repeat your change.`
       : goOnly() ? 'Tick each of these pairs under "Signal alerts per market", then repeat your change. Add a pair without a box there to "watchers" with PATCH /api/v1/settings. Then reload this page and repeat your change.'
