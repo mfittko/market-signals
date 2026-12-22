@@ -4,9 +4,10 @@ import { useEffect, useState } from 'react';
 import { fetchAlerts, type AlertKind } from '@/lib/alerts';
 import { AlertRules, when } from '@/components/AlertRules';
 import { Card, Loading } from '@/components/ui';
+import { Watches } from '@/components/Watches';
 
-const LABEL: Record<AlertKind, string> = { signal: 'Signals', proposal: 'Agent proposals', trade: 'Paper trades', rule: 'Alert rules' };
-const TYPE: Record<AlertKind, string> = { signal: 'Signal', proposal: 'Proposal', trade: 'Trade', rule: 'Alert rule' };
+const LABEL: Record<AlertKind, string> = { signal: 'Signals', proposal: 'Agent proposals', trade: 'Paper trades', rule: 'Alert rules', watch: 'Follow-through watches' };
+const TYPE: Record<AlertKind, string> = { signal: 'Signal', proposal: 'Proposal', trade: 'Trade', rule: 'Alert rule', watch: 'Watch' };
 const KINDS = Object.keys(LABEL) as AlertKind[];
 
 export default function AlertsPage() {
@@ -24,7 +25,7 @@ export default function AlertsPage() {
   const shown = (feed?.events ?? []).filter((e) => (kind === 'all' || e.kind === kind) && !(passedOnly && e.kind === 'signal' && !e.tone)).slice(0, 60);
   return (
     <main className="wrap grid">
-      <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the engine, the agents and your alert rules flagged. <Link href="/settings">Choose markets and channels in Settings.</Link></span></div></div>
+      <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the engine, the agents, your alert rules and the follow-through watches flagged. <Link href="/settings">Choose markets and channels in Settings.</Link></span></div></div>
       <AlertRules />
       <Card title="Recent" aside={
         <span className="small">
@@ -35,7 +36,7 @@ export default function AlertsPage() {
         </span>}>
         {failed && <p className="msg err" role="alert">These alerts cannot be loaded: {failed}.</p>}
         {!feed ? <Loading /> : shown.length === 0 ? !failed && <p className="muted">Nothing to show.</p> : (
-          <div className="scroll"><table>
+          <div className="scroll"><table className="feed">
             <thead><tr><th>When</th><th>Type</th><th>What</th><th>Delivered</th></tr></thead>
             <tbody>{shown.map((e) => (
               <tr key={e.id}>
@@ -48,6 +49,7 @@ export default function AlertsPage() {
           </table></div>
         )}
       </Card>
+      <Watches />
     </main>
   );
 }

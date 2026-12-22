@@ -38,23 +38,43 @@ func (s *Server) engineGetJSON(ctx context.Context, path string, out any) error 
 // goRemovalRefusal is the guard while Go owns the bot: the Go store holds the bots and the positions, and the Node
 // book is empty. A failed read refuses. The position comes first, because switching the bot off does not free its pair.
 func (s *Server) goRemovalRefusal(ctx context.Context, values map[string]any, removed []string) string {
-	const where = " in the Go settings with PATCH /api/v1/settings"
+	where := " in the Paper bots card in Settings"
+	// A bot that runs from the old flat format has no row in that card.
+	if bot, _ := values["bot"].(map[string]any); bot["enabled"] == true && bot["bots"] == nil {
+		where = " in the Go settings with PATCH /api/v1/settings"
+	}
+	const unread = "The alert list was not changed: the open positions of the paper bot could not be read."
 	held, err := settings.HeldPairs(ctx, s.st.DB, removed)
 	if err != nil {
-		return "The alert list was not changed: the open positions of the paper bot could not be read."
+		return unread
 	}
 	if len(held) > 0 {
-		return "Signal alerts stay on for " + strings.Join(held, ", ") + " while the paper bot holds an open position there, because its stop and target are checked only while the pair is watched. The pair stays watched until the position closes. You can switch the bot off before that" + where + ". Remove the pair after the position closes. The bot does not settle a position without a timeframe: only a balance reset closes it, together with every other open position, and a reset has no undo."
+		// An instrument with an empty timeframe matches only a position without a timeframe.
+		var bare []string
+		for i, p := range held {
+			inst, gran, _ := strings.Cut(p, "|")
+			held[i], bare = inst+" "+gran, append(bare, inst+"|")
+		}
+		noTimeframe, err := settings.HeldPairs(ctx, s.st.DB, bare)
+		if err != nil {
+			return unread
+		}
+		msg := "Signal alerts stay on for " + strings.Join(held, ", ") + " while the paper bot holds an open position there, because its stop and target are checked only while the pair is watched. The pair stays watched until the position closes. You can switch the bot off before that" + where + ". Remove the pair after the position closes."
+		if len(noTimeframe) > 0 {
+			msg += " A position there has no timeframe, so the bot does not settle it: only a balance reset closes it, together with every other open position, and a reset has no undo."
+		}
+		return msg
 	}
 	for _, p := range removed {
 		inst, gran, _ := strings.Cut(p, "|")
+		pair := inst + " " + gran
 		// The same lookup as the bot hook, so the legacy flat bot counts too.
 		bot, err := strategy.ResolveBotFor(ctx, values, inst, gran, strategy.Store{Q: s.st.DB})
 		if err != nil {
-			return "The alert list was not changed: the paper bot of " + p + " could not be read."
+			return "The alert list was not changed: the paper bot of " + pair + " could not be read."
 		}
 		if bot.Enabled {
-			return "Signal alerts stay on for " + p + " while its paper bot is on, because the bot trades only watched pairs. First switch the bot off" + where + " and remove the pair."
+			return "Signal alerts stay on for " + pair + " while its paper bot is on, because the bot trades only watched pairs. First switch the bot off" + where + " and remove the pair."
 		}
 	}
 	return ""

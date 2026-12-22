@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
@@ -48,17 +50,24 @@ func TestGatePrompts(t *testing.T) {
 			t.Fatal(v)
 		}
 	}
+	var chatTools []any
+	for _, def := range (&chat.ToolGateway{}).Defs() {
+		chatTools = append(chatTools, def.Name)
+	}
+	if !slices.Contains(chatTools, any("draft_alert_rule")) {
+		t.Fatal(chatTools)
+	}
 	bot := g["bot"].(map[string]any)
-	chat := g["chat"].(map[string]any)
+	chatGate := g["chat"].(map[string]any)
 	server, err := os.ReadFile("../../../scripts/signal-server.mjs")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(bot) != 3 || bot["strategyName"] != nil || bot["prompt"] != nil ||
 		!reflect.DeepEqual(bot["toolset"], []any{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", "web_search"}) ||
-		!reflect.DeepEqual(chat["toolset"], []any{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", "save_strategy", "save_memory", "save_gate_prompt"}) ||
-		!strings.Contains(string(server), "const CHAT_SYSTEM = `"+strings.ReplaceAll(chat["prompt"].(string), "`", "\\`")+"`;") {
-		t.Fatal(bot, chat)
+		!reflect.DeepEqual(chatGate["toolset"], chatTools) ||
+		!strings.Contains(string(server), "const CHAT_SYSTEM = `"+strings.ReplaceAll(chatGate["prompt"].(string), "`", "\\`")+"`;") {
+		t.Fatal(bot, chatGate)
 	}
 	if _, err := st.DB.Exec(`INSERT INTO strategies(name,version,prompt,created_by,created_at,active,archived,dedicated)
 		VALUES('alpha',2,'rules','manual','2026-01-01T00:00:00.000000Z',1,0,0)`); err != nil {
@@ -67,7 +76,7 @@ func TestGatePrompts(t *testing.T) {
 	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromImport, map[string]any{"predictionEnabled": "1", "TYPESAFE_API_KEY": "\ufeff"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(get()["chat"].(map[string]any)["toolset"], chat["toolset"]) {
+	if !reflect.DeepEqual(get()["chat"].(map[string]any)["toolset"], chatGate["toolset"]) {
 		t.Error("blank key changed the chat toolset")
 	}
 	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromImport, map[string]any{"predictionEnabled": "1", "TYPESAFE_API_KEY": "fixture"}, nil); err != nil {
@@ -81,7 +90,7 @@ func TestGatePrompts(t *testing.T) {
 	g = get()
 	bot = g["bot"].(map[string]any)
 	if bot["strategyName"] != "alpha v2" || bot["prompt"] != "rules" ||
-		g["chat"].(map[string]any)["toolset"].([]any)[0] != "market_prediction" {
+		!reflect.DeepEqual(g["chat"].(map[string]any)["toolset"], append([]any{"market_prediction"}, chatTools...)) {
 		t.Fatal(g)
 	}
 	filter := g["filter"].(map[string]any)
