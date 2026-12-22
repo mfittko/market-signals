@@ -496,11 +496,13 @@ func judgeBars(ctx context.Context, tx *sql.Tx, id int64, through, firstAfter st
 // loss reaches its margin closes with reason "margin". Equity <= 0 halts the account. Stops and targets
 // are judged by Fill and Replay.
 func Mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64, at time.Time) error {
-	return mark(ctx, d, key, quotes, nil, 0, at)
+	return mark(ctx, d, key, quotes, nil, 0, 0, at)
 }
 
-// MarkCombo updates this combo after replay and returns the account halt at that bar, even on retry.
-func MarkCombo(ctx context.Context, d *sql.DB, key, instrument, granularity string, price, limit float64, bar, at time.Time) (bool, error) {
+// MarkCombo updates this combo after replay and returns the account halt at that bar, even on retry. The same
+// transaction pauses the bot of the combo when its closed trades lost more than limit / maxPositions percent of the
+// starting balance (checkPause).
+func MarkCombo(ctx context.Context, d *sql.DB, key, instrument, granularity string, price, limit float64, maxPositions int, bar, at time.Time) (bool, error) {
 	if !positive(price) || instrument == "" || granularity == "" || bar.IsZero() {
 		return false, invalid("mark needs a combo, bar and positive price")
 	}
@@ -508,7 +510,7 @@ func MarkCombo(ctx context.Context, d *sql.DB, key, instrument, granularity stri
 		limit = 20 // scripts/bot.mjs BOT_LOOP_DEFAULTS
 	}
 	event := alert.Event{Kind: "halt", Instrument: instrument, Timeframe: granularity, BarTime: bar.UTC()}
-	if err := mark(ctx, d, key, map[string]float64{instrument: price}, &event, limit, at); err != nil {
+	if err := mark(ctx, d, key, map[string]float64{instrument: price}, &event, limit, maxPositions, at); err != nil {
 		return false, err
 	}
 	var halted bool
@@ -516,7 +518,7 @@ func MarkCombo(ctx context.Context, d *sql.DB, key, instrument, granularity stri
 	return halted, err
 }
 
-func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64, event *alert.Event, limit float64, at time.Time) error {
+func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64, event *alert.Event, limit float64, maxPositions int, at time.Time) error {
 	if at.IsZero() {
 		return errNoTime
 	}
@@ -552,6 +554,9 @@ func mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 			if err == nil && event != nil {
 				err = checkDrawdown(ctx, tx, key, at, *event, halted, equity, limit)
 			}
+		}
+		if err == nil && event != nil {
+			err = checkPause(ctx, tx, key, at, *event, limit, maxPositions)
 		}
 		if err == nil && event != nil {
 			_, err = tx.ExecContext(ctx, `UPDATE ledger_requests SET mark_halted=(SELECT halted FROM ledger_account WHERE id=1)
