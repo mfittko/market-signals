@@ -391,7 +391,7 @@ func (im *importer) signals() error {
 		}
 		t, err := ParseTime(ts)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s|%s|%s: %w", inst, gran, kind, err)
 		}
 		b.Queue(`INSERT INTO signals (instrument,granularity,time,kind,signal,price,win_rate,verdict,reason,notified)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
@@ -424,7 +424,7 @@ func (im *importer) signalSnapshots() error {
 		}
 		t, err := ParseTime(ts)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s|%s: %w", inst, gran, err)
 		}
 		b.Queue(`INSERT INTO signal_snapshots (instrument,granularity,time,schema_version,snapshot,filter_verdict,filter_model,filter_prompt_hash,filter_prompt_version,context)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
@@ -484,7 +484,7 @@ func readStrategies(ctx context.Context, src *sql.DB) ([]EngineStrategy, error) 
 			return nil, err
 		}
 		if s.CreatedAt, err = ParseTime(created); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("strategy:%d: %w", s.ID, err)
 		}
 		s.Active, s.Archived, s.Dedicated = active != 0, archived != 0, dedicated != 0
 		s.Spec, s.Instruments, s.Instrument, s.Granularity = nullJSON(spec), ns(insts), ns(inst), ns(gran)
@@ -580,11 +580,11 @@ func (im *importer) trades() error {
 		}
 		entry, err := ParseTime(et)
 		if err != nil {
-			return err
+			return fmt.Errorf("trade:%d: %w", id, err)
 		}
 		closed, err := ParseTime(ct)
 		if err != nil {
-			return err
+			return fmt.Errorf("trade:%d: %w", id, err)
 		}
 		var h any
 		if v, ok := hashes[pid]; ok {
@@ -625,7 +625,7 @@ func (im *importer) journal() error {
 		}
 		t, err := ParseTime(at)
 		if err != nil {
-			return err
+			return fmt.Errorf("journal:%d: %w", id, err)
 		}
 		var p any
 		if pid.Valid {
@@ -704,7 +704,7 @@ func (im *importer) chat() error {
 		t, err := ParseTime(created)
 		if err != nil {
 			rows.Close()
-			return err
+			return fmt.Errorf("thread:%d: %w", id, err)
 		}
 		b.Queue(`INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
 			fmt.Sprintf("thread:%d", id), title, ns(inst), ns(gran), db.TS(t))
@@ -738,7 +738,7 @@ func (im *importer) chat() error {
 		}
 		t, err := ParseTime(created)
 		if err != nil {
-			return err
+			return fmt.Errorf("message:%d: %w", id, err)
 		}
 		mb.Queue(`INSERT INTO chat_messages (source_key,thread_key,role,content,context,created_at)
 			SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS (SELECT 1 FROM chat_threads WHERE source_key=$2) ON CONFLICT DO NOTHING`,
@@ -770,11 +770,11 @@ func (im *importer) rules() error {
 		}
 		ct, err := ParseTime(created)
 		if err != nil {
-			return err
+			return fmt.Errorf("memory:%d: %w", id, err)
 		}
 		ut, err := ParseTime(updated)
 		if err != nil {
-			return err
+			return fmt.Errorf("memory:%d: %w", id, err)
 		}
 		b.Queue(`INSERT INTO standing_rules (source_key,content,weight,source,archived,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
 			fmt.Sprintf("memory:%d", id), content, weight, source, archived != 0, db.TS(ct), db.TS(ut))
@@ -805,7 +805,7 @@ func (im *importer) prompts() error {
 		}
 		t, err := ParseTime(created)
 		if err != nil {
-			return err
+			return fmt.Errorf("prompt:%d: %w", id, err)
 		}
 		// Bulk import only appends history. memories-import -prompts reconciles activation.
 		b.Queue(`INSERT INTO prompt_versions (gate,version,prompt,created_by,created_at,active,engine_id)
@@ -858,11 +858,11 @@ func (im *importer) rechecks() error {
 		}
 		sig, err := ParseTime(st)
 		if err != nil {
-			return err
+			return fmt.Errorf("recheck:%d: %w", id, err)
 		}
 		t, err := ParseTime(at)
 		if err != nil {
-			return err
+			return fmt.Errorf("recheck:%d: %w", id, err)
 		}
 		b.Queue(`INSERT INTO rechecks (source_key,instrument,granularity,signal_time,at,verdict,reason,prompt_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
 			fmt.Sprintf("recheck:%d", id), inst, gran, db.TS(sig), db.TS(t), verdict, ns(reason), ns(pv))
@@ -1094,7 +1094,9 @@ func (im *importer) copyRows(name, srcQuery, insert string, timeCols ...int) (in
 			}
 			t, err := ParseTime(fmt.Sprint(vals[i]))
 			if err != nil {
-				return 0, fmt.Errorf("%s: %w", cols[i], err)
+				s := summary{columns: cols, key: rowKeys[name]}
+				s.add(vals)
+				return 0, fmt.Errorf("%s: %s: %w", s.rows[0].key, cols[i], err)
 			}
 			vals[i] = db.TS(t)
 		}

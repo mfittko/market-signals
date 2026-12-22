@@ -756,13 +756,29 @@ func TestDryRunReportsSourceSchemaGaps(t *testing.T) {
 }
 
 func TestImportErrorsHoldNoSourceValue(t *testing.T) {
+	const at = "2026-07-22T07:40:00.000000Z"
 	for change, step := range map[string]string{
-		`UPDATE signals SET time='private-value'`:                                       "import signals",
-		`UPDATE news SET fetched_at='private-value'`:                                    "import news",
-		`UPDATE strategies SET version='private-value'`:                                 "import strategies",
-		`INSERT INTO memories VALUES (1,'x','private-value','chat','2026','2026',0)`:    "import standing_rules",
-		`UPDATE candles SET close='private-value' WHERE instrument='XAU/USD'`:           "import candles",
-		`UPDATE chat_messages SET created_at='private-value' WHERE content <> 'orphan'`: "import chat",
+		`UPDATE strategies SET version='private-value'`:                              "import strategies",
+		`INSERT INTO memories VALUES (1,'x','private-value','chat','2026','2026',0)`: "import standing_rules",
+		`UPDATE candles SET close='private-value' WHERE instrument='XAU/USD'`:        "import candles",
+		// A time error also names the row.
+		`UPDATE signals SET time='private-value'`: "import signals: WTICO/USD|M5|supertrend-flip: unrecognised time",
+		`INSERT INTO signal_snapshots (instrument,granularity,time,schema_version,snapshot) VALUES ('WTICO/USD','M5','private-value',1,'{}')`: "import signal_snapshots: WTICO/USD|M5: unrecognised time",
+		`UPDATE strategies SET created_at='private-value'`:                                                      "import strategies: strategy:1: unrecognised time",
+		`UPDATE bot_trades SET entry_time='private-value'`:                                                      "import trades: trade:1: unrecognised time",
+		`UPDATE bot_trades SET close_time='private-value'`:                                                      "import trades: trade:1: unrecognised time",
+		`UPDATE bot_journal SET at='private-value' WHERE id=2`:                                                  "import bot_journal: journal:2: unrecognised time",
+		`UPDATE chat_threads SET created_at='private-value'`:                                                    "import chat: thread:1: unrecognised time",
+		`UPDATE chat_messages SET created_at='private-value' WHERE content <> 'orphan'`:                         "import chat: message:1: unrecognised time",
+		`INSERT INTO memories VALUES (3,'x',1,'chat','private-value','` + at + `',0)`:                           "import standing_rules: memory:3: unrecognised time",
+		`INSERT INTO memories VALUES (4,'x',1,'chat','` + at + `','private-value',0)`:                           "import standing_rules: memory:4: unrecognised time",
+		`INSERT INTO gate_prompts VALUES (5,'filter',1,'x','manual','private-value',1)`:                         "import prompt_versions: prompt:5: unrecognised time",
+		`INSERT INTO signal_rechecks VALUES (6,'private-value','WTICO/USD','M5','` + at + `','valid','x',NULL)`: "import rechecks: recheck:6: unrecognised time",
+		`INSERT INTO signal_rechecks VALUES (7,'` + at + `','WTICO/USD','M5','private-value','valid','x',NULL)`: "import rechecks: recheck:7: unrecognised time",
+		`UPDATE news SET fetched_at='private-value' WHERE url='https://a/1'`: "import news: WTICO/USD|" + at + "|" +
+			urlHash("https://a/1") + ": fetched_at: unrecognised time",
+		`UPDATE news_provider_observations SET first_seen_at='private-value' WHERE provider_item_id='item-1'`: "import news_provider_observations: WTICO/USD|newsapi-ai|" +
+			urlHash("item-1") + "|" + at + ": first_seen_at: unrecognised time",
 	} {
 		d, o := testutil.DB(t), fixture(t, 101)
 		alterSource(t, o, change)

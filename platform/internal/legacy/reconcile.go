@@ -228,6 +228,9 @@ func (s *summary) add(values []any) {
 		}
 	}
 	r.hash, r.id, r.key = [sha256.Size]byte(h.Sum(nil)), strings.Join(id, "|"), strings.Join(key, "|")
+	if r.id == r.key {
+		r.id = r.key // share one string, because every row stays in memory
+	}
 	if nullKey {
 		// Rows that only Go holds have no Node ID, so several rows can share a NULL key.
 		r.id = string(r.hash[:])

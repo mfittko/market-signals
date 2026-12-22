@@ -300,8 +300,13 @@ the shell code 1. These failures are expected, and the commit keeps the Go row:
 The `differences` section of the dry run names the rows behind each failed `content:` check, for example
 `different   WTICO/USD|M5|2026-07-22T07:45:00.000000Z`. It prints the first 20 rows per table and the total. The states
 that stop the handover come first. If the total is above 20, add `--json` to the import command and read all rows. A key
-holds the key columns of the table. A news key holds the instrument, the time and a short hash of the URL, so look the
-headline up by instrument and time. If a news key shows `none`, the row has no time. The list never prints row content.
+holds the key columns of the table. The list never prints row content.
+
+A news key holds the instrument, the time and a short hash of the URL. A short hash is the first 12 hex digits of the
+SHA-256 of the text. Look the headline up by instrument and time. The key prints the time with six fraction digits and
+Node stores three, so compare `strftime('%s', ...)` on both sides, as the query above does. If a news key shows `none`,
+the row has no time. Then hash the URLs of the instrument and compare them with the key. The item id in a
+`news_provider_observations` key and the whole key of an `unexpected` row of `news_provider_state` are also short hashes.
 
 Compare each listed row with the expected failures above. They list only `different` rows, which both stores hold with
 different values. Two Node rows whose times are equal after the import normalizes them also show as `different`, because
