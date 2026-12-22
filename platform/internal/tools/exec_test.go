@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/prediction"
 	"github.com/mfittko/market-signals/platform/internal/queue"
@@ -232,6 +233,85 @@ func TestGetPredictionReusesSnapshotPairWithCopilotFields(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &got) != nil || !reflect.DeepEqual(got, fixture.Tool) {
 		t.Fatal(out, err)
 	}
+}
+
+// With jobOwner.bot = go get_portfolio answers the Go paper account and makes no engine call, also when the account or
+// the flag cannot be read; with the flag unset or node it asks the engine.
+func TestPortfolioFollowsTheBotOwner(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Write([]byte(`{"portfolio":{"equity":7,"cash":7,"halted":false,"unrealized":0,"positions":[]}}`))
+	}))
+	t.Cleanup(srv.Close)
+	ctx := t.Context()
+	st, _ := ownedStore(t, 0, 1)
+	at := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := func(q string) {
+		t.Helper()
+		_, err := st.DB.Exec(q)
+		check(err)
+	}
+	owner := func(v string) {
+		t.Helper()
+		_, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): v}, nil)
+		check(err)
+	}
+	get := func() (string, error) {
+		return (&Gateway{Engine: NewEngine(srv.URL), Store: st}).Exec(ctx, 0, 0, &queue.ToolContext{}, "get_portfolio", nil)
+	}
+	answers := func(want string) {
+		t.Helper()
+		out, err := get()
+		check(err)
+		var got, expected any
+		check(json.Unmarshal([]byte(out), &got))
+		check(json.Unmarshal([]byte(want), &expected))
+		if !reflect.DeepEqual(got, expected) {
+			t.Fatalf("got %s\nwant %s", out, want)
+		}
+	}
+	fails := func(want string) {
+		t.Helper()
+		if out, err := get(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got %s and error %v, want %q", out, err, want)
+		}
+	}
+	const engine = `{"equity":7,"cash":7,"halted":false,"unrealized":0,"positions":[]}`
+
+	answers(engine) // unset
+	owner("go")
+	fails("paper account not seeded")
+	check(ledger.Seed(ctx, st.DB, 1000, at))
+	answers(`{"equity":1000,"cash":1000,"halted":false,"unrealized":0,"positions":[]}`)
+	m5, target := "M5", 40.0
+	_, err := ledger.Open(ctx, st.DB, "long", ledger.OpenInput{Instrument: "WTI", Side: "long", Notional: 1000, Price: 100, Leverage: 10, Stop: 95, Granularity: &m5}, at)
+	check(err)
+	_, err = ledger.Open(ctx, st.DB, "short", ledger.OpenInput{Instrument: "ABC", Side: "short", Notional: 200, Price: 50, Leverage: 4, Stop: 55, Target: &target}, at)
+	check(err)
+	check(ledger.Mark(ctx, st.DB, "marks", map[string]float64{"WTI": 102, "ABC": 53}, at.Add(time.Minute)))
+	exec("UPDATE ledger_account SET halted=1") // ledger.Halt would also close the positions
+	const book = `{"equity":1008,"cash":850,"halted":true,"unrealized":8,"positions":[
+		{"id":1,"instrument":"WTI","side":"long","notional":1000,"entry_price":100,"stop":95,"target":null,"last_mark":102,"unrealized":20,"granularity":"M5"},
+		{"id":2,"instrument":"ABC","side":"short","notional":200,"entry_price":50,"stop":55,"target":40,"last_mark":53,"unrealized":-12,"granularity":null}]}`
+	answers(book)
+	for _, table := range []string{"ledger_account", "settings"} {
+		exec("ALTER TABLE " + table + " RENAME TO away")
+		fails(table)
+		exec("ALTER TABLE away RENAME TO " + table)
+		answers(book)
+	}
+	if calls != 1 {
+		t.Fatalf("the engine got %d requests while Go owns the bot", calls-1)
+	}
+	owner("node")
+	answers(engine)
 }
 
 // With jobOwner.alerts = go the tool answers the stored rows with their outcomes and makes no engine call; with

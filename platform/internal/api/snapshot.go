@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
+	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 func demoSnapshot(a queue.Agent) (json.RawMessage, error) {
@@ -40,34 +42,49 @@ func envelope(m map[string]any, status string) {
 	m["envelopeVersion"], m["contextStatus"] = 1, status
 }
 
+// errEnginePortfolio marks a failed engine read of the portfolio, the one snapshot error that an engine start repairs.
+var errEnginePortfolio = errors.New("engine portfolio read")
+
 // operatorSnapshot freezes the current view for one agent. Only COMPLETE candles enter the snapshot; the forming
 // candle is excluded and the quote is labelled so it can never pass as a completed-bar price. The chart fields and
 // the indicators come from a fresh store with at least 120 bars (the engine chart window); otherwise it returns
-// marketdata.Stale. The portfolio (required) and the trader memories (optional) come from the engine, because Node
-// owns the bot; the sentinel news block (optional) comes from the Go store.
+// marketdata.Stale. The portfolio (required) and the trader memories (optional) come from the Go store while
+// jobOwner.bot is go, else from the engine; the sentinel news block (optional) comes from the Go store.
 func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawMessage, error) {
 	cs := marketdata.Owned(ctx, s.st.DB, a.Instrument, a.Granularity, 300, 2)
 	if len(cs) < 120 {
 		return nil, marketdata.Stale(a.Instrument, a.Granularity)
 	}
-	f := s.storeChart(ctx, a, cs)
-	f.Instrument, f.Granularity, f.Event = a.Instrument, a.Granularity, "operator"
-	var pf struct {
-		Portfolio map[string]any `json:"portfolio"`
-	}
-	if err := s.eng.Get(ctx, "/api/portfolio", nil, &pf); err != nil {
+	// before storeChart, which asks the engine for flips when the owner flags cannot be read
+	book, err := tools.GoPortfolio(ctx, s.st.DB)
+	if err != nil {
 		return nil, err
 	}
-	f.Portfolio = map[string]any{
-		"equity": pf.Portfolio["equity"], "cash": pf.Portfolio["cash"], "halted": pf.Portfolio["halted"], "positions": pf.Portfolio["positions"],
+	f := s.storeChart(ctx, a, cs)
+	f.Instrument, f.Granularity, f.Event = a.Instrument, a.Granularity, "operator"
+	// the trader memories are advisory context the old bot also saw; a failure omits only its own field
+	if book != nil {
+		if rules, err := memory.Context(ctx, s.st.DB); err != nil {
+			s.log.Warn("operator snapshot trader memories", "err", err)
+		} else if rules != "" {
+			f.TraderMemories = rules
+		}
+	} else {
+		var pf struct {
+			Portfolio map[string]any `json:"portfolio"`
+		}
+		if err := s.eng.Get(ctx, "/api/portfolio", nil, &pf); err != nil {
+			return nil, fmt.Errorf("%w: %w", errEnginePortfolio, err)
+		}
+		book = pf.Portfolio
+		var dc struct {
+			TraderMemories any `json:"traderMemories"`
+		}
+		if err := s.eng.Get(ctx, "/api/decision-context", url.Values{"instrument": {a.Instrument}}, &dc); err == nil {
+			f.TraderMemories = dc.TraderMemories
+		}
 	}
-	// advisory context the old bot also saw; a failure omits only its own field
-	var dc struct {
-		TraderMemories any `json:"traderMemories"`
-	}
-	if err := s.eng.Get(ctx, "/api/decision-context", url.Values{"instrument": {a.Instrument}}, &dc); err == nil {
-		f.TraderMemories = dc.TraderMemories
-	}
+	f.Portfolio = map[string]any{"equity": book["equity"], "cash": book["cash"], "halted": book["halted"], "positions": book["positions"]}
 	f.Sentinel = s.newsContext(ctx, a.Instrument)
 	snap := domain.Snapshot(f)
 	if f.Indicators != nil {
@@ -312,9 +329,10 @@ func chartCandles(ctx context.Context, d *sql.DB, instrument, granularity string
 // withIndicators adds the indicator levels to a snapshot that lacks them and labels their source:
 // indicatorsSource "store" with indicatorsAsOf, the open time of the newest stored bar used; else the engine's
 // current levels, "engine-current" with indicatorsObservedAt, the read time, which may be later than the event;
-// else "missing" with no levels. A payload that already has an indicators key keeps it unlabelled. Every JSON-object
-// payload gains the envelope with its contextStatus; any other payload is returned as received. engineEvent tells an
-// engine event, which reads the store at its asOf, from a monitor wake, which reads at capture time.
+// else "missing" with no levels. While jobOwner.bot is go, or cannot be read, the engine is not asked.
+// A payload that already has an indicators key keeps it unlabelled. Every JSON-object payload gains the envelope with
+// its contextStatus; any other payload is returned as received. engineEvent tells an engine event, which reads the
+// store at its asOf, from a monitor wake, which reads at capture time.
 func (s *Server) withIndicators(ctx context.Context, instrument, granularity string, payload json.RawMessage, engineEvent bool) json.RawMessage {
 	var m map[string]any
 	if json.Unmarshal(payload, &m) != nil || m == nil { // a null payload has no map to extend
@@ -330,8 +348,16 @@ func (s *Server) withIndicators(ctx context.Context, instrument, granularity str
 		var ind struct {
 			Indicators map[string]any `json:"indicators"`
 		}
+		askEngine := true
+		if s.st != nil {
+			goOwned, err := tools.GoOwnsBot(ctx, s.st.DB)
+			if err != nil {
+				s.log.Warn("indicator fallback bot owner", "err", err)
+			}
+			askEngine = err == nil && !goOwned
+		}
 		q := url.Values{"instrument": {instrument}, "granularity": {granularity}}
-		if err := s.eng.Get(ctx, "/api/indicators", q, &ind); err != nil || ind.Indicators == nil {
+		if !askEngine || s.eng.Get(ctx, "/api/indicators", q, &ind) != nil || ind.Indicators == nil {
 			m["indicatorsSource"] = "missing"
 		} else {
 			m["indicators"], m["indicatorsSource"], m["indicatorsObservedAt"] = ind.Indicators, "engine-current", time.Now().UTC().Format(time.RFC3339)
@@ -362,7 +388,7 @@ func encodeEnriched(m map[string]any, payload json.RawMessage) json.RawMessage {
 // An engine event reads the bars up to its asOf, the open time of its newest complete bar: its window ends exactly at
 // that bar, whoever stored it, so a late or replayed delivery gets the same numbers. An engine event without a
 // parsable asOf reads no store bar. A wake reads at capture time: the newest stored bars of a fresh store.
-// For the keeper's few seconds after each close the store lacks the newest bar, so the engine answers.
+// For the keeper's few seconds after each close the store lacks the newest bar, so it returns nil then too.
 func (s *Server) storeSummary(ctx context.Context, instrument, granularity string, m map[string]any, engineEvent bool) (*indicator.SummaryResult, string) {
 	if s.st == nil {
 		return nil, ""

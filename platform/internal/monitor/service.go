@@ -20,7 +20,7 @@ type Market struct {
 	Bars       []Bar     // completed M1 bars, ascending
 	ATR        float64   // on the position's own timeframe; 0 when unknown
 	Supertrend float64   // current line; 0 when unknown
-	Halted     bool      // the engine's kill switch
+	Halted     bool      // the kill switch: from the Go paper account while Go owns the bot, else from the engine
 	Flips      []Event   // supertrend flips on the position's timeframe
 	Impulses   []Event   // volume impulses on the position's timeframe
 	Price      float64   // last quote, for a wake snapshot

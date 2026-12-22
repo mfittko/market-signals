@@ -99,9 +99,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	gw.Record = api.RecordSpend(st.DB)
 	llm := &runtime.LLM{GW: gw, MaxTokens: maxTok}
 	cfg.Complete, cfg.ModelConfigured = llm.Complete, gw.Configured
-	if engine != "" {
-		cfg.MonitorLastPass = &monitor.LastPass{}
-	}
+	cfg.MonitorLastPass = &monitor.LastPass{}
 	cfg.FeedHealth = &marketdata.FeedHealth{}
 	cfg.Cycles = true // health reports the cycle runner below
 	srv := api.New(cfg, st, log)
@@ -121,10 +119,8 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	// after the stack lock, so one runner keeps the cycle cursors per database
 	zone := machineZone(os.Getenv("TZ"), "/etc/localtime", log)
 	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: cycleHooks(st, gw, llm, claude, zone, log), Log: log}).Run
-	if engine != "" {
-		mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
-		p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
-	}
+	mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
+	p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
 	// after the stack lock, so one api writes the journal
 	p.pullback = pullbackLoop(os.Getenv, pullbackSpec, log)
 	log.Info("control plane starting", "addr", addr, "engine", engine)
@@ -141,7 +137,7 @@ type plane struct {
 	candles func(context.Context) // the candle keeper; blocks until its context ends
 	news    func(context.Context) // the news poller; blocks until its context ends; nil when the queries file does not load
 	cycles  func(context.Context) // the cycle runner; blocks until its context ends and its cycles return
-	monitor func(context.Context) // blocks until its context ends; nil without an engine
+	monitor func(context.Context) // the position monitor; blocks until its context ends
 	// pullback blocks until its context ends; nil unless MS_PULLBACK_JOURNAL and MS_PULLBACK_START are set
 	pullback func(context.Context)
 	// stopStreams ends the long-lived event streams when shutdown starts; nil when the handler has none.
