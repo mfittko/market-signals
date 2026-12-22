@@ -130,22 +130,10 @@ func reviewMessage(r Review, earlier []Review) string {
 	var changes strings.Builder
 	for _, e := range r.Entries {
 		count[e.Verdict]++
-		if was := lastVerdict(earlier, e.Name, e.Version); was != "" && was != e.Verdict {
-			fmt.Fprintf(&changes, "\n%s v%d: %s, now %s", e.Name, e.Version, was, e.Verdict)
+		if _, was, ok := lastEntry(earlier, e.Name, e.Version); ok && was.Verdict != e.Verdict {
+			fmt.Fprintf(&changes, "\n%s v%d: %s, now %s", e.Name, e.Version, was.Verdict, e.Verdict)
 		}
 	}
 	return fmt.Sprintf("Weekly strategy review: %d keep, %d watch, %d retire, %d too early",
 		count[Keep], count[Watch], count[Retire], count[TooEarly]) + changes.String()
-}
-
-// lastVerdict returns the verdict in the newest earlier entry of the version, or "" for a new version.
-func lastVerdict(earlier []Review, name string, version int) string {
-	for _, r := range earlier {
-		for _, e := range r.Entries {
-			if e.Name == name && e.Version == version {
-				return e.Verdict
-			}
-		}
-	}
-	return ""
 }
