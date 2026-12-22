@@ -30,7 +30,7 @@ A new trade queues one Pushover message, and so does its close. A `busy` hold qu
 
 - The setup message gives the nominal open of the next daily bar in the time zone of the machine. After a Friday setup that is Sunday 17:00 New York. On an exchange holiday the entry is the open of a later bar.
 - The close message gives the simple price change in percent. The figure after costs uses the same costs as the net R in the journal.
-- A setup or a close that the api first sees more than 24 hours late is journaled without a message.
+- A setup or a close that the api first sees more than 24 hours late is journaled without a message. The api ignores a daily bar until the feed marks it complete. If the feed completes the Friday bar only at the Sunday reopen, a Friday setup or close is journaled and sends no message. The time at which the feed completes the Friday bar is not verified yet.
 - While `PUSHOVER_ENABLED` is off, the journal is written and no message is queued. Switching it on later sends nothing for the past.
 - A failed queue write can lose a message, but it loses no journal row. The api then logs `pullback journal` with an error that contains `pullback messages:`.
 - A failed journal write is repeated at the next hourly check. It sends no second message unless the feed revises the bars before that check. A revision can move the exit or remove the setup after its message was queued.

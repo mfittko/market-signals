@@ -217,6 +217,15 @@ func (f *fakeFeed) Daily(_ context.Context, sym string) ([]DailyCandle, error) {
 	return f.bars[sym], f.errs[sym]
 }
 
+// days are the candles as completed daily bars.
+func days(c []backtest.Candle) []DailyCandle {
+	var out []DailyCandle
+	for _, b := range c {
+		out = append(out, DailyCandle{b, true})
+	}
+	return out
+}
+
 func TestPullbackTickJournalsTheOtherSymbolsWhenOneFails(t *testing.T) {
 	s, _ := pullbackSpec(t)
 	s.Symbols = []string{"NAS100/USD", "SPX500/USD"}
@@ -384,13 +393,6 @@ func TestPullbackJournalsEachSetupOnceAcrossARestart(t *testing.T) {
 func TestPullbackRecordedForecastStandsAfterARevisedClose(t *testing.T) {
 	s, _ := pullbackSpec(t)
 	s.Symbols = []string{"SPX500/USD"}
-	days := func(c []backtest.Candle) []DailyCandle {
-		var out []DailyCandle
-		for _, b := range c {
-			out = append(out, DailyCandle{b, true})
-		}
-		return out
-	}
 	// bar 205 is a setup whose trade is still open
 	feed := &fakeFeed{bars: map[string][]DailyCandle{"SPX500/USD": days(flat(append(rising(203), 301, 300, 299)...))}}
 	_, start := session(feed.bars["SPX500/USD"][204].Time)
@@ -466,13 +468,6 @@ func TestPullbackResolvedForecastInTheWarmUpEndsAtItsOutcome(t *testing.T) {
 func TestPullbackBusyEndsAtTheRecordedExitAfterARevisedBar(t *testing.T) {
 	s, _ := pullbackSpec(t)
 	s.Symbols = []string{"SPX500/USD"}
-	days := func(c []backtest.Candle) []DailyCandle {
-		var out []DailyCandle
-		for _, b := range c {
-			out = append(out, DailyCandle{b, true})
-		}
-		return out
-	}
 	// 205 is a setup, 206 a busy setup, and 207 closes above its SMA5, so 205's trade exits there
 	c := flat(append(rising(203), 301, 300, 299, 298, 320)...)
 	feed := &fakeFeed{bars: map[string][]DailyCandle{"SPX500/USD": days(c)}}
@@ -580,10 +575,7 @@ func wantMessages(t *testing.T, d *sql.DB, want ...string) {
 // swingBars are 208 bars: 205 is a setup, 206 a busy setup inside its trade, and 207 closes above its SMA5, so
 // the trade enters at 298 and exits at 305 after 2 bars and 2 nights.
 func swingBars() []DailyCandle {
-	var out []DailyCandle
-	for _, c := range flat(append(rising(203), 301, 300, 299, 298, 305)...) {
-		out = append(out, DailyCandle{c, true})
-	}
+	out := days(flat(append(rising(203), 301, 300, 299, 298, 305)...))
 	last := &out[207]
 	last.Open, last.Low = 298, 298
 	return out
@@ -778,10 +770,7 @@ func (f *fakePushover) Send(_ context.Context, ev alert.Event) error {
 // The Friday setup enters on Sunday at 17:00 New York, after the Berlin clock change of that day.
 func TestPullbackDispatcherSendsAMessageSeenJustUnder24HoursLateOnce(t *testing.T) {
 	s := newSwing(t, pushoverDB(t))
-	var bars []DailyCandle
-	for _, c := range flat(append(rising(207), 305, 304, 303, 303)...) {
-		bars = append(bars, DailyCandle{c, true})
-	}
+	bars := days(flat(append(rising(207), 305, 304, 303, 303)...))
 	bars[210].High, bars[210].Close = 310, 310
 	s.bars = bars
 	target := &fakePushover{}
