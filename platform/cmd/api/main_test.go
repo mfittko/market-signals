@@ -40,12 +40,12 @@ func TestNewsQueriesPathLoadsFromPlatform(t *testing.T) {
 	}
 }
 
-func TestCycleHooksRunTheBotAfterTheFlips(t *testing.T) {
+func TestCycleHooksRunTheWatchAfterTheFlipsAndBeforeTheBot(t *testing.T) {
 	var names []string
 	for _, h := range cycleHooks(queue.NewDB(nil), runtime.NewGateway(nil, nil), nil, "", time.UTC, slog.Default()) {
 		names = append(names, h.Name)
 	}
-	if !slices.Equal(names, []string{"rules", "flips", "bot"}) {
+	if !slices.Equal(names, []string{"rules", "flips", "watch", "bot"}) {
 		t.Fatalf("cycle hooks %q", names)
 	}
 	// the api runs in platform/ and this test in platform/cmd/api

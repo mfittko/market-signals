@@ -58,33 +58,12 @@ func hook(d *sql.DB, limit time.Duration) scheduler.Hook {
 				errs = append(errs, fmt.Errorf("%s: %w", inst, err))
 				break
 			}
-			if err := bounded(ctx, func() error { return evaluate(ctx, d, inst, c, bar) }); err != nil {
+			if err := scheduler.Bounded(ctx, func() error { return evaluate(ctx, d, inst, c, bar) }); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", inst, err))
 			}
 		}
 		return errors.Join(errs...)
 	}}
-}
-
-// bounded returns when fn returns or ctx ends, and turns a panic of fn into its error. db.Write waits for the lock
-// without regard to ctx, so a blocked fn stays behind until it gets the lock. An evaluation that has not started its
-// commit when ctx ends writes nothing.
-func bounded(ctx context.Context, fn func() error) error {
-	done := make(chan error, 1)
-	go func() {
-		defer func() {
-			if p := recover(); p != nil {
-				done <- fmt.Errorf("panic: %v", p)
-			}
-		}()
-		done <- fn()
-	}()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 func activeInstruments(ctx context.Context, d *sql.DB, c scheduler.Cycle) ([]string, error) {

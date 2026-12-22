@@ -223,6 +223,81 @@ func TestWTIReplay(t *testing.T) {
 	}
 }
 
+func TestWTIReplayQueuesOneMessagePerDecisionWithAText(t *testing.T) {
+	bars, signals := wtiBars(t), wtiSignals(t)
+	run := func(owner string, pushover, gate bool) ([][]Entry, map[string]string, map[string]alert.Event) {
+		t.Helper()
+		d := testutil.DB(t)
+		configure(t, d, owner, map[string]any{"PUSHOVER_ENABLED": pushover, "noTradeGateEnabled": gate, "consoleUrl": "https://console.example/"})
+		replayWTI(t, d, bars, signals, windowStart, windowEnd)
+		ws, audits := stored(t, d)
+		texts := map[string]string{} // by alert id
+		for i, w := range ws {
+			for _, e := range audits[i] {
+				if m := Message(w, e); m != "" {
+					texts[fmt.Sprintf("%s|M1|%s|watch-%d", wti, barTime(t, e.Time).Format(time.RFC3339), w.ID)] = m
+				}
+			}
+		}
+		return audits, texts, queued(t, d)
+	}
+
+	open, texts, events := run("go", true, false)
+	if len(texts) != 5 || len(events) != len(texts) {
+		t.Fatalf("%d texts, %d messages", len(texts), len(events))
+	}
+	for id, text := range texts {
+		if events[id].Message != text {
+			t.Errorf("%s: %+v, want %q", id, events[id], text)
+		}
+	}
+	if want := (alert.Event{Kind: "watch-1", Instrument: wti, Timeframe: "M1", BarTime: clock(6, 8),
+		Message:  "WTICO/USD UP again @ 92.182: M1 sell flip of 06:01 UTC invalidated, 0.38 ATR beyond 92.14588",
+		DeepLink: "https://console.example/instruments/wtico-usd?granularity=M1&t=2026-10-01T06%3A08%3A00Z"}); events[reversalID] != want {
+		t.Errorf("reversal %+v, want %+v", events[reversalID], want)
+	}
+
+	gated, _, events := run("go", true, true)
+	var muted []string
+	for _, audit := range gated {
+		for i := range audit {
+			if in := &audit[i].Inputs; in.Muted != "" {
+				muted = append(muted, audit[i].Time[11:16]+" "+in.Muted)
+				in.Muted = ""
+			}
+		}
+	}
+	if !slices.Equal(muted, []string{"05:40 thin hour", "05:42 thin hour"}) || !reflect.DeepEqual(gated, open) {
+		t.Errorf("the gate mutes %q, decisions:\n%+v\nwant:\n%+v", muted, gated, open)
+	}
+	if _, ok := events[reversalID]; !ok || len(events) != 3 {
+		t.Errorf("messages with the gate on: %+v", events)
+	}
+
+	for _, tc := range []struct {
+		owner    string
+		pushover bool
+	}{{"go", false}, {"node", true}} {
+		if audits, _, events := run(tc.owner, tc.pushover, false); len(events) != 0 || !reflect.DeepEqual(audits, open) {
+			t.Errorf("%+v: messages %+v", tc, events)
+		}
+	}
+}
+
+func TestSpreadMutesAMessage(t *testing.T) {
+	d := testutil.DB(t)
+	storeWTI(t, d)
+	configure(t, d, "go", map[string]any{"PUSHOVER_ENABLED": true})
+	_, err := d.Exec(`INSERT INTO candle_spreads VALUES (?, 'M1', ?, 1)`, wti, db.TS(clock(6, 8)))
+	check(t, err)
+	check(t, Impulse(t.Context(), d, clock(5, 40), &wtiSignals(t)[1]))
+	check(t, Tick(t.Context(), d, windowEnd, wti, wtiBars(t)))
+	_, audits := stored(t, d)
+	if last := audits[0][len(audits[0])-1]; last.Decision != "reversal" || last.Inputs.Muted != "spread wide" || len(queued(t, d)) != 0 {
+		t.Fatalf("%+v, messages %+v", last, queued(t, d))
+	}
+}
+
 func TestWTIReplaySurvivesARestart(t *testing.T) {
 	bars, signals := wtiBars(t), wtiSignals(t)
 	whole := testutil.DB(t)

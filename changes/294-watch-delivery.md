@@ -1,0 +1,1 @@
+- Platform: while `jobOwner.alerts` is `go`, each M1 cycle feeds the follow-through watches of the instruments with a watched M1 pair. Each update and conclusion queues one Pushover message in the transaction that stores the decision. The no-trade gate mutes the message, and the decision names the reason. No setting is added, so the flag `go` also starts these messages (#294).

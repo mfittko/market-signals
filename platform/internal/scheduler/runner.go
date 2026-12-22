@@ -241,6 +241,27 @@ func runHook(ctx context.Context, h Hook, c Cycle) (err error) {
 	return h.Run(ctx, c)
 }
 
+// Bounded returns when fn returns or ctx ends, and turns a panic of fn into its error. db.Write waits for the lock
+// without regard to ctx, so a blocked fn stays behind until it gets the lock. A transaction of fn that uses ctx and has
+// not started its commit when ctx ends writes nothing.
+func Bounded(ctx context.Context, fn func() error) error {
+	done := make(chan error, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				done <- fmt.Errorf("panic: %v", p)
+			}
+		}()
+		done <- fn()
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (r *Runner) now() time.Time {
 	if r.Now != nil {
 		return r.Now()

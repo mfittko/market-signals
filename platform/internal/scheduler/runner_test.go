@@ -57,6 +57,12 @@ func (r *recorder) buckets() []int64 {
 	return out
 }
 
+func TestBoundedReturnsAPanicAsAnError(t *testing.T) {
+	if err := Bounded(t.Context(), func() error { panic("boom") }); err == nil || err.Error() != "panic: boom" {
+		t.Fatalf("error %v", err)
+	}
+}
+
 func newRunner(d *sql.DB, hooks ...Hook) (*Runner, *bytes.Buffer) {
 	var log bytes.Buffer
 	return &Runner{DB: d, Hooks: hooks, Log: slog.New(slog.NewTextHandler(&log, nil))}, &log
