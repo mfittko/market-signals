@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
@@ -48,6 +50,13 @@ func TestGatePrompts(t *testing.T) {
 			t.Fatal(v)
 		}
 	}
+	var chatTools []any
+	for _, def := range (&chat.ToolGateway{}).Defs() {
+		chatTools = append(chatTools, def.Name)
+	}
+	if !slices.Contains(chatTools, any("draft_alert_rule")) {
+		t.Fatal(chatTools)
+	}
 	bot := g["bot"].(map[string]any)
 	chat := g["chat"].(map[string]any)
 	server, err := os.ReadFile("../../../scripts/signal-server.mjs")
@@ -56,7 +65,7 @@ func TestGatePrompts(t *testing.T) {
 	}
 	if len(bot) != 3 || bot["strategyName"] != nil || bot["prompt"] != nil ||
 		!reflect.DeepEqual(bot["toolset"], []any{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", "web_search"}) ||
-		!reflect.DeepEqual(chat["toolset"], []any{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", "save_strategy", "save_memory", "save_gate_prompt"}) ||
+		!reflect.DeepEqual(chat["toolset"], chatTools) ||
 		!strings.Contains(string(server), "const CHAT_SYSTEM = `"+strings.ReplaceAll(chat["prompt"].(string), "`", "\\`")+"`;") {
 		t.Fatal(bot, chat)
 	}
