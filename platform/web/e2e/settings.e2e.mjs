@@ -618,6 +618,20 @@ await scenario('a provider that Go cannot run is named and can be replaced', '',
   assert.deepEqual(sent.map(({ baseRevision, ...patch }) => patch), [{ maxCompletionTokens: 64 }, { provider: 'none' }]);
   assert.equal((await stack.stored()).settings.provider, 'none');
   assert.deepEqual(await options(), ['openai-compatible', 'openai', 'claude-code', 'none']);
+
+  // the save cannot clear a key that it did not send
+  await provider.selectOption('openai');
+  await llm.getByLabel('API key').fill('sk-later');
+  await provider.selectOption('claude-code');
+  await saveIn(llm).click();
+  await llm.getByText('active: claude-code', { exact: true }).waitFor();
+  await says(llm, 'status', /^Saved\./);
+  await provider.selectOption('openai');
+  assert.equal(await llm.getByLabel('API key').inputValue(), 'sk-later', 'a save cleared a key that it did not send');
+  await saveIn(llm).click();
+  await llm.getByText('active: openai', { exact: true }).waitFor();
+  assert.equal(sent.at(-1).OPENAI_API_KEY, 'sk-later');
+  await page.waitForFunction((el) => el.value === '', await llm.getByLabel('API key').elementHandle());
 }, { ANTHROPIC_API_KEY: 'sk-a' });
 
 await scenario('a failed first read offers Reload', '', 1280, async ({ open, context, engineCalls }) => {
@@ -631,10 +645,31 @@ await scenario('a failed first read offers Reload', '', 1280, async ({ open, con
   // the page asks the engine only while it does not know its source
   assert.equal(engineCalls.splice(0).length, 2);
   down = false;
-  await again.click();
+  await pressed(page, again);
   assert.equal(await cardNamed(page, 'Chat and model').getByLabel('Model').inputValue(), 'old-model');
   assert.equal(await page.getByRole('alert').filter({ hasText: 'could not be read' }).count(), 0);
+  await page.waitForFunction(() => document.activeElement?.matches('main h1'));
+  assert.equal(await page.evaluate(() => scrollY), 0, 'Reload moved the page');
 }, GO_SETTINGS);
+
+await scenario('a Reload after two failed first reads hides the old engine error', 'node', 1280, async ({ stack, open, context }) => {
+  let down = true;
+  await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
+  stack.engineDown = true;
+  const page = await open();
+  await says(page, 'alert', 'The settings could not be read: store down');
+  let release;
+  const held = new Promise((done) => { release = done; });
+  await page.route('**/api/v1/engine/settings', async (route) => { await held; await route.fallback(); });
+  down = false;
+  stack.engineDown = false;
+  await Promise.all([page.waitForRequest((r) => r.url().endsWith('/engine/settings')), pressed(page, page.getByRole('button', { name: 'Reload', exact: true }))]);
+  await page.locator('main').getByText('Loading…', { exact: true }).waitFor();
+  assert.equal(await page.locator('main').getByRole('alert').count(), 0, 'the old engine error shows during the new read');
+  release();
+  await page.getByLabel('GNews mode').waitFor();
+  await page.waitForFunction(() => document.activeElement?.matches('main h1'));
+});
 
 for (const width of [1280, 390]) {
   await scenario('without an engine file a stale save of each card conflicts', '', width, async ({ stack, open }) => {

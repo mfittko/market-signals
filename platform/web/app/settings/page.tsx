@@ -76,16 +76,23 @@ export default function SettingsPage() {
     if (ok || !goOnly()) setEpoch((n) => n + 1); // a failed read of the only source keeps the drafts
     return ok;
   }, [load]);
+  // the Reload button of the page for two failed reads: it goes away on success, so the heading takes the focus
+  const [retry, setRetry] = useState<'running' | 'done' | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { if (retry === 'done') heading.current?.focus({ preventScroll: true }); }, [retry]);
+  const title = <h1 ref={heading} tabIndex={-1}>Settings</h1>;
 
   // Neither source answered, so the page cannot know whether an engine file is set.
   if (!go.data && go.error && error) return (
     <main className="wrap"><h1>Settings</h1>
       <div className="msg err" role="alert">The settings could not be read: {go.error}</div>
-      <p><button type="button" onClick={() => void load()}>{go.loading > 0 ? 'Loading…' : 'Reload'}</button></p>
+      <p><button type="button" onClick={() => { setRetry('running'); void load().then(() => setRetry('done')); }}>{go.loading > 0 ? 'Loading…' : 'Reload'}</button></p>
     </main>
   );
+  // Go answered and the new engine read still runs, so the held engine error is old.
+  if (retry === 'running') return <main className="wrap"><Loading full /></main>;
   // The bot card of the Go bot needs no engine.
-  if (!noEngine && error && !goBot) return <main className="wrap"><h1>Settings</h1><div className="msg err" role="alert">{error}</div></main>;
+  if (!noEngine && error && !goBot) return <main className="wrap">{title}<div className="msg err" role="alert">{error}</div></main>;
   // Without an engine file, the cards start only from the values of this visit; the tab may still hold older ones.
   if (noEngine ? !loaded : !s && !goBot) return <main className="wrap"><Loading full /></main>;
   const engine = noEngine || error ? null : s;
@@ -95,7 +102,7 @@ export default function SettingsPage() {
 
   return (
     <main className="wrap">
-      <div className="top"><div className="left"><h1>Settings</h1>{engine && <span className="muted">{goBot ? 'Most of these cards edit' : 'These edit'} the trading engine&apos;s own settings file.</span>}</div></div>
+      <div className="top"><div className="left">{title}{engine && <span className="muted">{goBot ? 'Most of these cards edit' : 'These edit'} the trading engine&apos;s own settings file.</span>}</div></div>
       <div aria-live="polite">{msg && <div className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}</div>}</div>
       {!noEngine && error && <p className="msg err" role="alert">The other settings need the engine, which did not answer: {error}</p>}
       <div className="grid two">
@@ -133,12 +140,17 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
+    let sent: Record<string, unknown> = {};
     const patch = () => {
       const last = bl.current as { provider: string; model?: string; models?: Record<string, string> };
-      return llmPatch({ provider, model, tokens, base, needsBase, key, akey, models: last.models ?? {}, active: last.provider, flat: last.model, goOnly: noEngine });
+      return sent = llmPatch({ provider, model, tokens, base, needsBase, key, akey, models: last.models ?? {}, active: last.provider, flat: last.model, goOnly: noEngine });
     };
     void run(patch, noBackend(provider) ? 'Saved.' : noEngine ? 'Saved. Chat, the signal filter and the bot use these settings from their next call.' : 'Saved. The engine uses the new provider for chat, the signal filter and the bot from their next call.', bl)
-      .then((ok) => { if (ok) { setKey(unlessEdited(key)); setAkey(unlessEdited(akey)); } });
+      .then((ok) => {
+        // without an engine file, a key of another provider was not sent and stays in its field
+        if (ok && (!noEngine || sent.OPENAI_API_KEY)) setKey(unlessEdited(key));
+        if (ok && (!noEngine || sent.ANTHROPIC_API_KEY)) setAkey(unlessEdited(akey));
+      });
   };
 
   return (
