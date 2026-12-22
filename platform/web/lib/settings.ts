@@ -45,7 +45,6 @@ function refusal(e: ApiError, watcherCard: boolean): string {
   switch (e.code) {
     case 'stale_base_revision': return 'Not saved. Another tab or client changed the settings. Reload to see the current settings, then repeat your change.';
     case 'bot_needs_pair': return `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. ${watcherCard ? 'Tick each of these pairs under "Signal alerts per market"' : 'Add each of these pairs to "watchers" in data/settings.json and restart the api'}, then repeat your change.${watcherCard ? ' A pair without a box there goes to "watchers" in data/settings.json. Then restart the api.' : ''}`;
-    case 'position_needs_pair': return `Not saved. The paper bot holds an open position on ${pairList(e)}, and its stop and target are checked only while the pair is watched. Keep the pair watched until the position closes.`;
     default: return `Not saved. ${e.message || 'The settings could not be written.'}`;
   }
 }

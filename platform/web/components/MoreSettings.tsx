@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { api } from '@/lib/api';
-import { inTurn, useGoSave, useSettings } from '@/lib/settings';
+import { useGoSave, useSettings } from '@/lib/settings';
 import { Card } from '@/components/ui';
 import { DEFAULT_PREFS, loadPrefs, savePrefs, useWatchers, type NotifyPrefs } from '@/lib/alerts';
 
@@ -23,15 +23,10 @@ const num = (v: string) => (v.trim() === '' ? null : Number(v));
 export function WatchersCard() {
   const [symbols, setSymbols] = useState<string[]>([]);
   useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol))).catch(() => {}); }, []);
-  const { watched: got, toggle: flip, err } = useWatchers(); // the toggle re-reads the list just before writing
-  const waiting = useRef(false); // a click while a toggle waits or runs is ignored; the box stays enabled to keep the focus
+  // toggle ignores a click while another toggle waits or runs; the box stays enabled to keep the focus
+  const { watched: got, toggle, err } = useWatchers();
   const watched = got ?? new Set<string>();
   const all = Array.from(new Set([...symbols, ...[...watched].map((c) => c.split('|')[0])])).sort();
-  const toggle = (sym: string, g: string) => {
-    if (waiting.current) return;
-    waiting.current = true;
-    void inTurn(() => flip(sym, g)).finally(() => { waiting.current = false; });
-  };
   return (
     <Card title={`Signal alerts per market (${watched.size} watched)`}>
       <p className="small muted">A ticked box means the engine looks for flips on that instrument and timeframe and alerts you when the filter passes one. While the paper bot is on or holds a position there, the console keeps the box ticked.</p>
@@ -39,7 +34,7 @@ export function WatchersCard() {
         <thead><tr><th>Instrument</th>{GRANS.map((g) => <th key={g}>{g}</th>)}</tr></thead>
         <tbody>{all.map((sym) => (
           <tr key={sym}><td>{sym}</td>{GRANS.map((g) => (
-            <td key={g}><input type="checkbox" checked={watched.has(`${sym}|${g}`)} disabled={!got} onChange={() => toggle(sym, g)} aria-label={`${sym} ${g} alerts`} /></td>
+            <td key={g}><input type="checkbox" checked={watched.has(`${sym}|${g}`)} disabled={!got} onChange={() => void toggle(sym, g)} aria-label={`${sym} ${g} alerts`} /></td>
           ))}</tr>
         ))}</tbody>
       </table></div>
@@ -77,7 +72,8 @@ export function SaveNote({ saving: { note: saved, setNote, saves }, reload, card
     const before = saves.current;
     const ok = await reload();
     if (saves.current !== before) return; // a newer save owns the note and the focus
-    if (!ok) return setNote({ ok: false, text: 'The settings could not be read again. Try Reload again.', conflict: true, reload: true });
+    // Without a stale revision, the note came from the shared read error, which any successful read clears.
+    if (!ok) return setNote(note?.stale === undefined ? null : { ok: false, text: 'The settings could not be read again. Try Reload again.', conflict: true, stale: note.stale, reload: true });
     setNote({ ok: true, text: 'Settings reloaded.', reload: true });
     card.current?.focus({ preventScroll: true });
   };

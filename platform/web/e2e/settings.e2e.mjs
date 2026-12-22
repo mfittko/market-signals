@@ -388,12 +388,58 @@ await scenario('a failed reload keeps the conflict', 'go', 1280, async ({ open }
   let down = true;
   await loser.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'down' } }) : route.fallback()));
   await again.click();
-  await says(gateOf(loser), 'alert', 'The settings could not be read again.');
+  const failure = 'The settings could not be read again.';
+  await says(gateOf(loser), 'alert', failure);
+  // the other card shows the failed read too, and its own Reload fails
+  const other = cardOf(loser).getByRole('button', { name: 'Reload', exact: true });
+  const enabled = botBox(loser, 'WTICO/USD M5').and(loser.locator(':enabled'));
+  const engineRead = loser.waitForResponse((r) => r.url().endsWith('/engine/settings'));
+  await other.click();
+  await engineRead; // the last request of a Reload
+  await enabled.waitFor();
   down = false;
   await again.click();
   await says(gateOf(loser), 'status', 'Settings reloaded.');
   assert.ok(await focused(gateOf(loser)));
   await ticked(gateOf(loser).getByRole('checkbox'), false);
+  assert.equal(await cardOf(loser).getByRole('alert').innerText(), '', 'the bot card keeps a read failure after the Reload of the gate');
+
+  // a new conflict of the gate, its failed Reload, then a successful Reload in the bot card
+  await botBox(winner, 'WTICO/USD M5').click();
+  await says(cardOf(winner), 'status', 'paper bot is on.');
+  await gateOf(loser).getByRole('checkbox').click();
+  await again.waitFor();
+  down = true;
+  await again.click();
+  await says(gateOf(loser), 'alert', failure);
+  down = false;
+  await other.click();
+  await says(cardOf(loser), 'status', 'Settings reloaded.');
+  assert.equal(await gateOf(loser).getByRole('alert').innerText(), '', 'the gate keeps a read failure after the Reload of the bot card');
+});
+
+await scenario('the alerts box of an instrument page saves in turn with the Settings page', 'go', 1280, async ({ stack, open }) => {
+  const page = await open('/instruments/btc-usd');
+  let release;
+  const held = new Promise((done) => { release = done; });
+  await page.route('**/api/v1/engine/settings', async (route) => { if (route.request().method() === 'POST') await held; await route.fallback(); });
+  const posted = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/engine/settings'));
+  await page.getByRole('checkbox', { name: 'Signal alerts M5', exact: true }).click();
+  await posted;
+  let reads = 0;
+  page.on('request', (r) => { if (r.method() === 'GET' && r.url().endsWith('/api/v1/settings')) reads++; });
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByLabel('GNews mode').waitFor(); // the page has sent its first reads
+  const early = reads;
+  release();
+  assert.equal(early, 0, 'the settings were read during the engine save');
+  const box = botBox(page, 'XAU/USD H1');
+  await ticked(box, false);
+  await box.click();
+  await says(cardOf(page), 'status', 'The XAU/USD H1 paper bot is on.');
+  const { settings } = await stack.stored();
+  assert.match(settings.watchers, /BTC\/USD\|M5/);
+  assert.equal(settings.bot.bots['XAU/USD|H1'].enabled, true);
 });
 
 await browser.close();

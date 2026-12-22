@@ -79,7 +79,7 @@ The console checkbox under **Settings → Alerts and notifications** sends `noTr
 
 While `jobOwner.bot` is `go`, each checkbox of the **Paper bots** card sends the loaded `bot` block with one changed `enabled` field and the loaded `baseRevision`. One browser tab holds one settings revision for the gate and the bots. On `stale_base_revision`, the control shows the conflict and a Reload button. The tab keeps its old revision until the operator presses Reload, so it never repeats a save against a fresh revision. Reload discards the drafts of every card.
 
-`POST /api/v1/engine/settings` imports the engine file after the engine accepts the save. The response then carries `X-MS-Settings-Revision: <before> <after>`, the store revisions before and after that import. A tab that holds `<before>` moves to `<after>`, so its own engine save causes no conflict. A tab that holds an older revision keeps it. Without the header, no import ran.
+`POST /api/v1/engine/settings` imports the engine file after the engine accepts the save. The response then carries `X-MS-Settings-Revision: <before> <after>`, the store revisions before and after that import. A tab that holds `<before>` moves to `<after>`, so its own engine save causes no conflict. A tab that holds an older revision keeps it. Without the header, no import succeeded.
 
 Other console settings and the legacy dashboard still use the Node engine route `POST /api/settings` without a revision. https://github.com/mfittko/market-signals/issues/365 covers moving the remaining console writes to Go. `bot.resetHalt` is a Node engine action with no Go settings key. The Go paper account has its own reset route, `POST /api/v1/operator/paper/reset-halt` (see [Job owners](../../docs/job-owners.md#bot)).
 

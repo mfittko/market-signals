@@ -667,9 +667,11 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   not carried. The current rows are the 40 newest signal rows of the timeframe, so a flip older than those comes
   from the stored rows. The quote is the live mid with
   `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
-  Go resolves the active bot strategy from the settings and strategy stores, which can lag a console edit until
-  the next API start. If it resolves, `engineStrategy` records its `name`, numeric `dbVersion`, `version` (the first
-  eight lowercase hex characters of the prompt's SHA-256 hash) and `resolvedAt` (resolution time in UTC RFC3339).
+  Go resolves the active bot strategy from the settings and strategy stores. The settings store can lag an edit of
+  the settings file by hand or in the engine's own settings page until the next api start or console save. The
+  strategy store can lag a strategy edit in the engine until the next `strategies-import` run. If it resolves,
+  `engineStrategy` records its `name`, numeric `dbVersion`, `version` (the first eight lowercase hex characters of the
+  prompt's SHA-256 hash) and `resolvedAt` (resolution time in UTC RFC3339).
   The reference omits the prompt. Any console strategy frozen on the run takes precedence. If no bot strategy
   resolves, Go omits `engineStrategy`.
   The snapshot makes no engine chart or indicators call. The portfolio (required) and the trader memories (optional)
