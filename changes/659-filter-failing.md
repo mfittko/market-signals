@@ -1,0 +1,1 @@
+- Platform: while `jobOwner.alerts` is `go`, health lists `filter_failing` in `degraded` when the alert filter failed for every judged flip at the newest three bar close times, so the watchdog reports a filter that lets every alert through. It clears with the next verdict, or 24 hours after the newest failed flip. Failures at the daily model cap do not count (#659)

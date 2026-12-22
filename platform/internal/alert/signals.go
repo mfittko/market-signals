@@ -31,6 +31,22 @@ func GoOwnsAlerts(ctx context.Context, d *sql.DB) bool {
 	return err == nil && snap.Values[settings.JobOwnerKey("alerts")] == "go"
 }
 
+// FilterFailing reports whether every flip that the filter judged at the newest three bar close times of all pairs
+// failed, with the newest close at most 24 hours before now. A flip sent with the filter off counts as judged. A
+// failure at the daily model cap does not count, because health reports the cap itself. The match is "gateway: cap_",
+// because the 90-unit limit cuts the reason of two failed providers inside "cap_reached".
+func FilterFailing(ctx context.Context, d *sql.DB, now time.Time) (bool, error) {
+	var failing bool
+	err := d.QueryRowContext(ctx, `SELECT count(*) = 3 AND min(failed) AND max(closed) * 1000 >= $1 FROM (
+		SELECT unixepoch(time) + substr(granularity, 2) * CASE substr(granularity, 1, 1) WHEN 'H' THEN 3600 ELSE 60 END AS closed,
+			min(COALESCE(reason, '') GLOB 'filter error:*') AS failed
+		FROM signals
+		WHERE kind = 'supertrend-flip' AND verdict IN ('alert', 'suppress', 'unfiltered')
+			AND instr(COALESCE(reason, ''), 'gateway: cap_') = 0
+		GROUP BY closed ORDER BY closed DESC LIMIT 3)`, now.Add(-24*time.Hour).UnixMilli()).Scan(&failing)
+	return failing, err
+}
+
 // RecentSignals returns the newest limit stored signals of every kind for one pair, newest first. On one bar the
 // kinds come in descending order, as the engine's read returns them.
 func RecentSignals(ctx context.Context, d *sql.DB, instrument, granularity string, limit int) ([]Signal, error) {
