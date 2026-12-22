@@ -113,17 +113,26 @@ func TestPauseLimit(t *testing.T) {
 	}
 }
 
-// Trades of another timeframe and trades without one count for their own bot or for none.
+// Trades of another timeframe and trades without one count for their own bot or for none. A resume ends only the pause
+// of its own bot.
 func TestPauseCountsOnlyTheBot(t *testing.T) {
 	r, m1 := newPauseRig(t), "M1"
 	r.book(nil, -900)
 	r.book(&m1, -700)
 	r.expect("trades of others", false)
 	r.check(r.tryMark(1, m1))
-	if r.active(m1) == nil {
+	other := r.active(m1)
+	if other == nil {
 		t.Fatal("the M1 bot is not paused")
 	}
 	r.expect("beside a paused timeframe", false)
+	r.book(nil, 1000) // keeps the account above the drawdown halt
+	r.book(&m5, -700)
+	r.check(ResumePause(ctx, r.d, r.expect("own loss", true).ID, bar(50)))
+	r.expect("own resume", false)
+	if p := r.active(m1); p == nil || p.ID != other.ID {
+		t.Fatalf("the resume of M5 changed the pause of M1: %+v, was %+v", p, other)
+	}
 }
 
 func TestPauseIsWrittenOnceAndStays(t *testing.T) {
