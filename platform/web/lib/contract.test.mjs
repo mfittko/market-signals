@@ -1,7 +1,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { api, describe, engineDecision } from './api.ts';
-import { ContractError, cancelSchema, deskSchema, evaluationSchema, runDetailSchema } from './contract.ts';
+import { ContractError, cancelSchema, deskSchema, evaluationSchema, runDetailSchema, swingSchema } from './contract.ts';
 import report from '../e2e/fixtures/evaluation.json' with { type: 'json' };
 
 const realFetch = globalThis.fetch;
@@ -63,6 +63,19 @@ test('evaluation preserves unavailable metrics, zero and infinite profit factor'
     stub({ ...report, ...bad });
     await contractError(api('/evaluation', undefined, evaluationSchema));
   }
+});
+
+test('swing trades accept a start time with an offset and null prices, and a malformed field fails closed', async () => {
+  const trade = { instrument: 'DE30/EUR', entryTime: '2025-12-01T17:00:00-05:00', entryPrice: null, price: null };
+  const body = { ok: true, trades: [trade, { ...trade, entryTime: '2025-12-01T22:00:00Z', entryPrice: 24000, price: 24144 }], error: null };
+  stub(body);
+  assert.deepEqual((await api('/swing-trades', undefined, swingSchema)).trades, body.trades);
+  for (const [field, bad] of [['instrument', 7], ['entryTime', undefined], ['entryTime', 'soon'], ['entryPrice', '24000'], ['price', undefined]]) {
+    stub({ ...body, trades: [{ ...trade, [field]: bad }] });
+    assert.equal((await contractError(api('/swing-trades', undefined, swingSchema))).field, `trades.0.${field}`);
+  }
+  stub({ ...body, error: 5 });
+  assert.equal((await contractError(api('/swing-trades', undefined, swingSchema))).field, 'error');
 });
 
 test('a valid run detail parses', async () => {

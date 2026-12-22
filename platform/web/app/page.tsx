@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, money, type DeskRow, type Health } from '@/lib/api';
-import { ContractError, deskSchema } from '@/lib/contract';
+import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { useLive, useNow } from '@/lib/live';
 import { BotBadge, useActiveBots } from '@/lib/bots';
 import { Ago, Card, Loading, ModeChip } from '@/components/ui';
@@ -55,10 +55,6 @@ function LiveRow({ r, gran, height }: { r: DeskRow; gran: string; height: number
   </>;
 }
 
-// One open trade of the index pullback forward test. The prices are null when the api could not read the index at its last check.
-type SwingTrade = { instrument: string; entryTime: string; entryPrice: number | null; price: number | null };
-type Swing = { trades: SwingTrade[]; error: string | null };
-
 function SwingLine({ t }: { t: SwingTrade }) {
   const day = new Date(t.entryTime).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '');
   // round first, so a tiny loss does not show as −0.0%
@@ -105,7 +101,7 @@ export default function Desk() {
   const [swing, setSwing] = useState<Swing | null>(null);
   useEffect(() => {
     let dead = false;
-    api<Swing>('/swing-trades').then((s) => { if (!Array.isArray(s.trades) || !s.trades.every((t) => typeof t?.instrument === 'string')) throw new Error('bad trades list'); if (!dead) setSwing(s); })
+    api('/swing-trades', undefined, swingSchema).then((s) => { if (!dead) setSwing(s); })
       .catch(() => { if (!dead) setSwing({ trades: [], error: 'Swing trades unavailable: the console cannot load them.' }); });
     return () => { dead = true; };
   }, [tick, now]);

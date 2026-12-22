@@ -11,7 +11,8 @@ import { webkit } from 'playwright';
 
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000';
 const OUT = process.env.E2E_OUT ?? join(tmpdir(), 'console-e2e');
-const answer = (trades, error = null) => ({ json: { ok: true, trades, error } });
+const headers = { 'X-MS-Contract': '1' };
+const answer = (trades, error = null) => ({ headers, json: { ok: true, trades, error } });
 // Monday 2025-12-01 17:00 New York is 23:00 in Berlin, the time zone of the page below
 const de30 = { instrument: 'DE30/EUR', entryTime: '2025-12-01T22:00:00Z', entryPrice: 24000, price: 24144 };
 const CASES = {
@@ -26,9 +27,10 @@ const CASES = {
   none: { stub: answer([]), lines: [] },
   journal: { stub: answer([], 'Swing trades unavailable: the journal failed.'), lines: [], alert: 'Swing trades unavailable: the journal failed.' },
   refused: { stub: { status: 500, json: { error: 'raw cause' } }, lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
-  malformed: { stub: { json: { ok: true } }, lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
+  malformed: { stub: { headers, json: { ok: true } }, lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
   nullRow: { stub: answer([de30, null]), lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
   unnamedRow: { stub: answer([de30, { ...de30, instrument: 7 }]), lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
+  noStart: { stub: answer([{ ...de30, entryTime: undefined }]), lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
 };
 
 mkdirSync(OUT, { recursive: true });

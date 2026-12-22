@@ -79,6 +79,14 @@ export const evaluationSchema = z.object({
 });
 export type Evaluation = z.output<typeof evaluationSchema>;
 
+// One open trade of the index pullback forward test. The prices are null when the api could not read the index at its last check.
+const swingTradeSchema = z.object({
+  instrument: z.string(), entryTime: z.iso.datetime({ offset: true }), entryPrice: z.number().nullable(), price: z.number().nullable(),
+});
+export const swingSchema = z.object({ trades: z.array(swingTradeSchema), error: z.string().nullable() });
+export type SwingTrade = z.output<typeof swingTradeSchema>;
+export type Swing = z.output<typeof swingSchema>;
+
 export const validationSchema = z.object({
   valid: z.boolean(), reasons: z.array(z.string()), freshnessSeconds: z.number(), priceUsed: z.number(), committed: z.boolean(),
 });
