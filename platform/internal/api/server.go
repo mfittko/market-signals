@@ -279,6 +279,12 @@ func (s *Server) routes() {
 	m.Handle("POST /api/v1/operator/paper/reset-halt", s.bearer(s.cfg.OperatorToken, s.resetHalt))
 	m.Handle("POST /api/v1/operator/paper/reset-balance", s.bearer(s.cfg.OperatorToken, s.resetBalance))
 	m.HandleFunc("GET /api/v1/stream", s.stream)
+	// alert rules (origin-guarded, no token)
+	m.HandleFunc("GET /api/v1/alert-rules", s.listRules)
+	m.HandleFunc("POST /api/v1/alert-rules", s.createRule)
+	m.HandleFunc("PUT /api/v1/alert-rules/{id}", s.replaceRule)
+	m.HandleFunc("PATCH /api/v1/alert-rules/{id}", s.muteRule)
+	m.HandleFunc("DELETE /api/v1/alert-rules/{id}", s.deleteRule)
 	// engine ingest
 	m.Handle("POST /api/v1/events", s.bearer(s.cfg.IngestToken, s.ingest))
 	m.Handle("POST /api/v1/events/{key}/legacy", s.bearer(s.cfg.IngestToken, s.legacy))
