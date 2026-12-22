@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { api, isModelAgent, type DeskRow } from '@/lib/api';
 import { Sharpen, type Scope } from '@/components/AutoGrill';
 
@@ -48,6 +48,7 @@ export function StrategyWizard({ existing, onDone, onCancel }: { existing: strin
   const [desk, setDesk] = useState<DeskRow[]>([]);
   const [f, setF] = useState<F>({ name: '', instrument: '', granularity: 'M5', direction: 'both', style: 'trend',
     entry: STYLES[0].entry, adx: STYLES[0].adx, vol: STYLES[0].vol, exhaustion: true, htf: STYLES[0].htf, stop: STYLES[0].stop, rr: STYLES[0].rr, maxBars: 0 });
+  const promptId = useId();
   const [prompt, setPrompt] = useState('');
   const [edited, setEdited] = useState(false);
   const [assign, setAssign] = useState<Record<string, boolean>>({});
@@ -147,9 +148,9 @@ export function StrategyWizard({ existing, onDone, onCancel }: { existing: strin
 
       {step === 4 && (
         <div className="grid">
-          <label className="field"><span>Strategy prompt. You can edit it. {edited && <button type="button" className="ghost" onClick={() => setEdited(false)}>Regenerate from my answers</button>}</span>
-            <textarea rows={14} value={prompt} onChange={(e) => { setPrompt(e.target.value); setEdited(true); }} style={{ fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5 }} />
-          </label>
+          <div className="field"><span><label htmlFor={promptId}>Strategy prompt. You can edit it.</label> {edited && <button type="button" className="ghost" onClick={() => setEdited(false)}>Regenerate from my answers</button>}</span>
+            <textarea id={promptId} rows={14} value={prompt} onChange={(e) => { setPrompt(e.target.value); setEdited(true); }} style={{ fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5 }} />
+          </div>
           <details>
             <summary>Sharpen it with the grill (optional)</summary>
             <div style={{ marginTop: 8 }}>

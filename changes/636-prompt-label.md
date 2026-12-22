@@ -1,0 +1,1 @@
+- Console: a click on the prompt label in the Review step of the strategy wizard moves the focus to the text box and keeps an edited prompt, and the text box keeps its accessible name after an edit (#636)
