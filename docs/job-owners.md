@@ -458,6 +458,9 @@ Two switches control the Go bot:
 - `jobOwner.bot`, set with `PUT /api/v1/operator/job-owners`, moves the reads above and lets the hook settle bars,
   write ledger rows and book stored decisions. While it is `go`, each api start keeps the stored Go `bot` block
   (`platform/internal/settings/store.go`), so the `bot.bots` entries of the Go store select the Go combos.
+  While it is `go`, the api also makes the [weekly strategy review](../platform/README.md#weekly-strategy-review). After
+  the change to `go`, the next hourly check makes the first review, also when no Go combo is enabled yet. That review is
+  then empty, and the next one is due on the following Saturday at 06:00 UTC.
 - `botModelCalls`, set with `PUT /api/v1/operator/bot-model-calls`, allows the paid model calls. It reads as off when
   unset. With it off, an event bar writes no snapshot, no decision and no queue run. The flag `go` alone allows no
   paid call.

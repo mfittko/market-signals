@@ -26,7 +26,9 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"revision": snap.Revision, "settings": settings.Masked(snap.Values), "owners": jobOwners(snap.Values)})
+	// engineFile tells the console where its settings cards save: true means the engine file, which the store mirrors.
+	writeJSON(w, http.StatusOK, map[string]any{"revision": snap.Revision, "settings": settings.Masked(snap.Values), "owners": jobOwners(snap.Values),
+		"engineFile": s.cfg.SettingsPath != ""})
 }
 
 // localWorker answers 404 itself and returns false unless the request comes from a loopback peer without proxy

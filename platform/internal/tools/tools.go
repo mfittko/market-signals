@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -79,6 +80,27 @@ func GoPortfolio(ctx context.Context, d *sql.DB) (map[string]any, error) {
 	return pf, err
 }
 
+var (
+	requestsMu sync.Mutex
+	requests   = map[string]int{}
+)
+
+// CountRequest counts one request to the engine by method and engine path. The count is process-wide, because the
+// monitor has its own Engine. The Engine and the console proxy are the only senders, and both call it for each
+// request they send. Pass a fixed path and no query: each new pair stays in the map.
+func CountRequest(method, path string) {
+	requestsMu.Lock()
+	defer requestsMu.Unlock()
+	requests[method+" "+path]++
+}
+
+// RequestCounts returns a copy of the counts since the process started, keyed like "GET /api/settings".
+func RequestCounts() map[string]int {
+	requestsMu.Lock()
+	defer requestsMu.Unlock()
+	return maps.Clone(requests)
+}
+
 // Engine reads the deterministic engine's HTTP API with GET calls.
 type Engine struct {
 	BaseURL string
@@ -139,6 +161,7 @@ func (e *Engine) fetch(ctx context.Context, path string, q url.Values) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
+	CountRequest(req.Method, path)
 	resp, err := e.Client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("engine unreachable: %w", err)
