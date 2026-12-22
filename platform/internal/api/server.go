@@ -31,6 +31,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/research"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/spend"
@@ -72,6 +73,9 @@ type Config struct {
 	FeedHealth *marketdata.FeedHealth
 	// Cycles is true when this process runs the cycle runner; only then does health report cycle conditions.
 	Cycles bool
+	// Swing holds the open trades of the index pullback forward test. The swing route answers no trade while it
+	// is nil or empty, which is the case while the recorder is off.
+	Swing *research.OpenTrades
 }
 
 type Server struct {
@@ -232,6 +236,7 @@ func (s *Server) routes() {
 	}
 	m.HandleFunc("GET /api/v1/agents", s.listAgents)
 	m.HandleFunc("GET /api/v1/desk", s.desk)
+	m.HandleFunc("GET /api/v1/swing-trades", s.swingTrades)
 	m.HandleFunc("GET /api/v1/instruments/{slug}", s.instrument)
 	m.HandleFunc("GET /api/v1/instruments/{slug}/live", s.live)
 	m.HandleFunc("GET /api/v1/instruments/{slug}/news", s.news)
@@ -379,6 +384,17 @@ func pathID(r *http.Request, name string) (int64, bool) {
 }
 
 // --- operator console -------------------------------------------------------
+
+// swingTrades answers what the recorder's last tick left open. A failed journal is a plain error text beside an
+// empty list; its cause can hold a file path, so only the log has it.
+func (s *Server) swingTrades(w http.ResponseWriter, _ *http.Request) {
+	trades, failed := s.cfg.Swing.Load()
+	var msg *string
+	if failed {
+		msg = new("Swing trades unavailable: the forward test journal cannot be read or written. The api log names the cause.")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "trades": append([]research.OpenTrade{}, trades...), "error": msg})
+}
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
