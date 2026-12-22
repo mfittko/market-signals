@@ -51,7 +51,7 @@ function WeeklyReview({ name, reviews, error }: { name: string; reviews: Reviews
   const earlier = older.flatMap((r) => r.entries.filter((e) => e.name === name).map((e) => ({ ...e, at: r.reviewedAt })));
   return (
     <>
-      {!cur ? <p className="muted">The review of {day(newest.reviewedAt)} does not cover this strategy. A review covers each strategy that an enabled paper bot uses on a watched pair.</p> : (
+      {!cur ? <p className="muted">The review of {day(newest.reviewedAt)} does not cover this strategy. A review covers each strategy that an enabled paper bot uses on a watched pair in its scope.</p> : (
         <>
           <div className="decision">{verdictLabel(cur.verdict)}</div>
           <div className="muted small">v{cur.version} · reviewed {day(newest.reviewedAt)}</div>
@@ -59,7 +59,7 @@ function WeeklyReview({ name, reviews, error }: { name: string; reviews: Reviews
           <dl className="kv">
             <dt>Pairs</dt><dd>{cur.pairs.map((p) => p.replace('|', ' ')).join(', ')}</dd>
             <dt>Trades</dt><dd className="num">{cur.trades} on {cur.days} entry day{cur.days === 1 ? '' : 's'}</dd>
-            <dt>Counted from</dt><dd>{newest.balanceResetAt ? `${day(newest.balanceResetAt)}, the newest balance reset` : 'the first trade'}</dd>
+            <dt>Counted from</dt><dd>{newest.balanceResetAt ? `${day(newest.balanceResetAt)}, a balance reset` : 'the first trade'}</dd>
             <dt>Mean R after costs</dt><dd className="num">{withInterval(cur.meanR)}</dd>
             <dt>Excess R</dt><dd className="num">{withInterval(cur.excessR)}</dd>
             {d && <><dt>Decided at</dt><dd className="num">checkpoint {d.checkpoint}, with {d.days} entry days: mean R {fixed(d.meanR)}, excess R {withInterval(d.excessR, d.excessRInterval)}</dd></>}

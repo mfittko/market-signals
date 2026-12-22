@@ -616,7 +616,7 @@ scenario('the Strategies page shows the weekly review and its empty cases', asyn
     await page.setViewportSize({ width, height: 900 });
     await show({ json: { ok: true, reviews } });
     for (const t of ['Retire (proposal)', `v3 · reviewed ${day('2026-01-24')}`, reason, 'WTICO/USD M5, XAU/USD H1, NAS100/USD M15, SPX500/USD M15', '812 on 251 entry days',
-      `${day('2025-02-03')}, the newest balance reset`, '0.04', '-0.02', 'checkpoint 240, with 243 entry days: mean R -0.11, excess R -0.21 (-0.40 to -0.05)']) await shows(t);
+      `${day('2025-02-03')}, a balance reset`, '0.04', '-0.02', 'checkpoint 240, with 243 entry days: mean R -0.11, excess R -0.21 (-0.40 to -0.05)']) await shows(t);
     await earlier([`${day('2026-01-17')} v3 Watch`, `${day('2026-01-10')} v2 Too early`]);
     if (!await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)) throw new Error(`${current}: the page scrolls sideways at ${width} px`);
   }
@@ -624,7 +624,7 @@ scenario('the Strategies page shows the weekly review and its empty cases', asyn
   await see(card('Paper scorecard').getByText(verdictSource), verdictSource, 'console.log');
   reads = 0;
   await press(page.getByRole('button', { name: new RegExp(`^${other}`) }), other, 'api.log');
-  const missing = (date) => `The review of ${day(date)} does not cover this strategy. A review covers each strategy that an enabled paper bot uses on a watched pair.`;
+  const missing = (date) => `The review of ${day(date)} does not cover this strategy. A review covers each strategy that an enabled paper bot uses on a watched pair in its scope.`;
   await shows(missing('2026-01-24'));
   await earlier([]);
   if (reads) throw new Error(`${current}: a change of the strategy read the reviews again`);
@@ -642,7 +642,7 @@ scenario('the Strategies page shows the weekly review and its empty cases', asyn
   await see(card('Paper scorecard').getByRole('table'), 'the scorecard next to a failed review', 'console.log');
 });
 
-scenario('a new run uses an agent of the filtered instrument',async (page) => {
+scenario('a new run uses an agent of the filtered instrument', async (page) => {
   const strategyName = 'E2E run form';
   await createStrategy(strategyName, 'Text of the run form check.');
   const agent = { granularity: 'M5', runtime: 'llm', strategyName, enabled: false };
@@ -919,7 +919,7 @@ try {
   for (const [name, fn] of scenarios) {
     current = name;
     const problems = [];
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
     context.on('request', (r) => {
       const u = new URL(r.url());
       if (u.protocol.startsWith('http') && u.hostname !== '127.0.0.1') problems.push(`request outside 127.0.0.1: ${r.method()} ${r.url()}`);
