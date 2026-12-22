@@ -766,7 +766,7 @@ scenario('the Alerts page shows each follow-through watch, its steps and why it 
   const latest = await page.evaluate(() => new Date('2026-12-22T15:00:00Z').toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
   const want = [
     ['Open', 'SMOKE/TEST down', /^Ends .+ if nothing new happens, and .+ at the latest\.$/, 'M1 volume impulse down opened the watch'],
-    ['Waiting for data', 'SMOKE/TEST up', new RegExp(`^Waits for new M1 bars\\. Ends ${latest} at the latest\\.$`),`${up}|Muted textMessage muted: wide spread, thin trading hour`],
+    ['Waiting for data', 'SMOKE/TEST up', new RegExp(`^Waits for new M1 bars\\. Ends ${latest} at the latest\\.$`), `${up}|Muted textMessage muted: wide spread, thin trading hour`],
     ['Discarded', 'SMOKE/TEST up', /^Ended: the price came back to where the impulse started\.$/, `${up}|Close 70.2, start price of the impulse 70.25`],
     ['Concluded', 'SMOKE/TEST up', /^Ended: the signal against the move failed, and the move goes on\.$/, `${up}|First textMessage sent|M5 volume impulse up joined the watch|Second textMessage failed|Third textMessage not sent`],
   ];

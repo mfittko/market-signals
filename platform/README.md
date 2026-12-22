@@ -516,9 +516,10 @@ row: `text`, the message, which is empty for `retraced` and `unconfirmed`, and `
 The Alerts page of the console lists these watches, newest first. The instrument page shows the watches of its
 instrument among these 20, and no card when there are none. Each watch shows its direction, state, opening time and
 steps: each impulse at the time it reached the watch, and each event at the close of its bar. An open watch shows both
-deadlines, a watch that waits for data shows only the latest end, and an ended one shows the reason in plain words. Under a message stands its delivery: `pending`, `sent`, `failed`, `not sent`, or `muted`
-with the no-trade reason. The list is read-only and refreshes every 30 seconds. After a failed read the card shows the
-error and keeps the last loaded watches.
+deadlines, a watch that waits for data shows only the latest end, and an ended one shows the reason in plain words.
+Under a message stands its delivery: `pending`, `sent`, `failed`, `not sent`, or `muted` with the no-trade reason. The
+list is read-only and refreshes every 30 seconds. After a failed read the card shows the error and keeps the last loaded
+watches.
 
 The feed of the Alerts page has one row for each event with a text. The row shows the start time of the bar, the text and
 the delivery, and links to the instrument on M1. While a console tab is open, a new event also raises one browser
