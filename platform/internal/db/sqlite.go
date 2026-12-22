@@ -17,14 +17,17 @@ import (
 // tsLayout is the one stored time format: UTC with microseconds, 27 characters, so text order is time order.
 const tsLayout = "2006-01-02T15:04:05.000000Z"
 
+// EscapePath escapes path for a file: URI. A raw '?', '#' or '%' would end or decode the file name.
+func EscapePath(path string) string {
+	return strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(path)
+}
+
 // Open opens the SQLite file at path. Every connection gets the pragmas, and every write transaction starts with
 // BEGIN IMMEDIATE, so writes are serial. synchronous keeps its default, FULL, because the store holds the ledger.
 // recursive_triggers is on so a REPLACE that removes a row fires its BEFORE DELETE trigger, which keeps snapshots
 // immutable.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
-	// The DSN is a file: URI, so a raw '?', '#' or '%' in path would end or decode the file name.
-	uriPath := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(path)
-	d, err := sql.Open("sqlite", "file:"+uriPath+
+	d, err := sql.Open("sqlite", "file:"+EscapePath(path)+
 		"?_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=recursive_triggers(1)"+
 		"&_txlock=immediate")
 	if err != nil {
