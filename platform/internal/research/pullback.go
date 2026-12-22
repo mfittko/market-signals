@@ -145,17 +145,11 @@ func (s PullbackSpec) trade(c []backtest.Candle, atr []float64, t int) (last int
 // messageWindow is how long after a setup or a close the first tick that sees it still sends a message.
 const messageWindow = 24 * time.Hour
 
-// message is the alert of one setup or close, with its attempt id.
-type message struct {
-	attempt string
-	event   alert.Event
-}
-
 // newMessage keys the alert by symbol, bar and kind, so a repeated tick queues no second row. The timeframe
 // is H24, because the dispatcher fails a row with the timeframe D. A bar opens 24 hours before its close, so
 // a message inside messageWindow stays under the dispatcher's age limit of 3 bars.
-func newMessage(attempt, sym, kind string, bar time.Time, text string) message {
-	return message{attempt, alert.Event{Kind: kind, Instrument: sym, Timeframe: "H24", BarTime: bar, Message: text}}
+func newMessage(sym, kind string, bar time.Time, text string) alert.Event {
+	return alert.Event{Kind: kind, Instrument: sym, Timeframe: "H24", BarTime: bar, Message: text}
 }
 
 // setupMessage names the nominal open of the next daily bar, which is Sunday after a Friday setup.
@@ -178,15 +172,16 @@ func closeMessage(sym string, days int, dist float64, o Outcome) string {
 
 // evaluate replays the rule on one symbol's completed bars. It returns the records the
 // journal lacks, and the messages of those that happened within messageWindow before now.
+// A setup whose decision is after now gets no message, and neither does its close.
 // Bars that close at or before start only warm up. status maps the journal's attempt ids to
 // their status, so a recorded decision always stands; matured maps the attempt ids with an
 // outcome to its Matured time, so a recorded exit always stands too.
 // shortcut: a forecast older than the feed window is never resolved; fine while the loop
 // runs hourly, revisit if the api stays down for weeks.
-func (s PullbackSpec) evaluate(sym string, c []backtest.Candle, start, now time.Time, zone *time.Location, status map[string]string, matured map[string]time.Time) ([]Attempt, []Outcome, []message) {
+func (s PullbackSpec) evaluate(sym string, c []backtest.Candle, start, now time.Time, zone *time.Location, status map[string]string, matured map[string]time.Time) ([]Attempt, []Outcome, []alert.Event) {
 	var attempts []Attempt
 	var outcomes []Outcome
-	var messages []message
+	var messages []alert.Event
 	_, atr := backtest.Supertrend(c, s.Strategy.ATRPeriod, 1) // only its Wilder ATR
 	busy := -1                                                // the last bar of the open trade
 	for t := range c {
@@ -221,15 +216,15 @@ func (s PullbackSpec) evaluate(sym string, c []backtest.Candle, start, now time.
 				busy = last
 				o.Attempt = a.ID
 				outcomes = append(outcomes, o)
-				if now.Sub(o.Matured) <= messageWindow {
-					messages = append(messages, newMessage(id, sym, "pullback-close", c[last].Time, closeMessage(sym, last-t, dist, o)))
+				if !now.Before(decision) && now.Sub(o.Matured) <= messageWindow {
+					messages = append(messages, newMessage(sym, "pullback-close", c[last].Time, closeMessage(sym, last-t, dist, o)))
 				}
 			}
 		}
 		if !seen {
 			attempts = append(attempts, a)
-			if a.Status == "forecast" && now.Sub(decision) <= messageWindow {
-				messages = append(messages, newMessage(id, sym, "pullback-setup", c[t].Time, setupMessage(sym, decision, dist, zone)))
+			if a.Status == "forecast" && !now.Before(decision) && now.Sub(decision) <= messageWindow {
+				messages = append(messages, newMessage(sym, "pullback-setup", c[t].Time, setupMessage(sym, decision, dist, zone)))
 			}
 		}
 	}
@@ -270,7 +265,7 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 	}
 	var attempts []Attempt
 	var outcomes []Outcome
-	var messages []message
+	var messages []alert.Event
 	var errs []error
 	for _, sym := range p.Spec.Symbols {
 		raw, err := p.Feed.Daily(ctx, sym)
@@ -287,7 +282,7 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 		}
 		a, o, m := p.Spec.evaluate(sym, c, p.Start, now, p.Zone, status, matured)
 		// a clock behind the feed would make Append refuse the whole batch, so only this
-		// symbol's early attempts, their outcomes and their messages wait for a later tick
+		// symbol's early attempts and their outcomes wait for a later tick
 		early := map[string]bool{}
 		a = slices.DeleteFunc(a, func(x Attempt) bool {
 			early[x.ID] = x.Received.Before(x.Decision)
@@ -296,7 +291,6 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 		if n := len(early) - len(a); n > 0 {
 			errs = append(errs, fmt.Errorf("pullback %s: %d attempts received before their decision; the clock is behind the feed", sym, n))
 			o = slices.DeleteFunc(o, func(x Outcome) bool { return early[x.Attempt] })
-			m = slices.DeleteFunc(m, func(x message) bool { return early[x.attempt] })
 		}
 		attempts, outcomes, messages = append(attempts, a...), append(outcomes, o...), append(messages, m...)
 	}
@@ -306,7 +300,7 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 		defer cancel()
 		if err := db.Write(qctx, p.DB, func(tx *sql.Tx) error {
 			for _, m := range messages {
-				if err := alert.Enqueue(qctx, tx, m.event); err != nil {
+				if err := alert.Enqueue(qctx, tx, m); err != nil {
 					return err
 				}
 			}

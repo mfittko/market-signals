@@ -33,7 +33,7 @@ A new trade queues one Pushover message, and so does its close. A `busy` hold qu
 - A setup or a close that the api first sees more than 24 hours late is journaled without a message.
 - While `PUSHOVER_ENABLED` is off, the journal is written and no message is queued. Switching it on later sends nothing for the past.
 - A failed queue write can lose a message, but it loses no journal row. The api then logs `pullback journal` with an error that contains `pullback messages:`.
-- A failed journal write is repeated at the next hourly check and sends no second message.
+- A failed journal write is repeated at the next hourly check. It sends no second message unless the feed revises the bars before that check. A revision can move the exit or remove the setup after its message was queued.
 - [Alert delivery](../../../../platform/README.md#alert-delivery) describes the retries of a queued message.
 
 ## Switch the recorder on

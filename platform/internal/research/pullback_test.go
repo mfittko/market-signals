@@ -504,15 +504,12 @@ func TestPullbackBusyEndsAtTheRecordedExitAfterARevisedBar(t *testing.T) {
 }
 
 // A clock behind the feed would make Append refuse the whole batch; only that symbol's
-// early attempts wait for a later tick.
+// early attempts and their outcomes wait for a later tick, and they queue no message.
 func TestPullbackTickDropsOnlyTheAttemptsReceivedBeforeTheirDecision(t *testing.T) {
 	s, _ := pullbackSpec(t)
 	s.Symbols = []string{"DE30/EUR", "SPX500/USD"}
-	var raw []DailyCandle
-	for _, c := range flat(append(rising(203), 301, 300, 299)...) {
-		raw = append(raw, DailyCandle{c, true})
-	}
-	feed := &fakeFeed{bars: map[string][]DailyCandle{"DE30/EUR": raw, "SPX500/USD": raw}}
+	raw := swingBars() // DE30/EUR also has the busy setup and the close of its trade
+	feed := &fakeFeed{bars: map[string][]DailyCandle{"DE30/EUR": raw, "SPX500/USD": raw[:206]}}
 	_, start := session(raw[204].Time)
 	_, decision := session(raw[205].Time)
 	clock := func() time.Time {
@@ -524,11 +521,11 @@ func TestPullbackTickDropsOnlyTheAttemptsReceivedBeforeTheirDecision(t *testing.
 	path := filepath.Join(t.TempDir(), "pullback.jsonl")
 	p := &Pullback{Spec: s, Feed: feed, Journal: path, Start: start, DB: pushoverDB(t), Zone: berlin}
 	err := p.Tick(context.Background(), clock)
-	if err == nil || !strings.Contains(err.Error(), "pullback DE30/EUR: 1 attempts received before their decision") {
+	if err == nil || !strings.Contains(err.Error(), "pullback DE30/EUR: 2 attempts received before their decision") {
 		t.Fatalf("err = %v, want the DE30/EUR clock error", err)
 	}
-	if j := read(t, path); len(j.Attempts) != 1 || j.Attempts[0].ID != "PB1/SPX500/USD/2025-10-20" {
-		t.Fatalf("attempts %+v, want only the SPX500/USD forecast", j.Attempts)
+	if j := read(t, path); len(j.Attempts) != 1 || j.Attempts[0].ID != "PB1/SPX500/USD/2025-10-20" || len(j.Outcomes) != 0 {
+		t.Fatalf("journal %+v, want only the SPX500/USD forecast", j)
 	}
 	wantMessages(t, p.DB, setupText)
 }
