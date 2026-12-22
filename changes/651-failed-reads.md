@@ -1,0 +1,1 @@
+- Console: a failed read no longer looks like an empty list. The `Recent` card on the Alerts page names the kinds of alerts that cannot be loaded and keeps the other rows. The advisory positions on the Portfolio page and the headlines on an instrument page show the error, without a count (#651)

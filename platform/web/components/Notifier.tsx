@@ -11,11 +11,11 @@ export function Notifier() {
     const tick = async () => {
       if (Notification.permission !== 'granted') return;
       const prefs = loadPrefs();
-      const events = await fetchAlerts().catch(() => null);
-      if (!alive || !events) return;
+      const feed = await fetchAlerts().catch(() => null);
+      if (!alive || !feed) return;
       const seen = loadSeen();
       const next = new Set(seen ?? []);
-      for (const e of events) {
+      for (const e of feed.events) {
         // an unsent signal stays unseen, because its owner can still mark it as sent
         if (e.notifies === false || next.has(e.id)) continue;
         next.add(e.id);
