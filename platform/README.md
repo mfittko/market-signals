@@ -992,3 +992,37 @@ The console uses the saved `instrument` and `granularity`, falling back to `WTIC
 API callers can override either query parameter. A positive `strategy` ID filters only decisions in the audit.
 Freshness applies to the selected candles. The API sets `stale` to `true` when the newest candle is more than
 three bars old and to `null` when there is no candle or the bar duration is unknown.
+
+### Strategy review rule
+
+`internal/evaluation/review.go` gives each paper strategy one verdict from its scorecard. The api does not run it yet.
+A review covers the active version of each strategy that an enabled bot uses on a watched pair inside the scope of the
+strategy. A strategy on several pairs gets one verdict for all of them, so a good pair can hide a bad one.
+
+The rule decides at three checkpoints: the first review with a comparison and at least 60, 120 and 240 entry days of the
+version. It reads the 99% interval of the excess R over random entries, from the same 1000 bootstrap rounds as the scorecard.
+
+| Verdict | Rule |
+|---|---|
+| `too early` | No checkpoint is decided yet. The reason says whether entry days or the comparison are missing. |
+| `retire` | The whole interval is below 0. This is a proposal, and the bot continues. |
+| `keep` | The whole interval is above 0 and the mean R after costs is above 0. The strategy continues on paper unchanged. |
+| `watch` | Every other result, also an interval above 0 without a profit after costs. |
+
+- Between checkpoints the verdict and its deciding numbers stay. After a gap, only the newest reached checkpoint is decided.
+- A review without a comparison decides nothing, and an earlier decision stays. After checkpoint 240 is decided, the
+  version gets no further decision.
+- A new version starts without a decision. A version that is activated again keeps its own trades and decision.
+- A balance reset ends each earlier decision, because its trades no longer count.
+
+A version without an edge gets a false `retire` or `keep` in about 1 of 20 cases over all three checkpoints. The simulated
+rate is 4% to 7%, because the bootstrap interval is somewhat too narrow. A weekly decision from the 95% interval would give
+a false verdict to about every second version. The rate counts for each version, so false verdicts add up over several
+strategies and versions.
+
+The rule finds only large differences. With 1 trade a day it finds a true excess of 0.3 R in about 80% of the cases and
+0.2 R in about 43%, so most strategies stay at `watch`. The first decision takes at least about three months. No verdict
+recommends a promotion or a larger size.
+
+The review gives no verdict to unattributed trades or to the pullback forward test, whose protocol is in
+https://github.com/mfittko/market-signals/issues/323.

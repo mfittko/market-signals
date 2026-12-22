@@ -31,6 +31,8 @@ type Baseline struct {
 	ExcessR         float64    `json:"excessR"`         // mean R of the trades minus MeanR
 	ExcessRInterval [2]float64 `json:"excessRInterval"` // 95% interval
 	TradesNeeded    *int64     `json:"tradesNeeded"`    // for 80% power at the 5% level, null for an excess of 0
+
+	excessR99 [2]float64 // 99% interval of ExcessR, for the weekly review only
 }
 
 type pair struct{ instrument, granularity string }
@@ -90,7 +92,7 @@ func addBaselines(ctx context.Context, d *sql.Tx, board []ScoreRow) error {
 		}
 		rng := rand.New(rand.NewPCG(baselineSeed, baselineSeed))
 		reps := research.DayBlocks(rng, len(days), blockDays, bootstrapReps)
-		mean, interval := meanInterval(rs, day, len(days), reps)
+		mean, interval, _ := meanInterval(rs, day, len(days), reps)
 		row.MeanRInterval = &interval
 		if len(rs) < len(row.trades) {
 			continue
@@ -107,7 +109,7 @@ func addBaselines(ctx context.Context, d *sql.Tx, board []ScoreRow) error {
 			excess[k] = rs[k] - random[k]
 		}
 		b := &Baseline{}
-		b.ExcessR, b.ExcessRInterval = meanInterval(excess, day, len(days), reps)
+		b.ExcessR, b.ExcessRInterval, b.excessR99 = meanInterval(excess, day, len(days), reps)
 		b.MeanR = mean - b.ExcessR
 		b.TradesNeeded = tradesNeeded(len(rs), b.ExcessR, b.ExcessRInterval)
 		row.Baseline = b
@@ -115,8 +117,8 @@ func addBaselines(ctx context.Context, d *sql.Tx, board []ScoreRow) error {
 	return nil
 }
 
-// meanInterval returns the mean of vals and its 95% block-bootstrap interval. day is the entry-day index of each value.
-func meanInterval(vals []float64, day []int, days int, reps [][]int) (float64, [2]float64) {
+// meanInterval returns the mean of vals and its 95% and 99% block-bootstrap intervals. day is the entry-day index of each value.
+func meanInterval(vals []float64, day []int, days int, reps [][]int) (mean float64, ci95, ci99 [2]float64) {
 	var total float64
 	sum, n := make([]float64, days), make([]float64, days)
 	for i, v := range vals {
@@ -133,8 +135,9 @@ func meanInterval(vals []float64, day []int, days int, reps [][]int) (float64, [
 		}
 		means[i] = s / c
 	}
-	ci := research.PercentileInterval(total/float64(len(vals)), means, 95)
-	return ci.Est, [2]float64{ci.Lo, ci.Hi}
+	mean = total / float64(len(vals))
+	narrow, wide := research.PercentileInterval(mean, means, 95), research.PercentileInterval(mean, means, 99)
+	return mean, [2]float64{narrow.Lo, narrow.Hi}, [2]float64{wide.Lo, wide.Hi}
 }
 
 // tradesNeeded is null for an excess of 0 and for a number that JSON cannot carry exactly.
