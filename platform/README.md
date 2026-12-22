@@ -511,8 +511,25 @@ The replay test plays the real WTICO/USD M1 bars of 2026-10-01 from 05:38 to
 proves the rules on this one event only. The watch of the 05:39 buy impulse reports
 the 06:01 sell flip as invalidated on the bar of 06:08.
 
-`GET /api/v1/watches` lists watches with triggers and their signals in arrival order.
-`GET /api/v1/watches/{id}/audit` returns the selected watch's bars, decisions and inputs.
+`GET /api/v1/watches` lists the newest 20 watches in opening order, with triggers and their signals in arrival order. The
+field `events` holds the audit rows of the watch except `observe`, in bar order. Each event adds two fields to its audit
+row: `text`, the message, which is empty for `retraced` and `unconfirmed`, and `delivery`, the status of its delivery row
+(`pending`, `sent`, `failed`, or empty without a row).
+`GET /api/v1/watches/{id}/audit` returns the selected watch's bars, decisions and inputs, also for an older watch.
+
+The Alerts page of the console lists these watches, newest first. The instrument page shows the watches of its
+instrument among these 20, and no card when there are none. Each watch shows its direction, state, opening time and
+steps: each impulse at the time it reached the watch, and each event at the close of its bar. An open watch shows both
+deadlines, a watch that waits for data shows only the latest end, and an ended one shows the reason in plain words.
+Under a message stands its delivery: `pending`, `sent`, `failed`, `not sent`, or `muted` with the no-trade reason. The
+list is read-only and refreshes every 30 seconds. After a failed read the card shows the error and keeps the last loaded
+watches.
+
+The feed of the Alerts page has one row for each event with a text. The row shows the start time of the bar, the text and
+the delivery, and links to the instrument on M1. While a console tab is open, a new event also raises one browser
+notification in each browser that has the signal preference in Settings on, whether or not a Pushover message was queued.
+An event is new for 30 minutes after its bar opened. A muted event raises none. When the read fails, the feed names
+"Follow-through watches" as not loaded and keeps its other rows.
 
 Known limits:
 

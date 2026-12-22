@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 	"github.com/mfittko/market-signals/platform/internal/watch"
 )
@@ -34,8 +36,19 @@ func TestWatchReads(t *testing.T) {
 	}
 	check(watch.Tick(ctx, d, now.Add(5*time.Minute), "GBP/USD", nil))
 	check(watch.Tick(ctx, d, now.Add(4*time.Hour), "USD/JPY", nil))
+	inputs := `"inputs":{"judged":{"granularity":"M1","barTime":"2026-01-05T10:05:00Z","kind":"volume-impulse","signal":"sell"},` +
+		`"line":null,"supertrend":null,"trend":null,"atr":null,"volumeRatio":2,"rsi":null,"extreme":null,"impulseOpen":null,"muted":"thin hour"}`
+	bar := `"time":"2026-01-05T10:07:00Z","open":2,"high":2,"low":1,"close":1.5,"volume":9`
+	_, err := d.Exec(`INSERT INTO watch_audit(watch_id,bar_time,candle,decision,inputs) VALUES(1,?,?,'confirmed',?)`,
+		db.TS(now.Add(time.Minute)), "{"+bar+"}", strings.TrimPrefix(inputs, `"inputs":`))
+	check(err)
+	_, _, err = settings.Write(ctx, d, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": true}, nil)
+	check(err)
+	check(db.Write(ctx, d, func(tx *sql.Tx) error {
+		return alert.Enqueue(ctx, tx, alert.Event{Kind: "watch-1", Instrument: "EUR/USD", Timeframe: "M1", BarTime: now.Add(time.Minute)})
+	}))
 	d.SetMaxOpenConns(1)
-	_, err := d.Exec("PRAGMA query_only=ON")
+	_, err = d.Exec("PRAGMA query_only=ON")
 	check(err)
 	s := New(Config{}, queue.NewDB(d), slog.Default())
 	request := func(method, suffix string, status int) []byte {
@@ -51,7 +64,12 @@ func TestWatchReads(t *testing.T) {
 		Watches []watch.Watch
 		Audit   []watch.Entry
 	}
-	check(json.Unmarshal(request("GET", "", 200), &result))
+	list := request("GET", "", 200)
+	event := `"events":[{` + bar + `,"decision":"confirmed",` + inputs + `,"text":"EUR/USD DOWN confirmed @ 1.5: 20-bar low on 2.0x volume","delivery":"pending"}]`
+	if !strings.Contains(string(list), event) || strings.Count(string(list), `"events":[]`) != 2 {
+		t.Fatalf("list %s, want one %s and two empty event lists", list, event)
+	}
+	check(json.Unmarshal(list, &result))
 	ws := result.Watches
 	if len(ws) != 3 || ws[0].State != "open" || ws[1].State != "waiting for data" || ws[2].State != "discarded" ||
 		ws[2].Outcome != "lifetime" || ws[2].Deadline != db.TS(now.Add(90*time.Minute)) || ws[2].HardDeadline != db.TS(now.Add(4*time.Hour)) ||
