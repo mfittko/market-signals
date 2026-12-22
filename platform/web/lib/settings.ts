@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useRef, useState, useSyncExternalStore } from 'react';
 import { api, type ApiError } from '@/lib/api';
 
 export type BotEntry = { enabled?: boolean; allocationPct?: number | null; strategyName?: string; riskPct?: number | null };
@@ -44,26 +44,36 @@ const pairList = (e: ApiError) => (Array.isArray(e.body?.pairs) ? e.body.pairs a
 function refusal(e: ApiError, watcherCard: boolean): string {
   switch (e.code) {
     case 'stale_base_revision': return 'Not saved. Another tab or client changed the settings. Reload to see the current settings, then repeat your change.';
-    case 'bot_needs_pair': return `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. ${watcherCard ? 'Tick each of these pairs under "Signal alerts per market"' : 'Add each of these pairs to "watchers" in data/settings.json and restart the api'}, then repeat your change.`;
+    case 'bot_needs_pair': return `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. ${watcherCard ? 'Tick each of these pairs under "Signal alerts per market"' : 'Add each of these pairs to "watchers" in data/settings.json and restart the api'}, then repeat your change.${watcherCard ? ' A pair without a box there goes to "watchers" in data/settings.json. Then restart the api.' : ''}`;
     case 'position_needs_pair': return `Not saved. The paper bot holds an open position on ${pairList(e)}, and its stop and target are checked only while the pair is watched. Keep the pair watched until the position closes.`;
     default: return `Not saved. ${e.message || 'The settings could not be written.'}`;
   }
 }
 
 export type Note = { ok: boolean; text: string; conflict?: boolean; stale?: number; reload?: boolean };
+const SAVING: Note = { ok: true, text: 'Saving…' };
+// a reload from any card ends the conflict of every card
+const current = (n: Note | null, revision?: number) => (n?.stale !== undefined && n.stale !== revision ? null : n);
 // The saves of one control and their note. A stale save is never repeated against a fresh revision.
 // watcherCard: the page shows the watcher card, so a refusal can point to it.
 export function useGoSave(watcherCard = true) {
-  const [last, setNote] = useState<Note | null>(null);
+  const [last, setLast] = useState<Note | null>(null);
   const { data } = useSettings();
-  // a reload from any card ends the conflict of every card
-  const note = last?.stale !== undefined && last.stale !== data?.revision ? null : last;
+  const note = current(last, data?.revision);
+  const saves = useRef(0); // the number of clicks, so a late Reload result can see a newer save
+  // A click clears the visible note, so a refusal found here came from an earlier queued save and is still unread.
+  const setNote = (next: Note) => setLast((prev) => {
+    const unread = current(prev, held.data?.revision);
+    if (!unread || unread.ok) return next;
+    if (next === SAVING || unread.text.includes(next.text)) return unread;
+    return { ...next, ok: false, text: `${unread.text} ${next.text}`, conflict: unread.conflict || next.conflict, stale: next.stale ?? unread.stale };
+  });
   const save = async (patch: (current: Values) => Values, done: string) => {
-    const saving = () => setNote({ ok: true, text: 'Saving…' });
-    saving();
+    saves.current++;
+    setLast(SAVING);
     try {
       await inTurn(async () => {
-        saving(); // again, because an earlier save of this control may have ended while this one waited
+        setNote(SAVING); // again, because an earlier save of this control may have ended while this one waited
         if (!held.data) throw new Error('The settings are not loaded.');
         const body = JSON.stringify({ ...patch(held.data.settings), baseRevision: held.data.revision });
         const { revision, settings } = await api<GoSettings>('/settings', { method: 'PATCH', body });
@@ -76,5 +86,5 @@ export function useGoSave(watcherCard = true) {
       setNote({ ok: false, text: refusal(err, watcherCard), conflict, stale: conflict ? held.data?.revision : undefined });
     }
   };
-  return { note, setNote, save };
+  return { note, setNote: setLast, saves, save };
 }

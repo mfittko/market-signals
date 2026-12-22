@@ -63,7 +63,7 @@ function NoTradeGate({ reload }: { reload: Reload }) {
 
 type Reload = () => Promise<boolean>;
 // The result of a Go save, beside the control that saved. Both regions stay mounted, so a screen reader announces a change.
-export function SaveNote({ saving: { note: saved, setNote }, reload, card }: { saving: ReturnType<typeof useGoSave>; reload: Reload; card: RefObject<HTMLDivElement | null> }) {
+export function SaveNote({ saving: { note: saved, setNote, saves }, reload, card }: { saving: ReturnType<typeof useGoSave>; reload: Reload; card: RefObject<HTMLDivElement | null> }) {
   const { error } = useSettings();
   const note = saved ?? (error ? { ok: false, text: `The settings could not be read: ${error}`, conflict: true } : null);
   const button = useRef<HTMLButtonElement>(null);
@@ -74,11 +74,14 @@ export function SaveNote({ saving: { note: saved, setNote }, reload, card }: { s
   }, [saved]);
   const again = async () => {
     setNote(note && { ...note, stale: undefined, reload: true }); // this conflict stays until the result replaces it, so the page keeps its height
-    if (!await reload()) return setNote({ ok: false, text: 'The settings could not be read again. Try Reload again.', conflict: true, reload: true });
+    const before = saves.current;
+    const ok = await reload();
+    if (saves.current !== before) return; // a newer save owns the note and the focus
+    if (!ok) return setNote({ ok: false, text: 'The settings could not be read again. Try Reload again.', conflict: true, reload: true });
     setNote({ ok: true, text: 'Settings reloaded.', reload: true });
     card.current?.focus({ preventScroll: true });
   };
-  return <div ref={region}>
+  return <div ref={region} style={{ scrollMarginTop: 80 }}>{/* clears the sticky navigation, two lines high on a narrow screen */}
     <div role="status">{note?.ok && <p className="msg ok">{note.text}</p>}</div>
     <div role="alert">{note && !note.ok && <p className="msg err">{note.text}</p>}</div>
     {note?.conflict && <button type="button" ref={button} onClick={() => void again()}>Reload</button>}

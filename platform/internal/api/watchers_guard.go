@@ -38,7 +38,11 @@ func (s *Server) engineGetJSON(ctx context.Context, path string, out any) error 
 // goRemovalRefusal is the guard while Go owns the bot: the Go store holds the bots and the positions, and the Node
 // book is empty. A failed read refuses. The position comes first, because switching the bot off does not free its pair.
 func (s *Server) goRemovalRefusal(ctx context.Context, values map[string]any, removed []string) string {
-	const where = " in the Paper bots card in Settings"
+	where := " in the Paper bots card in Settings"
+	// A bot that runs from the old flat format has no row in that card.
+	if bot, _ := values["bot"].(map[string]any); bot["enabled"] == true && bot["bots"] == nil {
+		where = " in the Go settings with PATCH /api/v1/settings"
+	}
 	const unread = "The alert list was not changed: the open positions of the paper bot could not be read."
 	held, err := settings.HeldPairs(ctx, s.st.DB, removed)
 	if err != nil {

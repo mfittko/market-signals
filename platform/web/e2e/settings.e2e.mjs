@@ -160,9 +160,20 @@ await scenario('a watcher toggle runs once and a waiting bot save says so', 'go'
   await box.evaluate((el) => el.scrollIntoView({ block: 'end' }));
   await page.keyboard.press('Space');
   await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per market", then repeat your change.');
-  assert.doesNotMatch(await cardOf(page).innerText(), /data\/settings\.json/);
-  const [top, bottom, height] = await cardOf(page).getByRole('alert').evaluate((el) => { const r = el.getBoundingClientRect(); return [r.top, r.bottom, innerHeight]; });
-  assert.ok(top >= 0 && bottom <= height, `the refusal is outside the window: ${top} to ${bottom} of ${height}`);
+  await says(cardOf(page), 'alert', 'A pair without a box there goes to "watchers" in data/settings.json. Then restart the api.');
+  const place = () => cardOf(page).getByRole('alert').evaluate((el) => { const r = el.getBoundingClientRect(); return [r.top, r.bottom, document.querySelector('.nav').getBoundingClientRect().bottom, innerHeight]; });
+  const visible = async () => {
+    const [top, bottom, nav, height] = await place();
+    assert.ok(top >= nav && bottom <= height, `the refusal at ${top} to ${bottom} is not between the navigation at ${nav} and the window end at ${height}`);
+  };
+  await visible();
+  // from the end of the page, the refusal must not stay under the sticky navigation
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  const [covered, , navigation] = await place();
+  assert.ok(covered < navigation, `the refusal at ${covered} starts below the navigation at ${navigation}, so this check proves nothing`);
+  await page.keyboard.press('Space');
+  await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5.');
+  await visible();
 
   let release;
   const held = new Promise((done) => { release = done; });
@@ -323,6 +334,48 @@ for (const width of [1280, 390]) {
     assert.deepEqual(['WTICO/USD|M5', 'XAU/USD|H1'].map((c) => settings.bot.bots[c].enabled), [true, true]);
   });
 }
+
+await scenario('a queued bot save keeps the refusal of the save before it', 'go', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const [refused, accepted] = [botBox(page, 'BTC/USD M5'), botBox(page, 'XAU/USD H1')];
+  await ticked(refused, false);
+  let release;
+  const held = new Promise((done) => { release = done; });
+  await page.route('**/api/v1/settings', async (route) => { if (route.request().method() === 'PATCH') await held; await route.fallback(); });
+  await refused.click();
+  await accepted.click();
+  release();
+  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\..*Saved\. The XAU\/USD H1 paper bot is on\./);
+  await ticked(accepted, true);
+  await ticked(refused, false);
+  assert.equal((await stack.stored()).settings.bot.bots['XAU/USD|H1'].enabled, true);
+  await accepted.click();
+  await says(cardOf(page), 'status', 'Saved. The XAU/USD H1 paper bot is off.');
+  assert.equal(await cardOf(page).getByRole('alert').innerText(), '', 'a new click keeps a refusal that was visible');
+});
+
+await scenario('a late reload result keeps the note and the focus of a newer save', 'go', 1280, async ({ open }) => {
+  const [winner, loser] = [await open(), await open()];
+  const box = botBox(loser, 'XAU/USD H1');
+  const news = loser.getByLabel('GNews mode');
+  await ticked(box, false);
+  await news.selectOption('shadow'); // a draft; its reset shows that the reload ended
+  await botBox(winner, 'WTICO/USD M5').click();
+  await says(cardOf(winner), 'status', 'paper bot is on.');
+  await box.click();
+  let release;
+  const held = new Promise((done) => { release = done; });
+  await loser.route('**/api/v1/engine/settings', async (route) => { await held; await route.fallback(); });
+  await cardOf(loser).getByRole('button', { name: 'Reload', exact: true }).click();
+  await ticked(botBox(loser, 'WTICO/USD M5'), true);
+  await box.focus();
+  await loser.keyboard.press('Space');
+  await says(cardOf(loser), 'status', 'The XAU/USD H1 paper bot is on.');
+  release();
+  await news.locator('option:checked', { hasText: 'off' }).waitFor({ state: 'attached' });
+  await says(cardOf(loser), 'status', 'The XAU/USD H1 paper bot is on.');
+  assert.ok(await focused(box), 'the late reload takes the focus');
+});
 
 await scenario('a failed reload keeps the conflict', 'go', 1280, async ({ open }) => {
   const [winner, loser] = [await open(), await open()];

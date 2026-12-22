@@ -132,7 +132,7 @@ func TestWatcherGuardReadsTheGoBotAndPositionsWhileGoOwnsTheBot(t *testing.T) {
 		refused  string // part of the refusal; "" means allowed
 	}{
 		"enabled bot":                  {"go", twoPairs, perCombo, "-", "", "WTICO/USD|M5", botCard},
-		"flat bot":                     {"go", twoPairs, flat, "-", "", "WTICO/USD|M5", botCard},
+		"flat bot":                     {"go", twoPairs, flat, "-", "", "WTICO/USD|M5", "switch the bot off in the Go settings with PATCH /api/v1/settings and"},
 		"disabled bot":                 {"go", twoPairs, perCombo, "-", "", "XAU/USD|H1", ""},
 		"enabled bot, owner node":      {"node", twoPairs, perCombo, "-", "", "WTICO/USD|M5", ""},
 		"enabled bot, no owner":        {"", twoPairs, perCombo, "-", "", "WTICO/USD|M5", ""},
