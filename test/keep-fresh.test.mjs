@@ -11,6 +11,10 @@ import {
 } from '../scripts/keep-fresh.mjs';
 import { buildServer } from '../scripts/signal-server.mjs';
 
+// A due cycle leaves an un-awaited candle and news cache refresh behind. Without this
+// stub it calls live providers and holds the process open until they answer or time out.
+globalThis.fetch = async () => { throw new Error('network disabled in tests'); };
+
 function tmpDb() {
   const dir = mkdtempSync(join(tmpdir(), 'keep-fresh-'));
   const dbPath = join(dir, 'db.sqlite');
