@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, stream recovery, a failed live poll, a signal notification with the engine stopped,
+// cancels, chat cancellation and errors, stream recovery, a failed live poll, a failed portfolio poll, a signal notification with the engine stopped,
 // strategy creation, coach replies and edit conflicts, the agent choice of a new run, and worker offline. Engine-backed routes are answered from
 // fixtures/engine.json inside the browser, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -439,6 +439,28 @@ scenario('a new run uses an agent of the filtered instrument', async (page) => {
   await press(page.getByRole('button', { name: 'Run', exact: true }), 'Run', 'console.log');
   await see(page.getByRole('status').filter({ hasText: 'Queued run #4242.' }), 'Queued run #4242.', 'console.log');
   if (sent.join() !== 'e2e-form-second') throw new Error(`the run request names the agent "${sent.join()}", want e2e-form-second`);
+});
+
+scenario('a failed portfolio poll hides the old figures until the next good poll', async (page) => {
+  const book = (equity) => ({ startingBalance: 10000, cash: 9000, marginLocked: 0, unrealized: 0, equity, halted: false, dayPnl: 0, realizedTotal: 0, positions: [], trades: [] });
+  let portfolio = book(10123.45); // null fails every read; the notifier may read this route too, so no request count
+  await page.route('**/api/v1/engine/portfolio', (route) => route.fulfill(portfolio ? { status: 200, json: { portfolio } } : { status: 500, json: { error: 'Book read failed' } }));
+  const poll = () => page.clock.fastForward(16000); // jumps over the 15 s interval
+  const figure = page.locator('.stat', { hasText: 'Equity' }).locator('.stat-v');
+  const unavailable = page.getByText('Portfolio unavailable: Book read failed', { exact: true });
+  await page.clock.install();
+  await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
+  await see(figure.getByText(/^10.123.45$/), '10,123.45', 'console.log');
+
+  portfolio = null;
+  await poll();
+  await see(unavailable, 'Portfolio unavailable: Book read failed', 'console.log');
+  if (await figure.count() || await page.getByText(/10.123.45/).count()) throw new Error('the page still shows an equity figure after a failed poll');
+
+  portfolio = book(10234.56);
+  await poll();
+  await see(figure.getByText(/^10.234.56$/), '10,234.56', 'console.log');
+  if (await unavailable.count()) throw new Error('the error stays after a good poll');
 });
 
 // last: nothing restarts the worker
