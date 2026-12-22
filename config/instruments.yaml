@@ -36,9 +36,9 @@ markets:
       sentinel: (platinum OR palladium OR auto catalyst OR mining supply)
       yahooSymbol: PL=F
   indices:
-    - slug: spx
+    - slug: spx500-usd
       name: "S&P 500"
-      lastValidated: 2026-07-11T15:47:53.252Z
+      lastValidated: 2026-12-21T23:10:22.000Z
       sentinel: (S&P 500 OR stock market OR Fed OR Federal Reserve OR rate cut OR rate hike OR recession OR tariff)
       yahooSymbol: ^GSPC
     - slug: tech100-usd
@@ -58,9 +58,6 @@ markets:
       lastValidated: 2026-07-11T15:47:53.252Z
     - slug: fr40-eur
       name: "France 40"
-      lastValidated: 2026-07-11T15:47:53.252Z
-    - slug: vix
-      name: "CBOE Volatility Index"
       lastValidated: 2026-07-11T15:47:53.252Z
   currencies:
     - slug: eur-usd

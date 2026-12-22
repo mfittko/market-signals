@@ -1,0 +1,1 @@
+- FXEmpire rates: the S&P 500 uses its new name `spx500-usd`, and the VIX is gone because FXEmpire no longer has a page for it; S&P 500 articles keep the name `spx` (#625)

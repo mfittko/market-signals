@@ -18,7 +18,7 @@ const BASE = `https://www.fxempire.com/api/v1/${LOCALE}`;
 
 const SEEDS = {
   commodities: ['brent-crude-oil', 'wti-crude-oil', 'natural-gas', 'gold', 'silver', 'platinum'],
-  indices: ['spx', 'tech100-usd', 'us30-usd', 'de30-eur', 'uk100-gbp', 'jp225-usd', 'fr40-eur', 'vix'],
+  indices: ['spx500-usd', 'tech100-usd', 'us30-usd', 'de30-eur', 'uk100-gbp', 'jp225-usd', 'fr40-eur'],
   currencies: ['eur-usd', 'usd-jpy', 'gbp-usd', 'usd-chf', 'usd-cad', 'aud-usd', 'nzd-usd'],
   'crypto-coin': ['bitcoin', 'ethereum', 'solana'],
 };
