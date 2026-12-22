@@ -5,7 +5,8 @@
 // on / and /runs and the execution text, snapshot source and proposal text on the run page. One more check answers one
 // run detail with a malformed body and expects the compatibility error on the run page. The catalogue checks read
 // touch sizes, focus outlines, running animations and api requests; the archive checks drive the confirmation
-// dialog of /strategies with the keyboard against stubbed strategy routes.
+// dialog of /strategies with the keyboard against stubbed strategy routes. The tab check drives the history tabs of the
+// instrument page, and three layout checks measure the run chart labels, the card gap on /runs and the version buttons.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -114,15 +115,18 @@ const runningAnimations = (page) => page.evaluate(() => document.getAnimations()
 const openStrategies = async (page, archive) => {
   const sent = [];
   let archived = false;
-  const version = (v) => ({ version: v, kind: 'prompt-only', prompt: `Prompt ${v}`, active: v === 2, createdBy: 'e2e', createdAt: '2026-11-20T11:40:00Z' });
+  const version = (v) => ({ version: v, kind: 'prompt-only', prompt: `Prompt ${v}`, active: v === 2, createdBy: 'console', createdAt: '2026-11-20T11:40:00Z' });
   await page.route(/\/api\/v1\/strategies(?:\/|$)/, async (route) => {
     const req = route.request();
     const key = `${req.method()} ${new URL(req.url()).pathname.slice('/api/v1'.length)}`;
     if (key === 'GET /strategies') return route.fulfill({ json: { strategies: [{ name: 'alpha', activeVersion: 2, versions: 3, agents: 0, updatedAt: '2026-11-20T11:40:00Z', archived }] } });
     if (key === 'GET /strategies/alpha') return route.fulfill({ json: { versions: [3, 2, 1].map(version), scopes: [] } });
     if (key !== 'POST /strategies/alpha/archive') return route.fulfill({ status: 501, json: { error: `no stub for ${key}` } });
-    sent.push(req.postDataJSON());
-    archived = archive.status === 200;
+    const body = req.postDataJSON();
+    sent.push(body);
+    if (archive.status === 200) archived = body.archived;
+    // an instant answer hides that a button disabled for a rendered frame loses the focus
+    await new Promise((ok) => setTimeout(ok, 300));
     return route.fulfill(archive);
   });
   await page.goto(BASE + '/strategies', { waitUntil: 'load' });
@@ -138,6 +142,7 @@ const confirmArchive = async (page, dialog) => {
   await page.keyboard.press('Enter');
   await dialog.waitFor({ state: 'hidden', timeout: SETTLE_CAP_MS });
 };
+const focusOn = (page, name) => page.locator('button:focus', { hasText: name }).waitFor({ timeout: SETTLE_CAP_MS });
 const expectOneArchive = (sent) => expect(JSON.stringify(sent) === '[{"archived":true,"baseVersion":3}]', `archive requests: ${JSON.stringify(sent)}`);
 
 const PAGE_CHECKS = {
@@ -188,6 +193,10 @@ const PAGE_CHECKS = {
     await confirmArchive(page, dialog);
     await page.getByRole('status').filter({ hasText: 'Archived. Find it under the Archived filter.' }).waitFor({ timeout: SETTLE_CAP_MS });
     expectOneArchive(sent);
+    await focusOn(page, 'Restore');
+    await page.keyboard.press('Enter');
+    await page.getByRole('status').filter({ hasText: 'Restored.' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await focusOn(page, 'Archive');
   },
   'refused archive shows the conflict with Reload': async (page) => {
     const { sent, dialog } = await openStrategies(page, { status: 409, json: { error: 'strategy changed', hint: 'reload it', code: 'stale_base_version', currentVersion: 4 } });
@@ -195,6 +204,59 @@ const PAGE_CHECKS = {
     const alert = page.getByRole('alert').filter({ hasText: 'The current version is v4.' });
     await alert.getByRole('button', { name: 'Reload' }).waitFor({ timeout: SETTLE_CAP_MS });
     expectOneArchive(sent);
+    await focusOn(page, 'Archive');
+  },
+  'history tabs move with Left, Right, Home and End': async (page) => {
+    await page.route(ENGINE, (route) => {
+      const req = route.request();
+      return route.fulfill({ json: fixture[stubKey(req.method(), new URL(req.url()).pathname.slice('/api/v1'.length))] });
+    });
+    await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+    const tabs = page.getByRole('tablist', { name: 'History' }).getByRole('tab');
+    const names = ['Signals', 'Paper trades'];
+    const expectTab = async (key, at) => {
+      await page.keyboard.press(key);
+      const state = await tabs.evaluateAll((els) => els.map((el) => `${el.getAttribute('aria-selected')} ${el.tabIndex} ${el === document.activeElement}`));
+      expect(state[at] === 'true 0 true' && state[1 - at] === 'false -1 false', `${key}: selected, tabIndex and focus of the tabs are ${JSON.stringify(state)}`);
+      expect(await page.getByRole('tabpanel', { name: names[at] }).isVisible(), `${key}: the panel ${names[at]} is not visible`);
+      expect(await page.getByText('closed paper trades').isVisible() === (at === 1), `${key}: the panel shows the content of the other tab`);
+    };
+    await tabTo(page, tabs.first());
+    // both ends wrap, and a modified key changes nothing
+    for (const [key, at] of [['ArrowRight', 1], ['ArrowRight', 0], ['ArrowLeft', 1], ['ArrowLeft', 0], ['End', 1], ['Home', 0], ['Shift+ArrowRight', 0]]) await expectTab(key, at);
+  },
+  'run chart labels with five-digit prices fit at phone width': async (page) => {
+    const detail = await getJSON('/api/v1' + runPath);
+    detail.run.proposal = { action: 'open', side: 'short', stop: 25120.4, target: 24780.6 };
+    detail.run.legacyDecision = { action: 'open', side: 'short', stop: 25190.4, target: 24650.6 };
+    detail.snapshot.payload.quote = { last: 25010.5 };
+    await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: detail }));
+    await page.setViewportSize(VIEWPORTS.phone);
+    await page.goto(BASE + runPath, { waitUntil: 'load' });
+    const chart = page.locator('.chart-card svg[role="img"]');
+    for (const text of ['agent stop 25120.4', 'agent target 24780.6', 'engine stop 25190.4', 'engine target 24650.6', 'entry 25010.5']) await chart.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const cut = await chart.evaluate((svg) => {
+      const right = svg.getBoundingClientRect().right;
+      return [...svg.querySelectorAll('text')].map((t) => [t.textContent, t.getBoundingClientRect().right - right]).filter(([, over]) => over > 0);
+    });
+    expect(!cut.length, `labels past the right edge, in px: ${JSON.stringify(cut)}`);
+  },
+  'runs page keeps the gap under the pipeline health card': async (page) => {
+    await page.goto(BASE + '/runs', { waitUntil: 'load' });
+    const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Pipeline health' }) });
+    await card.waitFor({ timeout: SETTLE_CAP_MS });
+    const gap = await card.evaluate((el) => el.nextElementSibling.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
+    expect(Math.abs(gap - 16) < 0.5, `the gap is ${gap} px`);
+  },
+  'version buttons are fully visible at phone width': async (page) => {
+    await page.setViewportSize(VIEWPORTS.phone);
+    const { dialog } = await openStrategies(page, { status: 200, json: {} });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden', timeout: SETTLE_CAP_MS });
+    const buttons = page.getByRole('button', { name: /^(?:Load|Activate)$/ });
+    expect(await buttons.count() === 5, `${await buttons.count()} version buttons`);
+    const cut = await buttons.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right - el.closest('.scroll').getBoundingClientRect().right).filter((over) => over > 0));
+    expect(!cut.length, `version buttons past the right edge, in px: ${JSON.stringify(cut)}`);
   },
   // a malformed run detail for this one page shows the compatibility error, never the run
   'malformed run detail shows the compatibility error': async (page) => {

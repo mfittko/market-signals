@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api, money, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { BotBadge, useActiveBots } from '@/lib/bots';
@@ -17,6 +17,7 @@ import { withPrice, type PollRange } from '@/lib/forming-bar';
 const LIMIT = 10;
 const POLL_MS = 15000;
 const PRICE_POLL_MS = 2000;
+const TABS = ['signals', 'trades'] as const;
 type Price = { mid: number; spread: number; time: string | null };
 type Live ={ candles: Candle[]; supertrend: STPoint[]; signals: InstrumentDetail['signals']; quote?: { last?: number }; fetchedAt: string; granularity?: string };
 type NewsItem = { title: string; titleOriginal?: string; relevant?: boolean; pending?: boolean; summary?: string; source: string; time: string; url: string | null; tone: string | null; escalation: boolean };
@@ -58,7 +59,7 @@ function InstrumentView() {
   const [d, setD] = useState<InstrumentDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { tick, newsTick } = useLive(undefined, slug);
-  const [tab, setTab] = useState<'signals' | 'trades'>('signals');
+  const [tab, setTab] = useState<(typeof TABS)[number]>('signals');
   const w = useWatchers();
   const [allSig, setAllSig] = useState(false);
   const [allTr, setAllTr] = useState(false);
@@ -139,6 +140,17 @@ function InstrumentView() {
     return () => { dead = true; };
   }, [slug, newsTick]);
 
+  const onTabKey = (e: KeyboardEvent) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const i = TABS.indexOf(tab);
+    const next = e.key === 'ArrowLeft' ? i - 1 : e.key === 'ArrowRight' ? i + 1 : e.key === 'Home' ? 0 : e.key === 'End' ? -1 : null;
+    if (next === null) return;
+    e.preventDefault();
+    const to = TABS.at(next % TABS.length)!; // -1 is the last tab, so both ends wrap
+    setTab(to);
+    document.getElementById(`tab-${to}`)?.focus();
+  };
+
   if (error) return <main className="wrap"><Link href="/">← Desk</Link><div className="msg err" role="alert" style={{ marginTop: 12 }}>{error}</div></main>;
   if (!d) return <main className="wrap"><Loading full /></main>;
 
@@ -184,9 +196,9 @@ function InstrumentView() {
       </Card>
 
           <Card>
-            <div className="tabs" role="tablist" aria-label="History">
-              <button role="tab" id="tab-signals" aria-selected={tab === 'signals'} aria-controls="pane-history" onClick={() => setTab('signals')}>Signals <span className="muted small">{d.signals.length}</span></button>
-              <button role="tab" id="tab-trades" aria-selected={tab === 'trades'} aria-controls="pane-history" onClick={() => setTab('trades')}>Paper trades <span className="muted small">{d.trades.length}</span></button>
+            <div className="tabs" role="tablist" aria-label="History" onKeyDown={onTabKey}>
+              <button role="tab" id="tab-signals" tabIndex={tab === 'signals' ? 0 : -1} aria-selected={tab === 'signals'} aria-controls="pane-history" onClick={() => setTab('signals')}>Signals <span className="muted small">{d.signals.length}</span></button>
+              <button role="tab" id="tab-trades" tabIndex={tab === 'trades' ? 0 : -1} aria-selected={tab === 'trades'} aria-controls="pane-history" onClick={() => setTab('trades')}>Paper trades <span className="muted small">{d.trades.length}</span></button>
             </div>
             <div id="pane-history" role="tabpanel" aria-labelledby={`tab-${tab}`}>
             {tab === 'signals' && (<>

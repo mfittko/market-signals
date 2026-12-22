@@ -77,10 +77,10 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
   }, []);
   const narrow = W < 560;
   const H = narrow ? 300 : 380;
-  // The right margin holds the price labels. Long labels ("agent stop 91.234", "entry 91.344") only exist on
+  // The right margin holds the price labels. Long labels ("engine target 24650.6", "entry 91.344") only exist on
   // run pages, so other charts use a narrow margin and give the plot the space.
   const longLabels = price != null || !!agent || !!engine;
-  const PAD = { l: 8, r: longLabels ? (narrow ? 104 : 150) : (narrow ? 80 : 88), t: 14, b: 32 };
+  const PAD = { l: 8, r: longLabels ? (narrow ? 140 : 150) : (narrow ? 80 : 88), t: 14, b: 32 };
   const fitW = Math.max(10, Math.floor((W - PAD.l - PAD.r) / MIN_BAR));
   // x-axis zoom: null fits the width at MIN_BAR px per candle; a number shows that many candles (at most the loaded ones)
   const fit = Math.min(all.length, span ?? fitW);
