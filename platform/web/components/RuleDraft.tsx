@@ -51,7 +51,8 @@ export function RuleDraft({ draft: { rule, watched } }: { draft: Draft }) {
       {!watched && <div>{UNWATCHED}</div>}
       <div className="muted">{DELIVERY}</div>
       {!created && <>
-        <label>Expiry, at most 30 days ahead<input type="datetime-local" max="9999-12-31T23:59" required value={edits.expires ?? localInput(timeMs(rule.expiresAt))} onChange={(e) => { setEdits({ expires: e.target.value }); setProblem(null); }} /></label>
+        {/* a new expiry answers a refusal, which is a string, but the warning that the rule may be stored stays */}
+        <label>Expiry, at most 30 days ahead<input type="datetime-local" max="9999-12-31T23:59" required value={edits.expires ?? localInput(timeMs(rule.expiresAt))} onChange={(e) => { setEdits({ expires: e.target.value }); setProblem((p) => (typeof p === 'string' ? null : p)); }} /></label>
         {problem && <p className="msg err" role="alert" style={{ margin: 0 }}>{problem}</p>}
         <div ref={buttons} className="chips" style={{ scrollMarginBottom: 16 }}><button type="submit">Create</button><button type="button" className="ghost" onClick={() => { if (!busy.current) setDiscarded(true); }}>Discard</button></div>
       </>}

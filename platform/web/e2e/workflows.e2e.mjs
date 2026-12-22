@@ -210,9 +210,14 @@ scenario('a refused, unanswered or discarded rule draft stores nothing', async (
     await page.setViewportSize({ width, height: 900 });
     edited = localInput(Date.now() + days * DAY);
     await expiry.fill(edited);
-    await card.getByRole('alert').waitFor({ state: 'detached', timeout: WAIT_MS })
-      .catch(() => { throw new Error(`${current}: a new expiry keeps the old message`); });
-    await create.click();
+    await holds(expiry, edited, 'console.log');
+    // the first pass follows the refusal, the second follows the warning
+    if (posts === 1) {
+      await card.getByRole('alert').waitFor({ state: 'detached', timeout: WAIT_MS })
+        .catch(() => { throw new Error(`${current}: a new expiry keeps the old refusal`); });
+    } else if (!await warning.isVisible()) throw new Error(`${current}: a new expiry removes the warning that the rule may be stored`);
+    // the answer of this request, so that the old warning cannot pass the next check
+    await Promise.all([page.waitForResponse((r) => r.url() === RULES && r.request().method() === 'POST'), create.click()]);
     await see(warning, 'No usable answer arrived', 'console.log');
     await see(warning.getByRole('link', { name: 'Alerts page', exact: true }), 'Alerts page', 'console.log');
     await holds(expiry, edited, 'console.log');
