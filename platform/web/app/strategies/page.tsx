@@ -17,7 +17,7 @@ function Scorecard({ name, board, error }: { name: string; board: Evaluation['sc
   if (error) return <p role="alert" className="msg err">{error}</p>;
   if (!board) return <Loading />;
   const rows = board.filter((r) => r.strategyName === name).sort((a, b) => b.strategyDbVersion! - a.strategyDbVersion!);
-  if (!rows.length) return <p className="muted">The Go paper bot has closed no trade with this strategy.</p>;
+  if (!rows.length) return <p className="muted">No trades to score.</p>;
   return (
     <div className="scroll"><table>
       <thead><tr><th>Version</th><th>Trades</th><th>Days</th><th>Mean R after costs</th></tr></thead>

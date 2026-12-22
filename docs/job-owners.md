@@ -414,7 +414,7 @@ curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: a
 
 The response carries the stored value in `botModelCalls`.
 
-A halted Go account skips every bar with the reason `halted`. To clear the halt, call the reset route. It sets the
+A halted Go account skips every bar with the reason `halted`. To clear the halt, call the halt reset route. It sets the
 peak equity to the current equity, as the Node halt reset does. A healthy account stays unchanged:
 
 ```sh
@@ -424,6 +424,36 @@ curl -s -X POST -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/
 A success answers 200 with `{"ok": true}`, also when the account was not halted. The route answers 503 with
 `paper account not seeded` while the Go store has no paper account. After the call, the
 health route field `halted` shows the result.
+
+### Balance reset
+
+A balance reset starts the Go paper account afresh. In one transaction it closes every open position with the reason
+`reset`, sets cash and peak equity to the starting balance and clears a halt. A position closes at the newest stored
+bar close of its instrument and granularity, or at its last mark when no such bar is stored. Realized profit, trade
+statistics, the equity curve and the scoreboard then count from the reset. Older trades stay in the closed-trades table
+with the label `before reset`. The bots keep running on the new balance. A reset has no undo, and each call is a new
+reset.
+
+On the Portfolio page, press `Reset paper balance`. The dialog shows the number of open positions and the starting
+balance and asks for the operator token. The console sends the token once and does not keep it. The button shows only
+while `jobOwner.bot` is `go`. The same reset as a command:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/paper/reset-balance
+```
+
+A success answers 200 with `{"ok": true}`. A refusal changes nothing:
+
+| Answer | Cause | Recovery |
+|---|---|---|
+| 401 `unauthorized` | The token is wrong, or the api has none. | Send the `MS_OPERATOR_TOKEN` of the api. If the api has no token, add the line `MS_OPERATOR_TOKEN=<token>` to `platform/.dev/env` of the main checkout and restart the api. |
+| 409 that names the live switch | `jobOwner.bot` is not `go`. | Complete the [live switch](#live-switch). |
+| 409 that names `platform/scripts/backup.sh` | `MS_BACKUP_DIR` holds no marked backup of the last 26 hours. | Run `platform/scripts/backup.sh scheduled` in the main checkout, then repeat the reset. |
+| 503 `paper account not seeded` | The Go store has no paper account. | Import the Node book with step 2 of the [live switch](#live-switch). |
+
+`switch-launchd.sh up` sets `MS_BACKUP_DIR` from `backupDir` in `data/settings.json`. If `backupDir` was unset or has
+changed since then, set it and run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from `platform/` first. A
+backup in the default folder of a manual `backup.sh` run does not count.
 
 ### Live switch
 
@@ -475,7 +505,7 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
    whose scope includes the combo, the reason is `paid model calls are off`. If the reason is
    `no strategy assigned to this bot` or `combo not in active strategy scope`, assign a strategy whose scope includes
    the combo before step 6. If `halted` is `true`, the Node book was halted at the import. Clear the halt with the
-   reset route above only if you would have reset it in Node.
+   halt reset route above only if you would have reset it in Node.
 6. Turn on paid calls: `PUT` the body `{"botModelCalls": true}` as shown above. After the next event bar, the health
    route shows a time in `llm.lastOkAt` and in `lastDecisionAt` of the combo. If `lastDecisionAt` moves and
    `llm.lastOkAt` stays empty, the model call failed. Turn paid calls off with `{"botModelCalls": false}` and read

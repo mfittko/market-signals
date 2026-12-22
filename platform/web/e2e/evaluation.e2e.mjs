@@ -33,7 +33,7 @@ try {
       audit: [{ ...report.audit[0], reason: 'Journal note' }] });
     assert.match(proposals, /Journal note/);
     assert.match(proposals, /Fresh candles/);
-    assert.match(proposals, /No recorded trades/);
+    assert.match(proposals, /No trades to score/);
     assert.match(proposals, /Confirmed breakout/);
     assert.match(proposals, /Insufficient history/);
     const empty = await show({ ok: true, stale: null, scoreboard: [], audit: [], baselines: null, gateDisagreement: null, axisExpectancy: null });
@@ -47,7 +47,7 @@ try {
       } else {
         assert.match(error, /Evaluation unavailable/);
       }
-      assert.doesNotMatch(error, /No recorded trades|private/);
+      assert.doesNotMatch(error, /No trades to score|private/);
     }
 
     // Strategies page: the scorecard of the selected strategy and the type of each version.
@@ -71,7 +71,7 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.E2E_OUT) await page.screenshot({ path: `${process.env.E2E_OUT}/strategies-${width}.png`, fullPage: true });
     await page.getByRole('button', { name: /^Fresh/ }).click();
-    await card('Paper scorecard').getByText('The Go paper bot has closed no trade with this strategy.').waitFor();
+    await card('Paper scorecard').getByText('No trades to score.').waitFor();
     assert.deepEqual(methods, ['GET']); // one response holds the rows of all strategies
     await openStrategies({ error: 'private' }, 500);
     await card('Paper scorecard').getByRole('alert').getByText('Scorecard unavailable.').waitFor();

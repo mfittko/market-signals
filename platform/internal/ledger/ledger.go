@@ -617,6 +617,62 @@ func ResetHalt(ctx context.Context, d *sql.DB, key string, at time.Time) error {
 	return err
 }
 
+// ResetBalance starts the account afresh: it closes every open position, sets cash and peak equity to the starting
+// balance and clears a halt. A position closes at the newest stored bar close of its combo, else at its last mark.
+// The journal row keeps the account values from before the reset and the highest trade ID, which BalanceReset reads.
+func ResetBalance(ctx context.Context, d *sql.DB, key string, at time.Time) error {
+	if at.IsZero() {
+		return errNoTime
+	}
+	_, err := run(ctx, d, "reset_balance", key, nil, func(tx *sql.Tx, halted bool) (*int64, error) {
+		var cash float64
+		var peak *float64
+		if err := tx.QueryRowContext(ctx, `SELECT cash, peak_equity FROM ledger_account WHERE id = 1`).Scan(&cash, &peak); err != nil {
+			return nil, err
+		}
+		open, err := openPositions(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range open {
+			var price float64
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT close FROM candles WHERE instrument = $1 AND granularity = $2
+				ORDER BY time DESC LIMIT 1), $3)`, p.instrument, p.granularity, p.lastMark).Scan(&price); err != nil {
+				return nil, err
+			}
+			if err := closeIn(ctx, tx, key, p, price, "reset", at); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE ledger_account SET cash = starting_balance, peak_equity = starting_balance, halted = false WHERE id = 1`); err != nil {
+			return nil, err
+		}
+		var through int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(max(id), 0) FROM ledger_trades`).Scan(&through); err != nil {
+			return nil, err
+		}
+		return nil, journal(ctx, tx, at, "reset", nil, "balance", key, map[string]any{
+			"cash": cash, "peakEquity": peak, "halted": halted, "throughTradeId": through})
+	})
+	return err
+}
+
+// BalanceReset returns the time of the newest balance reset and its last trade ID. Trades with a higher ID count from
+// the reset. Without a reset the time is nil and the ID is 0.
+func BalanceReset(ctx context.Context, tx *sql.Tx) (*time.Time, int64, error) {
+	var at time.Time
+	var through int64
+	err := tx.QueryRowContext(ctx, `SELECT at, context->>'throughTradeId' FROM ledger_journal
+		WHERE action = 'reset' AND reason = 'balance' ORDER BY id DESC LIMIT 1`).Scan(&at, &through)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	return &at, through, nil
+}
+
 func haltIn(ctx context.Context, tx *sql.Tx, key, reason string, at time.Time) error {
 	open, err := openPositions(ctx, tx)
 	if err != nil {
