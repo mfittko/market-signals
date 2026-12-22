@@ -7,6 +7,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,8 +19,10 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 const MaxOutputBytes = 8000
@@ -43,7 +46,7 @@ func obj(props map[string]any) map[string]any {
 func Definitions() []Def {
 	return []Def{
 		{"get_snapshot", "The frozen decision-point snapshot this run was created for: event, price, supertrend, strategy, portfolio and news context at the moment of the event.", obj(map[string]any{})},
-		{"get_portfolio", "The CURRENT paper portfolio from the engine: equity, cash, halted flag and open positions.", obj(map[string]any{})},
+		{"get_portfolio", "The CURRENT paper portfolio: equity, cash, halted flag, unrealized result and open positions. It comes from the Go paper account while Go owns the paper bot (jobOwner.bot is go), else from the engine.", obj(map[string]any{})},
 		{"get_recent_candles", "Recent COMPLETE candles for this agent's instrument and granularity (the forming candle is never returned).",
 			obj(map[string]any{"count": map[string]any{"type": "integer", "minimum": 1, "maximum": 120}})},
 		{"get_recent_signals", "Recent supertrend signals for this agent's instrument and granularity, newest first.",
@@ -53,6 +56,27 @@ func Definitions() []Def {
 		{"schedule_followup", "Ask to be re-run after a delay (10-3600 seconds). Your current proposal is recorded as interim. The resumed run is validated and filled against this run's frozen snapshot, so the delay must end inside your freshness budget (default 900 seconds from the snapshot time) with 60 seconds left for the resumed run. A longer delay is refused with the current limit.",
 			obj(map[string]any{"seconds": map[string]any{"type": "integer", "minimum": 10, "maximum": 3600}, "reason": map[string]any{"type": "string"}})},
 	}
+}
+
+// GoOwnsBot reports whether jobOwner.bot is go. A failed settings read is an error and never means node, because
+// after the switch the engine holds the retired book.
+func GoOwnsBot(ctx context.Context, d *sql.DB) (bool, error) {
+	snap, err := settings.Load(ctx, d)
+	return err == nil && snap.Values[settings.JobOwnerKey("bot")] == "go", err
+}
+
+// GoPortfolio is ledger.PaperPortfolio while jobOwner.bot is go, and nil otherwise, when the caller asks the engine.
+// A failed read and an account that is not seeded are errors, on which no caller asks the engine.
+func GoPortfolio(ctx context.Context, d *sql.DB) (map[string]any, error) {
+	owned, err := GoOwnsBot(ctx, d)
+	if err != nil || !owned {
+		return nil, err
+	}
+	pf, err := ledger.PaperPortfolio(ctx, d)
+	if err == nil && pf == nil {
+		err = errors.New("paper account not seeded; run the ledger import of the live switch steps in docs/job-owners.md")
+	}
+	return pf, err
 }
 
 // Engine reads the deterministic engine's HTTP API with GET calls.
@@ -179,7 +203,20 @@ func (g *Gateway) Exec(ctx context.Context, attemptID, fence int64, tc *queue.To
 				Positions []map[string]any `json:"positions"`
 			} `json:"portfolio"`
 		}
-		if err := eng.Get(ctx, "/api/portfolio", nil, &raw); err != nil {
+		var book map[string]any
+		if st != nil {
+			var err error
+			if book, err = GoPortfolio(ctx, st.DB); err != nil {
+				return "", err
+			}
+		}
+		if p := &raw.Portfolio; book != nil {
+			p.Equity, p.Cash, p.Halted = book["equity"].(float64), book["cash"].(float64), book["halted"].(bool)
+			p.Positions = book["positions"].([]map[string]any)
+			for _, pos := range p.Positions {
+				p.Unreal += pos["unrealized"].(float64)
+			}
+		} else if err := eng.Get(ctx, "/api/portfolio", nil, &raw); err != nil {
 			return "", err
 		}
 		keep := []string{"id", "instrument", "side", "notional", "entry_price", "stop", "target", "last_mark", "unrealized", "granularity"}

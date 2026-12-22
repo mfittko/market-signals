@@ -11,8 +11,8 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
-// EngineFeed reads the M1 bars and the position timeframe from the Go candle store. Only the kill switch comes from
-// the engine, because Node owns the bot.
+// EngineFeed reads the M1 bars and the position timeframe from the Go candle store. The kill switch comes from the Go
+// paper account while Go owns the bot, else from the engine.
 type EngineFeed struct {
 	Eng *tools.Engine
 	DB  *sql.DB          // reads the settings and the candles; required

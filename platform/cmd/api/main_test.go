@@ -359,6 +359,54 @@ func TestRunBindsThenStartsLoopsThenServes(t *testing.T) {
 	}
 }
 
+// offline refuses every outbound request.
+type offline struct{}
+
+func (offline) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("the test has no network")
+}
+
+// The api starts the position monitor without an engine URL: health reports a clean monitor pass.
+func TestStartRunsTheMonitorWithoutAnEngine(t *testing.T) {
+	for _, k := range []string{"MS_SETTINGS", "MS_PULLBACK_JOURNAL", "MS_PULLBACK_START"} {
+		t.Setenv(k, "")
+	}
+	local := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	network := http.DefaultTransport
+	http.DefaultTransport = offline{} // the keeper and the other loops use it
+	defer func() { http.DefaultTransport = network }()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	addr, done := freeAddr(t), make(chan error, 1)
+	go func() {
+		done <- start(ctx, slog.New(slog.DiscardHandler), addr, filepath.Join(t.TempDir(), "ms.db"), "", false, "w", "i")
+	}()
+	var pass any
+	for deadline := time.Now().Add(10 * time.Second); pass == nil && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		resp, err := local.Get("http://" + addr + "/api/v1/health")
+		if err != nil {
+			continue // not listening yet
+		}
+		var h struct {
+			Monitor map[string]any `json:"monitor"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&h)
+		resp.Body.Close()
+		if err != nil {
+			t.Error(err)
+			break
+		}
+		pass = h.Monitor["lastPassAgeSeconds"]
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if pass == nil {
+		t.Fatal("health reports no monitor pass without an engine URL")
+	}
+}
+
 // awaitServe fails the test when run returns or stalls before it serves.
 func awaitServe(t *testing.T, served <-chan struct{}, done <-chan error) {
 	t.Helper()

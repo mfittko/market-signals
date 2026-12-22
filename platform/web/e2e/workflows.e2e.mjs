@@ -74,8 +74,7 @@ const wizardReview = async (page, name) => {
     await see(page.locator('[aria-current="step"]', { hasText: step }), step, 'console.log');
   }
   await press(page.getByText('Sharpen it with the grill (optional)', { exact: true }), 'Sharpen it with the grill', 'console.log');
-  // after an edit the label names its Regenerate button instead of the text box, so the box is found through the label
-  return page.locator('label', { hasText: 'Strategy prompt.' }).getByRole('textbox');
+  return page.getByRole('textbox', { name: 'Strategy prompt. You can edit it.', exact: true });
 };
 
 mkdirSync(OUT, { recursive: true });
@@ -330,6 +329,12 @@ scenario('the wizard creates a strategy after a coach proposal is undone', async
   if (!generated.startsWith(`Strategy ${name} for SMOKE/TEST on M5.`)) throw new Error(`the wizard prompt reads "${generated}"`);
   // a hand edit tells a restored text from a regenerated one
   await editor.fill(edit);
+  // a click on the label text must reach the text box, not the button that appears beside it after an edit
+  await see(page.getByText('Regenerate from my answers', { exact: true }), 'Regenerate from my answers', 'console.log');
+  await holds(editor, edit, 'console.log'); // the text box keeps its name beside the button
+  await press(page.getByText('Strategy prompt. You can edit it.'), 'Strategy prompt. You can edit it.', 'console.log');
+  await holds(editor, edit, 'console.log');
+  if (!await editor.evaluate((el) => el === document.activeElement)) throw new Error('a click on the label text did not focus the text box');
   await press(page.getByRole('button', { name: 'Start the grill', exact: true }), 'Start the grill', 'console.log');
   await holds(editor, proposal, 'console.log');
   await press(page.getByRole('button', { name: 'Undo the proposal', exact: true }), 'Undo the proposal', 'console.log');
