@@ -521,10 +521,15 @@ func TestDryRunReconcilesHistoryAndBalances(t *testing.T) {
 		`CREATE TABLE predictions (id INTEGER PRIMARY KEY, instrument, granularity, candle_time, forming, price,
 			horizon_bars, asked_at, provider, model, action, probabilities, confidence, quality, trend_confirmed, latency_ms, state)`,
 		`INSERT INTO predictions VALUES(1,'WTICO/USD','M5','2026-01-01T00:00:00.000000000Z',1,NULL,3,
-			'2026-01-01T00:01:00.000Z','test',NULL,'long','{"long":1,"short":0,"no_trade":0}',NULL,NULL,NULL,NULL,'{}')`)
+			'2026-01-01T00:01:00.000Z','test',NULL,'long','{"long":1,"short":0,"no_trade":0}',NULL,NULL,NULL,NULL,'{}')`,
+		// The only known column that no import statement reads.
+		`UPDATE news_provider_state SET cursor_news='cursor-1'`)
 	r := run(t, d, o)
 	if !r.OK() || r.Committed || imported(t, d) != 0 || count(t, d, "SELECT count(*) FROM predictions") != 0 || len(r.Tables) != 16 {
 		t.Fatal(r)
+	}
+	if !slices.Contains(r.Invariants, legacy.Check{Name: "source columns", OK: true, Detail: "0 source columns are not imported []"}) {
+		t.Errorf("known columns must pass the source columns check: %+v", r.Invariants)
 	}
 	for name, tr := range r.Tables {
 		if tr.Source == 0 || tr.Source != tr.Destination || !slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool {
@@ -770,11 +775,45 @@ func TestImportErrorsHoldNoSourceValue(t *testing.T) {
 	}
 }
 
-func TestImportCommandListsDifferences(t *testing.T) {
+func buildImport(t *testing.T) string {
+	t.Helper()
 	bin := filepath.Join(t.TempDir(), "import")
 	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/import").CombinedOutput(); err != nil {
 		t.Fatalf("build import: %v %s", err, out)
 	}
+	return bin
+}
+
+func dbFile(t *testing.T, d *sql.DB) string {
+	t.Helper()
+	var seq int
+	var name, path string
+	if err := d.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestImportCommandNamesAnUnknownColumn(t *testing.T) {
+	bin, path, o := buildImport(t), dbFile(t, testutil.DB(t)), fixture(t, 101)
+	dryRun := func() (string, int) {
+		cmd := exec.Command(bin, "--sqlite", o.SQLitePath, "--settings", o.SettingsPath, "--db", path)
+		out, _ := cmd.Output()
+		return string(out), cmd.ProcessState.ExitCode()
+	}
+	if out, exit := dryRun(); exit != 0 || !strings.Contains(out, "ok   source columns: 0 ") {
+		t.Fatalf("known columns: exit %d\n%s", exit, out)
+	}
+	alterSource(t, o, `ALTER TABLE candles ADD COLUMN spread REAL`)
+	// One FAIL line: every content check still passes.
+	if out, exit := dryRun(); exit != 3 || strings.Count(out, "FAIL") != 1 || !strings.Contains(out, "ok   content:candles") ||
+		!strings.Contains(out, "FAIL source columns: 1 source columns are not imported [candles.spread]") {
+		t.Fatalf("unknown column: exit %d\n%s", exit, out)
+	}
+}
+
+func TestImportCommandListsDifferences(t *testing.T) {
+	bin := buildImport(t)
 	d, o := testutil.DB(t), fixture(t, 101)
 	alterSource(t, o, `WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i+1 FROM n WHERE i<34)
 		INSERT INTO candles SELECT 'BCO/USD','M1','2026-07-22T08:'||i||':00.000Z',1,1,1,1,1 FROM n`)
@@ -788,11 +827,7 @@ func TestImportCommandListsDifferences(t *testing.T) {
 		CREATE TRIGGER drift AFTER INSERT ON news_provider_state BEGIN DELETE FROM candles WHERE instrument='XAU/USD' AND granularity='M1'; END`); err != nil {
 		t.Fatal(err)
 	}
-	var seq int
-	var name, path string
-	if err := d.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
-		t.Fatal(err)
-	}
+	path := dbFile(t, d)
 	for asJSON, keys := range map[bool]int{false: 19, true: 25} {
 		out, err := exec.Command(bin, "--sqlite", o.SQLitePath, "--settings", o.SettingsPath, "--db", path, fmt.Sprintf("--json=%t", asJSON)).Output()
 		exit, ok := err.(*exec.ExitError)
@@ -944,10 +979,7 @@ func TestDryRunChecksProviderState(t *testing.T) {
 }
 
 func TestDryRunReportsInvalidProviderData(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "import")
-	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/import").CombinedOutput(); err != nil {
-		t.Fatalf("build import: %v %s", err, out)
-	}
+	bin := buildImport(t)
 	for _, tc := range []struct{ name, source, dest string }{
 		{"source count", `UPDATE news_provider_state SET requests_used='private-value'`, ""},
 		{"source time", `UPDATE news_provider_state SET disabled_until='private-value'`, ""},
@@ -978,11 +1010,7 @@ func TestDryRunReportsInvalidProviderData(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var seq int
-			var name, path string
-			if err := d.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
-				t.Fatal(err)
-			}
+			path := dbFile(t, d)
 			before := newsRows(t, d)
 			for _, asJSON := range []bool{false, true} {
 				cmd := exec.Command(bin, "--news", "--sqlite", o.SQLitePath, "--db", path, fmt.Sprintf("--json=%t", asJSON))
