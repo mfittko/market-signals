@@ -258,8 +258,9 @@ stays the live source until the Go store owns settings writes
   or to official OpenAI. The report lists each refused key with the reason it was refused, never a
   value.
 - `GET /api/v1/settings` returns the store and its `revision`, with every secret masked. `PATCH /api/v1/settings`
-  refuses unknown keys, wrong types, NUL characters, any file or executable path, and an enabled bot whose pair is not in the
-  watcher list. Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
+  refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled bot whose pair is not in the
+  watcher list, and a write that removes the watched pair of an open Go paper position.
+  Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
   (`docs/write-preconditions.md`).
 - The checkbox under **Settings → Alerts and notifications** saves `noTradeGateEnabled` through this Go

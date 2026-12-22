@@ -138,7 +138,7 @@ func TestWatcherGuardReadsTheGoBotAndPositionsWhileGoOwnsTheBot(t *testing.T) {
 		"enabled bot, no owner":        {"", twoPairs, perCombo, "-", "", "WTICO/USD|M5", ""},
 		"open position":                {"go", twoPairs, nil, "H1", "", "WTICO/USD|M5", "The pair stays watched until the position closes. You can switch the bot off before that"},
 		"position and bot":             {"go", twoPairs, perCombo, "H1", "", "WTICO/USD|M5", "The pair stays watched until the position closes. You can switch the bot off before that"},
-		"position without a timeframe": {"go", twoPairs, nil, "", "", "WTICO/USD|M5", "XAU/USD|H1"},
+		"position without a timeframe": {"go", twoPairs, nil, "", "", "WTICO/USD|M5", "only a balance reset closes it, together with every other open position"},
 		"position elsewhere":           {"go", twoPairs, nil, "H1", "", "XAU/USD|H1", ""},
 		"open position, owner node":    {"node", twoPairs, nil, "H1", "", "WTICO/USD|M5", ""},
 		"default pair":                 {"go", `"watchers":"","instrument":"XAU/USD","granularity":"H1"`, perCombo, "-", "", "WTICO/USD|M5", patchRoute},

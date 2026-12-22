@@ -44,7 +44,7 @@ func (s *Server) goRemovalRefusal(ctx context.Context, values map[string]any, re
 		return "The alert list was not changed: the open positions of the paper bot could not be read."
 	}
 	if len(held) > 0 {
-		return "Signal alerts stay on for " + strings.Join(held, ", ") + " while the paper bot holds an open position there, because its stop and target are checked only while the pair is watched. The pair stays watched until the position closes. You can switch the bot off before that" + where + ". Remove the pair after the position closes."
+		return "Signal alerts stay on for " + strings.Join(held, ", ") + " while the paper bot holds an open position there, because its stop and target are checked only while the pair is watched. The pair stays watched until the position closes. You can switch the bot off before that" + where + ". Remove the pair after the position closes. The bot does not settle a position without a timeframe: only a balance reset closes it, together with every other open position, and a reset has no undo."
 	}
 	for _, p := range removed {
 		inst, gran, _ := strings.Cut(p, "|")
