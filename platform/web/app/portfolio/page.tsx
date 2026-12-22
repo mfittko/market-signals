@@ -42,7 +42,7 @@ export default function PortfolioPage() {
       await api('/operator/paper/reset-balance', { method: 'POST', headers: { Authorization } });
       dialog.current?.close();
       setResets((n) => n + 1);
-    } catch (e) { setRefusal(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { setRefusal(e instanceof Error ? e.message : String(e)); token.current?.focus(); }
     finally { setBusy(false); }
   };
   // A reset restarts the effect: it loads the new book at once and drops a read that began before the reset.
@@ -130,11 +130,11 @@ export default function PortfolioPage() {
           <thead><tr><th>Closed</th><th>Instrument</th><th className="num">Result</th><th>Side</th><th>Reason</th><th className="num">Entry</th><th className="num">Exit</th></tr></thead>
           <tbody>{closed.map((t) => (
             <tr key={t.id}>
-              <td style={{ whiteSpace: "nowrap" }}>{short(t.close_time)}</td>
+              <td><span style={{ whiteSpace: "nowrap" }}>{short(t.close_time)}</span>{t.beforeReset && <> <span className="pill">before reset</span></>}</td>
               <td><Link href={`/instruments/${slug(t.instrument)}`}>{t.instrument}</Link></td>
               <td className="num" style={{ color: `var(--${t.realized >= 0 ? "good" : "bad"})` }}>{money(t.realized, true)}</td>
               <td style={{ whiteSpace: "nowrap" }}>{t.side}</td>
-              <td style={{ whiteSpace: "nowrap" }}>{t.close_reason}{t.beforeReset && <> <span className="pill">before reset</span></>}</td>
+              <td style={{ whiteSpace: "nowrap" }}>{t.close_reason}</td>
               <td className="num">{t.entry_price}</td>
               <td className="num">{t.close_price}</td>
             </tr>

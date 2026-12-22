@@ -181,6 +181,7 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
   };
   await send('first');
   await see(dialog.getByRole('alert').getByText('no backup newer than 26 hours'), 'no backup newer than 26 hours', 'console.log');
+  want(await token.evaluate((el) => el === document.activeElement), 'the token field has no focus after a refusal');
   await cancel.click();
   await opener.click();
   want(await dialog.isVisible() && await dialog.getByRole('alert').count() === 0, 'a reopened dialog still shows the last refusal');
