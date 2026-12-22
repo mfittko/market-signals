@@ -23,6 +23,7 @@ const (
 	staleBars   = 3    // the stale limit of the alert dispatcher
 	hookLimit   = 5 * time.Second
 	waiting     = "waiting for data"
+	shortStore  = "the impulse volume window is longer than the stored history"
 )
 
 // Hook evaluates the active rules of watched pairs on completed stored bars and stores their fires. It sends nothing
@@ -201,6 +202,9 @@ func (r *activeRule) apply(ctx context.Context, tx *sql.Tx, in *inputs, candle m
 	}) {
 		res = domain.RuleResult{Reason: waiting}
 	}
+	if res.Reason == "" && in.shortStore && slices.ContainsFunc(r.Conditions, func(c domain.Condition) bool { return c.Kind == "impulse" }) {
+		res.Reason = shortStore
+	}
 	r.evaluatedTo, r.reason = candle.Time.Add(bar), res.Reason
 	if !res.Fired {
 		return nil
@@ -226,6 +230,7 @@ type inputs struct {
 	flips      []indicator.Flip
 	impulses   []indicator.Impulse
 	fullWindow bool // the store holds the signal window that flips and impulses need
+	shortStore bool // impulseVolWindow needs more bars than the store holds, so BotImpulse finds no impulse
 }
 
 func inputsAt(ctx context.Context, tx *sql.Tx, values map[string]any, inst, gran string, cs []marketdata.Candle) (*inputs, error) {
@@ -246,8 +251,13 @@ func inputsAt(ctx context.Context, tx *sql.Tx, values map[string]any, inst, gran
 	}
 	if hit != nil {
 		in.impulses = []indicator.Impulse{*hit}
+	} else if period, _ := values["impulseVolWindow"].(float64); in.fullWindow && period > marketdata.SignalWindow-2 {
+		// BotImpulse averages the period bars before the last two and returns nil when the store holds fewer.
+		err = tx.QueryRowContext(ctx, `SELECT count(*) < ? FROM (SELECT 1 FROM candles
+			WHERE instrument = ? AND granularity = ? AND time < ? LIMIT ?)`,
+			int64(period), inst, gran, db.TS(window[len(window)-2].Time), int64(period)).Scan(&in.shortStore)
 	}
-	return in, nil
+	return in, err
 }
 
 // preciseSummary is indicator.Summary with unrounded values in the fields that Rule.Evaluate compares. The rounded
