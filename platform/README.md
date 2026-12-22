@@ -364,11 +364,13 @@ also identifies which conditions the existing monitor accepts as tripwires.
 ## Alert rules
 
 `internal/rules` stores the operator's rules in `alert_rules` and is their only writer. The `rules` hook of the
-[cycle runner](#cycle-runner) evaluates them and stores each fire in `alert_rule_fires`. No rule sends an alert yet.
+[cycle runner](#cycle-runner) evaluates them and stores each fire in `alert_rule_fires`. While
+`jobOwner.alerts` is `go` and Pushover is on, each new fire also queues one message for the
+[alert delivery](#alert-delivery).
 
 | Route | Effect |
 |---|---|
-| `GET /api/v1/alert-rules` | `{"ok": true, "rules": [...]}` in id order. Each rule has `id`, the fields below, `muted`, `state`, `reason` and `lastFire`, which is `null` or `{"barTime", "close"}`. |
+| `GET /api/v1/alert-rules` | `{"ok": true, "rules": [...]}` in id order. Each rule has `id`, the fields below, `muted`, `state`, `reason` and `lastFire`, which is `null` or `{"barTime", "close", "delivery"}`. |
 | `POST /api/v1/alert-rules` | Create a rule. |
 | `PUT /api/v1/alert-rules/{id}` | Replace the conditions, mode, cooldown and expiry. The body is a complete rule with the stored instrument and timeframe. The muted flag stays. |
 | `PATCH /api/v1/alert-rules/{id}` | Set the muted flag with `{"muted": true}` or `{"muted": false}`. |
@@ -385,14 +387,17 @@ also identifies which conditions the existing monitor accepts as tripwires.
   kind needs them. `threshold` is required for `volume_ratio`, `rsi`, `atr_distance`, `vwap_distance` and
   `extreme_distance`.
 - `expiresAt` is an RFC 3339 time in the future, at most 30 days ahead.
-- `state` is `expired` from the expiry on, else `muted` or `active`. An expired rule stays in the list. A `PUT` with a
-  new expiry starts it again.
+- `state` is `fired` for a `once` rule that ended by its fire. Mute and unmute keep that state. Otherwise `state` is
+  `expired` from the expiry on, else `muted` or `active`. A `once` rule that fired before this state existed stays
+  `expired`. A fired or expired rule stays in the list, and a `PUT` with a new expiry starts it again.
+- `delivery` is the status of the message of the last fire: `pending`, `sent` or `failed`. It is empty when that fire
+  queued no message.
 - `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
   Otherwise the `rules` hook sets it: `waiting for data`, a disabled condition, an invalid stored field, an impulse
   volume window that is longer than the stored history, or empty.
   Create, replace, mute and unmute clear it. An empty value means that the rule was evaluated, or that no bar has been
   evaluated since that write and the hook found no missing bar.
-- At most 10 active rules per instrument and 50 in total are allowed. Muted and expired rules do not count.
+- At most 10 active rules per instrument and 50 in total are allowed. Muted, fired and expired rules do not count.
 - Create, replace, mute and unmute set `evaluated_to` to the current time. A rule then applies only to bars that close
   later. A `PATCH` with the stored muted value changes nothing.
 - A write answers `{"ok": true, "id": <id>}`. A refusal answers `{"error": <text>}`: 400 names the invalid field, 404
@@ -433,9 +438,10 @@ No live job feeds the replay or delivers notifications.
 
 `internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. The pullback
 recorder, when it is on, enqueues its [setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages)
-whatever `jobOwner.alerts` says. While `jobOwner.alerts`
+whatever `jobOwner.alerts` says. The `rules` hook enqueues the new fires of the [alert rules](#alert-rules) while
+`jobOwner.alerts` is `go`, without a model call. While `jobOwner.alerts`
 is `go`, the flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter
-judges the flip outside the write lock (`internal/api/flip_judge.go`). Otherwise the hook makes no model call and
+judges the flip outside the write lock (`internal/api/flip_judge.go`). Otherwise the flip hook makes no model call and
 writes no row, and the Node engine sends the alerts. Setting `jobOwner.alerts` to `go` therefore also starts the paid
 filter calls, unless the provider settings turn the filter off; `botModelCalls` does not cover them. When the filter is
 off, flips go out unfiltered. [Job owners](../docs/job-owners.md#alerts) lists the provider settings and the check
@@ -451,6 +457,11 @@ before the handover.
 - `GET /api/v1/alert-deliveries?alert=<id>` returns `{"alert": <id>, "deliveries": [{"adapter", "status",
   "attempts", "lastError"}]}`, one entry per row. It answers 404 for an unknown id and 400 for a missing or blank
   `alert` parameter. The id is `<instrument>|<timeframe>|<bar time RFC 3339 UTC>|<kind>`, URL-encoded.
+- A rule fire has the kind `rule-<rule id>`, so two rules on one bar give two messages. The text is
+  `WTICO/USD M5 alert rule 3 fired at close 91.5`, and the link opens the chart at the bar. The fire and its row commit
+  in one transaction, which also reads the owner and the Pushover flag. A fire that was stored without a row never gets
+  one later. A queued message is still sent after a mute, an edit or a delete of the rule and after the owner returns to
+  `node`. A failed send changes no fire and no later evaluation.
 - `POST /api/v1/recheck` takes `{"instrument", "granularity", "tz"}`, all required, with `tz` an IANA zone name.
   It asks the recheck gate about the newest supertrend flip of the view, or the flip at `?signal=<time>`. It
   writes one `rechecks` row and never changes the `signals` or `signal_snapshots` rows. It returns `{"ok": true,
@@ -614,8 +625,8 @@ bucket boundaries, cycle deadlines and health thresholds unchanged.
   cursor shows an unfinished bucket within that window, the runner retries it before later buckets.
   Hooks may run more than once for an unfinished bucket.
 - The `rules` hook evaluates the active [alert rules](#alert-rules) of the watched pairs, whoever owns the alerts. It
-  reads the store only and sends nothing. One write transaction per instrument stores the fires, `evaluated_to` and
-  `reason` together.
+  reads the store only and makes no network call. One write transaction per instrument stores the fires, their
+  [delivery rows](#alert-delivery), `evaluated_to` and `reason` together.
   - It takes each stored bar that closed after `evaluated_to` and by the cycle start, and that opened at most three
     bars before the tick, oldest first. With a cadence longer than one bar, a bar that opened more than three bars
     before the tick is never evaluated.
@@ -625,8 +636,8 @@ bucket boundaries, cycle deadlines and health thresholds unchanged.
   - `fresh_flip` matches the supertrend flip also when the filter suppresses its alert. `impulse` ignores the impulse
     cooldown and the no-trade gate. When `impulseVolWindow` needs more bars than the store holds, an `impulse` rule
     does not match and its reason is `the impulse volume window is longer than the stored history`.
-  - The first fire of a `once` rule sets its expiry to the tick time. A `repeat` rule stays silent while a bar opened
-    at most `cooldownBars` bar lengths after the last fired bar.
+  - The first fire of a `once` rule sets its expiry to the tick time and its state to `fired`. A `repeat` rule stays
+    silent while a bar opened at most `cooldownBars` bar lengths after the last fired bar.
   - The hook ends after 5 seconds, also while it waits for the write lock, so `flips` and `bot` keep most of the cycle
     deadline. When another process holds the database, an abandoned evaluation can keep the write lock of this process
     up to the SQLite busy timeout of 10 seconds. A failed instrument or an unreadable rule does not stop the others.

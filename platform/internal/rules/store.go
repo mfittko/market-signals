@@ -1,5 +1,5 @@
-// Package rules stores the operator's alert rules, evaluates them in a cycle hook and stores their fires. It sends no
-// alert, makes no model call and does not trade.
+// Package rules stores the operator's alert rules, evaluates them in a cycle hook, stores their fires and queues
+// their messages for the alert dispatcher. It makes no model call and does not trade.
 package rules
 
 import (
@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
@@ -29,7 +30,7 @@ var (
 	ErrLimit    = errors.New("rule limit reached")
 )
 
-// Rule is a stored rule as the operator reads it. State is active, muted or expired.
+// Rule is a stored rule as the operator reads it. State is active, muted, expired or fired.
 type Rule struct {
 	ID int64 `json:"id"`
 	domain.Rule
@@ -39,9 +40,11 @@ type Rule struct {
 	LastFire *Fire  `json:"lastFire"`
 }
 
+// Fire is one stored fire. Delivery is the status of its delivery row, "" without one.
 type Fire struct {
-	BarTime time.Time `json:"barTime"`
-	Close   float64   `json:"close"`
+	BarTime  time.Time `json:"barTime"`
+	Close    float64   `json:"close"`
+	Delivery string    `json:"delivery"`
 }
 
 // Store reads Now inside the write transaction. A write that waited for the lock then never sets evaluated_to before
@@ -81,6 +84,8 @@ func (s Store) List(ctx context.Context) ([]Rule, error) {
 			return nil, fmt.Errorf("rule %d conditions: %w", r.ID, err)
 		}
 		switch {
+		case r.Reason == fired:
+			r.State, r.Reason = fired, ""
 		case !r.ExpiresAt.After(now):
 			r.State = "expired"
 		case r.Muted:
@@ -96,7 +101,22 @@ func (s Store) List(ctx context.Context) ([]Rule, error) {
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, r := range out { // after the rows, so one List call holds one connection at a time
+		if r.LastFire == nil {
+			continue
+		}
+		ds, err := alert.Deliveries(ctx, s.DB, fireEvent(r.ID, r.Rule, r.LastFire.BarTime).ID())
+		if err != nil {
+			return nil, err
+		}
+		if len(ds) > 0 { // Pushover is the only adapter
+			r.LastFire.Delivery = ds[0].Status
+		}
+	}
+	return out, nil
 }
 
 // Create stores r and returns its id.
@@ -150,7 +170,8 @@ func (s Store) Replace(ctx context.Context, id int64, r domain.Rule) error {
 	})
 }
 
-// SetMuted mutes or unmutes rule id. Repeating the stored value changes nothing, so it skips no bar.
+// SetMuted mutes or unmutes rule id. Repeating the stored value changes nothing, so it skips no bar. A fired rule stays
+// fired.
 func (s Store) SetMuted(ctx context.Context, id int64, muted bool) error {
 	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
 		var instrument string
@@ -163,8 +184,8 @@ func (s Store) SetMuted(ctx context.Context, id int64, muted bool) error {
 			return err
 		}
 		now := s.Now()
-		if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET muted = ?, evaluated_to = ?, reason = '' WHERE id = ?`,
-			muted, db.TS(now), id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET muted = ?, evaluated_to = ?,
+			reason = CASE reason WHEN ? THEN reason ELSE '' END WHERE id = ?`, muted, db.TS(now), fired, id); err != nil {
 			return err
 		}
 		if muted {

@@ -131,6 +131,128 @@ func (r *evalRig) reason(id int64, want string) {
 	r.t.Fatalf("no rule %d", id)
 }
 
+// notify sets who owns the alerts, "" for the unset flag, and turns Pushover on or off.
+func (r *evalRig) notify(owner string, pushover bool) {
+	r.t.Helper()
+	_, _, err := settings.Write(r.t.Context(), r.s.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): owner}, nil)
+	check(r.t, err)
+	_, _, err = settings.Write(r.t.Context(), r.s.DB, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": pushover}, nil)
+	check(r.t, err)
+}
+
+// queued compares the alert ids of every delivery row.
+func (r *evalRig) queued(ids ...string) {
+	r.t.Helper()
+	var got string
+	check(r.t, r.s.DB.QueryRow(`SELECT coalesce(group_concat(alert_id, ', '), '') FROM (SELECT alert_id FROM alert_deliveries ORDER BY alert_id)`).Scan(&got))
+	if want := strings.Join(ids, ", "); got != want {
+		r.t.Fatalf("queued %q, want %q", got, want)
+	}
+}
+
+func TestNewFireQueuesOneMessageOnlyWhileGoOwnsTheAlertsAndPushoverIsOn(t *testing.T) {
+	first := at(10, 5).Add(-499 * m5)
+	cs := eventBars(first)
+	for i, c := range cs { // the mirror image flips to sell on bar 499
+		cs[i].Open, cs[i].High, cs[i].Low, cs[i].Close = 2000-c.Open, 2000-c.Low, 2000-c.High, 2000-c.Close
+	}
+	event := func(id int) string {
+		return fmt.Sprintf(`{"kind":"rule-%d","instrument":"A/USD","timeframe":"M5","barTime":"2026-01-05T10:05:00Z",`+
+			`"message":"A/USD M5 alert rule %d fired at close 1119.75",`+
+			`"deepLink":"https://desk.example/instruments/a-usd?granularity=M5\u0026t=2026-01-05T10%%3A05%%3A00Z"}`, id, id)
+	}
+	for _, tc := range []struct {
+		owner    string
+		pushover bool
+		want     []string
+	}{{"go", true, []string{event(1), event(2)}}, {"node", true, nil}, {"", true, nil}, {"go", false, nil}} {
+		r := newEvalRig(t)
+		r.notify(tc.owner, tc.pushover)
+		_, _, err := settings.Write(t.Context(), r.s.DB, settings.FromAPI, map[string]any{"consoleUrl": "https://desk.example"}, nil)
+		check(t, err)
+		r.now = first
+		for range 2 {
+			r.create(rule("A/USD", "once", 0, domain.Condition{Kind: "fresh_flip", Filter: "sell"}))
+		}
+		r.store("A/USD", cs...)
+		r.run(at(10, 10))
+		r.want("1 10:05", "2 10:05")
+		var got string
+		check(t, r.s.DB.QueryRow(`SELECT coalesce(group_concat(event, char(10)), '') FROM (SELECT event FROM alert_deliveries ORDER BY alert_id)`).Scan(&got))
+		if want := strings.Join(tc.want, "\n"); got != want {
+			t.Fatalf("owner %q, pushover %v:\n%s\nwant\n%s", tc.owner, tc.pushover, got, want)
+		}
+	}
+}
+
+func TestStoredFireIsNeverQueuedLater(t *testing.T) {
+	r := newEvalRig(t)
+	r.notify("node", true)
+	r.create(rule("A/USD", "repeat", 0, above100))
+	once := rule("A/USD", "once", 0, above100)
+	id := r.create(once)
+	r.store("A/USD", flats(30, at(10, 0))...)
+	r.store("A/USD", flat(at(10, 5), 101), flat(at(10, 10), 101))
+	r.run(at(10, 10))
+	r.notify("go", true)
+	// evaluates the same bar again, as after an edit under a clock that moved back
+	check(t, r.s.Replace(t.Context(), id, once))
+	r.exec(`UPDATE alert_rules SET evaluated_to = ?`, db.TS(r.now))
+	r.run(at(10, 10))
+	r.want("1 10:05", "2 10:05")
+	r.queued()
+	r.run(at(10, 15))
+	r.want("1 10:05", "1 10:10", "2 10:05")
+	r.queued("A/USD|M5|2026-01-05T10:10:00Z|rule-1")
+}
+
+// The owner changes after the hook has started and before the transaction of the second instrument.
+func TestFireReadsTheOwnerInItsOwnTransaction(t *testing.T) {
+	r := newEvalRig(t)
+	r.notify("go", true)
+	for _, inst := range []string{"A/USD", "B/USD"} {
+		r.create(rule(inst, "repeat", 0, above100))
+		r.store(inst, flats(30, at(10, 0))...)
+		r.store(inst, flat(at(10, 5), 101))
+	}
+	r.exec(`CREATE TRIGGER handback AFTER UPDATE ON alert_rules WHEN NEW.instrument = 'A/USD'
+		BEGIN UPDATE settings SET value = '"node"' WHERE key = 'jobOwner.alerts'; END`)
+	r.run(at(10, 10))
+	r.want("1 10:05", "2 10:05")
+	r.queued("A/USD|M5|2026-01-05T10:05:00Z|rule-1")
+}
+
+func TestListShowsTheDeliveryOfTheNewestFireAndAFailedSendStopsNoFire(t *testing.T) {
+	r := newEvalRig(t)
+	x := rule("A/USD", "repeat", 0, above100)
+	id := r.create(x)
+	r.store("A/USD", flats(30, at(10, 0))...)
+	for m := 5; m <= 15; m += 5 {
+		r.store("A/USD", flat(at(10, m), 101))
+	}
+	delivery := func(want string) {
+		t.Helper()
+		if f := only(t, r.s).LastFire; f == nil || f.Delivery != want {
+			t.Fatalf("last fire %+v, want delivery %q", f, want)
+		}
+	}
+	r.run(at(10, 10)) // the owner is unset
+	delivery("")
+	r.notify("go", true)
+	r.run(at(10, 15))
+	delivery("pending")
+	for _, status := range []string{"sent", "failed"} {
+		r.exec(`UPDATE alert_deliveries SET status = ?`, status)
+		delivery(status)
+	}
+	r.run(at(10, 20))
+	r.want("1 10:05", "1 10:10", "1 10:15")
+	delivery("pending")
+	r.exec(`UPDATE alert_deliveries SET status = 'sent' WHERE status = 'pending'`)
+	check(t, r.s.Replace(t.Context(), id, x))
+	delivery("sent")
+}
+
 func TestHookFiresOnTheBarThatClosesAtTheCycleStart(t *testing.T) {
 	r := newEvalRig(t)
 	id := r.create(rule("A/USD", "repeat", 0, above100))
@@ -464,6 +586,7 @@ func TestHookReadsAWholeUTCDayOfM1BarsForAVWAP(t *testing.T) {
 
 func TestFireAndStateCommitTogetherOncePerRuleAndBar(t *testing.T) {
 	r := newEvalRig(t)
+	r.notify("go", true)
 	r.create(rule("A/USD", "repeat", 0, above100))
 	r.create(rule("A/USD", "once", 0, above100))
 	r.store("A/USD", flats(30, at(10, 0))...)
@@ -473,10 +596,12 @@ func TestFireAndStateCommitTogetherOncePerRuleAndBar(t *testing.T) {
 		t.Fatalf("error %v", err)
 	}
 	r.want()
+	r.queued()
 	r.exec(`DROP TRIGGER boom`)
 	for range 2 {
 		r.run(at(10, 10))
 		r.want("1 10:05", "2 10:05")
+		r.queued("A/USD|M5|2026-01-05T10:05:00Z|rule-1", "A/USD|M5|2026-01-05T10:05:00Z|rule-2")
 	}
 }
 
@@ -526,17 +651,37 @@ func TestOneShotFiresOnceAndStartsAgainAfterAnEdit(t *testing.T) {
 	r.run(at(10, 15)) // both the 10:05 and the 10:10 bar match
 	r.want("1 10:05")
 	r.now = cycle(at(10, 15)).At
-	if got := only(t, r.s); got.State != "expired" || !got.ExpiresAt.Equal(r.now) {
+	state := func(want string) {
+		t.Helper()
+		if got := only(t, r.s); got.State != want || got.Reason != "" {
+			t.Fatalf("want %s: %+v", want, got)
+		}
+	}
+	state("fired")
+	if got := only(t, r.s); !got.ExpiresAt.Equal(r.now) {
 		t.Fatalf("after the fire: %+v", got)
 	}
 	r.run(at(10, 20))
 	r.want("1 10:05")
 	r.now = at(10, 21)
+	for _, muted := range []bool{true, false} {
+		check(t, r.s.SetMuted(t.Context(), id, muted))
+		state("fired")
+	}
 	check(t, r.s.Replace(t.Context(), id, x))
+	state("active")
+	edited := r.now
+	r.now = x.ExpiresAt
+	state("expired") // it ran out of time after the edit
+	r.now = edited
 	r.run(at(10, 20))
 	r.want("1 10:05")
 	r.run(at(10, 25))
 	r.want("1 10:05", "1 10:20")
+	r.now = at(10, 30)
+	state("fired")
+	r.exec(`UPDATE alert_rules SET reason = ''`) // a fire from before the reason existed
+	state("expired")
 }
 
 func TestHookSkipsARuleAtItsExpiry(t *testing.T) {

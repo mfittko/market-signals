@@ -247,15 +247,15 @@ func (r *flipRig) fires(t *testing.T) string {
 	return s
 }
 
-func TestCycleHooksFireARuleUnderBothAlertOwnersAndSendNothing(t *testing.T) {
-	for _, owner := range []string{"node", "go"} {
+func TestCycleHooksFireARuleUnderBothAlertOwnersAndQueueItsMessageOnlyUnderGo(t *testing.T) {
+	for owner, queued := range map[string]int{"node": 0, "go": 1} {
 		r := newFlipRig(t, map[string]any{"provider": "openai"})
 		r.owner(t, owner)
 		r.rule(t, "A/USD", domain.Condition{Kind: "close_beyond", Dir: "below", Level: 875.5})
 		if err := r.cycle(t, 498); err != nil || r.fires(t) != "A/USD 498" { // the lowest close, without a flip or an impulse
 			t.Fatalf("owner %s: fires %q %v", owner, r.fires(t), err)
 		}
-		if got := r.state(t); got != "requests=0 signals=0 snapshots=0 pending=0 deliveries=0 spend=0/0" {
+		if got := r.state(t); got != fmt.Sprintf("requests=0 signals=0 snapshots=0 pending=%d deliveries=%[1]d spend=0/0", queued) {
 			t.Fatalf("owner %s: %s", owner, got)
 		}
 		var journal int
@@ -271,8 +271,12 @@ func TestCycleHooksFireARuleOnAFlipThatTheFilterSuppresses(t *testing.T) {
 	r.owner(t, "go")
 	r.rule(t, "A/USD", domain.Condition{Kind: "fresh_flip", Filter: "buy"})
 	if err := r.cycle(t, 499); err != nil || r.fires(t) != "A/USD 499" ||
-		r.state(t) != "requests=1 signals=1 snapshots=1 pending=0 deliveries=0 spend=1/1 suppress chop 0" {
+		r.state(t) != "requests=1 signals=1 snapshots=1 pending=1 deliveries=1 spend=1/1 suppress chop 0" {
 		t.Fatalf("fires %q, %s %v", r.fires(t), r.state(t), err)
+	}
+	var id string
+	if err := r.d.QueryRow(`SELECT alert_id FROM alert_deliveries`).Scan(&id); err != nil || !strings.HasSuffix(id, "|rule-1") {
+		t.Fatalf("queued %q %v", id, err)
 	}
 }
 

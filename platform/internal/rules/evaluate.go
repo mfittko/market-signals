@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
@@ -24,10 +25,12 @@ const (
 	hookLimit   = 5 * time.Second
 	waiting     = "waiting for data"
 	shortStore  = "the impulse volume window is longer than the stored history"
+	fired       = "fired" // the stored reason of a once rule that ended by its fire; List returns it as the state
 )
 
-// Hook evaluates the active rules of watched pairs on completed stored bars and stores their fires. It sends nothing
-// and does not read who owns the alerts. It ends after hookLimit, so the later hooks keep most of the cycle deadline.
+// Hook evaluates the active rules of watched pairs on completed stored bars, whoever owns the alerts. It stores their
+// fires, and queues a message for each new one while Go owns the alerts. It ends after hookLimit, so the later hooks
+// keep most of the cycle deadline.
 func Hook(d *sql.DB) scheduler.Hook { return hook(d, hookLimit) }
 
 func hook(d *sql.DB, limit time.Duration) scheduler.Hook {
@@ -55,7 +58,7 @@ func hook(d *sql.DB, limit time.Duration) scheduler.Hook {
 				errs = append(errs, fmt.Errorf("%s: %w", inst, err))
 				break
 			}
-			if err := bounded(ctx, func() error { return evaluate(ctx, d, cfg.Values, inst, c, bar) }); err != nil {
+			if err := bounded(ctx, func() error { return evaluate(ctx, d, inst, c, bar) }); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", inst, err))
 			}
 		}
@@ -113,13 +116,18 @@ type activeRule struct {
 }
 
 // evaluate runs the active rules of inst in one write transaction, so an edit, a mute or a delete is either complete
-// before it or starts after it.
-func evaluate(ctx context.Context, d *sql.DB, values map[string]any, inst string, c scheduler.Cycle, bar time.Duration) error {
+// before it or starts after it. It reads the settings in that transaction too, so a fire follows the owner and the
+// Pushover flag at its commit.
+func evaluate(ctx context.Context, d *sql.DB, inst string, c scheduler.Cycle, bar time.Duration) error {
 	var unreadable error // joined after the commit, so it does not roll back the other rules
 	err := db.Write(ctx, d, func(tx *sql.Tx) error {
 		var active []*activeRule
 		var err error
 		if active, unreadable, err = activeRules(ctx, tx, inst, c); err != nil || len(active) == 0 {
+			return err
+		}
+		cfg, err := settings.Load(ctx, tx)
+		if err != nil {
 			return err
 		}
 		cs, err := marketdata.Through(ctx, tx, inst, c.Granularity, c.Start.Add(-bar), summaryBars+staleBars-1)
@@ -136,11 +144,11 @@ func evaluate(ctx context.Context, d *sql.DB, values map[string]any, inst string
 					continue
 				}
 				if in == nil {
-					if in, err = inputsAt(ctx, tx, values, inst, c.Granularity, cs[:i+1]); err != nil {
+					if in, err = inputsAt(ctx, tx, cfg.Values, inst, c.Granularity, cs[:i+1]); err != nil {
 						return err
 					}
 				}
-				if err := r.apply(ctx, tx, in, candle, bar, c.At); err != nil {
+				if err := r.apply(ctx, tx, cfg.Values, in, candle, bar, c.At); err != nil {
 					return err
 				}
 			}
@@ -192,8 +200,8 @@ func activeRules(ctx context.Context, tx *sql.Tx, inst string, c scheduler.Cycle
 	return active, unreadable, rows.Err()
 }
 
-// apply evaluates r on candle, the last bar of in, and stores a fire.
-func (r *activeRule) apply(ctx context.Context, tx *sql.Tx, in *inputs, candle marketdata.Candle, bar time.Duration, at time.Time) error {
+// apply evaluates r on candle, the last bar of in, stores a fire and queues the message of a new one.
+func (r *activeRule) apply(ctx context.Context, tx *sql.Tx, values map[string]any, in *inputs, candle marketdata.Candle, bar time.Duration, at time.Time) error {
 	res := r.Evaluate(in.bars, len(in.bars)-1, in.summary, in.flips, in.impulses)
 	// A rule with an event condition waits for the full signal window: on a shorter one WindowFlips returns nothing and
 	// BotImpulse can still return an impulse.
@@ -214,13 +222,30 @@ func (r *activeRule) apply(ctx context.Context, tx *sql.Tx, in *inputs, candle m
 		return nil
 	}
 	if r.Mode == "once" {
-		r.ExpiresAt, r.ended = at, true
+		r.ExpiresAt, r.ended, r.reason = at, true, fired
 	}
 	r.lastFire = sql.NullTime{Time: candle.Time, Valid: true}
-	// A clock that moved back can put evaluated_to before a bar that already fired.
-	_, err := tx.ExecContext(ctx, `INSERT INTO alert_rule_fires (rule_id, bar_time, close) VALUES (?, ?, ?)
+	// A clock that moved back can put evaluated_to before a bar that already fired. That fire is never queued again.
+	stored, err := tx.ExecContext(ctx, `INSERT INTO alert_rule_fires (rule_id, bar_time, close) VALUES (?, ?, ?)
 		ON CONFLICT DO NOTHING`, r.id, db.TS(candle.Time), candle.Close)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, err := stored.RowsAffected(); err != nil || n == 0 || values[settings.JobOwnerKey("alerts")] != "go" {
+		return err
+	}
+	// The text holds no condition, because a condition can name buy or sell.
+	ev := fireEvent(r.id, r.Rule, candle.Time)
+	ev.Message = fmt.Sprintf("%s %s alert rule %d fired at close %s", r.Instrument, r.Timeframe, r.id,
+		strconv.FormatFloat(candle.Close, 'f', -1, 64))
+	base, _ := values["consoleUrl"].(string)
+	ev.DeepLink = alert.DeepLink(base, r.Instrument, r.Timeframe, candle.Time, "")
+	return alert.Enqueue(ctx, tx, ev)
+}
+
+// fireEvent holds the fields that identify the alert of a fire. The rule id in the kind keeps two rules on one bar apart.
+func fireEvent(id int64, r domain.Rule, bar time.Time) alert.Event {
+	return alert.Event{Kind: fmt.Sprintf("rule-%d", id), Instrument: r.Instrument, Timeframe: r.Timeframe, BarTime: bar}
 }
 
 // inputs is what Rule.Evaluate reads for the last bar of bars.
