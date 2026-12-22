@@ -1,6 +1,6 @@
 # Campaigns
 
-This table lists all 49 research campaigns from the pre-audit ladder to trend49 (2026-10-07 to 2026-10-09). The GitHub result comment is the primary record. The registry folder holds the protocol, amendments and scripts. Grades follow [README.md](README.md#evidence-grades): B for a preregistered result, D for a post-hoc or unregistered one.
+This table lists all 50 research campaigns from the pre-audit ladder to jevgate (2026-10-07 to 2026-12-15). The GitHub result comment is the primary record. The registry folder holds the protocol, amendments and scripts. Grades follow [README.md](README.md#evidence-grades): B for a preregistered result, D for a post-hoc or unregistered one.
 
 Key numbers are the headline figures of each result comment. "dev" is 2018-2022 (or the campaign's stated development years). "2023+" is the second development window.
 
@@ -55,6 +55,7 @@ Key numbers are the headline figures of each result comment. "dev" is 2018-2022 
 | roll47 | Does a rolling 1-hour move threshold give a signal? | FAIL | WTI min Holm p 0.27 dev | B | [roll47] | [roll47](registry/campaigns/roll47/) |
 | abs48 | Does the A1 big-day alert catch the move still ahead? | FAIL (dev recall 0.454 < 0.5) | pooled AUC 0.856 dev, 0.864 2023+ | B | [abs48] | [abs48](registry/campaigns/abs48/) |
 | trend49 | What do fixed trend rules (TS12, TS6, SMA200) keep of the recent big rallies after CFD costs, and what does leverage do? | Descriptive (hindsight-selected episodes, not a test) | episodes: TS12 kept 2% of the NAS100 2023-26 rally net; full periods at 10x: 11 of 12 TS accounts below 0.5 in 2023+, all 12 at 0.06 or less in 2018-22 (descriptive) | D (episode capture); full-period leverage tables descriptive | [result][trend49], [leverage][trend49-lev] | [trend49](registry/campaigns/trend49/) |
+| jevgate | Does a gate on the Jev prediction separate good flip alerts from bad ones better than the live LLM filter, and does a one-bar recheck add value? | The gate does not replace the LLM filter; the recheck does not join | holdout, gross: gate passed minus rejected +0.063% [+0.004, +0.122]; gate minus filter +0.027% [-0.054, +0.114] | B | [jevgate] | [jevgate](registry/campaigns/jevgate/) |
 
 The ladder campaign has no registry folder. Its frozen files and results are listed in the engine section of [registry/LOCAL-EVIDENCE.md](registry/LOCAL-EVIDENCE.md#engine-folder).
 
@@ -76,6 +77,7 @@ The ladder campaign has no registry folder. Its frozen files and results are lis
 [flow42]: https://github.com/mfittko/market-signals/issues/310#issuecomment-6079878152
 [fm2]: https://github.com/mfittko/market-signals/issues/310#issuecomment-6051264073
 [imom34]: https://github.com/mfittko/market-signals/issues/310#issuecomment-6078006875
+[jevgate]: https://github.com/mfittko/market-signals/issues/541#issuecomment-7736103645
 [ladder]: https://github.com/mfittko/market-signals/issues/310#issuecomment-6046831326
 [ladderac]: https://github.com/mfittko/market-signals/issues/309#issuecomment-6046593404
 [lead35]: https://github.com/mfittko/market-signals/issues/310#issuecomment-6078095798

@@ -1,8 +1,8 @@
-# Agent control plane (spike)
+# Agent control plane
 
-Prototype of the agent-native runtime from the stack-migration epic. It runs beside the existing Node
-engine in shadow mode. Agents propose decisions, and the engine decides and executes them as it does today.
-The control plane has no write path to the portfolio.
+The Go control plane takes over from the end-of-life Node engine one job kind at a time.
+[docs/job-owners.md](../docs/job-owners.md) describes the switches. Agent runs only propose. The Go paper bot books
+to the [Go paper ledger](#paper-ledger) only when `jobOwner.bot` is `go`. Until then the Node engine decides and books.
 
 ```
 Node engine ──snapshot──▶ Go control plane ──claim (lease + fence)──▶ Go worker ──▶ runtime (mock | llm | claude-code)
@@ -202,7 +202,7 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 | Pi runtime | not built; see the spike findings |
 | Checkpoint and resume | reported as unsupported; an interrupted attempt is recorded and a bounded replacement starts fresh |
 | Auth | loopback only, bearer tokens for worker and engine endpoints, origin guard on browser writes |
-| Go port of the portfolio engine | not built |
+| Go port of the portfolio engine | the Go paper ledger is built; see [Paper ledger](#paper-ledger) |
 
 ## Console contract
 
@@ -610,7 +610,9 @@ https://github.com/mfittko/market-signals/issues/365.
 - While a clash remains, `strategies-import` prints the report and exits with 1. This exit has already stored every other
   name. An exit 1 without a report stored nothing. An `engine_id` stored on another version, the same `engine_id` stored
   with another prompt, or a `UNIQUE` failure means a replaced or restored engine database: stop, ask the owner and delete
-  nothing. Step 4 finds both `engine_id` cases. To correct any other clash, delete the clashing engine version. Run these
+  nothing. Step 4 finds both `engine_id` cases. A reused `engine_id` does not reveal a restored engine database when the
+  engine deletes the version that reused the id before the import runs, because the mirror reads only the versions that
+  the engine still holds. To correct any other clash, delete the clashing engine version. Run these
   commands from the repository root of the checkout that owns the engine database:
   1. Find the clashing version. The report lists every engine version of the name. Print them with their full prompts.
      Replace `<name>` with the name from the report:
