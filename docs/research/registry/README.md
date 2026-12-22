@@ -57,3 +57,5 @@ python3 -I docs/research/registry/tools/local_evidence.py
 - `bench1/ts2vec_src/` (vendored upstream TS2Vec code) and the virtual environments of bench1 and fm2.
 - The pre-audit ladder code and outputs in `data/research/engine/` (`de.py`, `labels.py`, `frozen*.json`, `results/`).
 - `prereg_body.json` (the posted subset of `prereg.json`) and `pprofit20/prereg_draft*.json` (drafts replaced before any outcome).
+
+The jevgate output `tmp/research-export/jevgate-backfill.jsonl` also stays local. `LOCAL-EVIDENCE.md` does not list it, because the generator covers only `data/research/`. Its sha256 is `7e56e8aea1f39d488cbefa63fab45c94e6c41f282a038acb7cac65cdd183cd60` ([result comment](https://github.com/mfittko/market-signals/issues/541#issuecomment-7736103645)).

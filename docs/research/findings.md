@@ -257,6 +257,7 @@ Grade B.
 
 - 5,455 scored flips, 82% suppressed. Allowed -0.276 R [-0.373, -0.167] vs suppressed -0.288 R [-0.339, -0.236]. The filter sits at the 59th percentile of random thinning. All Holm p are at least 0.41 ([filter316]).
 - The tracked reproduction on WTICO/USD only, under E0 rules, gives all suppressions minus all +0.023 R [-0.018, +0.064] and insufficient evidence for every rule. It reuses seen outcomes, so it is no independent test ([F316 report](experiments/f316/report.md)).
+- On the jevgate holdout (2026-11-01 to 2026-12-07), the live filter's alert minus suppress flips give +0.022% [-0.086, +0.123] per flip, gross before spread ([jevgate]).
 
 ### F29. Calibrated P(profit) is possible on some pairs, but no decile has positive expected R
 
@@ -371,6 +372,7 @@ Grade D (descriptive leverage simulation on hindsight-selected episodes and full
 [flow42]: https://github.com/mfittko/market-signals/issues/310#issuecomment-6079878152
 [fm2]: https://github.com/mfittko/market-signals/issues/310#issuecomment-6051264073
 [imom34]: https://github.com/mfittko/market-signals/issues/310#issuecomment-6078006875
+[jevgate]: https://github.com/mfittko/market-signals/issues/541#issuecomment-7736103645
 [ladder]: https://github.com/mfittko/market-signals/issues/310#issuecomment-6046831326
 [ladderac]: https://github.com/mfittko/market-signals/issues/309#issuecomment-6046593404
 [lead35]: https://github.com/mfittko/market-signals/issues/310#issuecomment-6078095798
