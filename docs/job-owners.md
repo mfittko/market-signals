@@ -165,14 +165,15 @@ Run the live commands from `platform/` of the main checkout. Check these points 
     ELSE json_extract(value, '\$') <> '' END FROM settings WHERE key LIKE 'PUSHOVER_%'"
   ```
 
-  With Pushover off, Go records an alert with `notified` = 1 and sends nothing. The api start copies
-  `data/settings.json` into this store, so restart the api after a change. Node also reads the three values from its
-  environment, and Go does not. The macOS alert of the Node engine ends at the handover. Pushover and the console
-  notifications remain.
+  With Pushover off, Go records an alert with `notified` = 1 and sends nothing. A save on the console
+  Settings page reaches this store at once. After an edit of `data/settings.json` by hand or in the engine's own
+  settings page, restart the api, because the api start copies the file into this store. Node also reads the three
+  values from its environment, and Go does not. The macOS alert of the Node engine ends at the handover.
+  Pushover and the console notifications remain.
 - The console notifications are on, if you want them after the handover. Do this while the engine runs, because the
   settings page needs it until https://github.com/mfittko/market-signals/issues/365 moves that page. Open Settings in
   each browser that you use. Under "Alerts and notifications", allow notifications and tick "Signals sent as
-  alerts, and new alert rule fires". The console raises a notification only while one of its tabs is open. Under
+  alerts, new alert rule fires, and follow-through watches". The console raises a notification only while one of its tabs is open. Under
   "Signal alerts per market", tick each pair that you want alerts for. The console reads signals only for the pairs in
   this list (`watchers`). When the list is empty, Go still watches the default pair, which is `instrument` and
   `granularity` of the settings, else `BCO/USD` on M5 (`platform/internal/scheduler/cadence.go`). The console then
@@ -227,9 +228,10 @@ Run the live commands from `platform/` of the main checkout. Check these points 
     WHERE kind = 'supertrend-flip' GROUP BY 1, 2"
   ```
 
-After step 2 stops the engine, the console Settings page shows only "engine unreachable". Until
-https://github.com/mfittko/market-signals/issues/365 moves that page, edit settings and watched pairs in
-data/settings.json and restart the api, except the bot block, which Go owns by then.
+After step 2 stops the engine, the console Settings page shows "engine unreachable" and the **Paper bots** card. The
+card switches a Go bot on or off. Until https://github.com/mfittko/market-signals/issues/365 moves the other cards,
+edit the other settings and the watched pairs in data/settings.json and restart the api. Change the other values of
+the bot block, which Go owns by then, with `PATCH /api/v1/settings`.
 
 Then run this order. Keep the time between steps 2 and 5 short. Go sends an alert only while its bar opened at most
 3 bars ago, which is 2 minutes after the close on M1 and 10 minutes after it on M5. An alert that waits longer is
@@ -296,6 +298,31 @@ the shell code 1. These failures are expected, and the commit keeps the Go row:
       WHERE n.verdict IS NOT 'backfill' AND (n.signal, n.price, n.win_rate, n.verdict, n.reason, coalesce(n.notified, 0))
         IS NOT (g.signal, g.price, g.win_rate, g.verdict, g.reason, g.notified)"
   ```
+
+The `differences` section of the dry run names the rows behind each failed `content:` check, for example
+`different   WTICO/USD|M5|2026-07-22T07:45:00.000000Z`. It prints the first 20 rows per table and the total. The states
+that stop the handover come first. If the total is above 20, add `--json` to the import command and read all rows. A key
+holds the key columns of the table. The list never prints row content.
+
+A news key holds the instrument, the time and a short hash of the URL. A short hash is the first 12 hex digits of the
+SHA-256 of the text. Look the headline up by instrument and time. The key prints the time with six fraction digits and
+Node stores three, so compare `strftime('%s', ...)` on both sides, as the query above does. If a news key shows `none`,
+the row has no time. Then hash the URLs of the instrument and compare them with the key. The item id in a
+`news_provider_observations` key and the whole key of an `unexpected` row of `news_provider_state` are also short hashes.
+
+Compare each listed row with the expected failures above. They list only `different` rows, which both stores hold with
+different values. Two Node rows whose times are equal after the import normalizes them also show as `different`, because
+the Go store keeps only one of them. Each other state stops the handover:
+
+- `unreadable`: a time in the row cannot be read.
+- `unexpected`: the Go store holds a row that neither the Node file nor the earlier Go store explains.
+- `missing`: the Go store does not hold the row after the import.
+
+`content:news_provider_state` can fail without a list, when a provider row cannot be read. This failure stops the
+handover too.
+
+A failed `source columns` check names Node columns that the import does not know. Their values would be lost, so it stops
+the handover too.
 
 Every other failure stops the handover. `content:signals` and `content:signal_snapshots` need this rule most, because
 the commit does not repeat the comparison and would go through. The commit itself refuses on a failed `rows:` check,
@@ -590,3 +617,44 @@ Node news into a new store first, as the platform README describes under "News p
 3. Shadow overlap: both stacks poll the free sources until the engine stops. The stores are separate.
 4. Verify: read `GET http://<api-host>/api/v1/instruments/<slug>/news` and check that it lists recent headlines.
 5. Revert: none in Go. The Node bot and alert filter keep reading the Node news store.
+
+## Export to Node
+
+Use the export when Node returns and must keep the settings, strategies, memories and gate prompts that were edited in
+Go. The command writes a new folder and changes neither store. Run the commands from `platform/` of the main checkout.
+The api can run or be stopped. If it is stopped, do not start it before step 2 is done. An api start replaces the Go
+settings with the values of `data/settings.json`, and the export would then miss the Go edits.
+
+1. Stop the engine: `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. Wait until
+   `launchctl print gui/$(id -u)/com.market-signals.signal-server` reports that it finds no such service. Until
+   step 5 is done, make only the edits that these steps name, because the export does not hold a later edit.
+2. Export into a new folder. Its parent folder must exist:
+
+   ```sh
+   go run ./cmd/engine-export --db .dev/ms.db --sqlite ../data/candles.db --settings ../data/settings.json \
+     --out ../tmp/engine-export-1
+   ```
+
+   The report lists the row counts, the settings keys that were set, removed or kept, and the data that stays in Go:
+   the paper book, signals, candles, news, chat, predictions and rechecks. If the command fails or stops early, run it
+   again with another new folder. `restore-sqlite` refuses an incomplete folder. Each folder holds the API keys in
+   `settings.json`, so delete the folders that you no longer need.
+3. Restore: `scripts/backup.sh restore-sqlite ../tmp/engine-export-1`. This replaces the whole `candles.db` and
+   `settings.json`. A Node row that was written after the export is lost. The script keeps the old files in
+   `data/.pre-restore-<timestamp>/`.
+4. If Go owns the alerts, follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow steps 1 to
+   3 of the rollback in [Live switch](#live-switch). Both flags must read `node` before the engine starts, else two
+   stacks write. If you disabled the LaunchAgent of the engine, run
+   `launchctl enable gui/$(id -u)/com.market-signals.signal-server` first. Then start the engine:
+   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`.
+   If Go owned the alerts, do step 6 of [Alert rollback](#alert-rollback) now. If Go did not own the alerts, check only
+   that `curl -fsS http://127.0.0.1:8787/api/health` answers.
+5. Enable the Node combos in `data/settings.json`. The export disables every bot, so the engine start opens no trade.
+
+The active versions follow Go. A strategy version or gate prompt that only Node holds stays in the file and is not
+active. A memory that only Node holds stays in use.
+
+The Go store does not learn the Node ids of the exported rows. After a return to Node, `memories-import` would add each
+exported Go memory a second time. Go chat drafts would clash in `strategies-import` and in `memories-import -prompts`.
+A second switch to Go after such a rollback therefore starts with a backup of the Go store (`scripts/backup.sh`) and
+needs a review of these rows before any import runs.

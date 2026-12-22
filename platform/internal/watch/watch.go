@@ -244,8 +244,14 @@ func record(ctx context.Context, tx *sql.Tx, w Watch, at time.Time, e Entry) err
 		return nil
 	}
 	base, _ := cfg.Values["consoleUrl"].(string)
-	return alert.Enqueue(ctx, tx, alert.Event{Kind: fmt.Sprintf("watch-%d", w.ID), Instrument: w.Instrument, Timeframe: "M1",
-		BarTime: at, Message: text, DeepLink: alert.DeepLink(base, w.Instrument, "M1", at, "")})
+	ev := alertEvent(w, at)
+	ev.Message, ev.DeepLink = text, alert.DeepLink(base, w.Instrument, "M1", at, "")
+	return alert.Enqueue(ctx, tx, ev)
+}
+
+// alertEvent holds the fields that identify the message of the bar at.
+func alertEvent(w Watch, at time.Time) alert.Event {
+	return alert.Event{Kind: fmt.Sprintf("watch-%d", w.ID), Instrument: w.Instrument, Timeframe: "M1", BarTime: at}
 }
 
 func store(ctx context.Context, tx *sql.Tx, id int64, at time.Time, e Entry) error {

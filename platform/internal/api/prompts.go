@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/prediction"
 	"github.com/mfittko/market-signals/platform/internal/prompt"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -29,13 +30,16 @@ func (s *Server) gatePrompts(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
-	read := []string{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates"}
-	chat := append(read, "save_strategy", "save_memory", "save_gate_prompt")
+	var chatTools []string
 	key, _ := cfg.Values["TYPESAFE_API_KEY"].(string)
 	if prediction.Active(key, cfg.Values["predictionEnabled"]) {
-		chat = append([]string{"market_prediction"}, chat...)
+		chatTools = append(chatTools, "market_prediction")
 	}
-	bot := map[string]any{"toolset": append(read, "web_search"), "strategyName": nil, "prompt": nil}
+	// Without a database the gateway lists every tool except market_prediction.
+	for _, def := range (&chat.ToolGateway{}).Defs() {
+		chatTools = append(chatTools, def.Name)
+	}
+	bot := map[string]any{"toolset": []string{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", "web_search"}, "strategyName": nil, "prompt": nil}
 	var name, text string
 	var version int
 	err = d.QueryRowContext(ctx, `SELECT name,version,prompt FROM strategies WHERE active
@@ -49,7 +53,7 @@ func (s *Server) gatePrompts(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "gates": map[string]any{
 		"filter": gates["filter"], "recheck": gates["recheck"],
-		"bot": bot, "chat": map[string]any{"toolset": chat, "prompt": chatSystem},
+		"bot": bot, "chat": map[string]any{"toolset": chatTools, "prompt": chatSystem},
 	}})
 }
 

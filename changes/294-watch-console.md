@@ -1,0 +1,1 @@
+- Console: the Alerts page and the instrument page show the newest follow-through watches with their steps, the delivery of each message and the reason a watch ended. The alert feed gets one row for each watch message, and a new one raises a browser notification under the signal preference. `GET /api/v1/watches` returns the newest 20 watches with their `events` (#294).
