@@ -274,6 +274,9 @@ stays the live source until the Go store owns settings writes
   `POST /api/v1/operator/paper/reset-halt` with the same token clears a halt of the Go paper account and sets its
   peak equity to the current equity. A healthy account stays unchanged. A success answers 200 with `{"ok": true}`,
   also for a healthy account. Without a seeded account it answers 503.
+  `POST /api/v1/operator/paper/reset-balance` with the same token closes every open Go paper position and starts the
+  account again at its starting balance. The Portfolio page offers it as `Reset paper balance`. The refusals are in
+  [Balance reset](../docs/job-owners.md#balance-reset).
 - Startup import: when `MS_SETTINGS` is set, the api imports that file into the store after the migration and
   before it serves, and logs the import report (`settings imported` with the changed and skipped keys, never a
   value). A failed import is logged and the stored values stay. It applies the `cmd/settings-import` rules above,
@@ -668,7 +671,7 @@ https://github.com/mfittko/market-signals/issues/365.
 ## Paper ledger
 
 `internal/ledger` is the Go paper ledger in SQLite (`ledger_*` tables in `migrations/sqlite/001_schema.sql`). Open, close,
-partial close, fill, mark, halt and halt reset each run in one transaction and take an idempotency key: a repeated key
+partial close, fill, mark, halt, halt reset and balance reset (`ResetBalance`) each run in one transaction and take an idempotency key: a repeated key
 books nothing, and a failed operation writes nothing. A capped Open refused by the caps or the cash, and Skip, book
 nothing, journal one skip entry with the reason under their key, and Open returns `ErrRefused`, also on replay. A key is bound to its operation and target position, so a key
 reused for another position is refused. Seed takes no key; it creates the single account row once (`ON CONFLICT DO
@@ -704,7 +707,8 @@ last judged bar, so its first replay starts at the bar that contains its entry.
 ## Paper evaluation
 
 Open **Portfolio → Evaluation** (`/evaluation`) for a read-only snapshot from `GET /api/v1/evaluation`.
-The scoreboard counts recorded paper trades across the whole account, one row per strategy name and version. A
+The scoreboard counts recorded paper trades across the whole account, one row per strategy name and version.
+It counts from the newest balance reset, so a trade that closed before or in that reset is left out. A
 trade belongs to the version in the snapshot of the bot decision that opened it. A manual, imported or otherwise
 unlinked trade stays unattributed. Even when the scoreboard is empty, the decision audit can show Go proposals
 alongside halts and resets. The other sections show baselines, gate disagreement and axis expectancy.

@@ -182,7 +182,7 @@ func (s *Store) SettlePaperBar(ctx context.Context, instrument, granularity stri
 		return false, err
 	}
 	for _, id := range ids {
-		if _, err := ledger.Replay(ctx, s.DB, fmt.Sprintf("%s:replay:%d", key, id), id, asOf); err != nil {
+		if _, err := ledger.Replay(ctx, s.DB, fmt.Sprintf("%s:replay:%d", key, id), id, asOf); err != nil && !errors.Is(err, ledger.ErrClosed) { // closed after the list was read
 			return false, err
 		}
 	}

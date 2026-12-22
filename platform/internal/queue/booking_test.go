@@ -201,6 +201,30 @@ func TestSettlePaperBarThenBookOpens(t *testing.T) {
 	}
 }
 
+func TestSettlePaperBarSkipsAPositionClosedMeanwhile(t *testing.T) {
+	ctx := t.Context()
+	s := bookingStore(t)
+	m5 := "M5"
+	for i := range 3 {
+		_, err := ledger.Open(ctx, s.DB, fmt.Sprintf("open%d", i), ledger.OpenInput{Instrument: "WTICO/USD", Granularity: &m5,
+			Price: 100, Side: "long", Notional: 1000, Stop: 90, Leverage: 10}, bookingStart)
+		must(t, err)
+	}
+	at := recordBar(t, s, 0, 101, 98, domain.Hold("wait"), ledger.DecisionSuccessful)
+	// The replay of the first position runs after the open list was read, so this closes the second one in between.
+	exec(t, s, `CREATE TRIGGER meanwhile AFTER INSERT ON ledger_requests WHEN NEW.op='replay' AND NEW.target_id=1
+		BEGIN UPDATE ledger_positions SET closed_at=entry_time WHERE id=2; END`)
+	halted, err := s.SettlePaperBar(ctx, "WTICO/USD", "M5", at, PaperTerms{Leverage: 10})
+	if err != nil || halted {
+		t.Fatalf("settle: halted %v, %v", halted, err)
+	}
+	if count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='replay' AND target_id IN (1,3)") != 2 ||
+		count(t, s, "SELECT count(*) FROM ledger_requests WHERE op='replay'") != 2 ||
+		count(t, s, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL AND last_mark=101") != 2 {
+		t.Fatal("the settle did not replay and mark the positions that stayed open")
+	}
+}
+
 func TestSettlePaperBarNeedsTheExactBar(t *testing.T) {
 	s := bookingStore(t)
 	at := recordBar(t, s, 0, 100, 99, domain.Hold("wait"), ledger.DecisionSuccessful)

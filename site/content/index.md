@@ -59,10 +59,11 @@ A working prototype runs every day in advisory mode. Version numbers stay below 
 | v0.5.0 | Research foundation |
 | v0.6.0 | Go alert delivery, health and model gateway |
 | v0.7.0 | Console contracts |
+| v0.7.1 | Go on SQLite |
 | v0.8.0, v0.9.0 | Market data and news move to Go |
-| v0.10.0 | Research: entry ladder, exits and multi-week |
-| v0.11.0, v0.12.0 | Alerts, bots and chat move to Go |
-| v0.13.0 | Node cutover |
+| v0.10.0, v0.11.0 | Alerts, bots and chat move to Go |
+| v0.12.0 | Node cutover |
+| v0.13.0 | Research: entry ladder, exits and multi-week |
 | v0.14.0 | Alerts that follow a move through |
 | v0.15.0 | Shadow accounting |
 | v0.16.0 | Opt-in paper execution |
