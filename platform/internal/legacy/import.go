@@ -230,8 +230,7 @@ func OpenCopy(path string) (*sql.DB, func(), error) {
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	copyPath := filepath.Join(dir, "src.db")
-	escape := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
-	live, err := sql.Open("sqlite", "file:"+escape.Replace(path)+"?mode=ro&_pragma=busy_timeout(10000)")
+	live, err := sql.Open("sqlite", "file:"+db.EscapePath(path)+"?mode=ro&_pragma=busy_timeout(10000)")
 	if err == nil {
 		_, err = live.Exec(`VACUUM INTO ?`, copyPath)
 		live.Close()
@@ -240,7 +239,7 @@ func OpenCopy(path string) (*sql.DB, func(), error) {
 		cleanup()
 		return nil, nil, fmt.Errorf("snapshot %s: %w", path, err)
 	}
-	db, err := sql.Open("sqlite", "file:"+escape.Replace(copyPath)+"?mode=ro")
+	db, err := sql.Open("sqlite", "file:"+db.EscapePath(copyPath)+"?mode=ro")
 	if err != nil {
 		cleanup()
 		return nil, nil, err
