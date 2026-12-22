@@ -1,0 +1,1 @@
+- Research: a preregistered study of the console prediction panel as a not-trade filter and as an entry check, with block-bootstrap CIs on the stored runs and the M1 bid and ask bars; the command `research-panel` and the owner export commands are in, the exports and the report are pending (#429)
