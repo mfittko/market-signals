@@ -378,7 +378,7 @@ func ClosePartial(ctx context.Context, d *sql.DB, key string, positionID int64, 
 
 // Fill closes the position when the bar reaches its stop or target, at the price fill.Check returns.
 func Fill(ctx context.Context, d *sql.DB, key string, positionID int64, bar Bar) (bool, error) {
-	if err := checkBar(bar); err != nil {
+	if err := CheckBar(bar); err != nil {
 		return false, err
 	}
 	id, err := run(ctx, d, "fill", key, &positionID, func(tx *sql.Tx, _ bool) (*int64, error) {
@@ -398,7 +398,8 @@ func Fill(ctx context.Context, d *sql.DB, key string, positionID int64, bar Bar)
 	return id != nil, err
 }
 
-func checkBar(bar Bar) error {
+// CheckBar refuses a bar that fill.Check cannot judge.
+func CheckBar(bar Bar) error {
 	if !positive(bar.Open) || !positive(bar.High) || !positive(bar.Low) || !(bar.Low <= bar.Open && bar.Open <= bar.High) || bar.Time.IsZero() {
 		return invalid("bar needs open, high and low > 0, low <= open <= high and a time")
 	}
@@ -447,7 +448,7 @@ func Replay(ctx context.Context, d *sql.DB, key string, positionID int64, throug
 		var closed *int64
 		judged := bars[len(bars)-1].Time
 		for _, bar := range bars {
-			if err := checkBar(bar); err != nil {
+			if err := CheckBar(bar); err != nil {
 				return nil, fmt.Errorf("candle at %s: %w", bar.Time.Format(time.RFC3339), err)
 			}
 			open, at := bar.Open, bar.Time
