@@ -10,6 +10,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -95,14 +96,21 @@ func run(specPath, outDir string) error {
 		}
 	}
 	// both files are complete before the first rename, so a failed write leaves the old pair
+	var temps []string
 	for _, o := range outputs {
-		defer os.Remove(o.path + ".tmp") // after a rename there is nothing to remove
-		if err := os.WriteFile(o.path+".tmp", o.b, 0o644); err != nil {
+		f, err := os.CreateTemp(outDir, "."+filepath.Base(o.path)+".tmp-*")
+		if err != nil {
 			return err
 		}
+		defer os.Remove(f.Name()) // after a rename there is nothing to remove
+		_, writeErr := f.Write(o.b)
+		if err := errors.Join(writeErr, f.Chmod(0o644), f.Close()); err != nil {
+			return err
+		}
+		temps = append(temps, f.Name())
 	}
-	for _, o := range outputs {
-		if err := os.Rename(o.path+".tmp", o.path); err != nil {
+	for i, o := range outputs {
+		if err := os.Rename(temps[i], o.path); err != nil {
 			return err
 		}
 		fmt.Printf("%x  %s\n", sha256.Sum256(o.b), o.path)

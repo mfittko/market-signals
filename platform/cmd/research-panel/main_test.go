@@ -72,36 +72,62 @@ func TestRunWritesTheArtifactAndTheReport(t *testing.T) {
 }
 
 func TestRunReplacesOldFilesAndAFailedWriteLeavesBoth(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the read-only directory")
+	}
 	_, spec := layout(t, true)
+	out := t.TempDir()
+	outputs := []string{"artifact.json", "report.md"}
+	for _, name := range outputs {
+		write(t, filepath.Join(out, name), "old")
+	}
+	if err := os.Chmod(out, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(out, 0o755) })
+	if err := run(spec, out); err == nil {
+		t.Fatal("a write into a read-only directory must fail")
+	}
+	for _, name := range outputs {
+		if b, err := os.ReadFile(filepath.Join(out, name)); err != nil || string(b) != "old" {
+			t.Errorf("%s = %q, %v; want the old file", name, b, err)
+		}
+	}
+	if err := os.Chmod(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(spec, out); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range outputs {
+		if b, err := os.ReadFile(filepath.Join(out, name)); err != nil || string(b) == "old" {
+			t.Errorf("%s was not replaced: %v", name, err)
+		}
+	}
+}
+
+func TestRunKeepsTheTemporaryFilesOfAnotherRun(t *testing.T) {
+	_, spec := layout(t, true)
+	out := t.TempDir()
+	others := []string{"artifact.json.tmp", "report.md.tmp"}
+	for _, name := range others {
+		write(t, filepath.Join(out, name), "other run")
+	}
+	if err := run(spec, out); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range others {
+		if b, err := os.ReadFile(filepath.Join(out, name)); err != nil || string(b) != "other run" {
+			t.Errorf("%s = %q, %v; want the file of the other run", name, b, err)
+		}
+	}
+	files, err := os.ReadDir(out)
+	if err != nil || len(files) != 4 {
+		t.Errorf("files %v, %v; want the two outputs and the two files of the other run", files, err)
+	}
 	for _, name := range []string{"artifact.json", "report.md"} {
-		out := t.TempDir()
-		write(t, filepath.Join(out, "artifact.json"), "old")
-		write(t, filepath.Join(out, "report.md"), "old")
-		// a directory with a file in it blocks the temporary name
-		block := filepath.Join(out, name+".tmp")
-		write(t, filepath.Join(block, "x"), "")
-		if err := run(spec, out); err == nil {
-			t.Fatalf("%s: a blocked write must fail", name)
-		}
-		for _, old := range []string{"artifact.json", "report.md"} {
-			if b, err := os.ReadFile(filepath.Join(out, old)); err != nil || string(b) != "old" {
-				t.Errorf("%s blocked: %s = %q, %v; want the old file", name, old, b, err)
-			}
-		}
-		if err := os.RemoveAll(block); err != nil {
-			t.Fatal(err)
-		}
-		if err := run(spec, out); err != nil {
-			t.Fatal(err)
-		}
-		files, err := os.ReadDir(out)
-		if err != nil || len(files) != 2 {
-			t.Errorf("files %v, %v; want only the two outputs", files, err)
-		}
-		for _, f := range files {
-			if b, err := os.ReadFile(filepath.Join(out, f.Name())); err != nil || string(b) == "old" {
-				t.Errorf("%s was not replaced: %v", f.Name(), err)
-			}
+		if info, err := os.Stat(filepath.Join(out, name)); err != nil || info.Mode().Perm() != 0o644 {
+			t.Errorf("%s: %v, %v; want mode 0644", name, info, err)
 		}
 	}
 }

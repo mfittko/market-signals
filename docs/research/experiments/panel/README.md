@@ -4,7 +4,42 @@ The [spec](spec.json) is the preregistration. It fixes the population, the measu
 
 ## Exports
 
-The owner makes both exports once. A later export is a new study with its own spec. The files stay in the git-ignored folder `tmp/research-export/`. Run both commands from the root of the main checkout, in this order. Both open every database read-only.
+The owner makes both exports once. A later export is a new study with its own spec. The files stay in the git-ignored folder `tmp/research-export/`. Run the check and both export commands from the root of the main checkout, in this order. All three open every database read-only.
+
+The bars must reach past the window of the last run. The study counts a run whose window ends after the last bar as `censored`. Check this before the first export:
+
+```sh
+sqlite3 -readonly -header -csv data/research/history.db "
+ATTACH 'file:platform/.dev/ms.db?mode=ro' AS platform;
+ATTACH 'file:data/candles.db?mode=ro' AS engine;
+WITH seconds(granularity, candle) AS (
+  VALUES ('M1', 60), ('M5', 300), ('M15', 900), ('M30', 1800), ('H1', 3600), ('H4', 14400)
+),
+runs AS (
+  SELECT instrument, granularity, horizon_bars, asked_at FROM platform.predictions
+  UNION ALL
+  SELECT instrument, granularity, horizon_bars, asked_at FROM engine.predictions AS e
+  WHERE NOT EXISTS (SELECT 1 FROM platform.predictions AS p WHERE p.engine_id = e.id)
+),
+windows AS (
+  SELECT instrument, strftime('%Y-%m-%dT%H:%M:%fZ', asked_at, (horizon_bars * candle) || ' seconds') AS window_end
+  FROM runs LEFT JOIN seconds USING (granularity)
+),
+bars AS (
+  SELECT instrument, strftime('%Y-%m-%dT%H:%M:%fZ', (
+    SELECT max(time) FROM candles_ba AS c WHERE c.instrument = i.instrument AND c.granularity = 'M1'
+  ), '60 seconds') AS last_bar_end
+  FROM (SELECT DISTINCT instrument FROM runs) AS i
+)
+SELECT instrument, last_bar_end, max(window_end) AS last_window_end,
+  count(*) FILTER (WHERE window_end > coalesce(last_bar_end, '')) AS runs_after_last_bar
+FROM windows JOIN bars USING (instrument)
+GROUP BY instrument
+ORDER BY instrument;
+"
+```
+
+It prints one row per instrument and no result of the study. The query writes all times in one format, so they compare as instants. An empty `last_bar_end` means that the instrument has no bars. An instrument is behind when `runs_after_last_bar` is above 0. Then wait for the daily top-up of `history.db` and run the check again. Runs from the newest hours can stay after the last bar, because the panel can store new runs after each top-up. These runs count as `censored`.
 
 The first command writes every platform row, plus every engine row that the platform database did not import:
 
@@ -42,8 +77,6 @@ ORDER BY instrument, time;
 ```
 
 The databases store times with different numbers of fractional digits. The second command therefore finds the first and the last `candle_time` as instants. It compares the bar times with bounds in whole seconds, and the bar exactly one day after the last `candle_time` is included.
-
-The bars must reach past the window of the last run. The command counts a run whose window ends after the last bar as `censored`.
 
 Print the sha256 of both files. A reviewed commit then writes them into the spec, in place of the two `null` values:
 
