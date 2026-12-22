@@ -416,6 +416,210 @@ func TestBotHookReviewClosesOnce(t *testing.T) {
 	}
 }
 
+// entry stores e as the bot entry of WTICO/USD|M5; nil removes the entry.
+func (r *botRig) entry(e map[string]any) {
+	r.t.Helper()
+	bots := map[string]any{}
+	if e != nil {
+		bots["WTICO/USD|M5"] = e
+	}
+	r.write(settings.FromAPI, map[string]any{"bot": map[string]any{"bots": bots}})
+}
+
+// runDisabled runs the hook for bar i and fails when it decides, opens, or skips with another reason.
+func (r *botRig) runDisabled(i int, reason string) {
+	r.t.Helper()
+	const opens = "SELECT count(*) FROM ledger_requests WHERE op='open'"
+	calls, before, opened := r.calls.Load(), r.rows(), r.count(opens)
+	r.now = eventBar(i + 1).Add(time.Minute)
+	if err := r.run(); err != nil {
+		r.t.Fatal(err)
+	}
+	after := r.rows()
+	if r.calls.Load() != calls || r.count(opens) != opened || after["snapshots"] != before["snapshots"] ||
+		after["runs"] != before["runs"] || after["model_spend"] != before["model_spend"] {
+		r.t.Fatalf("a disabled combo decided: calls=%d rows=%v, before calls=%d rows=%v", r.calls.Load(), after, calls, before)
+	}
+	lines := strings.Split(strings.TrimSpace(r.logs.String()), "\n")
+	if last := strings.ReplaceAll(lines[len(lines)-1], `"`, ""); !strings.Contains(last, "reason="+reason+" ") && !strings.HasSuffix(last, "reason="+reason) {
+		r.t.Fatalf("want skip reason %q, got %s", reason, last)
+	}
+}
+
+// book lists the trades and the open positions of the ledger.
+func (r *botRig) book() string {
+	r.t.Helper()
+	var s string
+	if err := r.st.DB.QueryRow(`SELECT coalesce((SELECT group_concat(concat_ws(' ', side, close_price, close_time, realized, close_reason), ';')
+			FROM ledger_trades), '') || '|' ||
+		coalesce((SELECT group_concat(concat_ws(' ', side, stop, target, last_mark, last_mark_at), ';')
+			FROM ledger_positions WHERE closed_at IS NULL), '')`).Scan(&s); err != nil {
+		r.t.Fatal(err)
+	}
+	return s
+}
+
+// The enabled combo runs every bar; the disabled combo misses bars 506 to 517 and catches up at the event bar 518.
+func TestBotHookDisabledSettlesLikeEnabled(t *testing.T) {
+	for _, c := range []struct {
+		name, position, want string
+	}{
+		// The highs rise by 0.01 a bar, so bar 510 is the first that reaches 105.195. Bars 511 to 517 stay near it.
+		{"stop", "side='short', stop=105.195", "short 105.195 " + db.TS(eventBar(510)) + " "},
+		{"target", "target=105.195", "long 105.195 " + db.TS(eventBar(510)) + " "},
+		{"neither", "target=120", "|long 90.0 120.0 100.0 " + db.TS(eventBar(519))},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			books := map[bool]string{}
+			for _, enabled := range []bool{true, false} {
+				r := newBotRig(t, `{"action":"hold","reasoning":"wait"}`)
+				r.openPosition(505, 90)
+				r.exec("UPDATE ledger_positions SET " + c.position)
+				if enabled {
+					for i := 506; i <= 518; i++ {
+						r.now = eventBar(i + 1).Add(time.Minute)
+						if err := r.run(); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if r.count("SELECT count(*) FROM snapshots WHERE idem_key=?", queue.PaperDecisionKey("WTICO/USD", "M5", eventBar(518))) != 1 {
+						t.Fatal("bar 518 is no event for the enabled combo")
+					}
+				} else {
+					r.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+					r.runDisabled(518, "disabled")
+				}
+				books[enabled] = r.book()
+			}
+			if books[false] != books[true] || !strings.HasPrefix(books[false], c.want) {
+				t.Fatalf("disabled %q, enabled %q, want prefix %q", books[false], books[true], c.want)
+			}
+		})
+	}
+}
+
+// A decision that was stored but not booked stays unbooked while the combo is disabled.
+func TestBotHookDisabledBooksNoStoredDecision(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.openPosition(505, 90)
+	r.exec(`CREATE TRIGGER fail_open BEFORE INSERT ON ledger_requests WHEN NEW.op='open' BEGIN SELECT RAISE(ABORT,'open failed'); END`)
+	if err := r.run(); err == nil || r.count("SELECT count(*) FROM ledger_journal WHERE action='decision'") != 1 {
+		t.Fatalf("no unbooked decision: %v rows=%v", err, r.rows())
+	}
+	r.exec("DROP TRIGGER fail_open")
+	r.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+	before := r.rows()
+	r.runDisabled(518, "disabled")
+	if after := r.rows(); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Fatalf("the rerun wrote %v, before %v", after, before)
+	}
+	r.entry(map[string]any{"enabled": true, "strategyName": "trend"})
+	if err := r.run(); err != nil || r.count("SELECT count(*) FROM ledger_positions") != 2 {
+		t.Fatalf("the enabled rerun did not book the decision: %v rows=%v", err, r.rows())
+	}
+}
+
+func TestBotHookDisabledWithoutItsOwnPositionWritesNothing(t *testing.T) {
+	for _, c := range []struct{ name, position string }{
+		{"no position", ""},
+		{"other timeframe", "granularity='M1'"},
+		{"no timeframe", "granularity=NULL"},
+		{"other instrument", "instrument='EUR/USD'"},
+		{"closed", "closed_at=entry_time"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newBotRig(t, botOpen)
+			if c.position != "" {
+				r.openPosition(505, 105.02) // the crash bar 518 reaches this stop
+				r.exec("UPDATE ledger_positions SET " + c.position)
+			}
+			r.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+			rows, book := r.rows(), r.book()
+			r.runDisabled(518, "disabled")
+			if fmt.Sprint(r.rows()) != fmt.Sprint(rows) || r.book() != book {
+				t.Fatalf("wrote %v %s, before %v %s", r.rows(), r.book(), rows, book)
+			}
+		})
+	}
+}
+
+func TestBotHookSettlesAfterAConfigurationChange(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(r *botRig)
+	}{
+		{"entry removed", func(r *botRig) { r.entry(nil) }},
+		{"strategy archived", func(r *botRig) {
+			r.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+			r.exec("UPDATE strategies SET active=false, archived=true")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newBotRig(t, botOpen)
+			r.openPosition(513, 105.02) // only the crash bar 518 reaches the stop
+			c.change(r)
+			r.runDisabled(517, "disabled")
+			if r.count("SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL AND last_mark=105.13 AND last_mark_at=?", db.TS(eventBar(518))) != 1 {
+				t.Fatalf("bar 517 did not mark the position: %s", r.book())
+			}
+			r.runDisabled(518, "disabled")
+			if r.count("SELECT count(*) FROM ledger_trades WHERE close_price=105.02 AND close_reason='stop'") != 1 {
+				t.Fatalf("bar 518 did not close at the stop: %s", r.book())
+			}
+		})
+	}
+}
+
+// The crash bar costs about 0.5 % of the equity: over the limit of the entry, far below the 20 % default.
+func TestBotHookDisabledReachesTheKillSwitch(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.openPosition(513, 90)
+	r.entry(map[string]any{"enabled": false, "strategyName": "trend", "killSwitchDrawdownPct": 0.3})
+	r.runDisabled(517, "disabled") // sets the peak equity
+	if r.count("SELECT count(*) FROM ledger_account WHERE halted OR peak_equity IS NULL") != 0 {
+		t.Fatal("the account is halted, or has no peak, before the loss")
+	}
+	r.runDisabled(518, "disabled")
+	if r.count("SELECT count(*) FROM ledger_account WHERE halted") != 1 ||
+		r.count("SELECT count(*) FROM ledger_journal WHERE action='halt' AND reason LIKE 'kill-switch: drawdown % > 0.3%'") != 1 {
+		t.Fatalf("the loss did not halt the account: rows=%v", r.rows())
+	}
+}
+
+func TestBotHookDisabledWaitsForTheBar(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.openPosition(513, 105.02)
+	r.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+	r.exec("UPDATE candles SET instrument='held' WHERE time=?", db.TS(eventBar(518)))
+	rows, book := r.rows(), r.book()
+	r.runDisabled(518, "no stored bar")
+	if fmt.Sprint(r.rows()) != fmt.Sprint(rows) || r.book() != book {
+		t.Fatalf("a missing bar wrote %v %s, before %v %s", r.rows(), r.book(), rows, book)
+	}
+	r.exec("UPDATE candles SET instrument='WTICO/USD' WHERE instrument='held'")
+	r.runDisabled(518, "disabled")
+	if r.count("SELECT count(*) FROM ledger_trades WHERE close_price=105.02 AND close_reason='stop'") != 1 {
+		t.Fatalf("the stored bar did not close at the stop: %s", r.book())
+	}
+}
+
+func TestBotHookDisabledReportsErrors(t *testing.T) {
+	for name, breakIt := range map[string]string{
+		"settle":         "CREATE TRIGGER fail_mark BEFORE INSERT ON ledger_requests WHEN NEW.op='mark' BEGIN SELECT RAISE(ABORT,'mark failed'); END",
+		"position query": "ALTER TABLE ledger_positions RENAME TO hidden",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newBotRig(t, botOpen)
+			r.openPosition(505, 90)
+			r.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+			r.exec(breakIt)
+			if err := r.run(); err == nil || !strings.Contains(r.logs.String(), "bot pair failed") {
+				t.Fatalf("err %v logs %s", err, r.logs.String())
+			}
+		})
+	}
+}
+
 func TestBotHookErrors(t *testing.T) {
 	r := newBotRig(t, botOpen)
 	r.spreads = filepath.Join(t.TempDir(), "missing.json")
