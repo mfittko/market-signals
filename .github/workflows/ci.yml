@@ -27,7 +27,7 @@ jobs:
 
   platform-go:
     runs-on: ubuntu-latest
-    # Passing runs take 7 to 12 minutes. Allow extra time for slower runners.
+    # Passing runs take at most 10 minutes. The limit leaves room for slower runners.
     timeout-minutes: 20
     # every test opens its own SQLite file, so the job needs no database service
     defaults:
@@ -45,7 +45,7 @@ jobs:
       - name: Go vet
         run: go vet ./...
       - name: Go tests (race detector, SQLite only)
-        run: go test -p 1 -race -count=1 ./...
+        run: go test -race -count=1 ./...
       - name: Golden replays (named in the log)
         run: go test -p 1 -count=1 -v -run 'TestGolden' ./internal/monitor/ ./internal/strategy/ ./internal/indicator/
 
