@@ -111,9 +111,8 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
   const trade = (id, realized, more) => ({ id, instrument: 'SMOKE/TEST', side: 'long', notional: 100, entry_price: 100, entry_time: '2026-01-05T10:00:00Z', close_price: 100 + realized, close_time: `2026-01-05T1${id}:00:00Z`, leverage: 2, realized, close_reason: 'decision', granularity: 'M5', ...more });
   const book = { startingBalance: 10000, cash: 9900, marginLocked: 100, unrealized: 3, equity: 10010, halted: true, dayPnl: 10, realizedTotal: 7, positions: [{ id: 3, instrument: 'SMOKE/TEST', side: 'long', entry_price: 100, notional: 100, unrealized: 3 }] };
   let portfolio = { ...book, trades: [trade(1, 7)] };
-  let reads = 0, held; // a held read fails once it is released
+  let held; // a held read fails once it is released
   await page.route('**/api/v1/engine/portfolio', async (route) => {
-    reads++;
     if (!held) return route.fulfill({ status: 200, json: { ok: true, portfolio } });
     await held.promise;
     return route.fulfill({ status: 500, json: { error: 'read failed' } });
@@ -150,7 +149,7 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
   await opener.click();
   want(await token.inputValue() === '', 'a cancelled dialog kept the token');
 
-  // a poll that began before the dialog opened fails, and the next one is skipped
+  // a poll that began before the dialog opened fails, and the next one updates the open dialog
   const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
   await cancel.click();
   held = Promise.withResolvers();
@@ -161,12 +160,14 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
   held.resolve();
   await (await failedRead).finished();
   held = undefined;
-  const before = reads;
-  await page.clock.fastForward(16000);
-  // this read follows every request of the page, so it is the only new one
+  // this read ends after the page has handled the failed one
   await page.evaluate(() => fetch('/api/v1/engine/portfolio').then((r) => r.text()));
   want(await token.isVisible() && await token.inputValue() === 'typed', 'a failed poll closed the dialog or lost the token');
-  want(reads === before + 1, 'the page polls while the dialog is open');
+  portfolio = { ...portfolio, halted: false, positions: [...book.positions, { ...book.positions[0], id: 4 }] };
+  await page.clock.fastForward(16000);
+  await see(dialog.getByText(/^This closes 2 open positions /), 'This closes 2 open positions', 'console.log');
+  want(await dialog.getByText('kill switch').count() === 0, 'the open dialog still names the kill switch after it turned off');
+  want(await token.inputValue() === 'typed', 'a poll lost the typed token');
 
   const submit = dialog.getByRole('button', { name: 'Reset balance', exact: true });
   const send = async (value) => {

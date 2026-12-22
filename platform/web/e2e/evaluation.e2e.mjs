@@ -71,7 +71,7 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.E2E_OUT) await page.screenshot({ path: `${process.env.E2E_OUT}/strategies-${width}.png`, fullPage: true });
     await page.getByRole('button', { name: /^Fresh/ }).click();
-    await card('Paper scorecard').getByText('The Go paper bot has closed no trade with this strategy.').waitFor();
+    await card('Paper scorecard').getByText('No trades to score.').waitFor();
     assert.deepEqual(methods, ['GET']); // one response holds the rows of all strategies
     await openStrategies({ error: 'private' }, 500);
     await card('Paper scorecard').getByRole('alert').getByText('Scorecard unavailable.').waitFor();

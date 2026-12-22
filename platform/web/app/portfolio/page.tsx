@@ -56,7 +56,7 @@ export default function PortfolioPage() {
       catch (e) { if (alive && n === latest && !dialog.current?.open) { setP(null); setError(e instanceof Error ? e.message : String(e)); } }
     };
     load();
-    const id = setInterval(() => { if (document.visibilityState === 'visible' && !dialog.current?.open) load(); }, 15000);
+    const id = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 15000);
     return () => { alive = false; clearInterval(id); };
   }, [resets]);
 
