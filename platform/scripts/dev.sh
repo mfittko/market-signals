@@ -9,7 +9,8 @@
 #   scripts/dev.sh logs    tail the development logs
 #   scripts/dev.sh run api|worker|web   one live service in the foreground, for a supervisor such as launchd
 # Environment: MS_ENGINE_URL (default: the engine on 127.0.0.1:8787 when reachable). The control plane reads it with
-#              GETs; its only candle read left is /api/indicators, for engine events and wakes;
+#              GETs; its only candle read left is /api/indicators, for engine events and wakes, while
+#              jobOwner.bot is not go;
 #              the console proxy also forwards POST /settings, POST /chat and DELETE /threads.
 #              MS_SETTINGS (engine settings.json; the control plane imports it into the settings store at start,
 #              and every model call reads its provider from the store; the worker reads it from the control plane).
@@ -153,10 +154,12 @@ run() {
       # The database path goes in as an env var only: a prebuilt api that predates it ignores the variable.
       MS_DB_PATH="$RUN/ms.db" MS_SETTINGS="$(settings_file)" MS_ALLOWED_ORIGINS="$(api_origins)" \
         MS_ENGINE_URL="${MS_ENGINE_URL:-http://127.0.0.1:8787}" exec "$RUN/bin/api" ;;
-    worker) cd "$ROOT"; exec "$RUN/bin/worker" ;;
+    worker) cd "$ROOT"
+      # same sh step as `up`: a path with `=` in it must not be an operand of env
+      exec env -u MS_OPERATOR_TOKEN -u MS_INGEST_TOKEN sh -c 'exec "$0"' "$RUN/bin/worker" ;;
     web) cd "$ROOT/web"
-      # same rule as `up`: the console inherits no database password or service token
-      exec env -u MS_DB_PASSWORD -u MS_DEV_DB_PASSWORD -u MS_DATABASE_URL -u MS_TEST_DATABASE_URL -u MS_WORKER_TOKEN -u MS_INGEST_TOKEN \
+      # same rule as `up`: the console inherits no database password or token
+      exec env -u MS_DB_PASSWORD -u MS_DEV_DB_PASSWORD -u MS_DATABASE_URL -u MS_TEST_DATABASE_URL -u MS_WORKER_TOKEN -u MS_INGEST_TOKEN -u MS_OPERATOR_TOKEN \
         pnpm exec next start -p "${MS_CONSOLE_PORT:-3737}" -H 127.0.0.1 ;;
     *) die "usage: $0 run api|worker|web" ;;
   esac
@@ -195,14 +198,16 @@ up() {
   wait_http "$MS_API_URL/api/v1/health" "control plane" 20
 
   if ! alive worker; then
-    start worker "$ROOT" "$RUN/bin/worker"
+    # env reads an operand that contains `=` as an assignment and, with no command left, prints its environment and so
+    # the worker token to the log; sh takes the path instead and execs it, so the pid stays the worker's
+    start worker "$ROOT" env -u MS_OPERATOR_TOKEN -u MS_INGEST_TOKEN sh -c 'exec "$0"' "$RUN/bin/worker"
   fi
 
   if ! alive web; then
     [ -d web/node_modules ] || (cd web && pnpm install --silent)
-    # the console never calls the database and holds no service token, so it inherits no worker token, ingest token or
-    # database password and URL line that an older env file still holds
-    start web "$ROOT/web" env -u MS_DB_PASSWORD -u MS_DEV_DB_PASSWORD -u MS_DATABASE_URL -u MS_TEST_DATABASE_URL -u MS_WORKER_TOKEN -u MS_INGEST_TOKEN pnpm dev
+    # the console never calls the database and holds no token, so it inherits no worker token, ingest token, operator
+    # token or database password and URL line that an older env file still holds
+    start web "$ROOT/web" env -u MS_DB_PASSWORD -u MS_DEV_DB_PASSWORD -u MS_DATABASE_URL -u MS_TEST_DATABASE_URL -u MS_WORKER_TOKEN -u MS_INGEST_TOKEN -u MS_OPERATOR_TOKEN pnpm dev
     # next dev logs "Ready in" only once its server listens, and exits on a bound port, so the same proof applies
     wait_listening web "console" "Ready in" 3000 http://127.0.0.1:3000/api/v1/health 90
   fi

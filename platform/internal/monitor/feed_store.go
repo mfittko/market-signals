@@ -11,6 +11,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 // holdBackFor is how long after a bar close Market waits for the keeper to store that bar before it answers a stale
@@ -64,8 +65,8 @@ func (f EngineFeed) holdBack(ctx context.Context, instrument, granularity string
 
 // storeMarket answers from the Go store when it holds fresh M1 bars, the newest closed bar of the position timeframe
 // and at least 120 timeframe bars, and the newest M1 bar ends no earlier than the newest timeframe bar. ok is false
-// otherwise, and Market answers a stale market. Only the kill switch comes from the engine, because Node owns the
-// bot; a failed portfolio read fails Market, so no bar is judged without it.
+// otherwise, and Market answers a stale market. The kill switch comes from the Go paper account while jobOwner.bot is
+// go, else from the engine; a failed portfolio read fails Market, so no bar is judged without it.
 func (f EngineFeed) storeMarket(ctx context.Context, instrument, granularity string, vals map[string]any) (m Market, ok bool, err error) {
 	window := 3
 	if granularity == "M1" {
@@ -80,15 +81,23 @@ func (f EngineFeed) storeMarket(ctx context.Context, instrument, granularity str
 	if m1 == nil || len(tf) < 120 || m1[len(m1)-1].Time.Add(time.Minute).Before(tf[len(tf)-1].Time.Add(d)) {
 		return m, false, nil
 	}
-	var pf struct {
-		Portfolio struct {
-			Halted bool `json:"halted"`
-		} `json:"portfolio"`
-	}
-	if err := f.Eng.Get(ctx, "/api/portfolio", nil, &pf); err != nil {
+	book, err := tools.GoPortfolio(ctx, f.DB)
+	if err != nil {
 		return m, true, err
 	}
-	m.Halted = pf.Portfolio.Halted
+	if book != nil {
+		m.Halted = book["halted"].(bool)
+	} else {
+		var pf struct {
+			Portfolio struct {
+				Halted bool `json:"halted"`
+			} `json:"portfolio"`
+		}
+		if err := f.Eng.Get(ctx, "/api/portfolio", nil, &pf); err != nil {
+			return m, true, err
+		}
+		m.Halted = pf.Portfolio.Halted
+	}
 	m.Bars, m.Price, m.AsOf = toBars(m1), m1[len(m1)-1].Close, time.Now()
 	cs := make([]indicator.Candle, len(tf))
 	for i, c := range tf {
