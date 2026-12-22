@@ -1,11 +1,11 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { fetchAlerts, timeMs, type AlertEvent, type AlertKind } from '@/lib/alerts';
+import { fetchAlerts, type AlertEvent, type AlertKind } from '@/lib/alerts';
+import { AlertRules, when } from '@/components/AlertRules';
 import { Card, Loading } from '@/components/ui';
 
 const LABEL: Record<AlertKind, string> = { signal: 'Signals', proposal: 'Agent proposals', trade: 'Paper trades' };
-const when = (iso: string) => new Date(timeMs(iso)).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 export default function AlertsPage() {
   const [events, setEvents] = useState<AlertEvent[] | null>(null);
@@ -22,6 +22,7 @@ export default function AlertsPage() {
   return (
     <main className="wrap grid">
       <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the engine and the agents flagged. <Link href="/settings">Choose markets and channels in Settings.</Link></span></div></div>
+      <AlertRules />
       <Card title="Recent" aside={
         <span className="small">
           <select value={kind} onChange={(e) => setKind(e.target.value as AlertKind | 'all')} aria-label="Kind">
