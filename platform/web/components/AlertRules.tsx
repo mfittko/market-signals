@@ -20,7 +20,7 @@ export function AlertRules() {
   const load = useCallback(async () => {
     const n = ++latest.current;
     const [list, err] = await api('/alert-rules', undefined, alertRulesSchema).then((r) => [r.rules, null] as const, (e: ApiError) => [null, e.status === 500 && e.body?.error // the console proxy answers a 500 without one while the api is down
-      ? 'The rules cannot be loaded. A stored rule that the api cannot read is a possible cause. The api log holds the error. The alerts below still load.'
+      ? 'The rules cannot be loaded. A stored rule that the api cannot read is a possible cause. The api log holds the error. The other alerts below still load.'
       : `The rules cannot be loaded: ${message(e)}`] as const);
     if (n === latest.current) { // else a later request owns the list
       if (list) setRules(list);

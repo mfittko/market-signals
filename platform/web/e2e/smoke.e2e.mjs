@@ -365,7 +365,7 @@ Object.assign(PAGE_CHECKS, {
   'a failed rules load names a possible cause and keeps the feed': async (page) => {
     // the console proxy answers a plain-text 500 while the api is down
     for (const [answer, text] of [
-      [{ json: { error: 'internal error' } }, 'A stored rule that the api cannot read is a possible cause.'],
+      [{ json: { error: 'internal error' } }, 'A stored rule that the api cannot read is a possible cause. The api log holds the error. The other alerts below still load.'],
       [{ contentType: 'text/plain', body: 'Internal Server Error' }, 'The rules cannot be loaded: request failed (500)'],
     ]) {
       await page.route(RULES, (route) => route.fulfill({ status: 500, ...answer }));
