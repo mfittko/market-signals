@@ -19,7 +19,7 @@ description: Four layers with one job each. A deterministic engine, an agent con
 
 ## The engine keeps the money
 
-The engine writes the live paper book until the owner runs the live switch. The Go bot then writes the Go ledger. Go already has its own paper ledger on SQLite. Each write runs in one transaction with an idempotency key, and a replay judges every completed bar once. An import copies the Node book and reports each difference. The switch is part of v0.10.0 and follows a reconciled import.
+The engine writes the live paper book until the owner runs the live switch. The Go bot then writes the Go paper ledger, which already exists on SQLite. Each write runs in one transaction with an idempotency key, and a replay judges every completed bar once. The live switch is part of v0.10.0. It imports the Node book and changes the writer only after the import reconciles.
 
 ## Every run sees frozen data
 
@@ -57,4 +57,4 @@ Serial SQLite write transactions and leases run the queue, so the system needs n
 
 ## Moving the domain to Go
 
-In November 2026 we decided to retire the Node engine. It gets no new features, and the Go control plane takes over every job it does today. We move one job at a time, and each Go part runs next to the engine as a mirror or in shadow before it takes over. The paper ledger, the settings store and the strategy store already exist in Go. Console strategy edits already write to the Go strategy store. The engine stays the writer of the paper book, the settings and its own strategy versions until the switch. After the cutover in v0.12.0, agents earn authority on the Go side. The [Node cutover epic](https://github.com/mfittko/market-signals/issues/345) holds the plan, under the [stack migration epic](https://github.com/mfittko/market-signals/issues/229).
+In November 2026 we decided to retire the Node engine. It gets no new features, and the Go control plane takes over every job it does today. We move one job at a time, and each Go part runs next to the engine as a mirror or in shadow before it takes over. The paper ledger, the settings store and the strategy store already exist in Go. Console strategy edits already write to the Go strategy store. The engine stays the writer of the paper book, the settings and its own strategy versions until each of them moves to Go. After the cutover in v0.12.0, agents earn authority on the Go side. The [Node cutover epic](https://github.com/mfittko/market-signals/issues/345) holds the plan, under the [stack migration epic](https://github.com/mfittko/market-signals/issues/229).
