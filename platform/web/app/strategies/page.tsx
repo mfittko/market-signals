@@ -65,6 +65,14 @@ export default function StrategiesPage() {
   const latest = useRef<string | null>(null);
   const msgEl = useRef<HTMLParagraphElement>(null);
   const archiveDialog = useRef<HTMLDialogElement>(null);
+  const archiveToggle = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  // the request disables Archive or Restore, and a disabled button loses the focus; the button shown afterwards gets it unless the operator moved on
+  useEffect(() => {
+    if (busy || !refocus.current) return;
+    refocus.current = false;
+    if (document.activeElement === document.body) archiveToggle.current?.focus({ preventScroll: true });
+  }, [busy]);
   // a conflict appears above the editor; bring it into view on a phone where the editor fills the screen
   useEffect(() => { if (msg?.reload) msgEl.current?.scrollIntoView({ block: 'center' }); }, [msg]);
 
@@ -121,6 +129,10 @@ export default function StrategiesPage() {
   const baseVersion = versions[0]?.version; // versions are newest first: the highest version this tab loaded
   const save = (name: string, prompt: string) =>
     api<{ version: number }>(`/strategies/${encodeURIComponent(name)}/versions`, { method: 'POST', body: JSON.stringify({ prompt, baseVersion, editedVersion: active.version }) });
+  const setArchived = (archived: boolean, ok: string) => {
+    refocus.current = true;
+    void run(() => api(`/strategies/${encodeURIComponent(sel!)}/archive`, { method: 'POST', body: JSON.stringify({ archived, baseVersion }) }), ok);
+  };
 
   return (
     <main className="wrap grid">
@@ -163,8 +175,8 @@ export default function StrategiesPage() {
         ) : sel && active && (
           <div className="grid">
             <Card title={`${sel} · ${archived ? "archived" : active.active ? `v${active.version} active` : `no active version, showing v${active.version}`}`} aside={archived
-              ? <button className="ghost" disabled={busy} onClick={() => void run(() => api(`/strategies/${encodeURIComponent(sel)}/archive`, { method: "POST", body: JSON.stringify({ archived: false, baseVersion }) }), "Restored.")}>Restore</button>
-              : <button className="ghost" disabled={busy || (cur?.agents ?? 0) > 0} title={(cur?.agents ?? 0) > 0 ? "Assign its agents another strategy first" : "Archive this strategy"}
+              ? <button ref={archiveToggle} className="ghost" disabled={busy} onClick={() => setArchived(false, "Restored.")}>Restore</button>
+              : <button ref={archiveToggle} className="ghost" disabled={busy || (cur?.agents ?? 0) > 0} title={(cur?.agents ?? 0) > 0 ? "Assign its agents another strategy first" : "Archive this strategy"}
                   onClick={(e) => { e.currentTarget.focus(); archiveDialog.current?.showModal(); }}>Archive</button>}>
               {archived && <p className="msg" style={{ marginTop: 0 }}>This strategy is archived. It is read-only and no agent can use it.</p>}
               {!archived && (cur?.agents ?? 0) > 0 && <p className="muted small" style={{ marginTop: 0 }}>Used by {cur!.agents} agent{cur!.agents === 1 ? "" : "s"}. Archive unlocks when none use it.</p>}
@@ -193,7 +205,7 @@ export default function StrategiesPage() {
             )}
             <Card title="Paper scorecard"><Scorecard name={sel} board={board} error={boardError} /></Card>
             <Card title="Versions">
-              <div className="scroll"><table>
+              <div className="scroll"><table className="versions">
                 <thead><tr><th>Version</th><th>Saved</th><th>By</th><th /></tr></thead>
                 <tbody>{versions.map((v) => (
                   <tr key={v.version}>
@@ -210,7 +222,7 @@ export default function StrategiesPage() {
               <p className="muted small" style={{ marginBottom: 0 }}>Load copies a version into the editor, so you can review it or save it as a new version.</p>
             </Card>
             <ConfirmDialog ref={archiveDialog} title={`Archive ${sel}?`} confirmLabel="Archive"
-              onConfirm={() => void run(() => api(`/strategies/${encodeURIComponent(sel)}/archive`, { method: "POST", body: JSON.stringify({ archived: true, baseVersion }) }), "Archived. Find it under the Archived filter.")}>
+              onConfirm={() => setArchived(true, "Archived. Find it under the Archived filter.")}>
               It leaves the default list and no agent can use it. You can restore it later.
             </ConfirmDialog>
           </div>
