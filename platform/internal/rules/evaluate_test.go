@@ -339,6 +339,34 @@ func TestHookWaitsForDataWith499BarsAtTheEvent(t *testing.T) {
 	}
 }
 
+func TestImpulseWindowLongerThanTheStoredHistoryIsTheReason(t *testing.T) {
+	r := newEvalRig(t)
+	first := at(10, 10).Add(-500 * m5) // bar 500, the impulse event, opens at 10:10 and has 499 bars before the pair
+	r.now = at(10, 11)
+	impulse := r.create(rule("A/USD", "repeat", 0, domain.Condition{Kind: "impulse"}))
+	mixed := r.create(rule("A/USD", "repeat", 0, above100, domain.Condition{Kind: "impulse"}))
+	flip := r.create(rule("A/USD", "repeat", 0, domain.Condition{Kind: "fresh_flip"}))
+	cs := eventBars(first)
+	r.store("A/USD", cs[:501]...)
+	window := func(bars float64) {
+		t.Helper()
+		_, _, err := settings.Write(t.Context(), r.s.DB, settings.FromAPI, map[string]any{"impulseVolWindow": bars}, nil)
+		check(t, err)
+	}
+	window(500)
+	r.run(at(10, 15))
+	r.want()
+	r.reason(impulse, shortStore)
+	r.reason(mixed, shortStore)
+	r.reason(flip, "")
+	r.exec(`UPDATE alert_rules SET evaluated_to = ?`, db.TS(r.now)) // evaluates the same bar again
+	window(499)
+	r.run(at(10, 15))
+	r.want("1 10:10", "2 10:10")
+	r.reason(impulse, "")
+	r.reason(mixed, "")
+}
+
 func TestHookComparesUnroundedValues(t *testing.T) {
 	last := func(c marketdata.Candle) []marketdata.Candle { return append(flats(30, at(10, 0)), c) }
 	volume := func(v float64) []marketdata.Candle {
