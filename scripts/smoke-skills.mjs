@@ -110,7 +110,7 @@ async function main() {
   // 3. fxempire rates
   await check('fxempire rates', () => {
     const res = run(FXEMPIRE_LIVE, [
-      '--mode', 'rates', '--market', 'indices', '--slugs', 'spx,tech100-usd', '--pretty', 'false',
+      '--mode', 'rates', '--market', 'indices', '--slugs', 'spx500-usd,tech100-usd', '--pretty', 'false',
     ]);
     const out = parseJson(res, 'fxempire rates');
     assert.equal(out.ok, true, 'rates ok!==true');
