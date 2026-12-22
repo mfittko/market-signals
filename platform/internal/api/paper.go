@@ -122,10 +122,11 @@ const botModelFloor = time.Second
 // BotHook is the Go paper bot on the cycle runner. It returns at once unless jobOwner.bot is go, and for a catch-up
 // bucket, whose end is not after the tick time of the cycle: the replay of the current bucket judges every missed bar.
 // Per watched instrument of the cycle granularity, in instrument order, it handles the last completed bar in this order: an
-// enabled bot entry, the stored bar, the settle (replay, combo mark, kill switch) and no halt. A decision the bar
-// already has is booked again, which repeats nothing. Else it requires an event, an active strategy whose scope holds
-// the combo and botModelCalls, then captures the snapshot after the settle, decides with at most one model call and
-// books. Each skip is logged with its reason, and so is each enabled bot.bots entry of the cycle granularity whose
+// enabled bot entry, the stored bar, the settle (replay, combo mark, kill switch) and no halt. A disabled combo, also
+// one without an entry, settles the bar while it has an open position; it decides and books nothing. A decision the bar
+// of an enabled combo already has is booked again, which repeats nothing. Else it requires an event, an active strategy
+// whose scope holds the combo and botModelCalls, then captures the snapshot after the settle, decides with at most one
+// model call and books. Each skip is logged with its reason, and so is each enabled bot.bots entry of the cycle granularity whose
 // pair is not watched. An error of one pair is logged and the later pairs still run; the hook
 // returns the joined errors. spreadsPath names the spreads file of ResolvePaperTerms. now (nil means time.Now) gives
 // the observation times of the snapshot.
@@ -206,7 +207,15 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 		return err
 	}
 	if !bot.Enabled {
-		return b.skip("disabled")
+		// An open position of the combo keeps its stop and target while the combo is disabled.
+		var open bool
+		if err := b.st.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM ledger_positions
+			WHERE instrument=? AND granularity=? AND closed_at IS NULL)`, b.instrument, b.granularity).Scan(&open); err != nil {
+			return err
+		}
+		if !open {
+			return b.skip("disabled")
+		}
 	}
 	cs, err := marketdata.Through(ctx, b.st.DB, b.instrument, b.granularity, b.asOf, 1)
 	if err != nil {
@@ -222,6 +231,9 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 	halted, err := b.st.SettlePaperBar(ctx, b.instrument, b.granularity, b.asOf, terms)
 	if err != nil {
 		return err
+	}
+	if !bot.Enabled {
+		return b.skip("disabled")
 	}
 	if halted {
 		return b.skip("halted")

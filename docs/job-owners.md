@@ -407,14 +407,18 @@ The hook reads `jobOwner.bot` at every cycle and returns at once unless it is `g
 catch-up bucket after an outage; the replay of the current bucket then judges every missed bar. Per watched pair of
 the cycle granularity, it handles the last completed bar in this order:
 
-1. The Go `bot.bots` entry of the combo is enabled.
+1. The Go `bot.bots` entry of the combo is enabled, or the combo has an open position in the Go ledger.
 2. The Go candle store holds the bar.
 3. Settle the bar: replay the stops and targets, mark the combo and apply the drawdown kill switch.
-4. Stop when the Go paper account is halted.
+4. Stop when the combo is disabled or the Go paper account is halted.
 5. Detect the event: a fresh flip, else a volume impulse, else a review of an adverse open position.
 6. Require an active strategy whose scope includes the combo.
 7. Require `botModelCalls`.
 8. Capture the decision snapshot, decide with one model call and book the decision with the Node sizing rule.
+
+A disabled Go combo settles its open position and decides nothing: the position keeps its stop and target and counts
+for the kill switch. This also holds after the `bot.bots` entry is removed or its strategy is archived. The pair must
+stay watched.
 
 Each skipped bar logs `bot skips the bar` with a `reason`: `disabled`, `not watched`, `no stored bar`, `halted`,
 `no event`, `no strategy assigned to this bot`, `combo not in active strategy scope` or `paid model calls are off`.
