@@ -2,10 +2,12 @@ package legacy
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -32,15 +34,104 @@ var projections = map[string]string{
 	"news_provider_observations": "instrument,provider,provider_item_id,canonical_url,normalized_title,publisher,source_uri,event_uri,published_at,first_seen_at,is_duplicate,sentiment",
 }
 
+// rowKey names the columns of a printed row key. All other columns are content and are never printed.
+type rowKey struct {
+	unique []string // identify the row in both stores
+	locate []string // help the reader find the row, but can differ between the stores
+	hashed string   // unique column that is printed as a short hash, because it can hold a headline
+}
+
+// The account table has one row and no key columns.
+var rowKeys = map[string]rowKey{
+	"candles":                    {unique: []string{"instrument", "granularity", "time"}},
+	"signals":                    {unique: []string{"instrument", "granularity", "time", "kind"}},
+	"signal_snapshots":           {unique: []string{"instrument", "granularity", "time"}},
+	"strategies":                 {unique: []string{"name", "version"}},
+	"trades":                     {unique: []string{"source_key"}},
+	"bot_journal":                {unique: []string{"source_key"}},
+	"chat_threads":               {unique: []string{"source_key"}},
+	"chat_messages":              {unique: []string{"source_key"}},
+	"standing_rules":             {unique: []string{"source_key"}},
+	"prompt_versions":            {unique: []string{"gate", "version"}},
+	"predictions":                {unique: []string{"engine_id"}, locate: []string{"instrument", "granularity", "candle_time"}},
+	"rechecks":                   {unique: []string{"source_key"}},
+	"news":                       {unique: []string{"instrument", "url"}, locate: []string{"time"}, hashed: "url"},
+	"news_provider_observations": {unique: []string{"instrument", "provider", "provider_item_id"}, locate: []string{"published_at"}, hashed: "provider_item_id"},
+}
+
+// sourceColumns lists the columns of each Node table that the import reads or leaves out on purpose.
+var sourceColumns = map[string]string{
+	"candles":                    projections["candles"],
+	"signals":                    projections["signals"],
+	"signal_snapshots":           projections["signal_snapshots"],
+	"strategies":                 "id,name,version,prompt,spec,instruments,created_by,created_at,active,archived,instrument,granularity,dedicated",
+	"bot_trades":                 "id,position_id,instrument,granularity,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason",
+	"bot_journal":                "id,at,action,position_id,reason,context",
+	"portfolio":                  "id,starting_balance,cash,halted,created_at",
+	"chat_threads":               "id,title,instrument,granularity,created_at",
+	"chat_messages":              "id,thread_id,role,content,context,created_at",
+	"memories":                   "id,content,weight,source,archived,created_at,updated_at",
+	"gate_prompts":               "id,gate,version,prompt,created_by,created_at,active",
+	"predictions":                "id," + strings.TrimPrefix(projections["predictions"], "engine_id,"),
+	"signal_rechecks":            "id,instrument,granularity,signal_time,at,verdict,reason,prompt_version",
+	"news":                       projections["news"],
+	"news_provider_observations": projections["news_provider_observations"],
+	"news_provider_state":        "provider,instrument,last_attempt_at,last_success_at,disabled_reason,disabled_until,requests_used,cursor_news",
+}
+
+// checkColumns fails when a source table holds a column that the import would drop without a word.
+func (im *importer) checkColumns(newsOnly bool) error {
+	var unknown []string
+	for _, table := range slices.Sorted(maps.Keys(sourceColumns)) {
+		if newsOnly && !strings.HasPrefix(table, "news") {
+			continue
+		}
+		rows, err := im.src.QueryContext(im.ctx, "SELECT name FROM pragma_table_info(?)", table)
+		if err != nil {
+			return err
+		}
+		known := strings.Split(sourceColumns[table], ",")
+		for rows.Next() {
+			var column string
+			if err := rows.Scan(&column); err != nil {
+				rows.Close()
+				return err
+			}
+			if !slices.Contains(known, column) {
+				unknown = append(unknown, table+"."+column)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	im.rep.check("source columns", len(unknown) == 0, "%d source columns are not imported %v", len(unknown), unknown)
+	return nil
+}
+
+type row struct {
+	hash    [sha256.Size]byte
+	id      string // unique key columns
+	key     string // unique and locating key columns, as printed
+	invalid bool   // holds a time that cannot be read
+}
+
 type summary struct {
 	columns     []string
-	rows        [][sha256.Size]byte
-	before      [][sha256.Size]byte
-	expected    [][sha256.Size]byte
+	key         rowKey
+	rows        []row
+	before      []row
+	expected    []row
+	skipped     []string // keys of source rows that were not imported
 	retained    int
 	first, last string
 	invalid     bool
 }
+
+func shortHash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s)))[:12] }
+
+func unreadable(value string) string { return "unreadable-" + shortHash(value) }
 
 type promptKey struct {
 	gate    string
@@ -83,16 +174,18 @@ func (im *importer) record(name string, args []any) {
 	}
 	projected := slices.Clone(args)
 	projected[column] = value
-	expected := summary{columns: src.columns, rows: src.expected}
+	expected := summary{columns: src.columns, key: src.key, rows: src.expected}
 	expected.add(projected)
 	src.expected = expected.rows
 	src.retained++
 }
 
-// Hash normalized bind values without retaining payloads. SQLite reads booleans as
+// Hash normalized bind values and keep the row key, without retaining payloads. SQLite reads booleans as
 // integers and TIMESTAMPs as time.Time. Quoting preserves text, blobs and NULLs.
 func (s *summary) add(values []any) {
 	h := sha256.New()
+	var r row
+	var id, key []string
 	for i, v := range values {
 		switch x := v.(type) {
 		case bool:
@@ -104,12 +197,18 @@ func (s *summary) add(values []any) {
 			v = db.TS(x)
 		}
 		col := s.columns[i]
+		text := "none"
+		if v != nil {
+			text = fmt.Sprint(v)
+		}
 		if v != nil && (col == "at" || col == "time" || strings.HasSuffix(col, "_at") || strings.HasSuffix(col, "_time")) {
-			t, err := ParseTime(fmt.Sprint(v))
+			t, err := ParseTime(text)
 			if err != nil {
-				s.invalid = true
+				s.invalid, r.invalid = true, true
+				text = unreadable(text)
 			} else {
 				ts := db.TS(t)
+				text = ts
 				if s.first == "" || ts < s.first {
 					s.first = ts
 				}
@@ -117,23 +216,107 @@ func (s *summary) add(values []any) {
 			}
 		}
 		fmt.Fprintf(h, "%#v\n", v)
+		if col == s.key.hashed {
+			text = shortHash(text)
+		}
+		if slices.Contains(s.key.unique, col) {
+			id, key = append(id, text), append(key, text)
+		} else if slices.Contains(s.key.locate, col) {
+			key = append(key, text)
+		}
 	}
-	s.rows = append(s.rows, [sha256.Size]byte(h.Sum(nil)))
+	r.hash, r.id, r.key = [sha256.Size]byte(h.Sum(nil)), strings.Join(id, "|"), strings.Join(key, "|")
+	if len(key) == 0 {
+		r.key = "account"
+	}
+	s.rows = append(s.rows, r)
 }
 
-func compareRows(a, b [sha256.Size]byte) int { return bytes.Compare(a[:], b[:]) }
+func compareRows(a, b row) int { return bytes.Compare(a.hash[:], b.hash[:]) }
+
+// unmatched returns the rows of want that have holds with no equal content. Both must be sorted.
+func unmatched(want, have []row) (out []row) {
+	i := 0
+	for _, r := range want {
+		for i < len(have) && compareRows(have[i], r) < 0 {
+			i++
+		}
+		if i < len(have) && have[i].hash == r.hash {
+			i++
+		} else {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// differ adds the sorted differences of one table to the report.
+func (r *Report) differ(table string, diffs []Difference) {
+	if len(diffs) == 0 {
+		return
+	}
+	if r.Differences == nil {
+		r.Differences, r.DifferenceCounts = map[string][]Difference{}, map[string]int{}
+	}
+	slices.SortFunc(diffs, func(a, b Difference) int {
+		return cmp.Or(strings.Compare(a.Key, b.Key), strings.Compare(a.State, b.State))
+	})
+	r.Differences[table], r.DifferenceCounts[table] = diffs, len(diffs)
+}
+
+// differences names the rows behind a failed content check: lost holds the required rows without an equal
+// destination row, known every required row.
+func (src *summary) differences(dst *summary, lost, known []row) []Difference {
+	var out []Difference
+	for _, key := range src.skipped {
+		out = append(out, Difference{key, "unreadable"})
+	}
+	stored := make(map[string]bool, len(dst.rows))
+	invalid := map[string]bool{}
+	for _, rows := range [][]row{src.rows, dst.rows} {
+		for _, r := range rows {
+			if r.invalid && !invalid[r.key] {
+				invalid[r.key] = true
+				out = append(out, Difference{r.key, "unreadable"})
+			}
+		}
+	}
+	for _, r := range dst.rows {
+		stored[r.id] = true
+	}
+	// A row that the source and the original destination both held is named once.
+	seen, ids := map[string]bool{}, map[string]bool{}
+	for _, r := range lost {
+		if seen[r.key] {
+			continue
+		}
+		seen[r.key], ids[r.id] = true, true
+		state := "missing"
+		if stored[r.id] {
+			state = "different"
+		}
+		out = append(out, Difference{r.key, state})
+	}
+	slices.SortFunc(known, compareRows)
+	for _, r := range unmatched(dst.rows, known) {
+		if !ids[r.id] {
+			out = append(out, Difference{r.key, "unexpected"})
+		}
+	}
+	return out
+}
 
 func (s *summary) digest() string {
 	slices.SortFunc(s.rows, compareRows)
 	h := sha256.New()
 	for _, row := range s.rows {
-		h.Write(row[:])
+		h.Write(row.hash[:])
 	}
 	return fmt.Sprintf("sha256=%x range=[%s,%s]", h.Sum(nil), s.first, s.last)
 }
 
 func (im *importer) readSummary(name string, before bool) (*summary, error) {
-	dst := &summary{columns: im.source[name].columns}
+	dst := &summary{columns: im.source[name].columns, key: im.source[name].key}
 	rows, err := im.tx.QueryContext(im.ctx, "SELECT "+projections[name]+" FROM "+name)
 	if err != nil {
 		return nil, err
@@ -191,25 +374,18 @@ func (im *importer) reconcile(name string, counts TableReport) error {
 	// All history keys are unique and append-only. A repeat import must preserve
 	// every local row as well as cover the source. Only the account is replaced.
 	ok := !src.invalid && !dst.invalid && len(src.rows) == counts.Source && len(dst.rows) == counts.Destination
+	slices.SortFunc(src.before, compareRows)
+	lost := append(unmatched(requiredRows, dst.rows), unmatched(src.before, dst.rows)...)
 	if name == "portfolio_account" {
 		ok = ok && source == destination
 	} else {
-		ok = ok && len(dst.rows) == len(src.before)+counts.Inserted
-		slices.SortFunc(src.before, compareRows)
-		for _, required := range [][][sha256.Size]byte{requiredRows, src.before} {
-			for _, row := range dst.rows {
-				if len(required) > 0 && required[0] == row {
-					required = required[1:]
-				}
-			}
-			if len(required) > 0 {
-				ok = false
-				break
-			}
-		}
+		ok = ok && len(dst.rows) == len(src.before)+counts.Inserted && len(lost) == 0
 	}
 	im.rep.check("content:"+name, ok, "source %s, destination %s, retained %d%s",
 		source, destination, max(0, len(dst.rows)-counts.Source), retention)
+	if !ok {
+		im.rep.differ(name, src.differences(dst, lost, slices.Concat(requiredRows, src.before)))
+	}
 	return nil
 }
 

@@ -230,8 +230,11 @@ lock even for a dry run. The default dry run rolls back imported rows and record
 The importer refuses stores with triggers on `import_runs` because writing the report could change other rows.
 
 Before rollback, each reported table gets row counts, SHA-256 checksums of the mapped columns and UTC time
-ranges. For large histories, allow 32 bytes per row hash plus allocation overhead for the source, the original
-destination and the staged destination. The check allows unchanged destination-only history. For prompts and
+ranges. For large histories, allow 32 bytes per row hash, the text of the row key and allocation overhead for the
+source, the original destination and the staged destination. A failed content check names each differing row by its key
+and never prints row content. The text report prints the first 20 keys per table, `-json` prints all of them, and
+`import_runs` stores only the counts. A dry run also fails when a Node table holds a column that the import does not
+know. The check allows unchanged destination-only history. For prompts and
 observations it also tracks keys and projected hashes to report retained activation and first sightings separately.
 Provider state preserves higher spend and later disable windows. A full dry run compares starting balances
 and cash in account units. `-news` limits

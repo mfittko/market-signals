@@ -1,0 +1,1 @@
+- Platform: a dry run of `cmd/import` names each row behind a failed `content:` check by its key. The text report prints the first 20 per table and `--json` prints all of them. `import_runs` stores only the counts. The new check `source columns` fails a dry run when a Node table holds a column that the import does not know. Import errors no longer quote a row value (#667)

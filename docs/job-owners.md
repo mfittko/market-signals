@@ -297,6 +297,20 @@ the shell code 1. These failures are expected, and the commit keeps the Go row:
         IS NOT (g.signal, g.price, g.win_rate, g.verdict, g.reason, g.notified)"
   ```
 
+The `differences` section of the dry run names the rows behind each failed `content:` check, for example
+`different   WTICO/USD|M5|2026-07-22T07:45:00.000000Z`. It prints the first 20 rows per table and the total. Add `--json`
+to the import command to print all of them. A key holds the key columns of the table. A news key holds the instrument,
+the time and a short hash of the URL, so look the headline up by instrument and time. The list never prints row content.
+Compare each listed row with the expected failures above. They list only `different` rows, which both stores hold with
+different values. Each other state stops the handover:
+
+- `missing`: the Go store does not hold the row after the import.
+- `unexpected`: the Go store holds a row that neither the Node file nor the earlier Go store explains.
+- `unreadable`: a time in the row cannot be read.
+
+A failed `source columns` check names Node columns that the import does not know. Their values would be lost, so it stops
+the handover too.
+
 Every other failure stops the handover. `content:signals` and `content:signal_snapshots` need this rule most, because
 the commit does not repeat the comparison and would go through. The commit itself refuses on a failed `rows:` check,
 `cash reconciles with realized profit`, `candles per instrument and granularity`, `content:news_provider_state`,
