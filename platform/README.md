@@ -506,6 +506,12 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   store gives no bar, so no `feed_stale` fires for it; the keeper's health covers that case. The monitor returns to
   the store on the first tick the store is fresh again and then judges the stored bars it has not seen. The monitor needs the
   database; without one every tick fails.
+- A monitor pass is clean when the market read and the update of every open position succeeded. A skipped tick, a
+  hold-back included, leaves the pass unmarked, and the other positions are still judged. Two cases stay clean: a pass
+  without open positions, and a pass that holds a position on a stale store. `/api/v1/health` reports the age of the
+  last clean pass as `monitor.lastPassAgeSeconds`, `null` before the first one. It lists `monitor_overdue` in `degraded`
+  when that age is more than 2 minutes; before the first clean pass the age runs from the api start. The Runs page
+  then shows the `Monitor pass` stat in red. The watchdog pushes and clears the condition like its other conditions.
 - The indicator levels added to position monitor wakes read the store while the newest stored bar of the
   granularity opened less than 2 bars ago. The indicator levels are then `indicator.Summary` over the newest 300
   stored bars; otherwise a wake takes the engine's current levels, or none while `jobOwner.bot` is `go`.
