@@ -245,7 +245,7 @@ func (s *Server) routes() {
 	ep := s.engineProxy()
 	m.Handle("GET /api/v1/engine/portfolio", s.portfolio(ep))
 	m.Handle("GET /api/v1/engine/signals", s.signalFeed(ep))
-	for _, method := range []string{"GET", "POST", "DELETE"} {
+	for _, method := range []string{"GET", "POST"} {
 		m.Handle(method+" /api/v1/engine/{path...}", ep)
 	}
 	m.HandleFunc("POST /api/v1/agents", s.upsertAgent)

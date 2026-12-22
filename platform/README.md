@@ -80,16 +80,12 @@ In the console:
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
    keeper); the control plane reads no engine chart. The one engine candle read left is `/api/indicators` for an
-   engine event or a monitor wake whose bars the store does not hold yet, and only while `jobOwner.bot` is not `go`. The console proxy also forwards a fixed allowlist of engine
-   writes of `POST /settings`, `POST /chat` and `DELETE /threads`. A settings write may carry only
+   engine event or a monitor wake whose bars the store does not hold yet, and only while `jobOwner.bot` is not `go`. The console proxy also forwards one
+   engine write, `POST /settings`. A settings write may carry only
    the keys the console Settings page edits (model, watchers, alerts, signal filter, news, and the prediction
    keys `TYPESAFE_API_KEY` and `predictionEnabled`). The proxy refuses
    every other key with 403, including the paper bot switches and allocation (`bot`), executable paths (keys
-   ending in `Bin`) and file paths such as `notesFile`. `POST /chat` reaches the engine copilot and its
-   write tools. The copilot can save a standing note with `save_memory`, and the signal filter and the paper
-   bot's deliberation read that note as advisory text. It can also save strategy and gate-prompt drafts,
-   which stay inactive until the operator activates them in the engine. Chat cannot place, close or change a
-   trade, and it cannot change the paper bot settings.
+   ending in `Bin`) and file paths such as `notesFile`.
    `engine.requests` in `/api/v1/health` counts each request that the api sent to the engine since it started, also a
    failed one. The key is the method and the engine path, such as `GET /api/settings`. `uptimeSeconds` gives the covered
    time. Each health read asks the engine for `GET /api/health`, so that count is never 0 while an engine URL is set.

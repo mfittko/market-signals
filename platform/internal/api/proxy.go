@@ -20,17 +20,10 @@ import (
 )
 
 // engineRoutes is the allowlist of engine routes the console may reach through
-// /api/v1/engine/. Everything else answers 404, so the proxy never becomes a
-// general gateway to the engine. Secrets come back masked from the engine itself.
-// POST /chat reaches the engine copilot and its write tools: save_memory stores a
-// standing note that the signal filter and the paper bot's deliberation read as
-// advisory text, and save_strategy and save_gate_prompt store inactive drafts.
-// No chat tool places or changes a trade or writes paper bot settings.
+// /api/v1/engine/. Every other path answers 404 and every other method 405, so the
+// proxy never becomes a general gateway to the engine. Secrets come back masked from the engine itself.
 var engineRoutes = map[string]bool{
 	"GET /settings": true, "POST /settings": true,
-	"GET /threads": true, "DELETE /threads": true,
-	"GET /messages":  true,
-	"POST /chat":     true,
 	"GET /portfolio": true, "GET /signals": true,
 }
 
@@ -94,8 +87,7 @@ func (s *Server) importEngineSave(res *http.Response) error {
 	return nil
 }
 
-// engineProxy forwards an allowlisted request to the engine. Chat replies can
-// take a minute, so the response header wait is generous.
+// engineProxy forwards an allowlisted request to the engine.
 func (s *Server) engineProxy() http.Handler {
 	target, err := url.Parse(s.cfg.EngineURL)
 	if err != nil || s.cfg.EngineURL == "" {
