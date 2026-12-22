@@ -45,6 +45,9 @@ type Outcome struct {
 	NetR         float64   `json:"netR"`
 	Label        string    `json:"label"`          // win | loss | ambiguous
 	Exit         string    `json:"exit,omitempty"` // sma5 | time | stop; empty on retrospective outcomes
+	// The prices are omitted when zero, so retrospective journals keep their bytes.
+	EntryPrice float64 `json:"entryPrice,omitempty"`
+	ExitPrice  float64 `json:"exitPrice,omitempty"`
 }
 
 type Journal struct {
