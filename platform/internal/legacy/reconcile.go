@@ -186,6 +186,7 @@ func (s *summary) add(values []any) {
 	h := sha256.New()
 	var r row
 	var id, key []string
+	var nullKey bool
 	for i, v := range values {
 		switch x := v.(type) {
 		case bool:
@@ -221,11 +222,16 @@ func (s *summary) add(values []any) {
 		}
 		if slices.Contains(s.key.unique, col) {
 			id, key = append(id, text), append(key, text)
+			nullKey = nullKey || v == nil
 		} else if slices.Contains(s.key.locate, col) {
 			key = append(key, text)
 		}
 	}
 	r.hash, r.id, r.key = [sha256.Size]byte(h.Sum(nil)), strings.Join(id, "|"), strings.Join(key, "|")
+	if nullKey {
+		// Rows that only Go holds have no Node ID, so several rows can share a NULL key.
+		r.id = string(r.hash[:])
+	}
 	if len(key) == 0 {
 		r.key = "account"
 	}
@@ -250,6 +256,9 @@ func unmatched(want, have []row) (out []row) {
 	return out
 }
 
+// The states that stop the handover come first, because the text report cuts long lists.
+var stateOrder = []string{"unreadable", "unexpected", "missing", "different"}
+
 // differ adds the sorted differences of one table to the report.
 func (r *Report) differ(table string, diffs []Difference) {
 	if len(diffs) == 0 {
@@ -259,49 +268,46 @@ func (r *Report) differ(table string, diffs []Difference) {
 		r.Differences, r.DifferenceCounts = map[string][]Difference{}, map[string]int{}
 	}
 	slices.SortFunc(diffs, func(a, b Difference) int {
-		return cmp.Or(strings.Compare(a.Key, b.Key), strings.Compare(a.State, b.State))
+		return cmp.Or(slices.Index(stateOrder, a.State)-slices.Index(stateOrder, b.State), strings.Compare(a.Key, b.Key))
 	})
 	r.Differences[table], r.DifferenceCounts[table] = diffs, len(diffs)
 }
 
 // differences names the rows behind a failed content check: lost holds the required rows without an equal
-// destination row, known every required row.
+// destination row, known every required row. Each row is named once, with the first state that applies.
 func (src *summary) differences(dst *summary, lost, known []row) []Difference {
 	var out []Difference
-	for _, key := range src.skipped {
-		out = append(out, Difference{key, "unreadable"})
+	seen := map[string]bool{}
+	name := func(r row, state string) {
+		if !seen[r.id] {
+			seen[r.id] = true
+			out = append(out, Difference{r.key, state})
+		}
 	}
-	stored := make(map[string]bool, len(dst.rows))
-	invalid := map[string]bool{}
-	for _, rows := range [][]row{src.rows, dst.rows} {
+	for _, key := range src.skipped {
+		name(row{id: key, key: key}, "unreadable")
+	}
+	for _, rows := range [][]row{src.rows, dst.rows, lost} {
 		for _, r := range rows {
-			if r.invalid && !invalid[r.key] {
-				invalid[r.key] = true
-				out = append(out, Difference{r.key, "unreadable"})
+			if r.invalid {
+				name(r, "unreadable")
 			}
 		}
 	}
+	stored := make(map[string]bool, len(dst.rows))
 	for _, r := range dst.rows {
 		stored[r.id] = true
 	}
-	// A row that the source and the original destination both held is named once.
-	seen, ids := map[string]bool{}, map[string]bool{}
 	for _, r := range lost {
-		if seen[r.key] {
-			continue
-		}
-		seen[r.key], ids[r.id] = true, true
 		state := "missing"
 		if stored[r.id] {
 			state = "different"
 		}
-		out = append(out, Difference{r.key, state})
+		name(r, state)
 	}
 	slices.SortFunc(known, compareRows)
 	for _, r := range unmatched(dst.rows, known) {
-		if !ids[r.id] {
-			out = append(out, Difference{r.key, "unexpected"})
-		}
+		name(r, "unexpected")
 	}
 	return out
 }

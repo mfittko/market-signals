@@ -298,15 +298,21 @@ the shell code 1. These failures are expected, and the commit keeps the Go row:
   ```
 
 The `differences` section of the dry run names the rows behind each failed `content:` check, for example
-`different   WTICO/USD|M5|2026-07-22T07:45:00.000000Z`. It prints the first 20 rows per table and the total. Add `--json`
-to the import command to print all of them. A key holds the key columns of the table. A news key holds the instrument,
-the time and a short hash of the URL, so look the headline up by instrument and time. The list never prints row content.
-Compare each listed row with the expected failures above. They list only `different` rows, which both stores hold with
-different values. Each other state stops the handover:
+`different   WTICO/USD|M5|2026-07-22T07:45:00.000000Z`. It prints the first 20 rows per table and the total. The states
+that stop the handover come first. If the total is above 20, add `--json` to the import command and read all rows. A key
+holds the key columns of the table. A news key holds the instrument, the time and a short hash of the URL, so look the
+headline up by instrument and time. If a news key shows `none`, the row has no time. The list never prints row content.
 
-- `missing`: the Go store does not hold the row after the import.
-- `unexpected`: the Go store holds a row that neither the Node file nor the earlier Go store explains.
+Compare each listed row with the expected failures above. They list only `different` rows, which both stores hold with
+different values. Two Node rows whose times are equal after the import normalizes them also show as `different`, because
+the Go store keeps only one of them. Each other state stops the handover:
+
 - `unreadable`: a time in the row cannot be read.
+- `unexpected`: the Go store holds a row that neither the Node file nor the earlier Go store explains.
+- `missing`: the Go store does not hold the row after the import.
+
+`content:news_provider_state` can fail without a list, when a provider row cannot be read. This failure stops the
+handover too.
 
 A failed `source columns` check names Node columns that the import does not know. Their values would be lost, so it stops
 the handover too.

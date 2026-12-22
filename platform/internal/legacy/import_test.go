@@ -665,8 +665,11 @@ func TestDryRunNamesMissingUnexpectedAndUnreadableRows(t *testing.T) {
 	if _, err := d.Exec(`INSERT INTO news(instrument,source,title,url,fetched_at)
 		VALUES('XAU/USD','local','test','local','2026-07-22T07:40:00.000000Z'),
 		('WTICO/USD','gdelt','No time','https://a/2','2026-07-22T07:42:00.000000Z');
+		INSERT INTO news(instrument,source,title,url,time,fetched_at)
+		VALUES('XAU/USD','local','lost','broken','2026-99-99T00:00:00.000000Z','2026-07-22T07:40:00.000000Z'),
+		('WTICO/USD','gdelt','kept','https://a/1','2026-99-99T00:00:00.000000Z','2026-07-22T07:42:00.000000Z');
 		CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
-		DELETE FROM news WHERE url='local';
+		DELETE FROM news WHERE url IN ('local','broken');
 		DELETE FROM news_provider_observations WHERE provider='gdelt';
 		UPDATE portfolio_account SET cash=102;
 		INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('XAU/USD','H1','2026-07-22T07:00:00.000000Z','impulse','buy');
@@ -674,10 +677,13 @@ func TestDryRunNamesMissingUnexpectedAndUnreadableRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := run(t, d, o)
+	badTime := "unreadable-" + urlHash("2026-99-99T00:00:00.000000Z")
 	want := map[string][]legacy.Difference{
 		"candles": {{Key: "WTICO/USD|M5|unreadable-" + urlHash("private-time"), State: "unreadable"}},
-		"news": {{Key: "WTICO/USD|2026-07-22T07:40:00.000000Z|" + urlHash("https://a/2"), State: "different"},
-			{Key: "XAU/USD|none|" + urlHash("local"), State: "missing"}},
+		"news": {{Key: "WTICO/USD|" + badTime + "|" + urlHash("https://a/1"), State: "unreadable"},
+			{Key: "XAU/USD|" + badTime + "|" + urlHash("broken"), State: "unreadable"},
+			{Key: "XAU/USD|none|" + urlHash("local"), State: "missing"},
+			{Key: "WTICO/USD|2026-07-22T07:40:00.000000Z|" + urlHash("https://a/2"), State: "different"}},
 		"news_provider_observations": {{Key: "WTICO/USD|gdelt|" + urlHash("https://a/2") + "|none", State: "missing"}},
 		"news_provider_state": {{Key: urlHash("private-provider|WTICO/USD"), State: "unexpected"},
 			{Key: "gnews|WTICO/USD", State: "missing"}},
@@ -694,6 +700,28 @@ func TestDryRunNamesMissingUnexpectedAndUnreadableRows(t *testing.T) {
 	}
 	if len(r.Differences) != len(want) || strings.Contains(fmt.Sprint(r)+storedReport(t, d), "private-") {
 		t.Errorf("differences %+v", r.Differences)
+	}
+}
+
+func TestDryRunNamesEachLostGoPredictionOfOneCandle(t *testing.T) {
+	d, o := testutil.DB(t), fixture(t, 101)
+	o.DryRun = true
+	alterSource(t, o, `CREATE TABLE predictions (id INTEGER PRIMARY KEY, instrument, granularity, candle_time, forming, price,
+		horizon_bars, asked_at, provider, model, action, probabilities, confidence, quality, trend_confirmed, latency_ms, state)`)
+	for i := range 3 {
+		if _, err := d.Exec(`INSERT INTO predictions VALUES(?,NULL,'WTICO/USD','M5','2026-01-01T00:00:00.000Z',1,0.5,3,
+			?,'typesafe-jev',NULL,'short','{"short":1,"long":0,"no_trade":0}',0.5,3,1,1,'{}')`,
+			i+1, fmt.Sprintf("2026-01-01T00:0%d:00.000Z", i+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
+		DELETE FROM predictions WHERE id<3; END`); err != nil {
+		t.Fatal(err)
+	}
+	lost := legacy.Difference{Key: "none|WTICO/USD|M5|2026-01-01T00:00:00.000000Z", State: "missing"}
+	if r := run(t, d, o); !reflect.DeepEqual(r.Differences["predictions"], []legacy.Difference{lost, lost}) {
+		t.Fatalf("want two missing predictions, got %+v", r.Differences["predictions"])
 	}
 }
 
@@ -754,18 +782,24 @@ func TestImportCommandListsDifferences(t *testing.T) {
 		t.Fatal("import")
 	}
 	alterSource(t, o, `UPDATE candles SET close=2 WHERE instrument='BCO/USD'`)
+	// The import loses one Go candle, whose key sorts after all different rows.
+	if _, err := d.Exec(`INSERT INTO candles VALUES ('XAU/USD','M1','2026-07-22T08:00:00.000000Z',1,1,1,1,1);
+		DELETE FROM news_provider_state;
+		CREATE TRIGGER drift AFTER INSERT ON news_provider_state BEGIN DELETE FROM candles WHERE instrument='XAU/USD' AND granularity='M1'; END`); err != nil {
+		t.Fatal(err)
+	}
 	var seq int
 	var name, path string
 	if err := d.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
 		t.Fatal(err)
 	}
-	for asJSON, keys := range map[bool]int{false: 20, true: 25} {
+	for asJSON, keys := range map[bool]int{false: 19, true: 25} {
 		out, err := exec.Command(bin, "--sqlite", o.SQLitePath, "--settings", o.SettingsPath, "--db", path, fmt.Sprintf("--json=%t", asJSON)).Output()
 		exit, ok := err.(*exec.ExitError)
 		if !ok || exit.ExitCode() != 3 || strings.Count(string(out), "BCO/USD|M1|") != keys {
-			t.Errorf("json=%t: want exit 3 and %d keys, got %v\n%s", asJSON, keys, err, out)
+			t.Errorf("json=%t: want exit 3 and %d different keys, got %v\n%s", asJSON, keys, err, out)
 		}
-		if !asJSON && (!strings.Contains(string(out), "candles: 25 rows, first 20 shown") || !strings.Contains(string(out), "different   BCO/USD|M1|2026-07-22T08:10:00.000000Z")) {
+		if !asJSON && !strings.Contains(string(out), "candles: 26 rows, first 20 shown\n    missing     XAU/USD|M1|2026-07-22T08:00:00.000000Z\n    different   BCO/USD|M1|2026-07-22T08:10:00.000000Z") {
 			t.Errorf("text report: %s", out)
 		}
 	}
