@@ -268,7 +268,7 @@ func AnalyzeBB(s BBSpec, e0 Spec, bid, ask []backtest.Candle) BBResult {
 		res.Days++
 	}
 	rng := rand.New(rand.NewPCG(uint64(a.Seed.Value), uint64(a.Seed.Value)))
-	reps := dayBlocks(rng, res.Days, int(a.BlockDays.Value), int(a.BootstrapReps.Value))
+	reps := DayBlocks(rng, res.Days, int(a.BlockDays.Value), int(a.BootstrapReps.Value))
 	weights := make([][]float64, len(reps))
 	for i, r := range reps {
 		weights[i] = make([]float64, res.Days)
@@ -298,7 +298,7 @@ func AnalyzeBB(s BBSpec, e0 Spec, bid, ask []backtest.Candle) BBResult {
 				rs = append(rs, m)
 			}
 		}
-		return interval(est, rs, 95), n
+		return PercentileInterval(est, rs, 95), n
 	}
 	at := func(t time.Time) int {
 		i, _ := slices.BinarySearchFunc(bid, t, func(c backtest.Candle, t time.Time) int { return c.Time.Compare(t) })
@@ -373,7 +373,7 @@ func AnalyzeBB(s BBSpec, e0 Spec, bid, ask []backtest.Candle) BBResult {
 					rs = append(rs, km-am)
 				}
 			}
-			g.Delta = interval(keptMean-all, rs, level)
+			g.Delta = PercentileInterval(keptMean-all, rs, level)
 		}
 		g.Decision = decide(g.Delta, "reduces cost drag", "raises cost drag")
 		res.Gates = append(res.Gates, g)
@@ -469,7 +469,7 @@ func AnalyzeBB(s BBSpec, e0 Spec, bid, ask []backtest.Candle) BBResult {
 		for g, gr := range groups {
 			wg := &out[g]
 			if wg.Trades > 0 && len(weights) > 0 {
-				wg.Delta = interval(wg.WalkMean-drawSum[g]/float64(len(weights)), deltas[g], level)
+				wg.Delta = PercentileInterval(wg.WalkMean-drawSum[g]/float64(len(weights)), deltas[g], level)
 				wg.RandomPct = 100 * float64(below[g]) / float64(len(weights))
 			}
 			if gr.decide {

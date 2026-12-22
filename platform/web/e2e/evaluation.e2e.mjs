@@ -62,11 +62,30 @@ try {
     };
     const card = title => page.locator('section.card').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
     const cells = title => card(title).locator('tbody tr').evaluateAll(rows => rows.map(r => [...r.cells].map(c => c.innerText)));
-    const row = (strategyDbVersion, trades, days, meanR) =>
-      ({ ...report.scoreboard[0], strategyName: 'Trend', strategyDbVersion, trades, days, meanR });
-    await openStrategies({ ...report, scoreboard: [report.scoreboard[0], row(1, 3, 2, -0.256), row(2, 1, 1, null)] });
+    const row = (strategyDbVersion, trades, days, meanR, meanRInterval = null, baseline = null) =>
+      ({ ...report.scoreboard[0], strategyName: 'Trend', strategyDbVersion, trades, days, meanR, meanRInterval, baseline });
+    const against = (excessR, excessRInterval, tradesNeeded) => ({ meanR: -0.1, excessR, excessRInterval, tradesNeeded });
+    await openStrategies({ ...report, scoreboard: [report.scoreboard[0], row(1, 3, 2, -0.256), row(2, 1, 1, null),
+      row(3, 30, 20, 0.4, [0.2, 0.6]), row(4, 30, 20, 0.4, [0.2, 0.6], against(0.5, [0.3, 0.7], 5)),
+      row(5, 30, 20, -0.4, [-0.6, -0.2], against(-0.3, [-0.5, -0.1], 14)), row(6, 30, 20, -0.05, [-0.15, 0.05], against(0.05, [-0.05, 0.15], 1640)),
+      row(7, 30, 20, -0.1, [-0.2, 0], against(0, [-0.1, 0.1], null))] });
     await card('Paper scorecard').getByRole('table').waitFor();
-    assert.deepEqual(await cells('Paper scorecard'), [['v2', '1', '1', '—'], ['v1', '3', '2', '-0.26']]);
+    assert.deepEqual(await cells('Paper scorecard'), [
+      ['v7', '30', '20', '-0.10 (-0.20 to 0.00)', '-0.10', '0.00 (-0.10 to 0.10)'],
+      ['v6', '30', '20', '-0.05 (-0.15 to 0.05)', '-0.10', '0.05 (-0.05 to 0.15)'],
+      ['v5', '30', '20', '-0.40 (-0.60 to -0.20)', '-0.10', '-0.30 (-0.50 to -0.10)'],
+      ['v4', '30', '20', '0.40 (0.20 to 0.60)', '-0.10', '0.50 (0.30 to 0.70)'],
+      ['v3', '30', '20', '0.40 (0.20 to 0.60)', '—', '—'],
+      ['v2', '1', '1', '—', '—', '—'],
+      ['v1', '3', '2', '-0.26', '—', '—']]);
+    assert.deepEqual(await card('Paper scorecard').locator('p:has(strong)').allInnerTexts(), [
+      'v7 No difference from random entries shown yet.',
+      'v6 No difference from random entries shown yet. An excess of this size needs about 1,640 trades to show.',
+      'v5 Loses to random entries.',
+      'v4 Beats random entries.',
+      'v3 No comparison with random entries. The stored bars or the trade data do not cover every trade.',
+      'v2 1 of 20 trading days. The comparison with random entries needs 20.',
+      'v1 2 of 20 trading days. The comparison with random entries needs 20.']);
     assert.deepEqual(await card('Versions').locator('td .pill:last-child').allInnerTexts(), ['spec', 'prompt-only']);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.E2E_OUT) await page.screenshot({ path: `${process.env.E2E_OUT}/strategies-${width}.png`, fullPage: true });

@@ -100,7 +100,8 @@ func readTrades(ctx context.Context, d *sql.Tx) ([]ScoreRow, error) {
 	rows, err := d.QueryContext(ctx, `SELECT t.entry_time,t.close_time,t.realized,
 		t.realized/(abs(t.entry_price-NULLIF(p.stop,0))*t.units),
 		s.payload->>'$.engineStrategy.name',s.payload->>'$.engineStrategy.dbVersion',s.payload->>'$.engineStrategy.version',
-		COALESCE((SELECT starting_balance FROM ledger_account WHERE id=1),10000)
+		COALESCE((SELECT starting_balance FROM ledger_account WHERE id=1),10000),
+		t.instrument,t.granularity,t.side,t.close_reason,t.entry_price,p.stop,p.target,j.context->>'$.spread'
 		FROM ledger_trades t
 		JOIN ledger_positions p ON p.id=t.position_id
 		LEFT JOIN ledger_journal j ON j.action='open' AND j.position_id=COALESCE(p.parent_id,p.id)
@@ -115,14 +116,18 @@ func readTrades(ctx context.Context, d *sql.Tx) ([]ScoreRow, error) {
 	var balance float64
 	for rows.Next() {
 		var t trade
-		var entry, closeTime time.Time
-		if err := rows.Scan(&entry, &closeTime, &t.realized, &t.r, &t.Name, &t.DBVersion, &t.Version, &balance); err != nil {
+		if err := rows.Scan(&t.entryTime, &t.closeTime, &t.realized, &t.r, &t.Name, &t.DBVersion, &t.Version, &balance,
+			&t.instrument, &t.granularity, &t.side, &t.closeReason, &t.entryPrice, &t.stop, &t.target, &t.spread); err != nil {
 			return nil, err
 		}
-		t.entry, t.close = entry.Format(marketdata.EngineTime), closeTime.Format(marketdata.EngineTime)
+		t.entry, t.close = t.entryTime.Format(marketdata.EngineTime), t.closeTime.Format(marketdata.EngineTime)
 		trades = append(trades, t)
 	}
-	return strategyScoreboard(trades, balance), rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	board := strategyScoreboard(trades, balance)
+	return board, addBaselines(ctx, d, board)
 }
 
 func readJournal(ctx context.Context, d *sql.Tx, instrument, gran string, strategyID int64) ([]Entry, *Gate, error) {

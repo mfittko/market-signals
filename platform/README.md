@@ -756,6 +756,30 @@ The Strategies page shows the rows of the selected strategy in its `Paper scorec
   distance from the entry price to the stop times the units. The entry price includes the spread. The ledger books
   no financing, so R leaves it out. A trade without a usable stop has no R and does not count in the mean. Without
   any R the value is `null`, shown as `—`.
+- The range in parentheses (`meanRInterval`) is the 95% interval of the mean. It comes from 1000 rounds of a
+  moving-block bootstrap with blocks of 5 entry days, so trades of neighbouring days stay together.
+- `Mean R of random entries` (`baseline.meanR`) shows what the same trades would return without the timing of the
+  strategy. Each trade gets 100 random twins with its instrument, granularity, side, spread, and stop and target
+  distance. A twin enters at the close of a random stored bar that closes in the same UTC hour, between the first
+  entry and the last close of the version. The newest stored bar is no entry. From the next bar on, the twin closes
+  by the fill rules of the ledger. A twin that is still open at the newest stored bar closes at the close of that bar.
+- `Excess R` (`baseline.excessR`, `baseline.excessRInterval`) is the mean of the R of each trade minus the mean R of
+  its twins, with its own 95% interval.
+
+A twin of a trade that closed at its stop or target runs until its own stop or target. The twin of any other trade also
+closes after as many bars as the trade was held. This bar cap replaces a close that the model decided, which no replay
+can repeat. It leaves a small bias: the model chose its close for its own trade, while the twin closes at a fixed bar
+count. The twins also do not match the volatility at the entry.
+
+The sentence below the table reads the interval of the excess. Above 0 the version beats random entries, below 0 it loses
+to them. When the interval includes 0, the trades show no difference yet. The sentence then names the number of trades
+(`baseline.tradesNeeded`) that would show an excess of the observed size with 80% power at the 5% level. The number
+counts all trades of the version, including the ones it has. It is `null` when the excess is 0.
+
+The intervals and the comparison need 20 entry days with an R. Below that, `meanRInterval` and `baseline` are `null`. `baseline`
+is also `null` when a trade has no stored bar to draw from, no R, or no known granularity or spread. The unattributed row
+never has either value. The API computes both on each read with a fixed seed, so the same trades and bars give the same
+numbers.
 
 Each version in `GET /api/v1/strategies/{name}` has a `kind`: `spec` when it stores a spec, else `prompt-only`.
 
