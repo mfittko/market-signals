@@ -1,0 +1,1 @@
+- Platform: `dev.sh` starts the console without `MS_OPERATOR_TOKEN`, and the worker without `MS_OPERATOR_TOKEN` and `MS_INGEST_TOKEN`. Only the api receives all three tokens. A running console or worker keeps its old environment until it restarts (#640)
