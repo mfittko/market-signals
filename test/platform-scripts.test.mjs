@@ -1183,14 +1183,15 @@ test('every line dev.sh prints for a launchd job carries a time and a level', ()
 });
 
 const TOKENS = ['MS_INGEST_TOKEN', 'MS_OPERATOR_TOKEN', 'MS_WORKER_TOKEN'];
+const SECRETS = ['MS_DB_PASSWORD', 'MS_DEV_DB_PASSWORD', 'MS_DATABASE_URL', 'MS_TEST_DATABASE_URL', ...TOKENS];
 // shell text for a stand-in program: the sorted names, out of `names`, that its environment holds
 const inherited = (names) => `$(env | grep -E '^(${names.join('|')})=' | cut -d= -f1 | sort | paste -sd ' ' -)`;
 
 // A scratch platform tree for `dev.sh up` with stand-in go, pnpm and curl first on PATH. The built api and worker
-// and the console record their address, API URL and token names and then stay up (at most 30 s) until stop() ends them,
-// so up's post-start checks see them; the api logs the real api's listening line and the console next dev's ready line. No
-// real service is contacted. `api` replaces the built api's script, `web` the console's, `curl` the curl stub and
-// `path` the PATH after the stand-ins.
+// and the console record their address, API URL and token names, the console also its database variable names, and then
+// stay up (at most 30 s) until stop() ends them, so up's post-start checks see them; the api logs the real api's
+// listening line and the console next dev's ready line. No real service is contacted. `api` replaces the built api's
+// script, `web` the console's, `curl` the curl stub and `path` the PATH after the stand-ins.
 const devUpFixture = (dir, { api, web, curl, path = process.env.PATH } = {}) => {
   const bin = join(dir, 'bin'), plat = join(dir, 'plat'), out = join(dir, 'services.log');
   for (const d of [bin, join(plat, 'scripts'), join(plat, 'web', 'node_modules')]) mkdirSync(d, { recursive: true });
@@ -1203,7 +1204,7 @@ const devUpFixture = (dir, { api, web, curl, path = process.env.PATH } = {}) => 
   // the api also records its database path and its argument count, so a test sees the path arrive as an env var only
   stub(join(dir, 'api'), api ?? `echo 'level=INFO msg="control plane listening"'; echo "$MS_DB_PATH|$#" >"$STUB_API_DB"; ${svc}`);
   stub(join(bin, 'go'), 'while [ "$1" != -o ]; do shift; done; mkdir -p "$2"; cp "$STUB_API" "$2/api"; cp "$STUB_SVC" "$2/worker"');
-  stub(join(bin, 'pnpm'), web ?? `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|${inherited(TOKENS)}" >>"$STUB_OUT"; ${stay}`);
+  stub(join(bin, 'pnpm'), web ?? `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|${inherited(SECRETS)}" >>"$STUB_OUT"; ${stay}`);
   // by default a port answers only after the stubbed service on it started, so the preflight sees free ports
   stub(join(bin, 'curl'), curl ?? 'echo "$*" >>"$STUB_CURL"; case "$*" in *:8081/*) grep -q "^api|" "$STUB_OUT" 2>/dev/null ;; *:3000/*) grep -q "^web|" "$STUB_OUT" 2>/dev/null ;; esac');
   const run = join(plat, '.dev', 'dev');
@@ -1220,9 +1221,10 @@ const devUpFixture = (dir, { api, web, curl, path = process.env.PATH } = {}) => 
 };
 
 // The env file still holds the database lines of the old stack. The PATH is one scratch directory that links every
-// command of the real PATH except docker, and the console stand-in records every database and token variable it sees.
+// command of the real PATH except docker. The scratch path contains `=`, which env would read as an assignment if the
+// worker's path were its operand.
 test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API 8081 and console 3000, the console inherits no database line or token from an old env file, the worker inherits only its own token, and a rerun does not refuse and dev.sh status then reports the worker as running', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-devstack-'));
+  const dir = mkdtempSync(join(tmpdir(), 'ms-devstack=-'));
   const path = join(dir, 'path'), linked = new Set(['docker']);
   mkdirSync(path);
   for (const d of process.env.PATH.split(':')) {
@@ -1230,9 +1232,7 @@ test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API
     try { names = d.startsWith('/') ? readdirSync(d) : []; } catch { /* not a directory */ }
     for (const f of names) if (!linked.has(f)) { linked.add(f); symlinkSync(join(d, f), join(path, f)); }
   }
-  const secrets = ['MS_DB_PASSWORD', 'MS_DEV_DB_PASSWORD', 'MS_DATABASE_URL', 'MS_TEST_DATABASE_URL', ...TOKENS];
-  const web = `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|${inherited(secrets)}" >>"$STUB_OUT"; for _ in $(seq 1 30); do sleep 1; done`;
-  const { plat, out, env, up, stop } = devUpFixture(dir, { web, path });
+  const { plat, out, env, up, stop } = devUpFixture(dir, { path });
   try {
     const run = join(plat, '.dev', 'dev');
     mkdirSync(run, { recursive: true });
@@ -1436,8 +1436,9 @@ test('dev.sh up fails pointing at web.log when its started console exits and not
 
 // A scratch git repo with the platform scripts committed, and a linked worktree of it. The stand-in launchctl logs
 // every call and fails. GIT_* variables from a calling hook would point git at the real repo, so they are dropped.
+// The path contains `=`, so a start that passes a program path to env as its operand fails.
 const liveCheckouts = () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-livecheckout-')));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-livecheckout=-')));
   const bin = join(dir, 'bin'), main = join(dir, 'main'), wt = join(dir, 'wt');
   mkdirSync(bin); mkdirSync(join(main, 'platform', 'scripts'), { recursive: true });
   for (const f of ['dev.sh', 'api-origins.sh', 'main-root.sh', 'switch-launchd.sh']) writeFileSync(join(main, 'platform', 'scripts', f), readFileSync(join('platform/scripts', f)), { mode: 0o755 });
@@ -1491,7 +1492,8 @@ test('dev.sh run web starts the console without any token, and dev.sh run worker
       writeFileSync(program, `#!/bin/sh\necho "tokens:${inherited(TOKENS)}"\n`, { mode: 0o755 });
       const r = run(main, 'dev.sh', 'run', service);
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.stdout, `tokens:${tokens}\n`, service);
+      // only the stand-in's line: a start that prints its environment must not reach the test log
+      assert.equal(/^tokens:.*$/m.exec(r.stdout)?.[0], `tokens:${tokens}`, service);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -153,7 +153,9 @@ run() {
       # The database path goes in as an env var only: a prebuilt api that predates it ignores the variable.
       MS_DB_PATH="$RUN/ms.db" MS_SETTINGS="$(settings_file)" MS_ALLOWED_ORIGINS="$(api_origins)" \
         MS_ENGINE_URL="${MS_ENGINE_URL:-http://127.0.0.1:8787}" exec "$RUN/bin/api" ;;
-    worker) cd "$ROOT"; exec env -u MS_OPERATOR_TOKEN -u MS_INGEST_TOKEN "$RUN/bin/worker" ;;
+    worker) cd "$ROOT"
+      # same sh step as `up`: a path with `=` in it must not be an operand of env
+      exec env -u MS_OPERATOR_TOKEN -u MS_INGEST_TOKEN sh -c 'exec "$0"' "$RUN/bin/worker" ;;
     web) cd "$ROOT/web"
       # same rule as `up`: the console inherits no database password or token
       exec env -u MS_DB_PASSWORD -u MS_DEV_DB_PASSWORD -u MS_DATABASE_URL -u MS_TEST_DATABASE_URL -u MS_WORKER_TOKEN -u MS_INGEST_TOKEN -u MS_OPERATOR_TOKEN \
@@ -195,7 +197,9 @@ up() {
   wait_http "$MS_API_URL/api/v1/health" "control plane" 20
 
   if ! alive worker; then
-    start worker "$ROOT" env -u MS_OPERATOR_TOKEN -u MS_INGEST_TOKEN "$RUN/bin/worker"
+    # env reads an operand that contains `=` as an assignment and, with no command left, prints its environment and so
+    # the worker token to the log; sh takes the path instead and execs it, so the pid stays the worker's
+    start worker "$ROOT" env -u MS_OPERATOR_TOKEN -u MS_INGEST_TOKEN sh -c 'exec "$0"' "$RUN/bin/worker"
   fi
 
   if ! alive web; then
