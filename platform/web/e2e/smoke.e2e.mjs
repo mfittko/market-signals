@@ -193,10 +193,10 @@ const PAGE_CHECKS = {
     await confirmArchive(page, dialog);
     await page.getByRole('status').filter({ hasText: 'Archived. Find it under the Archived filter.' }).waitFor({ timeout: SETTLE_CAP_MS });
     expectOneArchive(sent);
-    await focusOn(page, 'Restore');
+    await focusOn(page, /^Restore$/);
     await page.keyboard.press('Enter');
     await page.getByRole('status').filter({ hasText: 'Restored.' }).waitFor({ timeout: SETTLE_CAP_MS });
-    await focusOn(page, 'Archive');
+    await focusOn(page, /^Archive$/);
   },
   'refused archive shows the conflict with Reload': async (page) => {
     const { sent, dialog } = await openStrategies(page, { status: 409, json: { error: 'strategy changed', hint: 'reload it', code: 'stale_base_version', currentVersion: 4 } });
@@ -204,7 +204,7 @@ const PAGE_CHECKS = {
     const alert = page.getByRole('alert').filter({ hasText: 'The current version is v4.' });
     await alert.getByRole('button', { name: 'Reload' }).waitFor({ timeout: SETTLE_CAP_MS });
     expectOneArchive(sent);
-    await focusOn(page, 'Archive');
+    await focusOn(page, /^Archive$/);
   },
   'history tabs move with Left, Right, Home and End': async (page) => {
     await page.route(ENGINE, (route) => {
