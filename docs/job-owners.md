@@ -13,7 +13,7 @@ changes Node code.
   (`platform/internal/api/settings.go:159-169`). Candles and news ignore the flag; see [candles](#candles) and
   [news](#news).
 - `GET` and `PUT /api/v1/operator/job-owners` read and set the flags. Both routes need the operator token
-  (`platform/internal/api/server.go:275-276`). Read the current owners:
+  (`platform/internal/api/server.go:276-277`). Read the current owners:
 
   ```sh
   curl -s -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/job-owners
