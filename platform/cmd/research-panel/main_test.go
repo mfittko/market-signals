@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -28,8 +29,8 @@ func write(t *testing.T, path, text string) {
 	}
 }
 
-// layout writes a temporary repository with both exports and the frozen spec, whose null
-// sha256 values are pinned to them when pin is set.
+// layout writes a temporary repository with both exports and the frozen spec, whose sha256
+// values are pinned to them when pin is set and null otherwise.
 func layout(t *testing.T, pin bool) (root, spec string) {
 	t.Helper()
 	root = t.TempDir()
@@ -40,9 +41,15 @@ func layout(t *testing.T, pin bool) (root, spec string) {
 	text := string(b)
 	for _, f := range [][2]string{{predictionsPath, predictions}, {candlesPath, candles}} {
 		write(t, filepath.Join(root, f[0]), f[1])
+		value := "null"
 		if pin {
-			text = strings.Replace(text, f[0]+"\",\n    \"sha256\": null", fmt.Sprintf("%s\",\n    \"sha256\": \"%x\"", f[0], sha256.Sum256([]byte(f[1]))), 1)
+			value = fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(f[1])))
 		}
+		m := regexp.MustCompile(regexp.QuoteMeta(f[0]) + `",\s*"sha256": (null|"[0-9a-f]{64}")`).FindStringSubmatchIndex(text)
+		if m == nil {
+			t.Fatalf("the spec holds no sha256 value for %s", f[0])
+		}
+		text = text[:m[2]] + value + text[m[3]:]
 	}
 	write(t, filepath.Join(root, "platform", "go.mod"), "module x\n")
 	spec = filepath.Join(root, "docs/research/experiments/panel/spec.json")

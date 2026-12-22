@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -24,14 +25,19 @@ func panelSpec(t *testing.T) PanelSpec {
 	return s
 }
 
-// panelInputs pins the sha256 of both CSV texts in the frozen spec, after the edits.
+// panelInputs applies the edits to the frozen spec and sets the sha256 of both CSV texts,
+// whether the frozen spec holds null or a hash.
 func panelInputs(t *testing.T, predictions, candles string, edits ...[2]string) PanelInputs {
 	t.Helper()
 	spec := string(mustRead(t, frozenPanel))
 	files := map[string][]byte{}
 	for path, text := range map[string]string{"tmp/research-export/predictions.csv": predictions, "tmp/research-export/candles-ba-m1-predictions.csv": candles} {
 		files[path] = []byte(text)
-		edits = append(edits, [2]string{`"path": "` + path + "\",\n    \"sha256\": null", `"path": "` + path + "\",\n    \"sha256\": \"" + sha([]byte(text)) + `"`})
+		m := regexp.MustCompile(regexp.QuoteMeta(path) + `",\s*"sha256": (null|"[0-9a-f]{64}")`).FindStringSubmatchIndex(spec)
+		if m == nil {
+			t.Fatalf("the spec holds no sha256 value for %s", path)
+		}
+		spec = spec[:m[2]] + `"` + sha([]byte(text)) + `"` + spec[m[3]:]
 	}
 	for _, e := range edits {
 		next := strings.Replace(spec, e[0], e[1], 1)
