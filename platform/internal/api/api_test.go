@@ -1840,6 +1840,26 @@ func strategyVersionsSaveActivateAndAssign(t *testing.T, setup setupFunc) {
 	}
 }
 
+func TestStrategyVersionKind(t *testing.T) {
+	hs, st := setup(t)
+	if _, err := st.DB.Exec(`INSERT INTO strategies (name,version,prompt,spec,created_by,created_at,active,archived,dedicated) VALUES
+		('Trend',1,'p',NULL,'test','2026-01-01T00:00:00.000000Z',false,false,false),
+		('Trend',2,'p','null','test','2026-01-01T00:00:00.000000Z',false,false,false),
+		('Trend',3,'p','"text"','test','2026-01-01T00:00:00.000000Z',false,false,false),
+		('Trend',4,'p','{}','test','2026-01-01T00:00:00.000000Z',true,false,false)`); err != nil {
+		t.Fatal(err)
+	}
+	c, out := call(t, "GET", hs.URL+"/api/v1/strategies/Trend", "", "", nil)
+	if c != 200 {
+		t.Fatalf("%d %v", c, out)
+	}
+	for i, want := range []string{"spec", "prompt-only", "prompt-only", "prompt-only"} { // newest first
+		if v := out["versions"].([]any)[i].(map[string]any); v["kind"] != want {
+			t.Errorf("version %v: kind %v, want %s", v["version"], v["kind"], want)
+		}
+	}
+}
+
 func TestArchiveIsBlockedWhileAssignedAndReversible(t *testing.T) {
 	archiveIsBlockedWhileAssignedAndReversible(t, setup)
 }

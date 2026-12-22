@@ -21,6 +21,7 @@ type trade struct {
 	Strategy
 	entry, close string
 	realized     float64
+	r            *float64 // realized over the initial risk; nil without a usable stop
 }
 
 type Metrics struct {
@@ -41,6 +42,13 @@ type Score struct {
 	Metrics
 	FirstTrade string `json:"firstTrade"`
 	LastTrade  string `json:"lastTrade"`
+}
+
+// ScoreRow adds the scorecard fields to the Node scoreboard row.
+type ScoreRow struct {
+	Score
+	Days  int      `json:"days"`  // distinct UTC entry days
+	MeanR *float64 `json:"meanR"` // mean over the trades with a usable stop, null without one
 }
 
 func tradeMetrics(series []float64, equity float64) Metrics {
@@ -79,38 +87,48 @@ func tradeMetrics(series []float64, equity float64) Metrics {
 	return m
 }
 
-func strategyScoreboard(trades []trade, balance float64) []Score {
+// strategyScoreboard groups by strategy name and version. A trade that lacks either is unattributed.
+func strategyScoreboard(trades []trade, balance float64) []ScoreRow {
 	type key struct {
-		id      int64
+		name    string
 		version int
-		hash    string
+	}
+	type series struct {
+		realized  []float64
+		days      map[string]bool
+		totalR, n float64
 	}
 	index := map[key]int{}
-	out := []Score{}
-	var realized [][]float64
+	out := []ScoreRow{}
+	var groups []series
 	for _, t := range trades {
 		var k key
-		if t.ID != nil {
-			k.id = *t.ID
-			if t.DBVersion != nil {
-				k.version = *t.DBVersion
-			}
-		} else if t.Version != nil {
-			k.hash = *t.Version
+		if t.Name == nil || t.DBVersion == nil {
+			t.Strategy = Strategy{}
+		} else {
+			k = key{*t.Name, *t.DBVersion}
 		}
 		i, ok := index[k]
 		if !ok {
 			i = len(out)
 			index[k] = i
-			out = append(out, Score{Strategy: t.Strategy, FirstTrade: t.entry, LastTrade: t.close})
-			realized = append(realized, nil)
+			out = append(out, ScoreRow{Score: Score{Strategy: t.Strategy, FirstTrade: t.entry, LastTrade: t.close}})
+			groups = append(groups, series{days: map[string]bool{}})
 		}
 		out[i].FirstTrade = min(out[i].FirstTrade, t.entry)
 		out[i].LastTrade = max(out[i].LastTrade, t.close)
-		realized[i] = append(realized[i], t.realized)
+		g := &groups[i]
+		g.realized = append(g.realized, t.realized)
+		g.days[t.entry[:len(time.DateOnly)]] = true
+		if t.r != nil {
+			g.totalR += *t.r
+			g.n++
+		}
 	}
-	for i := range out {
-		out[i].Metrics = tradeMetrics(realized[i], balance)
+	for i, g := range groups {
+		out[i].Metrics = tradeMetrics(g.realized, balance)
+		out[i].Days = len(g.days)
+		out[i].MeanR = finitePct(g.totalR / g.n) // 0/0 is NaN, which gives null
 	}
 	return out
 }
@@ -124,7 +142,7 @@ func jsRound(v float64) float64 {
 	return f
 }
 
-// Node serializes non-finite percentages as null.
+// Node serializes non-finite percentages as null. MeanR follows the same rule.
 func finitePct(v float64) *float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return nil
