@@ -30,7 +30,7 @@ A new trade queues one Pushover message, and so does its close. A `busy` hold qu
 
 - The setup message gives the nominal open of the next daily bar in the time zone of the machine. After a Friday setup that is Sunday 17:00 New York. On an exchange holiday the entry is the open of a later bar.
 - The close message gives the simple price change in percent. The figure after costs uses the same costs as the net R in the journal.
-- A setup or a close that the api first sees more than 24 hours late is journaled without a message. The api ignores a daily bar until the feed marks it complete. If the feed completes the Friday bar only at the Sunday reopen, a Friday setup or close is journaled and sends no message. The time at which the feed completes the Friday bar is not verified yet.
+- A setup or a close that the api first sees more than 24 hours late is journaled without a message. The api ignores a daily bar until the feed marks it complete. If the feed completes the Friday bar only at the Sunday reopen, a Friday setup or close is journaled and sends no message. The time at which the feed completes the Friday bar is not verified yet; step 4 of [Switch the recorder on](#switch-the-recorder-on) checks it.
 - While `PUSHOVER_ENABLED` is off, the journal is written and no message is queued. Switching it on later sends nothing for the past.
 - A failed queue write can lose a message, but it loses no journal row. The api then logs `pullback journal` with an error that contains `pullback messages:`.
 - A failed journal write is repeated at the next hourly check. It sends no second message unless the feed revises the bars before that check. A revision can move the exit or remove the setup after its message was queued.
@@ -54,9 +54,25 @@ Only the owner does these steps. Run the commands from `platform/` of the main c
      ELSE json_extract(value, '\$') <> '' END FROM settings WHERE key LIKE 'PUSHOVER_%'"
    ```
 
-   If a row is missing or ends in `0`, correct the setting in `data/settings.json`. The restart in step 5 copies it into the store. Then repeat this query.
+   If a row is missing or ends in `0`, correct the setting in `data/settings.json`. The restart in step 6 copies it into the store. Then repeat this query.
 3. Choose the journal path. It must be absolute and stable, and its folder must exist. Do not use a temporary folder or a worktree. The daily backup does not cover this file, so include it in your own backup.
-4. Add both variables to `platform/.dev/env` of the main checkout. Quote a path that contains spaces. The start is an RFC 3339 time. Set it to the time of the switch-on or later, because an earlier start records past setups:
+4. On a Saturday before 16:00 New York, check whether the feed marks the Friday daily bar as complete. This is the request that the recorder sends for one index. It needs no credential:
+
+   ```sh
+   curl -sS --fail -G https://p.fxempire.com/oanda/candles/latest \
+     -H 'accept: application/json,*/*' -H 'user-agent: Mozilla/5.0 (market-signals; supertrend)' \
+     --data-urlencode instrument=SPX500/USD -d granularity=D -d count=250 -d price=M \
+     -d dailyAlignment=17 --data-urlencode alignmentTimezone=America/New_York |
+     jq -r '.candles[-3:][] | "\(.time[:19] + "Z" | fromdate | strftime("%a %F %R UTC")) complete=\(.complete)"'
+   ```
+
+   The time is the open of a bar, so the Friday bar is the line that starts with `Thu` and the date of this week's Thursday.
+
+   - `complete=true`: a Friday setup or close can send its message.
+   - `complete=false`, or no such line: repeat the command shortly before 16:00 New York. If the result is the same, expect the feed to complete the bar only at the Sunday reopen. A Friday setup or close is then journaled and sends no message.
+
+   Both results allow the switch-on. The check covers one index and one weekend.
+5. Add both variables to `platform/.dev/env` of the main checkout. Quote a path that contains spaces. The start is an RFC 3339 time. Set it to the time of the switch-on or later, because an earlier start records past setups:
 
    ```sh
    MS_PULLBACK_JOURNAL="<absolute path>/pb1.jsonl"
@@ -64,14 +80,14 @@ Only the owner does these steps. Run the commands from `platform/` of the main c
    ```
 
    Do not change either value during the test.
-5. Restart the api. The first command can return before the job is gone. Run the second command when `launchctl print gui/$(id -u)/com.market-signals.platform-api` finds no such service:
+6. Restart the api. The first command can return before the job is gone. Run the second command when `launchctl print gui/$(id -u)/com.market-signals.platform-api` finds no such service:
 
    ```sh
    launchctl bootout gui/$(id -u)/com.market-signals.platform-api
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist
    ```
 
-6. Confirm the switch-on. The newest `pullback journal on` line must carry the time of this restart, the journal path and the start:
+7. Confirm the switch-on. The newest `pullback journal on` line must carry the time of this restart, the journal path and the start:
 
    ```sh
    grep 'pullback journal' .dev/api.launchd.log | tail -5
