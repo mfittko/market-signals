@@ -37,8 +37,9 @@ function Scorecard({ name, board, error }: { name: string; board: Evaluation['sc
   );
 }
 
+const fixed = (v: number) => v.toFixed(2).replace('-0.00', '0.00');
 const withInterval = (v?: number | null, range?: [number, number] | null) =>
-  v == null ? '—' : v.toFixed(2) + (range ? ` (${range[0].toFixed(2)} to ${range[1].toFixed(2)})` : '');
+  v == null ? '—' : fixed(v) + (range ? ` (${fixed(range[0])} to ${fixed(range[1])})` : '');
 
 function verdict({ days, baseline: b }: Evaluation['scoreboard'][number]) {
   if (days < 20) return `${days} of 20 trading days. The comparison with random entries needs 20.`;

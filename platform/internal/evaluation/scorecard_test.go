@@ -1,7 +1,9 @@
 package evaluation
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -213,6 +215,69 @@ func TestTwinExits(t *testing.T) {
 	}
 }
 
+func TestBarCapCountsStoredBars(t *testing.T) {
+	d := testutil.DB(t)
+	for i := range 9 {
+		if i != 5 { // the missing bar
+			exec(t, d, "INSERT INTO candles VALUES('X','M5',?1,?2,?2,?2,?2,0)", db.TS(bar(i)), 100+i)
+		}
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	m, err := loadMarket(t.Context(), tx, pair{"X", "M5"}, 5*time.Minute, bar(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		at, till time.Time
+		reason   string
+		want     float64 // NaN for no twins
+	}{
+		// The twin enters at 101 and its next bars close at 101, 102 and 103. The trade was held for 15 minutes with two stored bars.
+		{"two of three bars stored", bar(4), bar(7), "decision", 0.1},
+		{"no stored bar in one bar length", bar(5), bar(6), "decision", math.NaN()},
+		{"close inside the missing bar", bar(5), bar(6).Add(-time.Second), "decision", -0.1},
+		{"stopped trade without a stored bar", bar(5), bar(6), "stop", 0.7},
+	} {
+		tr := trade{side: "long", closeReason: tc.reason, entryTime: tc.at, closeTime: tc.till, entryPrice: 101, stop: 91, spread: new(1.0)}
+		twins := m.twins(rand.New(rand.NewPCG(1, 1)), tr, bar(1), bar(1))
+		if math.IsNaN(tc.want) != (len(twins) == 0) {
+			t.Errorf("%s: %d twins", tc.name, len(twins))
+		}
+		for _, w := range twins {
+			if !near(&w.r, tc.want) {
+				t.Fatalf("%s: twin %+v, want R %v", tc.name, w, tc.want)
+			}
+		}
+	}
+}
+
+func TestIntervalWeighsEachTradeTheSame(t *testing.T) {
+	d := seeded(t)
+	hourly(t, d, "X", 0, 21, flat(100))
+	for n := range 20 {
+		if n%2 == 1 {
+			day(t, d, 1, n, -0.7)
+			continue
+		}
+		day(t, d, 1, n, 1)
+		book(t, d, paperTrade{key: fmt.Sprint("second", n), version: 1, at: hour(n, 10), till: hour(n, 12), exit: 105, reason: "decision", // R 0.4
+			OpenInput: ledger.OpenInput{Instrument: "X", Side: "long", Notional: 100, Price: 100, Spread: 1, Leverage: 10, Stop: 91, Granularity: new("H1")}})
+	}
+	row := scoreboard(t, d)[0]
+	// A block that starts on an even day has 8 trades that sum to 3*1.4-2*0.7 = 2.8. Any other block has 7 that sum to 2*1.4-3*0.7 = 0.7.
+	// As in alternate, the ends of the interval are four blocks of one kind: 0.7/7 = 0.1 and 2.8/8 = 0.35. Day means would give -0.14 to 0.14.
+	if row.Trades != 30 || row.Days != 20 || row.Baseline == nil || !near(row.MeanR, 0.7/3) || !near(&row.Baseline.ExcessR, 1.0/3) {
+		t.Fatalf("row %+v, baseline %+v", row, row.Baseline)
+	}
+	checkRange(t, "mean R", row.MeanRInterval, 0.1, 0.35)
+	checkRange(t, "excess", &row.Baseline.ExcessRInterval, 0.2, 0.45)
+}
+
 func TestIntervalsNeedTwentyEntryDays(t *testing.T) {
 	d := seeded(t)
 	hourly(t, d, "X", 0, 21, flat(100))
@@ -314,6 +379,14 @@ func TestNoBaselineForATradeItCannotRepeat(t *testing.T) {
 		"no granularity":      "UPDATE ledger_trades SET granularity=NULL WHERE id=21",
 		"unknown granularity": "UPDATE ledger_trades SET granularity='D' WHERE id=21",
 		"no spread":           "UPDATE ledger_journal SET context='{}' WHERE action='open' AND position_id=21",
+		"spread is a word":    `UPDATE ledger_journal SET context='{"spread":"wide"}' WHERE action='open' AND position_id=21`,
+		"spread is a string":  `UPDATE ledger_journal SET context='{"spread":"1"}' WHERE action='open' AND position_id=21`,
+		"no bar while held":   "DELETE FROM candles WHERE time BETWEEN '2026-01-21T10' AND '2026-01-21T12'",
+		"open above the high": "UPDATE candles SET high=99 WHERE time LIKE '2026-01-05T10%'",
+		"low of zero":         "UPDATE candles SET low=0 WHERE time LIKE '2026-01-05T10%'",
+		"negative close":      "UPDATE candles SET close=-1 WHERE time LIKE '2026-01-05T10%'",
+		"infinite close":      "UPDATE candles SET close=9e999 WHERE time LIKE '2026-01-05T10%'",
+		"close is a word":     "UPDATE candles SET close='n/a' WHERE time LIKE '2026-01-05T10%'",
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := seeded(t)
@@ -338,6 +411,48 @@ func TestNoBaselineForATradeItCannotRepeat(t *testing.T) {
 	exec(t, d, "UPDATE ledger_positions SET stop=entry_price WHERE id=20")
 	if row := scoreboard(t, d)[0]; row.Days != 20 || row.MeanRInterval != nil || row.Baseline != nil {
 		t.Errorf("19 days with R: %+v", row)
+	}
+}
+
+// expiring is a context that ends after its error was read left times.
+type expiring struct {
+	context.Context
+	left int
+}
+
+func (c *expiring) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestReplayStopsWithItsRequest(t *testing.T) {
+	tr := trade{instrument: "X", side: "long", closeReason: "stop", granularity: new("M5"), entryTime: bar(1), closeTime: bar(1), entryPrice: 101, stop: 91, spread: new(1.0)}
+	m := market{bars: []marketBar{{bar(0), bar(1), 100, 100, 100, 100}, {bar(1), bar(2), 100, 100, 100, 100}}}
+	m.byHour[0] = []int{0}
+	markets := map[pair]market{{"X", "M5"}: m} // loaded, so only the replay can notice the end
+	for left, want := range []error{context.Canceled, context.Canceled, nil} {
+		ctx := &expiring{t.Context(), left}
+		if _, err := randomMeans(ctx, nil, rand.New(rand.NewPCG(1, 1)), []trade{tr, tr}, markets, bar(1)); !errors.Is(err, want) {
+			t.Errorf("end after %d trades: %v, want %v", left, err, want)
+		}
+	}
+}
+
+func TestBaselineReportsADatabaseError(t *testing.T) {
+	d := seeded(t)
+	for n := range 20 {
+		day(t, d, 1, n, alternate(n, 0))
+	}
+	exec(t, d, "ALTER TABLE candles RENAME TO gone")
+	tx, err := d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if board, err := readTrades(t.Context(), tx); err == nil {
+		t.Errorf("board without a candle table: %+v", board)
 	}
 }
 

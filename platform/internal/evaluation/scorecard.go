@@ -146,7 +146,7 @@ func tradesNeeded(trades int, excess float64, interval [2]float64) *int64 {
 	return new(int64(n))
 }
 
-// randomMeans returns the mean R of the twins of each trade, or nil when a trade has no terms or no bar to draw from.
+// randomMeans returns the mean R of the twins of each trade, or nil when a trade has no terms or no twins.
 // It loads each pair once, from the bar that closes at first.
 func randomMeans(ctx context.Context, d *sql.Tx, rng *rand.Rand, trades []trade, markets map[pair]market, first time.Time) ([]float64, error) {
 	from, to := trades[0].entryTime, trades[0].closeTime
@@ -160,6 +160,9 @@ func randomMeans(ctx context.Context, d *sql.Tx, rng *rand.Rand, trades []trade,
 	}
 	out := make([]float64, len(trades))
 	for i, t := range trades {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if t.granularity == nil || t.spread == nil {
 			return nil, nil
 		}
@@ -186,6 +189,7 @@ func randomMeans(ctx context.Context, d *sql.Tx, rng *rand.Rand, trades []trade,
 	return out, nil
 }
 
+// loadMarket returns no bars when one of them has no usable price, so no twin can draw or cross it.
 func loadMarket(ctx context.Context, d *sql.Tx, p pair, length time.Duration, first time.Time) (market, error) {
 	var m market
 	rows, err := d.QueryContext(ctx, `SELECT time,open,high,low,close FROM candles
@@ -197,7 +201,10 @@ func loadMarket(ctx context.Context, d *sql.Tx, p pair, length time.Duration, fi
 	for rows.Next() {
 		var b marketBar
 		if err := rows.Scan(&b.opens, &b.open, &b.high, &b.low, &b.close); err != nil {
-			return m, err
+			return market{}, rows.Err() // A value that is no number fails only the scan, a database error is also in rows.Err.
+		}
+		if ledger.CheckBar(ledger.Bar{Time: b.opens, Open: b.open, High: b.high, Low: b.low}) != nil || !(b.close > 0) || math.IsInf(b.close, 1) {
+			return market{}, nil
 		}
 		b.closes = b.opens.Add(length)
 		m.bars = append(m.bars, b)
@@ -209,7 +216,7 @@ func loadMarket(ctx context.Context, d *sql.Tx, p pair, length time.Duration, fi
 	return m, rows.Err()
 }
 
-// twins draws the random entries of t between from and to. It returns none when no bar qualifies.
+// twins draws the random entries of t between from and to. It returns none when no bar qualifies or the bar cap is unknown.
 func (m market) twins(rng *rand.Rand, t trade, from, to time.Time) []twin {
 	hour := m.byHour[t.entryTime.UTC().Hour()]
 	lo := sort.Search(len(hour), func(i int) bool { return !m.bars[hour[i]].closes.Before(from) })
@@ -223,6 +230,9 @@ func (m market) twins(rng *rand.Rand, t trade, from, to time.Time) []twin {
 		opened := sort.Search(len(m.bars), func(i int) bool { return !m.bars[i].opens.Before(t.entryTime) })
 		closed := sort.Search(len(m.bars), func(i int) bool { return m.bars[i].closes.After(t.closeTime) })
 		held = max(0, closed-opened)
+		if held == 0 && t.closeTime.Sub(t.entryTime) >= m.bars[0].closes.Sub(m.bars[0].opens) {
+			return nil // The bars of the holding period are missing, so the cap is unknown.
+		}
 	}
 	out := make([]twin, twinsPerTrade)
 	for k := range out {

@@ -68,7 +68,7 @@ try {
     await openStrategies({ ...report, scoreboard: [report.scoreboard[0], row(1, 3, 2, -0.256), row(2, 1, 1, null),
       row(3, 30, 20, 0.4, [0.2, 0.6]), row(4, 30, 20, 0.4, [0.2, 0.6], against(0.5, [0.3, 0.7], 5)),
       row(5, 30, 20, -0.4, [-0.6, -0.2], against(-0.3, [-0.5, -0.1], 14)), row(6, 30, 20, -0.05, [-0.15, 0.05], against(0.05, [-0.05, 0.15], 1640)),
-      row(7, 30, 20, -0.1, [-0.2, 0], against(0, [-0.1, 0.1], null))] });
+      row(7, 30, 20, -0.1, [-0.2, -0.004], against(-0.001, [-0.1, 0.1], null))] });
     await card('Paper scorecard').getByRole('table').waitFor();
     assert.deepEqual(await cells('Paper scorecard'), [
       ['v7', '30', '20', '-0.10 (-0.20 to 0.00)', '-0.10', '0.00 (-0.10 to 0.10)'],

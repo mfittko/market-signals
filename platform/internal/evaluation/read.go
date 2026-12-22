@@ -101,7 +101,8 @@ func readTrades(ctx context.Context, d *sql.Tx) ([]ScoreRow, error) {
 		t.realized/(abs(t.entry_price-NULLIF(p.stop,0))*t.units),
 		s.payload->>'$.engineStrategy.name',s.payload->>'$.engineStrategy.dbVersion',s.payload->>'$.engineStrategy.version',
 		COALESCE((SELECT starting_balance FROM ledger_account WHERE id=1),10000),
-		t.instrument,t.granularity,t.side,t.close_reason,t.entry_price,p.stop,p.target,j.context->>'$.spread'
+		t.instrument,t.granularity,t.side,t.close_reason,t.entry_price,p.stop,p.target,
+		CASE WHEN json_type(j.context,'$.spread') IN ('integer','real') THEN j.context->>'$.spread' END
 		FROM ledger_trades t
 		JOIN ledger_positions p ON p.id=t.position_id
 		LEFT JOIN ledger_journal j ON j.action='open' AND j.position_id=COALESCE(p.parent_id,p.id)
