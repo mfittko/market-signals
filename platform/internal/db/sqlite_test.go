@@ -31,8 +31,8 @@ var schemaColumns = map[string][]string{
 	"runs":               {"id", "agent_id", "session_id", "snapshot_id", "trigger", "status", "attempts_made", "max_attempts", "followups_used", "cancel_requested", "run_after", "wait_reason", "wait_until", "stop_reason", "proposal", "validation", "legacy_decision", "comparison", "usage", "created_at", "updated_at", "finished_at", "strategy"},
 	"attempts":           {"id", "run_id", "attempt_no", "worker_id", "fence", "status", "lease_expires_at", "pending_wait", "tool_calls", "started_at", "ended_at", "error", "usage"},
 	"run_events":         {"id", "run_id", "attempt_id", "kind", "payload", "at"},
-	"watch_audit":        {"watch_id", "bar_time", "candle", "decision"},
-	"watch_triggers":     {"id", "watch_id", "instrument", "granularity", "bar_time", "arrived_at"},
+	"watch_audit":        {"watch_id", "bar_time", "candle", "decision", "inputs"},
+	"watch_triggers":     {"id", "watch_id", "instrument", "granularity", "bar_time", "signal", "arrived_at"},
 	"watches":            {"id", "instrument", "opened_at", "deadline", "hard_deadline", "state", "outcome", "held_back"},
 	"workers":            {"id", "runtimes", "capabilities", "last_seen"},
 	"instruments":        {"symbol", "name", "market", "created_at"},
@@ -217,8 +217,88 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 10 {
-		t.Fatalf("user_version = %d, want 10", version)
+	if version != 11 {
+		t.Fatalf("user_version = %d, want 11", version)
+	}
+}
+
+// migrationsThrough is the first n migrations.
+func migrationsThrough(t *testing.T, n int) fs.FS {
+	t.Helper()
+	names, err := fs.Glob(migrations.SQLite, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := fstest.MapFS{}
+	for _, name := range names[:n] {
+		data, err := fs.ReadFile(migrations.SQLite, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = &fstest.MapFile{Data: data}
+	}
+	return files
+}
+
+func TestSQLiteWatchRulesApplyToADatabaseAtTen(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "ten.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	migrate := func(files fs.FS, want int) {
+		t.Helper()
+		if err := db.MigrateSQLite(ctx, d, files); err != nil {
+			t.Fatal(err)
+		}
+		var version int
+		if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != want {
+			t.Fatalf("version %d, want %d (%v)", version, want, err)
+		}
+	}
+	migrate(migrationsThrough(t, 10), 10)
+	if _, err := d.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market) VALUES ('WTI', 'Oil', 'commodities')`); err != nil {
+		t.Fatal(err)
+	}
+	migrate(migrations.SQLite, 11)
+	var instruments, violations int
+	if err := d.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM instruments), (SELECT count(*) FROM pragma_foreign_key_check)`).
+		Scan(&instruments, &violations); err != nil || instruments != 1 || violations != 0 {
+		t.Fatalf("%d instruments, %d foreign key violations (%v)", instruments, violations, err)
+	}
+
+	const at = "2026-01-05T10:06:00.000000Z"
+	outcomes := []string{"", "lifetime", "retraced", "unconfirmed", "reversal", "exhausted", "other"}
+	for state, accepted := range map[string][]string{
+		"open": {""}, "waiting for data": {""}, "discarded": {"lifetime", "retraced", "unconfirmed"},
+		"concluded": {"reversal", "exhausted"}, "other": nil,
+	} {
+		for _, outcome := range outcomes {
+			_, err := d.ExecContext(ctx, `INSERT INTO watches(instrument,opened_at,deadline,hard_deadline,state,outcome)
+				VALUES(?,?,?,?,?,?)`, state, at, at, at, state, outcome)
+			if (err == nil) != slices.Contains(accepted, outcome) {
+				t.Errorf("state %q with outcome %q: err = %v", state, outcome, err)
+			}
+		}
+	}
+	// One instrument has one active watch next to any number of ended ones.
+	for _, c := range []struct {
+		state, outcome string
+		ok             bool
+	}{{"concluded", "reversal", true}, {"discarded", "lifetime", true}, {"open", "", true}, {"waiting for data", "", false}} {
+		_, err := d.ExecContext(ctx, `INSERT INTO watches(instrument,opened_at,deadline,hard_deadline,state,outcome)
+			VALUES('WTI',?,?,?,?,?)`, at, at, at, c.state, c.outcome)
+		if (err == nil) != c.ok {
+			t.Errorf("%s watch: err = %v, want accepted = %v", c.state, err, c.ok)
+		}
+	}
+	for i, signal := range []any{"buy", "sell", "", nil} {
+		_, err := d.ExecContext(ctx, `INSERT INTO watch_triggers(instrument,granularity,bar_time,signal,arrived_at) VALUES(?,'M1',?,?,?)`,
+			i, at, signal, at)
+		if (err == nil) != (i < 2) {
+			t.Errorf("trigger signal %v: err = %v", signal, err)
+		}
 	}
 }
 
@@ -229,18 +309,6 @@ func TestSQLiteAlertRulesApplyToADatabaseAtNine(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	names, err := fs.Glob(migrations.SQLite, "00*.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	nine := fstest.MapFS{}
-	for _, name := range names {
-		data, err := fs.ReadFile(migrations.SQLite, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		nine[name] = &fstest.MapFile{Data: data}
-	}
 	state := func(files fs.FS) (version, rules, instruments int) {
 		t.Helper()
 		if err := db.MigrateSQLite(ctx, d, files); err != nil {
@@ -253,13 +321,13 @@ func TestSQLiteAlertRulesApplyToADatabaseAtNine(t *testing.T) {
 		}
 		return
 	}
-	if v, rules, _ := state(nine); v != 9 || rules != 0 {
+	if v, rules, _ := state(migrationsThrough(t, 9)); v != 9 || rules != 0 {
 		t.Fatalf("before: version %d, %d rule tables", v, rules)
 	}
 	if _, err := d.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market) VALUES ('WTI', 'Oil', 'commodities')`); err != nil {
 		t.Fatal(err)
 	}
-	if v, rules, instruments := state(migrations.SQLite); v != 10 || rules != 2 || instruments != 1 {
+	if v, rules, instruments := state(migrationsThrough(t, 10)); v != 10 || rules != 2 || instruments != 1 {
 		t.Fatalf("after: version %d, %d rule tables, %d instruments", v, rules, instruments)
 	}
 }
@@ -365,14 +433,14 @@ var jsonColumns = [][2]string{
 	{"shadow_positions", "last_fired"}, {"position_events", "payload"}, {"settings_revisions", "keys"},
 	{"settings", "value"}, {"ledger_journal", "context"}, {"alert_deliveries", "event"},
 	{"predictions", "probabilities"}, {"predictions", "state"}, {"watch_audit", "candle"},
-	{"alert_rules", "conditions"},
+	{"watch_audit", "inputs"}, {"alert_rules", "conditions"},
 }
 
 func TestSQLiteJSONColumnsRefuseInvalidJSONAndBlobs(t *testing.T) {
 	ctx := context.Background()
 	d := testutil.DB(t)
-	if len(jsonColumns) != 31 {
-		t.Fatalf("jsonColumns lists %d columns, want 31", len(jsonColumns))
+	if len(jsonColumns) != 32 {
+		t.Fatalf("jsonColumns lists %d columns, want 32", len(jsonColumns))
 	}
 	for _, c := range jsonColumns {
 		var ddl string
@@ -413,7 +481,7 @@ func TestSQLiteJSONColumnsRefuseInvalidJSONAndBlobs(t *testing.T) {
 		VALUES('WTI',?,?,?,'open')`, at, at, at); err != nil {
 		t.Fatal(err)
 	}
-	insertBar := `INSERT INTO watch_audit(watch_id,bar_time,candle,decision) VALUES(1,?,?,'observe')`
+	insertBar := `INSERT INTO watch_audit(watch_id,bar_time,candle,decision,inputs) VALUES(1,?,?,'observe','{}')`
 	if _, err := d.ExecContext(ctx, insertBar, at, []byte("{}")); err == nil || !strings.Contains(err.Error(), "cannot store BLOB") {
 		t.Fatalf("watch_audit.candle accepted a blob or failed unexpectedly: %v", err)
 	}

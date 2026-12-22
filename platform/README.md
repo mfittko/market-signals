@@ -427,21 +427,54 @@ messages.
 
 ## Offline follow-through watches
 
-Pass completed `alert.Signal` rows to `watch.Impulse` in arrival order. Pass
-the instrument's M1 `indicator.Candle` window to `watch.Tick` with the replay
-clock. A tick records each completed bar closing after opening once. The
-decision is `observe` because this slice makes no directional calls.
+A watch follows a move after a volume impulse and tells how it continued. Pass
+completed `alert.Signal` rows to `watch.Impulse` in arrival order. An impulse
+needs the signal `buy` or `sell`. Pass the instrument's M1 `indicator.Candle`
+bars in time order to `watch.Tick` with the replay clock. Store the signals of a
+bar before its tick.
 
-A distinct impulse restarts the 90-minute idle timer, capped at four hours
-from opening. A missing M1 close gets one minute to arrive, then the watch
-waits for data. The next fresh tick checks the original deadline. The hard
-cap always applies. Only the first ten openings per UTC day are admitted.
+A tick decides each completed bar that closes after the opening once, in time
+order. A decision reads the newest 500 bars through its bar (`marketdata.SignalWindow`),
+so a late tick needs 500 bars through its oldest undecided bar.
+
+The direction of the first impulse is the watch direction and never changes. The
+table describes an up watch. A down watch mirrors it. The first matching rule wins.
+
+| Decision | Rule | Result |
+|---|---|---|
+| `reversal` | Two consecutive closes at least 0.3 ATR beyond the line of the judged alert, or one with a volume ratio of at least 1.5. The bars come after the bar of that alert. | `concluded` |
+| `exhausted` | After a confirmation, two consecutive bars each close within the range of the bar before, with a volume ratio below 0.8. RSI14 is at or above 70 on the second bar (at or below 30 for a down watch). | `concluded` |
+| `retraced` | The close is at or below the open of the first of the two impulse bars. | `discarded`, silent |
+| `confirmed` | The high is above the highest high of the 20 bars before, with a volume ratio of at least 1.5. At most two per watch. | Update |
+| `pullback` | After a confirmation, the low reaches the supertrend line and the trend is still up. At most one per watch. | Update |
+| `unconfirmed` | No confirmation exists on the first bar that closes 30 minutes or more after the opening. | `discarded`, silent |
+| `observe` | No other rule matches. | Silent |
+
+The judged alert is the opening impulse until an M1 flip against the watch
+direction was sent (`notified=1`). From the bar of that flip on, the newest such
+flip is judged. The line of the alert is the M1 supertrend value (10, 3) on the
+newest bar whose trend has the direction of the alert, from the bar on which the
+alert closed. ATR is ATR(14), and the volume ratio compares with the 20 bars
+before. A rule without its inputs does not fire.
+
+Each audit row stores the bar, the decision and its inputs. `watch.Message`
+renders the text of an update or a conclusion from the stored watch and row.
+
+An update restarts the 90-minute idle timer from the close of its bar. A distinct
+impulse restarts the 90-minute idle timer, capped at four hours from opening. A
+missing M1 close gets one minute to arrive, then the watch waits for data. The
+next fresh tick checks the original deadline. The hard cap always applies. Only the first ten openings per UTC day are admitted.
 Run a coincident tick before an impulse so the expiring watch receives its
 final bar. If an impulse returns `watch.ErrTickRequired`, its transaction
 rolled back. Supply that timestamp's tick and retry the same impulse.
 
-`GET /api/v1/watches` lists watches with triggers in arrival order.
-`GET /api/v1/watches/{id}/audit` returns the selected watch's bars and decisions.
+The replay test plays the real WTICO/USD M1 bars of 2026-10-01 from 05:38 to
+07:29 UTC (`internal/watch/testdata`, with 500 earlier bars or more as warm-up). It
+proves the rules on this one event only. The watch of the 05:39 buy impulse reports
+the 06:01 sell flip as invalidated on the bar of 06:08.
+
+`GET /api/v1/watches` lists watches with triggers and their signals in arrival order.
+`GET /api/v1/watches/{id}/audit` returns the selected watch's bars, decisions and inputs.
 No live job feeds the replay or delivers notifications.
 
 ## Alert delivery

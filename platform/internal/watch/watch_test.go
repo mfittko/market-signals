@@ -33,7 +33,18 @@ func reopen(t *testing.T, path string) *sql.DB {
 }
 
 func impulse(at time.Time) alert.Signal {
-	return alert.Signal{Instrument: "EUR_USD", Granularity: "M1", Kind: "volume-impulse", Time: at.Add(-time.Minute), Notified: 1}
+	return alert.Signal{Instrument: "EUR_USD", Granularity: "M1", Kind: "volume-impulse", Signal: "buy", Time: at.Add(-time.Minute), Notified: 1}
+}
+
+// confirmation is a window whose last bar closes one minute after the opening and confirms the move.
+func confirmation() []indicator.Candle {
+	var bars []indicator.Candle
+	for i := range 20 {
+		bars = append(bars, bar(start.Add(time.Duration(i-19)*time.Minute)))
+	}
+	last := bar(start.Add(time.Minute))
+	last.High, last.Volume = 4, 63
+	return append(bars, last)
 }
 
 func bar(at time.Time) indicator.Candle {
@@ -46,6 +57,11 @@ func TestArrivalOrder(t *testing.T) {
 	incomplete := impulse(start.Add(time.Minute))
 	if Impulse(ctx, d, start, &incomplete) == nil {
 		t.Fatal("forming impulse accepted")
+	}
+	directionless := impulse(start)
+	directionless.Signal = ""
+	if Impulse(ctx, d, start, &directionless) == nil {
+		t.Fatal("impulse without buy or sell accepted")
 	}
 	check(t, Impulse(ctx, d, start, nil))
 	other := impulse(start)
@@ -132,20 +148,20 @@ func TestLifetime(t *testing.T) {
 			t.Fatalf("minute %d: %+v", minutes, ws)
 		}
 	}
-	first := bar(start.Add(time.Minute))
-	tick(1, "open", first)
-	tick(2, "open", first)
-	tick(3, "waiting for data", first)
+	first := confirmation()
+	tick(1, "open", first...)
+	tick(2, "open", first...)
+	tick(3, "waiting for data", first...)
 	tick(4, "open", bar(start.Add(4*time.Minute)))
-	tick(89, "open", bar(start.Add(89*time.Minute)))
-	tick(90, "discarded", bar(start.Add(90*time.Minute)))
+	tick(90, "open", bar(start.Add(90*time.Minute)))
+	tick(91, "discarded", bar(start.Add(91*time.Minute)))
 	var alerts int
 	check(t, d.QueryRow("SELECT (SELECT count(*) FROM signals) + (SELECT count(*) FROM alert_deliveries)").Scan(&alerts))
 	if alerts != 0 {
 		t.Fatal("expiry generated an alert")
 	}
-	s = impulse(start.Add(91 * time.Minute))
-	check(t, Impulse(ctx, d, start.Add(91*time.Minute), &s))
+	s = impulse(start.Add(92 * time.Minute))
+	check(t, Impulse(ctx, d, start.Add(92*time.Minute), &s))
 	ws, err := List(ctx, d)
 	check(t, err)
 	if len(ws) != 2 || ws[1].State != "open" {
@@ -159,6 +175,7 @@ func TestWaitingExpiry(t *testing.T) {
 		d := testutil.DB(t)
 		s := impulse(start)
 		check(t, Impulse(ctx, d, start, &s))
+		check(t, Tick(ctx, d, start.Add(time.Minute), s.Instrument, confirmation()))
 		for _, minute := range []int{90, 150, 210, 239, 240} {
 			now := start.Add(time.Duration(minute) * time.Minute)
 			var bars []indicator.Candle
@@ -172,7 +189,7 @@ func TestWaitingExpiry(t *testing.T) {
 			check(t, Tick(ctx, d, now, s.Instrument, bars))
 			ws, err := List(ctx, d)
 			check(t, err)
-			if ws[0].State != want || ws[0].HardDeadline != db.TS(start.Add(4*time.Hour)) {
+			if ws[0].State != want || (want == "discarded") != (ws[0].Outcome == "lifetime") || ws[0].HardDeadline != db.TS(start.Add(4*time.Hour)) {
 				t.Fatalf("minute %d: %+v", minute, ws)
 			}
 			if mode == "joins" && minute < 239 {
@@ -197,7 +214,8 @@ func TestGraceJoinAtCapacityAfterRestart(t *testing.T) {
 		s.Instrument = fmt.Sprintf("SYM%d", i)
 		check(t, Impulse(ctx, d, start, &s))
 	}
-	now := start.Add(90 * time.Minute)
+	check(t, Tick(ctx, d, start.Add(time.Minute), "SYM0", confirmation()))
+	now := start.Add(91 * time.Minute)
 	check(t, Tick(ctx, d, now, "SYM0", []indicator.Candle{bar(now.Add(-time.Minute))}))
 	check(t, d.Close())
 	d = reopen(t, path)
@@ -214,10 +232,11 @@ func TestGraceJoinAtCapacityAfterRestart(t *testing.T) {
 
 func TestExpiryRequiresFinalTick(t *testing.T) {
 	ctx := t.Context()
-	for _, lifetime := range []time.Duration{90 * time.Minute, 4 * time.Hour} {
+	for _, lifetime := range []time.Duration{91 * time.Minute, 4 * time.Hour} {
 		d := testutil.DB(t)
 		s := impulse(start)
 		check(t, Impulse(ctx, d, start, &s))
+		check(t, Tick(ctx, d, start.Add(time.Minute), s.Instrument, confirmation()))
 		now := start.Add(lifetime)
 		if lifetime == 4*time.Hour {
 			check(t, Tick(ctx, d, now.Add(-time.Minute), s.Instrument, nil))
@@ -232,7 +251,7 @@ func TestExpiryRequiresFinalTick(t *testing.T) {
 		check(t, err)
 		rows, err := Audit(ctx, d, 1)
 		check(t, err)
-		if len(ws) != 2 || ws[0].State != "discarded" || ws[1].OpenedAt != db.TS(now) || len(rows) != 1 || rows[0].Candle != bar(now) {
+		if len(ws) != 2 || ws[0].State != "discarded" || ws[0].Outcome != "lifetime" || ws[1].OpenedAt != db.TS(now) || len(rows) != 2 || rows[1].Candle != bar(now) {
 			t.Fatalf("final tick: %+v, %+v", ws, rows)
 		}
 	}

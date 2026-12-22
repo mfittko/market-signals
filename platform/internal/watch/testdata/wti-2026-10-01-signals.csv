@@ -1,0 +1,9 @@
+instrument,granularity,time,kind,signal,price,win_rate,verdict,reason,notified
+WTICO/USD,M1,2026-10-01T05:38:00.000000000Z,supertrend-flip,buy,91.5,71.4,alert,"Buy flip 2.63x vol, strong close/higher high; low-range entry, ST 91.31 invalidation",1
+WTICO/USD,M1,2026-10-01T05:39:00.000000000Z,volume-impulse,buy,91.654,,alert,"volume impulse",1
+WTICO/USD,M1,2026-10-01T06:01:00.000000000Z,supertrend-flip,sell,91.904,75.0,alert,"Sell flip on 2x vol, conviction close near bar low, lower low, HTF down aligned, off session low",1
+WTICO/USD,M1,2026-10-01T06:01:00.000000000Z,volume-impulse,sell,91.904,,,"flip alert already sent",0
+WTICO/USD,M1,2026-10-01T06:03:00.000000000Z,supertrend-flip,buy,92.162,66.7,duplicate,"re-detection of 2026-10-01T06:01:00.000000000Z",0
+WTICO/USD,M1,2026-10-01T07:01:00.000000000Z,volume-impulse,buy,93.554,,alert,"volume impulse",1
+WTICO/USD,M5,2026-10-01T05:40:00.000000000Z,volume-impulse,buy,91.705,,alert,"volume impulse",1
+WTICO/USD,M5,2026-10-01T07:05:00.000000000Z,volume-impulse,buy,93.554,,alert,"volume impulse",1
