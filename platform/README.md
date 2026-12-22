@@ -326,8 +326,8 @@ stays the live source until the Go store owns settings writes
 ## Completed-bar market rules
 
 `domain.Rule` version 1 takes one instrument matching `InstrumentShape`, a
-`GranularityDuration` timeframe, 1–4 conditions joined by AND, a nonnegative
-`CooldownBars`, a required `ExpiresAt` and mode `once` or `repeat`. `Check`
+`GranularityDuration` timeframe, 1–4 conditions joined by AND, a `CooldownBars`
+from 0 to 10000, a required `ExpiresAt` and mode `once` or `repeat`. `Check`
 validates the shape. The caller owns expiry, cooldown and delivery.
 
 Pass `Evaluate` chronological `indicator.Candle` bars for that series, the
@@ -361,8 +361,8 @@ also identifies which conditions the existing monitor accepts as tripwires.
 
 ## Alert rules
 
-`internal/rules` stores the operator's rules in `alert_rules` and is their only writer. No job evaluates a stored rule
-yet, and no rule sends an alert. `alert_rule_fires` stays empty until one does.
+`internal/rules` stores the operator's rules in `alert_rules` and is their only writer. The `rules` hook of the
+[cycle runner](#cycle-runner) evaluates them and stores each fire in `alert_rule_fires`. No rule sends an alert yet.
 
 | Route | Effect |
 |---|---|
@@ -378,13 +378,15 @@ yet, and no rule sends an alert. `alert_rule_fires` stays empty until one does.
  "conditions": [{"kind": "close_beyond", "dir": "below", "level": 91.69}, {"kind": "volume_ratio", "threshold": 1.5}]}
 ```
 
-- `mode` defaults to `once` and `cooldownBars` to 5. Every other field in the example is required. A condition takes
-  `kind`, `dir`, `level`, `reference`, `comparator`, `threshold` and `filter` as its kind needs them. `threshold` is
+- `mode` defaults to `once` and `cooldownBars` to 5. `cooldownBars` is at most 10000.
+  Every other field in the example is required. A condition takes `kind`, `dir`, `level`, `reference`, `comparator`, `threshold` and `filter` as its kind needs them. `threshold` is
   required for `volume_ratio`, `rsi`, `atr_distance`, `vwap_distance` and `extreme_distance`.
 - `expiresAt` is an RFC 3339 time in the future, at most 30 days ahead.
 - `state` is `expired` from the expiry on, else `muted` or `active`. An expired rule stays in the list. A `PUT` with a
   new expiry starts it again.
 - `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
+  Otherwise the last evaluation sets it: `waiting for data`, a disabled condition, an invalid stored field, or empty
+  when the rule was evaluated.
 - At most 10 active rules per instrument and 50 in total are allowed. Muted and expired rules do not count.
 - Create, replace, mute and unmute set `evaluated_to` to the current time. A rule then applies only to bars that close
   later. A `PATCH` with the stored muted value changes nothing.
@@ -573,7 +575,7 @@ with `-commit`, start the api, and check that the api log has no `news poll off`
 
 `internal/scheduler` runs the decision cycle per granularity with the Node keep-fresh cadence and keeps one
 row per granularity in the table that migration 002 adds, as its cursor and health record. The api starts it with
-two hooks in this order: `flips` (`internal/alert/flips.go`) and `bot` (`BotHook` in `internal/api/paper.go`). The runner ticks 50 seconds past the minute, giving the keeper
+three hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`) and `bot` (`BotHook` in `internal/api/paper.go`). The runner ticks 50 seconds past the minute, giving the keeper
 45 seconds to store closed M1 bars as it works through pairs in sequence. A slower sweep can still miss a cycle.
 The offset leaves bucket boundaries, cycle deadlines and health thresholds unchanged.
 
@@ -585,6 +587,20 @@ The offset leaves bucket boundaries, cycle deadlines and health thresholds uncha
   After a restart, a finished bucket stays finished, even after a hook error or deadline. If the stored
   cursor shows an unfinished bucket within that window, the runner retries it before later buckets.
   Hooks may run more than once for an unfinished bucket.
+- The `rules` hook evaluates the active [alert rules](#alert-rules) of the watched pairs, whoever owns the alerts. It
+  reads the store only and sends nothing. One write transaction per instrument stores the fires, `evaluated_to` and
+  `reason` together.
+  - It takes each stored bar that closed after `evaluated_to` and by the cycle start, and that opened at most three
+    bars before the tick, oldest first. With a cadence of more than three bars, the older bars are never evaluated.
+  - The conditions compare unrounded indicator values. Without 500 bars, a rule with `fresh_flip` or `impulse` waits
+    for data. A VWAP condition waits when no stored bar is older than the UTC day of the evaluated bar. When the bar
+    that closed last is missing, each rule waits for data.
+  - `fresh_flip` matches the supertrend flip also when the filter suppresses its alert. `impulse` ignores the impulse
+    cooldown and the no-trade gate.
+  - The first fire of a `once` rule sets its expiry to the tick time. A `repeat` rule stays silent while a bar opened
+    at most `cooldownBars` bar lengths after the last fired bar.
+  - The hook ends after 5 seconds, also while it waits for the write lock, so `flips` and `bot` keep most of the cycle
+    deadline. A failed instrument or an unreadable rule does not stop the others. The hook still reports the error.
 - The `flips` hook idles unless `jobOwner.alerts` is `go`. Then, for each watched pair of the cycle's granularity,
   it reads the newest 500 stored bars up to the bar that closed in the last bar length before the cycle start, with
   supertrend period 10 and multiplier 3. A fresh last flip (at most `freshBars` bars back, default 1) is recorded in
