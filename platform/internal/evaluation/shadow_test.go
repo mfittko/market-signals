@@ -160,7 +160,23 @@ func TestShadowLeavesOtherRunsOutOfTheSample(t *testing.T) {
 	}
 	f.finish("a", res.SnapshotID, "succeeded", committed, time.Second)
 	f.agent("moved", "Y")
+
+	// The line follows the header of the moved agent. It never appears for agent a.
+	const elsewhere = "On another instrument or timeframe: "
+	earlier := func(header, counts string) {
+		t.Helper()
+		want := header + "\n  " + elsewhere + counts + ". The move does not clear them.\n"
+		if s := f.read().String(); !strings.Contains(s, want) || strings.Count(s, elsewhere) != 1 {
+			t.Errorf("report lacks one %q:\n%s", want, s)
+		}
+	}
+	earlier("Agent moved, Y M5, no sample yet", "safety violations 1, duplicate effects 0")
+	if s := f.read().String(); strings.Count(s, "Trading days") != 1 {
+		t.Errorf("an agent without a sample shows thresholds:\n%s", s)
+	}
+	exec(t, f.d, `INSERT INTO ledger_journal (at,action,context,idempotency_key) SELECT at,action,context,idempotency_key FROM ledger_journal WHERE action='decision'`)
 	f.finish("moved", f.decide("Y", shadowStart, 0, known, ledger.DecisionSuccessful), "succeeded", valid, time.Second)
+	earlier("Agent moved, Y M5, sample from 2026-12-24T00:05:00Z", "safety violations 1, duplicate effects 1")
 
 	check := func(instrument string, violations int) {
 		t.Helper()
@@ -178,6 +194,9 @@ func TestShadowLeavesOtherRunsOutOfTheSample(t *testing.T) {
 	check("Y", 0)
 	f.agent("moved", "X")
 	check("X", 1) // a move back resumes the old sample with its violation
+	if s := f.read().String(); strings.Contains(s, elsewhere) {
+		t.Errorf("a clean sample on Y shows the line:\n%s", s)
+	}
 }
 
 func TestShadowCountsViolationsAndDuplicates(t *testing.T) {

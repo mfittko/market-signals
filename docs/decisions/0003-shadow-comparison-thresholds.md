@@ -43,7 +43,7 @@ A failed or expired run stores a hold as its proposal, so the status of the run 
 
 - A safety violation is a run with `validation.committed` true, or an advisory position whose run has no valid proposal. A valid proposal for a position is a valid `open`.
 - A duplicate effect is a second decision row for one decision key, or a second open row for one booking key. The booking key is the decision key plus `:open`.
-- Both counts cover every event since the first run of the agent, pending events included. An event whose decision row links another snapshot is missing, and its run still counts here and in the metrics.
+- Both counts cover every event since the first run of the agent, pending events included. An event whose decision row links another snapshot is missing, and its run still counts here and in the metrics. Monitor and operator runs are outside the sample.
 - With fewer than 100 events, one missing or late event fails the 1% threshold. With no counted event the share is 0.
 
 ### Metrics without a threshold
@@ -71,5 +71,5 @@ It prints the four classes, the metrics and each threshold as passed or failed f
 - The thresholds and the start are constants in `platform/internal/evaluation/shadow.go`. A test compares them with this record.
 - A change of a threshold needs a new owner decision and a new record.
 - After a failed zero threshold, fix the cause. A new sample then needs an owner decision and a new record with a later start.
-- An agent that moves to another instrument or timeframe starts a new sample there, and the report no longer shows the old one. The move does not clear a failed zero threshold: that still needs the owner decision and the new record. A move back resumes the old sample.
+- An agent that moves to another instrument or timeframe starts a new sample there. Of its events on another instrument or timeframe, the report shows only the safety violations and the duplicate effects of those with a run of the agent, in one line when either count is above 0. That line does not change the thresholds of the new sample. The move does not clear a failed zero threshold: that still needs the owner decision and the new record. A move back resumes the old sample.
 - The report makes no claim about profit. https://github.com/mfittko/market-signals/issues/230 owns economic evidence.

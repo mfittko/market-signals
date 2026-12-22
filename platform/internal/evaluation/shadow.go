@@ -39,6 +39,7 @@ type ShadowAgent struct {
 	From                             time.Time // journal time of the first event with a run of this agent
 	Complete, Missing, Late, Pending int
 	Days, Violations, Duplicates     int
+	OtherViolations, OtherDuplicates int // on events of another instrument or timeframe, outside the sample
 	Invalid, Recovered, RecoveredOK  int
 	FreshnessSeconds, LatencySeconds []float64
 	CostUSD                          float64
@@ -67,8 +68,7 @@ func ReadShadow(ctx context.Context, path string) (r Shadow, err error) {
 			err = fmt.Errorf("read %s: %w", path, err)
 		}
 	}()
-	uri := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(path)
-	d, err := sql.Open("sqlite", "file:"+uri+"?mode=ro&_pragma=busy_timeout(10000)")
+	d, err := sql.Open("sqlite", "file:"+db.EscapePath(path)+"?mode=ro&_pragma=busy_timeout(10000)")
 	if err != nil {
 		return Shadow{}, err
 	}
@@ -89,7 +89,7 @@ func ReadShadow(ctx context.Context, path string) (r Shadow, err error) {
 	}
 	for _, a := range agents {
 		a.count(events, runs[a.ID])
-		if !a.From.IsZero() {
+		if !a.From.IsZero() || a.OtherViolations+a.OtherDuplicates > 0 {
 			r.Agents = append(r.Agents, a)
 		}
 	}
@@ -187,10 +187,14 @@ func shadowRuns(ctx context.Context, tx *sql.Tx) ([]ShadowAgent, map[string]map[
 func (a *ShadowAgent) count(events []shadowEvent, runs map[int64]shadowRun) {
 	days := map[string]bool{}
 	for _, e := range events {
+		r, has := runs[e.snapshot]
 		if e.instrument != a.Instrument || e.granularity != a.Granularity {
+			if has {
+				a.OtherViolations += r.violations
+				a.OtherDuplicates += e.duplicates
+			}
 			continue
 		}
-		r, has := runs[e.snapshot]
 		if a.From.IsZero() {
 			if !has {
 				continue
@@ -263,7 +267,18 @@ func (r Shadow) String() string {
 		w("\nNo agent has a run on these events.")
 	}
 	for _, a := range r.Agents {
-		w("\nAgent %s, %s %s, sample from %s", a.ID, a.Instrument, a.Granularity, a.From.Format(time.RFC3339))
+		sample := "no sample yet"
+		if !a.From.IsZero() {
+			sample = "sample from " + a.From.Format(time.RFC3339)
+		}
+		w("\nAgent %s, %s %s, %s", a.ID, a.Instrument, a.Granularity, sample)
+		if a.OtherViolations+a.OtherDuplicates > 0 {
+			w("  On another instrument or timeframe: safety violations %d, duplicate effects %d. The move does not clear them.",
+				a.OtherViolations, a.OtherDuplicates)
+		}
+		if a.From.IsZero() {
+			continue
+		}
 		w("  Complete: %d\n  Missing: %d\n  Late: %d\n  Pending: %d", a.Complete, a.Missing, a.Late, a.Pending)
 		w("  Invalid decisions: %d", a.Invalid)
 		w("  Recovery: %d runs, %d succeeded", a.Recovered, a.RecoveredOK)
