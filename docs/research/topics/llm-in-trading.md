@@ -2,7 +2,7 @@
 
 Question: can a large language model call direction, filter signals or explain the market usefully?
 
-Answer: as a direction caller or as a signal filter, no evidence supports it here or in the literature. The external review assigns LLMs a narrower role: auditable extraction of event facts, measured for accuracy, with price confirmation still required. That role is untested.
+Answer: as a direction caller or as a signal filter, no evidence supports it here or in the literature, with one qualification. The jevgate gate on the Jev prediction separated better flips from worse ones on the holdout by +0.063% per flip, gross before spread, but it did not beat the LLM filter, and the result overstates the gate if the Jev training data covers those weeks ([jevgate]). The external review assigns LLMs a narrower role: auditable extraction of event facts, measured for accuracy, with price confirmation still required. That role is untested.
 
 ## Our evidence
 
@@ -12,6 +12,7 @@ Answer: as a direction caller or as a signal filter, no evidence supports it her
 | Model lab, 2026-10-07 | TypeSafe Jev prompts vs local models on 11 weeks of `candles.db` (2026-07-20 to 2026-10-07), held-out time | The production prompt's log loss is 42 to 54% worse than the base rate. Directional hit 51.7% (228 of 441) on new bars, pooled 53% [49%, 57%]. As a big-move scorer Jev reaches AUC 0.50 to 0.59 against about 0.60 for the local model. | D (not preregistered, short sample) |
 | Spike 4, big-day scorer at 10:00 UTC over 150 days | Local model vs Jev vs DeepSeek-V4.1-Flash vs a naive excursion ratio | AUC 0.76, 0.68, 0.68 and 0.69. | D |
 | news28 | Jev as a relevance labeller for GDELT rows | 8,583 calls, no rate limits, batches of 100 work. Used to measure rule precision (0.12 to 0.54), not to trade. Closed by operator decision. | D |
+| [jevgate] | A gate on the Jev prediction vs the live LLM filter on supertrend flips, holdout 2026-11-01 to 2026-12-07 | Mean return per flip, gross before spread: gate passed minus rejected +0.063% [+0.004, +0.122], gate passed minus filter alert +0.027% [-0.054, +0.114]. Risk: if the Jev training data covers these weeks, the result overstates the gate. | B |
 
 The filter's reasons are mostly about position in the range ("at session high or low", "extended"). Only 102 of 2,752 "late chasing" texts say "late" or "chase" literally ([filter316]). Mechanical versions of the same reasons (chase after a burst, move already stretched) are harmful filters in [notrade12].
 
@@ -38,4 +39,5 @@ Current product rule: an LLM may explain, never decide. News and LLM output neve
 
 <!-- campaign link definitions -->
 [filter316]: https://github.com/mfittko/market-signals/issues/316#issuecomment-6055138146
+[jevgate]: https://github.com/mfittko/market-signals/issues/541#issuecomment-7736103645
 [notrade12]: https://github.com/mfittko/market-signals/issues/310#issuecomment-6054177967
