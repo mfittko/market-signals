@@ -457,15 +457,18 @@ func PairSet(csv string) map[string]bool {
 	return out
 }
 
-// botsWithoutPair lists each enabled per-combo bot whose pair is not in the watcher list.
-// The engine runs a bot only for watched pairs, so such a bot would never trade or close.
-// shortcut: the legacy flat bot (bot.enabled without a bots map) is not checked; the
-// console has written the bots map since per-combo bots shipped.
-func botsWithoutPair(vals map[string]any) []string {
+// WatchedPairs is the pairs that the scheduler watches: the entries with an instrument, cut after the timeframe,
+// or the default pair when no entry has an instrument, as Node parseWatchers.
+func WatchedPairs(vals map[string]any) map[string]bool {
 	w, _ := vals["watchers"].(string)
-	watched := PairSet(w)
+	watched := map[string]bool{}
+	for p := range PairSet(w) {
+		if parts := strings.Split(p, "|"); parts[0] != "" {
+			watched[NormPair(parts[0]+"|"+parts[1])] = true
+		}
+	}
 	if len(watched) == 0 {
-		// The engine watches instrument|granularity (default BCO/USD|M5) when watchers is empty.
+		// The default pair is instrument|granularity, BCO/USD|M5 when they are unset.
 		inst, gran := "BCO/USD", "M5"
 		if s, ok := vals["instrument"].(string); ok {
 			inst = s
@@ -475,6 +478,22 @@ func botsWithoutPair(vals map[string]any) []string {
 		}
 		watched[NormPair(inst+"|"+gran)] = true
 	}
+	return watched
+}
+
+// RemovedPairs lists the pairs that before watches and after does not, sorted.
+func RemovedPairs(before, after map[string]any) []string {
+	removed, kept := WatchedPairs(before), WatchedPairs(after)
+	maps.DeleteFunc(removed, func(p string, _ bool) bool { return kept[p] })
+	return slices.Sorted(maps.Keys(removed))
+}
+
+// botsWithoutPair lists each enabled per-combo bot whose pair is not in the watcher list.
+// The engine runs a bot only for watched pairs, so such a bot would never trade or close.
+// shortcut: the legacy flat bot (bot.enabled without a bots map) is not checked; the
+// console has written the bots map since per-combo bots shipped.
+func botsWithoutPair(vals map[string]any) []string {
+	watched := WatchedPairs(vals)
 	b, _ := vals["bot"].(map[string]any)
 	bm, _ := b["bots"].(map[string]any)
 	var missing []string

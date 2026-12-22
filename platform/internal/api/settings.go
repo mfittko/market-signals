@@ -135,6 +135,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request, o settings.Origin, patch map[string]any, base *int64, sent bool) (settings.Snapshot, []string, bool) {
 	snap, changed, err := settings.Write(r.Context(), s.st.DB, o, patch, base)
 	var pe settings.PairError
+	var held settings.PositionError
 	var stale settings.StaleError
 	switch {
 	case errors.As(err, &stale) && !sent:
@@ -147,6 +148,8 @@ func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request, o setting
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "invalid_setting"})
 	case errors.As(err, &pe):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "bot_needs_pair", "pairs": pe.Pairs})
+	case errors.As(err, &held):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "position_needs_pair", "pairs": held.Pairs})
 	case err != nil:
 		s.fail500(w, err)
 	default:

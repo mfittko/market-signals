@@ -169,6 +169,7 @@ func TestWatchedReadsGranularitiesPairs(t *testing.T) {
 		{"no-pair watchers", "H1", map[string]any{"watchers": " , |M5", "instrument": "SPX", "granularity": "H1"}, []string{"SPX"}},
 		{"no settings", "M5", nil, []string{"BCO/USD"}},
 		{"fallback of another granularity", "M5", map[string]any{"instrument": "SPX", "granularity": "H1"}, nil},
+		{"fallback with surrounding spaces", "H1", map[string]any{"instrument": " SPX ", "granularity": " H1 "}, []string{"SPX"}},
 	} {
 		if got := Watched(c.vals, c.gran); !slices.Equal(got, c.want) {
 			t.Errorf("%s: Watched %s = %v, want %v", c.name, c.gran, got, c.want)

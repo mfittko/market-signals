@@ -94,25 +94,11 @@ func Watched(vals map[string]any, gran string) []string {
 	return slices.Sorted(maps.Keys(set))
 }
 
-// watched is the instrument and trimmed granularity of each watcher pair that has an instrument. When no pair has
-// one, it is the settings instrument and granularity (defaults BCO/USD and M5), as Node parseWatchers.
+// watched is the instrument and granularity of each pair of settings.WatchedPairs.
 func watched(vals map[string]any) [][2]string {
-	w, _ := vals["watchers"].(string)
 	var out [][2]string
-	for p := range settings.PairSet(w) {
-		if inst, gran, _ := strings.Cut(p, "|"); inst != "" {
-			gran, _, _ = strings.Cut(gran, "|") // Node takes the second part of "A|M5|x"
-			out = append(out, [2]string{inst, strings.TrimSpace(gran)})
-		}
-	}
-	if len(out) == 0 {
-		inst, gran := "BCO/USD", "M5"
-		if s, ok := vals["instrument"].(string); ok {
-			inst = s
-		}
-		if s, ok := vals["granularity"].(string); ok {
-			gran = s
-		}
+	for p := range settings.WatchedPairs(vals) {
+		inst, gran, _ := strings.Cut(p, "|")
 		out = append(out, [2]string{inst, gran})
 	}
 	return out
