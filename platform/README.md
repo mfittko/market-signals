@@ -778,13 +778,14 @@ be too narrow and `Beats random entries` can appear by chance.
 The sentence below the table reads the interval of the excess. Above 0 the version beats random entries, below 0 it loses
 to them. When the interval includes 0, the trades show no difference yet. The sentence then names the number of trades
 (`baseline.tradesNeeded`) that would show an excess of the observed size with 80% power at the 5% level. The number
-counts all trades of the version, including the ones it has. It is `null` when the excess is 0.
+counts all trades of the version, including the ones it has. It is `null` when the excess is 0. The card leaves the
+number out when the version already has that many trades.
 
-The intervals and the comparison need 20 entry days with an R. Below that, `meanRInterval` and `baseline` are `null`. `baseline`
-is also `null` when a trade has no stored bar to draw from, no R, or no known granularity or spread. The same applies when
-the stored bars of a trade's pair hold an unusable price, or when no bar is stored for the time that a trade with a bar
-cap was held. The unattributed row never has either value. The API computes both on each read with a fixed seed, so the same trades and bars give the same
-numbers.
+The intervals and the comparison need 20 entry days with an R. Below that, `meanRInterval` and `baseline` are `null`.
+`baseline` is also `null` when a trade has no stored bar to draw from, no R, or no known granularity or spread. The
+same applies when the stored bars of a trade's pair hold an unusable price, or when no bar is stored for the time that
+a trade with a bar cap was held. The unattributed row never has either value. The API computes both on each read with a
+fixed seed, so the same trades and bars give the same numbers.
 
 Each version in `GET /api/v1/strategies/{name}` has a `kind`: `spec` when it stores a spec, else `prompt-only`.
 

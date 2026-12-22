@@ -22,7 +22,7 @@ function Scorecard({ name, board, error }: { name: string; board: Evaluation['sc
     <>
       <div className="scroll"><table>
         <thead><tr><th>Version</th><th>Trades</th><th>Days</th><th>Mean R after costs</th><th>Mean R of random entries</th><th>Excess R</th></tr></thead>
-        <tbody>{rows.map((r) => (
+        <tbody style={{ whiteSpace: 'nowrap' }}>{rows.map((r) => (
           <tr key={r.strategyDbVersion}>
             <td>v{r.strategyDbVersion}</td><td className="num">{r.trades}</td><td className="num">{r.days}</td>
             <td className="num">{withInterval(r.meanR, r.meanRInterval)}</td>
@@ -41,12 +41,13 @@ const fixed = (v: number) => v.toFixed(2).replace('-0.00', '0.00');
 const withInterval = (v?: number | null, range?: [number, number] | null) =>
   v == null ? '—' : fixed(v) + (range ? ` (${fixed(range[0])} to ${fixed(range[1])})` : '');
 
-function verdict({ days, baseline: b }: Evaluation['scoreboard'][number]) {
+function verdict({ trades, days, baseline: b }: Evaluation['scoreboard'][number]) {
   if (days < 20) return `${days} of 20 trading days. The comparison with random entries needs 20.`;
   if (!b) return 'No comparison with random entries. The stored bars or the trade data do not cover every trade.';
   if (b.excessRInterval[0] > 0) return 'Beats random entries.';
   if (b.excessRInterval[1] < 0) return 'Loses to random entries.';
-  return 'No difference from random entries shown yet.' + (b.tradesNeeded == null ? '' : ` An excess of this size needs about ${b.tradesNeeded.toLocaleString('en-US')} trades to show.`);
+  // a skewed interval can include 0 although the version already has the needed trades
+  return 'No difference from random entries shown yet.' + (b.tradesNeeded == null || b.tradesNeeded <= trades ? '' : ` An excess of this size needs about ${b.tradesNeeded.toLocaleString('en-US')} trades to show.`);
 }
 
 // Line diff by longest common subsequence. Prompts are short, so O(n*m) is fine.

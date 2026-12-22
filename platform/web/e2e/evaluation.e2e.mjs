@@ -68,9 +68,11 @@ try {
     await openStrategies({ ...report, scoreboard: [report.scoreboard[0], row(1, 3, 2, -0.256), row(2, 1, 1, null),
       row(3, 30, 20, 0.4, [0.2, 0.6]), row(4, 30, 20, 0.4, [0.2, 0.6], against(0.5, [0.3, 0.7], 5)),
       row(5, 30, 20, -0.4, [-0.6, -0.2], against(-0.3, [-0.5, -0.1], 14)), row(6, 30, 20, -0.05, [-0.15, 0.05], against(0.05, [-0.05, 0.15], 1640)),
-      row(7, 30, 20, -0.1, [-0.2, -0.004], against(-0.001, [-0.1, 0.1], null))] });
+      row(7, 30, 20, -0.1, [-0.2, -0.004], against(-0.001, [-0.1, 0.1], null)),
+      row(8, 30, 20, 0.1, [-0.11, 0.5], against(0.2, [-0.01, 0.6], 30))] });
     await card('Paper scorecard').getByRole('table').waitFor();
     assert.deepEqual(await cells('Paper scorecard'), [
+      ['v8', '30', '20', '0.10 (-0.11 to 0.50)', '-0.10', '0.20 (-0.01 to 0.60)'],
       ['v7', '30', '20', '-0.10 (-0.20 to 0.00)', '-0.10', '0.00 (-0.10 to 0.10)'],
       ['v6', '30', '20', '-0.05 (-0.15 to 0.05)', '-0.10', '0.05 (-0.05 to 0.15)'],
       ['v5', '30', '20', '-0.40 (-0.60 to -0.20)', '-0.10', '-0.30 (-0.50 to -0.10)'],
@@ -78,7 +80,10 @@ try {
       ['v3', '30', '20', '0.40 (0.20 to 0.60)', '—', '—'],
       ['v2', '1', '1', '—', '—', '—'],
       ['v1', '3', '2', '-0.26', '—', '—']]);
+    const heights = await card('Paper scorecard').locator('tbody tr').evaluateAll(rows => rows.map(r => r.offsetHeight));
+    assert.ok(Math.max(...heights) - Math.min(...heights) <= 1, `a value and its interval share one line: ${heights}`);
     assert.deepEqual(await card('Paper scorecard').locator('p:has(strong)').allInnerTexts(), [
+      'v8 No difference from random entries shown yet.',
       'v7 No difference from random entries shown yet.',
       'v6 No difference from random entries shown yet. An excess of this size needs about 1,640 trades to show.',
       'v5 Loses to random entries.',
