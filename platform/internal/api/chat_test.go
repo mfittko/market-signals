@@ -455,20 +455,22 @@ func TestChatRuleDraft(t *testing.T) {
 		return `{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"` + name + `","arguments":` + string(args) + `}}]}`
 	}
 	refused, draft := call("draft_alert_rule", `{"kind":"volume_ratio"}`), call("draft_alert_rule", `{"kind":"volume_ratio","threshold":1.5}`)
+	second := call("draft_alert_rule", `{"kind":"volume_ratio","threshold":2}`)
 	for _, tc := range []struct {
 		name, watchers string
 		replies        []string
-		drafted        bool
+		thresholds     []float64 // one per rule event, in order
 	}{
-		{"watched", "EUR/USD|M5", []string{refused, draft, chatAnswer}, true},
-		{"unwatched", "EUR/USD|H1", []string{refused, draft, chatAnswer}, true},
-		{"failed turn", "EUR/USD|M5", []string{draft, `{"role":"assistant","refusal":"no"}`}, false},
-		{"create call", "EUR/USD|M5", []string{call("create_alert_rule", closeBelow)}, false},
+		{"watched", "EUR/USD|M5", []string{refused, draft, chatAnswer}, []float64{1.5}},
+		{"unwatched", "EUR/USD|H1", []string{refused, draft, chatAnswer}, []float64{1.5}},
+		{"two drafts", "EUR/USD|M5", []string{refused, draft, second, chatAnswer}, []float64{1.5, 2}},
+		{"failed turn", "EUR/USD|M5", []string{draft, `{"role":"assistant","refusal":"no"}`}, nil},
+		{"create call", "EUR/USD|M5", []string{call("create_alert_rule", closeBelow)}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			s := chatServer(t, func(r *http.Request) string {
-				if body, _ := io.ReadAll(r.Body); calls == 1 && tc.drafted && !strings.Contains(string(body), "conditions[0].threshold: required") {
+				if body, _ := io.ReadAll(r.Body); calls == 1 && tc.thresholds != nil && !strings.Contains(string(body), "conditions[0].threshold: required") {
 					t.Errorf("the model did not get the field error: %s", body)
 				}
 				calls++
@@ -486,29 +488,34 @@ func TestChatRuleDraft(t *testing.T) {
 			if err := s.st.DB.QueryRow("SELECT count(*) FROM alert_rules").Scan(&rules); err != nil || rules != 0 || calls != len(tc.replies) {
 				t.Fatal(rules, calls, err)
 			}
-			if !tc.drafted {
+			if tc.thresholds == nil {
 				if strings.Contains(w.Body.String(), `"type":"rule"`) || !strings.Contains(frames[len(frames)-1], "chat failed") {
 					t.Fatal(w.Body)
 				}
 				return
 			}
-			var event struct {
-				Type    string
-				Rule    map[string]any
-				Watched *bool
-			}
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(frames[len(frames)-2], "data: ")), &event); err != nil {
-				t.Fatal(err, w.Body)
-			}
-			expiry, _ := event.Rule["expiresAt"].(string)
-			if _, err := time.Parse(time.RFC3339, expiry); err != nil {
-				t.Error(err)
-			}
-			delete(event.Rule, "expiresAt")
-			if event.Type != "rule" || event.Watched == nil || *event.Watched != (tc.name == "watched") || strings.Count(w.Body.String(), `"type":"rule"`) != 1 ||
-				!reflect.DeepEqual(event.Rule, map[string]any{"version": 1.0, "instrument": "EUR/USD", "timeframe": "M5", "mode": "once", "cooldownBars": 5.0,
-					"conditions": []any{map[string]any{"kind": "volume_ratio", "threshold": 1.5}}}) || !strings.Contains(frames[len(frames)-1], `"type":"done"`) {
+			if strings.Count(w.Body.String(), `"type":"rule"`) != len(tc.thresholds) || !strings.Contains(frames[len(frames)-1], `"type":"done"`) {
 				t.Fatal(w.Body)
+			}
+			for i, frame := range frames[len(frames)-1-len(tc.thresholds) : len(frames)-1] {
+				var event struct {
+					Type    string
+					Rule    map[string]any
+					Watched *bool
+				}
+				if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, "data: ")), &event); err != nil {
+					t.Fatal(err, w.Body)
+				}
+				expiry, _ := event.Rule["expiresAt"].(string)
+				if _, err := time.Parse(time.RFC3339, expiry); err != nil {
+					t.Error(err)
+				}
+				delete(event.Rule, "expiresAt")
+				if event.Type != "rule" || event.Watched == nil || *event.Watched != (tc.watchers == "EUR/USD|M5") ||
+					!reflect.DeepEqual(event.Rule, map[string]any{"version": 1.0, "instrument": "EUR/USD", "timeframe": "M5", "mode": "once", "cooldownBars": 5.0,
+						"conditions": []any{map[string]any{"kind": "volume_ratio", "threshold": tc.thresholds[i]}}}) {
+					t.Fatal(w.Body)
+				}
 			}
 			var stored string
 			if err := s.st.DB.QueryRow("SELECT group_concat(role || ':' || content || ':' || COALESCE(context, ''), '|' ORDER BY rowid) FROM chat_messages").Scan(&stored); err != nil || stored != "user:Create it now:|assistant:ok:" {

@@ -162,12 +162,13 @@ func (g *ToolGateway) call(ctx context.Context, name string, args json.RawMessag
 	var proposal *MemoryProposal
 	var rule *RuleDraft
 	var err error
+	props := draftProperties(name)
+	if g.DB == nil && (props != nil || name == "draft_alert_rule") {
+		return toolOutput("draft storage unavailable"), true, nil
+	}
 	if name == "draft_alert_rule" {
 		out, rule, err = draftRule(ctx, g.DB, g.View, a)
-	} else if props := draftProperties(name); props != nil {
-		if g.DB == nil {
-			return toolOutput("draft storage unavailable"), true, nil
-		}
+	} else if props != nil {
 		// JSON.parse keys are case-sensitive, but Go struct decoding folds case.
 		for key := range a {
 			if _, allowed := props[key]; !allowed {

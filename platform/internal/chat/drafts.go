@@ -99,23 +99,24 @@ func draftRule(ctx context.Context, d *sql.DB, view Thread, a map[string]any) (s
 		return "", nil, err
 	}
 	rule, err := domain.ParseRule(args)
-	if err == nil {
-		err = rule.Check()
-	}
 	if err != nil {
 		return "", nil, refusal{err}
 	}
-	for i, c := range rule.Conditions {
-		if domain.ConditionKind(c.Kind).Disabled {
-			return "", nil, refusal{fmt.Errorf("conditions[%d].kind: %s is disabled, so the rule would never fire", i, c.Kind)}
-		}
-	}
+	// before Check, so a malformed symbol also gets the known ones
 	var symbols string
 	if err := d.QueryRowContext(ctx, `SELECT COALESCE(group_concat(symbol, ', ' ORDER BY symbol), '') FROM instruments`).Scan(&symbols); err != nil {
 		return "", nil, err
 	}
 	if !slices.Contains(strings.Split(symbols, ", "), rule.Instrument) {
 		return "", nil, refusal{fmt.Errorf("instrument: unknown %s, expected one of: %s", rule.Instrument, symbols)}
+	}
+	if err := rule.Check(); err != nil {
+		return "", nil, refusal{err}
+	}
+	for i, c := range rule.Conditions {
+		if domain.ConditionKind(c.Kind).Disabled {
+			return "", nil, refusal{fmt.Errorf("conditions[%d].kind: %s is disabled, so the rule would never fire", i, c.Kind)}
+		}
 	}
 	cfg, err := settings.Load(ctx, d)
 	if err != nil {

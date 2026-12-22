@@ -178,6 +178,7 @@ func TestToolRuleDraft(t *testing.T) {
 	}
 	for args, want := range map[string]string{
 		`{"instrument":"GBP/USD","conditions":[` + below + `]}`:                             "instrument: unknown GBP/USD, expected one of: EUR/USD, WTICO/USD",
+		`{"instrument":"WTICO_USD","conditions":[` + below + `]}`:                           "instrument: unknown WTICO_USD, expected one of: EUR/USD, WTICO/USD",
 		`{"timeframe":"M05","conditions":[` + below + `]}`:                                  "timeframe: ",
 		`{"conditions":[` + below + `,{"kind":"rsi","comparator":">="}]}`:                   "conditions[1].threshold: required",
 		`{"conditions":[{"kind":"close_beyond","dir":"below","level":91.69,"side":"buy"}]}`: `conditions: json: unknown field "side"`,
@@ -198,6 +199,10 @@ func TestToolRuleDraft(t *testing.T) {
 		if out := call(`{"conditions":[` + below + `]}`); out != toolOutput("tool unavailable or invalid arguments") {
 			t.Errorf("without %s: %s", table, out)
 		}
+	}
+	g.DB = nil
+	if out := call(`{"conditions":[` + below + `]}`); out != toolOutput("draft storage unavailable") {
+		t.Errorf("without a database: %s", out)
 	}
 }
 

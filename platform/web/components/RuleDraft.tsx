@@ -19,6 +19,9 @@ export function RuleDraft({ draft: { rule, watched } }: { draft: Draft }) {
   const status = useRef<HTMLParagraphElement>(null);
   // the clicked button is gone
   useEffect(() => { if (created || discarded) status.current?.focus(); }, [created, discarded]);
+  const buttons = useRef<HTMLDivElement>(null);
+  // The message pushes the buttons out of the conversation box. Their scroll margin holds the end of the card.
+  useEffect(() => { if (problem) buttons.current?.scrollIntoView({ block: 'nearest' }); }, [problem]);
 
   const create = async (e: FormEvent) => {
     e.preventDefault();
@@ -33,13 +36,13 @@ export function RuleDraft({ draft: { rule, watched } }: { draft: Draft }) {
       const { status, message } = e as ApiError;
       // only a 4xx proves that nothing is stored
       setProblem(status && status >= 400 && status < 500 ? message
-        : <>The api gave no usable answer, so the rule may be stored. Check the {alertsPage} before the next Create.</>);
+        : <>No usable answer arrived, so the rule may be stored. Check the {alertsPage} before the next Create.</>);
     } finally { busy.current = false; }
   };
 
   if (discarded) return <p ref={status} tabIndex={-1} role="status" className="bubble-t">Draft discarded</p>;
   return (
-    <form className="form small" style={{ marginTop: 8, overflowWrap: 'anywhere' }} aria-label="Alert rule draft" onSubmit={create}>
+    <form className="bubble form small" style={{ marginTop: 8, overflowWrap: 'anywhere' }} aria-label="Alert rule draft" onSubmit={create}>
       {created
         ? <p ref={status} tabIndex={-1} role="status" className="msg ok" style={{ margin: 0 }}>Rule {created.id} is created and expires {when(created.expiresAt)}. See the {alertsPage}.</p>
         : <strong>Alert rule draft, not saved</strong>}
@@ -48,9 +51,9 @@ export function RuleDraft({ draft: { rule, watched } }: { draft: Draft }) {
       {!watched && <div>{UNWATCHED}</div>}
       <div className="muted">{DELIVERY}</div>
       {!created && <>
-        <label>Expiry, at most 30 days ahead<input type="datetime-local" max="9999-12-31T23:59" required value={edits.expires ?? localInput(timeMs(rule.expiresAt))} onChange={(e) => setEdits({ expires: e.target.value })} /></label>
+        <label>Expiry, at most 30 days ahead<input type="datetime-local" max="9999-12-31T23:59" required value={edits.expires ?? localInput(timeMs(rule.expiresAt))} onChange={(e) => { setEdits({ expires: e.target.value }); setProblem(null); }} /></label>
         {problem && <p className="msg err" role="alert" style={{ margin: 0 }}>{problem}</p>}
-        <div className="chips"><button type="submit">Create</button><button type="button" className="ghost" onClick={() => { if (!busy.current) setDiscarded(true); }}>Discard</button></div>
+        <div ref={buttons} className="chips" style={{ scrollMarginBottom: 16 }}><button type="submit">Create</button><button type="button" className="ghost" onClick={() => { if (!busy.current) setDiscarded(true); }}>Discard</button></div>
       </>}
     </form>
   );

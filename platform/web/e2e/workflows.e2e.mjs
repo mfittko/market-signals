@@ -166,11 +166,12 @@ scenario('only Create saves the structured rule draft of the chat', async (page)
   await Promise.all([page.waitForRequest((r) => r.url() === RULES && r.method() === 'POST'), create.click()]);
   await create.click();
   await card.getByRole('button', { name: 'Discard', exact: true }).click();
-  held.resolve();
-  await see(card.getByText(/^Rule \d+ is created and expires /), 'Rule N is created', 'api.log');
-  await focused(page, 'is created and expires');
-  const added = (await storedRules()).filter((r) => !before.includes(r.id));
+  const addedRules = async () => (await storedRules()).filter((r) => !before.includes(r.id));
   try {
+    held.resolve();
+    await see(card.getByText(/^Rule \d+ is created and expires /), 'Rule N is created', 'api.log');
+    await focused(page, 'is created and expires');
+    const added = await addedRules();
     if (posts !== 1 || added.length !== 1) throw new Error(`${current}: ${posts} requests stored ${added.length} rules, want one`);
     const { id, instrument, timeframe, mode, cooldownBars, conditions, expiresAt } = added[0];
     const got = JSON.stringify([instrument, timeframe, mode, cooldownBars, conditions]);
@@ -180,7 +181,7 @@ scenario('only Create saves the structured rule draft of the chat', async (page)
     if (await card.getByRole('button').count()) throw new Error(`${current}: the card keeps buttons after Create`);
     if (await card.getByRole('link', { name: 'Alerts page', exact: true }).getAttribute('href') !== '/alerts') throw new Error(`${current}: no link to the Alerts page`);
   } finally {
-    for (const r of added) await api('DELETE', `/alert-rules/${r.id}`);
+    for (const r of await addedRules()) await api('DELETE', `/alert-rules/${r.id}`);
   }
 });
 
@@ -195,7 +196,8 @@ scenario('a refused, unanswered or discarded rule draft stores nothing', async (
     posts++;
     return broken ? route.fulfill({ status: 500, body: 'Internal Server Error' }) : route.continue();
   });
-  const expiry = card.getByLabel(/^Expiry/), edited = localInput(Date.now() + 2 * DAY);
+  const expiry = card.getByLabel(/^Expiry/);
+  let edited = localInput(Date.now() + 2 * DAY);
   const create = card.getByRole('button', { name: 'Create', exact: true });
   await expiry.fill(edited);
   await create.click();
@@ -203,16 +205,31 @@ scenario('a refused, unanswered or discarded rule draft stores nothing', async (
   await holds(expiry, edited, 'console.log');
 
   broken = true;
-  await create.click();
-  const warning = card.getByRole('alert').filter({ hasText: 'the rule may be stored. Check the Alerts page before the next Create.' });
-  await see(warning, 'the rule may be stored', 'console.log');
-  await see(warning.getByRole('link', { name: 'Alerts page', exact: true }), 'Alerts page', 'console.log');
-  await holds(expiry, edited, 'console.log');
+  const warning = card.getByRole('alert').filter({ hasText: 'No usable answer arrived, so the rule may be stored. Check the Alerts page before the next Create.' });
+  for (const [width, days] of [[390, 3], [1440, 4]]) {
+    await page.setViewportSize({ width, height: 900 });
+    edited = localInput(Date.now() + days * DAY);
+    await expiry.fill(edited);
+    await card.getByRole('alert').waitFor({ state: 'detached', timeout: WAIT_MS })
+      .catch(() => { throw new Error(`${current}: a new expiry keeps the old message`); });
+    await create.click();
+    await see(warning, 'No usable answer arrived', 'console.log');
+    await see(warning.getByRole('link', { name: 'Alerts page', exact: true }), 'Alerts page', 'console.log');
+    await holds(expiry, edited, 'console.log');
+    // the message and both buttons lie inside the conversation box and the window
+    await page.waitForFunction(() => {
+      const log = document.querySelector('[role="log"]'), box = log.getBoundingClientRect();
+      return [...log.querySelectorAll('form [role="alert"], form button')].every((el) => {
+        const r = el.getBoundingClientRect();
+        return r.top >= Math.max(box.top, 0) && r.bottom <= Math.min(box.bottom, innerHeight);
+      });
+    }, null, { timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: the message or a button is cut off at ${width} px`); });
+  }
 
   await card.getByRole('button', { name: 'Discard', exact: true }).click();
   await see(page.getByText('Draft discarded', { exact: true }), 'Draft discarded', 'console.log');
   await focused(page, 'Draft discarded');
-  if (await card.count() || posts !== 2) throw new Error(`${current}: ${posts} requests, want 2, or the card stays after Discard`);
+  if (await card.count() || posts !== 3) throw new Error(`${current}: ${posts} requests, want 3, or the card stays after Discard`);
   if (JSON.stringify(await storedRules()) !== before) throw new Error(`${current}: the stored rules changed`);
 });
 
