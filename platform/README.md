@@ -414,7 +414,15 @@ and an open edit form keeps its values. When a refresh no longer holds the rule,
 lost. The API has no revision check, so a save replaces each change made while the form was open, except the muted flag.
 The save also replaces the expiry that a `once` rule gets when it fires, so it starts that rule again.
 One stored rule that the API cannot read fails the whole list with a 500 and a JSON error. The page then names this
-possible cause, and the feed still loads.
+possible cause. The feed then names "Alert rules" as not loaded and keeps its other rows.
+
+The feed of the Alerts page shows the last fire of each rule. The row names the pair, timeframe, rule number and close,
+links to the instrument at the timeframe, and shows the delivery as `pending`, `sent`, `failed` or `not sent`. It holds no
+condition text and no trade side. A deleted rule leaves the feed. While a console tab is open, a new fire also raises one
+browser notification in each browser that has the signal preference in Settings on. This needs no Pushover message and
+does not depend on `jobOwner.alerts`. A fire is new for 30 minutes or three bars after its bar opened, whichever is longer.
+When one cycle stores two fires of a rule, the feed and the browser show only the newest one, and Pushover sends both
+messages.
 
 ## Offline follow-through watches
 

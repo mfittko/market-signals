@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, a signal notification with the engine stopped,
+// cancels, chat cancellation and errors, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification with the engine stopped,
 // strategy creation, coach replies and edit conflicts, the agent choice of a new run, and worker offline. Engine-backed routes are answered from
 // fixtures/engine.json inside the browser, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -276,6 +276,57 @@ scenario('failed live poll', async (page) => {
   await see(label.filter({ hasText: 'live · updated' }), 'live · updated', 'console.log');
 });
 
+// Replaces the browser notifications of the page. The returned function waits for the first poll after a load and gives
+// the titles raised since that load.
+const recordNotifications = async (page) => {
+  await page.addInitScript(() => {
+    localStorage['ms.notify.prefs'] ??= JSON.stringify({ signal: true, proposal: false, trade: false });
+    localStorage['ms.notify.seen'] ??= '[]'; // an earlier visit, so the first poll may notify
+    window.raised = [];
+    window.Notification = class { static permission = 'granted'; constructor(title) { this.title = title; window.raised.push(this); } close() {} };
+    // the notifier saves the ids it has seen after it raised its notifications, so this save ends a poll
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) { set.call(this, key, value); if (key === 'ms.notify.seen') window.polled = true; };
+  });
+  return async () => {
+    await page.waitForFunction(() => window.polled, null, { timeout: WAIT_MS });
+    return page.evaluate(() => window.raised.map((n) => n.title).join());
+  };
+};
+
+scenario('a new alert rule fire raises one browser notification and shows its delivery', async (page) => {
+  const rule = (id, barTime, close, delivery) => ({
+    id, version: 1, instrument: 'SMOKE/TEST', timeframe: 'H1', cooldownBars: 0, mode: 'repeat', expiresAt: '2026-12-29T10:00:00Z', muted: false, state: 'active', reason: '',
+    conditions: [{ kind: 'fresh_flip', filter: 'sell', threshold: 0 }], lastFire: { barTime, close, delivery },
+  });
+  const title = (id, close) => `SMOKE/TEST H1 alert rule ${id} fired at close ${close}`;
+  let rules;
+  await page.route('**/api/v1/alert-rules', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: { ok: true, rules } }));
+  const raised = await recordNotifications(page);
+  await page.clock.install({ time: '2026-12-22T12:05:00Z' }); // an H1 fire is new for three bars after its bar opens
+  // loads the page with these rules and checks the raised titles and the feed row of the rule under test
+  const check = async (what, list, want, [id, close, delivery]) => {
+    rules = list;
+    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+    const got = await raised();
+    if (got !== want) throw new Error(`${current}: ${what} raised "${got}", want "${want}"`);
+    const row = page.locator('tr', { has: page.getByRole('link', { name: title(id, close), exact: true }) });
+    await see(row, title(id, close), 'console.log');
+    const cells = (await row.locator('td').allTextContents()).slice(1).join('|');
+    if (cells !== `Alert rule|${title(id, close)}|${delivery}`) throw new Error(`${current}: the row of ${what} reads "${cells}"`);
+  };
+  const first = rule(1, '2026-12-22T10:00:00Z', 70, ''), next = rule(1, '2026-12-22T11:00:00Z', 71, 'pending');
+  const old = rule(2, '2026-12-22T09:00:00Z', 72, 'failed'), quiet = rule(3, '2026-12-22T11:00:00Z', 73, 'sent');
+  await check('a new fire without a push', [first], title(1, 70), [1, 70, 'not sent']);
+  await page.evaluate(() => window.raised[0].onclick());
+  await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1', { timeout: WAIT_MS });
+  await check('a reload', [first], '', [1, 70, 'not sent']);
+  await check('the next fire', [next], title(1, 71), [1, 71, 'pending']);
+  await check('an old fire', [next, old], '', [2, 72, 'failed']);
+  await page.evaluate(() => localStorage.setItem('ms.notify.prefs', JSON.stringify({ signal: false, proposal: true, trade: true })));
+  await check('a new fire with the signal preference off', [next, old, quiet], '', [3, 73, 'sent']);
+});
+
 scenario('a sent signal raises one browser notification while the engine is stopped', async (page) => {
   // the H1 bar that closed last: its open is already more than 30 minutes ago
   const time = new Date(Math.floor(Date.now() / 3600e3 - 1) * 3600e3).toISOString();
@@ -287,19 +338,7 @@ scenario('a sent signal raises one browser notification while the engine is stop
     const row = { instrument: 'SMOKE/TEST', granularity: 'H1', time, kind: 'supertrend-flip', signal: 'buy', price: 70, verdict: sent ? 'unfiltered' : null, reason: null, notified: sent ? 1 : 0 };
     return route.fulfill({ status: 200, json: { signals: q.get('instrument') === 'SMOKE/TEST' && q.get('granularity') === 'H1' ? [row] : [] } });
   });
-  await page.addInitScript(() => {
-    localStorage.setItem('ms.notify.prefs', JSON.stringify({ signal: true, proposal: false, trade: false }));
-    localStorage['ms.notify.seen'] ??= '[]'; // an earlier visit, so the first poll may notify
-    window.raised = [];
-    window.Notification = class { static permission = 'granted'; constructor(title) { this.title = title; window.raised.push(this); } close() {} };
-    // the notifier saves the ids it has seen after it raised its notifications, so this save ends a poll
-    const set = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (key, value) { set.call(this, key, value); if (key === 'ms.notify.seen') window.polled = true; };
-  });
-  const raised = async () => {
-    await page.waitForFunction(() => window.polled, null, { timeout: WAIT_MS });
-    return page.evaluate(() => window.raised.map((n) => n.title).join());
-  };
+  const raised = await recordNotifications(page);
   const title = 'Buy flip SMOKE/TEST H1 at 70';
   const row = page.locator('tr', { hasText: title });
   await page.goto(BASE + '/alerts', { waitUntil: 'load' });
@@ -469,7 +508,8 @@ scenario('the Recent alerts card names each source that cannot be read', async (
   let down = ['trade'];
   let runs = [{ id: 7, status: 'succeeded', agentName: 'E2E agent', finishedAt: '2026-11-20T12:00:00Z', proposal: { action: 'open', side: 'long', reasoning: 'Stubbed proposal' } }];
   let bare = ''; // this source answers 200 without its field
-  const source = (url, name, json) => page.route(url, (route) => route.fulfill(down.includes(name) ? { status: 500, json: { error: 'read failed' } } : bare === name ? { status: 200, body: 'not JSON' } : { status: 200, json: json() }));
+  const source = (url, name, json) => page.route(url, (route) => route.fulfill(down.includes(name) ? { status: 500, json: { error: 'read failed' } } : bare === name ? { status: 200, body: 'not JSON' } : { status: 200, headers: { 'X-MS-Contract': '1' }, json: json() }));
+  await source('**/api/v1/alert-rules', 'rule', () => ({ ok: true, rules: [] }));
   await source('**/api/v1/engine/portfolio', 'trade', () => fixture['GET /engine/portfolio']);
   await source('**/api/v1/engine/signals?*', 'signal', () => fixture['GET /engine/signals']);
   await source('**/api/v1/engine/settings', 'settings', () => fixture['GET /engine/settings']);
@@ -491,10 +531,10 @@ scenario('the Recent alerts card names each source that cannot be read', async (
   if (await empty.count() || !await error.isVisible()) throw new Error('a filter without rows hid the failed read');
   await card.getByLabel('Kind').selectOption('all');
 
-  for (const names of [['signal'], ['settings', 'goSettings']]) {
+  for (const [names, kind] of [[['signal'], 'Signals'], [['settings', 'goSettings'], 'Signals'], [['rule'], 'Alert rules']]) {
     down = names;
     await poll();
-    await failed('Signals');
+    await failed(kind);
     if (!await proposal.isVisible()) throw new Error(`a failed ${names[0]} read hid the proposal row`);
     down = [];
     await poll();
@@ -502,16 +542,16 @@ scenario('the Recent alerts card names each source that cannot be read', async (
   }
 
   down = ['settings']; // the Go settings name the watched pairs
-  for (const [name, kind] of [['signal', 'Signals'], ['proposal', 'Agent proposals'], ['goSettings', 'Signals'], ['trade', 'Paper trades']]) {
+  for (const [name, kind] of [['signal', 'Signals'], ['proposal', 'Agent proposals'], ['goSettings', 'Signals'], ['trade', 'Paper trades'], ['rule', 'Alert rules']]) {
     bare = name;
     await poll();
     await failed(kind);
   }
   bare = '';
 
-  down = ['signal', 'proposal', 'trade'];
+  down = ['signal', 'proposal', 'trade', 'rule'];
   await poll();
-  await failed('Signals, Agent proposals, Paper trades');
+  await failed('Signals, Agent proposals, Paper trades, Alert rules');
   if (await empty.count() || await proposal.count()) throw new Error('the card shows the empty text or an old row after all reads failed');
 
   down = [];

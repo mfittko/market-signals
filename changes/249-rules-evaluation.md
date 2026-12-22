@@ -1,1 +1,1 @@
-- Platform: evaluate stored alert rules on completed bars in a new `rules` cycle hook and store their fires. `GET /api/v1/alert-rules` shows the reason and the last fire. No rule sends an alert yet. A rule write refuses a `cooldownBars` value over 10000 (#249).
+- Platform: evaluate stored alert rules on completed bars in a new `rules` cycle hook and store their fires. `GET /api/v1/alert-rules` shows the reason and the last fire. The hook makes no model call and no trade. A rule write refuses a `cooldownBars` value over 10000 (#249).

@@ -169,9 +169,9 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   settings page needs it until https://github.com/mfittko/market-signals/issues/365 moves that page. Open Settings in
   each browser that you use. Under "Alerts and notifications", allow notifications and tick "Signals and alert rules
   sent as alerts". The console raises a notification only while one of its tabs is open. Under "Signal alerts per market",
-  tick each pair that you want alerts for. The console reads only the pairs in this list (`watchers`). When the list is empty, Go
+  tick each pair that you want alerts for. The console reads signals only for the pairs in this list (`watchers`). When the list is empty, Go
   still watches the default pair, which is `instrument` and `granularity` of the settings, else `BCO/USD` on M5
-  (`platform/internal/scheduler/cadence.go`). The console then shows no signal and raises no notification for it.
+  (`platform/internal/scheduler/cadence.go`). The console then shows no signal and raises no signal notification for it.
 - The filter provider has a Go backend. This query prints `provider` and `llmFallbackProvider` from the Go store:
 
   ```sh
