@@ -31,7 +31,7 @@ CREATE TABLE bot_trades (id INTEGER PRIMARY KEY, position_id INTEGER, instrument
 CREATE TABLE bot_journal (id INTEGER PRIMARY KEY, at TEXT, action TEXT, position_id INTEGER, reason TEXT, context TEXT);
 CREATE TABLE portfolio (id INTEGER PRIMARY KEY, starting_balance REAL, cash REAL, halted INTEGER, created_at TEXT);
 CREATE TABLE bot_state (key TEXT PRIMARY KEY, value REAL);
-CREATE TABLE positions (id INTEGER PRIMARY KEY);
+CREATE TABLE positions (id INTEGER PRIMARY KEY, instrument TEXT, side TEXT, notional REAL, units REAL, entry_price REAL, entry_time TEXT, leverage REAL, margin REAL, stop REAL, target REAL, last_mark REAL, stale INTEGER, granularity TEXT, last_mark_at TEXT);
 CREATE TABLE chat_threads (id INTEGER PRIMARY KEY, title TEXT, created_at TEXT, instrument TEXT, granularity TEXT);
 CREATE TABLE chat_messages (id INTEGER PRIMARY KEY, thread_id INTEGER, role TEXT, content TEXT, context TEXT, created_at TEXT);
 CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, weight INTEGER, source TEXT, created_at TEXT, updated_at TEXT, archived INTEGER);
@@ -737,11 +737,12 @@ func TestDryRunReportsSourceSchemaGaps(t *testing.T) {
 	if !r.OK() || !slices.Contains(r.Notes, "predictions not compared: the source has no such table") {
 		t.Fatalf("the optional predictions table must be noted: %+v", r)
 	}
-	alterSource(t, o, `ALTER TABLE candles ADD COLUMN spread REAL`, `ALTER TABLE news ADD COLUMN lang TEXT`)
+	alterSource(t, o, `ALTER TABLE candles ADD COLUMN spread REAL`, `ALTER TABLE news ADD COLUMN lang TEXT`,
+		`ALTER TABLE bot_state ADD COLUMN note TEXT`, `ALTER TABLE positions ADD COLUMN note TEXT`)
 	for _, tc := range []struct {
 		newsOnly bool
 		want     string
-	}{{false, "2 source columns are not imported [candles.spread news.lang]"}, {true, "1 source columns are not imported [news.lang]"}} {
+	}{{false, "4 source columns are not imported [bot_state.note candles.spread news.lang positions.note]"}, {true, "1 source columns are not imported [news.lang]"}} {
 		o.NewsOnly = tc.newsOnly
 		r := run(t, d, o)
 		if r.OK() || !slices.Contains(r.Invariants, legacy.Check{Name: "source columns", Detail: tc.want}) {
@@ -1205,7 +1206,7 @@ func TestNewsOnlyTouchesNothingElse(t *testing.T) {
 	}
 	opts := newsOnly(t)
 	// an open Node position fails the full import's cash check; the news mode does not run it
-	alterSource(t, opts, `INSERT INTO positions VALUES (1)`)
+	alterSource(t, opts, `INSERT INTO positions (id) VALUES (1)`)
 	r := run(t, d, opts)
 	if !r.Committed {
 		t.Fatalf("news import: %+v", r.Invariants)
