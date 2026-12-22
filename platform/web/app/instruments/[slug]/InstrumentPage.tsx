@@ -68,6 +68,7 @@ function InstrumentView() {
   const [price, setPrice] = useState<Price | null>(null);
   const pollRange = useRef<PollRange | null>(null);
   const [news, setNews] = useState<NewsItem[]>([]);
+  const [newsErr, setNewsErr] = useState<string | null>(null);
   const [showNews, setShowNews] = useState(false);
   const [escalationPref, setOnlyEscalation] = useState(true);
   const pendingNews = news.filter((n) => n.pending).length;
@@ -136,7 +137,7 @@ function InstrumentView() {
 
   useEffect(() => {
     let dead = false;
-    api<{ items: NewsItem[] }>(`/instruments/${slug}/news?hours=72`).then((r) => { if (!dead) setNews(r.items ?? []); }).catch(() => { if (!dead) setNews([]); });
+    api<{ items: NewsItem[] }>(`/instruments/${slug}/news?hours=72`).then((r) => { if (!dead) { setNews(r.items ?? []); setNewsErr(null); } }).catch((e) => { if (!dead) { setNews([]); setNewsErr(e instanceof Error ? e.message : String(e)); } });
     return () => { dead = true; };
   }, [slug, newsTick]);
 
@@ -243,8 +244,8 @@ function InstrumentView() {
           <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.granularity === d.granularity ? live.candles.at(-1)?.time : undefined} />
           <AgentsPanel agents={d.agents} onChange={load} />
           {gran === d.granularity && <ChatPanel key={gran} symbol={d.symbol} granularity={gran} />}
-          <Card title="News" aside={<span className="muted small">last 72h · {relevantNews.length}{escalations > 0 && ` · ${escalations} escalation${escalations === 1 ? "" : "s"}`}</span>}>
-            {shownNews.length === 0 ? <div className="empty">{pendingNews > 0 ? `Translating and sorting ${pendingNews} headlines…` : news.length > 0 ? 'No headlines on this market.' : 'No cached headlines.'}</div> : (
+          <Card title="News" aside={<span className="muted small">last 72h{!newsErr && ` · ${relevantNews.length}`}{escalations > 0 && ` · ${escalations} escalation${escalations === 1 ? "" : "s"}`}</span>}>
+            {newsErr ? <p className="msg err" role="alert">Headlines cannot be loaded: {newsErr}</p> : shownNews.length === 0 ? <div className="empty">{pendingNews > 0 ? `Translating and sorting ${pendingNews} headlines…` : news.length > 0 ? 'No headlines on this market.' : 'No cached headlines.'}</div> : (
               <ul className="news">
                 {(showNews ? shownNews : shownNews.slice(0, 6)).map((n, i) => (
                   <li key={i} className={n.summary ? 'news-item has-pop' : 'news-item'} tabIndex={n.summary ? 0 : undefined}>
