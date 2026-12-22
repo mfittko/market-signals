@@ -1,13 +1,15 @@
 package rules
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
@@ -121,17 +123,21 @@ func TestUnmuteMovesEvaluatedToAndARepeatDoesNot(t *testing.T) {
 func TestWritesReadTheClockInsideTheTransaction(t *testing.T) {
 	d := testutil.DB(t)
 	s := Store{DB: d, Now: func() time.Time {
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
+		ctx := t.Context()
 		probe, err := d.Conn(ctx)
 		check(t, err)
 		defer probe.Close()
 		_, err = probe.ExecContext(ctx, `PRAGMA busy_timeout = 0`)
 		check(t, err)
-		defer probe.ExecContext(context.Background(), `PRAGMA busy_timeout = 10000`)
-		if _, err := probe.ExecContext(ctx, `BEGIN IMMEDIATE`); err == nil {
+		defer probe.ExecContext(ctx, `PRAGMA busy_timeout = 10000`)
+		_, err = probe.ExecContext(ctx, `BEGIN IMMEDIATE`)
+		if err == nil {
 			_, _ = probe.ExecContext(ctx, `ROLLBACK`)
-			t.Error("the clock was read without the write lock")
+			t.Fatal("the clock was read without the write lock")
+		}
+		var busy *sqlite.Error
+		if !errors.As(err, &busy) || busy.Code() != sqlite3.SQLITE_BUSY {
+			t.Fatalf("lock probe: want SQLITE_BUSY, got %v", err)
 		}
 		return start
 	}}
