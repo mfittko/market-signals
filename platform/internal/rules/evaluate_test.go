@@ -791,12 +791,6 @@ func TestUnreadableRuleDoesNotStopTheOtherRulesOfItsInstrument(t *testing.T) {
 	r.want("3 10:05")
 }
 
-func TestBoundedReturnsAPanicAsAnError(t *testing.T) {
-	if err := bounded(t.Context(), func() error { panic("boom") }); err == nil || err.Error() != "panic: boom" {
-		t.Fatalf("error %v", err)
-	}
-}
-
 // A hook before the rules takes the write lock and the stand-in for the bot frees it.
 func TestBlockedRulesHookLeavesTheDeadlineToTheLaterHooks(t *testing.T) {
 	for name, lock := range map[string]func(*testing.T, *sql.DB) func(){

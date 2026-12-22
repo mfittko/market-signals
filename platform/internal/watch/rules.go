@@ -42,6 +42,7 @@ type Inputs struct {
 	RSI         *float64 `json:"rsi"`
 	Extreme     *float64 `json:"extreme"` // high of the 20 bars before the bar, or their low for a down watch
 	ImpulseOpen *float64 `json:"impulseOpen"`
+	Muted       string   `json:"muted,omitempty"` // the no-trade reason that kept the message of the decision back
 }
 
 // progress is what a watch knows before the decided bar.

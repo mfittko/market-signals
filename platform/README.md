@@ -448,13 +448,15 @@ does not depend on `jobOwner.alerts`. A fire is new for 30 minutes or three bars
 When one cycle stores two fires of a rule, the feed and the browser show only the newest one, and Pushover sends both
 messages.
 
-## Offline follow-through watches
+## Follow-through watches
 
-A watch follows a move after a volume impulse and tells how it continued. Pass
+A watch follows a move after a volume impulse and tells how it continued. While
+`jobOwner.alerts` is `go`, the `watch` hook of the [cycle runner](#cycle-runner)
+feeds it in each M1 cycle. A caller of the rules, such as a replay, passes
 completed `alert.Signal` rows to `watch.Impulse` in arrival order. An impulse
-needs the signal `buy` or `sell`. Pass the instrument's M1 `indicator.Candle`
-bars in time order to `watch.Tick` with the replay clock. Store the signals of a
-bar before its tick.
+needs the signal `buy` or `sell`. The caller passes the instrument's M1
+`indicator.Candle` bars in time order to `watch.Tick` with its clock, and stores
+the signals of a bar before its tick.
 
 A tick decides each completed bar that closes after the opening once, in time
 order. A decision reads the newest 500 bars through its bar (`marketdata.SignalWindow`),
@@ -483,6 +485,15 @@ before. A rule without its inputs does not fire.
 Each audit row stores the bar, the decision and its inputs. `watch.Message`
 renders the text of an update or a conclusion from the stored watch and row.
 
+`watch.Tick` queues one message for the [alert delivery](#alert-delivery) in the
+transaction that stores a decision with a text, while `jobOwner.alerts` is `go`
+and Pushover is on. The kind of the event is `watch-<watch id>`, and its link
+opens the instrument on M1. The no-trade gate (`noTradeGateEnabled`) keeps the
+message of a bar with a wide spread or a close in a thin hour back. The decision
+stays the same, and its inputs name the reason in the optional field `muted`. A
+decision that was stored without a message is never sent later. A message needs
+no model call. No separate setting turns the watches off.
+
 An update restarts the 90-minute idle timer from the close of its bar. A distinct
 impulse restarts the 90-minute idle timer, capped at four hours from opening. A
 missing M1 close gets one minute to arrive, then the watch waits for data. The
@@ -498,18 +509,27 @@ the 06:01 sell flip as invalidated on the bar of 06:08.
 
 `GET /api/v1/watches` lists watches with triggers and their signals in arrival order.
 `GET /api/v1/watches/{id}/audit` returns the selected watch's bars, decisions and inputs.
-No live job feeds the replay or delivers notifications.
+
+Known limits:
+
+- A late bar is still decided and its message queued. The dispatcher ends a message whose bar opened more than three
+  minutes ago as `failed` with `stale`. With an M1 cadence of more than one minute, most messages are therefore not sent.
+- Without a watched M1 pair no M1 cycle runs, and an active watch keeps its state. The next M1 cycle decides the missing
+  bars and ends the watch if a deadline has passed.
+- A bar is decided once. When the flip hook failed or missed the cycle of a bar, its decision can lack the flip of that
+  bar.
 
 ## Alert delivery
 
 `internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. The pullback
 recorder, when it is on, enqueues its [setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages)
 whatever `jobOwner.alerts` says. The `rules` hook enqueues the new fires of the [alert rules](#alert-rules) while
-`jobOwner.alerts` is `go`, without a model call. While `jobOwner.alerts`
-is `go`, the flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter
-judges the flip outside the write lock (`internal/api/flip_judge.go`). Otherwise the flip hook makes no model call and
-writes no row, and the Node engine sends the alerts. Setting `jobOwner.alerts` to `go` therefore also starts the paid
-filter calls, unless the provider settings turn the filter off; `botModelCalls` does not cover them. When the filter is
+`jobOwner.alerts` is `go`, without a model call. The `watch` hook does the same for the updates and conclusions of the
+[follow-through watches](#follow-through-watches). While `jobOwner.alerts` is `go`,
+the flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter judges the
+flip outside the write lock (`internal/api/flip_judge.go`). Otherwise the flip hook makes no model call and writes
+no row, and the Node engine sends the alerts. Setting `jobOwner.alerts` to `go` therefore also starts the paid filter
+calls, unless the provider settings turn the filter off; `botModelCalls` does not cover them. When the filter is
 off, flips go out unfiltered. [Job owners](../docs/job-owners.md#alerts) lists the provider settings and the check
 before the handover.
 
@@ -687,10 +707,10 @@ with `-commit`, start the api, and check that the api log has no `news poll off`
 
 `internal/scheduler` runs the decision cycle per granularity with the Node keep-fresh cadence and keeps one
 row per granularity in the table that migration 002 adds, as its cursor and health record. The api starts it with
-three hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`) and `bot`
-(`BotHook` in `internal/api/paper.go`). The runner ticks 50 seconds past the minute, giving the keeper 45 seconds to
-store closed M1 bars as it works through pairs in sequence. A slower sweep can still miss a cycle. The offset leaves
-bucket boundaries, cycle deadlines and health thresholds unchanged.
+four hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`), `watch`
+(`internal/watch/hook.go`) and `bot` (`BotHook` in `internal/api/paper.go`). The runner ticks 50 seconds past the
+minute, giving the keeper 45 seconds to store closed M1 bars as it works through pairs in sequence. A slower sweep can
+still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and health thresholds unchanged.
 
 - A scheduler bucket spans one cadence interval, which can differ from the candle length. On the first tick
   without a matching cursor or after a cadence change, the runner waits for an in-phase minute and runs only
@@ -714,7 +734,7 @@ bucket boundaries, cycle deadlines and health thresholds unchanged.
     does not match and its reason is `the impulse volume window is longer than the stored history`.
   - The first fire of a `once` rule sets its expiry to the tick time and its state to `fired`. A `repeat` rule stays
     silent while a bar opened at most `cooldownBars` bar lengths after the last fired bar.
-  - The hook ends after 5 seconds, also while it waits for the write lock, so `flips` and `bot` keep most of the cycle
+  - The hook ends after 5 seconds, also while it waits for the write lock, so the later hooks keep most of the cycle
     deadline. When another process holds the database, an abandoned evaluation can keep the write lock of this process
     up to the SQLite busy timeout of 10 seconds. A failed instrument or an unreadable rule does not stop the others.
     The hook still reports the error.
@@ -726,6 +746,21 @@ bucket boundaries, cycle deadlines and health thresholds unchanged.
   hook sends each new tradeable flip to the LLM filter, unless the
   [provider settings](../docs/job-owners.md#alerts) turn the filter off. It enqueues the flip alerts that the filter
   does not suppress, and the impulse alerts. [Alert delivery](#alert-delivery) describes the paid filter calls.
+- The `watch` hook feeds the [follow-through watches](#follow-through-watches). It works only in the M1 cycle and idles
+  unless `jobOwner.alerts` is `go`. It reads the store only and makes no network call. It runs after `flips`, because a
+  watch judges the sent flips of the bar, and before `bot`, whose slow reply can use up the cycle deadline. Its clock is
+  the cycle start.
+  - First it ticks each active watch with the newest 740 stored M1 bars that closed by the cycle start and by the hard
+    deadline of the watch. A watch whose pair left `watchers` is still ticked.
+  - Then it passes the stored volume impulses of each instrument with a watched M1 pair to the watch, by close time and
+    then by the shorter timeframe. It takes each impulse of any timeframe once, when its bar closed by the cycle start
+    and opened at most three of its bars before it. An impulse that another cycle stores later is taken by the next M1
+    cycle. Folded and muted impulses count too.
+  - The hook ends after 5 seconds like the `rules` hook, also while it waits for the write lock. A failed instrument
+    does not stop the others, and the hook still reports the error. The next cycle decides the missing bars.
+  - After a return of `jobOwner.alerts` to `node`, an active watch stays unchanged and a queued message is still sent.
+    After the next change to `go`, the hook decides the missing bars. If no bar ends the watch and its hard deadline has
+    passed, the watch ends as `lifetime`.
 - The `bot` hook idles unless `jobOwner.bot` is `go`. It also returns at once for a catch-up bucket, whose end is not
   after the run time. For each watched pair of the cycle's granularity whose Go `bot.bots` entry is enabled, it takes
   the bar that closed before the cycle start. It settles that bar (replay of the open positions, combo mark, drawdown

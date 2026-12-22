@@ -31,7 +31,7 @@ changes Node code.
   ```
 
 - One Go api runs per database file. At start the api takes a file lock next to the database, and a second api on
-  the same file refuses to start (`platform/cmd/api/main.go:72-77`, `platform/internal/db/stacklock.go:15-20`). This
+  the same file refuses to start (`platform/cmd/api/main.go:73-78`, `platform/internal/db/stacklock.go:15-20`). This
   lock is the single-instance guarantee for every Go job. No job kind needs its own lease.
 - A new Go alerts or bot job must read its `jobOwner.<kind>` flag and idle unless the flag is `go`. The Go flip
   hook does this: it records flips only when `jobOwner.alerts` is `go` (`platform/internal/alert/flips.go`). The rules
@@ -78,6 +78,10 @@ The flag `go` also enables Pushover messages for new fires of the [alert rules](
 (`platform/internal/rules/evaluate.go`). These messages need no model call. A fire that was stored while the flag was
 `node` or unset is never sent later. A message that is already queued when the flag returns to `node` is still sent.
 
+The flag `go` also starts the [follow-through watches](../platform/README.md#follow-through-watches) and their Pushover
+messages (`platform/internal/watch/hook.go`). They need a watched M1 pair and no model call. While the flag is not `go`,
+no watch opens, no bar is decided and no watch message is queued.
+
 **Setting `jobOwner.alerts` to `go` also starts the paid filter calls, unless the table below turns the filter off.**
 `botModelCalls` does not cover these calls. While the flag is not `go`, the flip hook makes no model call and writes
 no row. With the flag `go` and the filter on, one new tradeable flip makes one filter decision, with at most one
@@ -106,9 +110,9 @@ with the flag `go`. Unless the flag is `go`, including when it is unset, it answ
 engine's `POST /api/recheck` stays the one writer of recheck history. No console page calls the Go route yet, and the api start wires no recheck model,
 so the route answers `no LLM provider configured`.
 
-1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. This starts the alerts and the rule messages. It also
-   starts the paid filter calls, unless the provider settings turn the filter off. Set it only as step 5 of the
-   [Alert handover](#alert-handover).
+1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. This starts the alerts, the rule messages and the
+   follow-through watches with their messages. It also starts the paid filter calls, unless the provider settings turn
+   the filter off. Set it only as step 5 of the [Alert handover](#alert-handover).
 2. Node switch: none. Do not empty the Node watcher list to stop Node alerts. An empty list falls back to the default
    combo, and the Go candle keeper reads the same `watchers` key. Node alerts stop with the engine stop.
 3. Shadow overlap: none while the flag is `node`, because the flip hook idles. With the flag `go`, a running engine
