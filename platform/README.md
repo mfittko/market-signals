@@ -73,8 +73,8 @@ In the console:
    so the engine must be reachable. While `jobOwner.bot` is `go`, it reads the Go paper account and needs no engine for it. The launcher connects to `127.0.0.1:8787` when it is up, or to `MS_ENGINE_URL`.
 2. The control plane reads the engine with GET calls. The agent `get_prediction` tool and the console use
    the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the mirrored settings
-   enable it. Each paid attempt also requires opt-in and a matching key in the current engine file
-   named by `MS_SETTINGS`. Restart the API to refresh the mirror after changing the key
+   enable it. When `MS_SETTINGS` names an engine file, each paid attempt also requires opt-in and a matching key
+   in that file. Without it, each attempt checks the Go settings alone. With a file, restart the API to refresh the mirror after changing the key
    or enabling predictions in Settings, even if the key was already saved.
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
@@ -258,8 +258,9 @@ stays the live source until the Go store owns settings writes
   or to official OpenAI. The report lists each refused key with the reason it was refused, never a
   value.
 - `GET /api/v1/settings` returns the store and its `revision`, with every secret masked. `PATCH /api/v1/settings`
-  refuses unknown keys, wrong types, NUL characters, any file or executable path, and an enabled bot whose pair is not in the
-  watcher list. Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
+  refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled bot whose pair is not in the
+  watcher list, and a write that removes the watched pair of an open Go paper position.
+  Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
   (`docs/write-preconditions.md`).
 - The checkbox under **Settings → Alerts and notifications** saves `noTradeGateEnabled` through this Go

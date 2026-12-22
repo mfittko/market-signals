@@ -120,15 +120,18 @@ func (s *Service) Current(ctx context.Context, d *sql.DB, instrument, gran strin
 				q.Latest = &latest[0]
 			}
 		}
-		// Either the mirror or the engine can revoke consent between attempts.
+		// Either the Go store or a configured engine file can revoke consent between attempts.
 		q.allowAttempt = func() bool {
-			mirror, err := settings.Load(ctx, d)
-			if err != nil {
+			store, err := settings.Load(ctx, d)
+			if err != nil || !MatchesConsent(store.Values, key) {
 				return false
+			}
+			if s.SettingsPath == "" {
+				return true
 			}
 			data, err := os.ReadFile(s.SettingsPath)
 			var engine map[string]any
-			return err == nil && json.Unmarshal(data, &engine) == nil && MatchesConsent(mirror.Values, key) && MatchesConsent(engine, key)
+			return err == nil && json.Unmarshal(data, &engine) == nil && MatchesConsent(engine, key)
 		}
 		r, err := Predict(ctx, s.Transport, q)
 		if err != nil {
