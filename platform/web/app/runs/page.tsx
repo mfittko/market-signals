@@ -138,7 +138,7 @@ function PipelineHealth({ h }: { h: Health }) {
   const { leases } = h.stats;
   const pass = h.monitor.lastPassAgeSeconds;
   return (
-    <Card title="Pipeline health" aside={
+    <Card title="Pipeline health" className="chart-card" aside={
       <span className="chips">
         {h.degraded.length === 0 ? <span className="chip ok">No degraded conditions</span>
           : h.degraded.map((d) => <span key={d.name} className="chip bad" title={d.detail}>{d.name.replaceAll('_', ' ')}</span>)}
