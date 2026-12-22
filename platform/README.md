@@ -378,9 +378,10 @@ also identifies which conditions the existing monitor accepts as tripwires.
  "conditions": [{"kind": "close_beyond", "dir": "below", "level": 91.69}, {"kind": "volume_ratio", "threshold": 1.5}]}
 ```
 
-- `mode` defaults to `once` and `cooldownBars` to 5. `cooldownBars` is at most 10000.
-  Every other field in the example is required. A condition takes `kind`, `dir`, `level`, `reference`, `comparator`, `threshold` and `filter` as its kind needs them. `threshold` is
-  required for `volume_ratio`, `rsi`, `atr_distance`, `vwap_distance` and `extreme_distance`.
+- `mode` defaults to `once` and `cooldownBars` to 5. `cooldownBars` is at most 10000. Every other field in the example
+  is required. A condition takes `kind`, `dir`, `level`, `reference`, `comparator`, `threshold` and `filter` as its
+  kind needs them. `threshold` is required for `volume_ratio`, `rsi`, `atr_distance`, `vwap_distance` and
+  `extreme_distance`.
 - `expiresAt` is an RFC 3339 time in the future, at most 30 days ahead.
 - `state` is `expired` from the expiry on, else `muted` or `active`. An expired rule stays in the list. A `PUT` with a
   new expiry starts it again.
@@ -575,9 +576,10 @@ with `-commit`, start the api, and check that the api log has no `news poll off`
 
 `internal/scheduler` runs the decision cycle per granularity with the Node keep-fresh cadence and keeps one
 row per granularity in the table that migration 002 adds, as its cursor and health record. The api starts it with
-three hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`) and `bot` (`BotHook` in `internal/api/paper.go`). The runner ticks 50 seconds past the minute, giving the keeper
-45 seconds to store closed M1 bars as it works through pairs in sequence. A slower sweep can still miss a cycle.
-The offset leaves bucket boundaries, cycle deadlines and health thresholds unchanged.
+three hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`) and `bot`
+(`BotHook` in `internal/api/paper.go`). The runner ticks 50 seconds past the minute, giving the keeper 45 seconds to
+store closed M1 bars as it works through pairs in sequence. A slower sweep can still miss a cycle. The offset leaves
+bucket boundaries, cycle deadlines and health thresholds unchanged.
 
 - A scheduler bucket spans one cadence interval, which can differ from the candle length. On the first tick
   without a matching cursor or after a cadence change, the runner waits for an in-phase minute and runs only
@@ -591,16 +593,20 @@ The offset leaves bucket boundaries, cycle deadlines and health thresholds uncha
   reads the store only and sends nothing. One write transaction per instrument stores the fires, `evaluated_to` and
   `reason` together.
   - It takes each stored bar that closed after `evaluated_to` and by the cycle start, and that opened at most three
-    bars before the tick, oldest first. With a cadence of more than three bars, the older bars are never evaluated.
+    bars before the tick, oldest first. With a cadence longer than one bar, a bar that opened more than three bars
+    before the tick is never evaluated.
   - The conditions compare unrounded indicator values. Without 500 bars, a rule with `fresh_flip` or `impulse` waits
     for data. A VWAP condition waits when no stored bar is older than the UTC day of the evaluated bar. When the bar
     that closed last is missing, each rule waits for data.
   - `fresh_flip` matches the supertrend flip also when the filter suppresses its alert. `impulse` ignores the impulse
-    cooldown and the no-trade gate.
+    cooldown and the no-trade gate. When `impulseVolWindow` needs more bars than the store holds, an `impulse` rule
+    does not match and shows an empty reason.
   - The first fire of a `once` rule sets its expiry to the tick time. A `repeat` rule stays silent while a bar opened
     at most `cooldownBars` bar lengths after the last fired bar.
   - The hook ends after 5 seconds, also while it waits for the write lock, so `flips` and `bot` keep most of the cycle
-    deadline. A failed instrument or an unreadable rule does not stop the others. The hook still reports the error.
+    deadline. When another process holds the database, an abandoned evaluation can keep the write lock of this process
+    up to the SQLite busy timeout of 10 seconds. A failed instrument or an unreadable rule does not stop the others.
+    The hook still reports the error.
 - The `flips` hook idles unless `jobOwner.alerts` is `go`. Then, for each watched pair of the cycle's granularity,
   it reads the newest 500 stored bars up to the bar that closed in the last bar length before the cycle start, with
   supertrend period 10 and multiplier 3. A fresh last flip (at most `freshBars` bars back, default 1) is recorded in

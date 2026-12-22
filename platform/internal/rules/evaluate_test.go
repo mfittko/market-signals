@@ -295,6 +295,15 @@ func TestHookComparesUnroundedValues(t *testing.T) {
 	for i := range fx {
 		fx[i].Open, fx[i].High, fx[i].Low, fx[i].Close = 1.1, 1.10001, 1.09999, 1.1
 	}
+	// The EMAs and the VWAP are below the last close of 99.99999, and each one rounds to 100.
+	average := flats(210, at(10, 5))
+	for i := range average {
+		average[i].Close = 99.99996
+	}
+	average[len(average)-1].Close = 99.99999
+	aboveEMA := func(ref string) domain.Condition {
+		return domain.Condition{Kind: "ema_position", Dir: "above", Reference: ref}
+	}
 	for name, tc := range map[string]struct {
 		cond domain.Condition
 		bars []marketdata.Candle
@@ -308,6 +317,13 @@ func TestHookComparesUnroundedValues(t *testing.T) {
 		"low 0.5":     {low, last(flat(at(10, 5), 100)), true},
 		// 0.0002 above the level is 10 ATR of 0.00002
 		"fx atr": {domain.Condition{Kind: "atr_distance", Reference: "level", Level: 1.0998, Comparator: ">=", Threshold: 9.9}, fx, true},
+		// a loss of 1.4 and then a gain of 1.298 on a flat series
+		"rsi 49.96": {domain.Condition{Kind: "rsi", Comparator: ">=", Threshold: 50},
+			append(flats(29, at(9, 55)), flat(at(10, 0), 98.6), flat(at(10, 5), 99.898)), false},
+		"ema20":  {aboveEMA("ema20"), average, true},
+		"ema50":  {aboveEMA("ema50"), average, true},
+		"ema200": {aboveEMA("ema200"), average, true},
+		"vwap":   {domain.Condition{Kind: "vwap_distance", Comparator: ">=", Threshold: 0}, average, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newEvalRig(t)
@@ -337,6 +353,26 @@ func TestHookWaitsForTheWholeUTCDayOfAVWAP(t *testing.T) {
 	r.run(at(2, 35))
 	r.want("1 02:30")
 	r.reason(id, "")
+}
+
+func TestHookReadsAWholeUTCDayOfM1BarsForAVWAP(t *testing.T) {
+	r := newEvalRig(t)
+	r.watch("A/USD|M1")
+	r.now = at(23, 59)
+	x := rule("A/USD", "repeat", 0, domain.Condition{Kind: "vwap_distance", Comparator: ">=", Threshold: -10})
+	x.Timeframe = "M1"
+	id := r.create(x)
+	var cs []marketdata.Candle
+	for i := range 1441 { // from 23:59 of the day before
+		cs = append(cs, flat(at(0, i-1), 100))
+	}
+	_, err := marketdata.Upsert(t.Context(), r.s.DB, "A/USD", "M1", cs)
+	check(t, err)
+	start := at(24, 0)
+	check(t, Hook(r.s.DB).Run(t.Context(), scheduler.Cycle{Granularity: "M1", Minutes: 1, Start: start,
+		End: start.Add(time.Minute), At: start.Add(50 * time.Second)}))
+	r.reason(id, "")
+	r.want("1 23:59")
 }
 
 func TestFireAndStateCommitTogetherOncePerRuleAndBar(t *testing.T) {

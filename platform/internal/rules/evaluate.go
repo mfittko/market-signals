@@ -63,8 +63,8 @@ func hook(d *sql.DB, limit time.Duration) scheduler.Hook {
 }
 
 // bounded returns when fn returns or ctx ends, and turns a panic of fn into its error. db.Write waits for the lock
-// without regard to ctx, so a blocked fn stays behind until it gets the lock. It writes nothing then, because a
-// transaction of an ended ctx cannot commit.
+// without regard to ctx, so a blocked fn stays behind until it gets the lock. An evaluation that has not started its
+// commit when ctx ends writes nothing.
 func bounded(ctx context.Context, fn func() error) error {
 	done := make(chan error, 1)
 	go func() {
