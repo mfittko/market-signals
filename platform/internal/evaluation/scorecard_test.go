@@ -201,7 +201,11 @@ func TestTwinExits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, w := range m.twins(rand.New(rand.NewPCG(1, 1)), tc.trade, entry, entry) {
+			twins := m.twins(rand.New(rand.NewPCG(1, 1)), tc.trade, entry, entry)
+			if len(twins) != 100 {
+				t.Fatalf("%d twins", len(twins))
+			}
+			for _, w := range twins {
 				if !w.at.Equal(entry) || !near(&w.r, tc.want) {
 					t.Fatalf("twin %+v, want R %v", w, tc.want)
 				}
