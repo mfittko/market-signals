@@ -45,12 +45,14 @@ export function AlertRules() {
       {error && <p className="msg err" role="alert">{error}{rules && ' The list shows the last loaded rules.'}</p>}
       {!rules ? !error && <Loading /> : rules.length === 0 ? <div className="empty">No alert rules.</div> : (
         <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-          {rules.map((r) => <RuleRow key={r.id} rule={r} load={load} onDeleted={() => setDeleted(`Rule ${r.id} is deleted.`)} />)}
+          {rules.map((r) => <RuleRow key={r.id} rule={r} load={load} onDeleted={() => { setDeleted(`Rule ${r.id} is deleted.`); setRules((now) => now && now.filter((o) => o.id !== r.id)); void load(); }} />)}
         </ul>
       )}
     </Card>
   );
 }
+
+const NOT_RELOADED = 'The change is saved, but the list did not reload.';
 
 // Stable, so it scrolls once per message and not on each render.
 const reveal = (el: HTMLElement | null) => { el?.scrollIntoView({ block: 'nearest' }); };
@@ -70,11 +72,14 @@ function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Pr
     busy.current = true; setError(null);
     try {
       await api(`/alert-rules/${r.id}`, init);
-      if (await load()) done?.();
-      else setError({ text: 'The change is saved, but the list did not reload.', inForm });
+      if (init.method === 'DELETE') onDeleted(); // also when the reload fails, because a second delete answers 404
+      else if (await load()) { setError(null); done?.(); }
+      else setError({ text: NOT_RELOADED, inForm });
     } catch (e) { setError({ text: message(e), inForm }); }
     finally { busy.current = false; }
   };
+  // each loaded list brings a new rule object
+  useEffect(() => setError((e) => (e?.text === NOT_RELOADED ? null : e)), [r]);
   const close = () => { setEditing(false); setError(null); editButton.current?.focus(); };
   const { label, cls, note } = ruleState(r);
   const problem = error && <p key={error.text} ref={reveal} className="msg err" role="alert" style={{ gridColumn: '1 / -1', margin: 0 }}>{error.text}</p>;
@@ -87,13 +92,13 @@ function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Pr
         {note && <div>{note}</div>}
       </div>
       <div className="chips" style={{ gridColumn: '1 / -1' }}>
-        <button ref={editButton} type="button" className="ghost" aria-label={`Edit rule ${r.id}`} aria-expanded={editing} onClick={() => { if (refused(false)) return; if (editing) close(); else setEditing(true); }}>Edit</button>
+        <button ref={editButton} type="button" className="ghost" aria-label={`Edit rule ${r.id}`} aria-expanded={editing} onClick={() => { if (refused(false)) return; if (editing) close(); else { setError(null); setEditing(true); } }}>Edit</button>
         <button type="button" className="ghost" aria-label={`${r.muted ? 'Unmute' : 'Mute'} rule ${r.id}`} onClick={() => void send({ method: 'PATCH', body: JSON.stringify({ muted: !r.muted }) }, false)}>{r.muted ? 'Unmute' : 'Mute'}</button>
         <button type="button" className="ghost" aria-label={`Delete rule ${r.id}`} onClick={(e) => { e.currentTarget.focus(); dialog.current?.showModal(); }}>Delete</button>
       </div>
       {!error?.inForm && problem}
       {editing && <RuleForm current={r} problem={error?.inForm && problem} onCancel={() => { if (!refused(true)) close(); }} onSave={(body) => void send({ method: 'PUT', body: JSON.stringify(body) }, true, close)} />}
-      <ConfirmDialog ref={dialog} title={`Delete rule ${r.id}?`} confirmLabel="Delete" onConfirm={() => void send({ method: 'DELETE' }, false, onDeleted)}>
+      <ConfirmDialog ref={dialog} title={`Delete rule ${r.id}?`} confirmLabel="Delete" onConfirm={() => void send({ method: 'DELETE' }, false)}>
         This deletes the rule for {r.instrument} {r.timeframe} and its recorded fires. You cannot undo it.
       </ConfirmDialog>
     </li>
