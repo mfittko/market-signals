@@ -21,9 +21,11 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/api"
+	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/news"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/rules"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -43,7 +45,7 @@ func TestCycleHooksRunTheBotAfterTheFlips(t *testing.T) {
 	for _, h := range cycleHooks(queue.NewDB(nil), runtime.NewGateway(nil, nil), nil, "", time.UTC, slog.Default()) {
 		names = append(names, h.Name)
 	}
-	if !slices.Equal(names, []string{"flips", "bot"}) {
+	if !slices.Equal(names, []string{"rules", "flips", "bot"}) {
 		t.Fatalf("cycle hooks %q", names)
 	}
 	// the api runs in platform/ and this test in platform/cmd/api
@@ -221,6 +223,82 @@ func TestCycleHooksJudgeAFlipAfterAFailedPromptRead(t *testing.T) {
 	}
 	if err := r.cycle(t, 500); err != nil || r.state(t) != "requests=1 signals=1 snapshots=1 pending=1 deliveries=1 spend=1/1 alert volume 1" {
 		t.Fatalf("%s %v", r.state(t), err)
+	}
+}
+
+// rule stores an active M5 rule dated before the bars of the rig.
+func (r *flipRig) rule(t *testing.T, instrument string, cond domain.Condition) {
+	t.Helper()
+	s := rules.Store{DB: r.d, Now: func() time.Time { return flipStart }}
+	if _, err := s.Create(t.Context(), domain.Rule{Version: 1, Instrument: instrument, Timeframe: "M5", Mode: "once",
+		ExpiresAt: flipStart.Add(7 * 24 * time.Hour), Conditions: []domain.Condition{cond}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fires lists the stored fires as instrument and bar number.
+func (r *flipRig) fires(t *testing.T) string {
+	t.Helper()
+	var s string
+	if err := r.d.QueryRow(`SELECT coalesce(group_concat(instrument || ' ' || CAST(round((julianday(bar_time) - julianday(?)) * 288) AS INTEGER), ', '), '')
+		FROM alert_rule_fires JOIN alert_rules ON id = rule_id`, flipStart.Format(time.RFC3339)).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestCycleHooksFireARuleUnderBothAlertOwnersAndSendNothing(t *testing.T) {
+	for _, owner := range []string{"node", "go"} {
+		r := newFlipRig(t, map[string]any{"provider": "openai"})
+		r.owner(t, owner)
+		r.rule(t, "A/USD", domain.Condition{Kind: "close_beyond", Dir: "below", Level: 875.5})
+		if err := r.cycle(t, 498); err != nil || r.fires(t) != "A/USD 498" { // the lowest close, without a flip or an impulse
+			t.Fatalf("owner %s: fires %q %v", owner, r.fires(t), err)
+		}
+		if got := r.state(t); got != "requests=0 signals=0 snapshots=0 pending=0 deliveries=0 spend=0/0" {
+			t.Fatalf("owner %s: %s", owner, got)
+		}
+		var journal int
+		if err := r.d.QueryRow(`SELECT count(*) FROM ledger_journal`).Scan(&journal); err != nil || journal != 0 {
+			t.Fatalf("owner %s: %d journal rows %v", owner, journal, err)
+		}
+	}
+}
+
+func TestCycleHooksFireARuleOnAFlipThatTheFilterSuppresses(t *testing.T) {
+	r := newFlipRig(t, map[string]any{"provider": "openai"})
+	r.reply = `{"alert": false, "reason": "chop"}`
+	r.owner(t, "go")
+	r.rule(t, "A/USD", domain.Condition{Kind: "fresh_flip", Filter: "buy"})
+	if err := r.cycle(t, 499); err != nil || r.fires(t) != "A/USD 499" ||
+		r.state(t) != "requests=1 signals=1 snapshots=1 pending=0 deliveries=0 spend=1/1 suppress chop 0" {
+		t.Fatalf("fires %q, %s %v", r.fires(t), r.state(t), err)
+	}
+}
+
+func TestCycleHooksRunTheFlipsAfterAFailedRuleInstrument(t *testing.T) {
+	r := newFlipRig(t, map[string]any{"provider": "none", "watchers": "A/USD|M5,B/USD|M5"})
+	r.owner(t, "go")
+	if _, err := r.d.Exec(`INSERT INTO candles SELECT 'B/USD', granularity, time, open, high, low, close, volume FROM candles;
+		CREATE TRIGGER boom BEFORE UPDATE ON alert_rules WHEN NEW.instrument = 'A/USD' BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+		t.Fatal(err)
+	}
+	for _, inst := range []string{"A/USD", "B/USD"} {
+		r.rule(t, inst, domain.Condition{Kind: "fresh_flip"})
+	}
+	runner := scheduler.Runner{DB: r.d, Hooks: r.hooks, Log: slog.New(slog.DiscardHandler)}
+	if err := runner.Tick(t.Context(), flipStart.Add(500*5*time.Minute+110*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	runner.Wait()
+	var outcome, detail string
+	var flips int
+	if err := r.d.QueryRow(`SELECT outcome, detail, (SELECT count(*) FROM signals WHERE kind = 'supertrend-flip') FROM cycle_cursor`).
+		Scan(&outcome, &detail, &flips); err != nil {
+		t.Fatal(err)
+	}
+	if r.fires(t) != "B/USD 499" || outcome != "hook_error" || detail != "rules" || flips != 2 {
+		t.Fatalf("fires %q, outcome %s %s, %d flips", r.fires(t), outcome, detail, flips)
 	}
 }
 
