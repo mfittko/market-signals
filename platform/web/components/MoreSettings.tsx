@@ -23,27 +23,33 @@ const on = (v: unknown) => v === true || v === '1' || v === 'true' || v === 'on'
 export const unlessEdited = (saved: string) => (now: string) => (now === saved ? '' : now);
 const num = (v: string) => (v.trim() === '' ? null : Number(v));
 
-// The engine alerts on exactly the instrument and timeframe pairs in its watcher list.
-export function WatchersCard() {
+// The alerts cover exactly the instrument and timeframe pairs in the watcher list.
+export function WatchersCard({ reload }: { reload: Reload }) {
   const [symbols, setSymbols] = useState<string[]>([]);
   useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol))).catch(() => {}); }, []);
-  // toggle ignores a click while another toggle waits or runs; the box stays enabled to keep the focus
-  const { watched: got, toggle, err } = useWatchers();
+  // an engine toggle ignores a click while another toggle waits or runs; the box stays enabled to keep the focus
+  const { watched: got, toggle, busy, err, saving } = useWatchers();
+  const card = useRef<HTMLDivElement>(null);
+  const rows = useRef(new Set<string>()); // a row stays after its last box is cleared, so that box keeps the focus
   const watched = got ?? new Set<string>();
-  const all = Array.from(new Set([...symbols, ...[...watched].map((c) => c.split('|')[0])])).sort();
+  for (const sym of [...symbols, ...[...watched].map((c) => c.split('|')[0])]) rows.current.add(sym);
+  const all = [...rows.current].sort();
   return (
-    <Card title={`Signal alerts per market (${watched.size} watched)`}>
-      <p className="small muted">A ticked box means the engine looks for flips on that instrument and timeframe and alerts you when the filter passes one. While the paper bot is on or holds a position there, the console keeps the box ticked.</p>
+    <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per market"><Card title={`Signal alerts per market (${watched.size} watched)`}>
+      <p className="small muted">{saving
+        ? 'A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. The box stays ticked while the paper bot is on or holds a position there.'
+        : 'A ticked box means the engine looks for flips on that instrument and timeframe and alerts you when the filter passes one. While the paper bot is on or holds a position there, the console keeps the box ticked.'}</p>
       <div className="scroll"><table>
         <thead><tr><th>Instrument</th>{GRANS.map((g) => <th key={g}>{g}</th>)}</tr></thead>
         <tbody>{all.map((sym) => (
           <tr key={sym}><td>{sym}</td>{GRANS.map((g) => (
-            <td key={g}><input type="checkbox" checked={watched.has(`${sym}|${g}`)} disabled={!got} onChange={() => void toggle(sym, g)} aria-label={`${sym} ${g} alerts`} /></td>
+            <td key={g}><input type="checkbox" checked={watched.has(`${sym}|${g}`)} disabled={!got || (!!saving && busy)} onChange={(e) => void toggle(sym, g, e.target.checked)} aria-label={`${sym} ${g} alerts`} /></td>
           ))}</tr>
         ))}</tbody>
       </table></div>
       {err && <p className="msg err" role="alert">{err}</p>}
-    </Card>
+      {saving && <SaveNote saving={saving} reload={reload} card={card} />}
+    </Card></div>
   );
 }
 

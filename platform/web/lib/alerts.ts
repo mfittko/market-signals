@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type RunRow } from '@/lib/api';
 import { alertRulesSchema, watchesSchema, type WatchEvent } from '@/lib/contract';
-import { inTurn } from '@/lib/settings';
+import { goOnly, inTurn, loadSettings, useGoOnly, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
 import { isAlerted, notAlertedLabel, notifiesSignal, signalId, signalTitle } from '@/lib/signal-class';
 import { toggleWatcher, validPair, watcherEntries } from '@/lib/watcher-merge';
 
@@ -38,9 +38,11 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   const fail = (kind: AlertKind) => () => { failed.add(kind); return null; };
   // api() gives {} for a body that is not JSON; the spreads and field reads before each catch throw then, so the read counts as failed; /engine/settings accepts {}, because its watched pairs are optional
   const [settings, runs, pf, rules, watches] = await Promise.all([
-    // the engine is stopped once Go owns the alerts, so the Go settings name the watched pairs then
-    api<{ watchers?: string }>('/engine/settings')
-      .catch(() => api<{ settings: { watchers?: string } }>('/settings').then((r) => ({ watchers: r.settings.watchers })))
+    // Without an engine file, only the Go settings are read. This read never moves the revision that the tab holds, so a stale save still conflicts.
+    api<GoSettings>('/settings').catch(() => null).then((go) => (go?.engineFile === false ? go.settings
+      // the engine is stopped once Go owns the alerts, so the Go settings name the watched pairs then
+      : api<{ watchers?: string }>('/engine/settings')
+        .catch(() => api<GoSettings>('/settings').then((r) => ({ watchers: r.settings.watchers })))))
       .catch(fail('signal')),
     api<{ runs: RunRow[] }>('/runs?limit=40').then((r) => [...r.runs]).catch(fail('proposal')),
     api<{ portfolio: { trades: Trade[]; positions: Open[] } }>('/engine/portfolio').then(({ portfolio: p }) => ({ trades: p.trades.slice(0, 15), positions: [...p.positions] })).catch(fail('trade')),
@@ -109,29 +111,53 @@ export function loadSeen(): Set<string> | null {
 }
 export function saveSeen(s: Set<string>) { try { localStorage.setItem(SEEN, JSON.stringify([...s].slice(-400))); } catch { /* ignore */ } }
 
-// The engine alerts on the instrument and timeframe pairs in its watcher list.
-const canon = watcherEntries;
-export function useWatchers() {
-  const [watched, setWatched] = useState<Set<string> | null>(null);
+// The watched instrument and timeframe pairs. Without an engine file they are the held Go settings, so a toggle sends the
+// revision that its box shows, and saving carries the result. read: the page itself does not read the settings.
+export function useWatchers(read = false) {
+  const { data, loading } = useSettings();
+  const noEngine = useGoOnly();
+  const saving = useGoSave(true, true);
+  const [loaded, setLoaded] = useState(!read);
+  const [engine, setEngine] = useState<Set<string> | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
-    api<{ watchers?: string }>('/engine/settings').then((s) => alive && setWatched(new Set(canon(s.watchers)))).catch(() => {});
+    const start = async () => {
+      if (read) await loadSettings();
+      if (!alive) return;
+      setLoaded(true);
+      if (goOnly()) return;
+      // in turn, so this read sees a toggle that still runs
+      const s = await inTurn(() => api<{ watchers?: string }>('/engine/settings'));
+      if (alive) setEngine(new Set(watcherEntries(s.watchers)));
+    };
+    start().catch(() => {});
     return () => { alive = false; };
-  }, []);
-  const toggle = async (symbol: string, gran: string) => {
-    if (!watched || busy || !validPair(`${symbol}|${gran}`)) return;
+  }, [read]);
+  const watched = !noEngine ? engine : loaded && data ? new Set(watcherEntries(data.settings.watchers)) : null;
+  const toggle = async (symbol: string, gran: string, on: boolean) => {
+    const pair = `${symbol}|${gran}`;
+    if (!watched || busy || !validPair(pair)) return;
+    if (noEngine) {
+      // the list is built when the save runs, so it keeps the change of a save that waited before it
+      await saving.save(({ watchers }) => {
+        const list = watcherEntries(watchers);
+        return { watchers: (list.includes(pair) === on ? list : toggleWatcher(watchers, pair)).join(', ') };
+      }, `Saved. Signal alerts for ${symbol} ${gran} are ${on ? 'on' : 'off'}.`);
+      return;
+    }
     setBusy(true); setErr(null);
     try {
       await inTurn(async () => {
         // re-read just before the write so a change made in another tab is kept
         const fresh = await api<{ watchers?: string }>('/engine/settings');
-        const next = toggleWatcher(fresh.watchers, `${symbol}|${gran}`);
+        const next = toggleWatcher(fresh.watchers, pair);
         await api('/engine/settings', { method: 'POST', body: JSON.stringify({ watchers: next.join(', ') }) });
-        setWatched(new Set(next));
+        setEngine(new Set(next));
       });
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
-  return { watched, toggle, busy, err };
+  // without an engine file, busy means that the settings are read; a box stays enabled during its save to keep the focus
+  return { watched, toggle, busy: noEngine ? loading > 0 : busy, err, saving: noEngine ? saving : null };
 }

@@ -10,9 +10,11 @@ import { AgentsPanel } from '@/components/AgentsPanel';
 import { ChatPanel } from '@/components/ChatPanel';
 import { PredictionPanel } from '@/components/PredictionPanel';
 import { Card, Loading } from '@/components/ui';
+import { SaveNote } from '@/components/MoreSettings';
 import { Watches } from '@/components/Watches';
 import Markdown from 'react-markdown';
 import { useWatchers } from '@/lib/alerts';
+import { loadSettings } from '@/lib/settings';
 import { withPrice, type PollRange } from '@/lib/forming-bar';
 
 const LIMIT = 10;
@@ -61,7 +63,8 @@ function InstrumentView() {
   const [error, setError] = useState<string | null>(null);
   const { tick, newsTick } = useLive(undefined, slug);
   const [tab, setTab] = useState<(typeof TABS)[number]>('signals');
-  const w = useWatchers();
+  const w = useWatchers(true);
+  const alerts = useRef<HTMLDivElement>(null);
   const [allSig, setAllSig] = useState(false);
   const [allTr, setAllTr] = useState(false);
   const [live, setLive] = useState<Live | null>(null);
@@ -168,8 +171,11 @@ function InstrumentView() {
       <div className="top">
         <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><ChartBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
-          <label className="chip" title="The engine looks for flips on this market and alerts you when the filter passes one. It stays on while the paper bot is on or holds a position here."><input type="checkbox" checked={w.watched?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={() => void w.toggle(d.symbol, d.granularity)} /> Signal alerts {d.granularity}</label>
-          {w.err && <span className="msg err" role="alert">{w.err}</span>}</div>
+          <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
+            <label className="chip" title={`${w.saving ? 'This market is checked for flips, and you get an alert' : 'The engine looks for flips on this market and alerts you'} when the filter passes one. It stays on while the paper bot is on or holds a position here.`}><input type="checkbox" checked={w.watched?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
+            {w.saving && <SaveNote saving={w.saving} reload={loadSettings} card={alerts} />}
+          </div>
+          {w.err &&<span className="msg err" role="alert">{w.err}</span>}</div>
         <div className="seg" role="group" aria-label="Granularity">
           {d.granularities.map((g) => <button key={g.granularity} aria-pressed={g.granularity === d.granularity} onClick={() => setGran(g.granularity)}>{g.granularity}{w.watched?.has(`${d.symbol}|${g.granularity}`) && <span title="Signal alerts on" aria-label="alerts on"> ●</span>}</button>)}
         </div>
