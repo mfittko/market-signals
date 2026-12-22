@@ -24,22 +24,29 @@ const LISTED = {
 };
 
 // The console finds a call by its path text, so a template, a joined path and a path held in a variable count too.
-// The path ends at "?", "${" or the closing quote.
-const CONSOLE = /(?:\/engine(?![\w-])|(?<=['"`])engine(?=\/))((?:\/[\w-]*)*)([^'"`\n]*['"`](?:\s*,\s*(\{[^}]*|[^\s,)][^,)]*))?)?/g;
+// The path ends at "?", "${" or the closing quote. In both languages, a path built from separate segments is not
+// found, for example url.JoinPath(base, "api", "settings").
+const CONSOLE = /(?:\/engine(?![\w-])|(?<=['"`])engine(?=\/))((?:\/[\w-]*)*)/g;
 // Go: a path below /api outside our own /api/v1, also when it is joined or formatted; https addresses are other providers.
 const GO_PATH = /(?<!https:\/\/[^"`\s]*|internal|cmd)\/api(?=[/"`%])(?!\/v1\b)((?:\/[\w-]*)*)/g;
 const GO_ROUTE = /["`]((?:GET|POST|PUT|PATCH|DELETE) \/(?!api\b)[\w/-]*)/g;
 
+// The method of a console call, read from the code after its path. Code that the scan cannot read gives "?", never GET.
+function method(rest) {
+  const tail = /^(?:\$\{[^}'"`]*\}|[^$'"`\n])*['"`]\s*/.exec(rest); // the rest of the path string and its closing quote
+  if (!tail) return '?';
+  const after = rest.slice(tail[0].length);
+  if (/^(?:[);]|,\s*(?:\)|undefined\b))/.test(after)) return 'GET'; // no init argument
+  return /^,\s*\{[^}]*\bmethod:\s*['"`](\w+)/.exec(after)?.[1] ?? '?';
+}
+
 function scan(files) {
   const found = {};
   for (const [file, text] of Object.entries(files)) {
-    const code = text.replace(/^\s*\/\/.*$/gm, ''); // a comment line is no call
+    const code = text.replace(/(?<!\S)\/\/.*$/gm, ''); // a comment is no call; the // of a URL follows no whitespace
     const calls = file.endsWith('.go')
       ? [...[...code.matchAll(GO_PATH)].map((m) => m[0]), ...[...code.matchAll(GO_ROUTE)].map((m) => m[1])]
-      : [...code.matchAll(CONSOLE)].map(([, path, , init]) => {
-        const method = !init || init === 'undefined' ? 'GET' : /\bmethod:\s*['"`](\w+)/.exec(init)?.[1] ?? '?';
-        return `${method} /engine${path}`;
-      });
+      : [...code.matchAll(CONSOLE)].map((m) => `${method(code.slice(m.index + m[0].length))} /engine${m[1]}`);
     if (calls.length) found[file] = calls.sort();
   }
   return found;
@@ -52,11 +59,13 @@ function drift(listed, found) {
   return [...got.filter((l) => !want.includes(l)).map((l) => `not listed: ${l}`), ...want.filter((l) => !got.includes(l)).map((l) => `listed but gone: ${l}`)];
 }
 
+// A top-level entry of platform/web that can hold console code; build output and its copies start with a dot.
+const isConsole = (name) => !name.startsWith('.') && name !== 'node_modules' && name !== 'e2e';
+
 function sources() {
   const root = join(import.meta.dirname, '..', 'platform');
-  const skip = new Set(['node_modules', '.next', 'e2e']); // top-level folders of the console without console code
   const walk = (dir, wanted) => readdirSync(join(root, dir), { recursive: true }).map((f) => join(dir, f)).filter((f) => wanted.test(f) && !/_test\.go$|\.test\.\w+$/.test(f));
-  const web = readdirSync(join(root, 'web'), { withFileTypes: true }).filter((e) => !skip.has(e.name))
+  const web = readdirSync(join(root, 'web'), { withFileTypes: true }).filter((e) => isConsole(e.name))
     .flatMap((e) => (e.isDirectory() ? walk(join('web', e.name), /\.[cm]?[jt]sx?$/) : /\.[cm]?[jt]sx?$/.test(e.name) ? [join('web', e.name)] : []));
   return Object.fromEntries([...web, ...walk('cmd', /\.go$/), ...walk('internal', /\.go$/)].map((f) => [f, readFileSync(join(root, f), 'utf8')]));
 }
@@ -77,8 +86,12 @@ test('an added, moved or removed engine call is reported', () => {
   assert.deepEqual(after({ 'internal/a.go': '' }), ['listed but gone: internal/a.go: /api/signals (use 1)']);
 });
 
+test('the scan skips build copies and other folders without console code', () => {
+  assert.deepEqual(['.next', '.next.prev', 'node_modules', 'e2e', 'app', 'next.config.ts'].filter(isConsole), ['app', 'next.config.ts']);
+});
+
 test('the scan reads each form of a console call', () => {
-  for (const [code, want] of [
+  for (const [code, ...want] of [
     ["api<{ a: string }>('/engine/settings')", 'GET /engine/settings'],
     ["api('/engine/portfolio', undefined, schema)", 'GET /engine/portfolio'],
     ["api('/engine/settings', { method: 'POST', body: JSON.stringify(p) })", 'POST /engine/settings'],
@@ -89,8 +102,13 @@ test('the scan reads each form of a console call', () => {
     ["const base = '/engine';", 'GET /engine'],
     ["fetch('/api/v1/engine/settings')", 'GET /engine/settings'],
     ["fetch(API + 'engine/settings')", 'GET /engine/settings'],
-  ]) assert.deepEqual(scan({ 'web/a.ts': code }), { 'web/a.ts': [want] }, code);
-  for (const code of ["api('/runs')", "// api('/engine/settings')", "const s = 'engine';", "import x from './engine-state'", 'the engine answers'])
+    ["['/engine/settings', '/engine/portfolio'].map(api)", '? /engine/portfolio', '? /engine/settings'],
+    ["poll('/engine/settings', r = api('/engine/portfolio'))", '? /engine/settings', 'GET /engine/portfolio'],
+    ["api(`/engine/x?a=${f('b')}`, { method: 'POST' })", '? /engine/x'],
+    ["api('/engine/x' + query, { method: 'POST' })", '? /engine/x'],
+    ["fetch('http://127.0.0.1:1/engine/settings'); // not '/engine/portfolio'", 'GET /engine/settings'],
+  ]) assert.deepEqual(scan({ 'web/a.ts': code }), { 'web/a.ts': want }, code);
+  for (const code of ["api('/runs')", "// api('/engine/settings')", "api('/runs'); // was api('/engine/settings')", "const s = 'engine';", "import x from './engine-state'", 'the engine answers'])
     assert.deepEqual(scan({ 'web/a.ts': code }), {}, code);
 });
 
@@ -101,9 +119,9 @@ test('the scan reads each form of an engine path in Go', () => {
     ['r2.URL.Path = "/api" + sub', '/api'],
     ['u := fmt.Sprintf("%s/api/chart?n=%d", base, n)', '/api/chart'],
     ['u := fmt.Sprintf("/api/%s", name)', '/api/'],
-    ['u := `http://127.0.0.1:1/api/chart`', '/api/chart'],
+    ['u := `http://127.0.0.1:1/api/chart` // not "/api/settings"', '/api/chart'],
     ['var engineRoutes = map[string]bool{"POST /settings": true}', 'POST /settings'],
   ]) assert.deepEqual(scan({ 'internal/a.go': code }), { 'internal/a.go': [want] }, code);
-  for (const code of ['m.HandleFunc("GET /api/v1/health", s.health)', '// reads "/api/settings"', 'import "x/platform/internal/api"', 'const u = "https://api.example.com/api/v2/doc"'])
+  for (const code of ['m.HandleFunc("GET /api/v1/health", s.health)', '// reads "/api/settings"', 'get(u) // reads "/api/settings"', 'import "x/platform/internal/api"', 'const u = "https://api.example.com/api/v2/doc"'])
     assert.deepEqual(scan({ 'internal/a.go': code }), {}, code);
 });
