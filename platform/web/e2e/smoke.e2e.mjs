@@ -197,6 +197,14 @@ const PAGE_CHECKS = {
     await page.keyboard.press('Enter');
     await page.getByRole('status').filter({ hasText: 'Restored.' }).waitFor({ timeout: SETTLE_CAP_MS });
     await focusOn(page, /^Archive$/);
+    // a control the operator reaches while the request runs keeps the focus
+    await page.keyboard.press('Enter');
+    await confirmArchive(page, dialog);
+    const search = page.getByRole('textbox', { name: 'Search strategies' });
+    await search.focus();
+    await page.getByRole('status').filter({ hasText: 'Archived.' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByRole('button', { name: 'Restore', exact: true, disabled: false }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await focused(search), 'the focus left Search strategies after the archive');
   },
   'refused archive shows the conflict with Reload': async (page) => {
     const { sent, dialog } = await openStrategies(page, { status: 409, json: { error: 'strategy changed', hint: 'reload it', code: 'stale_base_version', currentVersion: 4 } });
