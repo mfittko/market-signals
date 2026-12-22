@@ -64,7 +64,8 @@ const openStrategy = async (page, name, prompt) => {
 };
 // walks the wizard to its Review step and returns the prompt editor
 const wizardReview = async (page, name) => {
-  await page.goto(BASE + '/strategies', { waitUntil: 'load' });
+  // the page requests its list only after hydration, and a click before that is lost
+  await Promise.all([page.waitForRequest(BASE + '/api/v1/strategies'), page.goto(BASE + '/strategies', { waitUntil: 'load' })]);
   await press(page.getByRole('button', { name: 'New strategy', exact: true }), 'New strategy', 'console.log');
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
   await page.getByRole('combobox', { name: 'Instrument', exact: true }).selectOption('SMOKE/TEST');
@@ -227,19 +228,21 @@ scenario('a sent signal raises one browser notification while the engine is stop
 });
 
 scenario('the wizard creates a strategy after a coach proposal is undone', async (page) => {
-  const name = 'E2E wizard undo', proposal = 'Proposed by the stubbed coach.';
+  const name = 'E2E wizard undo', edit = 'Edited by hand before the coach.', proposal = 'Proposed by the stubbed coach.';
   await page.route(GRILL, (route) => route.fulfill({ status: 200, json: { reply: 'A rewrite.', turn: { prompt: proposal } } }));
   const editor = await wizardReview(page, name);
-  const before = await editor.inputValue();
-  if (!before.startsWith(`Strategy ${name} for SMOKE/TEST on M5.`)) throw new Error(`the wizard prompt reads "${before}"`);
+  const generated = await editor.inputValue();
+  if (!generated.startsWith(`Strategy ${name} for SMOKE/TEST on M5.`)) throw new Error(`the wizard prompt reads "${generated}"`);
+  // a hand edit tells a restored text from a regenerated one
+  await editor.fill(edit);
   await press(page.getByRole('button', { name: 'Start the grill', exact: true }), 'Start the grill', 'console.log');
   await holds(editor, proposal, 'console.log');
   await press(page.getByRole('button', { name: 'Undo the proposal', exact: true }), 'Undo the proposal', 'console.log');
-  await holds(editor, before, 'console.log');
+  await holds(editor, edit, 'console.log');
   await press(page.getByRole('button', { name: 'Create strategy', exact: true }), 'Create strategy', 'console.log');
   await see(page.getByRole('status').filter({ hasText: `Created ${name}.` }), `Created ${name}.`, 'api.log');
   const { versions } = await readStrategy(name);
-  if (versions.length !== 1 || versions[0].version !== 1 || versions[0].prompt !== before) throw new Error(`the API holds ${JSON.stringify(versions)}, want version 1 with the text from before the proposal`);
+  if (versions.length !== 1 || versions[0].version !== 1 || versions[0].prompt !== edit) throw new Error(`the API holds ${JSON.stringify(versions)}, want version 1 with the text from before the proposal`);
 });
 
 scenario('a failed coach reply shows the error and keeps the draft', async (page) => {
