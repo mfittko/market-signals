@@ -33,8 +33,8 @@ func GoOwnsAlerts(ctx context.Context, d *sql.DB) bool {
 
 // FilterFailing reports whether every flip that the filter judged at the newest three bar close times of all pairs
 // failed, with the newest close at most 24 hours before now. A flip sent with the filter off counts as judged. A
-// failure at the daily model cap does not count, because health reports the cap itself. The match is "gateway: cap_",
-// because the 90-unit limit cuts the reason of two failed providers inside "cap_reached".
+// failure whose stored reason names the daily model cap does not count, because health reports the cap itself. The match
+// is "gateway: cap_", because the 90-unit limit cuts the reason of two failed providers inside "cap_reached".
 func FilterFailing(ctx context.Context, d *sql.DB, now time.Time) (bool, error) {
 	var failing bool
 	err := d.QueryRowContext(ctx, `SELECT count(*) = 3 AND min(failed) AND max(closed) * 1000 >= $1 FROM (
