@@ -261,7 +261,7 @@ func integer(min, max float64) func(any) error {
 	return func(v any) error {
 		f, ok := v.(float64)
 		if !ok || f != math.Trunc(f) || f < min || f > max {
-			return fmt.Errorf("must be an integer from %g to %g", min, max)
+			return fmt.Errorf("must be an integer from %.0f to %.0f", min, max)
 		}
 		return nil
 	}

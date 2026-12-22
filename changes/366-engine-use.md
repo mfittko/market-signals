@@ -1,0 +1,1 @@
+- Platform: `/api/v1/health` shows in `engine.requests` how often the api sent each request to the Node engine since it started, by method and path. A test lists every engine call of the console and every engine path in Go, and fails when one is added or removed without a list update (#667)

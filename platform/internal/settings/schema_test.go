@@ -16,7 +16,10 @@ func TestCheck(t *testing.T) {
 	}{
 		{FromAPI, "port", float64(8787), ""},
 		{FromAPI, "port", "8787", "must be an integer"},
-		{FromAPI, "port", float64(0), "must be an integer"},
+		{FromAPI, "port", float64(0), "must be an integer from 1 to 65535"},
+		// the limits are printed in full, without an exponent
+		{FromAPI, "maxCompletionTokens", float64(3e9), "must be an integer from 1 to 2147483647"},
+		{FromAPI, "GNEWS_REQUEST_BUDGET", float64(1e16), "must be an integer from 0 to 1000000000000000"},
 		{FromAPI, "nope", "x", "unknown settings key"},
 		{FromAPI, "provider", "gpt", "must be one of"},
 		{FromAPI, "keepFresh", "1", ""},

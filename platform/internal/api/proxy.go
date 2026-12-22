@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 // engineRoutes is the allowlist of engine routes the console may reach through
@@ -143,6 +144,7 @@ func (s *Server) engineProxy() http.Handler {
 		r2.URL.Path = "/api" + sub
 		r2.Header.Del("Origin") // the engine trusts only its own origin; the console origin was checked by originGuard
 		r2.Header.Del("Cookie")
+		tools.CountRequest(r2.Method, r2.URL.Path)
 		rp.ServeHTTP(w, r2)
 	})
 }

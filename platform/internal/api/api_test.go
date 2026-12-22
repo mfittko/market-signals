@@ -2610,6 +2610,82 @@ func TestHealthReportsTheNewestMarkedBackup(t *testing.T) {
 	}
 }
 
+// The counter is process-wide, so the test compares the counts before and after.
+func TestHealthCountsEveryEngineRequest(t *testing.T) {
+	ctx := t.Context()
+	st := queue.NewDB(testutil.DB(t))
+	// the newest bar opens in the current minute, so the monitor feed is fresh and holds nothing back
+	bars := make([]marketdata.Candle, 130)
+	newest := time.Now().UTC().Truncate(time.Minute)
+	for i := range bars {
+		bars[i] = marketdata.Candle{Time: newest.Add(-time.Duration(len(bars)-1-i) * time.Minute), Open: 70, High: 71, Low: 69, Close: 70, Volume: 10, Complete: true}
+	}
+	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M1", bars); err != nil {
+		t.Fatal(err)
+	}
+	eng := fakeEngine(t)
+	const dead = "http://127.0.0.1:1" // refuses every connection
+	start := func(engine string) string {
+		hs := httptest.NewServer(New(Config{EngineURL: engine}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+		t.Cleanup(hs.Close)
+		return hs.URL
+	}
+	up, down, unset := start(eng.URL), start(dead), start("")
+	read := func(base string) map[string]any {
+		t.Helper()
+		code, out := call(t, "GET", base+"/api/v1/health", "", "", nil)
+		counts, ok := out["engine"].(map[string]any)["requests"].(map[string]any)
+		if code != 200 || !ok {
+			t.Fatalf("health: %d %v", code, out["engine"])
+		}
+		return counts
+	}
+	send := func(want int, method, target, body string) map[string]any {
+		t.Helper()
+		code, out := call(t, method, target, "", body, map[string]string{"X-Test": "secret-header"})
+		if code != want {
+			t.Fatalf("%s %s: got %d, want %d: %v", method, target, code, want, out)
+		}
+		return out
+	}
+
+	before := read(unset)
+	var out any
+	if err := tools.NewEngine(eng.URL).Get(ctx, "/api/indicators", url.Values{"instrument": {"secret-query"}}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := tools.NewEngine(dead).Get(ctx, "/api/decision-context", nil, &out); err == nil {
+		t.Fatal("the dead engine answered")
+	}
+	send(200, "GET", up+"/api/v1/engine/signals?instrument=secret-query", "")
+	send(502, "GET", down+"/api/v1/engine/signals", "")
+	// the watcher guard reads the engine settings before the proxy forwards the save
+	send(200, "POST", up+"/api/v1/engine/settings", `{"watchers":"SECRET/BODY|M5"}`)
+	if got := send(409, "POST", down+"/api/v1/engine/settings", `{"watchers":""}`); got["error"] != "The alert list was not changed: the engine settings could not be read." {
+		t.Fatalf("guard message: %v", got)
+	}
+	// refused before any request is sent
+	send(404, "GET", up+"/api/v1/engine/health", "")
+	send(403, "POST", up+"/api/v1/engine/settings", `{"bot":{}}`)
+	send(502, "GET", unset+"/api/v1/engine/signals", "")
+	if _, err := (monitor.EngineFeed{Eng: tools.NewEngine(eng.URL), DB: st.DB}).Market(ctx, "WTICO/USD", "M1"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := map[string]float64{}
+	for route, n := range read(up) { // this read asks the engine for its health and counts that request
+		was, _ := before[route].(float64)
+		if d := n.(float64) - was; d != 0 {
+			got[route] = d
+		}
+	}
+	want := map[string]float64{"GET /api/indicators": 1, "GET /api/decision-context": 1, "GET /api/signals": 2,
+		"GET /api/settings": 2, "POST /api/settings": 1, "GET /api/portfolio": 1, "GET /api/health": 1}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("engine requests:\n got %v\nwant %v", got, want)
+	}
+}
+
 func TestHealthReportsTheBuild(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
 	// port 1 refuses the engine probe, so the health answer is degraded and must still be 200 and ok
