@@ -74,8 +74,8 @@ In the console:
 2. The control plane reads the engine with GET calls. The agent `get_prediction` tool and the console use
    the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the mirrored settings
    enable it. When `MS_SETTINGS` names an engine file, each paid attempt also requires opt-in and a matching key
-   in that file. Without it, each attempt checks the Go settings alone. With a file, restart the API to refresh the mirror after changing the key
-   or enabling predictions in Settings, even if the key was already saved.
+   in that file. Without it, each attempt checks the Go settings alone. A save on the console Settings page refreshes the mirror.
+   Restart the API after you change the key or the opt-in in that file by hand or in the engine's own settings page.
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
@@ -289,7 +289,12 @@ stays the live source until the Go store owns settings writes
   including the fail-closed removal of `OPENAI_API_KEY` when `OPENAI_BASE_URL` is refused. For mirrored keys,
   imports overwrite store-only `PATCH` values and delete keys the file lacks. Job owner flags,
   `noTradeGateEnabled` and `botModelCalls` are untouched. While `jobOwner.bot` is `go`, the import also keeps the
-  stored `bot` block. Console edits that write `settings.json` reach Go at the next api start.
+  stored `bot` block. After the engine accepts a settings save through the console
+  proxy, the api runs the same import before it answers. A failed import is logged, and the answer still reports the
+  engine save. An edit of the file by hand or in the engine's own settings page reaches Go at the next api start or
+  the next console save.
+- `GET /api/v1/settings` also returns `owners`, the owner of each job kind. While `owners.bot` is `go`, the **Paper bots**
+  card on the Settings page switches each configured bot on or off through the Go `PATCH`, also without the engine.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
   rule), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but
@@ -600,7 +605,7 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
 - Combos are the `watchers` pairs, the `bot.bots` keys, every stored pair, and the M1 and own pair of every open
   shadow position. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
   `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers` and `bot.bots` from the Go settings
-  store, so a console change reaches it at the next api start.
+  store on each sweep, so a console change reaches it at the next sweep.
 - A combo with no stored bar seeds 500 bars. A combo whose newest bar opened more than 2 bars ago fetches the
   missing bars plus 2, at most 2500, then repairs up to 3 gaps wider than 3 bars in the fetched window. A seed or
   tail fetch with no complete bar backs the combo off for 30 min; a probe or a gap repair sets no backoff.
@@ -682,9 +687,11 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   not carried. The current rows are the 40 newest signal rows of the timeframe, so a flip older than those comes
   from the stored rows. The quote is the live mid with
   `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
-  Go resolves the active bot strategy from the settings and strategy stores, which can lag a console edit until
-  the next API start. If it resolves, `engineStrategy` records its `name`, numeric `dbVersion`, `version` (the first
-  eight lowercase hex characters of the prompt's SHA-256 hash) and `resolvedAt` (resolution time in UTC RFC3339).
+  Go resolves the active bot strategy from the settings and strategy stores. The settings store can lag an edit of
+  the settings file by hand or in the engine's own settings page until the next api start or console save. The
+  strategy store can lag a strategy edit in the engine until the next `strategies-import` run. If it resolves,
+  `engineStrategy` records its `name`, numeric `dbVersion`, `version` (the first eight lowercase hex characters of the
+  prompt's SHA-256 hash) and `resolvedAt` (resolution time in UTC RFC3339).
   The reference omits the prompt. Any console strategy frozen on the run takes precedence. If no bot strategy
   resolves, Go omits `engineStrategy`.
   The snapshot makes no engine chart or indicators call. The portfolio (required) and the trader memories (optional)
