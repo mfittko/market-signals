@@ -468,11 +468,12 @@ scenario('a failed portfolio poll hides the old figures until the next good poll
 scenario('the Recent alerts card names each source that cannot be read', async (page) => {
   let down = ['trade'];
   let runs = [{ id: 7, status: 'succeeded', agentName: 'E2E agent', finishedAt: '2026-11-20T12:00:00Z', proposal: { action: 'open', side: 'long', reasoning: 'Stubbed proposal' } }];
-  const source = (url, name, json) => page.route(url, (route) => route.fulfill(down.includes(name) ? { status: 500, json: { error: 'read failed' } } : { status: 200, json: json() }));
+  let bare = ''; // this source answers 200 without its field
+  const source = (url, name, json) => page.route(url, (route) => route.fulfill(down.includes(name) ? { status: 500, json: { error: 'read failed' } } : bare === name ? { status: 200, body: 'not JSON' } : { status: 200, json: json() }));
   await source('**/api/v1/engine/portfolio', 'trade', () => fixture['GET /engine/portfolio']);
   await source('**/api/v1/engine/signals?*', 'signal', () => fixture['GET /engine/signals']);
   await source('**/api/v1/engine/settings', 'settings', () => fixture['GET /engine/settings']);
-  await source('**/api/v1/settings', 'settings', () => ({ revision: 1, settings: {} }));
+  await source('**/api/v1/settings', 'goSettings', () => ({ revision: 1, settings: { watchers: 'SMOKE/TEST|M5' } }));
   await source('**/api/v1/runs?limit=40', 'proposal', () => ({ runs }));
   const card = page.locator('section.card', { has: page.getByRole('heading', { name: 'Recent', exact: true }) });
   const error = card.getByRole('alert');
@@ -490,15 +491,23 @@ scenario('the Recent alerts card names each source that cannot be read', async (
   if (await empty.count() || !await error.isVisible()) throw new Error('a filter without rows hid the failed read');
   await card.getByLabel('Kind').selectOption('all');
 
-  for (const name of ['signal', 'settings']) {
-    down = [name];
+  for (const names of [['signal'], ['settings', 'goSettings']]) {
+    down = names;
     await poll();
     await failed('Signals');
-    if (!await proposal.isVisible()) throw new Error(`a failed ${name} read hid the proposal row`);
+    if (!await proposal.isVisible()) throw new Error(`a failed ${names[0]} read hid the proposal row`);
     down = [];
     await poll();
     await error.waitFor({ state: 'detached', timeout: WAIT_MS });
   }
+
+  down = ['settings']; // the Go settings name the watched pairs
+  for (const [name, kind] of [['signal', 'Signals'], ['proposal', 'Agent proposals'], ['goSettings', 'Signals'], ['trade', 'Paper trades']]) {
+    bare = name;
+    await poll();
+    await failed(kind);
+  }
+  bare = '';
 
   down = ['signal', 'proposal', 'trade'];
   await poll();

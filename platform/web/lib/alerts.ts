@@ -29,16 +29,17 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   const out: AlertEvent[] = [];
   const failed = new Set<AlertKind>();
   const fail = (kind: AlertKind) => () => { failed.add(kind); return null; };
+  // api() gives {} for a body that is not JSON; the spreads and field reads before each catch throw then, so the read counts as failed
   const [settings, runs, pf] = await Promise.all([
     // the engine is stopped once Go owns the alerts, so the Go settings name the watched pairs then
     api<{ watchers?: string }>('/engine/settings')
-      .catch(() => api<{ settings: { watchers?: string } }>('/settings').then((r) => r.settings))
+      .catch(() => api<{ settings: { watchers?: string } }>('/settings').then((r) => ({ watchers: r.settings.watchers })))
       .catch(fail('signal')),
-    api<{ runs: RunRow[] }>('/runs?limit=40').catch(fail('proposal')),
-    api<{ portfolio: { trades: Trade[]; positions: Open[] } }>('/engine/portfolio').catch(fail('trade')),
+    api<{ runs: RunRow[] }>('/runs?limit=40').then((r) => [...r.runs]).catch(fail('proposal')),
+    api<{ portfolio: { trades: Trade[]; positions: Open[] } }>('/engine/portfolio').then(({ portfolio: p }) => ({ trades: p.trades.slice(0, 15), positions: [...p.positions] })).catch(fail('trade')),
   ]);
   const lists = await Promise.all(combos(settings?.watchers).map(([i, g]) =>
-    api<{ signals: Signal[] }>(`/engine/signals?instrument=${encodeURIComponent(i)}&granularity=${g}&limit=6`).then((r) => r.signals).catch(fail('signal'))));
+    api<{ signals: Signal[] }>(`/engine/signals?instrument=${encodeURIComponent(i)}&granularity=${g}&limit=6`).then((r) => [...r.signals]).catch(fail('signal'))));
   for (const s of lists.flatMap((l) => l ?? [])) {
     const passed = isAlerted(s);
     out.push({
@@ -48,7 +49,7 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
       detail: `${s.verdict === 'unfiltered' ? 'Unfiltered' : passed ? 'Passed the filter' : notAlertedLabel(s)}${s.reason ? `: ${s.reason}` : ''}`, href: `/instruments/${slug(s.instrument)}?granularity=${encodeURIComponent(s.granularity)}`, tone: passed ? (s.signal === 'buy' ? 'good' : 'bad') : undefined,
     });
   }
-  for (const r of runs?.runs ?? []) {
+  for (const r of runs ?? []) {
     const p = r.proposal;
     if (r.status !== 'succeeded' || !p || p.action === 'hold') continue;
     out.push({
@@ -56,10 +57,10 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
       detail: p.reasoning ?? '', href: `/runs/${r.id}`, tone: 'warn',
     });
   }
-  for (const t of pf?.portfolio.trades.slice(0, 15) ?? []) {
+  for (const t of pf?.trades ?? []) {
     out.push({ id: `t:${t.id}`, kind: 'trade', at: t.close_time, title: `Paper ${t.side} on ${t.instrument} closed ${money(t.realized)}`, detail: t.close_reason, href: `/instruments/${slug(t.instrument)}`, tone: t.realized >= 0 ? 'good' : 'bad' });
   }
-  for (const o of pf?.portfolio.positions ?? []) {
+  for (const o of pf?.positions ?? []) {
     out.push({ id: `o:${o.id}`, kind: 'trade', at: o.entry_time, title: `Paper ${o.side} opened on ${o.instrument} at ${o.entry_price}`, detail: 'Open position', href: `/instruments/${slug(o.instrument)}`, tone: 'warn' });
   }
   // ids must be unique: React keys and the notifier's "already seen" set both rely on it
