@@ -402,10 +402,11 @@ engine proxy route reaches them.
 The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
 reason, last fire and expiry. Edit changes the price levels, thresholds, mode, cooldown and expiry. Another instrument,
 timeframe or condition kind needs a new rule, which only a direct `POST` creates. The list refreshes every 30 seconds,
-and an open edit form keeps its values. The API has no revision check, so a save replaces each change made while the form
-was open. This includes the expiry that a `once` rule gets when it fires, so the save starts that rule again.
-One stored rule that the API cannot read fails the whole list with a 500. The page then names this possible cause, and
-the feed still loads.
+and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
+lost. The API has no revision check, so a save replaces each change made while the form was open. This includes the
+expiry that a `once` rule gets when it fires, so the save starts that rule again.
+One stored rule that the API cannot read fails the whole list with a 500 and a JSON error. The page then names this
+possible cause, and the feed still loads.
 
 ## Offline follow-through watches
 

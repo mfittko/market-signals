@@ -13,6 +13,8 @@ test('every condition kind reads as plain words', () => {
     [{ kind: 'ema_position', dir: 'above', reference: 'ema200' }, 'the bar closes above EMA 200'],
     [{ kind: 'extreme_distance', reference: 'high', threshold: 0.5 }, 'the bar closes at most 0.5 ATR below the 20-bar high'],
     [{ kind: 'extreme_distance', reference: 'low', threshold: 0.5 }, 'the bar closes at most 0.5 ATR above the 20-bar low'],
+    [{ kind: 'extreme_distance', reference: 'high' }, 'the bar closes at the 20-bar high'],
+    [{ kind: 'extreme_distance', reference: 'low' }, 'the bar closes at the 20-bar low'],
     [{ kind: 'fresh_flip' }, 'the supertrend flips'],
     [{ kind: 'fresh_flip', filter: 'any' }, 'the supertrend flips'],
     [{ kind: 'fresh_flip', filter: 'sell' }, 'the supertrend flips to sell'],

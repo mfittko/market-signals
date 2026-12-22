@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, type ApiError } from '@/lib/api';
 import { timeMs } from '@/lib/alerts';
 import { alertRulesSchema, type AlertRule } from '@/lib/contract';
@@ -19,12 +19,14 @@ export function AlertRules() {
   const latest = useRef(0);
   const load = useCallback(async () => {
     const n = ++latest.current;
-    const [list, err] = await api('/alert-rules', undefined, alertRulesSchema).then((r) => [r.rules, null] as const, (e: ApiError) => [null, e.status === 500
+    const [list, err] = await api('/alert-rules', undefined, alertRulesSchema).then((r) => [r.rules, null] as const, (e: ApiError) => [null, e.status === 500 && e.body?.error // the console proxy answers a 500 without one while the api is down
       ? 'The rules cannot be loaded. A stored rule that the api cannot read is a possible cause. The api log holds the error. The alerts below still load.'
       : `The rules cannot be loaded: ${message(e)}`] as const);
-    if (n !== latest.current) return; // a later request owns the list
-    if (list) setRules(list);
-    setError(err);
+    if (n === latest.current) { // else a later request owns the list
+      if (list) setRules(list);
+      setError(err);
+    }
+    return !err;
   }, []);
   useEffect(() => {
     void load();
@@ -50,21 +52,32 @@ export function AlertRules() {
   );
 }
 
-function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Promise<void>; onDeleted: () => void }) {
+// Stable, so it scrolls once per message and not on each render.
+const reveal = (el: HTMLElement | null) => { el?.scrollIntoView({ block: 'nearest' }); };
+
+function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Promise<boolean>; onDeleted: () => void }) {
   const [editing, setEditing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; inForm: boolean } | null>(null);
   const busy = useRef(false); // a guard instead of disabled buttons, because a disabled button loses the focus
   const editButton = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const send = async (init: RequestInit, done?: () => void) => {
-    if (busy.current) return;
+  const refused = (inForm: boolean) => {
+    if (busy.current) setError({ text: 'Another change of this rule was still running, so this action was not done. Try again.', inForm });
+    return busy.current;
+  };
+  const send = async (init: RequestInit, inForm: boolean, done?: () => void) => {
+    if (refused(inForm)) return;
     busy.current = true; setError(null);
-    try { await api(`/alert-rules/${r.id}`, init); await load(); done?.(); }
-    catch (e) { setError(message(e)); }
+    try {
+      await api(`/alert-rules/${r.id}`, init);
+      if (await load()) done?.();
+      else setError({ text: 'The change is saved, but the list did not reload.', inForm });
+    } catch (e) { setError({ text: message(e), inForm }); }
     finally { busy.current = false; }
   };
   const close = () => { setEditing(false); setError(null); editButton.current?.focus(); };
   const { label, cls, note } = ruleState(r);
+  const problem = error && <p key={error.text} ref={reveal} className="msg err" role="alert" style={{ gridColumn: '1 / -1', margin: 0 }}>{error.text}</p>;
   return (
     <li className="agent">
       <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}><strong>{r.instrument} {r.timeframe}</strong> Fires when {r.conditions.map(conditionText).join(' and ')}.</div>
@@ -74,13 +87,13 @@ function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Pr
         {note && <div>{note}</div>}
       </div>
       <div className="chips" style={{ gridColumn: '1 / -1' }}>
-        <button ref={editButton} type="button" className="ghost" aria-label={`Edit rule ${r.id}`} aria-expanded={editing} onClick={() => (editing ? close() : setEditing(true))}>Edit</button>
-        <button type="button" className="ghost" aria-label={`${r.muted ? 'Unmute' : 'Mute'} rule ${r.id}`} onClick={() => void send({ method: 'PATCH', body: JSON.stringify({ muted: !r.muted }) })}>{r.muted ? 'Unmute' : 'Mute'}</button>
+        <button ref={editButton} type="button" className="ghost" aria-label={`Edit rule ${r.id}`} aria-expanded={editing} onClick={() => { if (refused(false)) return; if (editing) close(); else setEditing(true); }}>Edit</button>
+        <button type="button" className="ghost" aria-label={`${r.muted ? 'Unmute' : 'Mute'} rule ${r.id}`} onClick={() => void send({ method: 'PATCH', body: JSON.stringify({ muted: !r.muted }) }, false)}>{r.muted ? 'Unmute' : 'Mute'}</button>
         <button type="button" className="ghost" aria-label={`Delete rule ${r.id}`} onClick={(e) => { e.currentTarget.focus(); dialog.current?.showModal(); }}>Delete</button>
       </div>
-      {error && <p className="msg err" role="alert" style={{ gridColumn: '1 / -1', margin: 0 }}>{error}</p>}
-      {editing && <RuleForm current={r} onCancel={close} onSave={(body) => void send({ method: 'PUT', body: JSON.stringify(body) }, close)} />}
-      <ConfirmDialog ref={dialog} title={`Delete rule ${r.id}?`} confirmLabel="Delete" onConfirm={() => void send({ method: 'DELETE' }, onDeleted)}>
+      {!error?.inForm && problem}
+      {editing && <RuleForm current={r} problem={error?.inForm && problem} onCancel={() => { if (!refused(true)) close(); }} onSave={(body) => void send({ method: 'PUT', body: JSON.stringify(body) }, true, close)} />}
+      <ConfirmDialog ref={dialog} title={`Delete rule ${r.id}?`} confirmLabel="Delete" onConfirm={() => void send({ method: 'DELETE' }, false, onDeleted)}>
         This deletes the rule for {r.instrument} {r.timeframe} and its recorded fires. You cannot undo it.
       </ConfirmDialog>
     </li>
@@ -88,7 +101,7 @@ function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Pr
 }
 
 // The form keeps the rule it opened with, so a refresh of the list changes no field.
-function RuleForm({ current, onSave, onCancel }: { current: AlertRule; onSave: (body: ReturnType<typeof ruleBody>) => void; onCancel: () => void }) {
+function RuleForm({ current, problem, onSave, onCancel }: { current: AlertRule; problem: ReactNode; onSave: (body: ReturnType<typeof ruleBody>) => void; onCancel: () => void }) {
   const [rule] = useState(current);
   const [edits, setEdits] = useState<Record<string, string>>({});
   const field = (key: string, stored: string) => ({ value: edits[key] ?? stored, onChange: (e: { target: { value: string } }) => setEdits({ ...edits, [key]: e.target.value }), required: true });
@@ -103,8 +116,9 @@ function RuleForm({ current, onSave, onCancel }: { current: AlertRule; onSave: (
       ))}
       <label>Mode<select {...field('mode', rule.mode)}><option value="once">Fire once</option><option value="repeat">Repeat</option></select></label>
       <label>Cooldown in bars, for Repeat only<input type="number" min={0} step={1} {...field('cooldown', String(rule.cooldownBars))} /></label>
-      <label>Expiry, at most 30 days ahead<input type="datetime-local" {...field('expires', localInput(timeMs(rule.expiresAt)))} /></label>
+      <label>Expiry, at most 30 days ahead<input type="datetime-local" max="9999-12-31T23:59" {...field('expires', localInput(timeMs(rule.expiresAt)))} /></label>
       <div className="chips"><button type="submit">Save</button><button type="button" className="ghost" onClick={onCancel}>Cancel</button></div>
+      {problem}
     </form>
   );
 }

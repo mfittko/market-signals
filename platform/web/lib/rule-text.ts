@@ -31,7 +31,7 @@ export function conditionText(c: Condition): string {
     case 'atr_distance':
     case 'vwap_distance': return distance(c, reference);
     case 'ema_position': return `the bar closes ${c.dir} ${reference}`;
-    case 'extreme_distance': return `the bar closes at most ${c.threshold} ATR ${c.reference === 'high' ? 'below the 20-bar high' : 'above the 20-bar low'}`;
+    case 'extreme_distance': return `the bar closes at ${c.threshold === 0 ? '' : `most ${c.threshold} ATR ${c.reference === 'high' ? 'below' : 'above'} `}the 20-bar ${c.reference}`;
     case 'fresh_flip': return `the supertrend flips${c.filter === 'buy' || c.filter === 'sell' ? ` to ${c.filter}` : ''}`;
     case 'impulse': return `a volume impulse${c.filter === 'buy' ? ' up' : c.filter === 'sell' ? ' down' : ''} appears`;
     case 'news_escalation': return 'news escalates';
@@ -49,7 +49,7 @@ export function ruleState({ state, reason }: Pick<AlertRule, 'state' | 'reason'>
   if (state === 'muted') return { label: 'Muted', cls: '', note: unwatched };
   if (unwatched) return { label: 'Not watched', cls: 's-waiting_for_event', note: unwatched };
   if (reason === '') return { label: 'Active', cls: 's-succeeded' };
-  if (reason === 'waiting for data') return { label: 'Waiting for data', cls: 's-waiting_for_event', note: 'The store does not hold all bars that this rule needs yet.' };
+  if (reason === 'waiting for data') return { label: 'Waiting for data', cls: 's-waiting_for_event', note: 'Price data that this rule needs is missing or not usable yet.' };
   if (reason === 'news_escalation disabled') return { label: 'Disabled', cls: 's-waiting_for_event', note: 'News conditions are switched off, so this rule never fires.' };
   return { label: 'Cannot fire', cls: 's-failed', note: `This rule cannot fire: ${reason}.` };
 }

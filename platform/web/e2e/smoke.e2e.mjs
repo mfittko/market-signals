@@ -295,8 +295,8 @@ const PAGE_CHECKS = {
   },
 };
 
-// Alert rules card of /alerts. The first two checks answer the list in the browser, because the states depend on the
-// cycle runner and an unreadable rule cannot be created through the api. The third check uses the isolated Go API.
+// Alert rules card of /alerts. The last check uses the isolated Go API. The other checks answer the list in the browser,
+// because the states depend on the cycle runner and an unreadable rule cannot be created through the api.
 const RULES = BASE + '/api/v1/alert-rules';
 const rulesCard = (page) => page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Alert rules' }) });
 const ruleRow = (page, id) => rulesCard(page).getByRole('listitem').filter({ has: page.getByRole('button', { name: `Edit rule ${id}`, exact: true }) });
@@ -337,7 +337,7 @@ Object.assign(PAGE_CHECKS, {
     await seeRule(page, 1, 'Fires when the bar closes below 91.69 and volume is at least 1.5 times the average of the 20 bars before.');
     await seeRule(page, 1, /Repeats, silent for 5 bars after a fire · Last fire: bar of .+, close 91\.5 · Expires /);
     for (const [id, label, text] of [
-      [1, 'Active', 'Rule 1'], [2, 'Waiting for data', 'does not hold all bars'], [3, 'Disabled', 'never fires'], [4, 'Not watched', 'not watched, so the rule is not evaluated'],
+      [1, 'Active', 'Rule 1'], [2, 'Waiting for data', 'missing or not usable yet'], [3, 'Disabled', 'never fires'], [4, 'Not watched', 'not watched, so the rule is not evaluated'],
       [5, 'Muted', 'No fire yet'], [6, 'Expired', /· Expired .*\d/],
     ]) {
       const pill = await ruleRow(page, id).locator('.pill').textContent();
@@ -352,12 +352,79 @@ Object.assign(PAGE_CHECKS, {
     expect(width <= VIEWPORTS.phone.width, `the page is ${width} px wide at phone width`);
   },
   'a failed rules load names a possible cause and keeps the feed': async (page) => {
-    await page.route(RULES, (route) => route.fulfill({ status: 500, json: { error: 'internal error' } }));
-    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
-    await rulesCard(page).getByRole('alert').filter({ hasText: 'A stored rule that the api cannot read is a possible cause.' }).waitFor({ timeout: SETTLE_CAP_MS });
-    expect(await rulesCard(page).getByText('No alert rules.').count() === 0, 'the failed load also shows the empty state');
-    await seeFeed(page);
+    // the console proxy answers a plain-text 500 while the api is down
+    for (const [answer, text] of [
+      [{ json: { error: 'internal error' } }, 'A stored rule that the api cannot read is a possible cause.'],
+      [{ contentType: 'text/plain', body: 'Internal Server Error' }, 'The rules cannot be loaded: request failed (500)'],
+    ]) {
+      await page.route(RULES, (route) => route.fulfill({ status: 500, ...answer }));
+      await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+      await rulesCard(page).getByRole('alert').filter({ hasText: text }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await rulesCard(page).getByText('No alert rules.').count() === 0, 'the failed load also shows the empty state');
+      await seeFeed(page);
+    }
   },
+  // the browser answers the api, because the check holds a change open and fails the reload after it
+  ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`a running, refused or not reloaded rule change keeps the form open on ${vp}`, async (page) => {
+    const rule = {
+      id: 1, version: 1, instrument: 'SMOKE/TEST', timeframe: 'M5', cooldownBars: 5, mode: 'once', expiresAt: '2026-12-29T10:00:00Z', muted: false, state: 'active', reason: '', lastFire: null,
+      conditions: [90, 91, 92, 93].map((level) => ({ kind: 'atr_distance', reference: 'level', level, comparator: '>=', threshold: 1 })),
+    };
+    const changes = [];
+    let listed = true, refused = true, release;
+    const held = new Promise((ok) => { release = ok; });
+    await page.route(RULES, (route) => route.fulfill(listed ? { headers: { 'X-MS-Contract': '1' }, json: { ok: true, rules: [rule] } } : { status: 502, json: { error: 'down' } }));
+    await page.route(RULES + '/1', async (route) => {
+      changes.push(route.request().method());
+      await held;
+      return route.fulfill(refused ? { status: 400, json: { error: 'conditions[0].level: expected positive price' } } : { json: { ok: true, id: 1 } });
+    });
+    await page.setViewportSize(viewport);
+    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+    const button = (name) => page.getByRole('button', { name: `${name} rule 1`, exact: true });
+    const form = page.getByRole('form', { name: 'Edit rule 1' });
+    const save = form.getByRole('button', { name: 'Save' });
+    const level = form.getByLabel('Price level').first();
+    const formAlert = (text) => form.getByRole('alert').filter({ hasText: text });
+    const RUNNING = 'Another change of this rule was still running';
+    await button('Edit').click();
+    await level.fill('-5');
+
+    await save.click();
+    await form.getByRole('button', { name: 'Cancel' }).click();
+    await formAlert(RUNNING).waitFor({ timeout: SETTLE_CAP_MS });
+    for (const name of ['Edit', 'Mute']) {
+      await button(name).click();
+      await ruleRow(page, 1).getByRole('alert').filter({ hasText: RUNNING }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await form.getByRole('alert').count() === 0, `the message of ${name} is in the form`);
+    }
+    expect(await level.inputValue() === '-5', 'an action during the save changed the form');
+    expect(changes.join() === 'PUT', `the row sent ${changes}`);
+    release();
+    await formAlert('expected positive price').waitFor({ timeout: SETTLE_CAP_MS });
+
+    // Save at the bottom edge leaves no room for the message
+    await level.fill('-6');
+    await button('Mute').click();
+    await ruleRow(page, 1).getByRole('alert').filter({ hasText: 'expected positive price' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await formAlert('expected positive price').waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    await save.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+    await save.click();
+    await formAlert('expected positive price').waitFor({ timeout: SETTLE_CAP_MS });
+    for (const part of [save, formAlert('expected positive price')]) {
+      const box = await part.boundingBox();
+      expect(box.y >= 0 && box.y + box.height <= viewport.height, `${part} is out of view: ${JSON.stringify(box)}`);
+    }
+
+    refused = false; listed = false;
+    await save.click();
+    await formAlert('The change is saved, but the list did not reload.').waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await level.inputValue() === '-6', 'the failed reload changed the form');
+    listed = true;
+    await save.click();
+    await form.waitFor({ state: 'hidden', timeout: SETTLE_CAP_MS });
+    expect(await ruleRow(page, 1).getByRole('alert').count() === 0, 'the message stays after the save');
+  }])),
   'an alert rule is edited, muted, unmuted and deleted through the api': async (page) => {
     const { id } = await callRules('POST', '', {
       version: 1, instrument: 'SMOKE/TEST', timeframe: 'M5', mode: 'repeat', cooldownBars: 3, expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
@@ -398,7 +465,7 @@ Object.assign(PAGE_CHECKS, {
 
       await threshold.fill('0');
       await save.click();
-      await ruleRow(page, id).getByRole('alert').filter({ hasText: 'conditions[0].level: expected positive price' }).waitFor({ timeout: SETTLE_CAP_MS });
+      await form.getByRole('alert').filter({ hasText: 'conditions[0].level: expected positive price' }).waitFor({ timeout: SETTLE_CAP_MS });
       expect(await level.inputValue() === '-5' && await threshold.inputValue() === '0', 'the refused edit changed the entered values');
 
       await level.fill('92.5');
