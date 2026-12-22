@@ -161,7 +161,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | A worker that lost its lease cannot complete, heartbeat or overwrite | `queue_test.go`, `runtime_test.go` reassigned worker |
 | Duplicate completion is a no-op | `queue_test.go` duplicate completion |
 | An agent's `leaseSeconds` budget sets the lease at claim and heartbeat; without it the lease is 30 s | `queue_test.go` agent lease, `runtime_test.go` short lease |
-| A taken port fails before any reaper, alert dispatcher, candle keeper, monitor or pullback pass; shutdown ends open streams, lets in-flight requests finish and stops the loops before the pool closes | `cmd/api/main_test.go`, `api_test.go` stop streams |
+| A taken port fails before any reaper, alert dispatcher, candle keeper, monitor, pullback or strategy review pass; shutdown ends open streams, lets in-flight requests finish and stops the loops before the pool closes | `cmd/api/main_test.go`, `api_test.go` stop streams |
 | Cancel discards a racing completion and leaves no proposal | `queue_test.go`, `runtime_test.go` cancel |
 | Tool allowlist and budget are enforced at execution, every denial audited | `queue_test.go`, `api_test.go` |
 | Instrument scope comes from the snapshot and ignores model arguments | `api_test.go` |
@@ -550,7 +550,8 @@ Known limits:
 
 `internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. The pullback
 recorder, when it is on, enqueues its [setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages)
-whatever `jobOwner.alerts` says. The `rules` hook enqueues the new fires of the [alert rules](#alert-rules) while
+whatever `jobOwner.alerts` says. The [weekly strategy review](#weekly-strategy-review) enqueues its message while
+`jobOwner.bot` is `go`. The `rules` hook enqueues the new fires of the [alert rules](#alert-rules) while
 `jobOwner.alerts` is `go`, without a model call. The `watch` hook does the same for the updates and conclusions of the
 [follow-through watches](#follow-through-watches). While `jobOwner.alerts` is `go`,
 the flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter judges the
@@ -994,9 +995,32 @@ API callers can override either query parameter. A positive `strategy` ID filter
 Freshness applies to the selected candles. The API sets `stale` to `true` when the newest candle is more than
 three bars old and to `null` when there is no candle or the bar duration is unknown.
 
+### Weekly strategy review
+
+The api reviews the paper strategies once a week while `jobOwner.bot` is `go` (`internal/evaluation/review_job.go`). A
+review calls no model, books no trade and changes no strategy, bot or setting.
+
+- A review is due every Saturday at 06:00 UTC. The api checks at its start and then every hour, and it stores one review
+  for each due time. The first start makes a review at once. After an outage of several weeks it makes one review, for
+  the newest due time. An error is logged, and the next check tries again.
+- The table `strategy_reviews` has one row per review: the due time, the time of the review, the time of the newest
+  balance reset and the entries as JSON. Each entry has the verdict, its reason, the numbers of the review time and the
+  numbers that gave the verdict. No row changes later, so each stored verdict can be checked from its own row.
+- With `PUSHOVER_ENABLED` on, each new review queues one message in the same transaction. With it off, the review is stored
+  without a message and gets none later.
+
+The message has the count of each verdict. Below it is each strategy whose verdict differs from the newest earlier review
+of the same version, so a new version is no change. Pushover messages are cut at 1024 characters, which can remove the
+last changes.
+
+```text
+Weekly strategy review: 1 keep, 2 watch, 0 retire, 3 too early
+Trend v3: too early, now watch
+```
+
 ### Strategy review rule
 
-`internal/evaluation/review.go` gives each paper strategy one verdict from its scorecard. The api does not run it yet.
+`internal/evaluation/review.go` gives each paper strategy one verdict from its scorecard.
 A review covers the active version of each strategy that an enabled bot uses on a watched pair inside the scope of the
 strategy. A strategy on several pairs gets one verdict for all of them, so a good pair can hide a bad one.
 

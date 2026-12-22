@@ -194,6 +194,14 @@ func TestSettingsRouteNamesTheJobOwners(t *testing.T) {
 	}
 }
 
+func TestSettingsRouteSaysWhetherAnEngineFileIsSet(t *testing.T) {
+	for api, want := range map[string]bool{settingsServer(t): false, newFileEngine(t, `{}`).api: true} {
+		if code, out := call(t, "GET", api+"/settings", "", "", nil); code != http.StatusOK || out["engineFile"] != want {
+			t.Fatalf("want engineFile %t: %d %v", want, code, out)
+		}
+	}
+}
+
 // fileEngine is an engine whose settings route merges a posted patch into its settings file. A provider named
 // "refused" answers 400 and writes nothing.
 type fileEngine struct {

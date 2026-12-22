@@ -1,5 +1,6 @@
 // Settings page checks of the built console in WebKit. Each scenario starts its own api on a free port with its own
-// database, engine fixture and engine settings file in a temporary directory. The browser sends every /api/v1 request
+// database, engine fixture and engine settings file in a temporary directory. A scenario with stored settings has no
+// engine and no engine file, like the shared stack of the other tests in CI. The browser sends every /api/v1 request
 // to that api, so the shared stack of the other tests is never changed. Only the console server reads it, to check that
 // the address of an instrument page exists, so such a page must use the instrument of seed.sh.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
@@ -30,7 +31,8 @@ const BOTS = {
 };
 
 // owner '' leaves the job owner flag unset. One Node bot is on while Node owns the bot.
-async function startStack(owner) {
+// goSettings are stored in Go, and the api then runs without an engine and an engine file.
+async function startStack(owner, goSettings) {
   const bots = { ...BOTS, 'WTICO/USD|M5': { ...BOTS['WTICO/USD|M5'], enabled: owner !== 'go' } };
   const dir = mkdtempSync(join(tmpdir(), 'settings-e2e-'));
   const file = join(dir, 'settings.json'), db = join(dir, 'ms.db');
@@ -43,6 +45,7 @@ async function startStack(owner) {
     if (req.method === 'GET') return reply(200, { activeProvider: 'none', models: {}, ...read() });
     let body = '';
     for await (const chunk of req) body += chunk;
+    if (stack.engineRefuses) return reply(400, { error: 'refused by the engine' });
     stack.enginePosts.push(JSON.parse(body));
     writeFileSync(file, JSON.stringify({ ...read(), ...JSON.parse(body) }));
     reply(200, { ok: true });
@@ -51,7 +54,8 @@ async function startStack(owner) {
   const port = await listen(probe);
   await new Promise((done) => probe.close(done));
   const env = {
-    PATH: process.env.PATH, HOME: dir, MS_API_ADDR: `127.0.0.1:${port}`, MS_DB_PATH: db, MS_SETTINGS: file, MS_ENGINE_URL: `http://127.0.0.1:${await listen(engine)}`,
+    PATH: process.env.PATH, HOME: dir, MS_API_ADDR: `127.0.0.1:${port}`, MS_DB_PATH: db,
+    ...(goSettings ? {} : { MS_SETTINGS: file, MS_ENGINE_URL: `http://127.0.0.1:${await listen(engine)}` }),
     MS_ALLOWED_ORIGINS: new URL(BASE).host, MS_WORKER_TOKEN: 'e2e-w', MS_INGEST_TOKEN: 'e2e-i', MS_OPERATOR_TOKEN: 'e2e-o',
   };
   let log = '';
@@ -64,7 +68,7 @@ async function startStack(owner) {
     return res.json();
   };
   const stack = {
-    url, call, engineDown: false, enginePosts: [], log: () => log,
+    url, call, engineDown: false, engineRefuses: false, enginePosts: [], log: () => log,
     stored: () => call('GET', '/settings'),
     async stop() {
       if (child.exitCode === null) { child.kill(); await once(child, 'exit'); }
@@ -82,6 +86,7 @@ async function startStack(owner) {
     const store = new DatabaseSync(db);
     store.exec("PRAGMA busy_timeout = 5000; INSERT INTO instruments (symbol, name, market) VALUES ('WTICO/USD', 'WTI oil', 'test'), ('XAU/USD', 'Gold', 'test'), ('BTC/USD', 'Bitcoin', 'test'), ('SMOKE/TEST', 'Smoke test', 'test') ON CONFLICT DO NOTHING");
     store.close();
+    if (goSettings) await call('PATCH', '/settings', goSettings);
     if (owner) await call('PUT', '/operator/job-owners', { bot: owner });
   } catch (e) { await stack.stop(); throw e; }
   return stack;
@@ -89,8 +94,8 @@ async function startStack(owner) {
 
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
-async function scenario(name, owner, width, run) {
-  const stack = await startStack(owner);
+async function scenario(name, owner, width, run, goSettings) {
+  const stack = await startStack(owner, goSettings);
   const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'en-US' });
   context.setDefaultTimeout(10_000);
   // the event stream never ends, and no scenario needs it
@@ -99,10 +104,13 @@ async function scenario(name, owner, width, run) {
     if (pathname === '/api/v1/stream') return route.abort();
     return route.fetch({ url: stack.url + pathname.slice('/api/v1'.length) + search }).then((response) => route.fulfill({ response })).catch(() => {});
   });
+  const engineCalls = [];
+  context.on('request', (r) => { if (r.url().includes('/engine/settings')) engineCalls.push(`${r.method()} ${r.url()}`); });
   const pages = [];
   const open = async (path = '/settings') => { const page = await context.newPage(); pages.push(page); await page.goto(BASE + path); return page; };
   try {
-    await run({ stack, open, context });
+    await run({ stack, open, context, engineCalls });
+    if (goSettings) assert.deepEqual(engineCalls, [], 'the page asked the engine for settings');
     console.log(`ok   ${name} (${width} px)`);
   } catch (e) {
     failed++;
@@ -253,6 +261,7 @@ await scenario('saves from the cards of one tab do not conflict', 'go', 1280, as
   const news = page.getByLabel('GNews mode');
   await ticked(botBox(page, 'WTICO/USD M5'), false);
   await news.waitFor();
+  for (const label of ['Chart indicators', 'Keep candle data fresh in the background']) await page.getByLabel(label).waitFor();
   await botBox(page, 'WTICO/USD M5').click();
   await says(cardOf(page), 'status', 'paper bot is on.');
   await gate.click();
@@ -431,10 +440,12 @@ await scenario('the alerts box of an instrument page saves in turn with the Sett
   let reads = 0;
   page.on('request', (r) => { if (r.method() === 'GET' && r.url().endsWith('/api/v1/settings')) reads++; });
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await page.getByLabel('GNews mode').waitFor(); // the page has sent its first reads
+  await page.waitForURL('**/settings');
+  await page.locator('main').getByText('Loading…', { exact: true }).waitFor(); // the page waits for its first read, which waits for the save
   const early = reads;
   release();
   assert.equal(early, 0, 'the settings were read during the engine save');
+  await page.getByLabel('GNews mode').waitFor();
   const box = botBox(page, 'XAU/USD H1');
   await ticked(box, false);
   await box.click();
@@ -443,6 +454,332 @@ await scenario('the alerts box of an instrument page saves in turn with the Sett
   assert.match(settings.watchers, /SMOKE\/TEST\|M5/);
   assert.equal(settings.bot.bots['XAU/USD|H1'].enabled, true);
 });
+
+await scenario('a refused engine save keeps the typed key', 'node', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const card = page.locator('form').filter({ has: page.getByLabel('Max completion tokens') });
+  const key = card.getByLabel('API key');
+  const save = card.getByRole('button', { name: 'Save', exact: true });
+  await card.getByLabel('Provider').selectOption('openai');
+  await key.fill('sk-draft');
+  stack.engineRefuses = true;
+  await save.click();
+  await says(page, 'alert', 'refused by the engine');
+  assert.equal(await key.inputValue(), 'sk-draft');
+  assert.equal(stack.enginePosts.length, 0);
+  stack.engineRefuses = false;
+  await save.click();
+  await says(page, 'status', 'Saved. The engine uses the new provider');
+  assert.equal(stack.enginePosts[0].OPENAI_API_KEY, 'sk-draft');
+  await page.waitForFunction((el) => el.value === '', await key.elementHandle());
+});
+
+// Without an engine and an engine file. The provider is unset, and the model is stored only in the old flat key.
+const GO_SETTINGS = {
+  OPENAI_API_KEY: 'sk-e2e', OPENAI_BASE_URL: 'https://models.example/v1', model: 'old-model', port: 8787, GNEWS_MODE: 'off',
+  watchers: 'WTICO/USD|M5, XAU/USD|H1', bot: { riskPct: 2, bots: { ...BOTS, 'WTICO/USD|M5': { ...BOTS['WTICO/USD|M5'], enabled: true } } },
+};
+const MASK = '•••';
+const cardNamed = (page, name) => page.getByRole('group', { name, exact: true });
+const pressed = async (page, control) => { await control.focus(); await page.keyboard.press(await control.evaluate((el) => (el.type === 'checkbox' ? 'Space' : 'Enter'))); };
+const saveIn = (card, name = 'Save') => card.getByRole('button', { name, exact: true });
+const patchesOf = (page) => {
+  const sent = [];
+  page.on('request', (r) => { if (r.method() === 'PATCH') sent.push(r.postDataJSON()); });
+  return sent;
+};
+
+for (const width of [1280, 390]) {
+  await scenario('without an engine file each card reads and saves in Go', '', width, async ({ stack, open }) => {
+    const page = await open();
+    const sent = patchesOf(page);
+    const [llm, alerts, filter, prediction] = ['Chat and model', 'Alerts and notifications', 'Signal filter and news', 'Prediction model'].map((n) => cardNamed(page, n));
+    const want = (await stack.stored()).settings;
+    // one save by keyboard: the note beside the control, the focus, the sent fields and the stored values
+    const saves = async (card, control, fields, stored = fields) => {
+      await pressed(page, control);
+      await says(card, 'status', /^Saved\./);
+      assert.ok(await focused(control), 'the control keeps the focus after a save');
+      const { baseRevision, ...patch } = sent.at(-1);
+      assert.deepEqual(patch, fields, 'the save sent other fields');
+      assert.ok(Number.isInteger(baseRevision));
+      for (const [k, v] of Object.entries(stored)) { if (v === null) delete want[k]; else want[k] = v; }
+      assert.deepEqual((await stack.stored()).settings, want, 'the save changed another field or bot');
+    };
+
+    const [provider, model, base, key, tokens] = ['Provider', 'Model', 'Base URL', 'API key', 'Max completion tokens'].map((l) => llm.getByLabel(l));
+    await llm.waitFor();
+    assert.equal(await provider.inputValue(), 'openai-compatible', 'the card shows another provider than Go uses');
+    assert.equal(await model.inputValue(), 'old-model');
+    assert.equal(await key.inputValue(), '');
+    assert.equal(await key.getAttribute('placeholder'), MASK);
+    const text = await page.locator('main').innerText();
+    assert.doesNotMatch(text, /engine|settings\.json|sk-e2e|Chart indicators|Keep candle data|Signal alerts per market/i);
+    const bots = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Paper bots', exact: true }) });
+    assert.match(await bots.innerText(), /1 of 3 on.*read-only until Go owns the paper bot/s);
+    assert.equal(await bots.getByRole('checkbox').count(), 0);
+    for (const card of [llm, alerts, filter, prediction]) assert.ok(await card.getByRole('status').count() && await card.getByRole('alert').count(), 'a region is not mounted before the save');
+
+    assert.deepEqual(await provider.locator('option').allInnerTexts(), ['openai-compatible', 'openai', 'claude-code', 'none'], 'the card offers a provider that Go cannot run');
+
+    // only a save that changes the model or the provider moves the flat model
+    await tokens.fill('2048');
+    await saves(llm, saveIn(llm), { maxCompletionTokens: 2048 });
+    await model.fill('new-model');
+    await saves(llm, saveIn(llm), { model: null, models: { 'openai-compatible': 'new-model' } });
+    await model.fill('');
+    await saves(llm, saveIn(llm), { models: { 'openai-compatible': null } });
+
+    // the browser stops a missing base URL, and Go refuses another one
+    const count = sent.length;
+    await key.fill('sk-draft');
+    for (const missing of ['', '  ', 'models.example']) {
+      await base.fill(missing);
+      await pressed(page, saveIn(llm));
+      assert.equal(await base.evaluate((el) => el.validity.valid), false, `the base URL "${missing}" is accepted`);
+    }
+    assert.equal(sent.length, count);
+    await base.fill('https://models.example/v2?key=1');
+    await pressed(page, saveIn(llm));
+    await says(llm, 'alert', 'Not saved. Base URL: must not carry a query, a fragment or credentials. Correct the value, then save again.');
+    assert.ok(await focused(saveIn(llm)), 'the control keeps the focus after a refusal');
+    assert.equal(await key.inputValue(), 'sk-draft', 'a refusal cleared the typed key');
+    assert.deepEqual((await stack.stored()).settings, want);
+    await base.fill('https://models.example/v2');
+    await saves(llm, saveIn(llm), { OPENAI_BASE_URL: 'https://models.example/v2', OPENAI_API_KEY: 'sk-draft' }, { OPENAI_BASE_URL: 'https://models.example/v2' });
+    assert.equal(await key.inputValue(), '');
+
+    await saves(alerts, alerts.getByRole('checkbox', { name: /^Pushover/ }), { PUSHOVER_ENABLED: '1' });
+    await alerts.getByLabel('Pushover user key').fill('user-1');
+    await saves(alerts, saveIn(alerts, 'Save Pushover keys'), { PUSHOVER_USER: 'user-1' }, { PUSHOVER_USER: MASK });
+    const blank = sent.length;
+    await page.keyboard.press('Enter');
+    assert.equal(sent.length, blank, 'a button without a typed key saved');
+
+    const footnotes = filter.getByRole('checkbox', { name: 'Show source footnotes on breaking news' });
+    await ticked(footnotes, true); // Go shows them while the key is unset
+    await filter.getByLabel('Fresh flip window').fill('1.5');
+    await pressed(page, saveIn(filter));
+    await says(filter, 'alert', 'Not saved. Fresh flip window: must be an integer from 0 to 2147483647. Correct the value, then save again.');
+    assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '1.5');
+    await filter.getByLabel('Fresh flip window').fill('3');
+    await footnotes.click();
+    await filter.getByLabel('GNews mode').selectOption('shadow');
+    await saves(filter, saveIn(filter), { freshBars: 3, sentinelSourceFootnotes: '0', GNEWS_MODE: 'shadow' });
+    await says(filter, 'status', 'Saved. The next cycle and the next chat news call read these.');
+
+    await prediction.getByLabel('TypeSafe API key').fill('ts-1');
+    await saves(prediction, saveIn(prediction, 'Save key'), { TYPESAFE_API_KEY: 'ts-1' }, { TYPESAFE_API_KEY: MASK });
+    await saves(prediction, prediction.getByRole('checkbox'), { predictionEnabled: '1' });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the page scrolls sideways');
+    await page.screenshot({ path: join(OUT, `settings-go-only-${width}.png`), fullPage: true });
+
+    await page.reload();
+    await llm.waitFor();
+    assert.deepEqual([await provider.inputValue(), await model.inputValue(), await base.inputValue(), await tokens.inputValue()],
+      ['openai-compatible', '', 'https://models.example/v2', '2048'], 'the reload shows other model settings');
+    assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '3');
+    await ticked(footnotes, false);
+    await ticked(alerts.getByRole('checkbox', { name: /^Pushover/ }), true);
+    await ticked(prediction.getByRole('checkbox'), true);
+  }, GO_SETTINGS);
+}
+
+await scenario('a provider change keeps the old flat model at its provider', '', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const llm = cardNamed(page, 'Chat and model');
+  await llm.getByLabel('Provider').selectOption('claude-code');
+  assert.equal(await llm.getByLabel('Model').inputValue(), '');
+  await saveIn(llm).click();
+  await says(llm, 'status', 'Saved.');
+  const { settings } = await stack.stored();
+  assert.deepEqual([settings.provider, settings.model, settings.models], ['claude-code', undefined, { 'openai-compatible': 'old-model' }]);
+}, GO_SETTINGS);
+
+await scenario('a provider that Go cannot run is named and can be replaced', '', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const llm = cardNamed(page, 'Chat and model');
+  const provider = llm.getByLabel('Provider');
+  const line = llm.getByText('Go cannot run this provider. Choose another one.', { exact: true });
+  await line.waitFor();
+  const options = () => provider.locator('option').allInnerTexts();
+  assert.equal(await provider.inputValue(), 'anthropic'); // derived from the stored key
+  assert.deepEqual(await options(), ['openai-compatible', 'openai', 'anthropic', 'claude-code', 'none']);
+  const sent = patchesOf(page);
+  await llm.getByLabel('Max completion tokens').fill('64');
+  await saveIn(llm).click();
+  await says(llm, 'status', /^Saved\.$/);
+
+  // a key typed under another provider stays out of the save
+  await llm.getByLabel('API key').fill('sk-hidden');
+  await provider.selectOption('none');
+  assert.equal(await line.count(), 0);
+  await saveIn(llm).click();
+  await says(llm, 'status', 'Saved. Chat, the signal filter and the bot use these settings');
+  assert.deepEqual(sent.map(({ baseRevision, ...patch }) => patch), [{ maxCompletionTokens: 64 }, { provider: 'none' }]);
+  assert.equal((await stack.stored()).settings.provider, 'none');
+  assert.deepEqual(await options(), ['openai-compatible', 'openai', 'claude-code', 'none']);
+
+  // the save cannot clear a key that it did not send
+  await provider.selectOption('openai');
+  await llm.getByLabel('API key').fill('sk-later');
+  await provider.selectOption('claude-code');
+  await saveIn(llm).click();
+  await llm.getByText('active: claude-code', { exact: true }).waitFor();
+  await says(llm, 'status', /^Saved\./);
+  await provider.selectOption('openai');
+  assert.equal(await llm.getByLabel('API key').inputValue(), 'sk-later', 'a save cleared a key that it did not send');
+  await saveIn(llm).click();
+  await llm.getByText('active: openai', { exact: true }).waitFor();
+  assert.equal(sent.at(-1).OPENAI_API_KEY, 'sk-later');
+  await page.waitForFunction((el) => el.value === '', await llm.getByLabel('API key').elementHandle());
+}, { ANTHROPIC_API_KEY: 'sk-a' });
+
+await scenario('a failed first read offers Reload', '', 1280, async ({ open, context, engineCalls }) => {
+  let down = true;
+  await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
+  const page = await open();
+  await says(page, 'alert', 'The settings could not be read: store down');
+  const again = page.getByRole('button', { name: 'Reload', exact: true });
+  await Promise.all([page.waitForResponse((r) => r.url().endsWith('/engine/settings')), again.click()]); // the last request of a load
+  await says(page, 'alert', 'The settings could not be read: store down');
+  // the page asks the engine only while it does not know its source
+  assert.equal(engineCalls.splice(0).length, 2);
+  down = false;
+  await pressed(page, again);
+  assert.equal(await cardNamed(page, 'Chat and model').getByLabel('Model').inputValue(), 'old-model');
+  assert.equal(await page.getByRole('alert').filter({ hasText: 'could not be read' }).count(), 0);
+  await page.waitForFunction(() => document.activeElement?.matches('main h1'));
+  assert.equal(await page.evaluate(() => scrollY), 0, 'Reload moved the page');
+}, GO_SETTINGS);
+
+await scenario('a Reload after two failed first reads hides the old engine error', 'node', 1280, async ({ stack, open, context }) => {
+  let down = true;
+  await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
+  stack.engineDown = true;
+  const page = await open();
+  await says(page, 'alert', 'The settings could not be read: store down');
+  let release;
+  const held = new Promise((done) => { release = done; });
+  await page.route('**/api/v1/engine/settings', async (route) => { await held; await route.fallback(); });
+  down = false;
+  stack.engineDown = false;
+  await Promise.all([page.waitForRequest((r) => r.url().endsWith('/engine/settings')), pressed(page, page.getByRole('button', { name: 'Reload', exact: true }))]);
+  await page.locator('main').getByText('Loading…', { exact: true }).waitFor();
+  assert.equal(await page.locator('main').getByRole('alert').count(), 0, 'the old engine error shows during the new read');
+  release();
+  await page.getByLabel('GNews mode').waitFor();
+  await page.waitForFunction(() => document.activeElement?.matches('main h1'));
+});
+
+for (const width of [1280, 390]) {
+  await scenario('without an engine file a stale save of each card conflicts', '', width, async ({ stack, open }) => {
+    const [winner, loser] = [await open(), await open()];
+    const fresh = (page) => cardNamed(page, 'Signal filter and news').getByLabel('Fresh flip window');
+    const [llm, alerts, filter, prediction] = ['Chat and model', 'Alerts and notifications', 'Signal filter and news', 'Prediction model'].map((n) => cardNamed(loser, n));
+    await filter.waitFor();
+    await fresh(winner).fill('5');
+    await saveIn(cardNamed(winner, 'Signal filter and news')).click();
+    await says(cardNamed(winner, 'Signal filter and news'), 'status', 'Saved.');
+    const before = await stack.stored();
+
+    const sent = patchesOf(loser);
+    await llm.getByLabel('Max completion tokens').fill('99');
+    await alerts.getByLabel('Pushover user key').fill('draft-user');
+    await prediction.getByLabel('TypeSafe API key').fill('draft-key');
+    await fresh(loser).fill('9');
+    const conflict = 'Another tab or client changed the settings.';
+    for (const [card, button] of [[llm, 'Save'], [alerts, 'Save Pushover keys'], [prediction, 'Save key'], [filter, 'Save'], [filter, 'Save']]) {
+      await pressed(loser, saveIn(card, button));
+      await says(card, 'alert', conflict);
+      await loser.waitForFunction(() => document.activeElement?.textContent === 'Reload');
+      assert.ok(await focused(saveIn(card, 'Reload')), 'the conflict moves the focus to Reload');
+      assert.doesNotMatch(await card.innerText(), /stale_base_revision/);
+    }
+    assert.equal(sent.length, 5);
+    assert.deepEqual(new Set(sent.map((p) => p.baseRevision)), new Set([before.revision - 1]), 'the tab took a fresh revision without a reload');
+    assert.deepEqual(await stack.stored(), before, 'a stale save stored something');
+
+    const drafts = async () => [await llm.getByLabel('Max completion tokens').inputValue(), await alerts.getByLabel('Pushover user key').inputValue(),
+      await fresh(loser).inputValue(), await prediction.getByLabel('TypeSafe API key').inputValue()];
+    assert.deepEqual(await drafts(), ['99', 'draft-user', '9', 'draft-key'], 'a conflict changed a draft');
+    let down = true;
+    let release;
+    const held = new Promise((done) => { release = done; });
+    await loser.route('**/api/v1/settings', async (route) => {
+      if (down) return route.fulfill({ status: 500, json: { error: 'down' } });
+      await held;
+      await route.fallback();
+    });
+    await pressed(loser, saveIn(filter, 'Reload'));
+    await says(filter, 'alert', 'The settings could not be read again. Try Reload again.');
+    assert.deepEqual(await drafts(), ['99', 'draft-user', '9', 'draft-key'], 'a failed reload changed a draft');
+
+    down = false;
+    const again = saveIn(filter, 'Reload');
+    await again.focus();
+    const scroll = await loser.evaluate(() => scrollY);
+    await loser.keyboard.press('Enter');
+    // a Reload only reads, so no button says that a save runs
+    for (const card of [llm, filter]) await saveIn(card).and(loser.locator(':disabled')).waitFor();
+    release();
+    await says(filter, 'status', 'Settings reloaded.');
+    assert.ok(await focused(filter), 'Reload moves the focus to the card with the conflict');
+    const [now, end] = await loser.evaluate(() => [scrollY, document.documentElement.scrollHeight - innerHeight]);
+    assert.equal(now, Math.min(scroll, end), 'Reload moved the page');
+    assert.deepEqual(await drafts(), ['', '', '5', ''], 'Reload shows other values than the store');
+    for (const card of [llm, alerts, prediction]) assert.equal(await card.getByText(conflict).count(), 0, 'the conflict of another card stays after Reload');
+
+    await fresh(loser).fill('9');
+    await pressed(loser, saveIn(filter));
+    await says(filter, 'status', 'Saved.');
+    assert.equal((await stack.stored()).settings.freshBars, 9);
+  }, GO_SETTINGS);
+}
+
+await scenario('without an engine file the saves of one tab do not conflict', 'go', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const [llm, filter] = [cardNamed(page, 'Chat and model'), cardNamed(page, 'Signal filter and news')];
+  await llm.getByLabel('Max completion tokens').fill('77');
+  await llm.getByLabel('API key').fill('sk-first');
+  let release;
+  const held = new Promise((done) => { release = done; });
+  await page.route('**/api/v1/settings', async (route) => { if (route.request().method() === 'PATCH') await held; await route.fallback(); });
+  // all of these wait in one queue; the second save of the filter card returns to the first value
+  const [first] = await Promise.all([page.waitForRequest((r) => r.method() === 'PATCH'), saveIn(llm).click()]);
+  assert.equal(first.postDataJSON().OPENAI_API_KEY, 'sk-first');
+  await llm.getByLabel('API key').fill('sk-second');
+  await gateOf(page).getByRole('checkbox').click();
+  await filter.getByLabel('GNews mode').selectOption('auto');
+  await saveIn(filter).click();
+  await filter.getByLabel('GNews mode').selectOption('off');
+  await saveIn(filter).click();
+  await botBox(page, 'XAU/USD H1').click();
+  await botBox(page, 'BTC/USD M5').click();
+  release();
+  await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Add each of these pairs to "watchers" with PATCH /api/v1/settings. Then reload this page and repeat your change.');
+  for (const region of [llm, gateOf(page), filter]) await says(region, 'status', 'Saved.');
+  assert.equal(await llm.getByLabel('API key').inputValue(), 'sk-second', 'a save cleared a key that was typed while it ran');
+  assert.doesNotMatch(await page.locator('main').innerText(), /engine|settings\.json|Another tab/i);
+  const { settings } = await stack.stored();
+  assert.deepEqual([settings.maxCompletionTokens, settings.noTradeGateEnabled, settings.GNEWS_MODE], [77, false, 'off']);
+  assert.deepEqual(Object.values(settings.bot.bots).map((b) => b.enabled).sort(), [false, true, true]);
+
+  // a later visit in the same tab: the tab still holds the settings from before the change of another client
+  await page.getByRole('link', { name: 'Strategies', exact: true }).click();
+  await page.waitForURL('**/strategies');
+  await stack.call('PATCH', '/settings', { freshBars: 7, baseRevision: (await stack.stored()).revision });
+  let answer;
+  const read = new Promise((done) => { answer = done; });
+  await page.route('**/api/v1/settings', async (route) => { await read; await route.fallback(); });
+  await Promise.all([
+    page.waitForRequest((r) => r.method() === 'GET' && r.url().endsWith('/api/v1/settings')),
+    page.getByRole('link', { name: 'Settings', exact: true }).click(),
+  ]);
+  await page.locator('main').getByText('Loading…', { exact: true }).waitFor(); // no card starts before the new read answers
+  answer();
+  assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '7', 'the card starts with the settings of the earlier visit');
+}, GO_SETTINGS);
 
 await browser.close();
 if (failed) { console.error(`${failed} scenario(s) failed`); process.exitCode = 1; }
