@@ -25,6 +25,7 @@ h2 { font-size: 13px; margin: 0; text-transform: uppercase; letter-spacing: 0.06
 .wrap { max-width: none; margin: 0 auto; padding: 20px clamp(16px, 2.5vw, 40px) 64px; }
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; margin-bottom: 16px; }
 .top .left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.top .msg { margin: 0; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--neutral-bg); font-size: var(--fs-small); color: var(--muted); }
 .chip::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }

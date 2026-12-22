@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { Card } from '@/components/ui';
 import { loadPrefs, timeMs } from '@/lib/alerts';
-import type { GoSettings } from '@/lib/settings';
+import { useSettings, type GoSettings } from '@/lib/settings';
 
 type Action = 'long' | 'short' | 'no_trade';
 type Prediction = {
@@ -79,13 +79,17 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
   }, []);
 
   useEffect(() => { setAutoState({ gran: granularity, on: loadAuto(symbol, granularity) }); }, [symbol, granularity]);
+  // the tab holds new settings after a Reload, so a panel whose first read failed asks again
+  const { data: held } = useSettings();
   useEffect(() => {
+    let live = true;
     // this read never moves the revision that the tab holds, so a stale save still conflicts
     api<GoSettings>('/settings').catch(() => null)
       .then((go) => (go?.engineFile === false ? go.settings : api<GoSettings['settings']>('/engine/settings')))
-      .then((s) => setEnabled(s.TYPESAFE_API_KEY === MASK && (s.predictionEnabled === '1' || s.predictionEnabled === true)))
-      .catch(() => setEnabled(false));
-  }, [symbol]);
+      .then((s) => { if (live) setEnabled(s.TYPESAFE_API_KEY === MASK && (s.predictionEnabled === '1' || s.predictionEnabled === true)); })
+      .catch(() => {}); // a failed read never hides a visible panel
+    return () => { live = false; };
+  }, [symbol, held]);
 
   // restore: the stored runs of this instrument and timeframe, newest first
   useEffect(() => {

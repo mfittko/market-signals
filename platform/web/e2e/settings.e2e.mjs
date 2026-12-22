@@ -837,7 +837,7 @@ for (const width of [1280, 390]) {
     const bot = 'Not saved. Each bot that is on needs its watched pair. Not watched: WTICO/USD M5. First switch each of these bots off under "Paper bots" on the Settings page, then repeat your change.';
     await refuses(card, pairBox(page, 'WTICO/USD M5'), bot);
     stack.holdPosition('XAU/USD', 'H1');
-    const position = (pair) => `Not saved. The paper bot holds an open position on ${pair}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change. A position without a timeframe closes only with a balance reset.`;
+    const position = (pair) => `Not saved. The paper bot holds an open position on ${pair}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change. A position without a timeframe closes only with a balance reset, which closes every open position and has no undo.`;
     await refuses(card, pairBox(page, 'XAU/USD H1'), position('XAU/USD H1'));
     await page.screenshot({ path: join(OUT, `settings-watchers-${width}.png`), fullPage: true });
 
@@ -863,7 +863,7 @@ await scenario('a toggle refusal while Node owns the bot names a way that works'
   await says(watchersOf(page), 'alert', 'Not watched: WTICO/USD M5. First switch each of these bots off in "bot" with PATCH /api/v1/settings and reload this page, then repeat your change.');
   stack.holdPosition('XAU/USD', 'H1');
   await pairBox(page, 'XAU/USD H1').click();
-  await says(watchersOf(page), 'alert', 'then repeat your change. A position without a timeframe closes only with a balance reset. The position closes only while Go owns the paper bot.');
+  await says(watchersOf(page), 'alert', 'then repeat your change. A position without a timeframe closes only with a balance reset, which closes every open position and has no undo. The position closes only while Go owns the paper bot.');
 }, GO_SETTINGS);
 
 await scenario('without an engine file a refusal at a toggle leads to the bot card', 'go', 1280, async ({ stack, open }) => {
@@ -900,7 +900,7 @@ await scenario('without an engine file a refusal at a toggle leads to the bot ca
   await says(cardOf(page), 'status', 'The SMOKE/TEST M5 paper bot is off.');
   stack.holdPosition('SMOKE/TEST', 'M5');
   await pair.click();
-  await says(watchersOf(page), 'alert', /open position on SMOKE\/TEST M5\..*only with a balance reset\.$/);
+  await says(watchersOf(page), 'alert', /open position on SMOKE\/TEST M5\..*only with a balance reset, which closes every open position and has no undo\.$/);
   // a row without another watched pair stays, so its box keeps the focus
   await pressed(page, pairBox(page, 'BTC/USD H1'));
   await says(watchersOf(page), 'status', 'Signal alerts for BTC/USD H1 are off.');
@@ -964,6 +964,7 @@ await scenario('without an engine file the alert feed and the prediction panel r
   const feed = await open('/alerts');
   await feed.getByRole('link', { name: 'Buy flip XAU/USD H1 at 70', exact: true }).waitFor();
   assert.deepEqual(pairs.sort(), ['WTICO/USD|M5', 'XAU/USD|H1']);
+  assert.doesNotMatch(await feed.locator('.top').innerText(), /engine/i);
 
   const chart = await open('/instruments/smoke-test');
   await chart.getByRole('button', { name: 'Predict now', exact: true }).waitFor();
@@ -1081,12 +1082,15 @@ for (const engineFile of [false, true]) {
     let down = true;
     await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
     stack.engineDown = true;
+    stack.engineValues = { TYPESAFE_API_KEY: MASK, predictionEnabled: '1' };
     const page = await open('/instruments/smoke-test');
-    const [region, box] = [alertsOf(page), alertsBox(page)];
+    const [region, box, predict] = [alertsOf(page), alertsBox(page), page.getByRole('button', { name: 'Predict now', exact: true })];
     const again = saveIn(region, 'Reload');
     const title = () => region.locator('label').getAttribute('title');
     await says(region, 'alert', 'The settings could not be read: store down');
+    assert.equal(await region.getByRole('alert').locator('.msg').evaluate((el) => getComputedStyle(el).margin), '0px', 'the note adds a paragraph margin to the header');
     assert.ok(await box.isDisabled());
+    assert.equal(await predict.count(), 0);
     assert.doesNotMatch(await title(), /engine/i, 'the title names the engine before the source is known');
     down = false;
     if (engineFile) {
@@ -1103,11 +1107,33 @@ for (const engineFile of [false, true]) {
     assert.ok(await focused(region), 'Reload moves the focus to the control');
     assert.equal(await region.getByRole('alert').innerText(), '');
     assert.equal(/engine/i.test(await title()), engineFile);
-    assert.equal(engineCalls.length, engineFile ? 1 : 0);
-    await box.click();
+    await predict.waitFor();
+    assert.equal(engineCalls.length > 0, engineFile); // the box and the panel both ask the source
+    // a save makes the panel read again, and a failed read keeps it visible
+    let posted = false;
+    if (engineFile) await page.route('**/api/v1/engine/settings', (route) => {
+      if (route.request().method() === 'POST') posted = true;
+      else if (posted) return route.fulfill({ status: 503, json: { error: 'engine down' } });
+      return route.fallback();
+    });
+    await Promise.all([engineFile && page.waitForResponse((r) => r.url().endsWith('/engine/settings') && r.status() === 503), box.click()]);
     await ticked(box, true);
-  }, engineFile ? undefined : GO_SETTINGS);
+    if (engineFile) await delay(500); // the panel must stay, so only time can show that
+    assert.equal(await predict.count(), 1, 'a failed read hides the panel');
+  }, engineFile ? undefined : { ...GO_SETTINGS, TYPESAFE_API_KEY: 'ts-1', predictionEnabled: '1' });
 }
+
+await scenario('with an engine file and a stopped engine the instrument page shows no settings note', 'node', 1280, async ({ stack, open, engineCalls }) => {
+  stack.engineDown = true;
+  const page = await open('/instruments/smoke-test');
+  await alertsBox(page).waitFor();
+  for (let i = 0; !engineCalls.length && i < 50; i++) await delay(100);
+  assert.ok(engineCalls.length, 'the page never asked the engine');
+  await delay(500); // the note must not appear, so only time can show that
+  assert.ok(await alertsBox(page).isDisabled());
+  assert.equal(await alertsOf(page).getByRole('alert').count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Reload', exact: true }).count(), 0);
+});
 
 await scenario('with an engine file a held read of the watched pairs does not hold a Go save', 'go', 1280, async ({ open, context }) => {
   const read = Promise.withResolvers();

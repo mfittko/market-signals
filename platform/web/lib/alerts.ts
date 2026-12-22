@@ -127,7 +127,7 @@ export function useWatchers(read = false) {
   const [engine, setEngine] = useState<Set<string> | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [readErr, setReadErr] = useState<string | null>(null); // null until an engine read fails, then '' while no read error is left
+  const [readErr, setReadErr] = useState<string | null>(null); // null until the Go read and the engine read both fail, then '' while no read error is left
   const load = useCallback(async (alive: () => boolean = () => true): Promise<boolean> => {
     const ok = read && await loadSettings();
     if (!alive()) return false;
@@ -142,7 +142,7 @@ export function useWatchers(read = false) {
       if (!alive()) return false;
       setEngine(new Set(watcherEntries(s.watchers)));
       return true;
-    } catch (e) { if (alive()) setReadErr(e instanceof Error ? e.message : String(e)); return false; }
+    } catch (e) { if (alive()) setReadErr((prev) => (ok && prev === null ? null : e instanceof Error ? e.message : String(e))); return false; }
   }, [read]);
   useEffect(() => {
     let alive = true;
@@ -156,8 +156,8 @@ export function useWatchers(read = false) {
     if (noEngine) {
       // the list is built when the save runs, so it keeps the change of a save that waited before it
       await saving.save((current) => {
-        const list = goPairs(current);
-        const next = list.includes(pair) === on ? list : toggleWatcher(list.join(', '), pair);
+        const rest = goPairs(current).filter((p) => p !== pair);
+        const next = on ? [...rest, pair] : rest;
         // Go watches the default pair for an empty list, so the box could not stay clear
         if (!next.length) throw new Error('One pair stays watched. Tick another pair first, then repeat your change.');
         return { watchers: next.join(', ') };
