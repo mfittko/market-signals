@@ -12,7 +12,10 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
@@ -152,15 +155,20 @@ func newMessage(sym, kind string, bar time.Time, text string) alert.Event {
 	return alert.Event{Kind: kind, Instrument: sym, Timeframe: "H24", BarTime: bar, Message: text}
 }
 
-// setupMessage names the nominal open of the next daily bar, which is Sunday after a Friday setup.
+// nominalEntry is the nominal open of the daily bar after a setup, which is Sunday after a Friday setup.
 // shortcut: it knows no exchange holidays, when the entry is a later bar; add a calendar if that misleads.
-func setupMessage(sym string, decision time.Time, dist float64, zone *time.Location) string {
+func nominalEntry(decision time.Time) time.Time {
+	decision = decision.In(newYork) // a time read from the journal has a fixed offset, which misses a clock change
 	if decision.Weekday() == time.Friday {
-		decision = decision.AddDate(0, 0, 2)
+		return decision.AddDate(0, 0, 2)
 	}
+	return decision
+}
+
+func setupMessage(sym string, decision time.Time, dist float64, zone *time.Location) string {
 	return fmt.Sprintf("%s swing setup: LONG\nEntry: open of the next daily bar, %s\n"+
 		"Exit: first close above the 5-day average, else the close of the 10th bar\nCatastrophe stop: %.1f points below the entry",
-		sym, decision.In(zone).Format("Mon 2 Jan 15:04 MST"), dist)
+		sym, nominalEntry(decision).In(zone).Format("Mon 2 Jan 15:04 MST"), dist)
 }
 
 // closeMessage derives the result after costs from the net R, so both use the same cost. dist is the stop distance.
@@ -241,13 +249,18 @@ type Pullback struct {
 	DB      *sql.DB        // holds the alert queue
 	Zone    *time.Location // of the times in the messages
 	Log     *slog.Logger
+	Open    *OpenTrades // receives the open trades after each tick; may be nil
 }
 
 // Tick reads the journal, fetches every symbol, queues the messages and then appends the new
 // attempts and outcomes. In this order a failed append is repeated by the next tick, and the
 // alert id stops a second message. A failed queue write loses its messages and no journal row.
 // It reads clock after each symbol's fetch, so Received never precedes the bars it saw.
+// Every return stores the open trades, or the failure of the journal, in Open.
 func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
+	var open []OpenTrade
+	failed := true
+	defer func() { p.Open.Store(open, failed) }()
 	b, err := os.ReadFile(p.Journal)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -267,6 +280,7 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 	var outcomes []Outcome
 	var messages []alert.Event
 	var errs []error
+	bars := map[string][]DailyCandle{} // of the symbols this tick read
 	for _, sym := range p.Spec.Symbols {
 		raw, err := p.Feed.Daily(ctx, sym)
 		if err != nil {
@@ -280,6 +294,7 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 			errs = append(errs, fmt.Errorf("pullback %s: %d completed daily bars, need %d", sym, len(c), p.Spec.Strategy.TrendSMA))
 			continue
 		}
+		bars[sym] = raw
 		a, o, m := p.Spec.evaluate(sym, c, p.Start, now, p.Zone, status, matured)
 		// a clock behind the feed would make Append refuse the whole batch, so only this
 		// symbol's early attempts and their outcomes wait for a later tick
@@ -309,10 +324,80 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 			errs = append(errs, fmt.Errorf("pullback messages: %w", err))
 		}
 	}
+	// without a record to append, the end of the journal and its folder are still checked
 	if len(attempts)+len(outcomes) > 0 {
-		errs = append(errs, Append(p.Journal, attempts, outcomes))
+		err = Append(p.Journal, attempts, outcomes)
+	} else if err = checkLineEnd(p.Journal, b); err == nil {
+		_, err = os.Stat(filepath.Dir(p.Journal))
 	}
-	return errors.Join(errs...)
+	if failed = err != nil; !failed {
+		j.Attempts, j.Outcomes = append(j.Attempts, attempts...), append(j.Outcomes, outcomes...)
+		open = p.Spec.openTrades(j, bars, clock())
+	}
+	return errors.Join(append(errs, err)...)
+}
+
+// OpenTrade is a journaled forecast that has no outcome yet. Its prices are nil when the last tick could not
+// read the index or the entry bar.
+type OpenTrade struct {
+	Instrument string    `json:"instrument"`
+	EntryTime  time.Time `json:"entryTime"`
+	EntryPrice *float64  `json:"entryPrice"`
+	Price      *float64  `json:"price"` // the newest one the tick saw
+}
+
+// OpenTrades holds what the recorder's last finished tick left open. The recorder stores it and the swing
+// route loads it. A nil or empty OpenTrades has no trade.
+type OpenTrades struct{ p atomic.Pointer[openState] }
+
+type openState struct {
+	trades []OpenTrade
+	failed bool
+}
+
+// Store replaces the state; failed means that the journal could not be read or written.
+func (o *OpenTrades) Store(trades []OpenTrade, failed bool) {
+	if o != nil {
+		o.p.Store(&openState{trades, failed})
+	}
+}
+
+func (o *OpenTrades) Load() (trades []OpenTrade, failed bool) {
+	if o == nil {
+		return nil, false
+	}
+	if s := o.p.Load(); s != nil {
+		return s.trades, s.failed
+	}
+	return nil, false
+}
+
+// openTrades lists the forecasts of j without an outcome in the order of the spec's symbols. bars holds the
+// raw bars of each index the tick read, with the forming bar. A trade is left out until its entry bar opens.
+func (s PullbackSpec) openTrades(j Journal, bars map[string][]DailyCandle, now time.Time) []OpenTrade {
+	done := map[string]bool{}
+	for _, o := range j.Outcomes {
+		done[o.Attempt] = true
+	}
+	var out []OpenTrade
+	for _, sym := range s.Symbols {
+		raw, read := bars[sym]
+		raw = slices.DeleteFunc(slices.Clone(raw), func(b DailyCandle) bool { return weekendStub(b.Time) })
+		for _, a := range j.Attempts {
+			if a.Status != "forecast" || done[a.ID] || !strings.HasPrefix(a.ID, s.Experiment+"/"+sym+"/") {
+				continue
+			}
+			t := OpenTrade{Instrument: sym, EntryTime: nominalEntry(a.Decision)}
+			k := slices.IndexFunc(raw, func(b DailyCandle) bool { return !b.Time.Before(a.Decision) })
+			if k > 0 {
+				t.EntryTime, t.EntryPrice, t.Price = raw[k].Time, &raw[k].Open, &raw[len(raw)-1].Close
+			} else if (read && k < 0) || now.Before(t.EntryTime) {
+				continue // k is 0 when the window starts after the setup, so its first bar is not the entry bar
+			}
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // Run ticks at once and then every interval until ctx ends.

@@ -211,6 +211,14 @@ func readJournal(r io.Reader) (Journal, records, error) {
 	return j, recs, nil
 }
 
+// checkLineEnd refuses the journal bytes b when the last line has no line end.
+func checkLineEnd(path string, b []byte) error {
+	if len(b) > 0 && b[len(b)-1] != '\n' {
+		return fmt.Errorf("journal %s: the last line has no line end; the line is torn or edited, so %s", path, recovery)
+	}
+	return nil
+}
+
 // Append adds the records as one line each, in one write call. It refuses the whole batch,
 // and leaves the file unchanged, when the last line has no line end, an attempt id is
 // already in the journal, or an outcome's attempt is missing, is not a forecast or already
@@ -224,8 +232,8 @@ func Append(path string, attempts []Attempt, outcomes []Outcome) error {
 		if _, recs, err = readJournal(bytes.NewReader(b)); err != nil {
 			return err
 		}
-		if len(b) > 0 && b[len(b)-1] != '\n' {
-			return fmt.Errorf("journal %s: the last line has no line end; the line is torn or edited, so %s", path, recovery)
+		if err := checkLineEnd(path, b); err != nil {
+			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err

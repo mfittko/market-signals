@@ -31,7 +31,7 @@ func TestPullbackLoopIsOffUnlessBothVariablesAreSet(t *testing.T) {
 		var buf bytes.Buffer
 		log := slog.New(slog.NewTextHandler(&buf, nil))
 		getenv := func(k string) string { return c.env[k] }
-		if got := pullbackLoop(getenv, c.spec, nil, time.UTC, log) != nil; got != c.on {
+		if got := pullbackLoop(getenv, c.spec, nil, time.UTC, nil, log) != nil; got != c.on {
 			t.Errorf("%s: loop on = %v, want %v", name, got, c.on)
 		}
 		if out := buf.String(); (c.log == "" && out != "") || !strings.Contains(out, c.log) {
