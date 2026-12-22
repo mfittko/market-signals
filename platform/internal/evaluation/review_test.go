@@ -51,6 +51,7 @@ func TestReviewTakesTheStrategiesThatTheBotTrades(t *testing.T) {
 	d := seeded(t)
 	hourly(t, d, "X", 0, 2, flat(100))
 	day(t, d, 1, 0, 0.5) // a trade of strategy A
+	day(t, d, 0, 1, 0.5) // a trade without a strategy, which the review leaves out
 	addStrategy(t, d, "A", 1, true, "")
 	addStrategy(t, d, "Scoped", 3, true, "X|H1, Y|M5")
 	addStrategy(t, d, "Unused", 1, true, "")
