@@ -67,10 +67,10 @@ func (Mock) Run(ctx context.Context, in Input) (*Output, error) {
 			var live portfolio
 			if json.Unmarshal([]byte(txt), &live) == nil {
 				pf = live
-				in.Emit("step", map[string]any{"text": "using the live portfolio from the engine"})
+				in.Emit("step", map[string]any{"text": "using the live portfolio"})
 			}
 		} else {
-			in.Emit("step", map[string]any{"text": "engine portfolio unavailable, using the snapshot copy: " + txt})
+			in.Emit("step", map[string]any{"text": "live portfolio unavailable, using the snapshot copy: " + txt})
 		}
 	}
 	if pf.Halted {

@@ -7,6 +7,7 @@
 // touch sizes, focus outlines, running animations and api requests; the archive checks drive the confirmation
 // dialog of /strategies with the keyboard against stubbed strategy routes. The tab check drives the history tabs of the
 // instrument page, and three layout checks measure the run chart labels, the card gap on /runs and the version buttons.
+// The monitor check answers the health route and reads the Monitor pass stat on /runs.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -256,6 +257,24 @@ const PAGE_CHECKS = {
     await card.waitFor({ timeout: SETTLE_CAP_MS });
     const gap = await card.evaluate((el) => el.nextElementSibling.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
     expect(Math.abs(gap - 16) < 0.5, `the gap is ${gap} px`);
+  },
+  'monitor pass warns while no position can be judged': async (page) => {
+    let answer;
+    await page.route(BASE + '/api/v1/health', (route) => route.fulfill({ json: { ...health, monitor: { intervalSeconds: 15, lastPassAgeSeconds: 5 }, ...answer } }));
+    const engine = { configured: false, reachable: false };
+    for (const [state, want] of [
+      [{ engine, bots: [], halted: false }, 'stat|5 s ago|runs every 15 s'],
+      [{ engine, bots: [], halted: null }, 'stat warn|not judging|paper account not seeded'],
+      [{ engine, bots: undefined, halted: undefined }, 'stat warn|not judging|no engine configured'],
+      [{ engine: { configured: true, reachable: true }, bots: undefined, halted: undefined }, 'stat|5 s ago|runs every 15 s'],
+    ]) {
+      answer = state;
+      await page.goto(BASE + '/runs', { waitUntil: 'load' });
+      const stat = page.locator('.stat').filter({ hasText: 'Monitor pass' });
+      await stat.waitFor({ timeout: SETTLE_CAP_MS });
+      const got = await stat.evaluate((el) => [el.className.trim(), ...['.stat-v', '.stat-h'].map((c) => el.querySelector(c).textContent)].join('|'));
+      expect(got === want, `the stat reads ${got}, want ${want}`);
+    }
   },
   'version buttons are fully visible at phone width': async (page) => {
     await page.setViewportSize(VIEWPORTS.phone);
