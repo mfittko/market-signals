@@ -262,6 +262,21 @@ func TestHookEndsAWatchAfterAReturnPastItsHardDeadline(t *testing.T) {
 	}
 }
 
+func TestHookEndsAWatchBeforeAnImpulseOfTheSameBarOpensTheNext(t *testing.T) {
+	d := testutil.DB(t)
+	configure(t, d, "go", map[string]any{"watchers": "A/USD|M1"})
+	storeImpulse(t, d, "A/USD", "M1", time.Minute)
+	runHook(t, d, noon)
+	storeImpulse(t, d, "A/USD", "M1", time.Minute-4*time.Hour) // its bar closes at the hard deadline of the watch
+	runHook(t, d, noon.Add(4*time.Hour))
+	if got := opened(t, d); !slices.Equal(got, []string{"A/USD 12:00 M1@11:59", "A/USD 16:00 M1@15:59"}) {
+		t.Fatalf("watches %q", got)
+	}
+	if ws, _ := stored(t, d); ws[0].Outcome != "lifetime" || ws[1].State != "open" {
+		t.Fatalf("watches %+v", ws)
+	}
+}
+
 func TestDecisionAndMessageCommitTogetherAndOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "watch.db")
 	d := reopen(t, path)

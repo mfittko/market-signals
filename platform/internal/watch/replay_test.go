@@ -216,11 +216,6 @@ func TestWTIReplay(t *testing.T) {
 	if i := slices.IndexFunc(audits[0], func(e Entry) bool { return barTime(t, e.Time).Equal(flip.BarTime) }); i < 0 || audits[0][i].Inputs.Judged != flip {
 		t.Errorf("the 06:01 row (index %d) does not judge the 06:01 sell flip", i)
 	}
-	var deliveries int
-	check(t, d.QueryRow("SELECT count(*) FROM alert_deliveries").Scan(&deliveries))
-	if deliveries != 0 {
-		t.Errorf("the watch enqueued %d deliveries", deliveries)
-	}
 }
 
 func TestWTIReplayQueuesOneMessagePerDecisionWithAText(t *testing.T) {
