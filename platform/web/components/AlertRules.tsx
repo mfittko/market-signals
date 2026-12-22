@@ -38,8 +38,9 @@ export function AlertRules() {
   return (
     <Card title="Alert rules">
       <p className="small muted" style={{ marginTop: 0 }}>
-        A rule records its fires and shows the last one here. It sends no message yet. Rules are checked on completed bars only. When the checks are further
-        apart than one bar, a bar that opened more than three bars before the check is never evaluated.
+        A rule records its fires and shows the last one here. A new fire sends a Pushover message while Pushover is on and Go owns the alerts. Browser
+        notifications follow the signal preference in Settings. Rules are checked on completed bars only. When the checks are further apart than one bar, a
+        bar that opened more than three bars before the check is never evaluated.
       </p>
       <p ref={status} tabIndex={-1} role="status" className={deleted ? 'msg ok' : 'sr-only'}>{deleted}</p>
       {error && <p className="msg err" role="alert">{error}{rules && ' The list shows the last loaded rules.'}</p>}
@@ -88,7 +89,7 @@ function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Pr
       <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}><strong>{r.instrument} {r.timeframe}</strong> Fires when {r.conditions.map(conditionText).join(' and ')}.</div>
       <div><span className={`pill ${cls}`}>{label}</span></div>
       <div className="small muted" style={{ gridColumn: '1 / -1' }}>
-        Rule {r.id} · {modeText(r)} · {r.lastFire ? `Last fire: bar of ${when(r.lastFire.barTime)}, close ${r.lastFire.close}` : 'No fire yet'} · {r.state === 'expired' ? 'Expired' : 'Expires'} {when(r.expiresAt)}
+        Rule {r.id} · {modeText(r)} · {r.lastFire ? `Last fire: bar of ${when(r.lastFire.barTime)}, close ${r.lastFire.close}, message ${r.lastFire.delivery || 'not sent'}` : 'No fire yet'} · {r.state === 'fired' ? 'Ended' : r.state === 'expired' ? 'Expired' : 'Expires'} {when(r.expiresAt)}
         {note && <div>{note}</div>}
       </div>
       <div className="chips" style={{ gridColumn: '1 / -1' }}>

@@ -54,7 +54,9 @@ test('the state label follows the state first and then the reason', () => {
   assert.equal(label('active', 'pair not watched'), 'Not watched');
   assert.equal(label('muted', 'pair not watched'), 'Muted');
   assert.equal(label('expired', 'pair not watched'), 'Expired');
-  assert.match(ruleState({ state: 'muted', reason: 'pair not watched' }).note, /not watched/);
+  assert.deepEqual(ruleState({ state: 'fired', reason: '' }), { label: 'Fired', cls: '', note: undefined });
+  assert.equal(label('fired', 'pair not watched'), 'Fired');
+  for (const state of ['muted', 'fired']) assert.match(ruleState({ state, reason: 'pair not watched' }).note, /not watched/);
   // the hook leaves the last reason on an expired rule
   assert.equal(ruleState({ state: 'expired', reason: 'waiting for data' }).note, undefined);
   const other = ruleState({ state: 'active', reason: 'cooldownBars: must be at most 10000' });

@@ -1,1 +1,2 @@
 - Platform: a new alert rule fire queues one Pushover message while `jobOwner.alerts` is `go` and Pushover is on. The fire and its delivery row commit together, and a fire that was stored without a row is never sent later. `GET /api/v1/alert-rules` shows the delivery status of the last fire and the state `fired` for a `once` rule that ended by its fire (#249).
+- Console: the rule list on the Alerts page shows the delivery of the last fire and marks a `once` rule that ended by its fire as "Fired". The Settings labels for signals and for Pushover name alert rules (#249).

@@ -407,7 +407,8 @@ The routes need no token. The host and origin guards of the console routes cover
 engine proxy route reaches them.
 
 The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
-reason, last fire and expiry. Edit changes the price levels, thresholds, mode, cooldown and expiry. Another instrument,
+reason, expiry and last fire with its delivery, which reads `not sent` when that fire queued no message. A `fired` rule
+shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. Another instrument,
 timeframe or condition kind needs a new rule, which only a direct `POST` creates. The list refreshes every 30 seconds,
 and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
 lost. The API has no revision check, so a save replaces each change made while the form was open, except the muted flag.
