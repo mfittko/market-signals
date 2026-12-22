@@ -1,0 +1,1 @@
+- Platform: `GET /api/v1/gate-prompts` takes the chat tool names from the chat gateway, so the chat toolset now includes `draft_alert_rule` (#673).
