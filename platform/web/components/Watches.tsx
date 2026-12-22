@@ -30,9 +30,9 @@ export function Watches({ instrument }: { instrument?: string }) {
     <Card title="Follow-through watches">
       <p className="small muted" style={{ marginTop: 0 }}>
         A watch follows a move after a volume impulse and tells how it continued. Watches run while Go owns the alerts and the M1 pair of the instrument
-        is watched. Each step shows the time at which its bar closed.
+        is watched. An impulse shows the time at which it reached the watch. Every other step shows the time at which its bar closed.
       </p>
-      {error && <p className="msg err" role="alert">The watches cannot be loaded: {error}{!!shown?.length && ' The list shows the last loaded watches.'}</p>}
+      {error && <p className="msg err" role="alert">The watches cannot be loaded: {error}{!!shown?.length && '. The list shows the last loaded watches.'}</p>}
       {!shown ? !error && <Loading /> : shown.length === 0 ? !error && <div className="empty">No watches.</div> : (
         <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>{shown.map((w) => <WatchRow key={w.id} watch={w} />)}</ul>
       )}
@@ -52,7 +52,7 @@ function WatchRow({ watch: w }: { watch: Watch }) {
       <div style={{ minWidth: 0 }}><strong>{w.instrument} {side(w.triggers[0].signal)}</strong> since {when(w.openedAt)}</div>
       <div><span className={`pill ${cls}`}>{label}</span></div>
       <div className="small muted" style={{ gridColumn: '1 / -1' }}>
-        {w.outcome ? `Ended: ${endReason(w)}` : `Ends ${when(w.deadline)} if nothing new happens, and ${when(w.hardDeadline)} at the latest.`}
+        {w.outcome ? `Ended: ${endReason(w)}` : w.state === 'waiting for data' ? `Waits for new M1 bars. Ends ${when(w.hardDeadline)} at the latest.` : `Ends ${when(w.deadline)} if nothing new happens, and ${when(w.hardDeadline)} at the latest.`}
       </div>
       <ul className="timeline" style={{ gridColumn: '1 / -1' }}>
         {steps.map((s, i) => <li key={i}><span className="t">{when(new Date(s.at).toISOString())}</span><div>{s.text}{s.note && <div className="small muted">{s.note}</div>}</div></li>)}

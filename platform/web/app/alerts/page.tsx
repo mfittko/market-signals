@@ -36,7 +36,9 @@ export default function AlertsPage() {
         </span>}>
         {failed && <p className="msg err" role="alert">These alerts cannot be loaded: {failed}.</p>}
         {!feed ? <Loading /> : shown.length === 0 ? !failed && <p className="muted">Nothing to show.</p> : (
-          <div className="scroll"><table>
+          <div className="scroll"><table className="feed">
+            {/* the delivery of each row fits a phone without scrolling */}
+            <style>{'@media (max-width: 560px) { .feed :is(th, td):nth-child(2) { display: none; } .feed td:nth-child(3) { overflow-wrap: anywhere; } }'}</style>
             <thead><tr><th>When</th><th>Type</th><th>What</th><th>Delivered</th></tr></thead>
             <tbody>{shown.map((e) => (
               <tr key={e.id}>

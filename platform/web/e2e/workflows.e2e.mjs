@@ -636,9 +636,10 @@ scenario('the Alerts page shows each follow-through watch, its steps and why it 
   await poll();
   await card.getByRole('alert').waitFor({ state: 'detached', timeout: WAIT_MS });
   const up = 'M1 volume impulse up opened the watch';
+  const latest = await page.evaluate(() => new Date('2026-12-22T15:00:00Z').toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
   const want = [
     ['Open', 'SMOKE/TEST down', /^Ends .+ if nothing new happens, and .+ at the latest\.$/, 'M1 volume impulse down opened the watch'],
-    ['Waiting for data', 'SMOKE/TEST up', /^Ends .+ at the latest\.$/, `${up}|Muted textMessage muted: wide spread, thin trading hour`],
+    ['Waiting for data', 'SMOKE/TEST up', new RegExp(`^Waits for new M1 bars\\. Ends ${latest} at the latest\\.$`),`${up}|Muted textMessage muted: wide spread, thin trading hour`],
     ['Discarded', 'SMOKE/TEST up', /^Ended: the price came back to where the impulse started\.$/, `${up}|Close 70.2, start price of the impulse 70.25`],
     ['Concluded', 'SMOKE/TEST up', /^Ended: the signal against the move failed, and the move goes on\.$/, `${up}|First textMessage sent|M5 volume impulse up joined the watch|Second textMessage failed|Third textMessage not sent`],
   ];
@@ -659,7 +660,7 @@ scenario('the Alerts page shows each follow-through watch, its steps and why it 
   }
   answer = { status: 500, json: { error: 'Watch read failed' } };
   await poll();
-  await see(card.getByRole('alert').getByText('The list shows the last loaded watches.'), 'The list shows the last loaded watches.', 'console.log');
+  await see(card.getByRole('alert').getByText('The watches cannot be loaded: Watch read failed. The list shows the last loaded watches.', { exact: true }), 'The list shows the last loaded watches.', 'console.log');
   if (await rows.count() !== 1) throw new Error('a failed read hid the last loaded watch');
 });
 
@@ -667,11 +668,8 @@ scenario('a new watch message raises one browser notification and its link opens
   let answer;
   await page.route(WATCHES, (route) => route.fulfill(answer));
   await page.route('**/api/v1/runs?limit=40', (route) => route.fulfill({ json: { runs: [{ id: 7, status: 'succeeded', agentName: 'E2E agent', finishedAt: '2026-12-22T09:00:00Z', proposal: { action: 'open', side: 'long' } }] } }));
-  await page.route(/\/api\/v1\/instruments\/(smoke|other)-test\?granularity=M1$/, (route) => {
-    const slug = route.request().url().includes('other') ? 'other-test' : 'smoke-test';
-    const granularities = ['M1', 'M5'].map((granularity) => ({ granularity, candles: 0, last: null }));
-    return route.fulfill({ json: { symbol: slug.toUpperCase().replace('-', '/'), slug, name: slug, market: 'test', granularity: 'M1', granularities, candles: [], signals: [], trades: [], agents: [] } });
-  });
+  const granularities = ['M1', 'M5'].map((granularity) => ({ granularity, candles: 0, last: null }));
+  await page.route('**/api/v1/instruments/smoke-test?granularity=M1', (route) => route.fulfill({ json: { symbol: 'SMOKE/TEST', slug: 'smoke-test', name: 'Smoke test', market: 'test', granularity: 'M1', granularities, candles: [], signals: [], trades: [], agents: [] } }));
   const raised = await recordNotifications(page);
   await page.clock.install({ time: '2026-12-22T12:05:00Z' });
   // loads the page with this event and checks the raised titles and the feed row of the event
@@ -691,7 +689,15 @@ scenario('a new watch message raises one browser notification and its link opens
   await page.waitForURL(BASE + '/instruments/smoke-test?granularity=M1', { timeout: WAIT_MS });
   await check('a reload', fresh, '', 'not sent');
   await check('an old event', watchEvent('11:34', 'confirmed', 'Old text', 'failed'), '', 'failed');
-  await check('a muted event', watchEvent('11:41', 'confirmed', 'Muted text', '', { muted: 'thin hour' }), '', 'muted: thin trading hour');
+  await check('a muted event', watchEvent('11:41', 'confirmed', 'SMOKE/TEST UP confirmed @ 70.2: 20-bar high on 1.7x volume', '', { muted: 'spread wide, thin hour' }), '', 'muted: wide spread, thin trading hour');
+  // at phone width each row shows its delivery without sideways scrolling
+  const feed = page.locator('section.card', { has: page.getByRole('heading', { name: 'Recent', exact: true }) }).locator('.scroll');
+  const type = feed.getByRole('columnheader', { name: 'Type' });
+  if (!await type.isVisible()) throw new Error('the feed hides the type at desktop width');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const fit = await feed.evaluate((box) => ({ table: box.scrollWidth, view: box.clientWidth, cut: [...box.querySelectorAll('tr > :last-child')].filter((c) => c.scrollWidth > c.clientWidth || c.getBoundingClientRect().right > box.getBoundingClientRect().right).map((c) => c.textContent) }));
+  if (fit.table > fit.view || fit.cut.length || await type.isVisible()) throw new Error(`the feed does not fit the phone: ${JSON.stringify(fit)}`);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => localStorage.setItem('ms.notify.prefs', JSON.stringify({ signal: false, proposal: true, trade: true })));
   await check('a new event with the signal preference off', watchEvent('11:42', 'confirmed', 'Quiet text', 'sent'), '', 'sent');
 
@@ -699,11 +705,10 @@ scenario('a new watch message raises one browser notification and its link opens
   await page.goto(BASE + '/instruments/smoke-test?granularity=M1&t=2026-12-22T11%3A42%3A00Z', { waitUntil: 'load' });
   await see(watchesCard(page).getByText('Quiet text'), 'Quiet text', 'console.log');
   await see(page.getByRole('button', { name: 'M1', exact: true, pressed: true }), 'the pressed M1 button', 'console.log');
-  const read = page.waitForResponse(WATCHES);
-  await page.goto(BASE + '/instruments/other-test?granularity=M1', { waitUntil: 'load' });
-  await (await read).finished();
-  await see(page.getByRole('heading', { name: 'other-test' }), 'other-test', 'console.log');
-  if (await watchesCard(page).count()) throw new Error('an instrument without a watch shows the watch card');
+  // The card shows loaded data above. It must go away once only another instrument has a watch.
+  answer = watchList([{ ...watchOf(2, 'open', '', []), instrument: 'OTHER/TEST' }]);
+  await page.clock.fastForward(31000); // jumps over the 30 s interval
+  await watchesCard(page).waitFor({ state: 'detached', timeout: WAIT_MS }).catch(() => { throw new Error('an instrument without a watch shows the watch card'); });
 
   answer = { status: 500, json: { error: 'Watch read failed' } };
   await page.reload({ waitUntil: 'load' });

@@ -36,7 +36,7 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   const failed = new Set<AlertKind>();
   const fail = (kind: AlertKind) => () => { failed.add(kind); return null; };
   // api() gives {} for a body that is not JSON; the spreads and field reads before each catch throw then, so the read counts as failed; /engine/settings accepts {}, because its watched pairs are optional
-  const [settings, runs, pf, rules, watches] =await Promise.all([
+  const [settings, runs, pf, rules, watches] = await Promise.all([
     // the engine is stopped once Go owns the alerts, so the Go settings name the watched pairs then
     api<{ watchers?: string }>('/engine/settings')
       .catch(() => api<{ settings: { watchers?: string } }>('/settings').then((r) => ({ watchers: r.settings.watchers })))
