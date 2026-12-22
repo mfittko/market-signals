@@ -260,11 +260,22 @@ func TestStoredReviewsHoldTheirEvidence(t *testing.T) {
 	if first.Decision == nil || !reflect.DeepEqual(kept.Decision, first.Decision) || kept.Days != 61 || reset != nil || w.fresh() != Watch {
 		t.Errorf("kept entry %+v, reset %v, fresh verdict %s", kept, reset, w.fresh())
 	}
-	if err := ledger.ResetBalance(t.Context(), w.d, "reset", hour(60, 20)); err != nil {
+	resetAt := hour(60, 20).Add(123456 * time.Microsecond)
+	if err := ledger.ResetBalance(t.Context(), w.d, "reset", resetAt); err != nil {
 		t.Fatal(err)
 	}
-	if reset, _ := next(TooEarly, "Weekly strategy review: 0 keep, 0 watch, 0 retire, 1 too early\nA v1: keep, now too early"); reset == nil || *reset != db.TS(hour(60, 20)) {
+	if reset, _ := next(TooEarly, "Weekly strategy review: 0 keep, 0 watch, 0 retire, 1 too early\nA v1: keep, now too early"); reset == nil || *reset != db.TS(resetAt) {
 		t.Errorf("reset %v", reset)
+	}
+	// The stored reset time must equal the one in the ledger, or the next review drops the decision.
+	w.to(121, 0.4)
+	_, first = next(Keep, "Weekly strategy review: 1 keep, 0 watch, 0 retire, 0 too early\nA v1: too early, now keep")
+	w.to(122, 0.4)
+	exec(t, w.d, "UPDATE ledger_trades SET realized=-1e6 WHERE id=122")
+	reset, kept = next(Keep, "Weekly strategy review: 1 keep, 0 watch, 0 retire, 0 too early")
+	if first.Decision == nil || first.Decision.Days != 60 || !reflect.DeepEqual(kept.Decision, first.Decision) || kept.Days != 61 ||
+		reset == nil || *reset != db.TS(resetAt) || w.fresh() != Watch {
+		t.Errorf("kept entry after the reset %+v, reset %v, fresh verdict %s", kept, reset, w.fresh())
 	}
 }
 

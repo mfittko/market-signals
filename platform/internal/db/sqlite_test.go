@@ -477,14 +477,14 @@ var jsonColumns = [][2]string{
 	{"shadow_positions", "last_fired"}, {"position_events", "payload"}, {"settings_revisions", "keys"},
 	{"settings", "value"}, {"ledger_journal", "context"}, {"alert_deliveries", "event"},
 	{"predictions", "probabilities"}, {"predictions", "state"}, {"watch_audit", "candle"},
-	{"watch_audit", "inputs"}, {"alert_rules", "conditions"},
+	{"watch_audit", "inputs"}, {"alert_rules", "conditions"}, {"strategy_reviews", "entries"},
 }
 
 func TestSQLiteJSONColumnsRefuseInvalidJSONAndBlobs(t *testing.T) {
 	ctx := context.Background()
 	d := testutil.DB(t)
-	if len(jsonColumns) != 32 {
-		t.Fatalf("jsonColumns lists %d columns, want 32", len(jsonColumns))
+	if len(jsonColumns) != 33 {
+		t.Fatalf("jsonColumns lists %d columns, want 33", len(jsonColumns))
 	}
 	for _, c := range jsonColumns {
 		var ddl string
