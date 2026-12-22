@@ -20,6 +20,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
+	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 func TestBotHealthSurvivesEngineTimeout(t *testing.T) {
@@ -149,7 +150,7 @@ func goOwned(t *testing.T) (*queue.Store, *Server, *atomic.Int32) {
 }
 
 // An operator run stores the Go paper account and the Go rules. It fails without a run while the account or the flag
-// cannot be read, and a failed rules read omits only the rules.
+// cannot be read, and a failed rules read omits only the rules. Only a failed engine read hints at the engine.
 func TestOperatorRunReadsTheGoBook(t *testing.T) {
 	ctx := t.Context()
 	st, s, calls := goOwned(t)
@@ -174,12 +175,12 @@ func TestOperatorRunReadsTheGoBook(t *testing.T) {
 		check(st.DB.QueryRow("SELECT count(*) FROM snapshots").Scan(&n))
 		return n
 	}
-	fails := func(status int, want string) {
+	fails := func(status int, want string, hint any) {
 		t.Helper()
 		before := stored()
 		code, out := call(t, "POST", hs.URL+"/api/v1/runs", "", `{"agentId":"a1"}`, nil)
-		if msg, _ := out["error"].(string); code != status || !strings.Contains(msg, want) || stored() != before {
-			t.Fatalf("want %d %q and no snapshot: %d %v", status, want, code, out)
+		if msg, _ := out["error"].(string); code != status || !strings.Contains(msg, want) || out["hint"] != hint || stored() != before {
+			t.Fatalf("want %d %q, hint %v and no snapshot: %d %v", status, want, hint, code, out)
 		}
 	}
 	run := func() map[string]any {
@@ -194,7 +195,7 @@ func TestOperatorRunReadsTheGoBook(t *testing.T) {
 		return p
 	}
 
-	fails(502, "paper account not seeded")
+	fails(502, "paper account not seeded", nil)
 	at := time.Now().UTC()
 	check(ledger.Seed(ctx, st.DB, 1000, at))
 	if p := run(); p["traderMemories"] != nil || !sameValue(p["portfolio"], map[string]any{"cash": 1000, "equity": 1000, "halted": false, "positions": []any{}}) {
@@ -219,11 +220,11 @@ func TestOperatorRunReadsTheGoBook(t *testing.T) {
 	}
 	matches("- [w3] keep stops wide")
 	exec("ALTER TABLE ledger_account RENAME TO away")
-	fails(502, "ledger_account")
+	fails(502, "ledger_account", nil)
 	exec("ALTER TABLE away RENAME TO ledger_account")
 	matches("- [w3] keep stops wide")
 	exec("ALTER TABLE settings RENAME TO away")
-	fails(502, "settings")
+	fails(502, "settings", nil)
 	exec("ALTER TABLE away RENAME TO settings")
 	matches("- [w3] keep stops wide")
 	exec("ALTER TABLE standing_rules RENAME TO away")
@@ -232,6 +233,10 @@ func TestOperatorRunReadsTheGoBook(t *testing.T) {
 	if n := calls.Load(); n != 0 {
 		t.Fatalf("the engine got %d requests while Go owns the bot and the alerts", n)
 	}
+	_, _, err = settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": "node"}, nil)
+	check(err)
+	s.eng = tools.NewEngine("")
+	fails(502, "engine URL is not configured", "start the engine or trigger a demo run")
 }
 
 // While Go owns the bot, or the owner flag cannot be read, a wake or an engine event that the store cannot serve is

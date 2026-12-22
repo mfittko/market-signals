@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"time"
 
@@ -41,6 +42,9 @@ func envelope(m map[string]any, status string) {
 	m["envelopeVersion"], m["contextStatus"] = 1, status
 }
 
+// errEnginePortfolio marks a failed engine read of the portfolio, the one snapshot error that an engine start repairs.
+var errEnginePortfolio = errors.New("engine portfolio read")
+
 // operatorSnapshot freezes the current view for one agent. Only COMPLETE candles enter the snapshot; the forming
 // candle is excluded and the quote is labelled so it can never pass as a completed-bar price. The chart fields and
 // the indicators come from a fresh store with at least 120 bars (the engine chart window); otherwise it returns
@@ -70,7 +74,7 @@ func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawM
 			Portfolio map[string]any `json:"portfolio"`
 		}
 		if err := s.eng.Get(ctx, "/api/portfolio", nil, &pf); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errEnginePortfolio, err)
 		}
 		book = pf.Portfolio
 		var dc struct {

@@ -755,7 +755,11 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "hint": "start the engine or trigger a demo run"})
+		out := map[string]any{"error": err.Error()}
+		if errors.Is(err, errEnginePortfolio) {
+			out["hint"] = "start the engine or trigger a demo run"
+		}
+		writeJSON(w, http.StatusBadGateway, out)
 		return
 	}
 	res, err := s.st.Ingest(r.Context(), queue.IngestInput{
