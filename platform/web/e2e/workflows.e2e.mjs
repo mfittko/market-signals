@@ -1,7 +1,8 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, stream recovery, a failed live poll, a signal notification with the engine stopped, and worker offline. Engine-backed routes are answered from
-// fixtures/engine.json inside the browser. The CI worker has no provider key and no claude
+// cancels, chat cancellation and errors, stream recovery, a failed live poll, a signal notification with the engine stopped,
+// strategy creation, coach replies and edit conflicts, the agent choice of a new run, and worker offline. Engine-backed routes are answered from
+// fixtures/engine.json inside the browser, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
 // but 127.0.0.1 fails its scenario, so E2E_BASE_URL must use 127.0.0.1.
 //   E2E_BASE_URL         console origin (default http://127.0.0.1:13000)
@@ -43,6 +44,37 @@ const see = async (locator, text, log, timeout = WAIT_MS) => {
 const press = async (locator, text, log) => {
   await see(locator, text, log);
   await locator.first().click();
+};
+
+// waits until a text box or select holds the value
+const holds = async (field, want, log) => {
+  await see(field, want, log);
+  await field.page().waitForFunction(([el, value]) => el.value === value, [await field.elementHandle(), want], { timeout: WAIT_MS })
+    .catch(async () => { throw new Error(`${current}: field holds "${await field.inputValue()}", want "${want}"; read ${log} in the failure artifact`); });
+};
+
+const GRILL = BASE + '/api/v1/strategies/grill';
+const createStrategy = (name, prompt) => api('POST', `/strategies/${encodeURIComponent(name)}/versions`, { prompt, instrument: 'SMOKE/TEST', granularity: 'M5' });
+const readStrategy = (name) => api('GET', `/strategies/${encodeURIComponent(name)}`);
+const openStrategy = async (page, name, prompt) => {
+  await page.goto(BASE + `/strategies?name=${encodeURIComponent(name)}`, { waitUntil: 'load' });
+  const editor = page.getByRole('textbox', { name: 'Strategy prompt', exact: true });
+  await holds(editor, prompt, 'api.log');
+  return editor;
+};
+// walks the wizard to its Review step and returns the prompt editor
+const wizardReview = async (page, name) => {
+  await page.goto(BASE + '/strategies', { waitUntil: 'load' });
+  await press(page.getByRole('button', { name: 'New strategy', exact: true }), 'New strategy', 'console.log');
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+  await page.getByRole('combobox', { name: 'Instrument', exact: true }).selectOption('SMOKE/TEST');
+  for (const step of ['Style', 'Entry', 'Risk', 'Review']) {
+    await press(page.getByRole('button', { name: 'Next', exact: true }), 'Next', 'console.log');
+    await see(page.locator('[aria-current="step"]', { hasText: step }), step, 'console.log');
+  }
+  await press(page.getByText('Sharpen it with the grill (optional)', { exact: true }), 'Sharpen it with the grill', 'console.log');
+  // after an edit the label names its Regenerate button instead of the text box, so the box is found through the label
+  return page.locator('label', { hasText: 'Strategy prompt.' }).getByRole('textbox');
 };
 
 mkdirSync(OUT, { recursive: true });
@@ -192,6 +224,118 @@ scenario('a sent signal raises one browser notification while the engine is stop
   await page.reload({ waitUntil: 'load' });
   const again = await raised();
   if (again) throw new Error(`${current}: raised "${again}" again after a reload`);
+});
+
+scenario('the wizard creates a strategy after a coach proposal is undone', async (page) => {
+  const name = 'E2E wizard undo', proposal = 'Proposed by the stubbed coach.';
+  await page.route(GRILL, (route) => route.fulfill({ status: 200, json: { reply: 'A rewrite.', turn: { prompt: proposal } } }));
+  const editor = await wizardReview(page, name);
+  const before = await editor.inputValue();
+  if (!before.startsWith(`Strategy ${name} for SMOKE/TEST on M5.`)) throw new Error(`the wizard prompt reads "${before}"`);
+  await press(page.getByRole('button', { name: 'Start the grill', exact: true }), 'Start the grill', 'console.log');
+  await holds(editor, proposal, 'console.log');
+  await press(page.getByRole('button', { name: 'Undo the proposal', exact: true }), 'Undo the proposal', 'console.log');
+  await holds(editor, before, 'console.log');
+  await press(page.getByRole('button', { name: 'Create strategy', exact: true }), 'Create strategy', 'console.log');
+  await see(page.getByRole('status').filter({ hasText: `Created ${name}.` }), `Created ${name}.`, 'api.log');
+  const { versions } = await readStrategy(name);
+  if (versions.length !== 1 || versions[0].version !== 1 || versions[0].prompt !== before) throw new Error(`the API holds ${JSON.stringify(versions)}, want version 1 with the text from before the proposal`);
+});
+
+scenario('a failed coach reply shows the error and keeps the draft', async (page) => {
+  const name = 'E2E coach error', draft = 'Unsaved draft before the coach fails.';
+  await createStrategy(name, 'Saved text of the coach error check.');
+  await page.route(GRILL, (route) => route.fulfill({ status: 503, json: { error: 'Coach unavailable' } }));
+  const editor = await openStrategy(page, name, 'Saved text of the coach error check.');
+  await editor.fill(draft);
+  await press(page.getByRole('button', { name: 'Start the grill', exact: true }), 'Start the grill', 'console.log');
+  await see(page.getByRole('alert').filter({ hasText: 'Coach unavailable' }), 'Coach unavailable', 'console.log');
+  await holds(editor, draft, 'console.log');
+});
+
+scenario('an auto grill result stays while the wizard prompt is edited', async (page) => {
+  const stats = { trades: 12, winRate: 0.5, expectancy: 0.2, profitFactor: 1.4, maxDrawdownR: 2 };
+  const baseline = { params: { stopAtr: 1.5, rr: 2, maxBars: 60, minAdx: 0, minVolume: 0 }, train: stats, test: stats };
+  const backtest = { instrument: 'SMOKE/TEST', granularity: 'M5', from: '2026-11-01T00:00:00Z', to: '2026-11-20T00:00:00Z', candles: 5000, flips: 40, tried: 192, baseline, candidates: [], caveats: ['Stubbed backtest caveat'] };
+  await page.route(BASE + '/api/v1/strategies/autogrill', (route) => route.fulfill({ status: 200, json: { backtest, turn: null } }));
+  const editor = await wizardReview(page, 'E2E wizard auto');
+  await press(page.getByRole('button', { name: 'Auto (backtest)', exact: true }), 'Auto (backtest)', 'console.log');
+  await press(page.getByRole('button', { name: 'Run the auto grill', exact: true }), 'Run the auto grill', 'console.log');
+  const result = page.getByText('Stubbed backtest caveat', { exact: true });
+  await see(result, 'Stubbed backtest caveat', 'console.log');
+  await editor.fill('Edited while the result is shown.');
+  // the button appears only after the page has processed the edit
+  await see(page.getByText('Regenerate from my answers', { exact: true }), 'Regenerate from my answers', 'console.log');
+  if (!await result.isVisible()) throw new Error('the auto grill result disappeared after an edit of the prompt');
+});
+
+scenario('a late coach reply does not change another strategy', async (page) => {
+  const first = 'E2E late reply first', second = 'E2E late reply second', text = 'Saved text of the second strategy.';
+  await createStrategy(first, 'Saved text of the first strategy.');
+  await createStrategy(second, text);
+  const release = Promise.withResolvers();
+  await page.route(GRILL, async (route) => {
+    if (route.request().postDataJSON().name === second) return route.fulfill({ status: 200, json: { reply: 'Reply for the second strategy.' } });
+    await release.promise;
+    return route.fulfill({ status: 200, json: { reply: 'Late.', turn: { prompt: 'Late proposal for the first strategy.' } } });
+  });
+  const editor = await openStrategy(page, first, 'Saved text of the first strategy.');
+  const start = page.getByRole('button', { name: 'Start the grill', exact: true });
+  await Promise.all([page.waitForRequest(GRILL), press(start, 'Start the grill', 'console.log')]);
+  await press(page.getByRole('button', { name: new RegExp(`^${second}`) }), second, 'api.log');
+  await holds(editor, text, 'api.log');
+  const late = page.waitForResponse(GRILL);
+  release.resolve();
+  await (await late).finished();
+  // this later round trip renders only after the page has processed the late reply
+  await press(start, 'Start the grill', 'console.log');
+  await see(page.getByText('Reply for the second strategy.', { exact: true }), 'Reply for the second strategy.', 'console.log');
+  await holds(editor, text, 'console.log');
+  if (await page.getByRole('button', { name: 'Undo the proposal', exact: true }).count()) throw new Error('the second strategy offers to undo a proposal of the first');
+});
+
+scenario('a stale tab cannot overwrite a saved strategy', async (page) => {
+  const name = 'E2E two tabs', original = 'Text that both tabs load.', saved = 'Saved by the first tab.', draft = 'Draft of the stale tab.';
+  await createStrategy(name, original);
+  // the runner's page is the stale tab, so a failure screenshot shows the conflict
+  const other = await page.context().newPage();
+  const editor = await openStrategy(page, name, original);
+  const otherEditor = await openStrategy(other, name, original);
+  await editor.fill(draft);
+  await otherEditor.fill(saved);
+  await press(other.getByRole('button', { name: 'Save as v2', exact: true }), 'Save as v2', 'console.log');
+  await see(other.getByRole('status').filter({ hasText: 'Saved as a new version.' }), 'Saved as a new version.', 'api.log');
+  await press(page.getByRole('button', { name: 'Save as v2', exact: true }), 'Save as v2', 'console.log');
+  const conflict = page.getByRole('alert').filter({ hasText: 'The current version is v2. Your draft is kept until you reload.' });
+  await see(conflict, 'Your draft is kept until you reload.', 'api.log');
+  await holds(editor, draft, 'console.log');
+  const prompts = (await readStrategy(name)).versions.map((v) => v.prompt);
+  if (prompts.join('|') !== `${saved}|${original}`) throw new Error(`the API holds the versions ${JSON.stringify(prompts)}`);
+  await press(conflict.getByRole('button', { name: 'Reload', exact: true }), 'Reload', 'console.log');
+  await holds(editor, saved, 'api.log');
+});
+
+scenario('a new run uses an agent of the filtered instrument', async (page) => {
+  const strategyName = 'E2E run form';
+  await createStrategy(strategyName, 'Text of the run form check.');
+  const agent = { granularity: 'M5', runtime: 'llm', strategyName, enabled: false };
+  await api('POST', '/agents', { ...agent, id: 'e2e-form-first', name: 'E2E form first', instrument: 'E2E/FIRST' });
+  await api('POST', '/agents', { ...agent, id: 'e2e-form-second', name: 'E2E form second', instrument: 'E2E/SECOND' });
+  const sent = [];
+  await page.route(BASE + '/api/v1/runs', (route) => {
+    sent.push(route.request().postDataJSON().agentId);
+    return route.fulfill({ status: 200, json: { runs: [{ runId: 4242 }] } });
+  });
+  await page.goto(BASE + '/runs', { waitUntil: 'load' });
+  const choice = page.getByRole('combobox', { name: 'Agent', exact: true });
+  await choice.selectOption('e2e-form-first');
+  await page.getByRole('combobox', { name: 'Filter by instrument', exact: true }).selectOption('E2E/SECOND');
+  await holds(choice, 'e2e-form-second', 'console.log');
+  const offered = await choice.locator('option').allTextContents();
+  if (offered.join() !== 'E2E form second') throw new Error(`the run form offers "${offered.join()}" for E2E/SECOND`);
+  await press(page.getByRole('button', { name: 'Run', exact: true }), 'Run', 'console.log');
+  await see(page.getByRole('status').filter({ hasText: 'Queued run #4242.' }), 'Queued run #4242.', 'console.log');
+  if (sent.join() !== 'e2e-form-second') throw new Error(`the run request names the agent "${sent.join()}", want e2e-form-second`);
 });
 
 // last: nothing restarts the worker
