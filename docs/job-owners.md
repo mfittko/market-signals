@@ -446,7 +446,7 @@ A success answers 200 with `{"ok": true}`. A refusal changes nothing:
 
 | Answer | Cause | Recovery |
 |---|---|---|
-| 401 `unauthorized` | The token is wrong, or the api has none. | Send the `MS_OPERATOR_TOKEN` of the api. If the api has no token, set `MS_OPERATOR_TOKEN` for the api and restart it. |
+| 401 `unauthorized` | The token is wrong, or the api has none. | Send the `MS_OPERATOR_TOKEN` of the api. If the api has no token, add the line `MS_OPERATOR_TOKEN=<token>` to `platform/.dev/env` of the main checkout and restart the api. |
 | 409 that names the live switch | `jobOwner.bot` is not `go`. | Complete the [live switch](#live-switch). |
 | 409 that names `platform/scripts/backup.sh` | `MS_BACKUP_DIR` holds no marked backup of the last 26 hours. | Run `platform/scripts/backup.sh scheduled` in the main checkout, then repeat the reset. |
 | 503 `paper account not seeded` | The Go store has no paper account. | Import the Node book with step 2 of the [live switch](#live-switch). |
