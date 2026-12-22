@@ -492,6 +492,16 @@ before the handover.
   `jobOwner.alerts` is not `go`; and 502 when the model call fails.
 - Chart links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
   loopback link, as the Node engine does.
+- While `jobOwner.alerts` is `go`, `/api/v1/health` lists `filter_failing` in `degraded` when the LLM filter failed for
+  every judged flip at the newest three bar close times of all pairs. Flips that close together count once, so one
+  short outage does not raise it. Failed flips that the Node engine stored count too, so the condition can appear right
+  after a handover. Muted, duplicate and backfilled flips, impulses and failures whose stored reason names the daily
+  model cap do not count; `model_cap_reached` reports the cap. An answer of the fallback provider is a verdict. The
+  condition clears when a flip that closed at or after the oldest of those three close times gets a verdict or is
+  sent with the filter off, when `jobOwner.alerts` leaves `go`, and 24 hours after the newest failed flip closed.
+  The watchdog pushes and clears it like its other conditions. After 24 hours, `Pipeline recovered` only means that no
+  counted flip closed for a day; the filter can still be broken. A failed read of the signals is logged and raises
+  nothing.
 
 ## Candle keeper
 
