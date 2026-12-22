@@ -33,7 +33,7 @@ try {
       audit: [{ ...report.audit[0], reason: 'Journal note' }] });
     assert.match(proposals, /Journal note/);
     assert.match(proposals, /Fresh candles/);
-    assert.match(proposals, /No recorded trades/);
+    assert.match(proposals, /No trades to score/);
     assert.match(proposals, /Confirmed breakout/);
     assert.match(proposals, /Insufficient history/);
     const empty = await show({ ok: true, stale: null, scoreboard: [], audit: [], baselines: null, gateDisagreement: null, axisExpectancy: null });
@@ -47,7 +47,7 @@ try {
       } else {
         assert.match(error, /Evaluation unavailable/);
       }
-      assert.doesNotMatch(error, /No recorded trades|private/);
+      assert.doesNotMatch(error, /No trades to score|private/);
     }
 
     // Strategies page: the scorecard of the selected strategy and the type of each version.

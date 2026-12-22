@@ -165,8 +165,10 @@ func TestResetBalanceRefusals(t *testing.T) {
 	check(os.RemoveAll(dir))
 	post("op", 409, "platform/scripts/backup.sh")
 	check(os.Mkdir(dir, 0o700))
+	backup(-48*time.Hour, true)
+	post("op", 409, "platform/scripts/backup.sh") // a folder dated in the future proves no backup
 	backup(time.Hour, true)
-	post("op", 200, "")
+	post("op", 200, "") // and it does not hide the fresh one
 	if got := book(); !strings.HasPrefix(got, "[[1000.0,1000.0,0],0,1,") {
 		t.Fatalf("after the reset: %s", got)
 	}

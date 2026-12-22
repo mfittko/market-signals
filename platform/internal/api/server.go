@@ -535,7 +535,7 @@ func degradedConditions(engineConfigured, engineReachable bool, workers []queue.
 const backupStamp = "20060102-150405"
 
 // backupStatus reports the newest timestamp folder under dir that holds the .ms-backup marker.
-// It never fails: a missing or unreadable dir reports a null newestAt.
+// It ignores a folder dated after now. It never fails: a missing or unreadable dir reports a null newestAt.
 func backupStatus(dir string, now time.Time) map[string]any {
 	out := map[string]any{"configured": dir != "", "newestAt": nil, "ageSeconds": nil}
 	if dir == "" {
@@ -545,7 +545,7 @@ func backupStatus(dir string, now time.Time) map[string]any {
 	var newest time.Time
 	for _, e := range entries {
 		t, err := time.ParseInLocation(backupStamp, e.Name(), time.Local)
-		if err != nil || !e.IsDir() || !t.After(newest) {
+		if err != nil || !e.IsDir() || !t.After(newest) || t.After(now) {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(dir, e.Name(), ".ms-backup")); err == nil {

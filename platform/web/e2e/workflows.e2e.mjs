@@ -111,7 +111,13 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
   const trade = (id, realized, more) => ({ id, instrument: 'SMOKE/TEST', side: 'long', notional: 100, entry_price: 100, entry_time: '2026-01-05T10:00:00Z', close_price: 100 + realized, close_time: `2026-01-05T1${id}:00:00Z`, leverage: 2, realized, close_reason: 'decision', granularity: 'M5', ...more });
   const book = { startingBalance: 10000, cash: 9900, marginLocked: 100, unrealized: 3, equity: 10010, halted: true, dayPnl: 10, realizedTotal: 7, positions: [{ id: 3, instrument: 'SMOKE/TEST', side: 'long', entry_price: 100, notional: 100, unrealized: 3 }] };
   let portfolio = { ...book, trades: [trade(1, 7)] };
-  await page.route('**/api/v1/engine/portfolio', (route) => route.fulfill({ status: 200, json: { ok: true, portfolio } }));
+  let reads = 0, held; // a held read fails once it is released
+  await page.route('**/api/v1/engine/portfolio', async (route) => {
+    reads++;
+    if (!held) return route.fulfill({ status: 200, json: { ok: true, portfolio } });
+    await held.promise;
+    return route.fulfill({ status: 500, json: { error: 'read failed' } });
+  });
   const answers = [[409, { error: 'no backup newer than 26 hours in MS_BACKUP_DIR' }], [200, { ok: true }]];
   const sent = [];
   let release;
@@ -126,6 +132,7 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
   const realized = (hint) => see(page.locator('.stat', { hasText: 'Realized' }).getByText(hint, { exact: true }), hint, 'console.log');
 
   // the Node book sends no resetAt
+  await page.clock.install(); // time still runs; the poll checks below jump over the 15 s interval
   await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
   await realized('1 of 1 trades won');
   want(await opener.count() === 0, 'the reset button shows for a Node book');
@@ -143,16 +150,40 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
   await opener.click();
   want(await token.inputValue() === '', 'a cancelled dialog kept the token');
 
+  // a poll that began before the dialog opened fails, and the next one is skipped
+  const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+  await cancel.click();
+  held = Promise.withResolvers();
+  await Promise.all([page.waitForRequest('**/api/v1/engine/portfolio'), page.clock.fastForward(16000)]);
+  await opener.click();
+  await token.fill('typed');
+  const failedRead = page.waitForResponse('**/api/v1/engine/portfolio');
+  held.resolve();
+  await (await failedRead).finished();
+  held = undefined;
+  const before = reads;
+  await page.clock.fastForward(16000);
+  // this read follows every request of the page, so it is the only new one
+  await page.evaluate(() => fetch('/api/v1/engine/portfolio').then((r) => r.text()));
+  want(await token.isVisible() && await token.inputValue() === 'typed', 'a failed poll closed the dialog or lost the token');
+  want(reads === before + 1, 'the page polls while the dialog is open');
+
   const submit = dialog.getByRole('button', { name: 'Reset balance', exact: true });
   const send = async (value) => {
     await token.fill(value);
     await Promise.all([page.waitForRequest('**/api/v1/operator/paper/reset-balance'), submit.click()]);
     want(await submit.isDisabled(), 'the submit button stays enabled while the request runs');
     want(await token.inputValue() === '', 'the page kept the token after the request');
+    want(await cancel.isDisabled(), 'Cancel stays enabled while the request runs');
+    for (let i = 0; i < 2; i++) await page.keyboard.press('Escape');
+    want(await dialog.isVisible(), 'Escape closed the dialog while the request runs');
     release();
   };
   await send('first');
   await see(dialog.getByRole('alert').getByText('no backup newer than 26 hours'), 'no backup newer than 26 hours', 'console.log');
+  await cancel.click();
+  await opener.click();
+  want(await dialog.isVisible() && await dialog.getByRole('alert').count() === 0, 'a reopened dialog still shows the last refusal');
 
   // the reset closed the position as trade 2, and trade 3 closed after it
   portfolio = { ...book, cash: 9998, marginLocked: 0, unrealized: 0, equity: 9998, halted: false, dayPnl: -2, realizedTotal: -2, positions: [], resetAt: '2026-01-05T12:00:00Z', trades: [trade(3, -2), trade(2, 3, { close_reason: 'reset', beforeReset: true }), trade(1, 7, { beforeReset: true })] };

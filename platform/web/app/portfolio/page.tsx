@@ -52,10 +52,11 @@ export default function PortfolioPage() {
     const load = async () => {
       const n = ++latest;
       try { const r = await api<{ portfolio: Portfolio }>('/engine/portfolio'); if (alive && n === latest) { setP(r.portfolio); setError(null); } }
-      catch (e) { if (alive && n === latest) { setP(null); setError(e instanceof Error ? e.message : String(e)); } }
+      // A failed read unmounts the page body. An open dialog would lose the typed token, so it keeps the last book.
+      catch (e) { if (alive && n === latest && !dialog.current?.open) { setP(null); setError(e instanceof Error ? e.message : String(e)); } }
     };
     load();
-    const id = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 15000);
+    const id = setInterval(() => { if (document.visibilityState === 'visible' && !dialog.current?.open) load(); }, 15000);
     return () => { alive = false; clearInterval(id); };
   }, [resets]);
 
@@ -95,7 +96,7 @@ export default function PortfolioPage() {
       <Card title="Equity" aside={'resetAt' in p && <button type="button" className="ghost" onClick={(e) => { e.currentTarget.focus(); dialog.current?.showModal(); }}>Reset paper balance</button>}>
         <EquityChart points={points} baseline={p.startingBalance} />
       </Card>
-      <ConfirmDialog ref={dialog} title="Reset paper balance?" confirmLabel="Reset balance" busy={busy} onConfirm={() => void reset()} onClose={clearToken}
+      <ConfirmDialog ref={dialog} title="Reset paper balance?" confirmLabel="Reset balance" busy={busy} onConfirm={() => void reset()} onClose={() => { clearToken(); setRefusal(null); }}
         fields={<>
           <label className="field"><span>Operator token</span><input ref={token} type="password" autoComplete="off" /></label>
           {refusal && <p className="msg err" role="alert">{refusal}</p>}
