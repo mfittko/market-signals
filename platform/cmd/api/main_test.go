@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/api"
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/news"
@@ -383,6 +384,7 @@ func testPlane(addr string, rec *recorder, passes *atomic.Int32, served chan<- s
 		news:    loop("news"),
 		cycles:  loop("cycles"),
 		monitor: loop("monitor"),
+		reviews: loop("reviews"),
 		close:   func() { rec.add("pool closed") },
 		event: func(e string) {
 			rec.add(e)
@@ -432,7 +434,7 @@ func TestRunBindsThenStartsLoopsThenServes(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, testPlane(addr, &rec, &passes, served)) }()
 	awaitServe(t, served, done)
-	if got, want := rec.list()[:8], []string{"listen", "reaper", "deliver", "candles", "news", "cycles", "monitor", "serve"}; !reflect.DeepEqual(got, want) {
+	if got, want := rec.list()[:9], []string{"listen", "reaper", "deliver", "candles", "news", "cycles", "monitor", "reviews", "serve"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("startup order %q, want %q", got, want)
 	}
 	cancel()
@@ -448,8 +450,9 @@ func (offline) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("the test has no network")
 }
 
-// The api starts the position monitor without an engine URL: health reports a clean monitor pass.
-func TestStartRunsTheMonitorWithoutAnEngine(t *testing.T) {
+// The api starts the position monitor without an engine URL: health reports a clean monitor pass. It also starts the
+// weekly strategy review, which stores its first review at once.
+func TestStartRunsTheMonitorAndTheReviewWithoutAnEngine(t *testing.T) {
 	for _, k := range []string{"MS_SETTINGS", "MS_PULLBACK_JOURNAL", "MS_PULLBACK_START"} {
 		t.Setenv(k, "")
 	}
@@ -458,13 +461,33 @@ func TestStartRunsTheMonitorWithoutAnEngine(t *testing.T) {
 	http.DefaultTransport = offline{} // the keeper and the other loops use it
 	defer func() { http.DefaultTransport = network }()
 
+	path := filepath.Join(t.TempDir(), "ms.db")
+	d, release, err := db.OpenStack(t.Context(), path, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = settings.Write(t.Context(), d, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): "go"}, nil)
+	release() // start takes the lock
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err = db.Open(t.Context(), path); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
 	ctx, cancel := context.WithCancel(t.Context())
 	addr, done := freeAddr(t), make(chan error, 1)
 	go func() {
-		done <- start(ctx, slog.New(slog.DiscardHandler), addr, filepath.Join(t.TempDir(), "ms.db"), "", false, "w", "i")
+		done <- start(ctx, slog.New(slog.DiscardHandler), addr, path, "", false, "w", "i")
 	}()
 	var pass any
-	for deadline := time.Now().Add(10 * time.Second); pass == nil && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	var reviews int
+	for deadline := time.Now().Add(10 * time.Second); (pass == nil || reviews == 0) && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err := d.QueryRow(`SELECT count(*) FROM strategy_reviews`).Scan(&reviews); err != nil {
+			t.Error(err)
+			break
+		}
 		resp, err := local.Get("http://" + addr + "/api/v1/health")
 		if err != nil {
 			continue // not listening yet
@@ -486,6 +509,9 @@ func TestStartRunsTheMonitorWithoutAnEngine(t *testing.T) {
 	}
 	if pass == nil {
 		t.Fatal("health reports no monitor pass without an engine URL")
+	}
+	if reviews != 1 {
+		t.Fatalf("%d strategy reviews after the start, want 1", reviews)
 	}
 }
 
@@ -633,7 +659,7 @@ func TestShutdownStopsLoopsBeforeThePoolClosesAndThePortIsReusable(t *testing.T)
 		}
 		ev := rec.list()
 		closed := slices.Index(ev, "pool closed")
-		for _, loop := range []string{"reaper returned", "deliver returned", "candles returned", "news returned", "cycles returned", "monitor returned"} {
+		for _, loop := range []string{"reaper returned", "deliver returned", "candles returned", "news returned", "cycles returned", "monitor returned", "reviews returned"} {
 			if j := slices.Index(ev, loop); j < 0 || closed < j {
 				t.Fatalf("%s must come before the pool closes: %q", loop, ev)
 			}
