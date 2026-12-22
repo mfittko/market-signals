@@ -91,7 +91,8 @@ func seed(t *testing.T, bot string) stores {
 	t.Setenv("TMPDIR", t.TempDir())
 	node(t, "seed", s.engine)
 	must(t, os.WriteFile(s.settings, []byte(`{"backupDir":"/seed/backups?a&b","bigNumber":9007199254740993,"OPENAI_API_KEY":"seed-old-key","ANTHROPIC_API_KEY":"seed-removed-key",
-		"model":"seed-old-model","watchers":"EUR/USD|M5,BCO/USD|H1","notesFile":"/seed/notes.md","noTradeGateEnabled":true,"bot":`+bot+`}`), 0o644))
+		"model":"seed-old-model","watchers":"EUR/USD|M5,BCO/USD|H1","notesFile":"/seed/notes.md","noTradeGateEnabled":true,
+		"jobOwner.alerts":"go","botModelCalls":true,"bot":`+bot+`}`), 0o644))
 	s.withGo(t, func(d *sql.DB) {
 		ctx := t.Context()
 		mirror := func() {
@@ -378,6 +379,18 @@ func TestExportDisablesEveryBot(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExportDropsAnEnabledBotThatGoDoesNotHold(t *testing.T) {
+	s := seed(t, flat) // the old file keeps its enabled bot
+	s.withGo(t, func(d *sql.DB) {
+		_, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{"bot": nil}, nil)
+		must(t, err)
+	})
+	s.export(t, s.out("export"), 0)
+	if bot, ok := readSettings(t, s.out("export"))["bot"]; ok {
+		t.Errorf("the export holds the bot of the old file: %v", bot)
 	}
 }
 

@@ -620,7 +620,8 @@ Node news into a new store first, as the platform README describes under "News p
 
 Use the export when Node returns and must keep the settings, strategies, memories and gate prompts that were edited in
 Go. The command writes a new folder and changes neither store. Run the commands from `platform/` of the main checkout.
-The api can run or be stopped.
+The api can run or be stopped. If it is stopped, do not start it before step 2 is done. An api start replaces the Go
+settings with the values of `data/settings.json`, and the export would then miss the Go edits.
 
 1. Stop the engine: `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. Wait until
    `launchctl print gui/$(id -u)/com.market-signals.signal-server` reports that it finds no such service. Until
@@ -641,8 +642,11 @@ The api can run or be stopped.
    `data/.pre-restore-<timestamp>/`.
 4. If Go owns the alerts, follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow steps 1 to
    3 of the rollback in [Live switch](#live-switch). Both flags must read `node` before the engine starts, else two
-   stacks write. Then start the engine:
+   stacks write. If you disabled the LaunchAgent of the engine, run
+   `launchctl enable gui/$(id -u)/com.market-signals.signal-server` first. Then start the engine:
    `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`.
+   If Go owned the alerts, do step 6 of [Alert rollback](#alert-rollback) now. If Go did not own the alerts, check only
+   that `curl -fsS http://127.0.0.1:8787/api/health` answers.
 5. Enable the Node combos in `data/settings.json`. The export disables every bot, so the engine start opens no trade.
 
 The active versions follow Go. A strategy version or gate prompt that only Node holds stays in the file and is not

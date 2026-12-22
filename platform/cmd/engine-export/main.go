@@ -1,7 +1,8 @@
 // Command engine-export writes the Go settings, strategies, memories and gate prompts into a copy of the engine files,
 // so a rollback to the engine keeps the edits made in Go. It reads both stores through private copies and changes
-// neither; SQLite can leave an empty -wal and a -shm next to the store of a stopped api. The new folder holds candles.db, settings.json and, only after both are complete, the marker that
-// scripts/backup.sh restore-sqlite requires. Every bot in the exported settings is disabled.
+// neither; SQLite can leave an empty -wal and a -shm next to the store of a stopped api. The new folder holds
+// candles.db, settings.json and, only after both are complete, the marker that scripts/backup.sh restore-sqlite
+// requires. Every bot in the exported settings is disabled.
 //
 //	go run ./cmd/engine-export --db .dev/ms.db --sqlite ../data/candles.db --settings ../data/settings.json --out <new folder>
 //
@@ -55,7 +56,7 @@ func main() {
 		log.Error("-out and MS_DB_PATH or -db are required")
 		os.Exit(2)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	rep, err := export(ctx, *dbPath, *sqlite, *settingsPath, *out)
 	if err != nil {
