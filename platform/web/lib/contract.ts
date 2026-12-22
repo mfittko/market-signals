@@ -1,5 +1,6 @@
 // Runtime-checked response contracts for the desk and run detail flow. Unknown extra fields pass;
-// required fields and the authority fields (run status, agent runtime, validation.committed) fail closed.
+// required fields and the authority fields (run status, agent runtime, validation.committed, alert rule state
+// and mode) fail closed.
 import { z } from 'zod';
 
 // The api sends this in X-MS-Contract on every /api/v1 response.

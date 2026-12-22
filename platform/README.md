@@ -209,8 +209,9 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail, cancel,
 evaluation and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
 inferred from the schemas. A successful response with another or no contract version, a body that is not JSON, a missing
-required field, or an unknown run status, agent runtime or `validation.committed` value shows a compatibility
-error that names the path. The recovery is to rebuild and restart the console and the api from one commit.
+required field, or an unknown run status, agent runtime, `validation.committed`, alert rule `state` or alert rule
+`mode` value shows a compatibility error that names the path. The recovery is to rebuild and restart the
+console and the api from one commit.
 Unknown extra fields and unknown display values such as `comparison` pass. Raise the version in `server.go`
 and in `contract.ts` together when a response shape changes incompatibly. Other endpoints are still read
 unchecked.
