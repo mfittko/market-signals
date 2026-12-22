@@ -24,19 +24,22 @@ const combos = (csv: string | undefined) => [...new Set(watcherEntries(csv))].ma
 
 // One feed for the alerts page and the desktop notifier: signals the filter let
 // through, agent proposals that ask for a trade, and paper-portfolio activity.
-export async function fetchAlerts(): Promise<AlertEvent[]> {
+// A failed read adds its kind to `failed`; the other sources still give their events.
+export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set<AlertKind> }> {
   const out: AlertEvent[] = [];
+  const failed = new Set<AlertKind>();
+  const fail = (kind: AlertKind) => () => { failed.add(kind); return null; };
   const [settings, runs, pf] = await Promise.all([
     // the engine is stopped once Go owns the alerts, so the Go settings name the watched pairs then
     api<{ watchers?: string }>('/engine/settings')
       .catch(() => api<{ settings: { watchers?: string } }>('/settings').then((r) => r.settings))
-      .catch(() => ({} as { watchers?: string })),
-    api<{ runs: RunRow[] }>('/runs?limit=40').catch(() => ({ runs: [] as RunRow[] })),
-    api<{ portfolio: { trades: Trade[]; positions: Open[] } }>('/engine/portfolio').catch(() => null),
+      .catch(fail('signal')),
+    api<{ runs: RunRow[] }>('/runs?limit=40').catch(fail('proposal')),
+    api<{ portfolio: { trades: Trade[]; positions: Open[] } }>('/engine/portfolio').catch(fail('trade')),
   ]);
-  const lists = await Promise.all(combos(settings.watchers).map(([i, g]) =>
-    api<{ signals: Signal[] }>(`/engine/signals?instrument=${encodeURIComponent(i)}&granularity=${g}&limit=6`).then((r) => r.signals).catch(() => [] as Signal[])));
-  for (const s of lists.flat()) {
+  const lists = await Promise.all(combos(settings?.watchers).map(([i, g]) =>
+    api<{ signals: Signal[] }>(`/engine/signals?instrument=${encodeURIComponent(i)}&granularity=${g}&limit=6`).then((r) => r.signals).catch(fail('signal'))));
+  for (const s of lists.flatMap((l) => l ?? [])) {
     const passed = isAlerted(s);
     out.push({
       id: signalId(s), kind: 'signal', at: s.time, alerted: !!s.notified, why: passed ? undefined : notAlertedLabel(s),
@@ -45,7 +48,7 @@ export async function fetchAlerts(): Promise<AlertEvent[]> {
       detail: `${s.verdict === 'unfiltered' ? 'Unfiltered' : passed ? 'Passed the filter' : notAlertedLabel(s)}${s.reason ? `: ${s.reason}` : ''}`, href: `/instruments/${slug(s.instrument)}?granularity=${encodeURIComponent(s.granularity)}`, tone: passed ? (s.signal === 'buy' ? 'good' : 'bad') : undefined,
     });
   }
-  for (const r of runs.runs) {
+  for (const r of runs?.runs ?? []) {
     const p = r.proposal;
     if (r.status !== 'succeeded' || !p || p.action === 'hold') continue;
     out.push({
@@ -61,7 +64,7 @@ export async function fetchAlerts(): Promise<AlertEvent[]> {
   }
   // ids must be unique: React keys and the notifier's "already seen" set both rely on it
   const unique = [...new Map(out.map((e) => [e.id, e])).values()];
-  return unique.sort((a, b) => timeMs(b.at) - timeMs(a.at));
+  return { events: unique.sort((a, b) => timeMs(b.at) - timeMs(a.at)), failed };
 }
 
 // Desktop notification preferences live in this browser only.

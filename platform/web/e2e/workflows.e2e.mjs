@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, stream recovery, a failed live poll, a failed portfolio poll, a signal notification with the engine stopped,
+// cancels, chat cancellation and errors, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, a signal notification with the engine stopped,
 // strategy creation, coach replies and edit conflicts, the agent choice of a new run, and worker offline. Engine-backed routes are answered from
 // fixtures/engine.json inside the browser, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -305,6 +305,8 @@ scenario('a sent signal raises one browser notification while the engine is stop
   await page.goto(BASE + '/alerts', { waitUntil: 'load' });
   await page.getByLabel('hide filtered-out signals').uncheck();
   await see(row.getByText('not alerted', { exact: true }), 'not alerted', 'console.log');
+  const recent = page.locator('section.card', { has: page.getByRole('heading', { name: 'Recent', exact: true }) });
+  if (await recent.getByRole('alert').count()) throw new Error(`${current}: the Recent card shows an error while only the engine is stopped`);
   const unsent = await raised();
   if (unsent) throw new Error(`${current}: raised "${unsent}" for an unsent signal`);
   sent = true;
@@ -461,6 +463,89 @@ scenario('a failed portfolio poll hides the old figures until the next good poll
   await poll();
   await see(figure.getByText(/^10.234.56$/), '10,234.56', 'console.log');
   if (await unavailable.count()) throw new Error('the error stays after a good poll');
+});
+
+scenario('the Recent alerts card names each source that cannot be read', async (page) => {
+  let down = ['trade'];
+  let runs = [{ id: 7, status: 'succeeded', agentName: 'E2E agent', finishedAt: '2026-11-20T12:00:00Z', proposal: { action: 'open', side: 'long', reasoning: 'Stubbed proposal' } }];
+  const source = (url, name, json) => page.route(url, (route) => route.fulfill(down.includes(name) ? { status: 500, json: { error: 'read failed' } } : { status: 200, json: json() }));
+  await source('**/api/v1/engine/portfolio', 'trade', () => fixture['GET /engine/portfolio']);
+  await source('**/api/v1/engine/signals?*', 'signal', () => fixture['GET /engine/signals']);
+  await source('**/api/v1/engine/settings', 'settings', () => fixture['GET /engine/settings']);
+  await source('**/api/v1/settings', 'settings', () => ({ revision: 1, settings: {} }));
+  await source('**/api/v1/runs?limit=40', 'proposal', () => ({ runs }));
+  const card = page.locator('section.card', { has: page.getByRole('heading', { name: 'Recent', exact: true }) });
+  const error = card.getByRole('alert');
+  const proposal = card.getByRole('link', { name: 'E2E agent proposes to open long', exact: true });
+  const empty = card.getByText('Nothing to show.', { exact: true });
+  const poll = () => page.clock.fastForward(31000); // jumps over the 30 s interval
+  const failed = (kinds) => see(error.getByText(`These alerts cannot be loaded: ${kinds}.`, { exact: true }), `These alerts cannot be loaded: ${kinds}.`, 'console.log');
+  await page.clock.install();
+  await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  await failed('Paper trades');
+  if (!await proposal.isVisible()) throw new Error('a failed portfolio read hid the proposal row');
+  // the filter hides the only row
+  await card.getByLabel('Kind').selectOption('trade');
+  await proposal.waitFor({ state: 'detached', timeout: WAIT_MS });
+  if (await empty.count() || !await error.isVisible()) throw new Error('a filter without rows hid the failed read');
+  await card.getByLabel('Kind').selectOption('all');
+
+  for (const name of ['signal', 'settings']) {
+    down = [name];
+    await poll();
+    await failed('Signals');
+    if (!await proposal.isVisible()) throw new Error(`a failed ${name} read hid the proposal row`);
+    down = [];
+    await poll();
+    await error.waitFor({ state: 'detached', timeout: WAIT_MS });
+  }
+
+  down = ['signal', 'proposal', 'trade'];
+  await poll();
+  await failed('Signals, Agent proposals, Paper trades');
+  if (await empty.count() || await proposal.count()) throw new Error('the card shows the empty text or an old row after all reads failed');
+
+  down = [];
+  runs = [];
+  await poll();
+  await see(empty, 'Nothing to show.', 'console.log');
+  if (await error.count()) throw new Error('the error stays after a good poll');
+});
+
+scenario('a failed read of the advisory positions shows an error until the next good poll', async (page) => {
+  let ok = false;
+  await page.route('**/api/v1/positions?limit=50', (route) => route.fulfill(ok ? { status: 200, json: { positions: [] } } : { status: 500, json: { error: 'Positions read failed' } }));
+  const card = page.locator('section.card', { has: page.getByRole('heading', { name: /^Agent positions, advisory/ }) });
+  const error = card.getByRole('alert');
+  const empty = card.getByText(/^No agent has opened a position yet\./);
+  await page.clock.install();
+  await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
+  await see(error.getByText('Advisory positions cannot be loaded: Positions read failed', { exact: true }), 'Advisory positions cannot be loaded: Positions read failed', 'console.log');
+  if (await empty.count() || await card.getByText(/\d+ open/).count()) throw new Error('the card shows the empty text or an open count after a failed read');
+
+  ok = true;
+  await page.clock.fastForward(16000); // jumps over the 15 s interval
+  await see(empty, 'No agent has opened a position yet.', 'console.log');
+  await see(card.getByRole('heading', { name: 'Agent positions, advisory (0 open)', exact: true }), '(0 open)', 'console.log');
+  if (await error.count()) throw new Error('the error stays after a good poll');
+});
+
+scenario('a failed read of the headlines shows an error until the next good read', async (page) => {
+  let ok = false;
+  const item = { title: 'Stubbed headline', source: 'E2E', time: '2026-11-20T12:00:00Z', url: null, tone: null, escalation: false };
+  await page.route('**/api/v1/instruments/smoke-test/news?*', (route) => route.fulfill(ok ? { status: 200, json: { items: [item] } } : { status: 500, json: { error: 'News read failed' } }));
+  const card = page.locator('section.card', { has: page.getByRole('heading', { name: 'News', exact: true }) });
+  const error = card.getByRole('alert');
+  await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+  await see(error.getByText('Headlines cannot be loaded: News read failed', { exact: true }), 'Headlines cannot be loaded: News read failed', 'console.log');
+  await see(card.getByText('last 72h', { exact: true }), 'last 72h without a count', 'console.log');
+  if (await card.getByText('No cached headlines.').count()) throw new Error('the card shows the empty text after a failed read');
+
+  ok = true;
+  await page.reload({ waitUntil: 'load' });
+  await see(card.getByText('Stubbed headline', { exact: true }), 'Stubbed headline', 'console.log');
+  await see(card.getByText('last 72h · 1', { exact: true }), 'last 72h · 1', 'console.log');
+  if (await error.count()) throw new Error('the error stays after a good read');
 });
 
 // last: nothing restarts the worker

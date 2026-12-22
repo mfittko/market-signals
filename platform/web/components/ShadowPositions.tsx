@@ -16,13 +16,15 @@ const fmt = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`;
 // without a model, and the model is woken only when a tripwire fires.
 export function ShadowPositions() {
   const [rows, setRows] = useState<ShadowPosition[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
-    const load = () => api<{ positions: ShadowPosition[] }>('/positions?limit=50').then((r) => alive && setRows(r.positions)).catch(() => alive && setRows([]));
+    const load = () => api<{ positions: ShadowPosition[] }>('/positions?limit=50').then((r) => { if (alive) { setRows(r.positions); setError(null); } }).catch((e) => { if (alive) setError(e instanceof Error ? e.message : String(e)); });
     load();
     const id = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 15000);
     return () => { alive = false; clearInterval(id); };
   }, []);
+  if (error) return <Card title="Agent positions, advisory"><p className="msg err" role="alert">Advisory positions cannot be loaded: {error}</p></Card>;
   if (!rows) return null;
   const open = rows.filter((r) => r.status === 'open').length;
   return (
