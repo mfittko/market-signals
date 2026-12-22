@@ -424,9 +424,16 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 			s.log.Error("cycle health read failed", "err", err)
 		}
 	}
-	degraded := degradedConditions(s.cfg.EngineURL != "", reachable, stats.Workers, agents, spent, capUSD, feed, feedAge, cycles, time.Now())
+	pass := s.cfg.MonitorLastPass.AgeSeconds(time.Now())
+	var monitorAge time.Duration
+	if pass != nil {
+		monitorAge = time.Duration(*pass * float64(time.Second))
+	} else if s.cfg.MonitorLastPass != nil {
+		monitorAge = time.Since(s.boot)
+	}
+	degraded := degradedConditions(s.cfg.EngineURL != "", reachable, stats.Workers, agents, spent, capUSD, feed, feedAge, monitorAge, cycles, time.Now())
 	out := map[string]any{"ok": true, "uptimeSeconds": int(time.Since(s.boot).Seconds()), "engine": engine, "stats": stats, "mode": "shadow", "backup": backupStatus(s.cfg.BackupDir, time.Now()), "build": s.bld, "degraded": degraded,
-		"monitor": map[string]any{"intervalSeconds": monitor.Interval.Seconds(), "lastPassAgeSeconds": s.cfg.MonitorLastPass.AgeSeconds(time.Now())},
+		"monitor": map[string]any{"intervalSeconds": monitor.Interval.Seconds(), "lastPassAgeSeconds": pass},
 		"spend":   map[string]any{"todayUsd": spent, "capUsd": capUSD}}
 	if err := s.botHealth(ctx, out); err != nil {
 		s.fail500(w, err)
@@ -445,9 +452,10 @@ type degradedCondition struct {
 // degradedConditions lists the active pipeline problems, at most one entry per name. It reads no clock and no database.
 // spentUSD and capUSD are the current UTC day's model spend and the daily cap. feed is the candle keeper's newest
 // snapshot, nil before the first one, and feedAge its age; they count whenever a snapshot exists.
+// monitorAge is the time since the monitor's last clean pass, or since the api start before the first one; 0 without a monitor.
 // cycles are the cycle runner's cursor rows, nil when this process runs no cycles, and now is the time to age them at.
 func degradedConditions(engineConfigured, engineReachable bool, workers []queue.WorkerInfo, agents []queue.Agent, spentUSD, capUSD float64,
-	feed *marketdata.FeedSnapshot, feedAge time.Duration, cycles []scheduler.CycleState, now time.Time) []degradedCondition {
+	feed *marketdata.FeedSnapshot, feedAge, monitorAge time.Duration, cycles []scheduler.CycleState, now time.Time) []degradedCondition {
 	out := []degradedCondition{}
 	if engineConfigured && !engineReachable {
 		out = append(out, degradedCondition{"engine_unreachable", "the control plane cannot reach the engine"})
@@ -489,6 +497,12 @@ func degradedConditions(engineConfigured, engineReachable bool, workers []queue.
 		if len(feed.Stale) > 0 {
 			out = append(out, degradedCondition{"feed_age", "stored candles are more than 3 bars behind for " + strings.Join(feed.Stale, ", ")})
 		}
+	}
+	// The limit is above a single hold-back of 60 s plus one monitor interval of 15 s. Hold-backs that follow each
+	// other, of one or several instruments, can still raise the condition briefly.
+	if monitorAge > 2*time.Minute {
+		out = append(out, degradedCondition{"monitor_overdue",
+			"the position monitor has not judged every open position for over 2 minutes; stops and targets may be missed"})
 	}
 	var passed, failed, late, hooks []string
 	for _, c := range cycles {

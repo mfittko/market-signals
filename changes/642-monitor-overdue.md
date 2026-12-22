@@ -1,0 +1,1 @@
+- Platform: health lists `monitor_overdue` in `degraded` when the position monitor has not judged every open position for more than 2 minutes, the Runs page shows the monitor pass in red while it is listed, and the watchdog notifies and clears it like its other conditions. A pass with a failed market read or position update no longer counts as clean (#642)

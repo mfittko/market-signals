@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,5 +51,31 @@ func TestRunMarksOnlyACleanPass(t *testing.T) {
 	svc.Run(ctx, time.Hour)
 	if age := svc.LastPass.AgeSeconds(fake.Add(3 * time.Second)); age == nil || *age != 3 {
 		t.Fatalf("the clean pass must be marked at the monitor clock: %v", age)
+	}
+}
+
+// stopOnWrite ends Run at its first log line.
+type stopOnWrite struct {
+	strings.Builder
+	stop context.CancelFunc
+}
+
+func (w *stopOnWrite) Write(p []byte) (int, error) {
+	w.stop()
+	return w.Builder.Write(p)
+}
+
+func TestRunLogsAFailedPositionListAtError(t *testing.T) {
+	st := queue.NewDB(testutil.DB(t))
+	if _, err := st.DB.Exec(`ALTER TABLE shadow_positions RENAME TO gone`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	log := &stopOnWrite{stop: stop}
+	svc := &Service{Store: st, Feed: &fakeFeed{}, Log: slog.New(slog.NewTextHandler(log, nil)), LastPass: &LastPass{}}
+	svc.Run(ctx, time.Hour)
+	if got := log.String(); !strings.Contains(got, `level=ERROR msg="monitor tick"`) || svc.LastPass.AgeSeconds(time.Now()) != nil {
+		t.Fatalf("a failed position list logs at Error and marks no pass: %q", got)
 	}
 }
