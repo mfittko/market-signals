@@ -56,12 +56,14 @@ const attribution = z.object({
 });
 const metric = z.number().nullable();
 const count = z.int().nonnegative();
+const interval = z.tuple([z.number(), z.number()]);
 export const evaluationSchema = z.object({
   ok: z.literal(true), stale: z.boolean().nullable(),
   scoreboard: z.array(attribution.extend({
     strategyVersion: z.string().nullable(), trades: count, wins: count, losses: count,
     winRatePct: metric, avgWin: metric, avgLoss: metric, profitFactor: z.union([metric, z.literal('inf')]),
-    totalRealized: z.number(), maxDrawdownPct: z.number(), days: count, meanR: metric,
+    totalRealized: z.number(), maxDrawdownPct: z.number(), days: count, meanR: metric, meanRInterval: interval.nullable(),
+    baseline: z.object({ meanR: z.number(), excessR: z.number(), excessRInterval: interval, tradesNeeded: count.nullable() }).nullable(),
   })),
   baselines: z.object({
     window: z.object({ from: z.iso.datetime(), to: z.iso.datetime(), candles: count }),

@@ -22,6 +22,13 @@ type trade struct {
 	entry, close string
 	realized     float64
 	r            *float64 // realized over the initial risk; nil without a usable stop
+
+	// The terms that a random twin repeats.
+	instrument, side, closeReason string
+	granularity                   *string
+	entryTime, closeTime          time.Time
+	entryPrice, stop              float64 // entryPrice includes the spread
+	target, spread                *float64
 }
 
 type Metrics struct {
@@ -49,6 +56,11 @@ type ScoreRow struct {
 	Score
 	Days  int      `json:"days"`  // distinct UTC entry days
 	MeanR *float64 `json:"meanR"` // mean over the trades with a usable stop, null without one
+
+	MeanRInterval *[2]float64 `json:"meanRInterval"` // 95% interval, null below the minimum of entry days
+	Baseline      *Baseline   `json:"baseline"`
+
+	trades []trade
 }
 
 func tradeMetrics(series []float64, equity float64) Metrics {
@@ -117,6 +129,7 @@ func strategyScoreboard(trades []trade, balance float64) []ScoreRow {
 		}
 		out[i].FirstTrade = min(out[i].FirstTrade, t.entry)
 		out[i].LastTrade = max(out[i].LastTrade, t.close)
+		out[i].trades = append(out[i].trades, t)
 		g := &groups[i]
 		g.realized = append(g.realized, t.realized)
 		g.days[t.entry[:len(time.DateOnly)]] = true
