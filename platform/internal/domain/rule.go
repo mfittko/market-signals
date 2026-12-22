@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math"
 	"time"
@@ -10,8 +12,10 @@ import (
 
 const RuleVersion = 1
 
-// maxCooldownBars keeps the cooldown of the longest timeframe, H99, inside time.Duration.
-const maxCooldownBars = 10_000
+const DefaultCooldownBars = 5
+
+// MaxCooldownBars keeps the cooldown of the longest timeframe, H99, inside time.Duration.
+const MaxCooldownBars = 10_000
 
 // Rule describes one market series. Scheduling and delivery belong to the caller.
 type Rule struct {
@@ -64,6 +68,61 @@ func ConditionKind(kind string) ConditionInfo {
 	return ConditionInfo{}
 }
 
+// ParseRule decodes one JSON object and fills the default mode and cooldown. It refuses an unknown field, a missing
+// threshold and an unreadable expiry. Check validates the rest.
+func ParseRule(data []byte) (Rule, error) {
+	strict := func(data []byte, v any) error {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		return dec.Decode(v)
+	}
+	var b struct {
+		Version      int             `json:"version"`
+		Instrument   string          `json:"instrument"`
+		Timeframe    string          `json:"timeframe"`
+		Conditions   json.RawMessage `json:"conditions"` // raw, because a repeated key decodes into the elements of the first
+		CooldownBars *int            `json:"cooldownBars"`
+		ExpiresAt    string          `json:"expiresAt"`
+		Mode         string          `json:"mode"`
+	}
+	if err := strict(data, &b); err != nil {
+		return Rule{}, fmt.Errorf("invalid JSON body: %w", err)
+	}
+	var conditions []struct {
+		Condition
+		Threshold *float64 `json:"threshold"` // hides Condition.Threshold, so a missing one is not read as 0
+	}
+	if b.Conditions != nil { // Check refuses missing conditions
+		if err := strict(b.Conditions, &conditions); err != nil {
+			return Rule{}, fmt.Errorf("conditions: %w", err)
+		}
+	}
+	rule := Rule{Version: b.Version, Instrument: b.Instrument, Timeframe: b.Timeframe, CooldownBars: DefaultCooldownBars, Mode: "once"}
+	for i, in := range conditions {
+		c := in.Condition
+		if in.Threshold != nil {
+			c.Threshold = *in.Threshold
+		} else if ConditionKind(c.Kind).Threshold {
+			return Rule{}, fmt.Errorf("conditions[%d].threshold: required for %s", i, c.Kind)
+		}
+		rule.Conditions = append(rule.Conditions, c)
+	}
+	if b.CooldownBars != nil {
+		rule.CooldownBars = *b.CooldownBars
+	}
+	if b.Mode != "" {
+		rule.Mode = b.Mode
+	}
+	if b.ExpiresAt != "" { // Check refuses a missing expiry
+		at, err := time.Parse(time.RFC3339, b.ExpiresAt)
+		if err != nil {
+			return Rule{}, fmt.Errorf("expiresAt: expected an RFC 3339 time")
+		}
+		rule.ExpiresAt = at
+	}
+	return rule, nil
+}
+
 func (r Rule) Check() error {
 	switch {
 	case r.Version != RuleVersion:
@@ -76,8 +135,8 @@ func (r Rule) Check() error {
 		return fmt.Errorf("expiresAt: required")
 	case r.CooldownBars < 0:
 		return fmt.Errorf("cooldownBars: must be nonnegative")
-	case r.CooldownBars > maxCooldownBars:
-		return fmt.Errorf("cooldownBars: must be at most %d", maxCooldownBars)
+	case r.CooldownBars > MaxCooldownBars:
+		return fmt.Errorf("cooldownBars: must be at most %d", MaxCooldownBars)
 	case r.Mode != "once" && r.Mode != "repeat":
 		return fmt.Errorf("mode: expected once or repeat")
 	}

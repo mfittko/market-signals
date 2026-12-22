@@ -125,7 +125,7 @@ func validateReply(msg map[string]any, allowed map[string]map[string]any, round 
 	return calls, nil
 }
 
-// Defs advertises closed objects with primitive fields. Reject unknown shapes.
+// Defs advertises closed objects with primitive and array fields. Reject unknown shapes.
 func validToolArgs(schema map[string]any, args string) bool {
 	var object map[string]any
 	if schema == nil || json.Unmarshal([]byte(args), &object) != nil || object == nil {
@@ -155,6 +155,10 @@ func validToolArgs(schema map[string]any, args string) bool {
 			minimum, minOK := rule["minimum"].(int)
 			maximum, maxOK := rule["maximum"].(int)
 			if rule["type"] != "integer" || !minOK || !maxOK || v < float64(minimum) || v > float64(maximum) || v != float64(int(v)) {
+				return false
+			}
+		case []any: // the tool checks the elements
+			if rule["type"] != "array" {
 				return false
 			}
 		default:

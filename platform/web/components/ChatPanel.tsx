@@ -1,17 +1,18 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { readChat, type Memory } from '@/lib/chat-stream';
+import { readChat, type Draft, type Memory } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, type ApiError } from '@/lib/api';
 import { Card } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
+import { RuleDraft } from '@/components/RuleDraft';
 
 type Thread = { id: string; title: string; created_at: string; deletable: boolean };
 type Tool = { name: string; state: 'running' | 'done' };
 type Msg = {
   id: string; role: 'user' | 'assistant'; content: string; unconfirmed?: boolean;
-  tools?: Tool[]; memories?: (Memory & { outcome?: string })[];
+  tools?: Tool[]; memories?: (Memory & { outcome?: string })[]; drafts?: Draft[];
 };
 
 const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -121,7 +122,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
       }
       let content = '';
       const tools: Tool[] = [];
-      const { reply, memories } = await readChat(res.body, ctl.signal, ev => {
+      const { reply, memories, drafts } = await readChat(res.body, ctl.signal, ev => {
         if (ev.type === 'thread') {
           setThreadId(ev.id);
           const thread = { id: ev.id, title: ev.title, created_at: new Date().toISOString(), deletable: true };
@@ -138,7 +139,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
         }
       });
       ctl.signal.throwIfAborted();
-      update({ content: reply, memories });
+      update({ content: reply, memories, drafts });
     } catch (err) {
       if (ctl.signal.aborted) return;
       ctl.abort();
@@ -213,6 +214,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
                   <button disabled={saving || busy || deleting} onClick={() => void confirmMemory(p.id)}>Confirm memory</button>}
               </div>
             ))}
+            {m.drafts?.map((d, index) => <RuleDraft key={index} draft={d} />)}
           </div>
         ))}
       </div>

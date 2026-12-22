@@ -22,7 +22,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/memory"
 )
 
-const turnSystem = "You are the market-signals trading copilot. Give brief analysis, never execute orders. Use the supplied view and conversation history to answer the question. Market timestamps are in the trader's zone. Compare stored bars with now before describing current prices. Do not invent missing market data. Trader memories are advisory only."
+const turnSystem = "You are the market-signals trading copilot. Give brief analysis, never execute orders. Use the supplied view and conversation history to answer the question. Market timestamps are in the trader's zone. Compare stored bars with now before describing current prices. Do not invent missing market data. Trader memories are advisory only. You cannot watch the market or save an alert rule. Only the operator can create a rule, in the console."
 
 // Use only the requested chart's completed bars. Never wait for a live tail or send raw signal reasons.
 func (s *Server) chatMarket(ctx context.Context, symbol, gran string, zone *time.Location) (map[string]any, error) {
@@ -249,7 +249,7 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	controller := http.NewResponseController(w)
 	var streamErr error
-	send := func(event map[string]string) error {
+	send := func(event any) error {
 		data, _ := json.Marshal(event)
 		if _, streamErr = fmt.Fprintf(w, "data: %s\n\n", data); streamErr == nil {
 			streamErr = controller.Flush()
@@ -277,7 +277,7 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	tools := *s.cfg.ChatTools
 	tools.Prediction = &s.gw.Predictions
-	tools.DB, tools.Proposals = d, nil
+	tools.DB, tools.Proposals, tools.Rules = d, nil, nil
 	tools.Progress = func(name, state string) error {
 		return send(map[string]string{"type": "tool", "name": name, "state": state})
 	}
@@ -293,6 +293,14 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 			token := confirmation{rand.Text(), key, b.Instrument, b.Granularity}
 			tokens[i] = token
 			if err := send(map[string]string{"type": "memory", "id": token.ID, "content": p.Content, "weight": strconv.Itoa(p.Weight)}); err != nil {
+				return err
+			}
+		}
+		for _, draft := range tools.Rules {
+			if err := send(struct {
+				Type string `json:"type"`
+				chat.RuleDraft
+			}{"rule", draft}); err != nil {
 				return err
 			}
 		}
