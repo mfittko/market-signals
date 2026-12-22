@@ -2693,6 +2693,33 @@ func TestHealthReportsSpendAndMonitorLag(t *testing.T) {
 	}
 }
 
+func TestHealthReportsAnOverdueMonitor(t *testing.T) {
+	st := queue.NewDB(testutil.DB(t))
+	overdue := []any{map[string]any{"name": "monitor_overdue", "detail": "the position monitor has not judged every open position for over 2 minutes; stops and targets may be missed"}}
+	check := func(name string, lp *monitor.LastPass, up time.Duration, wantAge bool, want []any) {
+		t.Helper()
+		srv := New(Config{MonitorLastPass: lp}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		srv.boot = time.Now().Add(-up)
+		hs := httptest.NewServer(srv.Handler())
+		defer hs.Close()
+		code, out := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
+		if code != 200 || !reflect.DeepEqual(out["degraded"], want) {
+			t.Fatalf("%s: health %d degraded %v, want %v", name, code, out["degraded"], want)
+		}
+		if age := out["monitor"].(map[string]any)["lastPassAgeSeconds"]; (age != nil) != wantAge {
+			t.Fatalf("%s: lastPassAgeSeconds %v", name, age)
+		}
+	}
+	check("no monitor", nil, time.Hour, false, []any{})
+	lp := &monitor.LastPass{}
+	check("no clean pass right after the start", lp, 0, false, []any{})
+	check("no clean pass long after the start", lp, 3*time.Minute, false, overdue)
+	lp.Mark(time.Now().Add(-3 * time.Minute))
+	check("old clean pass", lp, time.Hour, true, overdue)
+	lp.Mark(time.Now())
+	check("fresh clean pass", lp, time.Hour, true, []any{})
+}
+
 func TestHealthReportsAFailingCandleKeeper(t *testing.T) {
 	feed := &marketdata.FeedHealth{}
 	feed.Store(marketdata.FeedSnapshot{At: time.Now(), Failing: []string{"WTICO_USD|M5"}})

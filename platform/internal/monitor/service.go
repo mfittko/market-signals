@@ -68,12 +68,12 @@ func (s *Service) now() time.Time {
 const Interval = 15 * time.Second
 
 // LastPass holds the time of the monitor's last pass whose Tick returned nil. The loop writes it and the
-// health route reads it; the zero value means no pass yet.
+// health route reads it; the zero value means no clean pass yet.
 type LastPass struct{ ns atomic.Int64 }
 
 func (l *LastPass) Mark(t time.Time) { l.ns.Store(t.UnixNano()) }
 
-// AgeSeconds is the time since the last pass, or nil before the first one or on a nil LastPass (no monitor).
+// AgeSeconds is the time since the last clean pass, or nil before the first one or on a nil LastPass (no monitor).
 func (l *LastPass) AgeSeconds(now time.Time) *float64 {
 	if l == nil {
 		return nil
@@ -86,13 +86,16 @@ func (l *LastPass) AgeSeconds(now time.Time) *float64 {
 	return &age
 }
 
+// errNotJudged reports a pass that could not judge every open position. Tick has already logged each cause.
+var errNotJudged = errors.New("not every open position was judged")
+
 // Run ticks until the context ends.
 func (s *Service) Run(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		err := s.Tick(ctx)
-		if err != nil && ctx.Err() == nil {
+		if err != nil && !errors.Is(err, errNotJudged) && ctx.Err() == nil {
 			s.Log.Error("monitor tick", "err", err)
 		}
 		if err == nil && s.LastPass != nil {
@@ -112,7 +115,8 @@ func fromQueue(p queue.Position) Position {
 }
 
 // Tick handles all open positions once. A feed error skips that instrument this tick:
-// the positions keep their state and are caught up on the next one.
+// the positions keep their state and are caught up on the next one. A failed read, a hold-back included, or a failed
+// advance makes Tick return errNotJudged after the loop. A stale market is a successful read and stays clean.
 func (s *Service) Tick(ctx context.Context) error {
 	open, err := s.Store.ListPositions(ctx, "open", 500)
 	if err != nil {
@@ -120,6 +124,7 @@ func (s *Service) Tick(ctx context.Context) error {
 	}
 	markets := map[string]*Market{}
 	failed := map[string]bool{}
+	var notJudged error
 	for _, p := range open {
 		if _, err := s.Store.ReconcileFailedWakes(ctx, p.ID); err != nil {
 			s.Log.Error("reconcile wakes", "position", p.ID, "err", err)
@@ -138,6 +143,7 @@ func (s *Service) Tick(ctx context.Context) error {
 				}
 				s.Log.Log(ctx, lvl, "monitor feed", "instrument", p.Instrument, "err", err)
 				failed[key] = true
+				notJudged = errNotJudged
 				continue
 			}
 			m = &mk
@@ -145,9 +151,10 @@ func (s *Service) Tick(ctx context.Context) error {
 		}
 		if err := s.advance(ctx, p, m); err != nil {
 			s.Log.Error("monitor advance", "position", p.ID, "err", err)
+			notJudged = errNotJudged
 		}
 	}
-	return nil
+	return notJudged
 }
 
 // advance replays the completed bars a position has not seen, one at a time.
