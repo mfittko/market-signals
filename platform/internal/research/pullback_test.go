@@ -3,8 +3,10 @@ package research
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -14,7 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/backtest"
+	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 func pullbackSpec(t *testing.T) (PullbackSpec, []byte) {
@@ -211,6 +217,15 @@ func (f *fakeFeed) Daily(_ context.Context, sym string) ([]DailyCandle, error) {
 	return f.bars[sym], f.errs[sym]
 }
 
+// days are the candles as completed daily bars.
+func days(c []backtest.Candle) []DailyCandle {
+	var out []DailyCandle
+	for _, b := range c {
+		out = append(out, DailyCandle{b, true})
+	}
+	return out
+}
+
 func TestPullbackTickJournalsTheOtherSymbolsWhenOneFails(t *testing.T) {
 	s, _ := pullbackSpec(t)
 	s.Symbols = []string{"NAS100/USD", "SPX500/USD"}
@@ -271,7 +286,7 @@ func TestPullbackReceivedIsReadAfterTheFetch(t *testing.T) {
 		return decision.Add(3 * time.Second)
 	}
 	path := filepath.Join(t.TempDir(), "pullback.jsonl")
-	p := &Pullback{Spec: s, Feed: feed, Journal: path, Start: start}
+	p := &Pullback{Spec: s, Feed: feed, Journal: path, Start: start, DB: testutil.DB(t), Zone: time.UTC}
 	if err := p.Tick(context.Background(), clock); err != nil {
 		t.Fatal(err)
 	}
@@ -302,9 +317,10 @@ func TestPullbackJournalsEachSetupOnceAcrossARestart(t *testing.T) {
 	_, start := session(next[205])
 	path := filepath.Join(t.TempDir(), "pullback.jsonl")
 	now := time.Date(2025, 10, 30, 12, 0, 0, 0, time.UTC)
+	d := testutil.DB(t)
 	tick := func() []byte {
 		t.Helper()
-		p := &Pullback{Spec: s, Feed: feed, Journal: path, Start: start} // a new value per tick is a restart
+		p := &Pullback{Spec: s, Feed: feed, Journal: path, Start: start, DB: d, Zone: time.UTC} // a new value per tick is a restart
 		if err := p.Tick(context.Background(), func() time.Time { return now }); err != nil {
 			t.Fatal(err)
 		}
@@ -377,20 +393,14 @@ func TestPullbackJournalsEachSetupOnceAcrossARestart(t *testing.T) {
 func TestPullbackRecordedForecastStandsAfterARevisedClose(t *testing.T) {
 	s, _ := pullbackSpec(t)
 	s.Symbols = []string{"SPX500/USD"}
-	days := func(c []backtest.Candle) []DailyCandle {
-		var out []DailyCandle
-		for _, b := range c {
-			out = append(out, DailyCandle{b, true})
-		}
-		return out
-	}
 	// bar 205 is a setup whose trade is still open
 	feed := &fakeFeed{bars: map[string][]DailyCandle{"SPX500/USD": days(flat(append(rising(203), 301, 300, 299)...))}}
 	_, start := session(feed.bars["SPX500/USD"][204].Time)
 	path := filepath.Join(t.TempDir(), "pullback.jsonl")
+	d := testutil.DB(t)
 	tick := func(now time.Time) {
 		t.Helper()
-		p := &Pullback{Spec: s, Feed: feed, Journal: path, Start: start}
+		p := &Pullback{Spec: s, Feed: feed, Journal: path, Start: start, DB: d, Zone: time.UTC}
 		if err := p.Tick(context.Background(), func() time.Time { return now }); err != nil {
 			t.Fatal(err)
 		}
@@ -458,13 +468,6 @@ func TestPullbackResolvedForecastInTheWarmUpEndsAtItsOutcome(t *testing.T) {
 func TestPullbackBusyEndsAtTheRecordedExitAfterARevisedBar(t *testing.T) {
 	s, _ := pullbackSpec(t)
 	s.Symbols = []string{"SPX500/USD"}
-	days := func(c []backtest.Candle) []DailyCandle {
-		var out []DailyCandle
-		for _, b := range c {
-			out = append(out, DailyCandle{b, true})
-		}
-		return out
-	}
 	// 205 is a setup, 206 a busy setup, and 207 closes above its SMA5, so 205's trade exits there
 	c := flat(append(rising(203), 301, 300, 299, 298, 320)...)
 	feed := &fakeFeed{bars: map[string][]DailyCandle{"SPX500/USD": days(c)}}
@@ -496,15 +499,12 @@ func TestPullbackBusyEndsAtTheRecordedExitAfterARevisedBar(t *testing.T) {
 }
 
 // A clock behind the feed would make Append refuse the whole batch; only that symbol's
-// early attempts wait for a later tick.
+// early attempts and their outcomes wait for a later tick, and they queue no message.
 func TestPullbackTickDropsOnlyTheAttemptsReceivedBeforeTheirDecision(t *testing.T) {
 	s, _ := pullbackSpec(t)
 	s.Symbols = []string{"DE30/EUR", "SPX500/USD"}
-	var raw []DailyCandle
-	for _, c := range flat(append(rising(203), 301, 300, 299)...) {
-		raw = append(raw, DailyCandle{c, true})
-	}
-	feed := &fakeFeed{bars: map[string][]DailyCandle{"DE30/EUR": raw, "SPX500/USD": raw}}
+	raw := swingBars() // DE30/EUR also has the busy setup and the close of its trade
+	feed := &fakeFeed{bars: map[string][]DailyCandle{"DE30/EUR": raw, "SPX500/USD": raw[:206]}}
 	_, start := session(raw[204].Time)
 	_, decision := session(raw[205].Time)
 	clock := func() time.Time {
@@ -514,13 +514,293 @@ func TestPullbackTickDropsOnlyTheAttemptsReceivedBeforeTheirDecision(t *testing.
 		return decision.Add(3 * time.Second)
 	}
 	path := filepath.Join(t.TempDir(), "pullback.jsonl")
-	p := &Pullback{Spec: s, Feed: feed, Journal: path, Start: start}
+	p := &Pullback{Spec: s, Feed: feed, Journal: path, Start: start, DB: pushoverDB(t), Zone: berlin}
 	err := p.Tick(context.Background(), clock)
-	if err == nil || !strings.Contains(err.Error(), "pullback DE30/EUR: 1 attempts received before their decision") {
+	if err == nil || !strings.Contains(err.Error(), "pullback DE30/EUR: 2 attempts received before their decision") {
 		t.Fatalf("err = %v, want the DE30/EUR clock error", err)
 	}
-	if j := read(t, path); len(j.Attempts) != 1 || j.Attempts[0].ID != "PB1/SPX500/USD/2025-10-20" {
-		t.Fatalf("attempts %+v, want only the SPX500/USD forecast", j.Attempts)
+	if j := read(t, path); len(j.Attempts) != 1 || j.Attempts[0].ID != "PB1/SPX500/USD/2025-10-20" || len(j.Outcomes) != 0 {
+		t.Fatalf("journal %+v, want only the SPX500/USD forecast", j)
+	}
+	wantMessages(t, p.DB, setupText)
+}
+
+var berlin = mustLoad("Europe/Berlin")
+
+// The messages of swingBars: the setup of Monday 2025-10-20 and its close two bars later.
+const (
+	setupText = `SPX500/USD swing setup: LONG
+Entry: open of the next daily bar, Mon 20 Oct 23:00 CEST
+Exit: first close above the 5-day average, else the close of the 10th bar
+Catastrophe stop: 10.0 points below the entry`
+	closeText = `SPX500/USD swing closed: first close above the 5-day average
+Trading days held: 2
+Result: +2.35% before costs, +2.29% after costs`
+)
+
+// pushoverDB is a migrated database with PUSHOVER_ENABLED on.
+func pushoverDB(t *testing.T) *sql.DB {
+	t.Helper()
+	d := testutil.DB(t)
+	if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// wantMessages compares the texts of all delivery rows, in insert order.
+func wantMessages(t *testing.T, d *sql.DB, want ...string) {
+	t.Helper()
+	rows, err := d.Query(`SELECT json_extract(event, '$.message') FROM alert_deliveries ORDER BY rowid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var m string
+		if err := rows.Scan(&m); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, m)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("messages %q, want %q", got, want)
+	}
+}
+
+// swingBars are 208 bars: 205 is a setup, 206 a busy setup inside its trade, and 207 closes above its SMA5, so
+// the trade enters at 298 and exits at 305 after 2 bars and 2 nights.
+func swingBars() []DailyCandle {
+	out := days(flat(append(rising(203), 301, 300, 299, 298, 305)...))
+	last := &out[207]
+	last.Open, last.Low = 298, 298
+	return out
+}
+
+// swing is a recorder on swingBars that has seen no bar yet.
+type swing struct {
+	*Pullback
+	feed *fakeFeed
+	bars []DailyCandle
+}
+
+func newSwing(t *testing.T, d *sql.DB) *swing {
+	t.Helper()
+	s, _ := pullbackSpec(t)
+	s.Symbols = []string{"SPX500/USD"}
+	bars := swingBars()
+	_, start := session(bars[204].Time)
+	feed := &fakeFeed{bars: map[string][]DailyCandle{}}
+	return &swing{&Pullback{Spec: s, Feed: feed, Journal: filepath.Join(t.TempDir(), "pullback.jsonl"), Start: start, DB: d, Zone: berlin}, feed, bars}
+}
+
+// tick completes the bars up to last and ticks once, the given time after last closed.
+func (s *swing) tick(last int, after time.Duration) error {
+	s.feed.bars["SPX500/USD"] = s.bars[:last+1]
+	_, closed := session(s.bars[last].Time)
+	return s.Tick(context.Background(), func() time.Time { return closed.Add(after) })
+}
+
+func (s *swing) mustTick(t *testing.T, last int, after time.Duration) {
+	t.Helper()
+	if err := s.tick(last, after); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPullbackQueuesOneMessagePerSetupAndPerClose(t *testing.T) {
+	s := newSwing(t, pushoverDB(t))
+	s.mustTick(t, 205, time.Hour)
+	s.mustTick(t, 205, 2*time.Hour)
+	wantMessages(t, s.DB, setupText)
+
+	s.mustTick(t, 206, time.Hour)
+	if j := read(t, s.Journal); len(j.Attempts) != 2 || j.Attempts[1].Reason != "busy" {
+		t.Fatalf("attempts %+v, want a busy second one", j.Attempts)
+	}
+	wantMessages(t, s.DB, setupText)
+
+	s.mustTick(t, 207, time.Hour)
+	s.mustTick(t, 207, 2*time.Hour)
+	wantMessages(t, s.DB, setupText, closeText)
+	if j := read(t, s.Journal); len(j.Outcomes) != 1 || j.Outcomes[0].EntryPrice != 298 || j.Outcomes[0].ExitPrice != 305 {
+		t.Fatalf("outcomes %+v, want one with the prices 298 and 305", j.Outcomes)
+	}
+}
+
+func TestPullbackCloseMessageNamesEachExit(t *testing.T) {
+	// 4 bps of costs on a stop distance of 10% of the entry
+	netR := func(exit float64) float64 { return (math.Log(exit/300) - 4e-4) / 0.1 }
+	for kind, c := range map[string]struct {
+		exit float64
+		want string
+	}{
+		"sma5": {306, "SPX500/USD swing closed: first close above the 5-day average\nTrading days held: 3\nResult: +2.00% before costs, +1.96% after costs"},
+		"time": {294, "SPX500/USD swing closed: close of the 10th bar\nTrading days held: 3\nResult: -2.00% before costs, -2.04% after costs"},
+		"stop": {270, "SPX500/USD swing closed: catastrophe stop\nTrading days held: 3\nResult: -10.00% before costs, -10.04% after costs"},
+	} {
+		o := Outcome{Exit: kind, EntryPrice: 300, ExitPrice: c.exit, NetR: netR(c.exit)}
+		if got := closeMessage("SPX500/USD", 3, 30, o); got != c.want {
+			t.Errorf("%s: %q, want %q", kind, got, c.want)
+		}
+	}
+}
+
+func TestPullbackAFailedJournalWriteNeitherLosesNorRepeatsAMessage(t *testing.T) {
+	s := newSwing(t, pushoverDB(t))
+	dir := filepath.Join(t.TempDir(), "later")
+	s.Journal = filepath.Join(dir, "pullback.jsonl")
+	if err := s.tick(205, time.Hour); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want the failed journal write", err)
+	}
+	wantMessages(t, s.DB, setupText)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.mustTick(t, 205, 2*time.Hour)
+	wantMessages(t, s.DB, setupText)
+	if j := read(t, s.Journal); len(j.Attempts) != 1 {
+		t.Fatalf("attempts %+v, want one", j.Attempts)
+	}
+}
+
+func TestPullbackAFailedQueueWriteStillJournals(t *testing.T) {
+	s := newSwing(t, pushoverDB(t))
+	if _, err := s.DB.Exec(`DROP TABLE alert_deliveries`); err != nil {
+		t.Fatal(err)
+	}
+	for _, last := range []int{205, 207} {
+		if err := s.tick(last, time.Hour); err == nil || !strings.Contains(err.Error(), "pullback messages: ") {
+			t.Fatalf("bar %d: err = %v, want the failed queue write", last, err)
+		}
+	}
+	if j := read(t, s.Journal); len(j.Attempts) != 2 || len(j.Outcomes) != 1 {
+		t.Fatalf("journal %+v, want both attempts and the outcome", j)
+	}
+}
+
+// A shutdown cancels ctx during a tick that then still journals, so the message must be queued too.
+func TestPullbackAShutdownDuringATickKeepsTheMessage(t *testing.T) {
+	s := newSwing(t, pushoverDB(t))
+	s.feed.bars["SPX500/USD"] = s.bars[:206]
+	_, decision := session(s.bars[205].Time)
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := s.Tick(ctx, func() time.Time { cancel(); return decision.Add(time.Hour) }); err != nil {
+		t.Fatal(err)
+	}
+	wantMessages(t, s.DB, setupText)
+	if j := read(t, s.Journal); len(j.Attempts) != 1 {
+		t.Fatalf("attempts %+v, want one", j.Attempts)
+	}
+}
+
+func TestPullbackJournalsALateSetupAndALateCloseWithoutAMessage(t *testing.T) {
+	s := newSwing(t, pushoverDB(t))
+	s.mustTick(t, 205, 24*time.Hour+time.Second)
+	if j := read(t, s.Journal); len(j.Attempts) != 1 || j.Attempts[0].Status != "forecast" {
+		t.Fatalf("attempts %+v, want the late forecast", j.Attempts)
+	}
+	s.mustTick(t, 207, 24*time.Hour+time.Second)
+	if j := read(t, s.Journal); len(j.Outcomes) != 1 {
+		t.Fatalf("outcomes %+v, want the late close", j.Outcomes)
+	}
+	wantMessages(t, s.DB)
+}
+
+func TestPullbackJournalsWithoutAMessageWhilePushoverIsOff(t *testing.T) {
+	s := newSwing(t, testutil.DB(t))
+	s.mustTick(t, 205, time.Hour)
+	s.mustTick(t, 207, time.Hour)
+	if j := read(t, s.Journal); len(j.Attempts) != 2 || len(j.Outcomes) != 1 {
+		t.Fatalf("journal %+v, want both attempts and the outcome", j)
+	}
+	wantMessages(t, s.DB)
+}
+
+func TestPullbackResolvesTheOpenTradeOfAJournalWithoutPrices(t *testing.T) {
+	s := newSwing(t, pushoverDB(t))
+	// the lines as the recorder wrote them before outcomes had prices: a resolved trade, then an open one
+	old := `{"kind":"attempt","id":"PB1/SPX500/USD/2025-10-01","mode":"prospective","experiment":"PB1","dataSha256":"","specSha256":"x","decision":"2025-10-01T17:00:00-04:00","status":"forecast","dir":1,"expiry":"2025-10-15T17:00:00-04:00","received":"2025-10-01T21:30:00Z"}
+{"kind":"outcome","attempt":"PB1/SPX500/USD/2025-10-01","labelVersion":"net-r-sign-v1","matured":"2025-10-03T17:00:00-04:00","netR":0.5,"label":"win","exit":"sma5"}
+{"kind":"attempt","id":"PB1/SPX500/USD/2025-10-20","mode":"prospective","experiment":"PB1","dataSha256":"","specSha256":"x","decision":"2025-10-20T17:00:00-04:00","status":"forecast","dir":1,"expiry":"2025-11-03T17:00:00-05:00","received":"2025-10-20T21:30:00Z"}
+`
+	if err := os.WriteFile(s.Journal, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.mustTick(t, 207, time.Hour)
+	j := read(t, s.Journal)
+	if len(j.Outcomes) != 2 || j.Outcomes[0].EntryPrice != 0 || j.Outcomes[1].Attempt != "PB1/SPX500/USD/2025-10-20" ||
+		j.Outcomes[1].EntryPrice != 298 || j.Outcomes[1].ExitPrice != 305 {
+		t.Fatalf("outcomes %+v, want the old one without prices and the new one with 298 and 305", j.Outcomes)
+	}
+	if b, _ := os.ReadFile(s.Journal); !strings.HasPrefix(string(b), old) {
+		t.Fatalf("the old lines changed:\n%s", b)
+	}
+	wantMessages(t, s.DB, closeText)
+}
+
+func TestPullbackANewJournalSendsNoMessageAgain(t *testing.T) {
+	s := newSwing(t, pushoverDB(t))
+	s.mustTick(t, 205, time.Hour)
+	s.mustTick(t, 207, time.Hour)
+	// the new journal sees the setup late, and a new one at the setup bar sees it in time
+	for _, last := range []int{207, 205} {
+		s.Journal = filepath.Join(t.TempDir(), "new.jsonl")
+		s.mustTick(t, last, 2*time.Hour)
+		if j := read(t, s.Journal); len(j.Attempts) == 0 {
+			t.Fatal("the new journal has no attempt")
+		}
+	}
+	wantMessages(t, s.DB, setupText, closeText)
+}
+
+type fakePushover struct{ sent []string }
+
+func (f *fakePushover) Name() string { return alert.PushoverName }
+
+func (f *fakePushover) Send(_ context.Context, ev alert.Event) error {
+	f.sent = append(f.sent, ev.Message)
+	return nil
+}
+
+// The Friday setup enters on Sunday at 17:00 New York, after the Berlin clock change of that day.
+func TestPullbackDispatcherSendsAMessageSeenJustUnder24HoursLateOnce(t *testing.T) {
+	s := newSwing(t, pushoverDB(t))
+	bars := days(flat(append(rising(207), 305, 304, 303, 303)...))
+	bars[210].High, bars[210].Close = 310, 310
+	s.bars = bars
+	target := &fakePushover{}
+	send := func(last int) {
+		t.Helper()
+		s.mustTick(t, last, 24*time.Hour-time.Second)
+		_, closed := session(bars[last].Time)
+		now := closed.Add(24*time.Hour - time.Second)
+		// a new row is due at the wall clock, which is past the test clock
+		if _, err := s.DB.Exec(`UPDATE alert_deliveries SET next_attempt_at = ?`, db.TS(now)); err != nil {
+			t.Fatal(err)
+		}
+		d := &alert.Dispatcher{DB: s.DB, Adapters: []alert.Adapter{target}, Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return now }}
+		for range 2 {
+			if err := d.Tick(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	send(209)
+	send(210)
+	want := []string{`SPX500/USD swing setup: LONG
+Entry: open of the next daily bar, Sun 26 Oct 22:00 CET
+Exit: first close above the 5-day average, else the close of the 10th bar
+Catastrophe stop: 10.0 points below the entry`,
+		`SPX500/USD swing closed: first close above the 5-day average
+Trading days held: 1
+Result: +2.31% before costs, +2.26% after costs`}
+	if !slices.Equal(target.sent, want) {
+		t.Fatalf("sent %q, want %q", target.sent, want)
 	}
 }
 
