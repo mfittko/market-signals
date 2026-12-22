@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,11 +69,15 @@ var schemaColumns = map[string][]string{
 	"news":                       {"instrument", "source", "title", "time", "summary", "url", "tone", "themes", "escalation", "fetched_at", "provider"},
 	"news_provider_state":        {"provider", "instrument", "last_attempt_at", "last_success_at", "disabled_reason", "disabled_until", "requests_used"},
 	"news_provider_observations": {"instrument", "provider", "provider_item_id", "canonical_url", "normalized_title", "publisher", "source_uri", "event_uri", "published_at", "first_seen_at", "is_duplicate", "sentiment"},
+
+	// SQLite migration 010
+	"alert_rules":      {"id", "version", "instrument", "timeframe", "conditions", "cooldown_bars", "mode", "expires_at", "muted", "evaluated_to", "reason"},
+	"alert_rule_fires": {"rule_id", "bar_time", "close"},
 }
 
-// wantTimeColumns is the 51 timestamptz columns of the Postgres migrations 001 to 015 plus the 2 of SQLite migration 002
-// and the 7 of SQLite migration 003.
-const wantTimeColumns = 60
+// wantTimeColumns is the 51 timestamptz columns of the Postgres migrations 001 to 015 plus the 2 of SQLite migration 002,
+// the 7 of SQLite migration 003 and the 3 of SQLite migration 010.
+const wantTimeColumns = 63
 
 func TestSQLiteConnectionsCarryThePragmas(t *testing.T) {
 	ctx := context.Background()
@@ -212,8 +217,50 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 9 {
-		t.Fatalf("user_version = %d, want 9", version)
+	if version != 10 {
+		t.Fatalf("user_version = %d, want 10", version)
+	}
+}
+
+func TestSQLiteAlertRulesApplyToADatabaseAtNine(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "nine.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	names, err := fs.Glob(migrations.SQLite, "00*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nine := fstest.MapFS{}
+	for _, name := range names {
+		data, err := fs.ReadFile(migrations.SQLite, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nine[name] = &fstest.MapFile{Data: data}
+	}
+	state := func(files fs.FS) (version, rules, instruments int) {
+		t.Helper()
+		if err := db.MigrateSQLite(ctx, d, files); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.QueryRowContext(ctx, `SELECT (SELECT user_version FROM pragma_user_version),
+			(SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'alert_rule%'), (SELECT count(*) FROM instruments)`).
+			Scan(&version, &rules, &instruments); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if v, rules, _ := state(nine); v != 9 || rules != 0 {
+		t.Fatalf("before: version %d, %d rule tables", v, rules)
+	}
+	if _, err := d.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market) VALUES ('WTI', 'Oil', 'commodities')`); err != nil {
+		t.Fatal(err)
+	}
+	if v, rules, instruments := state(migrations.SQLite); v != 10 || rules != 2 || instruments != 1 {
+		t.Fatalf("after: version %d, %d rule tables, %d instruments", v, rules, instruments)
 	}
 }
 
@@ -318,13 +365,14 @@ var jsonColumns = [][2]string{
 	{"shadow_positions", "last_fired"}, {"position_events", "payload"}, {"settings_revisions", "keys"},
 	{"settings", "value"}, {"ledger_journal", "context"}, {"alert_deliveries", "event"},
 	{"predictions", "probabilities"}, {"predictions", "state"}, {"watch_audit", "candle"},
+	{"alert_rules", "conditions"},
 }
 
 func TestSQLiteJSONColumnsRefuseInvalidJSONAndBlobs(t *testing.T) {
 	ctx := context.Background()
 	d := testutil.DB(t)
-	if len(jsonColumns) != 30 {
-		t.Fatalf("jsonColumns lists %d columns, want 30", len(jsonColumns))
+	if len(jsonColumns) != 31 {
+		t.Fatalf("jsonColumns lists %d columns, want 31", len(jsonColumns))
 	}
 	for _, c := range jsonColumns {
 		var ddl string

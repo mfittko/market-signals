@@ -12,23 +12,24 @@ const RuleVersion = 1
 
 // Rule describes one market series. Scheduling and delivery belong to the caller.
 type Rule struct {
-	Version      int
-	Instrument   string
-	Timeframe    string
-	Conditions   []Condition
-	CooldownBars int
-	ExpiresAt    time.Time
-	Mode         string
+	Version      int         `json:"version"`
+	Instrument   string      `json:"instrument"`
+	Timeframe    string      `json:"timeframe"`
+	Conditions   []Condition `json:"conditions"`
+	CooldownBars int         `json:"cooldownBars"`
+	ExpiresAt    time.Time   `json:"expiresAt"`
+	Mode         string      `json:"mode"`
 }
 
+// Condition always encodes Threshold, because 0 is a valid threshold and a rule write refuses a missing one.
 type Condition struct {
-	Kind       string
-	Dir        string
-	Level      float64
-	Reference  string
-	Comparator string
-	Threshold  float64
-	Filter     string
+	Kind       string  `json:"kind"`
+	Dir        string  `json:"dir,omitempty"`
+	Level      float64 `json:"level,omitempty"`
+	Reference  string  `json:"reference,omitempty"`
+	Comparator string  `json:"comparator,omitempty"`
+	Threshold  float64 `json:"threshold"`
+	Filter     string  `json:"filter,omitempty"`
 }
 
 type ConditionInfo struct {
@@ -36,6 +37,7 @@ type ConditionInfo struct {
 	PriceOnly bool
 	Tripwire  bool
 	Disabled  bool
+	Threshold bool // the kind compares with Condition.Threshold
 }
 
 // ConditionKind returns the zero value for an unknown kind.
@@ -43,7 +45,9 @@ func ConditionKind(kind string) ConditionInfo {
 	switch kind {
 	case "close_beyond", "price_cross":
 		return ConditionInfo{Scope: "market", PriceOnly: true, Tripwire: true}
-	case "volume_ratio", "rsi", "atr_distance", "vwap_distance", "ema_position", "extreme_distance", "fresh_flip":
+	case "volume_ratio", "rsi", "atr_distance", "vwap_distance", "extreme_distance":
+		return ConditionInfo{Scope: "market", Threshold: true}
+	case "ema_position", "fresh_flip":
 		return ConditionInfo{Scope: "market"}
 	case "impulse":
 		return ConditionInfo{Scope: "market", Tripwire: true}

@@ -356,6 +356,40 @@ are nonnegative and their comparator is fixed. ATR units require a positive
 ATR14. Only the two level conditions are marked price-only. `ConditionKind`
 also identifies which conditions the existing monitor accepts as tripwires.
 
+## Alert rules
+
+`internal/rules` stores the operator's rules in `alert_rules` and is their only writer. No job evaluates a stored rule
+yet, and no rule sends an alert. `alert_rule_fires` stays empty until one does.
+
+| Route | Effect |
+|---|---|
+| `GET /api/v1/alert-rules` | `{"ok": true, "rules": [...]}` in id order. Each rule has `id`, the fields below, `muted`, `state`, `reason` and `lastFire`, which is `null` or `{"barTime", "close"}`. |
+| `POST /api/v1/alert-rules` | Create a rule. |
+| `PUT /api/v1/alert-rules/{id}` | Replace the conditions, mode, cooldown and expiry. The body is a complete rule with the stored instrument and timeframe. The muted flag stays. |
+| `PATCH /api/v1/alert-rules/{id}` | Set the muted flag with `{"muted": true}` or `{"muted": false}`. |
+| `DELETE /api/v1/alert-rules/{id}` | Delete the rule and its fires. |
+
+```json
+{"version": 1, "instrument": "WTICO/USD", "timeframe": "M5", "expiresAt": "2026-01-12T10:00:00Z",
+ "mode": "once", "cooldownBars": 5,
+ "conditions": [{"kind": "close_beyond", "dir": "below", "level": 91.69}, {"kind": "volume_ratio", "threshold": 1.5}]}
+```
+
+- `mode` defaults to `once` and `cooldownBars` to 5. Every other field in the example is required. A condition takes
+  `kind`, `dir`, `level`, `reference`, `comparator`, `threshold` and `filter` as its kind needs them. `threshold` is
+  required for `volume_ratio`, `rsi`, `atr_distance`, `vwap_distance` and `extreme_distance`.
+- `expiresAt` is an RFC 3339 time in the future, at most 30 days ahead.
+- `state` is `expired` from the expiry on, else `muted` or `active`. An expired rule stays in the list. A `PUT` with a
+  new expiry starts it again.
+- `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
+- At most 10 active rules per instrument and 50 in total are allowed. Muted and expired rules do not count.
+- Create, replace and unmute set `evaluated_to` to the current time. A rule then applies only to bars that close later.
+- A write answers `{"ok": true, "id": <id>}`. A refusal answers `{"error": <text>}`: 400 names the invalid field, 404
+  means an unknown id, and 409 names the limit.
+
+The routes need no token. The host and origin guards of the console routes cover them. No chat tool, worker tool or
+engine proxy route reaches them.
+
 ## Offline follow-through watches
 
 Pass completed `alert.Signal` rows to `watch.Impulse` in arrival order. Pass
