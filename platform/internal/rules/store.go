@@ -1,0 +1,220 @@
+// Package rules stores the operator's alert rules. It evaluates no rule and sends no alert.
+package rules
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/scheduler"
+	"github.com/mfittko/market-signals/platform/internal/settings"
+)
+
+const (
+	maxPerInstrument = 10
+	maxTotal         = 50
+	maxAhead         = 30 * 24 * time.Hour
+)
+
+var (
+	ErrNotFound = errors.New("unknown rule")
+	ErrInvalid  = errors.New("invalid rule")
+	ErrLimit    = errors.New("rule limit reached")
+)
+
+// Rule is a stored rule as the operator reads it. State is active, muted or expired.
+type Rule struct {
+	ID int64 `json:"id"`
+	domain.Rule
+	Muted    bool   `json:"muted"`
+	State    string `json:"state"`
+	Reason   string `json:"reason"`
+	LastFire *Fire  `json:"lastFire"`
+}
+
+type Fire struct {
+	BarTime time.Time `json:"barTime"`
+	Close   float64   `json:"close"`
+}
+
+// Store reads Now inside the write transaction. A write that waited for the lock then never sets evaluated_to before
+// a bar that closed during the wait.
+type Store struct {
+	DB  *sql.DB
+	Now func() time.Time
+}
+
+// List returns every rule in id order.
+func (s Store) List(ctx context.Context) ([]Rule, error) {
+	cfg, err := settings.Load(ctx, s.DB)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT r.id, r.version, r.instrument, r.timeframe, r.conditions, r.cooldown_bars,
+		r.mode, r.expires_at, r.muted, r.reason, f.bar_time, f.close
+		FROM alert_rules r LEFT JOIN alert_rule_fires f ON f.rule_id = r.id
+			AND f.bar_time = (SELECT max(bar_time) FROM alert_rule_fires WHERE rule_id = r.id)
+		ORDER BY r.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	now := s.Now()
+	out := []Rule{}
+	for rows.Next() {
+		var r Rule
+		var conditions []byte
+		var firedAt sql.NullTime
+		var price sql.NullFloat64
+		if err := rows.Scan(&r.ID, &r.Version, &r.Instrument, &r.Timeframe, &conditions, &r.CooldownBars,
+			&r.Mode, &r.ExpiresAt, &r.Muted, &r.Reason, &firedAt, &price); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(conditions, &r.Conditions); err != nil {
+			return nil, fmt.Errorf("rule %d conditions: %w", r.ID, err)
+		}
+		switch {
+		case !r.ExpiresAt.After(now):
+			r.State = "expired"
+		case r.Muted:
+			r.State = "muted"
+		default:
+			r.State = "active"
+		}
+		if !slices.Contains(scheduler.Watched(cfg.Values, r.Timeframe), r.Instrument) {
+			r.Reason = "pair not watched"
+		}
+		if firedAt.Valid {
+			r.LastFire = &Fire{BarTime: firedAt.Time, Close: price.Float64}
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Create stores r and returns its id.
+func (s Store) Create(ctx context.Context, r domain.Rule) (int64, error) {
+	var id int64
+	err := db.Write(ctx, s.DB, func(tx *sql.Tx) error {
+		now := s.Now()
+		conditions, err := encode(r, now)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `INSERT INTO alert_rules
+			(version, instrument, timeframe, conditions, cooldown_bars, mode, expires_at, evaluated_to)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, r.Version, r.Instrument, r.Timeframe, conditions,
+			r.CooldownBars, r.Mode, db.TS(r.ExpiresAt), db.TS(now)).Scan(&id); err != nil {
+			return err
+		}
+		return checkLimits(ctx, tx, now, r.Instrument)
+	})
+	return id, err
+}
+
+// Replace stores the conditions, cooldown, mode and expiry of r in rule id. The muted flag stays.
+func (s Store) Replace(ctx context.Context, id int64, r domain.Rule) error {
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
+		var instrument, timeframe string
+		err := tx.QueryRowContext(ctx, `SELECT instrument, timeframe FROM alert_rules WHERE id = ?`, id).Scan(&instrument, &timeframe)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		now := s.Now()
+		conditions, err := encode(r, now)
+		if err != nil {
+			return err
+		}
+		if r.Instrument != instrument {
+			return fmt.Errorf("%w: instrument: is %s and cannot change, create a new rule", ErrInvalid, instrument)
+		}
+		if r.Timeframe != timeframe {
+			return fmt.Errorf("%w: timeframe: is %s and cannot change, create a new rule", ErrInvalid, timeframe)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET version = ?, conditions = ?, cooldown_bars = ?, mode = ?,
+			expires_at = ?, evaluated_to = ?, reason = '' WHERE id = ?`, r.Version, conditions, r.CooldownBars, r.Mode,
+			db.TS(r.ExpiresAt), db.TS(now), id); err != nil {
+			return err
+		}
+		return checkLimits(ctx, tx, now, instrument)
+	})
+}
+
+// SetMuted mutes or unmutes rule id. Repeating the stored value changes nothing, so it skips no bar.
+func (s Store) SetMuted(ctx context.Context, id int64, muted bool) error {
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
+		var instrument string
+		var was bool
+		err := tx.QueryRowContext(ctx, `SELECT instrument, muted FROM alert_rules WHERE id = ?`, id).Scan(&instrument, &was)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil || was == muted {
+			return err
+		}
+		now := s.Now()
+		if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET muted = ?, evaluated_to = ?, reason = '' WHERE id = ?`,
+			muted, db.TS(now), id); err != nil {
+			return err
+		}
+		if muted {
+			return nil
+		}
+		return checkLimits(ctx, tx, now, instrument)
+	})
+}
+
+// Delete removes rule id and its fires.
+func (s Store) Delete(ctx context.Context, id int64) error {
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM alert_rules WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err == nil && n == 0 {
+			return ErrNotFound
+		}
+		return err
+	})
+}
+
+// encode validates r at now and returns its conditions as JSON text.
+func encode(r domain.Rule, now time.Time) (string, error) {
+	if err := r.Check(); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if !r.ExpiresAt.After(now) {
+		return "", fmt.Errorf("%w: expiresAt: must be in the future", ErrInvalid)
+	}
+	if r.ExpiresAt.After(now.Add(maxAhead)) {
+		return "", fmt.Errorf("%w: expiresAt: must be at most 30 days ahead", ErrInvalid)
+	}
+	b, err := json.Marshal(r.Conditions)
+	return string(b), err
+}
+
+// checkLimits runs after the write in the same transaction, so a refusal rolls the write back.
+func checkLimits(ctx context.Context, tx *sql.Tx, now time.Time, instrument string) error {
+	var total, same int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE instrument = ?) FROM alert_rules
+		WHERE NOT muted AND expires_at > ?`, instrument, db.TS(now)).Scan(&total, &same); err != nil {
+		return err
+	}
+	if same > maxPerInstrument {
+		return fmt.Errorf("%w: at most %d active rules for %s", ErrLimit, maxPerInstrument, instrument)
+	}
+	if total > maxTotal {
+		return fmt.Errorf("%w: at most %d active rules in total", ErrLimit, maxTotal)
+	}
+	return nil
+}
