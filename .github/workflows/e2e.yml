@@ -17,6 +17,8 @@ on:
 jobs:
   walkthrough:
     runs-on: ubuntu-latest
+    # green runs take about 1 min; a slow or stalled WebKit install must fail instead of blocking for 6 h
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
