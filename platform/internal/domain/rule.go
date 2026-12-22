@@ -10,6 +10,9 @@ import (
 
 const RuleVersion = 1
 
+// maxCooldownBars keeps the cooldown of the longest timeframe, H99, inside time.Duration.
+const maxCooldownBars = 10_000
+
 // Rule describes one market series. Scheduling and delivery belong to the caller.
 type Rule struct {
 	Version      int         `json:"version"`
@@ -73,6 +76,8 @@ func (r Rule) Check() error {
 		return fmt.Errorf("expiresAt: required")
 	case r.CooldownBars < 0:
 		return fmt.Errorf("cooldownBars: must be nonnegative")
+	case r.CooldownBars > maxCooldownBars:
+		return fmt.Errorf("cooldownBars: must be at most %d", maxCooldownBars)
 	case r.Mode != "once" && r.Mode != "repeat":
 		return fmt.Errorf("mode: expected once or repeat")
 	}

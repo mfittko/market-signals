@@ -1,4 +1,5 @@
-// Package rules stores the operator's alert rules. It evaluates no rule and sends no alert.
+// Package rules stores the operator's alert rules, evaluates them in a cycle hook and stores their fires. It sends no
+// alert, makes no model call and does not trade.
 package rules
 
 import (
