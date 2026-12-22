@@ -1,0 +1,1 @@
+- Platform: the console chat can draft an alert rule with the tool `draft_alert_rule`. The tool checks the draft like the rules API, sets an expiry of seven days and writes nothing. The Claude Code runtime has no chat tools and cannot draft a rule (#249).

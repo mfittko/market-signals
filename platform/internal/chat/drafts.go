@@ -5,15 +5,20 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/prompt"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
+	"github.com/mfittko/market-signals/platform/internal/scheduler"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 // Use a fixed label so even a forged tool name cannot escape the boundary.
@@ -40,6 +45,88 @@ func (p MemoryProposal) Confirm(ctx context.Context, d *sql.DB, thread, user str
 		return err
 	})
 	return saved, err
+}
+
+// RuleDraft is for operator review only. Chat never writes a rule.
+type RuleDraft struct {
+	Rule    domain.Rule `json:"rule"`
+	Watched bool        `json:"watched"`
+}
+
+const ruleDraftExpiry = 7 * 24 * time.Hour
+
+// refusal is a field error that the model reads and can correct in the same turn.
+type refusal struct{ error }
+
+func ruleProperties() map[string]any {
+	text, number := map[string]string{"type": "string"}, map[string]string{"type": "number"}
+	enum := func(values ...string) map[string]any { return map[string]any{"type": "string", "enum": values} }
+	return map[string]any{
+		"instrument": text, "timeframe": text, "mode": enum("once", "repeat"),
+		"cooldownBars": map[string]any{"type": "integer", "minimum": 0, "maximum": domain.MaxCooldownBars, "default": domain.DefaultCooldownBars},
+		"conditions": map[string]any{"type": "array", "minItems": 1, "maxItems": 4,
+			"description": `All conditions must match on the same completed bar. Fields per kind:
+close_beyond: dir above or below, level as a price.
+price_cross: dir up or down, level as a price.
+volume_ratio: threshold in multiples of the average volume of the 20 bars before, matches at or above it.
+rsi: comparator, threshold from 0 to 100.
+atr_distance: reference ema20, ema50, vwap or level (level needs a level price), comparator, signed threshold in ATR, negative is below the reference.
+vwap_distance: comparator, signed threshold in ATR.
+ema_position: dir above or below, reference ema20, ema50 or ema200.
+extreme_distance: reference high or low of the last 20 bars, threshold in ATR, matches at or below it.
+fresh_flip and impulse: filter buy, sell or any.
+Leave out every field that the kind does not name.`,
+			"items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"kind"}, "properties": map[string]any{
+				"kind": enum("close_beyond", "price_cross", "volume_ratio", "rsi", "atr_distance", "vwap_distance", "ema_position", "extreme_distance", "fresh_flip", "impulse"),
+				"dir":  enum("above", "below", "up", "down"), "level": number,
+				"reference": enum("ema20", "ema50", "ema200", "vwap", "level", "high", "low"), "comparator": enum(">=", "<="),
+				"threshold": number, "filter": enum("buy", "sell", "any"),
+			}}},
+	}
+}
+
+// draftRule returns model-facing text separately from the operator draft and writes nothing.
+func draftRule(ctx context.Context, d *sql.DB, view Thread, a map[string]any) (string, *RuleDraft, error) {
+	if a["instrument"] == nil && view.Instrument != nil {
+		a["instrument"] = *view.Instrument
+	}
+	if a["timeframe"] == nil && view.Granularity != nil {
+		a["timeframe"] = *view.Granularity
+	}
+	a["version"], a["expiresAt"] = domain.RuleVersion, time.Now().UTC().Add(ruleDraftExpiry)
+	args, err := json.Marshal(a)
+	if err != nil {
+		return "", nil, err
+	}
+	rule, err := domain.ParseRule(args)
+	if err == nil {
+		err = rule.Check()
+	}
+	if err != nil {
+		return "", nil, refusal{err}
+	}
+	for i, c := range rule.Conditions {
+		if domain.ConditionKind(c.Kind).Disabled {
+			return "", nil, refusal{fmt.Errorf("conditions[%d].kind: %s is disabled, so the rule would never fire", i, c.Kind)}
+		}
+	}
+	var symbols string
+	if err := d.QueryRowContext(ctx, `SELECT COALESCE(group_concat(symbol, ', ' ORDER BY symbol), '') FROM instruments`).Scan(&symbols); err != nil {
+		return "", nil, err
+	}
+	if !slices.Contains(strings.Split(symbols, ", "), rule.Instrument) {
+		return "", nil, refusal{fmt.Errorf("instrument: unknown %s, expected one of: %s", rule.Instrument, symbols)}
+	}
+	cfg, err := settings.Load(ctx, d)
+	if err != nil {
+		return "", nil, err
+	}
+	draft := RuleDraft{rule, slices.Contains(scheduler.Watched(cfg.Values, rule.Timeframe), rule.Instrument)}
+	data, err := json.Marshal(struct {
+		RuleDraft
+		Note string `json:"note"`
+	}{draft, "draft only — NOT saved; only the operator's Create click saves it"})
+	return toolOutput(string(data)), &draft, err
 }
 
 // saveDraft returns model-facing text separately from the operator proposal.

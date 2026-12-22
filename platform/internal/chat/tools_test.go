@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/prediction"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -123,13 +124,93 @@ func TestToolAllowlist(t *testing.T) {
 			t.Fatal(def)
 		}
 	}
-	if strings.Join(names, ",") != "fxempire_articles,sentinel_news,truthsocial_posts,live_rates,save_strategy,save_memory,save_gate_prompt" {
+	if strings.Join(names, ",") != "fxempire_articles,sentinel_news,truthsocial_posts,live_rates,save_strategy,save_memory,save_gate_prompt,draft_alert_rule" {
 		t.Fatal(names)
 	}
-	for _, name := range append(names, "market_prediction", "trade", "place_order", "save_bot_settings", "activate_strategy", "confirm_memory", "schedule_followup") {
+	for _, name := range append(names, "market_prediction", "trade", "place_order", "save_bot_settings", "activate_strategy", "confirm_memory", "schedule_followup", "create_alert_rule") {
 		if out, failed, err := g.Call(t.Context(), name, []byte("{}")); !failed || err != nil || !strings.Contains(out, runtime.UntrustedOpen) {
 			t.Fatalf("%s: %s %v", name, out, err)
 		}
+	}
+}
+
+func TestToolRuleDraft(t *testing.T) {
+	g := &ToolGateway{DB: testutil.DB(t), View: Thread{Instrument: new("WTICO/USD"), Granularity: new("M5")}}
+	if _, err := g.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI','commodities'), ('EUR/USD','Euro','currencies')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := settings.Write(t.Context(), g.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const below = `{"kind":"close_beyond","dir":"below","level":91.69}`
+	conditions := []domain.Condition{{Kind: "close_beyond", Dir: "below", Level: 91.69}, {Kind: "volume_ratio", Threshold: 1.5}}
+	for i, tc := range []struct {
+		args string
+		want RuleDraft
+	}{
+		{"", RuleDraft{domain.Rule{Instrument: "WTICO/USD", Timeframe: "M5", CooldownBars: 5, Mode: "once"}, true}},
+		{`,"timeframe":"H1"`, RuleDraft{domain.Rule{Instrument: "WTICO/USD", Timeframe: "H1", CooldownBars: 5, Mode: "once"}, false}},
+		{`,"instrument":"EUR/USD","mode":"repeat","cooldownBars":0`, RuleDraft{domain.Rule{Instrument: "EUR/USD", Timeframe: "M5", Mode: "repeat"}, false}},
+	} {
+		before := time.Now()
+		out, failed, err := g.Call(t.Context(), "draft_alert_rule", []byte(`{"conditions":[`+below+`,{"kind":"volume_ratio","threshold":1.5}]`+tc.args+`}`))
+		if err != nil || failed || len(g.Rules) != i+1 {
+			t.Fatalf("%s: %s %v %v", tc.args, out, g.Rules, err)
+		}
+		got := g.Rules[i]
+		if at := got.Rule.ExpiresAt.Add(-7 * 24 * time.Hour); at.Before(before) || at.After(time.Now()) {
+			t.Errorf("%s: expiry %v", tc.args, got.Rule.ExpiresAt)
+		}
+		tc.want.Rule.Version, tc.want.Rule.Conditions, tc.want.Rule.ExpiresAt = 1, conditions, got.Rule.ExpiresAt
+		draft, _ := json.Marshal(got)
+		if !reflect.DeepEqual(got, tc.want) || !strings.Contains(out, strings.TrimSuffix(string(draft), "}")) || !strings.Contains(out, "NOT saved") {
+			t.Errorf("%s: draft %+v, output %s", tc.args, got, out)
+		}
+	}
+
+	call := func(args string) string {
+		t.Helper()
+		out, failed, err := g.Call(t.Context(), "draft_alert_rule", []byte(args))
+		if err != nil || !failed || len(g.Rules) != 3 {
+			t.Fatalf("%s: %s %v %v", args, out, g.Rules, err)
+		}
+		return out
+	}
+	for args, want := range map[string]string{
+		`{"instrument":"GBP/USD","conditions":[` + below + `]}`:                             "instrument: unknown GBP/USD, expected one of: EUR/USD, WTICO/USD",
+		`{"timeframe":"M05","conditions":[` + below + `]}`:                                  "timeframe: ",
+		`{"conditions":[` + below + `,{"kind":"rsi","comparator":">="}]}`:                   "conditions[1].threshold: required",
+		`{"conditions":[{"kind":"close_beyond","dir":"below","level":91.69,"side":"buy"}]}`: `conditions: json: unknown field "side"`,
+		`{"conditions":["close"]}`:                                                          "conditions: ",
+		`{"conditions":[]}`:                                                                 "conditions: expected 1 to 4",
+		`{"conditions":[` + strings.Repeat(below+",", 4) + below + `]}`:                     "conditions: expected 1 to 4",
+		`{"conditions":[` + below + `,{"kind":"news_escalation"}]}`:                         "conditions[1].kind: news_escalation is disabled",
+		`{"conditions":[{"kind":"opposite_flip"}]}`:                                         "conditions[0].kind: ",
+	} {
+		if out := call(args); !strings.Contains(out, want) || !strings.Contains(out, runtime.UntrustedOpen) {
+			t.Errorf("%s: %s, want %s", args, out, want)
+		}
+	}
+	for _, table := range []string{"settings", "instruments"} {
+		if _, err := g.DB.Exec("DROP TABLE " + table); err != nil {
+			t.Fatal(err)
+		}
+		if out := call(`{"conditions":[` + below + `]}`); out != toolOutput("tool unavailable or invalid arguments") {
+			t.Errorf("without %s: %s", table, out)
+		}
+	}
+}
+
+func TestRuleToolOffersOnlyKindsThatCanFire(t *testing.T) {
+	item := ruleProperties()["conditions"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+	kinds := item["kind"].(map[string]any)["enum"].([]string)
+	for _, kind := range kinds {
+		if info := domain.ConditionKind(kind); info.Scope != "market" || info.Disabled {
+			t.Errorf("%s: %+v", kind, info)
+		}
+	}
+	if len(kinds) != 10 {
+		t.Error(kinds)
 	}
 }
 

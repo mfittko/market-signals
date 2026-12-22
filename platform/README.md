@@ -407,6 +407,23 @@ also identifies which conditions the existing monitor accepts as tripwires.
 The routes need no token. The host and origin guards of the console routes cover them. No chat tool, worker tool or
 engine proxy route reaches them.
 
+The console chat has one rule tool, `draft_alert_rule`. It only drafts a rule and writes nothing. It takes `conditions` and
+optionally `instrument`, `timeframe`, `mode` and `cooldownBars`. The instrument and timeframe default to the chat view, and
+the mode and cooldown have the defaults above. The tool sets the expiry to seven days after the call. The API and the tool
+share the decoder `domain.ParseRule`.
+
+- A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
+  that is not in the `instruments` table and names the known ones. It refuses `news_escalation`, because a rule with that
+  kind never fires.
+- A call that breaks the top level of the tool schema ends the turn without a draft. Examples are another `mode`, a
+  cooldown out of range, missing `conditions` and an extra argument.
+- After the reply is stored, the chat stream sends one event per draft before `done`:
+  `{"type": "rule", "rule": {...}, "watched": true}`. `watched` tells whether the settings watch the pair. A failed or
+  stopped turn sends no draft.
+- The conversation stores only the question and the reply. The tool itself makes no model call.
+- Only an OpenAI or OpenAI-compatible model gets the tool. The Claude Code runtime has no chat tools, so it cannot draft
+  a rule.
+
 The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
 reason, expiry and last fire with its delivery, which reads `not sent` when that fire queued no message. A `fired` rule
 shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. Another instrument,
