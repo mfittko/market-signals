@@ -33,7 +33,7 @@ A new trade queues one Pushover message, and so does its close. A `busy` hold qu
 - A setup or a close that the api first sees more than 24 hours late is journaled without a message. The api ignores a daily bar until the feed marks it complete. If the feed completes the Friday bar only at the Sunday reopen, a Friday setup or close is journaled and sends no message. The time at which the feed completes the Friday bar is not verified yet; step 4 of [Switch the recorder on](#switch-the-recorder-on) checks it.
 - While `PUSHOVER_ENABLED` is off, the journal is written and no message is queued. Switching it on later sends nothing for the past.
 - A failed queue write can lose a message, but it loses no journal row. The api then logs `pullback journal` with an error that contains `pullback messages:`.
-- A failed journal write is repeated at the next hourly check. It sends no second message unless the feed revises the bars before that check. A revision can move the exit or remove the setup after its message was queued.
+- A failed journal write that leaves the journal intact is repeated at the next hourly check. A partial write can damage the journal; step 7 of [Switch the recorder on](#switch-the-recorder-on) gives the recovery. The repeat sends no second message unless the feed revises the bars before that check. A revision can move the exit or remove the setup after its message was queued.
 - [Alert delivery](../../../../platform/README.md#alert-delivery) describes the retries of a queued message.
 
 ## Switch the recorder on
@@ -93,7 +93,9 @@ Only the owner does these steps. Run the commands from `platform/` of the main c
    grep 'pullback journal' .dev/api.launchd.log | tail -5
    ```
 
-   A `pullback journal off:` line names the wrong value. If this restart wrote no line, one of the two variables is missing. An error line `pullback journal` after the `on` line names an index that failed, and the next hourly check tries it again.
+   A `pullback journal off:` line names the wrong value. If this restart wrote no line, one of the two variables is missing. If an error line `pullback journal` after the `on` line names an index, that index failed and the next hourly check tries it again.
+
+   An error with `journal line` or `the last line has no line end` means that the journal is damaged. No later check repairs it. Restore the file from your backup at the same path. The error text advises a new journal at a new path; do not follow that advice during the test.
 
 The journal file appears with the first setup, which can take days or weeks. This query lists the queued messages:
 
