@@ -3,10 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"net/http"
 	"strings"
-	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
@@ -16,24 +13,6 @@ import (
 // bot's stop and target fills on its open positions. The console may add pairs freely.
 // While Node owns the bot, it may remove one only when the bot is off and holds nothing on that instrument.
 // While Go owns the bot, goRemovalRefusal checks each removed pair.
-
-func (s *Server) engineGetJSON(ctx context.Context, path string, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(s.cfg.EngineURL, "/")+path, nil)
-	if err != nil {
-		return err
-	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return errors.New("engine answered " + res.Status)
-	}
-	return json.NewDecoder(res.Body).Decode(out)
-}
 
 // goRemovalRefusal is the guard while Go owns the bot: the Go store holds the bots and the positions, and the Node
 // book is empty. A failed read refuses. The position comes first, because switching the bot off does not free its pair.
@@ -98,7 +77,7 @@ func (s *Server) watcherRemovalRefusal(ctx context.Context, posted json.RawMessa
 			} `json:"bots"`
 		} `json:"bot"`
 	}
-	if err := s.engineGetJSON(ctx, "/api/settings", &cur); err != nil {
+	if err := s.eng.Get(ctx, "/api/settings", nil, &cur); err != nil {
 		return "The alert list was not changed: the engine settings could not be read."
 	}
 	snap, err := settings.Load(ctx, s.st.DB)
@@ -135,7 +114,7 @@ func (s *Server) watcherRemovalRefusal(ctx context.Context, posted json.RawMessa
 			} `json:"positions"`
 		} `json:"portfolio"`
 	}
-	if err := s.engineGetJSON(ctx, "/api/portfolio", &pf); err != nil {
+	if err := s.eng.Get(ctx, "/api/portfolio", nil, &pf); err != nil {
 		return "The alert list was not changed: the paper bot's open positions could not be read."
 	}
 	for _, r := range removed {
