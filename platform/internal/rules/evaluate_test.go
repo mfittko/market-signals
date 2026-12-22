@@ -162,6 +162,65 @@ func TestHookWaitsForAMissingLastBarAndEvaluatesItsLaterArrival(t *testing.T) {
 	r.reason(id, "")
 }
 
+// newH1Rig watches A/USD on H1, stores n flat H1 bars that end with the 08:00 bar, and creates a rule at now.
+func newH1Rig(t *testing.T, now time.Time, n int) (*evalRig, int64) {
+	t.Helper()
+	r := newEvalRig(t)
+	r.watch("A/USD|H1")
+	r.now = now
+	x := rule("A/USD", "repeat", 0, above100)
+	x.Timeframe = "H1"
+	id := r.create(x)
+	for i := range n {
+		r.storeH1(flat(at(8-i, 0), 100))
+	}
+	return r, id
+}
+
+func (r *evalRig) storeH1(c marketdata.Candle) {
+	r.t.Helper()
+	_, err := marketdata.Upsert(r.t.Context(), r.s.DB, "A/USD", "H1", []marketdata.Candle{c})
+	check(r.t, err)
+}
+
+// runH1 runs the H1 cycle that starts at start, at the default cadence of 5 minutes.
+func (r *evalRig) runH1(start time.Time) {
+	r.t.Helper()
+	c := cycle(start)
+	c.Granularity = "H1"
+	check(r.t, Hook(r.s.DB).Run(r.t.Context(), c))
+}
+
+func TestCycleInsideABarFindsTheLastClosedBar(t *testing.T) {
+	r, id := newH1Rig(t, at(9, 30), 30)
+	r.storeH1(flat(at(9, 0), 101))
+	for _, m := range []int{0, 5} {
+		r.runH1(at(10, m))
+		r.want("1 09:00")
+		r.reason(id, "")
+	}
+}
+
+func TestLateBarFromBeforeTheRuleClearsTheWait(t *testing.T) {
+	r, id := newH1Rig(t, at(10, 2), 30)
+	r.runH1(at(10, 5))
+	r.reason(id, waiting)
+	r.storeH1(flat(at(9, 0), 101))
+	r.runH1(at(10, 10))
+	r.reason(id, "")
+	r.want()
+}
+
+func TestShortHistoryWaitStaysInsideTheSameBar(t *testing.T) {
+	r, id := newH1Rig(t, at(9, 30), 5)
+	r.storeH1(flat(at(9, 0), 101))
+	for _, m := range []int{0, 5} {
+		r.runH1(at(10, m))
+		r.reason(id, waiting)
+		r.want()
+	}
+}
+
 func TestHookSkipsABarThatOpenedMoreThanThreeBarsBeforeTheTick(t *testing.T) {
 	for _, tc := range []struct {
 		tick time.Time

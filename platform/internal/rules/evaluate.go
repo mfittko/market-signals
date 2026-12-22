@@ -146,8 +146,11 @@ func evaluate(ctx context.Context, d *sql.DB, values map[string]any, inst string
 		}
 		missing := len(cs) == 0 || !cs[len(cs)-1].Time.Add(2*bar).After(c.Start)
 		for _, r := range active {
-			if missing && !r.ended {
+			switch {
+			case missing && !r.ended:
 				r.reason = waiting
+			case !missing && r.reason == waiting && cs[len(cs)-1].Time.Add(bar).Before(r.evaluatedTo):
+				r.reason = "" // the missing bar arrived, but it closed before the rule applies
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET evaluated_to = ?, reason = ?, expires_at = ? WHERE id = ?`,
 				db.TS(r.evaluatedTo), r.reason, db.TS(r.ExpiresAt), r.id); err != nil {
@@ -191,7 +194,8 @@ func activeRules(ctx context.Context, tx *sql.Tx, inst string, c scheduler.Cycle
 // apply evaluates r on candle, the last bar of in, and stores a fire.
 func (r *activeRule) apply(ctx context.Context, tx *sql.Tx, in *inputs, candle marketdata.Candle, bar time.Duration, at time.Time) error {
 	res := r.Evaluate(in.bars, len(in.bars)-1, in.summary, in.flips, in.impulses)
-	// An event list of a short window is empty, which Evaluate reads as no event.
+	// A rule with an event condition waits for the full signal window: on a shorter one WindowFlips returns nothing and
+	// BotImpulse can still return an impulse.
 	if res.Reason == "" && !in.fullWindow && slices.ContainsFunc(r.Conditions, func(c domain.Condition) bool {
 		return c.Kind == "fresh_flip" || c.Kind == "impulse"
 	}) {

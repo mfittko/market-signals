@@ -1,1 +1,1 @@
-- Platform: store alert rules and list, create, replace, mute and delete them through `/api/v1/alert-rules`. No job evaluates a stored rule yet, so alerts are unchanged (#249).
+- Platform: store alert rules and list, create, replace, mute and delete them through `/api/v1/alert-rules` (#249).

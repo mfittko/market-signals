@@ -386,8 +386,9 @@ also identifies which conditions the existing monitor accepts as tripwires.
 - `state` is `expired` from the expiry on, else `muted` or `active`. An expired rule stays in the list. A `PUT` with a
   new expiry starts it again.
 - `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
-  Otherwise the last evaluation sets it: `waiting for data`, a disabled condition, an invalid stored field, or empty
-  when the rule was evaluated.
+  Otherwise the `rules` hook sets it: `waiting for data`, a disabled condition, an invalid stored field, or empty.
+  Create, replace, mute and unmute clear it. An empty value means that the rule was evaluated, or that no bar has been
+  evaluated since that write and the hook found no missing bar.
 - At most 10 active rules per instrument and 50 in total are allowed. Muted and expired rules do not count.
 - Create, replace, mute and unmute set `evaluated_to` to the current time. A rule then applies only to bars that close
   later. A `PATCH` with the stored muted value changes nothing.
