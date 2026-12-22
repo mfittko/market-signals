@@ -257,6 +257,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/predict", s.predict)
 	m.HandleFunc("GET /api/v1/predictions", s.predictions)
 	m.HandleFunc("GET /api/v1/evaluation", s.evaluation)
+	m.HandleFunc("GET /api/v1/strategy-reviews", s.strategyReviews)
 	m.HandleFunc("GET /api/v1/watches", s.watches)
 	m.HandleFunc("GET /api/v1/watches/{id}/audit", s.watchAudit)
 	m.HandleFunc("GET /api/v1/strategies", s.listStrategies)

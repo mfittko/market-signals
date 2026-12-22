@@ -2,7 +2,9 @@ package api
 
 import (
 	"cmp"
+	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/evaluation"
@@ -36,4 +38,34 @@ func (s *Server) evaluation(w http.ResponseWriter, r *http.Request) {
 		Stale *bool `json:"stale"`
 		evaluation.Report
 	}{true, stale, report})
+}
+
+// strategyReviews returns every stored weekly review, newest first. The entries pass through as stored.
+func (s *Server) strategyReviews(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.st.DB.QueryContext(r.Context(), "SELECT due_at, reviewed_at, balance_reset_at, entries FROM strategy_reviews ORDER BY due_at DESC")
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	defer rows.Close()
+	type review struct {
+		DueAt          time.Time       `json:"dueAt"`
+		ReviewedAt     time.Time       `json:"reviewedAt"`
+		BalanceResetAt *time.Time      `json:"balanceResetAt"` // the trades count from here; null without a balance reset
+		Entries        json.RawMessage `json:"entries"`
+	}
+	reviews := []review{}
+	for rows.Next() {
+		var v review
+		if err := rows.Scan(&v.DueAt, &v.ReviewedAt, &v.BalanceResetAt, (*[]byte)(&v.Entries)); err != nil {
+			s.fail500(w, err)
+			return
+		}
+		reviews = append(reviews, v)
+	}
+	if err := rows.Err(); err != nil {
+		s.fail500(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reviews": reviews})
 }

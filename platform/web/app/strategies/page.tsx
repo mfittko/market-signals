@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type ApiError } from '@/lib/api';
-import { ContractError, evaluationSchema, type Evaluation } from '@/lib/contract';
+import { ContractError, evaluationSchema, reviewsSchema, type Evaluation, type Reviews } from '@/lib/contract';
 import { strategyConflict } from '@/lib/strategy-conflict';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { Sharpen, type Scope } from '@/components/AutoGrill';
@@ -32,7 +32,50 @@ function Scorecard({ name, board, error }: { name: string; board: Evaluation['sc
         ))}</tbody>
       </table></div>
       {rows.map((r) => <p key={r.strategyDbVersion} style={{ marginBottom: 0 }}><strong>v{r.strategyDbVersion}</strong> {verdict(r)}</p>)}
-      <p className="muted small" style={{ marginBottom: 0 }}>R is the result of a trade divided by its initial risk. Parentheses hold the 95% interval.</p>
+      <p className="muted small" style={{ marginBottom: 0 }}>R is the result of a trade divided by its initial risk. Parentheses hold the 95% interval. Repeated looks find a difference by chance, so the weekly review gives the verdict.</p>
+    </>
+  );
+}
+
+const day = (at: string) => new Date(at).toLocaleDateString();
+const verdictLabel = (v: string) => (v === 'retire' ? 'Retire (proposal)' : v.charAt(0).toUpperCase() + v.slice(1));
+
+// reviews is newest first. A strategy that the newest review leaves out keeps its earlier verdicts.
+function WeeklyReview({ name, reviews, error }: { name: string; reviews: Reviews | null; error: string | null }) {
+  if (error) return <p role="alert" className="msg err">{error}</p>;
+  if (!reviews) return <Loading />;
+  if (!reviews.length) return <p className="muted">No review yet. The first one comes when Go runs the paper bot.</p>;
+  const [newest, ...older] = reviews;
+  const cur = newest.entries.find((e) => e.name === name);
+  const d = cur?.decision;
+  const earlier = older.flatMap((r) => r.entries.filter((e) => e.name === name).map((e) => ({ ...e, at: r.reviewedAt })));
+  return (
+    <>
+      {!cur ? <p className="muted">The review of {day(newest.reviewedAt)} does not cover this strategy. A review covers each strategy that an enabled paper bot uses on a watched pair.</p> : (
+        <>
+          <div className="decision">{verdictLabel(cur.verdict)}</div>
+          <div className="muted small">v{cur.version} · reviewed {day(newest.reviewedAt)}</div>
+          <p style={{ overflowWrap: 'anywhere' }}>{cur.reason}</p>
+          <dl className="kv">
+            <dt>Pairs</dt><dd>{cur.pairs.map((p) => p.replace('|', ' ')).join(', ')}</dd>
+            <dt>Trades</dt><dd className="num">{cur.trades} on {cur.days} entry day{cur.days === 1 ? '' : 's'}</dd>
+            <dt>Counted from</dt><dd>{newest.balanceResetAt ? `${day(newest.balanceResetAt)}, the newest balance reset` : 'the first trade'}</dd>
+            <dt>Mean R after costs</dt><dd className="num">{withInterval(cur.meanR)}</dd>
+            <dt>Excess R</dt><dd className="num">{withInterval(cur.excessR)}</dd>
+            {d && <><dt>Decided at</dt><dd className="num">checkpoint {d.checkpoint}, with {d.days} entry days: mean R {fixed(d.meanR)}, excess R {withInterval(d.excessR, d.excessRInterval)}</dd></>}
+          </dl>
+          {d && <p className="muted small" style={{ marginBottom: 0 }}>The verdict comes from the numbers of its checkpoint. Parentheses hold the 99% interval.</p>}
+        </>
+      )}
+      {earlier.length > 0 && (
+        <details open style={{ marginTop: 12 }}>
+          <summary>Earlier verdicts</summary>
+          <table>
+            <thead><tr><th>Reviewed</th><th>Version</th><th>Verdict</th></tr></thead>
+            <tbody>{earlier.map((e) => <tr key={e.at}><td>{day(e.at)}</td><td>v{e.version}</td><td>{verdictLabel(e.verdict)}</td></tr>)}</tbody>
+          </table>
+        </details>
+      )}
     </>
   );
 }
@@ -81,6 +124,8 @@ export default function StrategiesPage() {
   const [q, setQ] = useState("");
   const [board, setBoard] = useState<Evaluation['scoreboard'] | null>(null);
   const [boardError, setBoardError] = useState<string | null>(null);
+  const [reviews, setReviews] = useState<Reviews | null>(null);
+  const [reviewsError, setReviewsError] = useState<string | null>(null);
   const latest = useRef<string | null>(null);
   const msgEl = useRef<HTMLParagraphElement>(null);
   const archiveDialog = useRef<HTMLDialogElement>(null);
@@ -120,10 +165,11 @@ export default function StrategiesPage() {
       if (first) void open(first);
     }).catch((e) => setMsg({ ok: false, text: String(e.message ?? e) }));
   }, [loadList, open]);
-  // one response holds the rows of all strategies, so the page loads it once
+  // each response holds the rows of all strategies, so the page loads it once
   useEffect(() => {
-    api('/evaluation', undefined, evaluationSchema).then((r) => setBoard(r.scoreboard),
-      (e) => setBoardError(e instanceof ContractError ? e.message : 'Scorecard unavailable. Check the API connection and reload the page.'));
+    const failed = (what: string, e: unknown) => (e instanceof ContractError ? e.message : `${what} unavailable. Check the API connection and reload the page.`);
+    api('/evaluation', undefined, evaluationSchema).then((r) => setBoard(r.scoreboard), (e) => setBoardError(failed('Scorecard', e)));
+    api('/strategy-reviews', undefined, reviewsSchema).then((r) => setReviews(r.reviews), (e) => setReviewsError(failed('Weekly review', e)));
   }, []);
 
   const shown = (list ?? []).filter((s) => matches(s, filter) && s.name.toLowerCase().includes(q.trim().toLowerCase()));
@@ -222,6 +268,7 @@ export default function StrategiesPage() {
                 <Sharpen name={sel} mode="refine" draft={draft} scopes={scopes} onApply={(p) => setDraft(p)} />
               </Card>
             )}
+            <Card title="Weekly review"><WeeklyReview name={sel} reviews={reviews} error={reviewsError} /></Card>
             <Card title="Paper scorecard"><Scorecard name={sel} board={board} error={boardError} /></Card>
             <Card title="Versions">
               <div className="scroll"><table className="versions">

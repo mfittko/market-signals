@@ -19,6 +19,38 @@ import (
 	"github.com/mfittko/market-signals/platform/migrations"
 )
 
+func TestStrategyReviewsRoute(t *testing.T) {
+	hs, st := setup(t)
+	get := func(status int, want map[string]any) {
+		t.Helper()
+		code, got := call(t, "GET", hs.URL+"/api/v1/strategy-reviews", "", "", nil)
+		if code != status || want != nil && !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %d %v, want %d %v", code, got, status, want)
+		}
+	}
+	get(200, map[string]any{"ok": true, "reviews": []any{}})
+
+	// The second entry has a field that the api does not know, so it shows that the stored entries pass through.
+	for _, row := range [][]any{
+		{"2026-01-03T06:00:00.000000Z", "2026-01-05T09:30:00.000000Z", nil, `[]`},
+		{"2026-01-10T06:00:00.000000Z", "2026-01-10T06:20:00.000000Z", "2026-01-04T12:00:00.000000Z", `[{"name":"Trend","later":null}]`},
+	} {
+		if _, err := st.DB.Exec("INSERT INTO strategy_reviews(due_at,reviewed_at,balance_reset_at,entries) VALUES(?,?,?,?)", row...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get(200, map[string]any{"ok": true, "reviews": []any{
+		map[string]any{"dueAt": "2026-01-10T06:00:00Z", "reviewedAt": "2026-01-10T06:20:00Z", "balanceResetAt": "2026-01-04T12:00:00Z",
+			"entries": []any{map[string]any{"name": "Trend", "later": nil}}},
+		map[string]any{"dueAt": "2026-01-03T06:00:00Z", "reviewedAt": "2026-01-05T09:30:00Z", "balanceResetAt": nil, "entries": []any{}},
+	}})
+
+	if _, err := st.DB.Exec("DROP TABLE strategy_reviews"); err != nil {
+		t.Fatal(err)
+	}
+	get(500, nil)
+}
+
 func TestEvaluationRoute(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "evaluation.db")

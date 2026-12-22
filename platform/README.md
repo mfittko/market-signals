@@ -1022,6 +1022,20 @@ Weekly strategy review: 1 keep, 2 watch, 0 retire, 3 too early
 Trend v3: too early, now watch
 ```
 
+`GET /api/v1/strategy-reviews` returns `reviews`, every stored review, newest first. Each has `dueAt`, `reviewedAt`,
+`balanceResetAt` (`null` without a balance reset) and `entries` as stored. Without a review the array is empty.
+
+The Strategies page shows them in its `Weekly review` card:
+
+- The newest review of the selected strategy: its verdict, reason, version, pairs and numbers, and the date from which
+  its trades count. `retire` shows as `Retire (proposal)`.
+- `Decided at`: the checkpoint and the numbers that gave the verdict, with the 99% interval of the excess R. A verdict
+  without a decision has no such row.
+- `Earlier verdicts`: the date, version and verdict of each older review. A strategy that the newest review does not
+  cover keeps them.
+
+`Paper scorecard` reads one 95% interval on each load, so its sentence can differ from the verdict. The verdict counts.
+
 ### Strategy review rule
 
 `internal/evaluation/review.go` gives each paper strategy one verdict from its scorecard.
