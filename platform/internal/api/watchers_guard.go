@@ -9,11 +9,13 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
 // The engine runs the paper bot only for watched pairs, so dropping a pair stops the
 // bot's stop and target fills on its open positions. The console may add pairs freely.
-// It may remove one only when the bot is off and holds nothing on that instrument.
+// While Node owns the bot, it may remove one only when the bot is off and holds nothing on that instrument.
+// While Go owns the bot, goRemovalRefusal checks each removed pair.
 
 func (s *Server) engineGetJSON(ctx context.Context, path string, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -33,6 +35,31 @@ func (s *Server) engineGetJSON(ctx context.Context, path string, out any) error 
 	return json.NewDecoder(res.Body).Decode(out)
 }
 
+// goRemovalRefusal is the guard while Go owns the bot: the Go store holds the bots and the positions, and the Node
+// book is empty. A failed read refuses. The position comes first, because switching the bot off does not free its pair.
+func (s *Server) goRemovalRefusal(ctx context.Context, values map[string]any, removed []string) string {
+	const where = " in the Go settings with PATCH /api/v1/settings"
+	held, err := settings.HeldPairs(ctx, s.st.DB, removed)
+	if err != nil {
+		return "The alert list was not changed: the open positions of the paper bot could not be read."
+	}
+	if len(held) > 0 {
+		return "Signal alerts stay on for " + strings.Join(held, ", ") + " while the paper bot holds an open position there, because its stop and target are checked only while the pair is watched. The pair stays watched until the position closes. You can switch the bot off before that" + where + ". Remove the pair after the position closes. The bot does not settle a position without a timeframe: only a balance reset closes it, together with every other open position, and a reset has no undo."
+	}
+	for _, p := range removed {
+		inst, gran, _ := strings.Cut(p, "|")
+		// The same lookup as the bot hook, so the legacy flat bot counts too.
+		bot, err := strategy.ResolveBotFor(ctx, values, inst, gran, strategy.Store{Q: s.st.DB})
+		if err != nil {
+			return "The alert list was not changed: the paper bot of " + p + " could not be read."
+		}
+		if bot.Enabled {
+			return "Signal alerts stay on for " + p + " while its paper bot is on, because the bot trades only watched pairs. First switch the bot off" + where + " and remove the pair."
+		}
+	}
+	return ""
+}
+
 // watcherRemovalRefusal returns a message when the posted watcher list would drop a
 // pair the paper bot depends on, or when the bot state cannot be read. "" means allowed.
 func (s *Server) watcherRemovalRefusal(ctx context.Context, posted json.RawMessage) string {
@@ -41,8 +68,10 @@ func (s *Server) watcherRemovalRefusal(ctx context.Context, posted json.RawMessa
 		return "the watcher list must be a text value"
 	}
 	var cur struct {
-		Watchers string `json:"watchers"`
-		Bot      struct {
+		Watchers    string `json:"watchers"`
+		Instrument  any    `json:"instrument"`
+		Granularity any    `json:"granularity"`
+		Bot         struct {
 			Enabled bool `json:"enabled"`
 			Bots    map[string]struct {
 				Enabled bool `json:"enabled"`
@@ -51,6 +80,16 @@ func (s *Server) watcherRemovalRefusal(ctx context.Context, posted json.RawMessa
 	}
 	if err := s.engineGetJSON(ctx, "/api/settings", &cur); err != nil {
 		return "The alert list was not changed: the engine settings could not be read."
+	}
+	snap, err := settings.Load(ctx, s.st.DB)
+	if err != nil {
+		return "The alert list was not changed: the owner of the paper bot could not be read."
+	}
+	if snap.Values[settings.JobOwnerKey("bot")] == "go" {
+		watch := func(list string) map[string]any {
+			return map[string]any{"watchers": list, "instrument": cur.Instrument, "granularity": cur.Granularity}
+		}
+		return s.goRemovalRefusal(ctx, snap.Values, settings.RemovedPairs(watch(cur.Watchers), watch(next)))
 	}
 	posts := settings.PairSet(next)
 	var removed []string

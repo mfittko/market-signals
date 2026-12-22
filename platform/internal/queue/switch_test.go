@@ -341,10 +341,11 @@ func paperSwitch(t *testing.T, scenario string) {
 		t.Fatal("Node reused the last closed Go position ID")
 	}
 	enable("", "")
-	_, _, err = settings.Write(ctx, s.DB, settings.FromAPI, map[string]any{"watchers": sibling}, nil)
+	// Only the import may drop the pair of an open position.
+	_, _, err = settings.Write(ctx, s.DB, settings.FromImport, map[string]any{"watchers": sibling}, nil)
 	must(t, err)
 	refuse("watcher list: "+selected, func() error { return h.Transfer(ctx, "go", bookingStart) })
-	_, _, err = settings.Write(ctx, s.DB, settings.FromAPI, map[string]any{"watchers": selected}, nil)
+	_, _, err = settings.Write(ctx, s.DB, settings.FromImport, map[string]any{"watchers": selected}, nil)
 	must(t, err)
 	must(t, h.Transfer(ctx, "go", bookingStart))
 	refuse("stopped", func() error { return open(selected) })

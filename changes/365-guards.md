@@ -1,0 +1,1 @@
+- Platform: `PATCH /api/v1/settings` refuses to stop watching the pair of an open Go paper position with 409 `position_needs_pair`. While `jobOwner.bot` is `go`, the console watcher guard checks the Go bots and the Go positions. Live predictions work without a configured engine settings file and check consent in the Go store before each attempt (#365)

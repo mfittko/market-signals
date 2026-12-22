@@ -13,7 +13,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -256,6 +258,138 @@ func TestInstrumentChangeUnderAFallbackWatchedBotIsRefused(t *testing.T) {
 	}
 	if snap := load(t, pool); snap.Revision != 1 || snap.Values["instrument"] != "XAU/USD" || snap.Values["granularity"] != "H1" {
 		t.Fatalf("state changed: %+v", snap)
+	}
+}
+
+// openPosition books a paper position; an empty timeframe stores none.
+func openPosition(t *testing.T, d *sql.DB, key, instrument, gran string) int64 {
+	t.Helper()
+	in := ledger.OpenInput{Instrument: instrument, Side: "long", Notional: 10, Price: 100, Leverage: 1, Stop: 90}
+	if gran != "" {
+		in.Granularity = &gran
+	}
+	at := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	if err := ledger.Seed(t.Context(), d, 1000, at); err != nil {
+		t.Fatal(err)
+	}
+	id, err := ledger.Open(t.Context(), d, key, in, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestThePairOfAnOpenPositionStaysWatched(t *testing.T) {
+	list := map[string]any{"watchers": "WTICO/USD|M5,WTICO/USD|H1,XAU/USD|H1"}
+	fallback := map[string]any{"instrument": "XAU/USD", "granularity": "H1"}
+	for name, tc := range map[string]struct {
+		seed             map[string]any
+		instrument, gran string
+		patch            map[string]any
+		held             []string // empty means the write is allowed
+	}{
+		"its pair":                   {list, "WTICO/USD", "M5", map[string]any{"watchers": "WTICO/USD|H1,XAU/USD|H1"}, []string{"WTICO/USD|M5"}},
+		"another timeframe":          {list, "WTICO/USD", "M5", map[string]any{"watchers": "WTICO/USD|M5,XAU/USD|H1"}, nil},
+		"no timeframe, one pair":     {list, "WTICO/USD", "", map[string]any{"watchers": "WTICO/USD|H1,XAU/USD|H1"}, []string{"WTICO/USD|M5"}},
+		"no timeframe, both pairs":   {list, "WTICO/USD", "", map[string]any{"watchers": "XAU/USD|H1"}, []string{"WTICO/USD|H1", "WTICO/USD|M5"}},
+		"no timeframe, other symbol": {list, "WTICO/USD", "", map[string]any{"watchers": "WTICO/USD|M5,WTICO/USD|H1"}, nil},
+		"a cleared list":             {list, "WTICO/USD", "M5", map[string]any{"watchers": ""}, []string{"WTICO/USD|M5"}},
+		"an added pair":              {list, "WTICO/USD", "M5", map[string]any{"watchers": "BTC/USD|M5,XAU/USD|H1,WTICO/USD|H1,WTICO/USD"}, nil},
+		"an unrelated edit":          {list, "WTICO/USD", "M5", map[string]any{"port": float64(9000)}, nil},
+		"a pair already unwatched":   {list, "NAS100/USD", "M5", map[string]any{"watchers": "WTICO/USD|M5"}, nil},
+		"unused default pair":        {list, "WTICO/USD", "M5", map[string]any{"instrument": "BTC/USD"}, nil},
+		"default instrument":         {fallback, "XAU/USD", "H1", map[string]any{"instrument": "BCO/USD"}, []string{"XAU/USD|H1"}},
+		"default timeframe":          {fallback, "XAU/USD", "H1", map[string]any{"granularity": "M5"}, []string{"XAU/USD|H1"}},
+		"a list without the default": {fallback, "XAU/USD", "H1", map[string]any{"watchers": "WTICO/USD|M5"}, []string{"XAU/USD|H1"}},
+		"a list with the default":    {fallback, "XAU/USD", "H1", map[string]any{"watchers": "WTICO/USD|M5,XAU/USD|H1"}, nil},
+		"default behind a list without an instrument": {map[string]any{"watchers": "|M5", "instrument": "XAU/USD", "granularity": "H1"}, "XAU/USD", "H1",
+			map[string]any{"watchers": "WTICO/USD|M5"}, []string{"XAU/USD|H1"}},
+		"an entry of three parts": {map[string]any{"watchers": "WTICO/USD|M5|x,XAU/USD|H1"}, "WTICO/USD", "M5",
+			map[string]any{"watchers": "XAU/USD|H1"}, []string{"WTICO/USD|M5"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, d := t.Context(), testutil.DB(t)
+			if _, _, err := settings.Write(ctx, d, settings.FromAPI, tc.seed, nil); err != nil {
+				t.Fatal(err)
+			}
+			id := openPosition(t, d, "open", tc.instrument, tc.gran)
+			before := load(t, d)
+			_, _, err := settings.Write(ctx, d, settings.FromAPI, tc.patch, nil)
+			if len(tc.held) == 0 {
+				if err != nil {
+					t.Fatalf("got %v, want the write stored", err)
+				}
+				return
+			}
+			var held settings.PositionError
+			if !errors.As(err, &held) || !slices.Equal(held.Pairs, tc.held) {
+				t.Fatalf("got %v, want %v held", err, tc.held)
+			}
+			if after := load(t, d); !reflect.DeepEqual(after, before) {
+				t.Fatalf("a refused write changed the store: %+v, was %+v", after, before)
+			}
+			if err := ledger.Close(ctx, d, "close", id, 101, "manual", time.Date(2026, 1, 5, 11, 0, 0, 0, time.UTC)); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := settings.Write(ctx, d, settings.FromAPI, tc.patch, nil); err != nil {
+				t.Fatalf("a closed position still holds its pair: %v", err)
+			}
+		})
+	}
+}
+
+func TestAnOpenPositionIsReportedBeforeItsEnabledBot(t *testing.T) {
+	ctx, d := t.Context(), testutil.DB(t)
+	seed := map[string]any{
+		"watchers": "WTICO/USD|M5,XAU/USD|H1",
+		"bot":      map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true}}},
+	}
+	if _, _, err := settings.Write(ctx, d, settings.FromAPI, seed, nil); err != nil {
+		t.Fatal(err)
+	}
+	openPosition(t, d, "open", "WTICO/USD", "M5")
+	before := load(t, d)
+	_, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": "XAU/USD|H1"}, nil)
+	var held settings.PositionError
+	if !errors.As(err, &held) || !slices.Equal(held.Pairs, []string{"WTICO/USD|M5"}) {
+		t.Fatalf("got %v, want the position error", err)
+	}
+	if after := load(t, d); !reflect.DeepEqual(after, before) {
+		t.Fatalf("a refused write changed the store: %+v, was %+v", after, before)
+	}
+}
+
+func TestAnUnreadableLedgerRefusesOnlyARemoval(t *testing.T) {
+	ctx, d := t.Context(), testutil.DB(t)
+	write := func(watchers string) error {
+		_, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": watchers}, nil)
+		return err
+	}
+	if err := write("WTICO/USD|M5,XAU/USD|H1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec("ALTER TABLE ledger_positions RENAME TO gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := write("WTICO/USD|M5"); err == nil || load(t, d).Revision != 1 {
+		t.Fatalf("a failed position check allowed the removal: %v", err)
+	}
+	if err := write("WTICO/USD|M5,XAU/USD|H1,BTC/USD|M5"); err != nil {
+		t.Fatalf("an addition needs no position check: %v", err)
+	}
+}
+
+func TestTheImportMayRemoveThePairOfAnOpenPosition(t *testing.T) {
+	ctx, d := t.Context(), testutil.DB(t)
+	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,XAU/USD|H1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	openPosition(t, d, "open", "XAU/USD", "H1")
+	path := filepath.Join(t.TempDir(), "settings.json")
+	writeFile(t, path, map[string]any{"watchers": "WTICO/USD|M5"})
+	rep, err := settings.Import(ctx, d, path)
+	if err != nil || !slices.Equal(rep.Changed, []string{"watchers"}) || load(t, d).Values["watchers"] != "WTICO/USD|M5" {
+		t.Fatalf("%+v %v", rep, err)
 	}
 }
 

@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -40,6 +42,31 @@ func TestSettingsRouteMasksSecretsAndRefusesPaths(t *testing.T) {
 	code, out = call(t, "PATCH", api+"/settings", "", `{"baseRevision":1,"bot":{"bots":{"XAU/USD|H1":{"enabled":true}}}}`, nil)
 	if code != http.StatusConflict || out["code"] != "bot_needs_pair" {
 		t.Fatal(code, out)
+	}
+}
+
+func TestSettingsRouteKeepsThePairOfAnOpenPosition(t *testing.T) {
+	d, gran, at := testutil.DB(t), "H1", time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	hs := httptest.NewServer(New(Config{}, queue.NewDB(d), slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	t.Cleanup(hs.Close)
+	url := hs.URL + "/api/v1/settings"
+	if code, out := call(t, "PATCH", url, "", `{"watchers":"WTICO/USD|M5,XAU/USD|H1"}`, nil); code != http.StatusOK {
+		t.Fatal(code, out)
+	}
+	if err := ledger.Seed(t.Context(), d, 1000, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Open(t.Context(), d, "open", ledger.OpenInput{Instrument: "XAU/USD", Side: "long", Notional: 10, Price: 100,
+		Leverage: 1, Stop: 90, Granularity: &gran}, at); err != nil {
+		t.Fatal(err)
+	}
+	_, before := call(t, "GET", url, "", "", nil)
+	code, out := call(t, "PATCH", url, "", `{"baseRevision":1,"port":9000,"watchers":"WTICO/USD|M5"}`, nil)
+	if code != http.StatusConflict || out["code"] != "position_needs_pair" || !reflect.DeepEqual(out["pairs"], []any{"XAU/USD|H1"}) {
+		t.Fatal(code, out)
+	}
+	if _, after := call(t, "GET", url, "", "", nil); !reflect.DeepEqual(after, before) {
+		t.Fatalf("a refused save changed the settings: %v, was %v", after, before)
 	}
 }
 
