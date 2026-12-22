@@ -764,6 +764,21 @@ await scenario('without an engine file the saves of one tab do not conflict', 'g
   const { settings } = await stack.stored();
   assert.deepEqual([settings.maxCompletionTokens, settings.noTradeGateEnabled, settings.GNEWS_MODE], [77, false, 'off']);
   assert.deepEqual(Object.values(settings.bot.bots).map((b) => b.enabled).sort(), [false, true, true]);
+
+  // a later visit in the same tab: the tab still holds the settings from before the change of another client
+  await page.getByRole('link', { name: 'Strategies', exact: true }).click();
+  await page.waitForURL('**/strategies');
+  await stack.call('PATCH', '/settings', { freshBars: 7, baseRevision: (await stack.stored()).revision });
+  let answer;
+  const read = new Promise((done) => { answer = done; });
+  await page.route('**/api/v1/settings', async (route) => { await read; await route.fallback(); });
+  await Promise.all([
+    page.waitForRequest((r) => r.method() === 'GET' && r.url().endsWith('/api/v1/settings')),
+    page.getByRole('link', { name: 'Settings', exact: true }).click(),
+  ]);
+  await page.locator('main').getByText('Loading…', { exact: true }).waitFor(); // no card starts before the new read answers
+  answer();
+  assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '7', 'the card starts with the settings of the earlier visit');
 }, GO_SETTINGS);
 
 await browser.close();
