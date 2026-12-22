@@ -1,0 +1,156 @@
+{
+  "id": "PANEL",
+  "questions": [
+    "Not-trade filter: does a high \"No trade\" share of the prediction panel mark moments with a smaller move, measured in spreads?",
+    "Entry check: does a long or short lean of the prediction panel match the direction of the next move more often than the base rate?"
+  ],
+  "predictions": {
+    "path": "tmp/research-export/predictions.csv",
+    "sha256": null
+  },
+  "candles": {
+    "path": "tmp/research-export/candles-ba-m1-predictions.csv",
+    "sha256": null
+  },
+  "population": {
+    "runs": {
+      "rule": "one stored run of the panel is one row; only runs with the provider typesafe-jev are exported; the export holds every such row of the platform table predictions plus every such engine row whose id is no engine_id there; overlapping runs all count with equal weight, because the day blocks of the bootstrap carry their dependence; each export is made once, with the candle range of the README; the first completed run is published whatever it shows; a later export is a new study",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Data and Population; the limit to the provider typesafe-jev is the orchestrator decision of 2026-12-22 in Data, set after the row counts per provider, action, pair and day of an older export were known and before any outcome was computed; the publication rule and the rule on a later export are chosen in this preregistration"
+    },
+    "success": {
+      "rule": "every stored row counts as a successful run, because both writers store a row only after a successful provider answer; their state column holds the chart state and is no success flag",
+      "label": "measured",
+      "source": "scripts/predictions.mjs and platform/internal/prediction/store.go; issue 429 Decided approach, Population"
+    },
+    "candleSeconds": {
+      "seconds": {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400},
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Population: the candle duration per granularity"
+    },
+    "exclusions": {
+      "rule": "each excluded row is counted under the first reason that applies, in this order: no_price (no stored price), invalid_probabilities (long, short or no_trade is missing or outside 0 to 1), unsupported_granularity (outside M1, M5, M15, M30, H1 and H4), no_candles (no bar of the instrument in the export), censored (the window ends later than the end of the last exported bar of the instrument), window_gap, no_spread (spread of 0 or less at the first bar); no other reason excludes a row, and a malformed row stops the run",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Population"
+    },
+    "windowGap": {
+      "rule": "window_gap applies when no bar lies in the window, or when a stretch without a bar is longer than the larger of minGapSeconds and one candle of the row's granularity; a bar covers its open to its open plus 60 seconds; the stretches are asked_at to the open of the first bar, the end of one bar to the open of the next, and the end of the last bar to the window end",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Population"
+    },
+    "minGapSeconds": {
+      "value": 300,
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Population: 5 minutes"
+    },
+    "tables": {
+      "rule": "the decisions use all scored runs together; the forming-candle runs and the closed-candle runs also get their own tables, without a decision",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Population"
+    }
+  },
+  "measures": {
+    "window": {
+      "rule": "from asked_at to asked_at plus horizon_bars times the candle duration of the row; only M1 bars that start at or after asked_at and end at or before the window end are used",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures"
+    },
+    "move": {
+      "rule": "the move is the mid close of the last bar minus the mid open of the first bar; the spread is ask minus bid at that open; a mid is the mean of the bid and the ask value of the same bar field",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures"
+    },
+    "rounding": {
+      "rule": "the move, the excursion, the spread, the threshold of excursionSpreads times the spread, the no_trade probability, its tercile edges, the two differences that a decision reads, and the hit rate minus 50% are rounded to 9 decimals before any comparison, so binary float error creates no move, moves no run across an edge and decides nothing; the move in spreads is the rounded move divided by the rounded spread",
+      "label": "assumed",
+      "source": "chosen in this preregistration; issue 429 does not state a float rule"
+    },
+    "terciles": {
+      "rule": "each table (all, forming, closed) computes its own edges from its own scored runs: the 100/3 and 200/3 percentiles of the no_trade probability with linear interpolation; bottom is at or below the lower edge, top is at or above the upper edge, middle is the rest; with equal edges there are no tercile metrics and the decision is insufficient evidence",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, question 1"
+    },
+    "absMove": {
+      "rule": "question 1 metric: the mean absolute move in spreads per tercile, and the bottom mean minus the top mean",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, question 1"
+    },
+    "excursion": {
+      "rule": "second metric of question 1, without a decision: the share of runs whose excursion is excursionSpreads spreads or more; the excursion is the larger of the highest mid high minus the first mid open and the first mid open minus the lowest mid low",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, question 1"
+    },
+    "excursionSpreads": {
+      "value": 4,
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, question 1: 4 spreads or more"
+    },
+    "hitRate": {
+      "rule": "question 2 metric over the runs whose action is long or short: a hit is a move with the same sign, and a zero move is a miss; the hit rate minus 50% is also reported, without a decision",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, question 2"
+    },
+    "baseRate": {
+      "rule": "the mean over the long and short runs of the up share for a long run and the down share for a short run; the up share and the down share are the shares of moves above 0 and below 0 among all scored runs of the table, with zero moves in the denominator",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, question 2"
+    },
+    "brier": {
+      "rule": "over all scored runs of the table, without a decision: the mean of (long probability minus up) squared plus (short probability minus down) squared, where up and down are 1 when the move is above or below 0, else 0; climatology puts the up share and the down share of the table in the place of the two probabilities",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, Brier score"
+    },
+    "days": {
+      "rule": "the day of a run is the UTC date of asked_at; the bootstrap resamples the ascending list of the days with a scored run",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, Uncertainty"
+    },
+    "blockDays": {
+      "value": 5,
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, Uncertainty: 5-day block bootstrap"
+    },
+    "bootstrapReps": {
+      "value": 2000,
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, Uncertainty: 2,000 replicates"
+    },
+    "seed": {
+      "value": 316,
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, Uncertainty: seed 316"
+    },
+    "ci": {
+      "rule": "95% intervals: the 2.5th and 97.5th linear-interpolation percentiles of the replicates; a replicate joins moving, non-circular blocks of blockDays consecutive listed days, or of all listed days when there are fewer, drawn with replacement until it holds as many days as the list, and its last block is cut at that count; one PCG stream with both seed words equal to seed draws every block; the replicates are drawn once and every table uses them; the tercile edges stay fixed, and shares and means are recomputed in each replicate; a replicate in which a metric is undefined is dropped for that metric",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Measures, Uncertainty; the block form and the random stream are chosen in this preregistration"
+    }
+  },
+  "decisions": {
+    "question1": {
+      "rule": "useful filter if the interval of the bottom-minus-top mean absolute move is above 0, inverted if it is below 0, else insufficient evidence",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Decisions"
+    },
+    "question2": {
+      "rule": "beats chance if the interval of the hit rate minus the base rate is above 0, worse than chance if it is below 0, else insufficient evidence",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Decisions"
+    },
+    "smallGroups": {
+      "rule": "a decision also needs at least minRuns runs on at least minDays distinct days in each compared group (question 1: the top and the bottom tercile; question 2: the long and short runs together), otherwise it is insufficient evidence; with 5 days or fewer the block bootstrap gives an interval of zero width",
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Decisions"
+    },
+    "minRuns": {
+      "value": 30,
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Decisions: at least 30 runs"
+    },
+    "minDays": {
+      "value": 20,
+      "label": "assumed",
+      "source": "issue 429 Decided approach, Decisions: at least 20 distinct days"
+    }
+  }
+}
