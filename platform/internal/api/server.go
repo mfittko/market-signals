@@ -43,7 +43,7 @@ const snapshotTooLargeHint = "the snapshot, alone or with the agent's strategy p
 type Config struct {
 	WorkerToken string
 	IngestToken string
-	// OperatorToken guards the operator routes (job owner flags, bot model calls, paper halt reset). Empty disables them.
+	// OperatorToken guards the operator routes (job owner flags, bot model calls, paper halt and balance resets). Empty disables them.
 	OperatorToken  string
 	EngineURL      string
 	SettingsPath   string // engine settings file used to verify prediction consent before each paid attempt
@@ -276,6 +276,7 @@ func (s *Server) routes() {
 	m.Handle("PUT /api/v1/operator/job-owners", s.bearer(s.cfg.OperatorToken, s.putJobOwners))
 	m.Handle("PUT /api/v1/operator/bot-model-calls", s.bearer(s.cfg.OperatorToken, s.putBotModelCalls))
 	m.Handle("POST /api/v1/operator/paper/reset-halt", s.bearer(s.cfg.OperatorToken, s.resetHalt))
+	m.Handle("POST /api/v1/operator/paper/reset-balance", s.bearer(s.cfg.OperatorToken, s.resetBalance))
 	m.HandleFunc("GET /api/v1/stream", s.stream)
 	// engine ingest
 	m.Handle("POST /api/v1/events", s.bearer(s.cfg.IngestToken, s.ingest))

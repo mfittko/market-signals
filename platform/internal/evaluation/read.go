@@ -10,6 +10,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
 
@@ -89,6 +90,10 @@ func Read(ctx context.Context, d *sql.DB, instrument, gran string, strategyID in
 }
 
 func readTrades(ctx context.Context, d *sql.Tx) ([]ScoreRow, error) {
+	_, through, err := ledger.BalanceReset(ctx, d)
+	if err != nil {
+		return nil, err
+	}
 	// The bot journals its open as "<decision key>:open", and the snapshot under the decision key names the
 	// strategy. A partial close books a child position, while the open row names its parent.
 	// The stop never changes, so it gives the initial risk. SQLite returns NULL for a division by zero.
@@ -101,7 +106,7 @@ func readTrades(ctx context.Context, d *sql.Tx) ([]ScoreRow, error) {
 		LEFT JOIN ledger_journal j ON j.action='open' AND j.position_id=COALESCE(p.parent_id,p.id)
 			AND j.idempotency_key LIKE '%:open'
 		LEFT JOIN snapshots s ON s.idem_key=substr(j.idempotency_key,1,length(j.idempotency_key)-length(':open'))
-		ORDER BY t.id`)
+		WHERE t.id>? ORDER BY t.id`, through)
 	if err != nil {
 		return nil, err
 	}

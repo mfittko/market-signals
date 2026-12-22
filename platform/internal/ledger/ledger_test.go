@@ -41,6 +41,127 @@ func TestConsolePortfolio(t *testing.T) {
 	}
 }
 
+func TestConsolePortfolioCountsFromTheBalanceReset(t *testing.T) {
+	d := setup(t, 1000)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	trade := func(key string, price float64) {
+		t.Helper()
+		id := mustOpen(t, d, key, OpenInput{Notional: 100, Price: 100, Leverage: 2, Stop: 95})
+		check(Close(ctx, d, key+"-close", id, price, "exit", t0))
+	}
+	// Each case books one unit, so a trade realizes its price minus 100. old lists the trades newest first.
+	view := func(step string, realized float64, resetAt *time.Time, old ...bool) {
+		t.Helper()
+		v, err := ConsolePortfolio(ctx, d, t0.Add(time.Hour))
+		check(err)
+		at := v["resetAt"].(*time.Time)
+		if v["realizedTotal"] != realized || v["dayPnl"] != realized || (at == nil) != (resetAt == nil) || at != nil && !at.Equal(*resetAt) {
+			t.Fatalf("%s: %v, resetAt %v", step, v, at)
+		}
+		trades := v["trades"].([]map[string]any)
+		if len(trades) != len(old) {
+			t.Fatalf("%s: %d trades, want %d", step, len(trades), len(old))
+		}
+		for i, tr := range trades {
+			if (tr["beforeReset"] == true) != old[i] {
+				t.Fatalf("%s: trade %d: %v", step, i, tr)
+			}
+		}
+	}
+
+	check(Halt(ctx, d, "halt", "test", t0))
+	check(ResetHalt(ctx, d, "halt-reset", t0))
+	trade("a", 101)
+	view("halt reset only", 1, nil, false)
+
+	first, second := t0.Add(time.Minute), t0.Add(2*time.Minute)
+	mustOpen(t, d, "forced", OpenInput{Notional: 100, Price: 100, Leverage: 2, Stop: 95})
+	check(Mark(ctx, d, "mark", map[string]float64{"WTI": 103}, t0))
+	check(ResetBalance(ctx, d, "r1", first))
+	view("after the reset", 0, &first, true, true)
+	trade("b", 105)
+	view("trade after the reset", 5, &first, false, true, true)
+	check(ResetBalance(ctx, d, "r2", second))
+	trade("c", 98)
+	view("newest reset", -2, &second, false, true, true, true)
+
+	d = setup(t, 1000)
+	check(ResetBalance(ctx, d, "empty", first))
+	view("reset without trades", 0, &first)
+	trade("d", 101)
+	view("first trade ever", 1, &first, false)
+}
+
+func TestResetBalance(t *testing.T) {
+	d := setup(t, 1000)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := func(q string) {
+		t.Helper()
+		_, err := d.ExecContext(ctx, q)
+		check(err)
+	}
+	mustOpen(t, d, "long", OpenInput{Notional: 1000, Price: 100, Leverage: 10, Stop: 95, Granularity: &m5})
+	mustOpen(t, d, "short", OpenInput{Instrument: "ABC", Side: "short", Notional: 1000, Price: 50, Leverage: 10, Stop: 55, Granularity: &m5})
+	mustOpen(t, d, "no combo", OpenInput{Notional: 100, Price: 100, Leverage: 10, Stop: 95})
+	check(Mark(ctx, d, "mark", map[string]float64{"WTI": 102, "ABC": 48}, bar(1)))
+	candles(t, d, [4]float64{3, 104, 105, 103}, [4]float64{2, 90, 91, 89})
+	// The drawdown kill switch halts and keeps the positions open.
+	exec(`UPDATE ledger_account SET halted = 1, peak_equity = 1200`)
+
+	before := dump(t, d)
+	unchanged := func(step string) {
+		t.Helper()
+		if after := dump(t, d); after != before {
+			t.Fatalf("%s changed the ledger:\n%s\n%s", step, before, after)
+		}
+	}
+	exec(`CREATE TRIGGER fail_second_close BEFORE INSERT ON ledger_trades WHEN NEW.instrument = 'ABC' BEGIN SELECT RAISE(ABORT, 'mid'); END`)
+	if err := ResetBalance(ctx, d, "r", bar(4)); err == nil {
+		t.Fatal("a failed close did not fail the reset")
+	}
+	unchanged("a failure at the second close")
+	exec(`DROP TRIGGER fail_second_close`)
+	injected := errors.New("injected")
+	beforeCommit = func(string) error { return injected }
+	t.Cleanup(func() { beforeCommit = nil })
+	if err := ResetBalance(ctx, d, "r", bar(4)); !errors.Is(err, injected) {
+		t.Fatal(err)
+	}
+	unchanged("a failed commit")
+	beforeCommit = nil
+
+	check(ResetBalance(ctx, d, "r", bar(4)))
+	var trades, account, journal string
+	check(d.QueryRowContext(ctx, `SELECT group_concat(position_id||' '||close_price||' '||realized||' '||close_reason, ', ' ORDER BY id) FROM ledger_trades`).Scan(&trades))
+	// The long takes the newest bar over its older mark. The others have no stored bar and take the mark.
+	if want := "1 104.0 40.0 reset, 2 48.0 40.0 reset, 3 102.0 2.0 reset"; trades != want {
+		t.Fatalf("trades %s, want %s", trades, want)
+	}
+	check(d.QueryRowContext(ctx, `SELECT cash||' '||peak_equity||' '||halted||' '||(SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL) FROM ledger_account`).Scan(&account))
+	if account != "1000.0 1000.0 0 0" {
+		t.Fatalf("account %s", account)
+	}
+	check(d.QueryRowContext(ctx, `SELECT group_concat(reason||' '||context) FROM ledger_journal WHERE action = 'reset'`).Scan(&journal))
+	if want := `balance {"cash":790,"halted":true,"peakEquity":1200,"throughTradeId":3}`; journal != want {
+		t.Fatalf("journal %s, want %s", journal, want)
+	}
+
+	mustOpen(t, d, "next", OpenInput{Notional: 100, Price: 100, Leverage: 10, Stop: 95})
+	before = dump(t, d)
+	check(ResetBalance(ctx, d, "r", bar(5)))
+	unchanged("a repeated key")
+}
+
 func TestPaperPortfolio(t *testing.T) {
 	d := setup(t, 1000)
 	check := func(want string) {
@@ -457,6 +578,7 @@ func TestInputRefusedBeforeWrite(t *testing.T) {
 			_, err := Replay(ctx, nil, "k1", 1, zero)
 			return err
 		},
+		"reset balance": func() error { return ResetBalance(ctx, nil, "k1", zero) },
 	} {
 		if err := op(); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%s with a zero time: %v, want ErrInvalid", name, err)

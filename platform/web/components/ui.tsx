@@ -87,15 +87,17 @@ export function Json({ value, max = 40 }: { value: unknown; max?: number }) {
 
 // The opener focuses itself, because Safari does not focus a clicked button, and calls ref.current.showModal().
 // The browser then keeps the focus inside, closes on Escape and returns the focus. The dialog closes before onConfirm runs, so an opener that onConfirm disables gets the focus first.
-export function ConfirmDialog({ ref, title, confirmLabel, onConfirm, children }: { ref: Ref<HTMLDialogElement>; title: string; confirmLabel: string; onConfirm: () => void; children: ReactNode }) {
+// With fields the dialog stays open after the confirm, so it can show a refusal, and the caller closes it.
+export function ConfirmDialog({ ref, title, confirmLabel, onConfirm, children, fields, busy, onClose }: { ref: Ref<HTMLDialogElement>; title: string; confirmLabel: string; onConfirm: () => void; children: ReactNode; fields?: ReactNode; busy?: boolean; onClose?: () => void }) {
   const id = useId();
   return (
-    <dialog ref={ref} aria-labelledby={`${id}-title`} aria-describedby={`${id}-text`}>
+    <dialog ref={ref} aria-labelledby={`${id}-title`} aria-describedby={`${id}-text`} onClose={onClose}>
       <h2 id={`${id}-title`}>{title}</h2>
       <p id={`${id}-text`}>{children}</p>
+      {fields}
       <div className="dialog-actions">
         <button type="button" className="ghost" onClick={(e) => e.currentTarget.closest('dialog')!.close()}>Cancel</button>
-        <button type="button" onClick={(e) => { e.currentTarget.closest('dialog')!.close(); onConfirm(); }}>{confirmLabel}</button>
+        <button type="button" disabled={busy} onClick={(e) => { if (!fields) e.currentTarget.closest('dialog')!.close(); onConfirm(); }}>{confirmLabel}</button>
       </div>
     </dialog>
   );
