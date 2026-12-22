@@ -9,7 +9,7 @@ description: How to run Market Signals on your own machine, and what a trading d
 
 ## Start the engine and the console
 
-The engine serves its own dashboard on http://127.0.0.1:8787 and runs the decision cycle on every candle. The engine is end of life. You still need it until the Go control plane takes over all of its jobs in v0.13.0.
+The engine serves its own dashboard on http://127.0.0.1:8787 and runs the decision cycle on every candle. The engine is end of life. You still need it until the Go control plane takes over all of its jobs in v0.12.0.
 
 ```sh
 git clone https://github.com/mfittko/market-signals
@@ -50,7 +50,7 @@ The news card on the instrument page shows headlines in English and only those t
 
 ![The news card for WTI.](screen:news "Each headline names its source and shows whether it was translated, summarized or flagged as an escalation.")
 
-The free news stack needs no key: Google News, GDELT, Al Jazeera, OilPrice.com and Yahoo Finance. For fresher articles, add a [NewsAPI.ai](https://newsapi.ai) key in the News provider tab of the engine dashboard's settings (⚙) and adjust its request budget. The engine fetches NewsAPI.ai when it filters a fresh signal, when a bot deliberates and when you ask the copilot chat for news, and falls back to the free stack when the budget is used up. Set the NewsAPI.ai mode to `auto`, `shadow` or `off` in the same tab or on the console Settings page. In `shadow` the engine records the articles but keeps them out of prompts. GNews is a second provider and stays off until you enable it.
+The free news stack needs no key: Google News, GDELT, Al Jazeera, OilPrice.com and Yahoo Finance. For fresher articles, add a [NewsAPI.ai](https://newsapi.ai) key in the News provider tab of the engine dashboard's settings (⚙) and adjust its request budget. The engine fetches NewsAPI.ai when it filters a fresh signal, when a bot deliberates and when you ask the copilot chat for news. The budget caps only the engine's own pulls. When it is used up, these pulls stop, and decisions use the other providers and the articles already stored. News requests that the chat or a bot makes through the `sentinel_news` tool are not counted and continue. Set the NewsAPI.ai mode to `auto`, `shadow` or `off` in the same tab or on the console Settings page. In `shadow` the engine records the articles but keeps them out of prompts. GNews is a second provider and stays off until you enable it.
 
 ## Ask for a prediction
 

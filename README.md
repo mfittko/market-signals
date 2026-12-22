@@ -19,7 +19,7 @@ The system has four layers. Each kind of state has exactly one component that ma
 | Position monitor | Go, rules only (`platform/`) | Stops, targets, trailing stops, time stops and the kill switch for advisory positions, on completed bars. |
 | Console | Next.js (`platform/web/`) | The desk, instrument charts, runs, positions, the portfolio, strategies, alerts and settings, updated live over server-sent events. |
 
-The control plane reads the engine and has no write path to the live paper portfolio. Its Go paper ledger takes the Node book only through `cmd/ledger-import`, with a reconciliation report. The engine keeps deciding when the control plane is down.
+The engine writes the live paper book until the owner runs the [live switch](docs/job-owners.md#live-switch). The Go bot then writes the Go paper ledger. That ledger takes the Node book only through `cmd/ledger-import`, with a reconciliation report. The engine runs independently of the control plane. Jobs that have moved to Go stop when the control plane is down.
 
 Read more:
 
@@ -155,6 +155,7 @@ The milestones and their issues are public at https://github.com/mfittko/market-
 | [v0.5.0](https://github.com/mfittko/market-signals/milestone/4) | Research foundation |
 | [v0.6.0](https://github.com/mfittko/market-signals/milestone/9) | Go alert delivery, health and model gateway |
 | [v0.7.0](https://github.com/mfittko/market-signals/milestone/7) | Console contracts |
+| [v0.7.1](https://github.com/mfittko/market-signals/milestone/21) | Go on SQLite |
 | [v0.8.0](https://github.com/mfittko/market-signals/milestone/13) | Go market data and scheduler |
 | [v0.9.0](https://github.com/mfittko/market-signals/milestone/14) | Go news |
 | [v0.10.0](https://github.com/mfittko/market-signals/milestone/15) | Go alert and bot cycles |
