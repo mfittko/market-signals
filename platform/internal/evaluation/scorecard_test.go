@@ -152,7 +152,7 @@ func TestTwinsMatchTheirTrade(t *testing.T) {
 			}
 		}
 		// Hour 10 closes on days 1 and 2, hour 0 on days 2 and 3, and hour 15 has twelve M5 closes on days 1 and 2.
-		if want := map[string]int{"long": 2, "short": 2}[tr.side]; *tr.granularity == "H1" && len(times) != want || *tr.granularity == "M5" && len(times) != 24 {
+		if *tr.granularity == "H1" && len(times) != 2 || *tr.granularity == "M5" && len(times) != 24 {
 			t.Errorf("%s %s: entries at %v", tr.instrument, tr.side, times)
 		}
 	}
@@ -321,6 +321,16 @@ func TestNoDifferenceWhenTheTrueExcessIsZero(t *testing.T) {
 	}
 	if n := tradesNeeded(20, 0, [2]float64{}); n != nil {
 		t.Errorf("excess of 0 without a spread needs %d trades", *n)
+	}
+}
+
+func TestTradesNeededStaysASafeInteger(t *testing.T) {
+	even := [2]float64{-7, 7} // with an excess of 10, the factor is 1
+	if n := tradesNeeded(1<<53, 10, even); n != nil {
+		t.Errorf("2^53: %d", *n)
+	}
+	if n := tradesNeeded(1<<53-1, 10, even); n == nil || *n != 9007199254740991 {
+		t.Errorf("2^53-1: %v", n)
 	}
 }
 

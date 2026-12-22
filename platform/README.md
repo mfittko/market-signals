@@ -783,9 +783,10 @@ number out when the version already has that many trades.
 
 The intervals and the comparison need 20 entry days with an R. Below that, `meanRInterval` and `baseline` are `null`.
 `baseline` is also `null` when a trade has no stored bar to draw from, no R, or no known granularity or spread. The
-same applies when the stored bars of a trade's pair hold an unusable price, or when no bar is stored for the time that
-a trade with a bar cap was held. The unattributed row never has either value. The API computes both on each read with a
-fixed seed, so the same trades and bars give the same numbers.
+same applies when no bar is stored for the time that a trade with a bar cap was held. An unusable price in a stored bar
+since the first entry of any version sets `baseline` to `null` for every version that traded that pair. The unattributed
+row never has either value. The API computes both on each read with a fixed seed, so the same trades and bars give the
+same numbers.
 
 Each version in `GET /api/v1/strategies/{name}` has a `kind`: `spec` when it stores a spec, else `prompt-only`.
 

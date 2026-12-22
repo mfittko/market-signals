@@ -55,7 +55,8 @@ type twin struct {
 }
 
 // addBaselines sets the interval and the baseline of each row that has a strategy and enough entry days.
-// Each row has its own random stream, so no other row can change its numbers.
+// Each row has its own random stream, so no other row can change its numbers. Another row can remove its baseline: an
+// unusable bar since the first entry of any version removes the baseline of every version on that pair.
 func addBaselines(ctx context.Context, d *sql.Tx, board []ScoreRow) error {
 	var first time.Time
 	for _, row := range board {
@@ -140,7 +141,7 @@ func meanInterval(vals []float64, day []int, days int, reps [][]int) (float64, [
 func tradesNeeded(trades int, excess float64, interval [2]float64) *int64 {
 	half := (interval[1] - interval[0]) / 2
 	n := math.Ceil(float64(trades) * math.Pow(2.8/1.96*half/math.Abs(excess), 2))
-	if !(n <= 1<<53) {
+	if !(n < 1<<53) {
 		return nil
 	}
 	return new(int64(n))
