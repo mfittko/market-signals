@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification with the engine stopped,
+// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification with the engine stopped, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the agent choice of a new run, and worker offline. Engine-backed routes are answered from
 // fixtures/engine.json inside the browser, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -722,6 +722,127 @@ scenario('a failed read of the headlines shows an error until the next good read
   await see(card.getByText('Stubbed headline', { exact: true }), 'Stubbed headline', 'console.log');
   await see(card.getByText('last 72h · 1', { exact: true }), 'last 72h · 1', 'console.log');
   if (await error.count()) throw new Error('the error stays after a good read');
+});
+
+// Follow-through watches. The browser answers their list, because the seeded stack has no volume impulse.
+const WATCHES = '**/api/v1/watches';
+const watchesCard = (page) => page.locator('section.card', { has: page.getByRole('heading', { name: 'Follow-through watches', exact: true }) });
+const watchList = (watches) => ({ headers: { 'X-MS-Contract': '1' }, json: { ok: true, watches } });
+const watchEvent = (time, decision, text, delivery, inputs) => ({ time: `2026-12-22T${time}:00.000000000Z`, close: 70.2, decision, text, delivery, inputs: { judged: { signal: 'buy' }, impulseOpen: 70.25, ...inputs } });
+const watchOf = (id, state, outcome, events, signal = 'buy', joined = []) => ({
+  id, instrument: 'SMOKE/TEST', openedAt: '2026-12-22T11:00:00.000000Z', deadline: '2026-12-22T12:30:00.000000Z', hardDeadline: '2026-12-22T15:00:00.000000Z', state, outcome, events,
+  triggers: [{ granularity: 'M1', barTime: '2026-12-22T10:59:00.000000Z', signal, arrivedAt: '2026-12-22T11:00:00.000000Z' }, ...joined],
+});
+
+scenario('the Alerts page shows each follow-through watch, its steps and why it ended', async (page) => {
+  const card = watchesCard(page), rows = card.locator('li.agent');
+  const held = Promise.withResolvers();
+  let answer = watchList([]);
+  await page.route(WATCHES, async (route) => { await held.promise; return route.fulfill(answer); });
+  await page.clock.install({ time: '2026-12-22T12:05:00Z' });
+  const poll = () => page.clock.fastForward(31000); // jumps over the 30 s interval
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  await page.clock.fastForward(1000); // Loading stays blank for 200 ms
+  await see(card.getByText('Loading…'), 'Loading…', 'console.log');
+  held.resolve();
+  await see(card.getByText('No watches.', { exact: true }), 'No watches.', 'console.log');
+
+  answer = { status: 500, json: { error: 'Watch read failed' } };
+  await poll();
+  await see(card.getByRole('alert').getByText('The watches cannot be loaded: Watch read failed', { exact: true }), 'The watches cannot be loaded', 'console.log');
+  if (await card.getByText('No watches.').count()) throw new Error('a failed read shows the empty text');
+
+  const joined = [{ granularity: 'M5', barTime: '2026-12-22T11:00:00.000000Z', signal: 'buy', arrivedAt: '2026-12-22T11:05:00.000000Z' }];
+  answer = watchList([
+    watchOf(1, 'concluded', 'reversal', [watchEvent('11:02', 'confirmed', 'First text', 'sent'), watchEvent('11:06', 'pullback', 'Second text', 'failed'), watchEvent('11:09', 'reversal', 'Third text', '', { judged: { signal: 'sell' } })], 'buy', joined),
+    watchOf(2, 'discarded', 'retraced', [watchEvent('11:03', 'retraced', '', '')]),
+    watchOf(3, 'waiting for data', '', [watchEvent('11:04', 'confirmed', 'Muted text', '', { muted: 'spread wide, thin hour' })]),
+    watchOf(4, 'open', '', [], 'sell'),
+  ]);
+  await poll();
+  await card.getByRole('alert').waitFor({ state: 'detached', timeout: WAIT_MS });
+  const up = 'M1 volume impulse up opened the watch';
+  const latest = await page.evaluate(() => new Date('2026-12-22T15:00:00Z').toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+  const want = [
+    ['Open', 'SMOKE/TEST down', /^Ends .+ if nothing new happens, and .+ at the latest\.$/, 'M1 volume impulse down opened the watch'],
+    ['Waiting for data', 'SMOKE/TEST up', new RegExp(`^Waits for new M1 bars\\. Ends ${latest} at the latest\\.$`), `${up}|Muted textMessage muted: wide spread, thin trading hour`],
+    ['Discarded', 'SMOKE/TEST up', /^Ended: the price came back to where the impulse started\.$/, `${up}|Close 70.2, start price of the impulse 70.25`],
+    ['Concluded', 'SMOKE/TEST up', /^Ended: the signal against the move failed, and the move goes on\.$/, `${up}|First textMessage sent|M5 volume impulse up joined the watch|Second textMessage failed|Third textMessage not sent`],
+  ];
+  if (await rows.count() !== want.length) throw new Error(`the card shows ${await rows.count()} watches, want ${want.length}`);
+  for (const [i, [pill, title, end, steps]] of want.entries()) {
+    const row = rows.nth(i);
+    const got = [await row.locator('.pill').textContent(), await row.locator('strong').textContent(), await row.locator('> .small').textContent(), (await row.locator('.timeline li > div').allTextContents()).join('|')];
+    if (got[0] !== pill || got[1] !== title || !end.test(got[2]) || got[3] !== steps) throw new Error(`watch ${i} reads ${JSON.stringify(got)}, want ${pill}, ${title}, ${end}, ${steps}`);
+  }
+  const width = await page.evaluate(() => document.documentElement.scrollWidth);
+  if (width > 390) throw new Error(`the page is ${width} px wide at phone width`);
+
+  for (const [outcome, signal, text] of [['reversal', 'buy', 'the price turned against the move.'], ['exhausted', 'buy', 'the move ran out of strength.'], ['lifetime', 'buy', 'the time ran out before the move gave a clear answer.'],
+    ['unconfirmed', 'buy', 'no strong new high confirmed the move within 30 minutes.'], ['unconfirmed', 'sell', 'no strong new low confirmed the move within 30 minutes.']]) {
+    answer = watchList([watchOf(5, 'concluded', outcome, [watchEvent('11:30', outcome, '', '')], signal)]);
+    await poll();
+    await see(card.getByText(`Ended: ${text}`, { exact: true }), `Ended: ${text}`, 'console.log');
+  }
+  answer = { status: 500, json: { error: 'Watch read failed' } };
+  await poll();
+  await see(card.getByRole('alert').getByText('The watches cannot be loaded: Watch read failed. The list shows the last loaded watches.', { exact: true }), 'The list shows the last loaded watches.', 'console.log');
+  if (await rows.count() !== 1) throw new Error('a failed read hid the last loaded watch');
+});
+
+scenario('a new watch message raises one browser notification and its link opens the watch', async (page) => {
+  let answer;
+  await page.route(WATCHES, (route) => route.fulfill(answer));
+  await page.route('**/api/v1/runs?limit=40', (route) => route.fulfill({ json: { runs: [{ id: 7, status: 'succeeded', agentName: 'E2E agent', finishedAt: '2026-12-22T09:00:00Z', proposal: { action: 'open', side: 'long' } }] } }));
+  const granularities = ['M1', 'M5'].map((granularity) => ({ granularity, candles: 0, last: null }));
+  await page.route('**/api/v1/instruments/smoke-test?granularity=M1', (route) => route.fulfill({ json: { symbol: 'SMOKE/TEST', slug: 'smoke-test', name: 'Smoke test', market: 'test', granularity: 'M1', granularities, candles: [], signals: [], trades: [], agents: [] } }));
+  const raised = await recordNotifications(page);
+  await page.clock.install({ time: '2026-12-22T12:05:00Z' });
+  // loads the page with this event and checks the raised titles and the feed row of the event
+  const check = async (what, event, want, delivery) => {
+    answer = watchList([watchOf(1, 'open', '', [event])]);
+    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+    const got = await raised();
+    if (got !== want) throw new Error(`${current}: ${what} raised "${got}", want "${want}"`);
+    const row = page.locator('tr', { has: page.getByRole('link', { name: event.text, exact: true }) });
+    await see(row, event.text, 'console.log');
+    const cells = (await row.locator('td').allTextContents()).slice(1).join('|');
+    if (cells !== `Watch|${event.text}|${delivery}`) throw new Error(`${current}: the row of ${what} reads "${cells}"`);
+  };
+  const fresh = watchEvent('11:40', 'confirmed', 'Fresh text', '');
+  await check('a new event', fresh, 'Fresh text', 'not sent');
+  await page.evaluate(() => window.raised[0].onclick());
+  await page.waitForURL(BASE + '/instruments/smoke-test?granularity=M1', { timeout: WAIT_MS });
+  await check('a reload', fresh, '', 'not sent');
+  await check('an old event', watchEvent('11:34', 'confirmed', 'Old text', 'failed'), '', 'failed');
+  await check('a muted event', watchEvent('11:41', 'confirmed', 'SMOKE/TEST UP confirmed @ 70.2: 20-bar high on 1.7x volume', '', { muted: 'spread wide, thin hour' }), '', 'muted: wide spread, thin trading hour');
+  // at phone width each row shows its delivery without sideways scrolling
+  const feed = page.locator('section.card', { has: page.getByRole('heading', { name: 'Recent', exact: true }) }).locator('.scroll');
+  const type = feed.getByRole('columnheader', { name: 'Type' });
+  if (!await type.isVisible()) throw new Error('the feed hides the type at desktop width');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const fit = await feed.evaluate((box) => ({ table: box.scrollWidth, view: box.clientWidth, cut: [...box.querySelectorAll('tr > :last-child')].filter((c) => c.scrollWidth > c.clientWidth || c.getBoundingClientRect().right > box.getBoundingClientRect().right).map((c) => c.textContent) }));
+  if (fit.table > fit.view || fit.cut.length || await type.isVisible()) throw new Error(`the feed does not fit the phone: ${JSON.stringify(fit)}`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => localStorage.setItem('ms.notify.prefs', JSON.stringify({ signal: false, proposal: true, trade: true })));
+  await check('a new event with the signal preference off', watchEvent('11:42', 'confirmed', 'Quiet text', 'sent'), '', 'sent');
+
+  // the link that the api stores with a message
+  await page.goto(BASE + '/instruments/smoke-test?granularity=M1&t=2026-12-22T11%3A42%3A00Z', { waitUntil: 'load' });
+  await see(watchesCard(page).getByText('Quiet text'), 'Quiet text', 'console.log');
+  await see(page.getByRole('button', { name: 'M1', exact: true, pressed: true }), 'the pressed M1 button', 'console.log');
+  // The card shows loaded data above. It must go away once only another instrument has a watch.
+  answer = watchList([{ ...watchOf(2, 'open', '', []), instrument: 'OTHER/TEST' }]);
+  await page.clock.fastForward(31000); // jumps over the 30 s interval
+  await watchesCard(page).waitFor({ state: 'detached', timeout: WAIT_MS }).catch(() => { throw new Error('an instrument without a watch shows the watch card'); });
+
+  answer = { status: 500, json: { error: 'Watch read failed' } };
+  await page.reload({ waitUntil: 'load' });
+  await see(watchesCard(page).getByRole('alert'), 'The watches cannot be loaded', 'console.log');
+  await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  await see(page.getByText(/^These alerts cannot be loaded: .*Follow-through watches\.$/), 'These alerts cannot be loaded: Follow-through watches.', 'console.log');
+  await see(page.getByRole('link', { name: 'E2E agent proposes to open long', exact: true }), 'the proposal row', 'console.log');
 });
 
 // last: nothing restarts the worker

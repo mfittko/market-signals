@@ -99,6 +99,7 @@ const reversalID = wti + "|M1|2026-10-01T06:08:00Z|watch-1"
 
 func TestHookFollowsStoredBarsLikeTheReplay(t *testing.T) {
 	replay := testutil.DB(t)
+	configure(t, replay, "go", map[string]any{"PUSHOVER_ENABLED": true}) // the watches name the delivery of each event
 	replayWTI(t, replay, wtiBars(t), wtiSignals(t), windowStart, windowEnd)
 	wantWs, wantAudits := stored(t, replay)
 

@@ -50,14 +50,33 @@ type Check struct {
 	Detail string `json:"detail"`
 }
 
+// Difference names one row behind a failed content check.
+type Difference struct {
+	Key   string `json:"key"`
+	State string `json:"state"` // missing, different, unexpected or unreadable
+}
+
 type Report struct {
-	DryRun      bool                   `json:"dryRun"`
-	Committed   bool                   `json:"committed"`
-	Tables      map[string]TableReport `json:"tables"`
-	Instruments []string               `json:"instruments"`
-	Agents      []string               `json:"agents"`
-	Invariants  []Check                `json:"invariants"`
-	Notes       []string               `json:"notes"`
+	DryRun           bool                    `json:"dryRun"`
+	Committed        bool                    `json:"committed"`
+	Tables           map[string]TableReport  `json:"tables"`
+	Instruments      []string                `json:"instruments"`
+	Agents           []string                `json:"agents"`
+	Invariants       []Check                 `json:"invariants"`
+	Differences      map[string][]Difference `json:"differences,omitempty"` // never stored
+	DifferenceCounts map[string]int          `json:"differenceCounts,omitempty"`
+	Notes            []string                `json:"notes"`
+}
+
+// stored returns the report for import_runs: counts without row keys.
+func (r Report) stored() Report {
+	r.Differences = nil
+	r.Invariants = slices.Clone(r.Invariants)
+	for i, c := range r.Invariants {
+		// The checks print their name lists last, as " [a b]".
+		r.Invariants[i].Detail, _, _ = strings.Cut(c.Detail, " [")
+	}
+	return r
 }
 
 func (r *Report) OK() bool {
@@ -102,9 +121,9 @@ func Run(ctx context.Context, d *sql.DB, o Options) (*Report, error) {
 		}
 		im := importer{ctx: ctx, tx: tx, src: src, rep: rep, log: o.Log}
 		if err := im.run(o); err != nil {
-			return err
+			return withoutValue(err)
 		}
-		b, err := json.Marshal(rep)
+		b, err := json.Marshal(rep.stored())
 		if err != nil {
 			return err
 		}
@@ -117,6 +136,16 @@ func Run(ctx context.Context, d *sql.DB, o Options) (*Report, error) {
 	return rep, nil
 }
 
+// withoutValue cuts the row value that a time or column conversion error quotes. It can be a prompt or a headline.
+func withoutValue(err error) error {
+	for _, mark := range []string{"unrecognised time", "converting driver.Value"} {
+		if before, _, found := strings.Cut(err.Error(), mark); found {
+			return errors.New(before + mark)
+		}
+	}
+	return err
+}
+
 // run stages the import and rolls back its rows on a dry run or failed invariant.
 func (im *importer) run(o Options) error {
 	rep := im.rep
@@ -126,6 +155,9 @@ func (im *importer) run(o Options) error {
 		im.srcProviders, im.providerDigest, im.providerErr = readProviders(im.src.QueryContext(im.ctx, providerQuery))
 	}
 	if o.DryRun {
+		if err := im.checkColumns(o.NewsOnly); err != nil {
+			return err
+		}
 		im.active = make(map[string]bool)
 		im.promptsBefore = make(map[promptKey]bool)
 		im.seenBefore = make(map[[3]string]string)
@@ -134,7 +166,7 @@ func (im *importer) run(o Options) error {
 			if o.NewsOnly && name != "news" && name != "news_provider_observations" {
 				continue
 			}
-			im.source[name] = &summary{columns: strings.Split(columns, ",")}
+			im.source[name] = &summary{columns: strings.Split(columns, ","), key: rowKeys[name]}
 			if name != "portfolio_account" {
 				before, err := im.readSummary(name, true)
 				if err != nil {
@@ -315,6 +347,10 @@ func (im *importer) candles() error {
 		t, err := ParseTime(ts)
 		if err != nil {
 			bad++
+			if im.rep.DryRun {
+				src := im.source["candles"]
+				src.skipped = append(src.skipped, strings.Join([]string{inst, gran, unreadable(ts)}, "|"))
+			}
 			continue
 		}
 		args := []any{inst, gran, db.TS(t), o, h, l, c, nf(v)}
@@ -355,7 +391,7 @@ func (im *importer) signals() error {
 		}
 		t, err := ParseTime(ts)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s|%s|%s: %w", inst, gran, kind, err)
 		}
 		b.Queue(`INSERT INTO signals (instrument,granularity,time,kind,signal,price,win_rate,verdict,reason,notified)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
@@ -388,7 +424,7 @@ func (im *importer) signalSnapshots() error {
 		}
 		t, err := ParseTime(ts)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s|%s: %w", inst, gran, err)
 		}
 		b.Queue(`INSERT INTO signal_snapshots (instrument,granularity,time,schema_version,snapshot,filter_verdict,filter_model,filter_prompt_hash,filter_prompt_version,context)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
@@ -448,7 +484,7 @@ func readStrategies(ctx context.Context, src *sql.DB) ([]EngineStrategy, error) 
 			return nil, err
 		}
 		if s.CreatedAt, err = ParseTime(created); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("strategy:%d: %w", s.ID, err)
 		}
 		s.Active, s.Archived, s.Dedicated = active != 0, archived != 0, dedicated != 0
 		s.Spec, s.Instruments, s.Instrument, s.Granularity = nullJSON(spec), ns(insts), ns(inst), ns(gran)
@@ -544,11 +580,11 @@ func (im *importer) trades() error {
 		}
 		entry, err := ParseTime(et)
 		if err != nil {
-			return err
+			return fmt.Errorf("trade:%d: %w", id, err)
 		}
 		closed, err := ParseTime(ct)
 		if err != nil {
-			return err
+			return fmt.Errorf("trade:%d: %w", id, err)
 		}
 		var h any
 		if v, ok := hashes[pid]; ok {
@@ -589,7 +625,7 @@ func (im *importer) journal() error {
 		}
 		t, err := ParseTime(at)
 		if err != nil {
-			return err
+			return fmt.Errorf("journal:%d: %w", id, err)
 		}
 		var p any
 		if pid.Valid {
@@ -668,7 +704,7 @@ func (im *importer) chat() error {
 		t, err := ParseTime(created)
 		if err != nil {
 			rows.Close()
-			return err
+			return fmt.Errorf("thread:%d: %w", id, err)
 		}
 		b.Queue(`INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
 			fmt.Sprintf("thread:%d", id), title, ns(inst), ns(gran), db.TS(t))
@@ -702,7 +738,7 @@ func (im *importer) chat() error {
 		}
 		t, err := ParseTime(created)
 		if err != nil {
-			return err
+			return fmt.Errorf("message:%d: %w", id, err)
 		}
 		mb.Queue(`INSERT INTO chat_messages (source_key,thread_key,role,content,context,created_at)
 			SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS (SELECT 1 FROM chat_threads WHERE source_key=$2) ON CONFLICT DO NOTHING`,
@@ -734,11 +770,11 @@ func (im *importer) rules() error {
 		}
 		ct, err := ParseTime(created)
 		if err != nil {
-			return err
+			return fmt.Errorf("memory:%d: %w", id, err)
 		}
 		ut, err := ParseTime(updated)
 		if err != nil {
-			return err
+			return fmt.Errorf("memory:%d: %w", id, err)
 		}
 		b.Queue(`INSERT INTO standing_rules (source_key,content,weight,source,archived,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
 			fmt.Sprintf("memory:%d", id), content, weight, source, archived != 0, db.TS(ct), db.TS(ut))
@@ -769,7 +805,7 @@ func (im *importer) prompts() error {
 		}
 		t, err := ParseTime(created)
 		if err != nil {
-			return err
+			return fmt.Errorf("prompt:%d: %w", id, err)
 		}
 		// Bulk import only appends history. memories-import -prompts reconciles activation.
 		b.Queue(`INSERT INTO prompt_versions (gate,version,prompt,created_by,created_at,active,engine_id)
@@ -789,8 +825,12 @@ func (im *importer) prompts() error {
 func (im *importer) predictions() error {
 	// Node creates the table on first use.
 	has, err := im.srcCount(`SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='predictions'`)
-	if err != nil || has == 0 {
+	if err != nil {
 		return err
+	}
+	if has == 0 {
+		im.rep.Notes = append(im.rep.Notes, "predictions not compared: the source has no such table")
+		return nil
 	}
 	const fields = `instrument,granularity,candle_time,forming,price,horizon_bars,asked_at,provider,model,
 		action,probabilities,confidence,quality,trend_confirmed,latency_ms,state`
@@ -818,11 +858,11 @@ func (im *importer) rechecks() error {
 		}
 		sig, err := ParseTime(st)
 		if err != nil {
-			return err
+			return fmt.Errorf("recheck:%d: %w", id, err)
 		}
 		t, err := ParseTime(at)
 		if err != nil {
-			return err
+			return fmt.Errorf("recheck:%d: %w", id, err)
 		}
 		b.Queue(`INSERT INTO rechecks (source_key,instrument,granularity,signal_time,at,verdict,reason,prompt_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
 			fmt.Sprintf("recheck:%d", id), inst, gran, db.TS(sig), db.TS(t), verdict, ns(reason), ns(pv))
@@ -943,6 +983,21 @@ func (im *importer) checkProviders(expected, src providerRows, source string) (b
 	match := maps.Equal(expected, dst)
 	im.rep.check("content:news_provider_state", match,
 		"source %s, destination %s, expected retained %d", source, destination, retained)
+	var diffs []Difference
+	for k, row := range expected {
+		if got, ok := dst[k]; !ok {
+			diffs = append(diffs, Difference{k[0] + "|" + k[1], "missing"})
+		} else if got != row {
+			diffs = append(diffs, Difference{k[0] + "|" + k[1], "different"})
+		}
+	}
+	for k := range dst {
+		if _, ok := expected[k]; !ok {
+			// Neither store held this name, so it can be any text.
+			diffs = append(diffs, Difference{shortHash(k[0] + "|" + k[1]), "unexpected"})
+		}
+	}
+	im.rep.differ("news_provider_state", diffs)
 	return match, nil
 }
 
@@ -1039,7 +1094,9 @@ func (im *importer) copyRows(name, srcQuery, insert string, timeCols ...int) (in
 			}
 			t, err := ParseTime(fmt.Sprint(vals[i]))
 			if err != nil {
-				return 0, fmt.Errorf("%s: %w", cols[i], err)
+				s := summary{columns: cols, key: rowKeys[name]}
+				s.add(vals)
+				return 0, fmt.Errorf("%s: %s: %w", s.rows[0].key, cols[i], err)
 			}
 			vals[i] = db.TS(t)
 		}
@@ -1384,7 +1441,7 @@ func (im *importer) invariants(o Options) error {
 			missing = append(missing, n)
 		}
 	}
-	im.rep.check("every bot strategy exists and is active", len(missing) == 0, "%d checked, missing %v", len(names), missing)
+	im.rep.check("every bot strategy exists and is active", len(missing) == 0, "%d checked, %d missing %v", len(names), len(missing), missing)
 	return nil
 }
 

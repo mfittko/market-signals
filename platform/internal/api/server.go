@@ -48,7 +48,7 @@ type Config struct {
 	// OperatorToken guards the operator routes (job owner flags, bot model calls, paper halt and balance resets). Empty disables them.
 	OperatorToken  string
 	EngineURL      string
-	SettingsPath   string // engine settings file used to verify prediction consent before each paid attempt
+	SettingsPath   string // engine settings file used to verify prediction consent before each paid attempt, and imported after each console settings save
 	STTBin         string // absolute path to the local transcription wrapper, set only at startup
 	PricingURL     string // the live price provider; "" means marketdata.PricingEndpoint, tests point it at a fake
 	CandlesURL     string // the candle provider for the live forming bar; "" means marketdata.Endpoint, tests point it at a fake
