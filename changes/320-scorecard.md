@@ -1,0 +1,1 @@
+- Platform: the scoreboard of `GET /api/v1/evaluation` attributes each closed Go bot trade to the strategy name and version that decided its open, and adds entry days and mean R after costs per row. The Strategies page shows them in a `Paper scorecard` card and labels each version `spec` or `prompt-only` (#320)
