@@ -118,7 +118,7 @@ NewsAPI.ai is the preferred news provider (https://github.com/mfittko/market-sig
 
 - Add `NEWSAPI_AI_KEY` to `data/settings.json`, like the other API keys. The live watcher and bot read it from settings, with the process environment as a fallback. The LaunchAgent does not load `.env`.
 - With a key, NewsAPI.ai layers on top of the free stack. Its articles are fresher and carry the publisher domain, `eventUri` and sentiment. They merge first, so they win the canonical dedup.
-- The engine fetches from it on demand at three points: when the alert filter judges a fresh flip, when a bot deliberates, and when a model calls the `sentinel_news` tool. The copilot chat and the tool loop of a bot deliberation offer that tool. So a trial token is spent when a decision is weighed or the tool is called, and not on every tick.
+- The engine fetches from it on demand at three points: when the alert filter judges a fresh flip, when a bot deliberates, and when a model calls the `sentinel_news` tool. The copilot chat and the tool loop of a bot deliberation offer that tool. So a trial token is spent when a decision is weighed or the tool is called.
 - The persisted `NEWSAPI_AI_REQUEST_BUDGET` caps the spend of the engine's own pulls. When the budget is used up, these pulls stop, and decisions use the other providers and the articles already stored. `sentinel_news` tool requests are not counted against the budget, and a used-up budget does not stop them.
 - Modes are `auto`, `shadow` and `off`. Shadow mode makes the same paid requests as `auto`, but keeps the articles out of prompts.
 - The background poller on every tick is opt-in (`NEWSAPI_AI_BACKGROUND=1`). It exists for the latency benchmark only.

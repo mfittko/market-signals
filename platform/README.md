@@ -652,8 +652,6 @@ https://github.com/mfittko/market-signals/issues/365.
      owner.
   6. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
      If the recovery deleted the engine's only strategy, the rerun exits with 1 until the engine seeds its table again.
-- Known limit: a restored engine database cannot be detected when the engine deletes the version that reused the id
-  before the import runs, because the mirror reads only the versions that the engine still holds.
 - A mirror run can archive or deactivate the active version of a name an agent uses. Run ingest freezes only the
   highest active, unarchived version of that name. Without such a version the engine's strategy governs, so an inactive
   draft never reaches a run. Deploy this ingest rule
