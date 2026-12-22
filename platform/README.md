@@ -781,9 +781,11 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
 - The `bot` hook idles unless `jobOwner.bot` is `go`. It also returns at once for a catch-up bucket, whose end is not
   after the run time. For each watched pair of the cycle's granularity whose Go `bot.bots` entry is enabled, it takes
   the bar that closed before the cycle start. It settles that bar (replay of the open positions, combo mark, drawdown
-  kill switch) and stops on a halted account. A bar that already has a decision is booked again, which repeats nothing.
-  Else the hook needs a flip, impulse or review event, an active strategy whose `instruments` scope holds the combo, and
-  `botModelCalls` on. It then captures the paper snapshot, makes one model call and books the decision with the
+  kill switch) and stops on a halted account. A disabled combo of a watched pair settles the bar in the same way while it
+  has an open position, so the position keeps its stop and target. It decides nothing and logs the reason `disabled`.
+  For an enabled combo, a bar that already has a decision is booked again, which repeats nothing. Else the hook needs a
+  flip, impulse or review event, an active strategy whose `instruments` scope holds the combo, and `botModelCalls` on.
+  It then captures the paper snapshot, makes one model call and books the decision with the
   Node sizing rule. A decision needs no queue agent; an enabled agent of the combo still gets one run. Each skip is
   logged with its reason (`bot skips the bar`). An enabled combo of the cycle's granularity whose pair is not watched
   logs the reason `not watched`. The spreads come from `config/spreads.json`; the hook fails when the
