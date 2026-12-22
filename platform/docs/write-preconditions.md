@@ -64,6 +64,15 @@ Settings are one resource with one revision counter, so the settings route uses 
 
 The store compares the base inside db.Write, which makes settings writes serial, so of two saves with the same base that both change a value, exactly one succeeds. A save that changes nothing keeps the revision. A refused write stores nothing, even when its patch would change nothing. The `stale_base_revision` body names the current revision in `currentRevision`. The strategy route uses `currentVersion` for the same value. A successful write returns `{"ok": true, "revision": <n>, "changed": [...], "settings": {...}}`.
 
+Two more rules protect the watched pairs. They compare `watchers`, or the default pair from `instrument` and `granularity` when `watchers` is empty. A refusal returns `409`, names the pairs in `pairs` and stores nothing:
+
+| Case | `code` | Recovery |
+|---|---|---|
+| The write removes the watched pair of an open Go paper position. A position without a timeframe needs every watched pair of its instrument. | `position_needs_pair` | Keep the pair and its bot until the position closes. |
+| The write leaves an enabled bot without its watched pair. | `bot_needs_pair` | Add the pair to `watchers`, or disable the bot in the same write. |
+
+The settings import mirrors the engine file and is exempt from both rules.
+
 The settings import and the operator routes `PUT /api/v1/operator/job-owners` and `PUT /api/v1/operator/bot-model-calls` take no base revision. A change through either operator route still raises the revision, so a console tab that loaded settings before it gets `409` on its next save.
 
 The console checkbox under **Settings → Alerts and notifications** sends `noTradeGateEnabled` and the loaded `baseRevision` to `PATCH /api/v1/settings`. Startup and manual imports ignore this key. A disabled gate stays off across restarts until you enable it again.

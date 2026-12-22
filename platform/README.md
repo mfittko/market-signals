@@ -73,8 +73,8 @@ In the console:
    so the engine must be reachable. While `jobOwner.bot` is `go`, it reads the Go paper account and needs no engine for it. The launcher connects to `127.0.0.1:8787` when it is up, or to `MS_ENGINE_URL`.
 2. The control plane reads the engine with GET calls. The agent `get_prediction` tool and the console use
    the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the mirrored settings
-   enable it. Each paid attempt also requires opt-in and a matching key in the current engine file
-   named by `MS_SETTINGS`. Restart the API to refresh the mirror after changing the key
+   enable it. When `MS_SETTINGS` names an engine file, each paid attempt also requires opt-in and a matching key
+   in that file. Without it, each attempt checks the Go settings alone. With a file, restart the API to refresh the mirror after changing the key
    or enabling predictions in Settings, even if the key was already saved.
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.

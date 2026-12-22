@@ -25,6 +25,42 @@ func (e PairError) Error() string {
 	return "an enabled bot needs its pair in the watcher list: " + strings.Join(e.Pairs, ", ")
 }
 
+// PositionError refuses a write that stops watching a pair an open Go paper position needs.
+type PositionError struct{ Pairs []string }
+
+func (e PositionError) Error() string {
+	return "an open paper position needs its pair in the watcher list until it closes: " + strings.Join(e.Pairs, ", ")
+}
+
+// HeldPairs lists the pairs of removed that an open Go paper position needs. The Go bot settles a position only
+// for a watched pair. A position without a timeframe needs every watched pair of its instrument.
+func HeldPairs(ctx context.Context, q querier, removed []string) ([]string, error) {
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT DISTINCT instrument, COALESCE(granularity, '') FROM ledger_positions WHERE closed_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	open := map[string]bool{}
+	for rows.Next() {
+		var inst, gran string
+		if err := rows.Scan(&inst, &gran); err != nil {
+			return nil, err
+		}
+		open[NormPair(inst+"|"+gran)] = true
+	}
+	var held []string
+	for _, p := range removed {
+		inst, _, _ := strings.Cut(p, "|")
+		if open[p] || open[inst+"|"] {
+			held = append(held, p)
+		}
+	}
+	return held, rows.Err()
+}
+
 // StaleError refuses a write whose base revision is not the current revision.
 type StaleError struct{ Current int64 }
 
@@ -101,7 +137,7 @@ func Masked(vals map[string]any) map[string]any {
 // whose value does not change are skipped, and a patch that changes nothing adds no revision.
 // A non-nil base must equal the current revision, else the write stores nothing and returns
 // StaleError. It returns the state after the write and the changed keys. db.Write makes the
-// writes serial, so the revision check and the bot-pair rule see one state.
+// writes serial, so the revision check and the bot and position pair rules see one state.
 func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base *int64) (Snapshot, []string, error) {
 	if err := CheckAll(o, patch); err != nil {
 		return Snapshot{}, nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
@@ -144,6 +180,14 @@ func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base 
 		if o != FromImport && slices.ContainsFunc(changed, func(k string) bool {
 			return k == "watchers" || k == "bot" || k == "instrument" || k == "granularity"
 		}) {
+			// The position rule comes first: a bot that is switched off no longer settles its open position.
+			held, err := HeldPairs(ctx, tx, RemovedPairs(cur.Values, next))
+			if err != nil {
+				return err
+			}
+			if len(held) > 0 {
+				return PositionError{held}
+			}
 			if err := out.CheckBotPairs(); err != nil {
 				return err
 			}
