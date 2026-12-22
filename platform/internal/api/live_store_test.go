@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -29,6 +30,7 @@ type storeEnv struct {
 	st         *queue.Store
 	srv        *Server
 	hs         *httptest.Server
+	eng        *httptest.Server
 	chartCalls atomic.Int32 // engine /api/chart requests
 	upCalls    atomic.Int32 // candle provider requests
 	upFail     atomic.Bool  // the provider answers 500 while set
@@ -36,6 +38,7 @@ type storeEnv struct {
 	upRaw      string           // when set, the provider sends this body instead of upBars
 	engSignals []map[string]any // the engine's /api/signals rows
 	sigCalls   atomic.Int32     // engine /api/signals requests
+	sigQuery   atomic.Value     // the url.Values of the last one
 }
 
 func newStoreEnv(t *testing.T) *storeEnv {
@@ -48,12 +51,14 @@ func newStoreEnv(t *testing.T) *storeEnv {
 			io.WriteString(w, `{"candles":[{"time":"2026-01-01T10:00:00Z","open":1,"high":2,"low":1,"close":1.5,"volume":1}],"quote":{"last":1.5}}`)
 		case "/api/signals":
 			e.sigCalls.Add(1)
+			e.sigQuery.Store(r.URL.Query())
 			json.NewEncoder(w).Encode(map[string]any{"signals": e.engSignals})
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(eng.Close)
+	e.eng = eng
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.upCalls.Add(1)
 		if e.upFail.Load() || r.URL.Query().Get("count") != "3" {
@@ -578,6 +583,76 @@ func TestLiveAndRunChartOnTheStoreWriteNothing(t *testing.T) {
 		if got := rows(t, e.st.DB, tb); !reflect.DeepEqual(got, before[tb]) {
 			t.Fatalf("%s changed:\nbefore %v\n after %v", tb, before[tb], got)
 		}
+	}
+}
+
+// The console's signal feed reads the stored rows only while jobOwner.alerts is go; otherwise the engine answers.
+func TestConsoleSignalFeedFollowsTheAlertsOwner(t *testing.T) {
+	e := newStoreEnv(t)
+	at := testNow().Add(-time.Hour)
+	for i := range 12 {
+		storeSignal(t, e.st.DB, "M5", at.Add(-time.Duration(i)*5*time.Minute), "buy")
+	}
+	storeSignal(t, e.st.DB, "H1", at.Add(time.Minute), "sell") // another timeframe
+	if _, err := e.st.DB.Exec(`UPDATE signals SET verdict = 'alert', reason = 'trend agrees', notified = 1 WHERE time = $1`, db.TS(at)); err != nil {
+		t.Fatal(err)
+	}
+	e.engSignals = []map[string]any{{"signal": "from the engine"}}
+	get := func(limit string) (int, []any) {
+		t.Helper()
+		code, out := call(t, "GET", e.hs.URL+"/api/v1/engine/signals?instrument=WTICO%2FUSD&granularity=M5&limit="+limit, "", "", nil)
+		rows, _ := out["signals"].([]any)
+		return code, rows
+	}
+	own := func(owner string) {
+		t.Helper()
+		if _, _, err := settings.Write(t.Context(), e.st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): owner}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for i, owner := range []string{"", "node"} {
+		if owner != "" {
+			own(owner)
+		}
+		code, got := get("6")
+		if code != 200 || len(got) != 1 || got[0].(map[string]any)["signal"] != "from the engine" || int(e.sigCalls.Load()) != i+1 {
+			t.Fatalf("owner %q reads the engine: %d %v, %d calls", owner, code, got, e.sigCalls.Load())
+		}
+		if q, want := e.sigQuery.Load(), (url.Values{"instrument": {"WTICO/USD"}, "granularity": {"M5"}, "limit": {"6"}}); !reflect.DeepEqual(q, want) {
+			t.Fatalf("owner %q: the engine got the query %v, want %v", owner, q, want)
+		}
+	}
+
+	own("go")
+	calls := e.sigCalls.Load()
+	e.eng.Close()
+	code, got := get("2")
+	row := func(at time.Time, verdict, reason any, notified float64) map[string]any {
+		return map[string]any{"instrument": "WTICO/USD", "granularity": "M5", "time": at.Format(marketdata.EngineTime), "kind": "supertrend-flip",
+			"signal": "buy", "price": 70.0, "verdict": verdict, "reason": reason, "notified": notified}
+	}
+	want := []any{row(at, "alert", "trend agrees", 1), row(at.Add(-5*time.Minute), nil, nil, 0)}
+	if code != 200 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the newest stored rows of the pair:\n got %d %v\nwant %v", code, got, want)
+	}
+	// a limit outside 1 to 100 reads 10 rows, as in the engine
+	for _, limit := range []string{"", "0", "-1", "101", "x"} {
+		if code, got := get(limit); code != 200 || len(got) != 10 {
+			t.Fatalf("limit %q: %d with %d rows, want 10", limit, code, len(got))
+		}
+	}
+	if code, got := get("100"); code != 200 || len(got) != 12 {
+		t.Fatalf("limit 100: %d with %d rows, want all 12", code, len(got))
+	}
+	if _, err := e.st.DB.Exec(`DROP TABLE signals`); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := get("6"); code != 500 {
+		t.Fatalf("a failed store read answers %d, want 500", code)
+	}
+	if n := e.sigCalls.Load(); n != calls {
+		t.Fatalf("the engine got %d signal calls while Go owns alerts", n-calls)
 	}
 }
 

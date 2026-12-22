@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, stream recovery, a failed live poll, and worker offline. Engine-backed routes are answered from
+// cancels, chat cancellation and errors, stream recovery, a failed live poll, a signal notification with the engine stopped, and worker offline. Engine-backed routes are answered from
 // fixtures/engine.json inside the browser. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
 // but 127.0.0.1 fails its scenario, so E2E_BASE_URL must use 127.0.0.1.
@@ -241,6 +241,51 @@ scenario('failed live poll', async (page) => {
   await page.unroute(LIVE);
   await poll();
   await see(label.filter({ hasText: 'live · updated' }), 'live · updated', 'console.log');
+});
+
+scenario('a sent signal raises one browser notification while the engine is stopped', async (page) => {
+  // the H1 bar that closed last: its open is already more than 30 minutes ago
+  const time = new Date(Math.floor(Date.now() / 3600e3 - 1) * 3600e3).toISOString();
+  await page.route('**/api/v1/engine/settings', (route) => route.fulfill({ status: 502, json: { error: 'engine unreachable' } }));
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ status: 200, json: { revision: 1, settings: { watchers: 'SMOKE/TEST|H1' } } }));
+  let sent = false; // the owner stores the row first and marks it as sent later
+  await page.route('**/api/v1/engine/signals?*', (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    const row = { instrument: 'SMOKE/TEST', granularity: 'H1', time, kind: 'supertrend-flip', signal: 'buy', price: 70, verdict: sent ? 'unfiltered' : null, reason: null, notified: sent ? 1 : 0 };
+    return route.fulfill({ status: 200, json: { signals: q.get('instrument') === 'SMOKE/TEST' && q.get('granularity') === 'H1' ? [row] : [] } });
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem('ms.notify.prefs', JSON.stringify({ signal: true, proposal: false, trade: false }));
+    localStorage['ms.notify.seen'] ??= '[]'; // an earlier visit, so the first poll may notify
+    window.raised = [];
+    window.Notification = class { static permission = 'granted'; constructor(title) { this.title = title; window.raised.push(this); } close() {} };
+    // the notifier saves the ids it has seen after it raised its notifications, so this save ends a poll
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) { set.call(this, key, value); if (key === 'ms.notify.seen') window.polled = true; };
+  });
+  const raised = async () => {
+    await page.waitForFunction(() => window.polled, null, { timeout: WAIT_MS });
+    return page.evaluate(() => window.raised.map((n) => n.title).join());
+  };
+  const title = 'Buy flip SMOKE/TEST H1 at 70';
+  const row = page.locator('tr', { hasText: title });
+  await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  await page.getByLabel('hide filtered-out signals').uncheck();
+  await see(row.getByText('not alerted', { exact: true }), 'not alerted', 'console.log');
+  const unsent = await raised();
+  if (unsent) throw new Error(`${current}: raised "${unsent}" for an unsent signal`);
+  sent = true;
+  await page.reload({ waitUntil: 'load' });
+  await see(row.getByText('sent', { exact: true }), 'sent', 'console.log');
+  await see(row.getByText('Unfiltered', { exact: true }), 'Unfiltered', 'console.log');
+  const first = await raised();
+  if (first !== title) throw new Error(`${current}: raised "${first}", want one "${title}"`);
+  await page.evaluate(() => window.raised[0].onclick());
+  await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1', { timeout: WAIT_MS });
+  await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  await page.reload({ waitUntil: 'load' });
+  const again = await raised();
+  if (again) throw new Error(`${current}: raised "${again}" again after a reload`);
 });
 
 // last: nothing restarts the worker

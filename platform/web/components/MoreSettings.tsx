@@ -70,7 +70,7 @@ function NoTradeGate() {
   </>;
 }
 
-// Channels: desktop notification from this console, Pushover, and the engine's own macOS alert.
+// Channels: desktop notification from this console, Pushover, and the macOS alert that only the Node engine sends.
 export function AlertsCard({ s, run, busy }: { s: MoreSettingsData; run: Run; busy: boolean }) {
   const [perm, setPerm] = useState<string>(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
   const [prefs, setPrefs] = useState<NotifyPrefs>(DEFAULT_PREFS);
@@ -90,7 +90,7 @@ export function AlertsCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
           {perm === 'granted' && <>
             <label><span><input type="checkbox" checked={prefs.proposal} onChange={(e) => set('proposal', e.target.checked)} /> Agent proposals to open or close</span></label>
             <label><span><input type="checkbox" checked={prefs.trade} onChange={(e) => set('trade', e.target.checked)} /> Paper trades opened or closed</span></label>
-            <label><span><input type="checkbox" checked={prefs.signal} onChange={(e) => set('signal', e.target.checked)} /> Signals the filter passes (the engine already sends its own macOS alert)</span></label>
+            <label><span><input type="checkbox" checked={prefs.signal} onChange={(e) => set('signal', e.target.checked)} /> Signals sent as alerts (only the Node engine also sends a macOS alert)</span></label>
             <label><span><input type="checkbox" checked={prefs.prediction} onChange={(e) => set('prediction', e.target.checked)} /> Prediction flips between long and short, on instrument pages with auto-update on</span></label>
             <p className="small muted">They fire while a console tab is open. Each preference applies to this browser only.</p>
           </>}

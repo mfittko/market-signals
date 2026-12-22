@@ -13,7 +13,7 @@ changes Node code.
   (`platform/internal/api/settings.go:159-169`). Candles and news ignore the flag; see [candles](#candles) and
   [news](#news).
 - `GET` and `PUT /api/v1/operator/job-owners` read and set the flags. Both routes need the operator token
-  (`platform/internal/api/server.go:275-276`). Read the current owners:
+  (`platform/internal/api/server.go:276-277`). Read the current owners:
 
   ```sh
   curl -s -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/job-owners
@@ -62,14 +62,16 @@ https://github.com/mfittko/market-signals/issues/366.
 ## alerts
 
 Go reader: the Go signal reads. With the flag `go`, `/live`, the Desk row, the instrument page
-(`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream and the agent tool
-`get_recent_signals` read the Go `signals` table and stop asking the engine
-(`platform/internal/alert/signals.go`). Go job: the flip hook of the api's cycle runner
-(`platform/internal/alert/flips.go`). With the flag `go`, it takes each fresh supertrend flip of the watched pairs from
-the Go candle store and judges it with the LLM filter (`platform/internal/api/flip_judge.go`). One transaction then
-commits the flip with its verdict, its snapshot, the impulse and their delivery rows. The Go Pushover dispatcher
-delivers these rows. `PUSHOVER_ENABLED` decides at enqueue time whether a row gets a Pushover delivery
-(`platform/internal/alert/store.go:37-49`).
+(`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream, the agent tool
+`get_recent_signals` and the console signal feed (`GET /api/v1/engine/signals`) read the Go `signals` table and stop
+asking the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
+use this feed. When the engine settings do not answer, the feed takes the watched pairs from the Go settings.
+
+Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each
+fresh supertrend flip of the watched pairs from the Go candle store and judges it with the LLM filter
+(`platform/internal/api/flip_judge.go`). One transaction then commits the flip with its verdict, its snapshot, the
+impulse and their delivery rows. The Go Pushover dispatcher delivers these rows. `PUSHOVER_ENABLED` decides at enqueue
+time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`).
 
 **Setting `jobOwner.alerts` to `go` also starts the paid filter calls, unless the table below turns the filter off.**
 `botModelCalls` does not cover these calls. While the flag is not `go`, the hook makes no model call and writes no row.
@@ -151,7 +153,15 @@ Run the live commands from `platform/` of the main checkout. Check these points 
 
   With Pushover off, Go records an alert with `notified` = 1 and sends nothing. The api start copies
   `data/settings.json` into this store, so restart the api after a change. Node also reads the three values from its
-  environment, and Go does not. Desktop notices end with the engine, because Go sends only through Pushover.
+  environment, and Go does not. The macOS alert of the Node engine ends at the handover. Pushover and the console
+  notifications remain.
+- The console notifications are on, if you want them after the handover. Do this while the engine runs, because the
+  settings page needs it until https://github.com/mfittko/market-signals/issues/365 moves that page. Open Settings in
+  each browser that you use. Under "Alerts and notifications", allow notifications and tick "Signals sent as alerts".
+  The console raises a notification only while one of its tabs is open. Under "Signal alerts per market", tick each
+  pair that you want alerts for. The console reads only the pairs in this list (`watchers`). When the list is empty, Go
+  still watches the default pair, which is `instrument` and `granularity` of the settings, else `BCO/USD` on M5
+  (`platform/internal/scheduler/cadence.go`). The console then shows no signal and raises no notification for it.
 - The filter provider has a Go backend. This query prints `provider` and `llmFallbackProvider` from the Go store:
 
   ```sh
@@ -201,6 +211,10 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   sqlite3 -readonly ../data/candles.db "SELECT instrument, granularity, max(time), verdict FROM signals
     WHERE kind = 'supertrend-flip' GROUP BY 1, 2"
   ```
+
+After step 2 stops the engine, the console Settings page shows only "engine unreachable". Until
+https://github.com/mfittko/market-signals/issues/365 moves that page, edit settings and watched pairs in
+data/settings.json and restart the api, except the bot block, which Go owns by then.
 
 Then run this order. Keep the time between steps 2 and 5 short. Go sends an alert only while its bar opened at most
 3 bars ago, which is 2 minutes after the close on M1 and 10 minutes after it on M5. An alert that waits longer is
