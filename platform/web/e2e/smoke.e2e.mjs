@@ -202,6 +202,7 @@ const PAGE_CHECKS = {
     await confirmArchive(page, dialog);
     const search = page.getByRole('textbox', { name: 'Search strategies' });
     await search.focus();
+    expect(await page.getByRole('button', { name: 'Archive', exact: true, disabled: true }).isVisible(), 'the archive request ended before Search strategies got the focus');
     await page.getByRole('status').filter({ hasText: 'Archived.' }).waitFor({ timeout: SETTLE_CAP_MS });
     await page.getByRole('button', { name: 'Restore', exact: true, disabled: false }).waitFor({ timeout: SETTLE_CAP_MS });
     expect(await focused(search), 'the focus left Search strategies after the archive');
