@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func TestWatchReads(t *testing.T) {
 	}
 	now := time.Date(2026, 1, 5, 10, 6, 0, 0, time.UTC)
 	for i, symbol := range []string{"EUR/USD", "GBP/USD", "USD/JPY"} {
-		row := alert.Signal{Kind: "volume-impulse", Instrument: symbol, Granularity: "M1", Time: now.Add(-time.Minute)}
+		row := alert.Signal{Kind: "volume-impulse", Instrument: symbol, Granularity: "M1", Signal: "sell", Time: now.Add(-time.Minute)}
 		check(watch.Impulse(ctx, d, now, &row))
 		bars := []indicator.Candle{{Time: now.Format(time.RFC3339), Volume: float64(i + 1)}}
 		check(watch.Tick(ctx, d, now.Add(time.Minute), symbol, bars))
@@ -54,12 +55,17 @@ func TestWatchReads(t *testing.T) {
 	ws := result.Watches
 	if len(ws) != 3 || ws[0].State != "open" || ws[1].State != "waiting for data" || ws[2].State != "discarded" ||
 		ws[2].Outcome != "lifetime" || ws[2].Deadline != db.TS(now.Add(90*time.Minute)) || ws[2].HardDeadline != db.TS(now.Add(4*time.Hour)) ||
-		len(ws[2].Triggers) != 1 || ws[2].Triggers[0].BarTime != db.TS(now.Add(-time.Minute)) {
+		len(ws[2].Triggers) != 1 || ws[2].Triggers[0].BarTime != db.TS(now.Add(-time.Minute)) || ws[2].Triggers[0].Signal != "sell" {
 		t.Fatalf("watches: %+v", ws)
 	}
-	check(json.Unmarshal(request("GET", "/3/audit", 200), &result))
+	audit := request("GET", "/3/audit", 200)
+	check(json.Unmarshal(audit, &result))
 	if len(result.Audit) != 1 || result.Audit[0].Volume != 3 || result.Audit[0].Decision != "observe" {
 		t.Fatalf("audit: %+v", result.Audit)
+	}
+	if want := `"inputs":{"judged":{"granularity":"M1","barTime":"2026-01-05T10:05:00Z","kind":"volume-impulse","signal":"sell"},` +
+		`"line":null,"supertrend":null,"trend":null,"atr":null,"volumeRatio":null,"rsi":null,"extreme":null,"impulseOpen":null}`; !strings.Contains(string(audit), want) {
+		t.Fatalf("audit %s, want %s", audit, want)
 	}
 	request("POST", "", 405)
 	request("PUT", "/3/audit", 405)

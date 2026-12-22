@@ -1,4 +1,5 @@
-// Package watch replays supplied volume impulses and M1 bars without delivery.
+// Package watch decides how a move continued after a volume impulse, from supplied impulses and M1 bars. It stores
+// each decision and delivers nothing.
 package watch
 
 import (
@@ -13,6 +14,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
 
 const idle = 90 * time.Minute
@@ -26,15 +28,16 @@ func Impulse(ctx context.Context, d *sql.DB, now time.Time, s *alert.Signal) err
 		return nil
 	}
 	duration, err := domain.GranularityDuration(s.Granularity)
-	if err != nil || strings.TrimSpace(s.Instrument) == "" || s.Time.IsZero() || s.Time.Add(duration).After(now) {
+	if err != nil || strings.TrimSpace(s.Instrument) == "" || s.Time.IsZero() || s.Time.Add(duration).After(now) ||
+		(s.Signal != "buy" && s.Signal != "sell") {
 		return errors.New("invalid or incomplete impulse")
 	}
 	at := db.TS(now)
 	return db.Write(ctx, d, func(tx *sql.Tx) error {
 		var trigger int64
-		err := tx.QueryRowContext(ctx, `INSERT INTO watch_triggers(instrument,granularity,bar_time,arrived_at)
-			VALUES(?,?,?,?) ON CONFLICT(instrument,granularity,bar_time) DO NOTHING RETURNING id`,
-			s.Instrument, s.Granularity, db.TS(s.Time), at).Scan(&trigger)
+		err := tx.QueryRowContext(ctx, `INSERT INTO watch_triggers(instrument,granularity,bar_time,signal,arrived_at)
+			VALUES(?,?,?,?,?) ON CONFLICT(instrument,granularity,bar_time) DO NOTHING RETURNING id`,
+			s.Instrument, s.Granularity, db.TS(s.Time), s.Signal, at).Scan(&trigger)
 		if err == sql.ErrNoRows {
 			return nil
 		}
@@ -43,7 +46,7 @@ func Impulse(ctx context.Context, d *sql.DB, now time.Time, s *alert.Signal) err
 		}
 		// Only Tick can audit the final close and decide whether the feed pauses expiry.
 		var due bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM watches WHERE instrument=? AND state <> 'discarded'
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM watches WHERE instrument=? AND state IN ('open','waiting for data')
 			AND (hard_deadline<=? OR (state='open' AND held_back=0 AND deadline<=?)))`, s.Instrument, at, at).Scan(&due)
 		if err != nil {
 			return err
@@ -54,7 +57,7 @@ func Impulse(ctx context.Context, d *sql.DB, now time.Time, s *alert.Signal) err
 		var id int64
 		deadline := db.TS(now.Add(idle))
 		err = tx.QueryRowContext(ctx, `UPDATE watches SET deadline=min(?,hard_deadline)
-			WHERE instrument=? AND state <> 'discarded' RETURNING id`, deadline, s.Instrument).Scan(&id)
+			WHERE instrument=? AND state IN ('open','waiting for data') RETURNING id`, deadline, s.Instrument).Scan(&id)
 		if err == sql.ErrNoRows {
 			day := now.UTC().Truncate(24 * time.Hour)
 			err = tx.QueryRowContext(ctx, `INSERT INTO watches(instrument,opened_at,deadline,hard_deadline,state)
@@ -72,19 +75,24 @@ func Impulse(ctx context.Context, d *sql.DB, now time.Time, s *alert.Signal) err
 	})
 }
 
-// Tick takes the instrument's M1 window. Only bars closing after opening belong to this watch.
+// Tick decides each newly completed M1 bar that closes after the opening. bars is in time order. A late tick needs
+// marketdata.SignalWindow bars through its oldest undecided bar to see the same window as a punctual one. The signals
+// of the bars must be stored first, because a sent flip changes the judged alert.
 func Tick(ctx context.Context, d *sql.DB, now time.Time, instrument string, bars []indicator.Candle) error {
 	return db.Write(ctx, d, func(tx *sql.Tx) error {
-		var w Watch
-		err := tx.QueryRowContext(ctx, `SELECT id,opened_at,deadline,hard_deadline,state FROM watches
-			WHERE instrument=? AND state <> 'discarded'`, instrument).Scan(&w.ID, &w.OpenedAt, &w.Deadline, &w.HardDeadline, &w.State)
+		w, p, decided, err := active(ctx, tx, instrument)
 		if err == sql.ErrNoRows {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		var newest time.Time
+		flips, err := counterFlips(ctx, tx, instrument, p)
+		if err != nil {
+			return err
+		}
+		var closed []indicator.Candle
+		var times []time.Time
 		for _, b := range bars {
 			if b.Forming {
 				continue
@@ -93,29 +101,62 @@ func Tick(ctx context.Context, d *sql.DB, now time.Time, instrument string, bars
 			if err != nil {
 				return err
 			}
+			if n := len(times); n > 0 && !at.After(times[n-1]) {
+				return errors.New("M1 bars are not in time order")
+			}
 			closeAt := at.Add(time.Minute)
 			if closeAt.After(now) || db.TS(closeAt) > w.HardDeadline {
 				continue
 			}
-			if at.After(newest) {
-				newest = at
-			}
-			if db.TS(closeAt) <= w.OpenedAt {
+			closed, times = append(closed, b), append(times, at)
+		}
+		for i, at := range times {
+			closeAt := at.Add(time.Minute)
+			if !closeAt.After(p.openedAt) || db.TS(at) <= decided {
 				continue
 			}
-			input, err := json.Marshal(b)
+			judged := p.opening
+			for _, f := range flips {
+				if !f.BarTime.After(at) {
+					judged = f
+				}
+			}
+			from := max(0, i+1-marketdata.SignalWindow)
+			decision, in, err := decide(closed[from:i+1], times[from:i+1], p, judged)
 			if err != nil {
 				return err
 			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO watch_audit(watch_id,bar_time,candle,decision)
-				VALUES(?,?,?,'observe') ON CONFLICT(watch_id,bar_time) DO NOTHING`, w.ID, db.TS(at), string(input))
-			if err != nil {
+			if err := store(ctx, tx, w.ID, at, closed[i], decision, in); err != nil {
 				return err
 			}
+			switch decision {
+			case "confirmed", "pullback":
+				if decision == "confirmed" {
+					p.confirmed++
+				} else {
+					p.pullbacks++
+				}
+				w.Deadline = max(w.Deadline, min(db.TS(closeAt.Add(idle)), w.HardDeadline))
+			case "reversal", "exhausted":
+				w.State, w.Outcome = "concluded", decision
+			case "retraced", "unconfirmed":
+				w.State, w.Outcome = "discarded", decision
+			}
+			if w.Outcome == "" && w.Deadline <= db.TS(closeAt) {
+				w.State, w.Outcome = "discarded", "lifetime"
+			}
+			if w.Outcome != "" {
+				break
+			}
+		}
+		var newest time.Time
+		if len(times) > 0 {
+			newest = times[len(times)-1]
 		}
 		// As in monitor.holdBack, give the missing close one minute before declaring the feed stale.
 		heldBack := false
 		switch age := now.Sub(newest); {
+		case w.Outcome != "": // a decided bar ended the watch
 		case db.TS(now) >= w.HardDeadline:
 			w.State, w.Outcome = "discarded", "lifetime"
 		case age >= 3*time.Minute:
@@ -127,7 +168,64 @@ func Tick(ctx context.Context, d *sql.DB, now time.Time, instrument string, bars
 		default:
 			w.State = "open"
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE watches SET state=?, outcome=?, held_back=? WHERE id=?", w.State, w.Outcome, heldBack, w.ID)
+		_, err = tx.ExecContext(ctx, "UPDATE watches SET deadline=?, state=?, outcome=?, held_back=? WHERE id=?",
+			w.Deadline, w.State, w.Outcome, heldBack, w.ID)
 		return err
 	})
+}
+
+// active loads the instrument's active watch, its progress and the time of its newest decided bar, "" when it has none.
+func active(ctx context.Context, tx *sql.Tx, instrument string) (w Watch, p progress, decided string, err error) {
+	p.opening.Kind = "volume-impulse"
+	var barTime string
+	err = tx.QueryRowContext(ctx, `SELECT w.id,w.opened_at,w.deadline,w.hard_deadline,w.state,t.granularity,t.bar_time,t.signal,
+		(SELECT coalesce(max(bar_time),'') FROM watch_audit WHERE watch_id=w.id),
+		(SELECT count(*) FROM watch_audit WHERE watch_id=w.id AND decision='confirmed'),
+		(SELECT count(*) FROM watch_audit WHERE watch_id=w.id AND decision='pullback')
+		FROM watches w JOIN watch_triggers t ON t.watch_id=w.id
+		WHERE w.instrument=? AND w.state IN ('open','waiting for data') ORDER BY t.id LIMIT 1`, instrument).
+		Scan(&w.ID, &w.OpenedAt, &w.Deadline, &w.HardDeadline, &w.State, &p.opening.Granularity, &barTime, &p.opening.Signal,
+			&decided, &p.confirmed, &p.pullbacks)
+	if err != nil {
+		return
+	}
+	if p.opening.BarTime, err = time.Parse(time.RFC3339Nano, barTime); err != nil {
+		return
+	}
+	p.openedAt, err = time.Parse(time.RFC3339Nano, w.OpenedAt)
+	return
+}
+
+// counterFlips returns the sent M1 flips against the watch direction that close after the opening, oldest first.
+func counterFlips(ctx context.Context, tx *sql.Tx, instrument string, p progress) ([]Alert, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT granularity,time,kind,signal FROM signals
+		WHERE instrument=? AND granularity='M1' AND kind='supertrend-flip' AND notified=1 AND signal<>? AND time>? ORDER BY time`,
+		instrument, p.opening.Signal, db.TS(p.openedAt.Add(-time.Minute)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var flips []Alert
+	for rows.Next() {
+		var a Alert
+		if err := rows.Scan(&a.Granularity, &a.BarTime, &a.Kind, &a.Signal); err != nil {
+			return nil, err
+		}
+		flips = append(flips, a)
+	}
+	return flips, rows.Err()
+}
+
+func store(ctx context.Context, tx *sql.Tx, id int64, at time.Time, bar indicator.Candle, decision string, in Inputs) error {
+	candle, err := json.Marshal(bar)
+	if err != nil {
+		return err
+	}
+	inputs, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO watch_audit(watch_id,bar_time,candle,decision,inputs) VALUES(?,?,?,?,?)`,
+		id, db.TS(at), string(candle), decision, string(inputs))
+	return err
 }

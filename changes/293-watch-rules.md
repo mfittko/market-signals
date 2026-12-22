@@ -1,0 +1,1 @@
+- Platform: a follow-through watch now decides each M1 bar as confirmed, pullback, reversal, exhausted, retraced, unconfirmed or observe, and stores the numbers behind the decision. Migration 011 recreates the watch tables. No live job runs the watch yet, and it sends nothing (#293)
