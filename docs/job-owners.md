@@ -169,9 +169,10 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   settings page needs it until https://github.com/mfittko/market-signals/issues/365 moves that page. Open Settings in
   each browser that you use. Under "Alerts and notifications", allow notifications and tick "Signals sent as
   alerts, and new alert rule fires". The console raises a notification only while one of its tabs is open. Under
-  "Signal alerts per market", tick each pair that you want alerts for. The console reads signals only for the pairs in this list (`watchers`). When the list is empty, Go
-  still watches the default pair, which is `instrument` and `granularity` of the settings, else `BCO/USD` on M5
-  (`platform/internal/scheduler/cadence.go`). The console then shows no signal and raises no signal notification for it.
+  "Signal alerts per market", tick each pair that you want alerts for. The console reads signals only for the pairs in
+  this list (`watchers`). When the list is empty, Go still watches the default pair, which is `instrument` and
+  `granularity` of the settings, else `BCO/USD` on M5 (`platform/internal/scheduler/cadence.go`). The console then
+  shows no signal and raises no signal notification for it.
 - The filter provider has a Go backend. This query prints `provider` and `llmFallbackProvider` from the Go store:
 
   ```sh
@@ -259,6 +260,11 @@ same target.
 
 About 10 to 15 minutes after the api start in step 4, the watchdog sends `Pipeline degraded: engine_unreachable`. This
 notice is expected, because the engine is stopped. It is no reason to start the engine.
+
+Health can also list `filter_failing` right after step 5, because failed flips that Node stored and the import copied
+count too. While only such flips count, the condition says nothing about the filter calls of Go. Check the filter
+provider with the two provider queries of the preparation list above. The condition clears when Go gets a verdict for a
+new flip; the [alert delivery section](../platform/README.md#alert-delivery) lists the other cases.
 
 `switch-launchd.sh up` and `switch-launchd.sh rollback` read the flag from `.dev/ms.db` before they change anything.
 While the flag is `go`, `up` deploys the api, the worker and the console, updates the engine plist and leaves the engine
