@@ -383,7 +383,8 @@ yet, and no rule sends an alert. `alert_rule_fires` stays empty until one does.
   new expiry starts it again.
 - `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
 - At most 10 active rules per instrument and 50 in total are allowed. Muted and expired rules do not count.
-- Create, replace and unmute set `evaluated_to` to the current time. A rule then applies only to bars that close later.
+- Create, replace, mute and unmute set `evaluated_to` to the current time. A rule then applies only to bars that close
+  later. A `PATCH` with the stored muted value changes nothing.
 - A write answers `{"ok": true, "id": <id>}`. A refusal answers `{"error": <text>}`: 400 names the invalid field, 404
   means an unknown id, and 409 names the limit.
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,16 +98,13 @@ func (s *Server) ruleResult(w http.ResponseWriter, id int64, err error) {
 // decodeRule reads a rule body and fills the default mode and cooldown. The store validates the rest.
 func decodeRule(w http.ResponseWriter, r *http.Request) (domain.Rule, bool) {
 	var b struct {
-		Version    int    `json:"version"`
-		Instrument string `json:"instrument"`
-		Timeframe  string `json:"timeframe"`
-		Conditions []struct {
-			domain.Condition
-			Threshold *float64 `json:"threshold"` // hides Condition.Threshold, so a missing one is not read as 0
-		} `json:"conditions"`
-		CooldownBars *int   `json:"cooldownBars"`
-		ExpiresAt    string `json:"expiresAt"`
-		Mode         string `json:"mode"`
+		Version      int             `json:"version"`
+		Instrument   string          `json:"instrument"`
+		Timeframe    string          `json:"timeframe"`
+		Conditions   json.RawMessage `json:"conditions"` // raw, because a repeated key decodes into the elements of the first
+		CooldownBars *int            `json:"cooldownBars"`
+		ExpiresAt    string          `json:"expiresAt"`
+		Mode         string          `json:"mode"`
 	}
 	if !decodeStrict(w, r, &b) {
 		return domain.Rule{}, false
@@ -115,8 +113,19 @@ func decodeRule(w http.ResponseWriter, r *http.Request) (domain.Rule, bool) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
 		return domain.Rule{}, false
 	}
+	var conditions []struct {
+		domain.Condition
+		Threshold *float64 `json:"threshold"` // hides Condition.Threshold, so a missing one is not read as 0
+	}
+	if b.Conditions != nil { // the store refuses missing conditions
+		dec := json.NewDecoder(bytes.NewReader(b.Conditions))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&conditions); err != nil {
+			return refuse("conditions: " + err.Error())
+		}
+	}
 	rule := domain.Rule{Version: b.Version, Instrument: b.Instrument, Timeframe: b.Timeframe, CooldownBars: defaultCooldownBars, Mode: "once"}
-	for i, in := range b.Conditions {
+	for i, in := range conditions {
 		c := in.Condition
 		if in.Threshold != nil {
 			c.Threshold = *in.Threshold

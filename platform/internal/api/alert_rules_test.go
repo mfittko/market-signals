@@ -107,6 +107,15 @@ func TestRuleWritesRefuseInvalidInput(t *testing.T) {
 	} {
 		cases = append(cases, refusal{condition(c), "conditions[0].threshold"})
 	}
+	// a repeated key must not lend its values to the conditions that replace them
+	for _, key := range []string{"conditions", "Conditions"} {
+		cases = append(cases, refusal{strings.Replace(condition(`{"kind":"volume_ratio","threshold":1.5}`), `"expiresAt"`,
+			`"`+key+`":[{"kind":"volume_ratio"}],"expiresAt"`, 1), "conditions[0].threshold"})
+	}
+	cases = append(cases,
+		refusal{condition(`{"kind":"volume_ratio","threshold":1.5,"threshold":null}`), "conditions[0].threshold"},
+		refusal{condition(`{"kind":"volume_ratio","threshold":"1.5"}`), "conditions: "},
+		refusal{strings.Replace(with(""), `"conditions":[`+closeBelow+`],`, "", 1), "conditions: "})
 	refuse := func(method, suffix string, c refusal) {
 		t.Helper()
 		out := a.send(method, suffix, c.body, 400)
@@ -157,6 +166,14 @@ func TestRuleBoundariesAndDefaultsAreStored(t *testing.T) {
 	// the list must keep a threshold of 0, or a client could not send the rule back
 	if c := list[0]["conditions"].([]any)[0].(map[string]any); c["threshold"] != 0.0 {
 		t.Errorf("condition: %v", c)
+	}
+}
+
+func TestRuleExpiryWithAnOffsetIsListedInUTC(t *testing.T) {
+	a := newRuleAPI(t)
+	a.create(a.body("WTICO/USD", ruleDay, `,"expiresAt":"2026-01-06T12:06:00+02:00"`))
+	if got := a.list()[0]["expiresAt"]; got != "2026-01-06T10:06:00Z" {
+		t.Errorf("expiry: %v", got)
 	}
 }
 
