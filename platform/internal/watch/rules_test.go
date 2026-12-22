@@ -70,13 +70,15 @@ func micro(bars []indicator.Candle) []indicator.Candle {
 }
 
 func TestRules(t *testing.T) {
+	wide := func(c float64) indicator.Candle { return candle(c, 110, 98, c, 100) }
 	// RSI14 of overbought and neutral is about 70.03 and 69.97. Unchanged closes keep it.
 	stretched := func(top float64) []indicator.Candle {
-		wide := func(c float64) indicator.Candle { return candle(c, 110, 98, c, 100) }
 		bars := []indicator.Candle{wide(100), wide(top)}
 		return append(bars, slices.Repeat([]indicator.Candle{wide(top - 3)}, 23)...)
 	}
 	overbought, neutral := stretched(107.01), stretched(106.99)
+	// With ten more bars and the two quiet bars, RSI14 rounds to exactly 70, and to exactly 30 when mirrored.
+	limit := append(stretched(107), slices.Repeat([]indicator.Candle{wide(104)}, 10)...)
 	quiet := func(bars []indicator.Candle, v1, c1, v2, c2 float64) []indicator.Candle {
 		return append(slices.Clone(bars), candle(c1, max(110, c1), 98, c1, v1), candle(c2, max(110, c2), 98, c2, v2))
 	}
@@ -91,10 +93,13 @@ func TestRules(t *testing.T) {
 		name                 string
 		bars                 []indicator.Candle
 		confirmed, pullbacks int
-		openMinutes          int // from the opening to the close of the last bar, 5 when 0
+		openMinutes          int     // from the opening to the close of the last bar, 5 when 0
+		rsi                  float64 // exact RSI14 of the up watch, unchecked when 0
 		want                 string
 	}{
 		{name: "two closes at exactly 0.3 ATR and beyond", bars: move(rally(), 100, 90, 80, 75, 67, 66), want: "reversal"},
+		{name: "first close beyond with the ATR of its own bar only", want: "reversal",
+			bars: append(move(rally(), 100, 90, 80, 75, 67), candle(67, 200, 60, 60, 100))},
 		{name: "one close at exactly 0.3 ATR with ratio 1.5", bars: move(move(rally(), 100, 90, 80, 75), 150, 67), want: "reversal"},
 		{name: "one close with a ratio below 1.5", bars: move(move(rally(), 100, 90, 80, 75), 149, 67), want: "observe"},
 		{name: "one ordinary close", bars: move(rally(), 100, 90, 80, 75, 67), want: "observe"},
@@ -103,6 +108,7 @@ func TestRules(t *testing.T) {
 
 		{name: "two quiet inside bars", bars: quiet(overbought, 79, 104.01, 79, 104.01), confirmed: 1, want: "exhausted"},
 		{name: "a close on the limit of the bar before", bars: quiet(overbought, 79, 104.01, 79, 110), confirmed: 1, want: "exhausted"},
+		{name: "RSI at exactly the limit", bars: quiet(limit, 79, 104, 79, 104), confirmed: 1, rsi: 70, want: "exhausted"},
 		{name: "RSI on the near side of the limit", bars: quiet(neutral, 79, 103.99, 79, 103.99), confirmed: 1, want: "observe"},
 		{name: "first bar at ratio 0.8", bars: quiet(overbought, 80, 104.01, 70, 104.01), confirmed: 1, want: "observe"},
 		{name: "second bar above ratio 0.8", bars: quiet(overbought, 70, 104.01, 80, 104.01), confirmed: 1, want: "observe"},
@@ -151,6 +157,13 @@ func TestRules(t *testing.T) {
 				check(t, err)
 				if got != c.want {
 					t.Errorf("%s, %s, fx %v: %s, want %s (%+v)", c.name, side, fx, got, c.want, in)
+				}
+				rsi := c.rsi
+				if side == "sell" {
+					rsi = 100 - rsi
+				}
+				if c.rsi != 0 && *in.RSI != rsi {
+					t.Errorf("%s, %s, fx %v: RSI %v, want exactly %v", c.name, side, fx, *in.RSI, rsi)
 				}
 			}
 		}

@@ -445,10 +445,10 @@ before. A rule without its inputs does not fire.
 Each audit row stores the bar, the decision and its inputs. `watch.Message`
 renders the text of an update or a conclusion from the stored watch and row.
 
-An update restarts the 90-minute idle timer from the close of its bar. A distinct impulse restarts the 90-minute idle timer, capped at four hours
-from opening. A missing M1 close gets one minute to arrive, then the watch
-waits for data. The next fresh tick checks the original deadline. The hard
-cap always applies. Only the first ten openings per UTC day are admitted.
+An update restarts the 90-minute idle timer from the close of its bar. A distinct
+impulse restarts the 90-minute idle timer, capped at four hours from opening. A
+missing M1 close gets one minute to arrive, then the watch waits for data. The
+next fresh tick checks the original deadline. The hard cap always applies. Only the first ten openings per UTC day are admitted.
 Run a coincident tick before an impulse so the expiring watch receives its
 final bar. If an impulse returns `watch.ErrTickRequired`, its transaction
 rolled back. Supply that timestamp's tick and retry the same impulse.
@@ -456,7 +456,7 @@ rolled back. Supply that timestamp's tick and retry the same impulse.
 The replay test plays the real WTICO/USD M1 bars of 2026-10-01 from 05:38 to
 07:29 UTC (`internal/watch/testdata`, with 500 earlier bars or more as warm-up). It
 proves the rules on this one event only. The watch of the 05:39 buy impulse reports
-the 06:01 sell flip as invalidated at 06:08.
+the 06:01 sell flip as invalidated on the bar of 06:08.
 
 `GET /api/v1/watches` lists watches with triggers and their signals in arrival order.
 `GET /api/v1/watches/{id}/audit` returns the selected watch's bars, decisions and inputs.

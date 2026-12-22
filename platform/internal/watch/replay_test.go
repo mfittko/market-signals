@@ -211,6 +211,11 @@ func TestWTIReplay(t *testing.T) {
 	}; !slices.Equal(messages, want) {
 		t.Errorf("messages:\n%s\nwant:\n%s", strings.Join(messages, "\n"), strings.Join(want, "\n"))
 	}
+	// The sent sell flip is judged from its own bar on.
+	flip := Alert{"M1", clock(6, 1), "supertrend-flip", "sell"}
+	if i := slices.IndexFunc(audits[0], func(e Entry) bool { return barTime(t, e.Time).Equal(flip.BarTime) }); i < 0 || audits[0][i].Inputs.Judged != flip {
+		t.Errorf("the 06:01 row (index %d) does not judge the 06:01 sell flip", i)
+	}
 	var deliveries int
 	check(t, d.QueryRow("SELECT count(*) FROM alert_deliveries").Scan(&deliveries))
 	if deliveries != 0 {
