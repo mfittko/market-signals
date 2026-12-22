@@ -10,22 +10,25 @@ export const withFlatModel = (models: Models, active?: string, flat?: string): M
   flat && active && active !== 'none' && !models[active] ? { ...models, [active]: flat } : models;
 
 // The patch the Chat and model card saves. A cleared model or token limit is sent as null, which removes the stored value.
-// A flat model moves into models and is cleared, so neither a cleared model nor a provider change brings it back.
+// When the model or the provider changes, a flat model moves into models and is cleared, so neither change brings it back.
 export function llmPatch(i: {
   provider: string; model: string; tokens: string; base: string; needsBase: boolean; key: string; akey: string;
-  models: Models; active?: string; flat?: string;
+  models: Models; active?: string; flat?: string; goOnly?: boolean;
 }): Record<string, unknown> {
   const patch: Record<string, unknown> = { provider: i.provider };
   const model = i.model.trim();
   const models = withFlatModel(i.models, i.active, i.flat);
-  if (model || models[i.provider]) patch.models = { ...models, [i.provider]: model || null };
-  else if (i.flat) patch.models = models;
-  if (i.flat) patch.model = null;
+  if (i.provider !== i.active || model !== (models[i.provider] ?? '')) {
+    if (model || models[i.provider]) patch.models = { ...models, [i.provider]: model || null };
+    else if (i.flat) patch.models = models;
+    if (i.flat) patch.model = null;
+  }
   // the official provider must not keep a stored base URL: the engine reads openai plus a base URL as openai-compatible
   if (i.needsBase) patch.OPENAI_BASE_URL = i.base.trim();
   else if (i.provider === 'openai') patch.OPENAI_BASE_URL = '';
-  if (i.key.trim()) patch.OPENAI_API_KEY = i.key.trim();
-  if (i.akey.trim()) patch.ANTHROPIC_API_KEY = i.akey.trim();
+  // Go derives an unset provider from the stored keys, so without an engine file only a key of the selected provider is sent
+  if (i.key.trim() && (!i.goOnly || i.provider === 'openai' || i.provider === 'openai-compatible')) patch.OPENAI_API_KEY = i.key.trim();
+  if (i.akey.trim() && (!i.goOnly || i.provider === 'anthropic')) patch.ANTHROPIC_API_KEY = i.akey.trim();
   patch.maxCompletionTokens = i.tokens.trim() ? Number(i.tokens) : null;
   return patch;
 }

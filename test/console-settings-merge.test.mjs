@@ -42,9 +42,34 @@ test('llmPatch: an empty model that was never stored adds no models entry', () =
 // Go falls back to the flat model for the active provider, so a save must move it into models and clear it.
 const flat = { provider: 'openai', active: 'openai', flat: 'old', models: {} };
 
-test('llmPatch: a save moves the flat model to its provider and clears it', () => {
-  const { model, models } = llmPatch({ ...card, ...flat, model: 'old' });
-  assert.deepEqual({ model, models }, { model: null, models: { openai: 'old' } });
+test('llmPatch: a changed model takes its provider entry and clears the flat model', () => {
+  const { model, models } = llmPatch({ ...card, ...flat, model: 'new' });
+  assert.deepEqual({ model, models }, { model: null, models: { openai: 'new' } });
+});
+
+test('llmPatch: a save that keeps the model and the provider leaves the flat model alone', () => {
+  assert.deepEqual(llmPatch({ ...card, ...flat, model: 'old', tokens: '99' }), { provider: 'openai', OPENAI_BASE_URL: '', maxCompletionTokens: 99 });
+  assert.deepEqual(llmPatch({ ...card, ...flat, provider: 'none', active: 'none', tokens: '99' }), { provider: 'none', maxCompletionTokens: 99 });
+});
+
+// Go derives an unset provider from the stored keys, so a key typed under another provider would switch it.
+test('llmPatch: without an engine file only a key of the selected provider is sent', () => {
+  const typed = { ...card, models: {}, key: 'sk-o', akey: 'sk-a' };
+  const keys = (provider, goOnly = true) => { const p = llmPatch({ ...typed, provider, goOnly }); return [p.OPENAI_API_KEY, p.ANTHROPIC_API_KEY]; };
+  assert.deepEqual(keys('openai'), ['sk-o', undefined]);
+  assert.deepEqual(keys('openai-compatible'), ['sk-o', undefined]);
+  assert.deepEqual(keys('anthropic'), [undefined, 'sk-a']);
+  for (const provider of ['none', 'claude-code', 'pi']) assert.deepEqual(keys(provider), [undefined, undefined], provider);
+  assert.deepEqual(keys('none', false), ['sk-o', 'sk-a'], 'with an engine file every typed key is sent');
+});
+
+test('llmPatch: a key typed under another provider keeps the provider that Go derives', () => {
+  for (const [stored, want] of [[{}, 'none'], [{ provider: 'none' }, 'none'], [{ OPENAI_API_KEY: '•••' }, 'openai']]) {
+    const provider = activeProvider(stored);
+    const patch = llmPatch({ ...card, models: {}, provider, active: provider, akey: 'sk-a', key: want === 'none' ? 'sk-o' : '', goOnly: true });
+    const sent = changedPatch({ provider }, stored, patch);
+    assert.equal(activeProvider({ ...stored, ...sent }), want, JSON.stringify(stored));
+  }
 });
 
 test('llmPatch: a cleared model stays cleared when a flat model is stored', () => {

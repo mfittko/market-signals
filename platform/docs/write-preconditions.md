@@ -83,7 +83,7 @@ While `jobOwner.bot` is `go`, each checkbox of the **Paper bots** card sends the
 
 `GET /api/v1/settings` also returns `engineFile`, which is true while `MS_SETTINGS` names an engine settings file. When it is false, the model, notification, filter and prediction cards of the Settings page save their changed fields through `PATCH /api/v1/settings` with the loaded `baseRevision`, under the rules above. A refused save keeps the draft. The page then hides the watcher card and the fields `keepFresh` and `ind`. `watchers` changes through `PATCH /api/v1/settings`.
 
-Go uses the flat `model` value for the active provider when `models` has no entry for it. Without an engine file, the model card shows that value. Its next save moves the value into `models` and clears `model`.
+Go uses the flat `model` value for the active provider when `models` has no entry for it. Without an engine file, the model card shows that value. A save that changes the model or the provider moves the value into `models` and clears `model`. The card sends a typed key only when its provider is selected. It lists `pi` and `anthropic` only while one of them is active, because Go cannot run them.
 
 When `engineFile` is true, these cards and the watcher card save through the Node engine route `POST /api/settings` without a revision. The alert toggle on an instrument page and the legacy dashboard always use that route. https://github.com/mfittko/market-signals/issues/365 covers moving the remaining console writes to Go. `bot.resetHalt` is a Node engine action with no Go settings key. The Go paper account has its own reset route, `POST /api/v1/operator/paper/reset-halt` (see [Job owners](../../docs/job-owners.md#bot)).
 

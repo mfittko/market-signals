@@ -15,6 +15,7 @@ type Settings = {
   bot?: { bots?: Bots };
 };
 const PROVIDERS = ['openai-compatible', 'openai', 'anthropic', 'claude-code', 'pi', 'none'];
+const NO_GO_BACKEND = ['pi', 'anthropic']; // FlipJudge.backend in internal/api/flip_judge.go refuses each call of these
 const MASK = '•••';
 
 // Every save sends only the fields that changed. Keys are write-only: blank keeps the stored key.
@@ -76,6 +77,13 @@ export default function SettingsPage() {
     return ok;
   }, [load]);
 
+  // Neither source answered, so the page cannot know whether an engine file is set.
+  if (!go.data && go.error && error) return (
+    <main className="wrap"><h1>Settings</h1>
+      <div className="msg err" role="alert">The settings could not be read: {go.error}</div>
+      <p><button type="button" onClick={() => void load()}>{go.loading > 0 ? 'Loading…' : 'Reload'}</button></p>
+    </main>
+  );
   // The bot card of the Go bot needs no engine.
   if (!noEngine && error && !goBot) return <main className="wrap"><h1>Settings</h1><div className="msg err" role="alert">{error}</div></main>;
   // Without an engine file, the cards start only from the values of this visit; the tab may still hold older ones.
@@ -118,6 +126,7 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
   const [akey, setAkey] = useState('');
   const [tokens, setTokens] = useState(String(s.maxCompletionTokens ?? ''));
   const needsBase = provider === 'openai-compatible';
+  const noBackend = (p: string) => noEngine && NO_GO_BACKEND.includes(p);
   // baseline: what this card last loaded or saved, advanced by run() after each successful save
   const bl = useRef<Record<string, unknown>>({ provider: active, model: flat, models: s.models ?? {}, OPENAI_BASE_URL: s.OPENAI_BASE_URL ?? '', maxCompletionTokens: s.maxCompletionTokens });
   const onProvider = (p: string) => { setProvider(p); setModel(models[p] ?? ''); };
@@ -126,9 +135,9 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
     e.preventDefault();
     const patch = () => {
       const last = bl.current as { provider: string; model?: string; models?: Record<string, string> };
-      return llmPatch({ provider, model, tokens, base, needsBase, key, akey, models: last.models ?? {}, active: last.provider, flat: last.model });
+      return llmPatch({ provider, model, tokens, base, needsBase, key, akey, models: last.models ?? {}, active: last.provider, flat: last.model, goOnly: noEngine });
     };
-    void run(patch, noEngine ? 'Saved. Chat, the signal filter and the bot use these settings from their next call.' : 'Saved. The engine uses the new provider for chat, the signal filter and the bot from their next call.', bl)
+    void run(patch, noBackend(provider) ? 'Saved.' : noEngine ? 'Saved. Chat, the signal filter and the bot use these settings from their next call.' : 'Saved. The engine uses the new provider for chat, the signal filter and the bot from their next call.', bl)
       .then((ok) => { if (ok) { setKey(unlessEdited(key)); setAkey(unlessEdited(akey)); } });
   };
 
@@ -136,8 +145,9 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
     <Card title="Chat and model" aside={<span className="muted small">active: {active}</span>}>
       <form onSubmit={submit} className="form">
         <label>Provider
-          <select value={provider} onChange={(e) => onProvider(e.target.value)}>{PROVIDERS.map((p) => <option key={p} value={p}>{p}</option>)}</select>
+          <select value={provider} onChange={(e) => onProvider(e.target.value)}>{PROVIDERS.filter((p) => p === active || p === provider || !noBackend(p)).map((p) => <option key={p} value={p}>{p}</option>)}</select>
         </label>
+        {noBackend(provider) && <p className="small">Go cannot run this provider. Choose another one.</p>}
         {provider !== 'none' && provider !== 'pi' && (
           <label>Model
             <input value={model} onChange={(e) => setModel(e.target.value)} placeholder={s.providerDefaultModels?.[provider] ?? ''} autoCapitalize="off" spellCheck={false} />

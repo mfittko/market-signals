@@ -45,6 +45,7 @@ async function startStack(owner, goSettings) {
     if (req.method === 'GET') return reply(200, { activeProvider: 'none', models: {}, ...read() });
     let body = '';
     for await (const chunk of req) body += chunk;
+    if (stack.engineRefuses) return reply(400, { error: 'refused by the engine' });
     stack.enginePosts.push(JSON.parse(body));
     writeFileSync(file, JSON.stringify({ ...read(), ...JSON.parse(body) }));
     reply(200, { ok: true });
@@ -67,7 +68,7 @@ async function startStack(owner, goSettings) {
     return res.json();
   };
   const stack = {
-    url, call, engineDown: false, enginePosts: [], log: () => log,
+    url, call, engineDown: false, engineRefuses: false, enginePosts: [], log: () => log,
     stored: () => call('GET', '/settings'),
     async stop() {
       if (child.exitCode === null) { child.kill(); await once(child, 'exit'); }
@@ -108,7 +109,7 @@ async function scenario(name, owner, width, run, goSettings) {
   const pages = [];
   const open = async (path = '/settings') => { const page = await context.newPage(); pages.push(page); await page.goto(BASE + path); return page; };
   try {
-    await run({ stack, open, context });
+    await run({ stack, open, context, engineCalls });
     if (goSettings) assert.deepEqual(engineCalls, [], 'the page asked the engine for settings');
     console.log(`ok   ${name} (${width} px)`);
   } catch (e) {
@@ -454,6 +455,25 @@ await scenario('the alerts box of an instrument page saves in turn with the Sett
   assert.equal(settings.bot.bots['XAU/USD|H1'].enabled, true);
 });
 
+await scenario('a refused engine save keeps the typed key', 'node', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const card = page.locator('form').filter({ has: page.getByLabel('Max completion tokens') });
+  const key = card.getByLabel('API key');
+  const save = card.getByRole('button', { name: 'Save', exact: true });
+  await card.getByLabel('Provider').selectOption('openai');
+  await key.fill('sk-draft');
+  stack.engineRefuses = true;
+  await save.click();
+  await says(page, 'alert', 'refused by the engine');
+  assert.equal(await key.inputValue(), 'sk-draft');
+  assert.equal(stack.enginePosts.length, 0);
+  stack.engineRefuses = false;
+  await save.click();
+  await says(page, 'status', 'Saved. The engine uses the new provider');
+  assert.equal(stack.enginePosts[0].OPENAI_API_KEY, 'sk-draft');
+  await page.waitForFunction((el) => el.value === '', await key.elementHandle());
+});
+
 // Without an engine and an engine file. The provider is unset, and the model is stored only in the old flat key.
 const GO_SETTINGS = {
   OPENAI_API_KEY: 'sk-e2e', OPENAI_BASE_URL: 'https://models.example/v1', model: 'old-model', port: 8787, GNEWS_MODE: 'off',
@@ -500,9 +520,13 @@ for (const width of [1280, 390]) {
     assert.equal(await bots.getByRole('checkbox').count(), 0);
     for (const card of [llm, alerts, filter, prediction]) assert.ok(await card.getByRole('status').count() && await card.getByRole('alert').count(), 'a region is not mounted before the save');
 
-    // the first save moves the flat model
+    assert.deepEqual(await provider.locator('option').allInnerTexts(), ['openai-compatible', 'openai', 'claude-code', 'none'], 'the card offers a provider that Go cannot run');
+
+    // only a save that changes the model or the provider moves the flat model
     await tokens.fill('2048');
-    await saves(llm, saveIn(llm), { maxCompletionTokens: 2048, model: null, models: { 'openai-compatible': 'old-model' } });
+    await saves(llm, saveIn(llm), { maxCompletionTokens: 2048 });
+    await model.fill('new-model');
+    await saves(llm, saveIn(llm), { model: null, models: { 'openai-compatible': 'new-model' } });
     await model.fill('');
     await saves(llm, saveIn(llm), { models: { 'openai-compatible': null } });
 
@@ -536,7 +560,7 @@ for (const width of [1280, 390]) {
     await ticked(footnotes, true); // Go shows them while the key is unset
     await filter.getByLabel('Fresh flip window').fill('1.5');
     await pressed(page, saveIn(filter));
-    await says(filter, 'alert', 'Not saved. Fresh flip window: must be an integer');
+    await says(filter, 'alert', 'Not saved. Fresh flip window: must be an integer from 0 to 2147483647. Correct the value, then save again.');
     assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '1.5');
     await filter.getByLabel('Fresh flip window').fill('3');
     await footnotes.click();
@@ -569,6 +593,47 @@ await scenario('a provider change keeps the old flat model at its provider', '',
   await says(llm, 'status', 'Saved.');
   const { settings } = await stack.stored();
   assert.deepEqual([settings.provider, settings.model, settings.models], ['claude-code', undefined, { 'openai-compatible': 'old-model' }]);
+}, GO_SETTINGS);
+
+await scenario('a provider that Go cannot run is named and can be replaced', '', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const llm = cardNamed(page, 'Chat and model');
+  const provider = llm.getByLabel('Provider');
+  const line = llm.getByText('Go cannot run this provider. Choose another one.', { exact: true });
+  await line.waitFor();
+  const options = () => provider.locator('option').allInnerTexts();
+  assert.equal(await provider.inputValue(), 'anthropic'); // derived from the stored key
+  assert.deepEqual(await options(), ['openai-compatible', 'openai', 'anthropic', 'claude-code', 'none']);
+  const sent = patchesOf(page);
+  await llm.getByLabel('Max completion tokens').fill('64');
+  await saveIn(llm).click();
+  await says(llm, 'status', /^Saved\.$/);
+
+  // a key typed under another provider stays out of the save
+  await llm.getByLabel('API key').fill('sk-hidden');
+  await provider.selectOption('none');
+  assert.equal(await line.count(), 0);
+  await saveIn(llm).click();
+  await says(llm, 'status', 'Saved. Chat, the signal filter and the bot use these settings');
+  assert.deepEqual(sent.map(({ baseRevision, ...patch }) => patch), [{ maxCompletionTokens: 64 }, { provider: 'none' }]);
+  assert.equal((await stack.stored()).settings.provider, 'none');
+  assert.deepEqual(await options(), ['openai-compatible', 'openai', 'claude-code', 'none']);
+}, { ANTHROPIC_API_KEY: 'sk-a' });
+
+await scenario('a failed first read offers Reload', '', 1280, async ({ open, context, engineCalls }) => {
+  let down = true;
+  await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
+  const page = await open();
+  await says(page, 'alert', 'The settings could not be read: store down');
+  const again = page.getByRole('button', { name: 'Reload', exact: true });
+  await Promise.all([page.waitForResponse((r) => r.url().endsWith('/engine/settings')), again.click()]); // the last request of a load
+  await says(page, 'alert', 'The settings could not be read: store down');
+  // the page asks the engine only while it does not know its source
+  assert.equal(engineCalls.splice(0).length, 2);
+  down = false;
+  await again.click();
+  assert.equal(await cardNamed(page, 'Chat and model').getByLabel('Model').inputValue(), 'old-model');
+  assert.equal(await page.getByRole('alert').filter({ hasText: 'could not be read' }).count(), 0);
 }, GO_SETTINGS);
 
 for (const width of [1280, 390]) {
