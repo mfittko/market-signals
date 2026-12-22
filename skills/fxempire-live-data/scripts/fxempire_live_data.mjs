@@ -170,7 +170,7 @@ function buildRatesUrl(opts) {
     .filter(Boolean)
     .join(',');
 
-  if (!slugs) throw new Error('rates mode requires --slugs <csv> (note: --instrument is ignored in rates mode — pass instruments via --slugs, e.g. --slugs spx,tech100-usd,us30-usd)');
+  if (!slugs) throw new Error('rates mode requires --slugs <csv> (note: --instrument is ignored in rates mode — pass instruments via --slugs, e.g. --slugs spx500-usd,tech100-usd,us30-usd)');
 
   const base = `https://www.fxempire.com/api/v1/${opts.locale}`;
   if (opts.market === 'currencies') {
