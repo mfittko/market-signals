@@ -1221,7 +1221,7 @@ const devUpFixture = (dir, { api, web, curl, path = process.env.PATH } = {}) => 
 
 // The env file still holds the database lines of the old stack. The PATH is one scratch directory that links every
 // command of the real PATH except docker, and the console stand-in records every database and token variable it sees.
-test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API 8081 and console 3000, the console inherits no database line or token from an old env file, the worker inherits only its own token, and a rerun does not refuse and keeps the worker running', () => {
+test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API 8081 and console 3000, the console inherits no database line or token from an old env file, the worker inherits only its own token, and a rerun does not refuse and dev.sh status then reports the worker as running', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-devstack-'));
   const path = join(dir, 'path'), linked = new Set(['docker']);
   mkdirSync(path);

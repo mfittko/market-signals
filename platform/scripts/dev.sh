@@ -155,7 +155,7 @@ run() {
         MS_ENGINE_URL="${MS_ENGINE_URL:-http://127.0.0.1:8787}" exec "$RUN/bin/api" ;;
     worker) cd "$ROOT"; exec env -u MS_OPERATOR_TOKEN -u MS_INGEST_TOKEN "$RUN/bin/worker" ;;
     web) cd "$ROOT/web"
-      # same rule as `up`: the console inherits no database password or service token
+      # same rule as `up`: the console inherits no database password or token
       exec env -u MS_DB_PASSWORD -u MS_DEV_DB_PASSWORD -u MS_DATABASE_URL -u MS_TEST_DATABASE_URL -u MS_WORKER_TOKEN -u MS_INGEST_TOKEN -u MS_OPERATOR_TOKEN \
         pnpm exec next start -p "${MS_CONSOLE_PORT:-3737}" -H 127.0.0.1 ;;
     *) die "usage: $0 run api|worker|web" ;;
