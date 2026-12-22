@@ -90,6 +90,7 @@ export function SaveNote({ saving: { note: saved, setNote, saves }, reload, card
 
 // The save of one settings card. With an engine file it is the save of the page. Without one, the card saves to Go,
 // and its result stays mounted here while a Reload starts the fields again. Its controls stay enabled during a save to keep the focus.
+// busy then means that the settings are read, not saved.
 export function CardSave({ name, run, busy, reload, children }: { name: string; run: Run; busy: boolean; reload: Reload; children: (save: { run: Run; busy: boolean }) => ReactNode }) {
   const goOnly = useGoOnly();
   const { loading } = useSettings();
@@ -181,7 +182,7 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
       ind: f.ind.trim() || null, freshBars: num(f.freshBars), impulseVolMult: num(f.impulseVolMult), impulseVolWindow: num(f.impulseVolWindow),
       impulseCooldownBars: num(f.impulseCooldownBars), filterMaxCompletionTokens: num(f.filterMaxCompletionTokens),
       keepFresh: keep ? '1' : '0', sentinelSourceFootnotes: foot ? '1' : '0', NEWSAPI_AI_MODE: news, GNEWS_MODE: gnews,
-    }), goOnly ? 'Saved. The next cycle reads these.' : 'Saved. The engine reads these on its next cycle.', bl);
+    }), goOnly ? 'Saved. The next cycle and the next chat news call read these.' : 'Saved. The engine reads these on its next cycle.', bl);
   };
   return (
     <Card title={goOnly ? 'Signal filter and news' : 'Signal filter, indicators and news'}>
@@ -196,7 +197,7 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
         <label><span><input type="checkbox" checked={foot} onChange={(e) => setFoot(e.target.checked)} /> Show source footnotes on breaking news</span></label>
         <label>NewsAPI.ai mode<select value={news} onChange={(e) => setNews(e.target.value)}>{['auto', 'shadow', 'off'].map((m) => <option key={m}>{m}</option>)}</select></label>
         <label>GNews mode<select value={gnews} onChange={(e) => setGnews(e.target.value)}>{['off', 'shadow', 'auto'].map((m) => <option key={m}>{m}</option>)}</select></label>
-        <div><button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button></div>
+        <div><button type="submit" disabled={busy}>{busy && !goOnly ? 'Saving…' : 'Save'}</button></div>
       </form>
     </Card>
   );

@@ -566,6 +566,7 @@ for (const width of [1280, 390]) {
     await footnotes.click();
     await filter.getByLabel('GNews mode').selectOption('shadow');
     await saves(filter, saveIn(filter), { freshBars: 3, sentinelSourceFootnotes: '0', GNEWS_MODE: 'shadow' });
+    await says(filter, 'status', 'Saved. The next cycle and the next chat news call read these.');
 
     await prediction.getByLabel('TypeSafe API key').fill('ts-1');
     await saves(prediction, saveIn(prediction, 'Save key'), { TYPESAFE_API_KEY: 'ts-1' }, { TYPESAFE_API_KEY: MASK });
@@ -703,7 +704,13 @@ for (const width of [1280, 390]) {
       await fresh(loser).inputValue(), await prediction.getByLabel('TypeSafe API key').inputValue()];
     assert.deepEqual(await drafts(), ['99', 'draft-user', '9', 'draft-key'], 'a conflict changed a draft');
     let down = true;
-    await loser.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'down' } }) : route.fallback()));
+    let release;
+    const held = new Promise((done) => { release = done; });
+    await loser.route('**/api/v1/settings', async (route) => {
+      if (down) return route.fulfill({ status: 500, json: { error: 'down' } });
+      await held;
+      await route.fallback();
+    });
     await pressed(loser, saveIn(filter, 'Reload'));
     await says(filter, 'alert', 'The settings could not be read again. Try Reload again.');
     assert.deepEqual(await drafts(), ['99', 'draft-user', '9', 'draft-key'], 'a failed reload changed a draft');
@@ -713,6 +720,9 @@ for (const width of [1280, 390]) {
     await again.focus();
     const scroll = await loser.evaluate(() => scrollY);
     await loser.keyboard.press('Enter');
+    // a Reload only reads, so no button says that a save runs
+    for (const card of [llm, filter]) await saveIn(card).and(loser.locator(':disabled')).waitFor();
+    release();
     await says(filter, 'status', 'Settings reloaded.');
     assert.ok(await focused(filter), 'Reload moves the focus to the card with the conflict');
     const [now, end] = await loser.evaluate(() => [scrollY, document.documentElement.scrollHeight - innerHeight]);
@@ -731,11 +741,14 @@ await scenario('without an engine file the saves of one tab do not conflict', 'g
   const page = await open();
   const [llm, filter] = [cardNamed(page, 'Chat and model'), cardNamed(page, 'Signal filter and news')];
   await llm.getByLabel('Max completion tokens').fill('77');
+  await llm.getByLabel('API key').fill('sk-first');
   let release;
   const held = new Promise((done) => { release = done; });
   await page.route('**/api/v1/settings', async (route) => { if (route.request().method() === 'PATCH') await held; await route.fallback(); });
   // all of these wait in one queue; the second save of the filter card returns to the first value
-  await saveIn(llm).click();
+  const [first] = await Promise.all([page.waitForRequest((r) => r.method() === 'PATCH'), saveIn(llm).click()]);
+  assert.equal(first.postDataJSON().OPENAI_API_KEY, 'sk-first');
+  await llm.getByLabel('API key').fill('sk-second');
   await gateOf(page).getByRole('checkbox').click();
   await filter.getByLabel('GNews mode').selectOption('auto');
   await saveIn(filter).click();
@@ -746,6 +759,7 @@ await scenario('without an engine file the saves of one tab do not conflict', 'g
   release();
   await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Add each of these pairs to "watchers" with PATCH /api/v1/settings. Then reload this page and repeat your change.');
   for (const region of [llm, gateOf(page), filter]) await says(region, 'status', 'Saved.');
+  assert.equal(await llm.getByLabel('API key').inputValue(), 'sk-second', 'a save cleared a key that was typed while it ran');
   assert.doesNotMatch(await page.locator('main').innerText(), /engine|settings\.json|Another tab/i);
   const { settings } = await stack.stored();
   assert.deepEqual([settings.maxCompletionTokens, settings.noTradeGateEnabled, settings.GNEWS_MODE], [77, false, 'off']);

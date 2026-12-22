@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/lib/api';
-import { goOnly, inTurn, loadSettings, useGoOnly, useGoSave, useSettings, type Bots } from '@/lib/settings';
+import { goOnly, inTurn, LABELS, loadSettings, useGoOnly, useGoSave, useSettings, type Bots } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, Loading } from '@/components/ui';
@@ -161,11 +161,11 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
         </label>
         {noBackend(provider) && <p className="small">Go cannot run this provider. Choose another one.</p>}
         {provider !== 'none' && provider !== 'pi' && (
-          <label>Model
+          <label>{LABELS.models}
             <input value={model} onChange={(e) => setModel(e.target.value)} placeholder={s.providerDefaultModels?.[provider] ?? ''} autoCapitalize="off" spellCheck={false} />
           </label>
         )}
-        {needsBase && <label>Base URL<input value={base} onChange={(e) => setBase(e.target.value)} inputMode="url" autoCapitalize="off" spellCheck={false}
+        {needsBase && <label>{LABELS.OPENAI_BASE_URL}<input value={base} onChange={(e) => setBase(e.target.value)} inputMode="url" autoCapitalize="off" spellCheck={false}
           {...(noEngine ? { required: true, pattern: '\\s*https?://\\S+\\s*', title: 'an address that starts with http:// or https://' } : {})} /></label>}
         {(provider === 'openai' || provider === 'openai-compatible') && (
           <label>API key {s.OPENAI_API_KEY === MASK && <span className="muted small">(stored, leave blank to keep)</span>}
@@ -178,8 +178,8 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
           </label>
         )}
         {provider === 'claude-code' && <p className="small muted">Uses your local Claude Code login. No key is stored.</p>}
-        <label>Max completion tokens<input value={tokens} onChange={(e) => setTokens(e.target.value.replace(/\D/g, ''))} inputMode="numeric" /></label>
-        <div><button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button></div>
+        <label>{LABELS.maxCompletionTokens}<input value={tokens} onChange={(e) => setTokens(e.target.value.replace(/\D/g, ''))} inputMode="numeric" /></label>
+        <div><button type="submit" disabled={busy}>{busy && !noEngine ? 'Saving…' : 'Save'}</button></div>
       </form>
     </Card>
   );
