@@ -360,7 +360,7 @@ func TestAnalyzeBBWalkDeltaIsWalkMinusRandom(t *testing.T) {
 	// replay the stream: the day blocks first, then one random twin of the walk trade per replicate
 	a := s.Analysis
 	rng := rand.New(rand.NewPCG(uint64(a.Seed.Value), uint64(a.Seed.Value)))
-	reps := dayBlocks(rng, r.Days, int(a.BlockDays.Value), int(a.BootstrapReps.Value))
+	reps := DayBlocks(rng, r.Days, int(a.BlockDays.Value), int(a.BootstrapReps.Value))
 	mid, _ := bollinger(bid, int(a.BandPeriod.Value), a.BandStdDevs.Value)
 	sig := first + 2
 	decision := bid[sig].Time.Add(time.Duration(e0.Feed.BarSeconds)*time.Second + time.Duration(e0.Experiment.Timing.DecisionDelayMs.Value*float64(time.Millisecond)))
@@ -379,7 +379,7 @@ func TestAnalyzeBBWalkDeltaIsWalkMinusRandom(t *testing.T) {
 			below++
 		}
 	}
-	want := interval(g.WalkMean-sum/float64(len(reps)), ds, 100-5/a.Decisions.Value)
+	want := PercentileInterval(g.WalkMean-sum/float64(len(reps)), ds, 100-5/a.Decisions.Value)
 	if g.Delta != want {
 		t.Errorf("all walks delta %+v, want walk mean minus mean draw %+v", g.Delta, want)
 	}
