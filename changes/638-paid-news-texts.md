@@ -1,0 +1,1 @@
+- Dashboard and site: the news provider help texts and the site say that the request budgets do not count news lookups by the chat or a bot, and the `NEWSAPI_AI_MODE` help text says that `shadow` makes the same paid requests as `auto` (#638)
