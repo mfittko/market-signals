@@ -1,0 +1,1 @@
+- CI: the Go job tests several packages at the same time; the race detector, the uncached run and the golden replays stay (#688)
