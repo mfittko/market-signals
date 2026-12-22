@@ -876,3 +876,29 @@ func TestCappedOpenParallelKeepsMaxPositions(t *testing.T) {
 		t.Fatalf("parallel opens passed max positions: %d refused", refused)
 	}
 }
+
+func TestCappedOpenParallelSharesCash(t *testing.T) {
+	d := setup(t, 1000)
+	// Each open needs 300 margin, so the cash fits three. MaxPositions equals the number of opens, so only the cash refuses.
+	in := OpenInput{Instrument: "WTI", Side: "long", Notional: 3000, Price: 100, Leverage: 10, Stop: 95, MaxPositions: 8}
+	errs := make([]error, 8)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { _, errs[i] = Open(ctx, d, fmt.Sprintf("bot%d", i), in, t0) })
+	}
+	wg.Wait()
+	refused := 0
+	for _, err := range errs {
+		if errors.Is(err, ErrRefused) {
+			refused++
+		} else if err != nil {
+			t.Errorf("open failed without a recorded refusal: %v", err)
+		}
+	}
+	booked := count(t, d, `SELECT count(*) FROM ledger_positions`)
+	skips := count(t, d, `SELECT count(*) FROM ledger_journal WHERE action = 'skip' AND reason LIKE 'insufficient cash%'`)
+	if booked != 3 || refused != 5 || skips != 5 {
+		t.Errorf("booked %d, refused %d, cash skips %d; want 3, 5, 5", booked, refused, skips)
+	}
+	near(t, "cash", cash(t, d), 100)
+}
