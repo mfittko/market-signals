@@ -1,0 +1,1 @@
+- Platform: `go run ./cmd/shadow-report --db <file>` compares the Go paper bot with each agent and shows each threshold of `docs/decisions/0003-shadow-comparison-thresholds.md` as passed or failed. It opens the database read-only (#269)
