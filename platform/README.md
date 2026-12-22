@@ -424,10 +424,16 @@ share the decoder `domain.ParseRule`.
 - Only an OpenAI or OpenAI-compatible model gets the tool. The Claude Code runtime has no chat tools, so it cannot draft
   a rule.
 
+The console shows each draft as a card below the reply. The card builds its text from the structured draft, holds no text
+of the model, and tells the operator when the pair is not watched. The operator can edit the expiry. Create sends the
+draft to `POST /api/v1/alert-rules`, which validates it again, and then shows the rule number. A refusal shows the error
+and keeps the card. When the request gets no usable answer, the card warns that the rule may be stored. Discard sends no
+request. The draft exists only in the open page, so a reload, another conversation or another chart view removes it.
+
 The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
 reason, expiry and last fire with its delivery, which reads `not sent` when that fire queued no message. A `fired` rule
 shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. Another instrument,
-timeframe or condition kind needs a new rule, which only a direct `POST` creates. The list refreshes every 30 seconds,
+timeframe or condition kind needs a new rule from a chat draft or a direct `POST`. The list refreshes every 30 seconds,
 and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
 lost. The API has no revision check, so a save replaces each change made while the form was open, except the muted flag.
 The save also replaces the expiry that a `once` rule gets when it fires, so it starts that rule again unless it is muted.
