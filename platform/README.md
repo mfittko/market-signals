@@ -206,8 +206,8 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 
 ## Console contract
 
-Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail, cancel
-and evaluation responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
+Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail, cancel,
+evaluation and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
 inferred from the schemas. A successful response with another or no contract version, a body that is not JSON, a missing
 required field, or an unknown run status, agent runtime or `validation.committed` value shows a compatibility
 error that names the path. The recovery is to rebuild and restart the console and the api from one commit.
@@ -386,7 +386,8 @@ also identifies which conditions the existing monitor accepts as tripwires.
 - `state` is `expired` from the expiry on, else `muted` or `active`. An expired rule stays in the list. A `PUT` with a
   new expiry starts it again.
 - `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
-  Otherwise the `rules` hook sets it: `waiting for data`, a disabled condition, an invalid stored field, or empty.
+  Otherwise the `rules` hook sets it: `waiting for data`, a disabled condition, an invalid stored field, an impulse
+  volume window that is longer than the stored history, or empty.
   Create, replace, mute and unmute clear it. An empty value means that the rule was evaluated, or that no bar has been
   evaluated since that write and the hook found no missing bar.
 - At most 10 active rules per instrument and 50 in total are allowed. Muted and expired rules do not count.
@@ -397,6 +398,14 @@ also identifies which conditions the existing monitor accepts as tripwires.
 
 The routes need no token. The host and origin guards of the console routes cover them. No chat tool, worker tool or
 engine proxy route reaches them.
+
+The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
+reason, last fire and expiry. Edit changes the price levels, thresholds, mode, cooldown and expiry. Another instrument,
+timeframe or condition kind needs a new rule, which only a direct `POST` creates. The list refreshes every 30 seconds,
+and an open edit form keeps its values. The API has no revision check, so a save replaces each change made while the form
+was open. This includes the expiry that a `once` rule gets when it fires, so the save starts that rule again.
+One stored rule that the API cannot read fails the whole list with a 500. The page then names this possible cause, and
+the feed still loads.
 
 ## Offline follow-through watches
 
@@ -603,7 +612,7 @@ bucket boundaries, cycle deadlines and health thresholds unchanged.
     that closed last is missing, each rule waits for data.
   - `fresh_flip` matches the supertrend flip also when the filter suppresses its alert. `impulse` ignores the impulse
     cooldown and the no-trade gate. When `impulseVolWindow` needs more bars than the store holds, an `impulse` rule
-    does not match and shows an empty reason.
+    does not match and its reason is `the impulse volume window is longer than the stored history`.
   - The first fire of a `once` rule sets its expiry to the tick time. A `repeat` rule stays silent while a bar opened
     at most `cooldownBars` bar lengths after the last fired bar.
   - The hook ends after 5 seconds, also while it waits for the write lock, so `flips` and `bot` keep most of the cycle

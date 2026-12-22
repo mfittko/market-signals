@@ -1,7 +1,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { api, describe, engineDecision } from './api.ts';
-import { ContractError, cancelSchema, deskSchema, evaluationSchema, runDetailSchema } from './contract.ts';
+import { ContractError, alertRulesSchema, cancelSchema, deskSchema, evaluationSchema, runDetailSchema } from './contract.ts';
 import report from '../e2e/fixtures/evaluation.json' with { type: 'json' };
 
 const realFetch = globalThis.fetch;
@@ -214,6 +214,19 @@ test('a desk row keeps stale through parsing and a non-boolean stale fails close
   assert.equal((await api('/desk', undefined, deskSchema)).instruments[0].stale, true);
   stub({ instruments: [{ ...row, stale: 'yes' }] });
   assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, 'instruments.0.stale');
+});
+
+test('an alert rule keeps unknown condition fields, and an unknown state or a missing threshold fails closed', async () => {
+  const rule = {
+    id: 3, version: 1, instrument: 'WTICO/USD', timeframe: 'M5', cooldownBars: 5, mode: 'once', expiresAt: '2026-12-29T10:00:00Z',
+    conditions: [{ kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0, later: 'x' }], muted: false, state: 'active', reason: '', lastFire: null,
+  };
+  const read = (r) => { stub({ ok: true, rules: [r] }); return api('/alert-rules', undefined, alertRulesSchema); };
+  assert.deepEqual((await read(rule)).rules, [rule]);
+  const fire = { barTime: '2026-12-22T10:00:00Z', close: 91.5 };
+  assert.deepEqual((await read({ ...rule, lastFire: fire })).rules[0].lastFire, fire);
+  assert.equal((await contractError(read({ ...rule, state: 'paused' }))).field, 'rules.0.state');
+  assert.equal((await contractError(read({ ...rule, conditions: [{ kind: 'rsi' }] }))).field, 'rules.0.conditions.0.threshold');
 });
 
 test('an error status keeps the api error, not a contract error', async () => {

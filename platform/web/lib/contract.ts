@@ -166,6 +166,21 @@ const deskRowSchema = z.object({
 
 export const deskSchema = z.object({ instruments: z.array(deskRowSchema) });
 
+export const alertRulesSchema = z.object({
+  rules: z.array(z.object({
+    id: z.int(), version: z.number(), instrument: z.string(), timeframe: z.string(),
+    // loose, because an edit sends each condition back whole
+    conditions: z.array(z.looseObject({
+      kind: z.string(), dir: z.string().optional(), level: z.number().optional(), reference: z.string().optional(),
+      comparator: z.string().optional(), threshold: z.number(), filter: z.string().optional(),
+    })),
+    cooldownBars: z.number(), expiresAt: z.string(), mode: z.enum(['once', 'repeat']), muted: z.boolean(),
+    state: z.enum(['active', 'muted', 'expired']), reason: z.string(),
+    lastFire: z.object({ barTime: z.string(), close: z.number() }).nullable(),
+  })),
+});
+export type AlertRule = z.output<typeof alertRulesSchema>['rules'][number];
+
 export type Status = z.output<typeof statusSchema>;
 export type Runtime = z.output<typeof runtimeSchema>;
 export type Tripwire = z.output<typeof tripwireSchema>;
