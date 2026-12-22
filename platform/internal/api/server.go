@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/fixtures"
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
@@ -448,6 +449,17 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		monitorAge = time.Since(s.boot)
 	}
 	degraded := degradedConditions(s.cfg.EngineURL != "", reachable, stats.Workers, agents, spent, capUSD, feed, feedAge, monitorAge, cycles, time.Now())
+	if alert.GoOwnsAlerts(ctx, s.st.DB) {
+		// a failed read reports no filter condition instead of failing the whole health answer
+		failing, err := alert.FilterFailing(ctx, s.st.DB, time.Now())
+		if err != nil {
+			s.log.Error("alert filter health read failed", "err", err)
+		}
+		if failing {
+			degraded = append(degraded, degradedCondition{"filter_failing",
+				"the alert filter got no usable model answer for the newest flips; alerts go out unfiltered"})
+		}
+	}
 	out := map[string]any{"ok": true, "uptimeSeconds": int(time.Since(s.boot).Seconds()), "engine": engine, "stats": stats, "mode": "shadow", "backup": backupStatus(s.cfg.BackupDir, time.Now()), "build": s.bld, "degraded": degraded,
 		"monitor": map[string]any{"intervalSeconds": monitor.Interval.Seconds(), "lastPassAgeSeconds": pass},
 		"spend":   map[string]any{"todayUsd": spent, "capUsd": capUSD}}

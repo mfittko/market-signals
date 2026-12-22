@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
@@ -2730,6 +2731,54 @@ func TestHealthReportsAFailingCandleKeeper(t *testing.T) {
 	if code != 200 || !reflect.DeepEqual(out["degraded"], want) {
 		t.Fatalf("health %d degraded %v, want %v", code, out["degraded"], want)
 	}
+}
+
+func TestHealthReportsAFailingAlertFilterOnlyWhileGoOwnsAlerts(t *testing.T) {
+	ctx := context.Background()
+	st := queue.NewDB(testutil.DB(t))
+	hs := httptest.NewServer(New(Config{}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	defer hs.Close()
+	owner := func(v string) {
+		t.Helper()
+		if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): v}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now().Add(-time.Hour)
+	flip := func(bar int, verdict, reason string) {
+		t.Helper()
+		if _, err := st.DB.ExecContext(ctx, `INSERT INTO signals (instrument,granularity,time,kind,signal,verdict,reason) VALUES ('WTICO/USD','M5',$1,'supertrend-flip','sell',$2,$3)`,
+			db.TS(start.Add(time.Duration(bar)*5*time.Minute)), verdict, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name string, want []any) {
+		t.Helper()
+		code, out := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
+		if code != 200 || out["ok"] != true || out["stats"] == nil || out["spend"] == nil || !reflect.DeepEqual(out["degraded"], want) {
+			t.Fatalf("%s: health %d %v, want degraded %v", name, code, out, want)
+		}
+	}
+	failing := []any{map[string]any{"name": "filter_failing", "detail": "the alert filter got no usable model answer for the newest flips; alerts go out unfiltered"}}
+	owner("go")
+	flip(0, "alert", "filter error: openai HTTP 401")
+	flip(1, "alert", "filter error: openai HTTP 401")
+	check("two failed close times", []any{})
+	flip(2, "alert", "filter error: openai HTTP 401")
+	check("three failed close times", failing)
+	owner("node")
+	check("node owns the alerts", []any{})
+	owner("go")
+	check("go owns the alerts again", failing)
+	flip(3, "suppress", "chop")
+	check("a newer verdict", []any{})
+	if _, err := st.DB.ExecContext(ctx, `ALTER TABLE signals RENAME COLUMN reason TO gone`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alert.FilterFailing(ctx, st.DB, time.Now()); err == nil {
+		t.Fatal("the signals read must fail")
+	}
+	check("a failed signals read", []any{})
 }
 
 func TestHealthReportsAFailingCycleHookOnlyWhileCyclesRun(t *testing.T) {
