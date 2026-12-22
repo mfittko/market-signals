@@ -39,7 +39,7 @@ ORDER BY instrument;
 "
 ```
 
-It prints one row per instrument and no result of the study. The query writes all times in one format, so they compare as instants. An empty `last_bar_end` means that the instrument has no bars. An instrument is behind when `runs_after_last_bar` is above 0. Then wait for the daily top-up of `history.db` and run the check again. Runs from the newest hours can stay after the last bar, because the panel can store new runs after each top-up. These runs count as `censored`.
+It prints one row per instrument and no result of the study. The query writes all times in one format, so they compare as instants. An instrument is behind when it has a `last_bar_end` and `runs_after_last_bar` is above 0. Then wait for the daily top-up of `history.db` and run the check again. An empty `last_bar_end` means that the instrument has no bars. It needs no wait when `history.db` does not cover the instrument: a top-up adds no bars for it, and the study counts its runs as `no_candles`. Runs from the newest hours can stay after the last bar, because the panel can store new runs after each top-up. These runs count as `censored`.
 
 The first command writes every platform row, plus every engine row that the platform database did not import:
 
