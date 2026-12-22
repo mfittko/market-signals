@@ -1,7 +1,15 @@
-// The engine records a verdict on every signal row. Only 'alert' means the engine notified on it.
+import { barMs } from './forming-bar.ts';
+
+// The alert owner records a verdict on every signal row. 'alert' (the filter said yes) and 'unfiltered' (the filter is
+// off) passed; the notified field tells whether the alert was sent.
 // Other values: 'suppress' (filter said no), 'duplicate' (re-detected flip), 'backfill' (history loaded at start-up),
 // and null (not judged yet, or an impulse the notify rules held back).
-export const isAlerted = (s: { verdict?: string | null }) => s.verdict === 'alert';
+export const isAlerted = (s: { verdict?: string | null }) => s.verdict === 'alert' || s.verdict === 'unfiltered';
+
+// Only a sent signal raises a browser notification, and only while it is new. The age counts from the open of the bar,
+// so an H1 signal is already an hour old when its bar closes: it stays new for 3 bars, and every signal for 30 minutes.
+export const notifiesSignal = (s: { notified: number; granularity: string }, ageMs: number) =>
+  !!s.notified && ageMs < Math.max(30 * 60_000, 3 * (barMs(s.granularity) ?? 0));
 
 export const signalTitle = (s: { kind?: string; signal: string; instrument: string; granularity: string; price: number }) =>
   `${s.kind === 'volume-impulse' ? 'Volume impulse' : `${s.signal === 'buy' ? 'Buy' : 'Sell'} flip`} ${s.instrument} ${s.granularity} at ${s.price}`;

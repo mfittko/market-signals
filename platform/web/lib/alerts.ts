@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api, type RunRow } from '@/lib/api';
-import { isAlerted, notAlertedLabel, signalId, signalTitle } from '@/lib/signal-class';
+import { isAlerted, notAlertedLabel, notifiesSignal, signalId, signalTitle } from '@/lib/signal-class';
 import { toggleWatcher, validPair, watcherEntries } from '@/lib/watcher-merge';
 
 export type AlertKind = 'signal' | 'proposal' | 'trade';
 export type AlertEvent = {
   id: string; kind: AlertKind; at: string; title: string; detail: string;
   href?: string; tone?: 'good' | 'bad' | 'warn'; alerted?: boolean; why?: string;
+  notifies?: boolean; // signals only: sent and still new
 };
 
 type Signal = { kind?: string; instrument: string; granularity: string; time: string; signal: string; price: number; verdict: string; reason: string; notified: number };
@@ -26,7 +27,10 @@ const combos = (csv: string | undefined) => [...new Set(watcherEntries(csv))].ma
 export async function fetchAlerts(): Promise<AlertEvent[]> {
   const out: AlertEvent[] = [];
   const [settings, runs, pf] = await Promise.all([
-    api<{ watchers?: string }>('/engine/settings').catch(() => ({} as { watchers?: string })),
+    // the engine is stopped once Go owns the alerts, so the Go settings name the watched pairs then
+    api<{ watchers?: string }>('/engine/settings')
+      .catch(() => api<{ settings: { watchers?: string } }>('/settings').then((r) => r.settings))
+      .catch(() => ({} as { watchers?: string })),
     api<{ runs: RunRow[] }>('/runs?limit=40').catch(() => ({ runs: [] as RunRow[] })),
     api<{ portfolio: { trades: Trade[]; positions: Open[] } }>('/engine/portfolio').catch(() => null),
   ]);
@@ -36,8 +40,9 @@ export async function fetchAlerts(): Promise<AlertEvent[]> {
     const passed = isAlerted(s);
     out.push({
       id: signalId(s), kind: 'signal', at: s.time, alerted: !!s.notified, why: passed ? undefined : notAlertedLabel(s),
+      notifies: notifiesSignal(s, Date.now() - timeMs(s.time)),
       title: signalTitle(s),
-      detail: `${passed ? 'Passed the filter' : notAlertedLabel(s)}${s.reason ? `: ${s.reason}` : ''}`, href: `/instruments/${slug(s.instrument)}`, tone: passed ? (s.signal === 'buy' ? 'good' : 'bad') : undefined,
+      detail: `${passed ? 'Passed the filter' : notAlertedLabel(s)}${s.reason ? `: ${s.reason}` : ''}`, href: `/instruments/${slug(s.instrument)}?granularity=${encodeURIComponent(s.granularity)}`, tone: passed ? (s.signal === 'buy' ? 'good' : 'bad') : undefined,
     });
   }
   for (const r of runs.runs) {

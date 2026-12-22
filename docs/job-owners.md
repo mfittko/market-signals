@@ -62,10 +62,12 @@ https://github.com/mfittko/market-signals/issues/366.
 ## alerts
 
 Go reader: the Go signal reads. With the flag `go`, `/live`, the Desk row, the instrument page
-(`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream and the agent tool
-`get_recent_signals` read the Go `signals` table and stop asking the engine
-(`platform/internal/alert/signals.go`). Go job: the flip hook of the api's cycle runner
-(`platform/internal/alert/flips.go`). With the flag `go`, it takes each fresh supertrend flip of the watched pairs from
+(`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream, the agent tool
+`get_recent_signals` and the console signal feed (`GET /api/v1/engine/signals`) read the Go `signals` table and stop
+asking the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
+use this feed. When the engine settings do not answer, the feed takes the watched pairs from the Go settings.
+
+Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each fresh supertrend flip of the watched pairs from
 the Go candle store and judges it with the LLM filter (`platform/internal/api/flip_judge.go`). One transaction then
 commits the flip with its verdict, its snapshot, the impulse and their delivery rows. The Go Pushover dispatcher
 delivers these rows. `PUSHOVER_ENABLED` decides at enqueue time whether a row gets a Pushover delivery
@@ -151,7 +153,12 @@ Run the live commands from `platform/` of the main checkout. Check these points 
 
   With Pushover off, Go records an alert with `notified` = 1 and sends nothing. The api start copies
   `data/settings.json` into this store, so restart the api after a change. Node also reads the three values from its
-  environment, and Go does not. Desktop notices end with the engine, because Go sends only through Pushover.
+  environment, and Go does not. The macOS alert of the Node engine ends at the handover. Pushover and the console
+  notifications remain.
+- The console notifications are on, if you want them after the handover. Do this while the engine runs, because the
+  settings page needs it until https://github.com/mfittko/market-signals/issues/365 moves that page. Open Settings in
+  each browser that you use. Under "Alerts and notifications", allow notifications and tick "Signals sent as alerts".
+  The console raises a notification only while one of its tabs is open.
 - The filter provider has a Go backend. This query prints `provider` and `llmFallbackProvider` from the Go store:
 
   ```sh
