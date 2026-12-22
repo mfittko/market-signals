@@ -20,8 +20,9 @@ import (
 )
 
 // engineRoutes is the allowlist of engine routes the console may reach through
-// /api/v1/engine/. Every other path answers 404 and every other method 405, so the
-// proxy never becomes a general gateway to the engine. Secrets come back masked from the engine itself.
+// /api/v1/engine/. A GET, HEAD or POST outside this list answers 404, any other method
+// answers 405 from the router, so the proxy never becomes a general gateway to the engine.
+// Secrets come back masked from the engine itself.
 var engineRoutes = map[string]bool{
 	"GET /settings": true, "POST /settings": true,
 	"GET /portfolio": true, "GET /signals": true,
