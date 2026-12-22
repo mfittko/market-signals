@@ -615,3 +615,40 @@ Node news into a new store first, as the platform README describes under "News p
 3. Shadow overlap: both stacks poll the free sources until the engine stops. The stores are separate.
 4. Verify: read `GET http://<api-host>/api/v1/instruments/<slug>/news` and check that it lists recent headlines.
 5. Revert: none in Go. The Node bot and alert filter keep reading the Node news store.
+
+## Export to Node
+
+Use the export when Node returns and must keep the settings, strategies, memories and gate prompts that were edited in
+Go. The command writes a new folder and changes neither store. Run the commands from `platform/` of the main checkout.
+The api can run or be stopped.
+
+1. Stop the engine: `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. Wait until
+   `launchctl print gui/$(id -u)/com.market-signals.signal-server` reports that it finds no such service. Until
+   step 5 is done, make only the edits that these steps name, because the export does not hold a later edit.
+2. Export into a new folder. Its parent folder must exist:
+
+   ```sh
+   go run ./cmd/engine-export --db .dev/ms.db --sqlite ../data/candles.db --settings ../data/settings.json \
+     --out ../tmp/engine-export-1
+   ```
+
+   The report lists the row counts, the settings keys that were set, removed or kept, and the data that stays in Go:
+   the paper book, signals, candles, news, chat, predictions and rechecks. If the command fails or stops early, run it
+   again with another new folder. `restore-sqlite` refuses an incomplete folder. Each folder holds the API keys in
+   `settings.json`, so delete the folders that you no longer need.
+3. Restore: `scripts/backup.sh restore-sqlite ../tmp/engine-export-1`. This replaces the whole `candles.db` and
+   `settings.json`. A Node row that was written after the export is lost. The script keeps the old files in
+   `data/.pre-restore-<timestamp>/`.
+4. If Go owns the alerts, follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow steps 1 to
+   3 of the rollback in [Live switch](#live-switch). Both flags must read `node` before the engine starts, else two
+   stacks write. Then start the engine:
+   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`.
+5. Enable the Node combos in `data/settings.json`. The export disables every bot, so the engine start opens no trade.
+
+The active versions follow Go. A strategy version or gate prompt that only Node holds stays in the file and is not
+active. A memory that only Node holds stays in use.
+
+The Go store does not learn the Node ids of the exported rows. After a return to Node, `memories-import` would add each
+exported Go memory a second time. Go chat drafts would clash in `strategies-import` and in `memories-import -prompts`.
+A second switch to Go after such a rollback therefore starts with a backup of the Go store (`scripts/backup.sh`) and
+needs a review of these rows before any import runs.
