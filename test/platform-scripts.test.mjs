@@ -1182,9 +1182,13 @@ test('every line dev.sh prints for a launchd job carries a time and a level', ()
   }
 });
 
+const TOKENS = ['MS_INGEST_TOKEN', 'MS_OPERATOR_TOKEN', 'MS_WORKER_TOKEN'];
+// shell text for a stand-in program: the sorted names, out of `names`, that its environment holds
+const inherited = (names) => `$(env | grep -E '^(${names.join('|')})=' | cut -d= -f1 | sort | paste -sd ' ' -)`;
+
 // A scratch platform tree for `dev.sh up` with stand-in go, pnpm and curl first on PATH. The built api and worker
-// and the console record their address and API URL and then stay up (at most 30 s) until stop() ends them, so up's
-// post-start checks see them; the api logs the real api's listening line and the console next dev's ready line. No
+// and the console record their address, API URL and token names and then stay up (at most 30 s) until stop() ends them,
+// so up's post-start checks see them; the api logs the real api's listening line and the console next dev's ready line. No
 // real service is contacted. `api` replaces the built api's script, `web` the console's, `curl` the curl stub and
 // `path` the PATH after the stand-ins.
 const devUpFixture = (dir, { api, web, curl, path = process.env.PATH } = {}) => {
@@ -1194,13 +1198,12 @@ const devUpFixture = (dir, { api, web, curl, path = process.env.PATH } = {}) => 
   writeFileSync(join(dir, 'none.json'), '{}');
   const stub = (path, body) => writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   const stay = 'for _ in $(seq 1 30); do sleep 1; done';
-  const svc = `echo "$(basename "$0")|$MS_API_ADDR|$MS_API_URL" >>"$STUB_OUT"; ${stay}`;
+  const svc = `echo "$(basename "$0")|$MS_API_ADDR|$MS_API_URL|${inherited(TOKENS)}" >>"$STUB_OUT"; ${stay}`;
   stub(join(dir, 'svc'), svc);
   // the api also records its database path and its argument count, so a test sees the path arrive as an env var only
   stub(join(dir, 'api'), api ?? `echo 'level=INFO msg="control plane listening"'; echo "$MS_DB_PATH|$#" >"$STUB_API_DB"; ${svc}`);
   stub(join(bin, 'go'), 'while [ "$1" != -o ]; do shift; done; mkdir -p "$2"; cp "$STUB_API" "$2/api"; cp "$STUB_SVC" "$2/worker"');
-  // the last field holds the service tokens the console must not inherit, so it is empty for the web line
-  stub(join(bin, 'pnpm'), web ?? `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|\${MS_WORKER_TOKEN:-}\${MS_INGEST_TOKEN:-}" >>"$STUB_OUT"; ${stay}`);
+  stub(join(bin, 'pnpm'), web ?? `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|${inherited(TOKENS)}" >>"$STUB_OUT"; ${stay}`);
   // by default a port answers only after the stubbed service on it started, so the preflight sees free ports
   stub(join(bin, 'curl'), curl ?? 'echo "$*" >>"$STUB_CURL"; case "$*" in *:8081/*) grep -q "^api|" "$STUB_OUT" 2>/dev/null ;; *:3000/*) grep -q "^web|" "$STUB_OUT" 2>/dev/null ;; esac');
   const run = join(plat, '.dev', 'dev');
@@ -1218,7 +1221,7 @@ const devUpFixture = (dir, { api, web, curl, path = process.env.PATH } = {}) => 
 
 // The env file still holds the database lines of the old stack. The PATH is one scratch directory that links every
 // command of the real PATH except docker, and the console stand-in records every database and token variable it sees.
-test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API 8081 and console 3000, the console inherits no database line or token from an old env file, and a rerun does not refuse', () => {
+test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API 8081 and console 3000, the console inherits no database line or token from an old env file, the worker inherits only its own token, and a rerun does not refuse and keeps the worker running', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-devstack-'));
   const path = join(dir, 'path'), linked = new Set(['docker']);
   mkdirSync(path);
@@ -1227,13 +1230,13 @@ test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API
     try { names = d.startsWith('/') ? readdirSync(d) : []; } catch { /* not a directory */ }
     for (const f of names) if (!linked.has(f)) { linked.add(f); symlinkSync(join(d, f), join(path, f)); }
   }
-  const secrets = ['MS_DB_PASSWORD', 'MS_DEV_DB_PASSWORD', 'MS_DATABASE_URL', 'MS_TEST_DATABASE_URL', 'MS_WORKER_TOKEN', 'MS_INGEST_TOKEN'];
-  const web = `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|$(env | grep -E '^(${secrets.join('|')})=' | cut -d= -f1 | tr '\\n' ' ')" >>"$STUB_OUT"; for _ in $(seq 1 30); do sleep 1; done`;
+  const secrets = ['MS_DB_PASSWORD', 'MS_DEV_DB_PASSWORD', 'MS_DATABASE_URL', 'MS_TEST_DATABASE_URL', ...TOKENS];
+  const web = `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|${inherited(secrets)}" >>"$STUB_OUT"; for _ in $(seq 1 30); do sleep 1; done`;
   const { plat, out, env, up, stop } = devUpFixture(dir, { web, path });
   try {
     const run = join(plat, '.dev', 'dev');
     mkdirSync(run, { recursive: true });
-    writeFileSync(join(run, 'env'), 'MS_WORKER_TOKEN=w\nMS_INGEST_TOKEN=i\nMS_DEV_DB_PASSWORD=pw\nMS_DATABASE_URL=postgres://ms_dev:pw@127.0.0.1:5544/ms_dev\nMS_TEST_DATABASE_URL=postgres://ms_dev:pw@127.0.0.1:5544/ms_dev_test\n', { mode: 0o600 });
+    writeFileSync(join(run, 'env'), 'MS_WORKER_TOKEN=w\nMS_INGEST_TOKEN=i\nMS_OPERATOR_TOKEN=o\nMS_DEV_DB_PASSWORD=pw\nMS_DATABASE_URL=postgres://ms_dev:pw@127.0.0.1:5544/ms_dev\nMS_TEST_DATABASE_URL=postgres://ms_dev:pw@127.0.0.1:5544/ms_dev_test\n', { mode: 0o600 });
     // the old live password reaches up from the caller's environment
     const r = spawnSync('bash', [join(plat, 'scripts', 'dev.sh'), 'up'], { env: { ...process.env, ...env, MS_DB_PASSWORD: 'live' }, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
@@ -1243,9 +1246,9 @@ test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API
     // the services start detached; give them a moment to write their line
     for (let i = 0; i < 50 && !(existsSync(out) && readFileSync(out, 'utf8').trim().split('\n').length >= 3); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     assert.deepEqual(readFileSync(out, 'utf8').trim().split('\n').sort(), [
-      'api|127.0.0.1:8081|http://127.0.0.1:8081',
+      'api|127.0.0.1:8081|http://127.0.0.1:8081|MS_INGEST_TOKEN MS_OPERATOR_TOKEN MS_WORKER_TOKEN',
       'web|127.0.0.1:8081|http://127.0.0.1:8081|',
-      'worker|127.0.0.1:8081|http://127.0.0.1:8081',
+      'worker|127.0.0.1:8081|http://127.0.0.1:8081|MS_WORKER_TOKEN',
     ]);
     // the SQLite path reaches the api as an env var, never as an argument
     assert.equal(readFileSync(env.STUB_API_DB, 'utf8'), `${join(run, 'ms.db')}|0\n`);
@@ -1264,6 +1267,8 @@ test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API
     const again = up();
     assert.equal(again.status, 0, again.stderr);
     assert.match(again.stdout, /Control plane: {2}http:\/\/127\.0\.0\.1:8081\/api\/v1\/health/);
+    const status = spawnSync('bash', [join(plat, 'scripts', 'dev.sh'), 'status'], { env: { ...process.env, ...env }, encoding: 'utf8' });
+    assert.match(status.stdout, /^worker: running/m, status.stderr);
   } finally {
     stop();
     rmSync(dir, { recursive: true, force: true });
@@ -1471,6 +1476,23 @@ test('dev.sh run api in the main checkout passes the live SQLite path as MS_DB_P
     const r = run(main, 'dev.sh', 'run', 'api');
     assert.equal(r.status, 0, r.stderr);
     assert.equal(readFileSync(record, 'utf8'), `${join(main, 'platform', '.dev', 'ms.db')}|0\n`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dev.sh run web starts the console without any token, and dev.sh run worker starts the worker with only its own token', () => {
+  const { dir, main, run } = liveCheckouts();
+  try {
+    const plat = join(main, 'platform');
+    for (const d of [join(plat, '.dev', 'bin'), join(plat, 'web')]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(plat, '.dev', 'env'), 'MS_WORKER_TOKEN=w\nMS_INGEST_TOKEN=i\nMS_OPERATOR_TOKEN=o\n', { mode: 0o600 });
+    for (const [service, program, tokens] of [['web', join(dir, 'bin', 'pnpm'), ''], ['worker', join(plat, '.dev', 'bin', 'worker'), 'MS_WORKER_TOKEN']]) {
+      writeFileSync(program, `#!/bin/sh\necho "tokens:${inherited(TOKENS)}"\n`, { mode: 0o755 });
+      const r = run(main, 'dev.sh', 'run', service);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, `tokens:${tokens}\n`, service);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
