@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -10,7 +12,10 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 // engineRoutes is the allowlist of engine routes the console may reach through
@@ -60,6 +65,34 @@ func refusedSettingsKeys(patch map[string]json.RawMessage) []string {
 	return out
 }
 
+// settingsRevisionHeader names the store revisions before and after the import of an engine save, as "6 7". A
+// console tab that holds the first one moves to the second, so its own engine save is no conflict for it.
+const settingsRevisionHeader = "X-MS-Settings-Revision"
+
+// importEngineSave mirrors the engine file into the store after the engine accepted a settings save. A failed
+// import is logged and the engine's answer stands.
+func (s *Server) importEngineSave(res *http.Response) error {
+	req := res.Request
+	if s.cfg.SettingsPath == "" || res.StatusCode != http.StatusOK || req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/api/settings") {
+		return nil
+	}
+	// The engine has saved, so a browser that leaves now must not stop the import.
+	rep, err := settings.Import(context.WithoutCancel(req.Context()), s.st.DB, s.cfg.SettingsPath)
+	if err != nil {
+		s.log.Error("settings import failed after a console save; the stored settings stay", "err", err)
+		return nil
+	}
+	if len(rep.Skipped) > 0 {
+		s.log.Warn("settings import skipped keys after a console save", "skipped", rep.Skipped)
+	}
+	before := rep.Revision
+	if len(rep.Changed) > 0 {
+		before-- // a write adds exactly one revision
+	}
+	res.Header.Set(settingsRevisionHeader, fmt.Sprintf("%d %d", before, rep.Revision))
+	return nil
+}
+
 // engineProxy forwards an allowlisted request to the engine. Chat replies can
 // take a minute, so the response header wait is generous.
 func (s *Server) engineProxy() http.Handler {
@@ -71,6 +104,10 @@ func (s *Server) engineProxy() http.Handler {
 	}
 	rp := httputil.NewSingleHostReverseProxy(target)
 	rp.Transport = &http.Transport{ResponseHeaderTimeout: 180 * time.Second}
+	rp.ModifyResponse = s.importEngineSave
+	// One settings save at a time, from the watcher guard to the import. Else an import could store a file that a
+	// later save has already replaced.
+	var saving sync.Mutex
 	rp.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "engine unreachable", "hint": err.Error()})
 	}
@@ -91,6 +128,8 @@ func (s *Server) engineProxy() http.Handler {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "the console may not write the engine settings " + strings.Join(ks, ", "), "hint": "change them in the engine's own settings page"})
 				return
 			}
+			saving.Lock()
+			defer saving.Unlock()
 			if wl, ok := patch["watchers"]; ok {
 				if msg := s.watcherRemovalRefusal(r.Context(), wl); msg != "" {
 					writeJSON(w, http.StatusConflict, map[string]any{"error": msg})

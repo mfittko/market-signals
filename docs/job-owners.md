@@ -165,10 +165,11 @@ Run the live commands from `platform/` of the main checkout. Check these points 
     ELSE json_extract(value, '\$') <> '' END FROM settings WHERE key LIKE 'PUSHOVER_%'"
   ```
 
-  With Pushover off, Go records an alert with `notified` = 1 and sends nothing. The api start copies
-  `data/settings.json` into this store, so restart the api after a change. Node also reads the three values from its
-  environment, and Go does not. The macOS alert of the Node engine ends at the handover. Pushover and the console
-  notifications remain.
+  With Pushover off, Go records an alert with `notified` = 1 and sends nothing. A save on the console
+  Settings page reaches this store at once. After an edit of `data/settings.json` by hand or in the engine's own
+  settings page, restart the api, because the api start copies the file into this store. Node also reads the three
+  values from its environment, and Go does not. The macOS alert of the Node engine ends at the handover.
+  Pushover and the console notifications remain.
 - The console notifications are on, if you want them after the handover. Do this while the engine runs, because the
   settings page needs it until https://github.com/mfittko/market-signals/issues/365 moves that page. Open Settings in
   each browser that you use. Under "Alerts and notifications", allow notifications and tick "Signals sent as
@@ -227,9 +228,10 @@ Run the live commands from `platform/` of the main checkout. Check these points 
     WHERE kind = 'supertrend-flip' GROUP BY 1, 2"
   ```
 
-After step 2 stops the engine, the console Settings page shows only "engine unreachable". Until
-https://github.com/mfittko/market-signals/issues/365 moves that page, edit settings and watched pairs in
-data/settings.json and restart the api, except the bot block, which Go owns by then.
+After step 2 stops the engine, the console Settings page shows "engine unreachable" and the **Paper bots** card. The
+card switches a Go bot on or off. Until https://github.com/mfittko/market-signals/issues/365 moves the other cards,
+edit the other settings and the watched pairs in data/settings.json and restart the api. Change the other values of
+the bot block, which Go owns by then, with `PATCH /api/v1/settings`.
 
 Then run this order. Keep the time between steps 2 and 5 short. Go sends an alert only while its bar opened at most
 3 bars ago, which is 2 minutes after the close on M1 and 10 minutes after it on M5. An alert that waits longer is

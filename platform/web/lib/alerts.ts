@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type RunRow } from '@/lib/api';
 import { alertRulesSchema, watchesSchema, type WatchEvent } from '@/lib/contract';
+import { inTurn } from '@/lib/settings';
 import { isAlerted, notAlertedLabel, notifiesSignal, signalId, signalTitle } from '@/lib/signal-class';
 import { toggleWatcher, validPair, watcherEntries } from '@/lib/watcher-merge';
 
@@ -123,11 +124,13 @@ export function useWatchers() {
     if (!watched || busy || !validPair(`${symbol}|${gran}`)) return;
     setBusy(true); setErr(null);
     try {
-      // re-read just before the write so a change made in another tab is kept
-      const fresh = await api<{ watchers?: string }>('/engine/settings');
-      const next = toggleWatcher(fresh.watchers, `${symbol}|${gran}`);
-      await api('/engine/settings', { method: 'POST', body: JSON.stringify({ watchers: next.join(', ') }) });
-      setWatched(new Set(next));
+      await inTurn(async () => {
+        // re-read just before the write so a change made in another tab is kept
+        const fresh = await api<{ watchers?: string }>('/engine/settings');
+        const next = toggleWatcher(fresh.watchers, `${symbol}|${gran}`);
+        await api('/engine/settings', { method: 'POST', body: JSON.stringify({ watchers: next.join(', ') }) });
+        setWatched(new Set(next));
+      });
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
   return { watched, toggle, busy, err };
