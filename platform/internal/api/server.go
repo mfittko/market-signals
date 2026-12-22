@@ -721,8 +721,8 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
-// triggerRun is the explicit operator research trigger. source=engine builds a
-// snapshot from the engine's read API; source=demo uses the bundled fixture.
+// triggerRun is the explicit operator research trigger. source=engine freezes the
+// stored candles and the paper book of the bot owner; source=demo uses the bundled fixture.
 func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		AgentID string `json:"agentId"`
