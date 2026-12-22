@@ -389,7 +389,8 @@ also identifies which conditions the existing monitor accepts as tripwires.
 - `expiresAt` is an RFC 3339 time in the future, at most 30 days ahead.
 - `state` is `fired` for a `once` rule that ended by its fire. Mute and unmute keep that state. Otherwise `state` is
   `expired` from the expiry on, else `muted` or `active`. A `once` rule that fired before this state existed stays
-  `expired`. A fired or expired rule stays in the list, and a `PUT` with a new expiry starts it again.
+  `expired`. A fired or expired rule stays in the list, and a `PUT` with a new expiry starts it again unless it is
+  muted.
 - `delivery` is the status of the message of the last fire: `pending`, `sent` or `failed`. It is empty when that fire
   queued no message.
 - `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
@@ -412,7 +413,7 @@ shows the time at which it ended. Edit changes the price levels, thresholds, mod
 timeframe or condition kind needs a new rule, which only a direct `POST` creates. The list refreshes every 30 seconds,
 and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
 lost. The API has no revision check, so a save replaces each change made while the form was open, except the muted flag.
-The save also replaces the expiry that a `once` rule gets when it fires, so it starts that rule again.
+The save also replaces the expiry that a `once` rule gets when it fires, so it starts that rule again unless it is muted.
 One stored rule that the API cannot read fails the whole list with a 500 and a JSON error. The page then names this
 possible cause. The feed then names "Alert rules" as not loaded and keeps its other rows.
 

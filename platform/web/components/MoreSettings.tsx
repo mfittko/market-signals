@@ -65,7 +65,7 @@ function NoTradeGate() {
   return <>
     <label><span><input type="checkbox" disabled={!state || busy} checked={state?.settings.noTradeGateEnabled ?? true}
       onChange={(e) => void save(e.target.checked)} /> Mute alerts and block new paper entries during wide spreads or thin hours</span></label>
-    <span className="small muted">Applies to Go alerts and paper decisions only.</span>
+    <span className="small muted">Applies to Go alerts and paper decisions only. Alert rules are not muted.</span>
     {error && <p className="msg err" role="alert">{error}</p>}
   </>;
 }
@@ -90,7 +90,7 @@ export function AlertsCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
           {perm === 'granted' && <>
             <label><span><input type="checkbox" checked={prefs.proposal} onChange={(e) => set('proposal', e.target.checked)} /> Agent proposals to open or close</span></label>
             <label><span><input type="checkbox" checked={prefs.trade} onChange={(e) => set('trade', e.target.checked)} /> Paper trades opened or closed</span></label>
-            <label><span><input type="checkbox" checked={prefs.signal} onChange={(e) => set('signal', e.target.checked)} /> Signals and alert rules sent as alerts (only the Node engine also sends a macOS alert, and only for signals)</span></label>
+            <label><span><input type="checkbox" checked={prefs.signal} onChange={(e) => set('signal', e.target.checked)} /> Signals sent as alerts, and new alert rule fires (only the Node engine also sends a macOS alert, and only for signals)</span></label>
             <label><span><input type="checkbox" checked={prefs.prediction} onChange={(e) => set('prediction', e.target.checked)} /> Prediction flips between long and short, on instrument pages with auto-update on</span></label>
             <p className="small muted">They fire while a console tab is open. Each preference applies to this browser only.</p>
           </>}

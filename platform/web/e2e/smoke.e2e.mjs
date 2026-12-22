@@ -353,7 +353,7 @@ Object.assign(PAGE_CHECKS, {
       expect(pill === label, `rule ${id} shows ${pill}, want ${label}`);
       await seeRule(page, id, text);
     }
-    expect(await ruleRow(page, 7).locator('.pill').evaluate((el) => el.classList.length) === 1,'the pill of a fired rule is not neutral');
+    expect(await ruleRow(page, 7).locator('.pill').evaluate((el) => el.classList.length) === 1, 'the pill of a fired rule is not neutral');
     await rulesCard(page).getByText('A new fire sends a Pushover message while Pushover is on and Go owns the alerts. Browser notifications follow the signal preference in Settings.').waitFor({ timeout: SETTLE_CAP_MS });
     expect(await rulesCard(page).getByText('It sends no message yet').count() === 0, 'the card still says that a rule sends no message');
     await rulesCard(page).getByText('a bar that opened more than three bars before the check is never evaluated').waitFor({ timeout: SETTLE_CAP_MS });
