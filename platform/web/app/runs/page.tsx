@@ -149,7 +149,7 @@ function PipelineHealth({ h }: { h: Health }) {
         <Stat label="Leases" value={leases.running} hint={`${leases.expiringSoon} expiring soon · ${leases.expired} expired`} tone={leases.expired ? 'warn' : undefined} />
         <Stat label="Cancel requests" value={h.stats.cancelRequested} hint="waiting for the worker" />
         {/* a slow tick stretches one gap past the interval; red only after a whole missed pass */}
-        <Stat label="Monitor pass" value={!h.engine.configured ? 'not running' : pass == null ? 'none yet' : `${secs(pass)} ago`} hint={h.engine.configured ? `runs every ${h.monitor.intervalSeconds} s` : 'no engine configured'}
+        <Stat label="Monitor pass" value={pass == null ? 'none yet' : `${secs(pass)} ago`} hint={`runs every ${h.monitor.intervalSeconds} s`}
           tone={pass != null && pass > 2 * h.monitor.intervalSeconds ? 'bad' : undefined} />
         <Stat label="Model spend today" value={`$${h.spend.todayUsd.toFixed(2)}`} hint={`of the $${h.spend.capUsd.toFixed(2)} daily cap`}
           tone={h.spend.todayUsd >= h.spend.capUsd ? 'bad' : undefined} />

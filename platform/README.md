@@ -436,7 +436,7 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   restart, health reports neither until the first sweep finishes. The watchdog pushes and clears both like its
   other conditions.
 - Both stacks fetch: Node does not read the flag. Turn Node's `keepFresh` setting off when only Go should fetch.
-- The position monitor reads everything but the kill switch from the store while the newest
+- The position monitor reads its market data from the store while the newest
   stored M1 bar opened within the last 3 minutes (2 for an M1 position), the newest stored bar of the position
   timeframe opened less than 2 bars ago, the store holds at least 120 bars of that timeframe, and the newest M1 bar
   ends no earlier than the newest timeframe bar. The bars are the stored M1 bars and the price is the newest M1

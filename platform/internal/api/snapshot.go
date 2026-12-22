@@ -51,12 +51,13 @@ func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawM
 	if len(cs) < 120 {
 		return nil, marketdata.Stale(a.Instrument, a.Granularity)
 	}
-	f := s.storeChart(ctx, a, cs)
-	f.Instrument, f.Granularity, f.Event = a.Instrument, a.Granularity, "operator"
+	// before storeChart, which asks the engine for flips when the owner flags cannot be read
 	book, err := tools.GoPortfolio(ctx, s.st.DB)
 	if err != nil {
 		return nil, err
 	}
+	f := s.storeChart(ctx, a, cs)
+	f.Instrument, f.Granularity, f.Event = a.Instrument, a.Granularity, "operator"
 	// the trader memories are advisory context the old bot also saw; a failure omits only its own field
 	if book != nil {
 		if rules, err := memory.Context(ctx, s.st.DB); err != nil {
@@ -346,6 +347,9 @@ func (s *Server) withIndicators(ctx context.Context, instrument, granularity str
 		askEngine := true
 		if s.st != nil {
 			goOwned, err := tools.GoOwnsBot(ctx, s.st.DB)
+			if err != nil {
+				s.log.Warn("indicator fallback bot owner", "err", err)
+			}
 			askEngine = err == nil && !goOwned
 		}
 		q := url.Values{"instrument": {instrument}, "granularity": {granularity}}

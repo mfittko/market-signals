@@ -379,6 +379,9 @@ proxy. The instrument route (`GET /api/v1/instruments/{slug}`) adds the chart bo
 portfolio route returns 503 with `paper account not seeded`, and the chart header and the health fields show an
 empty book. Keep the flag `node` until the Node book is imported into the Go ledger. To revert the reads, `PUT`
 the body `{"bot": "node"}`.
+The halt state of the position monitor, operator runs, the agent tool `get_portfolio` and the indicator fallback of
+monitor wakes and engine events follow the flag too, and an account that is not seeded stops monitor judgments, operator
+runs and the tool.
 
 Go job: the `bot` hook of the api's cycle runner, which runs after the flip hook (`platform/internal/api/paper.go`,
 `platform/cmd/api/main.go`). Node stays the writer of its own book until the owner runs the [live switch](#live-switch).
