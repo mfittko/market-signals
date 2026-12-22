@@ -122,7 +122,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 	p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
 	// after the stack lock, so one api writes the journal
-	p.pullback = pullbackLoop(os.Getenv, pullbackSpec, log)
+	p.pullback = pullbackLoop(os.Getenv, pullbackSpec, st.DB, zone, log)
 	log.Info("control plane starting", "addr", addr, "engine", engine)
 	return run(ctx, p)
 }
@@ -260,10 +260,10 @@ func machineZone(tz, link string, log *slog.Logger) *time.Location {
 	return time.UTC
 }
 
-// pullbackLoop returns the prospective pullback journal loop, which ticks hourly. It returns nil, so the api
-// makes no daily fetch, unless both MS_PULLBACK_JOURNAL (the journal file) and MS_PULLBACK_START (the go-live
-// time, RFC 3339) are set, or when the start or the spec does not parse.
-func pullbackLoop(getenv func(string) string, specPath string, log *slog.Logger) func(context.Context) {
+// pullbackLoop returns the prospective pullback journal loop, which ticks hourly and queues its messages in d with
+// times in zone. It returns nil, so the api makes no daily fetch, unless both MS_PULLBACK_JOURNAL (the journal
+// file) and MS_PULLBACK_START (the go-live time, RFC 3339) are set, or when the start or the spec does not parse.
+func pullbackLoop(getenv func(string) string, specPath string, d *sql.DB, zone *time.Location, log *slog.Logger) func(context.Context) {
 	path, from := getenv("MS_PULLBACK_JOURNAL"), getenv("MS_PULLBACK_START")
 	if path == "" || from == "" {
 		return nil
@@ -288,7 +288,7 @@ func pullbackLoop(getenv func(string) string, specPath string, log *slog.Logger)
 		log.Error("pullback journal off: spec", "err", err)
 		return nil
 	}
-	pb := &research.Pullback{Spec: spec, Feed: &research.FXEmpire{Client: &http.Client{Timeout: 25 * time.Second}}, Journal: path, Start: start, Log: log}
+	pb := &research.Pullback{Spec: spec, Feed: &research.FXEmpire{Client: &http.Client{Timeout: 25 * time.Second}}, Journal: path, Start: start, DB: d, Zone: zone, Log: log}
 	log.Info("pullback journal on", "journal", path, "start", start)
 	return func(ctx context.Context) { pb.Run(ctx, time.Hour) }
 }

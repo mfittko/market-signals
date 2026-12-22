@@ -415,7 +415,9 @@ No live job feeds the replay or delivers notifications.
 
 ## Alert delivery
 
-`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. While `jobOwner.alerts`
+`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. The pullback
+recorder, when it is on, enqueues its [setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages)
+whatever `jobOwner.alerts` says. While `jobOwner.alerts`
 is `go`, the flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter
 judges the flip outside the write lock (`internal/api/flip_judge.go`). Otherwise the hook makes no model call and
 writes no row, and the Node engine sends the alerts. Setting `jobOwner.alerts` to `go` therefore also starts the paid

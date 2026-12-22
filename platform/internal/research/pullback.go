@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/backtest"
+	"github.com/mfittko/market-signals/platform/internal/db"
 )
 
 // PullbackSpec is the frozen daily index pullback rule.
@@ -132,21 +135,58 @@ func (s PullbackSpec) trade(c []backtest.Candle, atr []float64, t int) (last int
 		if kind != "" {
 			cost := (s.Costs.SpreadBps.Value + float64(rollovers(c[t+1].Time, held))*s.Costs.NightBps.Value) / 1e4
 			r := (math.Log(price/entry) - cost) / (dist / entry)
-			return k, Outcome{LabelVersion: LabelVersion, Matured: closed, NetR: r, Label: Label(Trade{NetR: r}), Exit: kind}, true
+			return k, Outcome{LabelVersion: LabelVersion, Matured: closed, NetR: r, Label: Label(Trade{NetR: r}), Exit: kind,
+				EntryPrice: entry, ExitPrice: price}, true
 		}
 	}
 	return 0, o, false
 }
 
-// evaluate replays the rule on one symbol's completed bars and returns the records the
-// journal lacks. Bars that close at or before start only warm up. status maps the journal's
-// attempt ids to their status, so a recorded decision always stands; matured maps the
-// attempt ids with an outcome to its Matured time, so a recorded exit always stands too.
+// messageWindow is how long after a setup or a close the first tick that sees it still sends a message.
+const messageWindow = 24 * time.Hour
+
+// message is the alert of one setup or close, with its attempt id.
+type message struct {
+	attempt string
+	event   alert.Event
+}
+
+// newMessage keys the alert by symbol, bar and kind, so a repeated tick queues no second row. The timeframe
+// is H24, because the dispatcher fails a row with the timeframe D. A bar opens 24 hours before its close, so
+// a message inside messageWindow stays under the dispatcher's age limit of 3 bars.
+func newMessage(attempt, sym, kind string, bar time.Time, text string) message {
+	return message{attempt, alert.Event{Kind: kind, Instrument: sym, Timeframe: "H24", BarTime: bar, Message: text}}
+}
+
+// setupMessage names the nominal open of the next daily bar, which is Sunday after a Friday setup.
+// shortcut: it knows no exchange holidays, when the entry is a later bar; add a calendar if that misleads.
+func setupMessage(sym string, decision time.Time, dist float64, zone *time.Location) string {
+	if decision.Weekday() == time.Friday {
+		decision = decision.AddDate(0, 0, 2)
+	}
+	return fmt.Sprintf("%s swing setup: LONG\nEntry: open of the next daily bar, %s\n"+
+		"Exit: first close above the 5-day average, else the close of the 10th bar\nCatastrophe stop: %.1f points below the entry",
+		sym, decision.In(zone).Format("Mon 2 Jan 15:04 MST"), dist)
+}
+
+// closeMessage derives the result after costs from the net R, so both use the same cost. dist is the stop distance.
+func closeMessage(sym string, days int, dist float64, o Outcome) string {
+	reason := map[string]string{"sma5": "first close above the 5-day average", "time": "close of the 10th bar", "stop": "catastrophe stop"}[o.Exit]
+	return fmt.Sprintf("%s swing closed: %s\nTrading days held: %d\nResult: %+.2f%% before costs, %+.2f%% after costs",
+		sym, reason, days, 100*(o.ExitPrice/o.EntryPrice-1), 100*math.Expm1(o.NetR*dist/o.EntryPrice))
+}
+
+// evaluate replays the rule on one symbol's completed bars. It returns the records the
+// journal lacks, and the messages of those that happened within messageWindow before now.
+// Bars that close at or before start only warm up. status maps the journal's attempt ids to
+// their status, so a recorded decision always stands; matured maps the attempt ids with an
+// outcome to its Matured time, so a recorded exit always stands too.
 // shortcut: a forecast older than the feed window is never resolved; fine while the loop
 // runs hourly, revisit if the api stays down for weeks.
-func (s PullbackSpec) evaluate(sym string, c []backtest.Candle, start, now time.Time, status map[string]string, matured map[string]time.Time) ([]Attempt, []Outcome) {
+func (s PullbackSpec) evaluate(sym string, c []backtest.Candle, start, now time.Time, zone *time.Location, status map[string]string, matured map[string]time.Time) ([]Attempt, []Outcome, []message) {
 	var attempts []Attempt
 	var outcomes []Outcome
+	var messages []message
 	_, atr := backtest.Supertrend(c, s.Strategy.ATRPeriod, 1) // only its Wilder ATR
 	busy := -1                                                // the last bar of the open trade
 	for t := range c {
@@ -163,6 +203,7 @@ func (s PullbackSpec) evaluate(sym string, c []backtest.Candle, start, now time.
 		a := Attempt{ID: id, Mode: "prospective", Experiment: s.Experiment,
 			SpecSHA256: s.SHA256, Decision: decision, Expiry: decision.AddDate(0, 0, int(s.Timing.ExpiryDays.Value)),
 			Received: now, Status: "forecast", Dir: 1}
+		dist := s.Strategy.StopATR * atr[t]
 		if st == "hold" || (!seen && t <= busy) {
 			a.Status, a.Dir, a.Reason = "hold", 0, "busy"
 		} else if m, ok := matured[a.ID]; ok {
@@ -180,26 +221,36 @@ func (s PullbackSpec) evaluate(sym string, c []backtest.Candle, start, now time.
 				busy = last
 				o.Attempt = a.ID
 				outcomes = append(outcomes, o)
+				if now.Sub(o.Matured) <= messageWindow {
+					messages = append(messages, newMessage(id, sym, "pullback-close", c[last].Time, closeMessage(sym, last-t, dist, o)))
+				}
 			}
 		}
 		if !seen {
 			attempts = append(attempts, a)
+			if a.Status == "forecast" && now.Sub(decision) <= messageWindow {
+				messages = append(messages, newMessage(id, sym, "pullback-setup", c[t].Time, setupMessage(sym, decision, dist, zone)))
+			}
 		}
 	}
-	return attempts, outcomes
+	return attempts, outcomes, messages
 }
 
-// Pullback journals the rule prospectively. The journal is its only state, so a restart
-// repeats no attempt and no outcome.
+// Pullback journals the rule prospectively and queues one message per new trade and per close.
+// The journal is its only record of the trades, so a restart repeats no attempt and no outcome.
 type Pullback struct {
 	Spec    PullbackSpec
 	Feed    DailyFeed
-	Journal string    // path
-	Start   time.Time // go-live; bars that close at or before it write nothing
+	Journal string         // path
+	Start   time.Time      // go-live; bars that close at or before it write nothing
+	DB      *sql.DB        // holds the alert queue
+	Zone    *time.Location // of the times in the messages
 	Log     *slog.Logger
 }
 
-// Tick reads the journal, fetches every symbol and appends the new attempts and outcomes.
+// Tick reads the journal, fetches every symbol, queues the messages and then appends the new
+// attempts and outcomes. In this order a failed append is repeated by the next tick, and the
+// alert id stops a second message. A failed queue write loses its messages and no journal row.
 // It reads clock after each symbol's fetch, so Received never precedes the bars it saw.
 func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 	b, err := os.ReadFile(p.Journal)
@@ -219,6 +270,7 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 	}
 	var attempts []Attempt
 	var outcomes []Outcome
+	var messages []message
 	var errs []error
 	for _, sym := range p.Spec.Symbols {
 		raw, err := p.Feed.Daily(ctx, sym)
@@ -233,9 +285,9 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 			errs = append(errs, fmt.Errorf("pullback %s: %d completed daily bars, need %d", sym, len(c), p.Spec.Strategy.TrendSMA))
 			continue
 		}
-		a, o := p.Spec.evaluate(sym, c, p.Start, now, status, matured)
+		a, o, m := p.Spec.evaluate(sym, c, p.Start, now, p.Zone, status, matured)
 		// a clock behind the feed would make Append refuse the whole batch, so only this
-		// symbol's early attempts and their outcomes wait for a later tick
+		// symbol's early attempts, their outcomes and their messages wait for a later tick
 		early := map[string]bool{}
 		a = slices.DeleteFunc(a, func(x Attempt) bool {
 			early[x.ID] = x.Received.Before(x.Decision)
@@ -244,8 +296,24 @@ func (p *Pullback) Tick(ctx context.Context, clock func() time.Time) error {
 		if n := len(early) - len(a); n > 0 {
 			errs = append(errs, fmt.Errorf("pullback %s: %d attempts received before their decision; the clock is behind the feed", sym, n))
 			o = slices.DeleteFunc(o, func(x Outcome) bool { return early[x.Attempt] })
+			m = slices.DeleteFunc(m, func(x message) bool { return early[x.attempt] })
 		}
-		attempts, outcomes = append(attempts, a...), append(outcomes, o...)
+		attempts, outcomes, messages = append(attempts, a...), append(outcomes, o...), append(messages, m...)
+	}
+	if len(messages) > 0 {
+		// the append below ignores a shutdown, so the queue write must too, or the message is lost
+		qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := db.Write(qctx, p.DB, func(tx *sql.Tx) error {
+			for _, m := range messages {
+				if err := alert.Enqueue(qctx, tx, m.event); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			errs = append(errs, fmt.Errorf("pullback messages: %w", err))
+		}
 	}
 	if len(attempts)+len(outcomes) > 0 {
 		errs = append(errs, Append(p.Journal, attempts, outcomes))

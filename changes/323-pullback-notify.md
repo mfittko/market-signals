@@ -1,0 +1,1 @@
+- Research: the forward test of the daily index pullback (PB1) sends one Pushover message for each new trade and one for its close, and its journal stores the entry and exit price. The recorder stays off until the owner switches it on; `docs/research/experiments/pullback/forward-test.md` holds the steps and the review protocol (#323)
