@@ -139,6 +139,7 @@ func (s *Server) listStrategies(w http.ResponseWriter, r *http.Request) {
 type strategyVersion struct {
 	Version   int       `json:"version"`
 	Prompt    string    `json:"prompt"`
+	Kind      string    `json:"kind"` // spec or prompt-only
 	Active    bool      `json:"active"`
 	CreatedBy string    `json:"createdBy"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -146,8 +147,10 @@ type strategyVersion struct {
 
 func (s *Server) getStrategy(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	// A spec is a JSON object. NULL and any other JSON value count as no spec.
 	rows, err := s.st.DB.QueryContext(r.Context(),
-		`SELECT version, prompt, active AND NOT archived, created_by, created_at FROM strategies WHERE name=$1 ORDER BY version DESC`, name)
+		`SELECT version, prompt, CASE WHEN json_type(spec)='object' THEN 'spec' ELSE 'prompt-only' END,
+		active AND NOT archived, created_by, created_at FROM strategies WHERE name=$1 ORDER BY version DESC`, name)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -156,7 +159,7 @@ func (s *Server) getStrategy(w http.ResponseWriter, r *http.Request) {
 	out := []strategyVersion{}
 	for rows.Next() {
 		var v strategyVersion
-		if err := rows.Scan(&v.Version, &v.Prompt, &v.Active, &v.CreatedBy, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.Version, &v.Prompt, &v.Kind, &v.Active, &v.CreatedBy, &v.CreatedAt); err != nil {
 			s.fail500(w, err)
 			return
 		}

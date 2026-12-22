@@ -15,6 +15,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -71,7 +72,11 @@ func TestNodeParity(t *testing.T) {
 		}
 		trades = append(trades, tr)
 	}
-	check("strategyScoreboard", strategyScoreboard(trades, 100))
+	var scores []Score
+	for _, row := range strategyScoreboard(trades, 100) {
+		scores = append(scores, row.Score)
+	}
+	check("strategyScoreboard", scores)
 
 	d := testutil.DB(t)
 	var bars []indicator.Candle
@@ -307,6 +312,138 @@ func TestPaperJournal(t *testing.T) {
 	}
 	if _, err := Read(ctx, d, "X", "M5", 0); err == nil {
 		t.Fatal("closed database returned an empty report")
+	}
+}
+
+// bookBar stores bar i, records decision p for it under the strategy version and books it with a spread of 1.
+func bookBar(t *testing.T, d *sql.DB, i int, price float64, version int, p domain.Decision) {
+	t.Helper()
+	ctx, s := t.Context(), queue.NewDB(d)
+	exec(t, d, "INSERT INTO candles VALUES('X','M5',?1,?2,?2,?2,?2,0)", db.TS(bar(i)), price)
+	raw := fmt.Sprintf(`{"instrument":"X","granularity":"M5","event":"bar","envelopeVersion":1,"contextStatus":"missing","asOf":%q,"close":%v,
+		"engineStrategy":{"name":"A","dbVersion":%d,"version":"abcd1234"}}`, stamp(i), price, version)
+	in, err := queue.PreparePaperDecision([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecordDecision(ctx, in.IdemKey, in.Payload, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BookPaperDecision(ctx, "X", "M5", bar(i), queue.PaperTerms{Leverage: 10, Spread: 1}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seeded(t *testing.T) *sql.DB {
+	t.Helper()
+	d := testutil.DB(t)
+	if err := ledger.Seed(t.Context(), d, 1000, start); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func near(got *float64, want float64) bool { return got != nil && math.Abs(*got-want) < 1e-9 }
+
+func TestScorecardFollowsTheDecisionThatOpened(t *testing.T) {
+	d := seeded(t)
+	long := domain.Decision{Action: "open", Side: "long", Notional: 100, Stop: 91}
+	short := domain.Decision{Action: "open", Side: "short", Notional: 100, Stop: 109}
+	closing := func(id int64) domain.Decision { return domain.Decision{Action: "close", PositionID: id} }
+	bookBar(t, d, 0, 100, 1, long) // 1 unit at 101, risk 10
+	bookBar(t, d, 1, 106, 2, closing(1))
+	bookBar(t, d, 2, 100, 1, short) // 1 unit at 99, risk 10
+	bookBar(t, d, 3, 102, 2, closing(2))
+	bookBar(t, d, 288, 100, 2, long)
+	bookBar(t, d, 289, 97, 1, closing(3))
+
+	board := report(t, d, 0).Scoreboard
+	if len(board) != 2 {
+		t.Fatalf("want one row per version: %+v", board)
+	}
+	for i, want := range []struct {
+		trades, days    int
+		realized, meanR float64
+	}{
+		{2, 1, 5 - 3, (0.5 - 0.3) / 2}, // long win and short loss on one day
+		{1, 1, -4, -0.4},
+	} {
+		row := board[i]
+		if row.Name == nil || *row.Name != "A" || row.DBVersion == nil || *row.DBVersion != i+1 || row.Version == nil || *row.Version != "abcd1234" ||
+			row.Trades != want.trades || row.Days != want.days || row.TotalRealized != want.realized || !near(row.MeanR, want.meanR) {
+			t.Errorf("version %d: %+v, meanR %v", i+1, row, row.MeanR)
+		}
+	}
+
+	bookBar(t, d, 576, 100, 1, short)
+	bookBar(t, d, 577, 94, 1, closing(4)) // short win: 5 of 10 at risk
+	if row := report(t, d, 0).Scoreboard[0]; row.Trades != 3 || row.Days != 2 || !near(row.MeanR, (0.5-0.3+0.5)/3) {
+		t.Errorf("second entry day: %+v, meanR %v", row, row.MeanR)
+	}
+}
+
+func TestScorecardCountsAPartialCloseForTheOpen(t *testing.T) {
+	d := seeded(t)
+	bookBar(t, d, 0, 100, 1, domain.Decision{Action: "open", Side: "long", Notional: 100, Stop: 91})
+	if _, err := ledger.ClosePartial(t.Context(), d, "partial", 1, 0.25, 111, "test", bar(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Close(t.Context(), d, "rest", 1, 96, "test", bar(2)); err != nil {
+		t.Fatal(err)
+	}
+	board := report(t, d, 0).Scoreboard
+	// The parts realize 2.5 of 2.5 and -3.75 of 7.5 at risk.
+	if len(board) != 1 || board[0].Name == nil || board[0].Trades != 2 || board[0].Days != 1 || !near(board[0].MeanR, (1-0.5)/2) {
+		t.Fatalf("board: %+v", board)
+	}
+}
+
+func TestScorecardKeepsUnprovenTradesUnattributed(t *testing.T) {
+	ctx := t.Context()
+	d := seeded(t)
+	hold := domain.Hold("wait")
+	bookBar(t, d, 0, 100, 1, hold)
+	key := queue.PaperDecisionKey("X", "M5", bar(0))
+	exec(t, d, `INSERT INTO snapshots(idem_key,instrument,granularity,event,source,payload,digest) VALUES
+		('hash-only','X','M5','bar','engine','{"engineStrategy":{"version":"abcd1234"}}','test')`)
+	in := ledger.OpenInput{Instrument: "X", Side: "long", Notional: 100, Price: 100, Leverage: 10, Stop: 90}
+	for i, open := range []string{"manual", key, key + ":skip", "no-snapshot:open", "hash-only:open", key + ":open"} {
+		id, err := ledger.Open(ctx, d, open, in, bar(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if open == key+":open" {
+			// An imported position has an import row in place of the open row.
+			exec(t, d, "UPDATE ledger_journal SET action='import' WHERE action='open' AND position_id=?", id)
+		}
+		if err := ledger.Close(ctx, d, fmt.Sprint("close", i), id, 105, "test", bar(2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	board := report(t, d, 0).Scoreboard
+	if len(board) != 1 || board[0].Strategy != (Strategy{}) || board[0].Trades != 6 || !near(board[0].MeanR, 0.5) {
+		t.Fatalf("board: %+v", board)
+	}
+}
+
+func TestMeanRSkipsATradeWithoutAUsableStop(t *testing.T) {
+	ctx := t.Context()
+	d := seeded(t)
+	in := ledger.OpenInput{Instrument: "X", Side: "long", Notional: 100, Price: 100, Leverage: 10, Stop: 90}
+	for i, stop := range []float64{100, 0, 90} {
+		id, err := ledger.Open(ctx, d, fmt.Sprint("open", i), in, bar(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The ledger refuses such a stop, so only a damaged row can hold it.
+		exec(t, d, "UPDATE ledger_positions SET stop=? WHERE id=?", stop, id)
+		if err := ledger.Close(ctx, d, fmt.Sprint("close", i), id, 105, "test", bar(i+1)); err != nil {
+			t.Fatal(err)
+		}
+		row := report(t, d, 0).Scoreboard[0]
+		if stop != 90 && row.MeanR != nil || stop == 90 && !near(row.MeanR, 0.5) || row.Trades != i+1 {
+			t.Fatalf("stop %v: %+v, meanR %v", stop, row, row.MeanR)
+		}
 	}
 }
 
