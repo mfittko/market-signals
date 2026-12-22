@@ -96,6 +96,7 @@ func TestRuleWritesRefuseInvalidInput(t *testing.T) {
 		{a.body("WTICO/USD", 0, ""), "expiresAt"},
 		{a.body("WTICO/USD", 30*ruleDay+time.Second, ""), "expiresAt"},
 		{with(`,"cooldownBars":-1`), "cooldownBars"},
+		{with(`,"cooldownBars":10001`), "cooldownBars"},
 		{with(`,"mode":"always"`), "mode"},
 		{with("") + `{}`, "after the object"},
 		{`[]`, "invalid JSON body"},
@@ -151,11 +152,12 @@ func TestRuleBoundariesAndDefaultsAreStored(t *testing.T) {
 	a.create(strings.Replace(a.body("WTICO/USD", 30*ruleDay, ""), closeBelow, `{"kind":"rsi","comparator":"<=","threshold":0}`, 1))
 	a.create(a.body("WTICO/USD", ruleDay, `,"mode":"repeat"`))
 	a.create(a.body("WTICO/USD", ruleDay, `,"mode":"repeat","cooldownBars":0`))
+	a.create(a.body("WTICO/USD", ruleDay, `,"mode":"repeat","cooldownBars":10000`))
 	list := a.list()
 	for i, want := range []struct {
 		mode     string
 		cooldown float64
-	}{{"once", 5}, {"repeat", 5}, {"repeat", 0}} {
+	}{{"once", 5}, {"repeat", 5}, {"repeat", 0}, {"repeat", 10000}} {
 		if list[i]["mode"] != want.mode || list[i]["cooldownBars"] != want.cooldown {
 			t.Errorf("rule %d: %v", i, list[i])
 		}
