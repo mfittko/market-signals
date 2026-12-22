@@ -498,7 +498,8 @@ func degradedConditions(engineConfigured, engineReachable bool, workers []queue.
 			out = append(out, degradedCondition{"feed_age", "stored candles are more than 3 bars behind for " + strings.Join(feed.Stale, ", ")})
 		}
 	}
-	// above the longest hold-back of 60 s plus one monitor interval, so the normal wait for the keeper raises nothing
+	// The limit is above one instrument's longest hold-back of 60 s plus one monitor interval. Hold-backs of several
+	// instruments that follow each other can still raise the condition briefly.
 	if monitorAge > 2*time.Minute {
 		out = append(out, degradedCondition{"monitor_overdue",
 			"the position monitor has not judged every open position for over 2 minutes; stops and targets may be missed"})
