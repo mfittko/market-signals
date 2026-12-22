@@ -111,7 +111,8 @@ func tickStored(ctx context.Context, d *sql.DB, inst string, start, hardDeadline
 // takeImpulses passes each current impulse without a trigger row to Impulse, by close time and then by the shorter
 // timeframe. The no-trade gate and the fold stop the alert of an impulse and not its watch, so notified is not read.
 func takeImpulses(ctx context.Context, d *sql.DB, inst string, start time.Time) error {
-	// The lower bound keeps each cycle from reading the whole signal history. The exact age limit per timeframe follows below.
+	// The lower bound keeps old impulses without a trigger row, such as imported ones, out of the result. The exact age
+	// limit per timeframe follows below.
 	rows, err := d.QueryContext(ctx, `SELECT granularity,time,signal FROM signals s
 		WHERE instrument=? AND kind='volume-impulse' AND time>=? AND time<? AND NOT EXISTS (SELECT 1 FROM watch_triggers
 			WHERE instrument=s.instrument AND granularity=s.granularity AND bar_time=s.time)`,
