@@ -2,12 +2,15 @@ package legacy_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -28,7 +31,7 @@ CREATE TABLE bot_trades (id INTEGER PRIMARY KEY, position_id INTEGER, instrument
 CREATE TABLE bot_journal (id INTEGER PRIMARY KEY, at TEXT, action TEXT, position_id INTEGER, reason TEXT, context TEXT);
 CREATE TABLE portfolio (id INTEGER PRIMARY KEY, starting_balance REAL, cash REAL, halted INTEGER, created_at TEXT);
 CREATE TABLE bot_state (key TEXT PRIMARY KEY, value REAL);
-CREATE TABLE positions (id INTEGER PRIMARY KEY);
+CREATE TABLE positions (id INTEGER PRIMARY KEY, instrument TEXT, side TEXT, notional REAL, units REAL, entry_price REAL, entry_time TEXT, leverage REAL, margin REAL, stop REAL, target REAL, last_mark REAL, stale INTEGER, granularity TEXT, last_mark_at TEXT);
 CREATE TABLE chat_threads (id INTEGER PRIMARY KEY, title TEXT, created_at TEXT, instrument TEXT, granularity TEXT);
 CREATE TABLE chat_messages (id INTEGER PRIMARY KEY, thread_id INTEGER, role TEXT, content TEXT, context TEXT, created_at TEXT);
 CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, weight INTEGER, source TEXT, created_at TEXT, updated_at TEXT, archived INTEGER);
@@ -518,10 +521,15 @@ func TestDryRunReconcilesHistoryAndBalances(t *testing.T) {
 		`CREATE TABLE predictions (id INTEGER PRIMARY KEY, instrument, granularity, candle_time, forming, price,
 			horizon_bars, asked_at, provider, model, action, probabilities, confidence, quality, trend_confirmed, latency_ms, state)`,
 		`INSERT INTO predictions VALUES(1,'WTICO/USD','M5','2026-01-01T00:00:00.000000000Z',1,NULL,3,
-			'2026-01-01T00:01:00.000Z','test',NULL,'long','{"long":1,"short":0,"no_trade":0}',NULL,NULL,NULL,NULL,'{}')`)
+			'2026-01-01T00:01:00.000Z','test',NULL,'long','{"long":1,"short":0,"no_trade":0}',NULL,NULL,NULL,NULL,'{}')`,
+		// The only known column that no import statement reads.
+		`UPDATE news_provider_state SET cursor_news='cursor-1'`)
 	r := run(t, d, o)
 	if !r.OK() || r.Committed || imported(t, d) != 0 || count(t, d, "SELECT count(*) FROM predictions") != 0 || len(r.Tables) != 16 {
 		t.Fatal(r)
+	}
+	if !slices.Contains(r.Invariants, legacy.Check{Name: "source columns", OK: true, Detail: "0 source columns are not imported []"}) {
+		t.Errorf("known columns must pass the source columns check: %+v", r.Invariants)
 	}
 	for name, tr := range r.Tables {
 		if tr.Source == 0 || tr.Source != tr.Destination || !slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool {
@@ -563,6 +571,289 @@ func TestDryRunReconcilesHistoryAndBalances(t *testing.T) {
 	}
 	if r.OK() || imported(t, d) != 0 || strings.Contains(fmt.Sprint(r), "private-value") {
 		t.Fatal("drift must fail without persisting or exposing content")
+	}
+}
+
+// storedReport returns the newest report of import_runs.
+func storedReport(t *testing.T, d *sql.DB) string {
+	t.Helper()
+	var s string
+	if err := d.QueryRow("SELECT report FROM import_runs ORDER BY id DESC LIMIT 1").Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func urlHash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s)))[:12] }
+
+func TestDryRunNamesEachDifferentRow(t *testing.T) {
+	d, o := testutil.DB(t), fixture(t, 101)
+	sources := func() string {
+		t.Helper()
+		var all []byte
+		for _, path := range []string{o.SQLitePath, o.SettingsPath} {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, b...)
+		}
+		files, err := filepath.Glob(filepath.Join(filepath.Dir(o.SQLitePath), "*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%x %v", sha256.Sum256(all), files)
+	}
+	before := sources()
+	if !run(t, d, o).Committed {
+		t.Fatal("first import")
+	}
+	second := run(t, d, o)
+	o.DryRun = true
+	dry := run(t, d, o)
+	for name, tr := range second.Tables {
+		if tr.Inserted != 0 || dry.Tables[name].Inserted != 0 {
+			t.Errorf("a repeated import inserted rows into %s", name)
+		}
+	}
+	if !second.Committed || !dry.OK() || dry.Differences != nil || dry.DifferenceCounts != nil {
+		t.Fatalf("unchanged files must show no difference: %+v", dry)
+	}
+	if sources() != before {
+		t.Fatal("an import changed the source files")
+	}
+
+	alterSource(t, o,
+		`UPDATE news SET title='private-headline', summary='private-summary' WHERE url='https://a/1'`,
+		`UPDATE candles SET close=1.0625 WHERE instrument='WTICO/USD' AND time LIKE '%07:45%'`,
+		`UPDATE strategies SET prompt='private-prompt'`)
+	before = sources()
+	r := run(t, d, o)
+	want := map[string][]legacy.Difference{
+		"news":       {{Key: "WTICO/USD|2026-07-22T07:40:00.000000Z|" + urlHash("https://a/1"), State: "different"}},
+		"candles":    {{Key: "WTICO/USD|M5|2026-07-22T07:45:00.000000Z", State: "different"}},
+		"strategies": {{Key: "wti-s|1", State: "different"}},
+	}
+	if r.OK() || !reflect.DeepEqual(r.Differences, want) {
+		t.Fatalf("differences %+v, want %+v", r.Differences, want)
+	}
+	if sources() != before {
+		t.Fatal("a dry run changed the source files")
+	}
+	printed, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := storedReport(t, d)
+	for _, secret := range []string{"private-", "Oil rises", "https://", "1.0625", "never-read"} {
+		if strings.Contains(string(printed)+stored, secret) {
+			t.Errorf("a report holds %q", secret)
+		}
+	}
+	for _, key := range []string{urlHash("https://a/1"), "07:45:00.000000Z|", "M5|2026", "wti-s"} {
+		if strings.Contains(stored, key) {
+			t.Errorf("the stored report holds the key %q", key)
+		}
+	}
+	var counts legacy.Report
+	if err := json.Unmarshal([]byte(stored), &counts); err != nil ||
+		!maps.Equal(counts.DifferenceCounts, map[string]int{"news": 1, "candles": 1, "strategies": 1}) {
+		t.Fatalf("stored counts %v %v", counts.DifferenceCounts, err)
+	}
+}
+
+func TestDryRunNamesMissingUnexpectedAndUnreadableRows(t *testing.T) {
+	d, o := testutil.DB(t), fixture(t, 101)
+	o.DryRun = true
+	alterSource(t, o, `INSERT INTO candles VALUES ('WTICO/USD','M5','private-time',1,1,1,1,1)`,
+		`UPDATE news SET time='2026-07-22T07:40:00.000Z' WHERE url='https://a/2'`)
+	if _, err := d.Exec(`INSERT INTO news(instrument,source,title,url,fetched_at)
+		VALUES('XAU/USD','local','test','local','2026-07-22T07:40:00.000000Z'),
+		('WTICO/USD','gdelt','No time','https://a/2','2026-07-22T07:42:00.000000Z');
+		INSERT INTO news(instrument,source,title,url,time,fetched_at)
+		VALUES('XAU/USD','local','lost','broken','2026-99-99T00:00:00.000000Z','2026-07-22T07:40:00.000000Z'),
+		('WTICO/USD','gdelt','kept','https://a/1','2026-99-99T00:00:00.000000Z','2026-07-22T07:42:00.000000Z');
+		CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
+		DELETE FROM news WHERE url IN ('local','broken');
+		DELETE FROM news_provider_observations WHERE provider='gdelt';
+		UPDATE portfolio_account SET cash=102;
+		INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('XAU/USD','H1','2026-07-22T07:00:00.000000Z','impulse','buy');
+		UPDATE news_provider_state SET provider='private-provider' WHERE rowid=NEW.rowid; END`); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, d, o)
+	badTime := "unreadable-" + urlHash("2026-99-99T00:00:00.000000Z")
+	want := map[string][]legacy.Difference{
+		"candles": {{Key: "WTICO/USD|M5|unreadable-" + urlHash("private-time"), State: "unreadable"}},
+		"news": {{Key: "WTICO/USD|" + badTime + "|" + urlHash("https://a/1"), State: "unreadable"},
+			{Key: "XAU/USD|" + badTime + "|" + urlHash("broken"), State: "unreadable"},
+			{Key: "XAU/USD|none|" + urlHash("local"), State: "missing"},
+			{Key: "WTICO/USD|2026-07-22T07:40:00.000000Z|" + urlHash("https://a/2"), State: "different"}},
+		"news_provider_observations": {{Key: "WTICO/USD|gdelt|" + urlHash("https://a/2") + "|none", State: "missing"}},
+		"news_provider_state": {{Key: urlHash("private-provider|WTICO/USD"), State: "unexpected"},
+			{Key: "gnews|WTICO/USD", State: "missing"}},
+		"portfolio_account": {{Key: "account", State: "different"}},
+		"signals":           {{Key: "XAU/USD|H1|2026-07-22T07:00:00.000000Z|impulse", State: "unexpected"}},
+	}
+	if r.OK() {
+		t.Fatal("the drift must fail")
+	}
+	for name := range want {
+		if !reflect.DeepEqual(r.Differences[name], want[name]) {
+			t.Errorf("%s: %+v, want %+v", name, r.Differences[name], want[name])
+		}
+	}
+	if len(r.Differences) != len(want) || strings.Contains(fmt.Sprint(r)+storedReport(t, d), "private-") {
+		t.Errorf("differences %+v", r.Differences)
+	}
+}
+
+func TestDryRunNamesEachLostGoPredictionOfOneCandle(t *testing.T) {
+	d, o := testutil.DB(t), fixture(t, 101)
+	o.DryRun = true
+	alterSource(t, o, `CREATE TABLE predictions (id INTEGER PRIMARY KEY, instrument, granularity, candle_time, forming, price,
+		horizon_bars, asked_at, provider, model, action, probabilities, confidence, quality, trend_confirmed, latency_ms, state)`)
+	for i := range 3 {
+		if _, err := d.Exec(`INSERT INTO predictions VALUES(?,NULL,'WTICO/USD','M5','2026-01-01T00:00:00.000Z',1,0.5,3,
+			?,'typesafe-jev',NULL,'short','{"short":1,"long":0,"no_trade":0}',0.5,3,1,1,'{}')`,
+			i+1, fmt.Sprintf("2026-01-01T00:0%d:00.000Z", i+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`CREATE TRIGGER drift AFTER INSERT ON news_provider_state WHEN NEW.provider='gnews' BEGIN
+		DELETE FROM predictions WHERE id<3; END`); err != nil {
+		t.Fatal(err)
+	}
+	lost := legacy.Difference{Key: "none|WTICO/USD|M5|2026-01-01T00:00:00.000000Z", State: "missing"}
+	if r := run(t, d, o); !reflect.DeepEqual(r.Differences["predictions"], []legacy.Difference{lost, lost}) {
+		t.Fatalf("want two missing predictions, got %+v", r.Differences["predictions"])
+	}
+}
+
+func TestDryRunReportsSourceSchemaGaps(t *testing.T) {
+	d, o := testutil.DB(t), fixture(t, 101)
+	o.DryRun = true
+	r := run(t, d, o)
+	if !r.OK() || !slices.Contains(r.Notes, "predictions not compared: the source has no such table") {
+		t.Fatalf("the optional predictions table must be noted: %+v", r)
+	}
+	alterSource(t, o, `ALTER TABLE candles ADD COLUMN spread REAL`, `ALTER TABLE news ADD COLUMN lang TEXT`,
+		`ALTER TABLE bot_state ADD COLUMN note TEXT`, `ALTER TABLE positions ADD COLUMN note TEXT`)
+	for _, tc := range []struct {
+		newsOnly bool
+		want     string
+	}{{false, "4 source columns are not imported [bot_state.note candles.spread news.lang positions.note]"}, {true, "1 source columns are not imported [news.lang]"}} {
+		o.NewsOnly = tc.newsOnly
+		r := run(t, d, o)
+		if r.OK() || !slices.Contains(r.Invariants, legacy.Check{Name: "source columns", Detail: tc.want}) {
+			t.Errorf("unknown columns missed (news only %t): %+v", tc.newsOnly, r.Invariants)
+		}
+	}
+	o.NewsOnly = false
+	alterSource(t, o, `DROP TABLE memories`)
+	if _, err := legacy.Run(ctx, d, o); err == nil || !strings.Contains(err.Error(), "memories") {
+		t.Fatalf("a missing table must fail the run and be named: %v", err)
+	}
+}
+
+func TestImportErrorsHoldNoSourceValue(t *testing.T) {
+	const at = "2026-07-22T07:40:00.000000Z"
+	for change, step := range map[string]string{
+		`UPDATE strategies SET version='private-value'`:                              "import strategies",
+		`INSERT INTO memories VALUES (1,'x','private-value','chat','2026','2026',0)`: "import standing_rules",
+		`UPDATE candles SET close='private-value' WHERE instrument='XAU/USD'`:        "import candles",
+		// A time error also names the row.
+		`UPDATE signals SET time='private-value'`: "import signals: WTICO/USD|M5|supertrend-flip: unrecognised time",
+		`INSERT INTO signal_snapshots (instrument,granularity,time,schema_version,snapshot) VALUES ('WTICO/USD','M5','private-value',1,'{}')`: "import signal_snapshots: WTICO/USD|M5: unrecognised time",
+		`UPDATE strategies SET created_at='private-value'`:                                                      "import strategies: strategy:1: unrecognised time",
+		`UPDATE bot_trades SET entry_time='private-value'`:                                                      "import trades: trade:1: unrecognised time",
+		`UPDATE bot_trades SET close_time='private-value'`:                                                      "import trades: trade:1: unrecognised time",
+		`UPDATE bot_journal SET at='private-value' WHERE id=2`:                                                  "import bot_journal: journal:2: unrecognised time",
+		`UPDATE chat_threads SET created_at='private-value'`:                                                    "import chat: thread:1: unrecognised time",
+		`UPDATE chat_messages SET created_at='private-value' WHERE content <> 'orphan'`:                         "import chat: message:1: unrecognised time",
+		`INSERT INTO memories VALUES (3,'x',1,'chat','private-value','` + at + `',0)`:                           "import standing_rules: memory:3: unrecognised time",
+		`INSERT INTO memories VALUES (4,'x',1,'chat','` + at + `','private-value',0)`:                           "import standing_rules: memory:4: unrecognised time",
+		`INSERT INTO gate_prompts VALUES (5,'filter',1,'x','manual','private-value',1)`:                         "import prompt_versions: prompt:5: unrecognised time",
+		`INSERT INTO signal_rechecks VALUES (6,'private-value','WTICO/USD','M5','` + at + `','valid','x',NULL)`: "import rechecks: recheck:6: unrecognised time",
+		`INSERT INTO signal_rechecks VALUES (7,'` + at + `','WTICO/USD','M5','private-value','valid','x',NULL)`: "import rechecks: recheck:7: unrecognised time",
+		`UPDATE news SET fetched_at='private-value' WHERE url='https://a/1'`: "import news: WTICO/USD|" + at + "|" +
+			urlHash("https://a/1") + ": fetched_at: unrecognised time",
+		`UPDATE news_provider_observations SET first_seen_at='private-value' WHERE provider_item_id='item-1'`: "import news_provider_observations: WTICO/USD|newsapi-ai|" +
+			urlHash("item-1") + "|" + at + ": first_seen_at: unrecognised time",
+	} {
+		d, o := testutil.DB(t), fixture(t, 101)
+		alterSource(t, o, change)
+		for _, dry := range []bool{true, false} {
+			o.DryRun = dry
+			if _, err := legacy.Run(ctx, d, o); err == nil || !strings.HasPrefix(err.Error(), step) || strings.Contains(err.Error(), "private-value") {
+				t.Errorf("%s (dry=%t): %v", change, dry, err)
+			}
+		}
+	}
+}
+
+func buildImport(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "import")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/import").CombinedOutput(); err != nil {
+		t.Fatalf("build import: %v %s", err, out)
+	}
+	return bin
+}
+
+func dbFile(t *testing.T, d *sql.DB) string {
+	t.Helper()
+	var seq int
+	var name, path string
+	if err := d.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestImportCommandNamesAnUnknownColumn(t *testing.T) {
+	bin, path, o := buildImport(t), dbFile(t, testutil.DB(t)), fixture(t, 101)
+	dryRun := func() (string, int) {
+		cmd := exec.Command(bin, "--sqlite", o.SQLitePath, "--settings", o.SettingsPath, "--db", path)
+		out, _ := cmd.Output()
+		return string(out), cmd.ProcessState.ExitCode()
+	}
+	if out, exit := dryRun(); exit != 0 || !strings.Contains(out, "ok   source columns: 0 ") {
+		t.Fatalf("known columns: exit %d\n%s", exit, out)
+	}
+	alterSource(t, o, `ALTER TABLE candles ADD COLUMN spread REAL`)
+	// One FAIL line: every content check still passes.
+	if out, exit := dryRun(); exit != 3 || strings.Count(out, "FAIL") != 1 || !strings.Contains(out, "ok   content:candles") ||
+		!strings.Contains(out, "FAIL source columns: 1 source columns are not imported [candles.spread]") {
+		t.Fatalf("unknown column: exit %d\n%s", exit, out)
+	}
+}
+
+func TestImportCommandListsDifferences(t *testing.T) {
+	bin := buildImport(t)
+	d, o := testutil.DB(t), fixture(t, 101)
+	alterSource(t, o, `WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i+1 FROM n WHERE i<34)
+		INSERT INTO candles SELECT 'BCO/USD','M1','2026-07-22T08:'||i||':00.000Z',1,1,1,1,1 FROM n`)
+	if !run(t, d, o).Committed {
+		t.Fatal("import")
+	}
+	alterSource(t, o, `UPDATE candles SET close=2 WHERE instrument='BCO/USD'`)
+	// The import loses one Go candle, whose key sorts after all different rows.
+	if _, err := d.Exec(`INSERT INTO candles VALUES ('XAU/USD','M1','2026-07-22T08:00:00.000000Z',1,1,1,1,1);
+		DELETE FROM news_provider_state;
+		CREATE TRIGGER drift AFTER INSERT ON news_provider_state BEGIN DELETE FROM candles WHERE instrument='XAU/USD' AND granularity='M1'; END`); err != nil {
+		t.Fatal(err)
+	}
+	path := dbFile(t, d)
+	for asJSON, keys := range map[bool]int{false: 19, true: 25} {
+		out, err := exec.Command(bin, "--sqlite", o.SQLitePath, "--settings", o.SettingsPath, "--db", path, fmt.Sprintf("--json=%t", asJSON)).Output()
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 3 || strings.Count(string(out), "BCO/USD|M1|") != keys {
+			t.Errorf("json=%t: want exit 3 and %d different keys, got %v\n%s", asJSON, keys, err, out)
+		}
+		if !asJSON && !strings.Contains(string(out), "candles: 26 rows, first 20 shown\n    missing     XAU/USD|M1|2026-07-22T08:00:00.000000Z\n    different   BCO/USD|M1|2026-07-22T08:10:00.000000Z") {
+			t.Errorf("text report: %s", out)
+		}
 	}
 }
 
@@ -705,10 +996,7 @@ func TestDryRunChecksProviderState(t *testing.T) {
 }
 
 func TestDryRunReportsInvalidProviderData(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "import")
-	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/import").CombinedOutput(); err != nil {
-		t.Fatalf("build import: %v %s", err, out)
-	}
+	bin := buildImport(t)
 	for _, tc := range []struct{ name, source, dest string }{
 		{"source count", `UPDATE news_provider_state SET requests_used='private-value'`, ""},
 		{"source time", `UPDATE news_provider_state SET disabled_until='private-value'`, ""},
@@ -739,11 +1027,7 @@ func TestDryRunReportsInvalidProviderData(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var seq int
-			var name, path string
-			if err := d.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
-				t.Fatal(err)
-			}
+			path := dbFile(t, d)
 			before := newsRows(t, d)
 			for _, asJSON := range []bool{false, true} {
 				cmd := exec.Command(bin, "--news", "--sqlite", o.SQLitePath, "--db", path, fmt.Sprintf("--json=%t", asJSON))
@@ -922,7 +1206,7 @@ func TestNewsOnlyTouchesNothingElse(t *testing.T) {
 	}
 	opts := newsOnly(t)
 	// an open Node position fails the full import's cash check; the news mode does not run it
-	alterSource(t, opts, `INSERT INTO positions VALUES (1)`)
+	alterSource(t, opts, `INSERT INTO positions (id) VALUES (1)`)
 	r := run(t, d, opts)
 	if !r.Committed {
 		t.Fatalf("news import: %+v", r.Invariants)
