@@ -102,11 +102,17 @@ func session(open time.Time) (string, time.Time) {
 	return c.Format(time.DateOnly), c
 }
 
+// weekendStub is true for a bar whose trading date is a Saturday or a Sunday.
+func weekendStub(open time.Time) bool {
+	_, cl := session(open)
+	return cl.Weekday() == time.Saturday || cl.Weekday() == time.Sunday
+}
+
 // completedDays drops the forming bar and the weekend stubs, as ext39.load does.
 func completedDays(raw []DailyCandle) []backtest.Candle {
 	var out []backtest.Candle
 	for _, c := range raw {
-		if _, cl := session(c.Time); c.Complete && cl.Weekday() != time.Saturday && cl.Weekday() != time.Sunday {
+		if c.Complete && !weekendStub(c.Time) {
 			out = append(out, c.Candle)
 		}
 	}

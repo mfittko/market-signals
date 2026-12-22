@@ -103,6 +103,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	cfg.MonitorLastPass = &monitor.LastPass{}
 	cfg.FeedHealth = &marketdata.FeedHealth{}
 	cfg.Cycles = true // health reports the cycle runner below
+	cfg.Swing = &research.OpenTrades{}
 	srv := api.New(cfg, st, log)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, close: release}
 	// after the stack lock, so one dispatcher sends per database
@@ -123,7 +124,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 	p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
 	// after the stack lock, so one api writes the journal
-	p.pullback = pullbackLoop(os.Getenv, pullbackSpec, st.DB, zone, log)
+	p.pullback = pullbackLoop(os.Getenv, pullbackSpec, st.DB, zone, cfg.Swing, log)
 	log.Info("control plane starting", "addr", addr, "engine", engine)
 	return run(ctx, p)
 }
@@ -264,9 +265,10 @@ func machineZone(tz, link string, log *slog.Logger) *time.Location {
 }
 
 // pullbackLoop returns the prospective pullback journal loop, which ticks hourly and queues its messages in d with
-// times in zone. It returns nil, so the api makes no daily fetch, unless both MS_PULLBACK_JOURNAL (the journal
-// file) and MS_PULLBACK_START (the go-live time, RFC 3339) are set, or when the start or the spec does not parse.
-func pullbackLoop(getenv func(string) string, specPath string, d *sql.DB, zone *time.Location, log *slog.Logger) func(context.Context) {
+// times in zone. Each tick stores the open trades in open. It returns nil, so the api makes no daily fetch, unless
+// both MS_PULLBACK_JOURNAL (the journal file) and MS_PULLBACK_START (the go-live time, RFC 3339) are set, or when
+// the start or the spec does not parse.
+func pullbackLoop(getenv func(string) string, specPath string, d *sql.DB, zone *time.Location, open *research.OpenTrades, log *slog.Logger) func(context.Context) {
 	path, from := getenv("MS_PULLBACK_JOURNAL"), getenv("MS_PULLBACK_START")
 	if path == "" || from == "" {
 		return nil
@@ -291,7 +293,7 @@ func pullbackLoop(getenv func(string) string, specPath string, d *sql.DB, zone *
 		log.Error("pullback journal off: spec", "err", err)
 		return nil
 	}
-	pb := &research.Pullback{Spec: spec, Feed: &research.FXEmpire{Client: &http.Client{Timeout: 25 * time.Second}}, Journal: path, Start: start, DB: d, Zone: zone, Log: log}
+	pb := &research.Pullback{Spec: spec, Feed: &research.FXEmpire{Client: &http.Client{Timeout: 25 * time.Second}}, Journal: path, Start: start, DB: d, Zone: zone, Log: log, Open: open}
 	log.Info("pullback journal on", "journal", path, "start", start)
 	return func(ctx context.Context) { pb.Run(ctx, time.Hour) }
 }

@@ -213,8 +213,9 @@ required field, or an unknown run status, agent runtime, `validation.committed`,
 `mode` value shows a compatibility error that names the path. The recovery is to rebuild and restart the
 console and the api from one commit.
 Unknown extra fields and unknown display values such as `comparison` pass. Raise the version in `server.go`
-and in `contract.ts` together when a response shape changes incompatibly. Other endpoints are still read
-unchecked.
+and in `contract.ts` together when a response shape changes incompatibly. The Desk also checks the swing trades
+response there, but a failed check shows "Swing trades unavailable: the console cannot load them." without
+the path. Endpoints not named in this section are still read unchecked.
 
 OpenAPI and generated clients are not adopted. The console and the api build and deploy from one commit, so
 hand-written schemas for the checked shapes cost less than a spec file, a generator and a build step. Revisit

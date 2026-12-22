@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, money, type DeskRow, type Health } from '@/lib/api';
-import { ContractError, deskSchema } from '@/lib/contract';
+import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { useLive, useNow } from '@/lib/live';
 import { BotBadge, useActiveBots } from '@/lib/bots';
 import { Ago, Card, Loading, ModeChip } from '@/components/ui';
@@ -55,6 +55,14 @@ function LiveRow({ r, gran, height }: { r: DeskRow; gran: string; height: number
   </>;
 }
 
+function SwingLine({ t }: { t: SwingTrade }) {
+  const day = new Date(t.entryTime).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '');
+  // round first, so a tiny loss does not show as −0.0%
+  const pct = t.entryPrice && t.price ? Math.round((t.price / t.entryPrice - 1) * 1000) / 10 : null;
+  return <div>Swing: {t.instrument.split('/')[0]} long since {day}, {pct === null ? 'price unavailable'
+    : <span className={`num ${pct > 0 ? 'good-t' : pct < 0 ? 'bad-t' : ''}`} title="Price change since the entry, before costs">{pct >= 0 ? '+' : '−'}{Math.abs(pct).toFixed(1)}%</span>}</div>;
+}
+
 export default function Desk() {
   const [rows, setRows] = useState<DeskRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -88,6 +96,14 @@ export default function Desk() {
 
   useEffect(() => {
     api('/desk', undefined, deskSchema).then((d) => { setRows(d.instruments); setError(null); }).catch((e) => setError(e instanceof ContractError ? e.message : `Cannot reach the control plane: ${e instanceof Error ? e.message : String(e)}`));
+  }, [tick, now]);
+  // read apart from /desk, so a failure here leaves the instruments in place
+  const [swing, setSwing] = useState<Swing | null>(null);
+  useEffect(() => {
+    let dead = false;
+    api('/swing-trades', undefined, swingSchema).then((s) => { if (!dead) setSwing(s); })
+      .catch(() => { if (!dead) setSwing({ trades: [], error: 'Swing trades unavailable: the console cannot load them.' }); });
+    return () => { dead = true; };
   }, [tick, now]);
 
   const markets = useMemo(() => ['all', ...Array.from(new Set((rows ?? []).map((r) => r.market)))], [rows]);
@@ -145,6 +161,8 @@ export default function Desk() {
           <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>
         </div></div>
       {error && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{error}</div>}
+      {swing?.error && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{swing.error}</div>}
+      {!!swing?.trades.length && <section aria-label="Swing trades" className="small" style={{ marginBottom: 16 }}>{swing.trades.map((t) => <SwingLine key={t.instrument + t.entryTime} t={t} />)}</section>}
       {!rows ? <Loading /> : <>
         <section aria-label="Favourites" style={{ marginBottom: 20 }}>
           <h2 className="small muted" style={{ margin: '0 0 8px' }}>Favourites</h2>
