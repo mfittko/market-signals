@@ -1,0 +1,1 @@
+- Platform: the console proxy no longer forwards the chat routes of the Node engine, because the console chat runs in Go. The unused `scripts/correlation.mjs` is removed (#667)

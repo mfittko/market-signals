@@ -80,16 +80,12 @@ In the console:
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
    keeper); the control plane reads no engine chart. The one engine candle read left is `/api/indicators` for an
-   engine event or a monitor wake whose bars the store does not hold yet, and only while `jobOwner.bot` is not `go`. The console proxy also forwards a fixed allowlist of engine
-   writes of `POST /settings`, `POST /chat` and `DELETE /threads`. A settings write may carry only
+   engine event or a monitor wake whose bars the store does not hold yet, and only while `jobOwner.bot` is not `go`. The console proxy also forwards one
+   engine write, `POST /settings`. A settings write may carry only
    the keys the console Settings page edits (model, watchers, alerts, signal filter, news, and the prediction
    keys `TYPESAFE_API_KEY` and `predictionEnabled`). The proxy refuses
    every other key with 403, including the paper bot switches and allocation (`bot`), executable paths (keys
-   ending in `Bin`) and file paths such as `notesFile`. `POST /chat` reaches the engine copilot and its
-   write tools. The copilot can save a standing note with `save_memory`, and the signal filter and the paper
-   bot's deliberation read that note as advisory text. It can also save strategy and gate-prompt drafts,
-   which stay inactive until the operator activates them in the engine. Chat cannot place, close or change a
-   trade, and it cannot change the paper bot settings.
+   ending in `Bin`) and file paths such as `notesFile`.
    `engine.requests` in `/api/v1/health` counts each request that the api sent to the engine since it started, also a
    failed one. The key is the method and the engine path, such as `GET /api/settings`. `uptimeSeconds` gives the covered
    time. Each health read asks the engine for `GET /api/health`, so that count is never 0 while an engine URL is set.
@@ -552,8 +548,9 @@ Known limits:
 
 ## Alert delivery
 
-`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. The pullback
-recorder, when it is on, enqueues its [setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages)
+`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice and the bot pause
+notice. The pullback recorder, when it is on, enqueues its
+[setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages)
 whatever `jobOwner.alerts` says. The [weekly strategy review](#weekly-strategy-review) enqueues its message while
 `jobOwner.bot` is `go`. The `rules` hook enqueues the new fires of the [alert rules](#alert-rules) while
 `jobOwner.alerts` is `go`, without a model call. The `watch` hook does the same for the updates and conclusions of the
@@ -798,8 +795,9 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
 - The `bot` hook idles unless `jobOwner.bot` is `go`. It also returns at once for a catch-up bucket, whose end is not
   after the run time. For each watched pair of the cycle's granularity whose Go `bot.bots` entry is enabled, it takes
   the bar that closed before the cycle start. It settles that bar (replay of the open positions, combo mark, drawdown
-  kill switch) and stops on a halted account. A disabled combo of a watched pair settles the bar in the same way while it
-  has an open position, so the position keeps its stop and target. It decides nothing and logs the reason `disabled`.
+  kill switch, bot loss limit) and stops on a halted account or a [paused bot](../docs/job-owners.md#bot-pause). A
+  disabled combo of a watched pair settles the bar in the same way while it has an open position, so the position
+  keeps its stop and target. It decides nothing and logs the reason `disabled`.
   For an enabled combo, a bar that already has a decision is booked again, which repeats nothing. Else the hook needs a
   flip, impulse or review event, an active strategy whose `instruments` scope holds the combo, and `botModelCalls` on.
   It then captures the paper snapshot, makes one model call and books the decision with the
@@ -913,7 +911,9 @@ https://github.com/mfittko/market-signals/issues/365.
 partial close, fill, mark, halt, halt reset and balance reset (`ResetBalance`) each run in one transaction and take an idempotency key: a repeated key
 books nothing, and a failed operation writes nothing. A capped Open refused by the caps or the cash, and Skip, book
 nothing, journal one skip entry with the reason under their key, and Open returns `ErrRefused`, also on replay. A key is bound to its operation and target position, so a key
-reused for another position is refused. Seed takes no key; it creates the single account row once (`ON CONFLICT DO
+reused for another position is refused. A mark also pauses a bot above its [loss limit](../docs/job-owners.md#bot-pause)
+in the same transaction. The resume of a pause (`ResumePause`) runs in its own transaction under a key with the pause ID.
+Seed takes no key; it creates the single account row once (`ON CONFLICT DO
 NOTHING`). Fills use the shared fill function (`internal/fill`). A second
 close of a position is refused by the UNIQUE key on `ledger_trades.position_id`. Replay (the
 `last_judged_at` column in `migrations/sqlite/001_schema.sql`) judges every stored candle of a position's instrument and granularity after its last judged

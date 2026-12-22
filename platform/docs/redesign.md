@@ -155,7 +155,7 @@ Rules for the importer:
 | 3 | Importer for strategies, trades, journal, chat, standing rules | 1 to 2 days | Built (`platform/cmd/import`) |
 | 4 | Desk and agent pages, attention queue | 2 to 3 days | Built as the Desk and the instrument page. Needs-attention flags show on shadow positions. |
 | 5 | Exit plan in the proposal schema, monitor loop, tripwire evaluator, wake runs, in shadow mode | 3 to 4 days | Built (`platform/internal/monitor`) |
-| 6 | Performance page, copilot panel with Claude Code backend | 2 to 3 days | Built as the portfolio page and the instrument chat panel, which uses the engine chat and its Claude Code provider. |
+| 6 | Performance page, copilot panel with Claude Code backend | 2 to 3 days | Built as the portfolio page and the instrument chat panel, which uses the Go chat (`/api/v1/chat`). |
 | 7 | Shadow comparison of tripwires against the old bot's review events | calendar time while shadow data accumulates | Open |
 
 Steps 1 to 6 are built on the spike branch. Step 7 needs shadow data over time.

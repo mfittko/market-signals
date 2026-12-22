@@ -15,7 +15,7 @@ const config: NextConfig = {
   agentRules: false,
   env: { NEXT_PUBLIC_BUILD_COMMIT: commit },
   // The rewrite proxy drops a response that stays silent past this timeout (default 30 s).
-  // A chat round can think for minutes, so match the Go proxy's 180 s header budget.
+  // A chat round can think for minutes, so allow 180 s.
   experimental: {
     proxyTimeout: 180_000,
     // Keep cloned recordings intact through Go's 25 MiB limit, including the first excess byte.

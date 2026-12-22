@@ -85,6 +85,25 @@ func (s *Server) resetBalance(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// resumeBot ends one pause by its journal ID, so an old tab cannot resume a newer pause.
+func (s *Server) resumeBot(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r, "id")
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad pause id"})
+		return
+	}
+	switch err := ledger.ResumePause(r.Context(), s.st.DB, id, time.Now()); {
+	case errors.Is(err, ledger.ErrNoPause):
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown pause"})
+	case errors.Is(err, ledger.ErrPauseEnded):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "not the current pause of this bot; read the health route again"})
+	case err != nil:
+		s.fail500(w, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}
+}
+
 const linkedDecisions = ` FROM ledger_journal j JOIN snapshots s
 	ON s.id=j.context->>'snapshotId' AND s.idem_key=j.idempotency_key
 	WHERE j.action='decision' AND s.idem_key='paper:'||s.instrument||':'||s.granularity||':'||(s.payload->>'asOf')`
@@ -148,6 +167,10 @@ func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
 	if err := s.st.DB.QueryRowContext(ctx, "SELECT (SELECT halted FROM ledger_account WHERE id=1)").Scan(&halted); err != nil {
 		return err
 	}
+	pauses, err := ledger.Pauses(ctx, s.st.DB)
+	if err != nil {
+		return err
+	}
 	// Failed deliberations also journal a hold. Only a successful reply proves LLM health.
 	rows, err := s.st.DB.QueryContext(ctx, `SELECT s.instrument||'|'||s.granularity, max(j.at),
 		max(j.at) FILTER (WHERE j.context->>'outcome'='successful')`+linkedDecisions+`
@@ -186,10 +209,14 @@ func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
 	for combo := range combos {
 		norm[settings.NormPair(combo)] = true
 	}
+	// A paused pair without an entry, as with the old single-bot settings, is listed too.
+	for combo := range pauses {
+		norm[combo] = true
+	}
 	bots := []map[string]any{}
 	now := time.Now()
 	for _, combo := range slices.Sorted(maps.Keys(norm)) {
-		row := map[string]any{"combo": combo, "lastDecisionAt": nil, "ageMin": nil}
+		row := map[string]any{"combo": combo, "lastDecisionAt": nil, "ageMin": nil, "pause": pauses[combo]}
 		if at, ok := last[combo]; ok {
 			row["lastDecisionAt"], row["ageMin"] = at, math.Round(now.Sub(at).Minutes())
 		}

@@ -131,25 +131,48 @@ func TestChatQuoteElapsedDay(t *testing.T) {
 	}
 }
 
-func TestChatGuards(t *testing.T) {
+func TestEngineProxyForwardsNoChatRoute(t *testing.T) {
+	seen := make(chan string, 10)
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, r.Method, " ", r.URL.Path)
+		seen <- r.Method + " " + r.URL.Path
 	}))
 	defer engine.Close()
-	off := New(Config{EngineURL: engine.URL}, nil, slog.Default())
-	if w := chatPost(off, chatBody); w.Code != 404 {
-		t.Fatal(w.Code)
+	h := New(Config{EngineURL: engine.URL}, queue.NewDB(testutil.DB(t)), slog.Default()).Handler()
+	for _, tc := range []struct {
+		method, route string
+		code          int
+		engine        string // the request that the engine gets
+	}{
+		{"POST", "chat", 404, ""},
+		{"GET", "threads", 404, ""},
+		{"GET", "messages", 404, ""},
+		{"DELETE", "threads", 405, ""},
+		{"GET", "settings", 200, "GET /api/settings"},
+		{"POST", "settings", 200, "POST /api/settings"},
+		{"GET", "portfolio", 200, "GET /api/portfolio"},
+		{"GET", "signals", 200, "GET /api/signals"},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(tc.method, "http://localhost/api/v1/engine/"+tc.route, strings.NewReader("{}")))
+		got := ""
+		if len(seen) > 0 {
+			got = <-seen
+		}
+		if w.Code != tc.code || got != tc.engine || len(seen) > 0 {
+			t.Errorf("%s %s: got %d and engine request %q, want %d and %q", tc.method, tc.route, w.Code, got, tc.code, tc.engine)
+		}
 	}
-	w := httptest.NewRecorder()
-	off.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/engine/chat", strings.NewReader(chatBody)))
-	if w.Body.String() != "POST /api/chat" {
-		t.Fatal(w.Body)
+}
+
+func TestChatGuards(t *testing.T) {
+	if w := chatPost(New(Config{}, nil, slog.Default()), chatBody); w.Code != 404 {
+		t.Fatal(w.Code)
 	}
 
 	s := chatServer(t, func(*http.Request) string { t.Fatal("unexpected model call"); return "" })
 	r := httptest.NewRequest("POST", "http://localhost/api/v1/chat", strings.NewReader(chatBody))
 	r.Header.Set("Origin", "https://other.invalid")
-	w = httptest.NewRecorder()
+	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)
 	if w.Code != 403 {
 		t.Fatal(w.Code)
