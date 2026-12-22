@@ -457,12 +457,18 @@ func PairSet(csv string) map[string]bool {
 	return out
 }
 
-// watchedPairs is the watcher list, or the default pair when the list is empty.
+// watchedPairs is the pairs that the scheduler watches: the entries with an instrument, cut after the timeframe,
+// or the default pair when no entry has an instrument.
 func watchedPairs(vals map[string]any) map[string]bool {
 	w, _ := vals["watchers"].(string)
-	watched := PairSet(w)
+	watched := map[string]bool{}
+	for p := range PairSet(w) {
+		if parts := strings.Split(p, "|"); parts[0] != "" {
+			watched[NormPair(parts[0]+"|"+parts[1])] = true
+		}
+	}
 	if len(watched) == 0 {
-		// The engine watches instrument|granularity (default BCO/USD|M5) when watchers is empty.
+		// The default pair is instrument|granularity, BCO/USD|M5 when they are unset.
 		inst, gran := "BCO/USD", "M5"
 		if s, ok := vals["instrument"].(string); ok {
 			inst = s

@@ -302,6 +302,10 @@ func TestThePairOfAnOpenPositionStaysWatched(t *testing.T) {
 		"default timeframe":          {fallback, "XAU/USD", "H1", map[string]any{"granularity": "M5"}, []string{"XAU/USD|H1"}},
 		"a list without the default": {fallback, "XAU/USD", "H1", map[string]any{"watchers": "WTICO/USD|M5"}, []string{"XAU/USD|H1"}},
 		"a list with the default":    {fallback, "XAU/USD", "H1", map[string]any{"watchers": "WTICO/USD|M5,XAU/USD|H1"}, nil},
+		"default behind a list without an instrument": {map[string]any{"watchers": "|M5", "instrument": "XAU/USD", "granularity": "H1"}, "XAU/USD", "H1",
+			map[string]any{"watchers": "WTICO/USD|M5"}, []string{"XAU/USD|H1"}},
+		"an entry of three parts": {map[string]any{"watchers": "WTICO/USD|M5|x,XAU/USD|H1"}, "WTICO/USD", "M5",
+			map[string]any{"watchers": "XAU/USD|H1"}, []string{"WTICO/USD|M5"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, d := t.Context(), testutil.DB(t)
@@ -331,6 +335,27 @@ func TestThePairOfAnOpenPositionStaysWatched(t *testing.T) {
 				t.Fatalf("a closed position still holds its pair: %v", err)
 			}
 		})
+	}
+}
+
+func TestAnOpenPositionIsReportedBeforeItsEnabledBot(t *testing.T) {
+	ctx, d := t.Context(), testutil.DB(t)
+	seed := map[string]any{
+		"watchers": "WTICO/USD|M5,XAU/USD|H1",
+		"bot":      map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true}}},
+	}
+	if _, _, err := settings.Write(ctx, d, settings.FromAPI, seed, nil); err != nil {
+		t.Fatal(err)
+	}
+	openPosition(t, d, "open", "WTICO/USD", "M5")
+	before := load(t, d)
+	_, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": "XAU/USD|H1"}, nil)
+	var held settings.PositionError
+	if !errors.As(err, &held) || !slices.Equal(held.Pairs, []string{"WTICO/USD|M5"}) {
+		t.Fatalf("got %v, want the position error", err)
+	}
+	if after := load(t, d); !reflect.DeepEqual(after, before) {
+		t.Fatalf("a refused write changed the store: %+v, was %+v", after, before)
 	}
 }
 
