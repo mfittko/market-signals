@@ -441,8 +441,8 @@ curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: a
 
 The response carries the stored value in `botModelCalls`.
 
-A halted Go account skips every bar with the reason `halted`. To clear the halt, call the halt reset route. It sets the
-peak equity to the current equity, as the Node halt reset does. A healthy account stays unchanged:
+A halted Go account skips every bar of an enabled combo with the reason `halted`. To clear the halt, call the halt reset
+route. It sets the peak equity to the current equity, as the Node halt reset does. A healthy account stays unchanged:
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/paper/reset-halt
