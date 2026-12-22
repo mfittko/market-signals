@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import { readChat } from './chat-stream.ts';
 
 const memory = { type: 'memory', id: 'm', content: 'Keep £', weight: '2' };
+const draft = { type: 'rule', watched: false, rule: {
+  version: 1, instrument: 'WTICO/USD', timeframe: 'M5', cooldownBars: 5, mode: 'once', expiresAt: '2026-12-29T10:00:00Z',
+  conditions: [{ kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0 }],
+} };
 const frame = event => `data: ${JSON.stringify(event)}\n\n`;
 
-test('reports progress in order and releases memory only with a committed reply', async () => {
+test('reports progress in order and releases memory and rule drafts only with a committed reply', async () => {
   const events = [
     { type: 'thread', id: 'go:thread:a/b', title: 'Market' },
     { type: 'turn', id: 'message:1' },
@@ -13,19 +17,21 @@ test('reports progress in order and releases memory only with a committed reply'
     { type: 'tool', name: 'save_memory', state: 'done' },
     { type: 'delta', text: '£' },
   ];
-  const data = Buffer.from([...events, memory, { type: 'done', reply: 'Saved draft' }].map(frame).join(''));
+  const data = Buffer.from([...events, memory, draft, { type: 'done', reply: 'Saved draft' }].map(frame).join(''));
   const split = data.indexOf('£') + 1;
   const stream = new ReadableStream({ start(c) { c.enqueue(data.subarray(0, split)); c.enqueue(data.subarray(split)); c.close(); } });
   const seen = [];
   const result = await readChat(stream, new AbortController().signal, e => seen.push(e));
   assert.deepEqual(seen, events);
-  assert.deepEqual(result, { reply: 'Saved draft', memories: [memory] });
+  assert.deepEqual(result, { reply: 'Saved draft', memories: [memory], drafts: [draft] });
 });
 
 test('missing done, server errors and malformed frames never expose pending proposals', async () => {
   for (const [end, reason] of [['', /interrupted/], [frame({ type: 'error', error: 'failed' }), /failed/],
-    [frame({ type: 'thread', id: 1, title: 'bad' }), /invalid/i], ['data: {\n\n', /invalid/i]]) {
-    await assert.rejects(readChat(new Response(frame(memory) + end).body, new AbortController().signal, assert.fail), reason);
+    [frame({ type: 'thread', id: 1, title: 'bad' }), /invalid/i], ['data: {\n\n', /invalid/i],
+    [frame({ ...draft, watched: undefined }) + frame({ type: 'done', reply: 'ok' }), /invalid/i],
+    [frame({ ...draft, rule: { ...draft.rule, conditions: [{ kind: 'rsi' }] } }) + frame({ type: 'done', reply: 'ok' }), /invalid/i]]) {
+    await assert.rejects(readChat(new Response(frame(memory) + frame(draft) + end).body, new AbortController().signal, assert.fail), reason);
   }
 });
 

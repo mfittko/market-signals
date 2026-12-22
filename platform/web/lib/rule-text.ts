@@ -42,9 +42,14 @@ export function conditionText(c: Condition): string {
 export const modeText = (r: Pick<AlertRule, 'mode' | 'cooldownBars'>) =>
   r.mode === 'once' ? 'Fires once' : r.cooldownBars === 0 ? 'Fires on every match' : `Repeats, silent for ${r.cooldownBars} bar${r.cooldownBars === 1 ? '' : 's'} after a fire`;
 
+export const firesWhen = (r: Pick<AlertRule, 'conditions'>) => `Fires when ${r.conditions.map(conditionText).join(' and ')}.`;
+
+export const UNWATCHED = 'This instrument and timeframe are not watched, so the rule is not evaluated.';
+export const DELIVERY = 'A new fire sends a Pushover message while Pushover is on and Go owns the alerts. Browser notifications follow the signal preference in Settings.';
+
 // The pill label, its class and a sentence for a rule that cannot fire now.
 export function ruleState({ state, reason }: Pick<AlertRule, 'state' | 'reason'>): { label: string; cls: string; note?: string } {
-  const unwatched = reason === 'pair not watched' ? 'This instrument and timeframe are not watched, so the rule is not evaluated.' : undefined;
+  const unwatched = reason === 'pair not watched' ? UNWATCHED : undefined;
   if (state === 'fired') return { label: 'Fired', cls: '', note: unwatched };
   if (state === 'expired') return { label: 'Expired', cls: 's-expired', note: unwatched };
   if (state === 'muted') return { label: 'Muted', cls: '', note: unwatched };
@@ -58,9 +63,9 @@ export function ruleState({ state, reason }: Pick<AlertRule, 'state' | 'reason'>
 // The value of a datetime-local field, in the time zone of the browser.
 export const localInput = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
-// The PUT body. edits holds only the fields that the operator changed, as text: mode, cooldown, expires, and level or
-// threshold with the index of its condition. An empty number becomes null in JSON, never 0.
-export function ruleBody(rule: AlertRule, edits: Record<string, string>) {
+// The body of a create or an edit. edits holds only the fields that the operator changed, as text: mode, cooldown, expires,
+// and level or threshold with the index of its condition. An empty number becomes null in JSON, never 0.
+export function ruleBody(rule: Omit<AlertRule, 'id' | 'muted' | 'state' | 'reason' | 'lastFire'>, edits: Record<string, string>) {
   const number = <T,>(key: string, stored: T) => (key in edits ? parseFloat(edits[key]) : stored);
   return {
     version: rule.version, instrument: rule.instrument, timeframe: rule.timeframe,
