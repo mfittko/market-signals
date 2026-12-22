@@ -6,7 +6,8 @@
 //	go run ./cmd/import --sqlite ../data/candles.db --news --commit                            # write the news tables only
 //
 // --news copies only news, news_provider_observations and news_provider_state and checks their row counts.
-// Dry runs also reconcile imported content before rollback. The provider budgets and disable windows move
+// Dry runs also reconcile imported content before rollback and name each differing row. The text report prints the
+// first 20 keys per table, --json prints all of them, and import_runs stores only the counts. The provider budgets and disable windows move
 // with it; a re-run never lowers a stored budget count, and only a later Node disable window replaces a stored one.
 package main
 
@@ -89,6 +90,20 @@ func print(r *legacy.Report) {
 			mark = "FAIL"
 		}
 		fmt.Printf("  %s %s: %s\n", mark, c.Name, c.Detail)
+	}
+	const shown = 20
+	if len(r.Differences) > 0 {
+		fmt.Println("\ndifferences")
+	}
+	for _, n := range names {
+		diffs := r.Differences[n]
+		if len(diffs) == 0 {
+			continue
+		}
+		fmt.Printf("  %s: %d rows, first %d shown\n", n, len(diffs), min(shown, len(diffs)))
+		for _, d := range diffs[:min(shown, len(diffs))] {
+			fmt.Printf("    %-11s %s\n", d.State, d.Key)
+		}
 	}
 	for _, n := range r.Notes {
 		fmt.Println("note:", n)
