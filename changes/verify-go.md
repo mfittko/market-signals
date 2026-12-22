@@ -1,0 +1,1 @@
+- Tooling: `npm run verify` runs the Go tests when Go is installed; it probed Go with `go --version`, which always fails, and skipped them (#680)
