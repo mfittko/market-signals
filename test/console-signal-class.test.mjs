@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isAlerted, notAlertedLabel, signalId, signalTitle } from '../platform/web/lib/signal-class.ts';
 
-// Only verdict 'alert' means the engine notified. Every other value the engine writes must not pass.
-test('only an alert verdict counts as alerted', () => {
-  assert.equal(isAlerted({ verdict: 'alert' }), true);
-  for (const verdict of ['suppress', 'duplicate', 'backfill', null, undefined]) assert.equal(isAlerted({ verdict }), false, String(verdict));
+// The verdicts 'alert' and 'unfiltered' pass. Every other value that the alert owner writes must not pass.
+test('only an alert or unfiltered verdict counts as passed', () => {
+  for (const verdict of ['alert', 'unfiltered']) assert.equal(isAlerted({ verdict }), true, verdict);
+  for (const verdict of ['suppress', 'duplicate', 'backfill', 'muted', null, undefined]) assert.equal(isAlerted({ verdict }), false, String(verdict));
 });
 
 test('an impulse row is titled as an impulse and a flip as a flip', () => {
