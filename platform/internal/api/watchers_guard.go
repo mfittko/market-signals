@@ -36,15 +36,15 @@ func (s *Server) engineGetJSON(ctx context.Context, path string, out any) error 
 }
 
 // goRemovalRefusal is the guard while Go owns the bot: the Go store holds the bots and the positions, and the Node
-// book is empty. A failed read refuses. The position comes first, because a bot that is off no longer closes it.
+// book is empty. A failed read refuses. The position comes first, because switching the bot off does not free its pair.
 func (s *Server) goRemovalRefusal(ctx context.Context, values map[string]any, removed []string) string {
-	const off = " switch the bot off in the Go settings with PATCH /api/v1/settings and remove the pair."
+	const where = " in the Go settings with PATCH /api/v1/settings"
 	held, err := settings.HeldPairs(ctx, s.st.DB, removed)
 	if err != nil {
 		return "The alert list was not changed: the open positions of the paper bot could not be read."
 	}
 	if len(held) > 0 {
-		return "Signal alerts stay on for " + strings.Join(held, ", ") + " while the paper bot holds an open position there, because the bot needs the pair watched to close it. Keep the bot on until the position closes. Then" + off
+		return "Signal alerts stay on for " + strings.Join(held, ", ") + " while the paper bot holds an open position there, because its stop and target are checked only while the pair is watched. The pair stays watched until the position closes. You can switch the bot off before that" + where + ". Remove the pair after the position closes."
 	}
 	for _, p := range removed {
 		inst, gran, _ := strings.Cut(p, "|")
@@ -54,7 +54,7 @@ func (s *Server) goRemovalRefusal(ctx context.Context, values map[string]any, re
 			return "The alert list was not changed: the paper bot of " + p + " could not be read."
 		}
 		if bot.Enabled {
-			return "Signal alerts stay on for " + p + " while its paper bot is on, because the bot trades only watched pairs. First" + off
+			return "Signal alerts stay on for " + p + " while its paper bot is on, because the bot trades only watched pairs. First switch the bot off" + where + " and remove the pair."
 		}
 	}
 	return ""

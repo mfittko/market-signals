@@ -180,7 +180,8 @@ func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base 
 		if o != FromImport && slices.ContainsFunc(changed, func(k string) bool {
 			return k == "watchers" || k == "bot" || k == "instrument" || k == "granularity"
 		}) {
-			// The position rule comes first: a bot that is switched off no longer settles its open position.
+			// The position rule comes first: disabling the bot, the recovery of the bot rule, does not free the pair
+			// while the position is open.
 			held, err := HeldPairs(ctx, tx, RemovedPairs(cur.Values, next))
 			if err != nil {
 				return err
