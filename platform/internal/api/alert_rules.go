@@ -1,10 +1,8 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -12,8 +10,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/rules"
 )
-
-const defaultCooldownBars = 5
 
 // Test hook for the rule routes.
 var ruleNow = time.Now
@@ -95,59 +91,17 @@ func (s *Server) ruleResult(w http.ResponseWriter, id int64, err error) {
 	}
 }
 
-// decodeRule reads a rule body and fills the default mode and cooldown. The store validates the rest.
+// decodeRule reads a rule body. The store validates the rule.
 func decodeRule(w http.ResponseWriter, r *http.Request) (domain.Rule, bool) {
-	var b struct {
-		Version      int             `json:"version"`
-		Instrument   string          `json:"instrument"`
-		Timeframe    string          `json:"timeframe"`
-		Conditions   json.RawMessage `json:"conditions"` // raw, because a repeated key decodes into the elements of the first
-		CooldownBars *int            `json:"cooldownBars"`
-		ExpiresAt    string          `json:"expiresAt"`
-		Mode         string          `json:"mode"`
-	}
-	if !decodeStrict(w, r, &b) {
+	var body json.RawMessage
+	if !decodeStrict(w, r, &body) {
 		return domain.Rule{}, false
 	}
-	refuse := func(msg string) (domain.Rule, bool) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg})
-		return domain.Rule{}, false
+	rule, err := domain.ParseRule(body)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 	}
-	var conditions []struct {
-		domain.Condition
-		Threshold *float64 `json:"threshold"` // hides Condition.Threshold, so a missing one is not read as 0
-	}
-	if b.Conditions != nil { // the store refuses missing conditions
-		dec := json.NewDecoder(bytes.NewReader(b.Conditions))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&conditions); err != nil {
-			return refuse("conditions: " + err.Error())
-		}
-	}
-	rule := domain.Rule{Version: b.Version, Instrument: b.Instrument, Timeframe: b.Timeframe, CooldownBars: defaultCooldownBars, Mode: "once"}
-	for i, in := range conditions {
-		c := in.Condition
-		if in.Threshold != nil {
-			c.Threshold = *in.Threshold
-		} else if domain.ConditionKind(c.Kind).Threshold {
-			return refuse(fmt.Sprintf("conditions[%d].threshold: required for %s", i, c.Kind))
-		}
-		rule.Conditions = append(rule.Conditions, c)
-	}
-	if b.CooldownBars != nil {
-		rule.CooldownBars = *b.CooldownBars
-	}
-	if b.Mode != "" {
-		rule.Mode = b.Mode
-	}
-	if b.ExpiresAt != "" { // the store refuses a missing expiry
-		at, err := time.Parse(time.RFC3339, b.ExpiresAt)
-		if err != nil {
-			return refuse("expiresAt: expected an RFC 3339 time")
-		}
-		rule.ExpiresAt = at
-	}
-	return rule, true
+	return rule, err == nil
 }
 
 // decodeStrict reads one JSON value and refuses an unknown field, which decode ignores.

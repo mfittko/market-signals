@@ -1,7 +1,12 @@
 import { z } from 'zod';
+import { alertRulesSchema } from './contract.ts';
 
 const id = z.string().min(1);
 const memory = z.object({ type: z.literal('memory'), id, content: z.string(), weight: z.string() });
+const draft = z.object({
+  type: z.literal('rule'), watched: z.boolean(),
+  rule: alertRulesSchema.shape.rules.element.pick({ version: true, instrument: true, timeframe: true, conditions: true, cooldownBars: true, expiresAt: true, mode: true }),
+});
 const progress = z.discriminatedUnion('type', [
   z.object({ type: z.literal('thread'), id, title: z.string() }),
   z.object({ type: z.literal('turn'), id }),
@@ -9,17 +14,18 @@ const progress = z.discriminatedUnion('type', [
   z.object({ type: z.literal('delta'), text: z.string() }),
 ]);
 const frame = z.union([
-  progress, memory,
+  progress, memory, draft,
   z.object({ type: z.literal('done'), reply: z.string().min(1) }),
   z.object({ type: z.literal('error'), error: z.string() }),
 ]);
 
 export type Memory = z.infer<typeof memory>;
+export type Draft = z.infer<typeof draft>;
 
-// Go flushes one JSON data line per event. Proposals become usable only after done.
+// Go flushes one JSON data line per event. Proposals and drafts become usable only after done.
 export async function readChat(body: ReadableStream<Uint8Array>, signal: AbortSignal, update: (event: z.infer<typeof progress>) => void) {
   const reader = body.getReader(), decoder = new TextDecoder();
-  const memories: Memory[] = [];
+  const memories: Memory[] = [], drafts: Draft[] = [];
   let buffer = '';
   for (;;) {
     const { done, value } = await reader.read();
@@ -32,8 +38,9 @@ export async function readChat(body: ReadableStream<Uint8Array>, signal: AbortSi
       try { event = frame.parse(JSON.parse(line.replace(/^data: /, ''))); }
       catch { throw new Error('Invalid chat event.'); }
       if (event.type === 'error') throw new Error(event.error);
-      if (event.type === 'done') return { reply: event.reply, memories };
+      if (event.type === 'done') return { reply: event.reply, memories, drafts };
       if (event.type === 'memory') memories.push(event);
+      else if (event.type === 'rule') drafts.push(event);
       else update(event);
     }
   }

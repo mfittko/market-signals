@@ -407,10 +407,33 @@ also identifies which conditions the existing monitor accepts as tripwires.
 The routes need no token. The host and origin guards of the console routes cover them. No chat tool, worker tool or
 engine proxy route reaches them.
 
+The console chat has one rule tool, `draft_alert_rule`. It only drafts a rule and writes nothing. It takes `conditions` and
+optionally `instrument`, `timeframe`, `mode` and `cooldownBars`. The instrument and timeframe default to the chat view, and
+the mode and cooldown have the defaults above. The tool sets the expiry to seven days after the call. The API and the tool
+share the decoder `domain.ParseRule`.
+
+- A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
+  that is not in the `instruments` table and names the known ones. It refuses `news_escalation`, because a rule with that
+  kind never fires.
+- A call that breaks the top level of the tool schema ends the turn without a draft. Examples are another `mode`, a
+  cooldown out of range, missing `conditions` and an extra argument.
+- After the reply is stored, the chat stream sends one event per draft before `done`:
+  `{"type": "rule", "rule": {...}, "watched": true}`. `watched` tells whether the settings watch the pair. A failed or
+  stopped turn sends no draft.
+- The conversation stores only the question and the reply. The tool itself makes no model call.
+- Only an OpenAI or OpenAI-compatible model gets the tool. The Claude Code runtime has no chat tools, so it cannot draft
+  a rule.
+
+The console shows each draft as a card below the reply. The card builds its text from the structured draft, holds no text
+of the model, and tells the operator when the pair is not watched. The operator can edit the expiry. Create sends the
+draft to `POST /api/v1/alert-rules`, which validates it again, and then shows the rule number. A refusal shows the error
+and keeps the card. When the request gets no usable answer, the card warns that the rule may be stored. Discard sends no
+request. The draft exists only in the open page, so a reload, another conversation or another chart view removes it.
+
 The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
 reason, expiry and last fire with its delivery, which reads `not sent` when that fire queued no message. A `fired` rule
 shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. Another instrument,
-timeframe or condition kind needs a new rule, which only a direct `POST` creates. The list refreshes every 30 seconds,
+timeframe or condition kind needs a new rule from a chat draft or a direct `POST`. The list refreshes every 30 seconds,
 and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
 lost. The API has no revision check, so a save replaces each change made while the form was open, except the muted flag.
 The save also replaces the expiry that a `once` rule gets when it fires, so it starts that rule again unless it is muted.

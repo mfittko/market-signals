@@ -74,7 +74,7 @@ func TestModelSteps(t *testing.T) {
 			names = append(names, def.Function.Name)
 		}
 		m := req.Messages
-		if req.Model != "test" || req.MaxTokens != 8192 || len(names) != 7 || !slices.Contains(names, "sentinel_news") ||
+		if req.Model != "test" || req.MaxTokens != 8192 || len(names) != 8 || !slices.Contains(names, "sentinel_news") ||
 			!slices.Contains(names, "fxempire_articles") || !strings.Contains(m[0]["content"].(string), "untrusted") ||
 			m[0]["role"] != "system" || m[1]["role"] != "user" || m[1]["content"] != "price?" {
 			t.Fatalf("request: %+v", req)
@@ -142,6 +142,14 @@ func TestModelStepsRejectBeforeDispatch(t *testing.T) {
 		"below minimum": toolRequest("2", "sentinel_news", `{"hours":0}`),
 		"above maximum": toolRequest("2", "sentinel_news", `{"hours":73}`),
 		"wrong boolean": toolRequest("2", "save_strategy", `{"name":"test","prompt":"avoid chasing headlines","dedicated":"true"}`),
+
+		"array for text":     toolRequest("2", "save_memory", `{"content":["ok"]}`),
+		"rule mode":          toolRequest("2", "draft_alert_rule", `{"conditions":[{"kind":"impulse"}],"mode":"always"}`),
+		"rule cooldown":      toolRequest("2", "draft_alert_rule", `{"conditions":[{"kind":"impulse"}],"cooldownBars":10001}`),
+		"rule conditions":    toolRequest("2", "draft_alert_rule", `{"conditions":{"kind":"impulse"}}`),
+		"missing conditions": toolRequest("2", "draft_alert_rule", `{"mode":"once"}`),
+		"rule expiry":        toolRequest("2", "draft_alert_rule", `{"conditions":[{"kind":"impulse"}],"expiresAt":"2026-12-29T10:00:00Z"}`),
+		"rule creation":      toolRequest("2", "create_alert_rule", `{"conditions":[{"kind":"impulse"}]}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			checkStopped(t, map[string]any{"role": "assistant", "tool_calls": []any{draft, bad}}, "tool_calls")
@@ -233,7 +241,7 @@ func checkStopped(t *testing.T, msg map[string]any, reason any) {
 		return nil
 	})
 	rows, readErr := Messages(t.Context(), d, thread)
-	if err == nil || calls != 1 || records != 1 || len(g.Proposals) != 0 || readErr != nil || len(rows) != 1 {
+	if err == nil || calls != 1 || records != 1 || len(g.Proposals)+len(g.Rules) != 0 || readErr != nil || len(rows) != 1 {
 		t.Fatalf("calls=%d records=%d proposals=%v rows=%v err=%v read=%v", calls, records, g.Proposals, rows, err, readErr)
 	}
 }

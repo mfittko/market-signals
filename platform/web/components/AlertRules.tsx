@@ -3,14 +3,14 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { api, type ApiError } from '@/lib/api';
 import { timeMs } from '@/lib/alerts';
 import { alertRulesSchema, type AlertRule } from '@/lib/contract';
-import { conditionText, localInput, modeText, ruleBody, ruleState, THRESHOLD_LABEL } from '@/lib/rule-text';
+import { conditionText, DELIVERY, firesWhen, localInput, modeText, ruleBody, ruleState, THRESHOLD_LABEL } from '@/lib/rule-text';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 
 export const when = (iso: string) => new Date(timeMs(iso)).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-// The operator's alert rules with their state. There is no create control: a rule comes from the api.
+// The operator's alert rules with their state. There is no create control: a rule comes from a chat draft or the api.
 export function AlertRules() {
   const [rules, setRules] = useState<AlertRule[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -38,9 +38,8 @@ export function AlertRules() {
   return (
     <Card title="Alert rules">
       <p className="small muted" style={{ marginTop: 0 }}>
-        A rule records its fires and shows the last one here. A new fire sends a Pushover message while Pushover is on and Go owns the alerts. Browser
-        notifications follow the signal preference in Settings. Rules are checked on completed bars only. When the checks are further apart than one bar, a
-        bar that opened more than three bars before the check is never evaluated.
+        A rule records its fires and shows the last one here. {DELIVERY} Rules are checked on completed bars only. When the checks are further apart than
+        one bar, a bar that opened more than three bars before the check is never evaluated.
       </p>
       <p ref={status} tabIndex={-1} role="status" className={deleted ? 'msg ok' : 'sr-only'}>{deleted}</p>
       {error && <p className="msg err" role="alert">{error}{rules && ' The list shows the last loaded rules.'}</p>}
@@ -86,7 +85,7 @@ function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Pr
   const problem = error && <p key={error.text} ref={reveal} className="msg err" role="alert" style={{ gridColumn: '1 / -1', margin: 0 }}>{error.text}</p>;
   return (
     <li className="agent">
-      <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}><strong>{r.instrument} {r.timeframe}</strong> Fires when {r.conditions.map(conditionText).join(' and ')}.</div>
+      <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}><strong>{r.instrument} {r.timeframe}</strong> {firesWhen(r)}</div>
       <div><span className={`pill ${cls}`}>{label}</span></div>
       <div className="small muted" style={{ gridColumn: '1 / -1' }}>
         Rule {r.id} · {modeText(r)} · {r.lastFire ? `Last fire: bar of ${when(r.lastFire.barTime)}, close ${r.lastFire.close}, message ${r.lastFire.delivery || 'not sent'}` : 'No fire yet'} · {r.state === 'fired' ? 'Ended' : r.state === 'expired' ? 'Expired' : 'Expires'} {when(r.expiresAt)}

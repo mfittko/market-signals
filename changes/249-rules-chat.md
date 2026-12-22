@@ -1,0 +1,2 @@
+- Platform: the console chat can draft an alert rule with the tool `draft_alert_rule`. The tool checks the draft like the rules API, sets an expiry of seven days and writes nothing. The Claude Code runtime has no chat tools and cannot draft a rule (#249).
+- Console: the chat shows a drafted alert rule as a card in plain words with an editable expiry. Only its Create button saves the rule. Discard sends nothing, and a reload removes the card (#249).

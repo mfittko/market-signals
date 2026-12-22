@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification with the engine stopped, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification with the engine stopped, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the agent choice of a new run, and worker offline. Engine-backed routes are answered from
 // fixtures/engine.json inside the browser, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { webkit } from 'playwright';
+import { localInput } from '../lib/rule-text.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000';
@@ -109,6 +110,132 @@ scenario('stop keeps the chat draft and late list errors preserve recovery guida
   list.resolve();
   await see(page.getByRole('alert').filter({ hasText: 'List unavailable' }), 'List unavailable', 'console.log');
   if (!await guidance.isVisible()) throw new Error('List error hid provider guidance');
+});
+
+const RULES = BASE + '/api/v1/alert-rules';
+const DAY = 24 * 3600e3;
+const storedRules = async () => (await api('GET', '/alert-rules')).rules;
+// answers one chat turn with this draft and a reply that contradicts it, and returns the card
+const draftCard = async (page, rule, watched) => {
+  await page.route('**/api/v1/chat/threads?*', (route) => route.fulfill({ json: { threads: [] } }));
+  const reply = 'I saved a rule that repeats when gold rises above 10.';
+  const frames = [{ type: 'turn', id: 'go:message:e2e' }, { type: 'delta', text: reply }, { type: 'rule', rule, watched }, { type: 'done', reply }];
+  await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
+  // the panel requests its list only after hydration, and text before that is lost
+  await Promise.all([page.waitForRequest('**/api/v1/chat/threads?*'), page.goto(BASE + '/instruments/smoke-test')]);
+  await page.getByLabel('Message', { exact: true }).fill('Tell me when it closes below 91.69');
+  await press(page.getByRole('button', { name: 'Send', exact: true }), 'Send', 'console.log');
+  await see(page.getByText(reply, { exact: true }), reply, 'console.log');
+  const card = page.getByRole('form', { name: 'Alert rule draft', exact: true });
+  await see(card.getByText('Alert rule draft, not saved', { exact: true }), 'Alert rule draft, not saved', 'console.log');
+  return card;
+};
+const cardShows = async (card, wanted, unwanted) => {
+  const text = await card.textContent();
+  for (const t of wanted) if (!text.includes(t)) throw new Error(`${current}: the card lacks "${t}": ${text}`);
+  for (const t of unwanted) if (text.includes(t)) throw new Error(`${current}: the card shows "${t}": ${text}`);
+};
+const focused = (page, text) => page.waitForFunction((t) => document.activeElement?.role === 'status' && document.activeElement.textContent.includes(t), text, { timeout: WAIT_MS })
+  .catch(() => { throw new Error(`${current}: the focus is not on "${text}"`); });
+const draftRule = (fields) => ({
+  version: 1, instrument: 'SMOKE/TEST', timeframe: 'M5', cooldownBars: 5, mode: 'once', expiresAt: new Date(Date.now() + 7 * DAY).toISOString(),
+  conditions: [{ kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0 }, { kind: 'volume_ratio', threshold: 1.5 }], ...fields,
+});
+const NOT_WATCHED = 'This instrument and timeframe are not watched, so the rule is not evaluated.';
+
+scenario('only Create saves the structured rule draft of the chat', async (page) => {
+  const before = (await storedRules()).map((r) => r.id);
+  const rule = draftRule();
+  const card = await draftCard(page, rule, false);
+  await cardShows(card, [
+    'SMOKE/TEST M5 Fires when the bar closes below 91.69 and volume is at least 1.5 times the average of the 20 bars before.', 'Fires once', NOT_WATCHED,
+    'A new fire sends a Pushover message while Pushover is on and Go owns the alerts. Browser notifications follow the signal preference in Settings.',
+  ], ['gold', 'silent for']);
+  const expiry = card.getByLabel(/^Expiry/);
+  await holds(expiry, localInput(Date.parse(rule.expiresAt)), 'console.log');
+  const edited = localInput(Date.now() + 3 * DAY);
+  await expiry.fill(edited);
+
+  const held = Promise.withResolvers();
+  let posts = 0;
+  await page.route(RULES, async (route) => {
+    if (route.request().method() === 'POST') { posts++; await held.promise; }
+    return route.continue();
+  });
+  const create = card.getByRole('button', { name: 'Create', exact: true });
+  await Promise.all([page.waitForRequest((r) => r.url() === RULES && r.method() === 'POST'), create.click()]);
+  await create.click();
+  await card.getByRole('button', { name: 'Discard', exact: true }).click();
+  const addedRules = async () => (await storedRules()).filter((r) => !before.includes(r.id));
+  try {
+    held.resolve();
+    await see(card.getByText(/^Rule \d+ is created and expires /), 'Rule N is created', 'api.log');
+    await focused(page, 'is created and expires');
+    const added = await addedRules();
+    if (posts !== 1 || added.length !== 1) throw new Error(`${current}: ${posts} requests stored ${added.length} rules, want one`);
+    const { id, instrument, timeframe, mode, cooldownBars, conditions, expiresAt } = added[0];
+    const got = JSON.stringify([instrument, timeframe, mode, cooldownBars, conditions]);
+    const want = JSON.stringify([rule.instrument, rule.timeframe, rule.mode, rule.cooldownBars, rule.conditions]);
+    if (got !== want || Date.parse(expiresAt) !== Date.parse(edited)) throw new Error(`${current}: stored ${got} until ${expiresAt}, want ${want} until ${edited}`);
+    await cardShows(card, [`Rule ${id} is created`], ['not saved']);
+    if (await card.getByRole('button').count()) throw new Error(`${current}: the card keeps buttons after Create`);
+    if (await card.getByRole('link', { name: 'Alerts page', exact: true }).getAttribute('href') !== '/alerts') throw new Error(`${current}: no link to the Alerts page`);
+  } finally {
+    for (const r of await addedRules()) await api('DELETE', `/alert-rules/${r.id}`);
+  }
+});
+
+scenario('a refused, unanswered or discarded rule draft stores nothing', async (page) => {
+  const before = JSON.stringify(await storedRules());
+  const card = await draftCard(page, draftRule({ mode: 'repeat', conditions: [{ kind: 'close_beyond', dir: 'below', level: -1, threshold: 0 }] }), true);
+  await cardShows(card, ['Repeats, silent for 5 bars after a fire'], [NOT_WATCHED]);
+  let posts = 0;
+  let broken = false;
+  await page.route(RULES, (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    posts++;
+    return broken ? route.fulfill({ status: 500, body: 'Internal Server Error' }) : route.continue();
+  });
+  const expiry = card.getByLabel(/^Expiry/);
+  let edited = localInput(Date.now() + 2 * DAY);
+  const create = card.getByRole('button', { name: 'Create', exact: true });
+  await expiry.fill(edited);
+  await create.click();
+  await see(card.getByRole('alert').filter({ hasText: 'conditions[0].level: expected positive price' }), 'conditions[0].level: expected positive price', 'api.log');
+  await holds(expiry, edited, 'console.log');
+
+  broken = true;
+  const warning = card.getByRole('alert').filter({ hasText: 'No usable answer arrived, so the rule may be stored. Check the Alerts page before the next Create.' });
+  for (const [width, days] of [[390, 3], [1440, 4]]) {
+    await page.setViewportSize({ width, height: 900 });
+    edited = localInput(Date.now() + days * DAY);
+    await expiry.fill(edited);
+    await holds(expiry, edited, 'console.log');
+    // the first pass follows the refusal, the second follows the warning
+    if (posts === 1) {
+      await card.getByRole('alert').waitFor({ state: 'detached', timeout: WAIT_MS })
+        .catch(() => { throw new Error(`${current}: a new expiry keeps the old refusal`); });
+    } else if (!await warning.isVisible()) throw new Error(`${current}: a new expiry removes the warning that the rule may be stored`);
+    // the answer of this request, so that the old warning cannot pass the next check
+    await Promise.all([page.waitForResponse((r) => r.url() === RULES && r.request().method() === 'POST'), create.click()]);
+    await see(warning, 'No usable answer arrived', 'console.log');
+    await see(warning.getByRole('link', { name: 'Alerts page', exact: true }), 'Alerts page', 'console.log');
+    await holds(expiry, edited, 'console.log');
+    // the message and both buttons lie inside the conversation box and the window
+    await page.waitForFunction(() => {
+      const log = document.querySelector('[role="log"]'), box = log.getBoundingClientRect();
+      return [...log.querySelectorAll('form [role="alert"], form button')].every((el) => {
+        const r = el.getBoundingClientRect();
+        return r.top >= Math.max(box.top, 0) && r.bottom <= Math.min(box.bottom, innerHeight);
+      });
+    }, null, { timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: the message or a button is cut off at ${width} px`); });
+  }
+
+  await card.getByRole('button', { name: 'Discard', exact: true }).click();
+  await see(page.getByText('Draft discarded', { exact: true }), 'Draft discarded', 'console.log');
+  await focused(page, 'Draft discarded');
+  if (await card.count() || posts !== 3) throw new Error(`${current}: ${posts} requests, want 3, or the card stays after Discard`);
+  if (JSON.stringify(await storedRules()) !== before) throw new Error(`${current}: the stored rules changed`);
 });
 
 scenario('failed model run from the console', async (page, problems) => {
