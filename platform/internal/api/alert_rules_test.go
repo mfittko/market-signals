@@ -338,7 +338,7 @@ func TestRuleRoutesRefuseForeignPagesAndTheEngineProxy(t *testing.T) {
 		}
 	}
 	proxy := strings.Replace(a.url, "/api/v1/", "/api/v1/engine/", 1)
-	for method, want := range map[string]int{"GET": 404, "POST": 404, "DELETE": 404, "PUT": 405, "PATCH": 405} {
+	for method, want := range map[string]int{"GET": 404, "POST": 404, "DELETE": 405, "PUT": 405, "PATCH": 405} {
 		if code, _ := call(t, method, proxy, "", a.body("WTICO/USD", ruleDay, ""), nil); code != want {
 			t.Errorf("%s through the engine proxy: %d, want %d", method, code, want)
 		}

@@ -1195,7 +1195,7 @@ func TestEngineProxyAllowlist(t *testing.T) {
 			t.Fatalf("%s memories should be refused, got %d", m, code)
 		}
 	}
-	if code, _ := get("DELETE", "/api/v1/engine/settings"); code != 404 {
+	if code, _ := get("DELETE", "/api/v1/engine/settings"); code != 405 {
 		t.Fatalf("DELETE settings should be refused, got %d", code)
 	}
 	for _, route := range []string{"/api/v1/engine/predict", "/api/v1/engine/predictions"} {
