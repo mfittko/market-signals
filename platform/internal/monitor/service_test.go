@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,11 +26,19 @@ import (
 )
 
 type fakeFeed struct {
-	m   Market
-	err error
+	m      Market
+	err    error
+	refuse func(instrument string) error // per read; optional
 }
 
-func (f *fakeFeed) Market(context.Context, string, string) (Market, error) { return f.m, f.err }
+func (f *fakeFeed) Market(_ context.Context, instrument, _ string) (Market, error) {
+	if f.refuse != nil {
+		if err := f.refuse(instrument); err != nil {
+			return Market{}, err
+		}
+	}
+	return f.m, f.err
+}
 
 type rig struct {
 	t    *testing.T
@@ -44,24 +53,7 @@ func newRig(t *testing.T, plan *domain.Plan) *rig {
 	t.Helper()
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
-	if err := st.UpsertAgent(ctx, queue.Agent{ID: "a1", Name: "a1", Instrument: "WTICO/USD", Granularity: "M5", Runtime: "mock",
-		AllowedTools: []string{"get_snapshot"}, Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	// an accepted engine entry: long at 100, stop 98, target 106
-	_, err := st.Ingest(ctx, queue.IngestInput{IdemKey: fmt.Sprintf("open-%d", time.Now().UnixNano()), Instrument: "WTICO/USD", Granularity: "M5", Event: "flip",
-		Source: "engine", Trigger: "flip", Payload: json.RawMessage(`{"close":100,"quote":{"last":100},"portfolio":{"halted":false,"positions":[]}}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := st.Claim(ctx, "w", []string{"mock"})
-	if err != nil || c == nil {
-		t.Fatal("claim", err)
-	}
-	tgt := 106.0
-	if _, err := st.Complete(ctx, c.Attempt.ID, c.Attempt.Fence, queue.CompleteInput{Proposal: &domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 98, Target: &tgt, Plan: plan}}); err != nil {
-		t.Fatal(err)
-	}
+	openLong(t, st, "a1", "WTICO/USD", plan)
 	// base follows the stored entry time, so a test that starts near a minute
 	// boundary cannot put the first bar before the entry
 	ps, err := st.ListPositions(ctx, "open", 1)
@@ -74,6 +66,29 @@ func newRig(t *testing.T, plan *domain.Plan) *rig {
 	return r
 }
 
+// openLong stores an agent and its accepted engine entry: long at 100, stop 98, target 106.
+func openLong(t *testing.T, st *queue.Store, agent, instrument string, plan *domain.Plan) {
+	t.Helper()
+	ctx := context.Background()
+	if err := st.UpsertAgent(ctx, queue.Agent{ID: agent, Name: agent, Instrument: instrument, Granularity: "M5", Runtime: "mock",
+		AllowedTools: []string{"get_snapshot"}, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.Ingest(ctx, queue.IngestInput{IdemKey: fmt.Sprintf("open-%d", time.Now().UnixNano()), Instrument: instrument, Granularity: "M5", Event: "flip",
+		Source: "engine", Trigger: "flip", Payload: json.RawMessage(`{"close":100,"quote":{"last":100},"portfolio":{"halted":false,"positions":[]}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := st.Claim(ctx, "w", []string{"mock"})
+	if err != nil || c == nil {
+		t.Fatal("claim", err)
+	}
+	tgt := 106.0
+	if _, err := st.Complete(ctx, c.Attempt.ID, c.Attempt.Fence, queue.CompleteInput{Proposal: &domain.Decision{Action: "open", Side: "long", Notional: 1000, Stop: 98, Target: &tgt, Plan: plan}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // bars appends bars starting n minutes after the base minute: o, h, l, c.
 func (r *rig) bar(minute int, o, h, l, c float64) {
 	r.feed.m.Bars = append(r.feed.m.Bars, Bar{Time: r.base.Add(time.Duration(minute) * time.Minute), Open: o, High: h, Low: l, Close: c, Volume: 10})
@@ -83,6 +98,14 @@ func (r *rig) tick() {
 	r.t.Helper()
 	if err := r.svc.Tick(r.ctx); err != nil {
 		r.t.Fatal(err)
+	}
+}
+
+// tickNotJudged runs one tick that must report a position it could not judge.
+func (r *rig) tickNotJudged() {
+	r.t.Helper()
+	if err := r.svc.Tick(r.ctx); !errors.Is(err, errNotJudged) {
+		r.t.Fatalf("the tick returned %v, want %v", err, errNotJudged)
 	}
 }
 
@@ -147,6 +170,7 @@ func TestStopFillClosesAtTheStopWithRealizedResult(t *testing.T) {
 	if p.Status != "closed" || p.ExitReason != "stop" || p.ExitPrice == nil || *p.ExitPrice != 98 || *p.Realized != -20 {
 		t.Fatalf("%+v", p)
 	}
+	r.feed.err = errors.New("engine down") // without an open position the pass stays clean whatever the feed says
 	r.tick()
 	if r.pos().BarsHeld != 1 {
 		t.Fatal("a closed position is not advanced")
@@ -213,7 +237,7 @@ func TestGoOwnedTickJudgesThePositionWithoutAnEngine(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			r.tick()
+			r.tickNotJudged()
 			if p := r.pos(); p.Status != "open" || p.LastBarTime != nil || !strings.Contains(logs.String(), "paper account not seeded") {
 				t.Fatalf("a missing account skips the tick and logs why: %+v %s", p, logs.String())
 			}
@@ -237,7 +261,7 @@ func TestFeedErrorLeavesThePositionUntouchedAndCatchesUpLater(t *testing.T) {
 	r := newRig(t, &domain.Plan{})
 	r.bar(0, 100, 100.4, 99.6, 100.2)
 	r.feed.err = errors.New("engine down")
-	r.tick()
+	r.tickNotJudged()
 	if r.pos().BarsHeld != 0 {
 		t.Fatal("no bars may be applied while the feed is down")
 	}
@@ -248,21 +272,95 @@ func TestFeedErrorLeavesThePositionUntouchedAndCatchesUpLater(t *testing.T) {
 	}
 }
 
-// A hold-back is the normal wait for the keeper, so it logs at Debug; other feed errors stay at Warn.
-func TestHeldBackFeedLogsAtDebug(t *testing.T) {
+// A hold-back is the normal wait for the keeper, so it logs at Debug; other feed errors stay at Warn. Neither kind of
+// pass is clean, and Run adds no line of its own.
+func TestHeldBackFeedLogsAtDebugAndKeepsTheLastPass(t *testing.T) {
 	r := newRig(t, &domain.Plan{})
 	var buf strings.Builder
 	r.svc.Log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	r.feed.err = fmt.Errorf("WTICO/USD M5 bar not stored yet: %w", ErrHeldBack)
-	r.tick()
-	if got := buf.String(); !strings.Contains(got, "level=DEBUG") || !strings.Contains(got, "monitor feed") {
-		t.Fatalf("a hold-back logs the monitor feed line at Debug: %s", got)
-	}
+	r.svc.LastPass = &LastPass{}
+	r.svc.LastPass.Mark(r.base)
+	down, held := errors.New("engine down"), fmt.Errorf("WTICO/USD M5 bar not stored yet: %w", ErrHeldBack)
+	r.feed.err = held
+	r.tickNotJudged()
 	buf.Reset()
-	r.feed.err = errors.New("engine down")
+
+	ctx, stop := context.WithCancel(r.ctx)
+	defer stop()
+	passes := 0
+	r.feed.refuse = func(string) error {
+		passes++
+		if passes == 4 { // three passes are complete
+			stop()
+		}
+		if passes%2 == 0 {
+			return held
+		}
+		return down
+	}
+	r.svc.Run(ctx, time.Millisecond)
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if !strings.Contains(line, `msg="monitor feed"`) {
+			t.Fatalf("only the feed line may be logged: %s", line)
+		}
+		got = append(got, strings.Fields(line)[1])
+	}
+	if want := []string{"level=WARN", "level=DEBUG", "level=WARN", "level=DEBUG"}; !slices.Equal(got, want) {
+		t.Fatalf("log levels %v, want %v", got, want)
+	}
+	if age := r.svc.LastPass.AgeSeconds(r.svc.now()); age == nil || *age != 1800 {
+		t.Fatalf("the last clean pass must keep its time: %v", age)
+	}
+}
+
+// One unreadable instrument, listed first, leaves the pass unmarked and does not stop the readable one.
+func TestAnUnreadableInstrumentLeavesThePassUnmarkedAndTheOthersJudged(t *testing.T) {
+	r := newRig(t, &domain.Plan{})
+	openLong(t, r.st, "a2", "XAG/USD", nil)
+	if ps, err := r.st.ListPositions(r.ctx, "open", 5); err != nil || len(ps) != 2 || ps[0].Instrument != "XAG/USD" {
+		t.Fatalf("the unreadable instrument must come first: %+v %v", ps, err)
+	}
+	r.bar(0, 99, 99.2, 97.5, 98.5) // through the stop
+	r.svc.LastPass = &LastPass{}
+	ctx, stop := context.WithCancel(r.ctx)
+	defer stop()
+	passes := 0
+	r.feed.refuse = func(instrument string) error {
+		if instrument != "XAG/USD" {
+			return nil
+		}
+		if passes++; passes == 2 { // the first pass is complete
+			stop()
+		}
+		return errors.New("no market")
+	}
+	r.svc.Run(ctx, time.Millisecond)
+	if r.svc.LastPass.AgeSeconds(r.svc.now()) != nil {
+		t.Fatal("a pass with an unread position must not be marked")
+	}
+	ps, err := r.st.ListPositions(r.ctx, "closed", 5)
+	if err != nil || len(ps) != 1 || ps[0].Instrument != "WTICO/USD" || ps[0].ExitReason != "stop" || *ps[0].ExitPrice != 98 {
+		t.Fatalf("the readable position fills its stop: %+v %v", ps, err)
+	}
+	r.tickNotJudged()
+	r.feed.refuse = nil
 	r.tick()
-	if got := buf.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "monitor feed") {
-		t.Fatalf("another feed error stays at Warn: %s", got)
+}
+
+func TestARefusedPositionSaveIsNotACleanPass(t *testing.T) {
+	r := newRig(t, &domain.Plan{})
+	if _, err := r.st.DB.Exec(`CREATE TRIGGER refuse_save BEFORE UPDATE ON shadow_positions BEGIN SELECT RAISE(ABORT,'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	r.bar(0, 100, 100.4, 99.6, 100.2)
+	r.tickNotJudged()
+	if _, err := r.st.DB.Exec(`DROP TRIGGER refuse_save`); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+	if r.pos().BarsHeld != 1 {
+		t.Fatal("the next tick saves the position")
 	}
 }
 
