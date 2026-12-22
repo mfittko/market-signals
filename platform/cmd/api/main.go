@@ -23,6 +23,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/api"
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/evaluation"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/news"
@@ -126,6 +127,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
 	// after the stack lock, so one api writes the journal
 	p.pullback = pullbackLoop(os.Getenv, pullbackSpec, st.DB, zone, cfg.Swing, log)
+	p.reviews = func(ctx context.Context) { evaluation.RunReviews(ctx, st.DB, log, time.Hour) }
 	log.Info("control plane starting", "addr", addr, "engine", engine)
 	return run(ctx, p)
 }
@@ -143,13 +145,14 @@ type plane struct {
 	monitor func(context.Context) // the position monitor; blocks until its context ends
 	// pullback blocks until its context ends; nil unless MS_PULLBACK_JOURNAL and MS_PULLBACK_START are set
 	pullback func(context.Context)
+	reviews  func(context.Context) // the weekly strategy review; blocks until its context ends
 	// stopStreams ends the long-lived event streams when shutdown starts; nil when the handler has none.
 	stopStreams func()
 	close       func()       // runs after the loops returned
-	event       func(string) // records listen, reaper, deliver, candles, news, cycles, monitor, pullback and serve in order; nil outside tests
+	event       func(string) // records listen, reaper, deliver, candles, news, cycles, monitor, pullback, reviews and serve in order; nil outside tests
 }
 
-// run binds first, so a taken port fails before any reaper, alert dispatcher, candle keeper, news poller, cycle runner, monitor or pullback pass. It then starts the loops and
+// run binds first, so a taken port fails before any reaper, alert dispatcher, candle keeper, news poller, cycle runner, monitor, pullback or strategy review pass. It then starts the loops and
 // serves until ctx ends or serving fails. Shutdown ends the event streams, stops accepting, lets in-flight
 // requests finish within the grace period, waits for the loops, then calls close.
 func run(ctx context.Context, p plane) error {
@@ -170,7 +173,7 @@ func run(ctx context.Context, p plane) error {
 	for _, l := range []struct {
 		name string
 		loop func(context.Context)
-	}{{"reaper", p.reaper}, {"deliver", p.deliver}, {"candles", p.candles}, {"news", p.news}, {"cycles", p.cycles}, {"monitor", p.monitor}, {"pullback", p.pullback}} {
+	}{{"reaper", p.reaper}, {"deliver", p.deliver}, {"candles", p.candles}, {"news", p.news}, {"cycles", p.cycles}, {"monitor", p.monitor}, {"pullback", p.pullback}, {"reviews", p.reviews}} {
 		if l.loop == nil {
 			continue
 		}

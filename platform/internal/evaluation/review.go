@@ -121,20 +121,26 @@ func reviewed(ctx context.Context, tx *sql.Tx, vals map[string]any) (map[string]
 	return active, pairs, nil
 }
 
-// lastDecision returns the decision in the newest earlier entry of the version, or nil when a balance reset followed it.
-func lastDecision(earlier []Review, reset *time.Time, name string, version int) *Decision {
+// lastEntry returns the newest earlier entry of the version and its review, or false for a new version. earlier is
+// newest first.
+func lastEntry(earlier []Review, name string, version int) (Review, ReviewEntry, bool) {
 	for _, r := range earlier {
 		for _, e := range r.Entries {
-			if e.Name != name || e.Version != version {
-				continue
+			if e.Name == name && e.Version == version {
+				return r, e, true
 			}
-			if (r.Reset == nil) != (reset == nil) || reset != nil && !r.Reset.Equal(*reset) {
-				return nil
-			}
-			return e.Decision
 		}
 	}
-	return nil
+	return Review{}, ReviewEntry{}, false
+}
+
+// lastDecision returns the decision in the newest earlier entry of the version, or nil when a balance reset followed it.
+func lastDecision(earlier []Review, reset *time.Time, name string, version int) *Decision {
+	r, e, ok := lastEntry(earlier, name, version)
+	if !ok || (r.Reset == nil) != (reset == nil) || reset != nil && !r.Reset.Equal(*reset) {
+		return nil
+	}
+	return e.Decision
 }
 
 // decide returns a new decision when row has reached a checkpoint after prev and has a comparison, else prev.

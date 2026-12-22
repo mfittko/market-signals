@@ -1,0 +1,1 @@
+- Platform: review the paper strategies once a week. While `jobOwner.bot` is `go`, the api stores one review for each Saturday 06:00 UTC and queues one Pushover message with the count of each verdict and every changed strategy. The first start makes a review at once. The review changes no strategy, bot or setting and calls no model (#664)
