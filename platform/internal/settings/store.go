@@ -176,7 +176,7 @@ func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base 
 		}
 		sort.Strings(changed)
 		// The import mirrors the live file as it is; the rule binds the writers that the Go store owns.
-		// instrument and granularity count because they define the watched pair when watchers is empty.
+		// instrument and granularity count because they define the watched pair when no watchers entry has an instrument.
 		if o != FromImport && slices.ContainsFunc(changed, func(k string) bool {
 			return k == "watchers" || k == "bot" || k == "instrument" || k == "granularity"
 		}) {
