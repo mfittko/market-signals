@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/research"
 )
 
 func TestPullbackLoopIsOffUnlessBothVariablesAreSet(t *testing.T) {
@@ -37,5 +41,25 @@ func TestPullbackLoopIsOffUnlessBothVariablesAreSet(t *testing.T) {
 		if out := buf.String(); (c.log == "" && out != "") || !strings.Contains(out, c.log) {
 			t.Errorf("%s: log %q, want %q", name, out, c.log)
 		}
+	}
+}
+
+// A damaged journal stops the tick before its first fetch, so this test needs no network.
+func TestPullbackLoopReportsADamagedJournalInOpenTrades(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "j.jsonl")
+	if err := os.WriteFile(journal, []byte("damaged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"MS_PULLBACK_JOURNAL": journal, "MS_PULLBACK_START": "2026-12-01T00:00:00Z"}
+	open := &research.OpenTrades{}
+	loop := pullbackLoop(func(k string) string { return env[k] }, filepath.Join("../..", pullbackSpec), nil, time.UTC, open, slog.New(slog.DiscardHandler))
+	if loop == nil {
+		t.Fatal("the loop is off")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the loop returns after its first tick
+	loop(ctx)
+	if trades, failed := open.Load(); !failed || len(trades) != 0 {
+		t.Errorf("open trades = %v, failed = %v; want none and failed", trades, failed)
 	}
 }

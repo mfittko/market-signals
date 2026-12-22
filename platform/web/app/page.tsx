@@ -64,7 +64,7 @@ function SwingLine({ t }: { t: SwingTrade }) {
   // round first, so a tiny loss does not show as −0.0%
   const pct = t.entryPrice && t.price ? Math.round((t.price / t.entryPrice - 1) * 1000) / 10 : null;
   return <div>Swing: {t.instrument.split('/')[0]} long since {day}, {pct === null ? 'price unavailable'
-    : <span className={`num ${pct >= 0 ? 'good-t' : 'bad-t'}`} title="Price change since the entry, before costs">{pct >= 0 ? '+' : '−'}{Math.abs(pct).toFixed(1)}%</span>}</div>;
+    : <span className={`num ${pct > 0 ? 'good-t' : pct < 0 ? 'bad-t' : ''}`} title="Price change since the entry, before costs">{pct >= 0 ? '+' : '−'}{Math.abs(pct).toFixed(1)}%</span>}</div>;
 }
 
 export default function Desk() {
@@ -105,7 +105,7 @@ export default function Desk() {
   const [swing, setSwing] = useState<Swing | null>(null);
   useEffect(() => {
     let dead = false;
-    api<Swing>('/swing-trades').then((s) => { if (!Array.isArray(s.trades)) throw new Error('no trades list'); if (!dead) setSwing(s); })
+    api<Swing>('/swing-trades').then((s) => { if (!Array.isArray(s.trades) || !s.trades.every((t) => typeof t?.instrument === 'string')) throw new Error('bad trades list'); if (!dead) setSwing(s); })
       .catch(() => { if (!dead) setSwing({ trades: [], error: 'Swing trades unavailable: the console cannot load them.' }); });
     return () => { dead = true; };
   }, [tick, now]);

@@ -27,6 +27,8 @@ const CASES = {
   journal: { stub: answer([], 'Swing trades unavailable: the journal failed.'), lines: [], alert: 'Swing trades unavailable: the journal failed.' },
   refused: { stub: { status: 500, json: { error: 'raw cause' } }, lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
   malformed: { stub: { json: { ok: true } }, lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
+  nullRow: { stub: answer([de30, null]), lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
+  unnamedRow: { stub: answer([de30, { ...de30, instrument: 7 }]), lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
 };
 
 mkdirSync(OUT, { recursive: true });
@@ -44,13 +46,20 @@ for (const width of [1440, 390]) {
       await read;
       // the instruments below stay in place in every case
       await page.getByRole('region', { name: 'Favourites' }).waitFor({ timeout: 15000 });
-      await page.waitForTimeout(300); // an unexpected line would render by now
       const section = page.getByRole('region', { name: 'Swing trades' });
+      if (c.lines.length) await section.waitFor({ timeout: 15000 });
+      else if (c.alert) await page.locator('main').getByText(c.alert).waitFor({ timeout: 15000 });
+      else await page.waitForTimeout(300); // an unexpected line would render by now
       assert.equal(await section.count(), c.lines.length ? 1 : 0, 'swing sections');
       if (c.lines.length) assert.deepEqual((await section.innerText()).split('\n'), c.lines);
       assert.equal(await page.getByText('Swing', { exact: false }).count() > 0, c.lines.length > 0 || !!c.alert, 'any swing text');
       assert.deepEqual(await page.locator('main [role="alert"]').allInnerTexts(), c.alert ? [c.alert] : []);
-      if (name === 'open') assert.match(await section.getByText('+0.6%').getAttribute('title'), /before costs/);
+      if (name === 'open') {
+        assert.match(await section.getByText('+0.6%').getAttribute('title'), /before costs/);
+        // a change that rounds to zero has neither the gain nor the loss colour
+        const classes = await section.locator('.num').evaluateAll((els) => els.map((e) => e.className.trim()));
+        assert.deepEqual(classes, ['num good-t', 'num bad-t', 'num']);
+      }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page scrolls sideways');
       assert.deepEqual(crashes, []);
       console.log(`ok swing ${name} ${width}`);
