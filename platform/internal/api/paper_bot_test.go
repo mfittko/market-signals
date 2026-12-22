@@ -438,7 +438,7 @@ func (r *botRig) runDisabled(i int, reason string) {
 	after := r.rows()
 	if r.calls.Load() != calls || r.count(opens) != opened || after["snapshots"] != before["snapshots"] ||
 		after["runs"] != before["runs"] || after["model_spend"] != before["model_spend"] {
-		r.t.Fatalf("a disabled combo decided: calls=%d rows=%v, before calls=%d rows=%v", r.calls.Load(), after, calls, before)
+		r.t.Fatalf("a disabled or paused combo decided:calls=%d rows=%v, before calls=%d rows=%v", r.calls.Load(), after, calls, before)
 	}
 	lines := strings.Split(strings.TrimSpace(r.logs.String()), "\n")
 	if last := strings.ReplaceAll(lines[len(lines)-1], `"`, ""); !strings.Contains(last, "reason="+reason+" ") && !strings.HasSuffix(last, "reason="+reason) {
@@ -615,6 +615,151 @@ func TestBotHookDisabledReportsErrors(t *testing.T) {
 			r.exec(breakIt)
 			if err := r.run(); err == nil || !strings.Contains(r.logs.String(), "bot pair failed") {
 				t.Fatalf("err %v logs %s", err, r.logs.String())
+			}
+		})
+	}
+}
+
+// lose books a closed long of the combo that lost 100. The limit of a bot on the 1000 book is 66.67.
+func (r *botRig) lose(key, gran string) {
+	r.t.Helper()
+	id, err := ledger.Open(r.t.Context(), r.st.DB, key, ledger.OpenInput{Instrument: "WTICO/USD", Granularity: &gran, Side: "long",
+		Price: 100, Notional: 1000, Leverage: 10, Stop: 1}, eventStart)
+	if err == nil {
+		err = ledger.Close(r.t.Context(), r.st.DB, key+":close", id, 90, "exit", eventStart)
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// reopen closes the store and opens the same file again, as a restart does.
+func (r *botRig) reopen() {
+	r.t.Helper()
+	var path string
+	if err := r.st.DB.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.st.DB.Close(); err != nil {
+		r.t.Fatal(err)
+	}
+	d, err := db.Open(r.t.Context(), path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { d.Close() })
+	r.st = queue.NewDB(d)
+}
+
+// Bar 518 is an event bar whose low reaches the stop at 105.02. The bot is paused at bar 517.
+func TestBotHookPausedSettlesAndDecidesNothing(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprint("enabled ", enabled), func(t *testing.T) {
+			r := newBotRig(t, botOpen)
+			r.openPosition(513, 105.02)
+			r.lose("loss", "M5")
+			r.runDisabled(517, "paused")
+			reason := "paused"
+			if !enabled {
+				r.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+				reason = "disabled"
+			}
+			r.runDisabled(518, reason)
+			if r.count("SELECT count(*) FROM ledger_trades WHERE close_price=105.02 AND close_reason='stop'") != 1 {
+				t.Fatalf("the open position did not close at its stop: %s", r.book())
+			}
+			// Neither the switch, a changed setting nor a new strategy version ends the pause.
+			r.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+			r.entry(map[string]any{"enabled": true, "strategyName": "trend", "killSwitchDrawdownPct": 90.0})
+			r.exec(`UPDATE strategies SET active=false; INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated)
+				VALUES ('trend',2,'new rules','test',?,true,false,false)`, db.TS(eventStart))
+			r.runDisabled(518, "paused")
+			if r.count("SELECT count(*) FROM ledger_journal WHERE action='pause'") != 1 {
+				t.Fatal("want one pause row")
+			}
+		})
+	}
+}
+
+// The stop at bar 518 costs about 0.1, over the limit of 0.067 of this entry.
+func TestBotHookDisabledIsPausedByItsLastPosition(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.openPosition(513, 105.02)
+	r.entry(map[string]any{"enabled": false, "strategyName": "trend", "killSwitchDrawdownPct": 0.02})
+	r.runDisabled(518, "disabled")
+	if r.count("SELECT count(*) FROM ledger_journal WHERE action='pause'") != 1 {
+		t.Fatalf("the disabled bot is not paused: %s", r.book())
+	}
+	r.entry(map[string]any{"enabled": true, "strategyName": "trend"})
+	r.runDisabled(518, "paused")
+}
+
+// The process stops after the settle of the event bar and before its decision.
+func TestBotHookPauseSurvivesARestart(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.lose("loss", "M5")
+	if halted, err := r.st.SettlePaperBar(t.Context(), "WTICO/USD", "M5", eventBar(518), queue.PaperTerms{MaxPositions: 3}); err != nil || halted {
+		t.Fatalf("settle: halted %t, %v", halted, err)
+	}
+	r.reopen()
+	r.runDisabled(518, "paused")
+	if r.count("SELECT count(*) FROM ledger_journal WHERE action='pause'") != 1 {
+		t.Fatal("want one pause row")
+	}
+}
+
+// The M1 bot of the instrument is paused, and the M5 bot decides.
+func TestBotHookPauseLeavesOtherTimeframes(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.lose("loss", "M1")
+	if _, err := ledger.MarkCombo(t.Context(), r.st.DB, "m1", "WTICO/USD", "M1", 100, 20, 3, eventBar(517), eventBar(518)); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("SELECT count(*) FROM ledger_journal WHERE action='pause' AND context->>'granularity'='M1'") != 1 {
+		t.Fatal("the M1 bot is not paused")
+	}
+	if err := r.run(); err != nil || r.calls.Load() != 1 || r.count("SELECT count(*) FROM ledger_positions WHERE granularity='M5' AND closed_at IS NULL") != 1 {
+		t.Fatalf("the M5 bot: %v calls=%d rows=%v", err, r.calls.Load(), r.rows())
+	}
+}
+
+func TestBotHookDecidesAfterAResume(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.lose("loss", "M5")
+	r.runDisabled(517, "paused")
+	id := int64(r.count("SELECT id FROM ledger_journal WHERE action='pause'"))
+	if err := ledger.ResumePause(t.Context(), r.st.DB, id, eventBar(518)); err != nil {
+		t.Fatal(err)
+	}
+	r.now = botFlipNow
+	if err := r.run(); err != nil || r.calls.Load() != 1 || r.count("SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 1 {
+		t.Fatalf("after the resume: %v calls=%d rows=%v", err, r.calls.Load(), r.rows())
+	}
+}
+
+func TestBotHookUnreadablePauseDecidesNothing(t *testing.T) {
+	for _, c := range []struct {
+		name, action string
+		settled      bool
+	}{
+		{"resume without a trade ID", "resume", false},
+		// The bar is already settled, so only the read of the hook meets this row.
+		{"pause without numbers", "pause", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newBotRig(t, botOpen)
+			if c.settled {
+				if _, err := r.st.SettlePaperBar(t.Context(), "WTICO/USD", "M5", eventBar(518), queue.PaperTerms{MaxPositions: 3}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.exec(`INSERT INTO ledger_journal (at, action, context) VALUES (?, ?, '{"instrument":"WTICO/USD","granularity":"M5"}')`, db.TS(eventStart), c.action)
+			before := r.rows()
+			if err := r.run(); err == nil || !strings.Contains(r.logs.String(), "bot pair failed") {
+				t.Fatalf("err %v logs %s", err, r.logs.String())
+			}
+			if after := r.rows(); r.calls.Load() != 0 || fmt.Sprint(after) != fmt.Sprint(before) {
+				t.Fatalf("calls=%d rows=%v, before %v", r.calls.Load(), after, before)
 			}
 		})
 	}

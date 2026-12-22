@@ -141,7 +141,7 @@ func (s *Store) BookPaperDecision(ctx context.Context, instrument, granularity s
 }
 
 // SettlePaperBar replays the open positions of the combo through the stored bar asOf, then marks the combo at the
-// bar's close with the drawdown kill switch of terms. It uses the keys of BookPaperDecision, so a settled bar is never
+// bar's close with the drawdown kill switch and the bot loss limit of terms. It uses the keys of BookPaperDecision, so a settled bar is never
 // replayed or marked again, and it returns the account halt at that bar, also on a rerun.
 func (s *Store) SettlePaperBar(ctx context.Context, instrument, granularity string, asOf time.Time, terms PaperTerms) (bool, error) {
 	length, err := domain.GranularityDuration(granularity)
@@ -186,7 +186,7 @@ func (s *Store) SettlePaperBar(ctx context.Context, instrument, granularity stri
 			return false, err
 		}
 	}
-	return ledger.MarkCombo(ctx, s.DB, markKey, instrument, granularity, price, terms.KillSwitchDrawdownPct, asOf, asOf.UTC().Add(length))
+	return ledger.MarkCombo(ctx, s.DB, markKey, instrument, granularity, price, terms.KillSwitchDrawdownPct, terms.MaxPositions, asOf, asOf.UTC().Add(length))
 }
 
 func (s *Store) bookingDecision(ctx context.Context, key, instrument, granularity string, asOf time.Time) (domain.Decision, float64, error) {

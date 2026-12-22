@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -182,6 +183,127 @@ func TestResetBalanceRefusals(t *testing.T) {
 	post("op", 200, "")
 	if got := book(); !strings.HasPrefix(got, "[[1000.0,1000.0,0],0,2,") {
 		t.Fatalf("after the second reset: %s", got)
+	}
+}
+
+func TestBotPauseRoutes(t *testing.T) {
+	ctx, at := t.Context(), time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	st, s, _ := goOwned(t)
+	hs := httptest.NewServer(s.Handler())
+	defer hs.Close()
+	defer s.StopStreams()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(ledger.Seed(ctx, st.DB, 1000, at))
+	trades := 0
+	// pause books a loss of 100, over the limit of 66.67, and settles the next bar.
+	pause := func() {
+		t.Helper()
+		trades++
+		key, m5 := fmt.Sprint("t", trades), "M5"
+		id, err := ledger.Open(ctx, st.DB, key, ledger.OpenInput{Instrument: "WTICO/USD", Granularity: &m5, Side: "long", Notional: 1000,
+			Price: 100, Leverage: 10, Stop: 1}, at)
+		check(err)
+		check(ledger.Close(ctx, st.DB, key+":close", id, 90, "exit", at))
+		bar := at.Add(time.Duration(trades) * 5 * time.Minute)
+		_, err = ledger.MarkCombo(ctx, st.DB, key+":mark", "WTICO/USD", m5, 100, 20, 3, bar, bar.Add(5*time.Minute))
+		check(err)
+	}
+	// health returns the pause per listed combo.
+	health := func() map[string]any {
+		t.Helper()
+		code, h := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
+		if code != 200 {
+			t.Fatal(code, h)
+		}
+		out := map[string]any{}
+		for _, b := range h["bots"].([]any) {
+			row := b.(map[string]any)
+			p, ok := row["pause"]
+			if !ok {
+				t.Fatal("no pause field:", row)
+			}
+			out[row["combo"].(string)] = p
+		}
+		return out
+	}
+	current := func() string {
+		t.Helper()
+		p, _ := health()["WTICO/USD|M5"].(map[string]any)
+		if p == nil {
+			t.Fatal("the bot is not paused")
+		}
+		return fmt.Sprint(int64(p["id"].(float64)))
+	}
+	post := func(id string, hdr map[string]string) (int, map[string]any) {
+		t.Helper()
+		return call(t, "POST", hs.URL+"/api/v1/bot-pauses/"+id+"/resume", "", "", hdr)
+	}
+	resume := func(id string, want, resumes int) {
+		t.Helper()
+		code, out := post(id, nil)
+		var n int
+		check(st.DB.QueryRow("SELECT count(*) FROM ledger_journal WHERE action='resume'").Scan(&n))
+		if msg, _ := out["error"].(string); code != want || n != resumes || (code == 200) != (out["ok"] == true) || (code == 200) == (msg != "") {
+			t.Fatalf("resume %s: %d %v with %d resume rows, want %d with %d", id, code, out, n, want, resumes)
+		}
+	}
+	write := func(bot map[string]any) {
+		t.Helper()
+		_, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,WTICO/USD|M1", "bot": bot}, nil)
+		check(err)
+	}
+
+	// The old single-bot settings have no entries, so only a paused pair is listed.
+	write(map[string]any{"enabled": true})
+	if h := health(); len(h) != 0 {
+		t.Fatal(h)
+	}
+	pause()
+	first := current()
+	want := map[string]any{"id": json.Number(first), "at": "2026-01-05T10:10:00Z", "reason": "closed trades lost 100.00, limit 66.67",
+		"loss": 100, "limit": 200.0 / 3, "startingBalance": 1000}
+	if h := health(); len(h) != 1 || !sameValue(h["WTICO/USD|M5"], want) {
+		t.Fatalf("health %v, want %v", h, want)
+	}
+	write(map[string]any{"bots": map[string]any{"WTICO/USD | M5": map[string]any{"enabled": true}, "WTICO/USD|M1": map[string]any{"enabled": true}}})
+	if h := health(); len(h) != 2 || !sameValue(h["WTICO/USD|M5"], want) || h["WTICO/USD|M1"] != nil {
+		t.Fatalf("health %v", h)
+	}
+
+	if code, _ := post(first, map[string]string{"Origin": "http://evil.example"}); code != 403 {
+		t.Fatal("cross-origin resume:", code)
+	}
+	resume("x", 400, 0)
+	resume("999999", 404, 0)
+	resume(first, 200, 1)
+	resume(first, 200, 1)
+	if h := health(); h["WTICO/USD|M5"] != nil {
+		t.Fatal(h)
+	}
+	pause()
+	second := current()
+	resume(first, 409, 1)
+	check(ledger.ResetBalance(ctx, st.DB, "reset", at.Add(time.Hour)))
+	if h := health(); h["WTICO/USD|M5"] != nil {
+		t.Fatal("the reset kept the pause:", h)
+	}
+	resume(second, 409, 1)
+	pause()
+	resume(second, 409, 1)
+	resume(current(), 200, 2)
+
+	_, err := st.DB.Exec("ALTER TABLE ledger_journal RENAME TO away")
+	check(err)
+	if code, _ := post(first, nil); code != 500 {
+		t.Fatal("resume without a journal:", code)
+	}
+	if code, _ := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil); code != 500 {
+		t.Fatal("health without a journal:", code)
 	}
 }
 

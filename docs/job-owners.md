@@ -436,8 +436,9 @@ the cycle granularity, it handles the last completed bar in this order:
 
 1. The Go `bot.bots` entry of the combo is enabled, or the combo has an open position in the Go ledger.
 2. The Go candle store holds the bar.
-3. Settle the bar: replay the stops and targets, mark the combo and apply the drawdown kill switch.
-4. Stop when the combo is disabled or the Go paper account is halted.
+3. Settle the bar: replay the stops and targets, mark the combo, apply the drawdown kill switch and check the
+   [loss limit of the bot](#bot-pause).
+4. Stop when the combo is disabled, the Go paper account is halted or the bot is paused.
 5. Detect the event: a fresh flip, else a volume impulse, else a review of an adverse open position.
 6. Require an active strategy whose scope includes the combo.
 7. Require `botModelCalls`.
@@ -448,7 +449,7 @@ for the kill switch. This also holds after the `bot.bots` entry is removed or it
 stay watched.
 
 Each skipped bar logs `bot skips the bar` with a `reason`: `disabled`, `not watched`, `no stored bar`, `halted`,
-`no event`, `no strategy assigned to this bot`, `combo not in active strategy scope` or `paid model calls are off`.
+`paused`, `no event`, `no strategy assigned to this bot`, `combo not in active strategy scope` or `paid model calls are off`.
 For the two strategy reasons, assign a strategy whose scope includes the combo; the next event decides. A failed pair
 logs `bot pair failed`, and the health route then lists `cycle_hook_error` with the hook name `bot`.
 
@@ -479,10 +480,35 @@ A success answers 200 with `{"ok": true}`, also when the account was not halted.
 `paper account not seeded` while the Go store has no paper account. After the call, the
 health route field `halted` shows the result.
 
+### Bot pause
+
+One bot is one instrument and one timeframe. Its loss is the distance from the highest sum of its closed trades to the
+current sum. When this loss is above `killSwitchDrawdownPct / maxPositions` percent of the starting balance, the bot is
+paused at that bar. With the defaults 20 and 3 this is 6.7%. A `killSwitchDrawdownPct` in the `bot.bots` entry applies
+to that bot. Open losses do not count.
+
+A paused bot skips each bar with the reason `paused` and makes no model call. Its open position keeps its stop and
+target. The other bots keep trading. With `PUSHOVER_ENABLED` on, each pause sends one message. A pause does not end when
+you change a setting or a strategy, switch the bot off and on, or reset a halt.
+
+`GET /api/v1/health` shows `pause` for each entry of `bots`. It is null, or it holds the `id`, the time, the reason and
+the numbers. Resume the bot with that `id`:
+
+```sh
+curl -s http://<api-host>/api/v1/health | jq '.bots[] | {combo, pause}'
+curl -s -X POST http://<api-host>/api/v1/bot-pauses/<id>/resume
+```
+
+A success answers 200 with `{"ok": true}`, also when the same resume is repeated. The bot decides again at the next bar,
+and its older trades no longer count. An unknown ID answers 404. A 409 means that a balance reset ended this pause or
+that a newer pause is active. Read the health route again and use the current `id`. A [balance reset](#balance-reset)
+ends every pause and restarts the sum of each bot.
+
 ### Balance reset
 
 A balance reset starts the Go paper account afresh. In one transaction it closes every open position with the reason
-`reset`, sets cash and peak equity to the starting balance and clears a halt. A position closes at the newest stored
+`reset`, sets cash and peak equity to the starting balance, clears a halt and ends every
+[bot pause](#bot-pause). A position closes at the newest stored
 bar close of its instrument and granularity, or at its last mark when no such bar is stored. Realized profit, trade
 statistics, the equity curve and the scoreboard then count from the reset. Older trades stay in the closed-trades table
 with the label `before reset`. The bots keep running on the new balance. A reset has no undo, and each call is a new

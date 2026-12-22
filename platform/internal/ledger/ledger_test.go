@@ -579,6 +579,7 @@ func TestInputRefusedBeforeWrite(t *testing.T) {
 			return err
 		},
 		"reset balance": func() error { return ResetBalance(ctx, nil, "k1", zero) },
+		"resume":        func() error { return ResumePause(ctx, nil, 1, zero) },
 	} {
 		if err := op(); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%s with a zero time: %v, want ErrInvalid", name, err)
@@ -644,7 +645,7 @@ func TestDrawdownUsesPortfolioEquityAtExactLimit(t *testing.T) {
 	mark := func(i int, price, limit float64) bool {
 		t.Helper()
 		bar := t0.Add(time.Duration(i) * 5 * time.Minute)
-		halted, err := MarkCombo(ctx, d, fmt.Sprintf("mark%d", i), "WTI", "M5", price, limit, bar, bar.Add(5*time.Minute))
+		halted, err := MarkCombo(ctx, d, fmt.Sprintf("mark%d", i), "WTI", "M5", price, limit, 0, bar, bar.Add(5*time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -691,7 +692,7 @@ func TestLiquidationAfterDrawdownHalt(t *testing.T) {
 			mark := func(i int, quote float64, wantHalted bool) {
 				t.Helper()
 				bar := t0.Add(time.Duration(i) * 5 * time.Minute)
-				halted, err := MarkCombo(ctx, d, fmt.Sprintf("mark%d", i), "WTI", g, quote, 20, bar, bar.Add(5*time.Minute))
+				halted, err := MarkCombo(ctx, d, fmt.Sprintf("mark%d", i), "WTI", g, quote, 20, 0, bar, bar.Add(5*time.Minute))
 				if err != nil || halted != wantHalted {
 					t.Fatalf("mark %d: halted=%v, err=%v", i, halted, err)
 				}
