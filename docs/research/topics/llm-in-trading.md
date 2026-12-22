@@ -2,7 +2,7 @@
 
 Question: can a large language model call direction, filter signals or explain the market usefully?
 
-Answer: as a direction caller or as a signal filter, no evidence supports it here or in the literature, with one qualification. The jevgate gate on the Jev prediction separated better flips from worse ones on the holdout, gross before spread, but it did not beat the LLM filter ([jevgate]). The external review assigns LLMs a narrower role: auditable extraction of event facts, measured for accuracy, with price confirmation still required. That role is untested.
+Answer: as a direction caller or as a signal filter, no evidence supports it here or in the literature, with one qualification. The jevgate gate on the Jev prediction separated better flips from worse ones on the holdout by +0.063% per flip, gross before spread, but it did not beat the LLM filter, and the result overstates the gate if the Jev training data covers those weeks ([jevgate]). The external review assigns LLMs a narrower role: auditable extraction of event facts, measured for accuracy, with price confirmation still required. That role is untested.
 
 ## Our evidence
 

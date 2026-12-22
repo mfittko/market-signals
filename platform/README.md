@@ -610,9 +610,7 @@ https://github.com/mfittko/market-signals/issues/365.
 - While a clash remains, `strategies-import` prints the report and exits with 1. This exit has already stored every other
   name. An exit 1 without a report stored nothing. An `engine_id` stored on another version, the same `engine_id` stored
   with another prompt, or a `UNIQUE` failure means a replaced or restored engine database: stop, ask the owner and delete
-  nothing. Step 4 finds both `engine_id` cases. A reused `engine_id` does not reveal a restored engine database when the
-  engine deletes the version that reused the id before the import runs, because the mirror reads only the versions that
-  the engine still holds. To correct any other clash, delete the clashing engine version. Run these
+  nothing. Step 4 finds both `engine_id` cases. To correct any other clash, delete the clashing engine version. Run these
   commands from the repository root of the checkout that owns the engine database:
   1. Find the clashing version. The report lists every engine version of the name. Print them with their full prompts.
      Replace `<name>` with the name from the report:
@@ -654,6 +652,8 @@ https://github.com/mfittko/market-signals/issues/365.
      owner.
   6. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
      If the recovery deleted the engine's only strategy, the rerun exits with 1 until the engine seeds its table again.
+- Known limit: a restored engine database cannot be detected when the engine deletes the version that reused the id
+  before the import runs, because the mirror reads only the versions that the engine still holds.
 - A mirror run can archive or deactivate the active version of a name an agent uses. Run ingest freezes only the
   highest active, unarchived version of that name. Without such a version the engine's strategy governs, so an inactive
   draft never reaches a run. Deploy this ingest rule
