@@ -279,6 +279,61 @@ func TestWTIReplayQueuesOneMessagePerDecisionWithAText(t *testing.T) {
 	}
 }
 
+func TestListReturnsTheEventsOfTheNewestWatches(t *testing.T) {
+	d := testutil.DB(t)
+	configure(t, d, "go", map[string]any{"PUSHOVER_ENABLED": true, "noTradeGateEnabled": true})
+	replayWTI(t, d, wtiBars(t), wtiSignals(t), windowStart, windowEnd)
+	for bar, status := range map[string]string{"06:08": "sent", "07:14": "failed"} {
+		r, err := d.Exec(`UPDATE alert_deliveries SET status=? WHERE alert_id LIKE ?`, status, "%T"+bar+":00Z|%")
+		check(t, err)
+		if n, err := r.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("%s: %d delivery rows, %v", bar, n, err)
+		}
+	}
+	ws, audits := stored(t, d)
+	var got []string
+	for i, w := range ws {
+		var entries []Entry
+		for _, e := range w.Events {
+			got = append(got, fmt.Sprintf("%d %s %s %q %q", w.ID, e.Time[11:16], e.Decision, e.Delivery, e.Inputs.Muted))
+			entries = append(entries, e.Entry)
+			if e.Text != Message(w, e.Entry) || (e.Text == "") != (e.Decision == "retraced") {
+				t.Errorf("%s: text %q", e.Time, e.Text)
+			}
+		}
+		want := slices.DeleteFunc(slices.Clone(audits[i]), func(e Entry) bool { return e.Decision == "observe" })
+		if !reflect.DeepEqual(entries, want) {
+			t.Errorf("events of watch %d:\n%+v\nwant:\n%+v", w.ID, entries, want)
+		}
+	}
+	if want := []string{
+		`1 05:40 confirmed "" "thin hour"`,
+		`1 05:42 confirmed "" "thin hour"`,
+		`1 06:08 reversal "sent" ""`,
+		`2 07:03 retraced "" ""`,
+		`3 07:14 confirmed "failed" ""`,
+		`3 07:19 confirmed "pending" ""`,
+	}; !slices.Equal(got, want) {
+		t.Errorf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Each impulse of another instrument on a later day opens one more watch.
+	open := func(n int) {
+		at := windowEnd.AddDate(0, 0, n)
+		check(t, Impulse(t.Context(), d, at, &alert.Signal{Kind: "volume-impulse", Instrument: fmt.Sprintf("W%d/USD", n), Granularity: "M1", Signal: "buy", Time: at.Add(-time.Minute)}))
+	}
+	for n := 1; n <= 17; n++ {
+		open(n)
+	}
+	if ws, err := List(t.Context(), d); err != nil || len(ws) != 20 || ws[0].ID != 1 || len(ws[0].Events) != 3 {
+		t.Fatalf("20 watches: %d, %v", len(ws), err)
+	}
+	open(18)
+	if ws, err := List(t.Context(), d); err != nil || len(ws) != 20 || ws[0].ID != 2 || len(ws[0].Events) != 1 || ws[19].ID != 21 {
+		t.Fatalf("21 watches: %d, %v", len(ws), err)
+	}
+}
+
 func TestSpreadMutesAMessage(t *testing.T) {
 	d := testutil.DB(t)
 	storeWTI(t, d)

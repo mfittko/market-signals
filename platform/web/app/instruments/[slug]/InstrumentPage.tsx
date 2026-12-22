@@ -10,6 +10,7 @@ import { AgentsPanel } from '@/components/AgentsPanel';
 import { ChatPanel } from '@/components/ChatPanel';
 import { PredictionPanel } from '@/components/PredictionPanel';
 import { Card, Loading } from '@/components/ui';
+import { Watches } from '@/components/Watches';
 import Markdown from 'react-markdown';
 import { useWatchers } from '@/lib/alerts';
 import { withPrice, type PollRange } from '@/lib/forming-bar';
@@ -195,6 +196,8 @@ function InstrumentView() {
         ) : <div className="empty">No candles for this granularity.</div>}
         {liveErr && !live && <p className="small muted" role="status">Live data unavailable: {liveErr}. Showing imported history.</p>}
       </Card>
+
+          <Watches instrument={d.symbol} />
 
           <Card>
             <div className="tabs" role="tablist" aria-label="History" onKeyDown={onTabKey}>

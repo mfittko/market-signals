@@ -1,6 +1,6 @@
 // Runtime-checked response contracts for the desk and run detail flow. Unknown extra fields pass;
 // required fields and the authority fields (run status, agent runtime, validation.committed, alert rule state
-// and mode) fail closed.
+// and mode, watch state) fail closed.
 import { z } from 'zod';
 
 // The api sends this in X-MS-Contract on every /api/v1 response.
@@ -189,6 +189,20 @@ export const alertRulesSchema = z.object({
   })),
 });
 export type AlertRule = z.output<typeof alertRulesSchema>['rules'][number];
+
+export const watchesSchema = z.object({
+  watches: z.array(z.object({
+    id: z.int(), instrument: z.string(), openedAt: z.string(), deadline: z.string(), hardDeadline: z.string(),
+    state: z.enum(['open', 'waiting for data', 'concluded', 'discarded']), outcome: z.string(),
+    triggers: z.array(z.object({ granularity: z.string(), barTime: z.string(), signal: z.string(), arrivedAt: z.string() })).min(1),
+    events: z.array(z.object({
+      time: z.string(), close: z.number(), decision: z.string(), text: z.string(), delivery: z.string(),
+      inputs: z.object({ judged: z.object({ signal: z.string() }), impulseOpen: z.number().nullable(), muted: z.string().optional() }),
+    })),
+  })),
+});
+export type Watch = z.output<typeof watchesSchema>['watches'][number];
+export type WatchEvent = Watch['events'][number];
 
 export type Status = z.output<typeof statusSchema>;
 export type Runtime = z.output<typeof runtimeSchema>;

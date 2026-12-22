@@ -1,7 +1,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { api, describe, engineDecision } from './api.ts';
-import { ContractError, alertRulesSchema, cancelSchema, deskSchema, evaluationSchema, runDetailSchema, swingSchema } from './contract.ts';
+import { ContractError, alertRulesSchema, cancelSchema, deskSchema, evaluationSchema, runDetailSchema, swingSchema, watchesSchema } from './contract.ts';
 import report from '../e2e/fixtures/evaluation.json' with { type: 'json' };
 
 const realFetch = globalThis.fetch;
@@ -252,6 +252,20 @@ test('a fired alert rule keeps the delivery of its last fire, and a fire without
     assert.deepEqual(rule.lastFire, { ...fire, delivery });
   }
   assert.equal((await contractError(read(fire))).field, 'rules.0.lastFire.delivery');
+});
+
+test('a watch keeps its events, and an unknown state, no impulse or an event without its delivery fails closed', async () => {
+  const at = '2026-10-01T06:08:00.000000000Z';
+  const event = { time: at, close: 92.182, decision: 'reversal', text: 'WTICO/USD UP again', delivery: 'sent', inputs: { judged: { signal: 'sell' }, impulseOpen: null } };
+  const watch = {
+    id: 1, instrument: 'WTICO/USD', openedAt: at, deadline: at, hardDeadline: at, state: 'concluded', outcome: 'reversal',
+    triggers: [{ granularity: 'M1', barTime: at, signal: 'buy', arrivedAt: at }], events: [event, { ...event, delivery: '', inputs: { ...event.inputs, impulseOpen: 91.5, muted: 'thin hour' } }],
+  };
+  const read = (w) => { stub({ ok: true, watches: [w] }); return api('/watches', undefined, watchesSchema); };
+  assert.deepEqual((await read(watch)).watches, [watch]);
+  assert.equal((await contractError(read({ ...watch, state: 'paused' }))).field, 'watches.0.state');
+  assert.equal((await contractError(read({ ...watch, triggers: [] }))).field, 'watches.0.triggers');
+  assert.equal((await contractError(read({ ...watch, events: [{ ...event, delivery: undefined }] }))).field, 'watches.0.events.0.delivery');
 });
 
 test('an error status keeps the api error, not a contract error', async () => {
