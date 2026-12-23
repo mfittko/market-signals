@@ -1936,9 +1936,10 @@ func TestAnEnabledBotKeepsItsStrategyInUse(t *testing.T) {
 	}
 	enable := func(on bool) {
 		t.Helper()
-		if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,BCO/USD|M5", "bot": map[string]any{"bots": map[string]any{
+		if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,BCO/USD|M5,XAU/USD|M5", "bot": map[string]any{"bots": map[string]any{
 			"WTICO/USD|M5": map[string]any{"enabled": on, "strategyName": "traded"},
-			"BCO/USD|M5":   map[string]any{"enabled": false, "strategyName": "off"}}}}, nil); err != nil {
+			"BCO/USD|M5":   map[string]any{"enabled": on, "strategyName": "traded"},
+			"XAU/USD|M5":   map[string]any{"enabled": false, "strategyName": "off"}}}}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1969,19 +1970,19 @@ func TestAnEnabledBotKeepsItsStrategyInUse(t *testing.T) {
 	}
 
 	enable(true)
-	expect("traded", 1, false)
+	expect("traded", 2, false)
 	expect("off", 0, false)
 	expect("free", 0, false)
 	c, msg := archive("traded", true)
 	if c != 409 {
 		t.Errorf("archive of a traded strategy: %d %s", c, msg)
 	}
-	for _, want := range []string{"WTICO/USD M5", "switch each bot off in the Paper bots card in Settings", "give it another strategy with PATCH /api/v1/settings"} {
+	for _, want := range []string{": BCO/USD M5, WTICO/USD M5;", "switch each bot off in the Paper bots card in Settings", "give it another strategy with PATCH /api/v1/settings"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("refusal %q does not name %q", msg, want)
 		}
 	}
-	expect("traded", 1, false)
+	expect("traded", 2, false)
 
 	rename("settings", "away")
 	if c, out := call(t, "GET", hs.URL+"/api/v1/strategies", "", "", nil); c != 500 || out["strategies"] != nil {
@@ -1999,11 +2000,11 @@ func TestAnEnabledBotKeepsItsStrategyInUse(t *testing.T) {
 		t.Errorf("archive after the bot is off: %d %s", c, msg)
 	}
 	enable(true)
-	expect("traded", 1, true)
+	expect("traded", 2, true)
 	if c, msg := archive("traded", false); c != 200 {
 		t.Errorf("restore while the bot is on: %d %s", c, msg)
 	}
-	expect("traded", 1, false)
+	expect("traded", 2, false)
 }
 
 func TestGrillGroundsTheModelInTheTradeRecordAndRefusesBadInput(t *testing.T) {
