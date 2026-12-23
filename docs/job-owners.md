@@ -668,34 +668,6 @@ each open console tab. Then:
 Node resumes its book as it was at the switch. The Go-era paper trades stay in the Go ledger only. A Go position that
 is open at the rollback stays open in the Go ledger, and no hook settles it while the flag is `node`.
 
-### Offline paper handoff
-
-From `platform/`, with Node supporting `node:sqlite`, run `go test -count=1 -v -run '^TestPaperSwitch$' ./internal/queue`.
-The test uses synthetic inputs and separate disposable Node and Go SQLite files. It runs without a scheduler,
-live data or notifications. Expect refusal messages followed by a passing test.
-
-1. **Switch.** Start with matching books. After Node opens a `WTICO/USD|M5` position, stop the outgoing writer
-   first. Both stacks must have every combo disabled because the bots share one paper account. The rehearsal
-   imports the selected combo’s new entries. For positions open in both copies at the baseline it also
-   imports fresh marks with their timestamps and replays closes against the original position, releasing
-   margin and booking the realized profit or loss once. Go compares open positions, trades, starting balance,
-   cash, peak equity and halt state before changing owner. Only M5 resumes on Go.
-2. **Refusal and retry.** In either direction, an enabled writer (including M15) or a reconciliation difference
-   leaves both books and ownership unchanged. Inspect the reported writer or first differing field. Stop all
-   writers, correct the fixture discrepancy and retry. Repeating a stopped transfer adds no duplicate trade.
-   A stale flag, a changed mark without a newer timestamp or a close before the last successful mark blocks
-   transfer. The rehearsal checks each Node operation, including multiple marks between transfers.
-   Node marks all positions in a quoted instrument. A change to another combo also blocks transfer.
-   If Node opened and closed a position between transfers, the trade lacks the original stop. Restart
-   from matching copies with the position still open instead of reconstructing it from the trade.
-3. **Rollback.** After Go closes and reopens M5, stop Go and check both stacks again. Transfer the current
-   M5 positions, trades and shared account state back to Node. Verify the Go profit survives, M15 stays
-   unchanged and only M5 can write on Node.
-
-The single-threaded test checks explicit combo settings and tracks successful operations in memory.
-It cannot fence external writers. The book and settings commit separately. If interrupted, discard both
-copies and rerun the test from scratch.
-
 ## news
 
 Go reader: none. Go owns news in every stack: the news poller always runs, and the instrument news route, the news

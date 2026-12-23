@@ -1,0 +1,1 @@
+- Engine and platform: the unused research tools `backtest.mjs`, `classify-post.mjs`, `event-study.mjs`, `candle-freshness.mjs`, `spec-backtest.mjs` and `judge.mjs` in `scripts/` are removed, with `scripts/lib/catalog.mjs` and the event study in the skill smoke check. The offline rehearsal of the paper bot switch (`TestPaperSwitch`) is removed as well (#698)
