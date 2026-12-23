@@ -456,8 +456,8 @@ With the flag `go`, two more reads use the Go store (`platform/internal/api/bot.
 `bots`, `halted` and `llm`. Without a seeded account they show an empty book. Keep the flag `node` until the Node book
 is imported into the Go ledger.
 
-Before you set the flag back to `node`, revert the change that removed the engine reads on `main` and deploy it, as the
-rollback of the [live switch](#live-switch) says. The flag alone does not bring the Node book back to these reads.
+Before you set the flag back to `node`, follow the rollback of the [live switch](#live-switch). It exports the Go edits
+and deploys a revert of two changes. The flag alone does not bring the Node book back to these reads.
 
 Go job: the `bot` hook of the api's cycle runner, which runs after the flip hook (`platform/internal/api/paper.go`,
 `platform/cmd/api/main.go`). Node stays the writer of its own book until the owner runs the [live switch](#live-switch).
@@ -638,18 +638,36 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
 
 Rollback:
 
-Before the flag returns to `node`, revert the change that removed the engine reads on `main` and deploy it. Without the
-revert, the Portfolio page, the alert feed, the position monitor, operator runs and `get_portfolio` keep the Go book
-while Node trades its own. Do this while `owners.bot` is still `go` and every Node combo is disabled. Find the change
-from the repository root:
+Before the flag returns to `node`, deploy a revert of the change that removed the engine reads. Without the revert, the
+Portfolio page, the alert feed, the position monitor, operator runs and `get_portfolio` keep the Go book while Node
+trades its own. That revert conflicts with the [settings handoff](#settings-handoff) change, so revert the handoff change
+first. Find both commits from the repository root. The first command prints the handoff change, the second one prints the
+change that removed the engine reads:
 
 ```sh
+git log --oneline --diff-filter=D -- platform/cmd/settings-import/main.go
 git log --oneline -S'GET /api/v1/portfolio' -- platform/internal/api/server.go
 ```
 
-Revert that commit in a pull request, merge it and run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from
-`platform/` of the main checkout. The revert is live when `GET http://<api-host>/api/v1/portfolio` answers 404. Reload
-each open console tab. Then:
+Revert both in one pull request, the newest first. Work in a separate worktree on a new branch from `main`, so the main
+checkout stays on its commit:
+
+```sh
+git revert <handoff commit>
+git revert <engine reads commit>
+```
+
+If a revert conflicts, a later change edits the same lines. Run `git revert --abort`, revert that later change first and
+try again.
+
+The deployed revert imports `data/settings.json` at each api start and overwrites the Go settings with it. The Go edits
+must be in that file before the deploy. Therefore start with [Export to Node](#export-to-node). It says when to merge the
+pull request and when to deploy it. The revert also restores the older text of this runbook, so keep a copy of this file
+before you pull.
+
+Deploy the revert while `owners.bot` is still `go` and every Node combo is disabled. Pull `main` and run
+`MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from `platform/` of the main checkout. The revert is live when
+`GET http://<api-host>/api/v1/portfolio` answers 404. Reload each open console tab. Then:
 
 1. Turn off paid calls: `PUT` the body `{"botModelCalls": false}`.
 2. Disable the Go combos with `PATCH /api/v1/settings` as in step 4, with `enabled` set to `false`.
@@ -693,10 +711,10 @@ before the handoff change. Run the commands from `platform/` of the main checkou
 1. Pause every edit of settings, strategies, memories and gate prompts in the console, through the api and in the engine
    files. The commands of step 2 overwrite some Go edits. While the api still runs, note these edits:
 
-   - `GET /api/v1/settings` shows the Go settings. Compare them with `data/settings.json`, except for the kept values that
-     this section names below. Note the Go value of each key that differs, also when only one side holds the key. The
-     response masks the secrets. The `changed` list of the first `settings-import` in step 2 names every overwritten key,
-     a secret included.
+   - `GET /api/v1/settings` shows the Go settings. Compare them with `data/settings.json`, except for `backupDir`,
+     which Go does not store, and the kept values that this section names below. Note the Go value of each key that
+     differs, also when only one side holds the key. The response masks the secrets. The `changed` list of the first
+     `settings-import` in step 2 names every overwritten key, a secret included.
    - `GET /api/v1/strategies` shows `activeVersion` and `archived` of each strategy.
    - `GET /api/v1/gate-prompts` shows the draft with `active` 1 of each gate. Without one, the gate uses its built-in
      prompt.
@@ -723,8 +741,9 @@ before the handoff change. Run the commands from `platform/` of the main checkou
    ```
 
    Add the `changed` list of the first `settings-import` to your notes. Read the reason of each skipped key.
-   `strategies-import` must exit with 0. For a clash, follow [Strategy store](../platform/README.md#strategy-store) and
-   run the command again. The last `settings-import` must print an empty `changed` list.
+   The entry `backupDir: unknown settings key` is expected. `strategies-import` must exit with 0. For a clash, keep the
+   api stopped, follow [Strategy store](../platform/README.md#strategy-store) and run the command again. If that recovery
+   tells you to stop, the check failed. The last `settings-import` must print an empty `changed` list.
 
    If one of these checks fails, do not continue with step 3. While the api is stopped, no stack sends alerts or settles
    the stops and targets of open paper positions. Leave the checkout on the commit before the handoff change and start the
@@ -795,10 +814,10 @@ The api can run or be stopped. Do not deploy a commit from before the [settings 
 done. Its api start replaces the Go settings with the values of `data/settings.json`, and the export would then miss
 the Go edits.
 
-If Go owns the bot, prepare the revert before step 1. Find the change and revert it in a pull request, as the rollback in
-[Live switch](#live-switch) says, and merge the pull request on `main`. Do not pull or deploy the merged revert before
-step 4. While Node owns the alerts, no stack sends alerts from step 1 until the engine runs again, so the review and the
-merge must be done before that time.
+If Go owns the bot, prepare the revert before step 1. In one pull request, revert the settings handoff change first and
+then the change that removed the engine reads. The rollback in [Live switch](#live-switch) shows how to find both commits.
+Merge the pull request on `main`. Do not pull or deploy the merged revert before step 4. While Node owns the alerts, no
+stack sends alerts from step 1 until the engine runs again, so the review and the merge must be done before that time.
 
 1. Stop the engine: `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. Wait until
    `launchctl print gui/$(id -u)/com.market-signals.signal-server` reports that it finds no such service. Until

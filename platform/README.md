@@ -849,10 +849,11 @@ command, up to and including the recovery steps for a clash.
   4. Before the first delete, find the Go row that stores the `id` of every engine version in the `clashes` list, also
      of the versions you did not select. Step 1 prints these ids when you run its query once for each reported name. Run
      this command once for each `id`. Replace `<id>` with the `id` and `<go-db>` with the absolute path of the file that
-     `MS_DB_PATH` or `-db` names:
+     `MS_DB_PATH` or `-db` names. The command only reads. It does not use `-readonly`, because that option cannot open
+     the file while the api is stopped:
 
      ```sh
-     sqlite3 -readonly -line <go-db> "SELECT name, version, engine_id, prompt FROM strategies WHERE abs(engine_id)=<id>"
+     sqlite3 -cmd 'PRAGMA query_only=1' -line <go-db> "SELECT name, version, engine_id, prompt FROM strategies WHERE abs(engine_id)=<id>"
      ```
 
      If any returned row has another name, version or prompt than the engine version with that `id`, or if a command
