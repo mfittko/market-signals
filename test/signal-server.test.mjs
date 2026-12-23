@@ -3145,7 +3145,7 @@ test('the engine process refuses every settings, strategy and memory write, also
   const strategiesRefusal = 'Not saved. This dashboard no longer changes strategies. Change them in the Market Signals console.';
   const memoriesRefusal = 'Not saved. This dashboard no longer changes memories. To add one, ask the chat of the Market Signals console and confirm its proposal. To edit, reweight or archive one, use POST /api/v1/memories of the platform api.';
   const refusals = {
-    '/api/settings': 'Not saved. This dashboard no longer changes settings. Change them by hand in data/settings.json while the platform api uses that file, else in the Market Signals console.',
+    '/api/settings': 'Not saved. This dashboard no longer changes settings. An edit by hand in data/settings.json changes only this engine. The Market Signals console changes the settings of the Go platform.',
     '/api/strategies': strategiesRefusal,
     '/api/strategies/activate': strategiesRefusal,
     '/api/memories': memoriesRefusal,

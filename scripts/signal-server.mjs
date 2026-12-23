@@ -878,7 +878,7 @@ export function botToolDefs() {
 const STRATEGIES_READ_ONLY = 'Not saved. This dashboard no longer changes strategies. Change them in the Market Signals console.';
 const MEMORIES_READ_ONLY = 'Not saved. This dashboard no longer changes memories. To add one, ask the chat of the Market Signals console and confirm its proposal. To edit, reweight or archive one, use POST /api/v1/memories of the platform api.';
 const STORE_WRITES = {
-  '/api/settings': 'Not saved. This dashboard no longer changes settings. Change them by hand in data/settings.json while the platform api uses that file, else in the Market Signals console.',
+  '/api/settings': 'Not saved. This dashboard no longer changes settings. An edit by hand in data/settings.json changes only this engine. The Market Signals console changes the settings of the Go platform.',
   '/api/strategies': STRATEGIES_READ_ONLY,
   '/api/strategies/activate': STRATEGIES_READ_ONLY,
   '/api/memories': MEMORIES_READ_ONLY,

@@ -340,8 +340,8 @@ the Go store keeps only one of them. Each other state stops the handover:
 `content:news_provider_state` can fail without a list, when a provider row cannot be read. This failure stops the
 handover too.
 
-The `content:` checks compare the JSON columns `context`, `snapshot` and `spec` by content. Another key order, spacing or
-number format is no difference. Another value, a missing key or another array order is one.
+The `content:` checks compare the JSON columns `context` and `snapshot` by content. Another key order, spacing or number
+format is no difference. Another value, a missing key or another array order is one.
 
 A failed `source columns` check names Node columns that the import does not know. Their values would be lost, so it stops
 the handover too. The check ignores the column `predictions.detail` when only predictions of the provider `local` hold a
@@ -398,7 +398,11 @@ flag is still `go`, so the next api start would add a second sender.
 4. Run the query of step 1 again, because Go can send an alert between steps 1 and 2. If a count is too low now, wait
    until it is high enough. Neither stack sends during that wait. To avoid the gap, `PUT` the body `{"alerts": "go"}`
    and start again at step 1.
-5. Start the engine with the `launchctl bootstrap` command of the handover's failure steps. If you disabled its
+5. If the Go settings changed since the [settings handoff](#settings-handoff), do steps 1 to 3 of
+   [Export to Node](#export-to-node) first. Without the export, Node uses the old watched pairs and Pushover values of
+   `data/settings.json`. Neither stack sends during the export.
+
+   Start the engine with the `launchctl bootstrap` command of the handover's failure steps. If you disabled its
    LaunchAgent, run `launchctl enable` first. This also starts the Node paper bot for each combo that is enabled in
    Node. The alert rollback leaves the paper bot with Go, so keep the Node combos disabled.
 6. Check that `curl -fsS http://127.0.0.1:8787/api/health` answers within 30 seconds. If it does not, neither stack
@@ -682,8 +686,24 @@ These are owner steps. They need the completed [live switch](#live-switch) and [
 `owners.bot` and `owners.alerts` are `go`, and the engine is stopped. The import commands exist only up to the commit
 before the handoff change. Run the commands from `platform/` of the main checkout.
 
-1. Pause every edit of settings, strategies and memories in the console and in the engine files. Stop the api:
-   `launchctl bootout gui/$(id -u)/com.market-signals.platform-api`. Keep the engine stopped.
+1. Pause every edit of settings, strategies, memories and gate prompts in the console, through the api and in the engine
+   files. The commands of step 2 overwrite some Go edits. While the api still runs, note these edits:
+
+   - `GET /api/v1/strategies` shows `activeVersion` and `archived` of each strategy.
+   - `GET /api/v1/gate-prompts` shows the draft with `active` 1 of each gate. Without one, the gate uses its built-in
+     prompt.
+   - This command compares the imported memories. A line with `<` is the Go row, a line with `>` is the engine row:
+
+     ```sh
+     diff <(sqlite3 -cmd 'PRAGMA query_only=1' .dev/ms.db "SELECT source_key, source, weight, archived, content
+         FROM standing_rules WHERE source_key LIKE 'memory:%' ORDER BY 1") \
+       <(sqlite3 -cmd 'PRAGMA query_only=1' ../data/candles.db "SELECT 'memory:' || id, source, weight, archived, content
+         FROM memories ORDER BY 1")
+     ```
+
+   Keep these first notes until step 5, also when you repeat a step. Then stop the api:
+   `launchctl bootout gui/$(id -u)/com.market-signals.platform-api`. Keep the engine stopped. Back up both stores with
+   `scripts/backup.sh`.
 2. Keep the checkout on the commit before the handoff change. Run each command and read its report before the next one:
 
    ```sh
@@ -697,23 +717,48 @@ before the handoff change. Run the commands from `platform/` of the main checkou
    Read the reason of each skipped key. `strategies-import` must exit with 0. For a clash, follow
    [Strategy store](../platform/README.md#strategy-store) and run the command again. The last `settings-import` must
    print an empty `changed` list. If one of these checks fails, stop here and find the cause.
+
+   `memories-import -prompts` exits with 0 also when its `clashes` list has entries, so read that list. The command left
+   each gate in the list unchanged: Go keeps its own versions and its active prompt. This does not stop the handoff. If
+   you want the engine prompt of such a gate, note its text from the table `gate_prompts` for step 5.
 3. Merge the handoff change, pull `main` and deploy it with `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up`.
    While Go owns the alerts, `up` leaves the engine stopped.
-4. Before the first edit, compare the values. `GET /api/v1/settings`, `GET /api/v1/strategies`,
-   `GET /api/v1/memories` and `GET /api/v1/gate-prompts` show the Go side. `data/settings.json` and the tables
-   `strategies`, `memories` and `gate_prompts` of `data/candles.db` hold the engine side. The kept keys below, memories
-   that were created in Go and the keys that step 2 skipped can differ. If another value differs, keep the edits paused,
-   deploy the previous commit, correct the source and start again at step 1.
-5. End the pause. Edit settings and strategies in the console only. Memories change through the console chat and
-   `POST /api/v1/memories`.
+4. Before the first edit, compare the Go side with `data/settings.json` and the tables of `data/candles.db`:
+
+   - `GET /api/v1/settings` shows the settings and masks the secrets. The empty `changed` list of step 2 proves that the
+     secrets match, except for a key that step 2 skipped.
+   - `GET /api/v1/strategies` lists the names. `GET /api/v1/strategies/{name}` shows the versions of one name with their
+     prompts and the active version. Compare them with the table `strategies`.
+   - `GET /api/v1/gate-prompts` shows the prompt versions of each gate. Compare them with the table `gate_prompts`.
+   - `GET /api/v1/memories` shows the active memories and only counts the archived ones. The `diff` command of step 1
+     compares both kinds. It must print nothing now.
+
+   These differences are allowed:
+
+   - the kept values below and the keys that step 2 skipped
+   - memories that were created in Go
+   - strategy versions that exist only in Go, and released rows of versions that the engine deleted
+   - prompt drafts that exist only in Go, and each gate in the `clashes` list of step 2
+
+   If another value differs, keep the edits paused, deploy the previous commit, stop the api, correct the source and do
+   steps 2 to 4 one more time. If a value still differs after that, do not repeat the steps. Keep the handoff change
+   deployed and the edits paused, and open an issue that names the differing keys or rows without any secret value.
+5. Make the edits that you noted in step 1 again. Until then the Go bot and the alert filter use the active versions of
+   the engine. Activate or archive strategies in the console. Use `POST /api/v1/gate-prompts` for a gate prompt: the body
+   `{"action": "activate", "id": <id>}` or `{"action": "deactivate", "id": <id>}` changes the activation, and
+   `{"action": "save", "gate": "<gate>", "prompt": "<text>"}` stores a new draft. Use `POST /api/v1/memories` for a
+   memory, as [engine.md](engine.md) shows. Take each id from the Go `GET` routes. Then end the pause. Edit settings and
+   strategies in the console only. Memories change through the console chat and `POST /api/v1/memories`.
 
 The import keeps these Go values: the `bot` block while `jobOwner.bot` is `go`, the job owner flags, `botModelCalls` and
-`noTradeGateEnabled`.
+`noTradeGateEnabled`. The commands of step 2 overwrite these Go values with the values of the engine: every other
+setting, the active and archived states of imported strategies, the activation of gate prompts, and edits of imported
+memories, their archive state included.
 
-Rollback rule: before you deploy a commit from before the handoff change, put the Go edits into the engine file and tables
-with steps 1 to 3 of [Export to Node](#export-to-node). The restore leaves a stopped engine stopped. That commit imports `data/settings.json` at each api start and overwrites the Go
-settings with the values of the file. Its `strategies-import` and `memories-import` overwrite Go strategies and memories
-in the same way.
+Rollback rule: before you deploy a commit from before the handoff change, put the Go edits into the engine file and
+tables with steps 1 to 3 of [Export to Node](#export-to-node). The restore leaves a stopped engine stopped. That commit
+imports `data/settings.json` at each api start and overwrites the Go settings with the values of the file. Its
+`strategies-import` and `memories-import` overwrite Go strategies and memories in the same way.
 
 ### Settings limits
 
@@ -761,9 +806,10 @@ merge must be done before that time.
    would start a second alert sender. If Go owns the bot, pull `main` with the merged revert, then deploy
    and check it as the rollback in [Live switch](#live-switch) says. While Go owns the alerts, that deploy leaves the
    engine stopped. Otherwise it starts the engine, which opens no trade, because the export disabled every Node bot.
-   Next, if Go owns the alerts, follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow steps 1 to 3 of the rollback in
-   [Live switch](#live-switch). Both flags must now read `node`, else two stacks write. If the job is still disabled,
-   run the `launchctl enable` command now. If the engine is not running, start it directly after that:
+   Next, if Go owns the alerts, follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow
+   steps 1 to 3 of the rollback in [Live switch](#live-switch). Both flags must now read `node`, else two stacks write.
+   If the job is still disabled, run the `launchctl enable` command now. If the engine is not running, start it directly
+   after that:
    `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`.
    If Go owned the alerts, do step 6 of [Alert rollback](#alert-rollback) now. If Go did not own the alerts, check only
    that `curl -fsS http://127.0.0.1:8787/api/health` answers.

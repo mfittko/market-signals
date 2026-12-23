@@ -230,7 +230,7 @@ and never prints row content. The text report prints the first 20 keys per table
 `import_runs` stores only the counts. A dry run also fails when a Node table holds a column that the import does not
 know. The import leaves out predictions of the provider `local` and notes their number. The column check ignores
 `predictions.detail` when only these predictions hold a value in it. The content check compares the JSON columns
-`context`, `snapshot` and `spec` by content. It allows unchanged destination-only history. For prompts and
+`context` and `snapshot` by content. It allows unchanged destination-only history. For prompts and
 observations it also tracks keys and projected hashes to report retained activation and first sightings separately.
 Provider state preserves higher spend and later disable windows. A full dry run compares starting balances and cash in
 account units. `-news` limits the run to news, observations and provider state. Use `-json` for the same checks in
