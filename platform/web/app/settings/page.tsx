@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { api, type ApiError, type BotPause } from '@/lib/api';
+import { api, type ApiError, type BotPause, type Health } from '@/lib/api';
 import { pairOf, readPauses } from '@/lib/bots';
 import { goOnly, inTurn, LABELS, loadSettings, useGoOnly, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
@@ -116,7 +116,7 @@ export default function SettingsPage() {
         <div className="grid">
           {/* without an engine file the card shows the held settings, and a new key would drop its message and focus */}
           {values && <div ref={watchers}><WatchersCard key={noEngine ? 'go' : epoch} reload={reloadAll} /></div>}
-          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} watcherCard={!!values} /> : values && (go.data || go.error) && <BotsCard s={values} />}
+          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} watcherCard={!!values} /> : values && (go.data || go.error) && <BotsCard key={epoch} s={values} unread={go.data ? '' : go.error} />}
         </div>
       </div>
     </main>
@@ -189,10 +189,17 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
 
 // Read-only while Node owns the bot: the console proxy accepts only the settings this page writes and refuses bot writes, because the switch
 // and the allocation change what the engine trades on the paper ledger. Console agents only advise.
-function BotsCard({ s }: { s: Settings }) {
+// unread: the error of the Go settings read. The owner of the bot is then unknown, and only a health answer without bots names Node.
+function BotsCard({ s, unread }: { s: Settings; unread: string }) {
   const noEngine = useGoOnly();
+  const [nodeBot, setNodeBot] = useState<boolean>(); // undefined before the health read answers
+  useEffect(() => { if (unread) api<Health>('/health').then((h) => setNodeBot(!h.bots), () => setNodeBot(false)); }, [unread]);
+  const unknown = !!unread && nodeBot === false;
+  const hidden = !!unread && !nodeBot; // the engine states may be wrong
   return (
-    <BotTable title={noEngine ? 'Paper bots' : 'Engine bots (paper)'} bots={s.bot?.bots ?? {}}>
+    <BotTable title={noEngine ? 'Paper bots' : 'Engine bots (paper)'} bots={s.bot?.bots ?? {}} count={unknown ? 'state unknown' : hidden ? 'reading state…' : undefined}
+      control={hidden ? () => (unknown ? <strong className="small">State unknown</strong> : '–') : undefined}>
+      {unknown && <p className="msg err" role="alert">The Go settings could not be read, so the state of the paper bots is unknown: {unread}. Reload the page to try again.</p>}
       <p className="small muted">Paper trading only. {noEngine ? 'This card is read-only until Go owns the paper bot.' : <>Switch bots and change allocation in the engine&apos;s own settings page.</>} Agents on this console only advise. They never place orders on the paper portfolio.</p>
     </BotTable>
   );
@@ -263,9 +270,9 @@ function PausedBot({ name, pause, unread, readAgain, ended }: { name: string; pa
       ended();
       setResult({ id, ok: true, text: 'Resumed. Earlier losses no longer count.' });
     } catch (e) {
-      const { status, message } = e as ApiError;
-      // without a status no answer arrived, so the api may have stored the resume
-      setResult({ id, ok: false, text: !status ? `The resume was not confirmed. ${message}.`
+      const { status, message, body } = e as ApiError;
+      // an answer without an api error did not come from the api, which may have stored the resume
+      setResult({ id, ok: false, text: !body?.error ? `The resume was not confirmed. ${message}.`
         : status === 404 || status === 409 ? 'Not resumed. The pause changed. Check the state shown here.' : `Not resumed. ${message}. Try again.` });
     }
     running.current = false;

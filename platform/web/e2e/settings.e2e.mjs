@@ -1400,13 +1400,21 @@ await scenario('a late state, a lost resume answer and a newer pause are told ap
   await says(smoke, 'status', 'Resumed.');
   stack.pause('SMOKE/TEST', 'M5', '800.00');
   // the api stores the resume, and its answer never arrives
-  await page.route('**/api/v1/bot-pauses/*/resume', async (route) => { await stack.call('POST', new URL(route.request().url()).pathname.slice('/api/v1'.length)); await route.abort(); });
+  let lose = (route) => route.abort();
+  await page.route('**/api/v1/bot-pauses/*/resume', async (route) => { await stack.call('POST', new URL(route.request().url()).pathname.slice('/api/v1'.length)); await lose(route); });
   await pressed(page, resumeOf(page, 'XAU/USD H1'));
   await says(gold, 'alert', 'The resume was not confirmed. ');
   await resumeOf(page, 'XAU/USD H1').waitFor({ state: 'detached' });
   assert.ok(await focused(gold), 'the focus is lost with the button');
   await shows(smoke, 'closed trades lost 800.00, limit 666.67');
   await lacks(smoke, /Resumed/);
+
+  // the console server lost the api connection and answers itself
+  lose = (route) => route.fulfill({ status: 500, contentType: 'text/plain', body: 'Internal Server Error' });
+  await pressed(page, resumeOf(page, 'SMOKE/TEST M5'));
+  await says(smoke, 'alert', 'The resume was not confirmed. ');
+  await lacks(smoke, /Not resumed/);
+  await resumeOf(page, 'SMOKE/TEST M5').waitFor({ state: 'detached' });
   await fits(page);
 }, PAUSE_SETTINGS);
 
@@ -1470,6 +1478,33 @@ await scenario('a failed settings read keeps the bots on the Desk with an unknow
   await context.unroute('**/api/v1/settings', refuse);
   await nextRead();
   await shows(tile(desk, 'WTI oil'), 'Bot on · M5');
+});
+
+await scenario('a Go bot shows an unknown state when only the Go settings cannot be read', 'go', 390, async ({ stack, open, context }) => {
+  stack.engineValues = { bot: { bots: { ...BOTS, 'WTICO/USD|M5': { ...BOTS['WTICO/USD|M5'], enabled: true } } } };
+  stack.pause('WTICO/USD', 'M5');
+  await context.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  const held = Promise.withResolvers();
+  let healthDown = false;
+  await context.route('**/api/v1/health', async (route) => {
+    await held.promise;
+    await (healthDown ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback());
+  });
+  const page = await open();
+  const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Engine bots (paper)' }) });
+  const noneOn = async () => assert.equal(await card.getByText(/^on$|\d on/).count(), 0, 'the card shows a bot as on');
+  await shows(card, 'reading state…');
+  await noneOn();
+  held.resolve();
+  for (healthDown of [false, true]) {
+    if (healthDown) await page.reload();
+    await says(card, 'alert', 'The Go settings could not be read, so the state of the paper bots is unknown: store down.');
+    await shows(card, 'state unknown');
+    assert.equal(await card.getByText('State unknown', { exact: true }).count(), 3);
+    await noneOn();
+    await fits(page);
+  }
+  await card.screenshot({ path: join(OUT, 'settings-go-settings-unread-390.png') });
 });
 
 await browser.close();
