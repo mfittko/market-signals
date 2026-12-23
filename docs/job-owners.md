@@ -62,12 +62,12 @@ https://github.com/mfittko/market-signals/issues/366.
 
 ## alerts
 
-Go reader: the Go signal reads. With the flag `go`, `/live`, the Desk row, the instrument page
+Go reader: the Go signal reads. For every value of the flag, `/live`, the Desk row, the instrument page
 (`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream, the agent tool
-`get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table and stop
-asking the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
-use this feed. The old path `GET /api/v1/engine/signals` gives the same answer to a console tab that was open before a
-deploy. When the engine settings do not answer, the feed takes the watched pairs from the Go settings.
+`get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table and never ask
+the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
+use this feed. The old path `GET /api/v1/engine/signals` answers 404, so reload a console tab that still uses it. When
+the engine settings do not answer, the console takes the watched pairs from the Go settings.
 
 Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each
 fresh supertrend flip of the watched pairs from the Go candle store and judges it with the LLM filter
@@ -119,7 +119,9 @@ so the route answers `no LLM provider configured`.
 3. Shadow overlap: none while the flag is `node`, because the flip hook idles. With the flag `go`, a running engine
    sends every alert a second time. Stop the engine before you set the flag.
 4. Verify: `GET` the job owners and check that `owners.alerts` is `go`.
-5. Revert: `PUT` the body `{"alerts": "node"}`. After a handover, follow [Alert rollback](#alert-rollback).
+5. Revert: first revert the change that removed the engine signal reads on `main` and deploy it, as
+   [Alert rollback](#alert-rollback) says. Then `PUT` the body `{"alerts": "node"}`. After a handover, follow all steps
+   of that section.
 
 ### Alert handover
 
@@ -381,6 +383,18 @@ If `GET` gives no owners, read the flag from the store: `sqlite3 .dev/ms.db "SEL
 engine stopped then and follow [Alert rollback](#alert-rollback).
 
 ### Alert rollback
+
+Before the flag returns to `node`, revert the change that removed the engine signal reads on `main` and deploy it.
+Without the revert, the Desk, the instrument page, the signal feed, the event stream, operator runs and
+`get_recent_signals` show only the signals in the Go store and miss each new Node signal. Do this while `owners.alerts`
+is still `go`. The newest commit that this command lists is the change:
+
+```sh
+git log --oneline -S'GET /api/v1/engine/signals' -- platform/internal/api/server.go
+```
+
+Revert that commit in a pull request, merge it and run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from
+`platform/` of the main checkout. The revert is live when `GET http://<api-host>/api/v1/engine/signals` answers 200.
 
 Node has no row for an alert that Go sent. If Node returns while that flip is still fresh, it sends the flip a second
 time. Wait until the newest Go-sent flip is older than `freshBars`+1 bars, and apply the same check to the newest

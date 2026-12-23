@@ -24,8 +24,8 @@ type Signal struct {
 	AdverseOpen                   bool
 }
 
-// GoOwnsAlerts reports whether jobOwner.alerts is go, so signal reads take the Go store. A settings read error
-// counts as node, so a broken read keeps the engine path.
+// GoOwnsAlerts reports whether jobOwner.alerts is go. A settings read error counts as node. Signal reads do not
+// depend on the owner.
 func GoOwnsAlerts(ctx context.Context, d *sql.DB) bool {
 	snap, err := settings.Load(ctx, d)
 	return err == nil && snap.Values[settings.JobOwnerKey("alerts")] == "go"

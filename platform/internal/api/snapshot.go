@@ -54,7 +54,7 @@ func (s *Server) operatorSnapshot(ctx context.Context, a queue.Agent) (json.RawM
 	if err != nil {
 		return nil, err
 	}
-	// storeChart asks the engine for flips when the alerts owner cannot be read, so such a run fails first
+	// storeChart omits the bot strategy without a message when the settings cannot be read, so such a run fails first
 	if _, err := settings.Load(ctx, s.st.DB); err != nil {
 		return nil, err
 	}
@@ -213,11 +213,9 @@ func CapturePaperSnapshot(ctx context.Context, d *sql.DB, e PaperEvent) (json.Ra
 	return domain.EncodeSnapshot(snap)
 }
 
-// newestFlip is the newest supertrend flip of the agent's timeframe from the stored rows and the current rows (the
-// engine's, or the Go store's when Go owns alerts), merged as the instrument page merges them: the current row wins
-// for the same bar. Only rows at or before until, the newest stored bar, count, so a flip printed after the store's
-// window cannot pair with its older candles.
-// It is nil without a row. Outcome fields are not carried.
+// newestFlip is the newest stored supertrend flip of the agent's timeframe. Only rows at or before until, the newest
+// stored bar, count, so a flip printed after the store's window cannot pair with its older candles.
+// It is nil without a row and after a failed read. Outcome fields are not carried.
 func (s *Server) newestFlip(ctx context.Context, a queue.Agent, until time.Time) map[string]any {
 	var at time.Time
 	var row liveSignal
@@ -225,18 +223,10 @@ func (s *Server) newestFlip(ctx context.Context, a queue.Agent, until time.Time)
 		WHERE instrument=$1 AND granularity=$2 AND kind='supertrend-flip' AND time <= $3 ORDER BY time DESC LIMIT 1`,
 		a.Instrument, a.Granularity, db.TS(until)).
 		Scan(&at, &row.Signal, &row.Price, &row.Verdict, &row.Reason)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		s.log.Warn("operator snapshot stored flip", "err", err) // the current rows still answer
-	}
-	found := err == nil
-	for _, e := range s.engineSignals(ctx, a.Instrument, []string{a.Granularity}, 0) {
-		t, err := time.Parse(time.RFC3339Nano, e.Time)
-		if err != nil || e.Kind != "supertrend-flip" || t.After(until) || found && t.Before(at) {
-			continue
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			s.log.Warn("operator snapshot stored flip", "err", err)
 		}
-		at, row, found = t, e, true
-	}
-	if !found {
 		return nil
 	}
 	return map[string]any{"time": at.UTC().Format(marketdata.EngineTime), "kind": "supertrend-flip", "signal": row.Signal,

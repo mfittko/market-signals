@@ -9,11 +9,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mfittko/market-signals/platform/internal/alert"
 )
 
-// Browsers learn about new engine signals over the event stream, not by polling. The engine owns signals and has
-// no push channel, so one shared watcher asks it while at least one browser has an instrument open, and tells every
-// browser watching that instrument when its signals change. Cost does not grow with the number of browsers.
+// Browsers learn about new signals over the event stream, not by polling. One shared watcher reads the store while
+// at least one browser has an instrument open, and tells every browser watching that instrument when its signals
+// change. Cost does not grow with the number of browsers.
 type sigHub struct {
 	mu      sync.Mutex
 	subs    map[*sigSub]struct{}
@@ -122,7 +124,7 @@ func (s *Server) watchSignals() {
 	}
 }
 
-// signalDigest fingerprints the current signals (the engine's, or the Go store's when Go owns alerts) for an instrument on every imported timeframe.
+// signalDigest fingerprints the newest 40 stored signals of an instrument on each timeframe with candles.
 func (s *Server) signalDigest(ctx context.Context, symbol string) (string, bool) {
 	rows, err := s.st.DB.QueryContext(ctx, `SELECT DISTINCT granularity FROM candles WHERE instrument=$1 ORDER BY 1`, symbol)
 	if err != nil {
@@ -136,17 +138,19 @@ func (s *Server) signalDigest(ctx context.Context, symbol string) (string, bool)
 		}
 	}
 	rows.Close()
-	sigs, answered := s.fetchEngineSignals(ctx, symbol, grans, 0)
-	if !answered {
-		return "", false
-	}
-	lines := make([]string, 0, len(sigs))
-	for _, g := range sigs {
-		v := ""
-		if g.Verdict != nil {
-			v = *g.Verdict
+	var lines []string
+	for _, gran := range grans {
+		sigs, err := alert.RecentSignals(ctx, s.st.DB, symbol, gran, 40)
+		if err != nil {
+			return "", false
 		}
-		lines = append(lines, fmt.Sprintf("%s|%s|%s|%s|%s", g.Granularity, g.Time, g.Kind, g.Signal, v))
+		for _, g := range sigs {
+			v := ""
+			if g.Verdict != nil {
+				v = *g.Verdict
+			}
+			lines = append(lines, fmt.Sprintf("%s|%s|%s|%s|%s", gran, g.Time, g.Kind, g.Signal, v))
+		}
 	}
 	sort.Strings(lines)
 	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))

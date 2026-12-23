@@ -12,12 +12,9 @@ const LISTED = {
   'web/components/PredictionPanel.tsx': ['GET /engine/settings'],
   'web/lib/alerts.ts': ['GET /engine/settings', 'GET /engine/settings', 'GET /engine/settings', 'POST /engine/settings'],
   'web/lib/bots.tsx': ['GET /engine/settings'],
-  'internal/api/desk_live.go': ['/api/signals'],
-  'internal/api/proxy.go': ['/api', '/api/settings', 'GET /settings', 'GET /signals', 'POST /settings'],
+  'internal/api/proxy.go': ['/api', '/api/settings', 'GET /settings', 'POST /settings'],
   'internal/api/server.go': ['/api/health'],
-  'internal/api/signals_overlay.go': ['/api/signals'],
   'internal/api/watchers_guard.go': ['/api/portfolio', '/api/settings'],
-  'internal/tools/tools.go': ['/api/signals'],
 };
 
 // The console finds a call by its path text, so a template, a joined path and a path held in a variable count too.
@@ -111,7 +108,7 @@ test('the scan reads each form of a console call', () => {
 
 test('the scan reads each form of an engine path in Go', () => {
   for (const [code, want] of [
-    ['s.eng.GetCached(ctx, ttl, "/api/signals", q, &raw)', '/api/signals'],
+    ['s.eng.Get(ctx, "/api/signals", q, &raw)', '/api/signals'],
     ['path := "/api/settings"', '/api/settings'],
     ['r2.URL.Path = "/api" + sub', '/api'],
     ['u := fmt.Sprintf("%s/api/chart?n=%d", base, n)', '/api/chart'],

@@ -103,8 +103,7 @@ type Server struct {
 }
 
 func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
-	eng := tools.NewEngine(cfg.EngineURL)
-	s := &Server{cfg: cfg, st: st, eng: eng, gw: &tools.Gateway{Store: st, Engine: eng}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
+	s := &Server{cfg: cfg, st: st, eng: tools.NewEngine(cfg.EngineURL), gw: &tools.Gateway{Store: st}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
 	s.prices = &marketdata.PriceSource{URL: cfg.PricingURL}
 	s.proposalNow = time.Now
 	s.tails.url = cfg.CandlesURL
@@ -244,8 +243,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/instruments/{slug}/price", s.price)
 	ep := s.engineProxy()
 	m.HandleFunc("GET /api/v1/portfolio", s.portfolio)
-	m.Handle("GET /api/v1/signals", s.signalFeed(ep))
-	m.Handle("GET /api/v1/engine/signals", s.signalFeed(ep)) // a console tab from before a deploy still reads this path
+	m.HandleFunc("GET /api/v1/signals", s.signalFeed)
 	for _, method := range []string{"GET", "POST"} {
 		m.Handle(method+" /api/v1/engine/{path...}", ep)
 	}
@@ -896,7 +894,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	fmt.Fprintf(w, "retry: 2000\n: connected after=%d\n\n", after)
 	fl.Flush()
-	// A page that shows one instrument also asks to hear about that instrument's engine signals. A nil channel
+	// A page that shows one instrument also asks to hear about that instrument's signals. A nil channel
 	// blocks forever, so a stream without the parameter simply never receives this case.
 	var sigNotice <-chan string
 	if slug := r.URL.Query().Get("instrument"); slug != "" {

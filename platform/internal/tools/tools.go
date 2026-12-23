@@ -92,8 +92,6 @@ func RequestCounts() map[string]int {
 type Engine struct {
 	BaseURL string
 	Client  *http.Client
-	mu      sync.Mutex
-	cache   map[string]cached
 }
 
 func NewEngine(base string) *Engine {
@@ -105,34 +103,6 @@ func (e *Engine) Get(ctx context.Context, path string, q url.Values, out any) er
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(body, out)
-}
-
-type cached struct {
-	at   time.Time
-	body []byte
-}
-
-// GetCached is Get with a short-lived response cache, for read-only data that many
-// page loads ask for at once. A failed call is never cached.
-func (e *Engine) GetCached(ctx context.Context, ttl time.Duration, path string, q url.Values, out any) error {
-	key := path + "?" + q.Encode()
-	e.mu.Lock()
-	c, ok := e.cache[key]
-	e.mu.Unlock()
-	if ok && time.Since(c.at) < ttl {
-		return json.Unmarshal(c.body, out)
-	}
-	body, err := e.fetch(ctx, path, q)
-	if err != nil {
-		return err
-	}
-	e.mu.Lock()
-	if e.cache == nil || len(e.cache) > 256 { // ponytail: drop everything at 256 entries, an LRU if it ever matters
-		e.cache = map[string]cached{}
-	}
-	e.cache[key] = cached{at: time.Now(), body: body}
-	e.mu.Unlock()
 	return json.Unmarshal(body, out)
 }
 
@@ -199,7 +169,7 @@ func clampInt(args json.RawMessage, key string, def, lo, hi int) int {
 // Exec runs one already-authorized tool. Instrument and granularity always come
 // from the snapshot, never from arguments, so an agent cannot read outside its scope.
 func (g *Gateway) Exec(ctx context.Context, attemptID, fence int64, tc *queue.ToolContext, name string, args json.RawMessage) (string, error) {
-	eng, st := g.Engine, g.Store
+	st := g.Store
 	switch name {
 	case "get_snapshot":
 		return boundTo(json.RawMessage(tc.Snapshot.Payload), MaxSnapshotBytes)
@@ -246,31 +216,23 @@ func (g *Gateway) Exec(ctx context.Context, attemptID, fence int64, tc *queue.To
 			done = done[1:]
 		}
 	case "get_recent_signals":
-		n := clampInt(args, "limit", 10, 1, 20)
-		if st != nil && alert.GoOwnsAlerts(ctx, st.DB) {
-			rows, err := alert.RecentSignals(ctx, st.DB, tc.Snapshot.Instrument, tc.Snapshot.Granularity, n)
-			if err == nil {
-				err = alert.WithOutcomes(ctx, st.DB, rows)
-			}
-			if err != nil {
-				return "", err
-			}
-			out := make([]map[string]any, len(rows))
-			for i, r := range rows {
-				out[i] = map[string]any{"instrument": r.Instrument, "granularity": r.Granularity, "time": r.Time.UTC().Format(marketdata.EngineTime),
-					"kind": r.Kind, "signal": r.Signal, "price": r.Price, "win_rate": r.WinRate, "verdict": r.Verdict, "reason": r.Reason,
-					"notified": r.Notified, "outcomePct": r.OutcomePct, "adverseOutcomePct": r.AdverseOutcomePct, "adverseOpen": r.AdverseOpen}
-			}
-			return bound(map[string]any{"signals": out})
+		if st == nil {
+			return "", errors.New("the signals need the store")
 		}
-		var raw struct {
-			Signals []map[string]any `json:"signals"`
+		rows, err := alert.RecentSignals(ctx, st.DB, tc.Snapshot.Instrument, tc.Snapshot.Granularity, clampInt(args, "limit", 10, 1, 20))
+		if err == nil {
+			err = alert.WithOutcomes(ctx, st.DB, rows)
 		}
-		q := url.Values{"instrument": {tc.Snapshot.Instrument}, "granularity": {tc.Snapshot.Granularity}, "limit": {fmt.Sprint(n)}}
-		if err := eng.Get(ctx, "/api/signals", q, &raw); err != nil {
+		if err != nil {
 			return "", err
 		}
-		return bound(map[string]any{"signals": raw.Signals})
+		out := make([]map[string]any, len(rows))
+		for i, r := range rows {
+			out[i] = map[string]any{"instrument": r.Instrument, "granularity": r.Granularity, "time": r.Time.UTC().Format(marketdata.EngineTime),
+				"kind": r.Kind, "signal": r.Signal, "price": r.Price, "win_rate": r.WinRate, "verdict": r.Verdict, "reason": r.Reason,
+				"notified": r.Notified, "outcomePct": r.OutcomePct, "adverseOutcomePct": r.AdverseOutcomePct, "adverseOpen": r.AdverseOpen}
+		}
+		return bound(map[string]any{"signals": out})
 	case "get_prediction":
 		p, err := g.Predictions.Current(ctx, st.DB, tc.Snapshot.Instrument, tc.Snapshot.Granularity, true)
 		if err != nil {

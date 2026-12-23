@@ -24,7 +24,7 @@ import (
 // answers 405 from the router, so the proxy never becomes a general gateway to the engine.
 // Secrets come back masked from the engine itself.
 var engineRoutes = map[string]bool{
-	"GET /settings": true, "POST /settings": true, "GET /signals": true,
+	"GET /settings": true, "POST /settings": true,
 }
 
 // consoleSettingsKeys is the allowlist of engine settings the console Settings page writes.
