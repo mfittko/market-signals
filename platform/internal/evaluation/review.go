@@ -57,7 +57,7 @@ type Decision struct {
 // ReviewStrategies gives each strategy of an enabled bot on a watched pair its verdict. vals is the decoded settings.
 // earlier is the stored reviews, newest first. The newest one with the same strategy version holds its last decision.
 func ReviewStrategies(ctx context.Context, tx *sql.Tx, vals map[string]any, earlier []Review) (Review, error) {
-	active, pairs, err := reviewed(ctx, tx, vals)
+	active, pairs, err := TradedStrategies(ctx, tx, vals)
 	if err != nil {
 		return Review{}, err
 	}
@@ -95,9 +95,10 @@ func ReviewStrategies(ctx context.Context, tx *sql.Tx, vals map[string]any, earl
 	return r, nil
 }
 
-// reviewed returns the active version and the pairs of each strategy that the bot can trade, by strategy name.
-func reviewed(ctx context.Context, tx *sql.Tx, vals map[string]any) (map[string]strategy.Active, map[string][]string, error) {
-	lk := strategy.Store{Q: tx}
+// TradedStrategies returns the active version and the pairs of each strategy that the bot can trade, by strategy name.
+// A pair counts when it is watched, its bot is enabled and the scope of the active version holds it.
+func TradedStrategies(ctx context.Context, q strategy.Querier, vals map[string]any) (map[string]strategy.Active, map[string][]string, error) {
+	lk := strategy.Store{Q: q}
 	active, pairs := map[string]strategy.Active{}, map[string][]string{}
 	for _, gran := range scheduler.Granularities(vals) {
 		for _, inst := range scheduler.Watched(vals, gran) {

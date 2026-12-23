@@ -1927,6 +1927,88 @@ func archiveIsBlockedWhileAssignedAndReversible(t *testing.T, setup setupFunc) {
 	}
 }
 
+func TestAnEnabledBotKeepsItsStrategyInUse(t *testing.T) {
+	hs, st := setup(t)
+	for _, n := range []string{"traded", "single", "off", "free"} {
+		if c, _ := call(t, "POST", hs.URL+"/api/v1/strategies/"+n+"/versions", "", `{"prompt":"x"}`, nil); c != 200 {
+			t.Fatal(c)
+		}
+	}
+	enable := func(on bool) {
+		t.Helper()
+		if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,BCO/USD|M5,XAG/USD|M5,XAU/USD|M5", "bot": map[string]any{"bots": map[string]any{
+			"WTICO/USD|M5": map[string]any{"enabled": on, "strategyName": "traded"},
+			"BCO/USD|M5":   map[string]any{"enabled": on, "strategyName": "traded"},
+			"XAG/USD|M5":   map[string]any{"enabled": on, "strategyName": "single"},
+			"XAU/USD|M5":   map[string]any{"enabled": false, "strategyName": "off"}}}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := st.DB.Exec("ALTER TABLE " + from + " RENAME TO " + to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive := func(name string, archived bool) (int, string) {
+		c, out := call(t, "POST", hs.URL+"/api/v1/strategies/"+name+"/archive", "", fmt.Sprintf(`{"archived":%t,"baseVersion":1}`, archived), nil)
+		msg, _ := out["error"].(string)
+		return c, msg
+	}
+	expect := func(name string, bots float64, archived bool) {
+		t.Helper()
+		_, out := call(t, "GET", hs.URL+"/api/v1/strategies", "", "", nil)
+		list, _ := out["strategies"].([]any)
+		for _, s := range list {
+			if m := s.(map[string]any); m["name"] == name {
+				if m["bots"] != bots || m["agents"] != 0.0 || m["archived"] != archived {
+					t.Errorf("%v, want bots %v, agents 0, archived %v", m, bots, archived)
+				}
+				return
+			}
+		}
+		t.Errorf("no %s in %v", name, out)
+	}
+
+	enable(true)
+	expect("traded", 2, false)
+	expect("single", 1, false)
+	expect("off", 0, false)
+	expect("free", 0, false)
+	c, msg := archive("traded", true)
+	if c != 409 {
+		t.Errorf("archive of a traded strategy: %d %s", c, msg)
+	}
+	for _, want := range []string{": BCO/USD M5, WTICO/USD M5;", "switch each bot off in the Paper bots card in Settings or with PATCH /api/v1/settings", "give it another strategy with PATCH /api/v1/settings"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("refusal %q does not name %q", msg, want)
+		}
+	}
+	expect("traded", 2, false)
+
+	rename("settings", "away")
+	if c, out := call(t, "GET", hs.URL+"/api/v1/strategies", "", "", nil); c != 500 || out["strategies"] != nil {
+		t.Errorf("list without the settings: %d %v", c, out)
+	}
+	if c, msg := archive("free", true); c != 500 {
+		t.Errorf("archive without the settings: %d %s", c, msg)
+	}
+	rename("away", "settings")
+	expect("free", 0, false)
+
+	enable(false)
+	expect("traded", 0, false)
+	if c, msg := archive("traded", true); c != 200 {
+		t.Errorf("archive after the bot is off: %d %s", c, msg)
+	}
+	enable(true)
+	expect("traded", 2, true)
+	if c, msg := archive("traded", false); c != 200 {
+		t.Errorf("restore while the bot is on: %d %s", c, msg)
+	}
+	expect("traded", 2, false)
+}
+
 func TestGrillGroundsTheModelInTheTradeRecordAndRefusesBadInput(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
 	ctx := context.Background()

@@ -53,7 +53,7 @@ try {
     // Strategies page: the scorecard of the selected strategy and the type of each version.
     const version = (n, kind) => ({ version: n, kind, prompt: `rules ${n}`, active: n === 2, createdBy: 'console', createdAt: '2026-01-02T03:00:00Z' });
     await page.route(/\/api\/v1\/strategies(\/|$)/, route => route.fulfill({ json: route.request().url().endsWith('/strategies')
-      ? { strategies: ['Trend', 'Fresh'].map(name => ({ name, activeVersion: 2, versions: 2, agents: 1, updatedAt: '2026-01-02T03:00:00Z', archived: false })) }
+      ? { strategies: ['Trend', 'Fresh'].map(name => ({ name, activeVersion: 2, versions: 2, agents: 1, bots: 0, updatedAt: '2026-01-02T03:00:00Z', archived: false })) }
       : { versions: [version(2, 'spec'), version(1, 'prompt-only')], scopes: [] } }));
     const openStrategies = async (json, status = 200) => {
       methods.length = 0;
