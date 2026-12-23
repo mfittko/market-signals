@@ -228,7 +228,7 @@ const PAGE_CHECKS = {
     await row(/^traded.* 0 agents · 1 bot$/).waitFor({ timeout: SETTLE_CAP_MS });
     expect(await row('free').count() === 0, 'the strategy without a bot is under In use');
     // the page opens the first strategy in use
-    await page.getByText('Used by 1 bot. Archive unlocks when none use it. Switch each bot off in the Paper bots card in Settings, or give it another strategy with PATCH /api/v1/settings.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByText('Used by 1 bot. Archive unlocks when none use it. Switch each bot off in the Paper bots card in Settings or with PATCH /api/v1/settings, or give it another strategy with PATCH /api/v1/settings.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     expect(await page.getByRole('button', { name: 'Archive', exact: true }).isDisabled(), 'Archive is enabled while a bot uses the strategy');
     await page.getByRole('button', { name: /^Unused/ }).click();
     await row(/^free.* 0 agents · 0 bots$/).waitFor({ timeout: SETTLE_CAP_MS });

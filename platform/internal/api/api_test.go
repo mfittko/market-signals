@@ -1979,7 +1979,7 @@ func TestAnEnabledBotKeepsItsStrategyInUse(t *testing.T) {
 	if c != 409 {
 		t.Errorf("archive of a traded strategy: %d %s", c, msg)
 	}
-	for _, want := range []string{": BCO/USD M5, WTICO/USD M5;", "switch each bot off in the Paper bots card in Settings", "give it another strategy with PATCH /api/v1/settings"} {
+	for _, want := range []string{": BCO/USD M5, WTICO/USD M5;", "switch each bot off in the Paper bots card in Settings or with PATCH /api/v1/settings", "give it another strategy with PATCH /api/v1/settings"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("refusal %q does not name %q", msg, want)
 		}

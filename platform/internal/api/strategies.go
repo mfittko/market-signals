@@ -417,7 +417,7 @@ func (s *Server) setArchived(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "agents still use this strategy; assign them another one first", "agents": agents})
 	case len(pairs) > 0:
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "paper bots still use this strategy: " + strings.ReplaceAll(strings.Join(pairs, ", "), "|", " ") +
-			"; switch each bot off in the Paper bots card in Settings, or give it another strategy with PATCH /api/v1/settings", "bots": len(pairs)})
+			"; switch each bot off in the Paper bots card in Settings or with PATCH /api/v1/settings, or give it another strategy with PATCH /api/v1/settings", "bots": len(pairs)})
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": cur})
 	}
