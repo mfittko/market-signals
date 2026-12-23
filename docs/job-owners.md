@@ -286,7 +286,8 @@ the shell code 1. These failures are expected, and the commit keeps the Go row:
 
 - `content:news` and `content:candles`, where both stacks stored the same headline or bar with different values.
 - `content:strategies`, `content:standing_rules` and `content:chat_threads`, where Node changed a row after an earlier
-  import or mirror run.
+  import or mirror run. An older Go row with NULL in `strategies.engine_id` is also expected under `content:strategies`.
+  This import does not fill the value; `strategies-import` does.
 - `content:signals`, only after an earlier period with Go as the owner and only on Node rows with the verdict
   `backfill`. The engine adds such a row for an older signal when a chart is opened, and Go may hold that signal with
   its own verdict. This query lists every other conflict and must print nothing. It opens the Go store without
