@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, renameSync, rmSync, statSync, realpathSync, symlinkSync, utimesSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, renameSync, rmSync, statSync, realpathSync, symlinkSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -1585,15 +1585,20 @@ test('switch-launchd writes the live console port into the web plist: 3737 by de
   }
 });
 
-// Sources watchdog.sh with a scratch settings file, backupDir and state folder, a fixed clock, and stand-in curl and
-// osascript first on PATH. curl prints STUB_BODY and exits STUB_HEALTH for the health URL; osascript logs each
-// notification to notify.log.
+// Sources watchdog.sh with a scratch settings file, Go store path (no file until a test writes one), backupDir and
+// state folder, a fixed clock, and stand-in curl, osascript, jq and sqlite3 first on PATH. curl prints STUB_BODY and
+// exits STUB_HEALTH for the health URL; osascript logs each notification to notify.log; jq and sqlite3 append their
+// arguments to tool.args and then run the real tool.
 const watchdogFixture = (dir) => {
   const bin = join(dir, 'bin'), backups = join(dir, 'backups');
   mkdirSync(bin); mkdirSync(backups);
   writeFileSync(join(dir, 'settings.json'), JSON.stringify({ backupDir: backups }));
   writeFileSync(join(bin, 'curl'), '#!/bin/sh\nfor a; do case "$a" in */api/v1/health) echo "$STUB_BODY"; exit "${STUB_HEALTH:-0}" ;; https://api.pushover.net/*) echo "$*" >"$DIR/push.args"; cat >"$DIR/push.body"; exit 0 ;; esac; done\necho "unexpected curl $*" >&2; exit 99\n', { mode: 0o755 });
   writeFileSync(join(bin, 'osascript'), '#!/bin/sh\nfor a; do last="$a"; done\necho "$last" >>"$DIR/notify.log"\n', { mode: 0o755 });
+  for (const tool of ['jq', 'sqlite3']) {
+    const real = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(join(bin, tool), `#!/bin/sh\nprintf '%s\\n' "${tool} $*" >>"$DIR/tool.args"\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  }
   const marker = (ageHours) => {
     const d = join(backups, `20261120-0330${String(ageHours).padStart(2, '0')}`);
     mkdirSync(d);
@@ -1601,7 +1606,7 @@ const watchdogFixture = (dir) => {
     const t = (Date.now() - ageHours * 3600e3) / 1000;
     utimesSync(join(d, '.ms-backup'), t, t);
   };
-  const run = (t, health = 0, body = '{"ok":true,"degraded":[]}') => sh('source platform/scripts/watchdog.sh; SETTINGS="$DIR/settings.json"; STATE="$DIR/state"; now() { echo "$T"; }; run', {
+  const run = (t, health = 0, body = '{"ok":true,"degraded":[]}') => sh('source platform/scripts/watchdog.sh; SETTINGS="$DIR/settings.json"; DB="$DIR/ms.db"; STATE="$DIR/state"; now() { echo "$T"; }; run', {
     DIR: dir, T: String(t), STUB_HEALTH: String(health), STUB_BODY: body, PATH: `${bin}:${process.env.PATH}`,
   });
   const notes = () => (existsSync(join(dir, 'notify.log')) ? readFileSync(join(dir, 'notify.log'), 'utf8').trim().split('\n') : []);
@@ -1794,6 +1799,125 @@ test('watchdog sends the Pushover push with the token on stdin when Pushover is 
     assert.equal(body.get('user'), 'usr');
     assert.match(body.get('message'), /backup/i);
     assert.doesNotMatch(readFileSync(join(dir, 'push.args'), 'utf8'), /tok|usr/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const FILE_PUSH = { PUSHOVER_ENABLED: '1', PUSHOVER_TOKEN: 'file-tok', PUSHOVER_USER: 'file-usr' };
+const STORE_PUSH = { PUSHOVER_ENABLED: true, PUSHOVER_TOKEN: 'store-tok&1', PUSHOVER_USER: 'store-usr' };
+
+// A Go store at <dir>/ms.db in WAL mode, as the api keeps it. Returns the open connection; the watchdog reads the file
+// with the real sqlite3.
+const pushStore = (dir, values) => {
+  const db = new DatabaseSync(join(dir, 'ms.db'));
+  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, revision INTEGER NOT NULL)');
+  const insert = db.prepare('INSERT INTO settings VALUES (?, ?, 1)');
+  for (const [k, v] of Object.entries({ port: 8787, ...values })) insert.run(k, JSON.stringify(v));
+  return db;
+};
+
+// Runs one failing backup check with Pushover on in the settings file. Returns the pushed token and user (null: no push)
+// and stderr, after it checks that no token or user key reached the curl, jq or sqlite3 arguments, stdout or stderr.
+const pushedFrom = (dir, { run, notes }) => {
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ backupDir: join(dir, 'backups'), ...FILE_PUSH }));
+  const r = run(1000);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(notes().length, 1);
+  const pushed = existsSync(join(dir, 'push.body'));
+  const toolArgs = readFileSync(join(dir, 'tool.args'), 'utf8');
+  assert.match(toolArgs, /^jq /m);
+  if (!r.stderr) assert.match(toolArgs, /^sqlite3 /m); // no warning: the store was read
+  // the full values, because the random scratch folder name in the arguments could hold "-tok"
+  assert.doesNotMatch(r.stdout + r.stderr + toolArgs + (pushed ? readFileSync(join(dir, 'push.args'), 'utf8') : ''), /(file|store|open)-(tok|usr)/);
+  if (!pushed) return { push: null, stderr: r.stderr };
+  const body = new URLSearchParams(readFileSync(join(dir, 'push.body'), 'utf8'));
+  return { push: [body.get('token'), body.get('user')], stderr: r.stderr };
+};
+
+test('watchdog takes the Pushover values from a readable Go store alone, also when they are off or absent there, and changes no row', () => {
+  const cases = [
+    ['on', STORE_PUSH, ['store-tok&1', 'store-usr']],
+    ['off', { ...STORE_PUSH, PUSHOVER_ENABLED: '0' }, null],
+    ['no Pushover rows', {}, null],
+  ];
+  for (const [name, values, want] of cases) {
+    const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
+    try {
+      const fixture = watchdogFixture(dir);
+      const rows = (db) => db.prepare('SELECT * FROM settings ORDER BY key').all();
+      const db = pushStore(dir, values);
+      const before = rows(db);
+      db.close();
+      assert.equal(existsSync(join(dir, 'ms.db-wal')), false, 'the store is closed cleanly');
+      assert.deepEqual(pushedFrom(dir, fixture), { push: want, stderr: '' }, name);
+      const after = new DatabaseSync(join(dir, 'ms.db'));
+      try { assert.deepEqual(rows(after), before, name); } finally { after.close(); }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('watchdog reads the committed Pushover values while another connection holds a write transaction on the Go store', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
+  let db;
+  try {
+    const fixture = watchdogFixture(dir);
+    db = pushStore(dir, STORE_PUSH);
+    db.exec(`BEGIN IMMEDIATE; UPDATE settings SET value = '"open-tok"' WHERE key = 'PUSHOVER_TOKEN'`);
+    assert.deepEqual(pushedFrom(dir, fixture), { push: ['store-tok&1', 'store-usr'], stderr: '' });
+  } finally {
+    db?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('watchdog warns and uses the settings file when the Go store cannot be read, and does not create a missing store', () => {
+  const store = (dir) => join(dir, 'ms.db');
+  const cases = {
+    missing: () => {},
+    unreadable: (dir) => { pushStore(dir, STORE_PUSH).close(); chmodSync(store(dir), 0o000); },
+    garbage: (dir) => writeFileSync(store(dir), 'not a database '.repeat(100)),
+    'no settings table': (dir) => writeFileSync(store(dir), ''),
+    'bad JSON value': (dir) => {
+      const db = pushStore(dir, STORE_PUSH);
+      db.exec(`UPDATE settings SET value = '{store-tok' WHERE key = 'PUSHOVER_TOKEN'`);
+      db.close();
+    },
+    'no working sqlite3': (dir) => {
+      pushStore(dir, STORE_PUSH).close();
+      writeFileSync(join(dir, 'bin', 'sqlite3'), '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+    },
+  };
+  for (const [name, prepare] of Object.entries(cases)) {
+    const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
+    try {
+      const fixture = watchdogFixture(dir);
+      prepare(dir);
+      const { push, stderr } = pushedFrom(dir, fixture);
+      assert.deepEqual(push, ['file-tok', 'file-usr'], name);
+      assert.match(stderr, /^warning: [^\n]*Go store[^\n]*\n$/, name);
+      if (name === 'missing') assert.equal(existsSync(store(dir)), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('watchdog still sends the backup, health and pipeline notifications when the Go store and the settings file are both bad', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
+  try {
+    const { run, notes } = watchdogFixture(dir);
+    writeFileSync(join(dir, 'ms.db'), 'not a database '.repeat(100));
+    writeFileSync(join(dir, 'settings.json'), '{not json');
+    for (const [t, health] of [[1000, 7], [1600, 7], [1900, 0], [2500, 0]]) {
+      const r = run(t, health, degraded('worker_missing'));
+      assert.equal(r.status, 0, r.stderr);
+    }
+    assert.equal(notes().length, 4);
+    for (const [i, want] of [/No backup/, /health check has failed/, /health check passes/, /Pipeline degraded: worker_missing/].entries()) assert.match(notes()[i], want);
+    assert.equal(existsSync(join(dir, 'push.body')), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
