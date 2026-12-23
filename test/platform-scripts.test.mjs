@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, mkdirSync,writeFileSync, readFileSync, readdirSync, existsSync, renameSync, rmSync, statSync, realpathSync, symlinkSync, utimesSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, renameSync, rmSync, statSync, realpathSync, symlinkSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -1586,14 +1586,19 @@ test('switch-launchd writes the live console port into the web plist: 3737 by de
 });
 
 // Sources watchdog.sh with a scratch settings file, Go store path (no file until a test writes one), backupDir and
-// state folder, a fixed clock, and stand-in curl and osascript first on PATH. curl prints STUB_BODY and exits STUB_HEALTH for the health URL; osascript logs each
-// notification to notify.log.
+// state folder, a fixed clock, and stand-in curl, osascript, jq and sqlite3 first on PATH. curl prints STUB_BODY and
+// exits STUB_HEALTH for the health URL; osascript logs each notification to notify.log; jq and sqlite3 append their
+// arguments to tool.args and then run the real tool.
 const watchdogFixture = (dir) => {
   const bin = join(dir, 'bin'), backups = join(dir, 'backups');
   mkdirSync(bin); mkdirSync(backups);
   writeFileSync(join(dir, 'settings.json'), JSON.stringify({ backupDir: backups }));
   writeFileSync(join(bin, 'curl'), '#!/bin/sh\nfor a; do case "$a" in */api/v1/health) echo "$STUB_BODY"; exit "${STUB_HEALTH:-0}" ;; https://api.pushover.net/*) echo "$*" >"$DIR/push.args"; cat >"$DIR/push.body"; exit 0 ;; esac; done\necho "unexpected curl $*" >&2; exit 99\n', { mode: 0o755 });
   writeFileSync(join(bin, 'osascript'), '#!/bin/sh\nfor a; do last="$a"; done\necho "$last" >>"$DIR/notify.log"\n', { mode: 0o755 });
+  for (const tool of ['jq', 'sqlite3']) {
+    const real = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(join(bin, tool), `#!/bin/sh\nprintf '%s\\n' "${tool} $*" >>"$DIR/tool.args"\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  }
   const marker = (ageHours) => {
     const d = join(backups, `20261120-0330${String(ageHours).padStart(2, '0')}`);
     mkdirSync(d);
@@ -1813,14 +1818,18 @@ const pushStore = (dir, values) => {
 };
 
 // Runs one failing backup check with Pushover on in the settings file. Returns the pushed token and user (null: no push)
-// and stderr, after it checks that no token or user key reached the curl arguments, stdout or stderr.
+// and stderr, after it checks that no token or user key reached the curl, jq or sqlite3 arguments, stdout or stderr.
 const pushedFrom = (dir, { run, notes }) => {
   writeFileSync(join(dir, 'settings.json'), JSON.stringify({ backupDir: join(dir, 'backups'), ...FILE_PUSH }));
   const r = run(1000);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(notes().length, 1);
   const pushed = existsSync(join(dir, 'push.body'));
-  assert.doesNotMatch(r.stdout + r.stderr + (pushed ? readFileSync(join(dir, 'push.args'), 'utf8') : ''), /-tok|-usr/);
+  const toolArgs = readFileSync(join(dir, 'tool.args'), 'utf8');
+  assert.match(toolArgs, /^jq /m);
+  if (!r.stderr) assert.match(toolArgs, /^sqlite3 /m); // no warning: the store was read
+  // the full values, because the random scratch folder name in the arguments could hold "-tok"
+  assert.doesNotMatch(r.stdout + r.stderr + toolArgs + (pushed ? readFileSync(join(dir, 'push.args'), 'utf8') : ''), /(file|store|open)-(tok|usr)/);
   if (!pushed) return { push: null, stderr: r.stderr };
   const body = new URLSearchParams(readFileSync(join(dir, 'push.body'), 'utf8'));
   return { push: [body.get('token'), body.get('user')], stderr: r.stderr };

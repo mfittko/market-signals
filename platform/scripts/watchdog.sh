@@ -16,7 +16,8 @@
 # The notification is a desktop notification, plus a Pushover push when PUSHOVER_ENABLED, PUSHOVER_TOKEN and
 # PUSHOVER_USER are set in the Go store (platform/.dev/ms.db), where the console saves them. When the store cannot be
 # read, the watchdog logs a warning and uses the values in data/settings.json. An edit of that file by hand reaches the
-# store at the next api start. State lives in platform/.dev/watchdog/, one file per check.
+# store at the next api start or the next settings save in the console. State lives in platform/.dev/watchdog/, one file
+# per check.
 set -euo pipefail
 
 WT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
