@@ -87,6 +87,12 @@ async function startStack(owner, goSettings) {
     },
     pause: (instrument, granularity, loss = '690.00') => stack.journal('pause', `closed trades lost ${loss}, limit 666.67`,
       { instrument, granularity, loss: Number(loss), limit: 2000 / 3, startingBalance: 10000 }),
+    halt(halted) {
+      const store = new DatabaseSync(db);
+      store.exec('PRAGMA busy_timeout = 5000');
+      store.prepare('UPDATE ledger_account SET halted = ?').run(halted);
+      store.close();
+    },
     pauses: async () => Object.fromEntries((await call('GET', '/health')).bots.map((b) => [b.combo, b.pause?.id ?? null])),
     async stop() {
       if (child.exitCode === null) { child.kill(); await once(child, 'exit'); }
@@ -1219,6 +1225,11 @@ for (const width of [1280, 390]) {
     await shows(chartBot(chart), 'Bot paused · M5');
     await fits(chart);
     await chart.screenshot({ path: join(OUT, `instrument-paused-${width}.png`) });
+    stack.halt(1);
+    await chart.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); // the page reads again
+    await shows(chartBot(chart), 'Bot halted and paused · M5');
+    await fits(chart);
+    stack.halt(0);
     await chart.getByRole('button', { name: /^H1/ }).click();
     await shows(chartBot(chart), 'Bot on · H1');
 
@@ -1333,6 +1344,46 @@ await scenario('a failed health read shows no bot as running', 'go', 390, async 
   await lacks(desk.locator('main'), /Bot on/);
   await fits(desk);
 }, PAUSE_SETTINGS);
+
+await scenario('a failed health read keeps a paused pair without a switched-on bot', 'go', 390, async ({ stack, open, context }) => {
+  stack.pause('SMOKE/TEST', 'M5'); // a pair without a bot entry
+  stack.pause('XAU/USD', 'H1', '700.00'); // a bot that is switched off
+  await context.clock.install();
+  const desk = await open('/');
+  const chart = await open('/instruments/smoke-test?granularity=M5');
+  const nextRead = async () => {
+    await desk.clock.fastForward(60_000);
+    await chart.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  };
+  await shows(tile(desk, 'Smoke test'), 'Bot paused · M5');
+  await shows(tile(desk, 'Gold'), 'Bot paused · H1');
+  await shows(chartBot(chart), 'Bot paused · M5');
+
+  const refuse = (route) => route.fulfill({ status: 500, json: { error: 'store down' } });
+  await context.route('**/api/v1/health', refuse);
+  await nextRead();
+  // the tiles stay in the default filter
+  await shows(tile(desk, 'Smoke test'), 'Bot state unknown · M5');
+  await shows(tile(desk, 'Gold'), 'Bot state unknown · H1');
+  await shows(chartBot(chart), 'Bot state unknown · M5');
+  for (const page of [desk, chart]) {
+    await lacks(page.locator('main'), /Bot (on|paused)/);
+    await fits(page);
+  }
+
+  // an ended pause goes away with the next good read, and a later failed read does not bring it back
+  await stack.call('POST', `/bot-pauses/${(await stack.pauses())['SMOKE/TEST|M5']}/resume`);
+  await context.unroute('**/api/v1/health', refuse);
+  await nextRead();
+  await shows(tile(desk, 'Gold'), 'Bot paused · H1');
+  await tile(desk, 'Smoke test').waitFor({ state: 'detached' });
+  await chartBot(chart).waitFor({ state: 'detached' });
+  await context.route('**/api/v1/health', refuse);
+  await Promise.all([chart.waitForResponse((r) => r.url().endsWith('/api/v1/health') && r.status() === 500), nextRead()]);
+  await shows(tile(desk, 'Gold'), 'Bot state unknown · H1');
+  await delay(200);
+  assert.deepEqual([await tile(desk, 'Smoke test').count(), await chartBot(chart).count()], [0, 0], 'the ended pause came back');
+}, { ...PAUSE_SETTINGS, bot: { bots: { 'XAU/USD|H1': { enabled: false } } } });
 
 await scenario('a late state, a lost resume answer and a newer pause are told apart', 'go', 390, async ({ stack, open, context }) => {
   stack.pause('SMOKE/TEST', 'M5');

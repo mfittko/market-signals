@@ -43,14 +43,16 @@ function ChartBot({ detail }: { detail: InstrumentDetail }) {
 
 function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<InstrumentDetail['botState']> }) {
   const pauses = usePauses(detail); // each poll of the page reads the pauses again
-  const paused = pauses?.has(`${detail.symbol}|${detail.granularity}`);
+  const pair = `${detail.symbol}|${detail.granularity}`;
+  const paused = pauses?.active?.has(pair);
   const position = bot.openPosition;
-  // before the first answer the header shows nothing, so a paused bot never shows as on
-  if (pauses === undefined || (!bot.configured && !position && !paused)) return null;
+  // Before the first answer the header shows nothing, so a paused bot never shows as on.
+  // After a failed read, a pair that was paused stays with an unknown state.
+  if (!pauses || (!bot.configured && !position && !pauses.last?.has(pair))) return null;
   const decisions = detail.botDecisions ?? {};
   const bar = Object.keys(decisions).sort().at(-1);
   const label = bot.halted === null ? 'unavailable' : bot.halted ? (paused ? 'halted and paused' : 'halted')
-    : paused ? 'paused' : !pauses ? 'state unknown' : bot.enabled ? 'on' : 'off';
+    : paused ? 'paused' : !pauses.active ?'state unknown' : bot.enabled ? 'on' : 'off';
   return (
     <span role="group" aria-label="Paper bot" className="left small">
       <span className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</span>

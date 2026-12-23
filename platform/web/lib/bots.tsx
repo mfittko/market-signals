@@ -12,14 +12,15 @@ const pausesOf = ({ bots }: Pick<Health, 'bots'>) =>
   new Map(bots?.flatMap((b) => (b.pause ? [[b.combo, b.pause] as [string, BotPause]] : [])));
 export const readPauses = async () => pausesOf(await api<Health>('/health'));
 
-// The active pauses, null after a failed read and undefined before the first answer. A changed refresh reads again.
-// An answer counts when its read started after the read of the shown answer, so slow reads still show.
-export function usePauses(refresh: unknown): Map<string, BotPause> | null | undefined {
-  const [pauses, setPauses] = useState<Map<string, BotPause> | null>();
+// The active pauses, null after a failed read, and those of the last successful read. Undefined before the first answer.
+// A changed refresh reads again. An answer counts when its read started after the read of the shown answer, so slow reads still show.
+type Pauses = { active: Map<string, BotPause> | null; last?: Map<string, BotPause> };
+export function usePauses(refresh: unknown): Pauses | undefined {
+  const [pauses, setPauses] = useState<Pauses>();
   const started = useRef(0), shown = useRef(0);
   useEffect(() => {
     const n = ++started.current;
-    readPauses().catch(() => null).then((p) => { if (n > shown.current) { shown.current = n; setPauses(p); } });
+    readPauses().catch(() => null).then((active) => { if (n > shown.current) { shown.current = n; setPauses((old) => ({ active, last: active ?? old?.last })); } });
   }, [refresh]);
   return pauses;
 }
@@ -32,6 +33,7 @@ type Grans = Partial<Record<(typeof STATES)[number], string[]>>;
 // Without the Go settings the owner is unknown, and the engine answers as for a Node bot.
 export function useActiveBots(refresh?: unknown): Map<string, Grans> | null {
   const [bots, setBots] = useState<Map<string, Grans> | null>(null);
+  const last = useRef<Map<string, BotPause>>(new Map()); // the pauses of the last successful health read
   useEffect(() => {
     let dead = false;
     const read = async () => {
@@ -40,6 +42,7 @@ export function useActiveBots(refresh?: unknown): Map<string, Grans> | null {
       const s = goBot ? go.settings : await api<{ bot?: { bots?: Bots } }>('/engine/settings');
       const health: Pick<Health, 'bots'> | null = go && !goBot ? {} : await api<Health>('/health').catch(() => null);
       const pauses = health && pausesOf(health);
+      if (pauses && !dead) last.current = pauses;
       const known = health && (goBot || !health.bots); // the engine does not know the switch of a bot that Go owns
       const m = new Map<string, Grans>();
       const add = (pair: string, state: keyof Grans) => {
@@ -47,11 +50,9 @@ export function useActiveBots(refresh?: unknown): Map<string, Grans> | null {
         const grans = m.get(inst) ?? {};
         m.set(inst, { ...grans, [state]: [...(grans[state] ?? []), gran] });
       };
-      for (const [combo, b] of Object.entries(s.bot?.bots ?? {})) {
-        const pair = pairOf(combo);
-        if (b?.enabled && !pauses?.has(pair)) add(pair, known ? 'on' : 'state unknown');
-      }
-      for (const pair of pauses?.keys() ?? []) add(pair, 'paused');
+      const enabled = Object.entries(s.bot?.bots ?? {}).filter(([, b]) => b?.enabled).map(([combo]) => pairOf(combo));
+      // after a failed health read, a pair that was paused stays with an unknown state
+      for (const pair of new Set([...enabled, ...(pauses ?? last.current).keys()])) add(pair, pauses?.has(pair) ? 'paused' : known ? 'on' : 'state unknown');
       return m;
     };
     // a failed read keeps the pairs of the last answer with an unknown state; without one it shows no indicator
