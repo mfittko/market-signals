@@ -79,8 +79,8 @@ In the console:
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
-   keeper), and the paper book comes from the Go paper account. One read of the engine's paper book is left: the check before an
-   engine settings save removes a watched pair. The console reads the book at `GET /api/v1/portfolio` and the signal
+   keeper), and the paper book comes from the Go paper account. One read of the engine's paper book is left, while `jobOwner.bot` is not `go`:
+   the check before an engine settings save removes a watched pair. The console reads the book at `GET /api/v1/portfolio` and the signal
    feed at `GET /api/v1/signals`. The engine answers the feed while `jobOwner.alerts` is not `go`. The console proxy also forwards one engine write, `POST /settings`. A settings write may carry only
    the keys the console Settings page edits (model, watchers, alerts, signal filter, news, and the prediction
    keys `TYPESAFE_API_KEY` and `predictionEnabled`). The proxy refuses

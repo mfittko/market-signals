@@ -682,6 +682,11 @@ Go. The command writes a new folder and changes neither store. Run the commands 
 The api can run or be stopped. If it is stopped, do not start it before step 2 is done. An api start replaces the Go
 settings with the values of `data/settings.json`, and the export would then miss the Go edits.
 
+If Go owns the bot, prepare the revert before step 1. Find the change and revert it in a pull request, as the rollback in
+[Live switch](#live-switch) says, and merge the pull request on `main`. Do not pull or deploy the merged revert before
+step 4. While Node owns the alerts, no stack sends alerts from step 1 until the engine runs again, so the review and the
+merge must be done before that time.
+
 1. Stop the engine: `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. Wait until
    `launchctl print gui/$(id -u)/com.market-signals.signal-server` reports that it finds no such service. Until
    step 5 is done, make only the edits that these steps name, because the export does not hold a later edit.
@@ -702,10 +707,10 @@ settings with the values of `data/settings.json`, and the export would then miss
 4. If you disabled the LaunchAgent of the engine, the alert owner decides when you run
    `launchctl enable gui/$(id -u)/com.market-signals.signal-server`. If Node owns the alerts, run it now, because the
    deploy below cannot start a disabled job. If Go owns the alerts, keep the job disabled for now, because a login
-   would start a second alert sender. If Go owns the bot, revert and deploy as the rollback in
-   [Live switch](#live-switch) says. While Go owns the alerts, that deploy leaves the engine stopped. Otherwise it
-   starts the engine, which opens no trade, because the export disabled every Node bot. Next, if Go owns the alerts,
-   follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow steps 1 to 3 of the rollback in
+   would start a second alert sender. If Go owns the bot, pull `main` with the merged revert, then deploy
+   and check it as the rollback in [Live switch](#live-switch) says. While Go owns the alerts, that deploy leaves the
+   engine stopped. Otherwise it starts the engine, which opens no trade, because the export disabled every Node bot.
+   Next, if Go owns the alerts, follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow steps 1 to 3 of the rollback in
    [Live switch](#live-switch). Both flags must now read `node`, else two stacks write. If the job is still disabled,
    run the `launchctl enable` command now. If the engine is not running, start it directly after that:
    `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`.
