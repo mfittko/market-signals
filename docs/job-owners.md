@@ -783,8 +783,9 @@ before the handoff change. Run the commands from `platform/` of the main checkou
    `POST /api/v1/gate-prompts` for a gate prompt: the body `{"action": "activate", "id": <id>}` or
    `{"action": "deactivate", "id": <id>}` changes the activation, and
    `{"action": "save", "gate": "<gate>", "prompt": "<text>"}` stores a new draft. Use `POST /api/v1/memories` for a
-   memory, as [engine.md](engine.md) shows. Take each id from the Go `GET` routes. Then end the pause. Edit settings and
-   strategies in the console only. Memories change through the console chat and `POST /api/v1/memories`.
+   memory, as [engine.md](engine.md) shows. Take each id from the Go `GET` routes. Then end the pause. Edit settings in
+   the console or with `PATCH /api/v1/settings`, and strategies in the console. An edit of the engine files does not
+   reach Go. Memories change through the console chat and `POST /api/v1/memories`.
 
 The import keeps these Go values: the `bot` block while `jobOwner.bot` is `go`, the job owner flags, `botModelCalls` and
 `noTradeGateEnabled`. The commands of step 2 overwrite these Go values with the values of the engine: every other

@@ -68,11 +68,12 @@ wait_health() {
 # alert_owner prints go only when the stored JSON value decodes to "go"; no row, "node" and a missing store mean node,
 # as in the api. It reads the live store in the main checkout, so a run from a worktree sees the live owner.
 # -init /dev/null and the output flags keep an owner sqlite3 rc file from changing the answer. A value that is not
-# JSON fails the query. -readonly keeps sqlite3 from creating a file behind a dangling link, which then fails too.
+# JSON fails the query. Without -readonly: a read-only open of a WAL store can fail while the api is stopped. A dangling
+# link fails before the open, because sqlite3 would create a file behind it.
 alert_owner() {
   local db="$MAIN/platform/.dev/ms.db" v
   [ -e "$db" ] || [ -L "$db" ] || { echo node; return 0; }
-  v="$(sqlite3 -init /dev/null -batch -noheader -list -readonly "$db" "SELECT json_extract(value, '\$') FROM settings WHERE key = 'jobOwner.alerts'")" || {
+  v="$([ -e "$db" ] && sqlite3 -init /dev/null -batch -noheader -list -cmd 'PRAGMA query_only=1' "$db" "SELECT json_extract(value, '\$') FROM settings WHERE key = 'jobOwner.alerts'")" || {
     echo "error: could not read jobOwner.alerts from $db; repair the store or the sqlite3 install, then run the command again" >&2
     return 1
   }

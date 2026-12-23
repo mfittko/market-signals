@@ -905,6 +905,16 @@ test('alert_owner reads the live store under MAIN: go only for a stored JSON "go
       assert.equal(r.status, 0, `${value}: ${r.stderr}`);
       assert.equal(r.stdout, `${want}\n`, String(value));
     }
+    // the api keeps the store in WAL mode; after a clean close no -wal file is left
+    storeAlertOwner(dir, '"go"');
+    const wal = new DatabaseSync(db);
+    wal.exec('PRAGMA journal_mode = WAL');
+    wal.close();
+    assert.equal(readFileSync(db)[18], 2, 'the store is in WAL mode');
+    assert.equal(existsSync(`${db}-wal`), false, 'the store is closed cleanly');
+    const closed = owner();
+    assert.equal(closed.status, 0, closed.stderr);
+    assert.equal(closed.stdout, 'go\n', 'cleanly closed WAL store');
     const refuses = (label) => {
       const r = owner();
       assert.notEqual(r.status, 0, label);
@@ -918,7 +928,7 @@ test('alert_owner reads the live store under MAIN: go only for a stored JSON "go
     assert.match(refuses('non-JSON value'), /malformed JSON/);
     storeAlertOwner(dir, undefined);
     symlinkSync(join(dir, 'gone.db'), db);
-    assert.match(refuses('dangling link'), /unable to open/);
+    refuses('dangling link');
     assert.equal(existsSync(join(dir, 'gone.db')), false, 'the read creates no file behind the link');
   } finally {
     rmSync(dir, { recursive: true, force: true });
