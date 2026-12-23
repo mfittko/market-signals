@@ -385,7 +385,13 @@ engine stopped then and follow [Alert rollback](#alert-rollback).
 
 ### Alert rollback
 
-First check `GET http://<api-host>/api/v1/engine/signals`. If it already answers 200, the revert is live, for example
+The rollback needs a running api. The candle keeper inside the api writes the bars that step 1 below counts, and the api
+serves the owner routes. Check that `curl -fsS http://<api-host>/api/v1/health` answers. If the api is down, no stack
+sends. Start it with the `launchctl bootstrap` command of step 4 of the handover. If that fails, or the api still does
+not answer, find the cause in `.dev/api.launchd.log` and repair it. Do not start the engine before step 5 below. The
+stored flag is still `go`, so the next api start would add a second sender.
+
+Then check `GET http://<api-host>/api/v1/engine/signals`. If it already answers 200, the revert is live, for example
 after a bot rollback. Skip the revert and continue with the bar wait below.
 
 Otherwise, before the flag returns to `node`, revert the change that removed the engine signal reads on `main` and
@@ -403,12 +409,6 @@ Revert that commit in a pull request, merge it and run `MS_ALLOW_LIVE_SWITCH=1 s
 Node has no row for an alert that Go sent. If Node returns while that flip is still fresh, it sends the flip a second
 time. Wait until the newest Go-sent flip is older than `freshBars`+1 bars, and apply the same check to the newest
 Go-sent impulse. Go keeps ownership during the wait.
-
-The rollback needs a running api. The candle keeper inside the api writes the bars that step 1 counts, and the api
-serves the owner routes. Check that `curl -fsS http://<api-host>/api/v1/health` answers. If the api is down, no stack
-sends. Start it with the `launchctl bootstrap` command of step 4 of the handover. If that fails, or the api still does
-not answer, find the cause in `.dev/api.launchd.log` and repair it. Do not start the engine before step 5. The stored
-flag is still `go`, so the next api start would add a second sender.
 
 1. Count the complete bars after the newest sent alert of each watched pair and kind:
 

@@ -126,7 +126,7 @@ the run wait, release the worker and resume as a second attempt.
 
 Start the engine with the hook enabled. Use a copy of `data/` so nothing touches the live database. The copy
 listens on port 4123, so start the stack with `MS_ENGINE_URL=http://127.0.0.1:4123 scripts/dev.sh up` to make
-the settings and signal reads use the same copy.
+the settings reads use the same copy.
 
 ```sh
 MS_NO_NOTIFY=1 MS_CONTROL_PLANE_URL=http://127.0.0.1:8081 MS_INGEST_TOKEN=$(grep INGEST platform/.dev/dev/env | cut -d= -f2) \
