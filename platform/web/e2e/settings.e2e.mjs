@@ -78,6 +78,16 @@ async function startStack(owner, goSettings) {
         VALUES (?, ?, 'long', 200, 2, 100, '2026-01-02T12:01:00.000000Z', 2, 100, 95, 103, '2026-01-02T12:02:00.000000Z')`).run(instrument, granularity);
       store.close();
     },
+    journal(action, reason, context) {
+      const store = new DatabaseSync(db);
+      store.exec(`PRAGMA busy_timeout = 5000; INSERT INTO ledger_account (id, starting_balance, cash, halted, created_at, peak_equity)
+        VALUES (1, 10000, 10000, 0, '2026-01-02T12:00:00.000000Z', 10000) ON CONFLICT DO NOTHING`);
+      store.prepare("INSERT INTO ledger_journal (at, action, reason, context) VALUES ('2026-01-02T12:02:00.000000Z', ?, ?, ?)").run(action, reason, JSON.stringify(context));
+      store.close();
+    },
+    pause: (instrument, granularity, loss = '690.00') => stack.journal('pause', `closed trades lost ${loss}, limit 666.67`,
+      { instrument, granularity, loss: Number(loss), limit: 2000 / 3, startingBalance: 10000 }),
+    pauses: async () => Object.fromEntries((await call('GET', '/health')).bots.map((b) => [b.combo, b.pause?.id ?? null])),
     async stop() {
       if (child.exitCode === null) { child.kill(); await once(child, 'exit'); }
       engine.closeAllConnections();
@@ -1165,6 +1175,167 @@ await scenario('with an engine file and a stopped engine the alert feed asks Go 
   for (let i = 0; pairs.length < 2 && i < 50; i++) await delay(100);
   assert.deepEqual([pairs.sort(), reads], [['WTICO/USD', 'XAU/USD'], 1]);
 });
+
+// One instrument with two timeframes, one of them under a padded key, and a bot that is switched off.
+const PAUSE_SETTINGS = {
+  ...GO_SETTINGS, watchers: 'SMOKE/TEST|M5, SMOKE/TEST|H1, XAU/USD|H1',
+  bot: { bots: { 'SMOKE/TEST | M5': { enabled: true }, 'SMOKE/TEST|H1': { enabled: true }, 'XAU/USD|H1': { enabled: false } } },
+};
+const pausedBot = (page, pair) => cardOf(page).getByRole('group', { name: `${pair} pause`, exact: true });
+const resumeOf = (page, pair) => cardOf(page).getByRole('button', { name: `Resume ${pair} paper bot`, exact: true });
+const tile = (page, name) => page.locator('a.card.inst').filter({ has: page.getByRole('heading', { name, exact: true }) });
+const chartBot = (page) => page.getByRole('group', { name: 'Paper bot', exact: true });
+const shows = (region, text) => region.getByText(text, { exact: true }).waitFor();
+const lacks = async (region, text) => assert.equal(await region.getByText(text).count(), 0, `the page shows ${text}`);
+
+for (const width of [1280, 390]) {
+  await scenario('a paused bot shows its reason and is resumed by keyboard', 'go', width, async ({ stack, open }) => {
+    stack.pause('SMOKE/TEST', 'M5');
+    stack.pause('XAU/USD', 'H1', '700.00');
+    stack.pause('BTC/USD', 'M5', '710.00'); // a pair without a bot entry
+    const before = [await stack.stored(), await stack.pauses()];
+    const page = await open();
+    const card = cardOf(page);
+    const smoke = pausedBot(page, 'SMOKE/TEST M5');
+    await shows(smoke, 'Paused');
+    await shows(smoke, 'closed trades lost 690.00, limit 666.67');
+    await shows(card, '1 of 4 on, 3 paused');
+    assert.equal(await pausedBot(page, 'SMOKE/TEST H1').count(), 0);
+    await shows(pausedBot(page, 'XAU/USD H1'), 'Paused');
+    await ticked(botBox(page, 'XAU/USD H1'), false);
+    await shows(pausedBot(page, 'BTC/USD M5'), 'closed trades lost 710.00, limit 666.67');
+    assert.equal(await botBox(page, 'BTC/USD M5').count(), 0, 'a pair without a bot entry has a switch');
+    await fits(page);
+    await card.screenshot({ path: join(OUT, `settings-paused-${width}.png`) });
+
+    const desk = await open('/');
+    await shows(tile(desk, 'Smoke test'), 'Bot on · H1');
+    await shows(tile(desk, 'Smoke test'), 'Bot paused · M5');
+    await shows(tile(desk, 'Gold'), 'Bot paused · H1');
+    await shows(tile(desk, 'Bitcoin'), 'Bot paused · M5');
+    await fits(desk);
+    await desk.screenshot({ path: join(OUT, `desk-paused-${width}.png`) });
+    const chart = await open('/instruments/smoke-test?granularity=M5');
+    await shows(chartBot(chart), 'Bot paused · M5');
+    await fits(chart);
+    await chart.screenshot({ path: join(OUT, `instrument-paused-${width}.png`) });
+    await chart.getByRole('button', { name: /^H1/ }).click();
+    await shows(chartBot(chart), 'Bot on · H1');
+
+    const posts = [];
+    page.on('request', (r) => { if (r.method() === 'POST') posts.push(new URL(r.url()).pathname); });
+    const held = Promise.withResolvers();
+    await page.route('**/api/v1/bot-pauses/*/resume', async (route) => { await held.promise; await route.fallback(); });
+    await pressed(page, resumeOf(page, 'SMOKE/TEST M5'));
+    await says(smoke, 'status', 'Resuming…');
+    await page.keyboard.press('Enter');
+    assert.ok(await focused(resumeOf(page, 'SMOKE/TEST M5')), 'the button loses the focus while the resume runs');
+    held.resolve();
+    await says(smoke, 'status', 'Resumed. The SMOKE/TEST M5 paper bot is no longer paused.');
+    await resumeOf(page, 'SMOKE/TEST M5').waitFor({ state: 'detached' });
+    assert.ok(await focused(smoke), 'the focus is lost with the button');
+    await shows(card, '2 of 4 on, 2 paused');
+    assert.deepEqual(posts, [`/api/v1/bot-pauses/${before[1]['SMOKE/TEST|M5']}/resume`], 'the second press sent a request');
+    assert.deepEqual([await stack.stored(), await stack.pauses()], [before[0], { ...before[1], 'SMOKE/TEST|M5': null }], 'the resume changed another bot');
+
+    await pressed(page, resumeOf(page, 'BTC/USD M5'));
+    await says(pausedBot(page, 'BTC/USD M5'), 'status', 'Resumed. The BTC/USD M5 paper bot is no longer paused.');
+    await shows(card, '2 of 4 on, 1 paused');
+    assert.ok(await focused(pausedBot(page, 'BTC/USD M5')));
+    await says(smoke, 'status', 'Resumed.');
+    await shows(pausedBot(page, 'XAU/USD H1'), 'closed trades lost 700.00, limit 666.67');
+    await fits(page);
+    await card.screenshot({ path: join(OUT, `settings-resumed-${width}.png`) });
+
+    await page.reload();
+    await shows(card, '2 of 3 on, 1 paused');
+    assert.equal(await smoke.count() + await pausedBot(page, 'BTC/USD M5').count(), 0);
+    await desk.reload();
+    await shows(tile(desk, 'Smoke test'), 'Bot on · M5 H1');
+    await shows(tile(desk, 'Gold'), 'Bot paused · H1');
+    await chart.goto(`${BASE}/instruments/smoke-test?granularity=M5`);
+    await shows(chartBot(chart), 'Bot on · M5');
+  }, PAUSE_SETTINGS);
+}
+
+await scenario('a failed resume says so beside the button', 'go', 390, async ({ stack, open, context }) => {
+  stack.pause('SMOKE/TEST', 'M5');
+  let reads = 0, down = false;
+  await context.route('**/api/v1/health', (route) => { reads++; return down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback(); });
+  const page = await open();
+  const [card, bot, button] = [cardOf(page), pausedBot(page, 'SMOKE/TEST M5'), resumeOf(page, 'SMOKE/TEST M5')];
+  // waits until the health read after a press has ended, so the next press is accepted
+  const press = async () => { await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/v1/health')), pressed(page, button)]); await delay(200); };
+  await button.waitFor();
+  const first = reads;
+
+  const refuse = (route) => route.fulfill({ status: 500, json: { error: 'database is locked' } });
+  await page.route('**/api/v1/bot-pauses/*/resume', refuse);
+  await press();
+  await says(bot, 'alert', 'Not resumed. database is locked. Try again.');
+  await shows(bot, 'Paused');
+  await shows(card, '1 of 3 on, 1 paused');
+  assert.equal(reads, first + 1, 'a failed resume did not read the health again');
+  assert.ok(await focused(button), 'the button loses the focus after a failed resume');
+  await fits(page);
+
+  // the health read fails too: the last known pause and its button stay, and the bot is not shown as running
+  down = true;
+  await press();
+  await says(card, 'alert', 'The state of the paper bots could not be read: store down.');
+  await says(bot, 'alert', 'Not resumed. database is locked. Try again.');
+  await shows(bot, 'State unknown');
+  await shows(bot, 'Last known state: paused, closed trades lost 690.00, limit 666.67');
+  assert.ok(await focused(button));
+  await fits(page);
+  await card.screenshot({ path: join(OUT, 'settings-resume-failed-390.png') });
+  down = false;
+  await page.unroute('**/api/v1/bot-pauses/*/resume', refuse);
+
+  // another client resumed the pause, and the bot was paused again
+  await stack.call('POST', `/bot-pauses/${(await stack.pauses())['SMOKE/TEST|M5']}/resume`);
+  stack.pause('SMOKE/TEST', 'M5', '800.00');
+  await press();
+  await says(bot, 'alert', 'Not resumed. This pause has ended, or a newer pause replaced it.');
+  await shows(bot, 'Paused');
+  await shows(bot, 'closed trades lost 800.00, limit 666.67');
+  assert.ok(await focused(button));
+
+  // a balance reset ended the pause, so the button goes away
+  stack.journal('reset', 'balance', { throughTradeId: 0 });
+  await press();
+  await button.waitFor({ state: 'detached' });
+  await says(bot, 'alert', 'Not resumed. This pause has ended, or a newer pause replaced it.');
+  assert.ok(await focused(bot), 'the focus is lost with the button');
+  await shows(card, '2 of 3 on');
+}, PAUSE_SETTINGS);
+
+await scenario('a failed health read shows no bot as running', 'go', 390, async ({ stack, open, context }) => {
+  stack.pause('SMOKE/TEST', 'M5');
+  const chart = await open('/instruments/smoke-test?granularity=H1');
+  await shows(chartBot(chart), 'Bot on · H1');
+  await context.route('**/api/v1/health', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  await chart.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); // the page reads again
+  await shows(chartBot(chart), 'Bot state unknown · H1');
+  await lacks(chart.locator('main'), /Bot on/);
+
+  const page = await open();
+  const card = cardOf(page);
+  await says(card, 'alert', 'The state of the paper bots could not be read: store down. Reload the page to try again.');
+  await shows(card, 'state unknown');
+  assert.equal(await card.getByText('State unknown', { exact: true }).count(), 3);
+  await lacks(card, /\d of \d on/);
+  // the switch still works by keyboard
+  await pressed(page, botBox(page, 'SMOKE/TEST H1'));
+  await says(card, 'status', 'The SMOKE/TEST H1 paper bot is off.');
+  await fits(page);
+  await card.screenshot({ path: join(OUT, 'settings-state-unknown-390.png') });
+
+  const desk = await open('/');
+  await shows(tile(desk, 'Smoke test'), 'Bot state unknown · M5');
+  await lacks(desk.locator('main'), /Bot on/);
+  await fits(desk);
+}, PAUSE_SETTINGS);
 
 await browser.close();
 if (failed) { console.error(`${failed} scenario(s) failed`); process.exitCode = 1; }
