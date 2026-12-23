@@ -80,6 +80,20 @@ export const evaluationSchema = z.object({
 });
 export type Evaluation = z.output<typeof evaluationSchema>;
 
+// The weekly strategy reviews, newest first. decision holds the numbers that gave the verdict, the other numbers are of the review time.
+export const reviewsSchema = z.object({
+  ok: z.literal(true),
+  reviews: z.array(z.object({
+    dueAt: z.iso.datetime(), reviewedAt: z.iso.datetime(), balanceResetAt: z.iso.datetime().nullable(),
+    entries: z.array(z.object({
+      name: z.string(), version: z.int(), pairs: z.array(z.string()), verdict: z.string(), reason: z.string(),
+      trades: count, days: count, meanR: metric, excessR: metric,
+      decision: z.object({ checkpoint: count, days: count, meanR: z.number(), excessR: z.number(), excessRInterval: interval }).nullable(),
+    })),
+  })),
+});
+export type Reviews = z.output<typeof reviewsSchema>['reviews'];
+
 // One open trade of the index pullback forward test. The prices are null when the api could not read the index at its last check.
 const swingTradeSchema = z.object({
   instrument: z.string(), entryTime: z.iso.datetime({ offset: true }), entryPrice: z.number().nullable(), price: z.number().nullable(),

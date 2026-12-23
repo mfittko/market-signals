@@ -1,7 +1,7 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
 // cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification with the engine stopped, the follow-through watches with their notification and link,
-// strategy creation, coach replies and edit conflicts, the agent choice of a new run, and worker offline. Engine-backed routes are answered from
+// strategy creation, coach replies and edit conflicts, the weekly strategy review, the agent choice of a new run, and worker offline. Engine-backed routes are answered from
 // fixtures/engine.json inside the browser, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
 // but 127.0.0.1 fails its scenario, so E2E_BASE_URL must use 127.0.0.1.
@@ -586,6 +586,62 @@ scenario('a stale tab cannot overwrite a saved strategy', async (page) => {
   await holds(editor, saved, 'api.log');
 });
 
+scenario('the Strategies page shows the weekly review and its empty cases', async (page) => {
+  const name = 'E2E weekly review', other = 'E2E not reviewed', text = 'Text of the weekly review check.';
+  await createStrategy(name, text);
+  await createStrategy(other, 'Text of the other strategy.');
+  const reason = 'The trades did worse than random entries. This is a proposal, and the bot continues. This was the last decision for this version.';
+  const entry = { name, version: 3, pairs: ['WTICO/USD|M5', 'XAU/USD|H1', 'NAS100/USD|M15', 'SPX500/USD|M15'], verdict: 'retire', reason, trades: 812, days: 251, meanR: 0.04, excessR: -0.02,
+    decision: { checkpoint: 240, days: 243, meanR: -0.11, excessR: -0.21, excessRInterval: [-0.4, -0.05] } };
+  const early = { ...entry, version: 2, pairs: ['WTICO/USD|M5'], verdict: 'too early', reason: 'Too few days.', trades: 0, days: 0, meanR: null, excessR: null, decision: null };
+  const review = (date, entries, balanceResetAt = null) => ({ dueAt: `${date}T06:00:00Z`, reviewedAt: `${date}T12:00:00Z`, balanceResetAt, entries });
+  const day = (date) => new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US');
+  const reviews = [review('2026-01-24', [entry], '2025-02-03T12:00:00Z'), review('2026-01-17', [{ ...entry, verdict: 'watch' }]), review('2026-01-10', [early])];
+  const scored = { strategyId: 1, strategyName: name, strategyDbVersion: 1, strategyVersion: null, trades: 1, wins: 1, losses: 0, winRatePct: 100, avgWin: 1, avgLoss: null,
+    profitFactor: 'inf', totalRealized: 1, maxDrawdownPct: 0, days: 1, meanR: 0.1, meanRInterval: null, baseline: null };
+  const headers = { 'X-MS-Contract': '1' };
+  await page.route(BASE + '/api/v1/evaluation', (route) => route.fulfill({ headers, json: { ok: true, stale: null, scoreboard: [scored], baselines: null, gateDisagreement: null, axisExpectancy: null, audit: [] } }));
+  let answer, reads = 0;
+  await page.route(BASE + '/api/v1/strategy-reviews', (route) => { reads++; return route.fulfill({ headers, ...answer }); });
+  const card = (title) => page.locator('section.card').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+  const weekly = card('Weekly review');
+  const show = async (next) => { answer = next; await openStrategy(page, name, text); };
+  const shows = (t) => see(weekly.getByText(t, { exact: true }), t, 'console.log');
+  const earlier = async (want) => {
+    const rows = await weekly.locator('tbody tr').evaluateAll((all) => all.map((r) => [...r.cells].map((c) => c.innerText).join(' ')));
+    if (rows.join('|') !== want.join('|')) throw new Error(`${current}: earlier verdicts ${JSON.stringify(rows)}, want ${JSON.stringify(want)}`);
+  };
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await show({ json: { ok: true, reviews } });
+    for (const t of ['Retire (proposal)', `v3 · reviewed ${day('2026-01-24')}`, reason, 'WTICO/USD M5, XAU/USD H1, NAS100/USD M15, SPX500/USD M15', '812 on 251 entry days',
+      `${day('2025-02-03')}, a balance reset`, '0.04', '-0.02', 'checkpoint 240, with 243 entry days: mean R -0.11, excess R -0.21 (-0.40 to -0.05)']) await shows(t);
+    await earlier([`${day('2026-01-17')} v3 Watch`, `${day('2026-01-10')} v2 Too early`]);
+    if (!await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)) throw new Error(`${current}: the page scrolls sideways at ${width} px`);
+  }
+  const verdictSource = 'Repeated looks find a difference by chance, so the weekly review gives the verdict.';
+  await see(card('Paper scorecard').getByText(verdictSource), verdictSource, 'console.log');
+  reads = 0;
+  await press(page.getByRole('button', { name: new RegExp(`^${other}`) }), other, 'api.log');
+  const missing = (date) => `The review of ${day(date)} does not cover this strategy. A review covers each strategy that an enabled paper bot uses on a watched pair in its scope.`;
+  await shows(missing('2026-01-24'));
+  await earlier([]);
+  if (reads) throw new Error(`${current}: a change of the strategy read the reviews again`);
+
+  await show({ json: { ok: true, reviews: [review('2026-01-31', []), review('2026-01-10', [early])] } });
+  await shows(missing('2026-01-31'));
+  await earlier([`${day('2026-01-10')} v2 Too early`]);
+  await show({ json: { ok: true, reviews: [review('2026-01-10', [early])] } });
+  for (const t of ['Too early', '0 on 0 entry days', 'the first trade']) await shows(t);
+  if (await weekly.getByText('Decided at').count()) throw new Error(`${current}: a verdict without a decision shows a checkpoint`);
+  await show({ json: { ok: true, reviews: [] } });
+  await shows('No review yet. The first one comes when Go runs the paper bot.');
+  await show({ status: 500, json: { error: 'private' } });
+  await see(weekly.getByRole('alert').getByText('Weekly review unavailable. Check the API connection and reload the page.', { exact: true }), 'Weekly review unavailable.', 'console.log');
+  await see(card('Paper scorecard').getByRole('table'), 'the scorecard next to a failed review', 'console.log');
+});
+
 scenario('a new run uses an agent of the filtered instrument', async (page) => {
   const strategyName = 'E2E run form';
   await createStrategy(strategyName, 'Text of the run form check.');
@@ -863,7 +919,7 @@ try {
   for (const [name, fn] of scenarios) {
     current = name;
     const problems = [];
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
     context.on('request', (r) => {
       const u = new URL(r.url());
       if (u.protocol.startsWith('http') && u.hostname !== '127.0.0.1') problems.push(`request outside 127.0.0.1: ${r.method()} ${r.url()}`);

@@ -208,7 +208,7 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 ## Console contract
 
 Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail, cancel,
-evaluation and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
+evaluation, strategy reviews and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
 inferred from the schemas. A successful response with another or no contract version, a body that is not JSON, a missing
 required field, or an unknown run status, agent runtime, `validation.committed`, alert rule `state` or alert rule
 `mode` value shows a compatibility error that names the path. The recovery is to rebuild and restart the
@@ -1021,6 +1021,20 @@ last changes.
 Weekly strategy review: 1 keep, 2 watch, 0 retire, 3 too early
 Trend v3: too early, now watch
 ```
+
+`GET /api/v1/strategy-reviews` returns `reviews`, every stored review, newest first. Each has `dueAt`, `reviewedAt`,
+`balanceResetAt` (`null` without a balance reset) and `entries` as stored. Without a review the array is empty.
+
+The Strategies page shows them in its `Weekly review` card:
+
+- The newest review of the selected strategy: its verdict, reason, version, pairs and numbers, and the date from which
+  its trades count. `retire` shows as `Retire (proposal)`.
+- `Decided at`: the checkpoint and the numbers that gave the verdict, with the 99% interval of the excess R. A verdict
+  without a decision has no such row.
+- `Earlier verdicts`: the date, version and verdict of each older review. A strategy that the newest review does not
+  cover keeps them.
+
+`Paper scorecard` reads one 95% interval on each load, so its sentence can differ from the verdict. The verdict counts.
 
 ### Strategy review rule
 
