@@ -1,8 +1,9 @@
 'use client';
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { api } from '@/lib/api';
-import { goOnly, inTurn, LABELS, loadSettings, useGoOnly, useGoSave, useSettings, type Bots } from '@/lib/settings';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { api, type ApiError, type BotPause, type Health } from '@/lib/api';
+import { pairOf, readPauses } from '@/lib/bots';
+import { goOnly, inTurn, LABELS, loadSettings, useGoOnly, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, Loading } from '@/components/ui';
@@ -115,7 +116,7 @@ export default function SettingsPage() {
         <div className="grid">
           {/* without an engine file the card shows the held settings, and a new key would drop its message and focus */}
           {values && <div ref={watchers}><WatchersCard key={noEngine ? 'go' : epoch} reload={reloadAll} /></div>}
-          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} watcherCard={!!values} /> : values && (go.data || go.error) && <BotsCard s={values} />}
+          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} watcherCard={!!values} /> : values && (go.data || go.error) && <BotsCard key={epoch} s={values} unread={go.data ? '' : go.error} />}
         </div>
       </div>
     </main>
@@ -188,11 +189,18 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
 
 // Read-only while Node owns the bot: the console proxy accepts only the settings this page writes and refuses bot writes, because the switch
 // and the allocation change what the engine trades on the paper ledger. Console agents only advise.
-function BotsCard({ s }: { s: Settings }) {
+// unread: the error of the Go settings read. The owner of the bot is then unknown, and only a health answer without bots names Node.
+function BotsCard({ s, unread }: { s: Settings; unread: string }) {
   const noEngine = useGoOnly();
+  const [nodeBot, setNodeBot] = useState<boolean>(); // undefined before the health read answers
+  useEffect(() => { if (unread) api<Health>('/health').then((h) => setNodeBot(!h.bots), () => setNodeBot(false)); }, [unread]);
+  const unknown = !!unread && nodeBot === false;
+  const hidden = !!unread && !nodeBot; // the engine states may be wrong
   return (
-    <BotTable title={noEngine ? 'Paper bots' : 'Engine bots (paper)'} bots={s.bot?.bots ?? {}}>
-      <p className="small muted">Paper trading only. {noEngine ? 'This card is read-only until Go owns the paper bot.' : <>Switch bots and change allocation in the engine&apos;s own settings page.</>} Agents on this console only advise. They never place orders on the paper portfolio.</p>
+    <BotTable title={hidden || noEngine ? 'Paper bots' : 'Engine bots (paper)'} bots={s.bot?.bots ?? {}} count={unknown ? 'state unknown' : hidden ? 'reading state…' : undefined}
+      control={hidden ? () => (unknown ? <strong className="small">State unknown</strong> : '–') : undefined}>
+      {unknown && <p className="msg err" role="alert">The Go settings could not be read, so the state of the paper bots is unknown: {unread}. Reload the page to try again.</p>}
+      <p className="small muted">Paper trading only. {!hidden && (noEngine ? 'This card is read-only until Go owns the paper bot. ' : <>Switch bots and change allocation in the engine&apos;s own settings page. </>)}Agents on this console only advise. They never place orders on the paper portfolio.</p>
     </BotTable>
   );
 }
@@ -204,35 +212,100 @@ function GoBotsCard({ bots, loading, reload, watcherCard }: { bots: Bots; loadin
   const card = useRef<HTMLDivElement>(null);
   const flip = (combo: string, enabled: boolean) => void saving.save(({ bot }) => ({
     bot: { ...bot, bots: { ...bot?.bots, [combo]: { ...bot?.bots?.[combo], enabled } } },
-  }), `Saved. The ${combo.replace('|', ' ')} paper bot is ${enabled ? 'on' : 'off'}.`);
+  }), `Saved. The ${pairOf(combo).replace('|', ' ')} paper bot is ${enabled ? 'on' : 'off'}.`);
+  // The pauses by pair, undefined before the first answer. An ended pause keeps its pair with null, so the row of a pair
+  // without a bot entry stays with its result. After a failed read, the last known pauses stay and unread holds the error.
+  const [pauses, setPauses] = useState<Map<string, BotPause | null>>();
+  const [unread, setUnread] = useState('');
+  const reads = useRef(0); // only the newest read counts
+  const readAgain = useCallback(async () => {
+    const n = ++reads.current;
+    try {
+      const active = await readPauses();
+      if (n !== reads.current) return;
+      setPauses((old) => new Map([...[...(old?.keys() ?? [])].map((pair) => [pair, null] as const), ...active]));
+      setUnread('');
+    } catch (e) { if (n === reads.current) setUnread(e instanceof Error ? e.message : String(e)); }
+  }, []);
+  useEffect(() => { void readAgain(); }, [readAgain]);
+  const known = new Set(Object.keys(bots).map(pairOf));
+  const rows: Rows = { ...bots, ...Object.fromEntries([...(pauses?.keys() ?? [])].filter((pair) => !known.has(pair)).map((pair) => [pair, undefined])) };
+  const on = Object.entries(rows).filter(([combo, b]) => b?.enabled && !pauses?.get(pairOf(combo))).length;
+  const paused = [...(pauses?.values() ?? [])].filter(Boolean).length;
+  const count = unread ? 'state unknown' : pauses ? `${on} of ${Object.keys(rows).length} on${paused ? `, ${paused} paused` : ''}` : 'reading state…';
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
-      <BotTable title="Paper bots" bots={bots} control={(combo, name, on) => (
-        <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 24, minHeight: 24 }}>
-          <input type="checkbox" checked={on} disabled={loading} onChange={(e) => flip(combo, e.target.checked)} aria-label={`${name} paper bot`} />
-        </label>
-      )}>
+      <BotTable title="Paper bots" bots={rows} count={count} control={(combo, name, bot) => {
+        const pair = pairOf(combo);
+        return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 24, minHeight: 24 }}>
+            <input type="checkbox" checked={!!bot.enabled} disabled={loading} onChange={(e) => flip(combo, e.target.checked)} aria-label={`${name} paper bot`} />
+          </label>}
+          {pauses?.has(pair) ? <PausedBot name={name} pause={pauses.get(pair)} unread={!!unread} readAgain={readAgain}
+            ended={() => setPauses((old) => new Map(old).set(pair, null))} /> : unread && <strong className="small">State unknown</strong>}
+        </div>;
+      }}>
+        {unread && <p className="msg err" role="alert">The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>}
         <SaveNote saving={saving} reload={reload} card={card} />
-        <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. This card changes only on and off. Change allocation, risk, leverage and strategy with PATCH /api/v1/settings. Agents on this console only advise. They never place orders on the paper portfolio.</p>
+        <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. This card switches a bot on or off and resumes a paused bot. Change allocation, risk, leverage and strategy with PATCH /api/v1/settings. Agents on this console only advise. They never place orders on the paper portfolio.</p>
       </BotTable>
     </div>
   );
 }
 
-type BotControl = (combo: string, name: string, on: boolean) => ReactNode;
-function BotTable({ title, bots, control, children }: { title: string; bots: Bots; control?: BotControl; children: ReactNode }) {
+// The pause of one bot beside its switch, with the result of the last resume. Both regions are mounted before a press,
+// so a screen reader announces the result.
+function PausedBot({ name, pause, unread, readAgain, ended }: { name: string; pause?: BotPause | null; unread: boolean; readAgain: () => Promise<void>; ended: () => void }) {
+  const [result, setResult] = useState<{ id: number; ok: boolean; text: string } | null>(null);
+  const running = useRef(false);
+  const place = useRef<HTMLDivElement>(null);
+  // the button goes away with the pause, so the focus moves to the result
+  useLayoutEffect(() => { if (result && !pause && document.activeElement === document.body) place.current?.focus(); }, [result, pause]);
+  const resume = async (id: number) => {
+    if (running.current) return;
+    running.current = true;
+    setResult({ id, ok: true, text: 'Resuming…' });
+    try {
+      await api(`/bot-pauses/${id}/resume`, { method: 'POST' });
+      ended();
+      setResult({ id, ok: true, text: 'Resumed. Earlier losses no longer count.' });
+    } catch (e) {
+      const { status, message, body } = e as ApiError;
+      // an answer without an api error did not come from the api, which may have stored the resume
+      setResult({ id, ok: false, text: !body?.error ? `The resume was not confirmed. ${message}.`
+        : status === 404 || status === 409 ? 'Not resumed. The pause changed. Check the state shown here.' : `Not resumed. ${message}. Try again.` });
+    }
+    running.current = false;
+    void readAgain();
+  };
+  return (
+    <div ref={place} tabIndex={-1} role="group" aria-label={`${name} pause`} className="small" style={{ flex: '1 1 140px' }}>
+      {(unread || pause) && <strong>{unread ? 'State unknown' : 'Paused'}</strong>}
+      {pause && <>
+        <div>{unread && 'Last known state: paused, '}{pause.reason}</div>
+        <button type="button" style={{ marginTop: 4 }} onClick={() => void resume(pause.id)} aria-label={`Resume ${name} paper bot`}>Resume</button>
+      </>}
+      <div role="status">{result?.ok && (!pause || pause.id === result.id) && <p className="msg ok">{result.text}</p>}</div>
+      <div role="alert">{result && !result.ok && <p className="msg err">{result.text}</p>}</div>
+    </div>
+  );
+}
+
+type Rows = Record<string, BotEntry | undefined>; // a paused pair without a bot entry has none
+type BotControl = (combo: string, name: string, bot?: BotEntry) => ReactNode;
+function BotTable({ title, bots, count, control, children }: { title: string; bots: Rows; count?: string; control?: BotControl; children: ReactNode }) {
   const rows = Object.entries(bots);
   return (
-    <Card title={title} aside={<span className="muted small">{rows.filter(([, b]) => b?.enabled).length} of {rows.length} on</span>}>
+    <Card title={title} aside={<span className="muted small">{count ?? `${rows.filter(([, b]) => b?.enabled).length} of ${rows.length} on`}</span>}>
       {rows.length === 0 ? <div className="empty">No bots configured.</div> : (
         <div className="scroll"><table>
           <thead><tr><th>Bot</th><th>On</th><th>Allocation %</th></tr></thead>
           <tbody>{rows.map(([combo, b]) => {
-            const [inst, gran] = combo.split('|').map((p) => p.trim());
+            const [inst, gran] = pairOf(combo).split('|');
             return (
               <tr key={combo}>
                 <td><Link href={`/instruments/${inst.toLowerCase().replace('/', '-')}`}>{inst} {gran}</Link><div className="small muted">{b?.strategyName}</div></td>
-                <td>{control ? control(combo, `${inst} ${gran}`, !!b?.enabled) : b?.enabled ? 'on' : 'off'}</td>
+                <td>{control ? control(combo, `${inst} ${gran}`, b) : b?.enabled ? 'on' : 'off'}</td>
                 <td className="num">{b?.allocationPct ?? '–'}</td>
               </tr>
             );

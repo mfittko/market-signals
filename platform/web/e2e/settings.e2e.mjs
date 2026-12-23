@@ -78,6 +78,22 @@ async function startStack(owner, goSettings) {
         VALUES (?, ?, 'long', 200, 2, 100, '2026-01-02T12:01:00.000000Z', 2, 100, 95, 103, '2026-01-02T12:02:00.000000Z')`).run(instrument, granularity);
       store.close();
     },
+    journal(action, reason, context) {
+      const store = new DatabaseSync(db);
+      store.exec(`PRAGMA busy_timeout = 5000; INSERT INTO ledger_account (id, starting_balance, cash, halted, created_at, peak_equity)
+        VALUES (1, 10000, 10000, 0, '2026-01-02T12:00:00.000000Z', 10000) ON CONFLICT DO NOTHING`);
+      store.prepare("INSERT INTO ledger_journal (at, action, reason, context) VALUES ('2026-01-02T12:02:00.000000Z', ?, ?, ?)").run(action, reason, JSON.stringify(context));
+      store.close();
+    },
+    pause: (instrument, granularity, loss = '690.00') => stack.journal('pause', `closed trades lost ${loss}, limit 666.67`,
+      { instrument, granularity, loss: Number(loss), limit: 2000 / 3, startingBalance: 10000 }),
+    halt(halted) {
+      const store = new DatabaseSync(db);
+      store.exec('PRAGMA busy_timeout = 5000');
+      store.prepare('UPDATE ledger_account SET halted = ?').run(halted);
+      store.close();
+    },
+    pauses: async () => Object.fromEntries((await call('GET', '/health')).bots.map((b) => [b.combo, b.pause?.id ?? null])),
     async stop() {
       if (child.exitCode === null) { child.kill(); await once(child, 'exit'); }
       engine.closeAllConnections();
@@ -1164,6 +1180,337 @@ await scenario('with an engine file and a stopped engine the alert feed asks Go 
   await open('/alerts');
   for (let i = 0; pairs.length < 2 && i < 50; i++) await delay(100);
   assert.deepEqual([pairs.sort(), reads], [['WTICO/USD', 'XAU/USD'], 1]);
+});
+
+// One instrument with two timeframes, one of them under a padded key, and a bot that is switched off.
+const PAUSE_SETTINGS = {
+  ...GO_SETTINGS, watchers: 'SMOKE/TEST|M5, SMOKE/TEST|H1, XAU/USD|H1',
+  bot: { bots: { 'SMOKE/TEST | M5': { enabled: true }, 'SMOKE/TEST|H1': { enabled: true }, 'XAU/USD|H1': { enabled: false } } },
+};
+const pausedBot = (page, pair) => cardOf(page).getByRole('group', { name: `${pair} pause`, exact: true });
+const resumeOf = (page, pair) => cardOf(page).getByRole('button', { name: `Resume ${pair} paper bot`, exact: true });
+const tile = (page, name) => page.locator('a.card.inst').filter({ has: page.getByRole('heading', { name, exact: true }) });
+const chartBot = (page) => page.getByRole('group', { name: 'Paper bot', exact: true });
+const shows = (region, text) => region.getByText(text, { exact: true }).waitFor();
+const lacks = async (region, text) => assert.equal(await region.getByText(text).count(), 0, `the page shows ${text}`);
+
+for (const width of [1280, 390]) {
+  await scenario('a paused bot shows its reason and is resumed by keyboard', 'go', width, async ({ stack, open }) => {
+    stack.pause('SMOKE/TEST', 'M5');
+    stack.pause('XAU/USD', 'H1', '700.00');
+    stack.pause('BTC/USD', 'M5', '710.00'); // a pair without a bot entry
+    const before = [await stack.stored(), await stack.pauses()];
+    const page = await open();
+    const card = cardOf(page);
+    const smoke = pausedBot(page, 'SMOKE/TEST M5');
+    await shows(smoke, 'Paused');
+    await shows(smoke, 'closed trades lost 690.00, limit 666.67');
+    await shows(card, '1 of 4 on, 3 paused');
+    assert.equal(await pausedBot(page, 'SMOKE/TEST H1').count(), 0);
+    await shows(pausedBot(page, 'XAU/USD H1'), 'Paused');
+    await ticked(botBox(page, 'XAU/USD H1'), false);
+    await shows(pausedBot(page, 'BTC/USD M5'), 'closed trades lost 710.00, limit 666.67');
+    assert.equal(await botBox(page, 'BTC/USD M5').count(), 0, 'a pair without a bot entry has a switch');
+    await fits(page);
+    await card.screenshot({ path: join(OUT, `settings-paused-${width}.png`) });
+
+    const desk = await open('/');
+    await shows(tile(desk, 'Smoke test'), 'Bot on · H1');
+    await shows(tile(desk, 'Smoke test'), 'Bot paused · M5');
+    await shows(tile(desk, 'Gold'), 'Bot paused · H1');
+    await shows(tile(desk, 'Bitcoin'), 'Bot paused · M5');
+    await fits(desk);
+    await desk.screenshot({ path: join(OUT, `desk-paused-${width}.png`) });
+    const chart = await open('/instruments/smoke-test?granularity=M5');
+    await shows(chartBot(chart), 'Bot paused · M5');
+    await fits(chart);
+    await chart.screenshot({ path: join(OUT, `instrument-paused-${width}.png`) });
+    stack.halt(1);
+    await chart.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); // the page reads again
+    await shows(chartBot(chart), 'Bot halted and paused · M5');
+    await fits(chart);
+    stack.halt(0);
+    await chart.getByRole('button', { name: /^H1/ }).click();
+    await shows(chartBot(chart), 'Bot on · H1');
+
+    const posts = [];
+    page.on('request', (r) => { if (r.method() === 'POST') posts.push(new URL(r.url()).pathname); });
+    const held = Promise.withResolvers();
+    await page.route('**/api/v1/bot-pauses/*/resume', async (route) => { await held.promise; await route.fallback(); });
+    await pressed(page, resumeOf(page, 'SMOKE/TEST M5'));
+    await says(smoke, 'status', 'Resuming…');
+    await page.keyboard.press('Enter');
+    assert.ok(await focused(resumeOf(page, 'SMOKE/TEST M5')), 'the button loses the focus while the resume runs');
+    held.resolve();
+    await says(smoke, 'status', 'Resumed. Earlier losses no longer count.');
+    await resumeOf(page, 'SMOKE/TEST M5').waitFor({ state: 'detached' });
+    assert.ok(await focused(smoke), 'the focus is lost with the button');
+    await shows(card, '2 of 4 on, 2 paused');
+    assert.deepEqual(posts, [`/api/v1/bot-pauses/${before[1]['SMOKE/TEST|M5']}/resume`], 'the second press sent a request');
+    assert.deepEqual([await stack.stored(), await stack.pauses()], [before[0], { ...before[1], 'SMOKE/TEST|M5': null }], 'the resume changed another bot');
+
+    await pressed(page, resumeOf(page, 'BTC/USD M5'));
+    await says(pausedBot(page, 'BTC/USD M5'), 'status', 'Resumed. Earlier losses no longer count.');
+    await shows(card, '2 of 4 on, 1 paused');
+    assert.ok(await focused(pausedBot(page, 'BTC/USD M5')));
+    await says(smoke, 'status', 'Resumed.');
+    await shows(pausedBot(page, 'XAU/USD H1'), 'closed trades lost 700.00, limit 666.67');
+    await fits(page);
+    await card.screenshot({ path: join(OUT, `settings-resumed-${width}.png`) });
+
+    await page.reload();
+    await shows(card, '2 of 3 on, 1 paused');
+    assert.equal(await smoke.count() + await pausedBot(page, 'BTC/USD M5').count(), 0);
+    await desk.reload();
+    await shows(tile(desk, 'Smoke test'), 'Bot on · M5 H1');
+    await shows(tile(desk, 'Gold'), 'Bot paused · H1');
+    await chart.goto(`${BASE}/instruments/smoke-test?granularity=M5`);
+    await shows(chartBot(chart), 'Bot on · M5');
+  }, PAUSE_SETTINGS);
+}
+
+await scenario('a failed resume says so beside the button', 'go', 390, async ({ stack, open, context }) => {
+  stack.pause('SMOKE/TEST', 'M5');
+  let down = false;
+  await context.route('**/api/v1/health', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
+  const page = await open();
+  const [card, bot, button] = [cardOf(page), pausedBot(page, 'SMOKE/TEST M5'), resumeOf(page, 'SMOKE/TEST M5')];
+  const press = () => pressed(page, button);
+  await button.waitFor();
+
+  const refuse = (route) => route.fulfill({ status: 500, json: { error: 'database is locked' } });
+  await page.route('**/api/v1/bot-pauses/*/resume', refuse);
+  await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/v1/health')), press()]); // a failed resume reads the state again
+  await says(bot, 'alert', 'Not resumed. database is locked. Try again.');
+  await shows(bot, 'Paused');
+  await shows(card, '1 of 3 on, 1 paused');
+  assert.ok(await focused(button), 'the button loses the focus after a failed resume');
+  await fits(page);
+
+  // the health read fails too: the last known pause and its button stay, and the bot is not shown as running
+  down = true;
+  await press();
+  await says(card, 'alert', 'The state of the paper bots could not be read: store down.');
+  await says(bot, 'alert', 'Not resumed. database is locked. Try again.');
+  await shows(bot, 'State unknown');
+  await shows(bot, 'Last known state: paused, closed trades lost 690.00, limit 666.67');
+  assert.ok(await focused(button));
+  await fits(page);
+  await card.screenshot({ path: join(OUT, 'settings-resume-failed-390.png') });
+  down = false;
+  await page.unroute('**/api/v1/bot-pauses/*/resume', refuse);
+
+  // another client resumed the pause, and the bot was paused again
+  await stack.call('POST', `/bot-pauses/${(await stack.pauses())['SMOKE/TEST|M5']}/resume`);
+  stack.pause('SMOKE/TEST', 'M5', '800.00');
+  await press();
+  await says(bot, 'alert', 'Not resumed. The pause changed. Check the state shown here.');
+  await shows(bot, 'Paused');
+  await shows(bot, 'closed trades lost 800.00, limit 666.67');
+  assert.ok(await focused(button));
+
+  // a balance reset ended the pause, so the button goes away
+  stack.journal('reset', 'balance', { throughTradeId: 0 });
+  await press();
+  await button.waitFor({ state: 'detached' });
+  await says(bot, 'alert', 'Not resumed. The pause changed. Check the state shown here.');
+  assert.ok(await focused(bot), 'the focus is lost with the button');
+  await shows(card, '2 of 3 on');
+}, PAUSE_SETTINGS);
+
+await scenario('a failed health read shows no bot as running', 'go', 390, async ({ stack, open, context }) => {
+  stack.pause('SMOKE/TEST', 'M5');
+  const chart = await open('/instruments/smoke-test?granularity=H1');
+  await shows(chartBot(chart), 'Bot on · H1');
+  await context.route('**/api/v1/health', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  await chart.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); // the page reads again
+  await shows(chartBot(chart), 'Bot state unknown · H1');
+  await lacks(chart.locator('main'), /Bot on/);
+
+  const page = await open();
+  const card = cardOf(page);
+  await says(card, 'alert', 'The state of the paper bots could not be read: store down. Reload the page to try again.');
+  await shows(card, 'state unknown');
+  assert.equal(await card.getByText('State unknown', { exact: true }).count(), 3);
+  await lacks(card, /\d of \d on/);
+  // the switch still works by keyboard
+  await pressed(page, botBox(page, 'SMOKE/TEST H1'));
+  await says(card, 'status', 'The SMOKE/TEST H1 paper bot is off.');
+  await fits(page);
+  await card.screenshot({ path: join(OUT, 'settings-state-unknown-390.png') });
+
+  const desk = await open('/');
+  await shows(tile(desk, 'Smoke test'), 'Bot state unknown · M5');
+  await lacks(desk.locator('main'), /Bot on/);
+  await fits(desk);
+}, PAUSE_SETTINGS);
+
+await scenario('a failed health read keeps a paused pair without a switched-on bot', 'go', 390, async ({ stack, open, context }) => {
+  stack.pause('SMOKE/TEST', 'M5'); // a pair without a bot entry
+  stack.pause('XAU/USD', 'H1', '700.00'); // a bot that is switched off
+  await context.clock.install();
+  const desk = await open('/');
+  const chart = await open('/instruments/smoke-test?granularity=M5');
+  const nextRead = async () => {
+    await desk.clock.fastForward(60_000);
+    await chart.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  };
+  await shows(tile(desk, 'Smoke test'), 'Bot paused · M5');
+  await shows(tile(desk, 'Gold'), 'Bot paused · H1');
+  await shows(chartBot(chart), 'Bot paused · M5');
+
+  const refuse = (route) => route.fulfill({ status: 500, json: { error: 'store down' } });
+  await context.route('**/api/v1/health', refuse);
+  await nextRead();
+  // the tiles stay in the default filter
+  await shows(tile(desk, 'Smoke test'), 'Bot state unknown · M5');
+  await shows(tile(desk, 'Gold'), 'Bot state unknown · H1');
+  await shows(chartBot(chart), 'Bot state unknown · M5');
+  for (const page of [desk, chart]) {
+    await lacks(page.locator('main'), /Bot (on|paused)/);
+    await fits(page);
+  }
+
+  // an ended pause goes away with the next good read, and a later failed read does not bring it back
+  await stack.call('POST', `/bot-pauses/${(await stack.pauses())['SMOKE/TEST|M5']}/resume`);
+  await context.unroute('**/api/v1/health', refuse);
+  await nextRead();
+  await shows(tile(desk, 'Gold'), 'Bot paused · H1');
+  await tile(desk, 'Smoke test').waitFor({ state: 'detached' });
+  await chartBot(chart).waitFor({ state: 'detached' });
+  await context.route('**/api/v1/health', refuse);
+  await Promise.all([chart.waitForResponse((r) => r.url().endsWith('/api/v1/health') && r.status() === 500), nextRead()]);
+  await shows(tile(desk, 'Gold'), 'Bot state unknown · H1');
+  await delay(200);
+  assert.deepEqual([await tile(desk, 'Smoke test').count(), await chartBot(chart).count()], [0, 0], 'the ended pause came back');
+}, { ...PAUSE_SETTINGS, bot: { bots: { 'XAU/USD|H1': { enabled: false } } } });
+
+await scenario('a late state, a lost resume answer and a newer pause are told apart', 'go', 390, async ({ stack, open, context }) => {
+  stack.pause('SMOKE/TEST', 'M5');
+  stack.pause('XAU/USD', 'H1', '700.00');
+  const held = Promise.withResolvers();
+  await context.route('**/api/v1/health', async (route) => { await held.promise; await route.fallback(); });
+  const page = await open();
+  const [card, smoke, gold] = [cardOf(page), pausedBot(page, 'SMOKE/TEST M5'), pausedBot(page, 'XAU/USD H1')];
+  await shows(card, 'reading state…');
+  held.resolve();
+  await shows(card, '1 of 3 on, 2 paused');
+
+  await pressed(page, resumeOf(page, 'SMOKE/TEST M5'));
+  await says(smoke, 'status', 'Resumed.');
+  stack.pause('SMOKE/TEST', 'M5', '800.00');
+  // the api stores the resume, and its answer never arrives
+  let lose = (route) => route.abort();
+  await page.route('**/api/v1/bot-pauses/*/resume', async (route) => { await stack.call('POST', new URL(route.request().url()).pathname.slice('/api/v1'.length)); await lose(route); });
+  await pressed(page, resumeOf(page, 'XAU/USD H1'));
+  await says(gold, 'alert', 'The resume was not confirmed. ');
+  await resumeOf(page, 'XAU/USD H1').waitFor({ state: 'detached' });
+  assert.ok(await focused(gold), 'the focus is lost with the button');
+  await shows(smoke, 'closed trades lost 800.00, limit 666.67');
+  await lacks(smoke, /Resumed/);
+
+  // the console server lost the api connection and answers itself
+  lose = (route) => route.fulfill({ status: 500, contentType: 'text/plain', body: 'Internal Server Error' });
+  await pressed(page, resumeOf(page, 'SMOKE/TEST M5'));
+  await says(smoke, 'alert', 'The resume was not confirmed. ');
+  await lacks(smoke, /Not resumed/);
+  await resumeOf(page, 'SMOKE/TEST M5').waitFor({ state: 'detached' });
+  await fits(page);
+}, PAUSE_SETTINGS);
+
+await scenario('the chart header shows a slow pause read and never an older one', 'go', 390, async ({ stack, open, context }) => {
+  stack.pause('SMOKE/TEST', 'M5');
+  const reads = [];
+  await context.route('**/api/v1/health', async (route) => {
+    const read = Promise.withResolvers();
+    reads.push(read);
+    if (await read.promise === 'fail') await route.fulfill({ status: 500, json: { error: 'store down' } });
+    else await route.fallback();
+  });
+  const chart = await open('/instruments/smoke-test?granularity=M5');
+  const waiting = async (n) => { for (let i = 0; reads.length < n; i++) { assert.ok(i < 100, `the page sent ${reads.length} of ${n} reads`); await delay(50); } };
+  const again = () => chart.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await waiting(1);
+  await again();
+  await waiting(2);
+  reads[0].resolve();
+  await shows(chartBot(chart), 'Bot paused · M5'); // while the second read still runs
+
+  await stack.call('POST', `/bot-pauses/${(await stack.pauses())['SMOKE/TEST|M5']}/resume`);
+  await again();
+  await waiting(3);
+  reads[2].resolve();
+  await shows(chartBot(chart), 'Bot on · M5');
+  await Promise.all([chart.waitForResponse((r) => r.url().endsWith('/api/v1/health') && r.status() === 500), reads[1].resolve('fail')]);
+  await delay(200);
+  await shows(chartBot(chart), 'Bot on · M5');
+}, PAUSE_SETTINGS);
+
+await scenario('a failed settings read keeps the bots on the Desk with an unknown state', 'go', 390, async ({ stack, open, context }) => {
+  const { revision, settings: { bot } } = await stack.stored();
+  const bots = { ...bot.bots, 'WTICO/USD|M5': { ...bot.bots['WTICO/USD|M5'], enabled: true } };
+  await stack.call('PATCH', '/settings', { bot: { ...bot, bots }, baseRevision: revision });
+  stack.engineValues = { bot: { bots } };
+  stack.pause('BTC/USD', 'M5');
+  await context.clock.install();
+  const desk = await open('/');
+  const nextRead = () => desk.clock.fastForward(60_000);
+  await shows(tile(desk, 'WTI oil'), 'Bot on · M5');
+  await shows(tile(desk, 'Bitcoin'), 'Bot paused · M5');
+
+  // neither settings source answers
+  const refuse = (route) => route.fulfill({ status: 500, json: { error: 'store down' } });
+  await context.route('**/api/v1/settings', refuse);
+  stack.engineDown = true;
+  await nextRead();
+  await shows(tile(desk, 'WTI oil'), 'Bot state unknown · M5');
+  await shows(tile(desk, 'Bitcoin'), 'Bot state unknown · M5');
+  await lacks(desk.locator('main'), /Bot (on|paused)/);
+  await fits(desk);
+
+  // the engine answers, but the health route says that Go owns the bot
+  stack.engineDown = false;
+  await nextRead();
+  await shows(tile(desk, 'Bitcoin'), 'Bot paused · M5');
+  await shows(tile(desk, 'WTI oil'), 'Bot state unknown · M5');
+  await lacks(desk.locator('main'), /Bot on/);
+
+  await context.unroute('**/api/v1/settings', refuse);
+  await nextRead();
+  await shows(tile(desk, 'WTI oil'), 'Bot on · M5');
+});
+
+await scenario('a Go bot shows an unknown state when only the Go settings cannot be read', 'go', 390, async ({ stack, open, context }) => {
+  stack.engineValues = { bot: { bots: { ...BOTS, 'WTICO/USD|M5': { ...BOTS['WTICO/USD|M5'], enabled: true } } } };
+  stack.pause('WTICO/USD', 'M5');
+  await context.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  const held = Promise.withResolvers();
+  let healthDown = false;
+  await context.route('**/api/v1/health', async (route) => {
+    await held.promise;
+    await (healthDown ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback());
+  });
+  const page = await open();
+  const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Paper bots', exact: true }) });
+  const noneOn = async () => assert.equal(await card.getByText(/^on$|\d on/).count(), 0, 'the card shows a bot as on');
+  const plainNote = async () => {
+    await shows(card, 'Paper trading only. Agents on this console only advise. They never place orders on the paper portfolio.');
+    await lacks(card, /own settings page/);
+  };
+  await shows(card, 'reading state…');
+  await noneOn();
+  await plainNote();
+  held.resolve();
+  for (healthDown of [false, true]) {
+    if (healthDown) await page.reload();
+    await says(card, 'alert', 'The Go settings could not be read, so the state of the paper bots is unknown: store down.');
+    await shows(card, 'state unknown');
+    assert.equal(await card.getByText('State unknown', { exact: true }).count(), 3);
+    await noneOn();
+    await plainNote();
+    await fits(page);
+  }
+  await card.screenshot({ path: join(OUT, 'settings-go-settings-unread-390.png') });
 });
 
 await browser.close();

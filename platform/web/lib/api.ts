@@ -39,10 +39,12 @@ export type Health = {
   spend: { todayUsd: number; capUsd: number };
   degraded: { name: string; detail: string }[];
   // Present only while Go owns the paper bot. Null halt means an unseeded account.
-  bots?: { combo: string; lastDecisionAt: string | null; ageMin: number | null }[];
+  bots?: { combo: string; lastDecisionAt: string | null; ageMin: number | null; pause: BotPause | null }[];
   halted?: boolean | null;
   llm?: { lastOkAt: string | null };
 };
+// The active pause of one paper bot. The id is the one that the resume route takes.
+export type BotPause = { id: number; at: string; reason: string; loss: number; limit: number; startingBalance: number };
 
 // With a schema, a successful response must carry the supported contract version and parse, or the call
 // throws a ContractError. Without one, the body is returned unchecked.
