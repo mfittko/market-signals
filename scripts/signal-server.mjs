@@ -871,26 +871,33 @@ export const CHAT_TOOLS = [
 // drafts are chat-only, never a side effect of a trade decision — real
 // source of truth for both the runtime call site and its test).
 export function botToolDefs() {
-  return CHAT_TOOLS.filter((t) => !STORE_WRITE_TOOLS.includes(t.name) && t.name !== 'save_gate_prompt' && t.name !== 'market_prediction');
+  return CHAT_TOOLS.filter((t) => !STORE_WRITES[t.name] && t.name !== 'save_gate_prompt' && t.name !== 'market_prediction');
 }
-// The routes and tools that write settings, strategies and memories. buildServer's
-// storesReadOnly refuses them all, because Go owns these stores.
-const STORE_WRITE_PATHS = ['/api/settings', '/api/strategies', '/api/strategies/activate', '/api/memories'];
-const STORE_WRITE_TOOLS = ['save_strategy', 'save_memory'];
-const STORES_READ_ONLY = 'Not saved. This dashboard no longer changes settings, strategies or memories. Change strategies in the Market Signals console. To add a memory, ask the console chat and confirm its proposal. To edit, reweight or archive a memory, use POST /api/v1/memories of the platform api. Change settings by hand in data/settings.json while the platform api uses that file, else in the console.';
+// The routes and tools that write settings, strategies and memories, each with its
+// refusal. buildServer's storesReadOnly refuses them all, because Go owns these stores.
+const STRATEGIES_READ_ONLY = 'Not saved. This dashboard no longer changes strategies. Change them in the Market Signals console.';
+const MEMORIES_READ_ONLY = 'Not saved. This dashboard no longer changes memories. To add one, ask the chat of the Market Signals console and confirm its proposal. To edit, reweight or archive one, use POST /api/v1/memories of the platform api.';
+const STORE_WRITES = {
+  '/api/settings': 'Not saved. This dashboard no longer changes settings. Change them by hand in data/settings.json while the platform api uses that file, else in the Market Signals console.',
+  '/api/strategies': STRATEGIES_READ_ONLY,
+  '/api/strategies/activate': STRATEGIES_READ_ONLY,
+  '/api/memories': MEMORIES_READ_ONLY,
+  save_strategy: STRATEGIES_READ_ONLY,
+  save_memory: MEMORIES_READ_ONLY,
+};
 // Tools offered to the copilot chat. The prediction tool is offered only while
 // predictions are on, so the model never plans around a tool that will refuse.
 export function chatToolDefs(cfg, storesReadOnly = false) {
-  return CHAT_TOOLS.filter((t) => (t.name !== 'market_prediction' || predictionActive(cfg)) && !(storesReadOnly && STORE_WRITE_TOOLS.includes(t.name)))
+  return CHAT_TOOLS.filter((t) => (t.name !== 'market_prediction' || predictionActive(cfg)) && !(storesReadOnly && STORE_WRITES[t.name]))
     .map(({ name, description, input_schema }) => ({ name, description, input_schema }));
 }
 export function execChatTool(name, input, ctx = {}) {
   const tool = CHAT_TOOLS.find((t) => t.name === name);
   if (!tool) throw new Error(`unknown tool ${name}`);
-  if (STORE_WRITE_TOOLS.includes(name)) {
+  if (STORE_WRITES[name]) {
     // a model can name a tool that it was not offered, so the bot loop is refused here too
     if (ctx.caller !== 'chat') throw new Error(`${name} is for the copilot chat only`);
-    if (ctx.storesReadOnly) throw new Error(STORES_READ_ONLY);
+    if (ctx.storesReadOnly) throw new Error(STORE_WRITES[name]);
   }
   // sync tools stay sync; an async tool (the prediction) returns a promise, which every caller awaits
   const out = tool.run(input ?? {}, ctx);
@@ -1162,8 +1169,8 @@ export function buildServer({ dbPath, settingsPath, fetcher = fetchCandles, prov
         return json(res, 403, { ok: false, error: 'cross-origin requests are not allowed' });
       }
       // before any route reads the body, so a combined patch (halt reset included) never half-applies
-      if (storesReadOnly && req.method === 'POST' && STORE_WRITE_PATHS.includes(url.pathname)) {
-        return json(res, 409, { ok: false, error: STORES_READ_ONLY });
+      if (storesReadOnly && req.method === 'POST' && STORE_WRITES[url.pathname]) {
+        return json(res, 409, { ok: false, error: STORE_WRITES[url.pathname] });
       }
       if (url.pathname === '/api/chart') {
         const cfg = readSettings(settingsPath);

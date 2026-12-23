@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildServer } from '../../scripts/signal-server.mjs';
-import { withDb } from '../../scripts/supertrend.mjs';
+import { storeCandles, withDb } from '../../scripts/supertrend.mjs';
 import { activateStrategy, saveStrategy } from '../../scripts/strategies.mjs';
 import { listMemories, saveMemory } from '../../scripts/memories.mjs';
 import { botConfig, markToMarket, openPosition, portfolioView } from '../../scripts/portfolio.mjs';
@@ -137,6 +137,41 @@ test('a refused save shows its reason beside every control, restores the value a
       await p.close();
     }
     assert.deepEqual(stores(), before, 'the file, both tables and the halt are unchanged');
+  });
+});
+
+test('at 390 px the indicator refusal shows under the toggles and leaves the chart in place', { skip }, async () => {
+  await withDashboard(true, async ({ browser, base, dbPath }) => {
+    const now = Math.floor(Date.now() / 300e3) * 300e3;
+    storeCandles(dbPath, WTI, 'M5', Array.from({ length: 80 }, (_, i) => {
+      const open = 87 + Math.sin(i / 6);
+      return { time: new Date(now - (80 - i) * 300e3).toISOString(), open, high: open + 0.2, low: open - 0.2, close: open + 0.1, volume: 100 };
+    }));
+    const p = await openPage(browser, base, [390, 844]);
+    await p.locator('#quote').waitFor();
+    // two frames: Chart.js applies a changed container size in the next frame
+    const boxes = () => p.evaluate(async () => {
+      for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+      return Object.fromEntries(['wrap', 'indpanel', 'chart', 'quote'].map((id) => {
+        const { top, bottom } = document.getElementById(id).getBoundingClientRect();
+        return [id, { top: top + scrollY, bottom: bottom + scrollY }];
+      }));
+    });
+    const before = await boxes();
+    assert.ok(before.chart.bottom - before.chart.top > 100, 'the chart is drawn');
+    await p.focus('#indpanel input[data-ind=ema]');
+    await p.keyboard.press('Space');
+    const region = p.locator('#indpanel + .saveErr[role=alert]');
+    await region.filter({ hasText: 'Not saved.' }).waitFor();
+    assert.deepEqual(await boxes(), before, 'the refusal moves neither the chart nor the quote strip');
+    const msg = await region.evaluate((n) => {
+      const r = n.getBoundingClientRect();
+      const inside = [r.top + 2, r.bottom - 2].map((y) => document.elementFromPoint(r.left + r.width / 2, y) === n);
+      return { inside, top: r.top + scrollY, bottom: r.bottom + scrollY };
+    });
+    assert.ok(msg.top >= before.indpanel.bottom && msg.top - before.indpanel.bottom < 12, 'the message is right under the toggles');
+    assert.ok(msg.bottom <= before.wrap.bottom, 'the message ends inside the chart box');
+    assert.deepEqual(msg.inside, [true, true], 'nothing covers the message');
   });
 });
 

@@ -205,7 +205,8 @@
   .saveErr:empty { flex-basis: 0; }
   #cfg .saveErr { grid-column: 1 / -1; }
   #wrap > .saveErr { position: absolute; top: 28px; left: 10px; right: 64px; z-index: 3; background: #010409; }
-  @media (max-width: 900px) { #wrap > .saveErr { position: static; } }
+  /* right under the static toggles; in the flow it would push the chart out of the fixed-height box */
+  @media (max-width: 900px) { #wrap > .saveErr { top: auto; } }
   .bmversions { max-height: 160px; overflow-y: auto; }
   #memAddRow { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; flex-wrap: wrap; }
   #memAddRow input[type=text] { flex: 1 1 160px; min-width: 0; }

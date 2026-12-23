@@ -3142,17 +3142,21 @@ test('the engine process refuses every settings, strategy and memory write, also
     ['/api/memories', { action: 'reweight', id: memory.id, weight: 1 }],
     ['/api/memories', { action: 'archive', id: memory.id }],
   ];
+  const strategiesRefusal = 'Not saved. This dashboard no longer changes strategies. Change them in the Market Signals console.';
+  const memoriesRefusal = 'Not saved. This dashboard no longer changes memories. To add one, ask the chat of the Market Signals console and confirm its proposal. To edit, reweight or archive one, use POST /api/v1/memories of the platform api.';
+  const refusals = {
+    '/api/settings': 'Not saved. This dashboard no longer changes settings. Change them by hand in data/settings.json while the platform api uses that file, else in the Market Signals console.',
+    '/api/strategies': strategiesRefusal,
+    '/api/strategies/activate': strategiesRefusal,
+    '/api/memories': memoriesRefusal,
+  };
   for (let start = 0; start < 2; start++) {
     await withEngineProcess(dir, async (base) => {
       const post = (path, body, headers) => fetch(base + path, { method: 'POST', body: JSON.stringify(body), headers });
       for (const [path, body] of writes) {
         const res = await post(path, body);
         assert.equal(res.status, 409, `${path} ${JSON.stringify(body)}`);
-        const out = await res.json();
-        assert.equal(out.ok, false);
-        assert.match(out.error, /Market Signals console/, 'the refusal names the place that saves');
-        assert.match(out.error, /\/api\/v1\/memories/, 'the refusal names the route that changes a memory');
-        assert.match(out.error, /data\/settings\.json/, 'the refusal names the file to edit by hand');
+        assert.deepEqual(await res.json(), { ok: false, error: refusals[path] }, `${path} names its own store only`);
       }
       assert.equal((await post('/api/settings', { info: true }, { origin: 'https://evil.example' })).status, 403, 'the origin guard still runs first');
       assert.equal((await (await fetch(`${base}/api/settings`)).json()).watchers, 'WTICO/USD|M5', 'reads still work');
@@ -3170,7 +3174,8 @@ test('the engine process refuses every settings, strategy and memory write, also
   const prompts = readFileSync(seen, 'utf8');
   assert.match(prompts, /- save_gate_prompt:/, 'the offered tools were captured');
   assert.doesNotMatch(prompts, /- save_(strategy|memory):/, 'neither tool is offered');
-  assert.equal(prompts.match(/\[tool result\]\nerror: Not saved\./g)?.length, 4, 'each call got the refusal as its result');
+  const toolRefusals = [strategiesRefusal, memoriesRefusal];
+  assert.deepEqual([...prompts.matchAll(/\[tool result\]\nerror: (Not saved\..*)/g)].map((m) => m[1]), [...toolRefusals, ...toolRefusals], 'each call got the refusal of its store as its result');
   assert.equal(portfolioView(dbPath, cfg).halted, true, 'the refused halt reset changed nothing');
 });
 
