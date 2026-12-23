@@ -670,6 +670,9 @@ from the repository root:
 git log --oneline -S'GET /api/v1/portfolio' -- platform/internal/api/server.go
 ```
 
+The later change of the [Alert rollback](#alert-rollback) edits the same lines. If it is on `main`, revert it first in
+the same pull request. The alerts stay with Go.
+
 Revert that commit in a pull request, merge it and run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from
 `platform/` of the main checkout. The revert is live when `GET http://<api-host>/api/v1/portfolio` answers 404. Reload
 each open console tab. Then:
