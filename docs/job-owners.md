@@ -301,6 +301,32 @@ the shell code 1. These failures are expected, and the commit keeps the Go row:
         IS NOT (g.signal, g.price, g.win_rate, g.verdict, g.reason, g.notified)"
   ```
 
+- `content:trades` and `content:prompt_versions`, only where the Go row has NULL in `trades.strategy_name` or in
+  `prompt_versions.engine_id`. Older Go rows lack these values, and the import does not fill them. This query lists the
+  table and the key of every other conflict and must print nothing. It compares times to the second. It leaves out
+  `prompt_versions.active`, because the import keeps the Go value and the check accepts it:
+
+  ```sh
+  sqlite3 .dev/ms.db "ATTACH 'file:../data/candles.db?mode=ro' AS node;
+    WITH opens AS (SELECT position_id AS pid, context ->> 'strategyVersion' AS hash, max(id) FROM node.bot_journal
+        WHERE action = 'open' AND iif(json_valid(context), context ->> 'strategyVersion', '') > '' GROUP BY pid),
+      decisions AS (SELECT context -> 'executed' ->> 'opened' AS pid, context ->> 'strategyName' AS name, max(id)
+        FROM node.bot_journal
+        WHERE action = 'decision' AND iif(json_valid(context), context ->> 'strategyName', '') > '' GROUP BY pid)
+    SELECT 'trades', g.source_key FROM node.bot_trades n JOIN main.trades g ON g.source_key = 'trade:' || n.id
+      LEFT JOIN opens o ON o.pid = n.position_id LEFT JOIN decisions d ON d.pid = n.position_id
+      WHERE (n.position_id, n.instrument, n.granularity, n.side, n.notional, n.units, n.entry_price,
+          strftime('%s', n.entry_time), n.close_price, strftime('%s', n.close_time), n.leverage, n.realized,
+          n.close_reason, o.hash, d.name)
+        IS NOT (g.position_id, g.instrument, g.granularity, g.side, g.notional, g.units, g.entry_price,
+          strftime('%s', g.entry_time), g.close_price, strftime('%s', g.close_time), g.leverage, g.realized,
+          g.close_reason, g.strategy_hash, coalesce(g.strategy_name, d.name));
+    SELECT 'prompt_versions', g.gate, g.version FROM node.gate_prompts n JOIN main.prompt_versions g
+      ON g.gate = n.gate AND g.version = n.version
+      WHERE (n.prompt, n.created_by, strftime('%s', n.created_at), n.id)
+        IS NOT (g.prompt, g.created_by, strftime('%s', g.created_at), coalesce(g.engine_id, n.id))"
+  ```
+
 The `differences` section of the dry run names the rows behind each failed `content:` check, for example
 `different   WTICO/USD|M5|2026-07-22T07:45:00.000000Z`. It prints the first 20 rows per table and the total. The states
 that stop the handover come first. If the total is above 20, add `--json` to the import command and read all rows. A key
@@ -308,7 +334,7 @@ holds the key columns of the table. The list never prints row content.
 
 A news key holds the instrument, the time and a short hash of the URL. A short hash is the first 12 hex digits of the
 SHA-256 of the text. Look the headline up by instrument and time. The key prints the time with six fraction digits and
-Node stores three, so compare `strftime('%s', ...)` on both sides, as the query above does. If a news key shows `none`,
+Node stores three, so compare `strftime('%s', ...)` on both sides, as the queries above do. If a news key shows `none`,
 the row has no time. Then hash the URLs of the instrument and compare them with the key. The item id in a
 `news_provider_observations` key and the whole key of an `unexpected` row of `news_provider_state` are also short hashes.
 

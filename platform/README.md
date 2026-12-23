@@ -235,7 +235,7 @@ ranges. For large histories, allow 32 bytes per row hash, the text of the row ke
 source, the original destination and the staged destination. A failed content check names each differing row by its key
 and never prints row content. The text report prints the first 20 keys per table, `-json` prints all of them, and
 `import_runs` stores only the counts. A dry run also fails when a Node table holds a column that the import does not
-know. The content check allows unchanged destination-only history. For prompts and
+know. It ignores `predictions.detail` when only predictions of the provider `local` hold a value in it. The content check allows unchanged destination-only history. For prompts and
 observations it also tracks keys and projected hashes to report retained activation and first sightings separately.
 Provider state preserves higher spend and later disable windows. A full dry run compares starting balances
 and cash in account units. `-news` limits

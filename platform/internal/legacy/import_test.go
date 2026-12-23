@@ -418,6 +418,75 @@ func TestStrategyCheckCoversEnabledAgentsOnly(t *testing.T) {
 	}
 }
 
+// The runbook command must stay silent for the expected NULL fields and name each row with another conflict.
+func TestRunbookQueryNamesTradeAndPromptConflicts(t *testing.T) {
+	doc, err := os.ReadFile("../../../docs/job-owners.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command string
+	for _, part := range strings.Split(string(doc), "```sh\n")[1:] {
+		if block, _, _ := strings.Cut(part, "```"); strings.Contains(block, "node.gate_prompts") {
+			command += block
+		}
+	}
+	if strings.Count(command, "sqlite3 ") != 1 {
+		t.Fatalf("want one command in the runbook, got %q", command)
+	}
+
+	d, o := testutil.DB(t), fixture(t, 101)
+	alterSource(t, o,
+		// The import takes the hash and the name from the newest journal row of a position.
+		`INSERT INTO bot_journal VALUES (5,'2026-07-22T08:00:00.000Z','open',7,'go','{"strategyVersion":"def456"}'),
+			(6,'2026-07-22T08:00:00.000Z','open',7,'go','not json'),
+			(7,'2026-07-22T08:00:00.000Z','decision',NULL,'go','{"strategyName":"wti-t","executed":{"opened":7}}'),
+			(8,'2026-07-22T08:00:00.000Z','open',8,'go',NULL)`,
+		`INSERT INTO bot_trades VALUES (2,8,'WTICO/USD','short',1000,10,1.5,'2026-07-22T08:00:00.000Z',1.5,'2026-07-22T09:00:00.000Z',20,0,'stop',NULL)`,
+		`INSERT INTO gate_prompts VALUES (8,'filter',1,'a','manual','2026-07-01T00:00:00.000Z',1),(9,'filter',2,'b','manual','2026-07-01T00:00:00.000Z',0)`)
+	if r := run(t, d, o); !r.Committed {
+		t.Fatalf("import: %+v", r)
+	}
+	root := t.TempDir()
+	platform := filepath.Join(root, "platform")
+	for _, dir := range []string{filepath.Join(platform, ".dev"), filepath.Join(root, "data")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, file := range map[string]string{filepath.Join(platform, ".dev/ms.db"): dbFile(t, d), filepath.Join(root, "data/candles.db"): o.SQLitePath} {
+		if err := os.Symlink(file, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(change, want string) {
+		t.Helper()
+		if _, err := d.Exec(change); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", command)
+		cmd.Dir = platform
+		cmd.Env = append(os.Environ(), "HOME="+root) // no sqlite3 rc file of the user
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+			t.Errorf("after %q: got %q %v, want %q", change, out, err, want)
+		}
+	}
+	check(`SELECT 1`, "")
+	// The import keeps the Go value of active, so a different one is no conflict.
+	check(`UPDATE trades SET strategy_name=NULL; UPDATE prompt_versions SET engine_id=NULL, active=0`, "")
+	for _, column := range []string{"position_id=99", "instrument='x'", "granularity='x'", "side='short'", "notional=2", "units=2", "entry_price=2",
+		"entry_time='2026-07-22T08:00:01.000000Z'", "close_price=2", "close_time='2026-07-22T09:00:01.000000Z'", "leverage=2", "realized=2",
+		"close_reason='x'", "strategy_hash='abc123'", "strategy_hash=NULL", "strategy_name='wti-s'"} {
+		check(`CREATE TABLE kept AS SELECT * FROM trades; UPDATE trades SET `+column+` WHERE source_key='trade:1'`, "trades|trade:1\n")
+		check(`DELETE FROM trades; INSERT INTO trades SELECT * FROM kept; DROP TABLE kept`, "")
+	}
+	for _, column := range []string{"prompt='x'", "created_by='x'", "created_at='2026-07-01T00:00:01.000000Z'", "engine_id=7"} {
+		check(`CREATE TABLE kept AS SELECT * FROM prompt_versions; UPDATE prompt_versions SET `+column+` WHERE version=1`, "prompt_versions|filter|1\n")
+		check(`DELETE FROM prompt_versions; INSERT INTO prompt_versions SELECT * FROM kept; DROP TABLE kept`, "")
+	}
+	check(`UPDATE trades SET strategy_name='x' WHERE source_key='trade:2'; UPDATE prompt_versions SET prompt='x' WHERE version=2`,
+		"trades|trade:2\nprompt_versions|filter|2\n")
+}
+
 func TestPromptReimportKeepsHistory(t *testing.T) {
 	d := testutil.DB(t)
 	opts := fixture(t, 101)
