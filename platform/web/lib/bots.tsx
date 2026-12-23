@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type BotPause, type Health } from '@/lib/api';
 import type { Bots, GoSettings } from '@/lib/settings';
 import { watcherEntries } from '@/lib/watcher-merge';
@@ -8,16 +8,18 @@ import { watcherEntries } from '@/lib/watcher-merge';
 export const pairOf = (combo: string) => watcherEntries(combo)[0] ?? combo;
 
 // The active pauses of the Go bots by pair. A Node bot has none.
-export const readPauses = async () =>
-  new Map((await api<Health>('/health')).bots?.flatMap((b) => (b.pause ? [[b.combo, b.pause] as [string, BotPause]] : [])));
+const pausesOf = ({ bots }: Pick<Health, 'bots'>) =>
+  new Map(bots?.flatMap((b) => (b.pause ? [[b.combo, b.pause] as [string, BotPause]] : [])));
+export const readPauses = async () => pausesOf(await api<Health>('/health'));
 
 // The active pauses, null after a failed read and undefined before the first answer. A changed refresh reads again.
+// An answer counts when its read started after the read of the shown answer, so slow reads still show.
 export function usePauses(refresh: unknown): Map<string, BotPause> | null | undefined {
   const [pauses, setPauses] = useState<Map<string, BotPause> | null>();
+  const started = useRef(0), shown = useRef(0);
   useEffect(() => {
-    let dead = false;
-    readPauses().catch(() => null).then((p) => { if (!dead) setPauses(p); });
-    return () => { dead = true; };
+    const n = ++started.current;
+    readPauses().catch(() => null).then((p) => { if (n > shown.current) { shown.current = n; setPauses(p); } });
   }, [refresh]);
   return pauses;
 }
@@ -36,7 +38,9 @@ export function useActiveBots(refresh?: unknown): Map<string, Grans> | null {
       const go = await api<GoSettings>('/settings').catch(() => null);
       const goBot = go?.owners?.bot === 'go';
       const s = goBot ? go.settings : await api<{ bot?: { bots?: Bots } }>('/engine/settings');
-      const pauses = go && !goBot ? new Map<string, BotPause>() : await readPauses().catch(() => null);
+      const health: Pick<Health, 'bots'> | null = go && !goBot ? {} : await api<Health>('/health').catch(() => null);
+      const pauses = health && pausesOf(health);
+      const known = health && (goBot || !health.bots); // the engine does not know the switch of a bot that Go owns
       const m = new Map<string, Grans>();
       const add = (pair: string, state: keyof Grans) => {
         const [inst, gran] = pair.split('|');
@@ -45,13 +49,15 @@ export function useActiveBots(refresh?: unknown): Map<string, Grans> | null {
       };
       for (const [combo, b] of Object.entries(s.bot?.bots ?? {})) {
         const pair = pairOf(combo);
-        if (b?.enabled && !pauses?.has(pair)) add(pair, pauses ? 'on' : 'state unknown');
+        if (b?.enabled && !pauses?.has(pair)) add(pair, known ? 'on' : 'state unknown');
       }
       for (const pair of pauses?.keys() ?? []) add(pair, 'paused');
       return m;
     };
-    read().catch(() => new Map<string, Grans>()) // a failed read shows no indicator rather than a wrong one
-      .then((m) => { if (!dead) setBots(m); });
+    // a failed read keeps the pairs of the last answer with an unknown state; without one it shows no indicator
+    read().then((m) => { if (!dead) setBots(m); }, () => {
+      if (!dead) setBots((old) => new Map([...(old ?? [])].map(([inst, grans]) => [inst, { 'state unknown': Object.values(grans).flat() }])));
+    });
     return () => { dead = true; };
   }, [refresh]);
   return bots;

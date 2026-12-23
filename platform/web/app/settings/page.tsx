@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { api, type ApiError, type BotPause } from '@/lib/api';
 import { pairOf, readPauses } from '@/lib/bots';
 import { goOnly, inTurn, LABELS, loadSettings, useGoOnly, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
@@ -225,7 +225,7 @@ function GoBotsCard({ bots, loading, reload, watcherCard }: { bots: Bots; loadin
   const rows: Rows = { ...bots, ...Object.fromEntries([...(pauses?.keys() ?? [])].filter((pair) => !known.has(pair)).map((pair) => [pair, undefined])) };
   const on = Object.entries(rows).filter(([combo, b]) => b?.enabled && !pauses?.get(pairOf(combo))).length;
   const paused = [...(pauses?.values() ?? [])].filter(Boolean).length;
-  const count = unread ? 'state unknown' : pauses ? `${on} of ${Object.keys(rows).length} on${paused ? `, ${paused} paused` : ''}` : '';
+  const count = unread ? 'state unknown' : pauses ? `${on} of ${Object.keys(rows).length} on${paused ? `, ${paused} paused` : ''}` : 'reading state…';
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
       <BotTable title="Paper bots" bots={rows} count={count} control={(combo, name, bot) => {
@@ -240,7 +240,7 @@ function GoBotsCard({ bots, loading, reload, watcherCard }: { bots: Bots; loadin
       }}>
         {unread && <p className="msg err" role="alert">The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>}
         <SaveNote saving={saving} reload={reload} card={card} />
-        <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. This card changes only on and off. Change allocation, risk, leverage and strategy with PATCH /api/v1/settings. Agents on this console only advise. They never place orders on the paper portfolio.</p>
+        <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. This card switches a bot on or off and resumes a paused bot. Change allocation, risk, leverage and strategy with PATCH /api/v1/settings. Agents on this console only advise. They never place orders on the paper portfolio.</p>
       </BotTable>
     </div>
   );
@@ -249,25 +249,27 @@ function GoBotsCard({ bots, loading, reload, watcherCard }: { bots: Bots; loadin
 // The pause of one bot beside its switch, with the result of the last resume. Both regions are mounted before a press,
 // so a screen reader announces the result.
 function PausedBot({ name, pause, unread, readAgain, ended }: { name: string; pause?: BotPause | null; unread: boolean; readAgain: () => Promise<void>; ended: () => void }) {
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [result, setResult] = useState<{ id: number; ok: boolean; text: string } | null>(null);
   const running = useRef(false);
   const place = useRef<HTMLDivElement>(null);
   // the button goes away with the pause, so the focus moves to the result
-  useEffect(() => { if (result && document.activeElement === document.body) place.current?.focus({ preventScroll: true }); }, [result, pause]);
+  useLayoutEffect(() => { if (result && !pause && document.activeElement === document.body) place.current?.focus({ preventScroll: true }); }, [result, pause]);
   const resume = async (id: number) => {
     if (running.current) return;
     running.current = true;
-    setResult({ ok: true, text: 'Resuming…' });
+    setResult({ id, ok: true, text: 'Resuming…' });
     try {
       await api(`/bot-pauses/${id}/resume`, { method: 'POST' });
       ended();
-      setResult({ ok: true, text: `Resumed. The ${name} paper bot is no longer paused. Its closed trades so far no longer count for the limit.` });
+      setResult({ id, ok: true, text: `Resumed. The ${name} paper bot is no longer paused. Its closed trades so far no longer count for the limit.` });
     } catch (e) {
       const { status, message } = e as ApiError;
-      setResult({ ok: false, text: status === 404 || status === 409 ? 'Not resumed. This pause has ended, or a newer pause replaced it.' : `Not resumed. ${message}. Try again.` });
+      // without a status no answer arrived, so the api may have stored the resume
+      setResult({ id, ok: false, text: !status ? `The resume was not confirmed. ${message}.`
+        : status === 404 || status === 409 ? 'Not resumed. This pause has ended, or a newer pause replaced it.' : `Not resumed. ${message}. Try again.` });
     }
-    await readAgain();
     running.current = false;
+    void readAgain();
   };
   return (
     <div ref={place} tabIndex={-1} role="group" aria-label={`${name} pause`} className="small" style={{ flex: '1 1 140px' }}>
@@ -276,7 +278,7 @@ function PausedBot({ name, pause, unread, readAgain, ended }: { name: string; pa
         <div>{unread && 'Last known state: paused, '}{pause.reason}</div>
         <button type="button" style={{ marginTop: 4 }} onClick={() => void resume(pause.id)} aria-label={`Resume ${name} paper bot`}>Resume</button>
       </>}
-      <div role="status">{result?.ok && <p className="msg ok">{result.text}</p>}</div>
+      <div role="status">{result?.ok && (!pause || pause.id === result.id) && <p className="msg ok">{result.text}</p>}</div>
       <div role="alert">{result && !result.ok && <p className="msg err">{result.text}</p>}</div>
     </div>
   );
