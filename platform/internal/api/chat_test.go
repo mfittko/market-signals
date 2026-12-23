@@ -131,7 +131,7 @@ func TestChatQuoteElapsedDay(t *testing.T) {
 	}
 }
 
-func TestEngineProxyForwardsNoChatRoute(t *testing.T) {
+func TestEngineProxyForwardsNoChatOrPortfolioRoute(t *testing.T) {
 	seen := make(chan string, 10)
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen <- r.Method + " " + r.URL.Path
@@ -149,7 +149,7 @@ func TestEngineProxyForwardsNoChatRoute(t *testing.T) {
 		{"DELETE", "threads", 405, ""},
 		{"GET", "settings", 200, "GET /api/settings"},
 		{"POST", "settings", 200, "POST /api/settings"},
-		{"GET", "portfolio", 200, "GET /api/portfolio"},
+		{"GET", "portfolio", 404, ""}, // an old console tab never gets the retired Node book
 		{"GET", "signals", 200, "GET /api/signals"},
 	} {
 		w := httptest.NewRecorder()

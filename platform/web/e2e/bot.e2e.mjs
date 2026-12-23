@@ -31,7 +31,7 @@ try {
     await header.getByText(/trend v1/).waitFor();
     assert.match(await header.innerText(), /Bot on · M5.*long \+6\.00.*hold/s);
     if (process.env.E2E_OUT) await page.screenshot({ path: `${process.env.E2E_OUT}/chart-${width}.png` });
-    await page.getByRole('button', { name: 'M1', exact: true }).click();
+    await page.getByRole('button', { name: /^M1(?!\d)/ }).click();
     await page.getByText('Bot off · M1', { exact: true }).waitFor();
     assert.doesNotMatch(await header.innerText(), /long|hold|trend/);
     if (width === 1440) {
@@ -44,9 +44,9 @@ try {
       });
       await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
       await header.getByText('Bot halted · M1').waitFor({ timeout: 5000 });
-      // Rehearse a truncated close history and an older engine response without an all-time total.
+      // Rehearse a truncated close history and a response without an all-time total.
       for (const [total, expected] of [[35, '1,025.00'], [undefined, '1,000.00']]) {
-        await page.route('**/api/v1/engine/portfolio', async route => {
+        await page.route('**/api/v1/portfolio', async route => {
           const response = await route.fetch();
           const json = await response.json();
           json.portfolio.realizedTotal = total;
@@ -60,8 +60,8 @@ try {
       // A retained trade that opened two days before its close must not date the carried gains at its entry.
       // A float residue between the SQL total and the retained sum carries nothing, so the start stays at the entry.
       for (const [carry, early, expected] of [[25, 0, '1,025.00'], [1e-12, 2 * 86400e3, '1,000.00']]) {
-        await page.unroute('**/api/v1/engine/portfolio');
-        await page.route('**/api/v1/engine/portfolio', async route => {
+        await page.unroute('**/api/v1/portfolio');
+        await page.route('**/api/v1/portfolio', async route => {
           const response = await route.fetch();
           const json = await response.json();
           const [trade] = json.portfolio.trades;
@@ -73,17 +73,17 @@ try {
         await page.getByRole('img', { name: /Equity from/ }).hover({ position: { x: 1, y: 20 } });
         const tip = page.locator('div.card').filter({ hasText: 'window start' });
         await tip.waitFor({ timeout: 5000 });
-        const close = (await (await page.request.get('/api/v1/engine/portfolio')).json()).portfolio.trades[0].close_time;
+        const close = (await (await page.request.get('/api/v1/portfolio')).json()).portfolio.trades[0].close_time;
         const when = await page.evaluate(t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), +new Date(close) - early);
         assert.match(await tip.innerText(), new RegExp(`${expected.replace('.', '\\.')} · ${when}`));
       }
       // An older poll that settles after a newer one must neither restore nor clear the newer book.
       for (const late of ['fulfill', 'abort']) {
-        await page.unroute('**/api/v1/engine/portfolio');
+        await page.unroute('**/api/v1/portfolio');
         // Hold every request issued before the poll, including the discarded dev-mode effect's.
         let fresh = false;
         const held = [];
-        await page.route('**/api/v1/engine/portfolio', route => fresh ? route.continue() : new Promise(r => held.push(async () => {
+        await page.route('**/api/v1/portfolio', route => fresh ? route.continue() : new Promise(r => held.push(async () => {
           if (late === 'abort') await route.abort();
           else {
             const response = await route.fetch();
@@ -94,7 +94,7 @@ try {
           r();
         })));
         await page.clock.install();
-        const first = page.waitForRequest('**/api/v1/engine/portfolio');
+        const first = page.waitForRequest('**/api/v1/portfolio');
         await page.goto('/portfolio');
         await first;
         await page.waitForTimeout(300);

@@ -64,9 +64,10 @@ https://github.com/mfittko/market-signals/issues/366.
 
 Go reader: the Go signal reads. With the flag `go`, `/live`, the Desk row, the instrument page
 (`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream, the agent tool
-`get_recent_signals` and the console signal feed (`GET /api/v1/engine/signals`) read the Go `signals` table and stop
+`get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table and stop
 asking the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
-use this feed. When the engine settings do not answer, the feed takes the watched pairs from the Go settings.
+use this feed. The old path `GET /api/v1/engine/signals` gives the same answer to a console tab that was open before a
+deploy. When the engine settings do not answer, the feed takes the watched pairs from the Go settings.
 
 Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each
 fresh supertrend flip of the watched pairs from the Go candle store and judges it with the LLM filter
@@ -417,16 +418,19 @@ bar and the pair records no flip.
 
 ## bot
 
-Go reader: the Go paper ledger. With the flag `go`, three reads use the Go store and never fall back to Node
-(`platform/internal/api/bot.go`). `GET /api/v1/engine/portfolio` serves the Go book in place of the engine
-proxy. The instrument route (`GET /api/v1/instruments/{slug}`) adds the chart bot header as `botState` and
-`botDecisions`. The health route adds `bots`, `halted` and `llm`. When the Go paper account is not seeded, the
-portfolio route returns 503 with `paper account not seeded`, and the chart header and the health fields show an
-empty book. Keep the flag `node` until the Node book is imported into the Go ledger. To revert the reads, `PUT`
-the body `{"bot": "node"}`.
-The halt state of the position monitor, operator runs, the agent tool `get_portfolio` and the indicator fallback of
-monitor wakes and engine events follow the flag too, and an account that is not seeded stops monitor judgments, operator
-runs and the tool.
+Go reader: the Go paper ledger. These reads use the Go paper account for every value of the flag and never ask Node:
+the Portfolio page and the alert feed (`GET /api/v1/portfolio`), the halt state of the position monitor, operator runs
+and the agent tool `get_portfolio`. The indicators of monitor wakes and engine events come from the Go candle store
+only. When the Go paper account is not seeded, the portfolio route returns 503 with `paper account not seeded`, and the
+monitor judgments, the operator runs and the tool fail.
+
+With the flag `go`, two more reads use the Go store (`platform/internal/api/bot.go`). The instrument route
+(`GET /api/v1/instruments/{slug}`) adds the chart bot header as `botState` and `botDecisions`. The health route adds
+`bots`, `halted` and `llm`. Without a seeded account they show an empty book. Keep the flag `node` until the Node book
+is imported into the Go ledger.
+
+Before you set the flag back to `node`, revert the change that removed the engine reads on `main` and deploy it, as the
+rollback of the [live switch](#live-switch) says. The flag alone does not bring the Node book back to these reads.
 
 Go job: the `bot` hook of the api's cycle runner, which runs after the flip hook (`platform/internal/api/paper.go`,
 `platform/cmd/api/main.go`). Node stays the writer of its own book until the owner runs the [live switch](#live-switch).
@@ -457,7 +461,8 @@ logs `bot pair failed`, and the health route then lists `cycle_hook_error` with 
 
 Two switches control the Go bot:
 
-- `jobOwner.bot`, set with `PUT /api/v1/operator/job-owners`, moves the reads above and lets the hook settle bars,
+- `jobOwner.bot`, set with `PUT /api/v1/operator/job-owners`, adds the chart header and the health fields above.
+  It also lets the hook settle bars,
   write ledger rows and book stored decisions. While it is `go`, each api start keeps the stored Go `bot` block
   (`platform/internal/settings/store.go`), so the `bot.bots` entries of the Go store select the Go combos.
   While it is `go`, the api also makes the [weekly strategy review](../platform/README.md#weekly-strategy-review). After
@@ -590,7 +595,7 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
    A `409` answer names its cause in `code`. With `stale_base_revision`, read the settings again and repeat the step.
    With `bot_needs_pair`, the combo pair is missing from `watchers`, and `pairs` lists it. Add the pair to
    `watchers` first, then repeat the step.
-5. Verify. `GET http://<api-host>/api/v1/engine/portfolio` returns the Go book with the cash of the import report.
+5. Verify. `GET http://<api-host>/api/v1/portfolio` returns the Go book with the cash of the import report.
    `GET http://<api-host>/api/v1/health` lists each enabled combo under `bots`, shows `halted` as `false`, and its
    `degraded` list has no `cycle_hook_error` that names `bot`. After the next bar of each combo,
    `grep 'bot skips the bar' .dev/api.launchd.log` shows the combo. On an event bar of a combo with an active strategy
@@ -604,6 +609,19 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
    `.dev/api.launchd.log`.
 
 Rollback:
+
+Before the flag returns to `node`, revert the change that removed the engine reads on `main` and deploy it. Without the
+revert, the Portfolio page, the alert feed, the position monitor, operator runs and `get_portfolio` keep the Go book
+while Node trades its own. Do this while `owners.bot` is still `go` and every Node combo is disabled. Find the change
+from the repository root:
+
+```sh
+git log --oneline -S'GET /api/v1/portfolio' -- platform/internal/api/server.go
+```
+
+Revert that commit in a pull request, merge it and run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from
+`platform/` of the main checkout. The revert is live when `GET http://<api-host>/api/v1/portfolio` answers 404. Reload
+each open console tab. Then:
 
 1. Turn off paid calls: `PUT` the body `{"botModelCalls": false}`.
 2. Disable the Go combos with `PATCH /api/v1/settings` as in step 4, with `enabled` set to `false`.
@@ -680,11 +698,13 @@ settings with the values of `data/settings.json`, and the export would then miss
 3. Restore: `scripts/backup.sh restore-sqlite ../tmp/engine-export-1`. This replaces the whole `candles.db` and
    `settings.json`. A Node row that was written after the export is lost. The script keeps the old files in
    `data/.pre-restore-<timestamp>/`.
-4. If Go owns the alerts, follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow steps 1 to
-   3 of the rollback in [Live switch](#live-switch). Both flags must read `node` before the engine starts, else two
-   stacks write. If you disabled the LaunchAgent of the engine, run
-   `launchctl enable gui/$(id -u)/com.market-signals.signal-server` first. Then start the engine:
-   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`.
+4. If you disabled the LaunchAgent of the engine, run
+   `launchctl enable gui/$(id -u)/com.market-signals.signal-server` first. If Go owns the bot, revert and deploy as the
+   rollback in [Live switch](#live-switch) says. While Go owns the alerts, that deploy leaves the engine stopped.
+   Otherwise it starts the engine, which opens no trade, because the export disabled every Node bot. Next, if Go owns
+   the alerts, follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow steps 1 to 3 of the
+   rollback in [Live switch](#live-switch). Both flags must now read `node`, else two stacks write. If the engine is not
+   running, start it: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`.
    If Go owned the alerts, do step 6 of [Alert rollback](#alert-rollback) now. If Go did not own the alerts, check only
    that `curl -fsS http://127.0.0.1:8787/api/health` answers.
 5. Enable the Node combos in `data/settings.json`. The export disables every bot, so the engine start opens no trade.

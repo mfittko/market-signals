@@ -8,14 +8,12 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/settings"
-	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
-// EngineFeed reads the M1 bars and the position timeframe from the Go candle store. The kill switch comes from the Go
-// paper account while Go owns the bot, else from the engine.
+// EngineFeed reads the M1 bars and the position timeframe from the Go candle store, and the kill switch from the Go
+// paper account.
 type EngineFeed struct {
-	Eng *tools.Engine
-	DB  *sql.DB          // reads the settings and the candles; required
+	DB  *sql.DB          // reads the settings, the candles and the paper account; required
 	Now func() time.Time // the hold-back clock; nil is time.Now. The store gate (marketdata.Owned) still uses the real clock.
 }
 

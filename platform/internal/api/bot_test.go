@@ -22,7 +22,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
-	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 func TestBotHealthSurvivesEngineTimeout(t *testing.T) {
@@ -307,31 +306,48 @@ func TestBotPauseRoutes(t *testing.T) {
 	}
 }
 
-func TestPortfolioFollowsOwnerWithEngineOnline(t *testing.T) {
-	hs, st := setup(t)
-	url := hs.URL + "/api/v1/engine/portfolio"
-	for _, step := range []struct {
-		owner string
-		code  int
-	}{{"", 200}, {"go", 503}, {"node", 200}} {
-		if step.owner != "" {
-			_, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": step.owner}, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+// eachBotOwner runs do with jobOwner.bot unset, node and go.
+func eachBotOwner(t *testing.T, st *queue.Store, do func(owner any)) {
+	t.Helper()
+	for _, owner := range []any{nil, "node", "go"} {
+		if _, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": owner}, nil); err != nil {
+			t.Fatal(err)
 		}
-		code, out := call(t, "GET", url, "", "", nil)
-		if code != step.code || code == 200 && out["portfolio"].(map[string]any)["cash"] != 900.0 {
-			t.Fatalf("owner %q: %d %v", step.owner, code, out)
-		}
-		if step.owner == "go" {
-			if _, err := st.DB.Exec("ALTER TABLE ledger_account RENAME TO missing_account"); err != nil {
-				t.Fatal(err)
+		do(owner)
+	}
+}
+
+// For every bot owner the portfolio route serves the Go book or its error, and the old engine path is gone. The engine
+// would answer both.
+func TestPortfolioServesTheGoBook(t *testing.T) {
+	st, s, calls := goOwned(t)
+	hs := httptest.NewServer(s.Handler())
+	defer hs.Close()
+	defer s.StopStreams()
+	want := func(status int, cash any) {
+		t.Helper()
+		eachBotOwner(t, st, func(owner any) {
+			code, out := call(t, "GET", hs.URL+"/api/v1/portfolio", "", "", nil)
+			book, _ := out["portfolio"].(map[string]any)
+			if code != status || book["cash"] != cash {
+				t.Fatalf("owner %v: %d %v, want %d and cash %v", owner, code, out, status, cash)
 			}
-			if code, _ := call(t, "GET", url, "", "", nil); code != 500 {
-				t.Fatalf("ledger error fell through to engine: %d", code)
+			if code, out := call(t, "GET", hs.URL+"/api/v1/engine/portfolio", "", "", nil); code != 404 {
+				t.Fatalf("owner %v: the old path answers %d %v", owner, code, out)
 			}
-		}
+		})
+	}
+	want(503, nil)
+	if err := ledger.Seed(t.Context(), st.DB, 1000, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	want(200, 1000.0)
+	if _, err := st.DB.Exec("ALTER TABLE ledger_account RENAME TO away"); err != nil {
+		t.Fatal(err)
+	}
+	want(500, nil)
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("the engine got %d requests", n)
 	}
 }
 
@@ -354,8 +370,8 @@ func goOwned(t *testing.T) (*queue.Store, *Server, *atomic.Int32) {
 	return st, New(Config{EngineURL: eng.URL, PricingURL: down.URL, CandlesURL: down.URL}, st, slog.New(slog.DiscardHandler)), &calls
 }
 
-// An operator run stores the Go paper account and the Go rules. It fails without a run while the account or the flag
-// cannot be read, and a failed rules read omits only the rules. Only a failed engine read hints at the engine.
+// For every bot owner an operator run stores the Go paper account and the Go rules. It fails without a run while the
+// account or the settings cannot be read, and a failed rules read omits only the rules.
 func TestOperatorRunReadsTheGoBook(t *testing.T) {
 	ctx := t.Context()
 	st, s, calls := goOwned(t)
@@ -380,12 +396,12 @@ func TestOperatorRunReadsTheGoBook(t *testing.T) {
 		check(st.DB.QueryRow("SELECT count(*) FROM snapshots").Scan(&n))
 		return n
 	}
-	fails := func(status int, want string, hint any) {
+	fails := func(want string) {
 		t.Helper()
 		before := stored()
 		code, out := call(t, "POST", hs.URL+"/api/v1/runs", "", `{"agentId":"a1"}`, nil)
-		if msg, _ := out["error"].(string); code != status || !strings.Contains(msg, want) || out["hint"] != hint || stored() != before {
-			t.Fatalf("want %d %q, hint %v and no snapshot: %d %v", status, want, hint, code, out)
+		if msg, _ := out["error"].(string); code != 502 || !strings.Contains(msg, want) || out["hint"] != nil || stored() != before {
+			t.Fatalf("want 502 %q and no snapshot: %d %v", want, code, out)
 		}
 	}
 	run := func() map[string]any {
@@ -400,7 +416,7 @@ func TestOperatorRunReadsTheGoBook(t *testing.T) {
 		return p
 	}
 
-	fails(502, "paper account not seeded", nil)
+	eachBotOwner(t, st, func(any) { fails("paper account not seeded") })
 	at := time.Now().UTC()
 	check(ledger.Seed(ctx, st.DB, 1000, at))
 	if p := run(); p["traderMemories"] != nil || !sameValue(p["portfolio"], map[string]any{"cash": 1000, "equity": 1000, "halted": false, "positions": []any{}}) {
@@ -423,59 +439,49 @@ func TestOperatorRunReadsTheGoBook(t *testing.T) {
 			t.Fatalf("snapshot book %v rules %v, want %v %v", pf, p["traderMemories"], book, rules)
 		}
 	}
-	matches("- [w3] keep stops wide")
-	exec("ALTER TABLE ledger_account RENAME TO away")
-	fails(502, "ledger_account", nil)
-	exec("ALTER TABLE away RENAME TO ledger_account")
-	matches("- [w3] keep stops wide")
+	eachBotOwner(t, st, func(any) {
+		matches("- [w3] keep stops wide")
+		exec("ALTER TABLE ledger_account RENAME TO away")
+		fails("ledger_account")
+		exec("ALTER TABLE away RENAME TO ledger_account")
+	})
 	exec("ALTER TABLE settings RENAME TO away")
-	fails(502, "settings", nil)
+	fails("settings")
 	exec("ALTER TABLE away RENAME TO settings")
 	matches("- [w3] keep stops wide")
 	exec("ALTER TABLE standing_rules RENAME TO away")
 	matches(nil)
 	exec("ALTER TABLE away RENAME TO standing_rules")
 	if n := calls.Load(); n != 0 {
-		t.Fatalf("the engine got %d requests while Go owns the bot and the alerts", n)
+		t.Fatalf("the engine got %d requests while Go owns the alerts", n)
 	}
-	_, _, err = settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": "node"}, nil)
-	check(err)
-	s.eng = tools.NewEngine("")
-	fails(502, "engine URL is not configured", "start the engine or trigger a demo run")
 }
 
-// While Go owns the bot, or the owner flag cannot be read, a wake or an engine event that the store cannot serve is
-// labelled missing without an engine request. With node the engine answers again.
-func TestIndicatorFallbackFollowsTheBotOwner(t *testing.T) {
+// For every bot owner, also when the settings cannot be read, a wake or an engine event that the store cannot serve is
+// labelled missing without an engine request.
+func TestIndicatorsWithoutStoreBarsAreMissing(t *testing.T) {
 	st, s, calls := goOwned(t)
-	label := func(source string, requests int32) {
+	missing := func(any) {
 		t.Helper()
-		calls.Store(0)
 		wake, err := s.WakeEnricher()(t.Context(), queue.Agent{Instrument: "WTICO/USD", Granularity: "M5"}, json.RawMessage(`{"event":"tripwire","close":1}`))
 		if err != nil {
 			t.Fatal(err)
 		}
 		event := s.withIndicators(t.Context(), "WTICO/USD", "M5", json.RawMessage(`{"asOf":"2026-03-02T14:00:00Z","close":1}`), true)
 		for _, out := range []json.RawMessage{wake, event} {
-			if l := readLabelled(t, out); l.Source != source || (l.Indicators == nil) != (source == "missing") || source == "missing" && l.Status != "missing" {
-				t.Fatalf("want %s: %s", source, out)
+			if l := readLabelled(t, out); l.Source != "missing" || l.Indicators != nil || l.Status != "missing" {
+				t.Fatalf("want missing: %s", out)
 			}
 		}
-		if n := calls.Load(); n != requests {
-			t.Fatalf("%d engine requests, want %d", n, requests)
+		if n := calls.Load(); n != 0 {
+			t.Fatalf("the engine got %d requests", n)
 		}
 	}
-	label("missing", 0)
-	for _, q := range []string{"ALTER TABLE settings RENAME TO away", "ALTER TABLE away RENAME TO settings"} {
-		if _, err := st.DB.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-		label("missing", 0)
-	}
-	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": "node"}, nil); err != nil {
+	eachBotOwner(t, st, missing)
+	if _, err := st.DB.Exec("ALTER TABLE settings RENAME TO away"); err != nil {
 		t.Fatal(err)
 	}
-	label("engine-current", 2)
+	missing(nil)
 }
 
 func TestSwitchedBotReads(t *testing.T) {
@@ -517,7 +523,7 @@ func TestSwitchedBotReads(t *testing.T) {
 		}
 		return out
 	}
-	get("engine/portfolio", 503)
+	get("portfolio", 503)
 	const chart = "instruments/wtico-usd"
 	if get(chart, 200)["botState"].(map[string]any)["halted"] != nil || get("health", 200)["halted"] != nil {
 		t.Fatal("unseeded account reported a halt state")
@@ -531,7 +537,7 @@ func TestSwitchedBotReads(t *testing.T) {
 	check(err)
 	check(ledger.Mark(ctx, st.DB, "mark", map[string]float64{e.Instrument: 103}, e.ResolvedAt))
 	check(PaperHook(st, llm, e, time.Second).Run(ctx, scheduler.Cycle{Granularity: e.Granularity, Start: e.ResolvedAt}))
-	p := get("engine/portfolio", 200)["portfolio"].(map[string]any)
+	p := get("portfolio", 200)["portfolio"].(map[string]any)
 	if p["equity"] != 1016.0 || p["cash"] != 910.0 || p["startingBalance"] != 1000.0 || p["marginLocked"] != 100.0 ||
 		p["unrealized"] != 6.0 || p["realizedTotal"] != 10.0 || len(p["trades"].([]any)) != 1 || len(p["positions"].([]any)) != 1 {
 		t.Fatal(p)
@@ -579,7 +585,7 @@ func TestSwitchedBotReads(t *testing.T) {
 	}
 	_, _, err = settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": "node"}, nil)
 	check(err)
-	get("engine/portfolio", 502)
+	get("portfolio", 200)
 	if get(chart, 200)["botState"] != nil || get("health", 200)["bots"] != nil {
 		t.Fatal("Go paper fields survived rollback")
 	}

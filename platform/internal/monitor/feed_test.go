@@ -3,13 +3,8 @@ package monitor
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
-	"net/http"
-	"net/http/httptest"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,20 +13,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
-	"github.com/mfittko/market-signals/platform/internal/tools"
 )
-
-// charts records every engine request.
-type charts struct {
-	mu   sync.Mutex
-	seen []string
-}
-
-func (c *charts) list() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.seen)
-}
 
 const storeInstrument = "TEST/MONITOR"
 
@@ -48,33 +30,14 @@ func sameBars(t *testing.T, got, want []Bar) {
 	}
 }
 
-// storeEngine records each request as its path and granularity. Its portfolio is halted, or answers 500 when
-// failing is set; any other path answers no candles.
-func storeEngine(t *testing.T, failing bool) (*tools.Engine, *charts) {
+// goStore returns a feed on a store without candles, a halted paper account and a clock that reads now.
+func goStore(t *testing.T, now time.Time) EngineFeed {
 	t.Helper()
-	c := &charts{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c.mu.Lock()
-		c.seen = append(c.seen, r.URL.Path+" "+r.URL.Query().Get("granularity"))
-		c.mu.Unlock()
-		switch {
-		case r.URL.Path == "/api/portfolio" && failing:
-			http.Error(w, "down", http.StatusInternalServerError)
-		case r.URL.Path == "/api/portfolio":
-			fmt.Fprint(w, `{"portfolio":{"halted":true}}`)
-		default:
-			fmt.Fprint(w, `{"candles":[]}`)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return tools.NewEngine(srv.URL), c
-}
-
-// goStore returns a feed on an empty store, a halted engine portfolio and a clock that reads now.
-func goStore(t *testing.T, now time.Time) (EngineFeed, *charts) {
-	t.Helper()
-	eng, seen := storeEngine(t, false)
-	return EngineFeed{Eng: eng, DB: testutil.DB(t), Now: func() time.Time { return now }}, seen
+	d := testutil.DB(t)
+	if err := errors.Join(ledger.Seed(t.Context(), d, 1000, now), ledger.Halt(t.Context(), d, "stop", "test", now)); err != nil {
+		t.Fatal(err)
+	}
+	return EngineFeed{DB: d, Now: func() time.Time { return now }}
 }
 
 func put(t *testing.T, f EngineFeed, granularity string, cs []marketdata.Candle) {
@@ -140,8 +103,8 @@ func impulseEvents(cs []indicator.Candle, mult float64) []Event {
 	return out
 }
 
-// wantStale checks a stale market: the newest stored M1 bar, its close as the price, and no engine read.
-func wantStale(t *testing.T, m Market, err error, seen *charts, newest []marketdata.Candle) {
+// wantStale checks a stale market: the newest stored M1 bar and its close as the price.
+func wantStale(t *testing.T, m Market, err error, newest []marketdata.Candle) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
@@ -153,15 +116,12 @@ func wantStale(t *testing.T, m Market, err error, seen *charts, newest []marketd
 	if len(newest) > 0 && m.Price != newest[0].Close {
 		t.Fatalf("price %v, want the newest stored close %v", m.Price, newest[0].Close)
 	}
-	if got := seen.list(); len(got) != 0 {
-		t.Fatalf("a stale market reads no engine path: %v", got)
-	}
 }
 
 func TestFeedServesTheMonitorFromTheStore(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	end := now.Add(-20 * time.Second) // the newest M1 and M5 bars closed 20 s ago
-	f, seen := goStore(t, now)
+	f := goStore(t, now)
 	m1, tf := series(30, time.Minute, end), series(310, 5*time.Minute, end)
 	put(t, f, "M1", m1)
 	put(t, f, "M5", tf)
@@ -169,12 +129,9 @@ func TestFeedServesTheMonitorFromTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := seen.list(); !slices.Equal(got, []string{"/api/portfolio "}) {
-		t.Fatalf("the store branch reads only the portfolio from the engine: %v", got)
-	}
 	sameBars(t, m.Bars, wantBars(m1))
 	if m.Stale || m.Price != m1[len(m1)-1].Close || !m.Halted {
-		t.Fatalf("price is the newest M1 close and halted comes from the portfolio: %+v", m)
+		t.Fatalf("price is the newest M1 close and halted comes from the paper account: %+v", m)
 	}
 	cs := indicatorCandles(tf)
 	if st := indicator.SupertrendSeries(cs[len(cs)-120:]); m.Supertrend != st[len(st)-1].Value {
@@ -211,7 +168,7 @@ func TestFeedServesTheMonitorFromTheStore(t *testing.T) {
 func TestFeedWindowsTheLineAndATR(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	end := now.Add(-20 * time.Second)
-	f, _ := goStore(t, now)
+	f := goStore(t, now)
 	put(t, f, "M1", series(30, time.Minute, end))
 	tf := make([]marketdata.Candle, 430)
 	prev := 1000.0
@@ -244,28 +201,22 @@ func TestFeedWindowsTheLineAndATR(t *testing.T) {
 func TestFeedServesExactly120TimeframeBarsFromTheStore(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	end := now.Add(-20 * time.Second)
-	f, seen := goStore(t, now)
+	f := goStore(t, now)
 	put(t, f, "M1", series(30, time.Minute, end))
 	put(t, f, "M5", series(120, 5*time.Minute, end))
-	if _, err := f.Market(context.Background(), storeInstrument, "M5"); err != nil {
-		t.Fatal(err)
-	}
-	if got := seen.list(); !slices.Equal(got, []string{"/api/portfolio "}) {
-		t.Fatalf("120 timeframe bars run the store branch: %v", got)
+	if m, err := f.Market(context.Background(), storeInstrument, "M5"); err != nil || m.Stale {
+		t.Fatalf("120 timeframe bars run the store branch: %+v %v", m, err)
 	}
 }
 
 func TestFeedServesAnM1PositionFromTheM1Store(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	f, seen := goStore(t, now)
+	f := goStore(t, now)
 	m1 := series(150, time.Minute, now.Add(-20*time.Second))
 	put(t, f, "M1", m1)
 	m, err := f.Market(context.Background(), storeInstrument, "M1")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if got := seen.list(); !slices.Equal(got, []string{"/api/portfolio "}) {
-		t.Fatalf("an M1 position reads no chart: %v", got)
 	}
 	sameBars(t, m.Bars, wantBars(m1))
 	if len(m.Flips) == 0 || m.Supertrend == 0 || m.ATR == 0 {
@@ -276,7 +227,7 @@ func TestFeedServesAnM1PositionFromTheM1Store(t *testing.T) {
 func TestFeedReportsAFlipOnTheNewestStoredBar(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	end := now.Add(-20 * time.Second)
-	f, seen := goStore(t, now)
+	f := goStore(t, now)
 	put(t, f, "M1", series(30, time.Minute, end))
 	// a steady rise, then the newest bar closes far below the lower band
 	tf := make([]marketdata.Candle, 150)
@@ -296,15 +247,12 @@ func TestFeedReportsAFlipOnTheNewestStoredBar(t *testing.T) {
 	if len(m.Flips) == 0 || !m.Flips[len(m.Flips)-1].Time.Equal(newest) || m.Flips[len(m.Flips)-1].Dir != -1 {
 		t.Fatalf("flips %v, want a sell flip at the newest bar's open %s", m.Flips, newest)
 	}
-	if got := seen.list(); !slices.Equal(got, []string{"/api/portfolio "}) {
-		t.Fatalf("the flip needs no engine row: %v", got)
-	}
 }
 
 func TestFeedImpulseKnobsFollowNode(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	end := now.Add(-20 * time.Second)
-	f, _ := goStore(t, now)
+	f := goStore(t, now)
 	tf := series(310, 5*time.Minute, end)
 	put(t, f, "M1", series(30, time.Minute, end))
 	put(t, f, "M5", tf)
@@ -361,53 +309,44 @@ func TestImpulseKnobsFallBackPerKnob(t *testing.T) {
 func TestFeedHoldsBackUntilBothStoresHoldTheClose(t *testing.T) {
 	closed := time.Now().UTC().Truncate(time.Second).Add(-70 * time.Second) // an M5 close 70 s ago
 	t.Run("M5 bar missing", func(t *testing.T) {
-		f, seen := goStore(t, closed.Add(10*time.Second))
+		f := goStore(t, closed.Add(10*time.Second))
 		put(t, f, "M1", series(30, time.Minute, closed))
 		put(t, f, "M5", series(150, 5*time.Minute, closed.Add(-5*time.Minute)))
 		if _, err := f.Market(context.Background(), storeInstrument, "M5"); !errors.Is(err, ErrHeldBack) {
 			t.Fatalf("10 s after the close the missing M5 bar must skip the tick: %v", err)
-		}
-		if got := seen.list(); len(got) != 0 {
-			t.Fatalf("a held tick calls no engine path: %v", got)
 		}
 		// the keeper stored the next M1 bar; 70 s after the close the M5 store still lacks it
 		next := series(1, time.Minute, closed.Add(time.Minute))
 		put(t, f, "M1", next)
 		f.Now = func() time.Time { return closed.Add(70 * time.Second) }
 		m, err := f.Market(context.Background(), storeInstrument, "M5")
-		wantStale(t, m, err, seen, next)
+		wantStale(t, m, err, next)
 	})
 	t.Run("M1 bar missing", func(t *testing.T) {
-		f, seen := goStore(t, closed.Add(10*time.Second))
+		f := goStore(t, closed.Add(10*time.Second))
 		put(t, f, "M1", series(30, time.Minute, closed.Add(-time.Minute)))
 		put(t, f, "M5", series(150, 5*time.Minute, closed))
 		if _, err := f.Market(context.Background(), storeInstrument, "M5"); !errors.Is(err, ErrHeldBack) {
 			t.Fatalf("10 s after the close the missing M1 bar must skip the tick: %v", err)
 		}
-		if got := seen.list(); len(got) != 0 {
-			t.Fatalf("a held tick calls no engine path: %v", got)
-		}
 	})
 	t.Run("M5 bar missing after a session gap", func(t *testing.T) {
 		// the newest stored M5 bar closed an hour before the first M5 close after the gap
-		f, seen := goStore(t, closed.Add(10*time.Second))
+		f := goStore(t, closed.Add(10*time.Second))
 		put(t, f, "M1", series(30, time.Minute, closed))
 		put(t, f, "M5", series(150, 5*time.Minute, closed.Add(-time.Hour)))
 		if _, err := f.Market(context.Background(), storeInstrument, "M5"); !errors.Is(err, ErrHeldBack) {
 			t.Fatalf("10 s after the first close after a gap the missing M5 bar must skip the tick: %v", err)
-		}
-		if got := seen.list(); len(got) != 0 {
-			t.Fatalf("a held tick calls no engine path: %v", got)
 		}
 		// the next M1 bar ends off the M5 grid, so no close is missing and the old M5 store is stale
 		next := series(1, time.Minute, closed.Add(time.Minute))
 		put(t, f, "M1", next)
 		f.Now = func() time.Time { return closed.Add(70 * time.Second) }
 		m, err := f.Market(context.Background(), storeInstrument, "M5")
-		wantStale(t, m, err, seen, next)
+		wantStale(t, m, err, next)
 	})
 	t.Run("exactly 60 s after the close", func(t *testing.T) {
-		f, _ := goStore(t, closed.Add(60*time.Second))
+		f := goStore(t, closed.Add(60*time.Second))
 		put(t, f, "M1", series(30, time.Minute, closed.Add(time.Minute)))
 		put(t, f, "M5", series(150, 5*time.Minute, closed.Add(-5*time.Minute)))
 		if _, err := f.Market(context.Background(), storeInstrument, "M5"); err != nil {
@@ -442,7 +381,7 @@ func TestFeedIsStaleWhenTheStoreGateFails(t *testing.T) {
 		{"unknown granularity", "X7", base.Add(-20 * time.Second), time.Time{}, 30, 0, base},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, seen := goStore(t, tc.clock)
+			f := goStore(t, tc.clock)
 			m1 := series(tc.m1Bars, time.Minute, tc.m1End)
 			if tc.m1Bars > 0 {
 				put(t, f, "M1", m1)
@@ -451,43 +390,23 @@ func TestFeedIsStaleWhenTheStoreGateFails(t *testing.T) {
 				put(t, f, tc.granularity, series(tc.tfBars, 5*time.Minute, tc.tfEnd))
 			}
 			m, err := f.Market(context.Background(), storeInstrument, tc.granularity)
-			wantStale(t, m, err, seen, m1[max(0, len(m1)-1):])
+			wantStale(t, m, err, m1[max(0, len(m1)-1):])
 		})
 	}
 }
 
 func TestFeedNeedsTheCandleStore(t *testing.T) {
-	eng, seen := storeEngine(t, false)
-	if _, err := (EngineFeed{Eng: eng}).Market(context.Background(), storeInstrument, "M5"); err == nil {
+	if _, err := (EngineFeed{}).Market(context.Background(), storeInstrument, "M5"); err == nil {
 		t.Fatal("a feed without a DB must fail Market")
 	}
-	if got := seen.list(); len(got) != 0 {
-		t.Fatalf("a feed without a DB reads no engine path: %v", got)
-	}
 }
 
-func TestFeedStoreBranchFailsWithoutTheKillSwitch(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	end := now.Add(-20 * time.Second)
-	f, _ := goStore(t, now)
-	put(t, f, "M1", series(30, time.Minute, end))
-	put(t, f, "M5", series(310, 5*time.Minute, end))
-	eng, seen := storeEngine(t, true)
-	f.Eng = eng
-	if _, err := f.Market(context.Background(), storeInstrument, "M5"); err == nil {
-		t.Fatal("a failed portfolio read must fail Market, so no bar is judged without the kill switch")
-	}
-	if got := seen.list(); !slices.Equal(got, []string{"/api/portfolio "}) {
-		t.Fatalf("the store branch reads only the portfolio: %v", got)
-	}
-}
-
-// While Go owns the bot, the kill switch comes from the Go paper account. The engine always answers halted here, so a
-// healthy market proves the source. Each failed read is an error, and the next attempt succeeds once it is repaired.
+// The kill switch comes from the Go paper account for every bot owner. Each failed read is an error, so no bar is
+// judged without the kill switch, and the next attempt succeeds once it is repaired.
 func TestFeedReadsTheKillSwitchFromTheGoAccount(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	end := now.Add(-20 * time.Second)
-	f, seen := goStore(t, now)
+	f := EngineFeed{DB: testutil.DB(t), Now: func() time.Time { return now }}
 	put(t, f, "M1", series(30, time.Minute, end))
 	put(t, f, "M5", series(310, 5*time.Minute, end))
 	exec := func(q string) {
@@ -508,41 +427,33 @@ func TestFeedReadsTheKillSwitchFromTheGoAccount(t *testing.T) {
 			t.Fatalf("error %v, want %q", err, want)
 		}
 	}
-	owner := func(v string) {
+	eachOwner := func(check func()) {
 		t.Helper()
-		if _, _, err := settings.Write(t.Context(), f.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): v}, nil); err != nil {
-			t.Fatal(err)
+		for _, v := range []any{nil, "node", "go"} { // nil leaves the flag unset
+			if _, _, err := settings.Write(t.Context(), f.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): v}, nil); err != nil {
+				t.Fatal(err)
+			}
+			check()
 		}
 	}
 
-	owner("go")
-	fails("paper account not seeded")
+	eachOwner(func() { fails("paper account not seeded") })
 	if err := ledger.Seed(t.Context(), f.DB, 1000, now); err != nil {
 		t.Fatal(err)
 	}
-	halted(false)
+	eachOwner(func() { halted(false) })
 	if err := ledger.Halt(t.Context(), f.DB, "stop", "test", now); err != nil {
 		t.Fatal(err)
 	}
-	halted(true)
-	exec("ALTER TABLE ledger_account RENAME TO away")
-	fails("ledger_account")
-	exec("ALTER TABLE away RENAME TO ledger_account")
-	halted(true)
+	eachOwner(func() {
+		halted(true)
+		exec("ALTER TABLE ledger_account RENAME TO away")
+		fails("ledger_account")
+		exec("ALTER TABLE away RENAME TO ledger_account")
+		halted(true)
+	})
 	exec("ALTER TABLE settings RENAME TO away")
 	fails("settings")
 	exec("ALTER TABLE away RENAME TO settings")
 	halted(true)
-	if got := seen.list(); len(got) != 0 {
-		t.Fatalf("the engine got requests while Go owns the bot: %v", got)
-	}
-
-	if err := ledger.ResetHalt(t.Context(), f.DB, "reset", now); err != nil {
-		t.Fatal(err)
-	}
-	owner("node")
-	halted(true)
-	if got := seen.list(); !slices.Equal(got, []string{"/api/portfolio "}) {
-		t.Fatalf("with node the kill switch comes from the engine: %v", got)
-	}
 }

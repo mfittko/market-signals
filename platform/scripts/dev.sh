@@ -8,10 +8,9 @@
 #   scripts/dev.sh status  show what of the development stack is running
 #   scripts/dev.sh logs    tail the development logs
 #   scripts/dev.sh run api|worker|web   one live service in the foreground, for a supervisor such as launchd
-# Environment: MS_ENGINE_URL (default: the engine on 127.0.0.1:8787 when reachable). The control plane reads it with
-#              GETs; its only candle read left is /api/indicators, for engine events and wakes, while
-#              jobOwner.bot is not go;
-#              the console proxy also forwards POST /settings.
+# Environment: MS_ENGINE_URL (default: the engine on 127.0.0.1:8787 when reachable). The control plane reads its
+#              health and settings, and its signals while jobOwner.alerts is not go. The save of the watched pairs
+#              also reads its portfolio. The console proxy forwards POST /settings.
 #              MS_SETTINGS (engine settings.json; the control plane imports it into the settings store at start,
 #              and every model call reads its provider from the store; the worker reads it from the control plane).
 #              Without MS_SETTINGS the launcher passes only this checkout's own data/settings.json. A worktree never
@@ -217,7 +216,7 @@ up() {
   echo "Console:        http://127.0.0.1:3000"
   echo "Control plane:  $MS_API_URL/api/v1/health"
   echo "Database:       $RUN/ms.db"
-  echo "Engine (read):  ${engine:-not connected; demo runs work, live-engine runs do not}"
+  echo "Engine (read):  ${engine:-not connected; no engine settings and no Node signals}"
   echo "Ingest token for the engine hook: $RUN/env"
 }
 

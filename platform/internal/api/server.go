@@ -243,8 +243,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/instruments/{slug}/news", s.news)
 	m.HandleFunc("GET /api/v1/instruments/{slug}/price", s.price)
 	ep := s.engineProxy()
-	m.Handle("GET /api/v1/engine/portfolio", s.portfolio(ep))
-	m.Handle("GET /api/v1/engine/signals", s.signalFeed(ep))
+	m.HandleFunc("GET /api/v1/portfolio", s.portfolio)
+	m.Handle("GET /api/v1/signals", s.signalFeed(ep))
+	m.Handle("GET /api/v1/engine/signals", s.signalFeed(ep)) // a console tab from before a deploy still reads this path
 	for _, method := range []string{"GET", "POST"} {
 		m.Handle(method+" /api/v1/engine/{path...}", ep)
 	}
@@ -774,7 +775,7 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 }
 
 // triggerRun is the explicit operator research trigger. source=engine freezes the
-// stored candles and the paper book of the bot owner; source=demo uses the bundled fixture.
+// stored candles and the Go paper book; source=demo uses the bundled fixture.
 func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		AgentID string `json:"agentId"`
@@ -807,11 +808,7 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		out := map[string]any{"error": err.Error()}
-		if errors.Is(err, errEnginePortfolio) {
-			out["hint"] = "start the engine or trigger a demo run"
-		}
-		writeJSON(w, http.StatusBadGateway, out)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
 	res, err := s.st.Ingest(r.Context(), queue.IngestInput{

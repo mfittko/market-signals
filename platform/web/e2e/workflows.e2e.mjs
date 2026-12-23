@@ -22,8 +22,8 @@ const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000';
 const OUT = process.env.E2E_OUT ?? join(tmpdir(), 'console-e2e');
 const WAIT_MS = 15000;
 const fixture = JSON.parse(readFileSync(join(here, 'fixtures/engine.json'), 'utf8'));
-// engine-backed paths below /api/v1, as in the smoke
-const ENGINE = /^https?:\/\/[^/]+\/api\/v1\/(?:engine\/|instruments\/[^/]+\/(?:live|price|news)(?:\?|$))/;
+// stubbed paths below /api/v1, as in the smoke
+const ENGINE = /^https?:\/\/[^/]+\/api\/v1\/(?:engine\/|(?:signals|portfolio)(?:\?|$)|instruments\/[^/]+\/(?:live|price|news)(?:\?|$))/;
 const stubKey = (method, path) => `${method} ${path.replace(/^\/instruments\/[^/]+\//, '/instruments/*/')}`;
 const STREAM = /\/api\/v1\/stream(?:\?|$)/;
 
@@ -271,7 +271,7 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
   const book = { startingBalance: 10000, cash: 9900, marginLocked: 100, unrealized: 3, equity: 10010, halted: true, dayPnl: 10, realizedTotal: 7, positions: [{ id: 3, instrument: 'SMOKE/TEST', side: 'long', entry_price: 100, notional: 100, unrealized: 3 }] };
   let portfolio = { ...book, trades: [trade(1, 7)] };
   let held; // a held read fails once it is released
-  await page.route('**/api/v1/engine/portfolio', async (route) => {
+  await page.route('**/api/v1/portfolio', async (route) => {
     if (!held) return route.fulfill({ status: 200, json: { ok: true, portfolio } });
     await held.promise;
     return route.fulfill({ status: 500, json: { error: 'read failed' } });
@@ -312,15 +312,15 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
   const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
   await cancel.click();
   held = Promise.withResolvers();
-  await Promise.all([page.waitForRequest('**/api/v1/engine/portfolio'), page.clock.fastForward(16000)]);
+  await Promise.all([page.waitForRequest('**/api/v1/portfolio'), page.clock.fastForward(16000)]);
   await opener.click();
   await token.fill('typed');
-  const failedRead = page.waitForResponse('**/api/v1/engine/portfolio');
+  const failedRead = page.waitForResponse('**/api/v1/portfolio');
   held.resolve();
   await (await failedRead).finished();
   held = undefined;
   // this read ends after the page has handled the failed one
-  await page.evaluate(() => fetch('/api/v1/engine/portfolio').then((r) => r.text()));
+  await page.evaluate(() => fetch('/api/v1/portfolio').then((r) => r.text()));
   want(await token.isVisible() && await token.inputValue() === 'typed', 'a failed poll closed the dialog or lost the token');
   portfolio = { ...portfolio, halted: false, positions: [...book.positions, { ...book.positions[0], id: 4 }] };
   await page.clock.fastForward(16000);
@@ -460,7 +460,7 @@ scenario('a sent signal raises one browser notification while the engine is stop
   await page.route('**/api/v1/engine/settings', (route) => route.fulfill({ status: 502, json: { error: 'engine unreachable' } }));
   await page.route('**/api/v1/settings', (route) => route.fulfill({ status: 200, json: { revision: 1, settings: { watchers: 'SMOKE/TEST|H1' } } }));
   let sent = false; // the owner stores the row first and marks it as sent later
-  await page.route('**/api/v1/engine/signals?*', (route) => {
+  await page.route('**/api/v1/signals?*', (route) => {
     const q = new URL(route.request().url()).searchParams;
     const row = { instrument: 'SMOKE/TEST', granularity: 'H1', time, kind: 'supertrend-flip', signal: 'buy', price: 70, verdict: sent ? 'unfiltered' : null, reason: null, notified: sent ? 1 : 0 };
     return route.fulfill({ status: 200, json: { signals: q.get('instrument') === 'SMOKE/TEST' && q.get('granularity') === 'H1' ? [row] : [] } });
@@ -668,7 +668,7 @@ scenario('a new run uses an agent of the filtered instrument', async (page) => {
 scenario('a failed portfolio poll hides the old figures until the next good poll', async (page) => {
   const book = (equity) => ({ startingBalance: 10000, cash: 9000, marginLocked: 0, unrealized: 0, equity, halted: false, dayPnl: 0, realizedTotal: 0, positions: [], trades: [] });
   let portfolio = book(10123.45); // null fails every read; the notifier may read this route too, so no request count
-  await page.route('**/api/v1/engine/portfolio', (route) => route.fulfill(portfolio ? { status: 200, json: { portfolio } } : { status: 500, json: { error: 'Book read failed' } }));
+  await page.route('**/api/v1/portfolio', (route) => route.fulfill(portfolio ? { status: 200, json: { portfolio } } : { status: 500, json: { error: 'Book read failed' } }));
   const poll = () => page.clock.fastForward(16000); // jumps over the 15 s interval
   const figure = page.locator('.stat', { hasText: 'Equity' }).locator('.stat-v');
   const unavailable = page.getByText('Portfolio unavailable: Book read failed', { exact: true });
@@ -693,8 +693,8 @@ scenario('the Recent alerts card names each source that cannot be read', async (
   let bare = ''; // this source answers 200 without its field
   const source = (url, name, json) => page.route(url, (route) => route.fulfill(down.includes(name) ? { status: 500, json: { error: 'read failed' } } : bare === name ? { status: 200, body: 'not JSON' } : { status: 200, headers: { 'X-MS-Contract': '1' }, json: json() }));
   await source('**/api/v1/alert-rules', 'rule', () => ({ ok: true, rules: [] }));
-  await source('**/api/v1/engine/portfolio', 'trade', () => fixture['GET /engine/portfolio']);
-  await source('**/api/v1/engine/signals?*', 'signal', () => fixture['GET /engine/signals']);
+  await source('**/api/v1/portfolio', 'trade', () => fixture['GET /portfolio']);
+  await source('**/api/v1/signals?*', 'signal', () => fixture['GET /signals']);
   await source('**/api/v1/engine/settings', 'settings', () => fixture['GET /engine/settings']);
   await source('**/api/v1/settings', 'goSettings', () => ({ revision: 1, settings: { watchers: 'SMOKE/TEST|M5' } }));
   await source('**/api/v1/runs?limit=40', 'proposal', () => ({ runs }));

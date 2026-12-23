@@ -29,7 +29,9 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
@@ -48,9 +50,6 @@ var engineNewsCalls atomic.Int32
 func fakeEngine(t *testing.T) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/portfolio", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"portfolio": map[string]any{"equity": 1000, "cash": 900, "halted": false, "positions": []any{}}})
-	})
 	mux.HandleFunc("/api/news", func(w http.ResponseWriter, r *http.Request) {
 		engineNewsCalls.Add(1) // news reads the store, so nothing may reach this
 		http.Error(w, "news is read from the store", http.StatusGone)
@@ -58,9 +57,6 @@ func fakeEngine(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/api/price", func(w http.ResponseWriter, r *http.Request) {
 		enginePriceCalls.Add(1) // the price route reads the provider, so nothing may reach this
 		io.WriteString(w, `{"ok":true,"instrument":"WTICO/USD","time":"2026-01-01T10:05:01Z","bid":93.1,"ask":93.13,"mid":93.115,"spread":0.03}`)
-	})
-	mux.HandleFunc("/api/indicators", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"ok":true,"indicators":{"atr14":0.42,"extremes":{"high":99}}}`)
 	})
 	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"method":"`+r.Method+`","origin":"`+r.Header.Get("Origin")+`"}`)
@@ -225,6 +221,14 @@ func storeBars(t *testing.T, st *queue.Store, n int, newest time.Time) []marketd
 	return cs
 }
 
+// seedAccount creates the Go paper account with 1000 in cash, which every operator run reads.
+func seedAccount(t *testing.T, st *queue.Store) {
+	t.Helper()
+	if err := ledger.Seed(t.Context(), st.DB, 1000, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // sameValue reports whether got and want encode to the same JSON value.
 func sameValue(got, want any) bool {
 	g, _ := json.Marshal(got)
@@ -238,6 +242,10 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 	// the newest bar opens in the current slot, so it stays under the 2-bar freshness limit for the whole test
 	newest := time.Now().UTC().Truncate(5 * time.Minute)
 	cs := storeBars(t, st, 300, newest)
+	seedAccount(t, st)
+	if _, err := memory.Save(ctx, st.DB, "keep stops wide", nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5",
 		"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "trend-rider"}}}}, nil); err != nil {
 		t.Fatal(err)
@@ -257,16 +265,7 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 		mu.Lock()
 		paths = append(paths, r.URL.Path)
 		mu.Unlock()
-		switch r.URL.Path {
-		case "/api/portfolio":
-			io.WriteString(w, `{"portfolio":{"equity":1000,"cash":900,"halted":false,"positions":[]}}`)
-		case "/api/signals":
-			fmt.Fprintf(w, `{"signals":[{"time":%q,"granularity":"M5","kind":"supertrend-flip","signal":"buy","price":70.5,"verdict":"allow","reason":"aligned"}]}`, cs[297].Time.Format(time.RFC3339))
-		case "/api/decision-context":
-			io.WriteString(w, `{"ok":true,"traderMemories":"keep stops wide","sentinel":{"escalation":false,"headlines":[],"asOf":"from the engine"}}`)
-		default:
-			io.WriteString(w, `{}`)
-		}
+		fmt.Fprintf(w, `{"signals":[{"time":%q,"granularity":"M5","kind":"supertrend-flip","signal":"buy","price":70.5,"verdict":"allow","reason":"aligned"}]}`, cs[297].Time.Format(time.RFC3339))
 	}))
 	t.Cleanup(eng.Close)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -323,10 +322,10 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 		t.Errorf("engineStrategy: %v", es)
 	}
 	if pf, _ := p["portfolio"].(map[string]any); pf["equity"] != float64(1000) {
-		t.Errorf("portfolio stays on the engine: %v", p["portfolio"])
+		t.Errorf("the portfolio must be the Go paper account: %v", p["portfolio"])
 	}
-	if p["traderMemories"] != "keep stops wide" {
-		t.Errorf("traderMemories stay on the engine: %v", p["traderMemories"])
+	if p["traderMemories"] != "- [w3] keep stops wide" {
+		t.Errorf("traderMemories must be the Go standing rules: %v", p["traderMemories"])
 	}
 	at := newsAt.Add(-time.Hour).UTC().Format("2006-01-02T15:04:05.000Z")
 	if sn, _ := p["sentinel"].(map[string]any); sn["asOf"] != at || sn["escalation"] != true || len(sn["headlines"].([]any)) != 1 {
@@ -334,18 +333,19 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if slices.Contains(paths, "/api/chart") || slices.Contains(paths, "/api/indicators") {
-		t.Errorf("the store path reads no engine chart or indicators: %v", paths)
+	if !slices.Equal(paths, []string{"/api/signals"}) {
+		t.Errorf("while Node owns the alerts, the run asks the engine for the signals only: %v", paths)
 	}
 }
 
-// storeSnapshot stores 300 fresh M5 bars, runs the operator snapshot against engine and the pricing fake up, and
-// returns the decoded snapshot and the stored bars.
+// storeSnapshot stores 300 fresh M5 bars and a paper account, runs the operator snapshot against engine and the pricing
+// fake up, and returns the decoded snapshot and the stored bars.
 func storeSnapshot(t *testing.T, engine, up http.Handler, seed func(st *queue.Store, cs []marketdata.Candle)) (map[string]any, []marketdata.Candle) {
 	t.Helper()
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
 	cs := storeBars(t, st, 300, time.Now().UTC().Truncate(5*time.Minute))
+	seedAccount(t, st)
 	if seed != nil {
 		seed(st, cs)
 	}
@@ -362,29 +362,6 @@ func storeSnapshot(t *testing.T, engine, up http.Handler, seed func(st *queue.St
 		t.Fatal(err)
 	}
 	return p, cs
-}
-
-// A failed decision-context call omits only traderMemories; the sentinel still comes from the store.
-func TestOperatorSnapshotKeepsTheStoreSentinelWhenTheEngineContextFails(t *testing.T) {
-	inner := fakeEngine(t).Config.Handler
-	eng := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/decision-context" {
-			http.Error(w, "down", http.StatusServiceUnavailable)
-			return
-		}
-		inner.ServeHTTP(w, r)
-	})
-	down := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
-	p, _ := storeSnapshot(t, eng, down, func(st *queue.Store, _ []marketdata.Candle) {
-		seedNews(t, st.DB, time.Now(), []storedRow{{"WTICO/USD", "gdelt", "gdelt", "Tanker seized", time.Hour, "https://n.example/a", nil, 0}})
-	})
-	if _, ok := p["traderMemories"]; ok {
-		t.Errorf("a failed engine call must omit traderMemories: %v", p["traderMemories"])
-	}
-	sn, _ := p["sentinel"].(map[string]any)
-	if hs, _ := sn["headlines"].([]any); len(hs) != 1 || hs[0].(map[string]any)["title"] != "Tanker seized" {
-		t.Errorf("the store sentinel must stay: %v", p["sentinel"])
-	}
 }
 
 func TestOperatorSnapshotStorePathWithoutALivePrice(t *testing.T) {
@@ -443,8 +420,6 @@ func TestOperatorSnapshotStoreFlip(t *testing.T) {
 			var times [4]string
 			eng := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/api/portfolio":
-					io.WriteString(w, `{"portfolio":{"equity":1000,"cash":900,"halted":false,"positions":[]}}`)
 				case "/api/signals":
 					rows := tc.engine
 					if rows != "[]" {
@@ -580,6 +555,7 @@ func TestOperatorRunKeepsALongStrategyPromptUnescapedAndRefusesAnOversizedOne(t 
 	hs, st := setup(t)
 	ctx := context.Background()
 	storeBars(t, st, 300, time.Now().UTC().Truncate(5*time.Minute))
+	seedAccount(t, st)
 	put := func(name, prompt string) {
 		t.Helper()
 		if _, err := st.DB.ExecContext(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ($1,1,$2,'test','2026-01-01T00:00:00.000000Z',true,false,false)`, name, prompt); err != nil {
@@ -612,24 +588,15 @@ func TestOperatorRunKeepsALongStrategyPromptUnescapedAndRefusesAnOversizedOne(t 
 }
 
 func TestWithIndicatorsKeepsSymbolsUnescaped(t *testing.T) {
-	s := &Server{eng: tools.NewEngine(fakeEngine(t).URL)}
-	out := s.withIndicators(context.Background(), "WTICO/USD", "M5", json.RawMessage(`{"strategy":{"prompt":"close > EMA & ADX < 25"}}`), false)
-	if !strings.Contains(string(out), "close > EMA & ADX < 25") || !strings.Contains(string(out), `"atr14"`) {
-		t.Fatalf("the indicator pass must add indicators and keep <, > and & as written: %s", out)
+	out := (&Server{}).withIndicators(context.Background(), "WTICO/USD", "M5", json.RawMessage(`{"strategy":{"prompt":"close > EMA & ADX < 25"}}`), false)
+	if !strings.Contains(string(out), "close > EMA & ADX < 25") || !strings.Contains(string(out), `"indicatorsSource":"missing"`) {
+		t.Fatalf("the indicator pass must label the snapshot and keep <, > and & as written: %s", out)
 	}
 }
 
 func TestWithIndicatorsReadsTheStoreWhenItHoldsTheNewestBar(t *testing.T) {
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
-	var calls atomic.Int32
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/indicators" {
-			calls.Add(1)
-		}
-		w.Write([]byte(`{"indicators":{"atr14":9}}`))
-	}))
-	t.Cleanup(eng.Close)
 	// 20 stored M5 bars, the newest opened 1 bar ago
 	newest := time.Now().UTC().Truncate(time.Minute).Add(-5 * time.Minute)
 	var cs []marketdata.Candle
@@ -642,7 +609,7 @@ func TestWithIndicatorsReadsTheStoreWhenItHoldsTheNewestBar(t *testing.T) {
 	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M5", cs); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{st: st, eng: tools.NewEngine(eng.URL)}
+	s := &Server{st: st}
 
 	out := s.withIndicators(ctx, "WTICO/USD", "M5", json.RawMessage(`{"close":1}`), false)
 	sum := indicator.Summary(bars)
@@ -656,17 +623,14 @@ func TestWithIndicatorsReadsTheStoreWhenItHoldsTheNewestBar(t *testing.T) {
 	if err := json.Unmarshal(out, &got); err != nil || string(got.Indicators) != string(want) {
 		t.Fatalf("indicators must be the store summary:\n got %s\nwant %s", got.Indicators, want)
 	}
-	if calls.Load() != 0 {
-		t.Fatalf("a fresh store needs no engine call: %d calls", calls.Load())
-	}
 
-	// fresh but below the summary's 15 completed bars: the engine answers
+	// fresh but below the summary's 15 completed bars
 	if _, err := marketdata.Upsert(ctx, st.DB, "BCO/USD", "M5", cs[10:]); err != nil {
 		t.Fatal(err)
 	}
 	out = s.withIndicators(ctx, "BCO/USD", "M5", json.RawMessage(`{"close":1}`), false)
-	if calls.Load() != 1 || !strings.Contains(string(out), `"atr14":9`) {
-		t.Fatalf("a short store falls back to the engine: %d calls, %s", calls.Load(), out)
+	if l := readLabelled(t, out); l.Source != "missing" || l.Indicators != nil {
+		t.Fatalf("a short store gives no indicators: %s", out)
 	}
 }
 
@@ -1247,46 +1211,14 @@ func TestEngineProxyAllowlist(t *testing.T) {
 	}
 }
 
-func TestEngineEventsGainIndicatorLevels(t *testing.T) {
+func TestEngineEventsKeepTheirIndicatorLevels(t *testing.T) {
 	hs, st := setup(t)
-	send := func(key, payload string) string {
-		body := `{"idempotencyKey":"` + key + `","instrument":"WTICO/USD","granularity":"M5","event":"flip","payload":` + payload + `}`
-		if code, out := call(t, "POST", hs.URL+"/api/v1/events", "i", body, nil); code != 202 {
-			t.Fatalf("ingest: %d %v", code, out)
-		}
-		var got string
-		if err := st.DB.QueryRowContext(context.Background(), `SELECT payload->'indicators'->>'atr14' FROM snapshots WHERE idem_key=$1`, key).Scan(&got); err != nil {
-			// a NULL means the key is absent
-			return ""
-		}
-		return got
+	if code, out := postEvent(t, hs, "ind", `{"indicators":{"atr14":7}}`); code != 202 {
+		t.Fatalf("ingest: %d %v", code, out)
 	}
-	if got := send("ind-1", `{"asOf":"x"}`); got != "0.42" {
-		t.Fatalf("the engine's indicator levels must be added to the snapshot, got %q", got)
+	if l := readLabelled(t, []byte(storedPayload(t, st, "ind"))); string(l.Indicators) != `{"atr14":7}` {
+		t.Fatalf("the indicators of the producer must stay, got %s", l.Indicators)
 	}
-	// numbers the engine already supplied are never overwritten
-	if got := send("ind-2", `{"indicators":{"atr14":7}}`); got != "7" {
-		t.Fatalf("existing indicators must stay, got %q", got)
-	}
-}
-
-// countingIndicators serves /api/indicators with a different atr14 on each call, or a 500 while fail is set.
-func countingIndicators(t *testing.T) (string, *atomic.Int32, *atomic.Bool) {
-	calls, fail := new(atomic.Int32), new(atomic.Bool)
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/indicators" {
-			http.NotFound(w, r)
-			return
-		}
-		n := calls.Add(1)
-		if fail.Load() {
-			http.Error(w, "down", 500)
-			return
-		}
-		io.WriteString(w, `{"indicators":{"atr14":`+strconv.Itoa(int(n))+`}}`)
-	}))
-	t.Cleanup(eng.Close)
-	return eng.URL, calls, fail
 }
 
 // m5Bars returns n M5 bars ending at last, oldest first, in the store's form and in the indicator form.
@@ -1323,8 +1255,7 @@ func readLabelled(t *testing.T, payload []byte) labelled {
 func TestEngineEventIndicatorsArePointInTimeFromTheStore(t *testing.T) {
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
-	engURL, calls, _ := countingIndicators(t)
-	srv := New(Config{IngestToken: "i", EngineURL: engURL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := New(Config{IngestToken: "i"}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	if err := st.UpsertAgent(ctx, queue.Agent{ID: "a1", Name: "a1", Instrument: "WTICO/USD", Granularity: "M5", Runtime: "mock", AllowedTools: []string{"get_snapshot"}, Enabled: true}); err != nil {
@@ -1369,16 +1300,12 @@ func TestEngineEventIndicatorsArePointInTimeFromTheStore(t *testing.T) {
 			t.Fatalf("indicators must be the summary of the 300 bars up to asOf:\n got %s\nwant %s", got.Indicators, want)
 		}
 	}
-	if calls.Load() != 0 {
-		t.Fatalf("a full store window needs no engine call: %d calls", calls.Load())
-	}
 }
 
-func TestEngineEventIndicatorsFallBackToTheEngineWithALabel(t *testing.T) {
+func TestEngineEventWithoutTheStoreWindowHasNoIndicators(t *testing.T) {
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
-	engURL, calls, fail := countingIndicators(t)
-	s := &Server{st: st, eng: tools.NewEngine(engURL)}
+	s := &Server{st: st}
 	last := time.Date(2026, 3, 2, 14, 0, 0, 0, time.UTC)
 	cs, _ := m5Bars(last, 300, 0)
 	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M5", cs); err != nil {
@@ -1397,27 +1324,16 @@ func TestEngineEventIndicatorsFallBackToTheEngineWithALabel(t *testing.T) {
 		"an asOf the parser refuses": event("WTICO/USD", "x"),
 		"a null asOf":                readLabelled(t, s.withIndicators(ctx, "WTICO/USD", "M5", json.RawMessage(`{"asOf":null,"close":1}`), true)),
 	} {
-		observed, err := time.Parse(time.RFC3339, got.ObservedAt)
-		if got.Source != "engine-current" || got.Status != "missing" || err != nil || observed.Location() != time.UTC || got.AsOf != "" || !strings.HasPrefix(string(got.Indicators), `{"atr14":`) {
-			t.Errorf("%s: want the engine's indicators labelled engine-current with a read time: %+v", name, got)
+		if got.Source != "missing" || got.Status != "missing" || got.Indicators != nil || got.AsOf != "" || got.ObservedAt != "" {
+			t.Errorf("%s: want indicators labelled missing: %+v", name, got)
 		}
-	}
-	if calls.Load() != 5 {
-		t.Fatalf("each fallback reads the engine once: %d calls", calls.Load())
-	}
-
-	fail.Store(true)
-	if got := event("BCO/USD", last.Format(marketdata.EngineTime)); got.Source != "missing" || got.Status != "missing" || got.Indicators != nil || got.ObservedAt != "" {
-		t.Fatalf("with neither source the snapshot says indicators are missing: %+v", got)
 	}
 }
 
 func TestWakeIndicatorsAreLabelledByTheirSource(t *testing.T) {
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
-	engURL, _, fail := countingIndicators(t)
-	s := &Server{st: st, eng: tools.NewEngine(engURL)}
-	enrich := s.WakeEnricher()
+	enrich := (&Server{st: st}).WakeEnricher()
 	wake := func(instrument string) labelled {
 		out, err := enrich(ctx, queue.Agent{Instrument: instrument, Granularity: "M5"}, json.RawMessage(`{"event":"tripwire","close":1}`))
 		if err != nil {
@@ -1436,18 +1352,13 @@ func TestWakeIndicatorsAreLabelledByTheirSource(t *testing.T) {
 	if got := wake("WTICO/USD"); got.Source != "store" || got.AsOf != newest.Format(marketdata.EngineTime) || got.ObservedAt != "" || string(got.Indicators) != string(want) {
 		t.Fatalf("a fresh store gives the wake its summary, labelled with the newest bar: %+v", got)
 	}
-	if got := wake("BCO/USD"); got.Source != "engine-current" || got.ObservedAt == "" || got.AsOf != "" || got.Indicators == nil {
-		t.Fatalf("without a fresh store a wake reads the engine, labelled engine-current: %+v", got)
-	}
-	fail.Store(true)
 	if got := wake("BCO/USD"); got.Source != "missing" || got.Indicators != nil {
-		t.Fatalf("with neither source a wake says indicators are missing: %+v", got)
+		t.Fatalf("without a fresh store a wake says indicators are missing: %+v", got)
 	}
 }
 
 func TestExistingIndicatorsGainOnlyTheEnvelope(t *testing.T) {
-	engURL, calls, _ := countingIndicators(t)
-	s := &Server{st: queue.NewDB(testutil.DB(t)), eng: tools.NewEngine(engURL)}
+	s := &Server{st: queue.NewDB(testutil.DB(t))}
 	for in, status := range map[string]string{
 		`{"z":1,"indicators":{"atr14":7},"asOf":"2026-03-02T14:00:00.000000000Z"}`: "complete",
 		`{"z":1, "indicators": null}`: "missing",
@@ -1462,16 +1373,12 @@ func TestExistingIndicatorsGainOnlyTheEnvelope(t *testing.T) {
 			t.Errorf("a payload with indicators gains only the envelope:\n got %v\nwant %v", got, want)
 		}
 	}
-	if calls.Load() != 0 {
-		t.Fatalf("existing indicators need no engine call: %d calls", calls.Load())
-	}
 }
 
 func TestContextStatusPerEngineAndWakePath(t *testing.T) {
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
-	engURL, _, fail := countingIndicators(t)
-	s := &Server{st: st, eng: tools.NewEngine(engURL)}
+	s := &Server{st: st}
 	enrich := s.WakeEnricher()
 	// WTICO/USD holds an old full window for engine events; BCO/USD holds a fresh store for wakes
 	last := time.Date(2026, 3, 2, 14, 0, 0, 0, time.UTC)
@@ -1486,22 +1393,20 @@ func TestContextStatusPerEngineAndWakePath(t *testing.T) {
 	asOf, after := last.Format(marketdata.EngineTime), last.Add(5*time.Minute).Format(marketdata.EngineTime)
 	for _, tc := range []struct {
 		name, instrument, payload string
-		engine, fail              bool
+		engine                    bool
 		source, status            string
 	}{
-		{"engine store", "WTICO/USD", `{"asOf":"` + asOf + `"}`, true, false, "store", "complete"},
-		{"engine engine-current", "WTICO/USD", `{"asOf":"` + after + `"}`, true, false, "engine-current", "missing"},
-		{"engine missing", "WTICO/USD", `{"asOf":"` + after + `"}`, true, true, "missing", "missing"},
-		{"engine null asOf", "WTICO/USD", `{"asOf":null}`, true, false, "engine-current", "missing"},
-		{"engine without asOf reads no fresh store", "BCO/USD", `{"close":1}`, true, false, "engine-current", "missing"},
-		{"engine producer label engine-current", "WTICO/USD", `{"indicators":{"atr14":1},"indicatorsSource":"engine-current"}`, true, false, "engine-current", "missing"},
-		{"engine producer label other", "WTICO/USD", `{"indicators":{"atr14":1},"indicatorsSource":"producer"}`, true, false, "producer", "missing"},
-		{"engine producer label store", "WTICO/USD", `{"indicators":{"atr14":1},"indicatorsSource":"store"}`, true, false, "store", "complete"},
-		{"wake store", "BCO/USD", `{"event":"tripwire"}`, false, false, "store", "complete"},
-		{"wake engine-current", "WTICO/USD", `{"event":"tripwire"}`, false, false, "engine-current", "complete"},
-		{"wake missing", "WTICO/USD", `{"event":"tripwire"}`, false, true, "missing", "missing"},
+		{"engine store", "WTICO/USD", `{"asOf":"` + asOf + `"}`, true, "store", "complete"},
+		{"engine missing", "WTICO/USD", `{"asOf":"` + after + `"}`, true, "missing", "missing"},
+		{"engine null asOf", "WTICO/USD", `{"asOf":null}`, true, "missing", "missing"},
+		{"engine without asOf reads no fresh store", "BCO/USD", `{"close":1}`, true, "missing", "missing"},
+		{"engine producer label engine-current", "WTICO/USD", `{"indicators":{"atr14":1},"indicatorsSource":"engine-current"}`, true, "engine-current", "missing"},
+		{"engine producer label other", "WTICO/USD", `{"indicators":{"atr14":1},"indicatorsSource":"producer"}`, true, "producer", "missing"},
+		{"engine producer label store", "WTICO/USD", `{"indicators":{"atr14":1},"indicatorsSource":"store"}`, true, "store", "complete"},
+		{"wake store", "BCO/USD", `{"event":"tripwire"}`, false, "store", "complete"},
+		{"wake label engine-current", "WTICO/USD", `{"indicators":{"atr14":1},"indicatorsSource":"engine-current"}`, false, "engine-current", "complete"},
+		{"wake missing", "WTICO/USD", `{"event":"tripwire"}`, false, "missing", "missing"},
 	} {
-		fail.Store(tc.fail)
 		var out json.RawMessage
 		if tc.engine {
 			out = s.withIndicators(ctx, tc.instrument, "M5", json.RawMessage(tc.payload), true)
@@ -2733,13 +2638,13 @@ func TestHealthCountsEveryEngineRequest(t *testing.T) {
 
 	before := read(unset)
 	var out any
-	if err := tools.NewEngine(eng.URL).Get(ctx, "/api/indicators", url.Values{"instrument": {"secret-query"}}, &out); err != nil {
+	if err := tools.NewEngine(eng.URL).Get(ctx, "/api/signals", url.Values{"instrument": {"secret-query"}}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if err := tools.NewEngine(dead).Get(ctx, "/api/decision-context", nil, &out); err == nil {
+	if err := tools.NewEngine(dead).Get(ctx, "/api/settings", nil, &out); err == nil {
 		t.Fatal("the dead engine answered")
 	}
-	send(200, "GET", up+"/api/v1/engine/signals?instrument=secret-query", "")
+	send(200, "GET", up+"/api/v1/signals?instrument=secret-query", "")
 	send(502, "GET", down+"/api/v1/engine/signals", "")
 	// the watcher guard reads the engine settings before the proxy forwards the save
 	send(200, "POST", up+"/api/v1/engine/settings", `{"watchers":"SECRET/BODY|M5"}`)
@@ -2750,8 +2655,10 @@ func TestHealthCountsEveryEngineRequest(t *testing.T) {
 	send(404, "GET", up+"/api/v1/engine/health", "")
 	send(403, "POST", up+"/api/v1/engine/settings", `{"bot":{}}`)
 	send(502, "GET", unset+"/api/v1/engine/signals", "")
-	if _, err := (monitor.EngineFeed{Eng: tools.NewEngine(eng.URL), DB: st.DB}).Market(ctx, "WTICO/USD", "M1"); err != nil {
-		t.Fatal(err)
+	// the monitor asks the engine for nothing
+	seedAccount(t, st)
+	if m, err := (monitor.EngineFeed{DB: st.DB}).Market(ctx, "WTICO/USD", "M1"); err != nil || m.Stale {
+		t.Fatal(m.Stale, err)
 	}
 
 	got := map[string]float64{}
@@ -2761,8 +2668,7 @@ func TestHealthCountsEveryEngineRequest(t *testing.T) {
 			got[route] = d
 		}
 	}
-	want := map[string]float64{"GET /api/indicators": 1, "GET /api/decision-context": 1, "GET /api/signals": 2,
-		"GET /api/settings": 2, "POST /api/settings": 1, "GET /api/portfolio": 1, "GET /api/health": 1}
+	want := map[string]float64{"GET /api/signals": 3, "GET /api/settings": 3, "POST /api/settings": 1, "GET /api/health": 1}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("engine requests:\n got %v\nwant %v", got, want)
 	}
@@ -3340,8 +3246,8 @@ func TestEngineReplayWithNewStoreBarsKeepsTheFirstRuns(t *testing.T) {
 		t.Fatalf("first delivery: %d %v", code, first)
 	}
 	before := storedPayload(t, st, "k1")
-	if l := readLabelled(t, []byte(before)); l.Source != "engine-current" {
-		t.Fatalf("an empty store labels the first delivery engine-current: %+v", l)
+	if l := readLabelled(t, []byte(before)); l.Source != "missing" {
+		t.Fatalf("an empty store labels the first delivery missing: %+v", l)
 	}
 	// with 300 bars through asOf a replay enriches from the store, so only the producer digest can match
 	cs, _ := m5Bars(last, 300, 0)

@@ -216,6 +216,7 @@ func TestAnAgentWithoutAConsoleStrategyKeepsTheEnginesOnEveryPath(t *testing.T) 
 	}
 	// the operator path labels the engine's bot strategy the same way: the bot key resolves to s1 on a fresh store
 	storeBars(t, r.st, 300, time.Now().UTC().Truncate(5*time.Minute))
+	seedAccount(t, r.st)
 	r.strategy("s1", 1, "bot rules")
 	if _, _, err := settings.Write(r.ctx, r.st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5",
 		"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "s1"}}}}, nil); err != nil {

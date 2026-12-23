@@ -69,8 +69,8 @@ In the console:
    on a stack without an LLM key. `scripts/smoke.sh` registers the private mock agent `smoke-mock` (instrument `SMOKE/TEST`, so no real agent is touched) and runs it. After
    that, start more mock runs through the API:
    `curl -XPOST http://127.0.0.1:3000/api/v1/runs -d '{"agentId":"smoke-mock","source":"demo"}'`. The `"source":"demo"` field uses
-   the bundled fixture and reads neither the candle store nor the engine. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and reads the portfolio from the engine,
-   so the engine must be reachable. While `jobOwner.bot` is `go`, it reads the Go paper account and needs no engine for it. The launcher connects to `127.0.0.1:8787` when it is up, or to `MS_ENGINE_URL`.
+   the bundled fixture and reads neither the candle store nor the engine. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and the Go paper account.
+   A new store has no paper account, so such a run answers 502 with `paper account not seeded` until `go run ./cmd/ledger-import --book <node book SQLite file> --db .dev/dev/ms.db --commit` has created one. Stop the stack for that import. The launcher connects to `127.0.0.1:8787` when it is up, or to `MS_ENGINE_URL`.
 2. The control plane reads the engine with GET calls. The agent `get_prediction` tool and the console use
    the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the mirrored settings
    enable it. When `MS_SETTINGS` names an engine file, each paid attempt also requires opt-in and a matching key
@@ -79,9 +79,9 @@ In the console:
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
-   keeper); the control plane reads no engine chart. The one engine candle read left is `/api/indicators` for an
-   engine event or a monitor wake whose bars the store does not hold yet, and only while `jobOwner.bot` is not `go`. The console proxy also forwards one
-   engine write, `POST /settings`. A settings write may carry only
+   keeper), and the paper book comes from the Go paper account. One read of the engine's paper book is left: the check before an
+   engine settings save removes a watched pair. The console reads the book at `GET /api/v1/portfolio` and the signal
+   feed at `GET /api/v1/signals`. The engine answers the feed while `jobOwner.alerts` is not `go`. The console proxy also forwards one engine write, `POST /settings`. A settings write may carry only
    the keys the console Settings page edits (model, watchers, alerts, signal filter, news, and the prediction
    keys `TYPESAFE_API_KEY` and `predictionEnabled`). The proxy refuses
    every other key with 403, including the paper bot switches and allocation (`bot`), executable paths (keys
@@ -126,7 +126,7 @@ the run wait, release the worker and resume as a second attempt.
 
 Start the engine with the hook enabled. Use a copy of `data/` so nothing touches the live database. The copy
 listens on port 4123, so start the stack with `MS_ENGINE_URL=http://127.0.0.1:4123 scripts/dev.sh up` to make
-live-engine runs read the same copy.
+the settings and signal reads use the same copy.
 
 ```sh
 MS_NO_NOTIFY=1 MS_CONTROL_PLANE_URL=http://127.0.0.1:8081 MS_INGEST_TOKEN=$(grep INGEST platform/.dev/dev/env | cut -d= -f2) \
@@ -639,9 +639,8 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   never recorded still wakes the agent. The impulse knobs `impulseVolMult`, `impulseVolWindow` and
   `impulseCooldownBars` come from the settings store; a knob that is absent, not a number or out of Node's range
   falls back to 2, 20 or 10. The monitor then makes no engine chart or indicators call. The kill switch comes
-  from the Go paper account while `jobOwner.bot` is `go`, else from the engine `/api/portfolio`. A failed read skips
-  the tick, and so does a Go account that is not seeded (`paper account not seeded`). The monitor also runs without an
-  engine URL.
+  from the Go paper account for every value of `jobOwner.bot`. A failed read skips the tick, and so does an account
+  that is not seeded (`paper account not seeded`). The monitor never asks the engine.
 - The keeper stores a closed bar a few seconds after the minute, one combo after the other. While the M1 or the
   timeframe store lacks only the bar that closed less than 60 s ago, the monitor skips the tick, and a later tick
   reads both stores with that bar. After a session gap the newest stored M1 bar marks the first timeframe close, so
@@ -668,16 +667,16 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   condition is listed. The watchdog pushes and clears the condition like its other conditions.
 - The indicator levels added to position monitor wakes read the store while the newest stored bar of the
   granularity opened less than 2 bars ago. The indicator levels are then `indicator.Summary` over the newest 300
-  stored bars; otherwise a wake takes the engine's current levels, or none while `jobOwner.bot` is `go`.
+  stored bars; otherwise a wake has none.
 - The `get_recent_candles` agent tool reads the store while the newest stored bar of the granularity opened less
   than 3 bars ago, so the keeper's few seconds after each close still answer. It answers the stored bars; otherwise
   the tool returns the stale-store error to the model.
 - The indicator levels added to an engine event snapshot are `indicator.Summary` over the 300 stored bars up to the
-  event's `asOf` bar, whatever the flag, when the store holds 300 bars up to `asOf` and its newest one opened at
-  `asOf`. Otherwise they are the engine's current levels, or none while `jobOwner.bot` is `go`.
+  event's `asOf` bar when the store holds 300 bars up to `asOf` and its newest one opened at `asOf`. Otherwise the
+  snapshot has none.
 - Every enriched snapshot labels its indicators with `indicatorsSource`: `store` with `indicatorsAsOf` (the newest
-  bar used), `engine-current` with `indicatorsObservedAt` (the read time, which may be later than the event), or
-  `missing` when neither source answers. A snapshot that already has indicators keeps them unlabelled. Every
+  bar used), or `missing`. Older rows can hold `engine-current` with `indicatorsObservedAt`, the time of an engine
+  read that may be later than the event. A snapshot that already has indicators keeps them unlabelled. Every
   JSON-object snapshot also carries `envelopeVersion` and `contextStatus`, described in
   [docs/snapshot-envelope.md](docs/snapshot-envelope.md).
 - An operator run snapshot reads the store while the newest stored bar of the agent's timeframe opened less than
@@ -699,9 +698,9 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   The reference omits the prompt. Any console strategy frozen on the run takes precedence. If no bot strategy
   resolves, Go omits `engineStrategy`.
   The snapshot makes no engine chart or indicators call. The portfolio (required) and the trader memories (optional)
-  come from the Go paper account and the Go standing rules while `jobOwner.bot` is `go`, else from the engine. The
-  `get_portfolio` agent tool follows the same flag. While the flag is `go`, an account that is not seeded or cannot be
-  read fails the run and the tool without an engine request. The sentinel block (optional) comes from the Go store.
+  come from the Go paper account and the Go standing rules for every value of `jobOwner.bot`. The `get_portfolio`
+  agent tool reads the same account. An account that is not seeded or cannot be read fails the run and the tool. The
+  sentinel block (optional) comes from the Go store.
   Otherwise the run answers 503 with the stale-store error
   and the hint `check the keeper in health`.
 - The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar, and
@@ -729,7 +728,7 @@ api ticks it one minute after the previous tick returned.
   answers 500.
 - The operator run builds its `sentinel` block from the store: the newest 5 dated rows of the last 24 hours, in the
   shape of the engine's `newsContextFor`, and no `sentinel` key without rows. `traderMemories` come from the
-  Go standing rules while `jobOwner.bot` is `go`, else from the engine's `/api/decision-context`; each failure omits only its own field.
+  Go standing rules. Each failure omits only its own field.
 - Node does not read the flag, so both stacks poll the free sources until the engine stops.
 
 To import the Node news into a new store: stop the api, run `go run ./cmd/import -news` as a dry run, then again

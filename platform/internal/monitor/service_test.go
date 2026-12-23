@@ -7,11 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +19,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
-	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 type fakeFeed struct {
@@ -202,23 +198,23 @@ func TestHaltedEngineClosesAtTheBarClose(t *testing.T) {
 	}
 }
 
-// With the engine unreachable and Go as the bot owner, a tick skips while the paper account is missing, and the next
-// tick after the seed judges the stop, or closes at the bar close when the account is halted.
-func TestGoOwnedTickJudgesThePositionWithoutAnEngine(t *testing.T) {
+// For either bot owner, a tick skips while the paper account is missing, and the next tick after the seed judges the
+// stop, or closes at the bar close when the account is halted.
+func TestTickJudgesThePositionWithTheGoAccount(t *testing.T) {
 	for _, tc := range []struct {
-		name, reason string
-		halted       bool
-		low, exit    float64
+		name, owner, reason string
+		halted              bool
+		low, exit           float64
 	}{
-		{"healthy account fills the stop", "stop", false, 97, 98},
-		{"halted account closes the position", "kill_switch", true, 99.8, 100},
+		{"healthy account fills the stop", "node", "stop", false, 97, 98},
+		{"halted account closes the position", "go", "kill_switch", true, 99.8, 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, &domain.Plan{})
 			var logs strings.Builder
 			r.svc.Log = slog.New(slog.NewTextHandler(&logs, nil))
 			now := time.Now().UTC()
-			r.svc.Feed = EngineFeed{Eng: tools.NewEngine("http://127.0.0.1:1"), DB: r.st.DB, Now: func() time.Time { return now }}
+			r.svc.Feed = EngineFeed{DB: r.st.DB, Now: func() time.Time { return now }}
 			end := now.Truncate(time.Minute)
 			m1 := make([]marketdata.Candle, 30)
 			for i := range m1 {
@@ -233,7 +229,7 @@ func TestGoOwnedTickJudgesThePositionWithoutAnEngine(t *testing.T) {
 			if _, err := r.st.DB.Exec("UPDATE shadow_positions SET entry_time=?", db.TS(end.Add(-2*time.Minute))); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := settings.Write(r.ctx, r.st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): "go"}, nil); err != nil {
+			if _, _, err := settings.Write(r.ctx, r.st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): tc.owner}, nil); err != nil {
 				t.Fatal(err)
 			}
 
@@ -471,14 +467,11 @@ func TestStaleFeedWakesOnceThenWaitsForBarsAgain(t *testing.T) {
 	}
 }
 
-// A stale store holds every position: no bar is judged, no gap is raised, the engine is not called, and a
-// feed_stale tripwire past its minutes still wakes the agent with the newest stored bar.
+// A stale store holds every position: no bar is judged, no gap is raised, and a feed_stale tripwire past its minutes
+// still wakes the agent with the newest stored bar.
 func TestStaleStoreHoldsThePositionAndFiresFeedStale(t *testing.T) {
 	r := newRig(t, &domain.Plan{Tripwires: []domain.Tripwire{{Kind: "feed_stale", Minutes: 10}}})
-	var calls atomic.Int32
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); http.Error(w, "no engine", 500) }))
-	t.Cleanup(eng.Close)
-	r.svc.Feed = EngineFeed{Eng: tools.NewEngine(eng.URL), DB: r.st.DB}
+	r.svc.Feed = EngineFeed{DB: r.st.DB}
 	// a fresh M1 bar after the entry, with no M5 store, so the store gate fails; judged, it would fill the stop at 98
 	// and raise feed_gap
 	at := r.base.Add(2 * time.Minute)
@@ -490,9 +483,6 @@ func TestStaleStoreHoldsThePositionAndFiresFeedStale(t *testing.T) {
 	p := r.pos()
 	if p.Status != "open" || p.BarsHeld != before.BarsHeld || p.LastBarTime != nil || p.Stop != before.Stop || p.NeedsAttention {
 		t.Fatalf("a stale store changes no position: %+v", p)
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("a stale store calls no engine: %d calls", calls.Load())
 	}
 	var trig, payload string
 	if err := r.st.DB.QueryRowContext(r.ctx, `SELECT ru.trigger, s.payload FROM runs ru JOIN snapshots s ON s.id=ru.snapshot_id WHERE s.source='monitor'`).Scan(&trig, &payload); err != nil {
@@ -509,10 +499,7 @@ func TestStaleStoreHoldsThePositionAndFiresFeedStale(t *testing.T) {
 // not from the fresh M1 bar, and still fires past its minutes.
 func TestStaleMarketWithAFreshM1StoreFiresFeedStale(t *testing.T) {
 	r := newRig(t, &domain.Plan{Tripwires: []domain.Tripwire{{Kind: "feed_stale", Minutes: 10}}})
-	var calls atomic.Int32
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); http.Error(w, "no engine", 500) }))
-	t.Cleanup(eng.Close)
-	r.svc.Feed = EngineFeed{Eng: tools.NewEngine(eng.URL), DB: r.st.DB}
+	r.svc.Feed = EngineFeed{DB: r.st.DB}
 	// the M1 bar is one minute old at the injected clock; with no M5 store the timeframe gate fails
 	if _, err := marketdata.Upsert(r.ctx, r.st.DB, "WTICO/USD", "M1", []marketdata.Candle{{Time: r.base.Add(28 * time.Minute), Open: 99, High: 99, Low: 97, Close: 97.5, Complete: true}}); err != nil {
 		t.Fatal(err)
@@ -522,9 +509,6 @@ func TestStaleMarketWithAFreshM1StoreFiresFeedStale(t *testing.T) {
 	p := r.pos()
 	if p.Status != "open" || p.BarsHeld != before.BarsHeld || p.LastBarTime != nil || p.Stop != before.Stop || p.NeedsAttention {
 		t.Fatalf("a stale market changes no position: %+v", p)
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("a stale market calls no engine: %d calls", calls.Load())
 	}
 	if r.wakeRuns() != 1 {
 		t.Fatalf("feed_stale fires 30 minutes after the entry although M1 is fresh: %d wakes", r.wakeRuns())

@@ -16,7 +16,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
-	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 func TestPaperNewsWindow(t *testing.T) {
@@ -140,8 +139,6 @@ func TestCapturePaperSnapshotFreezesEventWindowAndStrategy(t *testing.T) {
 
 func TestCapturedEventSurvivesLostAcknowledgement(t *testing.T) {
 	r := newRuleRig(t)
-	url, calls, _ := countingIndicators(t)
-	r.srv.eng = tools.NewEngine(url)
 	r.agent("a", "")
 	r.agent("b", "")
 	at := time.Now().UTC().Truncate(time.Microsecond).Add(-12 * time.Minute)
@@ -188,8 +185,8 @@ func TestCapturedEventSurvivesLostAcknowledgement(t *testing.T) {
 		t.Fatalf("retry changed the decision: %d %v", code, replay)
 	}
 	changed := strings.Replace(string(raw), "oanda", "other", 1)
-	if code, _ := postEvent(t, r.hs, in.IdemKey, changed); code != 409 || records() != first || calls.Load() != 0 {
-		t.Fatalf("conflict: %d, engine reads: %d", code, calls.Load())
+	if code, _ := postEvent(t, r.hs, in.IdemKey, changed); code != 409 || records() != first {
+		t.Fatalf("conflict: %d", code)
 	}
 }
 

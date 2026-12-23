@@ -26,9 +26,6 @@ func toolEnv(t *testing.T) (*Engine, *queue.ToolContext, *[]string) {
 	t.Helper()
 	var seen []string
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/portfolio", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"portfolio":{"equity":1000,"cash":900,"halted":false,"unrealized":5,"positions":[{"id":3,"instrument":"WTICO/USD","side":"long","secret":"drop me"}]}}`))
-	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.URL.Path) // any other engine read
 		http.NotFound(w, r)
@@ -44,18 +41,13 @@ func toolEnv(t *testing.T) (*Engine, *queue.ToolContext, *[]string) {
 	return NewEngine(srv.URL), tc, &seen
 }
 
-func TestReadToolsAreScopedToTheSnapshotAndTrimTheirOutput(t *testing.T) {
+func TestReadToolsAreScopedToTheSnapshotAndClampTheirLimit(t *testing.T) {
 	eng, tc, seen := toolEnv(t)
 	ctx := context.Background()
 
-	out, err := (&Gateway{Engine: eng}).Exec(ctx, 0, 0, tc, "get_portfolio", nil)
-	if err != nil || strings.Contains(out, "drop me") || !strings.Contains(out, `"equity":1000`) {
-		t.Fatalf("portfolio must keep only the allowed position fields: %v %s", err, out)
-	}
-
 	// the model asks for another instrument; the snapshot's scope wins
 	st, cs := ownedStore(t, 1, 3)
-	out, err = (&Gateway{Engine: eng, Store: st}).Exec(ctx, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":1,"instrument":"XAU/USD"}`))
+	out, err := (&Gateway{Engine: eng, Store: st}).Exec(ctx, 0, 0, tc, "get_recent_candles", json.RawMessage(`{"count":1,"instrument":"XAU/USD"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,10 +80,10 @@ func TestEngineFailureIsReturnedNotSwallowed(t *testing.T) {
 	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", 500) }))
 	defer down.Close()
 	tc := &queue.ToolContext{}
-	if _, err := (&Gateway{Engine: NewEngine(down.URL)}).Exec(context.Background(), 0, 0, tc, "get_portfolio", nil); err == nil {
+	if _, err := (&Gateway{Engine: NewEngine(down.URL)}).Exec(context.Background(), 0, 0, tc, "get_recent_signals", nil); err == nil {
 		t.Fatal("an engine error must reach the model as a tool error")
 	}
-	if _, err := (&Gateway{Engine: &Engine{}}).Exec(context.Background(), 0, 0, tc, "get_portfolio", nil); err == nil {
+	if _, err := (&Gateway{Engine: &Engine{}}).Exec(context.Background(), 0, 0, tc, "get_recent_signals", nil); err == nil {
 		t.Fatal("an unconfigured engine must be an error")
 	}
 }
@@ -235,15 +227,10 @@ func TestGetPredictionReusesSnapshotPairWithCopilotFields(t *testing.T) {
 	}
 }
 
-// With jobOwner.bot = go get_portfolio answers the Go paper account and makes no engine call, also when the account or
-// the flag cannot be read; with the flag unset or node it asks the engine.
-func TestPortfolioFollowsTheBotOwner(t *testing.T) {
-	calls := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		w.Write([]byte(`{"portfolio":{"equity":7,"cash":7,"halted":false,"unrealized":0,"positions":[]}}`))
-	}))
-	t.Cleanup(srv.Close)
+// get_portfolio answers the Go paper account for every bot owner and makes no engine call, also when the account is
+// missing or cannot be read. A gateway without a store returns an error.
+func TestPortfolioReadsTheGoAccount(t *testing.T) {
+	eng, _, seen := toolEnv(t)
 	ctx := t.Context()
 	st, _ := ownedStore(t, 0, 1)
 	at := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
@@ -258,13 +245,16 @@ func TestPortfolioFollowsTheBotOwner(t *testing.T) {
 		_, err := st.DB.Exec(q)
 		check(err)
 	}
-	owner := func(v string) {
+	eachOwner := func(do func()) {
 		t.Helper()
-		_, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): v}, nil)
-		check(err)
+		for _, v := range []any{nil, "node", "go"} { // nil leaves the flag unset
+			_, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): v}, nil)
+			check(err)
+			do()
+		}
 	}
 	get := func() (string, error) {
-		return (&Gateway{Engine: NewEngine(srv.URL), Store: st}).Exec(ctx, 0, 0, &queue.ToolContext{}, "get_portfolio", nil)
+		return (&Gateway{Engine: eng, Store: st}).Exec(ctx, 0, 0, &queue.ToolContext{}, "get_portfolio", nil)
 	}
 	answers := func(want string) {
 		t.Helper()
@@ -283,13 +273,13 @@ func TestPortfolioFollowsTheBotOwner(t *testing.T) {
 			t.Fatalf("got %s and error %v, want %q", out, err, want)
 		}
 	}
-	const engine = `{"equity":7,"cash":7,"halted":false,"unrealized":0,"positions":[]}`
 
-	answers(engine) // unset
-	owner("go")
-	fails("paper account not seeded")
+	if out, err := (&Gateway{Engine: eng}).Exec(ctx, 0, 0, &queue.ToolContext{}, "get_portfolio", nil); err == nil {
+		t.Fatalf("a gateway without a store answered %s", out)
+	}
+	eachOwner(func() { fails("paper account not seeded") })
 	check(ledger.Seed(ctx, st.DB, 1000, at))
-	answers(`{"equity":1000,"cash":1000,"halted":false,"unrealized":0,"positions":[]}`)
+	eachOwner(func() { answers(`{"equity":1000,"cash":1000,"halted":false,"unrealized":0,"positions":[]}`) })
 	m5, target := "M5", 40.0
 	_, err := ledger.Open(ctx, st.DB, "long", ledger.OpenInput{Instrument: "WTI", Side: "long", Notional: 1000, Price: 100, Leverage: 10, Stop: 95, Granularity: &m5}, at)
 	check(err)
@@ -300,18 +290,16 @@ func TestPortfolioFollowsTheBotOwner(t *testing.T) {
 	const book = `{"equity":1008,"cash":850,"halted":true,"unrealized":8,"positions":[
 		{"id":1,"instrument":"WTI","side":"long","notional":1000,"entry_price":100,"stop":95,"target":null,"last_mark":102,"unrealized":20,"granularity":"M5"},
 		{"id":2,"instrument":"ABC","side":"short","notional":200,"entry_price":50,"stop":55,"target":40,"last_mark":53,"unrealized":-12,"granularity":null}]}`
-	answers(book)
-	for _, table := range []string{"ledger_account", "settings"} {
-		exec("ALTER TABLE " + table + " RENAME TO away")
-		fails(table)
-		exec("ALTER TABLE away RENAME TO " + table)
+	eachOwner(func() {
 		answers(book)
+		exec("ALTER TABLE ledger_account RENAME TO away")
+		fails("ledger_account")
+		exec("ALTER TABLE away RENAME TO ledger_account")
+		answers(book)
+	})
+	if len(*seen) != 0 {
+		t.Fatalf("the engine got requests: %v", *seen)
 	}
-	if calls != 1 {
-		t.Fatalf("the engine got %d requests while Go owns the bot", calls-1)
-	}
-	owner("node")
-	answers(engine)
 }
 
 // With jobOwner.alerts = go the tool answers the stored rows with their outcomes and makes no engine call; with
