@@ -532,8 +532,9 @@ trades stay in the closed-trades table with the label `before reset`. The bots k
 has no undo, and each call is a new reset.
 
 On the Portfolio page, press `Reset paper balance`. The dialog shows the number of open positions and the starting
-balance and asks for the operator token. The console sends the token once and does not keep it. The button shows only
-while `jobOwner.bot` is `go`. The same reset as a command:
+balance and asks for the operator token. The console sends the token once and does not keep it. The button shows
+whenever the Go paper account exists. While `jobOwner.bot` is not `go`, the reset is refused with 409. The same reset
+as a command:
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/paper/reset-balance
@@ -698,13 +699,16 @@ settings with the values of `data/settings.json`, and the export would then miss
 3. Restore: `scripts/backup.sh restore-sqlite ../tmp/engine-export-1`. This replaces the whole `candles.db` and
    `settings.json`. A Node row that was written after the export is lost. The script keeps the old files in
    `data/.pre-restore-<timestamp>/`.
-4. If you disabled the LaunchAgent of the engine, run
-   `launchctl enable gui/$(id -u)/com.market-signals.signal-server` first. If Go owns the bot, revert and deploy as the
-   rollback in [Live switch](#live-switch) says. While Go owns the alerts, that deploy leaves the engine stopped.
-   Otherwise it starts the engine, which opens no trade, because the export disabled every Node bot. Next, if Go owns
-   the alerts, follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow steps 1 to 3 of the
-   rollback in [Live switch](#live-switch). Both flags must now read `node`, else two stacks write. If the engine is not
-   running, start it: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`.
+4. If you disabled the LaunchAgent of the engine, the alert owner decides when you run
+   `launchctl enable gui/$(id -u)/com.market-signals.signal-server`. If Node owns the alerts, run it now, because the
+   deploy below cannot start a disabled job. If Go owns the alerts, keep the job disabled for now, because a login
+   would start a second alert sender. If Go owns the bot, revert and deploy as the rollback in
+   [Live switch](#live-switch) says. While Go owns the alerts, that deploy leaves the engine stopped. Otherwise it
+   starts the engine, which opens no trade, because the export disabled every Node bot. Next, if Go owns the alerts,
+   follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow steps 1 to 3 of the rollback in
+   [Live switch](#live-switch). Both flags must now read `node`, else two stacks write. If the job is still disabled,
+   run the `launchctl enable` command now. If the engine is not running, start it directly after that:
+   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`.
    If Go owned the alerts, do step 6 of [Alert rollback](#alert-rollback) now. If Go did not own the alerts, check only
    that `curl -fsS http://127.0.0.1:8787/api/health` answers.
 5. Enable the Node combos in `data/settings.json`. The export disables every bot, so the engine start opens no trade.
