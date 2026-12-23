@@ -24,33 +24,21 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-// storeEnv is a server on a fresh store with a fake engine and a fake candle provider, both counting requests.
+// storeEnv is a server on a fresh store with an engine stub that fails the test on any request and a fake candle
+// provider that counts its requests.
 type storeEnv struct {
-	st         *queue.Store
-	srv        *Server
-	hs         *httptest.Server
-	chartCalls atomic.Int32 // engine /api/chart requests
-	upCalls    atomic.Int32 // candle provider requests
-	upFail     atomic.Bool  // the provider answers 500 while set
-	upBars     []marketdata.Candle
-	upRaw      string // when set, the provider sends this body instead of upBars
+	st      *queue.Store
+	srv     *Server
+	hs      *httptest.Server
+	upCalls atomic.Int32 // candle provider requests
+	upFail  atomic.Bool  // the provider answers 500 while set
+	upBars  []marketdata.Candle
+	upRaw   string // when set, the provider sends this body instead of upBars
 }
 
 func newStoreEnv(t *testing.T) *storeEnv {
 	t.Helper()
 	e := &storeEnv{st: queue.NewDB(testutil.DB(t))}
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/chart":
-			e.chartCalls.Add(1)
-			io.WriteString(w, `{"candles":[{"time":"2026-01-01T10:00:00Z","open":1,"high":2,"low":1,"close":1.5,"volume":1}],"quote":{"last":1.5}}`)
-		case "/api/signals":
-			t.Error("the engine got a signal request")
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(eng.Close)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.upCalls.Add(1)
 		if e.upFail.Load() || r.URL.Query().Get("count") != "3" {
@@ -72,7 +60,7 @@ func newStoreEnv(t *testing.T) *storeEnv {
 	if _, err := e.st.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
 	}
-	e.srv = New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: eng.URL, CandlesURL: up.URL}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.srv = New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: noEngine(t), CandlesURL: up.URL}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.hs = httptest.NewServer(e.srv.Handler())
 	t.Cleanup(e.hs.Close)
 	return e
@@ -155,8 +143,8 @@ func TestLiveAnswersFromTheStoreWithTheMergedAndFormingBars(t *testing.T) {
 	storeSignal(t, e.st.DB, "H1", stored[22].Time, "sell")                // another timeframe
 
 	a := e.live(t, "M5")
-	if a.Source != "store" || e.chartCalls.Load() != 0 {
-		t.Fatalf("source %q with %d engine chart calls; want the store and none", a.Source, e.chartCalls.Load())
+	if a.Source != "store" {
+		t.Fatalf("source %q, want the store", a.Source)
 	}
 	done := append(append([]marketdata.Candle{}, stored...), missing)
 	var want []liveCandle
@@ -416,16 +404,16 @@ func TestLiveAnswersStaleWithoutAFreshStore(t *testing.T) {
 		code, out := call(t, "GET", e.hs.URL+"/api/v1/instruments/wtico-usd/live?granularity="+gran, "", "", nil)
 		wantStale(t, "live "+gran, code, out, gran)
 	}
-	if e.chartCalls.Load()+e.upCalls.Load() != 0 {
-		t.Fatalf("a stale store calls neither the engine nor the provider: %d chart, %d tail", e.chartCalls.Load(), e.upCalls.Load())
+	if e.upCalls.Load() != 0 {
+		t.Fatalf("a stale store does not call the provider: %d requests", e.upCalls.Load())
 	}
 }
 
 func TestLiveAnswersFromAFreshStoreWithTheCandleFlagUnset(t *testing.T) {
 	e := newStoreEnv(t)
 	e.bars(t, "M5", 5*time.Minute, 30, testNow().Add(-5*time.Minute))
-	if a := e.live(t, "M5"); a.Source != "store" || len(a.Candles) != 30 || e.chartCalls.Load() != 0 {
-		t.Fatalf("the store answers whatever the flag: %s, %d candles, %d chart calls", a.Source, len(a.Candles), e.chartCalls.Load())
+	if a := e.live(t, "M5"); a.Source != "store" || len(a.Candles) != 30 {
+		t.Fatalf("the store answers whatever the flag: %s, %d candles", a.Source, len(a.Candles))
 	}
 }
 
@@ -448,9 +436,6 @@ func TestRunChartAnswersStaleWithoutAFreshStore(t *testing.T) {
 	}
 	code, out := call(t, "GET", e.hs.URL+"/api/v1/runs/"+jn(float64(a.Runs[0].RunID))+"/chart", "", "", nil)
 	wantStale(t, "run chart", code, out, "M5")
-	if e.chartCalls.Load() != 0 {
-		t.Fatalf("a stale store reads no engine chart: %d calls", e.chartCalls.Load())
-	}
 }
 
 func TestOperatorRunAnswersStaleWithoutAFreshStore(t *testing.T) {
@@ -461,9 +446,6 @@ func TestOperatorRunAnswersStaleWithoutAFreshStore(t *testing.T) {
 			e.bars(t, "M5", 5*time.Minute, 30, testNow().Add(newest))
 			code, out := call(t, "POST", e.hs.URL+"/api/v1/runs", "", `{"agentId":"a1","source":"engine"}`, nil)
 			wantStale(t, "operator run", code, out, "M5")
-			if e.chartCalls.Load() != 0 {
-				t.Fatalf("a stale store reads no engine chart: %d calls", e.chartCalls.Load())
-			}
 		})
 	}
 }
@@ -479,8 +461,8 @@ func TestChartCandlesReadsTheStore(t *testing.T) {
 	}
 	asOf := `{"asOf":"` + stored[65].Time.Format(marketdata.EngineTime) + `"}`
 	c, src, _, err := chartCandles(ctx, e.st.DB, "WTICO/USD", "M5", json.RawMessage(asOf))
-	if err != nil || src != "store" || len(c) != 60 || e.chartCalls.Load() != 0 {
-		t.Fatalf("the newest 60 stored bars with no engine call: %v %s %d %d", err, src, len(c), e.chartCalls.Load())
+	if err != nil || src != "store" || len(c) != 60 {
+		t.Fatalf("the newest 60 stored bars: %v %s %d", err, src, len(c))
 	}
 	if c[0].Time != stored[10].Time.Format(marketdata.EngineTime) || c[59].Close != stored[69].Close {
 		t.Fatalf("the window runs from the 60th newest bar to the newest: %+v %+v", c[0], c[59])
@@ -618,7 +600,7 @@ func TestConsoleSignalFeedReadsTheStore(t *testing.T) {
 
 // For every alerts owner the signal feed, /live, the instrument page, the Desk, an operator run, the event stream digest
 // and get_recent_signals read the stored rows, and the old feed path is gone. The engine stub fails the test on any
-// signal request.
+// request.
 func TestSignalReadsUseTheStoreForEveryAlertsOwner(t *testing.T) {
 	e := newStoreEnv(t)
 	ctx := t.Context()
