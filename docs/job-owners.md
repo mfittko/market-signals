@@ -230,9 +230,10 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   ```
 
 After step 2 stops the engine, the console Settings page shows "engine unreachable" and the **Paper bots** card. The
-card switches a Go bot on or off. Until https://github.com/mfittko/market-signals/issues/365 moves the other cards,
-edit the other settings and the watched pairs in data/settings.json and restart the api. Change the other values of
-the bot block, which Go owns by then, with `PATCH /api/v1/settings`.
+card switches a Go bot on or off and resumes a paused bot. Until
+https://github.com/mfittko/market-signals/issues/365 moves the other cards, edit the other settings and the watched
+pairs in data/settings.json and restart the api. Change the other values of the bot block, which Go owns by then, with
+`PATCH /api/v1/settings`.
 
 Then run this order. Keep the time between steps 2 and 5 short. Go sends an alert only while its bar opened at most
 3 bars ago, which is 2 minutes after the close on M1 and 10 minutes after it on M5. An alert that waits longer is
@@ -494,12 +495,17 @@ When this loss is above `killSwitchDrawdownPct / maxPositions` percent of the st
 that bar. With the defaults 20 and 3 this is 6.7%. A `killSwitchDrawdownPct` in the `bot.bots` entry applies to that
 bot.
 
-A paused bot skips each bar with the reason `paused` and makes no model call. Its open position keeps its stop and
-target. The other bots keep trading. With `PUSHOVER_ENABLED` on, each pause sends one message. A pause does not end when
-you change a setting or a strategy, switch the bot off and on, or reset a halt.
+A paused bot makes no model call and opens no position. Its open position keeps its stop and target. The other bots keep
+trading. An enabled paused bot skips each stored bar with the reason `paused`. While the bot is switched off, the reason
+is `disabled`. While the account is halted, the reason of an enabled bot is `halted`. With `PUSHOVER_ENABLED` on, each
+pause sends one message. A pause does not end when you change a setting or a strategy, switch the bot off and on, or
+reset a halt.
+
+The **Paper bots** card on the console Settings page shows each paused bot with its reason, also while it is switched
+off. Press `Resume` there to resume the bot. The Desk and the chart header show the pause too.
 
 `GET /api/v1/health` shows `pause` for each entry of `bots`. It is null, or it holds the `id`, the time, the reason and
-the numbers. Resume the bot with that `id`:
+the numbers. The same resume as a command uses that `id`:
 
 ```sh
 curl -s http://<api-host>/api/v1/health | jq '.bots[] | {combo, pause}'

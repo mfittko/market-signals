@@ -295,7 +295,8 @@ stays the live source until the Go store owns settings writes
   engine save. An edit of the file by hand or in the engine's own settings page reaches Go at the next api start or
   the next console save.
 - `GET /api/v1/settings` also returns `owners`, the owner of each job kind. While `owners.bot` is `go`, the **Paper bots**
-  card on the Settings page switches each configured bot on or off through the Go `PATCH`, also without the engine.
+  card on the Settings page switches each configured bot on or off through the Go `PATCH` and resumes a paused bot, also
+  without the engine.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
   rule), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but

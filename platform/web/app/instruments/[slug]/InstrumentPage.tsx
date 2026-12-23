@@ -4,7 +4,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api, money, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
-import { BotBadge, useActiveBots } from '@/lib/bots';
+import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
 import { AgentsPanel } from '@/components/AgentsPanel';
 import { ChatPanel } from '@/components/ChatPanel';
@@ -38,16 +38,24 @@ function EngineBot({ symbol }: { symbol: string }) {
 }
 
 function ChartBot({ detail }: { detail: InstrumentDetail }) {
-  const bot = detail.botState;
-  if (!bot) return <EngineBot symbol={detail.symbol} />;
+  return detail.botState ? <GoBot detail={detail} bot={detail.botState} /> : <EngineBot symbol={detail.symbol} />;
+}
+
+function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<InstrumentDetail['botState']> }) {
+  const pauses = usePauses(detail); // each poll of the page reads the pauses again
+  const pair = `${detail.symbol}|${detail.granularity}`;
+  const paused = pauses?.active?.has(pair);
   const position = bot.openPosition;
-  if (!bot.configured && !position) return null;
+  // Before the first answer the header shows nothing, so a paused bot never shows as on.
+  // After a failed read, a pair that was paused stays with an unknown state.
+  if (!pauses || (!bot.configured && !position && !pauses.last?.has(pair))) return null;
   const decisions = detail.botDecisions ?? {};
   const bar = Object.keys(decisions).sort().at(-1);
-  const label = bot.halted === null ? 'unavailable' : bot.halted ? 'halted' : bot.enabled ? 'on' : 'off';
+  const label = bot.halted === null ? 'unavailable' : bot.halted ? (paused ? 'halted and paused' : 'halted')
+    : paused ? 'paused' : !pauses.active ?'state unknown' : bot.enabled ? 'on' : 'off';
   return (
     <span role="group" aria-label="Paper bot" className="left small">
-      <span className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : 'muted'}>Bot {label} · {detail.granularity}</span>
+      <span className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</span>
       {bot.strategyName && <span>{bot.strategyName}</span>}
       {position && <span>{position.side} {money(position.unrealized)}</span>}
       {bar && <span className="muted" title={bar}>Last decision · {decisions[bar].outcome === 'failed' ? 'failed' : decisions[bar].action}</span>}

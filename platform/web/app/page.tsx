@@ -107,7 +107,7 @@ export default function Desk() {
   }, [tick, now]);
 
   const markets = useMemo(() => ['all', ...Array.from(new Set((rows ?? []).map((r) => r.market)))], [rows]);
-  const bots = useActiveBots();
+  const bots = useActiveBots(now); // a pause sends no run event
   const isActive = (r: DeskRow) => bots?.has(r.symbol) || r.agents.some((a) => a.enabled);
   // Favourites ignore the filters and keep the order they were starred in; the filtered grid below leaves them out.
   // A favourite missing from /desk is skipped, not deleted: a partial response must not wipe stored favourites.
@@ -124,7 +124,7 @@ export default function Desk() {
     return (
       <Link key={r.symbol} href={`/instruments/${r.slug}`} className="card inst">
         <div className="row"><h3>{r.name}</h3>
-          <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}><BotBadge grans={bots?.get(r.symbol)} />
+          <span style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'end', gap: 6, alignItems: 'center' }}><BotBadge grans={bots?.get(r.symbol)} />
             {/* shortcut: a button inside the card link; preventDefault keeps the click from navigating. Split the card into link + actions if more buttons arrive. */}
             <button type="button" data-fav={r.symbol} className={`fav${fav ? ' on' : ''}`} aria-pressed={fav} aria-label={fav ? `Remove ${r.name} from favourites` : `Add ${r.name} to favourites`}
               onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleFav(r.symbol, e.detail === 0); }}>{fav ? '★' : '☆'}</button></span></div>
@@ -174,7 +174,7 @@ export default function Desk() {
           <div className="seg" role="group" aria-label="Market">
             {markets.map((m) => <button key={m} aria-pressed={market === m} onClick={() => setMarket(m)}>{m}</button>)}
           </div>
-          <label className="switch"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Only instruments with a bot or agent on ({rows.filter(isActive).length} of {rows.length})</label>
+          <label className="switch"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Only instruments with a bot or agent on, or a paused bot ({rows.filter(isActive).length} of {rows.length})</label>
         </div>
         {shown.length === 0 ? (
           <Card><div className="empty">{rows.length === 0 ? <>No instruments yet. Run the importer to bring in the previous engine&apos;s instruments and bots.</> : 'No other instruments match these filters.'}</div></Card>
