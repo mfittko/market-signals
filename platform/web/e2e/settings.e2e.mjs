@@ -80,8 +80,7 @@ async function startStack(owner, goSettings) {
     },
     journal(action, reason, context) {
       const store = new DatabaseSync(db);
-      store.exec(`PRAGMA busy_timeout = 5000; INSERT INTO ledger_account (id, starting_balance, cash, halted, created_at, peak_equity)
-        VALUES (1, 10000, 10000, 0, '2026-01-02T12:00:00.000000Z', 10000) ON CONFLICT DO NOTHING`);
+      store.exec('PRAGMA busy_timeout = 5000');
       store.prepare("INSERT INTO ledger_journal (at, action, reason, context) VALUES ('2026-01-02T12:02:00.000000Z', ?, ?, ?)").run(action, reason, JSON.stringify(context));
       store.close();
     },
@@ -109,6 +108,9 @@ async function startStack(owner, goSettings) {
     }
     const store = new DatabaseSync(db);
     store.exec("PRAGMA busy_timeout = 5000; INSERT INTO instruments (symbol, name, market) VALUES ('WTICO/USD', 'WTI oil', 'test'), ('XAU/USD', 'Gold', 'test'), ('BTC/USD', 'Bitcoin', 'test'), ('SMOKE/TEST', 'Smoke test', 'test') ON CONFLICT DO NOTHING");
+    // the alert feed reads the paper account
+    store.exec(`INSERT INTO ledger_account (id, starting_balance, cash, halted, created_at, peak_equity)
+      VALUES (1, 10000, 10000, 0, '2026-01-02T12:00:00.000000Z', 10000)`);
     store.close();
     if (goSettings) await call('PATCH', '/settings', goSettings);
     if (owner) await call('PUT', '/operator/job-owners', { bot: owner });
@@ -972,7 +974,7 @@ for (const width of [1280, 390]) {
 
 await scenario('without an engine file the alert feed and the prediction panel read Go', 'go', 1280, async ({ stack, open, context }) => {
   const pairs = [];
-  await context.route('**/api/v1/engine/signals?*', (route) => {
+  await context.route('**/api/v1/signals?*', (route) => {
     const q = new URL(route.request().url()).searchParams;
     pairs.push(`${q.get('instrument')}|${q.get('granularity')}`);
     return route.fulfill({ json: { signals: [{ instrument: q.get('instrument'), granularity: q.get('granularity'), time: '2026-11-20T12:00:00Z', kind: 'supertrend-flip', signal: 'buy', price: 70, verdict: 'alert', reason: null, notified: 1 }] } });
@@ -1011,7 +1013,7 @@ for (const goDown of [false, true]) {
 
     engineCalls.length = 0;
     const signals = [];
-    await context.route('**/api/v1/engine/signals?*', (route) => { signals.push(route.request().url()); return route.fulfill({ json: { signals: [] } }); });
+    await context.route('**/api/v1/signals?*', (route) => { signals.push(route.request().url()); return route.fulfill({ json: { signals: [] } }); });
     const feed = await open('/alerts');
     await feed.getByText('Nothing to show.', { exact: true }).waitFor();
     assert.deepEqual([engineCalls.length, signals.length], [1, 3]);
@@ -1077,7 +1079,7 @@ await scenario('without an engine file and a watched pair the console shows the 
   // entries without an instrument name no pair, so the stored default counts
   await stack.call('PATCH', '/settings', { watchers: ' , |H1', instrument: 'XAU/USD', granularity: 'H1', baseRevision: (await stack.stored()).revision });
   const pairs = [];
-  await context.route('**/api/v1/engine/signals?*', (route) => {
+  await context.route('**/api/v1/signals?*', (route) => {
     const q = new URL(route.request().url()).searchParams;
     pairs.push(`${q.get('instrument')}|${q.get('granularity')}`);
     return route.fulfill({ json: { signals: [] } });
@@ -1170,7 +1172,7 @@ await scenario('with an engine file a held read of the watched pairs does not ho
 
 await scenario('with an engine file and a stopped engine the alert feed asks Go once', 'go', 1280, async ({ stack, open, context }) => {
   const pairs = [];
-  await context.route('**/api/v1/engine/signals?*', (route) => {
+  await context.route('**/api/v1/signals?*', (route) => {
     pairs.push(new URL(route.request().url()).searchParams.get('instrument'));
     return route.fulfill({ json: { signals: [] } });
   });

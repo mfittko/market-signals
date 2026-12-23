@@ -1,10 +1,10 @@
 {
   "GET /engine/settings": { "provider": "none", "activeProvider": "none", "models": {}, "providerDefaultModels": {}, "watchers": "SMOKE/TEST|M5", "predictionEnabled": "0", "bot": { "bots": {} } },
   "POST /engine/settings": { "ok": true },
-  "GET /engine/portfolio": {
+  "GET /portfolio": {
     "portfolio": { "startingBalance": 10000, "cash": 10000, "marginLocked": 0, "unrealized": 0, "equity": 10000, "halted": false, "dayPnl": 0, "realizedTotal": 0, "positions": [], "trades": [] }
   },
-  "GET /engine/signals": { "signals": [] },
+  "GET /signals": { "signals": [] },
   "GET /instruments/*/live": {
     "source": "engine", "symbol": "SMOKE/TEST", "granularity": "M5", "fetchedAt": "2026-11-20T12:15:00Z",
     "candles": [

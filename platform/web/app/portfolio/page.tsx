@@ -51,7 +51,7 @@ export default function PortfolioPage() {
     // Polls can overlap; only the newest request may set or clear the book.
     const load = async () => {
       const n = ++latest;
-      try { const r = await api<{ portfolio: Portfolio }>('/engine/portfolio'); if (alive && n === latest) { setP(r.portfolio); setError(null); } }
+      try { const r = await api<{ portfolio: Portfolio }>('/portfolio'); if (alive && n === latest) { setP(r.portfolio); setError(null); } }
       // A failed read unmounts the page body. An open dialog would lose the typed token, so it keeps the last book.
       catch (e) { if (alive && n === latest && !dialog.current?.open) { setP(null); setError(e instanceof Error ? e.message : String(e)); } }
     };
