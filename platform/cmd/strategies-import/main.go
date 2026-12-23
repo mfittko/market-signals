@@ -1,7 +1,7 @@
 // Command strategies-import mirrors the engine's strategy versions into the Go strategy store.
 // It is one way and rerunnable: it follows the engine's saves, deletions, recreations, activations and archives.
-// The engine stays the writer. A clashed name stays untouched, and the command then stores the other names, prints
-// the report and exits with 1.
+// The running engine does not write strategies. A clashed name stays untouched, and the command then stores
+// the other names, prints the report and exits with 1.
 //
 //	go run ./cmd/strategies-import --sqlite ../data/candles.db
 package main

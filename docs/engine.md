@@ -58,7 +58,7 @@ node scripts/signal-server.mjs [--port 8787] [--db data/candles.db] [--settings 
 
 The running engine does not write `data/settings.json` or the `strategies` and `memories` tables. You change strategies in the Market Signals console. The console chat proposes a memory and saves it after you confirm it. To edit, reweight or archive a memory, use `POST /api/v1/memories` of the platform api.
 
-These strategy and memory changes reach the Go stores only. The engine keeps using the rows in its own tables. `memories-import` replaces Go edits to imported memories, archiving included, with the engine rows. Make such an edit again after the import. Memories that were created in Go stay.
+These strategy and memory changes reach the Go stores only. The engine keeps using the rows in its own tables. `memories-import` replaces Go edits to imported memories, archiving included, with the engine rows. Make such an edit again after the import. Memories that were created in Go stay. `strategies-import` copies the active and archived state of the engine versions, so it can undo a console activation, archive or restore. Check these states after the import and make the change again if needed.
 
 While the platform api has an engine settings file (`MS_SETTINGS`), the settings cards and the alert toggles of the console still save through the engine, so these saves are refused too. Until the console saves them to Go, edit `data/settings.json` by hand. Go reads the edit at the next api start.
 

@@ -827,8 +827,8 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
 
 ## Strategy store
 
-`internal/strategy` holds the Go strategy rules. The engine stays the strategy writer until
-https://github.com/mfittko/market-signals/issues/365.
+`internal/strategy` holds the Go strategy rules. The running engine does not write strategies. Until
+https://github.com/mfittko/market-signals/issues/365 ends the imports, `strategies-import` still mirrors the engine rows.
 
 - `go run ./cmd/strategies-import --sqlite ../data/candles.db` mirrors the engine strategy versions. It inserts
   versions the Go store does not hold, with the engine flags and row id (`engine_id`), and fills a missing `engine_id`.
