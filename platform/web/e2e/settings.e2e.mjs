@@ -1231,7 +1231,7 @@ for (const width of [1280, 390]) {
     await page.keyboard.press('Enter');
     assert.ok(await focused(resumeOf(page, 'SMOKE/TEST M5')), 'the button loses the focus while the resume runs');
     held.resolve();
-    await says(smoke, 'status', 'Resumed. The SMOKE/TEST M5 paper bot is no longer paused.');
+    await says(smoke, 'status', 'Resumed. Earlier losses no longer count.');
     await resumeOf(page, 'SMOKE/TEST M5').waitFor({ state: 'detached' });
     assert.ok(await focused(smoke), 'the focus is lost with the button');
     await shows(card, '2 of 4 on, 2 paused');
@@ -1239,7 +1239,7 @@ for (const width of [1280, 390]) {
     assert.deepEqual([await stack.stored(), await stack.pauses()], [before[0], { ...before[1], 'SMOKE/TEST|M5': null }], 'the resume changed another bot');
 
     await pressed(page, resumeOf(page, 'BTC/USD M5'));
-    await says(pausedBot(page, 'BTC/USD M5'), 'status', 'Resumed. The BTC/USD M5 paper bot is no longer paused.');
+    await says(pausedBot(page, 'BTC/USD M5'), 'status', 'Resumed. Earlier losses no longer count.');
     await shows(card, '2 of 4 on, 1 paused');
     assert.ok(await focused(pausedBot(page, 'BTC/USD M5')));
     await says(smoke, 'status', 'Resumed.');
@@ -1293,7 +1293,7 @@ await scenario('a failed resume says so beside the button', 'go', 390, async ({ 
   await stack.call('POST', `/bot-pauses/${(await stack.pauses())['SMOKE/TEST|M5']}/resume`);
   stack.pause('SMOKE/TEST', 'M5', '800.00');
   await press();
-  await says(bot, 'alert', 'Not resumed. This pause has ended, or a newer pause replaced it.');
+  await says(bot, 'alert', 'Not resumed. The pause changed. Check the state shown here.');
   await shows(bot, 'Paused');
   await shows(bot, 'closed trades lost 800.00, limit 666.67');
   assert.ok(await focused(button));
@@ -1302,7 +1302,7 @@ await scenario('a failed resume says so beside the button', 'go', 390, async ({ 
   stack.journal('reset', 'balance', { throughTradeId: 0 });
   await press();
   await button.waitFor({ state: 'detached' });
-  await says(bot, 'alert', 'Not resumed. This pause has ended, or a newer pause replaced it.');
+  await says(bot, 'alert', 'Not resumed. The pause changed. Check the state shown here.');
   assert.ok(await focused(bot), 'the focus is lost with the button');
   await shows(card, '2 of 3 on');
 }, PAUSE_SETTINGS);

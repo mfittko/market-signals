@@ -253,7 +253,7 @@ function PausedBot({ name, pause, unread, readAgain, ended }: { name: string; pa
   const running = useRef(false);
   const place = useRef<HTMLDivElement>(null);
   // the button goes away with the pause, so the focus moves to the result
-  useLayoutEffect(() => { if (result && !pause && document.activeElement === document.body) place.current?.focus({ preventScroll: true }); }, [result, pause]);
+  useLayoutEffect(() => { if (result && !pause && document.activeElement === document.body) place.current?.focus(); }, [result, pause]);
   const resume = async (id: number) => {
     if (running.current) return;
     running.current = true;
@@ -261,12 +261,12 @@ function PausedBot({ name, pause, unread, readAgain, ended }: { name: string; pa
     try {
       await api(`/bot-pauses/${id}/resume`, { method: 'POST' });
       ended();
-      setResult({ id, ok: true, text: `Resumed. The ${name} paper bot is no longer paused. Its closed trades so far no longer count for the limit.` });
+      setResult({ id, ok: true, text: 'Resumed. Earlier losses no longer count.' });
     } catch (e) {
       const { status, message } = e as ApiError;
       // without a status no answer arrived, so the api may have stored the resume
       setResult({ id, ok: false, text: !status ? `The resume was not confirmed. ${message}.`
-        : status === 404 || status === 409 ? 'Not resumed. This pause has ended, or a newer pause replaced it.' : `Not resumed. ${message}. Try again.` });
+        : status === 404 || status === 409 ? 'Not resumed. The pause changed. Check the state shown here.' : `Not resumed. ${message}. Try again.` });
     }
     running.current = false;
     void readAgain();
