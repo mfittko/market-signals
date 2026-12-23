@@ -71,8 +71,8 @@ export default function SettingsPage() {
   const watchers = useRef<HTMLDivElement>(null);
   const reloadAll = useCallback(async () => {
     const ok = await load();
-    // the watcher list is empty until its own read answers; keep its height, so the page does not jump
-    if (watchers.current) watchers.current.style.minHeight = `${watchers.current.offsetHeight}px`;
+    // the engine watcher list is empty until its own read answers; keep its height, so the page does not jump
+    if (!goOnly() && watchers.current) watchers.current.style.minHeight = `${watchers.current.offsetHeight}px`;
     if (ok || !goOnly()) setEpoch((n) => n + 1); // a failed read of the only source keeps the drafts
     return ok;
   }, [load]);
@@ -113,8 +113,9 @@ export default function SettingsPage() {
           <CardSave name="Prediction model" {...saver}>{(save) => <PredictionCard key={epoch} s={values} {...save} />}</CardSave>
         </div>}
         <div className="grid">
-          {engine && <div ref={watchers}><WatchersCard key={epoch} /></div>}
-          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} watcherCard={!!engine} /> : values && (go.data || go.error) && <BotsCard s={values} />}
+          {/* without an engine file the card shows the held settings, and a new key would drop its message and focus */}
+          {values && <div ref={watchers}><WatchersCard key={noEngine ? 'go' : epoch} reload={reloadAll} /></div>}
+          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} watcherCard={!!values} /> : values && (go.data || go.error) && <BotsCard s={values} />}
         </div>
       </div>
     </main>
