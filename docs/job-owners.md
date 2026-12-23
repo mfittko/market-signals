@@ -66,8 +66,9 @@ Go reader: the Go signal reads. For every value of the flag, `/live`, the Desk r
 (`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream, the agent tool
 `get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table and never ask
 the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
-use this feed. The old path `GET /api/v1/engine/signals` answers 404, so reload a console tab that still uses it. When
-the engine settings do not answer, the console takes the watched pairs from the Go settings.
+use this feed. The old path `GET /api/v1/engine/signals` answers 404, or 502 when the api has no engine URL, so reload a
+console tab that still uses it. When the engine settings do not answer, the console takes the watched pairs from the Go
+settings.
 
 Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each
 fresh supertrend flip of the watched pairs from the Go candle store and judges it with the LLM filter
@@ -384,10 +385,13 @@ engine stopped then and follow [Alert rollback](#alert-rollback).
 
 ### Alert rollback
 
-Before the flag returns to `node`, revert the change that removed the engine signal reads on `main` and deploy it.
-Without the revert, the Desk, the instrument page, the signal feed, the event stream, operator runs and
+First check `GET http://<api-host>/api/v1/engine/signals`. If it already answers 200, the revert is live, for example
+after a bot rollback. Skip the revert and continue with the bar wait below.
+
+Otherwise, before the flag returns to `node`, revert the change that removed the engine signal reads on `main` and
+deploy it. Without the revert, the Desk, the instrument page, the signal feed, the event stream, operator runs and
 `get_recent_signals` show only the signals in the Go store and miss each new Node signal. Do this while `owners.alerts`
-is still `go`. The newest commit that this command lists is the change:
+is still `go`. Run this command from the repository root. The newest commit that it lists is the change:
 
 ```sh
 git log --oneline -S'GET /api/v1/engine/signals' -- platform/internal/api/server.go

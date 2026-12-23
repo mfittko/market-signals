@@ -706,3 +706,14 @@ func TestSignalReadsUseTheStoreForEveryAlertsOwner(t *testing.T) {
 	get("instruments/wtico-usd/live?granularity=M5", 500)
 	get("instruments/wtico-usd", 500)
 }
+
+// An unreadable timeframe row must not count as an instrument without signals, because that replaces the baseline.
+func TestSignalDigestFailsOnAnUnreadableTimeframe(t *testing.T) {
+	e := newStoreEnv(t)
+	if _, err := e.st.DB.Exec(`DROP TABLE candles; CREATE TABLE candles (instrument TEXT, granularity TEXT); INSERT INTO candles VALUES ('WTICO/USD', NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := e.srv.signalDigest(t.Context(), "WTICO/USD"); ok {
+		t.Errorf("an unreadable timeframe reports the digest %s", d)
+	}
+}

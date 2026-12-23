@@ -133,11 +133,16 @@ func (s *Server) signalDigest(ctx context.Context, symbol string) (string, bool)
 	var grans []string
 	for rows.Next() {
 		var g string
-		if rows.Scan(&g) == nil {
-			grans = append(grans, g)
+		if err := rows.Scan(&g); err != nil {
+			rows.Close()
+			return "", false
 		}
+		grans = append(grans, g)
 	}
 	rows.Close()
+	if rows.Err() != nil {
+		return "", false
+	}
 	var lines []string
 	for _, gran := range grans {
 		sigs, err := alert.RecentSignals(ctx, s.st.DB, symbol, gran, 40)
