@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/evaluation"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
@@ -96,11 +98,30 @@ type strategySummary struct {
 	ActiveVersion *int      `json:"activeVersion"`
 	Versions      int       `json:"versions"`
 	Agents        int       `json:"agents"`
+	Bots          int       `json:"bots"` // pairs whose enabled Go bot uses the strategy
 	Archived      bool      `json:"archived"`
 	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
+// botPairs returns the pairs whose enabled Go bot uses each strategy, by strategy name.
+func botPairs(ctx context.Context, q interface {
+	strategy.Querier
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}) (map[string][]string, error) {
+	snap, err := settings.Load(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	_, pairs, err := evaluation.TradedStrategies(ctx, q, snap.Values)
+	return pairs, err
+}
+
 func (s *Server) listStrategies(w http.ResponseWriter, r *http.Request) {
+	bots, err := botPairs(r.Context(), s.st.DB)
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
 	// the newest created_at comes from the joined row, a plain column, so SQLite reads it as a time;
 	// a strategy is archived when every version is
 	rows, err := s.st.DB.QueryContext(r.Context(), `
@@ -127,6 +148,7 @@ func (s *Server) listStrategies(w http.ResponseWriter, r *http.Request) {
 			s.fail500(w, err)
 			return
 		}
+		x.Bots = len(bots[x.Name])
 		out = append(out, x)
 	}
 	if err := rows.Err(); err != nil {
@@ -343,8 +365,8 @@ func (s *Server) activateVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 // archived retires a strategy: every version is archived, so no snapshot uses it and
-// the console hides it by default. The console refuses it while an agent still points at it;
-// the strategy mirror can still archive an engine version that an agent uses. Restore clears archived on every version,
+// the console hides it by default. The console refuses it while an agent or an enabled Go bot
+// still uses it; the strategy mirror can still archive an engine version that is in use. Restore clears archived on every version,
 // including a version that was archived before the strategy was.
 func (s *Server) setArchived(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
@@ -364,6 +386,7 @@ func (s *Server) setArchived(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var agents, rows, cur int
+	var pairs []string
 	err := db.Write(r.Context(), s.st.DB, func(tx *sql.Tx) error {
 		if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FROM strategies WHERE name=$1`, name).Scan(&rows); err != nil || rows == 0 {
 			return err
@@ -374,6 +397,10 @@ func (s *Server) setArchived(w http.ResponseWriter, r *http.Request) {
 		}
 		if *b.Archived {
 			if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FROM agents WHERE strategy_name=$1`, name).Scan(&agents); err != nil || agents > 0 {
+				return err
+			}
+			bots, err := botPairs(r.Context(), tx)
+			if pairs = bots[name]; err != nil || len(pairs) > 0 {
 				return err
 			}
 		}
@@ -388,6 +415,9 @@ func (s *Server) setArchived(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no such strategy"})
 	case agents > 0:
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "agents still use this strategy; assign them another one first", "agents": agents})
+	case len(pairs) > 0:
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "paper bots still use this strategy: " + strings.ReplaceAll(strings.Join(pairs, ", "), "|", " ") +
+			"; switch each bot off in the Paper bots card in Settings or with PATCH /api/v1/settings, or give it another strategy with PATCH /api/v1/settings", "bots": len(pairs)})
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": cur})
 	}
