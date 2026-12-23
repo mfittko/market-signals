@@ -33,7 +33,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
-	"github.com/mfittko/market-signals/platform/internal/tools"
 	"github.com/mfittko/market-signals/platform/internal/watch"
 )
 
@@ -47,7 +46,7 @@ func env(k, d string) string {
 func main() {
 	addr := flag.String("addr", env("MS_API_ADDR", "127.0.0.1:8080"), "listen address (keep it on loopback)")
 	dbPath := flag.String("db", os.Getenv("MS_DB_PATH"), "SQLite database file (default $MS_DB_PATH)")
-	engine := flag.String("engine", env("MS_ENGINE_URL", ""), "engine base URL for read tools and operator snapshots, e.g. http://127.0.0.1:4123")
+	engine := flag.String("engine", env("MS_ENGINE_URL", ""), "engine base URL for the settings proxy and the signal reads, e.g. http://127.0.0.1:4123")
 	seed := flag.Bool("seed", false, "create the default demo agents when missing")
 	flag.Parse()
 
@@ -123,7 +122,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	// after the stack lock, so one runner keeps the cycle cursors per database
 	zone := machineZone(os.Getenv("TZ"), "/etc/localtime", log)
 	p.cycles = (&scheduler.Runner{DB: st.DB, Hooks: cycleHooks(st, gw, llm, claude, zone, log), Log: log}).Run
-	mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{Eng: tools.NewEngine(engine), DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
+	mon := &monitor.Service{Store: st, Feed: monitor.EngineFeed{DB: st.DB}, Log: log, Enrich: srv.WakeEnricher(), LastPass: cfg.MonitorLastPass}
 	p.monitor = func(ctx context.Context) { mon.Run(ctx, monitor.Interval) }
 	// after the stack lock, so one api writes the journal
 	p.pullback = pullbackLoop(os.Getenv, pullbackSpec, st.DB, zone, cfg.Swing, log)

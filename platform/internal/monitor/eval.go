@@ -42,7 +42,7 @@ type Position struct {
 type Env struct {
 	ATR              float64 `json:"atr,omitempty"`        // 0 when unknown
 	Supertrend       float64 `json:"supertrend,omitempty"` // 0 when unknown
-	Halted           bool    `json:"halted,omitempty"`     // the engine's kill switch
+	Halted           bool    `json:"halted,omitempty"`     // the kill switch of the Go paper account
 	OppositeFlip     bool    `json:"oppositeFlip,omitempty"`
 	Impulse          bool    `json:"impulse,omitempty"`
 	NewsEscalation   bool    `json:"newsEscalation,omitempty"`
@@ -100,7 +100,7 @@ func Step(p Position, b Bar, env Env) Result {
 	if price, reason := fill.Check(long, p.Stop, p.Target, b.Open, b.High, b.Low); reason != "" {
 		return exit(price, reason)
 	}
-	// 2. the engine's kill switch closes everything at the bar close
+	// 2. the kill switch of the Go paper account closes everything at the bar close
 	if env.Halted {
 		return exit(b.Close, "kill_switch")
 	}

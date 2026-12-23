@@ -23,7 +23,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 const MaxOutputBytes = 8000
@@ -47,7 +46,7 @@ func obj(props map[string]any) map[string]any {
 func Definitions() []Def {
 	return []Def{
 		{"get_snapshot", "The frozen decision-point snapshot this run was created for: event, price, supertrend, strategy, portfolio and news context at the moment of the event.", obj(map[string]any{})},
-		{"get_portfolio", "The CURRENT paper portfolio: equity, cash, halted flag, unrealized result and open positions. It comes from the Go paper account while Go owns the paper bot (jobOwner.bot is go), else from the engine.", obj(map[string]any{})},
+		{"get_portfolio", "The CURRENT paper portfolio: equity, cash, halted flag, unrealized result and open positions.", obj(map[string]any{})},
 		{"get_recent_candles", "Recent COMPLETE candles for this agent's instrument and granularity (the forming candle is never returned).",
 			obj(map[string]any{"count": map[string]any{"type": "integer", "minimum": 1, "maximum": 120}})},
 		{"get_recent_signals", "Recent supertrend signals for this agent's instrument and granularity, newest first.",
@@ -59,20 +58,8 @@ func Definitions() []Def {
 	}
 }
 
-// GoOwnsBot reports whether jobOwner.bot is go. A failed settings read is an error and never means node, because
-// after the switch the engine holds the retired book.
-func GoOwnsBot(ctx context.Context, d *sql.DB) (bool, error) {
-	snap, err := settings.Load(ctx, d)
-	return err == nil && snap.Values[settings.JobOwnerKey("bot")] == "go", err
-}
-
-// GoPortfolio is ledger.PaperPortfolio while jobOwner.bot is go, and nil otherwise, when the caller asks the engine.
-// A failed read and an account that is not seeded are errors, on which no caller asks the engine.
+// GoPortfolio is ledger.PaperPortfolio, for every value of jobOwner.bot. An account that is not seeded is an error.
 func GoPortfolio(ctx context.Context, d *sql.DB) (map[string]any, error) {
-	owned, err := GoOwnsBot(ctx, d)
-	if err != nil || !owned {
-		return nil, err
-	}
 	pf, err := ledger.PaperPortfolio(ctx, d)
 	if err == nil && pf == nil {
 		err = errors.New("paper account not seeded; run the ledger import of the live switch steps in docs/job-owners.md")
@@ -85,9 +72,9 @@ var (
 	requests   = map[string]int{}
 )
 
-// CountRequest counts one request to the engine by method and engine path. The count is process-wide, because the
-// monitor has its own Engine. The Engine and the console proxy are the only senders, and both call it for each
-// request they send. Pass a fixed path and no query: each new pair stays in the map.
+// CountRequest counts one request to the engine by method and engine path. The count is process-wide. The
+// Engine and the console proxy are the only senders, and both call it for each request they send. Pass a fixed path
+// and no query: each new pair stays in the map.
 func CountRequest(method, path string) {
 	requestsMu.Lock()
 	defer requestsMu.Unlock()
@@ -217,34 +204,17 @@ func (g *Gateway) Exec(ctx context.Context, attemptID, fence int64, tc *queue.To
 	case "get_snapshot":
 		return boundTo(json.RawMessage(tc.Snapshot.Payload), MaxSnapshotBytes)
 	case "get_portfolio":
-		var raw struct {
-			Portfolio struct {
-				Equity    float64          `json:"equity"`
-				Cash      float64          `json:"cash"`
-				Halted    bool             `json:"halted"`
-				Unreal    float64          `json:"unrealized"`
-				Positions []map[string]any `json:"positions"`
-			} `json:"portfolio"`
+		if st == nil {
+			return "", errors.New("the paper account needs the store")
 		}
-		var book map[string]any
-		if st != nil {
-			var err error
-			if book, err = GoPortfolio(ctx, st.DB); err != nil {
-				return "", err
-			}
-		}
-		if p := &raw.Portfolio; book != nil {
-			p.Equity, p.Cash, p.Halted = book["equity"].(float64), book["cash"].(float64), book["halted"].(bool)
-			p.Positions = book["positions"].([]map[string]any)
-			for _, pos := range p.Positions {
-				p.Unreal += pos["unrealized"].(float64)
-			}
-		} else if err := eng.Get(ctx, "/api/portfolio", nil, &raw); err != nil {
+		book, err := GoPortfolio(ctx, st.DB)
+		if err != nil {
 			return "", err
 		}
 		keep := []string{"id", "instrument", "side", "notional", "entry_price", "stop", "target", "last_mark", "unrealized", "granularity"}
-		ps := []map[string]any{}
-		for _, p := range raw.Portfolio.Positions {
+		ps, unrealized := []map[string]any{}, 0.0
+		for _, p := range book["positions"].([]map[string]any) {
+			unrealized += p["unrealized"].(float64)
 			m := map[string]any{}
 			for _, k := range keep {
 				if v, ok := p[k]; ok {
@@ -253,7 +223,7 @@ func (g *Gateway) Exec(ctx context.Context, attemptID, fence int64, tc *queue.To
 			}
 			ps = append(ps, m)
 		}
-		return bound(map[string]any{"equity": raw.Portfolio.Equity, "cash": raw.Portfolio.Cash, "halted": raw.Portfolio.Halted, "unrealized": raw.Portfolio.Unreal, "positions": ps})
+		return bound(map[string]any{"equity": book["equity"], "cash": book["cash"], "halted": book["halted"], "unrealized": unrealized, "positions": ps})
 	case "get_recent_candles":
 		n := clampInt(args, "count", 30, 1, 120)
 		var owned []marketdata.Candle

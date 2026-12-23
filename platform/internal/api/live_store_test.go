@@ -586,8 +586,15 @@ func TestLiveAndRunChartOnTheStoreWriteNothing(t *testing.T) {
 	}
 }
 
-// The console's signal feed reads the stored rows only while jobOwner.alerts is go; otherwise the engine answers.
+// The console's signal feed reads the stored rows only while jobOwner.alerts is go; otherwise the engine answers. The
+// old path of a console tab from before a deploy answers the same.
 func TestConsoleSignalFeedFollowsTheAlertsOwner(t *testing.T) {
+	for _, path := range []string{"/api/v1/signals", "/api/v1/engine/signals"} {
+		t.Run(path, func(t *testing.T) { signalFeedFollowsTheAlertsOwner(t, path) })
+	}
+}
+
+func signalFeedFollowsTheAlertsOwner(t *testing.T, path string) {
 	e := newStoreEnv(t)
 	at := testNow().Add(-time.Hour)
 	for i := range 12 {
@@ -600,7 +607,7 @@ func TestConsoleSignalFeedFollowsTheAlertsOwner(t *testing.T) {
 	e.engSignals = []map[string]any{{"signal": "from the engine"}}
 	get := func(limit string) (int, []any) {
 		t.Helper()
-		code, out := call(t, "GET", e.hs.URL+"/api/v1/engine/signals?instrument=WTICO%2FUSD&granularity=M5&limit="+limit, "", "", nil)
+		code, out := call(t, "GET", e.hs.URL+path+"?instrument=WTICO%2FUSD&granularity=M5&limit="+limit, "", "", nil)
 		rows, _ := out["signals"].([]any)
 		return code, rows
 	}

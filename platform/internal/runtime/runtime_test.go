@@ -15,6 +15,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/api"
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -213,11 +214,7 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	st := queue.NewDB(testutil.DB(t))
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"portfolio":{"equity":10000,"cash":10000,"halted":false,"positions":[]}}`)
-	}))
-	t.Cleanup(eng.Close)
-	srv := api.New(api.Config{WorkerToken: "w", IngestToken: "i", EngineURL: eng.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := api.New(api.Config{WorkerToken: "w", IngestToken: "i"}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -264,6 +261,9 @@ func (e *env) waitStatus(t *testing.T, id int64, want string) *queue.RunDetail {
 
 func TestWorkerRunsAnEventToAValidatedShadowProposal(t *testing.T) {
 	e := newEnv(t)
+	if err := ledger.Seed(e.ctx, e.st.DB, 10000, time.Now()); err != nil { // get_portfolio reads the paper account
+		t.Fatal(err)
+	}
 	id := e.ingest(t, "k1")
 	ctx, cancel := context.WithCancel(e.ctx)
 	defer cancel()

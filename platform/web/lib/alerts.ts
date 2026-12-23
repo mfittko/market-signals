@@ -51,12 +51,12 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
       : api<{ watchers?: string }>('/engine/settings').catch((e) => { if (!go) throw e; return { watchers: go.settings.watchers }; })))
       .catch(fail('signal')),
     api<{ runs: RunRow[] }>('/runs?limit=40').then((r) => [...r.runs]).catch(fail('proposal')),
-    api<{ portfolio: { trades: Trade[]; positions: Open[] } }>('/engine/portfolio').then(({ portfolio: p }) => ({ trades: p.trades.slice(0, 15), positions: [...p.positions] })).catch(fail('trade')),
+    api<{ portfolio: { trades: Trade[]; positions: Open[] } }>('/portfolio').then(({ portfolio: p }) => ({ trades: p.trades.slice(0, 15), positions: [...p.positions] })).catch(fail('trade')),
     api('/alert-rules', undefined, alertRulesSchema).then((r) => r.rules).catch(fail('rule')),
     api('/watches', undefined, watchesSchema).then((r) => r.watches).catch(fail('watch')),
   ]);
   const lists = await Promise.all(combos(settings?.watchers).map(([i, g]) =>
-    api<{ signals: Signal[] }>(`/engine/signals?instrument=${encodeURIComponent(i)}&granularity=${g}&limit=6`).then((r) => [...r.signals]).catch(fail('signal'))));
+    api<{ signals: Signal[] }>(`/signals?instrument=${encodeURIComponent(i)}&granularity=${g}&limit=6`).then((r) => [...r.signals]).catch(fail('signal'))));
   for (const s of lists.flatMap((l) => l ?? [])) {
     const passed = isAlerted(s);
     out.push({

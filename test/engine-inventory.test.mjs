@@ -8,19 +8,16 @@ import { join } from 'node:path';
 // Console: "GET /engine/settings" per call; "?" is a call whose method the scan cannot read.
 // Go: the engine path, or the method and route of an entry in the proxy allowlist. A repeated entry is a second use.
 const LISTED = {
-  'web/app/portfolio/page.tsx': ['GET /engine/portfolio'],
   'web/app/settings/page.tsx': ['GET /engine/settings', 'GET /engine/settings', 'POST /engine/settings'],
   'web/components/PredictionPanel.tsx': ['GET /engine/settings'],
-  'web/lib/alerts.ts': ['GET /engine/portfolio', 'GET /engine/settings', 'GET /engine/settings', 'GET /engine/settings', 'GET /engine/signals', 'POST /engine/settings'],
+  'web/lib/alerts.ts': ['GET /engine/settings', 'GET /engine/settings', 'GET /engine/settings', 'POST /engine/settings'],
   'web/lib/bots.tsx': ['GET /engine/settings'],
   'internal/api/desk_live.go': ['/api/signals'],
-  'internal/api/proxy.go': ['/api', '/api/settings', 'GET /portfolio', 'GET /settings', 'GET /signals', 'POST /settings'],
+  'internal/api/proxy.go': ['/api', '/api/settings', 'GET /settings', 'GET /signals', 'POST /settings'],
   'internal/api/server.go': ['/api/health'],
   'internal/api/signals_overlay.go': ['/api/signals'],
-  'internal/api/snapshot.go': ['/api/decision-context', '/api/indicators', '/api/portfolio'],
   'internal/api/watchers_guard.go': ['/api/portfolio', '/api/settings'],
-  'internal/monitor/feed_store.go': ['/api/portfolio'],
-  'internal/tools/tools.go': ['/api/portfolio', '/api/signals'],
+  'internal/tools/tools.go': ['/api/signals'],
 };
 
 // The console finds a call by its path text, so a template, a joined path and a path held in a variable count too.

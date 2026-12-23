@@ -84,8 +84,8 @@ console.log(`console ${BASE} answered 200; /api/v1/health reports an online work
 
 const targets = Object.fromEntries(await Promise.all(Object.entries(ROUTES).map(async ([k, f]) => [k, await f()])));
 
-// engine-backed paths below /api/v1: the engine proxy and the instrument routes the API forwards to the engine
-const ENGINE = /^https?:\/\/[^/]+\/api\/v1\/(?:engine\/|instruments\/[^/]+\/(?:live|price|news)(?:\?|$))/;
+// stubbed paths below /api/v1: the engine proxy, the signal feed, the paper book and the live instrument routes
+const ENGINE = /^https?:\/\/[^/]+\/api\/v1\/(?:engine\/|(?:signals|portfolio)(?:\?|$)|instruments\/[^/]+\/(?:live|price|news)(?:\?|$))/;
 const stubKey = (method, path) => `${method} ${path.replace(/^\/instruments\/[^/]+\//, '/instruments/*/')}`;
 
 const runPath = targets['/runs/[id]'];

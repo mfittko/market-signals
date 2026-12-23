@@ -15,30 +15,18 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
-func (s *Server) portfolio(engine http.Handler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		snap, err := settings.Load(ctx, s.st.DB)
-		if err != nil {
-			s.fail500(w, err)
-			return
-		}
-		if snap.Values[settings.JobOwnerKey("bot")] != "go" {
-			r.SetPathValue("path", "portfolio")
-			engine.ServeHTTP(w, r)
-			return
-		}
-		view, err := ledger.ConsolePortfolio(ctx, s.st.DB, time.Now())
-		if err != nil {
-			s.fail500(w, err)
-			return
-		}
-		if view == nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "paper account not seeded"})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "portfolio": view})
+// portfolio serves the Go paper book, for every value of jobOwner.bot.
+func (s *Server) portfolio(w http.ResponseWriter, r *http.Request) {
+	view, err := ledger.ConsolePortfolio(r.Context(), s.st.DB, time.Now())
+	if err != nil {
+		s.fail500(w, err)
+		return
 	}
+	if view == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "paper account not seeded"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "portfolio": view})
 }
 
 // resetHalt clears a Go paper halt and re-baselines the peak at the current equity. A healthy account stays unchanged.
