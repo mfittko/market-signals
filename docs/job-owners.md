@@ -166,16 +166,20 @@ Run the live commands from `platform/` of the main checkout. Check these points 
     ELSE json_extract(value, '\$') <> '' END FROM settings WHERE key LIKE 'PUSHOVER_%'"
   ```
 
-  With Pushover off, Go records an alert with `notified` = 1 and sends nothing. A save on the console
-  Settings page reaches this store at once. After an edit of `data/settings.json` by hand or in the engine's own
-  settings page, restart the api, because the api start copies the file into this store. Node also reads the three
+  With Pushover off, Go records an alert with `notified` = 1 and sends nothing. While the api has an engine
+  settings file (`MS_SETTINGS`), the running engine refuses a save on the console Settings page and on its own settings
+  page (see [Read-only settings, strategies and memories](engine.md#read-only-settings-strategies-and-memories)). Edit
+  `data/settings.json` by hand and restart the api, because the api start copies the file into this store. Without an
+  engine settings file, a save on the console Settings page reaches this store at once. Node also reads the three
   values from its environment, and Go does not. The macOS alert of the Node engine ends at the handover.
   Pushover and the console notifications remain.
 - The console notifications are on, if you want them after the handover. Do this while the engine runs, because the
   settings page needs it until https://github.com/mfittko/market-signals/issues/365 moves that page. Open Settings in
   each browser that you use. Under "Alerts and notifications", allow notifications and tick "Signals sent as
-  alerts, new alert rule fires, and follow-through watches". The console raises a notification only while one of its tabs is open. Under
-  "Signal alerts per market", tick each pair that you want alerts for. When this list (`watchers`) is empty, Go still
+  alerts, new alert rule fires, and follow-through watches". The console raises a notification only while one of its tabs is open. Set
+  the pairs that you want alerts for in `watchers` of `data/settings.json` by hand, for example `"WTICO/USD|M5"`, and
+  restart the api. While the api uses this file, the running engine refuses a change under "Signal alerts per market".
+  When this list is empty, Go still
   watches the default pair, which is `instrument` and `granularity` of the settings, else `BCO/USD` on M5
   (`platform/internal/scheduler/cadence.go`). When the api has an engine settings file (`MS_SETTINGS`), the console
   reads signals only for the pairs in this list. For an empty list, it then shows no signal and raises no signal

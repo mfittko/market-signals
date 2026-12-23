@@ -56,7 +56,13 @@ node scripts/signal-server.mjs [--port 8787] [--db data/candles.db] [--settings 
 
 ### Read-only settings, strategies and memories
 
-The running engine does not write `data/settings.json` or the `strategies` and `memories` tables. You change strategies in the Market Signals console. The console chat proposes a memory and saves it after you confirm it. To edit, reweight or archive a memory, use `POST /api/v1/memories` of the platform api.
+The running engine does not write `data/settings.json` or the `strategies` and `memories` tables. You change strategies in the Market Signals console. The console chat proposes a memory and saves it after you confirm it. To edit, reweight or archive a memory, use `POST /api/v1/memories` of the platform api. `GET /api/v1/memories` returns the active Go memories with their ids. The ids in the engine can differ, so do not take an id from the engine. Send one of these bodies, with a `weight` from 1 to 5:
+
+```json
+{"action":"edit","id":1,"content":"..."}
+{"action":"reweight","id":1,"weight":3}
+{"action":"archive","id":1}
+```
 
 These strategy and memory changes reach the Go stores only. The engine keeps using the rows in its own tables. `memories-import` replaces Go edits to imported memories, archiving included, with the engine rows. Make such an edit again after the import. Memories that were created in Go stay. `strategies-import` copies the active and archived state of the engine versions, so it can undo a console activation, archive or restore. Check these states after the import and make the change again if needed.
 

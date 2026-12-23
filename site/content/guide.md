@@ -64,7 +64,7 @@ Prediction is off by default. Enter the provider key and switch it on in the "Pr
 
 ## Ask the copilot
 
-The copilot chat sits on every instrument page. It is the engine's trading copilot on your configured model provider. Each question carries the current view: the quote, the candles, the signal history, your notes, your trader memory and the bot's results. On the OpenAI and Anthropic providers, the copilot can widen that context with tools: FXEmpire articles, the breaking-news feed (with NewsAPI.ai when it is configured), Truth Social posts and live rates. Its answers link the articles it used.
+The copilot chat sits on every instrument page. It is the console's trading copilot on your configured model provider. Each question carries the current view: the quote, the candles, the signal history, your notes, your trader memory and the bot's results. On the OpenAI and Anthropic providers, the copilot can widen that context with tools: FXEmpire articles, the breaking-news feed (with NewsAPI.ai when it is configured), Truth Social posts and live rates. Its answers link the articles it used.
 
 ![The copilot chat on the WTI page, answering with linked headlines.](screen:chat "The copilot ties fresh headlines to the chart and the last signal, with links to each article.")
 
