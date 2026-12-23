@@ -463,9 +463,8 @@ func TestRunbookQueryNamesTradeAndPromptConflicts(t *testing.T) {
 		if _, err := d.Exec(change); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command("sh", "-c", command)
+		cmd := exec.Command("sh", "-c", strings.Replace(command, "sqlite3 ", "sqlite3 -init /dev/null ", 1))
 		cmd.Dir = platform
-		cmd.Env = append(os.Environ(), "HOME="+root) // no sqlite3 rc file of the user
 		if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
 			t.Errorf("after %q: got %q %v, want %q", change, out, err, want)
 		}
