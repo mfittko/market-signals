@@ -1363,8 +1363,8 @@ export async function processSignal(opts, result, candles) {
       const { recordSnapshot, promptHash } = await import('./axis-snapshot.mjs');
       let context = null;
       if (settings.snapshotContext === true) {
-        // #40 decision 4: headline digest recorded AT signal time; sentiment is
-        // scored by the replay judge from this block, never fetched at backtest.
+        // Headline digest recorded AT signal time, because a later fetch would
+        // return other headlines. Sentiment is not scored here.
         try {
           const raw = execFileSync(process.execPath, ['skills/fxempire-analysis/scripts/fxempire_articles.mjs', '--hours', '6', '--max-items', '3', '--json'], { encoding: 'utf8', timeout: 20000 });
           const parsed = JSON.parse(raw);

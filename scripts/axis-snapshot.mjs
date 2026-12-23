@@ -88,8 +88,8 @@ export function axisSnapshot(candles, { instrument, granularity, flip = null } =
   };
 }
 
-// The ONLY shape any LLM judge (#40) may see: no timestamps, no symbols, no
-// absolute prices — verdicts plus relative/normalized values.
+// Anonymized shape of a snapshot: no timestamps, no symbols, no absolute
+// prices — verdicts plus relative/normalized values.
 export function anonymized(snapshot) {
   if (!snapshot) return null;
   const a = snapshot.axes;
@@ -122,9 +122,8 @@ const SNAP_DDL = `CREATE TABLE IF NOT EXISTS signal_snapshots (
 export const promptHash = (text) => createHash('sha256').update(String(text)).digest('hex').slice(0, 8);
 
 // Recorded once per signal (INSERT OR IGNORE like the signals table). The
-// optional context block (headline digest, #40 decision 4) is replay-only:
-// sentiment is NOT scored here — the per-signal judge scores it from this
-// recorded digest at backtest time, never from a live fetch.
+// optional context block is a headline digest captured at signal time.
+// Sentiment is NOT scored here.
 export function recordSnapshot(dbPath, snapshot, { filterVerdict = null, filterModel = null, filterPromptHash = null, filterPromptVersion = null, context = null } = {}) {
   if (!snapshot) return false;
   return withDb(dbPath, (db) => {
