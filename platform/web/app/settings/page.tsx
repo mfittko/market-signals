@@ -187,8 +187,7 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
   );
 }
 
-// Read-only while Node owns the bot: the console proxy accepts only the settings this page writes and refuses bot writes, because the switch
-// and the allocation change what the engine trades on the paper ledger. Console agents only advise.
+// Read-only while Node owns the bot: the api forwards no settings to the engine. Console agents only advise.
 // unread: the error of the Go settings read. The owner of the bot is then unknown, and only a health answer without bots names Node.
 function BotsCard({ s, unread }: { s: Settings; unread: string }) {
   const noEngine = useGoOnly();

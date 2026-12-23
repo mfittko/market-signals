@@ -45,7 +45,7 @@ func env(k, d string) string {
 func main() {
 	addr := flag.String("addr", env("MS_API_ADDR", "127.0.0.1:8080"), "listen address (keep it on loopback)")
 	dbPath := flag.String("db", os.Getenv("MS_DB_PATH"), "SQLite database file (default $MS_DB_PATH)")
-	engine := flag.String("engine", env("MS_ENGINE_URL", ""), "engine base URL for the settings proxy and the signal reads, e.g. http://127.0.0.1:4123")
+	engine := flag.String("engine", env("MS_ENGINE_URL", ""), "engine base URL for the signal reads, e.g. http://127.0.0.1:4123")
 	seed := flag.Bool("seed", false, "create the default demo agents when missing")
 	flag.Parse()
 

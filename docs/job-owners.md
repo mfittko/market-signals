@@ -656,6 +656,10 @@ each open console tab. Then:
 3. `PUT` the body `{"bot": "node"}` to the job owners and `GET` them. `owners.bot` must be `node`.
 4. Enable the Node combos in `data/settings.json`.
 
+While `owners.bot` is `node`, the console does not show the state of the Node bots. The Desk and the instrument page show
+no bot badge, and the **Paper bots** card shows the Go entries. Read the state of the Node bots from `bot.bots` in
+`data/settings.json`.
+
 Node resumes its book as it was at the switch. The Go-era paper trades stay in the Go ledger only. A Go position that
 is open at the rollback stays open in the Go ledger, and no hook settles it while the flag is `node`.
 
@@ -689,6 +693,10 @@ before the handoff change. Run the commands from `platform/` of the main checkou
 1. Pause every edit of settings, strategies, memories and gate prompts in the console, through the api and in the engine
    files. The commands of step 2 overwrite some Go edits. While the api still runs, note these edits:
 
+   - `GET /api/v1/settings` shows the Go settings. Compare them with `data/settings.json`, except for the kept values that
+     this section names below. Note the Go value of each key that differs, also when only one side holds the key. The
+     response masks the secrets. The `changed` list of the first `settings-import` in step 2 names every overwritten key,
+     a secret included.
    - `GET /api/v1/strategies` shows `activeVersion` and `archived` of each strategy.
    - `GET /api/v1/gate-prompts` shows the draft with `active` 1 of each gate. Without one, the gate uses its built-in
      prompt.
@@ -714,9 +722,14 @@ before the handoff change. Run the commands from `platform/` of the main checkou
    go run ./cmd/settings-import --settings ../data/settings.json --db .dev/ms.db
    ```
 
-   Read the reason of each skipped key. `strategies-import` must exit with 0. For a clash, follow
-   [Strategy store](../platform/README.md#strategy-store) and run the command again. The last `settings-import` must
-   print an empty `changed` list. If one of these checks fails, stop here and find the cause.
+   Add the `changed` list of the first `settings-import` to your notes. Read the reason of each skipped key.
+   `strategies-import` must exit with 0. For a clash, follow [Strategy store](../platform/README.md#strategy-store) and
+   run the command again. The last `settings-import` must print an empty `changed` list.
+
+   If one of these checks fails, do not continue with step 3. While the api is stopped, no stack sends alerts or settles
+   the stops and targets of open paper positions. Leave the checkout on the commit before the handoff change and start the
+   api again: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`. Keep the
+   edits paused and correct the cause. Then stop the api as in step 1 and repeat step 2 from its first command.
 
    `memories-import -prompts` exits with 0 also when its `clashes` list has entries, so read that list. The command left
    each gate in the list unchanged: Go keeps its own versions and its active prompt. This does not stop the handoff. If
@@ -740,12 +753,16 @@ before the handoff change. Run the commands from `platform/` of the main checkou
    - strategy versions that exist only in Go, and released rows of versions that the engine deleted
    - prompt drafts that exist only in Go, and each gate in the `clashes` list of step 2
 
-   If another value differs, keep the edits paused, deploy the previous commit, stop the api, correct the source and do
-   steps 2 to 4 one more time. If a value still differs after that, do not repeat the steps. Keep the handoff change
-   deployed and the edits paused, and open an issue that names the differing keys or rows without any secret value.
+   If another value differs, keep the edits paused, deploy the previous commit and correct the source. Then stop
+   the api and do steps 2 to 4 one more time. If a value still differs after that, do not repeat the steps. Keep the
+   handoff change deployed and the edits paused, and open an issue that names the differing keys or rows without any
+   secret value.
 5. Make the edits that you noted in step 1 again. Until then the Go bot and the alert filter use the active versions of
-   the engine. Activate or archive strategies in the console. Use `POST /api/v1/gate-prompts` for a gate prompt: the body
-   `{"action": "activate", "id": <id>}` or `{"action": "deactivate", "id": <id>}` changes the activation, and
+   the engine. Set the noted settings in the console or with `PATCH /api/v1/settings`, as in step 4 of the
+   [live switch](#live-switch). The value `null` removes a key. Enter a secret again if the noted `changed` list names it
+   and the engine file does not hold the value that you want. Activate or archive strategies in the console. Use
+   `POST /api/v1/gate-prompts` for a gate prompt: the body `{"action": "activate", "id": <id>}` or
+   `{"action": "deactivate", "id": <id>}` changes the activation, and
    `{"action": "save", "gate": "<gate>", "prompt": "<text>"}` stores a new draft. Use `POST /api/v1/memories` for a
    memory, as [engine.md](engine.md) shows. Take each id from the Go `GET` routes. Then end the pause. Edit settings and
    strategies in the console only. Memories change through the console chat and `POST /api/v1/memories`.
@@ -814,6 +831,7 @@ merge must be done before that time.
    If Go owned the alerts, do step 6 of [Alert rollback](#alert-rollback) now. If Go did not own the alerts, check only
    that `curl -fsS http://127.0.0.1:8787/api/health` answers.
 5. Enable the Node combos in `data/settings.json`. The export disables every bot, so the engine start opens no trade.
+   The console does not show the state of the Node bots, as the rollback in [Live switch](#live-switch) says.
 
 The active versions follow Go. A strategy version or gate prompt that only Node holds stays in the file and is not
 active. A memory that only Node holds stays in use.
