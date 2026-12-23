@@ -1,0 +1,1 @@
+- Platform: the watchdog reads the Pushover values from the Go store, so a value saved in the console reaches it, also while the api is stopped. When the store is missing or cannot be read, it logs a warning and uses `data/settings.json`. An edit of that file by hand needs an api restart (#365)

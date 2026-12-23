@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watch the live stack from outside it. `switch-launchd.sh up` installs a launchd job that runs this every 5 minutes.
-# It uses only bash, git, curl, jq, find and osascript, so it still runs while the API is down.
+# It uses only bash, git, curl, jq, sqlite3, find and osascript, so it still runs while the API is down.
 #
 #   backup: fails when no marked backup folder under backupDir (data/settings.json) is newer than 26 hours,
 #           or backupDir is unset or missing; it notifies at once
@@ -14,13 +14,16 @@
 #
 # Each failure notifies once, and the first passing run after that notification notifies the recovery once.
 # The notification is a desktop notification, plus a Pushover push when PUSHOVER_ENABLED, PUSHOVER_TOKEN and
-# PUSHOVER_USER are set in data/settings.json. State lives in platform/.dev/watchdog/, one file per check.
+# PUSHOVER_USER are set in the Go store (platform/.dev/ms.db), where the console saves them. When the store cannot be
+# read, the watchdog logs a warning and uses the values in data/settings.json. An edit of that file by hand reaches the
+# store at the next api start. State lives in platform/.dev/watchdog/, one file per check.
 set -euo pipefail
 
 WT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 . "$(dirname "${BASH_SOURCE[0]}")/main-root.sh"
 MAIN="$(main_root "$WT")"
 SETTINGS="$MAIN/data/settings.json"
+DB="$MAIN/platform/.dev/ms.db"
 STATE="$WT/platform/.dev/watchdog"
 HEALTH_URL=http://127.0.0.1:8080/api/v1/health
 BACKUP_MAX_MIN=$((26 * 60)) # the daily job runs at 03:30, so 26 hours allows one late run
@@ -30,15 +33,34 @@ MARKER=.ms-backup
 
 now() { date +%s; }
 
+# Prints the three PUSHOVER_ values as one JSON object. A readable store decides alone; it wins over the settings file.
+# Without -readonly: a read-only open of a WAL store can fail while the api is stopped. A value that is not JSON fails
+# the query. The sqlite3 error stays hidden, because it could quote a value.
+pushover_values() {
+  local v
+  if [ -f "$DB" ] && v="$(sqlite3 -init /dev/null -batch -noheader -list -cmd '.timeout 2000' -cmd 'PRAGMA query_only=1' "$DB" \
+    "SELECT json_group_object(key, json(value)) FROM settings WHERE key IN ('PUSHOVER_ENABLED', 'PUSHOVER_TOKEN', 'PUSHOVER_USER')" 2>/dev/null)"; then
+    printf '%s\n' "$v"
+    return 0
+  fi
+  echo "warning: could not read the Pushover values from the Go store; using the settings file" >&2
+  jq -c '{PUSHOVER_ENABLED, PUSHOVER_TOKEN, PUSHOVER_USER}' "$SETTINGS" 2>/dev/null || true
+}
+
 notify() { # message
+  local push
   echo "$(date '+%F %T') $1"
   # the message goes in as an argument, so no text can break the AppleScript
   osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "market-signals watchdog"' -e 'end run' "$1" >/dev/null 2>&1 || true
-  jq -e '(.PUSHOVER_ENABLED | . == "1" or . == true or . == 1) and (.PUSHOVER_TOKEN // "") != "" and (.PUSHOVER_USER // "") != ""' \
-    "$SETTINGS" >/dev/null 2>&1 || return 0
-  # the token and user key go to curl on stdin, never on argv, which any ps snapshot shows
-  jq -r --arg m "$1" '{token: .PUSHOVER_TOKEN, user: .PUSHOVER_USER, title: "market-signals", message: $m}
-      | to_entries | map("\(.key)=\(.value | @uri)") | join("&")' "$SETTINGS" |
+  # the token and user key go to jq and curl on stdin, never on argv, which any ps snapshot shows; printf is a builtin,
+  # and a here-string would write them to a temp file
+  push="$(pushover_values)"
+  printf '%s\n' "$push" |
+    jq -e '(.PUSHOVER_ENABLED | . == "1" or . == true or . == 1) and (.PUSHOVER_TOKEN // "") != "" and (.PUSHOVER_USER // "") != ""' \
+      >/dev/null 2>&1 || return 0
+  printf '%s\n' "$push" |
+    jq -r --arg m "$1" '{token: .PUSHOVER_TOKEN, user: .PUSHOVER_USER, title: "market-signals", message: $m}
+      | to_entries | map("\(.key)=\(.value | @uri)") | join("&")' |
     curl -fsS -m 5 -d @- https://api.pushover.net/1/messages.json >/dev/null || echo "warning: the Pushover push failed" >&2
 }
 
