@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -108,6 +109,16 @@ func (im *importer) checkColumns(newsOnly bool) error {
 			return err
 		}
 	}
+	// The import leaves out the local predictions, so only a detail of another provider would be lost.
+	if i := slices.Index(unknown, "predictions.detail"); i >= 0 {
+		lost, err := im.srcCount(`SELECT count(*)` + importedPredictions + ` AND detail IS NOT NULL`)
+		if err != nil {
+			return err
+		}
+		if lost == 0 {
+			unknown = slices.Delete(unknown, i, i+1)
+		}
+	}
 	im.rep.check("source columns", len(unknown) == 0, "%d source columns are not imported %v", len(unknown), unknown)
 	return nil
 }
@@ -182,14 +193,27 @@ func (im *importer) record(name string, args []any) {
 	src.retained++
 }
 
+// canonicalJSON sorts the object keys of s and gives equal float64 numbers one form. Text that cannot be decoded
+// stays as it is.
+func canonicalJSON(s string) string {
+	var v any
+	if json.Unmarshal([]byte(s), &v) == nil {
+		if b, err := json.Marshal(v); err == nil {
+			return string(b)
+		}
+	}
+	return s
+}
+
 // Hash normalized bind values and keep the row key, without retaining payloads. SQLite reads booleans as
-// integers and TIMESTAMPs as time.Time. Quoting preserves text, blobs and NULLs.
+// integers and TIMESTAMPs as time.Time. Quoting preserves text, blobs and NULLs. JSON columns compare by content.
 func (s *summary) add(values []any) {
 	h := sha256.New()
 	var r row
 	var id, key []string
 	var nullKey bool
 	for i, v := range values {
+		col := s.columns[i]
 		switch x := v.(type) {
 		case bool:
 			v = 0
@@ -198,8 +222,11 @@ func (s *summary) add(values []any) {
 			}
 		case time.Time:
 			v = db.TS(x)
+		case string:
+			if col == "context" || col == "snapshot" || col == "spec" {
+				v = canonicalJSON(x)
+			}
 		}
-		col := s.columns[i]
 		text := "none"
 		if v != nil {
 			text = fmt.Sprint(v)

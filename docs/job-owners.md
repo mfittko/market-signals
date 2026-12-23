@@ -323,14 +323,22 @@ the Go store keeps only one of them. Each other state stops the handover:
 `content:news_provider_state` can fail without a list, when a provider row cannot be read. This failure stops the
 handover too.
 
+The `content:` checks compare the JSON columns `context`, `snapshot` and `spec` by content. Another key order, spacing or
+number format is no difference. Another value, a missing key or another array order is one.
+
 A failed `source columns` check names Node columns that the import does not know. Their values would be lost, so it stops
-the handover too.
+the handover too. The check ignores the column `predictions.detail` when only predictions of the provider `local` hold a
+value in it.
+
+The import leaves out every prediction of the provider `local`. They come from a dropped spike, and no Go code uses them.
+A `note:` line of the report gives their number. They stay in the Node file and its backups.
 
 Every other failure stops the handover. `content:signals` and `content:signal_snapshots` need this rule most, because
 the commit does not repeat the comparison and would go through. The commit itself refuses on a failed `rows:` check,
 `cash reconciles with realized profit`, `candles per instrument and granularity`, `content:news_provider_state`,
 `legacy strategy versions kept intact`, `every trade has a journal open entry` or
-`every bot strategy exists and is active`.
+`every bot strategy exists and is active`. The strategy check covers only the enabled agents that an import created. An
+import creates each agent as disabled.
 
 If a step before step 5 fails, or `GET` still shows `node` after step 5, start the engine again:
 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`. Go has sent nothing

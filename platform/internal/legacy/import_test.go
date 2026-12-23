@@ -303,6 +303,121 @@ func TestPredictionImportRollbackAndRetry(t *testing.T) {
 	}
 }
 
+func TestLocalPredictionsAreLeftOutAndOtherDetailsStop(t *testing.T) {
+	d, o := testutil.DB(t), fixture(t, 101)
+	alterSource(t, o, `CREATE TABLE predictions (id INTEGER PRIMARY KEY, instrument, granularity, candle_time, forming, price,
+		horizon_bars, asked_at, provider, model, action, probabilities, confidence, quality, trend_confirmed, latency_ms, state, detail)`,
+		`INSERT INTO predictions VALUES
+		(1,'WTICO/USD','M5','2026-01-01T00:00:00.000Z',1,NULL,3,'2026-01-01T00:01:00.000Z','local',NULL,'long',
+			'{"long":null,"short":null,"no_trade":null}',NULL,NULL,NULL,NULL,'{}','{"out":1}'),
+		(2,'WTICO/USD','M5','2026-01-01T00:00:00.000Z',1,NULL,3,'2026-01-01T00:02:00.000Z','typesafe-jev',NULL,'long',
+			'{"long":1,"short":0,"no_trade":0}',NULL,NULL,NULL,NULL,'{}',NULL)`)
+	const note = "predictions: 1 rows of the provider local left out"
+	o.DryRun = true
+	r := run(t, d, o)
+	if !r.OK() || !slices.Contains(r.Notes, note) || r.Tables["predictions"] != (legacy.TableReport{Source: 1, Inserted: 1, Destination: 1}) {
+		t.Fatalf("dry run: %+v", r)
+	}
+	for _, name := range []string{"rows:predictions", "content:predictions", "source columns"} {
+		if !slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool { return c.Name == name && c.OK }) {
+			t.Errorf("%s must pass: %+v", name, r.Invariants)
+		}
+	}
+
+	alterSource(t, o, `UPDATE predictions SET detail='x' WHERE id=2`)
+	want := legacy.Check{Name: "source columns", Detail: "1 source columns are not imported [predictions.detail]"}
+	if r := run(t, d, o); r.OK() || !slices.Contains(r.Invariants, want) {
+		t.Fatalf("a detail of another provider must fail the dry run: %+v", r.Invariants)
+	}
+
+	alterSource(t, o, `UPDATE predictions SET detail=NULL WHERE id=2`)
+	o.DryRun = false
+	if r := run(t, d, o); !r.Committed || !slices.Contains(r.Notes, note) {
+		t.Fatalf("commit: %+v", r)
+	}
+	if count(t, d, "SELECT count(*) FROM predictions") != 1 || count(t, d, "SELECT engine_id FROM predictions") != 2 {
+		t.Fatal("only the prediction of the other provider must be stored")
+	}
+}
+
+func TestDryRunComparesJSONByContent(t *testing.T) {
+	d, o := testutil.DB(t), fixture(t, 101)
+	alterSource(t, o,
+		`UPDATE bot_journal SET context='{"a":1,"b":{"c":[1,2],"d":0.5}}' WHERE id=2`,
+		// A number above the float64 range cannot be decoded, so its text is compared.
+		`INSERT INTO bot_journal VALUES (5,'2026-07-22T09:00:00.000Z','note',NULL,'x','{"x":1e400}')`,
+		`UPDATE chat_messages SET context='{"price":80,"side":"long"}' WHERE id=1`,
+		`INSERT INTO signal_snapshots VALUES ('WTICO/USD','M5','2026-07-22T07:40:00Z',1,'{"x":1,"y":null}',NULL,NULL,NULL,'{"p":1,"q":2}',NULL)`,
+		`UPDATE strategies SET spec='{"rules":["a","b"],"size":1}'`)
+	if !run(t, d, o).Committed {
+		t.Fatal("first import")
+	}
+	o.DryRun = true
+	if _, err := d.Exec(`UPDATE bot_journal SET context='{ "b": {"d": 5e-1, "c": [1.0, 2]}, "a": 1.0 }' WHERE source_key='journal:2';
+		UPDATE chat_messages SET context='{"side": "long", "price": 8.0e1}';
+		UPDATE signal_snapshots SET snapshot='{"y": null, "x": 1.0}', context='{"q": 2, "p": 1}';
+		UPDATE strategies SET spec='{"size": 1.0, "rules": ["a", "b"]}'`); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, d, o)
+	if !r.OK() || r.Differences != nil {
+		t.Fatalf("equal JSON must be no difference: %+v", r)
+	}
+	for _, name := range []string{"bot_journal", "chat_messages", "signal_snapshots", "strategies"} {
+		if !slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool { return c.Name == "content:"+name && c.OK }) {
+			t.Errorf("content:%s must pass", name)
+		}
+	}
+
+	// In this order: another value, another undecodable number, a missing key, a missing null key, another array order.
+	if _, err := d.Exec(`UPDATE bot_journal SET context='{"a":2,"b":{"c":[1,2],"d":0.5}}' WHERE source_key='journal:2';
+		UPDATE bot_journal SET context='{"x":1e401}' WHERE source_key='journal:5';
+		UPDATE chat_messages SET context='{"price":80}';
+		UPDATE signal_snapshots SET snapshot='{"x":1}';
+		UPDATE strategies SET spec='{"rules":["b","a"],"size":1}'`); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]legacy.Difference{
+		"bot_journal":      {{Key: "journal:2", State: "different"}, {Key: "journal:5", State: "different"}},
+		"chat_messages":    {{Key: "message:1", State: "different"}},
+		"signal_snapshots": {{Key: "WTICO/USD|M5|2026-07-22T07:40:00.000000Z", State: "different"}},
+		"strategies":       {{Key: "wti-s|1", State: "different"}},
+	}
+	if r := run(t, d, o); r.OK() || !reflect.DeepEqual(r.Differences, want) {
+		t.Fatalf("differences %+v, want %+v", r.Differences, want)
+	}
+}
+
+func TestStrategyCheckCoversEnabledAgentsOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name, change string
+		ok           bool
+	}{
+		{"active", `UPDATE strategies SET active=1`, true},
+		{"archived", `UPDATE strategies SET archived=1`, false},
+		{"missing", `DELETE FROM strategies`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, o := testutil.DB(t), fixture(t, 101)
+			alterSource(t, o, tc.change)
+			// The import creates the agent as disabled.
+			if r := run(t, d, o); !r.Committed || count(t, d, "SELECT count(*) FROM agents WHERE legacy_bot AND NOT enabled AND strategy_name='wti-s'") != 1 {
+				t.Fatalf("a disabled agent must not stop the import: %+v", r.Invariants)
+			}
+			if _, err := d.Exec("UPDATE agents SET enabled=1"); err != nil {
+				t.Fatal(err)
+			}
+			want := legacy.Check{Name: "every bot strategy exists and is active", OK: tc.ok, Detail: "1 checked, 1 missing [wti-s]"}
+			if tc.ok {
+				want.Detail = "1 checked, 0 missing []"
+			}
+			if r := run(t, d, o); r.Committed != tc.ok || !slices.Contains(r.Invariants, want) {
+				t.Fatalf("enabled agent: %+v, want %+v", r.Invariants, want)
+			}
+		})
+	}
+}
+
 func TestPromptReimportKeepsHistory(t *testing.T) {
 	d := testutil.DB(t)
 	opts := fixture(t, 101)
