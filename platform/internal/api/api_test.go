@@ -1929,16 +1929,17 @@ func archiveIsBlockedWhileAssignedAndReversible(t *testing.T, setup setupFunc) {
 
 func TestAnEnabledBotKeepsItsStrategyInUse(t *testing.T) {
 	hs, st := setup(t)
-	for _, n := range []string{"traded", "off", "free"} {
+	for _, n := range []string{"traded", "single", "off", "free"} {
 		if c, _ := call(t, "POST", hs.URL+"/api/v1/strategies/"+n+"/versions", "", `{"prompt":"x"}`, nil); c != 200 {
 			t.Fatal(c)
 		}
 	}
 	enable := func(on bool) {
 		t.Helper()
-		if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,BCO/USD|M5,XAU/USD|M5", "bot": map[string]any{"bots": map[string]any{
+		if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,BCO/USD|M5,XAG/USD|M5,XAU/USD|M5", "bot": map[string]any{"bots": map[string]any{
 			"WTICO/USD|M5": map[string]any{"enabled": on, "strategyName": "traded"},
 			"BCO/USD|M5":   map[string]any{"enabled": on, "strategyName": "traded"},
+			"XAG/USD|M5":   map[string]any{"enabled": on, "strategyName": "single"},
 			"XAU/USD|M5":   map[string]any{"enabled": false, "strategyName": "off"}}}}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -1971,6 +1972,7 @@ func TestAnEnabledBotKeepsItsStrategyInUse(t *testing.T) {
 
 	enable(true)
 	expect("traded", 2, false)
+	expect("single", 1, false)
 	expect("off", 0, false)
 	expect("free", 0, false)
 	c, msg := archive("traded", true)
