@@ -7,10 +7,12 @@ import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { Sharpen, type Scope } from '@/components/AutoGrill';
 import { StrategyWizard } from '@/components/StrategyWizard';
 
-type Summary = { name: string; activeVersion: number | null; versions: number; agents: number; updatedAt: string; archived: boolean };
+type Summary = { name: string; activeVersion: number | null; versions: number; agents: number; bots: number; updatedAt: string; archived: boolean };
 type Filter = "inuse" | "unused" | "archived" | "all";
 const FILTERS: [Filter, string][] = [["inuse", "In use"], ["unused", "Unused"], ["archived", "Archived"], ["all", "All"]];
-const matches = (s: Summary, f: Filter) => f === "all" || (f === "archived" ? s.archived : f === "inuse" ? !s.archived && s.agents > 0 : !s.archived && s.agents === 0);
+const inUse = (s?: Summary) => !!s && (s.agents > 0 || s.bots > 0);
+const matches = (s: Summary, f: Filter) => f === "all" || (f === "archived" ? s.archived : !s.archived && inUse(s) === (f === "inuse"));
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 type Version = { version: number; prompt: string; kind: 'spec' | 'prompt-only'; active: boolean; createdBy: string; createdAt: string };
 
 function Scorecard({ name, board, error }: { name: string; board: Evaluation['scoreboard'] | null; error: string | null }) {
@@ -223,7 +225,7 @@ export default function StrategiesPage() {
                 <li key={s.name}>
                   <button className={s.name === sel ? '' : 'ghost'} style={{ width: '100%', textAlign: 'left' }} onClick={() => void open(s.name)} aria-current={s.name === sel}>
                     <strong>{s.name}</strong>
-                    <div className="small">{s.archived ? "archived" : (s.activeVersion == null ? "no active version" : `v${s.activeVersion} active`)} · {s.versions} version{s.versions === 1 ? '' : 's'} · {s.agents} agent{s.agents === 1 ? '' : 's'}</div>
+                    <div className="small">{s.archived ? "archived" : (s.activeVersion == null ? "no active version" : `v${s.activeVersion} active`)} · {count(s.versions, 'version')} · {count(s.agents, 'agent')} · {count(s.bots, 'bot')}</div>
                   </button>
                 </li>
               ))}
@@ -241,10 +243,10 @@ export default function StrategiesPage() {
           <div className="grid">
             <Card title={`${sel} · ${archived ? "archived" : active.active ? `v${active.version} active` : `no active version, showing v${active.version}`}`} aside={archived
               ? <button ref={archiveToggle} className="ghost" disabled={busy} onClick={() => setArchived(false, "Restored.")}>Restore</button>
-              : <button ref={archiveToggle} className="ghost" disabled={busy || (cur?.agents ?? 0) > 0} title={(cur?.agents ?? 0) > 0 ? "Assign its agents another strategy first" : "Archive this strategy"}
+              : <button ref={archiveToggle} className="ghost" disabled={busy || inUse(cur)} title={(cur?.agents ?? 0) > 0 ? "Assign its agents another strategy first" : inUse(cur) ? "Switch its bots off or give them another strategy first" : "Archive this strategy"}
                   onClick={(e) => { e.currentTarget.focus(); archiveDialog.current?.showModal(); }}>Archive</button>}>
               {archived && <p className="msg" style={{ marginTop: 0 }}>This strategy is archived. It is read-only and no agent can use it.</p>}
-              {!archived && (cur?.agents ?? 0) > 0 && <p className="muted small" style={{ marginTop: 0 }}>Used by {cur!.agents} agent{cur!.agents === 1 ? "" : "s"}. Archive unlocks when none use it.</p>}
+              {!archived && cur && inUse(cur) && <p className="muted small" style={{ marginTop: 0 }}>Used by {[cur.agents > 0 && count(cur.agents, 'agent'), cur.bots > 0 && count(cur.bots, 'bot')].filter(Boolean).join(' and ')}. Archive unlocks when none use it.{cur.bots > 0 && ' Switch each bot off in the Paper bots card in Settings, or give it another strategy with PATCH /api/v1/settings.'}</p>}
               <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} aria-label="Strategy prompt" readOnly={archived}
                 style={{ width: '100%', fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5, boxSizing: 'border-box' }} />
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>

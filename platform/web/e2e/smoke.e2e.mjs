@@ -5,7 +5,8 @@
 // on / and /runs and the execution text, snapshot source and proposal text on the run page. One more check answers one
 // run detail with a malformed body and expects the compatibility error on the run page. The catalogue checks read
 // touch sizes, focus outlines, running animations and api requests; the archive checks drive the confirmation
-// dialog of /strategies with the keyboard against stubbed strategy routes. The tab check drives the history tabs of the
+// dialog of /strategies with the keyboard against stubbed strategy routes. The bot use check reads the filters, the
+// row and the Archive button of a strategy that only a paper bot uses. The tab check drives the history tabs of the
 // instrument page, and three layout checks measure the run chart labels, the card gap on /runs and the version buttons.
 // The monitor check answers the health route and reads the Monitor pass stat and the condition chips on /runs.
 // The alert rule checks read the rule states on /alerts and change one rule through the isolated Go API.
@@ -121,7 +122,7 @@ const openStrategies = async (page, archive) => {
   await page.route(/\/api\/v1\/strategies(?:\/|$)/, async (route) => {
     const req = route.request();
     const key = `${req.method()} ${new URL(req.url()).pathname.slice('/api/v1'.length)}`;
-    if (key === 'GET /strategies') return route.fulfill({ json: { strategies: [{ name: 'alpha', activeVersion: 2, versions: 3, agents: 0, updatedAt: '2026-11-20T11:40:00Z', archived }] } });
+    if (key === 'GET /strategies') return route.fulfill({ json: { strategies: [{ name: 'alpha', activeVersion: 2, versions: 3, agents: 0, bots: 0, updatedAt: '2026-11-20T11:40:00Z', archived }] } });
     if (key === 'GET /strategies/alpha') return route.fulfill({ json: { versions: [3, 2, 1].map(version), scopes: [] } });
     if (key !== 'POST /strategies/alpha/archive') return route.fulfill({ status: 501, json: { error: `no stub for ${key}` } });
     const body = req.postDataJSON();
@@ -216,6 +217,22 @@ const PAGE_CHECKS = {
     await alert.getByRole('button', { name: 'Reload' }).waitFor({ timeout: SETTLE_CAP_MS });
     expectOneArchive(sent);
     await focusOn(page, /^Archive$/);
+  },
+  'a strategy that only a paper bot uses is in use and cannot be archived': async (page) => {
+    const summary = (name, bots) => ({ name, activeVersion: 1, versions: 1, agents: 0, bots, updatedAt: '2026-11-20T11:40:00Z', archived: false });
+    await page.route(/\/api\/v1\/strategies(?:\/|$)/, (route) => route.fulfill({ json: new URL(route.request().url()).pathname.endsWith('/strategies')
+      ? { strategies: [summary('free', 0), summary('traded', 1)] }
+      : { versions: [{ version: 1, kind: 'prompt-only', prompt: 'Prompt', active: true, createdBy: 'console', createdAt: '2026-11-20T11:40:00Z' }], scopes: [] } }));
+    await page.goto(BASE + '/strategies', { waitUntil: 'load' });
+    const row = (name) => page.getByRole('listitem').getByRole('button', { name });
+    await row(/^traded.* 0 agents · 1 bot$/).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await row('free').count() === 0, 'the strategy without a bot is under In use');
+    // the page opens the first strategy in use
+    await page.getByText('Used by 1 bot. Archive unlocks when none use it. Switch each bot off in the Paper bots card in Settings, or give it another strategy with PATCH /api/v1/settings.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await page.getByRole('button', { name: 'Archive', exact: true }).isDisabled(), 'Archive is enabled while a bot uses the strategy');
+    await page.getByRole('button', { name: /^Unused/ }).click();
+    await row(/^free.* 0 agents · 0 bots$/).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await row('traded').count() === 0, 'the strategy of the bot is under Unused');
   },
   'history tabs move with Left, Right, Home and End': async (page) => {
     await page.route(ENGINE, (route) => {
