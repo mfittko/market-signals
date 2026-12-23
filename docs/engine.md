@@ -58,6 +58,8 @@ node scripts/signal-server.mjs [--port 8787] [--db data/candles.db] [--settings 
 
 The running engine does not write `data/settings.json` or the `strategies` and `memories` tables. You change strategies in the Market Signals console. The console chat proposes a memory and saves it after you confirm it. To edit, reweight or archive a memory, use `POST /api/v1/memories` of the platform api.
 
+These strategy and memory changes reach the Go stores only. The engine keeps using the rows in its own tables. `memories-import` replaces Go edits to imported memories, archiving included, with the engine rows. Make such an edit again after the import. Memories that were created in Go stay.
+
 While the platform api has an engine settings file (`MS_SETTINGS`), the settings cards and the alert toggles of the console still save through the engine, so these saves are refused too. Until the console saves them to Go, edit `data/settings.json` by hand. Go reads the edit at the next api start.
 
 - `POST` requests to `/api/settings`, `/api/strategies`, `/api/strategies/activate` and `/api/memories` answer 409 with the reason. The halt reset is a settings save, so it is refused too.
@@ -105,7 +107,9 @@ Deterministic work runs on every candle close: candle fills, mark-to-market and 
 
 ## Trader memory
 
-Trader memory holds durable standing rules in the `memories` table. They ride along as advisory context in the filter, bot deliberation and chat prompts. They never replace the fail-safe clamps above. The Gates & notes tab of the settings modal shows them. The console chat adds a memory after you confirm it. `POST /api/v1/memories` of the platform api edits, reweights and archives a memory (see [Read-only settings, strategies and memories](#read-only-settings-strategies-and-memories)). Archiving hides a memory from context and keeps the row.
+Trader memory holds durable standing rules in the `memories` table. They ride along as advisory context in the filter, bot deliberation and chat prompts. They never replace the fail-safe clamps above. The Gates & notes tab of the settings modal shows them.
+
+Changes go to the separate Go store. The console chat adds a memory there after you confirm it. `POST /api/v1/memories` of the platform api edits, reweights and archives a memory there. Archiving hides a memory from the Go prompts and keeps the row. The engine prompts and the Gates & notes tab do not change. `memories-import` can undo an edit or an archive (see [Read-only settings, strategies and memories](#read-only-settings-strategies-and-memories)).
 
 ## Gates and prompts
 
