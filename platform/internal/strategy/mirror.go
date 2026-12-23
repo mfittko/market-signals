@@ -41,7 +41,7 @@ func Mirror(ctx context.Context, d *sql.DB, sqlitePath string) (MirrorReport, er
 	if err != nil {
 		return MirrorReport{}, err
 	}
-	// the engine seeds an empty table, so a source without versions is a wrong file and must release nothing
+	// a source without versions counts as a wrong file, because mirroring it would release every engine version
 	if len(rows) == 0 {
 		return MirrorReport{}, fmt.Errorf("engine database %s holds no strategies", sqlitePath)
 	}

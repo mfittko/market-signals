@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1405,14 +1405,14 @@ test('strategy management (#25): chat drafts never activate, human activation vi
     chmodSync(piBin, 0o755);
     writeFileSync(settingsPath, JSON.stringify({ provider: 'pi', piBin }));
 
-    // list seeds exactly once and reports no active strategy
+    // listing an empty table seeds nothing
     const l1 = await (await fetch(base + '/api/strategies')).json();
-    assert.equal(l1.strategies.length, 1, 'seed shipped');
-    assert.equal(l1.activeId, null, 'seed inactive');
+    assert.deepEqual(l1.strategies, []);
+    assert.equal(l1.activeId, null);
 
     // save_strategy tool executes draft-only (direct registry call, db ctx)
     const { execChatTool } = await import('../scripts/signal-server.mjs');
-    const out = JSON.parse(execChatTool('save_strategy', { name: 'chat-draft', prompt: 'Draft from chat with enough length to pass validation checks.' }, { dbPath }));
+    const out = JSON.parse(execChatTool('save_strategy', { name: 'chat-draft', prompt: 'Draft from chat with enough length to pass validation checks.' }, { dbPath, caller: 'chat' }));
     assert.equal(out.version, 1);
     assert.match(out.note, /NOT active/);
     assert.equal(activeStrategy(dbPath), null, 'drafting cannot activate');
@@ -1523,7 +1523,7 @@ test('/api/strategies?id= a malformed stored spec never throws/500s — structur
 test('save_strategy scope defaulting from the current view (#75): dedicated drafts default instrument/granularity, chat copy points at the bot modal', async () => {
   const { execChatTool } = await import('../scripts/signal-server.mjs');
   await withServer(mkdtempSync(join(tmpdir(), 'ss-')), async ({ dbPath }) => {
-    const out = JSON.parse(execChatTool('save_strategy', { name: 'view-scoped', prompt: 'Dedicated strategy for the currently viewed combo, holds otherwise.', dedicated: true }, { dbPath, view: { instrument: 'XAG/USD', granularity: 'M5' } }));
+    const out = JSON.parse(execChatTool('save_strategy', { name: 'view-scoped', prompt: 'Dedicated strategy for the currently viewed combo, holds otherwise.', dedicated: true }, { dbPath, caller: 'chat', view: { instrument: 'XAG/USD', granularity: 'M5' } }));
     assert.match(out.note, /bot modal/, 'chat confirmation copy points at the bot modal, not settings (#75 decision 6)');
     const { strategyById } = await import('../scripts/strategies.mjs');
     const row = strategyById(dbPath, out.id);
@@ -1532,11 +1532,11 @@ test('save_strategy scope defaulting from the current view (#75): dedicated draf
     assert.equal(row.dedicated, 1);
 
     // non-dedicated saves never pick up a scope from the view — shared/unscoped stays the default
-    const shared = JSON.parse(execChatTool('save_strategy', { name: 'shared-copilot-strat', prompt: 'A shared strategy usable on any watched combo, holds when unclear.' }, { dbPath, view: { instrument: 'XAG/USD', granularity: 'M5' } }));
+    const shared = JSON.parse(execChatTool('save_strategy', { name: 'shared-copilot-strat', prompt: 'A shared strategy usable on any watched combo, holds when unclear.' }, { dbPath, caller: 'chat', view: { instrument: 'XAG/USD', granularity: 'M5' } }));
     assert.equal(strategyById(dbPath, shared.id).instrument, null);
 
     // an explicit instrument/granularity always wins over the view default
-    const explicit = JSON.parse(execChatTool('save_strategy', { name: 'explicit-scope', prompt: 'Dedicated to a different combo than the current view, holds otherwise.', dedicated: true, instrument: 'WTICO/USD', granularity: 'H1' }, { dbPath, view: { instrument: 'XAG/USD', granularity: 'M5' } }));
+    const explicit = JSON.parse(execChatTool('save_strategy', { name: 'explicit-scope', prompt: 'Dedicated to a different combo than the current view, holds otherwise.', dedicated: true, instrument: 'WTICO/USD', granularity: 'H1' }, { dbPath, caller: 'chat', view: { instrument: 'XAG/USD', granularity: 'M5' } }));
     assert.equal(strategyById(dbPath, explicit.id).instrument, 'WTICO/USD');
   });
 });
@@ -1589,11 +1589,12 @@ test('strategy select (UI review finding 2) only previews on change — no write
     assert.match(onchangeBlock[0], /el\.dataset\.editing = e\.target\.value/, 'selecting still previews (updates editing state + rerenders)');
     // the explicit, reachable single write path for select-driven assignment
     assert.match(html, /bid\(p, 'AssignBtn'\)/, 'explicit assign button present');
-    assert.match(html, /getElementById\(bid\(p, 'AssignBtn'\)\)\.onclick = async \(\) => \{ await save\(\{ strategyName: editing \|\| null \}\); \};/, 'assign button is the single explicit write path');
+    assert.match(html, /getElementById\(bid\(p, 'AssignBtn'\)\)\.onclick = \(e\) => save\(\{ strategyName: editing \|\| null \}, e\.target\);/, 'assign button is the single explicit write path');
     assert.match(html, /n === editing \? ' selected' : ''/, 'the select shows the PREVIEWED name, i.e. exactly what + assign would write');
     assert.match(html, /'editing' in el\.dataset \? el\.dataset\.editing : current/, "an explicit '— none —' preview stays representable so a strategy can be detached");
-    assert.equal((html.match(/activation failed/g) || []).length, 2, 'both activation call sites surface a failed activation instead of assigning anyway');
-    assert.match(html, /if \(!r\.ok\) \{ document\.getElementById\(bid\(p, 'EditErr'\)\)\.textContent = r\.error \|\| 'activation failed'; return; \}/, 'per-version activate checks the response before assigning');
+    // both activation call sites surface a failed activation instead of assigning anyway
+    assert.match(html, /if \(!a\.ok\) \{ document\.getElementById\(bid\(p, 'EditErr'\)\)\.textContent = a\.error \|\| 'activation failed'; return; \}/, 'save + activate checks the response before assigning');
+    assert.match(html, /if \(await postSave\(row, '\/api\/strategies\/activate', \{ id \}\)\) await assignActivated\(id, editing, row\);/, 'per-version activate assigns only after a stored activation');
   });
 });
 
@@ -1676,7 +1677,7 @@ test('trader memories (#44): save_memory chat tool is trader-initiated (chat-onl
   await withServer(dir, async ({ dbPath }) => {
     // mirrors save_strategy's test: the tool executes directly against the
     // registry with a db ctx, not through the pi loop, so no pi fixture needed
-    const out = execChatTool('save_memory', { content: 'Never chase a flip older than 2 bars.', weight: 4 }, { dbPath });
+    const out = execChatTool('save_memory', { content: 'Never chase a flip older than 2 bars.', weight: 4 }, { dbPath, caller: 'chat' });
     assert.match(out, /weight 4/);
     assert.match(out, /Never chase a flip older than 2 bars\./);
     const rows = listMemories(dbPath);
@@ -1685,12 +1686,12 @@ test('trader memories (#44): save_memory chat tool is trader-initiated (chat-onl
     assert.equal(rows[0].weight, 4);
 
     // default weight when omitted
-    execChatTool('save_memory', { content: 'Default weight rule.' }, { dbPath });
+    execChatTool('save_memory', { content: 'Default weight rule.' }, { dbPath, caller: 'chat' });
     assert.equal(listMemories(dbPath).find((r) => r.content === 'Default weight rule.').weight, 3);
 
     // numeric-string weight coerces; garbage throws instead of silently defaulting
-    assert.match(execChatTool('save_memory', { content: 'Numeric string coerces.', weight: '5' }, { dbPath }), /weight 5/);
-    assert.throws(() => execChatTool('save_memory', { content: 'Bad weight.', weight: 'high' }, { dbPath }), /weight/);
+    assert.match(execChatTool('save_memory', { content: 'Numeric string coerces.', weight: '5' }, { dbPath, caller: 'chat' }), /weight 5/);
+    assert.throws(() => execChatTool('save_memory', { content: 'Bad weight.', weight: 'high' }, { dbPath, caller: 'chat' }), /weight/);
 
     // the bot deliberation loop's tool surface (botToolDefs, the same helper
     // supertrend.mjs wires up for the bot run) excludes both save_strategy AND
@@ -3075,4 +3076,131 @@ test('indicators endpoint serves the strategy-prompt numbers read-only and rejec
     assert.equal((await fetch(`${base}/api/indicators?granularity=x`)).status, 400);
     assert.notEqual((await fetch(`${base}/api/indicators`, { method: 'POST', body: '{}' })).status, 200);
   });
+});
+
+// Starts the CLI as launchd does: in a working directory with data/, with no path flags.
+async function withEngineProcess(cwd, fn) {
+  const { MS_CONTROL_PLANE_URL, MS_INGEST_TOKEN, ...env } = process.env;
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../scripts/signal-server.mjs', import.meta.url)), '--port', '0'], {
+    cwd, env: { ...env, HOME: cwd, MS_NO_NOTIFY: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 50000, // below the 60 s of the tests, so a hung engine still gets killed
+  });
+  const exited = new Promise((r) => child.once('exit', r));
+  try {
+    let out = '';
+    const base = await new Promise((r, reject) => {
+      child.stdout.on('data', (b) => { out += b; const m = out.match(/listening on (http:\S+)\n/); if (m) r(m[1]); });
+      child.stderr.on('data', (b) => { out += b; });
+      exited.then(() => reject(new Error(`engine exited early: ${out}`)));
+    });
+    return await fn(base);
+  } finally {
+    child.kill();
+    await exited;
+  }
+}
+
+test('the engine process refuses every settings, strategy and memory write, also after a restart', { timeout: 60000 }, async () => {
+  const { activateStrategy, saveStrategy } = await import('../scripts/strategies.mjs');
+  const { saveMemory } = await import('../scripts/memories.mjs');
+  const { botConfig, openPosition, markToMarket, portfolioView } = await import('../scripts/portfolio.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'ss-ro-'));
+  mkdirSync(join(dir, 'data'));
+  const dbPath = join(dir, 'data', 'candles.db');
+  const settingsPath = join(dir, 'data', 'settings.json');
+  const prompt = 'Follow the flip with a stop beyond the line, hold when unclear.';
+  const active = saveStrategy(dbPath, { name: 'kept', prompt });
+  activateStrategy(dbPath, active.id);
+  const draft = saveStrategy(dbPath, { name: 'kept', prompt: `${prompt} Second version.` });
+  const memory = saveMemory(dbPath, { content: 'Kept rule.', weight: 4, source: 'manual' });
+  const cfg = botConfig({ bot: { riskPct: 100 } });
+  openPosition(dbPath, cfg, { instrument: INSTRUMENT, side: 'long', notional: 90000, price: 87 });
+  markToMarket(dbPath, cfg, { [INSTRUMENT]: 1 });
+
+  // a CLI that calls both save tools, then answers with the prompt it was given
+  const seen = join(dir, 'seen.txt');
+  const bin = join(dir, 'claude');
+  const calls = [['save_strategy', { name: 'chat-draft', prompt }], ['save_memory', { content: 'Chat rule.' }]].map(([name, input]) => `TOOL_CALL ${JSON.stringify({ name, input })}`).join('\n');
+  writeFileSync(join(dir, 'calls.json'), `${JSON.stringify({ type: 'result', is_error: false, result: calls })}\n`);
+  writeFileSync(join(dir, 'answer.json'), `${JSON.stringify({ type: 'result', is_error: false, result: 'answered' })}\n`);
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" >> '${seen}'\ncase "$*" in *"[tool result]"*) cat '${dir}/answer.json';; *) cat '${dir}/calls.json';; esac\n`);
+  chmodSync(bin, 0o755);
+  writeFileSync(settingsPath, JSON.stringify({ provider: 'claude-code', claudeBin: bin, notesFile: join(dir, 'notes.md'), keepFresh: false, watchers: 'WTICO/USD|M5' }));
+
+  const stores = () => ({
+    file: readFileSync(settingsPath, 'utf8'),
+    ...withDb(dbPath, (db) => ({ strategies: db.prepare('SELECT * FROM strategies ORDER BY id').all(), memories: db.prepare('SELECT * FROM memories ORDER BY id').all() })),
+  });
+  const before = stores();
+  const writes = [
+    ['/api/settings', { watchers: '' }],
+    ['/api/settings', { bot: { resetHalt: true } }],
+    ['/api/strategies', { name: 'direct', prompt }],
+    ['/api/strategies/activate', { id: draft.id }],
+    ['/api/memories', { action: 'save', content: 'Direct rule.' }],
+    ['/api/memories', { action: 'edit', id: memory.id, content: 'Changed.' }],
+    ['/api/memories', { action: 'reweight', id: memory.id, weight: 1 }],
+    ['/api/memories', { action: 'archive', id: memory.id }],
+  ];
+  const strategiesRefusal = 'Not saved. This dashboard no longer changes strategies. Change them in the Market Signals console.';
+  const memoriesRefusal = 'Not saved. This dashboard no longer changes memories. To add one, ask the chat of the Market Signals console and confirm its proposal. To edit, reweight or archive one, use POST /api/v1/memories of the platform api.';
+  const refusals = {
+    '/api/settings': 'Not saved. This dashboard no longer changes settings. Change them by hand in data/settings.json while the platform api uses that file, else in the Market Signals console.',
+    '/api/strategies': strategiesRefusal,
+    '/api/strategies/activate': strategiesRefusal,
+    '/api/memories': memoriesRefusal,
+  };
+  for (let start = 0; start < 2; start++) {
+    await withEngineProcess(dir, async (base) => {
+      const post = (path, body, headers) => fetch(base + path, { method: 'POST', body: JSON.stringify(body), headers });
+      for (const [path, body] of writes) {
+        const res = await post(path, body);
+        assert.equal(res.status, 409, `${path} ${JSON.stringify(body)}`);
+        assert.deepEqual(await res.json(), { ok: false, error: refusals[path] }, `${path} names its own store only`);
+      }
+      assert.equal((await post('/api/settings', { info: true }, { origin: 'https://evil.example' })).status, 403, 'the origin guard still runs first');
+      assert.equal((await (await fetch(`${base}/api/settings`)).json()).watchers, 'WTICO/USD|M5', 'reads still work');
+      assert.equal((await (await fetch(`${base}/api/strategies`)).json()).activeId, active.id);
+
+      const ev = sseEvents(await (await post('/api/chat', { message: 'save both', instrument: INSTRUMENT, granularity: 'M5' })).text());
+      assert.deepEqual(ev.filter((e) => e.type === 'tool' && e.state === 'done').map((e) => e.name), ['save_strategy', 'save_memory'], 'both calls reached the dispatch');
+      assert.equal(ev.find((e) => e.type === 'done')?.reply, 'answered');
+      const { gates } = await (await fetch(`${base}/api/gate-prompts`)).json();
+      assert.ok(!gates.chat.toolset.includes('save_strategy') && !gates.chat.toolset.includes('save_memory'), 'the listed chat toolset matches the offered one');
+      assert.ok(gates.chat.toolset.includes('save_gate_prompt'), 'gate prompts are no part of the refusal');
+    });
+    assert.deepEqual(stores(), before);
+  }
+  const prompts = readFileSync(seen, 'utf8');
+  assert.match(prompts, /- save_gate_prompt:/, 'the offered tools were captured');
+  assert.doesNotMatch(prompts, /- save_(strategy|memory):/, 'neither tool is offered');
+  const toolRefusals = [strategiesRefusal, memoriesRefusal];
+  assert.deepEqual([...prompts.matchAll(/\[tool result\]\nerror: (Not saved\..*)/g)].map((m) => m[1]), [...toolRefusals, ...toolRefusals], 'each call got the refusal of its store as its result');
+  assert.equal(portfolioView(dbPath, cfg).halted, true, 'the refused halt reset changed nothing');
+});
+
+test('an empty strategy table stays empty: no seed from the engine process or the bot cycle', { timeout: 60000 }, async () => {
+  const { listStrategies } = await import('../scripts/strategies.mjs');
+  const { runBot } = await import('../scripts/bot.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'ss-seed-'));
+  mkdirSync(join(dir, 'data'));
+  const dbPath = join(dir, 'data', 'candles.db');
+  await withEngineProcess(dir, async (base) => {
+    assert.deepEqual(await (await fetch(`${base}/api/strategies`)).json(), { ok: true, strategies: [], activeId: null });
+  });
+  assert.equal(existsSync(join(dir, 'data', 'settings.json')), false, 'a start writes no settings file');
+  const r = await runBot(dbPath, { bot: { enabled: true } }, { instrument: INSTRUMENT, granularity: 'M5', candle: { open: 87, high: 87.1, low: 86.9, close: 87, time: '2026-07-23T08:00:00Z' }, quote: { last: 87 }, freshFlip: { signal: 'buy' } });
+  assert.equal(r.skipped, 'no strategy assigned to this bot');
+  assert.deepEqual(listStrategies(dbPath, { includeArchived: true }), []);
+});
+
+test('the save tools run for the copilot chat only: a bot call to an unlisted tool is refused', async () => {
+  const { execChatTool } = await import('../scripts/signal-server.mjs');
+  const { listStrategies } = await import('../scripts/strategies.mjs');
+  const { listMemories } = await import('../scripts/memories.mjs');
+  const dbPath = join(mkdtempSync(join(tmpdir(), 'ss-')), 'db.sqlite');
+  // the context that the bot cycle passes: no caller
+  assert.throws(() => execChatTool('save_strategy', { name: 'bot-draft', prompt: 'Long enough prompt for a valid draft.' }, { dbPath, settings: {} }), /copilot chat only/);
+  assert.throws(() => execChatTool('save_memory', { content: 'Bot rule.' }, { dbPath, settings: {} }), /copilot chat only/);
+  assert.deepEqual([listStrategies(dbPath), listMemories(dbPath)], [[], []]);
 });

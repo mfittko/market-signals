@@ -54,23 +54,47 @@ node scripts/supertrend.mjs --help
 node scripts/signal-server.mjs [--port 8787] [--db data/candles.db] [--settings data/settings.json]
 ```
 
+### Read-only settings, strategies and memories
+
+The running engine does not write `data/settings.json` or the `strategies` and `memories` tables. You change strategies in the Market Signals console. The console chat proposes a memory and saves it after you confirm it. To edit, reweight or archive a memory, use `POST /api/v1/memories` of the platform api. `GET /api/v1/memories` returns the active Go memories with their ids. The ids in the engine can differ, so do not take an id from the engine. Send one of these bodies, with a `weight` from 1 to 5:
+
+```json
+{"action":"edit","id":1,"content":"..."}
+{"action":"reweight","id":1,"weight":3}
+{"action":"archive","id":1}
+```
+
+These strategy and memory changes reach the Go stores only. The engine keeps using the rows in its own tables. `memories-import` replaces Go edits to imported memories, archiving included, with the engine rows. Make such an edit again after the import. Memories that were created in Go stay. `strategies-import` copies the active and archived state of the engine versions, so it can undo a console activation, archive or restore. Check these states after the import and make the change again if needed.
+
+While the platform api has an engine settings file (`MS_SETTINGS`), the settings cards and the alert toggles of the console still save through the engine, so these saves are refused too. Until the console saves them to Go, edit `data/settings.json` by hand. Go reads the edit at the next api start.
+
+- `POST` requests to `/api/settings`, `/api/strategies`, `/api/strategies/activate` and `/api/memories` answer 409 with the reason. The halt reset is a settings save, so it is refused too.
+- The dashboard still shows the controls. A refused save shows the reason beside the control and restores the stored value. The settings form keeps its fields as you typed them.
+- The chat does not offer `save_strategy` and `save_memory`, and a call to either tool is refused.
+- An empty `strategies` table stays empty. The engine adds no default strategy.
+- Gate prompts are a separate store. The dashboard still saves them.
+
+The refusal is the `storesReadOnly` option of `buildServer`. The command line sets it on every start, so the LaunchAgent gets it too.
+
+### Parts of the page
+
 The page has these parts.
 
 - The chart uses Chart.js candlesticks, vendored under `vendor/` with no CDN. It shows the supertrend overlay, flip markers, a volume underlay, hover OHLC tooltips and x/y scales. Data is minute-fresh and includes the forming candle. Deep links (`/?instrument=…&granularity=…&t=<flip-time>`) render the signal context through to the present.
 - The header has two rows. The global row holds the portfolio (💼), settings (⚙) and chat (💬) buttons. The per-instrument row holds the instrument and granularity selects, the watch toggle (🔔/🔕), the bot for this view (🤖) and the indicator toggles. Memories and gates live in tabs of the settings modal, so the header has no extra buttons for them. Icon buttons carry `aria-label`s, and the canvases expose `role="img"` text alternatives.
 - The quote strip shows the last price, the 1h and 24h change, the day range, the supertrend distance and the freshness label `live · candle forming`.
 - The signals panel shows the verdict and a clickable history with realized outcomes. The inline 🔁 button is the operator re-check. It asks the recheck gate, an on-demand LLM call, whether a past signal is still `valid`, `played-out` or `invalidated`. Every re-check is journaled to `signal_rechecks` and never changes the original signal (https://github.com/mfittko/market-signals/issues/70). Browsing any instrument and granularity backfills its historical flips on demand with the verdict `backfill`. A backfill never swallows a live watcher alert.
-- The watch toggle (🔔) watches or unwatches the current combo. It writes the `watchers` CSV that the alert watcher loops over.
+- The watch toggle (🔔) shows whether the current combo is in the `watchers` CSV that the alert watcher loops over.
 - The portfolio modal (💼) shows the virtual CFD portfolio: equity, cash, margin, open positions, trade history, per-strategy performance and the audit journal. The journal holds every open, skip, close, halt and reset row. The modal also lists the activated bots.
-- The bot modal (🤖) configures the bot for one combo (instrument|granularity): enable, strategy binding, and risk% and allocation% overrides. A strategy tab drafts or activates the strategy of that combo. Bot config is instrument-specific, so it stays a per-view modal outside the global settings.
+- The bot modal (🤖) shows the bot of one combo (instrument|granularity): the enabled state, the strategy binding, and the risk% and allocation% overrides. A strategy tab shows the strategy versions of that combo. Bot config is instrument-specific, so it stays a per-view modal outside the global settings.
 - The settings modal (⚙, https://github.com/mfittko/market-signals/issues/108) holds the global config in one tabbed modal. It reopens on the last-used tab. It has four tabs:
-  - LLM provider: a contextual provider, model and key panel, with masked keys and atomic writes.
+  - LLM provider: a contextual provider, model and key panel, with masked keys.
   - News provider: every `NEWSAPI_AI_*` setting with a masked key, plus the `GNEWS_*` fields for the second opt-in provider, also with a masked key.
-  - Gates & notes: per-gate transparency for filter, recheck, bot and chat. It shows the effective system prompt and the declared toolset, the drafted overrides, and human-only activation for the filter and recheck gates. It also holds the standing notes (add, reweight, edit, archive). Both stores are global, so they live here and not in the bot modal.
+  - Gates & notes: per-gate transparency for filter, recheck, bot and chat. It shows the effective system prompt and the declared toolset, the drafted overrides, and human-only activation for the filter and recheck gates. It also shows the standing notes. Both stores are global, so they live here and not in the bot modal.
   - Advanced: watcher fields, launch plumbing and the info-overlays toggle.
 
-  The LLM, News and Advanced tabs commit together through one Save button. Each tab shows a dirty dot. The gates and notes panel saves each edit at once, so it renders outside that form and has no Save button.
-- The chat sidebar (💬) is collapsible and starts collapsed, so the chart takes the full width. The toggle opens it and remembers your choice. It is a trading copilot on the configured provider. Threads persist in `chat_threads` and `chat_messages` in the same database. It streams over SSE and renders markdown. Each message carries context: the current view, quote, candles, signal history, notes, trader memory, gate prompts and bot performance. The copilot can widen its context with tools: FXEmpire news articles, sentinel breaking news, Trump Truth Social posts, live rates, and saving a strategy, memory or gate-prompt draft. Anthropic gets the tools plus server-side web search. OpenAI gets the tools. Both use native tool-use loops. pi answers from the provided context only. No provider gets shell access, and the clamped tool registry is the entire tool surface. A draft saved through a chat tool never takes effect on its own. Activation is always a separate human act.
+  The LLM, News and Advanced tabs share one form with one Save button, which the engine refuses. Each tab shows a dirty dot. The gates and notes panel sends each edit at once, so it renders outside that form and has no Save button.
+- The chat sidebar (💬) is collapsible and starts collapsed, so the chart takes the full width. The toggle opens it and remembers your choice. It is a trading copilot on the configured provider. Threads persist in `chat_threads` and `chat_messages` in the same database. It streams over SSE and renders markdown. Each message carries context: the current view, quote, candles, signal history, notes, trader memory, gate prompts and bot performance. The copilot can widen its context with tools: FXEmpire news articles, sentinel breaking news, Trump Truth Social posts, live rates, and saving a gate-prompt draft. Anthropic gets the tools plus server-side web search. OpenAI gets the tools. Both use native tool-use loops. pi answers from the provided context only. No provider gets shell access, and the clamped tool registry is the entire tool surface. A draft saved through a chat tool never takes effect on its own. Activation is always a separate human act.
 
 With `MS_DEBUG_LLM=1` the server also reports the provider, model and usage of each completion. The non-streamed `/api/recheck` carries all four as response headers: `X-LLM-Provider`, `X-LLM-Model`, `X-LLM-Usage-Input` and `X-LLM-Usage-Output`. The chat SSE stream flushes its headers before the completion finishes. So it carries only `X-LLM-Provider` and `X-LLM-Model` as headers and sends the token usage as a trailing `{type:'usage'}` SSE event. With the flag off there are no headers and no usage event, and behavior is unchanged.
 
@@ -82,14 +106,16 @@ A bot deliberates only on ticks that the watcher iterates, that is, on combos in
 
 Deterministic work runs on every candle close: candle fills, mark-to-market and the drawdown kill switch. The LLM deliberates only on events: a fresh flip, or an adverse move past the review trigger. Malformed output, a timeout or a provider error becomes a journaled hold. The bot fails safe, which is the inverse of the filter's fail-open rule.
 
-- Strategies are versioned prompt and spec records in the `strategies` table. An edit always appends a new version and never rewrites a row. So the audit trail stays attributed to the exact text that produced each decision. A bot references a strategy by name and always follows the currently active version of that name. It does not store a row id. A draft from chat that you activate in the bot modal takes effect on the next deliberation, and the bot's stored config stays unchanged. A strategy can belong to one combo or be shared across several. Activation is per name, so a dedicated strategy and the shared pool can both be active at once.
+- Strategies are versioned prompt and spec records in the `strategies` table. An edit always appends a new version and never rewrites a row. So the audit trail stays attributed to the exact text that produced each decision. A bot references a strategy by name and always follows the currently active version of that name. It does not store a row id. A strategy can belong to one combo or be shared across several. Activation is per name, so a dedicated strategy and the shared pool can both be active at once.
 - Position sizing clamps an oversized order to the budget and does not reject it. The LLM's requested notional is an upper-bound hint. The server reduces it to what fits the risk% and allocation% caps for that instrument. It journals the requested notional, the effective notional and the cap that applied. When the budget is used up, the bot falls back to a hold. The hard invariants still stop an open: a halted portfolio, the maximum number of concurrent positions, or too little cash for margin plus commission.
-- One global drawdown kill switch protects the book. When equity falls further below its peak than the configured percentage, the whole portfolio halts and opens nothing new. Only an operator reset lifts the halt. The reset is a human act and never automatic.
+- One global drawdown kill switch protects the book. When equity falls further below its peak than the configured percentage, the whole portfolio halts and opens nothing new. Only an operator reset lifts the halt. The reset is a human act and never automatic. The running engine refuses it (see [Read-only settings, strategies and memories](#read-only-settings-strategies-and-memories)).
 - The portfolio is a virtual CFD book. Positions are notional-based, with configurable leverage (capped) and a fixed per-instrument spread paid once on entry. It uses paper money only.
 
 ## Trader memory
 
-Trader memory holds durable standing rules in the `memories` table. They ride along as advisory context in the filter, bot deliberation and chat prompts. They never replace the fail-safe clamps above. Chat can save a memory as a side effect through the `save_memory` tool. The Gates & notes tab of the settings modal is the manual surface to add, edit, reweight and archive memories. Archiving hides a memory from context and keeps the row.
+Trader memory holds durable standing rules in the `memories` table. They ride along as advisory context in the filter, bot deliberation and chat prompts. They never replace the fail-safe clamps above. The Gates & notes tab of the settings modal shows them.
+
+Changes go to the separate Go store. The console chat adds a memory there after you confirm it. `POST /api/v1/memories` of the platform api edits, reweights and archives a memory there. Archiving hides a memory from the Go prompts and keeps the row. The engine prompts and the Gates & notes tab do not change. `memories-import` can undo an edit or an archive (see [Read-only settings, strategies and memories](#read-only-settings-strategies-and-memories)).
 
 ## Gates and prompts
 
@@ -99,7 +125,7 @@ The engine has four LLM surfaces, called gates. They share one design: an effect
 |------|--------------|-------------|
 | Filter | Single-shot sanity check on every fresh flip. No tools. | Yes. Draft through chat or the Gates & notes tab. A human activates it. |
 | Bot | Tool-loop deliberation that opens, closes or holds. Tools: FXEmpire articles, sentinel news, Truth Social posts, live rates, and server-side web search on Anthropic only. | No. The strategy owns the prompt. |
-| Chat | The copilot, with the full tool loop including the save-draft tools. | No. The system prompt is constant. |
+| Chat | The copilot, with the full tool loop including the gate-prompt draft tool. | No. The system prompt is constant. |
 | Recheck | The operator-started 🔁 re-check of a past signal's verdict. | Yes. Draft through chat or the Gates & notes tab. A human activates it. |
 
 Overridable gates store versioned drafts in `gate_prompts`. The table is append-only. Chat or a manual edit creates a `draft`, and a human act sets `active`. The gates panel is the transparency and activation surface for all four gates.
@@ -131,17 +157,17 @@ See [skills/market-sentinel/SKILL.md](../skills/market-sentinel/SKILL.md).
 
 GNews is a second, independent provider. It is off by default, and adding it removes nothing.
 
-- Add `GNEWS_KEY` in the News provider tab of the settings modal. The field is masked and write-only. GNews then runs alongside NewsAPI.ai. The choice between the two comes later, based on measured coverage, precision and latency.
+- Add `GNEWS_KEY` to `data/settings.json`. The News provider tab of the settings modal shows it masked. GNews then runs alongside NewsAPI.ai. The choice between the two comes later, based on measured coverage, precision and latency.
 - `GNEWS_MODE` defaults to `off`. `off` disables it. `shadow` fetches and records to the same provider-observations log for comparison only, and its articles never reach a prompt. `auto` also merges its articles into the same deduplicated news union that every other source feeds.
 - The free developer key is a delayed feed. Every article arrives 12 hours after publication, and the key is licensed for non-commercial and evaluation use only. So `auto` on a free key presents a stale feed as a live one. A paid or trial key is required before `auto` can inform a real decision. The free key is good for `shadow`: you can build and measure the adapter without spending money.
 - `GNEWS_REQUEST_BUDGET` caps the spend of the engine's own pulls as a running lifetime total. The counter never resets. When the budget is used up, these pulls stop until you raise the number, and decisions use the other providers and the articles already stored. `sentinel_news` tool requests are not counted against the budget, and a used-up budget does not stop them.
 - By default the engine fetches on demand at the same three points as for NewsAPI.ai: the alert filter, a bot deliberation and a `sentinel_news` tool call. Background polling is a separate field on the same tab (`GNEWS_BACKGROUND`, off by default). It stays opt-in for the same reason as for NewsAPI.ai. The watcher's background cadence of about 8 minutes visits every instrument with a sentinel query, 4 of the 7 watched instruments at the time of writing. That is roughly 720 requests per day against the GNews cap of 100 per day. With polling off, spend stays tied to decisions and tool calls.
 
-For both providers, the key you set in the settings modal persists to `data/settings.json`. The long-lived server reads that file. The LaunchAgent never loads `.env`, so `.env` covers CLI and test runs only.
+For both providers, the long-lived server reads the key from `data/settings.json`. The LaunchAgent never loads `.env`, so `.env` covers CLI and test runs only.
 
 ## Provider configuration in data/settings.json
 
-You edit `data/settings.json` from the settings modal or by hand.
+The engine reads `data/settings.json` and does not write it. An edit by hand still reaches the engine.
 
 Provider resolution is explicit-first (`resolveProvider`):
 
@@ -185,11 +211,11 @@ A one-off iOS licence of about $5 covers iPhone, iPad and Apple Watch. The free 
 
 A push carries an "open chart" link unless the console URL is a loopback address. The engine parses the link and drops it when the host is `localhost`, a `127.x.x.x` address or `[::1]`, or when the link does not parse. The engine does not test reachability, so a private-network or offline URL still goes out as a link. With the default `127.0.0.1` console, a push therefore arrives without a link.
 
-To turn it on, open the settings modal (⚙), go to the Advanced tab, switch `PUSHOVER_ENABLED` on and fill in `PUSHOVER_TOKEN` (your Pushover application API token) and `PUSHOVER_USER` (your user key). Then press Save. The values go to `data/settings.json`. The LaunchAgent never loads `.env`, so settings is the only place that reaches the live watcher and bot. Both fields are masked write-only secrets, like the LLM API keys. With the toggle on and a key missing, the engine attempts no call and logs one line. It does not error on every alert.
+To turn it on for the alerts that the engine sends, set `PUSHOVER_ENABLED` to `"1"`, `PUSHOVER_TOKEN` (your Pushover application API token) and `PUSHOVER_USER` (your user key) in `data/settings.json`. The LaunchAgent never loads `.env`, so settings is the only place that reaches the live watcher and bot. Both fields are masked write-only secrets, like the LLM API keys. With the toggle on and a key missing, the engine attempts no call and logs one line. It does not error on every alert.
 
 ### Live prediction (opt-in)
 
-Live prediction is off by default. It asks a paid provider for the likely next move of the current candle. The result is advisory: the bot, the filter and the notifier never read it. Set both settings below in the console's Settings page, on the "Prediction model" card, or by hand in `data/settings.json`. The engine's own settings modal has no prediction fields.
+Live prediction is off by default. It asks a paid provider for the likely next move of the current candle. The result is advisory: the bot, the filter and the notifier never read it. Set both settings below by hand in `data/settings.json`. The engine's own settings modal has no prediction fields.
 
 - `TYPESAFE_API_KEY` is the provider key. It is a masked, write-only secret, like the LLM API keys. Every prediction run is a paid provider call.
 - `predictionEnabled` is the toggle. It takes `'0'`, `'1'` or a boolean, and it defaults to off.
@@ -212,8 +238,8 @@ Everything under `data/` is gitignored: the database, settings with keys, notes 
 
 1. Optional: run `brew install terminal-notifier` for clickable notifications.
 2. Install the LaunchAgent as described in [launch-agents.md](launch-agents.md). It keeps the server alive, and the server heartbeat runs the candle-aligned decision cycle.
-3. Open `http://127.0.0.1:8787`. Press ⚙ to configure the provider, and press 🔔 on the combos you want alerts for.
-4. Optional: keep trading notes in `data/notes.md`, arm a bot for a watched combo in the 🤖 bot modal, and add standing rules in the Gates & notes tab of the settings modal.
+3. Set the provider and the `watchers` in `data/settings.json`. Then open `http://127.0.0.1:8787`.
+4. Optional: keep trading notes in `data/notes.md`.
 
 ## Agent skills
 

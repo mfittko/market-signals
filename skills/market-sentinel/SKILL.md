@@ -83,7 +83,7 @@ the engine's own pulls. When it is used up, these pulls stop, and decisions use 
 articles already stored. `sentinel_news` requests are not counted against the budget and continue after it is
 used up.
 
-Config lives in **`data/settings.json`** (like `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`) — the running watcher/bot resolve it from settings first, then the process env as a fallback (the LaunchAgent never loads `.env`). Set it in the settings modal or by hand; in `auto` mode adding the key is the only opt-in needed:
+Config lives in **`data/settings.json`** (like `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`) — the running watcher/bot resolve it from settings first, then the process env as a fallback (the LaunchAgent never loads `.env`). Edit the file by hand; in `auto` mode adding the key is the only opt-in needed:
 
 ```jsonc
 // data/settings.json
@@ -98,8 +98,7 @@ Config lives in **`data/settings.json`** (like `OPENAI_API_KEY`/`ANTHROPIC_API_K
 
 **Source footnotes (issue #116).** Off by default. **Settings-only** (unlike the
 `NEWSAPI_AI_*` keys above, this toggle is not read from the process env). Set
-`sentinelSourceFootnotes: "1"` in `data/settings.json` (or the News tab in the
-settings modal) and the copilot will add a footnote to each headline naming the
+`sentinelSourceFootnotes: "1"` in `data/settings.json` and the copilot will add a footnote to each headline naming the
 feed it was fetched from — `newsapi-ai` vs `google-news`/`gdelt` — separately from
 the publisher's markdown link. The fetch provider is persisted on the `news` cache
 (nullable `provider` column) so filter/bot decision blocks can surface it too;
