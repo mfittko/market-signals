@@ -4,6 +4,7 @@
 // Same lane as walkthrough.e2e.mjs: `npm run test:e2e`, skipped without Playwright.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter, on } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ const WTI = 'WTICO/USD';
 const CFG = botConfig({ bot: { riskPct: 100 } });
 const PROMPT = 'Follow the flip with a stop beyond the line, hold when unclear.';
 
-// A halted portfolio, one bot, one memory and two strategy versions, all synthetic.
+// A halted portfolio, one bot, one memory and two strategies, all synthetic.
 async function withDashboard(storesReadOnly, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'e2e-ro-'));
   const dbPath = join(dir, 'candles.db');
@@ -29,6 +30,8 @@ async function withDashboard(storesReadOnly, fn) {
   writeFileSync(settingsPath, JSON.stringify({ watchers: `${WTI}|M15`, bot: { bots: { [`${WTI}|M5`]: { enabled: true, riskPct: 2, strategyName: 'kept' } } } }));
   activateStrategy(dbPath, saveStrategy(dbPath, { name: 'kept', prompt: PROMPT }).id);
   saveStrategy(dbPath, { name: 'kept', prompt: `${PROMPT} Second version.` });
+  activateStrategy(dbPath, saveStrategy(dbPath, { name: 'other', prompt: PROMPT }).id);
+  saveStrategy(dbPath, { name: 'other', prompt: `${PROMPT} Second version.` });
   saveMemory(dbPath, { content: 'Kept rule.', weight: 4, source: 'manual' });
   openPosition(dbPath, CFG, { instrument: WTI, side: 'long', notional: 90000, price: 87 });
   markToMarket(dbPath, CFG, { [WTI]: 1 });
@@ -65,7 +68,13 @@ const openBot = async (p, tab) => {
   await p.click('#rail .railcfg');
   await p.click(`#bmTabs button[data-tab=${tab}]`);
 };
-const closeDialog = (p) => p.evaluate(() => document.querySelector('dialog[open]')?.close());
+// previews a strategy that this bot does not use, so both assign buttons are available
+const openOther = async (p) => {
+  await openBot(p, 'strategy');
+  await p.selectOption('#bmStratSel', 'other');
+  await p.locator('#bmVersions .bmAssign').waitFor();
+};
+const closeDialog =(p) => p.evaluate(() => document.querySelector('dialog[open]')?.close());
 
 // Each entry changes one control by keyboard. `region` finds the message when it is not right after the control.
 const press = (key) => (p) => p.keyboard.press(key);
@@ -80,13 +89,19 @@ const CONTROLS = [
   { name: 'memory weight', open: (p) => openTab(p, 'global'), sel: '.memweight', act: type('1') },
   { name: 'memory archive', open: (p) => openTab(p, 'global'), sel: '.memarchive', act: press('Enter') },
   { name: 'memory add', open: (p) => openTab(p, 'global'), sel: '#memNewContent', act: type('New rule.'), region: '#memAddErr', keeps: 'New rule.' },
+  { name: 'memory add button', open: async (p) => { await openTab(p, 'global'); await p.fill('#memNewContent', 'New rule.'); }, sel: '#memAddBtn', act: press('Enter'), region: '#memAddErr' },
   { name: 'halt reset', open: (p) => p.click('#pfBtn'), sel: '#haltReset', act: press('Enter') },
   { name: 'bot enabled', open: (p) => openBot(p, 'setup'), sel: '#bmEnabled', act: press('Space') },
   { name: 'bot risk', open: (p) => openBot(p, 'setup'), sel: '#bmRisk', act: type('9') },
+  { name: 'bot kill switch', open: async (p) => { await openBot(p, 'setup'); await p.click('#bm-setup details summary'); }, sel: '#bmKill', act: type('30') },
+  { name: 'instrument allocation', open: (p) => openBot(p, 'setup'), sel: '#bmAlloc', act: type('40') },
   { name: 'instrument leverage', open: (p) => openBot(p, 'setup'), sel: '#bmLev', act: type('5') },
   { name: 'bot removal', open: (p) => openBot(p, 'setup'), sel: '#bmRemove', act: press('Enter') },
   { name: 'strategy activation', open: (p) => openBot(p, 'strategy'), sel: '#bmVersions .bmActivate', act: press('Enter') },
+  { name: 'strategy assignment', open: openOther, sel: '#bmAssignBtn', act: press('Enter') },
+  { name: 'strategy version assignment', open: openOther, sel: '#bmVersions .bmAssign', act: press('Enter') },
   { name: 'strategy draft', open: (p) => openBot(p, 'strategy'), sel: '#bmSaveVersion', act: press('Enter'), region: '#bmEditErr' },
+  { name: 'strategy draft with activation', open: (p) => openBot(p, 'strategy'), sel: '#bmSaveActivate', act: press('Enter'), region: '#bmEditErr' },
 ];
 
 test('a refused save shows its reason beside every control, restores the value and keeps the focus', { skip }, async (t) => {
@@ -133,6 +148,101 @@ test('a save without a server answer is shown as not saved', { skip }, async () 
     await p.keyboard.press('Enter');
     await p.getByText('Not saved. The server did not answer.').waitFor();
     assert.match(await p.textContent('#watchBtn'), /muted/);
+  });
+});
+
+// Holds every settings save until the test answers it, so the order of the answers is fixed.
+async function holdSaves(p) {
+  const bus = new EventEmitter();
+  const saves = on(bus, 'save'); // buffers the saves that nobody waits for yet
+  await p.route('**/api/settings', (route) => (route.request().method() === 'POST' ? bus.emit('save', route) : route.continue()));
+  return async (body) => {
+    const { value: [route] } = await saves.next();
+    await route.fulfill({ json: body });
+  };
+}
+
+test('two fast changes of one control end on the stored value', { skip, timeout: 60000 }, async () => {
+  await withDashboard(false, async ({ browser, base }) => {
+    const p = await openPage(browser, base);
+    const answer = await holdSaves(p);
+    const refuse = async (error) => { await answer({ ok: false, error }); await p.locator('.saveErr', { hasText: error }).waitFor(); };
+    const twice = (sel) => p.locator(sel).evaluate((n) => { n.click(); n.click(); });
+
+    const ema = '#indpanel input[data-ind=ema]';
+    const stored = await p.isChecked(ema);
+    await twice(ema);
+    await refuse('first refusal');
+    assert.equal(await p.isChecked(ema), stored);
+    await refuse('second refusal');
+    assert.equal(await p.isChecked(ema), stored, 'both toggles were refused');
+
+    // the first change is stored, the second is refused
+    await openTab(p, 'adv');
+    await twice('#f-infoToggle');
+    await answer({ ok: true });
+    await p.waitForFunction(() => document.body.classList.contains('info-on'));
+    await refuse('info refusal');
+    assert.equal(await p.isChecked('#f-infoToggle'), true, 'the stored toggle stays on');
+    await closeDialog(p);
+
+    await openBot(p, 'setup');
+    await p.locator('#bmLev').evaluate((n) => { for (const v of ['5', '7']) { n.value = v; n.dispatchEvent(new Event('change')); } });
+    await answer({ ok: true });
+    await p.locator('#bmSaved', { hasText: 'saved' }).waitFor();
+    await refuse('leverage refusal');
+    assert.equal(await p.inputValue('#bmLev'), '5', 'the stored value, and not the one typed during the save');
+    assert.equal(await p.textContent('#bmSaved'), '', 'no earlier "saved" beside the refusal');
+  });
+});
+
+test('a new attempt clears the status text of the earlier one', { skip, timeout: 60000 }, async () => {
+  await withDashboard(false, async ({ browser, base }) => {
+    const p = await openPage(browser, base);
+    const answer = await holdSaves(p);
+    await openTab(p, 'adv');
+    await p.click('#cfg .cfgfoot button');
+    await answer({ ok: false, error: 'form refusal' });
+    const formErr = p.locator('#cfg .cfgfoot .saveErr');
+    await formErr.filter({ hasText: 'form refusal' }).waitFor();
+    await p.fill('#f-cycleMinutes', '{');
+    await p.click('#cfg .cfgfoot button');
+    await p.locator('#saved', { hasText: 'invalid JSON' }).waitFor();
+    assert.equal(await formErr.textContent(), '', 'the old refusal is gone');
+    await closeDialog(p);
+
+    await openBot(p, 'setup');
+    await p.click('#bmEnabled');
+    await answer({ ok: true });
+    await p.locator('#bmSaved', { hasText: 'saved' }).waitFor();
+    await p.click('#bmEnabled');
+    await answer({ ok: false, error: 'bot refusal' });
+    await p.locator('.saveErr', { hasText: 'bot refusal' }).waitFor();
+    assert.equal(await p.textContent('#bmSaved'), '');
+  });
+});
+
+test('an activation whose assign fails shows the version as active and offers the assign again', { skip }, async () => {
+  await withDashboard(false, async ({ browser, base, dbPath, settingsPath }) => {
+    const p = await openPage(browser, base);
+    const before = readFileSync(settingsPath, 'utf8');
+    await p.route('**/api/settings', (route) => (route.request().method() === 'POST' ? route.fulfill({ json: { ok: false, error: 'assign refusal' } }) : route.continue()));
+    const active = () => withDb(dbPath, (db) => db.prepare("SELECT version FROM strategies WHERE name='other' AND active=1").all().map((r) => r.version));
+    const showsActive = async (version) => {
+      const row = p.locator('#bmVersions .botrow', { hasText: `v${version} ·` });
+      const msg = row.locator('.saveErr');
+      await msg.filter({ hasText: 'The version is active, but the bot change failed. assign refusal' }).waitFor();
+      assert.match(await row.textContent(), /active/);
+      assert.equal(await p.locator('#bmVersions b').count(), 1, 'one active version in the list');
+      assert.ok(await row.locator('.bmAssign').evaluate((n) => n === document.activeElement), 'the focus is on the retry');
+      assert.deepEqual(active(), [version]);
+    };
+    await openOther(p);
+    await p.click('#bmVersions .bmActivate');
+    await showsActive(2);
+    await p.click('#bmSaveActivate');
+    await showsActive(3);
+    assert.equal(readFileSync(settingsPath, 'utf8'), before);
   });
 });
 

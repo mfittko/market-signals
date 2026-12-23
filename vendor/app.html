@@ -466,14 +466,10 @@ for (const sid in STATIC_TITLES) {
 function applyInfo(on) {
   document.body.classList.toggle('info-on', on);
   const cb = document.getElementById('f-infoToggle');
-  if (cb) cb.checked = on;
+  if (cb) cb.checked = cb.defaultChecked = on;
 }
-// The one save of a control; true when the server stored it. A failed save puts
-// the stored value back and shows the reason in an alert region after `anchor`.
-// Callers re-render only on true, so the control keeps the focus on a failure.
-async function postSave(control, path, body, anchor = control) {
-  const box = control.type === 'checkbox';
-  const wanted = control.checked;
+// The alert region after `anchor`, created on first use.
+function saveMsg(anchor) {
   let msg = anchor.nextElementSibling;
   if (!msg?.classList.contains('saveErr')) {
     msg = document.createElement('div');
@@ -481,22 +477,34 @@ async function postSave(control, path, body, anchor = control) {
     msg.setAttribute('role', 'alert');
     anchor.after(msg);
   }
+  return msg;
+}
+// The one save of a control; true when the server stored it. A failed save puts
+// the stored value back and shows the reason in an alert region after `anchor`.
+// defaultChecked/defaultValue hold the stored value: the control itself can
+// change again while a save runs.
+// Callers re-render only on true, so the control keeps the focus on a failure.
+async function postSave(control, path, body, anchor = control) {
+  const box = control.type === 'checkbox';
+  const sent = box ? control.checked : control.value;
+  const msg = saveMsg(anchor);
   msg.textContent = '';
   let error;
   try {
     const r = await (await fetch(path, { method: 'POST', body: JSON.stringify(body) })).json();
     if (r.ok) {
-      if (!box && 'defaultValue' in control) control.defaultValue = control.value;
+      if (box) control.defaultChecked = sent;
+      else if ('defaultValue' in control) control.defaultValue = sent;
       return true;
     }
     error = r.error || 'Not saved.';
   } catch { error = 'Not saved. The server did not answer.'; }
-  if (box) control.checked = !wanted;
+  if (box) control.checked = control.defaultChecked;
   else if ('defaultValue' in control) control.value = control.defaultValue;
   msg.textContent = error;
   return false;
 }
-const INDICATORS = [['ema','EMA 20/50/200'], ['bb', 'Bollinger'], ['vwap', 'VWAP'], ['rsi', 'RSI'], ['macd', 'MACD']];
+const INDICATORS = [['ema', 'EMA 20/50/200'], ['bb', 'Bollinger'], ['vwap', 'VWAP'], ['rsi', 'RSI'], ['macd', 'MACD']];
 // Indicator checkboxes: always visible (operator decision, 27/07), a corner
 // overlay on desktop / a static row above the chart on narrow widths (see
 // #indpanel CSS). Persistence: global setting, ?ind= override.
@@ -516,7 +524,7 @@ function indBar(d) {
       location.search = '?' + qs.toString();
     };
   } else {
-    for (const cb of indPanel.querySelectorAll('input[data-ind]')) cb.checked = on.has(cb.dataset.ind);
+    for (const cb of indPanel.querySelectorAll('input[data-ind]')) cb.checked = cb.defaultChecked = on.has(cb.dataset.ind);
   }
 }
 async function load() {
@@ -762,6 +770,8 @@ async function mountBotConfig(containerId, inst, gran, prefix) {
     if (isViewedCombo()) botStateCache = d2.botState;
   };
   const save = async (patch, control) => {
+    // an earlier 'saved' must not stay beside a refusal
+    for (const k of ['Saved', 'StratSaved']) document.getElementById(bid(prefix, k))?.replaceChildren();
     if (!await postSave(control, '/api/settings', { bot: { bots: { [combo]: patch } } })) return false;
     await refreshModalState();
     await paint('saved');
@@ -943,7 +953,7 @@ async function renderBotStrategyTab(p, inst, gran, entry, save, savedMsg, modalS
     '<label><input type="checkbox" id="' + bid(p, 'ShowAll') + '"' + (showAll ? ' checked' : '') + '> show all strategies (ignore scope)</label>' +
     (current && mismatched(current) ? '<div class="botwarn">declared for ' + esc(scopeOf(current).instrument) + '·' + esc(scopeOf(current).granularity) + ' — assigning to ' + esc(inst) + '·' + esc(gran) + '</div>' : '') +
     (current && !byName.has(current) ? '<div class="botwarn">assigned strategy "' + esc(current) + '" has no active versions (archived?) — reassign or reactivate a version</div>' : '') +
-    (!rows.length ? '<div class="botwarn">No strategies yet — draft one below or with the copilot.</div>' : '') +
+    (!rows.length ? '<div class="botwarn">No strategies yet.</div>' : '') +
     // review fix: an already-active version needs its own assign-only path
     // (bmAssign) — bmActivate stays hidden for it since there's nothing to
     // activate, but "assign the active version" must still be reachable.
@@ -978,12 +988,24 @@ async function renderBotStrategyTab(p, inst, gran, entry, save, savedMsg, modalS
     row.onclick = async () => {
       // a failed activation must NOT be followed by an assign — that would read
       // as 'activated' while the bot silently has no active version to trade
-      if (await postSave(row, '/api/strategies/activate', { id })) await save({ strategyName: editing }, row);
+      document.getElementById(bid(p, 'StratSaved')).textContent = '';
+      if (await postSave(row, '/api/strategies/activate', { id })) await assignActivated(id, editing, row);
     };
   });
+  // The activation is stored even when the assign fails, so repaint the version
+  // list and put the reason and the focus on the control that can retry.
+  async function assignActivated(id, name, control) {
+    if (await save({ strategyName: name }, control)) return;
+    const reason = saveMsg(control).textContent;
+    await renderBotStrategyTab(p, inst, gran, entry, save, undefined, modalState);
+    const retry = el.querySelector('[data-id="' + id + '"] .bmAssign') || document.getElementById(bid(p, 'StratSel'));
+    saveMsg(retry).textContent = 'The version is active, but the bot change failed. ' + reason;
+    retry.focus();
+  }
   document.getElementById(bid(p, 'SaveVersion')).onclick = () => saveVersion(false);
   document.getElementById(bid(p, 'SaveActivate')).onclick = () => saveVersion(true);
   async function saveVersion(activate) {
+    for (const k of ['EditErr', 'StratSaved']) document.getElementById(bid(p, k)).textContent = '';
     const name = document.getElementById(bid(p, 'EditName')).value.trim();
     const prompt = document.getElementById(bid(p, 'EditPrompt')).value;
     const specText = document.getElementById(bid(p, 'EditSpec')).value.trim();
@@ -996,7 +1018,7 @@ async function renderBotStrategyTab(p, inst, gran, entry, save, savedMsg, modalS
     if (activate) {
       const a = await (await fetch('/api/strategies/activate', { method: 'POST', body: JSON.stringify({ id: r.strategy.id }) })).json();
       if (!a.ok) { document.getElementById(bid(p, 'EditErr')).textContent = a.error || 'activation failed'; return; }
-      await save({ strategyName: name }, document.getElementById(bid(p, 'SaveActivate')));
+      await assignActivated(r.strategy.id, name, document.getElementById(bid(p, 'SaveActivate')));
     } else {
       await renderBotStrategyTab(p, inst, gran, entry, save, undefined, modalState);
     }
@@ -2255,6 +2277,8 @@ async function cfg() {
   // one global Save persists every tab in a single POST
   f.onsubmit = async (e) => {
     e.preventDefault();
+    document.getElementById('saved').textContent = '';
+    saveMsg(foot.querySelector('button')).textContent = '';
     const patch = {};
     // News + Advanced + the LLM tab's non-contextual fields: flat fields, all
     // reachable via f.elements[k] regardless of which panel renders them
@@ -2282,7 +2306,6 @@ async function cfg() {
     // official openai must not carry a base URL (a stored one would resolve back
     // to openai-compatible) — clear it explicitly when switching to official.
     if (p === 'openai') patch.OPENAI_BASE_URL = '';
-    document.getElementById('saved').textContent = '';
     if (!await postSave(foot.querySelector('button'), '/api/settings', patch)) return;
     await cfg();
     document.getElementById('saved').textContent = 'saved';

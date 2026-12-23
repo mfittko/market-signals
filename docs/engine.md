@@ -56,7 +56,9 @@ node scripts/signal-server.mjs [--port 8787] [--db data/candles.db] [--settings 
 
 ### Read-only settings, strategies and memories
 
-The running engine does not write `data/settings.json` or the `strategies` and `memories` tables. You change settings, strategies and memories in the Market Signals console.
+The running engine does not write `data/settings.json` or the `strategies` and `memories` tables. You change strategies and memories in the Market Signals console.
+
+While the platform api has an engine settings file (`MS_SETTINGS`), the settings cards and the alert toggles of the console still save through the engine, so these saves are refused too. Until the console saves them to Go, edit `data/settings.json` by hand. Go reads the edit at the next api start.
 
 - `POST` requests to `/api/settings`, `/api/strategies`, `/api/strategies/activate` and `/api/memories` answer 409 with the reason. The halt reset is a settings save, so it is refused too.
 - The dashboard still shows the controls. A refused save shows the reason beside the control and restores the stored value. The settings form keeps its fields as you typed them.
@@ -203,7 +205,7 @@ To turn it on for the alerts that the engine sends, set `PUSHOVER_ENABLED` to `"
 
 ### Live prediction (opt-in)
 
-Live prediction is off by default. It asks a paid provider for the likely next move of the current candle. The result is advisory: the bot, the filter and the notifier never read it. Set both settings below in the console's Settings page, on the "Prediction model" card, or by hand in `data/settings.json`. The engine's own settings modal has no prediction fields.
+Live prediction is off by default. It asks a paid provider for the likely next move of the current candle. The result is advisory: the bot, the filter and the notifier never read it. Set both settings below by hand in `data/settings.json`. The engine's own settings modal has no prediction fields.
 
 - `TYPESAFE_API_KEY` is the provider key. It is a masked, write-only secret, like the LLM API keys. Every prediction run is a paid provider call.
 - `predictionEnabled` is the toggle. It takes `'0'`, `'1'` or a boolean, and it defaults to off.

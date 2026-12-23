@@ -74,8 +74,8 @@ In the console:
 2. The control plane reads the engine with GET calls. The agent `get_prediction` tool and the console use
    the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the mirrored settings
    enable it. When `MS_SETTINGS` names an engine file, each paid attempt also requires opt-in and a matching key
-   in that file. Without it, each attempt checks the Go settings alone. A save on the console Settings page refreshes the mirror.
-   Restart the API after you change the key or the opt-in in that file by hand or in the engine's own settings page.
+   in that file. Without it, each attempt checks the Go settings alone. Change the key or the
+   opt-in in that file by hand, because the running engine does not write it. Then restart the API.
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
@@ -292,8 +292,9 @@ stays the live source until the Go store owns settings writes
   `noTradeGateEnabled` and `botModelCalls` are untouched. While `jobOwner.bot` is `go`, the import also keeps the
   stored `bot` block. After the engine accepts a settings save through the console
   proxy, the api runs the same import before it answers. A failed import is logged, and the answer still reports the
-  engine save. An edit of the file by hand or in the engine's own settings page reaches Go at the next api start or
-  the next console save.
+  engine save. The running engine refuses these saves
+  ([read-only stores](../docs/engine.md#read-only-settings-strategies-and-memories)), so edit the file by hand. The
+  edit reaches Go at the next api start.
 - `GET /api/v1/settings` also returns `owners`, the owner of each job kind. While `owners.bot` is `go`, the **Paper bots**
   card on the Settings page switches each configured bot on or off through the Go `PATCH` and resumes a paused bot, also
   without the engine.
@@ -692,8 +693,8 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   from the stored rows. The quote is the live mid with
   `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
   Go resolves the active bot strategy from the settings and strategy stores. The settings store can lag an edit of
-  the settings file by hand or in the engine's own settings page until the next api start or console save. The
-  strategy store can lag a strategy edit in the engine until the next `strategies-import` run. If it resolves,
+  the settings file by hand until the next api start. The strategy store holds the engine versions of the last
+  `strategies-import` run. If it resolves,
   `engineStrategy` records its `name`, numeric `dbVersion`, `version` (the first eight lowercase hex characters of the
   prompt's SHA-256 hash) and `resolvedAt` (resolution time in UTC RFC3339).
   The reference omits the prompt. Any console strategy frozen on the run takes precedence. If no bot strategy
@@ -840,8 +841,8 @@ https://github.com/mfittko/market-signals/issues/365.
 - When the engine deleted a version, the mirror releases the stored row: it negates `engine_id` and clears `active`. The
   row and its text stay. No legacy `strategyId` resolves to a released row. When the engine saves the same name and
   version again under a new id, the engine's row replaces the stored one.
-- An engine database without strategies is a wrong file, because the engine seeds an empty table. `strategies-import`
-  then prints an error, changes nothing and exits with 1.
+- An engine database without strategies counts as a wrong file, because a mirror of it would release every stored engine
+  version. `strategies-import` then prints an error, changes nothing and exits with 1.
 - A clashed name is never touched. The mirror finds every clashed name before its first write, then inserts nothing and
   changes no flag or `engine_id` for that name. A name clashes when one of its engine versions is stored with another
   prompt, when its `engine_id` is stored on another version, or when it differs only in case
@@ -896,7 +897,8 @@ https://github.com/mfittko/market-signals/issues/365.
      If the command fails with `strategy has journal references`, the engine journal uses the version. Stop and ask the
      owner.
   6. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
-     If the recovery deleted the engine's only strategy, the rerun exits with 1 until the engine seeds its table again.
+     If the recovery deleted the engine's only strategy, the rerun changes nothing and exits with 1. Then stop and ask
+     the owner.
 - A mirror run can archive or deactivate the active version of a name an agent uses. Run ingest freezes only the
   highest active, unarchived version of that name. Without such a version the engine's strategy governs, so an inactive
   draft never reaches a run. Deploy this ingest rule

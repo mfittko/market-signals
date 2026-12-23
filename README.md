@@ -40,7 +40,7 @@ cd market-signals
 node scripts/signal-server.mjs        # dashboard on http://127.0.0.1:8787
 ```
 
-Open http://127.0.0.1:8787. Press ⚙ to configure the LLM provider, and press 🔔 on the combos you want alerts for. Settings live in `data/settings.json`, which is gitignored. See [docs/engine.md](docs/engine.md) for the full engine reference.
+Open http://127.0.0.1:8787. The dashboard shows the settings and does not save them. Set the LLM provider and the `watchers` (the combos you want alerts for, such as `"WTICO/USD|M5"`) by hand in `data/settings.json`, which is gitignored. See [docs/engine.md](docs/engine.md) for the full engine reference.
 
 ### 2. Run the console dev stack
 

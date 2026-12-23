@@ -1589,12 +1589,12 @@ test('strategy select (UI review finding 2) only previews on change — no write
     assert.match(onchangeBlock[0], /el\.dataset\.editing = e\.target\.value/, 'selecting still previews (updates editing state + rerenders)');
     // the explicit, reachable single write path for select-driven assignment
     assert.match(html, /bid\(p, 'AssignBtn'\)/, 'explicit assign button present');
-    assert.match(html, /getElementById\(bid\(p, 'AssignBtn'\)\)\.onclick = \(e\) => save\(\{ strategyName: editing \|\| null \}, e\.target\);/,'assign button is the single explicit write path');
+    assert.match(html, /getElementById\(bid\(p, 'AssignBtn'\)\)\.onclick = \(e\) => save\(\{ strategyName: editing \|\| null \}, e\.target\);/, 'assign button is the single explicit write path');
     assert.match(html, /n === editing \? ' selected' : ''/, 'the select shows the PREVIEWED name, i.e. exactly what + assign would write');
     assert.match(html, /'editing' in el\.dataset \? el\.dataset\.editing : current/, "an explicit '— none —' preview stays representable so a strategy can be detached");
     // both activation call sites surface a failed activation instead of assigning anyway
     assert.match(html, /if \(!a\.ok\) \{ document\.getElementById\(bid\(p, 'EditErr'\)\)\.textContent = a\.error \|\| 'activation failed'; return; \}/, 'save + activate checks the response before assigning');
-    assert.match(html, /if \(await postSave\(row, '\/api\/strategies\/activate', \{ id \}\)\) await save\(\{ strategyName: editing \}, row\);/, 'per-version activate assigns only after a stored activation');
+    assert.match(html, /if \(await postSave\(row, '\/api\/strategies\/activate', \{ id \}\)\) await assignActivated\(id, editing, row\);/, 'per-version activate assigns only after a stored activation');
   });
 });
 
@@ -3083,6 +3083,7 @@ async function withEngineProcess(cwd, fn) {
   const { MS_CONTROL_PLANE_URL, MS_INGEST_TOKEN, ...env } = process.env;
   const child = spawn(process.execPath, [fileURLToPath(new URL('../scripts/signal-server.mjs', import.meta.url)), '--port', '0'], {
     cwd, env: { ...env, HOME: cwd, MS_NO_NOTIFY: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 50000, // below the 60 s of the tests, so a hung engine still gets killed
   });
   const exited = new Promise((r) => child.once('exit', r));
   try {
