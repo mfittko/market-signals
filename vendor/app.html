@@ -1012,11 +1012,13 @@ async function renderBotStrategyTab(p, inst, gran, entry, save, savedMsg, modalS
     let spec = null;
     if (specText) { try { spec = JSON.parse(specText); } catch { document.getElementById(bid(p, 'EditErr')).textContent = 'spec is not valid JSON'; return; } }
     const dedicated = document.getElementById(bid(p, 'EditDedicated')).checked;
-    const r = await (await fetch('/api/strategies', { method: 'POST', body: JSON.stringify({ name, prompt, spec, dedicated, instrument: dedicated ? inst : null, granularity: dedicated ? gran : null }) })).json();
+    const r = await fetch('/api/strategies', { method: 'POST', body: JSON.stringify({ name, prompt, spec, dedicated, instrument: dedicated ? inst : null, granularity: dedicated ? gran : null }) })
+      .then((res) => res.json()).catch(() => ({ error: 'Not saved. The server did not answer.' }));
     if (!r.ok) { document.getElementById(bid(p, 'EditErr')).textContent = r.error; return; }
     el.dataset.editing = name;
     if (activate) {
-      const a = await (await fetch('/api/strategies/activate', { method: 'POST', body: JSON.stringify({ id: r.strategy.id }) })).json();
+      const a = await fetch('/api/strategies/activate', { method: 'POST', body: JSON.stringify({ id: r.strategy.id }) })
+        .then((res) => res.json()).catch(() => ({ error: 'The version is saved but not activated. The server did not answer.' }));
       if (!a.ok) { document.getElementById(bid(p, 'EditErr')).textContent = a.error || 'activation failed'; return; }
       await assignActivated(r.strategy.id, name, document.getElementById(bid(p, 'SaveActivate')));
     } else {

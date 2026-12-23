@@ -28,6 +28,8 @@ open http://127.0.0.1:3000
 
 In the console's Settings, choose a model provider and enter its endpoint and key. This provider drives the engine's filter and chat. The console's `llm` agents need an OpenAI-compatible endpoint and key. Only agents with the `claude-code` runtime use your local Claude Code login. Then tick the markets and timeframes you want to watch.
 
+While the api has an engine settings file (`MS_SETTINGS`), the running engine refuses these saves. Set the values by hand in `data/settings.json` instead: `provider`, the endpoint `OPENAI_BASE_URL`, the model under the provider's name in `models`, the key `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, and the watched pairs in `watchers`, for example `"WTICO/USD|M5"`. Go reads the edit at the next api start.
+
 ## Check the desk
 
 The desk lists every watched market. Each card shows the live price, a strip of recent candles, the bot state, the agents, the last signal and the age of its data. Star a market to keep it at the top, and pick a small, medium or large tile.
@@ -58,7 +60,7 @@ The prediction card on the instrument page asks a paid prediction provider wheth
 
 ![The prediction card for WTI M5.](screen:prediction "One prediction with its probabilities, setup quality and the warning that it has no demonstrated edge.")
 
-Prediction is off by default. Enter the provider key and switch it on in the "Prediction model" card on the console Settings page. Every run is a paid provider call. The prediction is advisory: the bots, the alert filter and the notifier never read it. When an auto-updated prediction flips between long and short, the visible console tab can send a desktop notification. This needs the browser's notification permission and the "Prediction flips between long and short" option under "Desktop notifications from this console" on the Settings page. In a historic backtest these predictions were not more accurate than chance, so treat a prediction as one input among others.
+Prediction is off by default. Enter the provider key and switch it on in the "Prediction model" card on the console Settings page. While the api has an engine settings file (`MS_SETTINGS`), the running engine refuses this save. Then set `TYPESAFE_API_KEY` and `predictionEnabled` (`"1"` for on) by hand in `data/settings.json` and restart the api. Every run is a paid provider call. The prediction is advisory: the bots, the alert filter and the notifier never read it. When an auto-updated prediction flips between long and short, the visible console tab can send a desktop notification. This needs the browser's notification permission and the "Prediction flips between long and short" option under "Desktop notifications from this console" on the Settings page. In a historic backtest these predictions were not more accurate than chance, so treat a prediction as one input among others.
 
 ## Ask the copilot
 

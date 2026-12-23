@@ -871,13 +871,13 @@ export const CHAT_TOOLS = [
 // drafts are chat-only, never a side effect of a trade decision — real
 // source of truth for both the runtime call site and its test).
 export function botToolDefs() {
-  return CHAT_TOOLS.filter((t) => t.name !== 'save_strategy' && t.name !== 'save_memory' && t.name !== 'save_gate_prompt' && t.name !== 'market_prediction');
+  return CHAT_TOOLS.filter((t) => !STORE_WRITE_TOOLS.includes(t.name) && t.name !== 'save_gate_prompt' && t.name !== 'market_prediction');
 }
 // The routes and tools that write settings, strategies and memories. buildServer's
 // storesReadOnly refuses them all, because the console owns these stores.
 const STORE_WRITE_PATHS = ['/api/settings', '/api/strategies', '/api/strategies/activate', '/api/memories'];
 const STORE_WRITE_TOOLS = ['save_strategy', 'save_memory'];
-const STORES_READ_ONLY = 'Not saved. This dashboard no longer changes settings, strategies or memories. Make the change in the Market Signals console.';
+const STORES_READ_ONLY = 'Not saved. This dashboard no longer changes settings, strategies or memories. Change strategies and memories in the Market Signals console. Change settings by hand in data/settings.json while the platform api uses that file, else in the console.';
 // Tools offered to the copilot chat. The prediction tool is offered only while
 // predictions are on, so the model never plans around a tool that will refuse.
 export function chatToolDefs(cfg, storesReadOnly = false) {

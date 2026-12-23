@@ -3151,6 +3151,7 @@ test('the engine process refuses every settings, strategy and memory write, also
         const out = await res.json();
         assert.equal(out.ok, false);
         assert.match(out.error, /Market Signals console/, 'the refusal names the place that saves');
+        assert.match(out.error, /data\/settings\.json/, 'the refusal names the file to edit by hand');
       }
       assert.equal((await post('/api/settings', { info: true }, { origin: 'https://evil.example' })).status, 403, 'the origin guard still runs first');
       assert.equal((await (await fetch(`${base}/api/settings`)).json()).watchers, 'WTICO/USD|M5', 'reads still work');

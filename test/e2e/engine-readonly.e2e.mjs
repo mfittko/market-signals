@@ -148,6 +148,20 @@ test('a save without a server answer is shown as not saved', { skip }, async () 
     await p.keyboard.press('Enter');
     await p.getByText('Not saved. The server did not answer.').waitFor();
     assert.match(await p.textContent('#watchBtn'), /muted/);
+
+    await p.unroute('**/api/settings'); // the bot dialog reads the settings
+    await openBot(p, 'strategy');
+    const editErr = p.locator('#bmEditErr');
+    const onPost = (answer) => (route) => (route.request().method() === 'POST' ? answer(route) : route.continue());
+    await p.route('**/api/strategies', onPost((route) => route.abort()));
+    await p.click('#bmSaveVersion');
+    await editErr.filter({ hasText: 'Not saved. The server did not answer.' }).waitFor();
+
+    // the version is stored, then the activation gets no answer
+    await p.route('**/api/strategies', onPost((route) => route.fulfill({ json: { ok: true, strategy: { id: 2 } } })));
+    await p.route('**/api/strategies/activate', (route) => route.abort());
+    await p.click('#bmSaveActivate');
+    await editErr.filter({ hasText: 'The version is saved but not activated. The server did not answer.' }).waitFor();
   });
 });
 
