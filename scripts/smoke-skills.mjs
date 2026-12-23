@@ -29,7 +29,6 @@ const SENTINEL_BRIEFING = S('skills/market-sentinel/scripts/sentinel_briefing.mj
 const SENTINEL_BRIEFING_FIXTURE = S('test/fixtures/sentinel_briefing_digest.json');
 const PUBLISH_BRIEFING = S('skills/briefing-publisher/scripts/publish_briefing.mjs');
 const FETCH_POSTS = S('scripts/fetch-trump-posts.mjs');
-const EVENT_STUDY = S('scripts/event-study.mjs');
 
 const failures = [];
 
@@ -142,14 +141,6 @@ async function main() {
     const p = out[0];
     for (const k of ['id', 'createdAtISO', 'text']) assert.ok(p[k], `post missing ${k}`);
     assert.ok(!/[<>]/.test(p.text), 'text still contains HTML tags');
-  });
-
-  // 4c. Event study runs single-feed (F2) and returns a status without throwing.
-  await check('event-study single-feed', () => {
-    const res = run(EVENT_STUDY, ['--at', '2026-07-08T14:35:00Z', '--instrument', 'NAS100/USD', '--market', 'indices', '--pre', '5', '--post', '15'], { timeout: 60000 });
-    const out = parseJson(res, 'event-study');
-    assert.ok(typeof out.status === 'string', 'event-study missing status');
-    assert.equal(out.symbol, 'NAS100/USD');
   });
 
   // 5. truthsocial FAIL-LOUD (A1) — dead CDP endpoint, no creds needed.

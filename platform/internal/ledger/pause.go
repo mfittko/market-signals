@@ -27,6 +27,10 @@ type Pause struct {
 	StartingBalance float64   `json:"startingBalance"`
 }
 
+type bookReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
 // Pauses returns the active pauses by combo, "<instrument>|<granularity>". A pause is active while no later resume of
 // the combo and no later balance reset is in the journal.
 // shortcut: scans the whole journal, add an index on action when a mark becomes slow.

@@ -250,13 +250,7 @@ Each skill is a self-contained `SKILL.md` with Node scripts. You can run it from
 
 ## Backtesting
 
-- Supertrend: every watcher run reports the flip-following backtest for its window. The growing `candles` and `signals` tables support longer studies.
-- Event studies: a 2-week harness measures Truth Social market impact (`scripts/fetch-trump-posts.mjs`, `classify-post.mjs`, `event-study.mjs`, `backtest.mjs`). It has per-instrument routing (F1), single-feed windows (F2) and validated candle symbols (F3, `config/candle-symbols.json`). That file is also the dashboard's instrument catalog.
-
-```bash
-node scripts/fetch-trump-posts.mjs --since 2026-06-27T00:00:00Z --until 2026-07-11T00:00:00Z --out posts.json
-node scripts/backtest.mjs --posts posts.json --since 2026-06-27T00:00:00Z --until 2026-07-11T00:00:00Z --format markdown
-```
+Every watcher run reports the flip-following backtest for its window. The growing `candles` and `signals` tables support longer studies. `config/candle-symbols.json` lists the validated candle symbols and is also the dashboard's instrument catalog.
 
 ## Packaging
 
