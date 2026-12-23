@@ -453,7 +453,7 @@ func (offline) RoundTrip(*http.Request) (*http.Response, error) {
 // The api starts the position monitor without an engine URL: health reports a clean monitor pass. It also starts the
 // weekly strategy review, which stores its first review at once.
 func TestStartRunsTheMonitorAndTheReviewWithoutAnEngine(t *testing.T) {
-	for _, k := range []string{"MS_SETTINGS", "MS_PULLBACK_JOURNAL", "MS_PULLBACK_START"} {
+	for _, k := range []string{"MS_PULLBACK_JOURNAL", "MS_PULLBACK_START"} {
 		t.Setenv(k, "")
 	}
 	local := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
@@ -512,6 +512,96 @@ func TestStartRunsTheMonitorAndTheReviewWithoutAnEngine(t *testing.T) {
 	}
 	if reviews != 1 {
 		t.Fatalf("%d strategy reviews after the start, want 1", reviews)
+	}
+}
+
+// An MS_SETTINGS that is left in the environment names a file with other values. The api must not import it at a start
+// and must not ask it for the prediction consent, neither to grant it nor to block it.
+func TestStartIgnoresALegacySettingsFile(t *testing.T) {
+	for _, k := range []string{"MS_PULLBACK_JOURNAL", "MS_PULLBACK_START"} {
+		t.Setenv(k, "")
+	}
+	for _, name := range []string{"settings-import", "strategies-import", "memories-import"} {
+		if _, err := os.Stat(filepath.Join("..", name)); !os.IsNotExist(err) {
+			t.Errorf("the command %s still exists: %v", name, err)
+		}
+	}
+	local := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	network := http.DefaultTransport
+	http.DefaultTransport = offline{}
+	defer func() { http.DefaultTransport = network }()
+
+	dir := t.TempDir()
+	path, file := filepath.Join(dir, "ms.db"), filepath.Join(dir, "settings.json")
+	t.Setenv("MS_SETTINGS", file)
+	_, release, err := db.OpenStack(t.Context(), path, "test") // creates the tables
+	if err != nil {
+		t.Fatal(err)
+	}
+	release() // start takes the lock
+	d, err := db.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Exec(`INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated)
+		VALUES (1,'trend',1,'go edit','console','2026-07-01T00:00:00.000000Z',1,0,0);
+		INSERT INTO standing_rules (source_key,content,weight,source,archived,created_at,updated_at)
+		VALUES ('memory:1','go edit',2,'chat',0,'2026-07-01T00:00:00.000000Z','2026-07-02T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() (out string) {
+		t.Helper()
+		if err := d.QueryRow(`SELECT (SELECT json_group_array(json_array(key,value,revision)) FROM settings) ||
+			(SELECT json_group_array(json_array(engine_id,name,version,prompt,active,archived)) FROM strategies) ||
+			(SELECT json_group_array(json_array(source_key,content,weight,archived,updated_at)) FROM standing_rules) ||
+			(SELECT max(revision) FROM settings_revisions)`).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	for _, tc := range []struct {
+		name, enabled, file string
+		predict             int // no candle is stored, so an allowed request answers 404
+	}{
+		{"legacy consent off", "1", `{"predictionEnabled":"0","TYPESAFE_API_KEY":"legacy","watchers":"XAU/USD|H1","port":1}`, http.StatusNotFound},
+		{"legacy consent on", "0", `{"predictionEnabled":"1","TYPESAFE_API_KEY":"go-key","watchers":"XAU/USD|H1"}`, http.StatusConflict},
+		{"broken file", "1", `{`, http.StatusNotFound},
+	} {
+		if err := os.WriteFile(file, []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{
+			"predictionEnabled": tc.enabled, "TYPESAFE_API_KEY": "go-key", "watchers": "WTICO/USD|M5"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		before := stored()
+		ctx, cancel := context.WithCancel(t.Context())
+		addr, done := freeAddr(t), make(chan error, 1)
+		go func() {
+			done <- start(ctx, slog.New(slog.DiscardHandler), addr, path, "", false, "w", "i")
+		}()
+		var resp *http.Response
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if resp, err = local.Post("http://"+addr+"/api/v1/predict", "application/json", strings.NewReader(`{"instrument":"WTICO/USD","granularity":"M5"}`)); err == nil {
+				break
+			}
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(tc.name, err)
+		}
+		if err != nil {
+			t.Fatal(tc.name, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.predict {
+			t.Errorf("%s: the prediction answers %d, want %d", tc.name, resp.StatusCode, tc.predict)
+		}
+		if after := stored(); after != before {
+			t.Errorf("%s: the start changed the Go stores: %s, was %s", tc.name, after, before)
+		}
 	}
 }
 

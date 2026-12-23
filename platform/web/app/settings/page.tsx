@@ -20,7 +20,7 @@ const NO_GO_BACKEND = ['pi', 'anthropic']; // FlipJudge.backend in internal/api/
 const MASK = '•••';
 
 // Every save sends only the fields that changed. Keys are write-only: blank keeps the stored key.
-// The console proxy accepts only known keys (consoleSettingsKeys in internal/api/proxy.go); a new field goes there too.
+// The api no longer forwards this route; it always names Go as the source of the settings, so no save reaches it.
 async function save(patch: object) {
   return api<{ ok: boolean; error?: string }>('/engine/settings', { method: 'POST', body: JSON.stringify(patch) });
 }

@@ -9,12 +9,8 @@
 #   scripts/dev.sh logs    tail the development logs
 #   scripts/dev.sh run api|worker|web   one live service in the foreground, for a supervisor such as launchd
 # Environment: MS_ENGINE_URL (default: the engine on 127.0.0.1:8787 when reachable). The control plane reads its
-#              health and settings, and its signals while jobOwner.alerts is not go. The save of the watched pairs
-#              also reads its portfolio while jobOwner.bot is not go. The console proxy forwards POST /settings.
-#              MS_SETTINGS (engine settings.json; the control plane imports it into the settings store at start,
-#              and every model call reads its provider from the store; the worker reads it from the control plane).
-#              Without MS_SETTINGS the launcher passes only this checkout's own data/settings.json. A worktree never
-#              reads the main checkout's file.
+#              health, and its signals while jobOwner.alerts is not go. It sends no write to the engine.
+#              The settings live in the database of the stack. No data/settings.json is passed or imported.
 # Secrets: each stack's env file (.dev/env live, .dev/dev/env development; mode 600, gitignored) holds its own worker
 #          and ingest tokens, generated once.
 set -euo pipefail
@@ -136,22 +132,14 @@ engine_url() {
   if curl -fsS -m 6 http://127.0.0.1:8787/api/health >/dev/null 2>&1; then echo http://127.0.0.1:8787; else echo ""; fi
 }
 
-settings_file() {
-  if [ -n "${MS_SETTINGS:-}" ]; then echo "$MS_SETTINGS"; return; fi
-  # only this checkout's own file: a worktree never falls back to the main checkout's live settings
-  if [ -f "$ROOT/../data/settings.json" ]; then echo "$ROOT/../data/settings.json"; fi
-  return 0
-}
-
 # run <api|worker|web>: one service in the foreground, for a supervisor such as launchd.
 # The engine URL is not probed here: the engine may start after this service, and the control plane retries.
 run() {
   load_env
   case "${1:-}" in
     api) cd "$ROOT"
-      # the api imports the settings file into the store at start; the model calls read the store.
       # The database path goes in as an env var only: a prebuilt api that predates it ignores the variable.
-      MS_DB_PATH="$RUN/ms.db" MS_SETTINGS="$(settings_file)" MS_ALLOWED_ORIGINS="$(api_origins)" \
+      MS_DB_PATH="$RUN/ms.db" MS_ALLOWED_ORIGINS="$(api_origins)" \
         MS_ENGINE_URL="${MS_ENGINE_URL:-http://127.0.0.1:8787}" exec "$RUN/bin/api" ;;
     worker) cd "$ROOT"
       # same sh step as `up`: a path with `=` in it must not be an operand of env
@@ -191,7 +179,7 @@ up() {
   # starts; the api logs "control plane listening" only after its listen succeeded. An api that was already up needs
   # no proof: alive() already showed it is this checkout's.
   if ! alive api; then
-    MS_DB_PATH="$RUN/ms.db" MS_SETTINGS="$(settings_file)" MS_ENGINE_URL="$engine" start api "$ROOT" "$RUN/bin/api"
+    MS_DB_PATH="$RUN/ms.db" MS_ENGINE_URL="$engine" start api "$ROOT" "$RUN/bin/api"
     wait_listening api "control plane" "control plane listening" 8081 "$MS_API_URL/api/v1/health" 20
   fi
   wait_http "$MS_API_URL/api/v1/health" "control plane" 20
@@ -216,7 +204,7 @@ up() {
   echo "Console:        http://127.0.0.1:3000"
   echo "Control plane:  $MS_API_URL/api/v1/health"
   echo "Database:       $RUN/ms.db"
-  echo "Engine (read):  ${engine:-not connected; no engine settings and no Node signals}"
+  echo "Engine (read):  ${engine:-not connected; no Node signals}"
   echo "Ingest token for the engine hook: $RUN/env"
 }
 

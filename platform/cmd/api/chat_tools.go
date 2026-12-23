@@ -29,7 +29,7 @@ func readSource(r io.Reader, limit int64) ([]byte, error) {
 	return out, nil
 }
 
-func chatTools(d *sql.DB, path string, client *http.Client) *chat.ToolGateway {
+func chatTools(d *sql.DB, client *http.Client) *chat.ToolGateway {
 	get := func(ctx context.Context, url string, limit int64) ([]byte, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
@@ -58,7 +58,7 @@ func chatTools(d *sql.DB, path string, client *http.Client) *chat.ToolGateway {
 			return string(data), err
 		},
 		Sentinel: func(ctx context.Context, instrument string, hours, maxItems int) ([]byte, error) {
-			v, err := chat.CurrentSettings(ctx, d, path)
+			snap, err := settings.Load(ctx, d)
 			if err != nil {
 				return nil, err
 			}
@@ -66,7 +66,7 @@ func chatTools(d *sql.DB, path string, client *http.Client) *chat.ToolGateway {
 			for _, prefix := range []string{"NEWSAPI_AI_", "GNEWS_"} {
 				for _, suffix := range []string{"KEY", "MODE", "INSTRUMENTS", "REQUEST_BUDGET", "BACKGROUND"} {
 					k := prefix + suffix
-					value := v[k]
+					value := snap.Values[k]
 					if value == nil {
 						value = sentinelEnvValue(suffix, os.Getenv(k))
 					}

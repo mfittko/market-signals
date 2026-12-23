@@ -1,21 +1,11 @@
 package api
 
 import (
-	"bytes"
-	"database/sql"
-	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
-	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,191 +175,12 @@ func TestSettingsRouteNamesTheJobOwners(t *testing.T) {
 			call(t, "PUT", api+"/operator/job-owners", "op", `{"bot":"go"}`, nil)
 		}
 		code, out := call(t, "GET", api+"/settings", "", "", nil)
-		if owners, _ := out["owners"].(map[string]any); code != http.StatusOK || owners["bot"] != want || owners["alerts"] != "node" {
-			t.Fatalf("want bot owner %s: %d %v", want, code, out)
+		if owners, _ := out["owners"].(map[string]any); code != http.StatusOK || owners["bot"] != want || owners["alerts"] != "node" || out["engineFile"] != false {
+			t.Fatalf("want bot owner %s and no engine file: %d %v", want, code, out)
 		}
 		if want == "go" {
 			call(t, "PUT", api+"/operator/job-owners", "op", `{"bot":"node"}`, nil)
 		}
-	}
-}
-
-func TestSettingsRouteSaysWhetherAnEngineFileIsSet(t *testing.T) {
-	for api, want := range map[string]bool{settingsServer(t): false, newFileEngine(t, `{}`).api: true} {
-		if code, out := call(t, "GET", api+"/settings", "", "", nil); code != http.StatusOK || out["engineFile"] != want {
-			t.Fatalf("want engineFile %t: %d %v", want, code, out)
-		}
-	}
-}
-
-// fileEngine is an engine whose settings route merges a posted patch into its settings file. A provider named
-// "refused" answers 400 and writes nothing.
-type fileEngine struct {
-	api, path string
-	db        *sql.DB
-	log       *bytes.Buffer
-}
-
-func newFileEngine(t *testing.T, file string) *fileEngine {
-	t.Helper()
-	e := &fileEngine{path: filepath.Join(t.TempDir(), "settings.json"), db: testutil.DB(t), log: &bytes.Buffer{}}
-	e.write(t, file)
-	var inside atomic.Int32
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, _ *http.Request) {
-		b, _ := os.ReadFile(e.path)
-		w.Write(b)
-	})
-	mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
-		if inside.Add(1) != 1 {
-			t.Error("two settings saves reached the engine at the same time")
-		}
-		defer inside.Add(-1)
-		var file, patch map[string]any
-		b, _ := os.ReadFile(e.path)
-		_ = json.Unmarshal(b, &file)
-		_ = json.NewDecoder(r.Body).Decode(&patch)
-		if patch["provider"] == "refused" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "provider must be known"})
-			return
-		}
-		if file == nil { // the fixture of a broken file
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
-		}
-		maps.Copy(file, patch)
-		b, _ = json.Marshal(file)
-		_ = os.WriteFile(e.path, b, 0o600)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	})
-	eng := httptest.NewServer(mux)
-	t.Cleanup(eng.Close)
-	srv := New(Config{EngineURL: eng.URL, SettingsPath: e.path, OperatorToken: "op"}, queue.NewDB(e.db), slog.New(slog.NewTextHandler(e.log, nil)))
-	hs := httptest.NewServer(srv.Handler())
-	t.Cleanup(hs.Close)
-	e.api = hs.URL + "/api/v1"
-	e.start(t)
-	return e
-}
-
-func (e *fileEngine) write(t *testing.T, file string) {
-	t.Helper()
-	if err := os.WriteFile(e.path, []byte(file), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// start imports the file as an api start does.
-func (e *fileEngine) start(t *testing.T) {
-	t.Helper()
-	if _, err := settings.Import(t.Context(), e.db, e.path); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// save posts patch through the console proxy and returns the status and the revision header.
-func (e *fileEngine) save(t *testing.T, patch string) (int, string) {
-	t.Helper()
-	res, err := http.Post(e.api+"/engine/settings", "application/json", strings.NewReader(patch))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	return res.StatusCode, res.Header.Get(settingsRevisionHeader)
-}
-
-func (e *fileEngine) stored(t *testing.T) settings.Snapshot {
-	t.Helper()
-	snap, err := settings.Load(t.Context(), e.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return snap
-}
-
-func TestEngineSaveReachesTheStoreBeforeTheAnswer(t *testing.T) {
-	e := newFileEngine(t, `{"watchers":"WTICO/USD|M5","GNEWS_MODE":"off"}`)
-	if code, rev := e.save(t, `{"GNEWS_MODE":"auto"}`); code != http.StatusOK || rev != "1 2" || e.stored(t).Values["GNEWS_MODE"] != "auto" {
-		t.Fatal("save:", code, rev, e.stored(t))
-	}
-	if code, rev := e.save(t, `{"GNEWS_MODE":"auto"}`); code != http.StatusOK || rev != "2 2" || e.stored(t).Revision != 2 {
-		t.Fatal("a save without a change:", code, rev, e.stored(t))
-	}
-	// The import rules stay: a key that the schema refuses keeps its stored value and is logged.
-	e.write(t, `{"watchers":"WTICO/USD|M5","GNEWS_MODE":"auto","port":"bad"}`)
-	if code, _ := e.save(t, `{"freshBars":3}`); code != http.StatusOK || e.stored(t).Values["freshBars"] != float64(3) || !strings.Contains(e.log.String(), "port") {
-		t.Fatal("a skipped key:", code, e.stored(t), e.log)
-	}
-}
-
-func TestRefusedEngineSaveImportsNothing(t *testing.T) {
-	e := newFileEngine(t, `{"watchers":"WTICO/USD|M5"}`)
-	e.write(t, `{"watchers":"XAU/USD|H1"}`) // a hand edit, which an import would copy
-	for _, patch := range []string{`{"provider":"refused"}`, `{"bot":{}}`} {
-		if code, rev := e.save(t, patch); code < 400 || rev != "" || e.stored(t).Values["watchers"] != "WTICO/USD|M5" || e.stored(t).Revision != 1 {
-			t.Fatal(patch, code, rev, e.stored(t))
-		}
-	}
-}
-
-func TestFailedImportAfterAnEngineSaveIsLoggedAndTheSaveStands(t *testing.T) {
-	e := newFileEngine(t, `{"watchers":"WTICO/USD|M5"}`)
-	e.write(t, `{"OPENAI_API_KEY":"sk-SECRET"`)
-	if code, rev := e.save(t, `{"TYPESAFE_API_KEY":"ts-SECRET"}`); code != http.StatusOK || rev != "" || e.stored(t).Revision != 1 {
-		t.Fatal(code, rev, e.stored(t))
-	}
-	if !strings.Contains(e.log.String(), "settings import failed") || strings.Contains(e.log.String(), "SECRET") {
-		t.Fatal("log:", e.log)
-	}
-}
-
-func TestParallelEngineSavesAreImportedInTurn(t *testing.T) {
-	e := newFileEngine(t, `{"freshBars":100}`)
-	var wg sync.WaitGroup
-	for i := range 8 {
-		wg.Go(func() {
-			if code, rev := e.save(t, fmt.Sprintf(`{"freshBars":%d}`, i)); code != http.StatusOK || rev == "" {
-				t.Error(i, code, rev)
-			}
-		})
-	}
-	wg.Wait()
-	var file map[string]any
-	b, _ := os.ReadFile(e.path)
-	if json.Unmarshal(b, &file) != nil || e.stored(t).Values["freshBars"] != file["freshBars"] || e.stored(t).Revision != 9 {
-		t.Fatalf("store %v, file %s", e.stored(t), b)
-	}
-}
-
-// A console save of the pair must count at once, else the next import could remove the pair of an enabled bot.
-func TestGoBotIsEnabledOnlyWithThePairOfTheLastEngineSave(t *testing.T) {
-	const off = `{"bots":{"WTICO/USD|M5":{"enabled":false,"allocationPct":50},"XAU/USD|H1":{"enabled":false}}}`
-	e := newFileEngine(t, `{"watchers":"WTICO/USD|M5, XAU/USD|H1","bot":`+off+`}`)
-	if code, out := call(t, "PUT", e.api+"/operator/job-owners", "op", `{"bot":"go"}`, nil); code != http.StatusOK {
-		t.Fatal(code, out)
-	}
-	enable := func() (int, map[string]any) {
-		return call(t, "PATCH", e.api+"/settings", "", fmt.Sprintf(`{"baseRevision":%d,"bot":%s}`, e.stored(t).Revision,
-			strings.Replace(off, `"XAU/USD|H1":{"enabled":false}`, `"XAU/USD|H1":{"enabled":true}`, 1)), nil)
-	}
-	if code, _ := e.save(t, `{"watchers":"WTICO/USD|M5"}`); code != http.StatusOK {
-		t.Fatal(code)
-	}
-	if code, out := enable(); code != http.StatusConflict || out["code"] != "bot_needs_pair" {
-		t.Fatal("enabled without its pair:", code, out)
-	}
-	if code, _ := e.save(t, `{"watchers":"WTICO/USD|M5, XAU/USD|H1"}`); code != http.StatusOK {
-		t.Fatal(code)
-	}
-	if code, out := enable(); code != http.StatusOK {
-		t.Fatal(code, out)
-	}
-	before := e.stored(t)
-	e.start(t)
-	after := e.stored(t)
-	bots := after.Values["bot"].(map[string]any)["bots"].(map[string]any)
-	if !reflect.DeepEqual(after, before) || bots["XAU/USD|H1"].(map[string]any)["enabled"] != true || after.Values["watchers"] != "WTICO/USD|M5, XAU/USD|H1" {
-		t.Fatalf("an api start changed the settings: %v, was %v", after, before)
 	}
 }
 

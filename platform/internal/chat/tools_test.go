@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -220,35 +218,18 @@ func TestRuleToolOffersOnlyKindsThatCanFire(t *testing.T) {
 }
 
 func TestToolPredictionOptIn(t *testing.T) {
-	g := &ToolGateway{DB: testutil.DB(t), Prediction: &prediction.Service{}}
-	for _, enabled := range []string{"0", "1", "0"} {
-		if _, _, err := settings.Write(t.Context(), g.DB, settings.FromImport, map[string]any{"predictionEnabled": enabled, "TYPESAFE_API_KEY": "k"}, nil); err != nil {
-			t.Fatal(err)
-		}
-		defs := g.Defs()
-		if (defs[0].Name == "market_prediction") != (enabled == "1") {
-			t.Fatalf("enabled %s, got %v", enabled, defs)
-		}
-	}
-}
-
-func TestPredictionRespectsLiveConsent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
 	g := predictionGateway(t)
-	g.Prediction.SettingsPath = path
-	for body, enabled := range map[string]bool{
-		"{": false, `{"predictionEnabled":"0","TYPESAFE_API_KEY":"fixture"}`: false,
-		`{"predictionEnabled":"1","TYPESAFE_API_KEY":"other"}`:    false,
-		`{"predictionEnabled":"1","TYPESAFE_API_KEY":""}`:         false,
-		`{"predictionEnabled":"1","TYPESAFE_API_KEY":"fixture"}`:  true,
-		`{"predictionEnabled":"1","TYPESAFE_API_KEY":"fixture "}`: true,
-	} {
-		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+	for _, tc := range []struct {
+		enabled, key string
+		want         bool
+	}{{"0", "fixture", false}, {"1", "fixture", true}, {"1", "", false}, {"1", "fixture", true}, {"0", "fixture", false}} {
+		if _, _, err := settings.Write(t.Context(), g.DB, settings.FromAPI, map[string]any{"predictionEnabled": tc.enabled, "TYPESAFE_API_KEY": tc.key}, nil); err != nil {
 			t.Fatal(err)
 		}
+		// The call answers from the stored run, so only the consent check can refuse it.
 		_, failed, err := g.Call(t.Context(), "market_prediction", []byte("{}"))
-		if (g.Defs()[0].Name == "market_prediction") != enabled || failed == enabled || err != nil {
-			t.Fatalf("want prediction enabled=%v, failed=%v, err=%v", enabled, failed, err)
+		if (g.Defs()[0].Name == "market_prediction") != tc.want || failed == tc.want || err != nil {
+			t.Fatalf("%+v: failed=%v, err=%v", tc, failed, err)
 		}
 	}
 }

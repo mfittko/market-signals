@@ -32,7 +32,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/rules"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/watch"
 )
 
@@ -81,10 +80,6 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	// covers the returns before run; run calls release itself after its loops stop, and a second call does nothing.
 	defer release()
 	st := queue.NewDB(store)
-	settingsPath := os.Getenv("MS_SETTINGS")
-	if settingsPath != "" {
-		importSettings(ctx, st.DB, settingsPath, log)
-	}
 	if seed {
 		if err := seedAgents(ctx, st); err != nil {
 			return fmt.Errorf("seed: %w", err)
@@ -92,7 +87,6 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	}
 	cfg := api.Config{WorkerToken: worker, IngestToken: ingest, EngineURL: engine, AllowedOrigins: parseOrigins(env("MS_ALLOWED_ORIGINS", "localhost:3000,127.0.0.1:3000")), BackupDir: os.Getenv("MS_BACKUP_DIR"), OperatorToken: os.Getenv("MS_OPERATOR_TOKEN")}
 	cfg.STTBin = os.Getenv("MS_STT_BIN")
-	cfg.SettingsPath = settingsPath
 	home, _ := os.UserHomeDir()
 	claude := runtime.FindClaude(home, os.Getenv("PATH"))
 	configureChat(&cfg, st.DB, claude, log)
@@ -301,19 +295,6 @@ func pullbackLoop(getenv func(string) string, specPath string, d *sql.DB, zone *
 	pb := &research.Pullback{Spec: spec, Feed: &research.FXEmpire{Client: &http.Client{Timeout: 25 * time.Second}}, Journal: path, Start: start, DB: d, Zone: zone, Log: log, Open: open}
 	log.Info("pullback journal on", "journal", path, "start", start)
 	return func(ctx context.Context) { pb.Run(ctx, time.Hour) }
-}
-
-// importSettings mirrors the settings file into the store, so an edit of the file by hand reaches Go at the
-// next api start. The engine proxy runs the same import after each console save. The mirror resets every mirrored schema key to the file. It leaves the job owner flags,
-// botModelCalls and noTradeGateEnabled alone, and keeps bot while jobOwner.bot is go. A failed import is
-// logged and the stored values stay.
-func importSettings(ctx context.Context, d *sql.DB, path string, log *slog.Logger) {
-	rep, err := settings.Import(ctx, d, path)
-	if err != nil {
-		log.Error("settings import failed; the stored settings stay", "file", path, "err", err)
-		return
-	}
-	log.Info("settings imported", "file", path, "revision", rep.Revision, "changed", rep.Changed, "skipped", rep.Skipped, "notes", rep.Notes)
 }
 
 // storeSource is the control plane's model config source: it reads the settings store and today's model spend

@@ -16,7 +16,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/spend"
 )
 
-// Writes here do not reach the engine. Imports replace mirrored settings but preserve the Go no-trade gate.
+// The Go store owns the settings. Writes here do not reach the engine, and no import overwrites them.
 
 const maxSettingsBody = 256 << 10
 
@@ -26,9 +26,9 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
-	// engineFile tells the console where its settings cards save: true means the engine file, which the store mirrors.
+	// engineFile false tells the console to read and save its settings here, never through the engine.
 	writeJSON(w, http.StatusOK, map[string]any{"revision": snap.Revision, "settings": settings.Masked(snap.Values), "owners": jobOwners(snap.Values),
-		"engineFile": s.cfg.SettingsPath != ""})
+		"engineFile": false})
 }
 
 // localWorker answers 404 itself and returns false unless the request comes from a loopback peer without proxy

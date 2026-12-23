@@ -21,13 +21,11 @@ var projections = map[string]string{
 	"candles":                    "instrument,granularity,time,open,high,low,close,volume",
 	"signals":                    "instrument,granularity,time,kind,signal,price,win_rate,verdict,reason,notified",
 	"signal_snapshots":           "instrument,granularity,time,schema_version,snapshot,filter_verdict,filter_model,filter_prompt_hash,filter_prompt_version,context",
-	"strategies":                 "engine_id,name,version,prompt,spec,instruments,created_by,created_at,active,archived,instrument,granularity,dedicated",
 	"trades":                     "source_key,position_id,instrument,granularity,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason,strategy_hash,strategy_name",
 	"bot_journal":                "source_key,at,action,position_id,reason,context",
 	"portfolio_account":          "starting_balance,cash,halted,peak_equity,created_at",
 	"chat_threads":               "source_key,title,instrument,granularity,created_at",
 	"chat_messages":              "source_key,thread_key,role,content,context,created_at",
-	"standing_rules":             "source_key,content,weight,source,archived,created_at,updated_at",
 	"prompt_versions":            "gate,version,prompt,created_by,created_at,active,engine_id",
 	"predictions":                "engine_id,instrument,granularity,candle_time,forming,price,horizon_bars,asked_at,provider,model,action,probabilities,confidence,quality,trend_confirmed,latency_ms,state",
 	"rechecks":                   "source_key,instrument,granularity,signal_time,at,verdict,reason,prompt_version",
@@ -47,12 +45,10 @@ var rowKeys = map[string]rowKey{
 	"candles":                    {unique: []string{"instrument", "granularity", "time"}},
 	"signals":                    {unique: []string{"instrument", "granularity", "time", "kind"}},
 	"signal_snapshots":           {unique: []string{"instrument", "granularity", "time"}},
-	"strategies":                 {unique: []string{"name", "version"}},
 	"trades":                     {unique: []string{"source_key"}},
 	"bot_journal":                {unique: []string{"source_key"}},
 	"chat_threads":               {unique: []string{"source_key"}},
 	"chat_messages":              {unique: []string{"source_key"}},
-	"standing_rules":             {unique: []string{"source_key"}},
 	"prompt_versions":            {unique: []string{"gate", "version"}},
 	"predictions":                {unique: []string{"engine_id"}, locate: []string{"instrument", "granularity", "candle_time"}},
 	"rechecks":                   {unique: []string{"source_key"}},
@@ -65,7 +61,6 @@ var sourceColumns = map[string]string{
 	"candles":                    projections["candles"],
 	"signals":                    projections["signals"],
 	"signal_snapshots":           projections["signal_snapshots"],
-	"strategies":                 "id,name,version,prompt,spec,instruments,created_by,created_at,active,archived,instrument,granularity,dedicated",
 	"bot_trades":                 "id,position_id,instrument,granularity,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason",
 	"bot_journal":                "id,at,action,position_id,reason,context",
 	"bot_state":                  "key,value",
@@ -73,7 +68,6 @@ var sourceColumns = map[string]string{
 	"positions":                  "id,instrument,side,notional,units,entry_price,entry_time,leverage,margin,stop,target,last_mark,stale,granularity,last_mark_at",
 	"chat_threads":               "id,title,instrument,granularity,created_at",
 	"chat_messages":              "id,thread_id,role,content,context,created_at",
-	"memories":                   "id,content,weight,source,archived,created_at,updated_at",
 	"gate_prompts":               "id,gate,version,prompt,created_by,created_at,active",
 	"predictions":                "id," + strings.TrimPrefix(projections["predictions"], "engine_id,"),
 	"signal_rechecks":            "id,instrument,granularity,signal_time,at,verdict,reason,prompt_version",
@@ -223,7 +217,7 @@ func (s *summary) add(values []any) {
 		case time.Time:
 			v = db.TS(x)
 		case string:
-			if col == "context" || col == "snapshot" || col == "spec" {
+			if col == "context" || col == "snapshot" {
 				v = canonicalJSON(x)
 			}
 		}

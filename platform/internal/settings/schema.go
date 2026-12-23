@@ -1,6 +1,6 @@
 // Package settings is the typed settings store in the SQLite database. Each key has one schema
-// entry, secrets are masked on read, and every change adds a revision. The legacy
-// settings.json stays the live source: Import mirrors it one way and can rerun.
+// entry, secrets are masked on read, and every change adds a revision. This store owns
+// the settings; no command or api start runs Import, the old mirror of settings.json.
 package settings
 
 import (

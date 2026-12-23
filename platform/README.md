@@ -72,22 +72,17 @@ In the console:
    the bundled fixture and reads neither the candle store nor the engine. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and the Go paper account.
    A new store has no paper account, so such a run answers 502 with `paper account not seeded` until `go run ./cmd/ledger-import --book <node book SQLite file> --db .dev/dev/ms.db --commit` has created one. Stop the stack for that import. The launcher connects to `127.0.0.1:8787` when it is up, or to `MS_ENGINE_URL`.
 2. The control plane reads the engine with GET calls. The agent `get_prediction` tool and the console use
-   the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the mirrored settings
-   enable it. When `MS_SETTINGS` names an engine file, each paid attempt also requires opt-in and a matching key
-   in that file. Without it, each attempt checks the Go settings alone. Change the key or the
-   opt-in in that file by hand, because the running engine does not write it. Then restart the API.
+   the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the Go settings
+   enable it. Each paid attempt checks the opt-in and the key in the Go settings again, so a change on the Settings page
+   also stops the retries of a running request.
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
-   keeper), and the paper book comes from the Go paper account. One read of the engine's paper book is left, while `jobOwner.bot` is not `go`:
-   the check before an engine settings save removes a watched pair. The console reads the book at `GET /api/v1/portfolio` and the signal
-   feed at `GET /api/v1/signals`. The engine answers the feed while `jobOwner.alerts` is not `go`. The console proxy also forwards one engine write, `POST /settings`. A settings write may carry only
-   the keys the console Settings page edits (model, watchers, alerts, signal filter, news, and the prediction
-   keys `TYPESAFE_API_KEY` and `predictionEnabled`). The proxy refuses
-   every other key with 403, including the paper bot switches and allocation (`bot`), executable paths (keys
-   ending in `Bin`) and file paths such as `notesFile`.
+   keeper), and the paper book comes from the Go paper account. The console reads the book at `GET /api/v1/portfolio` and the signal
+   feed at `GET /api/v1/signals`. The engine answers the feed while `jobOwner.alerts` is not `go`. The engine proxy
+   forwards only `GET /signals`. No route forwards a write to the engine.
    `engine.requests` in `/api/v1/health` counts each request that the api sent to the engine since it started, also a
-   failed one. The key is the method and the engine path, such as `GET /api/settings`. `uptimeSeconds` gives the covered
+   failed one. The key is the method and the engine path, such as `GET /api/signals`. `uptimeSeconds` gives the covered
    time. Each health read asks the engine for `GET /api/health`, so that count is never 0 while an engine URL is set.
    `test/engine-inventory.test.mjs` lists the engine calls of the console and the engine paths in Go per file. A change
    that adds, moves or removes such a call updates the list in the same pull request.
@@ -96,12 +91,9 @@ In the console:
 4. Cancel a run from its page. A queued run stops at once. A running one stops at its next heartbeat.
 
 The LLM agent and strategy coaching read the endpoint, model and key from the settings store on every model
-call (see Settings store). The launcher passes the control plane the file `MS_SETTINGS` names, else the engine's
-`data/settings.json` in the launcher's own checkout, and the control plane imports it at start. A git worktree
-never falls back to the main checkout's file. Each development checkout has its own settings store in its
-`platform/.dev/dev/ms.db`, and a control plane start without a settings file keeps the values the last import
-into that file stored. A new worktree without its own `data/settings.json` therefore starts without a key. The
-console dev server never sees the key. Without a key the LLM agent's runs fail
+call (see Settings store). Each development checkout has its own settings store in its
+`platform/.dev/dev/ms.db`. A new store has no key. Enter the provider, the endpoint and the key on the console Settings
+page. The console dev server never sees the key. Without a key the LLM agent's runs fail
 with `model gateway: not_configured`, and the mock agent runs through `scripts/smoke.sh` or the API.
 
 To open the console from another host name, list it in `MS_ALLOWED_ORIGINS` as comma-separated entries. The
@@ -114,8 +106,8 @@ To open the launchd console over Tailscale and let push links reach it:
 - Serve the console on the tailnet: `tailscale serve --bg --https=<port> http://127.0.0.1:3737`.
 - Add the tailnet host to `MS_ALLOWED_ORIGINS` in the live env file and keep the loopback entries, for example
   `localhost:3737,127.0.0.1:3737,<host>.ts.net:<port>`. Restart the API job.
-- Set `consoleUrl` in `data/settings.json` to `https://<host>.ts.net:<port>`, so push links open the console. No
-  settings page can write this key. `switch-launchd.sh up` keeps it and replaces only an unset or `http://127.0.0.1` loopback value; `rollback` removes it.
+- Set `consoleUrl` to `https://<host>.ts.net:<port>` with `PATCH /api/v1/settings` (see [Settings store](#settings-store)),
+  so push links open the console. The Settings page has no field for this key.
 - When `<port>` is 443, write the host without a port in both places (`<host>.ts.net` and `https://<host>.ts.net`):
   a browser leaves the default port out of the `Origin` header.
 
@@ -126,7 +118,7 @@ the run wait, release the worker and resume as a second attempt.
 
 Start the engine with the hook enabled. Use a copy of `data/` so nothing touches the live database. The copy
 listens on port 4123, so start the stack with `MS_ENGINE_URL=http://127.0.0.1:4123 scripts/dev.sh up` to make
-the settings and signal reads use the same copy.
+the signal reads use the same copy.
 
 ```sh
 MS_NO_NOTIFY=1 MS_CONTROL_PLANE_URL=http://127.0.0.1:8081 MS_INGEST_TOKEN=$(grep INGEST platform/.dev/dev/env | cut -d= -f2) \
@@ -171,7 +163,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | Timed follow-up releases the worker and resumes with a fresh attempt | `queue_test.go` |
 | The engine keeps deciding when the control plane is down | `test/control-plane.test.mjs` |
 | A settings write with an unknown key, a wrong type or a path is refused and stores nothing; secrets read masked | `settings/store_test.go`, `api/settings_test.go` |
-| The settings import is idempotent and a changed file adds one revision with only the changed keys | `settings/store_test.go` |
+| An api start and the history import keep the Go settings, strategies and memories | `cmd/api/main_test.go` `TestStartIgnoresALegacySettingsFile`, `legacy/import_test.go` `TestImportKeepsGoStrategiesAndMemories` |
 | An enabled bot without its watcher pair is refused in the write transaction; job owner flags and `botModelCalls` change only through the operator routes | `settings/store_test.go`, `api/settings_test.go` |
 | A failed ledger operation writes nothing | `ledger/ledger_test.go` `TestInjectedErrorLeavesLedgerUnchanged` |
 | A repeated ledger idempotency key books nothing twice; a key reused for another position is refused | `ledger/ledger_test.go` `TestSameKeyBooksOnce`, `TestKeyBoundToTarget` |
@@ -224,7 +216,8 @@ this when a second consumer of the api appears or the checked shapes outgrow `co
 
 ## Import the legacy history
 
-`go run ./cmd/import` copies legacy history and the bot map into the platform SQLite store in one transaction.
+`go run ./cmd/import` copies legacy history and the bot map into the platform SQLite store in one transaction. It
+changes no settings, strategies and memories, because Go owns them.
 Use disposable SQLite files for verification. Pass the engine copy with `-sqlite`, the bot settings with
 `-settings` and the destination with `-db` or `MS_DB_PATH`. Stop the api first. The importer takes the stack
 lock even for a dry run. The default dry run rolls back imported rows and records the report in `import_runs`.
@@ -248,21 +241,10 @@ tables.
 
 ## Settings store
 
-Go keeps a typed copy of the engine settings in its SQLite store (`internal/settings`). The engine's `data/settings.json`
-stays the live source until the Go store owns settings writes
-(https://github.com/mfittko/market-signals/issues/365). The mirror is one way:
+Go owns the settings in its SQLite store (`internal/settings`). The api reads no engine settings file, and `MS_SETTINGS`
+has no effect. The command that copied `data/settings.json` into the store exists only up to the commit before the
+[settings handoff](../docs/job-owners.md#settings-handoff).
 
-- `go run ./cmd/settings-import --settings ../data/settings.json` copies the file into the store. It reads
-  `MS_DB_PATH` or `-db`. It takes the control-plane stack lock first, so it refuses with exit 1 while an api
-  runs on that database, and an api that starts during the import refuses to start and exits with code 1; the api imports
-  the file itself at start when `MS_SETTINGS` is set. An unchanged file adds no revision. A changed file adds one revision that names only
-  the changed keys. Unknown or invalid keys keep their stored value. A NUL character in a string or an object key,
-  nested ones included, makes the settings key invalid. The import trims `OPENAI_BASE_URL` and
-  `consoleUrl`, and a blank value clears the stored one. A refused `OPENAI_BASE_URL` keeps its stored value and removes
-  `OPENAI_API_KEY` from the store (fail closed). A refused `OPENAI_API_KEY`, such as a number or an object, also
-  removes the stored key. In both cases model calls report `not_configured` and no key goes to a stale endpoint
-  or to official OpenAI. The report lists each refused key with the reason it was refused, never a
-  value.
 - `GET /api/v1/settings` returns the store and its `revision`, with every secret masked. `PATCH /api/v1/settings`
   refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled bot whose pair is not in the
   watcher list, and a write that removes the watched pair of an open Go paper position.
@@ -270,8 +252,7 @@ stays the live source until the Go store owns settings writes
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
   (`docs/write-preconditions.md`).
 - The checkbox under **Settings → Alerts and notifications** saves `noTradeGateEnabled` through this Go
-  `PATCH` with `baseRevision`. It defaults to on. Both startup and manual imports ignore this key, even
-  when the file supplies a value. If you disable the gate, check the box again to restore suppression
+  `PATCH` with `baseRevision`. It defaults to on. If you disable the gate, check the box again to restore suppression
   for Go alerts and new paper entries.
 - Job owner flags (`candles`, `alerts`, `bot`, `news`, each `node` or `go`, default `node`) exist only in the Go settings store.
   `GET` and `PUT /api/v1/operator/job-owners` read and set them with `Authorization: Bearer $MS_OPERATOR_TOKEN`.
@@ -279,24 +260,13 @@ stays the live source until the Go store owns settings writes
   [docs/job-owners.md](../docs/job-owners.md).
   `PUT /api/v1/operator/bot-model-calls` with the same token sets `botModelCalls` (`{"botModelCalls": true}` or
   `false`) and returns the stored value. This Go-only switch gates the paid model calls of the Go bot and reads
-  as off when unset. The console `PATCH` and the import cannot write it.
+  as off when unset. The console `PATCH` cannot write it.
   `POST /api/v1/operator/paper/reset-halt` with the same token clears a halt of the Go paper account and sets its
   peak equity to the current equity. A healthy account stays unchanged. A success answers 200 with `{"ok": true}`,
   also for a healthy account. Without a seeded account it answers 503.
   `POST /api/v1/operator/paper/reset-balance` with the same token closes every open Go paper position and starts the
   account again at its starting balance. The Portfolio page offers it as `Reset paper balance`. The refusals are in
   [Balance reset](../docs/job-owners.md#balance-reset).
-- Startup import: when `MS_SETTINGS` is set, the api imports that file into the store after the migration and
-  before it serves, and logs the import report (`settings imported` with the changed and skipped keys, never a
-  value). A failed import is logged and the stored values stay. It applies the `cmd/settings-import` rules above,
-  including the fail-closed removal of `OPENAI_API_KEY` when `OPENAI_BASE_URL` is refused. For mirrored keys,
-  imports overwrite store-only `PATCH` values and delete keys the file lacks. Job owner flags,
-  `noTradeGateEnabled` and `botModelCalls` are untouched. While `jobOwner.bot` is `go`, the import also keeps the
-  stored `bot` block. After the engine accepts a settings save through the console
-  proxy, the api runs the same import before it answers. A failed import is logged, and the answer still reports the
-  engine save. The running engine refuses these saves
-  ([read-only stores](../docs/engine.md#read-only-settings-strategies-and-memories)), so edit the file by hand. The
-  edit reaches Go at the next api start.
 - `GET /api/v1/settings` also returns `owners`, the owner of each job kind. While `owners.bot` is `go`, the **Paper bots**
   card on the Settings page switches each configured bot on or off through the Go `PATCH` and resumes a paused bot, also
   without the engine.
@@ -693,9 +663,7 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   not carried. The current rows are the 40 newest signal rows of the timeframe, so a flip older than those comes
   from the stored rows. The quote is the live mid with
   `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
-  Go resolves the active bot strategy from the settings and strategy stores. The settings store can lag an edit of
-  the settings file by hand until the next api start. The strategy store holds the engine versions of the last
-  `strategies-import` run. If it resolves,
+  Go resolves the active bot strategy from the Go settings and strategy stores. If it resolves,
   `engineStrategy` records its `name`, numeric `dbVersion`, `version` (the first eight lowercase hex characters of the
   prompt's SHA-256 hash) and `resolvedAt` (resolution time in UTC RFC3339).
   The reference omits the prompt. Any console strategy frozen on the run takes precedence. If no bot strategy
@@ -826,8 +794,9 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
 
 ## Strategy store
 
-`internal/strategy` holds the Go strategy rules. The running engine does not write strategies. Until
-https://github.com/mfittko/market-signals/issues/365 ends the imports, `strategies-import` still mirrors the engine rows.
+`internal/strategy` holds the Go strategy rules. Go is the only writer of strategies. `strategies-import` exists only up
+to the commit before the [settings handoff](../docs/job-owners.md#settings-handoff). The next points describe that
+command, up to and including the recovery steps for a clash.
 
 - `go run ./cmd/strategies-import --sqlite ../data/candles.db` mirrors the engine strategy versions. It inserts
   versions the Go store does not hold, with the engine flags and row id (`engine_id`), and fills a missing `engine_id`.
@@ -900,10 +869,11 @@ https://github.com/mfittko/market-signals/issues/365 ends the imports, `strategi
   6. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
      If the recovery deleted the engine's only strategy, the rerun changes nothing and exits with 1. Then stop and ask
      the owner.
-- A mirror run can archive or deactivate the active version of a name an agent uses. Run ingest freezes only the
-  highest active, unarchived version of that name. Without such a version the engine's strategy governs, so an inactive
-  draft never reaches a run. Deploy this ingest rule
-  (https://github.com/mfittko/market-signals/issues/406) before the first `strategies-import` run on the live database.
+
+  Known limit: a restored engine database cannot be detected when the engine deletes the version that reused the id before
+  the import runs, because the mirror reads only the versions that the engine still holds.
+- Run ingest freezes only the highest active, unarchived version of the strategy name of an agent. Without such a version
+  the active bot strategy governs, so an inactive draft never reaches a run.
 - A console save may carry a `spec`. An invalid spec, an unknown field or a NUL character included, answers `400` with
   the field path and stores nothing. An absent or `null` spec keeps the previous version's spec.
 - Two differences from Node are accepted. Invalid Unicode in a saved spec becomes U+FFFD. A legacy `strategyId` above

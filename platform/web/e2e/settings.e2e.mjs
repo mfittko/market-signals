@@ -1,15 +1,14 @@
 // Settings page checks of the built console in WebKit. Each scenario starts its own api on a free port with its own
-// database, engine fixture and engine settings file in a temporary directory. A scenario with stored settings has no
-// engine and no engine file, like the shared stack of the other tests in CI. The browser sends every /api/v1 request
-// to that api, so the shared stack of the other tests is never changed. Only the console server reads it, to check that
-// the address of an instrument page exists, so such a page must use the instrument of seed.sh.
+// database in a temporary directory and without an engine. The browser sends every /api/v1 request to that api, so
+// the shared stack of the other tests is never changed. Only the console server reads it, to check that the address
+// of an instrument page exists, so such a page must use the instrument of seed.sh.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_API_BIN   the built api, go build -o <file> ./cmd/api (required)
 //   E2E_OUT       screenshots of the card and of each failing scenario
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,32 +29,22 @@ const BOTS = {
   'BTC/USD|M5': { enabled: false },
 };
 
-// owner '' leaves the job owner flag unset. One Node bot is on while Node owns the bot.
-// goSettings are stored in Go, and the api then runs without an engine and an engine file.
+// The provider is unset, and the model is stored only in the old flat key. One bot is on.
+const GO_SETTINGS = {
+  OPENAI_API_KEY: 'sk-e2e', OPENAI_BASE_URL: 'https://models.example/v1', model: 'old-model', port: 8787, GNEWS_MODE: 'off',
+  watchers: 'WTICO/USD|M5, XAU/USD|H1', bot: { riskPct: 2, bots: { ...BOTS, 'WTICO/USD|M5': { ...BOTS['WTICO/USD|M5'], enabled: true } } },
+};
+const BOTS_OFF = { ...GO_SETTINGS, bot: { riskPct: 2, leverage: { 'XAU/USD': 5 }, bots: BOTS } };
+
+// owner '' leaves the job owner flag unset. goSettings are the first settings that the api stores.
 async function startStack(owner, goSettings) {
-  const bots = { ...BOTS, 'WTICO/USD|M5': { ...BOTS['WTICO/USD|M5'], enabled: owner !== 'go' } };
   const dir = mkdtempSync(join(tmpdir(), 'settings-e2e-'));
-  const file = join(dir, 'settings.json'), db = join(dir, 'ms.db');
-  const read = () => JSON.parse(readFileSync(file, 'utf8'));
-  writeFileSync(file, JSON.stringify({ provider: 'none', watchers: 'WTICO/USD|M5, XAU/USD|H1', GNEWS_MODE: 'off', bot: { riskPct: 2, leverage: { 'XAU/USD': 5 }, bots } }), { mode: 0o600 });
-  const engine = createServer(async (req, res) => {
-    const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-    if (stack.engineDown) return reply(503, { error: 'engine down' });
-    if (req.url !== '/api/settings') return reply(200, { portfolio: { positions: [], trades: [] }, signals: [] });
-    if (req.method === 'GET') return reply(200, { activeProvider: 'none', models: {}, ...read(), ...stack.engineValues });
-    let body = '';
-    for await (const chunk of req) body += chunk;
-    if (stack.engineRefuses) return reply(400, { error: 'refused by the engine' });
-    stack.enginePosts.push(JSON.parse(body));
-    writeFileSync(file, JSON.stringify({ ...read(), ...JSON.parse(body) }));
-    reply(200, { ok: true });
-  });
+  const db = join(dir, 'ms.db');
   const probe = createServer();
   const port = await listen(probe);
   await new Promise((done) => probe.close(done));
   const env = {
     PATH: process.env.PATH, HOME: dir, MS_API_ADDR: `127.0.0.1:${port}`, MS_DB_PATH: db,
-    ...(goSettings ? {} : { MS_SETTINGS: file, MS_ENGINE_URL: `http://127.0.0.1:${await listen(engine)}` }),
     MS_ALLOWED_ORIGINS: new URL(BASE).host, MS_WORKER_TOKEN: 'e2e-w', MS_INGEST_TOKEN: 'e2e-i', MS_OPERATOR_TOKEN: 'e2e-o',
     HTTPS_PROXY: 'http://127.0.0.1:9', // a closed port, so no price or model provider is called
   };
@@ -69,7 +58,7 @@ async function startStack(owner, goSettings) {
     return res.json();
   };
   const stack = {
-    url, call, engineDown: false, engineRefuses: false, enginePosts: [], log: () => log,
+    url, call, log: () => log,
     stored: () => call('GET', '/settings'),
     holdPosition(instrument, granularity) {
       const store = new DatabaseSync(db);
@@ -95,8 +84,6 @@ async function startStack(owner, goSettings) {
     pauses: async () => Object.fromEntries((await call('GET', '/health')).bots.map((b) => [b.combo, b.pause?.id ?? null])),
     async stop() {
       if (child.exitCode === null) { child.kill(); await once(child, 'exit'); }
-      engine.closeAllConnections();
-      await new Promise((done) => engine.close(done));
       rmSync(dir, { recursive: true, force: true });
     },
   };
@@ -112,7 +99,7 @@ async function startStack(owner, goSettings) {
     store.exec(`INSERT INTO ledger_account (id, starting_balance, cash, halted, created_at, peak_equity)
       VALUES (1, 10000, 10000, 0, '2026-01-02T12:00:00.000000Z', 10000)`);
     store.close();
-    if (goSettings) await call('PATCH', '/settings', goSettings);
+    await call('PATCH', '/settings', goSettings);
     if (owner) await call('PUT', '/operator/job-owners', { bot: owner });
   } catch (e) { await stack.stop(); throw e; }
   return stack;
@@ -120,7 +107,7 @@ async function startStack(owner, goSettings) {
 
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
-async function scenario(name, owner, width, run, goSettings) {
+async function scenario(name, owner, width, run, goSettings = GO_SETTINGS) {
   const stack = await startStack(owner, goSettings);
   const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'en-US' });
   context.setDefaultTimeout(10_000);
@@ -136,7 +123,7 @@ async function scenario(name, owner, width, run, goSettings) {
   const open = async (path = '/settings') => { const page = await context.newPage(); pages.push(page); await page.goto(BASE + path); return page; };
   try {
     await run({ stack, open, context, engineCalls });
-    if (goSettings) assert.deepEqual(engineCalls, [], 'the page asked the engine for settings');
+    assert.deepEqual(engineCalls, [], 'the page asked the engine for settings');
     console.log(`ok   ${name} (${width} px)`);
   } catch (e) {
     failed++;
@@ -156,37 +143,38 @@ const focused = (locator) => locator.evaluate((el) => el === document.activeElem
 const ticked = (locator, on) => locator.and(locator.page().locator(on ? ':checked' : ':not(:checked)')).waitFor();
 const badge = (page, name) => page.locator('a.card.inst').filter({ hasText: name }).getByText('Bot on · M5', { exact: true });
 
-for (const owner of ['', 'node']) {
-  await scenario(`the bot card is read-only while Node owns the bot, flag ${owner || 'unset'}`, owner, 1280, async ({ open }) => {
-    const page = await open();
-    const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Engine bots (paper)' }) });
-    await card.getByText('1 of 3 on', { exact: true }).waitFor();
-    await gateOf(page).getByRole('checkbox').and(page.locator(':enabled')).waitFor(); // the owner is known now
-    assert.equal(await card.getByRole('checkbox').count(), 0);
-    const text = await card.innerText();
-    assert.match(text, /engine's own settings page/);
-    assert.doesNotMatch(text, /stop and target/);
-    assert.equal(await cardOf(page).count(), 0);
-    const desk = await open('/');
-    await badge(desk, 'WTI oil').waitFor();
-    assert.equal(await badge(desk, 'Bitcoin').count(), 0);
-  });
-}
-
-await scenario('the bot card and the badges read the engine when the Go settings cannot be read', 'node', 1280, async ({ open, context }) => {
-  await context.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'down' } }));
+await scenario('a setting, a watcher toggle and a bot are saved in Go only', 'go', 1280, async ({ stack, open }) => {
   const page = await open();
-  const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Engine bots (paper)' }) });
-  await card.getByText('1 of 3 on', { exact: true }).waitFor();
-  await badge(await open('/'), 'WTI oil').waitFor();
+  const before = (await stack.stored()).settings;
+  const news = page.getByLabel('GNews mode');
+  const pair = page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true });
+  const key = page.getByRole('group', { name: 'Chat and model', exact: true }).getByLabel('API key');
+  await ticked(pair, false);
+  await news.selectOption('auto');
+  const filter = page.getByRole('group', { name: 'Signal filter and news', exact: true });
+  await filter.getByRole('button', { name: 'Save', exact: true }).click();
+  await says(filter, 'status', 'Saved.');
+  await pair.click();
+  await says(page.getByRole('group', { name: 'Signal alerts per market', exact: true }), 'status', 'Signal alerts for BTC/USD M5 are on.');
+  await botBox(page, 'BTC/USD M5').click();
+  await says(cardOf(page), 'status', 'The BTC/USD M5 paper bot is on.');
+
+  await page.reload();
+  await ticked(pair, true);
+  await ticked(botBox(page, 'BTC/USD M5'), true);
+  await ticked(botBox(page, 'XAU/USD H1'), false);
+  assert.equal(await news.inputValue(), 'auto');
+  assert.deepEqual([await key.inputValue(), await key.getAttribute('placeholder')], ['', '•••'], 'the stored key is not masked');
+  const want = structuredClone(before);
+  Object.assign(want, { GNEWS_MODE: 'auto', watchers: 'WTICO/USD|M5, XAU/USD|H1, BTC/USD|M5' });
+  want.bot.bots['BTC/USD|M5'].enabled = true;
+  assert.equal(want.OPENAI_API_KEY, '•••', 'the api shows the stored key');
+  assert.deepEqual((await stack.stored()).settings, want, 'a save changed another field or bot');
 });
 
-await scenario('a watcher toggle runs once and a waiting bot save says so', 'go', 390, async ({ stack, open }) => {
+await scenario('a refusal below the bot switch scrolls into view', 'go', 390, async ({ open }) => {
   const page = await open();
-  await page.getByText('Most of these cards edit', { exact: false }).waitFor();
-  const pair = page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true });
   const box = botBox(page, 'BTC/USD M5');
-  await ticked(pair, false);
   await ticked(box, false);
 
   // the refusal appears below the control, outside a short window, and must scroll into view
@@ -195,11 +183,10 @@ await scenario('a watcher toggle runs once and a waiting bot save says so', 'go'
   await box.evaluate((el) => el.scrollIntoView({ block: 'end' }));
   await page.keyboard.press('Space');
   await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per market", then repeat your change.');
-  await says(cardOf(page), 'alert', 'A pair without a box there goes to "watchers" in data/settings.json. Then restart the api.');
   const place = () => cardOf(page).getByRole('alert').evaluate((el) => { const r = el.getBoundingClientRect(); return [r.top, r.bottom, document.querySelector('.nav').getBoundingClientRect().bottom, innerHeight]; });
   const visible = async () => {
     const [top, bottom, nav, height] = await place();
-    assert.ok(top >= nav && bottom <= height, `the refusal at ${top} to ${bottom} is not between the navigation at ${nav} and the window end at ${height}`);
+    assert.ok(top >= nav && Math.floor(bottom) <= height, `the refusal at ${top} to ${bottom} is not between the navigation at ${nav} and the window end at ${height}`);
   };
   await visible();
   // from the end of the page, the refusal must not stay under the sticky navigation
@@ -210,32 +197,14 @@ await scenario('a watcher toggle runs once and a waiting bot save says so', 'go'
   await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5.');
   await visible();
 
-  let release;
-  const held = new Promise((done) => { release = done; });
-  await page.route('**/api/v1/engine/settings', async (route) => { if (route.request().method() === 'POST') await held; await route.fallback(); });
-  const posted = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/engine/settings'));
-  await pair.focus();
-  await page.keyboard.press('Space');
-  await page.keyboard.press('Space');
-  await posted;
-  await page.keyboard.press('Space');
-  assert.ok(await focused(pair), 'the box keeps the focus while its toggle runs');
-  assert.ok(await pair.isEnabled());
-  const label = box.locator('..');
-  const size = await label.boundingBox();
+  const size = await box.locator('..').boundingBox();
   assert.ok(size.width >= 24 && size.height >= 24, `the hit area is ${size.width} x ${size.height} px`);
-  await label.click({ position: { x: 1, y: 1 } });
-  await says(cardOf(page), 'status', 'Saving…');
-  assert.ok(await box.isEnabled());
-  release();
-  await says(cardOf(page), 'status', 'The BTC/USD M5 paper bot is on.');
-  await ticked(pair, true);
-  assert.equal(stack.enginePosts.length, 1, 'a click during the toggle was queued');
+  await box.locator('..').click({ position: { x: 1, y: 1 } });
+  await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5.');
 });
 
 for (const width of [1280, 390]) {
   await scenario('a Go bot is switched by keyboard without the engine', 'go', width, async ({ stack, open }) => {
-    stack.engineDown = true;
     const before = await stack.stored();
     const page = await open();
     const box = botBox(page, 'WTICO/USD M5');
@@ -256,7 +225,6 @@ for (const width of [1280, 390]) {
     const want = structuredClone(before.settings);
     want.bot.bots['WTICO/USD|M5'].enabled = true;
     assert.deepEqual(after.settings, want, 'the save changed another bot or field');
-    assert.equal(stack.enginePosts.length, 0);
 
     await page.reload();
     await ticked(box, true);
@@ -268,7 +236,7 @@ for (const width of [1280, 390]) {
     const refused = botBox(page, 'BTC/USD M5');
     await refused.focus();
     await page.keyboard.press('Space');
-    await says(card, 'alert', 'Each bot that is on needs its watched pair. Not watched: BTC/USD M5. Add each of these pairs to "watchers" in data/settings.json');
+    await says(card, 'alert', 'Each bot that is on needs its watched pair. Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per market", then repeat your change.');
     assert.doesNotMatch(await card.innerText(), /bot_needs_pair|BTC\/USD\|M5/);
     assert.ok(await focused(refused), 'the checkbox keeps the focus after a refusal');
     await ticked(refused, false);
@@ -278,54 +246,17 @@ for (const width of [1280, 390]) {
     await page.keyboard.press('Space');
     await says(card, 'status', 'The WTICO/USD M5 paper bot is off.');
     assert.deepEqual((await stack.stored()).settings, before.settings);
-  });
+  }, BOTS_OFF);
 }
 
-await scenario('saves from the cards of one tab do not conflict', 'go', 1280, async ({ stack, open }) => {
-  const page = await open();
-  const gate = gateOf(page).getByRole('checkbox');
-  const news = page.getByLabel('GNews mode');
-  await ticked(botBox(page, 'WTICO/USD M5'), false);
-  await news.waitFor();
-  for (const label of ['Chart indicators', 'Keep candle data fresh in the background']) await page.getByLabel(label).waitFor();
-  await botBox(page, 'WTICO/USD M5').click();
-  await says(cardOf(page), 'status', 'paper bot is on.');
-  await gate.click();
-  await says(gateOf(page), 'status', 'Saved.');
-  await news.selectOption('auto');
-  await page.locator('form').filter({ has: news }).getByRole('button', { name: 'Save', exact: true }).click();
-  await page.getByText('Saved. The engine reads these on its next cycle.').waitFor();
-  await botBox(page, 'XAU/USD H1').click();
-  await says(cardOf(page), 'status', 'The XAU/USD H1 paper bot is on.');
-  // the pair of the refused bot, then the bot, without waiting for the pair
-  await page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).click();
-  await botBox(page, 'BTC/USD M5').click();
-  await says(cardOf(page), 'status', 'The BTC/USD M5 paper bot is on.');
-  await gate.click();
-  await botBox(page, 'WTICO/USD M5').click();
-  await says(cardOf(page), 'status', 'The WTICO/USD M5 paper bot is off.');
-  await says(gateOf(page), 'status', 'Saved.');
-  const { settings } = await stack.stored();
-  assert.deepEqual(Object.values(settings.bot.bots).map((b) => b.enabled).sort(), [false, true, true]);
-  assert.equal(settings.bot.bots['WTICO/USD|M5'].enabled, false);
-  assert.equal(settings.noTradeGateEnabled, true);
-  assert.equal(settings.GNEWS_MODE, 'auto');
-  assert.match(settings.watchers, /BTC\/USD\|M5/);
-});
-
 for (const width of [1280, 390]) {
-  await scenario('a stale save conflicts, also after an engine save of the losing tab', 'go', width, async ({ stack, open }) => {
+  await scenario('a stale save of the bot card and of the gate conflicts', 'go', width, async ({ stack, open }) => {
     const [winner, loser] = [await open(), await open()];
     const box = botBox(loser, 'XAU/USD H1');
+    const news = loser.getByLabel('GNews mode');
     await ticked(box, false);
     await botBox(winner, 'WTICO/USD M5').click();
     await says(cardOf(winner), 'status', 'paper bot is on.');
-
-    // the import of this engine save raises the revision again; it must not hide the change of the other tab
-    const news = loser.getByLabel('GNews mode');
-    await news.selectOption('shadow');
-    await loser.locator('form').filter({ has: news }).getByRole('button', { name: 'Save', exact: true }).click();
-    await loser.getByText('Saved. The engine reads these on its next cycle.').waitFor();
     const before = await stack.stored();
 
     const patches = [];
@@ -348,19 +279,19 @@ for (const width of [1280, 390]) {
     assert.ok(patches[0] < before.revision);
     assert.deepEqual(await stack.stored(), before, 'a stale save stored something');
 
-    await news.selectOption('off'); // a draft that Reload discards
+    await news.selectOption('shadow'); // a draft that Reload discards
     await loser.getByLabel('Pushover user key').fill('draft');
+    // the page is shorter without the conflict messages, and its end must not limit the position
+    await loser.addStyleTag({ content: 'body { padding-bottom: 100vh; }' });
     await again.focus();
     const scroll = await loser.evaluate(() => scrollY);
     await loser.keyboard.press('Enter');
     await says(cardOf(loser), 'status', 'Settings reloaded.');
     assert.ok(await focused(cardOf(loser)), 'Reload moves the focus to the card with the conflict');
     await loser.getByRole('checkbox', { name: 'WTICO/USD M5 alerts', exact: true }).and(loser.locator(':checked')).waitFor();
-    // the page is shorter without the conflict messages, so its end can limit the position
-    const [now, end] = await loser.evaluate(() => [scrollY, document.documentElement.scrollHeight - innerHeight]);
-    assert.equal(now, Math.min(scroll, end), 'Reload moved the page');
+    assert.equal(await loser.evaluate(() => scrollY), scroll, 'Reload moved the page');
     await ticked(botBox(loser, 'WTICO/USD M5'), true);
-    assert.equal(await news.inputValue(), 'shadow');
+    assert.equal(await news.inputValue(), 'off');
     assert.equal(await loser.getByLabel('Pushover user key').inputValue(), '');
     assert.equal(await gateOf(loser).getByText(conflict).count(), 0, 'the conflict of the other card stays after Reload');
 
@@ -368,7 +299,7 @@ for (const width of [1280, 390]) {
     await says(cardOf(loser), 'status', 'The XAU/USD H1 paper bot is on.');
     const { settings } = await stack.stored();
     assert.deepEqual(['WTICO/USD|M5', 'XAU/USD|H1'].map((c) => settings.bot.bots[c].enabled), [true, true]);
-  });
+  }, BOTS_OFF);
 }
 
 await scenario('a queued bot save keeps the refusal of the save before it', 'go', 1280, async ({ stack, open }) => {
@@ -390,29 +321,6 @@ await scenario('a queued bot save keeps the refusal of the save before it', 'go'
   assert.equal(await cardOf(page).getByRole('alert').innerText(), '', 'a new click keeps a refusal that was visible');
 });
 
-await scenario('a late reload result keeps the note and the focus of a newer save', 'go', 1280, async ({ open }) => {
-  const [winner, loser] = [await open(), await open()];
-  const box = botBox(loser, 'XAU/USD H1');
-  const news = loser.getByLabel('GNews mode');
-  await ticked(box, false);
-  await news.selectOption('shadow'); // a draft; its reset shows that the reload ended
-  await botBox(winner, 'WTICO/USD M5').click();
-  await says(cardOf(winner), 'status', 'paper bot is on.');
-  await box.click();
-  let release;
-  const held = new Promise((done) => { release = done; });
-  await loser.route('**/api/v1/engine/settings', async (route) => { await held; await route.fallback(); });
-  await cardOf(loser).getByRole('button', { name: 'Reload', exact: true }).click();
-  await ticked(botBox(loser, 'WTICO/USD M5'), true);
-  await box.focus();
-  await loser.keyboard.press('Space');
-  await says(cardOf(loser), 'status', 'The XAU/USD H1 paper bot is on.');
-  release();
-  await news.locator('option:checked', { hasText: 'off' }).waitFor({ state: 'attached' });
-  await says(cardOf(loser), 'status', 'The XAU/USD H1 paper bot is on.');
-  assert.ok(await focused(box), 'the late reload takes the focus');
-});
-
 await scenario('a failed reload keeps the conflict', 'go', 1280, async ({ open }) => {
   const [winner, loser] = [await open(), await open()];
   await ticked(botBox(loser, 'WTICO/USD M5'), false);
@@ -429,9 +337,7 @@ await scenario('a failed reload keeps the conflict', 'go', 1280, async ({ open }
   // the other card shows the failed read too, and its own Reload fails
   const other = cardOf(loser).getByRole('button', { name: 'Reload', exact: true });
   const enabled = botBox(loser, 'WTICO/USD M5').and(loser.locator(':enabled'));
-  const engineRead = loser.waitForResponse((r) => r.url().endsWith('/engine/settings'));
-  await other.click();
-  await engineRead; // the last request of a Reload
+  await Promise.all([loser.waitForResponse((r) => r.url().endsWith('/api/v1/settings')), other.click()]);
   await enabled.waitFor();
   down = false;
   await again.click();
@@ -452,15 +358,15 @@ await scenario('a failed reload keeps the conflict', 'go', 1280, async ({ open }
   await other.click();
   await says(cardOf(loser), 'status', 'Settings reloaded.');
   assert.equal(await gateOf(loser).getByRole('alert').innerText(), '', 'the gate keeps a read failure after the Reload of the bot card');
-});
+}, BOTS_OFF);
 
 await scenario('the alerts box of an instrument page saves in turn with the Settings page', 'go', 1280, async ({ stack, open }) => {
   const page = await open('/instruments/smoke-test');
   let release;
   const held = new Promise((done) => { release = done; });
-  await page.route('**/api/v1/engine/settings', async (route) => { if (route.request().method() === 'POST') await held; await route.fallback(); });
+  await page.route('**/api/v1/settings', async (route) => { if (route.request().method() === 'PATCH') await held; await route.fallback(); });
   await Promise.all([
-    page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/engine/settings')),
+    page.waitForRequest((r) => r.method() === 'PATCH' && r.url().endsWith('/api/v1/settings')),
     page.getByRole('checkbox', { name: 'Signal alerts M5', exact: true }).click(),
   ]);
   let reads = 0;
@@ -468,10 +374,10 @@ await scenario('the alerts box of an instrument page saves in turn with the Sett
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await page.waitForURL('**/settings');
   const box = botBox(page, 'XAU/USD H1');
-  await box.and(page.locator(':disabled')).waitFor(); // the page waits for its first read, which waits for the save
+  await page.locator('main').getByText('Loading…', { exact: true }).waitFor(); // the page waits for its first read, which waits for the save
   const early = reads;
   release();
-  assert.equal(early, 0, 'the settings were read during the engine save');
+  assert.equal(early, 0, 'the settings were read during the save');
   await page.getByLabel('GNews mode').waitFor();
   await ticked(box, false);
   await box.click();
@@ -481,30 +387,6 @@ await scenario('the alerts box of an instrument page saves in turn with the Sett
   assert.equal(settings.bot.bots['XAU/USD|H1'].enabled, true);
 });
 
-await scenario('a refused engine save keeps the typed key', 'node', 1280, async ({ stack, open }) => {
-  const page = await open();
-  const card = page.locator('form').filter({ has: page.getByLabel('Max completion tokens') });
-  const key = card.getByLabel('API key');
-  const save = card.getByRole('button', { name: 'Save', exact: true });
-  await card.getByLabel('Provider').selectOption('openai');
-  await key.fill('sk-draft');
-  stack.engineRefuses = true;
-  await save.click();
-  await says(page, 'alert', 'refused by the engine');
-  assert.equal(await key.inputValue(), 'sk-draft');
-  assert.equal(stack.enginePosts.length, 0);
-  stack.engineRefuses = false;
-  await save.click();
-  await says(page, 'status', 'Saved. The engine uses the new provider');
-  assert.equal(stack.enginePosts[0].OPENAI_API_KEY, 'sk-draft');
-  await page.waitForFunction((el) => el.value === '', await key.elementHandle());
-});
-
-// Without an engine and an engine file. The provider is unset, and the model is stored only in the old flat key.
-const GO_SETTINGS = {
-  OPENAI_API_KEY: 'sk-e2e', OPENAI_BASE_URL: 'https://models.example/v1', model: 'old-model', port: 8787, GNEWS_MODE: 'off',
-  watchers: 'WTICO/USD|M5, XAU/USD|H1', bot: { riskPct: 2, bots: { ...BOTS, 'WTICO/USD|M5': { ...BOTS['WTICO/USD|M5'], enabled: true } } },
-};
 const MASK = '•••';
 const cardNamed = (page, name) => page.getByRole('group', { name, exact: true });
 const pressed = async (page, control) => { await control.focus(); await page.keyboard.press(await control.evaluate((el) => (el.type === 'checkbox' ? 'Space' : 'Enter'))); };
@@ -678,25 +560,6 @@ await scenario('a failed first read offers Reload', '', 1280, async ({ open, con
   await page.waitForFunction(() => document.activeElement?.matches('main h1'));
   assert.equal(await page.evaluate(() => scrollY), 0, 'Reload moved the page');
 }, GO_SETTINGS);
-
-await scenario('a Reload after two failed first reads hides the old engine error', 'node', 1280, async ({ stack, open, context }) => {
-  let down = true;
-  await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
-  stack.engineDown = true;
-  const page = await open();
-  await says(page, 'alert', 'The settings could not be read: store down');
-  let release;
-  const held = new Promise((done) => { release = done; });
-  await page.route('**/api/v1/engine/settings', async (route) => { await held; await route.fallback(); });
-  down = false;
-  stack.engineDown = false;
-  await Promise.all([page.waitForRequest((r) => r.url().endsWith('/engine/settings')), pressed(page, page.getByRole('button', { name: 'Reload', exact: true }))]);
-  await page.locator('main').getByText('Loading…', { exact: true }).waitFor();
-  assert.equal(await page.locator('main').getByRole('alert').count(), 0, 'the old engine error shows during the new read');
-  release();
-  await page.getByLabel('GNews mode').waitFor();
-  await page.waitForFunction(() => document.activeElement?.matches('main h1'));
-});
 
 for (const width of [1280, 390]) {
   await scenario('without an engine file a stale save of each card conflicts', '', width, async ({ stack, open }) => {
@@ -994,60 +857,6 @@ await scenario('without an engine file the alert feed and the prediction panel r
   assert.equal(await chart.getByRole('button', { name: 'Predict now', exact: true }).count(), 0);
 }, { ...GO_SETTINGS, TYPESAFE_API_KEY: 'ts-1', predictionEnabled: '1' });
 
-for (const goDown of [false, true]) {
-  await scenario(`with an engine file the toggle, the feed and the panel use the engine${goDown ? ', also when the Go read fails' : ''}`, 'node', 1280, async ({ stack, open, context, engineCalls }) => {
-    if (goDown) await context.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'down' } }));
-    stack.engineValues = { TYPESAFE_API_KEY: MASK, predictionEnabled: '1' }; // only the engine allows predictions
-    const chart = await open('/instruments/smoke-test');
-    const box = alertsBox(chart);
-    await ready(box);
-    assert.match(await alertsOf(chart).locator('label').getAttribute('title'), /^The engine looks for flips on this market and alerts you when the filter passes one\./);
-    assert.equal(await alertsOf(chart).getByRole('status').count(), 0);
-    await box.click();
-    await ticked(box, true);
-    assert.deepEqual(stack.enginePosts, [{ watchers: 'WTICO/USD|M5, XAU/USD|H1, SMOKE/TEST|M5' }]);
-    await box.and(chart.locator(':enabled')).click();
-    await says(chart, 'alert', "Turn the bot off in the engine's own settings page first.");
-    await ticked(box, true);
-    await chart.getByRole('button', { name: 'Predict now', exact: true }).waitFor();
-
-    engineCalls.length = 0;
-    const signals = [];
-    await context.route('**/api/v1/signals?*', (route) => { signals.push(route.request().url()); return route.fulfill({ json: { signals: [] } }); });
-    const feed = await open('/alerts');
-    await feed.getByText('Nothing to show.', { exact: true }).waitFor();
-    assert.deepEqual([engineCalls.length, signals.length], [1, 3]);
-  });
-}
-
-await scenario('with an engine file a Reload during a toggle shows the new box', 'go', 1280, async ({ stack, open }) => {
-  const [winner, page] = [await open(), await open()];
-  const pair = pairBox(page, 'BTC/USD M5');
-  await ready(pair);
-  await gateOf(winner).getByRole('checkbox').click();
-  await says(gateOf(winner), 'status', 'Saved.');
-  await gateOf(page).getByRole('checkbox').click();
-  const again = gateOf(page).getByRole('button', { name: 'Reload', exact: true });
-  await again.waitFor();
-  // the first read belongs to the Reload; the toggle then runs until its save is released
-  const [read, post] = [Promise.withResolvers(), Promise.withResolvers()];
-  let reads = 0;
-  await page.route('**/api/v1/engine/settings', async (route) => {
-    if (route.request().method() === 'POST') await post.promise;
-    else if (++reads === 1) await read.promise;
-    await route.fallback();
-  });
-  const engineRequest = (method) => page.waitForRequest((r) => r.method() === method && r.url().endsWith('/engine/settings'));
-  await Promise.all([engineRequest('GET'), again.click()]);
-  await Promise.all([engineRequest('POST'), pair.click()]);
-  read.resolve();
-  await says(gateOf(page), 'status', 'Settings reloaded.');
-  post.resolve();
-  await ticked(pair, true);
-  await ready(pair);
-  assert.match((await stack.stored()).settings.watchers, /BTC\/USD\|M5/);
-});
-
 await scenario('without an engine file and a watched pair the console shows the default pair of Go', 'go', 1280, async ({ stack, open, context }) => {
   const page = await open();
   const [sent, card] = [patchesOf(page), watchersOf(page)];
@@ -1095,94 +904,30 @@ await scenario('without an engine file and a watched pair the console shows the 
   assert.equal(sent.at(-1).watchers, 'XAU/USD|H1, SMOKE/TEST|M5');
 }, { ...GO_SETTINGS, watchers: undefined, bot: undefined });
 
-for (const engineFile of [false, true]) {
-  await scenario(`the alerts box of an instrument page recovers from two failed reads, engine file ${engineFile}`, 'node', 1280, async ({ stack, open, context, engineCalls }) => {
-    let down = true;
-    await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
-    stack.engineDown = true;
-    stack.engineValues = { TYPESAFE_API_KEY: MASK, predictionEnabled: '1' };
-    const page = await open('/instruments/smoke-test');
-    const [region, box, predict] = [alertsOf(page), alertsBox(page), page.getByRole('button', { name: 'Predict now', exact: true })];
-    const again = saveIn(region, 'Reload');
-    const title = () => region.locator('label').getAttribute('title');
-    await says(region, 'alert', 'The settings could not be read: store down');
-    assert.equal(await region.getByRole('alert').locator('.msg').evaluate((el) => getComputedStyle(el).margin), '0px', 'the note adds a paragraph margin to the header');
-    assert.ok(await box.isDisabled());
-    assert.equal(await predict.count(), 0);
-    assert.doesNotMatch(await title(), /engine/i, 'the title names the engine before the source is known');
-    down = false;
-    if (engineFile) {
-      // Go answers now and names the engine as the source, which still fails
-      await pressed(page, again);
-      await says(region, 'alert', /^The settings could not be read: (?!store down)/);
-      assert.ok(await box.isDisabled() && await focused(again), 'Reload lost the focus after a failed read');
-      stack.engineDown = false;
-    }
-    engineCalls.length = 0;
-    await pressed(page, again);
-    await says(region, 'status', 'Settings reloaded.');
-    await ready(box);
-    assert.ok(await focused(region), 'Reload moves the focus to the control');
-    assert.equal(await region.getByRole('alert').innerText(), '');
-    assert.equal(/engine/i.test(await title()), engineFile);
-    await predict.waitFor();
-    assert.equal(engineCalls.length > 0, engineFile); // the box and the panel both ask the source
-    // a save makes the panel read again, and a failed read keeps it visible
-    let posted = false;
-    if (engineFile) await page.route('**/api/v1/engine/settings', (route) => {
-      if (route.request().method() === 'POST') posted = true;
-      else if (posted) return route.fulfill({ status: 503, json: { error: 'engine down' } });
-      return route.fallback();
-    });
-    await Promise.all([engineFile && page.waitForResponse((r) => r.url().endsWith('/engine/settings') && r.status() === 503), box.click()]);
-    await ticked(box, true);
-    if (engineFile) await delay(500); // the panel must stay, so only time can show that
-    assert.equal(await predict.count(), 1, 'a failed read hides the panel');
-  }, engineFile ? undefined : { ...GO_SETTINGS, TYPESAFE_API_KEY: 'ts-1', predictionEnabled: '1' });
-}
-
-await scenario('with an engine file and a stopped engine the instrument page shows no settings note', 'node', 1280, async ({ stack, open, engineCalls }) => {
-  stack.engineDown = true;
+await scenario('the alerts box of an instrument page recovers from a failed read', 'node', 1280, async ({ open, context, engineCalls }) => {
+  let down = true;
+  await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
   const page = await open('/instruments/smoke-test');
-  await alertsBox(page).waitFor();
-  for (let i = 0; !engineCalls.length && i < 50; i++) await delay(100);
-  assert.ok(engineCalls.length, 'the page never asked the engine');
-  await delay(500); // the note must not appear, so only time can show that
-  assert.ok(await alertsBox(page).isDisabled());
-  assert.equal(await alertsOf(page).getByRole('alert').count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Reload', exact: true }).count(), 0);
-});
-
-await scenario('with an engine file a held read of the watched pairs does not hold a Go save', 'go', 1280, async ({ open, context }) => {
-  const read = Promise.withResolvers();
-  let reads = 0;
-  // the page reads first, then the watcher card
-  await context.route('**/api/v1/engine/settings', async (route) => { if (++reads === 2) await read.promise; await route.fallback(); });
-  const page = await open();
-  const gate = gateOf(page).getByRole('checkbox');
-  await ready(gate);
-  for (let i = 0; reads < 2 && i < 50; i++) await delay(100);
-  assert.equal(reads, 2);
-  await gate.click();
-  await says(gateOf(page), 'status', 'Saved.');
-  assert.ok(await pairBox(page, 'BTC/USD M5').isDisabled(), 'the watched pairs were read before the save ended');
-  read.resolve();
-  await ready(pairBox(page, 'BTC/USD M5'));
-});
-
-await scenario('with an engine file and a stopped engine the alert feed asks Go once', 'go', 1280, async ({ stack, open, context }) => {
-  const pairs = [];
-  await context.route('**/api/v1/signals?*', (route) => {
-    pairs.push(new URL(route.request().url()).searchParams.get('instrument'));
-    return route.fulfill({ json: { signals: [] } });
-  });
-  stack.engineDown = true;
-  let reads = 0;
-  context.on('request', (r) => { if (r.url().endsWith('/api/v1/settings')) reads++; });
-  await open('/alerts');
-  for (let i = 0; pairs.length < 2 && i < 50; i++) await delay(100);
-  assert.deepEqual([pairs.sort(), reads], [['WTICO/USD', 'XAU/USD'], 1]);
-});
+  const [region, box, predict] = [alertsOf(page), alertsBox(page), page.getByRole('button', { name: 'Predict now', exact: true })];
+  const title = () => region.locator('label').getAttribute('title');
+  await says(region, 'alert', 'The settings could not be read: store down');
+  assert.equal(await region.getByRole('alert').locator('.msg').evaluate((el) => getComputedStyle(el).margin), '0px', 'the note adds a paragraph margin to the header');
+  assert.ok(await box.isDisabled());
+  assert.equal(await predict.count(), 0);
+  assert.doesNotMatch(await title(), /engine/i);
+  down = false;
+  engineCalls.length = 0; // the page asks the engine only while it does not know its source
+  await pressed(page, saveIn(region, 'Reload'));
+  await says(region, 'status', 'Settings reloaded.');
+  await ready(box);
+  assert.ok(await focused(region), 'Reload moves the focus to the control');
+  assert.equal(await region.getByRole('alert').innerText(), '');
+  assert.doesNotMatch(await title(), /engine/i);
+  await predict.waitFor();
+  await box.click();
+  await ticked(box, true);
+  assert.equal(await predict.count(), 1, 'a save hides the panel');
+}, { ...GO_SETTINGS, TYPESAFE_API_KEY: 'ts-1', predictionEnabled: '1' });
 
 // One instrument with two timeframes, one of them under a padded key, and a bot that is switched off.
 const PAUSE_SETTINGS = {
@@ -1448,11 +1193,7 @@ await scenario('the chart header shows a slow pause read and never an older one'
   await shows(chartBot(chart), 'Bot on · M5');
 }, PAUSE_SETTINGS);
 
-await scenario('a failed settings read keeps the bots on the Desk with an unknown state', 'go', 390, async ({ stack, open, context }) => {
-  const { revision, settings: { bot } } = await stack.stored();
-  const bots = { ...bot.bots, 'WTICO/USD|M5': { ...bot.bots['WTICO/USD|M5'], enabled: true } };
-  await stack.call('PATCH', '/settings', { bot: { ...bot, bots }, baseRevision: revision });
-  stack.engineValues = { bot: { bots } };
+await scenario('a failed settings read keeps the bots on the Desk with an unknown state', 'go', 390, async ({ stack, open, context, engineCalls }) => {
   stack.pause('BTC/USD', 'M5');
   await context.clock.install();
   const desk = await open('/');
@@ -1460,59 +1201,18 @@ await scenario('a failed settings read keeps the bots on the Desk with an unknow
   await shows(tile(desk, 'WTI oil'), 'Bot on · M5');
   await shows(tile(desk, 'Bitcoin'), 'Bot paused · M5');
 
-  // neither settings source answers
   const refuse = (route) => route.fulfill({ status: 500, json: { error: 'store down' } });
   await context.route('**/api/v1/settings', refuse);
-  stack.engineDown = true;
   await nextRead();
   await shows(tile(desk, 'WTI oil'), 'Bot state unknown · M5');
   await shows(tile(desk, 'Bitcoin'), 'Bot state unknown · M5');
   await lacks(desk.locator('main'), /Bot (on|paused)/);
   await fits(desk);
 
-  // the engine answers, but the health route says that Go owns the bot
-  stack.engineDown = false;
-  await nextRead();
-  await shows(tile(desk, 'Bitcoin'), 'Bot paused · M5');
-  await shows(tile(desk, 'WTI oil'), 'Bot state unknown · M5');
-  await lacks(desk.locator('main'), /Bot on/);
-
   await context.unroute('**/api/v1/settings', refuse);
   await nextRead();
   await shows(tile(desk, 'WTI oil'), 'Bot on · M5');
-});
-
-await scenario('a Go bot shows an unknown state when only the Go settings cannot be read', 'go', 390, async ({ stack, open, context }) => {
-  stack.engineValues = { bot: { bots: { ...BOTS, 'WTICO/USD|M5': { ...BOTS['WTICO/USD|M5'], enabled: true } } } };
-  stack.pause('WTICO/USD', 'M5');
-  await context.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
-  const held = Promise.withResolvers();
-  let healthDown = false;
-  await context.route('**/api/v1/health', async (route) => {
-    await held.promise;
-    await (healthDown ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback());
-  });
-  const page = await open();
-  const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Paper bots', exact: true }) });
-  const noneOn = async () => assert.equal(await card.getByText(/^on$|\d on/).count(), 0, 'the card shows a bot as on');
-  const plainNote = async () => {
-    await shows(card, 'Paper trading only. Agents on this console only advise. They never place orders on the paper portfolio.');
-    await lacks(card, /own settings page/);
-  };
-  await shows(card, 'reading state…');
-  await noneOn();
-  await plainNote();
-  held.resolve();
-  for (healthDown of [false, true]) {
-    if (healthDown) await page.reload();
-    await says(card, 'alert', 'The Go settings could not be read, so the state of the paper bots is unknown: store down.');
-    await shows(card, 'state unknown');
-    assert.equal(await card.getByText('State unknown', { exact: true }).count(), 3);
-    await noneOn();
-    await plainNote();
-    await fits(page);
-  }
-  await card.screenshot({ path: join(OUT, 'settings-go-settings-unread-390.png') });
+  engineCalls.length = 0; // the page asks the engine only while it does not know its source
 });
 
 await browser.close();

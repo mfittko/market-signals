@@ -79,7 +79,7 @@ jobs:
     # Only a test database file (/tmp/ms-console-e2e.db), test ports (API 18080, console 13000) and test
     # tokens. MS_ENGINE_URL stays unset and no provider key or notification token is set: the smoke and
     # workflow tests stub the engine routes in the browser, and the swing test stubs only its own route. The
-    # settings test starts its own api on a free port, with a temporary database and its own engine fixture.
+    # settings test starts its own api on a free port, with a temporary database and no engine.
     runs-on: ubuntu-latest
     # green runs take 3 to 5 min; a WebKit install hang ran for 40+ min and must fail instead
     timeout-minutes: 20
