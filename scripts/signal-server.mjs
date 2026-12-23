@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Local signal web app (issue #18): chart deep-link target for alert
- * notifications + watcher/filter configuration over data/settings.json.
+ * notifications + a view of the configuration in data/settings.json. The
+ * process never writes settings, strategies or memories.
  *
  * Stdlib only. Binds 127.0.0.1. Reads the candles/signals tables that
  * scripts/supertrend.mjs accumulates; supertrend series is computed
@@ -26,7 +27,7 @@ import { resolveNewsApiAiSource, isSentinelFootnotesOn } from './lib/newsapi-ai-
 import { resolveGnewsSource } from './lib/gnews-source.mjs';
 import { resolveNewsProviderEnv } from './lib/news-provider-env.mjs';
 import { PUSHOVER_SETTING_KEYS } from './lib/pushover.mjs';
-import { activateStrategy, activeStrategy, ensureSeedStrategy, listStrategies, saveStrategy, strategyById } from './strategies.mjs';
+import { activateStrategy, activeStrategy, listStrategies, saveStrategy, strategyById } from './strategies.mjs';
 import { archiveMemory, editMemory, listMemories, memoriesContext, reweightMemory, saveMemory } from './memories.mjs';
 import { GATES, activateGatePrompt, deactivateGatePrompt, listGatePrompts, saveGatePrompt } from './gate-prompts.mjs';
 import { latestRecheck } from './signal-rechecks.mjs';
@@ -44,7 +45,7 @@ const USAGE = `signal-server — local chart + watcher config UI over the alert 
 Options:
   --port <n>          listen port on 127.0.0.1 (default: 8787, or settings.port)
   --db <path>         sqlite db (default: data/candles.db)
-  --settings <path>   settings file the config page edits (default: data/settings.json)
+  --settings <path>   settings file the server reads (default: data/settings.json)
   -h, --help
 `;
 
@@ -872,15 +873,25 @@ export const CHAT_TOOLS = [
 export function botToolDefs() {
   return CHAT_TOOLS.filter((t) => t.name !== 'save_strategy' && t.name !== 'save_memory' && t.name !== 'save_gate_prompt' && t.name !== 'market_prediction');
 }
+// The routes and tools that write settings, strategies and memories. buildServer's
+// storesReadOnly refuses them all, because the console owns these stores.
+const STORE_WRITE_PATHS = ['/api/settings', '/api/strategies', '/api/strategies/activate', '/api/memories'];
+const STORE_WRITE_TOOLS = ['save_strategy', 'save_memory'];
+const STORES_READ_ONLY = 'Not saved. This dashboard no longer changes settings, strategies or memories. Make the change in the Market Signals console.';
 // Tools offered to the copilot chat. The prediction tool is offered only while
 // predictions are on, so the model never plans around a tool that will refuse.
-export function chatToolDefs(cfg) {
-  return CHAT_TOOLS.filter((t) => t.name !== 'market_prediction' || predictionActive(cfg))
+export function chatToolDefs(cfg, storesReadOnly = false) {
+  return CHAT_TOOLS.filter((t) => (t.name !== 'market_prediction' || predictionActive(cfg)) && !(storesReadOnly && STORE_WRITE_TOOLS.includes(t.name)))
     .map(({ name, description, input_schema }) => ({ name, description, input_schema }));
 }
 export function execChatTool(name, input, ctx = {}) {
   const tool = CHAT_TOOLS.find((t) => t.name === name);
   if (!tool) throw new Error(`unknown tool ${name}`);
+  if (STORE_WRITE_TOOLS.includes(name)) {
+    // a model can name a tool that it was not offered, so the bot loop is refused here too
+    if (ctx.caller !== 'chat') throw new Error(`${name} is for the copilot chat only`);
+    if (ctx.storesReadOnly) throw new Error(STORES_READ_ONLY);
+  }
   // sync tools stay sync; an async tool (the prediction) returns a promise, which every caller awaits
   const out = tool.run(input ?? {}, ctx);
   return out instanceof Promise ? out.then((v) => String(v).slice(0, 8000)) : String(out).slice(0, 8000);
@@ -955,7 +966,7 @@ export function chatSystemFor(cfg) {
 // Gate transparency (#58): server-built (no secrets) so the settings gates
 // section and the chat context both read the SAME effective prompt/toolset
 // per gate — one source of truth, never re-derived client-side.
-async function gatesInfo(dbPath, cfg) {
+async function gatesInfo(dbPath, cfg, storesReadOnly) {
   const filterEff = await resolveFilterSystem(dbPath);
   const recheckEff = await resolveRecheckSystem(dbPath);
   const strat = activeStrategy(dbPath);
@@ -979,7 +990,7 @@ async function gatesInfo(dbPath, cfg) {
       prompt: strat ? strat.prompt : null,
     },
     chat: {
-      toolset: chatToolDefs(cfg).map((t) => t.name),
+      toolset: chatToolDefs(cfg, storesReadOnly).map((t) => t.name),
       prompt: CHAT_SYSTEM,
     },
   };
@@ -1137,7 +1148,7 @@ export function warnLegacyLaunchAgent(logFn = console.warn, homeDir = homedir())
   } catch { /* best-effort warning only */ }
 }
 
-export function buildServer({ dbPath, settingsPath, fetcher = fetchCandles, providerFetch = fetch }) {
+export function buildServer({ dbPath, settingsPath, fetcher = fetchCandles, providerFetch = fetch, storesReadOnly = false }) {
   warnLegacyLaunchAgent();
   // #191: proactive keep-fresh background loop. `fetcher: null` (test/e2e
   // fixtures) never starts the timer at all — fixture-safety. Shares
@@ -1149,6 +1160,10 @@ export function buildServer({ dbPath, settingsPath, fetcher = fetchCandles, prov
     try {
       if (req.method !== 'GET' && !sameOrigin(req)) {
         return json(res, 403, { ok: false, error: 'cross-origin requests are not allowed' });
+      }
+      // before any route reads the body, so a combined patch (halt reset included) never half-applies
+      if (storesReadOnly && req.method === 'POST' && STORE_WRITE_PATHS.includes(url.pathname)) {
+        return json(res, 409, { ok: false, error: STORES_READ_ONLY });
       }
       if (url.pathname === '/api/chart') {
         const cfg = readSettings(settingsPath);
@@ -1474,7 +1489,6 @@ export function buildServer({ dbPath, settingsPath, fetcher = fetchCandles, prov
         return json(res, 200, { ok: true, trades });
       }
       if (url.pathname === '/api/strategies' && req.method === 'GET') {
-        ensureSeedStrategy(dbPath);
         // ?id=NN: one version's FULL prompt/spec (the list below only carries a
         // 120-char preview) — feeds the bot modal's strategy-tab inline editor.
         const idParam = url.searchParams.get('id');
@@ -1534,7 +1548,7 @@ export function buildServer({ dbPath, settingsPath, fetcher = fetchCandles, prov
         } catch (err) { return json(res, 400, { ok: false, error: err.message }); }
       }
       if (url.pathname === '/api/gate-prompts' && req.method === 'GET') {
-        return json(res, 200, { ok: true, gates: await gatesInfo(dbPath, readSettings(settingsPath)) });
+        return json(res, 200, { ok: true, gates: await gatesInfo(dbPath, readSettings(settingsPath), storesReadOnly) });
       }
       if (url.pathname === '/api/gate-prompts' && req.method === 'POST') {
         const body = await readJson(req, res);
@@ -1811,12 +1825,12 @@ export function buildServer({ dbPath, settingsPath, fetcher = fetchCandles, prov
         try {
           const reply = await llmChat(cfg, chatSystemFor(cfg), user, {
             onDelta: (text) => send({ type: 'delta', text }),
-            toolDefs: chatToolDefs(cfg),
+            toolDefs: chatToolDefs(cfg, storesReadOnly),
             execTool: (n, i) => {
               toolsUsed.push(n);
               send({ type: 'tool', name: n, input: i, state: 'running' }); // progress for the console; the reply itself is unchanged
               // then() turns a synchronous throw (unknown tool, bad input) into a rejection, so done always fires
-              return Promise.resolve().then(() => execChatTool(n, i, { dbPath, view: { instrument, granularity }, settings: cfg, caller: 'chat', providerFetch, fetcher }))
+              return Promise.resolve().then(() => execChatTool(n, i, { dbPath, view: { instrument, granularity }, settings: cfg, caller: 'chat', storesReadOnly, providerFetch, fetcher }))
                 .finally(() => send({ type: 'tool', name: n, state: 'done' }));
             },
             onUsage: debugLlm ? (info) => send({ type: 'usage', provider: info.provider, model: info.model, inputTokens: info.usage?.inputTokens ?? null, outputTokens: info.usage?.outputTokens ?? null }) : undefined,
@@ -1877,9 +1891,10 @@ function main() {
   const opts = parseArgs(argv);
   const settingsPort = Number(readSettings(opts.settings).port);
   const port = opts.port ?? (Number.isInteger(settingsPort) && settingsPort > 0 ? settingsPort : 8787);
-  const server = buildServer({ dbPath: opts.db, settingsPath: opts.settings });
+  const server = buildServer({ dbPath: opts.db, settingsPath: opts.settings, storesReadOnly: true });
   server.listen(port, '127.0.0.1', () => {
-    process.stdout.write(`signal-server listening on http://127.0.0.1:${port}\n`);
+    // the bound port: --port 0 lets the system choose one
+    process.stdout.write(`signal-server listening on http://127.0.0.1:${server.address().port}\n`);
   });
 }
 
