@@ -1491,10 +1491,15 @@ await scenario('a Go bot shows an unknown state when only the Go settings cannot
     await (healthDown ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback());
   });
   const page = await open();
-  const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Engine bots (paper)' }) });
+  const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Paper bots', exact: true }) });
   const noneOn = async () => assert.equal(await card.getByText(/^on$|\d on/).count(), 0, 'the card shows a bot as on');
+  const plainNote = async () => {
+    await shows(card, 'Paper trading only. Agents on this console only advise. They never place orders on the paper portfolio.');
+    await lacks(card, /own settings page/);
+  };
   await shows(card, 'reading state…');
   await noneOn();
+  await plainNote();
   held.resolve();
   for (healthDown of [false, true]) {
     if (healthDown) await page.reload();
@@ -1502,6 +1507,7 @@ await scenario('a Go bot shows an unknown state when only the Go settings cannot
     await shows(card, 'state unknown');
     assert.equal(await card.getByText('State unknown', { exact: true }).count(), 3);
     await noneOn();
+    await plainNote();
     await fits(page);
   }
   await card.screenshot({ path: join(OUT, 'settings-go-settings-unread-390.png') });

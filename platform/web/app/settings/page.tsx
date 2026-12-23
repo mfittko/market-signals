@@ -197,10 +197,10 @@ function BotsCard({ s, unread }: { s: Settings; unread: string }) {
   const unknown = !!unread && nodeBot === false;
   const hidden = !!unread && !nodeBot; // the engine states may be wrong
   return (
-    <BotTable title={noEngine ? 'Paper bots' : 'Engine bots (paper)'} bots={s.bot?.bots ?? {}} count={unknown ? 'state unknown' : hidden ? 'reading state…' : undefined}
+    <BotTable title={hidden || noEngine ? 'Paper bots' : 'Engine bots (paper)'} bots={s.bot?.bots ?? {}} count={unknown ? 'state unknown' : hidden ? 'reading state…' : undefined}
       control={hidden ? () => (unknown ? <strong className="small">State unknown</strong> : '–') : undefined}>
       {unknown && <p className="msg err" role="alert">The Go settings could not be read, so the state of the paper bots is unknown: {unread}. Reload the page to try again.</p>}
-      <p className="small muted">Paper trading only. {noEngine ? 'This card is read-only until Go owns the paper bot.' : <>Switch bots and change allocation in the engine&apos;s own settings page.</>} Agents on this console only advise. They never place orders on the paper portfolio.</p>
+      <p className="small muted">Paper trading only. {!hidden && (noEngine ? 'This card is read-only until Go owns the paper bot. ' : <>Switch bots and change allocation in the engine&apos;s own settings page. </>)}Agents on this console only advise. They never place orders on the paper portfolio.</p>
     </BotTable>
   );
 }
