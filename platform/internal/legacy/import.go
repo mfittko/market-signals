@@ -822,6 +822,9 @@ func (im *importer) prompts() error {
 	return im.finish("prompt_versions", `SELECT count(*) FROM gate_prompts`, n)
 }
 
+// The provider local comes from a dropped spike. Most of its rows hold null probabilities, which the store refuses.
+const importedPredictions = ` FROM predictions WHERE provider IS NOT 'local'`
+
 func (im *importer) predictions() error {
 	// Node creates the table on first use.
 	has, err := im.srcCount(`SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='predictions'`)
@@ -832,14 +835,21 @@ func (im *importer) predictions() error {
 		im.rep.Notes = append(im.rep.Notes, "predictions not compared: the source has no such table")
 		return nil
 	}
+	local, err := im.srcCount(`SELECT count(*) FROM predictions WHERE provider IS 'local'`)
+	if err != nil {
+		return err
+	}
+	if local > 0 {
+		im.rep.Notes = append(im.rep.Notes, fmt.Sprintf("predictions: %d rows of the provider local left out", local))
+	}
 	const fields = `instrument,granularity,candle_time,forming,price,horizon_bars,asked_at,provider,model,
 		action,probabilities,confidence,quality,trend_confirmed,latency_ms,state`
-	n, err := im.copyRows("predictions", `SELECT id,`+fields+` FROM predictions ORDER BY id`,
+	n, err := im.copyRows("predictions", `SELECT id,`+fields+importedPredictions+` ORDER BY id`,
 		`INSERT INTO predictions (engine_id,`+fields+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(engine_id) DO NOTHING`)
 	if err != nil {
 		return err
 	}
-	return im.finish("predictions", `SELECT count(*) FROM predictions`, n)
+	return im.finish("predictions", `SELECT count(*)`+importedPredictions, n)
 }
 
 func (im *importer) rechecks() error {
@@ -1413,9 +1423,9 @@ func (im *importer) invariants(o Options) error {
 	}
 	im.rep.check("every trade has a journal open entry", orphan == 0, "%d trades without one", orphan)
 
-	// 5. each configured bot points at a strategy that exists and is active
+	// 5. each enabled imported agent points at a strategy that exists and is active
 	var missing []string
-	arows, err := im.tx.QueryContext(ctx, `SELECT DISTINCT strategy_name FROM agents WHERE legacy_bot AND strategy_name IS NOT NULL`)
+	arows, err := im.tx.QueryContext(ctx, `SELECT DISTINCT strategy_name FROM agents WHERE legacy_bot AND enabled AND strategy_name IS NOT NULL`)
 	if err != nil {
 		return err
 	}
