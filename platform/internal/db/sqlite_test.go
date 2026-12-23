@@ -73,11 +73,14 @@ var schemaColumns = map[string][]string{
 	// SQLite migration 010
 	"alert_rules":      {"id", "version", "instrument", "timeframe", "conditions", "cooldown_bars", "mode", "expires_at", "muted", "evaluated_to", "reason"},
 	"alert_rule_fires": {"rule_id", "bar_time", "close"},
+
+	// SQLite migration 012
+	"strategy_reviews": {"due_at", "reviewed_at", "balance_reset_at", "entries"},
 }
 
 // wantTimeColumns is the 51 timestamptz columns of the Postgres migrations 001 to 015 plus the 2 of SQLite migration 002,
-// the 7 of SQLite migration 003 and the 3 of SQLite migration 010.
-const wantTimeColumns = 63
+// the 7 of SQLite migration 003, the 3 of SQLite migration 010 and the 3 of SQLite migration 012.
+const wantTimeColumns = 66
 
 func TestSQLiteConnectionsCarryThePragmas(t *testing.T) {
 	ctx := context.Background()
@@ -217,8 +220,8 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 11 {
-		t.Fatalf("user_version = %d, want 11", version)
+	if version != 12 {
+		t.Fatalf("user_version = %d, want 12", version)
 	}
 }
 
@@ -261,7 +264,7 @@ func TestSQLiteWatchRulesApplyToADatabaseAtTen(t *testing.T) {
 	if _, err := d.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market) VALUES ('WTI', 'Oil', 'commodities')`); err != nil {
 		t.Fatal(err)
 	}
-	migrate(migrations.SQLite, 11)
+	migrate(migrationsThrough(t, 11), 11)
 	var instruments, violations int
 	if err := d.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM instruments), (SELECT count(*) FROM pragma_foreign_key_check)`).
 		Scan(&instruments, &violations); err != nil || instruments != 1 || violations != 0 {
@@ -298,6 +301,47 @@ func TestSQLiteWatchRulesApplyToADatabaseAtTen(t *testing.T) {
 			i, at, signal, at)
 		if (err == nil) != (i < 2) {
 			t.Errorf("trigger signal %v: err = %v", signal, err)
+		}
+	}
+}
+
+func TestSQLiteStrategyReviewsApplyToADatabaseAtEleven(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "eleven.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := db.MigrateSQLite(ctx, d, migrationsThrough(t, 11)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market) VALUES ('WTI', 'Oil', 'commodities')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MigrateSQLite(ctx, d, migrations.SQLite); err != nil {
+		t.Fatal(err)
+	}
+	var version, instruments int
+	if err := d.QueryRowContext(ctx, `SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM instruments)`).
+		Scan(&version, &instruments); err != nil || version != 12 || instruments != 1 {
+		t.Fatalf("version %d, %d instruments (%v)", version, instruments, err)
+	}
+	const due, next = "2026-01-10T06:00:00.000000Z", "2026-01-17T06:00:00.000000Z"
+	for _, c := range []struct {
+		name                string
+		due, reset, entries any
+		ok                  bool
+	}{
+		{"no reset", due, nil, "[]", true},
+		{"same due time", due, nil, "[]", false},
+		{"no due time", nil, nil, "[]", false},
+		{"other time format", next, "2026-01-10", "[]", false},
+		{"no JSON", next, nil, "x", false},
+		{"with a reset", next, due, "[]", true},
+	} {
+		_, err := d.ExecContext(ctx, `INSERT INTO strategy_reviews VALUES (?,?,?,?)`, c.due, due, c.reset, c.entries)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want accepted = %v", c.name, err, c.ok)
 		}
 	}
 }
@@ -433,14 +477,14 @@ var jsonColumns = [][2]string{
 	{"shadow_positions", "last_fired"}, {"position_events", "payload"}, {"settings_revisions", "keys"},
 	{"settings", "value"}, {"ledger_journal", "context"}, {"alert_deliveries", "event"},
 	{"predictions", "probabilities"}, {"predictions", "state"}, {"watch_audit", "candle"},
-	{"watch_audit", "inputs"}, {"alert_rules", "conditions"},
+	{"watch_audit", "inputs"}, {"alert_rules", "conditions"}, {"strategy_reviews", "entries"},
 }
 
 func TestSQLiteJSONColumnsRefuseInvalidJSONAndBlobs(t *testing.T) {
 	ctx := context.Background()
 	d := testutil.DB(t)
-	if len(jsonColumns) != 32 {
-		t.Fatalf("jsonColumns lists %d columns, want 32", len(jsonColumns))
+	if len(jsonColumns) != 33 {
+		t.Fatalf("jsonColumns lists %d columns, want 33", len(jsonColumns))
 	}
 	for _, c := range jsonColumns {
 		var ddl string

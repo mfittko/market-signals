@@ -149,7 +149,7 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
             <p className="small muted">They fire while a console tab is open. Each preference applies to this browser only.</p>
           </>}
         </div>
-        <label><span><input type="checkbox" checked={on(s.PUSHOVER_ENABLED)} disabled={busy} onChange={(e) => { const PUSHOVER_ENABLED = e.target.checked ? '1' : '0'; void run(() => ({ PUSHOVER_ENABLED }), undefined, bl); }} /> Pushover on the phone for signals, alert rules and follow-through watches</span></label>
+        <label><span><input type="checkbox" checked={on(s.PUSHOVER_ENABLED)} disabled={busy} onChange={(e) => { const PUSHOVER_ENABLED = e.target.checked ? '1' : '0'; void run(() => ({ PUSHOVER_ENABLED }), undefined, bl); }} /> Pushover on the phone for signals, alert rules, follow-through watches and the weekly strategy review</span></label>
         <label>Pushover user key {s.PUSHOVER_USER === MASK && <span className="muted small">(stored, leave blank to keep)</span>}
           <input type="password" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" placeholder={s.PUSHOVER_USER === MASK ? MASK : ''} /></label>
         <label>Pushover app token {s.PUSHOVER_TOKEN === MASK && <span className="muted small">(stored, leave blank to keep)</span>}

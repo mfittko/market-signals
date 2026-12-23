@@ -80,16 +80,12 @@ In the console:
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
    keeper); the control plane reads no engine chart. The one engine candle read left is `/api/indicators` for an
-   engine event or a monitor wake whose bars the store does not hold yet, and only while `jobOwner.bot` is not `go`. The console proxy also forwards a fixed allowlist of engine
-   writes of `POST /settings`, `POST /chat` and `DELETE /threads`. A settings write may carry only
+   engine event or a monitor wake whose bars the store does not hold yet, and only while `jobOwner.bot` is not `go`. The console proxy also forwards one
+   engine write, `POST /settings`. A settings write may carry only
    the keys the console Settings page edits (model, watchers, alerts, signal filter, news, and the prediction
    keys `TYPESAFE_API_KEY` and `predictionEnabled`). The proxy refuses
    every other key with 403, including the paper bot switches and allocation (`bot`), executable paths (keys
-   ending in `Bin`) and file paths such as `notesFile`. `POST /chat` reaches the engine copilot and its
-   write tools. The copilot can save a standing note with `save_memory`, and the signal filter and the paper
-   bot's deliberation read that note as advisory text. It can also save strategy and gate-prompt drafts,
-   which stay inactive until the operator activates them in the engine. Chat cannot place, close or change a
-   trade, and it cannot change the paper bot settings.
+   ending in `Bin`) and file paths such as `notesFile`.
    `engine.requests` in `/api/v1/health` counts each request that the api sent to the engine since it started, also a
    failed one. The key is the method and the engine path, such as `GET /api/settings`. `uptimeSeconds` gives the covered
    time. Each health read asks the engine for `GET /api/health`, so that count is never 0 while an engine URL is set.
@@ -165,7 +161,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | A worker that lost its lease cannot complete, heartbeat or overwrite | `queue_test.go`, `runtime_test.go` reassigned worker |
 | Duplicate completion is a no-op | `queue_test.go` duplicate completion |
 | An agent's `leaseSeconds` budget sets the lease at claim and heartbeat; without it the lease is 30 s | `queue_test.go` agent lease, `runtime_test.go` short lease |
-| A taken port fails before any reaper, alert dispatcher, candle keeper, monitor or pullback pass; shutdown ends open streams, lets in-flight requests finish and stops the loops before the pool closes | `cmd/api/main_test.go`, `api_test.go` stop streams |
+| A taken port fails before any reaper, alert dispatcher, candle keeper, monitor, pullback or strategy review pass; shutdown ends open streams, lets in-flight requests finish and stops the loops before the pool closes | `cmd/api/main_test.go`, `api_test.go` stop streams |
 | Cancel discards a racing completion and leaves no proposal | `queue_test.go`, `runtime_test.go` cancel |
 | Tool allowlist and budget are enforced at execution, every denial audited | `queue_test.go`, `api_test.go` |
 | Instrument scope comes from the snapshot and ignores model arguments | `api_test.go` |
@@ -212,7 +208,7 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 ## Console contract
 
 Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail, cancel,
-evaluation and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
+evaluation, strategy reviews and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
 inferred from the schemas. A successful response with another or no contract version, a body that is not JSON, a missing
 required field, or an unknown run status, agent runtime, `validation.committed`, alert rule `state` or alert rule
 `mode` value shows a compatibility error that names the path. The recovery is to rebuild and restart the
@@ -552,9 +548,11 @@ Known limits:
 
 ## Alert delivery
 
-`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice. The pullback
-recorder, when it is on, enqueues its [setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages)
-whatever `jobOwner.alerts` says. The `rules` hook enqueues the new fires of the [alert rules](#alert-rules) while
+`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice and the bot pause
+notice. The pullback recorder, when it is on, enqueues its
+[setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages)
+whatever `jobOwner.alerts` says. The [weekly strategy review](#weekly-strategy-review) enqueues its message while
+`jobOwner.bot` is `go`. The `rules` hook enqueues the new fires of the [alert rules](#alert-rules) while
 `jobOwner.alerts` is `go`, without a model call. The `watch` hook does the same for the updates and conclusions of the
 [follow-through watches](#follow-through-watches). While `jobOwner.alerts` is `go`,
 the flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter judges the
@@ -797,8 +795,9 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
 - The `bot` hook idles unless `jobOwner.bot` is `go`. It also returns at once for a catch-up bucket, whose end is not
   after the run time. For each watched pair of the cycle's granularity whose Go `bot.bots` entry is enabled, it takes
   the bar that closed before the cycle start. It settles that bar (replay of the open positions, combo mark, drawdown
-  kill switch) and stops on a halted account. A disabled combo of a watched pair settles the bar in the same way while it
-  has an open position, so the position keeps its stop and target. It decides nothing and logs the reason `disabled`.
+  kill switch, bot loss limit) and stops on a halted account or a [paused bot](../docs/job-owners.md#bot-pause). A
+  disabled combo of a watched pair settles the bar in the same way while it has an open position, so the position
+  keeps its stop and target. It decides nothing and logs the reason `disabled`.
   For an enabled combo, a bar that already has a decision is booked again, which repeats nothing. Else the hook needs a
   flip, impulse or review event, an active strategy whose `instruments` scope holds the combo, and `botModelCalls` on.
   It then captures the paper snapshot, makes one model call and books the decision with the
@@ -912,7 +911,9 @@ https://github.com/mfittko/market-signals/issues/365.
 partial close, fill, mark, halt, halt reset and balance reset (`ResetBalance`) each run in one transaction and take an idempotency key: a repeated key
 books nothing, and a failed operation writes nothing. A capped Open refused by the caps or the cash, and Skip, book
 nothing, journal one skip entry with the reason under their key, and Open returns `ErrRefused`, also on replay. A key is bound to its operation and target position, so a key
-reused for another position is refused. Seed takes no key; it creates the single account row once (`ON CONFLICT DO
+reused for another position is refused. A mark also pauses a bot above its [loss limit](../docs/job-owners.md#bot-pause)
+in the same transaction. The resume of a pause (`ResumePause`) runs in its own transaction under a key with the pause ID.
+Seed takes no key; it creates the single account row once (`ON CONFLICT DO
 NOTHING`). Fills use the shared fill function (`internal/fill`). A second
 close of a position is refused by the UNIQUE key on `ledger_trades.position_id`. Replay (the
 `last_judged_at` column in `migrations/sqlite/001_schema.sql`) judges every stored candle of a position's instrument and granularity after its last judged
@@ -998,9 +999,46 @@ API callers can override either query parameter. A positive `strategy` ID filter
 Freshness applies to the selected candles. The API sets `stale` to `true` when the newest candle is more than
 three bars old and to `null` when there is no candle or the bar duration is unknown.
 
+### Weekly strategy review
+
+The api reviews the paper strategies once a week while `jobOwner.bot` is `go` (`internal/evaluation/review_job.go`). A
+review calls no model, books no trade and changes no strategy, bot or setting.
+
+- A review is due every Saturday at 06:00 UTC. The api checks at its start and then every hour, and it stores one review
+  for each due time. The first start makes a review at once. After an outage of several weeks it makes one review, for
+  the newest due time. An error is logged, and the next check tries again.
+- The table `strategy_reviews` has one row per review: the due time, the time of the review, the time of the newest
+  balance reset and the entries as JSON. Each entry has the verdict, its reason, the numbers of the review time and the
+  numbers that gave the verdict. No row changes later, so each stored verdict can be checked from its own row.
+- With `PUSHOVER_ENABLED` on, each new review queues one message in the same transaction. With it off, the review is stored
+  without a message and gets none later.
+
+The message has the count of each verdict. Below it is each strategy whose verdict differs from the newest earlier review
+of the same version, so a new version is no change. Pushover messages are cut at 1024 characters, which can remove the
+last changes.
+
+```text
+Weekly strategy review: 1 keep, 2 watch, 0 retire, 3 too early
+Trend v3: too early, now watch
+```
+
+`GET /api/v1/strategy-reviews` returns `reviews`, every stored review, newest first. Each has `dueAt`, `reviewedAt`,
+`balanceResetAt` (`null` without a balance reset) and `entries` as stored. Without a review the array is empty.
+
+The Strategies page shows them in its `Weekly review` card:
+
+- The newest review of the selected strategy: its verdict, reason, version, pairs and numbers, and the date from which
+  its trades count. `retire` shows as `Retire (proposal)`.
+- `Decided at`: the checkpoint and the numbers that gave the verdict, with the 99% interval of the excess R. A verdict
+  without a decision has no such row.
+- `Earlier verdicts`: the date, version and verdict of each older review. A strategy that the newest review does not
+  cover keeps them.
+
+`Paper scorecard` reads one 95% interval on each load, so its sentence can differ from the verdict. The verdict counts.
+
 ### Strategy review rule
 
-`internal/evaluation/review.go` gives each paper strategy one verdict from its scorecard. The api does not run it yet.
+`internal/evaluation/review.go` gives each paper strategy one verdict from its scorecard.
 A review covers the active version of each strategy that an enabled bot uses on a watched pair inside the scope of the
 strategy. A strategy on several pairs gets one verdict for all of them, so a good pair can hide a bad one.
 

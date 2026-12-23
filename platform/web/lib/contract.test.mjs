@@ -1,7 +1,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { api, describe, engineDecision } from './api.ts';
-import { ContractError, alertRulesSchema, cancelSchema, deskSchema, evaluationSchema, runDetailSchema, swingSchema, watchesSchema } from './contract.ts';
+import { ContractError, alertRulesSchema, cancelSchema, deskSchema, evaluationSchema, reviewsSchema, runDetailSchema, swingSchema, watchesSchema } from './contract.ts';
 import report from '../e2e/fixtures/evaluation.json' with { type: 'json' };
 
 const realFetch = globalThis.fetch;
@@ -63,6 +63,19 @@ test('evaluation preserves unavailable metrics, zero and infinite profit factor'
     stub({ ...report, ...bad });
     await contractError(api('/evaluation', undefined, evaluationSchema));
   }
+});
+
+test('strategy reviews keep null numbers and the decision, and a malformed field fails closed', async () => {
+  const entry = { name: 'Trend', version: 3, pairs: ['WTICO/USD|M5'], verdict: 'too early', reason: 'r', trades: 0, days: 0, meanR: null, excessR: null, decision: null };
+  const decision = { checkpoint: 60, days: 63, meanR: 0.1, excessR: -0.2, excessRInterval: [-0.5, 0.1] };
+  const review = { dueAt: '2026-01-10T06:00:00Z', reviewedAt: '2026-01-10T06:20:00.5Z', balanceResetAt: null, entries: [entry, { ...entry, decision }] };
+  const read = (r) => { stub({ ok: true, reviews: [r] }); return api('/strategy-reviews', undefined, reviewsSchema); };
+  assert.deepEqual((await read(review)).reviews, [review]);
+  for (const [bad, field] of [
+    [{ reviewedAt: 'soon' }, 'reviewedAt'], [{ balanceResetAt: undefined }, 'balanceResetAt'], [{ entries: {} }, 'entries'],
+    [{ entries: [{ ...entry, verdict: null }] }, 'entries.0.verdict'],
+    [{ entries: [{ ...entry, decision: { ...decision, excessRInterval: [0.1] } }] }, 'entries.0.decision.excessRInterval'],
+  ]) assert.equal((await contractError(read({ ...review, ...bad }))).field, `reviews.0.${field}`);
 });
 
 test('swing trades accept a start time with an offset and null prices, and a malformed field fails closed', async () => {

@@ -1,0 +1,1 @@
+- Platform: show the weekly strategy review on the Strategies page. The `Weekly review` card has the newest verdict with its reason, pairs, numbers and checkpoint, and the earlier verdicts below it. `GET /api/v1/strategy-reviews` returns the stored reviews. The Pushover setting names the weekly review (#664)

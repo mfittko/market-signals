@@ -245,7 +245,7 @@ func (s *Server) routes() {
 	ep := s.engineProxy()
 	m.Handle("GET /api/v1/engine/portfolio", s.portfolio(ep))
 	m.Handle("GET /api/v1/engine/signals", s.signalFeed(ep))
-	for _, method := range []string{"GET", "POST", "DELETE"} {
+	for _, method := range []string{"GET", "POST"} {
 		m.Handle(method+" /api/v1/engine/{path...}", ep)
 	}
 	m.HandleFunc("POST /api/v1/agents", s.upsertAgent)
@@ -257,6 +257,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/predict", s.predict)
 	m.HandleFunc("GET /api/v1/predictions", s.predictions)
 	m.HandleFunc("GET /api/v1/evaluation", s.evaluation)
+	m.HandleFunc("GET /api/v1/strategy-reviews", s.strategyReviews)
 	m.HandleFunc("GET /api/v1/watches", s.watches)
 	m.HandleFunc("GET /api/v1/watches/{id}/audit", s.watchAudit)
 	m.HandleFunc("GET /api/v1/strategies", s.listStrategies)
@@ -278,6 +279,7 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/v1/settings", s.patchSettings)
 	m.HandleFunc("GET /api/v1/alert-deliveries", s.alertDeliveries)
 	m.HandleFunc("POST /api/v1/recheck", s.recheck)
+	m.HandleFunc("POST /api/v1/bot-pauses/{id}/resume", s.resumeBot)
 	// operator routes (bearer MS_OPERATOR_TOKEN)
 	m.Handle("GET /api/v1/operator/job-owners", s.bearer(s.cfg.OperatorToken, s.getJobOwners))
 	m.Handle("PUT /api/v1/operator/job-owners", s.bearer(s.cfg.OperatorToken, s.putJobOwners))

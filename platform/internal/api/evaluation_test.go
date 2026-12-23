@@ -12,12 +12,58 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/evaluation"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/migrations"
 )
+
+func TestStrategyReviewsRoute(t *testing.T) {
+	hs, st := setup(t)
+	get := func(status int, want map[string]any) {
+		t.Helper()
+		code, got := call(t, "GET", hs.URL+"/api/v1/strategy-reviews", "", "", nil)
+		if code != status || want != nil && !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %d %v, want %d %v", code, got, status, want)
+		}
+	}
+	get(200, map[string]any{"ok": true, "reviews": []any{}})
+
+	meanR, excessR := 0.25, 0.5
+	stored, err := json.Marshal([]evaluation.ReviewEntry{{Name: "Trend", Version: 3, Pairs: []string{"XAU/USD|H1"}, Verdict: evaluation.Keep,
+		Reason: "The excess is positive.", Trades: 90, Days: 65, MeanR: &meanR, ExcessR: &excessR,
+		Decision: &evaluation.Decision{Checkpoint: 60, Days: 61, MeanR: 0.75, ExcessR: 1.5, ExcessRInterval: [2]float64{0.125, 2.5}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first row holds what the review job stores. Its expected names are those of reviewsSchema in web/lib/contract.ts.
+	// The last row has a field that the api does not know, so it shows that the stored entries pass through.
+	for _, row := range [][]any{
+		{"2026-01-17T06:00:00.000000Z", "2026-01-17T06:20:00.000000Z", nil, string(stored)},
+		{"2026-01-03T06:00:00.000000Z", "2026-01-05T09:30:00.000000Z", nil, `[]`},
+		{"2026-01-10T06:00:00.000000Z", "2026-01-10T06:20:00.000000Z", "2026-01-04T12:00:00.000000Z", `[{"name":"Trend","later":null}]`},
+	} {
+		if _, err := st.DB.Exec("INSERT INTO strategy_reviews(due_at,reviewed_at,balance_reset_at,entries) VALUES(?,?,?,?)", row...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get(200, map[string]any{"ok": true, "reviews": []any{
+		map[string]any{"dueAt": "2026-01-17T06:00:00Z", "reviewedAt": "2026-01-17T06:20:00Z", "balanceResetAt": nil,
+			"entries": []any{map[string]any{"name": "Trend", "version": 3.0, "pairs": []any{"XAU/USD|H1"}, "verdict": "keep",
+				"reason": "The excess is positive.", "trades": 90.0, "days": 65.0, "meanR": 0.25, "excessR": 0.5,
+				"decision": map[string]any{"checkpoint": 60.0, "days": 61.0, "meanR": 0.75, "excessR": 1.5, "excessRInterval": []any{0.125, 2.5}}}}},
+		map[string]any{"dueAt": "2026-01-10T06:00:00Z", "reviewedAt": "2026-01-10T06:20:00Z", "balanceResetAt": "2026-01-04T12:00:00Z",
+			"entries": []any{map[string]any{"name": "Trend", "later": nil}}},
+		map[string]any{"dueAt": "2026-01-03T06:00:00Z", "reviewedAt": "2026-01-05T09:30:00Z", "balanceResetAt": nil, "entries": []any{}},
+	}})
+
+	if _, err := st.DB.Exec("DROP TABLE strategy_reviews"); err != nil {
+		t.Fatal(err)
+	}
+	get(500, nil)
+}
 
 func TestEvaluationRoute(t *testing.T) {
 	ctx := t.Context()

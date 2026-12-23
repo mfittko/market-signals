@@ -14,7 +14,7 @@ const LISTED = {
   'web/lib/alerts.ts': ['GET /engine/portfolio', 'GET /engine/settings', 'GET /engine/settings', 'GET /engine/settings', 'GET /engine/signals', 'POST /engine/settings'],
   'web/lib/bots.tsx': ['GET /engine/settings'],
   'internal/api/desk_live.go': ['/api/signals'],
-  'internal/api/proxy.go': ['/api', '/api/settings', 'DELETE /threads', 'GET /messages', 'GET /portfolio', 'GET /settings', 'GET /signals', 'GET /threads', 'POST /chat', 'POST /settings'],
+  'internal/api/proxy.go': ['/api', '/api/settings', 'GET /portfolio', 'GET /settings', 'GET /signals', 'POST /settings'],
   'internal/api/server.go': ['/api/health'],
   'internal/api/signals_overlay.go': ['/api/signals'],
   'internal/api/snapshot.go': ['/api/decision-context', '/api/indicators', '/api/portfolio'],

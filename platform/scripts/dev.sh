@@ -11,7 +11,7 @@
 # Environment: MS_ENGINE_URL (default: the engine on 127.0.0.1:8787 when reachable). The control plane reads it with
 #              GETs; its only candle read left is /api/indicators, for engine events and wakes, while
 #              jobOwner.bot is not go;
-#              the console proxy also forwards POST /settings, POST /chat and DELETE /threads.
+#              the console proxy also forwards POST /settings.
 #              MS_SETTINGS (engine settings.json; the control plane imports it into the settings store at start,
 #              and every model call reads its provider from the store; the worker reads it from the control plane).
 #              Without MS_SETTINGS the launcher passes only this checkout's own data/settings.json. A worktree never
