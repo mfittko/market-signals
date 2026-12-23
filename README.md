@@ -14,7 +14,7 @@ The system has four layers. Each kind of state has exactly one component that ma
 
 | Layer | Stack | Owns |
 |---|---|---|
-| Engine (end of life) | Node, SQLite (`scripts/`) | Candles, signals and alerts, the paper ledger and the paper bots, settings, strategy versions it saves itself, chat, provider budgets for its own calls. It stays the live writer of these until each domain moves to Go. |
+| Engine (end of life) | Node, SQLite (`scripts/`) | Candles, signals and alerts, the paper ledger and the paper bots, chat, provider budgets for its own calls. It stays the live writer of these until each domain moves to Go. It reads `data/settings.json` and its strategy table and does not write them. You edit `data/settings.json` by hand until the settings move to Go. |
 | Control plane and worker | Go, SQLite (`platform/`) | Agent runs with leases and fencing, agents and their runtimes (`llm`, `claude-code`, mock), advisory positions, news triage, the run audit trail, the model gateway with its breaker and daily spend cap, and pipeline health. Strategies: console saves, activations, archives and restores write to the Go strategy store, and agent runs freeze their strategy from it. It also holds the Go paper ledger, which takes the Node book only through an import, and a typed mirror of the engine settings. The engine settings file stays the live settings source until https://github.com/mfittko/market-signals/issues/365. |
 | Position monitor | Go, rules only (`platform/`) | Stops, targets, trailing stops, time stops and the kill switch for advisory positions, on completed bars. |
 | Console | Next.js (`platform/web/`) | The desk, instrument charts, runs, positions, the portfolio, strategies, alerts and settings, updated live over server-sent events. |
