@@ -59,9 +59,10 @@ watched combo's own alert.
 ```
 
 Port defaults to 8787 (`settings.port` overrides). Watched combos,
-cadence, and every other field the cycle needs come from the config page
-(`data/settings.json`'s `watchers`/`instrument`/`granularity`/`freshBars`/
-`cycleMinutes`, etc.) — no CLI flags to keep in sync.
+cadence, and every other field the cycle needs come from `data/settings.json`
+(`watchers`/`instrument`/`granularity`/`freshBars`/`cycleMinutes`, etc.), so
+there are no CLI flags to keep in sync. Edit that file by hand. The running
+engine does not write it.
 
 Set `MS_DEBUG_LLM=1` in this LaunchAgent's environment (or your shell, for a
 manual run) to log a one-line provider/model/token-usage summary per LLM

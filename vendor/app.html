@@ -200,12 +200,19 @@
   #botdlg select, #botdlg input[type=number], #botdlg input[type=text], #botdlg textarea { width: 100%; }
   #botdlg #bmEditPrompt { min-height: 200px; } #botdlg #bmEditSpec { min-height: 66px; }
   .botwarn { color: #d29922; font-size: 12px; }
+  /* postSave()'s message: its own line in every flex, grid or block parent */
+  .saveErr { flex-basis: 100%; color: #f85149; font-size: 12px; font-weight: 400; white-space: normal; }
+  .saveErr:empty { flex-basis: 0; }
+  #cfg .saveErr { grid-column: 1 / -1; }
+  #wrap > .saveErr { position: absolute; top: 28px; left: 10px; right: 64px; z-index: 3; background: #010409; }
+  /* right under the static toggles; in the flow it would push the chart out of the fixed-height box */
+  @media (max-width: 900px) { #wrap > .saveErr { top: auto; } }
   .bmversions { max-height: 160px; overflow-y: auto; }
   #memAddRow { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; flex-wrap: wrap; }
   #memAddRow input[type=text] { flex: 1 1 160px; min-width: 0; }
   .memrow { border: 1px solid #30363d; border-radius: 6px; padding: 8px 10px; margin: 6px 0; }
   .memrow .memcontent { width: 100%; min-height: 40px; box-sizing: border-box; }
-  .memrow .memmeta { display: flex; gap: 10px; align-items: center; margin-top: 6px; font-size: 12px; color: #8b949e; }
+  .memrow .memmeta { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 6px; font-size: 12px; color: #8b949e; }
   .memrow .memweight { width: 56px; }
   .memempty, .gateempty { color: #8b949e; font-size: 13px; }
   .gaterow { border: 1px solid #30363d; border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
@@ -460,7 +467,43 @@ for (const sid in STATIC_TITLES) {
 function applyInfo(on) {
   document.body.classList.toggle('info-on', on);
   const cb = document.getElementById('f-infoToggle');
-  if (cb) cb.checked = on;
+  if (cb) cb.checked = cb.defaultChecked = on;
+}
+// The alert region after `anchor`, created on first use.
+function saveMsg(anchor) {
+  let msg = anchor.nextElementSibling;
+  if (!msg?.classList.contains('saveErr')) {
+    msg = document.createElement('div');
+    msg.className = 'saveErr';
+    msg.setAttribute('role', 'alert');
+    anchor.after(msg);
+  }
+  return msg;
+}
+// The one save of a control; true when the server stored it. A failed save puts
+// the stored value back and shows the reason in an alert region after `anchor`.
+// defaultChecked/defaultValue hold the stored value: the control itself can
+// change again while a save runs.
+// Callers re-render only on true, so the control keeps the focus on a failure.
+async function postSave(control, path, body, anchor = control) {
+  const box = control.type === 'checkbox';
+  const sent = box ? control.checked : control.value;
+  const msg = saveMsg(anchor);
+  msg.textContent = '';
+  let error;
+  try {
+    const r = await (await fetch(path, { method: 'POST', body: JSON.stringify(body) })).json();
+    if (r.ok) {
+      if (box) control.defaultChecked = sent;
+      else if ('defaultValue' in control) control.defaultValue = sent;
+      return true;
+    }
+    error = r.error || 'Not saved.';
+  } catch { error = 'Not saved. The server did not answer.'; }
+  if (box) control.checked = control.defaultChecked;
+  else if ('defaultValue' in control) control.value = control.defaultValue;
+  msg.textContent = error;
+  return false;
 }
 const INDICATORS = [['ema', 'EMA 20/50/200'], ['bb', 'Bollinger'], ['vwap', 'VWAP'], ['rsi', 'RSI'], ['macd', 'MACD']];
 // Indicator checkboxes: always visible (operator decision, 27/07), a corner
@@ -474,15 +517,15 @@ function indBar(d) {
   if (!indPanel.childElementCount) {
     indPanel.innerHTML = INDICATORS.map(([k, label]) =>
       '<label data-info="' + esc(INFO[k] || '') + '" title="' + esc(INFO[k] || '') + '"><input type="checkbox" data-ind="' + k + '"' + (on.has(k) ? ' checked' : '') + '> ' + esc(label) + '</label>').join('');
-    indPanel.onchange = async () => {
+    indPanel.onchange = async (e) => {
       const next = [...indPanel.querySelectorAll('input:checked')].map(el => el.dataset.ind);
       // persisted globally (#49): every view opens with this selection
-      await fetch('/api/settings', { method: 'POST', body: JSON.stringify({ ind: next.join(',') || null }) });
+      if (!await postSave(e.target, '/api/settings', { ind: next.join(',') || null }, indPanel)) return;
       if (next.length) qs.set('ind', next.join(',')); else qs.delete('ind');
       location.search = '?' + qs.toString();
     };
   } else {
-    for (const cb of indPanel.querySelectorAll('input[data-ind]')) cb.checked = on.has(cb.dataset.ind);
+    for (const cb of indPanel.querySelectorAll('input[data-ind]')) cb.checked = cb.defaultChecked = on.has(cb.dataset.ind);
   }
 }
 async function load() {
@@ -727,12 +770,14 @@ async function mountBotConfig(containerId, inst, gran, prefix) {
     modalState = d2.botState;
     if (isViewedCombo()) botStateCache = d2.botState;
   };
-  const save = async (patch) => {
-    const r = await (await fetch('/api/settings', { method: 'POST', body: JSON.stringify({ bot: { bots: { [combo]: patch } } }) })).json();
+  const save = async (patch, control) => {
+    // an earlier 'saved' must not stay beside a refusal
+    for (const k of ['Saved', 'StratSaved']) document.getElementById(bid(prefix, k))?.replaceChildren();
+    if (!await postSave(control, '/api/settings', { bot: { bots: { [combo]: patch } } })) return false;
     await refreshModalState();
-    await paint(r.error ? r.error : 'saved');
+    await paint('saved');
     loadRail().catch(() => {}); // reflect enable/disable/strategy changes on the rail immediately
-    return r;
+    return true;
   };
   const paint = async (savedMsg) => {
     const settings = await (await fetch('/api/settings')).json();
@@ -841,22 +886,22 @@ function renderBotSetupTab(p, inst, gran, entry, settings, save, savedMsg, modal
     '<label for="' + bid(p, 'Lev') + '" data-info="' + esc(INFO.leverage) + '">leverage (per instrument — shared by all granularities of ' + esc(inst) + ')</label><input type="number" step="1" id="' + bid(p, 'Lev') + '" value="' + esc(lev ?? '') + '" placeholder="default 10×, cap 20×">' +
     effLev + blastNote +
     '</fieldset>';
-  document.getElementById(bid(p, 'Enabled')).onchange = (e) => save({ enabled: e.target.checked });
-  document.getElementById(bid(p, 'Risk')).onchange = (e) => save({ riskPct: Number(e.target.value) > 0 ? Number(e.target.value) : null });
-  document.getElementById(bid(p, 'Alloc')).onchange = (e) => save({ allocationPct: Number(e.target.value) > 0 ? Number(e.target.value) : null });
+  document.getElementById(bid(p, 'Enabled')).onchange = (e) => save({ enabled: e.target.checked }, e.target);
+  document.getElementById(bid(p, 'Risk')).onchange = (e) => save({ riskPct: Number(e.target.value) > 0 ? Number(e.target.value) : null }, e.target);
+  document.getElementById(bid(p, 'Alloc')).onchange = (e) => save({ allocationPct: Number(e.target.value) > 0 ? Number(e.target.value) : null }, e.target);
   document.getElementById(bid(p, 'Lev')).onchange = async (e) => {
     const v = Number(e.target.value) > 0 ? Number(e.target.value) : null;
-    const r = await (await fetch('/api/settings', { method: 'POST', body: JSON.stringify({ bot: { leverage: { [inst]: v } } }) })).json();
-    document.getElementById(bid(p, 'Saved')).textContent = r.error ? r.error : 'saved';
+    const ok = await postSave(e.target, '/api/settings', { bot: { leverage: { [inst]: v } } });
+    document.getElementById(bid(p, 'Saved')).textContent = ok ? 'saved' : '';
   };
-  document.getElementById(bid(p, 'Kill')).onchange = (e) => save({ killSwitchDrawdownPct: Number(e.target.value) > 0 ? Number(e.target.value) : null });
+  document.getElementById(bid(p, 'Kill')).onchange = (e) => save({ killSwitchDrawdownPct: Number(e.target.value) > 0 ? Number(e.target.value) : null }, e.target);
   // "view in portfolio" closes the enclosing bot modal first, then opens the
   // portfolio dialog over the current page.
   document.getElementById(bid(p, 'ToPf')).onclick = () => { document.getElementById(bid(p, 'ToPf')).closest('dialog').close(); document.getElementById('pfdlg').showModal(); renderOverviewBots(); };
   // #126: confirm before removing — it sits next to the primary action
-  document.getElementById(bid(p, 'Remove')).onclick = async () => {
+  document.getElementById(bid(p, 'Remove')).onclick = async (e) => {
     if (!confirm('Remove this bot from the view? Its configuration will be cleared.')) return;
-    await save(null); document.getElementById(bid(p, 'Remove')).closest('dialog').close();
+    if (await save(null, e.target)) document.getElementById(bid(p, 'Remove')).closest('dialog').close();
   };
 }
 // #75 strategy tab: assign by name (scope-filtered, "show all" escape),
@@ -909,7 +954,7 @@ async function renderBotStrategyTab(p, inst, gran, entry, save, savedMsg, modalS
     '<label><input type="checkbox" id="' + bid(p, 'ShowAll') + '"' + (showAll ? ' checked' : '') + '> show all strategies (ignore scope)</label>' +
     (current && mismatched(current) ? '<div class="botwarn">declared for ' + esc(scopeOf(current).instrument) + '·' + esc(scopeOf(current).granularity) + ' — assigning to ' + esc(inst) + '·' + esc(gran) + '</div>' : '') +
     (current && !byName.has(current) ? '<div class="botwarn">assigned strategy "' + esc(current) + '" has no active versions (archived?) — reassign or reactivate a version</div>' : '') +
-    (!rows.length ? '<div class="botwarn">No strategies yet — draft one below or with the copilot.</div>' : '') +
+    (!rows.length ? '<div class="botwarn">No strategies yet.</div>' : '') +
     // review fix: an already-active version needs its own assign-only path
     // (bmAssign) — bmActivate stays hidden for it since there's nothing to
     // activate, but "assign the active version" must still be reachable.
@@ -925,7 +970,7 @@ async function renderBotStrategyTab(p, inst, gran, entry, save, savedMsg, modalS
     '<label for="' + bid(p, 'EditSpec') + '" data-info="declarative backtest spec JSON, optional">spec JSON (optional)</label><textarea id="' + bid(p, 'EditSpec') + '" rows="3">' + esc(editFull?.spec ? JSON.stringify(editFull.spec) : '') + '</textarea>' +
     '<label><input type="checkbox" id="' + bid(p, 'EditDedicated') + '"' + (editFull?.dedicated ? ' checked' : '') + '> dedicated to ' + esc(inst) + '·' + esc(gran) + '</label>' +
     '<p><button type="button" id="' + bid(p, 'SaveVersion') + '">save as new version</button> <button type="button" id="' + bid(p, 'SaveActivate') + '">save + activate + assign</button></p>' +
-    '<div id="' + bid(p, 'EditErr') + '" class="botwarn"></div></details>' +
+    '<div id="' + bid(p, 'EditErr') + '" class="botwarn" role="alert"></div></details>' +
     '<p><small id="' + bid(p, 'StratSaved') + '">' + esc(savedMsg || '') + '</small></p>';
   document.getElementById(bid(p, 'ShowAll')).onchange = (e) => { el.dataset.showAll = e.target.checked ? '1' : ''; renderBotStrategyTab(p, inst, gran, entry, save, undefined, modalState); };
   // review fix: browsing the select only PREVIEWS a name (version list +
@@ -935,36 +980,48 @@ async function renderBotStrategyTab(p, inst, gran, entry, save, savedMsg, modalS
     el.dataset.editing = e.target.value || '';
     renderBotStrategyTab(p, inst, gran, entry, save, undefined, modalState);
   };
-  document.getElementById(bid(p, 'AssignBtn')).onclick = async () => { await save({ strategyName: editing || null }); };
+  document.getElementById(bid(p, 'AssignBtn')).onclick = (e) => save({ strategyName: editing || null }, e.target);
   el.querySelectorAll('.bmAssign').forEach((row) => {
-    row.onclick = async () => { await save({ strategyName: editing }); };
+    row.onclick = () => save({ strategyName: editing }, row);
   });
   el.querySelectorAll('.bmActivate').forEach((row) => {
     const id = Number(row.closest('[data-id]').dataset.id);
     row.onclick = async () => {
       // a failed activation must NOT be followed by an assign — that would read
       // as 'activated' while the bot silently has no active version to trade
-      const r = await (await fetch('/api/strategies/activate', { method: 'POST', body: JSON.stringify({ id }) })).json();
-      if (!r.ok) { document.getElementById(bid(p, 'EditErr')).textContent = r.error || 'activation failed'; return; }
-      await save({ strategyName: editing });
+      document.getElementById(bid(p, 'StratSaved')).textContent = '';
+      if (await postSave(row, '/api/strategies/activate', { id })) await assignActivated(id, editing, row);
     };
   });
+  // The activation is stored even when the assign fails, so repaint the version
+  // list and put the reason and the focus on the control that can retry.
+  async function assignActivated(id, name, control) {
+    if (await save({ strategyName: name }, control)) return;
+    const reason = saveMsg(control).textContent;
+    await renderBotStrategyTab(p, inst, gran, entry, save, undefined, modalState);
+    const retry = el.querySelector('[data-id="' + id + '"] .bmAssign') || document.getElementById(bid(p, 'StratSel'));
+    saveMsg(retry).textContent = 'The version is active, but the bot change failed. ' + reason;
+    retry.focus();
+  }
   document.getElementById(bid(p, 'SaveVersion')).onclick = () => saveVersion(false);
   document.getElementById(bid(p, 'SaveActivate')).onclick = () => saveVersion(true);
   async function saveVersion(activate) {
+    for (const k of ['EditErr', 'StratSaved']) document.getElementById(bid(p, k)).textContent = '';
     const name = document.getElementById(bid(p, 'EditName')).value.trim();
     const prompt = document.getElementById(bid(p, 'EditPrompt')).value;
     const specText = document.getElementById(bid(p, 'EditSpec')).value.trim();
     let spec = null;
     if (specText) { try { spec = JSON.parse(specText); } catch { document.getElementById(bid(p, 'EditErr')).textContent = 'spec is not valid JSON'; return; } }
     const dedicated = document.getElementById(bid(p, 'EditDedicated')).checked;
-    const r = await (await fetch('/api/strategies', { method: 'POST', body: JSON.stringify({ name, prompt, spec, dedicated, instrument: dedicated ? inst : null, granularity: dedicated ? gran : null }) })).json();
+    const r = await fetch('/api/strategies', { method: 'POST', body: JSON.stringify({ name, prompt, spec, dedicated, instrument: dedicated ? inst : null, granularity: dedicated ? gran : null }) })
+      .then((res) => res.json()).catch(() => ({ error: 'Not saved. The server did not answer.' }));
     if (!r.ok) { document.getElementById(bid(p, 'EditErr')).textContent = r.error; return; }
     el.dataset.editing = name;
     if (activate) {
-      const a = await (await fetch('/api/strategies/activate', { method: 'POST', body: JSON.stringify({ id: r.strategy.id }) })).json();
+      const a = await fetch('/api/strategies/activate', { method: 'POST', body: JSON.stringify({ id: r.strategy.id }) })
+        .then((res) => res.json()).catch(() => ({ error: 'The version is saved but not activated. The server did not answer.' }));
       if (!a.ok) { document.getElementById(bid(p, 'EditErr')).textContent = a.error || 'activation failed'; return; }
-      await save({ strategyName: name });
+      await assignActivated(r.strategy.id, name, document.getElementById(bid(p, 'SaveActivate')));
     } else {
       await renderBotStrategyTab(p, inst, gran, entry, save, undefined, modalState);
     }
@@ -979,8 +1036,8 @@ async function renderOverviewBots() {
   banner.hidden = !r.halted;
   if (r.halted) {
     banner.innerHTML = 'PORTFOLIO HALTED — kill-switch drawdown tripped; all bots paused. <button id="haltReset" type="button">reset halt</button>';
-    banner.querySelector('#haltReset').onclick = async () => {
-      await fetch('/api/settings', { method: 'POST', body: JSON.stringify({ bot: { resetHalt: true } }) });
+    banner.querySelector('#haltReset').onclick = async (e) => {
+      if (!await postSave(e.target, '/api/settings', { bot: { resetHalt: true } })) return;
       renderOverviewBots(); portfolio();
     };
   }
@@ -1538,7 +1595,7 @@ function selectors(d) {
     const combo = d.instrument + '|' + d.granularity;
     const willWatch = !d.watched;
     const next = d.watched ? d.watchers.filter(w => w !== combo) : [...d.watchers, combo];
-    await fetch('/api/settings', { method: 'POST', body: JSON.stringify({ watchers: next.join(', ') }) });
+    if (!await postSave(btn, '/api/settings', { watchers: next.join(', ') })) return;
     const toast = document.getElementById('watchToast');
     toast.textContent = willWatch ? 'alerts on for ' + combo : 'alerts muted for ' + combo;
     toast.hidden = false;
@@ -2217,12 +2274,14 @@ async function cfg() {
     if (dot) dot.hidden = false;
   };
   document.getElementById('f-infoToggle').onchange = async (e) => {
-    applyInfo(e.target.checked);
-    await fetch('/api/settings', { method: 'POST', body: JSON.stringify({ info: e.target.checked || null }) });
+    const on = e.target.checked;
+    if (await postSave(e.target, '/api/settings', { info: on || null })) applyInfo(on);
   };
   // one global Save persists every tab in a single POST
   f.onsubmit = async (e) => {
     e.preventDefault();
+    document.getElementById('saved').textContent = '';
+    saveMsg(foot.querySelector('button')).textContent = '';
     const patch = {};
     // News + Advanced + the LLM tab's non-contextual fields: flat fields, all
     // reachable via f.elements[k] regardless of which panel renders them
@@ -2250,9 +2309,9 @@ async function cfg() {
     // official openai must not carry a base URL (a stored one would resolve back
     // to openai-compatible) — clear it explicitly when switching to official.
     if (p === 'openai') patch.OPENAI_BASE_URL = '';
-    const r = await (await fetch('/api/settings', { method: 'POST', body: JSON.stringify(patch) })).json();
-    if (r.ok) await cfg();
-    document.getElementById('saved').textContent = r.ok ? 'saved' : r.error;
+    if (!await postSave(foot.querySelector('button'), '/api/settings', patch)) return;
+    await cfg();
+    document.getElementById('saved').textContent = 'saved';
   };
   // remembered tab: same non-blocking call as the tab click — awaiting it here
   // would make an unreachable gate endpoint keep the whole modal from opening
@@ -2345,16 +2404,13 @@ async function renderMemories() {
   list.querySelectorAll('.memrow').forEach(row => {
     const id = Number(row.dataset.id);
     row.querySelector('.memcontent').onchange = async (e) => {
-      await fetch('/api/memories', { method: 'POST', body: JSON.stringify({ action: 'edit', id: id, content: e.target.value }) });
-      renderMemories();
+      if (await postSave(e.target, '/api/memories', { action: 'edit', id, content: e.target.value })) renderMemories();
     };
     row.querySelector('.memweight').onchange = async (e) => {
-      await fetch('/api/memories', { method: 'POST', body: JSON.stringify({ action: 'reweight', id: id, weight: Number(e.target.value) }) });
-      renderMemories();
+      if (await postSave(e.target, '/api/memories', { action: 'reweight', id, weight: Number(e.target.value) })) renderMemories();
     };
-    row.querySelector('.memarchive').onclick = async () => {
-      await fetch('/api/memories', { method: 'POST', body: JSON.stringify({ action: 'archive', id: id }) });
-      renderMemories();
+    row.querySelector('.memarchive').onclick = async (e) => {
+      if (await postSave(e.target, '/api/memories', { action: 'archive', id })) renderMemories();
     };
   });
   const wrap = document.getElementById('memArchivedWrap');

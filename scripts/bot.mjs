@@ -13,7 +13,7 @@ const dbg = (msg) => process.stderr.write(`[bot] ${msg}\n`);
 import {
   botConfig, openPosition, closePosition, markToMarket, portfolioView,
 } from './portfolio.mjs';
-import { activeStrategy, activeStrategyByName, ensureSeedStrategy, strategyNameById } from './strategies.mjs';
+import { activeStrategy, activeStrategyByName, strategyNameById } from './strategies.mjs';
 
 export const BOT_LOOP_DEFAULTS = {
   enabled: false,
@@ -385,9 +385,8 @@ export async function runBot(dbPath, settings, { instrument, granularity, candle
 
   // Active strategy scoping: an instruments CSV on the active strategy limits
   // deliberation to those combos (deterministic fills always run).
-  // Seed idempotently (ships unassigned), then require a human-assigned
-  // strategy for THIS bot: an unbound bot pauses instead of trading a default.
-  ensureSeedStrategy(dbPath);
+  // Require a human-assigned strategy for THIS bot: an unbound bot pauses
+  // instead of trading a default.
   const strategyRow = resolvedStrategy(dbPath, botFor);
   if (!strategyRow) return { fills, halted: false, deliberated: false, skipped: 'no strategy assigned to this bot' };
   if (strategyRow?.instruments) {
