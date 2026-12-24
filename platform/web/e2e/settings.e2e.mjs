@@ -321,7 +321,36 @@ await scenario('a queued bot save keeps the refusal of the save before it', 'go'
   assert.equal(await cardOf(page).getByRole('alert').innerText(), '', 'a new click keeps a refusal that was visible');
 });
 
-await scenario('a failed reload keeps the conflict', 'go', 1280, async ({ open }) => {
+await scenario('a queued bot save keeps the note of the unconfirmed save before it', 'go', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const [lost, accepted] = [botBox(page, 'WTICO/USD M5'), botBox(page, 'XAU/USD H1')];
+  await ticked(lost, true);
+  let release;
+  const held = new Promise((done) => { release = done; });
+  let patches = 0;
+  // a proxy answers the first save, and the api never gets it
+  await page.route('**/api/v1/settings', async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    const first = ++patches === 1;
+    await held;
+    return first ? route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Bad gateway</body></html>' }) : route.fallback();
+  });
+  await lost.click();
+  await accepted.click();
+  release();
+  await says(cardOf(page), 'alert', /The save was not confirmed\. Reload to see the stored settings\..*Saved\. The XAU\/USD H1 paper bot is on\./);
+  const again = cardOf(page).getByRole('button', { name: 'Reload', exact: true });
+  await again.waitFor();
+  assert.equal(patches, 2);
+  const { bots } = (await stack.stored()).settings.bot;
+  assert.deepEqual([bots['WTICO/USD|M5'].enabled, bots['XAU/USD|H1'].enabled], [true, true]);
+  await again.click();
+  await says(cardOf(page), 'status', 'Settings reloaded.');
+  assert.equal(await cardOf(page).getByRole('alert').innerText(), '', 'the note stays after Reload');
+  await ticked(lost, true);
+});
+
+await scenario('a failed reload keeps the conflict','go', 1280, async ({ open }) => {
   const [winner, loser] = [await open(), await open()];
   await ticked(botBox(loser, 'WTICO/USD M5'), false);
   await gateOf(winner).getByRole('checkbox').click();
@@ -604,16 +633,26 @@ await scenario('a save with an answer that is not JSON is not confirmed and offe
   assert.ok(await focused(filter), 'Reload moves the focus to the card');
   assert.equal(await bars.inputValue(), '9', 'Reload does not show the stored value');
 
-  // the api stores neither of the next two saves, so the revision stays, and one Reload must still end both notes
-  const before = await stack.stored();
+  // the api never gets the next save of the filter card, so its revision stays and a save of another control succeeds
   let down = true;
+  let confirmed = false;
   await page.route('**/api/v1/settings', (route) => {
-    if (route.request().method() === 'PATCH') return route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Bad gateway</body></html>' });
+    if (route.request().method() === 'PATCH') return confirmed ? route.fallback() : route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Bad gateway</body></html>' });
     return down ? route.fulfill({ status: 500, json: { error: 'down' } }) : route.fallback();
   });
   await bars.fill('4');
   await pressed(page, saveIn(filter));
   await says(filter, 'alert', text);
+  confirmed = true;
+  await pressed(page, gateOf(page).getByRole('checkbox'));
+  await says(gateOf(page), 'status', 'Saved.');
+  assert.equal(await filter.getByRole('alert').innerText(), text, 'a save of another control ended the note');
+  assert.equal(await again.count(), 1, 'a save of another control removed Reload');
+  assert.equal(await bars.inputValue(), '4', 'a save of another control changed the draft');
+
+  // the api does not get this save either, and one Reload must end both notes
+  confirmed = false;
+  const before = await stack.stored();
   await pressed(page, gateOf(page).getByRole('checkbox'));
   await says(gateOf(page), 'alert', text);
   await pressed(page, again);
@@ -736,6 +775,15 @@ await scenario('the saves of one tab do not conflict', 'go', 1280, async ({ stac
   await page.locator('main').getByText('Loading…', { exact: true }).waitFor(); // no card starts before the new read answers
   answer();
   assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '7', 'the card starts with the settings of the earlier visit');
+
+  // a visit whose read fails keeps the held values and shows the error in the card
+  await page.getByRole('link', { name: 'Strategies', exact: true }).click();
+  await page.waitForURL('**/strategies');
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await says(filter, 'alert', 'The settings could not be read: store down');
+  await saveIn(filter, 'Reload').waitFor();
+  assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '7', 'a failed read changed the held value');
 }, GO_SETTINGS);
 
 const watchersOf = (page) => cardNamed(page, 'Signal alerts per market');
