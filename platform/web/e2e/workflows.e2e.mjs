@@ -267,7 +267,7 @@ scenario('failed model run from the console', async (page, problems) => {
   await see(page.getByText('Failed', { exact: true }), 'Failed', 'api.log');
   await see(page.getByText('No decision, nothing was traded', { exact: true }), 'No decision, nothing was traded', 'worker.log');
   const box = page.locator('.msg.err', { hasText: 'No decision, nothing was traded' });
-  await see(box.getByText(/attempts failed: .*not_configured/), 'the stored cause', 'worker.log');
+  await see(box.getByText('model gateway: not_configured'), 'model gateway: not_configured', 'worker.log');
   await see(box.getByRole('link', { name: 'Open Settings', exact: true }), 'Open Settings', 'console.log');
   const proposal = await page.locator('section.card', { has: page.getByRole('heading', { name: 'Agent proposal', exact: true }) }).innerText();
   if (/hold|safety checks|engine/i.test(proposal)) throw new Error(`${current}: the proposal card reads ${proposal}`);

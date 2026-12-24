@@ -934,8 +934,8 @@ Object.assign(PAGE_CHECKS, {
   },
 });
 
-const FAILED_RUN = { status: 'failed', comparison: 'agree', stopReason: 'all 1 attempts failed: model gateway: not_configured: no key',
-  proposal: { action: 'hold', reasoning: 'fail-safe hold: all 1 attempts failed' }, validation: { valid: true, reasons: ['fail-safe hold recorded; nothing to execute'], freshnessSeconds: 0, priceUsed: 0, committed: false } };
+const FAILED_RUN = { status: 'failed', comparison: 'agree', stopReason: 'model gateway: not_configured',
+  proposal: { action: 'hold', reasoning: 'fail-safe hold: model gateway: not_configured' }, validation: { valid: true, reasons: ['fail-safe hold recorded; nothing to execute'], freshnessSeconds: 0, priceUsed: 0, committed: false } };
 const EXPIRED_RUN = { ...FAILED_RUN, status: 'expired', stopReason: 'expired in queue' };
 const FAIL_SAFE_RUN = { ...FAILED_RUN, status: 'succeeded', stopReason: 'malformed decision', proposal: { action: 'hold', reasoning: 'fail-safe hold: malformed decision' } };
 const REJECTED_RUN = { status: 'succeeded', comparison: 'differ', stopReason: 'completed', proposal: { action: 'open', side: 'long', stop: 99, reasoning: 'Trend is up.' },
