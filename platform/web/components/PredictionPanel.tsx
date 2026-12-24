@@ -84,9 +84,8 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
   useEffect(() => {
     let live = true;
     // this read never moves the revision that the tab holds, so a stale save still conflicts
-    api<GoSettings>('/settings').catch(() => null)
-      .then((go) => (go?.engineFile === false ? go.settings : api<GoSettings['settings']>('/engine/settings')))
-      .then((s) => { if (live) setEnabled(s.TYPESAFE_API_KEY === MASK && (s.predictionEnabled === '1' || s.predictionEnabled === true)); })
+    api<GoSettings>('/settings')
+      .then(({ settings: s }) => { if (live) setEnabled(s.TYPESAFE_API_KEY === MASK && (s.predictionEnabled === '1' || s.predictionEnabled === true)); })
       .catch(() => {}); // a failed read never hides a visible panel
     return () => { live = false; };
   }, [symbol, held]);

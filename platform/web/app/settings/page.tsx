@@ -1,132 +1,77 @@
 'use client';
 import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { api, type ApiError, type BotPause, type Health } from '@/lib/api';
+import { api, type ApiError, type BotPause } from '@/lib/api';
 import { pairOf, readPauses } from '@/lib/bots';
-import { goOnly, inTurn, LABELS, loadSettings, useGoOnly, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
-import { changedPatch } from '@/lib/settings-merge';
+import { LABELS, loadSettings, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, Loading } from '@/components/ui';
-import { AlertsCard, CardSave, FilterCard, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Base, type Run } from '@/components/MoreSettings';
+import { AlertsCard, CardSave, FilterCard, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Run } from '@/components/MoreSettings';
 
-type Settings = {
-  provider?: string; activeProvider?: string; model?: string; models?: Record<string, string>; providerDefaultModels?: Record<string, string>;
+type LlmSettings = {
+  provider?: string; model?: string; models?: Record<string, string>;
   OPENAI_BASE_URL?: string; OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: string; maxCompletionTokens?: number;
-  NEWSAPI_AI_MODE?: string; GNEWS_MODE?: string; sentinelSourceFootnotes?: string;
-  bot?: { bots?: Bots };
+  [key: string]: unknown;
 };
 const PROVIDERS = ['openai-compatible', 'openai', 'anthropic', 'claude-code', 'pi', 'none'];
 const NO_GO_BACKEND = ['pi', 'anthropic']; // FlipJudge.backend in internal/api/flip_judge.go refuses each call of these
 const MASK = '•••';
 
-// Every save sends only the fields that changed. Keys are write-only: blank keeps the stored key.
-// The api no longer forwards this route; it always names Go as the source of the settings, so no save reaches it.
-async function save(patch: object) {
-  return api<{ ok: boolean; error?: string }>('/engine/settings', { method: 'POST', body: JSON.stringify(patch) });
-}
-
-function useSave(reload: () => Promise<void>) {
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const run = async (build: () => Record<string, unknown>, text = 'Saved.', base: Base): Promise<boolean> => {
-    if (busy) return false;
-    const patch = build();
-    setBusy(true); setMsg(null);
-    try {
-      // Re-read just before writing. Send only what the operator changed against the card baseline: the values it last loaded or saved.
-      await inTurn(async () => {
-        const fresh = await api<Settings>('/engine/settings');
-        await save(changedPatch(base.current, fresh as Record<string, unknown>, patch));
-      });
-      Object.assign(base.current, patch);
-      setMsg({ ok: true, text }); await reload(); return true;
-    }
-    catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) }); return false; }
-    finally { setBusy(false); }
-  };
-  return { run, busy, msg };
-}
-
 export default function SettingsPage() {
-  const [s, setS] = useState<Settings | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const reload = useCallback(async () => {
-    try { setS(await api<Settings>('/engine/settings')); setError(null); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-  }, []);
-  // The Go settings say whether an engine file is set, so they are read first. They also wait for the queued saves.
+  // The cards start only from the values of this visit; the tab may still hold older ones. The read waits for the queued saves.
   const [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     const ok = await loadSettings();
-    if (!goOnly()) await reload();
     setLoaded(true);
     return ok;
-  }, [reload]);
+  }, []);
   useEffect(() => { void load(); }, [load]);
-  const { run, busy, msg } = useSave(reload);
-  const go = useSettings();
-  const noEngine = useGoOnly();
-  const goBot = go.data?.owners?.bot === 'go';
+  const { data, error, loading } = useSettings();
   // the Reload action of a conflict: the cards start again from the values just read
   const [epoch, setEpoch] = useState(0);
-  const watchers = useRef<HTMLDivElement>(null);
   const reloadAll = useCallback(async () => {
     const ok = await load();
-    // the engine watcher list is empty until its own read answers; keep its height, so the page does not jump
-    if (!goOnly() && watchers.current) watchers.current.style.minHeight = `${watchers.current.offsetHeight}px`;
-    if (ok || !goOnly()) setEpoch((n) => n + 1); // a failed read of the only source keeps the drafts
+    if (ok) setEpoch((n) => n + 1); // a failed read keeps the drafts
     return ok;
   }, [load]);
-  // the Reload button of the page for two failed reads: it goes away on success, so the heading takes the focus
-  const [retry, setRetry] = useState<'running' | 'done' | null>(null);
+  // the Reload button of the page for a failed first read: it goes away on success, so the heading takes the focus
+  const [recovered, setRecovered] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { if (retry === 'done') heading.current?.focus({ preventScroll: true }); }, [retry]);
-  const title = <h1 ref={heading} tabIndex={-1}>Settings</h1>;
+  useEffect(() => { if (recovered) heading.current?.focus({ preventScroll: true }); }, [recovered]);
 
-  // Neither source answered, so the page cannot know whether an engine file is set.
-  if (!go.data && go.error && error) return (
+  if (!loaded) return <main className="wrap"><Loading full /></main>;
+  if (!data) return (
     <main className="wrap"><h1>Settings</h1>
-      <div className="msg err" role="alert">The settings could not be read: {go.error}</div>
-      <p><button type="button" onClick={() => { setRetry('running'); void load().then(() => setRetry('done')); }}>{go.loading > 0 ? 'Loading…' : 'Reload'}</button></p>
+      <div className="msg err" role="alert">The settings could not be read: {error}</div>
+      <p><button type="button" onClick={() => void load().then(setRecovered)}>{loading > 0 ? 'Loading…' : 'Reload'}</button></p>
     </main>
   );
-  // Go answered and the new engine read still runs, so the held engine error is old.
-  if (retry === 'running') return <main className="wrap"><Loading full /></main>;
-  // The bot card of the Go bot needs no engine.
-  if (!noEngine && error && !goBot) return <main className="wrap">{title}<div className="msg err" role="alert">{error}</div></main>;
-  // Without an engine file, the cards start only from the values of this visit; the tab may still hold older ones.
-  if (noEngine ? !loaded : !s && !goBot) return <main className="wrap"><Loading full /></main>;
-  const engine = noEngine || error ? null : s;
-  const stored: Settings = go.data?.settings ?? {};
-  const values = noEngine ? { ...stored, activeProvider: activeProvider(stored) } : engine;
-  const saver = { run, busy, reload: reloadAll };
+  const s = data.settings;
 
   return (
     <main className="wrap">
-      <div className="top"><div className="left">{title}{engine && <span className="muted">{goBot ? 'Most of these cards edit' : 'These edit'} the trading engine&apos;s own settings file.</span>}</div></div>
-      <div aria-live="polite">{msg && <div className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}</div>}</div>
-      {!noEngine && error && <p className="msg err" role="alert">The other settings need the engine, which did not answer: {error}</p>}
+      <div className="top"><div className="left"><h1 ref={heading} tabIndex={-1}>Settings</h1></div></div>
       <div className="grid two">
-        {values && <div className="grid">
-          <CardSave name="Chat and model" {...saver}>{(save) => <LlmCard key={epoch} s={values} {...save} />}</CardSave>
-          <CardSave name="Alerts and notifications" {...saver}>{(save) => <AlertsCard s={values} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>
-          <CardSave name="Signal filter and news" {...saver}>{(save) => <FilterCard key={epoch} s={values} {...save} />}</CardSave>
-          <CardSave name="Prediction model" {...saver}>{(save) => <PredictionCard key={epoch} s={values} {...save} />}</CardSave>
-        </div>}
         <div className="grid">
-          {/* without an engine file the card shows the held settings, and a new key would drop its message and focus */}
-          {values && <div ref={watchers}><WatchersCard key={noEngine ? 'go' : epoch} reload={reloadAll} /></div>}
-          {goBot ? <GoBotsCard bots={go.data?.settings.bot?.bots ?? {}} loading={go.loading > 0} reload={reloadAll} watcherCard={!!values} /> : values && (go.data || go.error) && <BotsCard key={epoch} s={values} unread={go.data ? '' : go.error} />}
+          <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>
+          <CardSave name="Alerts and notifications" reload={reloadAll}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>
+          <CardSave name="Signal filter and news" reload={reloadAll}>{(save) => <FilterCard key={epoch} s={s} {...save} />}</CardSave>
+          <CardSave name="Prediction model" reload={reloadAll}>{(save) => <PredictionCard key={epoch} s={s} {...save} />}</CardSave>
+        </div>
+        <div className="grid">
+          {/* the card shows the held settings, and a new key would drop its message and focus */}
+          <WatchersCard reload={reloadAll} />
+          <GoBotsCard bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} />
         </div>
       </div>
     </main>
   );
 }
 
-function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
-  const noEngine = useGoOnly();
-  const active = s.activeProvider ?? s.provider ?? 'none';
-  const flat = noEngine ? s.model : undefined; // the engine moves the flat model itself
+// Every save sends only the fields that changed. Keys are write-only: blank keeps the stored key.
+function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) {
+  const active = activeProvider(s);
+  const flat = s.model;
   const models = withFlatModel(s.models ?? {}, active, flat);
   const [provider, setProvider] = useState(active);
   const [model, setModel] = useState(models[active] ?? '');
@@ -135,7 +80,7 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
   const [akey, setAkey] = useState('');
   const [tokens, setTokens] = useState(String(s.maxCompletionTokens ?? ''));
   const needsBase = provider === 'openai-compatible';
-  const noBackend = (p: string) => noEngine && NO_GO_BACKEND.includes(p);
+  const noBackend = (p: string) => NO_GO_BACKEND.includes(p);
   // baseline: what this card last loaded or saved, advanced by run() after each successful save
   const bl = useRef<Record<string, unknown>>({ provider: active, model: flat, models: s.models ?? {}, OPENAI_BASE_URL: s.OPENAI_BASE_URL ?? '', maxCompletionTokens: s.maxCompletionTokens });
   const onProvider = (p: string) => { setProvider(p); setModel(models[p] ?? ''); };
@@ -145,13 +90,13 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
     let sent: Record<string, unknown> = {};
     const patch = () => {
       const last = bl.current as { provider: string; model?: string; models?: Record<string, string> };
-      return sent = llmPatch({ provider, model, tokens, base, needsBase, key, akey, models: last.models ?? {}, active: last.provider, flat: last.model, goOnly: noEngine });
+      return sent = llmPatch({ provider, model, tokens, base, needsBase, key, akey, models: last.models ?? {}, active: last.provider, flat: last.model });
     };
-    void run(patch, noBackend(provider) ? 'Saved.' : noEngine ? 'Saved. Chat, the signal filter and the bot use these settings from their next call.' : 'Saved. The engine uses the new provider for chat, the signal filter and the bot from their next call.', bl)
+    void run(patch, noBackend(provider) ? 'Saved.' : 'Saved. Chat, the signal filter and the bot use these settings from their next call.', bl)
       .then((ok) => {
-        // without an engine file, a key of another provider was not sent and stays in its field
-        if (ok && (!noEngine || sent.OPENAI_API_KEY)) setKey(unlessEdited(key));
-        if (ok && (!noEngine || sent.ANTHROPIC_API_KEY)) setAkey(unlessEdited(akey));
+        // a key of another provider was not sent and stays in its field
+        if (ok && sent.OPENAI_API_KEY) setKey(unlessEdited(key));
+        if (ok && sent.ANTHROPIC_API_KEY) setAkey(unlessEdited(akey));
       });
   };
 
@@ -161,14 +106,14 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
         <label>Provider
           <select value={provider} onChange={(e) => onProvider(e.target.value)}>{PROVIDERS.filter((p) => p === active || p === provider || !noBackend(p)).map((p) => <option key={p} value={p}>{p}</option>)}</select>
         </label>
-        {noBackend(provider) && <p className="small">Go cannot run this provider. Choose another one.</p>}
+        {noBackend(provider) && <p className="small">This provider is not supported. Choose another one.</p>}
         {provider !== 'none' && provider !== 'pi' && (
           <label>{LABELS.models}
-            <input value={model} onChange={(e) => setModel(e.target.value)} placeholder={s.providerDefaultModels?.[provider] ?? ''} autoCapitalize="off" spellCheck={false} />
+            <input value={model} onChange={(e) => setModel(e.target.value)} autoCapitalize="off" spellCheck={false} />
           </label>
         )}
         {needsBase && <label>{LABELS.OPENAI_BASE_URL}<input value={base} onChange={(e) => setBase(e.target.value)} inputMode="url" autoCapitalize="off" spellCheck={false}
-          {...(noEngine ? { required: true, pattern: '\\s*https?://\\S+\\s*', title: 'an address that starts with http:// or https://' } : {})} /></label>}
+          required pattern="\s*https?://\S+\s*" title="an address that starts with http:// or https://" /></label>}
         {(provider === 'openai' || provider === 'openai-compatible') && (
           <label>API key {s.OPENAI_API_KEY === MASK && <span className="muted small">(stored, leave blank to keep)</span>}
             <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" placeholder={s.OPENAI_API_KEY === MASK ? MASK : ''} />
@@ -181,33 +126,15 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
         )}
         {provider === 'claude-code' && <p className="small muted">Uses your local Claude Code login. No key is stored.</p>}
         <label>{LABELS.maxCompletionTokens}<input value={tokens} onChange={(e) => setTokens(e.target.value.replace(/\D/g, ''))} inputMode="numeric" /></label>
-        <div><button type="submit" disabled={busy}>{busy && !noEngine ? 'Saving…' : 'Save'}</button></div>
+        <div><button type="submit" disabled={busy}>Save</button></div>
       </form>
     </Card>
   );
 }
 
-// Read-only while Node owns the bot: the api forwards no settings to the engine. Console agents only advise.
-// unread: the error of the Go settings read. The owner of the bot is then unknown, and only a health answer without bots names Node.
-function BotsCard({ s, unread }: { s: Settings; unread: string }) {
-  const noEngine = useGoOnly();
-  const [nodeBot, setNodeBot] = useState<boolean>(); // undefined before the health read answers
-  useEffect(() => { if (unread) api<Health>('/health').then((h) => setNodeBot(!h.bots), () => setNodeBot(false)); }, [unread]);
-  const unknown = !!unread && nodeBot === false;
-  const hidden = !!unread && !nodeBot; // the engine states may be wrong
-  return (
-    <BotTable title={hidden || noEngine ? 'Paper bots' : 'Engine bots (paper)'} bots={s.bot?.bots ?? {}} count={unknown ? 'state unknown' : hidden ? 'reading state…' : undefined}
-      control={hidden ? () => (unknown ? <strong className="small">State unknown</strong> : '–') : undefined}>
-      {unknown && <p className="msg err" role="alert">The Go settings could not be read, so the state of the paper bots is unknown: {unread}. Reload the page to try again.</p>}
-      <p className="small muted">Paper trading only. {!hidden && (noEngine ? 'This card is read-only until Go owns the paper bot. ' : <>Switch bots and change allocation in the engine&apos;s own settings page. </>)}Agents on this console only advise. They never place orders on the paper portfolio.</p>
-    </BotTable>
-  );
-}
-
-// While Go owns the bot, the switch saves to the Go settings. The patch carries the whole stored bot block,
-// because the api replaces it, and changes one enabled field.
-function GoBotsCard({ bots, loading, reload, watcherCard }: { bots: Bots; loading: boolean; reload: () => Promise<boolean>; watcherCard: boolean }) {
-  const saving = useGoSave(watcherCard);
+// The patch of a switch carries the whole stored bot block, because the api replaces it, and changes one enabled field.
+function GoBotsCard({ bots, loading, reload }: { bots: Bots; loading: boolean; reload: () => Promise<boolean> }) {
+  const saving = useGoSave();
   const card = useRef<HTMLDivElement>(null);
   const flip = (combo: string, enabled: boolean) => void saving.save(({ bot }) => ({
     bot: { ...bot, bots: { ...bot?.bots, [combo]: { ...bot?.bots?.[combo], enabled } } },
@@ -234,7 +161,7 @@ function GoBotsCard({ bots, loading, reload, watcherCard }: { bots: Bots; loadin
   const count = unread ? 'state unknown' : pauses ? `${on} of ${Object.keys(rows).length} on${paused ? `, ${paused} paused` : ''}` : 'reading state…';
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
-      <BotTable title="Paper bots" bots={rows} count={count} control={(combo, name, bot) => {
+      <BotTable bots={rows} count={count} control={(combo, name, bot) => {
         const pair = pairOf(combo);
         return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 24, minHeight: 24 }}>
@@ -292,10 +219,10 @@ function PausedBot({ name, pause, unread, readAgain, ended }: { name: string; pa
 
 type Rows = Record<string, BotEntry | undefined>; // a paused pair without a bot entry has none
 type BotControl = (combo: string, name: string, bot?: BotEntry) => ReactNode;
-function BotTable({ title, bots, count, control, children }: { title: string; bots: Rows; count?: string; control?: BotControl; children: ReactNode }) {
+function BotTable({ bots, count, control, children }: { bots: Rows; count: string; control: BotControl; children: ReactNode }) {
   const rows = Object.entries(bots);
   return (
-    <Card title={title} aside={<span className="muted small">{count ?? `${rows.filter(([, b]) => b?.enabled).length} of ${rows.length} on`}</span>}>
+    <Card title="Paper bots" aside={<span className="muted small">{count}</span>}>
       {rows.length === 0 ? <div className="empty">No bots configured.</div> : (
         <div className="scroll"><table>
           <thead><tr><th>Bot</th><th>On</th><th>Allocation %</th></tr></thead>
@@ -304,7 +231,7 @@ function BotTable({ title, bots, count, control, children }: { title: string; bo
             return (
               <tr key={combo}>
                 <td><Link href={`/instruments/${inst.toLowerCase().replace('/', '-')}`}>{inst} {gran}</Link><div className="small muted">{b?.strategyName}</div></td>
-                <td>{control ? control(combo, `${inst} ${gran}`, b) : b?.enabled ? 'on' : 'off'}</td>
+                <td>{control(combo, `${inst} ${gran}`, b)}</td>
                 <td className="num">{b?.allocationPct ?? '–'}</td>
               </tr>
             );

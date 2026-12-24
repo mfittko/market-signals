@@ -53,20 +53,18 @@ test('llmPatch: a save that keeps the model and the provider leaves the flat mod
 });
 
 // Go derives an unset provider from the stored keys, so a key typed under another provider would switch it.
-test('llmPatch: without an engine file only a key of the selected provider is sent', () => {
+test('llmPatch: only a key of the selected provider is sent', () => {
   const typed = { ...card, models: {}, key: 'sk-o', akey: 'sk-a' };
-  const keys = (provider, goOnly = true) => { const p = llmPatch({ ...typed, provider, goOnly }); return [p.OPENAI_API_KEY, p.ANTHROPIC_API_KEY]; };
+  const keys = (provider) => { const p = llmPatch({ ...typed, provider }); return [p.OPENAI_API_KEY, p.ANTHROPIC_API_KEY]; };
   assert.deepEqual(keys('openai'), ['sk-o', undefined]);
   assert.deepEqual(keys('openai-compatible'), ['sk-o', undefined]);
   assert.deepEqual(keys('anthropic'), [undefined, 'sk-a']);
-  for (const provider of ['none', 'claude-code', 'pi']) assert.deepEqual(keys(provider), [undefined, undefined], provider);
-  assert.deepEqual(keys('none', false), ['sk-o', 'sk-a'], 'with an engine file every typed key is sent');
-});
+  for (const provider of ['none', 'claude-code', 'pi']) assert.deepEqual(keys(provider), [undefined, undefined], provider);});
 
 test('llmPatch: a key typed under another provider keeps the provider that Go derives', () => {
   for (const [stored, want] of [[{}, 'none'], [{ provider: 'none' }, 'none'], [{ OPENAI_API_KEY: '•••' }, 'openai']]) {
     const provider = activeProvider(stored);
-    const patch = llmPatch({ ...card, models: {}, provider, active: provider, akey: 'sk-a', key: want === 'none' ? 'sk-o' : '', goOnly: true });
+    const patch = llmPatch({ ...card, models: {}, provider, active: provider, akey: 'sk-a', key: want === 'none' ? 'sk-o' : '' });
     const sent = changedPatch({ provider }, stored, patch);
     assert.equal(activeProvider({ ...stored, ...sent }), want, JSON.stringify(stored));
   }

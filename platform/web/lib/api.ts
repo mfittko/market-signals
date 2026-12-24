@@ -55,9 +55,6 @@ export async function api(path: string, init?: RequestInit, schema?: z.ZodType):
   let body: any = {}, isJson = true;
   try { body = await res.json(); } catch { isJson = false; }
   if (!res.ok) throw Object.assign(new Error(body.error ? `${body.error}${body.hint ? `: ${body.hint}` : ''}` : `request failed (${res.status})`), { status: res.status, code: body.code, body });
-  // the api imported an engine settings save; lib/settings.ts moves the revision that this tab holds
-  const imported = res.headers.get('X-MS-Settings-Revision');
-  if (imported) window.dispatchEvent(new CustomEvent('ms-settings-imported', { detail: imported }));
   return schema ? checkContract(schema, path, res.headers.get('X-MS-Contract'), body, isJson) : body;
 }
 
