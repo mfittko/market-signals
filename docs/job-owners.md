@@ -61,12 +61,12 @@ https://github.com/mfittko/market-signals/issues/366.
 
 ## alerts
 
-Go reader: the Go signal reads. With the flag `go`, `/live`, the Desk row, the instrument page
+Go reader: the Go signal reads. For every value of the flag, `/live`, the Desk row, the instrument page
 (`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream, the agent tool
-`get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table and stop
-asking the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
-use this feed. The old path `GET /api/v1/engine/signals` gives the same answer to a console tab that was open before a
-deploy. The feed takes the watched pairs from the Go settings.
+`get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table and never ask
+the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
+use this feed. The old path `GET /api/v1/engine/signals` answers 404, or 502 when the api has no engine URL, so reload a
+console tab that still uses it. The feed takes the watched pairs from the Go settings.
 
 Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each
 fresh supertrend flip of the watched pairs from the Go candle store and judges it with the LLM filter
@@ -118,7 +118,9 @@ so the route answers `no LLM provider configured`.
 3. Shadow overlap: none while the flag is `node`, because the flip hook idles. With the flag `go`, a running engine
    sends every alert a second time. Stop the engine before you set the flag.
 4. Verify: `GET` the job owners and check that `owners.alerts` is `go`.
-5. Revert: `PUT` the body `{"alerts": "node"}`. After a handover, follow [Alert rollback](#alert-rollback).
+5. Revert: first revert the change that removed the engine signal reads on `main` and deploy it, as
+   [Alert rollback](#alert-rollback) says. Then `PUT` the body `{"alerts": "node"}`. After a handover, follow all steps
+   of that section.
 
 ### Alert handover
 
@@ -369,15 +371,30 @@ engine stopped then and follow [Alert rollback](#alert-rollback).
 
 ### Alert rollback
 
+The rollback needs a running api. The candle keeper inside the api writes the bars that step 1 below counts, and the api
+serves the owner routes. Check that `curl -fsS http://<api-host>/api/v1/health` answers. If the api is down, no stack
+sends. Start it with the `launchctl bootstrap` command of step 4 of the handover. If that fails, or the api still does
+not answer, find the cause in `.dev/api.launchd.log` and repair it. Do not start the engine before step 5 below. The
+stored flag is still `go`, so the next api start would add a second sender.
+
+Then check `GET http://<api-host>/api/v1/engine/signals`. If it already answers 200, the revert is live, for example
+after a bot rollback. Skip the revert and continue with the bar wait below.
+
+Otherwise, before the flag returns to `node`, revert the change that removed the engine signal reads on `main` and
+deploy it. Without the revert, the Desk, the instrument page, the signal feed, the event stream, operator runs and
+`get_recent_signals` show only the signals in the Go store and miss each new Node signal. Do this while `owners.alerts`
+is still `go`. Run this command from the repository root. The newest commit that it lists is the change:
+
+```sh
+git log --oneline -S'GET /api/v1/engine/signals' -- platform/internal/api/server.go
+```
+
+Revert that commit in a pull request, merge it and run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from
+`platform/` of the main checkout. The revert is live when `GET http://<api-host>/api/v1/engine/signals` answers 200.
+
 Node has no row for an alert that Go sent. If Node returns while that flip is still fresh, it sends the flip a second
 time. Wait until the newest Go-sent flip is older than `freshBars`+1 bars, and apply the same check to the newest
 Go-sent impulse. Go keeps ownership during the wait.
-
-The rollback needs a running api. The candle keeper inside the api writes the bars that step 1 counts, and the api
-serves the owner routes. Check that `curl -fsS http://<api-host>/api/v1/health` answers. If the api is down, no stack
-sends. Start it with the `launchctl bootstrap` command of step 4 of the handover. If that fails, or the api still does
-not answer, find the cause in `.dev/api.launchd.log` and repair it. Do not start the engine before step 5. The stored
-flag is still `go`, so the next api start would add a second sender.
 
 1. Count the complete bars after the newest sent alert of each watched pair and kind:
 
@@ -457,7 +474,7 @@ With the flag `go`, two more reads use the Go store (`platform/internal/api/bot.
 is imported into the Go ledger.
 
 Before you set the flag back to `node`, follow the rollback of the [live switch](#live-switch). It exports the Go edits
-and deploys a revert of two changes. The flag alone does not bring the Node book back to these reads.
+and deploys a revert of three changes. The flag alone does not bring the Node book back to these reads.
 
 Go job: the `bot` hook of the api's cycle runner, which runs after the flip hook (`platform/internal/api/paper.go`,
 `platform/cmd/api/main.go`). Node stays the writer of its own book until the owner runs the [live switch](#live-switch).
@@ -640,19 +657,23 @@ Rollback:
 
 Before the flag returns to `node`, deploy a revert of the change that removed the engine reads. Without the revert, the
 Portfolio page, the alert feed, the position monitor, operator runs and `get_portfolio` keep the Go book while Node
-trades its own. That revert conflicts with the [settings handoff](#settings-handoff) change, so revert the handoff change
-first. Find both commits from the repository root. The first command prints the handoff change, the second one prints the
-change that removed the engine reads:
+trades its own. Two later changes edit the same lines: the change that removed the engine signal reads and the
+[settings handoff](#settings-handoff) change. Revert them first. Find the three commits from the repository root. The
+newest commit that the first command lists removed the engine signal reads. The second command prints the handoff change,
+and the third one prints the change that removed the engine reads:
 
 ```sh
+git log --oneline -S'GET /api/v1/engine/signals' -- platform/internal/api/server.go
 git log --oneline --diff-filter=D -- platform/cmd/settings-import/main.go
 git log --oneline -S'GET /api/v1/portfolio' -- platform/internal/api/server.go
 ```
 
-Revert both in one pull request, the newest first. Work in a separate worktree on a new branch from `main`, so the main
-checkout stays on its commit:
+Revert the three in one pull request, the newest first. If an [Alert rollback](#alert-rollback) has already reverted the
+change that removed the engine signal reads, leave out the first revert. These reverts do not change the owner of the
+alerts. Work in a separate worktree on a new branch from `main`, so the main checkout stays on its commit:
 
 ```sh
+git revert <engine signal reads commit>
 git revert <handoff commit>
 git revert <engine reads commit>
 ```
@@ -815,10 +836,11 @@ The api can run or be stopped. Do not deploy a commit from before the [settings 
 done. Its api start replaces the Go settings with the values of `data/settings.json`, and the export would then miss
 the Go edits.
 
-If Go owns the bot, prepare the revert before step 1. In one pull request, revert the settings handoff change first and
-then the change that removed the engine reads. The rollback in [Live switch](#live-switch) shows how to find both commits.
-Merge the pull request on `main`. Do not pull or deploy the merged revert before step 4. While Node owns the alerts, no
-stack sends alerts from step 1 until the engine runs again, so the review and the merge must be done before that time.
+If Go owns the bot, prepare the revert before step 1. In one pull request, revert these changes in this order: the one
+that removed the engine signal reads, the settings handoff change, and the one that removed the engine reads. The rollback
+in [Live switch](#live-switch) shows how to find the three commits and when to leave out the first revert. Merge
+the pull request on `main`. Do not pull or deploy the merged revert before step 4. While Node owns the alerts, no stack
+sends alerts from step 1 until the engine runs again, so the review and the merge must be done before that time.
 
 1. Stop the engine: `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. Wait until
    `launchctl print gui/$(id -u)/com.market-signals.signal-server` reports that it finds no such service. Until

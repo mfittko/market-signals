@@ -11,7 +11,6 @@ import (
 
 type Gateway struct {
 	Store       *queue.Store
-	Engine      *Engine
 	Predictions prediction.Service
 }
 

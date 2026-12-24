@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -25,40 +24,21 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-// storeEnv is a server on a fresh store with a fake engine and a fake candle provider, both counting requests.
+// storeEnv is a server on a fresh store with an engine stub that fails the test on any request and a fake candle
+// provider that counts its requests.
 type storeEnv struct {
-	st         *queue.Store
-	srv        *Server
-	hs         *httptest.Server
-	eng        *httptest.Server
-	chartCalls atomic.Int32 // engine /api/chart requests
-	upCalls    atomic.Int32 // candle provider requests
-	upFail     atomic.Bool  // the provider answers 500 while set
-	upBars     []marketdata.Candle
-	upRaw      string           // when set, the provider sends this body instead of upBars
-	engSignals []map[string]any // the engine's /api/signals rows
-	sigCalls   atomic.Int32     // engine /api/signals requests
-	sigQuery   atomic.Value     // the url.Values of the last one
+	st      *queue.Store
+	srv     *Server
+	hs      *httptest.Server
+	upCalls atomic.Int32 // candle provider requests
+	upFail  atomic.Bool  // the provider answers 500 while set
+	upBars  []marketdata.Candle
+	upRaw   string // when set, the provider sends this body instead of upBars
 }
 
 func newStoreEnv(t *testing.T) *storeEnv {
 	t.Helper()
 	e := &storeEnv{st: queue.NewDB(testutil.DB(t))}
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/chart":
-			e.chartCalls.Add(1)
-			io.WriteString(w, `{"candles":[{"time":"2026-01-01T10:00:00Z","open":1,"high":2,"low":1,"close":1.5,"volume":1}],"quote":{"last":1.5}}`)
-		case "/api/signals":
-			e.sigCalls.Add(1)
-			e.sigQuery.Store(r.URL.Query())
-			json.NewEncoder(w).Encode(map[string]any{"signals": e.engSignals})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(eng.Close)
-	e.eng = eng
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.upCalls.Add(1)
 		if e.upFail.Load() || r.URL.Query().Get("count") != "3" {
@@ -80,7 +60,7 @@ func newStoreEnv(t *testing.T) *storeEnv {
 	if _, err := e.st.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
 	}
-	e.srv = New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: eng.URL, CandlesURL: up.URL}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.srv = New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: noEngine(t), CandlesURL: up.URL}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.hs = httptest.NewServer(e.srv.Handler())
 	t.Cleanup(e.hs.Close)
 	return e
@@ -158,18 +138,13 @@ func TestLiveAnswersFromTheStoreWithTheMergedAndFormingBars(t *testing.T) {
 	e := newStoreEnv(t)
 	stored, missing, forming := m5Store(t, e)
 	storeSignal(t, e.st.DB, "M5", stored[20].Time, "buy")
-	storeSignal(t, e.st.DB, "M5", stored[25].Time, "buy")                 // the engine overlay row for this bar and kind wins
+	storeSignal(t, e.st.DB, "M5", stored[25].Time, "sell")
 	storeSignal(t, e.st.DB, "M5", stored[0].Time.Add(-time.Hour), "sell") // before the first candle
 	storeSignal(t, e.st.DB, "H1", stored[22].Time, "sell")                // another timeframe
-	e.engSignals = []map[string]any{
-		{"time": stored[25].Time.Format(time.RFC3339), "granularity": "M5", "kind": "supertrend-flip", "signal": "sell"},
-		{"time": stored[26].Time.Format(time.RFC3339), "granularity": "H1", "kind": "supertrend-flip", "signal": "buy"},
-		{"time": stored[0].Time.Add(-time.Hour).Format(time.RFC3339), "granularity": "M5", "kind": "volume-impulse", "signal": "up"},
-	}
 
 	a := e.live(t, "M5")
-	if a.Source != "store" || e.chartCalls.Load() != 0 {
-		t.Fatalf("source %q with %d engine chart calls; want the store and none", a.Source, e.chartCalls.Load())
+	if a.Source != "store" {
+		t.Fatalf("source %q, want the store", a.Source)
 	}
 	done := append(append([]marketdata.Candle{}, stored...), missing)
 	var want []liveCandle
@@ -429,16 +404,16 @@ func TestLiveAnswersStaleWithoutAFreshStore(t *testing.T) {
 		code, out := call(t, "GET", e.hs.URL+"/api/v1/instruments/wtico-usd/live?granularity="+gran, "", "", nil)
 		wantStale(t, "live "+gran, code, out, gran)
 	}
-	if e.chartCalls.Load()+e.upCalls.Load() != 0 {
-		t.Fatalf("a stale store calls neither the engine nor the provider: %d chart, %d tail", e.chartCalls.Load(), e.upCalls.Load())
+	if e.upCalls.Load() != 0 {
+		t.Fatalf("a stale store does not call the provider: %d requests", e.upCalls.Load())
 	}
 }
 
 func TestLiveAnswersFromAFreshStoreWithTheCandleFlagUnset(t *testing.T) {
 	e := newStoreEnv(t)
 	e.bars(t, "M5", 5*time.Minute, 30, testNow().Add(-5*time.Minute))
-	if a := e.live(t, "M5"); a.Source != "store" || len(a.Candles) != 30 || e.chartCalls.Load() != 0 {
-		t.Fatalf("the store answers whatever the flag: %s, %d candles, %d chart calls", a.Source, len(a.Candles), e.chartCalls.Load())
+	if a := e.live(t, "M5"); a.Source != "store" || len(a.Candles) != 30 {
+		t.Fatalf("the store answers whatever the flag: %s, %d candles", a.Source, len(a.Candles))
 	}
 }
 
@@ -461,9 +436,6 @@ func TestRunChartAnswersStaleWithoutAFreshStore(t *testing.T) {
 	}
 	code, out := call(t, "GET", e.hs.URL+"/api/v1/runs/"+jn(float64(a.Runs[0].RunID))+"/chart", "", "", nil)
 	wantStale(t, "run chart", code, out, "M5")
-	if e.chartCalls.Load() != 0 {
-		t.Fatalf("a stale store reads no engine chart: %d calls", e.chartCalls.Load())
-	}
 }
 
 func TestOperatorRunAnswersStaleWithoutAFreshStore(t *testing.T) {
@@ -474,9 +446,6 @@ func TestOperatorRunAnswersStaleWithoutAFreshStore(t *testing.T) {
 			e.bars(t, "M5", 5*time.Minute, 30, testNow().Add(newest))
 			code, out := call(t, "POST", e.hs.URL+"/api/v1/runs", "", `{"agentId":"a1","source":"engine"}`, nil)
 			wantStale(t, "operator run", code, out, "M5")
-			if e.chartCalls.Load() != 0 {
-				t.Fatalf("a stale store reads no engine chart: %d calls", e.chartCalls.Load())
-			}
 		})
 	}
 }
@@ -492,8 +461,8 @@ func TestChartCandlesReadsTheStore(t *testing.T) {
 	}
 	asOf := `{"asOf":"` + stored[65].Time.Format(marketdata.EngineTime) + `"}`
 	c, src, _, err := chartCandles(ctx, e.st.DB, "WTICO/USD", "M5", json.RawMessage(asOf))
-	if err != nil || src != "store" || len(c) != 60 || e.chartCalls.Load() != 0 {
-		t.Fatalf("the newest 60 stored bars with no engine call: %v %s %d %d", err, src, len(c), e.chartCalls.Load())
+	if err != nil || src != "store" || len(c) != 60 {
+		t.Fatalf("the newest 60 stored bars: %v %s %d", err, src, len(c))
 	}
 	if c[0].Time != stored[10].Time.Format(marketdata.EngineTime) || c[59].Close != stored[69].Close {
 		t.Fatalf("the window runs from the 60th newest bar to the newest: %+v %+v", c[0], c[59])
@@ -586,15 +555,8 @@ func TestLiveAndRunChartOnTheStoreWriteNothing(t *testing.T) {
 	}
 }
 
-// The console's signal feed reads the stored rows only while jobOwner.alerts is go; otherwise the engine answers. The
-// old path of a console tab from before a deploy answers the same.
-func TestConsoleSignalFeedFollowsTheAlertsOwner(t *testing.T) {
-	for _, path := range []string{"/api/v1/signals", "/api/v1/engine/signals"} {
-		t.Run(path, func(t *testing.T) { signalFeedFollowsTheAlertsOwner(t, path) })
-	}
-}
-
-func signalFeedFollowsTheAlertsOwner(t *testing.T, path string) {
+// The console's signal feed reads the newest stored rows of the pair, at most the limit.
+func TestConsoleSignalFeedReadsTheStore(t *testing.T) {
 	e := newStoreEnv(t)
 	at := testNow().Add(-time.Hour)
 	for i := range 12 {
@@ -604,36 +566,12 @@ func signalFeedFollowsTheAlertsOwner(t *testing.T, path string) {
 	if _, err := e.st.DB.Exec(`UPDATE signals SET verdict = 'alert', reason = 'trend agrees', notified = 1 WHERE time = $1`, db.TS(at)); err != nil {
 		t.Fatal(err)
 	}
-	e.engSignals = []map[string]any{{"signal": "from the engine"}}
 	get := func(limit string) (int, []any) {
 		t.Helper()
-		code, out := call(t, "GET", e.hs.URL+path+"?instrument=WTICO%2FUSD&granularity=M5&limit="+limit, "", "", nil)
+		code, out := call(t, "GET", e.hs.URL+"/api/v1/signals?instrument=WTICO%2FUSD&granularity=M5&limit="+limit, "", "", nil)
 		rows, _ := out["signals"].([]any)
 		return code, rows
 	}
-	own := func(owner string) {
-		t.Helper()
-		if _, _, err := settings.Write(t.Context(), e.st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): owner}, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	for i, owner := range []string{"", "node"} {
-		if owner != "" {
-			own(owner)
-		}
-		code, got := get("6")
-		if code != 200 || len(got) != 1 || got[0].(map[string]any)["signal"] != "from the engine" || int(e.sigCalls.Load()) != i+1 {
-			t.Fatalf("owner %q reads the engine: %d %v, %d calls", owner, code, got, e.sigCalls.Load())
-		}
-		if q, want := e.sigQuery.Load(), (url.Values{"instrument": {"WTICO/USD"}, "granularity": {"M5"}, "limit": {"6"}}); !reflect.DeepEqual(q, want) {
-			t.Fatalf("owner %q: the engine got the query %v, want %v", owner, q, want)
-		}
-	}
-
-	own("go")
-	calls := e.sigCalls.Load()
-	e.eng.Close()
 	code, got := get("2")
 	row := func(at time.Time, verdict, reason any, notified float64) map[string]any {
 		return map[string]any{"instrument": "WTICO/USD", "granularity": "M5", "time": at.Format(marketdata.EngineTime), "kind": "supertrend-flip",
@@ -658,64 +596,106 @@ func signalFeedFollowsTheAlertsOwner(t *testing.T, path string) {
 	if code, _ := get("6"); code != 500 {
 		t.Fatalf("a failed store read answers %d, want 500", code)
 	}
-	if n := e.sigCalls.Load(); n != calls {
-		t.Fatalf("the engine got %d signal calls while Go owns alerts", n-calls)
-	}
 }
 
-// With jobOwner.alerts = go, /live, the Desk row, the operator snapshot's flip and the event stream digest read the
-// stored rows and make no engine /api/signals call; with the flag unset they ask the engine, as before.
-func TestSignalReadsFollowTheAlertsOwner(t *testing.T) {
-	for _, owner := range []string{"", "go"} {
-		t.Run("owner="+owner, func(t *testing.T) {
-			e := newStoreEnv(t)
-			ctx := context.Background()
-			stored, _, _ := m5Store(t, e)
-			storeSignal(t, e.st.DB, "M5", stored[290].Time, "sell")
-			e.engSignals = []map[string]any{{"time": stored[295].Time.Format(time.RFC3339), "granularity": "M5", "kind": "supertrend-flip", "signal": "buy"}}
-			want, wantAt, wantRows := "buy", stored[295].Time, 2
-			if owner == "go" {
-				if _, _, err := settings.Write(ctx, e.st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): "go"}, nil); err != nil {
-					t.Fatal(err)
-				}
-				want, wantAt, wantRows = "sell", stored[290].Time, 1
-			}
+// For every alerts owner the signal feed, /live, the instrument page, the Desk, an operator run, the event stream digest
+// and get_recent_signals read the stored rows, and the old feed path is gone. The engine stub fails the test on any
+// request.
+func TestSignalReadsUseTheStoreForEveryAlertsOwner(t *testing.T) {
+	e := newStoreEnv(t)
+	ctx := t.Context()
+	stored := e.bars(t, "M5", 5*time.Minute, 300, testNow().Add(-5*time.Minute))
+	seedAccount(t, e.st)
+	if _, _, err := settings.Write(ctx, e.st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string, want int) map[string]any {
+		t.Helper()
+		code, out := call(t, "GET", e.hs.URL+"/api/v1/"+path, "", "", nil)
+		if code != want {
+			t.Fatalf("%s: %d %v, want %d", path, code, out, want)
+		}
+		return out
+	}
+	first := func(rows any) any {
+		t.Helper()
+		if l, _ := rows.([]any); len(l) > 0 {
+			return l[0].(map[string]any)["signal"]
+		}
+		return nil
+	}
+	tc := &queue.ToolContext{}
+	tc.Snapshot.Instrument, tc.Snapshot.Granularity = "WTICO/USD", "M5"
+	agent := queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"}
+	storeSignal(t, e.st.DB, "H1", stored[298].Time, "from H1")
+	digest := ""
+	for i, owner := range []any{nil, "node", "go"} {
+		if _, _, err := settings.Write(ctx, e.st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): owner}, nil); err != nil {
+			t.Fatal(err)
+		}
+		// each owner gets a new newest flip
+		want, at := fmt.Sprintf("flip %d", i), stored[290+i].Time
+		storeSignal(t, e.st.DB, "M5", at, want)
 
-			a := e.live(t, "M5")
-			if len(a.Signals) != wantRows || a.Signals[0].Signal != want || a.Signals[0].Time != wantAt.Format(marketdata.EngineTime) {
-				t.Fatalf("/live: %+v", a.Signals)
-			}
-			if sig, at := e.srv.fetchSignal(ctx, t.Name(), "WTICO/USD", "M5"); sig == nil || *sig != want || !at.Equal(wantAt) {
-				t.Fatalf("Desk row: %v %v", sig, at)
-			}
-			if flip := e.srv.newestFlip(ctx, queue.Agent{Instrument: "WTICO/USD", Granularity: "M5"}, stored[299].Time); flip == nil || flip["signal"] != want {
-				t.Fatalf("snapshot flip: %v", flip)
-			}
-			before, ok := e.srv.signalDigest(ctx, "WTICO/USD")
-			e.engSignals[0]["signal"] = "sell" // the engine's answer changes
-			after, ok2 := e.srv.signalDigest(ctx, "WTICO/USD")
-			if !ok || !ok2 || (before != after) != (owner == "") {
-				t.Fatalf("digest follows the engine only while Node owns alerts: %s %s", before, after)
-			}
-			if owner == "go" {
-				storeSignal(t, e.st.DB, "M5", stored[296].Time, "buy") // a new stored row
-				if d, ok := e.srv.signalDigest(ctx, "WTICO/USD"); !ok || d == after {
-					t.Fatalf("a new stored row changes the digest: %s", d)
-				}
-				// a failed store read keeps the digest baseline and gives no Desk signal
-				if _, err := e.st.DB.ExecContext(ctx, `DROP TABLE signals`); err != nil {
-					t.Fatal(err)
-				}
-				if d, ok := e.srv.signalDigest(ctx, "WTICO/USD"); ok {
-					t.Fatalf("a failed store read reports ok: %s", d)
-				}
-				if sig, at := e.srv.fetchSignal(ctx, t.Name()+"/failed", "WTICO/USD", "M5"); sig != nil || at != nil {
-					t.Fatalf("a failed store read gives a Desk signal: %v %v", sig, at)
-				}
-			}
-			if n := e.sigCalls.Load(); (n == 0) != (owner == "go") {
-				t.Fatalf("engine /api/signals calls: %d", n)
-			}
-		})
+		if got := first(get("signals?instrument=WTICO%2FUSD&granularity=M5", 200)["signals"]); got != want {
+			t.Errorf("owner %v: the feed shows %v, want %s", owner, got, want)
+		}
+		get("engine/signals?instrument=WTICO%2FUSD&granularity=M5", 404)
+		if a := e.live(t, "M5"); len(a.Signals) != i+1 || a.Signals[0].Signal != want {
+			t.Errorf("owner %v: /live shows %+v, want %s", owner, a.Signals, want)
+		}
+		if page := get("instruments/wtico-usd", 200)["signals"].([]any); len(page) != i+2 || page[1].(map[string]any)["signal"] != want {
+			t.Errorf("owner %v: the instrument page shows %v, want %s after the H1 signal", owner, page, want)
+		}
+		// the Desk shows the signal of the watched timeframe, also when another timeframe has a newer one
+		row := get("desk", 200)["instruments"].([]any)[0].(map[string]any)
+		if row["lastSignal"] != want || !sameTime(row["lastSignalAt"], at.Format(time.RFC3339)) {
+			t.Errorf("owner %v: the Desk shows %v at %v, want %s", owner, row["lastSignal"], row["lastSignalAt"], want)
+		}
+		snap, err := e.srv.operatorSnapshot(ctx, agent)
+		var p struct{ Flip map[string]any }
+		if err != nil || json.Unmarshal(snap, &p) != nil || p.Flip["signal"] != want {
+			t.Errorf("owner %v: the operator run has the flip %v, want %s: %v", owner, p.Flip, want, err)
+		}
+		d, ok := e.srv.signalDigest(ctx, "WTICO/USD")
+		if !ok || d == digest {
+			t.Errorf("owner %v: a new stored row changes the digest: %s %v", owner, d, ok)
+		}
+		digest = d
+		out, err := e.srv.gw.Exec(ctx, 0, 0, tc, "get_recent_signals", nil)
+		var tool struct{ Signals []any }
+		if err != nil || json.Unmarshal([]byte(out), &tool) != nil || first(tool.Signals) != want {
+			t.Errorf("owner %v: get_recent_signals answers %s, want %s: %v", owner, out, want, err)
+		}
+	}
+
+	// a failed read keeps the digest baseline and the Desk row's own signal, and gives an operator run no flip
+	if _, err := e.st.DB.ExecContext(ctx, `DROP TABLE signals`); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := e.srv.signalDigest(ctx, "WTICO/USD"); ok {
+		t.Errorf("a failed read reports the digest %s", d)
+	}
+	own := "own"
+	rows := []deskRow{{Symbol: "WTICO/USD", LastSignal: &own}}
+	e.srv.overlayLive(ctx, rows, map[string]time.Time{"WTICO/USD|M5": stored[299].Time})
+	if rows[0].LastSignal != &own || !rows[0].Live {
+		t.Errorf("a failed read changes the Desk row: %+v", rows[0])
+	}
+	if flip := e.srv.newestFlip(ctx, agent, stored[299].Time); flip != nil {
+		t.Errorf("a failed read gives the flip %v", flip)
+	}
+	get("instruments/wtico-usd/live?granularity=M5", 500)
+	get("instruments/wtico-usd", 500)
+}
+
+// An unreadable timeframe row must not count as an instrument without signals, because that replaces the baseline.
+func TestSignalDigestFailsOnAnUnreadableTimeframe(t *testing.T) {
+	e := newStoreEnv(t)
+	if _, err := e.st.DB.Exec(`DROP TABLE candles; CREATE TABLE candles (instrument TEXT, granularity TEXT); INSERT INTO candles VALUES ('WTICO/USD', NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := e.srv.signalDigest(t.Context(), "WTICO/USD"); ok {
+		t.Errorf("an unreadable timeframe reports the digest %s", d)
 	}
 }

@@ -71,7 +71,7 @@ In the console:
    `curl -XPOST http://127.0.0.1:3000/api/v1/runs -d '{"agentId":"smoke-mock","source":"demo"}'`. The `"source":"demo"` field uses
    the bundled fixture and reads neither the candle store nor the engine. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and the Go paper account.
    A new store has no paper account, so such a run answers 502 with `paper account not seeded` until `go run ./cmd/ledger-import --book <node book SQLite file> --db .dev/dev/ms.db --commit` has created one. Stop the stack for that import. The launcher connects to `127.0.0.1:8787` when it is up, or to `MS_ENGINE_URL`.
-2. The control plane reads the engine with GET calls. The agent `get_prediction` tool and the console use
+2. The control plane asks the engine only for its health. The agent `get_prediction` tool and the console use
    the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the Go settings
    enable it. Each paid attempt checks the opt-in and the key in the Go settings again, so a change on the Settings page
    also stops the retries of a running request.
@@ -79,10 +79,10 @@ In the console:
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
    keeper), and the paper book comes from the Go paper account. The console reads the book at `GET /api/v1/portfolio` and the signal
-   feed at `GET /api/v1/signals`. The engine answers the feed while `jobOwner.alerts` is not `go`. The engine proxy
-   forwards only `GET /signals`. No route forwards a write to the engine.
+   feed at `GET /api/v1/signals`. Every signal read uses the Go store for each value of `jobOwner.alerts`. The engine proxy
+   forwards no route: a `GET` or `POST` below `/api/v1/engine/` answers 404, or 502 when the api has no engine URL.
    `engine.requests` in `/api/v1/health` counts each request that the api sent to the engine since it started, also a
-   failed one. The key is the method and the engine path, such as `GET /api/signals`. `uptimeSeconds` gives the covered
+   failed one. The key is the method and the engine path, such as `GET /api/health`. `uptimeSeconds` gives the covered
    time. Each health read asks the engine for `GET /api/health`, so that count is never 0 while an engine URL is set.
    `test/engine-inventory.test.mjs` lists the engine calls of the console and the engine paths in Go per file. A change
    that adds, moves or removes such a call updates the list in the same pull request.
@@ -118,7 +118,7 @@ the run wait, release the worker and resume as a second attempt.
 
 Start the engine with the hook enabled. Use a copy of `data/` so nothing touches the live database. The copy
 listens on port 4123, so start the stack with `MS_ENGINE_URL=http://127.0.0.1:4123 scripts/dev.sh up` to make
-the signal reads use the same copy.
+the health check use the same copy.
 
 ```sh
 MS_NO_NOTIFY=1 MS_CONTROL_PLANE_URL=http://127.0.0.1:8081 MS_INGEST_TOKEN=$(grep INGEST platform/.dev/dev/env | cut -d= -f2) \
@@ -658,11 +658,8 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   the newest 30 bars; `asOf` and `close` come from the newest. The Supertrend line and the axis gate are over the
   newest 120 bars, so the axis gate has no regime or H1 vote, as on the engine. The indicators are
   `indicator.Summary` over up to 300 newest bars, labelled `store` with `indicatorsAsOf`. The flip is the newest
-  Supertrend flip row of the timeframe at or before the newest stored bar's open time. It comes from storage
-  or from the current signal rows (the engine's read-only rows, or the
-  Go store's when Go owns alerts), with its verdict and its age in bars over the newest 120 bars; outcome fields are
-  not carried. The current rows are the 40 newest signal rows of the timeframe, so a flip older than those comes
-  from the stored rows. The quote is the live mid with
+  stored Supertrend flip row of the timeframe at or before the newest stored bar's open time, with its verdict and its
+  age in bars over the newest 120 bars; outcome fields are not carried. The quote is the live mid with
   `provisional` true. When the price read fails, the quote is the newest close with `provisional` false.
   Go resolves the active bot strategy from the Go settings and strategy stores. If it resolves,
   `engineStrategy` records its `name`, numeric `dbVersion`, `version` (the first eight lowercase hex characters of the

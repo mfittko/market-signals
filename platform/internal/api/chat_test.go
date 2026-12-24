@@ -131,39 +131,29 @@ func TestChatQuoteElapsedDay(t *testing.T) {
 	}
 }
 
-func TestEngineProxyForwardsOnlyTheSignals(t *testing.T) {
-	seen := make(chan string, 10)
-	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen <- r.Method + " " + r.URL.Path
-	}))
-	defer engine.Close()
-	h := New(Config{EngineURL: engine.URL}, queue.NewDB(testutil.DB(t)), slog.Default()).Handler()
+func TestEngineProxyForwardsNoRoute(t *testing.T) {
+	h := New(Config{EngineURL: noEngine(t)}, queue.NewDB(testutil.DB(t)), slog.Default()).Handler()
 	for _, tc := range []struct {
 		method, route string
 		code          int
-		engine        string // the request that the engine gets
 	}{
-		{"POST", "chat", 404, ""},
-		{"GET", "threads", 404, ""},
-		{"GET", "messages", 404, ""},
-		{"DELETE", "threads", 405, ""},
-		{"GET", "settings", 404, ""},
-		{"POST", "settings", 404, ""},
-		{"PATCH", "settings", 405, ""},
-		{"POST", "strategies", 404, ""},
-		{"POST", "strategies/activate", 404, ""},
-		{"POST", "memories", 404, ""},
-		{"GET", "portfolio", 404, ""}, // an old console tab never gets the retired Node book
-		{"GET", "signals", 200, "GET /api/signals"},
+		{"POST", "chat", 404},
+		{"GET", "threads", 404},
+		{"GET", "messages", 404},
+		{"DELETE", "threads", 405},
+		{"GET", "settings", 404},
+		{"POST", "settings", 404},
+		{"PATCH", "settings", 405},
+		{"POST", "strategies", 404},
+		{"POST", "strategies/activate", 404},
+		{"POST", "memories", 404},
+		{"GET", "portfolio", 404}, // an old console tab never gets the retired Node book
+		{"GET", "signals", 404},   // or the retired Node signals
 	} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(tc.method, "http://localhost/api/v1/engine/"+tc.route, strings.NewReader("{}")))
-		got := ""
-		if len(seen) > 0 {
-			got = <-seen
-		}
-		if w.Code != tc.code || got != tc.engine || len(seen) > 0 {
-			t.Errorf("%s %s: got %d and engine request %q, want %d and %q", tc.method, tc.route, w.Code, got, tc.code, tc.engine)
+		if w.Code != tc.code {
+			t.Errorf("%s %s: got %d, want %d", tc.method, tc.route, w.Code, tc.code)
 		}
 	}
 }

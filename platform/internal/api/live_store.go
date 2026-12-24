@@ -5,7 +5,6 @@ import (
 	"math"
 	"net/http"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -164,13 +163,12 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 	}, nil
 }
 
-// storeSignals is the timeframe's stored signals plus the current rows (the engine's, or the Go store's when Go owns
-// alerts) from one bar time on, newest first, in the engine time form so the console matches each to its candle.
-// The current row wins for the same bar and kind.
+// storeSignals is the timeframe's stored signals from one bar time on, newest first, in the engine time form so the
+// console matches each to its candle.
 func (s *Server) storeSignals(ctx context.Context, symbol, gran string, from time.Time) ([]liveSignal, error) {
-	byKey := map[string]liveSignal{}
+	out := []liveSignal{}
 	rs, err := s.st.DB.QueryContext(ctx, `SELECT time, kind, signal, price, verdict, reason FROM signals
-		WHERE instrument = $1 AND granularity = $2 AND time >= $3`, symbol, gran, db.TS(from))
+		WHERE instrument = $1 AND granularity = $2 AND time >= $3 ORDER BY time DESC, kind`, symbol, gran, db.TS(from))
 	if err != nil {
 		return nil, err
 	}
@@ -182,28 +180,7 @@ func (s *Server) storeSignals(ctx context.Context, symbol, gran string, from tim
 			return nil, err
 		}
 		g.Time = t.UTC().Format(marketdata.EngineTime)
-		byKey[signalKey(gran, t, g.Kind)] = g
-	}
-	if err := rs.Err(); err != nil {
-		return nil, err
-	}
-	for _, g := range s.engineSignals(ctx, symbol, []string{gran}, 5*time.Second) {
-		t, err := time.Parse(time.RFC3339Nano, g.Time)
-		if err != nil || g.Granularity != gran || t.Before(from) {
-			continue
-		}
-		g.Time = t.UTC().Format(marketdata.EngineTime)
-		byKey[signalKey(gran, t, g.Kind)] = g
-	}
-	out := make([]liveSignal, 0, len(byKey))
-	for _, g := range byKey {
 		out = append(out, g)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Time != out[j].Time {
-			return out[i].Time > out[j].Time
-		}
-		return out[i].Kind < out[j].Kind
-	})
-	return out, nil
+	return out, rs.Err()
 }

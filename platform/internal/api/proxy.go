@@ -12,8 +12,9 @@ import (
 // engineRoutes is the allowlist of engine routes the console may reach through
 // /api/v1/engine/. A GET, HEAD or POST outside this list answers 404, any other method
 // answers 405 from the router, so the proxy never becomes a general gateway to the engine.
-// No write route is listed: Go owns the settings, strategies and memories.
-var engineRoutes = map[string]bool{"GET /signals": true}
+// The list is empty, so no request reaches the engine: Go owns the settings, strategies and memories, and every
+// signal read uses the Go store. A console tab from before a deploy gets 404, or 502 without an engine URL.
+var engineRoutes = map[string]bool{}
 
 // engineProxy forwards an allowlisted request to the engine.
 func (s *Server) engineProxy() http.Handler {

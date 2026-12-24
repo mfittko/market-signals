@@ -8,8 +8,8 @@
 #   scripts/dev.sh status  show what of the development stack is running
 #   scripts/dev.sh logs    tail the development logs
 #   scripts/dev.sh run api|worker|web   one live service in the foreground, for a supervisor such as launchd
-# Environment: MS_ENGINE_URL (default: the engine on 127.0.0.1:8787 when reachable). The control plane reads its
-#              health, and its signals while jobOwner.alerts is not go. It sends no write to the engine.
+# Environment: MS_ENGINE_URL (default: the engine on 127.0.0.1:8787 when reachable). The control plane reads only
+#              its health and sends no write to the engine.
 #              The settings live in the database of the stack. No data/settings.json is passed or imported.
 # Secrets: each stack's env file (.dev/env live, .dev/dev/env development; mode 600, gitignored) holds its own worker
 #          and ingest tokens, generated once.
@@ -204,7 +204,7 @@ up() {
   echo "Console:        http://127.0.0.1:3000"
   echo "Control plane:  $MS_API_URL/api/v1/health"
   echo "Database:       $RUN/ms.db"
-  echo "Engine (read):  ${engine:-not connected; no Node signals}"
+  echo "Engine (read):  ${engine:-not connected}"
   echo "Ingest token for the engine hook: $RUN/env"
 }
 

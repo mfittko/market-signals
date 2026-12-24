@@ -66,12 +66,21 @@ func fakeEngine(t *testing.T) *httptest.Server {
 		io.WriteString(w, `{"ok":true,"feed":[{"instrument":"WTICO/USD","granularity":"M5","lastCandleTime":"2026-01-01T10:05:00.000000000Z"}]}`)
 	})
 	mux.HandleFunc("/api/signals", func(w http.ResponseWriter, r *http.Request) {
-		// deliberately unordered: the Desk must pick the newest by time
-		io.WriteString(w, `{"ok":true,"signals":[{"time":"2026-01-01T09:00:00Z","signal":"buy"},{"time":"2026-01-01T09:55:00Z","signal":"sell"}]}`)
+		t.Error("the engine got a signal request")
 	})
 	s := httptest.NewServer(mux)
 	t.Cleanup(s.Close)
 	return s
+}
+
+// noEngine is the URL of an engine stub that fails the test on any request.
+func noEngine(t *testing.T) string {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the engine got %s %s", r.Method, r.URL.Path)
+	}))
+	t.Cleanup(s.Close)
+	return s.URL
 }
 
 type setupFunc func(*testing.T) (*httptest.Server, *queue.Store)
@@ -253,26 +262,18 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 	if _, err := st.DB.ExecContext(ctx, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ('trend-rider',2,'p','test','2026-01-01T00:00:00.000000Z',true,false,false)`); err != nil {
 		t.Fatal(err)
 	}
-	// an older stored flip; the engine's newer row wins
-	if _, err := st.DB.ExecContext(ctx, `INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('WTICO/USD','M5',$1,'supertrend-flip','sell')`, cs[250].Time.Format("2006-01-02T15:04:05.000000Z")); err != nil {
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO signals (instrument,granularity,time,kind,signal,price,verdict,reason) VALUES
+		('WTICO/USD','M5',$1,'supertrend-flip','sell',NULL,NULL,NULL), ('WTICO/USD','M5',$2,'supertrend-flip','buy',70.5,'allow','aligned')`,
+		db.TS(cs[250].Time), db.TS(cs[297].Time)); err != nil {
 		t.Fatal(err)
 	}
 	newsAt := time.Now()
 	seedNews(t, st.DB, newsAt, []storedRow{{"WTICO/USD", "gdelt", "gdelt", "Tanker seized", time.Hour, "https://n.example/a", nil, 1}})
-	var mu sync.Mutex
-	var paths []string
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		paths = append(paths, r.URL.Path)
-		mu.Unlock()
-		fmt.Fprintf(w, `{"signals":[{"time":%q,"granularity":"M5","kind":"supertrend-flip","signal":"buy","price":70.5,"verdict":"allow","reason":"aligned"}]}`, cs[297].Time.Format(time.RFC3339))
-	}))
-	t.Cleanup(eng.Close)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"prices":[{"bids":[{"price":"71.10"}],"asks":[{"price":"71.14"}]}]}`)
 	}))
 	t.Cleanup(up.Close)
-	s := New(Config{EngineURL: eng.URL, PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(Config{EngineURL: noEngine(t), PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	started := time.Now().UTC().Truncate(time.Second)
 	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
@@ -297,7 +298,7 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 	}
 	fl, _ := p["flip"].(map[string]any)
 	if fl["signal"] != "buy" || fl["verdict"] != "allow" || fl["reason"] != "aligned" || fl["price"] != 70.5 || fl["barsAgo"] != float64(2) || fl["fresh"] != true {
-		t.Errorf("flip must be the engine row with its age in store bars: %v", fl)
+		t.Errorf("flip must be the newest stored row with its age in store bars: %v", fl)
 	}
 	stp := indicator.SupertrendSeries(bars[180:])
 	if p["supertrend"] != stp[len(stp)-1].Value || p["trend"] != stp[len(stp)-1].Trend {
@@ -331,16 +332,11 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 	if sn, _ := p["sentinel"].(map[string]any); sn["asOf"] != at || sn["escalation"] != true || len(sn["headlines"].([]any)) != 1 {
 		t.Errorf("the sentinel must come from the store: %v", p["sentinel"])
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(paths, []string{"/api/signals"}) {
-		t.Errorf("while Node owns the alerts, the run asks the engine for the signals only: %v", paths)
-	}
 }
 
-// storeSnapshot stores 300 fresh M5 bars and a paper account, runs the operator snapshot against engine and the pricing
-// fake up, and returns the decoded snapshot and the stored bars.
-func storeSnapshot(t *testing.T, engine, up http.Handler, seed func(st *queue.Store, cs []marketdata.Candle)) (map[string]any, []marketdata.Candle) {
+// storeSnapshot stores 300 fresh M5 bars and a paper account, runs the operator snapshot against the pricing fake up
+// and an engine that must get no request, and returns the decoded snapshot and the stored bars.
+func storeSnapshot(t *testing.T, up http.Handler, seed func(st *queue.Store, cs []marketdata.Candle)) (map[string]any, []marketdata.Candle) {
 	t.Helper()
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
@@ -349,10 +345,9 @@ func storeSnapshot(t *testing.T, engine, up http.Handler, seed func(st *queue.St
 	if seed != nil {
 		seed(st, cs)
 	}
-	eng, pr := httptest.NewServer(engine), httptest.NewServer(up)
-	t.Cleanup(eng.Close)
+	pr := httptest.NewServer(up)
 	t.Cleanup(pr.Close)
-	s := New(Config{EngineURL: eng.URL, PricingURL: pr.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(Config{EngineURL: noEngine(t), PricingURL: pr.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
 	if err != nil {
 		t.Fatal(err)
@@ -365,77 +360,43 @@ func storeSnapshot(t *testing.T, engine, up http.Handler, seed func(st *queue.St
 }
 
 func TestOperatorSnapshotStorePathWithoutALivePrice(t *testing.T) {
-	var mu sync.Mutex
-	var paths []string
-	inner := fakeEngine(t).Config.Handler
-	eng := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		paths = append(paths, r.URL.Path)
-		mu.Unlock()
-		inner.ServeHTTP(w, r)
-	})
 	down := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
-	p, cs := storeSnapshot(t, eng, down, nil)
+	p, cs := storeSnapshot(t, down, func(st *queue.Store, cs []marketdata.Candle) {
+		if _, err := st.DB.Exec(`INSERT INTO signals (instrument,granularity,time,kind,signal) VALUES ('WTICO/USD','M5',$1,'volume-impulse','up')`, db.TS(cs[298].Time)); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if q, _ := p["quote"].(map[string]any); q["last"] != cs[299].Close || q["provisional"] != false {
 		t.Errorf("without a live price the quote is the newest close, not provisional: %v", q)
 	}
 	if _, has := p["engineStrategy"]; has {
 		t.Errorf("no bot gives no engineStrategy: %v", p["engineStrategy"])
 	}
-	// the fake engine's signal rows carry no kind, so none is a flip
 	if _, has := p["flip"]; has {
-		t.Errorf("no flip row gives no flip: %v", p["flip"])
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if slices.Contains(paths, "/api/chart") {
-		t.Errorf("the store path reads no engine chart: %v", paths)
+		t.Errorf("a volume impulse is no flip: %v", p["flip"])
 	}
 }
 
 func TestOperatorSnapshotStoreFlip(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		stored  int    // bar index of the stored flip row; 299 is the newest stored bar, 300 the bar after it
-		verdict any    // the stored verdict; nil stores NULL
-		engine  string // the engine's signal rows; %[1]s..%[4]s are the times of bars 297, 290, 299 and 300, RFC3339
-		want    map[string]any
+		name   string
+		stored map[int]string // bar index -> signal; 299 is the newest stored bar, 300 the bar after it
+		want   map[string]any
 	}{
-		{"stored row is the newest", 297, nil, `[{"time":%[2]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
+		{"the newest row wins", map[int]string{290: "buy", 297: "sell"},
 			map[string]any{"signal": "sell", "verdict": nil, "reason": nil, "barsAgo": float64(2), "fresh": true}},
-		{"engine row wins on the same bar", 297, "block", `[{"time":%[1]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy","verdict":"allow","reason":"aligned"}]`,
-			map[string]any{"signal": "buy", "verdict": "allow", "reason": "aligned", "barsAgo": float64(2), "fresh": true}},
-		{"age counts the engine chart window", 100, nil, `[]`,
-			map[string]any{"signal": "sell", "verdict": nil, "barsAgo": float64(120), "fresh": false}},
-		{"engine row on the newest bar counts", 297, nil, `[{"time":%[3]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
-			map[string]any{"signal": "buy", "barsAgo": float64(0), "fresh": true}},
-		{"engine row after the newest bar is skipped", 297, nil, `[{"time":%[4]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
-			map[string]any{"signal": "sell", "barsAgo": float64(2), "fresh": true}},
-		{"stored row on the newest bar counts", 299, nil, `[]`,
+		{"age counts the engine chart window", map[int]string{100: "sell"},
+			map[string]any{"signal": "sell", "barsAgo": float64(120), "fresh": false}},
+		{"a row on the newest bar counts", map[int]string{297: "buy", 299: "sell"},
 			map[string]any{"signal": "sell", "barsAgo": float64(0), "fresh": true}},
-		{"stored row after the newest bar is skipped", 300, nil, `[{"time":%[2]q,"granularity":"M5","kind":"supertrend-flip","signal":"buy"}]`,
+		{"a row after the newest bar is skipped", map[int]string{290: "buy", 300: "sell"},
 			map[string]any{"signal": "buy", "barsAgo": float64(9), "fresh": false}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var times [4]string
-			eng := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/api/signals":
-					rows := tc.engine
-					if rows != "[]" {
-						rows = fmt.Sprintf(rows, times[0], times[1], times[2], times[3])
-					}
-					fmt.Fprintf(w, `{"signals":%s}`, rows)
-				default:
-					io.WriteString(w, `{}`)
-				}
-			})
 			down := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
-			p, _ := storeSnapshot(t, eng, down, func(st *queue.Store, cs []marketdata.Candle) {
-				bar := func(i int) time.Time { return cs[0].Time.Add(time.Duration(i) * 5 * time.Minute) }
-				times = [4]string{bar(297).Format(time.RFC3339), bar(290).Format(time.RFC3339), bar(299).Format(time.RFC3339), bar(300).Format(time.RFC3339)}
-				if _, err := st.DB.ExecContext(context.Background(), `INSERT INTO signals (instrument,granularity,time,kind,signal,verdict) VALUES ('WTICO/USD','M5',$1,'supertrend-flip','sell',$2)`, db.TS(bar(tc.stored)), tc.verdict); err != nil {
-					t.Fatal(err)
+			p, _ := storeSnapshot(t, down, func(st *queue.Store, cs []marketdata.Candle) {
+				for i, signal := range tc.stored {
+					storeSignal(t, st.DB, "M5", cs[0].Time.Add(time.Duration(i)*5*time.Minute), signal)
 				}
 			})
 			fl, _ := p["flip"].(map[string]any)
@@ -749,8 +710,8 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 	if _, err := time.Parse(time.RFC3339, lastAt); err != nil || ag["lastRunId"] != float64(lastRun) || ag["lastStatus"] != "queued" {
 		t.Fatalf("the agent must carry its newest run %d with an RFC 3339 lastAt: %v", lastRun, ag)
 	}
-	// a watched pair's freshness is its newest stored bar, and the newest engine signal wins whatever the order
-	if wti["live"] != true || !sameTime(wti["dataThrough"], "2026-01-01T10:05:00Z") || wti["lastSignal"] != "sell" || wti["lastSignalAt"] != "2026-01-01T09:55:00Z" {
+	// a watched pair's freshness is its newest stored bar and signal
+	if wti["live"] != true || !sameTime(wti["dataThrough"], "2026-01-01T10:05:00Z") || wti["lastSignal"] != "sell" || !sameTime(wti["lastSignalAt"], "2026-01-01T10:00:00Z") {
 		t.Fatalf("wti freshness must come from the store: %v", wti)
 	}
 	// silver has no candles: no granularity and no data time
@@ -1394,7 +1355,7 @@ func TestUnencodableIndicatorsAreStoredAsMissing(t *testing.T) {
 
 func TestOperatorAndDemoSnapshotsCarryTheEnvelope(t *testing.T) {
 	down := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "down", 503) })
-	p, _ := storeSnapshot(t, fakeEngine(t).Config.Handler, down, nil)
+	p, _ := storeSnapshot(t, down, nil)
 	if p["contextStatus"] != "complete" || p["envelopeVersion"] != float64(1) || p["indicators"] == nil {
 		t.Errorf("an operator snapshot on the store is complete: %v %v", p["contextStatus"], p["envelopeVersion"])
 	}
@@ -2296,66 +2257,42 @@ func agentListCarriesTheNewestRun(t *testing.T, setup setupFunc) {
 	}
 }
 
-// The imported signal history stops at the import, so the instrument page asks the engine for each timeframe.
-func TestInstrumentSignalsKeepUpWithTheEngine(t *testing.T) {
-	instrumentSignalsKeepUpWithTheEngine(t, setup)
-}
-
-func instrumentSignalsKeepUpWithTheEngine(t *testing.T, setup setupFunc) {
-	_, st := setup(t)
-	ctx := context.Background()
-	for _, q := range []string{
-		`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`,
-		`INSERT INTO candles VALUES ('WTICO/USD','M5','2026-01-01T10:00:00.000000Z',1,2,1,1.5,10), ('WTICO/USD','M1','2026-01-01T10:00:00.000000Z',1,2,1,1.5,10)`,
-		`INSERT INTO signals (instrument,granularity,time,kind,signal,verdict) VALUES ('WTICO/USD','M5','2026-01-01T10:00:00.000000Z','supertrend-flip','sell','suppress')`,
-	} {
-		if _, err := st.DB.ExecContext(ctx, q); err != nil {
-			t.Fatal(err)
-		}
+// The instrument page shows the newest 40 signals of each timeframe, newest first, and at most 100 in all.
+func TestInstrumentShowsSignalsOfEveryTimeframe(t *testing.T) {
+	hs, st := setup(t)
+	if _, err := st.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
+		t.Fatal(err)
 	}
-	down := false
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/signals", func(w http.ResponseWriter, r *http.Request) {
-		if down {
-			http.Error(w, "down", 500)
-			return
-		}
-		switch r.URL.Query().Get("granularity") {
-		case "M5": // the first row is the imported one with a newer verdict; the second is new
-			io.WriteString(w, `{"signals":[{"granularity":"M5","time":"2026-01-01T10:00:00Z","kind":"supertrend-flip","signal":"sell","verdict":"alert"},{"granularity":"M5","time":"2026-01-01T10:05:00Z","kind":"supertrend-flip","signal":"buy","verdict":"suppress"}]}`)
-		case "M1":
-			io.WriteString(w, `{"signals":[{"granularity":"M1","time":"2026-01-01T10:07:00Z","kind":"volume-impulse","signal":"sell","verdict":"alert"}]}`)
-		default:
-			io.WriteString(w, `{"signals":[]}`)
-		}
-	})
-	eng := httptest.NewServer(mux)
-	t.Cleanup(eng.Close)
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: eng.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	hs := httptest.NewServer(srv.Handler())
-	t.Cleanup(hs.Close)
-
-	rows := func() []any {
-		code, d := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity=M5", "", "", nil)
+	newest := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	storeSignal(t, st.DB, "H1", newest.Add(-24*time.Hour), "sell") // older than every other signal
+	counts := func() (map[any]int, []any) {
+		t.Helper()
+		code, d := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd", "", "", nil)
 		if code != 200 {
 			t.Fatalf("got %d", code)
 		}
-		return d["signals"].([]any)
+		rows, n := d["signals"].([]any), map[any]int{}
+		for i, r := range rows {
+			n[r.(map[string]any)["granularity"]]++
+			if i > 0 && r.(map[string]any)["time"].(string) > rows[i-1].(map[string]any)["time"].(string) {
+				t.Fatalf("row %d is newer than the row before it: %v", i, rows)
+			}
+		}
+		return n, rows
 	}
-	got := rows()
-	if len(got) != 3 {
-		t.Fatalf("want the M1 impulse, the new M5 flip and the updated old one: %v", got)
+	fill := func(gran string) {
+		for i := range 45 {
+			storeSignal(t, st.DB, gran, newest.Add(-time.Duration(i)*time.Minute), "buy")
+		}
 	}
-	first, second, third := got[0].(map[string]any), got[1].(map[string]any), got[2].(map[string]any)
-	if first["granularity"] != "M1" || first["kind"] != "volume-impulse" || second["time"] != "2026-01-01T10:05:00Z" || third["verdict"] != "alert" {
-		t.Fatalf("newest first, and the engine's verdict wins for the same bar: %v", got)
+	fill("M1")
+	if n, rows := counts(); !reflect.DeepEqual(n, map[any]int{"M1": 40, "H1": 1}) || !sameTime(rows[0].(map[string]any)["time"], newest.Format(time.RFC3339)) {
+		t.Fatalf("a busy M1 keeps the H1 signal: %v", n)
 	}
-	// with the engine down the imported row still shows, with its imported verdict
-	down = true
-	time.Sleep(5100 * time.Millisecond) // the engine client caches an answer for 5 seconds
-	got = rows()
-	if len(got) != 1 || got[0].(map[string]any)["verdict"] != "suppress" {
-		t.Fatalf("imported history alone: %v", got)
+	fill("M5")
+	fill("M15")
+	if _, rows := counts(); len(rows) != 100 {
+		t.Fatalf("%d signals, want 100", len(rows))
 	}
 }
 
@@ -2370,7 +2307,7 @@ func TestParseTurnRejectsAnOverLongPromptInsteadOfClippingIt(t *testing.T) {
 	}
 }
 
-// New engine signals reach the browser over the event stream, without the browser asking again.
+// Signal changes reach the browser over the event stream, without the browser asking again.
 func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
 	ctx := context.Background()
@@ -2384,22 +2321,8 @@ func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 	}
 	now := time.Now()
 	seedNews(t, st.DB, now, []storedRow{{"WTICO/USD", "gdelt", "gdelt", "Tanker hit", time.Hour, "https://n.example/a", nil, 0}})
-	var mu sync.Mutex
-	verdict := "suppress"
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/signals", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		v := verdict
-		mu.Unlock()
-		if r.URL.Query().Get("instrument") != "WTICO/USD" {
-			io.WriteString(w, `{"signals":[]}`)
-			return
-		}
-		io.WriteString(w, `{"signals":[{"granularity":"M5","time":"2026-01-01T10:00:00Z","kind":"supertrend-flip","signal":"sell","verdict":"`+v+`"}]}`)
-	})
-	eng := httptest.NewServer(mux)
-	t.Cleanup(eng.Close)
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: eng.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	storeSignal(t, st.DB, "M5", time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC), "sell")
+	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: noEngine(t)}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	srv.hub.every = 100 * time.Millisecond
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
@@ -2434,9 +2357,9 @@ func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 		t.Fatalf("no change yet, but got %s", e)
 	default:
 	}
-	mu.Lock()
-	verdict = "alert" // the engine's filter finished: the same row now has a new verdict
-	mu.Unlock()
+	if _, err := st.DB.ExecContext(ctx, `UPDATE signals SET verdict = 'alert'`); err != nil { // the filter finished
+		t.Fatal(err)
+	}
 	select {
 	case e := <-wti:
 		if e != "event: signal" {
@@ -2460,7 +2383,7 @@ func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 		t.Fatalf("gold has no change, but got %s", e)
 	case <-time.After(500 * time.Millisecond):
 	}
-	// once the last browser leaves, the shared watcher stops asking the engine
+	// once the last browser leaves, the shared watcher stops
 	stopWTI()
 	stopGold()
 	deadline := time.Now().Add(3 * time.Second)
@@ -2584,30 +2507,30 @@ func TestHealthCountsEveryEngineRequest(t *testing.T) {
 		}
 		return counts
 	}
-	send := func(want int, method, target, body string) map[string]any {
+	send := func(want int, method, target, body string) {
 		t.Helper()
 		code, out := call(t, method, target, "", body, map[string]string{"X-Test": "secret-header"})
 		if code != want {
 			t.Fatalf("%s %s: got %d, want %d: %v", method, target, code, want, out)
 		}
-		return out
 	}
 
 	before := read(unset)
 	var out any
-	if err := tools.NewEngine(eng.URL).Get(ctx, "/api/signals", url.Values{"instrument": {"secret-query"}}, &out); err != nil {
+	if err := tools.NewEngine(eng.URL).Get(ctx, "/api/settings", url.Values{"instrument": {"secret-query"}}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if err := tools.NewEngine(dead).Get(ctx, "/api/settings", nil, &out); err == nil {
 		t.Fatal("the dead engine answered")
 	}
-	send(200, "GET", up+"/api/v1/signals?instrument=secret-query", "")
-	send(502, "GET", down+"/api/v1/engine/signals", "")
 	// refused before any request is sent
 	send(404, "GET", up+"/api/v1/engine/health", "")
+	send(404, "GET", up+"/api/v1/engine/signals", "")
+	send(404, "GET", down+"/api/v1/engine/signals", "")
 	send(404, "POST", up+"/api/v1/engine/settings", `{"watchers":"SECRET/BODY|M5"}`)
 	send(502, "GET", unset+"/api/v1/engine/signals", "")
-	// the monitor asks the engine for nothing
+	// the signal feed and the monitor ask the engine for nothing
+	send(200, "GET", up+"/api/v1/signals?instrument=secret-query", "")
 	seedAccount(t, st)
 	if m, err := (monitor.EngineFeed{DB: st.DB}).Market(ctx, "WTICO/USD", "M1"); err != nil || m.Stale {
 		t.Fatal(m.Stale, err)
@@ -2620,7 +2543,7 @@ func TestHealthCountsEveryEngineRequest(t *testing.T) {
 			got[route] = d
 		}
 	}
-	want := map[string]float64{"GET /api/signals": 3, "GET /api/settings": 1, "GET /api/health": 1}
+	want := map[string]float64{"GET /api/settings": 2, "GET /api/health": 1}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("engine requests:\n got %v\nwant %v", got, want)
 	}

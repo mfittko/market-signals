@@ -12,11 +12,8 @@ const LISTED = {
   'web/components/PredictionPanel.tsx': ['GET /engine/settings'],
   'web/lib/alerts.ts': ['GET /engine/settings', 'GET /engine/settings', 'GET /engine/settings', 'POST /engine/settings'],
   'web/lib/bots.tsx': ['GET /engine/settings'],
-  'internal/api/desk_live.go': ['/api/signals'],
-  'internal/api/proxy.go': ['/api', 'GET /signals'],
+  'internal/api/proxy.go': ['/api'],
   'internal/api/server.go': ['/api/health'],
-  'internal/api/signals_overlay.go': ['/api/signals'],
-  'internal/tools/tools.go': ['/api/signals'],
 };
 
 // The console finds a call by its path text, so a template, a joined path and a path held in a variable count too.
