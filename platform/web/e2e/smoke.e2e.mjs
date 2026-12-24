@@ -11,7 +11,8 @@
 // The monitor check answers the health route and reads the Monitor pass stat and the condition chips on /runs.
 // The alert rule checks read the rule states on /alerts and change one rule through the isolated Go API.
 // The last checks read the menu, the phone layout, colours and filter of a stubbed alert feed, the 24-hour times, the
-// held times, the field size on a touch device, the focus below the sticky menu and a long tool argument.
+// held times, the field size on a touch device, the focus below the sticky menu, the position of both
+// chart tooltips and a long tool argument.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -874,6 +875,45 @@ Object.assign(PAGE_CHECKS, {
       expect(got === want, `the ${name} has the outline ${got}, want ${want}`);
     }
   },
+  'the equity tooltip stays inside the chart on a phone': async (page) => {
+    await stubFeed(page);
+    await page.setViewportSize(VIEWPORTS.phone);
+    await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
+    const chart = page.getByRole('img', { name: /^Equity from/ });
+    await chart.waitFor({ timeout: SETTLE_CAP_MS });
+    const { width } = await chart.boundingBox();
+    for (const x of [1, width / 4, width / 2, width * 3 / 4, width - 1]) {
+      await chart.hover({ position: { x, y: 100 } });
+      const at = await chart.evaluate((svg) => {
+        const box = svg.parentElement.getBoundingClientRect(), tip = svg.nextElementSibling.getBoundingClientRect();
+        return { left: tip.left - box.left, right: box.right - tip.right, page: document.documentElement.scrollWidth };
+      });
+      expect(at.left >= -0.5 && at.right >= -0.5 && at.page <= VIEWPORTS.phone.width, `at ${x} px the tooltip is at ${JSON.stringify(at)}`);
+    }
+  },
+  ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`the chart box keeps its width and stays off the focus ring at every bar on ${vp}`, async (page) => {
+    await stubInstrument(page);
+    const live = structuredClone(fixture['GET /instruments/*/live']);
+    live.candles = Array.from({ length: 20 }, (_, i) => ({ ...live.candles[0], time: minute(i * 5) }));
+    // the reason makes the box wider than its limit at each bar
+    live.signals = live.candles.map((c) => ({ ...FEED.signals.signals[0], time: c.time }));
+    await page.route(/\/api\/v1\/instruments\/smoke-test\/live/, (route) => route.fulfill({ json: live }));
+    await page.setViewportSize(viewport);
+    await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+    const chart = page.getByRole('img', { name: /^Candle chart of 20 bars/ });
+    await chart.waitFor({ timeout: SETTLE_CAP_MS });
+    await chart.focus();
+    await page.keyboard.press('ArrowRight'); // the last bar
+    const tip = page.locator('.chart-card .chart-tip');
+    for (let bar = 20; bar > 0; bar--) {
+      const at = await tip.evaluate((el) => {
+        const box = el.parentElement.getBoundingClientRect(), r = el.getBoundingClientRect();
+        return { left: r.left - box.left, right: box.right - r.right, width: r.width, want: Math.min(420, box.width * 0.8) };
+      });
+      expect(at.left >= 3.5 && at.right >= 3.5 && Math.abs(at.width - at.want) < 1, `at bar ${bar} the box is at ${JSON.stringify(at)}`);
+      await page.keyboard.press('ArrowLeft');
+    }
+  }])),
   'a long tool argument does not widen the run page at 320 px': async (page) => {
     const detail = await getJSON('/api/v1' + runPath);
     const call = detail.events.find((e) => e.kind === 'tool_call');

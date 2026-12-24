@@ -61,7 +61,6 @@ export function EquityChart({ points, baseline }: { points: EquityPoint[]; basel
     setHover(best);
   };
   const hp = hover == null ? null : points[hover];
-  const tipLeft = hp ? Math.min(Math.max(g.x(hp.t), 90), w - 90) : 0;
 
   return (
     <div ref={box} style={{ position: 'relative', width: '100%' }}>
@@ -89,7 +88,8 @@ export function EquityChart({ points, baseline }: { points: EquityPoint[]; basel
         )}
       </svg>
       {hp && (
-        <div className="card" style={{ position: 'absolute', top: 4, left: tipLeft, transform: 'translateX(-50%)', padding: '4px 10px', fontSize: 12, pointerEvents: 'none', whiteSpace: 'nowrap' }}>
+        // centred on the point and clamped to the chart; 100% in the transform is the width of the tooltip
+        <div className="card" style={{ position: 'absolute', top: 4, left: 0, width: 'max-content', maxWidth: '100%', transform: `translateX(clamp(0px, calc(${g.x(hp.t)}px - 50%), calc(${w}px - 100%)))`, padding: '4px 10px', fontSize: 12, pointerEvents: 'none' }}>
           <strong>{fmt(hp.v)}</strong> · {when(hp.t)}{hp.label ? ` · ${hp.label}` : ''}
         </div>
       )}

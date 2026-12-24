@@ -38,7 +38,7 @@ const ms = (t: string) => {
   if (v === undefined) { v = timeMs(t); cache.set(t, v); }
   return v;
 };
-const hm = (t: string) => new Date(ms(t)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+const hm = (t: string) => new Date(ms(t)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const md = (t: string) => new Date(ms(t)).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
 function levels(d: Decision | undefined) {
@@ -312,7 +312,8 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
       </svg>
 
       {hover && hv && (
-        <div className="chart-tip" role="status" style={{ gridRow: 2, left: Math.min(Math.max(x(hover.i), 0), W), transform: `translateX(${x(hover.i) > W * 0.55 ? 'calc(-100% - 14px)' : '14px'})` }}>
+        // beside the bar and 4 px inside the chart, which keeps the focus ring free; 100% is the width of the box
+        <div className="chart-tip" role="status" style={{ gridRow: 2, left: 0, width: 'max-content', transform: `translateX(clamp(4px, calc(${x(hover.i)}px ${x(hover.i) > W * 0.55 ? '- 100% - 14px' : '+ 14px'}), calc(${W}px - 100% - 4px)))` }}>
           <div className="tip-h">{when(hv.time)}{hv.complete === false && <span className="tip-live">forming</span>}</div>
           <div className="tip-grid num">
             <span>O</span><span>{hv.open}</span><span>H</span><span>{hv.high}</span>
