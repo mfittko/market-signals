@@ -53,8 +53,8 @@ function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<Ins
   // Before the first answer the header shows nothing, so a paused bot never shows as on.
   // After a failed read, a pair that was paused stays with an unknown state.
   if (!pauses) return null;
-  // ActiveBot does not know the halt of the account, so a halted account would read as on.
-  if (!bot.configured && !position && !pauses.last?.has(pair)) return bot.halted ? null : <ActiveBot detail={detail} />;
+  // ActiveBot knows neither a halted account nor a missing one (halted is null), so both would read as on.
+  if (!bot.configured && !position && !pauses.last?.has(pair)) return bot.halted === false ? <ActiveBot detail={detail} /> : null;
   const decisions = detail.botDecisions ?? {};
   const bar = Object.keys(decisions).sort().at(-1);
   const label = bot.halted === null ? 'unavailable' : bot.halted ? (paused ? 'halted and paused' : 'halted')
@@ -233,8 +233,8 @@ function InstrumentView() {
           // Draw once, from the source that will stay: imported history first would jump when the live candles arrive.
           <div className="chart-wait" aria-busy="true"><Loading /></div>
         ) : candles.length ? (
-          // the first live data can end later than the history, so the chart sets its view to the alert bar again
-          <CandleChart key={live ? 'live' : 'history'} candles={candles} supertrend={live?.supertrend} lastPrice={lastPrice}
+          // the first live data can end later than the history, so the chart of an alert link sets its view to the alert bar again
+          <CandleChart key={t && live ? 'live' : 'history'} candles={candles} supertrend={live?.supertrend} lastPrice={lastPrice}
             alertTime={t && alert ? t : undefined} signals={signals}
             trades={d.trades.filter((t) => !t.granularity || t.granularity === d.granularity)}
             news={relevantNews.map((n) => ({ time: n.time, title: n.title, source: n.source, escalation: n.escalation, impact: n.tone }))} />
@@ -255,7 +255,7 @@ function InstrumentView() {
                 <thead><tr role="row"><th role="columnheader">Time</th><th role="columnheader">Signal</th><th role="columnheader">Verdict</th><th role="columnheader">Reason</th></tr></thead>
                 <tbody>{(allSig ? d.signals : d.signals.slice(0, LIMIT)).map((s) => (
                   <tr key={s.granularity + s.time + s.kind} role="row">
-                    <td role="cell" className="num" style={{ whiteSpace: 'nowrap' }}>{when(s.time)}<div className="muted small">{s.granularity} · {s.kind.replace('supertrend-', '')}</div></td>
+                    <td role="cell" className="num" style={{ whiteSpace: 'nowrap' }}>{when(s.time)}<div className="muted small" style={{ whiteSpace: 'normal' }}>{s.granularity} · {s.kind.replace('supertrend-', '')}</div></td>
                     <td role="cell" className={s.signal === 'buy' ? 'good-t' : 'bad-t'}>{s.signal}{s.price ? <div className="muted small num">{s.price}</div> : null}</td>
                     <td role="cell">{verdictLabel(s)}</td>
                     <td role="cell" className="small">{s.reason ?? ''}</td>

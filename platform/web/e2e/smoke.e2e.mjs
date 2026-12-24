@@ -1007,6 +1007,18 @@ Object.assign(PAGE_CHECKS, {
     await page.getByRole('img', { name: new RegExp(`to ${(await localTime(page, 79)).slice(-5)}\\.`) }).waitFor({ timeout: SETTLE_CAP_MS });
     await markInChart('live data');
   },
+  'without an alert link the zoom and the focus of the chart stay when live data replaces the history': async (page) => {
+    await openAlert(page, 'granularity=M5', ALERT_SIGNALS, { history: Array.from({ length: 50 }, (_, i) => candle(i)) });
+    await page.getByText('Live data unavailable: no live data. Showing imported history.').waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByRole('button', { name: 'Show fewer candles' }).click();
+    const zoomed = await barsShown(page);
+    expect(zoomed < 50, `the zoomed history shows ${zoomed} bars`);
+    await alertChart(page).focus();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.getByRole('img', { name: new RegExp(`to ${(await localTime(page, 79)).slice(-5)}\\.`) }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await barsShown(page) === zoomed, `the live data changed the zoom from ${zoomed} to ${await barsShown(page)} bars`);
+    expect(await alertChart(page).evaluate((el) => el === document.activeElement), 'the chart lost the focus');
+  },
   'an alert outside the loaded candles shows its time and no change': async (page) => {
     await openAlert(page, `granularity=M5&t=${linkTo(-60)}&kind=volume-impulse`);
     const text = await alertLine(page).innerText();
@@ -1077,20 +1089,23 @@ Object.assign(PAGE_CHECKS, {
     const table = page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Verdict' }) });
     const verdicts = await table.locator('tbody td:nth-child(3)').allInnerTexts();
     expect(verdicts.join('|') === 'Not judged, filter failed|No filter|Not alerted', `the verdicts read ${verdicts}`);
-    // on a phone the time takes at most two lines, and the reason has the width of the table
-    const layout = await table.locator('tbody tr').evaluateAll((els) => els.map((tr) => {
-      const time = document.createRange();
-      time.selectNode(tr.cells[0].firstChild); // the text before the line with the timeframe
-      return { lines: time.getClientRects().length, reason: tr.cells[3].clientWidth, row: tr.clientWidth, shown: [...tr.cells].every((c) => c.checkVisibility()), over: tr.closest('.scroll').scrollWidth - tr.closest('.scroll').clientWidth };
-    }));
-    expect(layout.length === 3 && layout.every((r) => r.lines <= 2 && r.reason === r.row && r.shown && r.over <= 0), `the rows are laid out as ${JSON.stringify(layout)}`);
-    // the text of a cell can be wider than its cell, so the text is measured
-    const overlaps = await table.locator('tr').evaluateAll((els) => els.flatMap((tr) => {
-      const text = [...tr.cells].slice(0, 3).map((c) => { const r = document.createRange(); r.selectNodeContents(c); return { text: c.innerText, box: r.getBoundingClientRect() }; });
-      return text.slice(1).flatMap((next, i) => (text[i].box.right > next.box.left ? [`${text[i].text} ends at ${text[i].box.right}, ${next.text} starts at ${next.box.left}`] : []));
-    }));
-    expect(!overlaps.length && await table.getByText('M15 · volume-impulse', { exact: true }).isVisible(), `cells overlap: ${overlaps.join('; ')}`);
-    expect(await table.getByRole('columnheader').filter({ visible: true }).count() === 4, 'a column header is hidden');
+    for (const width of [VIEWPORTS.phone.width, 320]) {
+      await page.setViewportSize({ ...VIEWPORTS.phone, width });
+      // on a phone the time takes one line and its cell at most three, and the reason has the width of the table
+      const layout = await table.locator('tbody tr').evaluateAll((els) => els.map((tr) => {
+        const lines = (node) => { const r = document.createRange(); r.selectNodeContents(node); return new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size; };
+        const [time, kind] = tr.cells[0].childNodes; // the time, and below it the timeframe with the kind
+        return { time: lines(time), kind: lines(kind), reason: tr.cells[3].clientWidth, row: tr.clientWidth, shown: [...tr.cells].every((c) => c.checkVisibility()), over: tr.closest('.scroll').scrollWidth - tr.closest('.scroll').clientWidth };
+      }));
+      expect(layout.length === 3 && layout.every((r) => r.time === 1 && r.time + r.kind <= 3 && r.reason === r.row && r.shown && r.over <= 0), `at ${width} px the rows are laid out as ${JSON.stringify(layout)}`);
+      // the text of a cell can be wider than its cell, so the text is measured
+      const overlaps = await table.locator('tr').evaluateAll((els) => els.flatMap((tr) => {
+        const text = [...tr.cells].slice(0, 3).map((c) => { const r = document.createRange(); r.selectNodeContents(c); return { text: c.innerText, box: r.getBoundingClientRect() }; });
+        return text.slice(1).flatMap((next, i) => (text[i].box.right > next.box.left ? [`${text[i].text} ends at ${text[i].box.right}, ${next.text} starts at ${next.box.left}`] : []));
+      }));
+      expect(!overlaps.length && await table.getByText('M15 · volume-impulse', { exact: true }).isVisible(), `at ${width} px cells overlap: ${overlaps.join('; ')}`);
+      expect(await table.getByRole('columnheader').filter({ visible: true }).count() === 4, `at ${width} px a column header is hidden`);
+    }
   },
   'the header names the bot of another timeframe and links to the paper bots': async (page) => {
     await page.route(BASE + '/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { bot: { bots: { 'SMOKE/TEST|M5': { enabled: true } } } } } }));
@@ -1104,11 +1119,13 @@ Object.assign(PAGE_CHECKS, {
     }
     await openAlert(page, 'granularity=M5', ALERT_SIGNALS, { halted: true });
     await page.locator('.top').getByRole('link', { name: 'Bot halted · M5', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-    const pauses = page.waitForResponse(BASE + '/api/v1/health');
-    await openAlert(page, 'granularity=M1', ALERT_SIGNALS, { halted: true });
-    await pauses;
-    await page.waitForTimeout(QUIET_MS); // the settings read of a wrong badge would follow the health read
-    expect(await page.locator('.top').getByText(/^Bot /).count() === 0, 'a halted account shows a bot state on M1');
+    for (const [halted, account] of [[true, 'a halted account'], [null, 'a missing account']]) {
+      const pauses = page.waitForResponse(BASE + '/api/v1/health');
+      await openAlert(page, 'granularity=M1', ALERT_SIGNALS, { halted });
+      await pauses;
+      await page.waitForTimeout(QUIET_MS); // the settings read of a wrong badge would follow the health read
+      expect(await page.locator('.top').getByText(/^Bot /).count() === 0, `${account} shows a bot state on M1`);
+    }
   },
   'a paper trade and an open position link to the timeframe of their bot': async (page) => {
     await openFeed(page);
