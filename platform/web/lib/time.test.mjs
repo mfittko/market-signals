@@ -1,0 +1,25 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { held, timeMs, when } from './time.ts';
+
+test('held names hours only from one hour on', () => {
+  for (const [minutes, want] of [[0, '0 min'], [59, '59 min'], [60, '1 h 0 min'], [1515, '25 h 15 min']]) assert.equal(held(minutes), want);
+});
+
+test('timeMs trims nanoseconds to milliseconds', () => {
+  assert.equal(timeMs('2026-12-24T12:08:01.123456789Z'), Date.UTC(2026, 11, 24, 12, 8, 1, 123));
+});
+
+test('when reads a text and a number as the same moment', () => {
+  assert.equal(when('2026-12-24T12:08:01.123456789Z'), when(Date.UTC(2026, 11, 24, 12, 8, 1)));
+});
+
+// Node reads the language and the zone when it starts, so an en-US browser needs its own process
+test('when shows 24 hours in en-US, midnight as 00, and the year only on request', () => {
+  const script = `import { when } from ${JSON.stringify(new URL('./time.ts', import.meta.url).href)};
+    console.log([when('2026-12-24T13:08:00Z'), when('2026-12-24T00:05:00Z'), when('2026-12-24T13:08:00Z', { year: 'numeric' })].join('|'));`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, LC_ALL: 'en_US.UTF-8', TZ: 'UTC' } });
+  // browsers and Node versions put a comma or "at" before the time
+  assert.match(out.trim(), /^Dec 24\D+13:08\|Dec 24\D+00:05\|Dec 24, 2026\D+13:08$/);
+});

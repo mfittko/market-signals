@@ -823,7 +823,7 @@ scenario('the Alerts page shows each follow-through watch, its steps and why it 
   await poll();
   await card.getByRole('alert').waitFor({ state: 'detached', timeout: WAIT_MS });
   const up = 'M1 volume impulse up opened the watch';
-  const latest = await page.evaluate(() => new Date('2026-12-22T15:00:00Z').toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+  const latest = await page.evaluate(() => new Date('2026-12-22T15:00:00Z').toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }));
   const want = [
     ['Open', 'SMOKE/TEST down', /^Ends .+ if nothing new happens, and .+ at the latest\.$/, 'M1 volume impulse down opened the watch'],
     ['Waiting for data', 'SMOKE/TEST up', new RegExp(`^Waits for new M1 bars\\. Ends ${latest} at the latest\\.$`), `${up}|Muted textMessage muted: wide spread, thin trading hour`],

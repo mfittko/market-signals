@@ -1,11 +1,11 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { when } from '@/lib/time';
 
 export type EquityPoint = { t: number; v: number; label?: string };
 
 const fmt = (v: number) => v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-const when = (t: number) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 // Round tick values (1, 2, 5 x 10^n) so the axis reads cleanly.
 function niceTicks(lo: number, hi: number, n: number) {

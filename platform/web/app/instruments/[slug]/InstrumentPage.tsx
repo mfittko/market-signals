@@ -15,6 +15,7 @@ import { Watches } from '@/components/Watches';
 import Markdown from 'react-markdown';
 import { useWatchers } from '@/lib/alerts';
 import { withPrice, type PollRange } from '@/lib/forming-bar';
+import { when } from '@/lib/time';
 
 const LIMIT = 10;
 const POLL_MS = 15000;
@@ -23,7 +24,6 @@ const TABS = ['signals', 'trades'] as const;
 type Price = { mid: number; spread: number; time: string | null };
 type Live ={ candles: Candle[]; supertrend: STPoint[]; signals: InstrumentDetail['signals']; quote?: { last?: number }; fetchedAt: string; granularity?: string };
 type NewsItem = { title: string; titleOriginal?: string; relevant?: boolean; pending?: boolean; summary?: string; source: string; time: string; url: string | null; tone: string | null; escalation: boolean };
-const when = (iso: string) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 
 // Keyed by slug: switching instruments unmounts the old view completely (data, timeframe,
 // tab, chat, pollers), so nothing from the previous instrument shows under the new URL.

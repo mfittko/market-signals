@@ -2,7 +2,8 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { fetchAlerts, type AlertKind } from '@/lib/alerts';
-import { AlertRules, when } from '@/components/AlertRules';
+import { when } from '@/lib/time';
+import { AlertRules } from '@/components/AlertRules';
 import { Card, Loading } from '@/components/ui';
 import { Watches } from '@/components/Watches';
 
@@ -28,22 +29,23 @@ export default function AlertsPage() {
       <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the signals, the agents, your alert rules and the follow-through watches flagged. <Link href="/settings">Choose markets and channels in Settings.</Link></span></div></div>
       <AlertRules />
       <Card title="Recent" aside={
-        <span className="small">
+        <span className="small chips" style={{ alignItems: 'center' }}>
           <select value={kind} onChange={(e) => setKind(e.target.value as AlertKind | 'all')} aria-label="Kind">
             <option value="all">All</option>{KINDS.map((k) => <option key={k} value={k}>{LABEL[k]}</option>)}
-          </select>{' '}
+          </select>
           <label><input type="checkbox" checked={passedOnly} onChange={(e) => setPassedOnly(e.target.checked)} /> hide filtered-out signals</label>
         </span>}>
         {failed && <p className="msg err" role="alert">These alerts cannot be loaded: {failed}.</p>}
         {!feed ? <Loading /> : shown.length === 0 ? !failed && <p className="muted">Nothing to show.</p> : (
-          <div className="scroll"><table className="feed">
-            <thead><tr><th>When</th><th>Type</th><th>What</th><th>Delivered</th></tr></thead>
+          // the phone layout changes the display of these elements, which removes their built-in table roles
+          <div className="scroll"><table className="feed" role="table">
+            <thead><tr role="row"><th role="columnheader">When</th><th role="columnheader">Type</th><th role="columnheader">What</th><th role="columnheader">Delivered</th></tr></thead>
             <tbody>{shown.map((e) => (
-              <tr key={e.id}>
-                <td style={{ whiteSpace: 'nowrap' }}>{when(e.at)}</td>
-                <td>{TYPE[e.kind]}</td>
-                <td><Link href={e.href ?? '#'} style={{ color: e.tone ? `var(--${e.tone})` : undefined }}>{e.title}</Link><div className="small muted">{e.detail}</div></td>
-                <td>{e.kind === 'signal' ? (e.alerted ? 'sent' : e.tone ? 'not sent' : (e.why ?? 'not alerted').toLowerCase()) : e.delivery}</td>
+              <tr key={e.id} role="row">
+                <td role="cell" style={{ whiteSpace: 'nowrap' }}>{when(e.at)}</td>
+                <td role="cell">{TYPE[e.kind]}</td>
+                <td role="cell"><Link href={e.href ?? '#'} style={{ color: e.tone ? `var(--${e.tone})` : undefined }}>{e.title}</Link><div className="small muted">{e.detail}</div></td>
+                <td role="cell" className={e.delivery === 'failed' ? 'bad-t' : undefined}>{e.kind === 'signal' ? (e.alerted ? 'sent' : e.tone ? 'not sent' : (e.why ?? 'not alerted').toLowerCase()) : e.delivery}</td>
               </tr>
             ))}</tbody>
           </table></div>

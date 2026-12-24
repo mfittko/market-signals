@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { withPrice, type PollRange, type Price } from '@/lib/forming-bar';
+import { when } from '@/lib/time';
 
 type C = { time: string; open: number; high: number; low: number; close: number; complete?: boolean };
 const BARS = 48;
@@ -74,8 +75,7 @@ export function MiniCandles({ slug, gran, height: H = 44, price = null }: { slug
       // below the strip so it never covers a candle; it overlays the stats line only while hovering
       <div className="small num" style={{ position: 'absolute', top: '100%', left: 0, right: 0, pointerEvents: 'none', zIndex: 1,
         background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 5, padding: '2px 6px' }}>
-        <span className="muted">{/* the engine writes nanosecond timestamps; keep three fractional digits so every browser parses them */}
-        {new Date(hv.time.replace(/(\.\d{3})\d+/, '$1')).toLocaleString([], gran.startsWith('H') ? { weekday: 'short', hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit' })}</span>
+        <span className="muted">{when(hv.time)}</span>
         {/* four items that wrap on a narrow card instead of cutting a price off */}
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 8 }}>
           {(['open', 'high', 'low', 'close'] as const).map((k) => (

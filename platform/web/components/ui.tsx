@@ -2,6 +2,7 @@
 import { useEffect, useId, useState, type ReactNode, type Ref } from 'react';
 import { modeLabel, type Status } from '@/lib/api';
 import { useNow } from '@/lib/live';
+import { when } from '@/lib/time';
 
 const STATUS_LABEL: Record<Status, string> = {
   queued: 'Queued', running: 'Running', waiting_for_event: 'Waiting', awaiting_approval: 'Needs approval',
@@ -16,7 +17,7 @@ export function StatusPill({ status, cancelRequested }: { status: Status; cancel
 // comparison is display data: an unknown value shows as a neutral pill
 const CMP: Record<string, [string, string]> = {
   agree: ['Agrees with engine', 'c-agree'],
-  differ: ['Differs from engine', 'c-differ'],
+  differ: ['Differs from engine', 'c-pending'],
   pending: ['Not compared', 'c-pending'],
   no_legacy: ['No engine decision', 'c-pending'],
 };
@@ -71,7 +72,7 @@ export function ago(iso: string | undefined, now: number): string {
 export function Ago({ iso }: { iso?: string }) {
   const now = useNow();
   if (!iso) return null;
-  return <time dateTime={iso} title={new Date(iso).toLocaleString()}>{ago(iso, now)}</time>;
+  return <time dateTime={iso} title={when(iso)}>{ago(iso, now)}</time>;
 }
 
 export function Json({ value, max = 40 }: { value: unknown; max?: number }) {

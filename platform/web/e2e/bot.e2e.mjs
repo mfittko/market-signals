@@ -74,7 +74,7 @@ try {
         const tip = page.locator('div.card').filter({ hasText: 'window start' });
         await tip.waitFor({ timeout: 5000 });
         const close = (await (await page.request.get('/api/v1/portfolio')).json()).portfolio.trades[0].close_time;
-        const when = await page.evaluate(t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), +new Date(close) - early);
+        const when = await page.evaluate(t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), +new Date(close) - early);
         assert.match(await tip.innerText(), new RegExp(`${expected.replace('.', '\\.')} · ${when}`));
       }
       // An older poll that settles after a newer one must neither restore nor clear the newer book.

@@ -1,12 +1,12 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, type ApiError } from '@/lib/api';
-import { timeMs } from '@/lib/alerts';
 import { alertRulesSchema, type AlertRule } from '@/lib/contract';
 import { conditionText, DELIVERY, firesWhen, localInput, modeText, ruleBody, ruleState, THRESHOLD_LABEL } from '@/lib/rule-text';
+import { timeMs, when } from '@/lib/time';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 
-export const when = (iso: string) => new Date(timeMs(iso)).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+export { when }; // the rule draft of the chat imports it from here
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -88,7 +88,7 @@ function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Pr
       <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}><strong>{r.instrument} {r.timeframe}</strong> {firesWhen(r)}</div>
       <div><span className={`pill ${cls}`}>{label}</span></div>
       <div className="small muted" style={{ gridColumn: '1 / -1' }}>
-        Rule {r.id} · {modeText(r)} · {r.lastFire ? `Last fire: bar of ${when(r.lastFire.barTime)}, close ${r.lastFire.close}, message ${r.lastFire.delivery || 'not sent'}` : 'No fire yet'} · {r.state === 'fired' ? 'Ended' : r.state === 'expired' ? 'Expired' : 'Expires'} {when(r.expiresAt)}
+        Rule {r.id} · {modeText(r)} · {r.lastFire ? <>Last fire: bar of {when(r.lastFire.barTime)}, close {r.lastFire.close}, <span className={r.lastFire.delivery === 'failed' ? 'bad-t' : undefined}>message {r.lastFire.delivery || 'not sent'}</span></> : 'No fire yet'} · {r.state === 'fired' ? 'Ended' : r.state === 'expired' ? 'Expired' : 'Expires'} {when(r.expiresAt)}
         {note && <div>{note}</div>}
       </div>
       <div className="chips" style={{ gridColumn: '1 / -1' }}>
