@@ -570,9 +570,10 @@ ends every pause and restarts the sum of each bot.
 A balance reset starts the Go paper account afresh. In one transaction it closes every open position with the reason
 `reset`, sets cash and peak equity to the starting balance, clears a halt and ends every [bot pause](#bot-pause). A
 position closes at the newest stored bar close of its instrument and granularity, or at its last mark when no such bar
-is stored. Realized profit, trade statistics, the equity curve and the scoreboard then count from the reset. Older
-trades stay in the closed-trades table with the label `before reset`. The bots keep running on the new balance. A reset
-has no undo, and each call is a new reset.
+is stored. The realized profit, trade statistics and equity curve on the Portfolio page and the scoreboard then count
+from the reset. Older trades stay in the closed-trades table of that page with the label `before reset`. The Desk, the
+instrument page and the strategy coach keep the trades from before the reset. The bots keep running on the new balance.
+A reset has no undo, and each call is a new reset.
 
 On the Portfolio page, press `Reset paper balance`. The dialog shows the number of open positions and the starting
 balance and asks for the operator token. The console sends the token once and does not keep it. The button shows
