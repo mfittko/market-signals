@@ -136,7 +136,8 @@ type WorkerInfo struct {
 }
 
 type Stats struct {
-	ByStatus  map[string]int `json:"byStatus"`
+	ByStatus map[string]int `json:"byStatus"`
+	// Shadow counts the comparisons of succeeded runs, without the runs that ended in a fail-safe hold.
 	Shadow    map[string]int `json:"shadow"`
 	Invalid   int            `json:"invalidProposals"`
 	QueueDeep int            `json:"queueDepth"`
@@ -193,7 +194,9 @@ func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 		FROM attempts WHERE status='running'`, db.TS(now), db.TS(now.Add(15*time.Second))).Scan(&st.Leases.Running, &st.Leases.ExpiringSoon, &st.Leases.Expired); err != nil {
 		return nil, err
 	}
-	rows, err = s.DB.QueryContext(ctx, `SELECT comparison, count(*) FROM runs WHERE status IN ('succeeded','failed','expired') GROUP BY comparison`)
+	// a fail-safe hold is no decision of the agent, so it neither agrees nor differs
+	rows, err = s.DB.QueryContext(ctx, `SELECT comparison, count(*) FROM runs
+		WHERE status='succeeded' AND COALESCE(proposal->>'reasoning','') NOT GLOB 'fail-safe hold:*' GROUP BY comparison`)
 	if err != nil {
 		return nil, err
 	}

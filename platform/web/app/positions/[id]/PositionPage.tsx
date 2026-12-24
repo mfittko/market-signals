@@ -6,6 +6,9 @@ import { Card, Json, Stat, Loading } from '@/components/ui';
 import { pnl } from '@/components/ShadowPositions';
 import { held, when } from '@/lib/time';
 
+const ATTENTION = ['attention', 'feed_gap', 'wake_refused', 'wake_skipped'];
+const GENERAL = 'a failed agent wake, a gap in the price feed, an unknown granularity, or an agent that moved to another instrument or timeframe';
+
 export default function PositionPage({ id }: { id: string }) {
   const [d, setD] = useState<{ position: ShadowPosition; events: PositionEvent[] } | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -19,10 +22,12 @@ export default function PositionPage({ id }: { id: string }) {
   if (err && !d) return <main className="wrap"><p className="msg err">{err}</p></main>;
   if (!d) return <main className="wrap"><Loading full /></main>;
   const p = d.position, v = pnl(p);
+  const events = [...d.events].reverse(); // newest first
+  const raised = events.find((e) => ATTENTION.includes(e.kind))?.payload;
   return (
     <main className="wrap grid">
       <h1><Link href={`/instruments/${slugOf(p.instrument)}`}>{p.instrument}</Link> {p.granularity} {p.side} <span className="muted">advisory #{p.id}</span></h1>
-      {p.needsAttention && <p className="msg err">This position needs attention: a failed agent wake, a gap in the price feed, an unknown granularity, or an agent that moved to another instrument or timeframe. The stop stays in force. Check the events below.</p>}
+      {p.needsAttention && <p className="msg err">This position needs attention: {raised?.why || raised?.note || GENERAL}. The stop stays in force. Check the events below.</p>}
       <div className="grid stats">
         <Stat label={p.status === 'open' ? 'Unrealized' : 'Realized'} value={`${v > 0 ? '+' : ''}${v.toFixed(2)}`} tone={v === 0 ? undefined : v > 0 ? 'good' : 'bad'} hint={p.status === 'closed' ? `${p.exitReason}, after ${held(p.barsHeld)}` : `${held(p.barsHeld)} held`} />
         <Stat label="Entry" value={p.entryPrice} hint={when(p.entryTime)} />
@@ -34,8 +39,9 @@ export default function PositionPage({ id }: { id: string }) {
       <Card title={`Audit trail (${d.events.length})`}>
         <div className="scroll"><table>
           <thead><tr><th>Bar time</th><th>Event</th><th>Detail</th></tr></thead>
-          <tbody>{[...d.events].reverse().map((e) => (
-            <tr key={e.id}><td style={{ whiteSpace: "nowrap" }}>{when(e.payload?.bar ?? e.at)}</td><td>{e.kind}</td><td><Json value={e.payload} max={12} /></td></tr>
+          <tbody>{events.map((e) => (
+            <tr key={e.id}><td style={{ whiteSpace: "nowrap" }}>{when(e.payload?.bar ?? e.at)}</td><td>{e.kind.replaceAll('_', ' ')}</td>
+              <td>{e.payload?.why || e.payload?.note || e.payload?.rejected?.join('; ') || e.payload?.reason || e.payload?.reasoning}<Json value={e.payload} max={12} /></td></tr>
           ))}</tbody>
         </table></div>
       </Card>

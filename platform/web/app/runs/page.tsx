@@ -3,10 +3,12 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { api, describe, engineDecision, type Agent, type Health, type RunRow } from '@/lib/api';
 import { useLive } from '@/lib/live';
-import { Ago, Card, ComparisonPill, ModeChip, Stat, StatusPill, Loading } from '@/components/ui';
+import { Ago, Card, ComparisonPill, isRejected, ModeChip, noDecision, RunPill, Stat, Loading } from '@/components/ui';
 import { AgentList } from '@/components/AgentList';
 import { pickAgentId } from '@/lib/agent-selection';
 import { buildMatch } from '@/lib/same-build';
+
+const FILTER_KEY = 'ms-runs-filter';
 
 export default function Home() {
   const [runs, setRuns] = useState<RunRow[] | null>(null);
@@ -14,10 +16,14 @@ export default function Home() {
   const [health, setHealth] = useState<Health | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { tick, connected } = useLive();
-  const [inst, setInst] = useState('all');
+  const [filter, setFilter] = useState({ inst: 'all', problems: false });
+  useEffect(() => { try { const kept = JSON.parse(sessionStorage.getItem(FILTER_KEY) ?? '{}'); setFilter((f) => ({ ...f, ...kept })); } catch { /* private window */ } }, []);
+  const changeFilter = (f: typeof filter) => { setFilter(f); try { sessionStorage.setItem(FILTER_KEY, JSON.stringify(f)); } catch { /* private window */ } };
   const instruments = Array.from(new Set(agents.map((a) => a.instrument))).sort();
+  // a kept instrument that no agent uses any more shows all instruments
+  const inst = instruments.includes(filter.inst) ? filter.inst : 'all';
   const shownAgents = agents.filter((a) => inst === 'all' || a.instrument === inst);
-  const shownRuns = (runs ?? []).filter((r) => inst === 'all' || r.instrument === inst);
+  const shownRuns = (runs ?? []).filter((r) => (inst === 'all' || r.instrument === inst) && (!filter.problems || noDecision(r) || isRejected(r)));
 
   const load = useCallback(async () => {
     try {
@@ -54,14 +60,17 @@ export default function Home() {
     compared ? `${sh.agree ?? 0} of ${compared} agreed with the engine` : null,
     rejected ? `${rejected} rejected by checks` : null,
     queued ? `${queued} queued` : null,
+    health?.spend ? `model spend today $${health.spend.todayUsd.toFixed(2)} of $${health.spend.capUsd.toFixed(2)}` : null,
   ].filter(Boolean).join(' · ');
+  const healthCard = health?.monitor && health.stats.leases && <PipelineHealth h={health} />;
+  const fault = !!health?.degraded?.length;
 
   return (
     <main className="wrap">
       <div className="top">
         <div className="left">
           <h1>Runs</h1>
-          <Link href="/runs/coverage">Decision backlog</Link>
+          <Link href="/runs/coverage">Missed decisions</Link>
           <ModeChip mode={health?.mode} />
         </div>
         <div className="chips">
@@ -78,34 +87,35 @@ export default function Home() {
 
       {error && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>Cannot reach the control plane: {error}</div>}
 
-      <div className="filters">
+      <div className="filters" style={{ alignItems: 'center' }}>
         <label className="small muted">Instrument{' '}
-          <select value={inst} onChange={(e) => setInst(e.target.value)} aria-label="Filter by instrument">
+          <select value={inst} onChange={(e) => changeFilter({ ...filter, inst: e.target.value })} aria-label="Filter by instrument">
             <option value="all">All instruments</option>
             {instruments.map((i) => <option key={i} value={i}>{i}</option>)}
           </select>
         </label>
+        <label className="small"><input type="checkbox" checked={filter.problems} onChange={(e) => changeFilter({ ...filter, problems: e.target.checked })} /> Only failed or rejected</label>
       </div>
 
-      {health?.monitor && health.spend && health.stats.leases && <PipelineHealth h={health} />}
+      {fault && healthCard}
 
-      <div className="grid two">
+      <div className="grid two" style={{ marginBottom: 16 }}>
         <Card title="Runs" aside={<span className="muted small">{summary}</span>}>
           {!runs ? <Loading /> : shownRuns.length === 0 ? (
-            <div className="empty">No runs yet. Start one from “New research run”.</div>
+            <div className="empty">{filter.problems ? `No failed or rejected run${inst === 'all' ? '' : ` for ${inst}`} in the newest 50.` : 'No runs yet. Start one from “New research run”.'}</div>
           ) : (
             <div className="scroll">
               <table>
-                <thead><tr><th>Run</th><th>Agent</th><th>Status</th><th>Agent proposal</th><th>Engine decision</th><th>Result</th><th>Started</th></tr></thead>
+                <thead><tr><th>Run</th><th>Status</th><th>Agent</th><th>Agent proposal</th><th>Engine decision</th><th>Result</th><th>Started</th></tr></thead>
                 <tbody>
                   {shownRuns.map((r) => (
                     <tr key={r.id} className="link" onClick={() => (window.location.href = `/runs/${r.id}`)}>
                       <td className="num"><Link href={`/runs/${r.id}`} onClick={(e) => e.stopPropagation()}>#{r.id}</Link><div className="muted small">{r.event}</div></td>
+                      <td><RunPill run={r} />{r.status === 'waiting_for_event' && <div className="muted small">{r.waitReason}</div>}</td>
                       <td>{r.agentName}<div className="muted small">{r.instrument} {r.granularity} · {r.runtime}</div></td>
-                      <td><StatusPill status={r.status} cancelRequested={r.cancelRequested} />{r.status === 'waiting_for_event' && <div className="muted small">{r.waitReason}</div>}</td>
-                      <td>{r.proposal ? <>{describe(r.proposal)}{r.validation && !r.validation.valid && <div className="small" style={{ color: 'var(--bad)' }}>rejected by checks</div>}</> : <span className="muted">–</span>}</td>
+                      <td>{r.proposal && !noDecision(r) ? <>{describe(r.proposal)}{r.validation && !r.validation.valid && <div className="small" style={{ color: 'var(--bad)' }}>rejected by checks</div>}</> : <span className="muted">–</span>}</td>
                       <td>{describe(engineDecision(r)) || <span className="muted">–</span>}</td>
-                      <td><ComparisonPill value={r.comparison} status={r.status} /></td>
+                      <td>{noDecision(r) ? <span className="muted">–</span> : <ComparisonPill value={r.comparison} status={r.status} />}</td>
                       <td className="muted small"><Ago iso={r.createdAt} /></td>
                     </tr>
                   ))}
@@ -124,13 +134,15 @@ export default function Home() {
           </Card>
         </div>
       </div>
+
+      {!fault && healthCard}
     </main>
   );
 }
 
 const secs = (s: number) => (s < 120 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`);
 
-// Read-only numbers from the health route: queue, leases, monitor and model spend.
+// Read-only numbers from the health route: queue, leases and monitor.
 function PipelineHealth({ h }: { h: Health }) {
   const { leases } = h.stats;
   const pass = h.monitor.lastPassAgeSeconds;
@@ -139,18 +151,16 @@ function PipelineHealth({ h }: { h: Health }) {
   return (
     <Card title="Pipeline health" className="chart-card" aside={
       <span className="chips">
-        {h.degraded.length === 0 ? <span className="chip ok">No degraded conditions</span>
+        {h.degraded.length === 0 ? <span className="chip ok">All working</span>
           : h.degraded.map((d) => <span key={d.name} className="chip bad" title={d.detail}>{d.name.replaceAll('_', ' ')}</span>)}
       </span>
     }>
       <div className="grid stats">
         <Stat label="Oldest queued" value={h.stats.oldestQueuedSeconds ? secs(h.stats.oldestQueuedSeconds) : 'none'} hint="claimable runs only" />
-        <Stat label="Leases" value={leases.running} hint={`${leases.expiringSoon} expiring soon · ${leases.expired} expired`} tone={leases.expired ? 'warn' : undefined} />
+        <Stat label="Runs in progress" value={leases.running} hint={`worker leases: ${leases.expiringSoon} expiring soon · ${leases.expired} expired`} tone={leases.expired ? 'warn' : undefined} />
         <Stat label="Cancel requests" value={h.stats.cancelRequested} hint="waiting for the worker" />
-        <Stat label="Monitor pass" value={pass == null ? 'none yet' : `${secs(pass)} ago`}
+        <Stat label="Last position check" value={pass == null ? 'none yet' : `${secs(pass)} ago`}
           hint={overdue ? cause || 'open positions not judged' : `runs every ${h.monitor.intervalSeconds} s`} tone={overdue ? 'bad' : undefined} />
-        <Stat label="Model spend today" value={`$${h.spend.todayUsd.toFixed(2)}`} hint={`of the $${h.spend.capUsd.toFixed(2)} daily cap`}
-          tone={h.spend.todayUsd >= h.spend.capUsd ? 'bad' : undefined} />
       </div>
     </Card>
   );

@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useId, useState, type ReactNode, type Ref } from 'react';
-import { modeLabel, type Status } from '@/lib/api';
+import { modeLabel, type Decision, type Run, type Status } from '@/lib/api';
 import { useNow } from '@/lib/live';
 import { when } from '@/lib/time';
 
@@ -9,9 +9,22 @@ const STATUS_LABEL: Record<Status, string> = {
   succeeded: 'Done', failed: 'Failed', cancelled: 'Cancelled', expired: 'Expired',
 };
 
-export function StatusPill({ status, cancelRequested }: { status: Status; cancelRequested?: boolean }) {
-  const label = cancelRequested && status === 'running' ? 'Cancelling' : STATUS_LABEL[status] ?? status;
-  return <span className={`pill s-${status}`}>{label}</span>;
+export function StatusPill({ status, cancelRequested, label }: { status: Status; cancelRequested?: boolean; label?: string }) {
+  const text = label ?? (cancelRequested && status === 'running' ? 'Cancelling' : STATUS_LABEL[status] ?? status);
+  return <span className={`pill s-${status}`}>{text}</span>;
+}
+
+type Outcome = Pick<Run, 'status' | 'proposal' | 'validation'>;
+// the store records this hold when the agent gave no usable answer
+export const isFailSafe = (d?: Decision) => !!d?.reasoning?.startsWith('fail-safe hold:');
+export const noDecision = (r: Outcome) => r.status === 'failed' || r.status === 'expired' || (r.status === 'succeeded' && isFailSafe(r.proposal));
+export const isRejected = (r: Outcome) => r.status === 'succeeded' && r.validation?.valid === false;
+
+// The status of a run, but a succeeded run without a usable decision is red instead of a green "Done".
+export function RunPill({ run }: { run: Outcome & Pick<Run, 'cancelRequested'> }) {
+  if (isRejected(run)) return <StatusPill status="failed" label="Rejected" />;
+  if (run.status === 'succeeded' && noDecision(run)) return <StatusPill status="failed" label="No decision" />;
+  return <StatusPill status={run.status} cancelRequested={run.cancelRequested} />;
 }
 
 // comparison is display data: an unknown value shows as a neutral pill
