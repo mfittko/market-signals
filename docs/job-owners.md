@@ -353,7 +353,10 @@ the commit does not repeat the comparison and would go through. The commit itsel
 `cash reconciles with realized profit`, `candles per instrument and granularity`, `content:news_provider_state` or
 `every trade has a journal open entry`. An import creates each agent as disabled.
 
-If a step before step 5 fails, or `GET` still shows `node` after step 5, no stack sends. Keep the engine stopped.
+These rules apply if a step before step 5 fails, or if `GET` still shows `node` after step 5. Until step 2 has stopped
+the engine, Node still sends alerts. After that, no stack sends until `GET` shows `go`, so correct the cause without
+delay and keep the engine stopped.
+
 If the api is stopped, start it again with the `launchctl bootstrap` command of step 4 while you correct the cause. Then
 stop it as in step 1. Repeat step 2 if it failed. Then run steps 3 to 6 in order, also when a later step than 3 failed.
 Do not skip the import of step 3.
