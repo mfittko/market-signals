@@ -65,7 +65,7 @@ Go reader: the Go signal reads. For every value of the flag, `/live`, the Desk r
 (`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream, the agent tool
 `get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table and never ask
 the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
-use this feed. The old path `GET /api/v1/engine/signals` answers 404, or 502 when the api has no engine URL, so reload a
+use this feed. The old path `GET /api/v1/engine/signals` answers 404, so reload a
 console tab that still uses it. The feed takes the watched pairs from the Go settings.
 
 Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each
@@ -118,9 +118,10 @@ so the route answers `no LLM provider configured`.
 3. Shadow overlap: none while the flag is `node`, because the flip hook idles. With the flag `go`, a running engine
    sends every alert a second time. Stop the engine before you set the flag.
 4. Verify: `GET` the job owners and check that `owners.alerts` is `go`.
-5. Revert: first revert the change that removed the engine client and the change that removed the engine signal reads on
-   `main` and deploy the reverts, as [Alert rollback](#alert-rollback) says. Then `PUT` the body `{"alerts": "node"}`.
-   After a handover, follow all steps of that section.
+5. Revert: first revert three changes on `main` in this order: the change that removed the engine client, the change
+   that moved the console settings to Go only, and the change that removed the engine signal reads. Deploy the
+   reverts, as [Alert rollback](#alert-rollback) says. Then `PUT` the body `{"alerts": "node"}`. After a handover, follow
+   all steps of that section.
 
 ### Alert handover
 
@@ -377,22 +378,25 @@ stored flag is still `go`, so the next api start would add a second sender.
 Then check `GET http://<api-host>/api/v1/engine/signals`. If it already answers 200, the revert is live, for example
 after a bot rollback. Skip the revert and continue with the bar wait below.
 
-Otherwise, before the flag returns to `node`, revert two changes on `main` and deploy the reverts: first the change that
-removed the engine client, then the change that removed the engine signal reads. Without the reverts, the Desk, the
-instrument page, the signal feed, the event stream, operator runs and `get_recent_signals` show only the signals in the
-Go store and miss each new Node signal. Do this while `owners.alerts` is still `go`. Run these commands from the
-repository root. The first command prints the change that removed the engine client. The newest commit that the second
-command lists removed the engine signal reads:
+Otherwise, before the flag returns to `node`, revert three changes on `main` and deploy the reverts: first the change that
+removed the engine client, then the change that moved the console settings to Go only, then the change that removed the
+engine signal reads. Without the reverts, the Desk, the instrument page, the signal feed, the event stream, operator
+runs and `get_recent_signals` show only the signals in the Go store and miss each new Node signal. Do this while
+`owners.alerts` is still `go`. Run these commands from the repository root. The first command prints the change that
+removed the engine client. The newest commit that the second command lists moved the console settings to Go only. The
+newest commit that the third command lists removed the engine signal reads:
 
 ```sh
 git log --oneline --diff-filter=D -- platform/internal/api/proxy.go
+git log --oneline -S'engineFile' -- platform/web/lib/settings.ts
 git log --oneline -S'GET /api/v1/engine/signals' -- platform/internal/api/server.go
 ```
 
-Revert both commits in one pull request, in this order. Work in a separate worktree on a new branch from `main`:
+Revert the three commits in one pull request, in this order. Work in a separate worktree on a new branch from `main`:
 
 ```sh
 git revert <engine client commit>
+git revert <console settings commit>
 git revert <engine signal reads commit>
 ```
 
@@ -484,7 +488,7 @@ With the flag `go`, two more reads use the Go store (`platform/internal/api/bot.
 is imported into the Go ledger.
 
 Before you set the flag back to `node`, follow the rollback of the [live switch](#live-switch). It exports the Go edits
-and deploys a revert of four changes. The flag alone does not bring the Node book back to these reads.
+and deploys a revert of five changes. The flag alone does not bring the Node book back to these reads.
 
 Go job: the `bot` hook of the api's cycle runner, which runs after the flip hook (`platform/internal/api/paper.go`,
 `platform/cmd/api/main.go`). Node stays the writer of its own book until the owner runs the [live switch](#live-switch).
@@ -668,25 +672,28 @@ Rollback:
 
 Before the flag returns to `node`, deploy a revert of the change that removed the engine reads. Without the revert, the
 Portfolio page, the alert feed, the position monitor, operator runs and `get_portfolio` keep the Go book while Node
-trades its own. Three later changes edit the same lines: the change that removed the engine client, the change that
-removed the engine signal reads and the [settings handoff](#settings-handoff) change. Revert them first. Find the four
-commits from the repository root. The first command prints the change that removed the engine client. The newest commit
-that the second command lists removed the engine signal reads. The third command prints the handoff change, and the
-fourth one prints the change that removed the engine reads:
+trades its own. Four later changes edit the same lines: the change that removed the engine client, the change that moved
+the console settings to Go only, the change that removed the engine signal reads and the
+[settings handoff](#settings-handoff) change. Revert them first. Find the five commits from the repository root. The
+first command prints the change that removed the engine client. The newest commit that the second command lists moved the
+console settings to Go only. The newest commit that the third command lists removed the engine signal reads. The fourth
+command prints the handoff change, and the fifth one prints the change that removed the engine reads:
 
 ```sh
 git log --oneline --diff-filter=D -- platform/internal/api/proxy.go
+git log --oneline -S'engineFile' -- platform/web/lib/settings.ts
 git log --oneline -S'GET /api/v1/engine/signals' -- platform/internal/api/server.go
 git log --oneline --diff-filter=D -- platform/cmd/settings-import/main.go
 git log --oneline -S'GET /api/v1/portfolio' -- platform/internal/api/server.go
 ```
 
-Revert the four in one pull request, the newest first. Leave out each revert that an [Alert rollback](#alert-rollback)
+Revert the five in one pull request, the newest first. Leave out each revert that an [Alert rollback](#alert-rollback)
 already made. These reverts do not change the owner of the alerts. Work in a separate worktree on a new branch from
 `main`, so the main checkout stays on its commit:
 
 ```sh
 git revert <engine client commit>
+git revert <console settings commit>
 git revert <engine signal reads commit>
 git revert <handoff commit>
 git revert <engine reads commit>
@@ -851,9 +858,10 @@ done. Its api start replaces the Go settings with the values of `data/settings.j
 the Go edits.
 
 If Go owns the bot, prepare the revert before step 1. In one pull request, revert these changes in this order: the one
-that removed the engine client, the one that removed the engine signal reads, the settings handoff change, and the one
-that removed the engine reads. The rollback in [Live switch](#live-switch) shows how to find the four commits. Leave out
-each revert that an [Alert rollback](#alert-rollback) already made. Merge the pull request on `main`. Do not pull or
+that removed the engine client, the one that moved the console settings to Go only, the one that removed the engine
+signal reads, the settings handoff change, and the one that removed the engine reads. The rollback in
+[Live switch](#live-switch) shows how to find the five commits. Leave out each revert that an
+[Alert rollback](#alert-rollback) already made. Merge the pull request on `main`. Do not pull or
 deploy the merged revert before step 4. While Node owns the alerts, no stack sends alerts from step 1 until the engine
 runs again, so the review and the merge must be done before that time.
 
