@@ -484,7 +484,7 @@ scenario('a sent signal raises one browser notification', async (page) => {
   sent = true;
   await page.reload({ waitUntil: 'load' });
   await see(row.getByText('sent', { exact: true }), 'sent', 'console.log');
-  await see(row.getByText('Unfiltered', { exact: true }), 'Unfiltered', 'console.log');
+  await see(row.getByText('No filter', { exact: true }), 'No filter', 'console.log');
   const first = await raised();
   if (first !== title) throw new Error(`${current}: raised "${first}", want one "${title}"`);
   await page.evaluate(() => window.raised[0].onclick());

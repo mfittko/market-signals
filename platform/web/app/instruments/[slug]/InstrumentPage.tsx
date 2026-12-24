@@ -15,7 +15,7 @@ import { Watches } from '@/components/Watches';
 import Markdown from 'react-markdown';
 import { useWatchers } from '@/lib/alerts';
 import { withPrice, type PollRange } from '@/lib/forming-bar';
-import { alertAt, fmtPrice, signalName } from '@/lib/signal-class';
+import { alertAt, fmtPrice, signalName, verdictLabel } from '@/lib/signal-class';
 import { timeMs, when } from '@/lib/time';
 
 const LIMIT = 10;
@@ -33,13 +33,16 @@ export default function InstrumentPage() {
   return <InstrumentView key={slug} />;
 }
 
-function ActiveBot({ symbol }: { symbol: string }) {
-  const bots = useActiveBots();
-  return <BotBadge grans={bots?.get(symbol)} />;
+const BOT_SETTINGS = '/settings#bots';
+
+// The bots of the instrument in all timeframes. Each poll of the page reads them again.
+function ActiveBot({ detail }: { detail: InstrumentDetail }) {
+  const grans = useActiveBots(detail)?.get(detail.symbol);
+  return grans && <Link href={BOT_SETTINGS} className="chips"><BotBadge grans={grans} /></Link>;
 }
 
 function ChartBot({ detail }: { detail: InstrumentDetail }) {
-  return detail.botState ? <GoBot detail={detail} bot={detail.botState} /> : <ActiveBot symbol={detail.symbol} />;
+  return detail.botState ? <GoBot detail={detail} bot={detail.botState} /> : <ActiveBot detail={detail} />;
 }
 
 function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<InstrumentDetail['botState']> }) {
@@ -49,14 +52,15 @@ function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<Ins
   const position = bot.openPosition;
   // Before the first answer the header shows nothing, so a paused bot never shows as on.
   // After a failed read, a pair that was paused stays with an unknown state.
-  if (!pauses || (!bot.configured && !position && !pauses.last?.has(pair))) return null;
+  if (!pauses) return null;
+  if (!bot.configured && !position && !pauses.last?.has(pair)) return <ActiveBot detail={detail} />;
   const decisions = detail.botDecisions ?? {};
   const bar = Object.keys(decisions).sort().at(-1);
   const label = bot.halted === null ? 'unavailable' : bot.halted ? (paused ? 'halted and paused' : 'halted')
     : paused ? 'paused' : !pauses.active ?'state unknown' : bot.enabled ? 'on' : 'off';
   return (
     <span role="group" aria-label="Paper bot" className="left small">
-      <span className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</span>
+      <Link href={BOT_SETTINGS} className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</Link>
       {bot.strategyName && <span>{bot.strategyName}</span>}
       {position && <span>{position.side} {money(position.unrealized)}</span>}
       {bar && <span className="muted" title={bar}>Last decision · {decisions[bar].outcome === 'failed' ? 'failed' : decisions[bar].action}</span>}
@@ -74,7 +78,7 @@ function AlertLine({ t, kind, alert, now }: { t: string; kind: string | null; al
         <strong>{cause ? signalName(cause) : 'Alert'}</strong> · {when(t)}{!alert ? ' · This bar is not in the chart.' : ` · price then ${fmtPrice(alert.price)}`}
         {alert && since !== null && ` · ${since >= 0 ? '+' : '−'}${fmtPrice(Math.abs(since), alert.price)} since`}
       </div>
-      {alert?.signals.map((s, i) => <div key={i}>{!cause && `${signalName(s)} on this bar${s.reason ? ': ' : ''}`}{s.reason}</div>)}
+      {alert?.signals.map((s, i) => <div key={i}>{!cause && `${signalName(s)} on this bar · `}{verdictLabel(s)}{s.reason && `: ${s.reason}`}</div>)}
     </div>
   );
 }
@@ -244,14 +248,15 @@ function InstrumentView() {
             <div id="pane-history" role="tabpanel" aria-labelledby={`tab-${tab}`}>
             {tab === 'signals' && (<>
             {d.signals.length === 0 ? <div className="empty">No signals.</div> : (
-              <div className="scroll"><table>
-                <thead><tr><th>Time</th><th>Signal</th><th>Verdict</th><th>Reason</th></tr></thead>
+              // the phone layout changes the display of these elements, which removes their built-in table roles
+              <div className="scroll"><table className="signals" role="table">
+                <thead><tr role="row"><th role="columnheader">Time</th><th role="columnheader">Signal</th><th role="columnheader">Verdict</th><th role="columnheader">Reason</th></tr></thead>
                 <tbody>{(allSig ? d.signals : d.signals.slice(0, LIMIT)).map((s) => (
-                  <tr key={s.granularity + s.time + s.kind}>
-                    <td className="num">{when(s.time)}<div className="muted small">{s.granularity} · {s.kind.replace('supertrend-', '')}</div></td>
-                    <td className={s.signal === 'buy' ? 'good-t' : 'bad-t'}>{s.signal}{s.price ? <div className="muted small num">{s.price}</div> : null}</td>
-                    <td>{s.verdict ?? <span className="muted">–</span>}</td>
-                    <td className="small">{s.reason ?? ''}</td>
+                  <tr key={s.granularity + s.time + s.kind} role="row">
+                    <td role="cell" className="num">{when(s.time)}<div className="muted small">{s.granularity} · {s.kind.replace('supertrend-', '')}</div></td>
+                    <td role="cell" className={s.signal === 'buy' ? 'good-t' : 'bad-t'}>{s.signal}{s.price ? <div className="muted small num">{s.price}</div> : null}</td>
+                    <td role="cell">{verdictLabel(s)}</td>
+                    <td role="cell" className="small">{s.reason ?? ''}</td>
                   </tr>
                 ))}</tbody>
               </table></div>

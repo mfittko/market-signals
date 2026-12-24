@@ -23,7 +23,7 @@ export default function AlertsPage() {
     return () => { alive = false; clearInterval(id); };
   }, []);
   const failed = KINDS.filter((k) => feed?.failed.has(k)).map((k) => LABEL[k]).join(', ');
-  const shown = (feed?.events ?? []).filter((e) => (kind === 'all' || e.kind === kind) && !(passedOnly && e.kind === 'signal' && !e.tone)).slice(0, 60);
+  const shown = (feed?.events ?? []).filter((e) => (kind === 'all' || e.kind === kind) && !(passedOnly && e.kind === 'signal' && !e.passed)).slice(0, 60);
   return (
     <main className="wrap grid">
       <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the signals, the agents, your alert rules and the follow-through watches flagged. <Link href="/settings">Choose markets and channels in Settings.</Link></span></div></div>
@@ -45,7 +45,7 @@ export default function AlertsPage() {
                 <td role="cell" style={{ whiteSpace: 'nowrap' }}>{when(e.at)}</td>
                 <td role="cell">{TYPE[e.kind]}</td>
                 <td role="cell"><Link href={e.href ?? '#'} style={{ color: e.tone ? `var(--${e.tone})` : undefined }}>{e.title}</Link><div className="small muted">{e.detail}</div></td>
-                <td role="cell" className={e.delivery === 'failed' ? 'bad-t' : undefined}>{e.kind === 'signal' ? (e.alerted ? 'sent' : e.tone ? 'not sent' : (e.why ?? 'not alerted').toLowerCase()) : e.delivery}</td>
+                <td role="cell" className={e.delivery === 'failed' ? 'bad-t' : undefined}>{e.delivery}</td>
               </tr>
             ))}</tbody>
           </table></div>

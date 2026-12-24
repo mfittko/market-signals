@@ -2,16 +2,17 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, slugOf, type RunRow } from '@/lib/api';
 import { alertRulesSchema, watchesSchema, type WatchEvent } from '@/lib/contract';
 import { loadSettings, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
-import { isAlerted, notAlertedLabel, notifiesSignal, signalId, signalTitle } from '@/lib/signal-class';
+import { filterFailed, isAlerted, notifiesSignal, signalId, signalTitle, verdictLabel } from '@/lib/signal-class';
 import { timeMs } from '@/lib/time';
 import { validPair, watcherEntries } from '@/lib/watcher-merge';
 
 export type AlertKind = 'signal' | 'proposal' | 'trade' | 'rule' | 'watch';
 export type AlertEvent = {
   id: string; kind: AlertKind; at: string; title: string; detail: string;
-  href?: string; tone?: 'good' | 'bad'; alerted?: boolean; why?: string;
+  href?: string; tone?: 'good' | 'bad';
+  passed?: boolean; // signals only: sent, or not held back
   notifies?: boolean; // signals: sent and still new; rule fires: still new; watch events: not muted and still new
-  delivery?: string; // rule fires and watch events only
+  delivery?: string; // signals, rule fires and watch events only
 };
 
 type Signal = { kind?: string; instrument: string; granularity: string; time: string; signal: string; price: number; verdict: string; reason: string; notified: number };
@@ -57,12 +58,13 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   const lists = await Promise.all((pairs ?? []).map(([i, g]) =>
     api<{ signals: Signal[] }>(`/signals?instrument=${encodeURIComponent(i)}&granularity=${g}&limit=6`).then((r) => [...r.signals]).catch(fail('signal'))));
   for (const s of lists.flatMap((l) => l ?? [])) {
-    const passed = isAlerted(s);
+    const passed = isAlerted(s), label = verdictLabel(s);
     out.push({
-      id: signalId(s), kind: 'signal', at: s.time, alerted: !!s.notified, why: passed ? undefined : notAlertedLabel(s),
+      id: signalId(s), kind: 'signal', at: s.time, passed: passed || !!s.notified, delivery: s.notified ? 'sent' : passed ? 'not sent' : label.toLowerCase(),
       notifies: notifiesSignal(s, Date.now() - timeMs(s.time)),
-      title: signalTitle(s),
-      detail: `${s.verdict === 'unfiltered' ? 'Unfiltered' : passed ? 'Passed the filter' : notAlertedLabel(s)}${s.reason ? `: ${s.reason}` : ''}`, href: chartLink(s.instrument, s.granularity, s.time, s.kind === 'volume-impulse' ? s.kind : undefined), tone: passed ? (s.signal === 'buy' ? 'good' : 'bad') : undefined,
+      title: signalTitle(s), detail: `${label}${s.reason ? `: ${s.reason}` : ''}`,
+      href: chartLink(s.instrument, s.granularity, s.time, s.kind === 'volume-impulse' ? s.kind : undefined),
+      tone: passed && !filterFailed(s) ? (s.signal === 'buy' ? 'good' : 'bad') : undefined,
     });
   }
   for (const r of runs ?? []) {

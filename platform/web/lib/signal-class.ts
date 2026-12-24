@@ -18,9 +18,13 @@ export const signalTitle = (s: { kind?: string; signal: string; instrument: stri
 // The type and the side, for a place that already shows the instrument.
 export const signalName = (s: { kind?: string; signal: string }) => typeName(s) + (s.kind === 'volume-impulse' ? `, ${s.signal}` : '');
 
-// Why a signal row was not alerted, in the words the alerts page shows.
-export const notAlertedLabel = (s: { verdict?: string | null }) =>
-  ({ suppress: 'Suppressed', duplicate: 'Duplicate', backfill: 'Backfilled' } as Record<string, string>)[s.verdict ?? ''] ?? 'Not alerted';
+// The alert owner sends a flip whose filter call failed, and keeps the verdict 'alert' for it.
+export const filterFailed = (s: { verdict?: string | null; reason?: string | null }) => s.verdict === 'alert' && !!s.reason?.startsWith('filter error:');
+
+// The verdict in the words that the signals table, the chart box, the alert line and the feed show. An impulse never passes the filter.
+export const verdictLabel = (s: { kind?: string; verdict?: string | null; reason?: string | null }) =>
+  s.verdict === 'alert' && s.kind !== 'volume-impulse' ? (filterFailed(s) ? 'Not judged, filter failed' : 'Passed filter')
+    : ({ alert: 'No filter', unfiltered: 'No filter', suppress: 'Suppressed', muted: 'Muted', duplicate: 'Duplicate', backfill: 'Backfilled' } as Record<string, string>)[s.verdict ?? ''] ?? 'Not alerted';
 
 // One id per signal row. The kind keeps a flip and an impulse on the same bar apart; an absent kind is a legacy flip.
 export const signalId = (s: { kind?: string; instrument: string; granularity: string; time: string }) =>

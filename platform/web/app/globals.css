@@ -141,7 +141,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .linkish { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 8px 0 0; font: inherit; }
 .linkish:hover { text-decoration: underline; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.chart-tip { position: absolute; top: 8px; z-index: 4; pointer-events: none; min-width: 190px; max-width: min(420px, 80%); background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 24px rgba(0,0,0,.25); font-size: var(--fs-small); display: grid; gap: 4px; }
+.chart-tip { position: absolute; top: 8px; z-index: 4; pointer-events: none; min-width: 190px; max-width: min(420px, 80%); background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 24px rgba(0,0,0,.25); font-size: var(--fs-small); display: grid; gap: 4px; overflow-wrap: anywhere; }
 .tip-h { font-weight: 700; display: flex; gap: 8px; align-items: center; }
 .tip-live { font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px; }
 .tip-grid { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 2px 8px; }
@@ -200,6 +200,12 @@ input:not([type=checkbox]) { background: var(--surface); color: var(--text); bor
   .feed td { padding: 0; border: 0; overflow-wrap: anywhere; }
   .feed td:nth-child(3) { grid-area: 2 / 1 / auto / -1; }
   .feed td:last-child { text-align: right; }
+  /* the signals table keeps its header and puts the reason over the full width below the other columns */
+  .signals, .signals :is(thead, tbody) { display: block; }
+  .signals tr { display: grid; grid-template-columns: 4fr 2fr 3fr; gap: 2px 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+  .signals tbody tr:last-child { border-bottom: 0; }
+  .signals :is(th, td) { padding: 0; border: 0; min-width: 0; overflow-wrap: anywhere; }
+  .signals :is(th, td):last-child { grid-column: 1 / -1; }
 }
 textarea { background: var(--surface); color: var(--text); border: 1px solid var(--field); border-radius: var(--radius); padding: 8px 10px; font: inherit; max-width: 100%; }
 /* iPhone Safari zooms the page on a tap into a smaller field; !important also covers the inline sizes of the prompt editors */

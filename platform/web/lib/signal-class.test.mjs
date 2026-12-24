@@ -1,8 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { alertAt, fmtPrice, isAlerted, notifiesSignal, signalName } from './signal-class.ts';
+import { alertAt, filterFailed, fmtPrice, isAlerted, notifiesSignal, signalName, verdictLabel } from './signal-class.ts';
 
 const MIN = 60_000, HOUR = 60 * MIN;
+
+test('each verdict has one label, and only a judged flip reads as passed', () => {
+  const failed = 'filter error: gateway: timeout after 120 s';
+  for (const [kind, verdict, reason, want] of [
+    ['supertrend-flip', 'alert', 'The trend agrees.', 'Passed filter'],
+    [undefined, 'alert', null, 'Passed filter'],
+    ['supertrend-flip', 'alert', failed, 'Not judged, filter failed'],
+    ['volume-impulse', 'alert', 'The volume is high.', 'No filter'],
+    ['supertrend-flip', 'unfiltered', null, 'No filter'],
+    ['supertrend-flip', 'suppress', failed, 'Suppressed'],
+    ['volume-impulse', 'muted', null, 'Muted'],
+    ['supertrend-flip', 'duplicate', null, 'Duplicate'],
+    ['supertrend-flip', 'backfill', null, 'Backfilled'],
+    ['volume-impulse', null, null, 'Not alerted'],
+    ['supertrend-flip', undefined, null, 'Not alerted'],
+  ]) assert.equal(verdictLabel({ kind, verdict, reason }), want, `${kind} ${verdict} ${reason}`);
+  assert.deepEqual([failed, 'A filter error: none', null].map((reason) => filterFailed({ verdict: 'alert', reason })), [true, false, false]);
+});
 
 test('a price has 5 decimals below 10, 3 below 1000 and 1 above, and a difference takes the decimals of its price', () => {
   assert.deepEqual([1.16846, 9.99999, 10, 69.74, 999.5, 1000, -1.5].map((v) => fmtPrice(v)), ['1.16846', '9.99999', '10.000', '69.740', '999.500', '1000.0', '-1.50000']);

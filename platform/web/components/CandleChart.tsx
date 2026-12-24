@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Decision } from '@/lib/api';
-import { fmtPrice as fmt, isAlerted } from '@/lib/signal-class';
+import { fmtPrice as fmt, isAlerted, signalName, verdictLabel } from '@/lib/signal-class';
 import { zoomFactor } from '@/lib/chart-zoom-key';
 import { tickShowsDate } from '@/lib/axis-label';
 import { bollingerBands } from '@/lib/bollinger';
@@ -131,6 +131,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   const extra = [...agentLv, ...engineLv].map((l) => l.v).concat(price ? [price] : [], lastPrice ? [lastPrice] : []);
   const visibleBands = bands.slice(-fit).flatMap((band, i) => band ? [{ ...band, i }] : []);
   for (const band of visibleBands) extra.push(band.lower, band.upper);
+  for (const p of stByBar.values()) extra.push(p.value);
   const lo0 = Math.min(...candles.map((c) => c.low), ...extra);
   const hi0 = Math.max(...candles.map((c) => c.high), ...extra);
   const padY = (hi0 - lo0) * 0.06 || 1;
@@ -259,7 +260,8 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
         ))}
         {[...marks.entries()].map(([i, m]) => (
           <g key={`m${i}`}>
-            {m.signals.slice(0, 1).map((g) => {
+            {[m.signals.find(isAlerted) ?? m.signals[0]].map((g) => {
+              if (!g) return null;
               const buy = g.signal === 'buy', c = candles[i];
               const cx = x(i), cy = buy ? y(c.low) + 12 : y(c.high) - 12;
               const dim = !!g.verdict && !isAlerted(g);
@@ -324,11 +326,11 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
             <span>L</span><span>{hv.low}</span><span>C</span><span className={hv.close >= hv.open ? 'good-t' : 'bad-t'}>{hv.close}</span>
           </div>
           <div className="small muted num">
-            {(((hv.close - hv.open) / hv.open) * 100).toFixed(2)}% · range {(hv.high - hv.low).toFixed(3)} · vol {hv.volume}
+            {(((hv.close - hv.open) / hv.open) * 100).toFixed(2)}% · range {fmt(hv.high - hv.low, hv.close)} · vol {hv.volume}
           </div>
           {hvSt && <div className="small">Supertrend <span className="num">{fmt(hvSt.value)}</span> <span className={hvSt.trend === 'up' ? 'good-t' : 'bad-t'}>{hvSt.trend}</span></div>}
           {hvMarks?.signals.map((g, k) => (
-            <div key={`g${k}`} className="tip-sec"><strong className={g.signal === 'buy' ? 'good-t' : 'bad-t'}>{g.signal} flip</strong>{g.kind && g.kind !== 'supertrend-flip' ? ` · ${g.kind.replace('supertrend-', '')}` : ''}{g.verdict ? ` · ${g.verdict}` : ''}{g.price ? ` @ ${g.price}` : ''}{g.reason && <div className="small">{g.reason.length > 160 ? `${g.reason.slice(0, 160)}…` : g.reason}</div>}</div>
+            <div key={`g${k}`} className="tip-sec"><strong className={g.signal === 'buy' ? 'good-t' : 'bad-t'}>{signalName(g)}</strong> · {verdictLabel(g)}{g.price ? ` @ ${g.price}` : ''}{g.reason && <div className="small">{g.reason}</div>}</div>
           ))}
           {hvMarks?.entries.map((t, k) => <div key={`e${k}`} className="tip-sec">Paper trade opened: <strong>{t.side}</strong> @ {t.entryPrice}</div>)}
           {hvMarks?.exits.map((t, k) => <div key={`x${k}`} className="tip-sec">Closed ({t.closeReason}) @ {t.closePrice}: <strong className={t.realized >= 0 ? 'good-t' : 'bad-t'}>{t.realized >= 0 ? '+' : '−'}{Math.abs(t.realized).toFixed(2)}</strong></div>)}
@@ -341,7 +343,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
         {(agentLv.length > 0 || engineLv.length > 0) && <><span><i className="sw solid" /> agent stop / target</span><span><i className="sw dashed" /> engine stop / target</span></>}
         {price ? <span><i className="sw dot" /> entry price</span> : null}
         {stSegs.length > 0 && <span><i className="sw solid" style={{ borderTopColor: 'var(--good)' }} /> Supertrend</span>}
-        {((signals?.length ?? 0) > 0 || flip) && <span>▲ buy flip · ▼ sell flip (hollow: suppressed)</span>}
+        {((signals?.length ?? 0) > 0 || flip) && <span>▲ buy · ▼ sell (hollow: suppressed)</span>}
         {tradeLines.length > 0 && <span>● entry · ■ exit</span>}
         {(news?.length ?? 0) > 0 && <span><span style={{ color: 'var(--warn)' }}>◆</span> news</span>}
         {maxVol > 0 && <span>shaded bars: volume</span>}

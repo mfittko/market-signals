@@ -12,7 +12,8 @@
 // The alert rule checks read the rule states on /alerts and change one rule through the isolated Go API.
 // The last checks read the menu, the phone layout, colours and filter of a stubbed alert feed, the 24-hour times, the
 // held times, the field size on a touch device, the focus below the sticky menu, the position of both
-// chart tooltips and a long tool argument.
+// chart tooltips, a long tool argument, the alert line and the bar mark of an alert link, the names of the verdicts, the
+// signals table on a phone and the bot label of the instrument page.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -721,7 +722,7 @@ Object.assign(PAGE_CHECKS, {
     const wrong = rows.filter((r) => Math.abs(r.width - view) > 1 || !r.firstLine || !r.below || r.cut);
     expect(!wrong.length, `${wrong.length} rows are laid out wrong in ${view} px, the first is ${JSON.stringify(wrong[0])}`);
     const reason = await feedRow(page, PASSED[0]).locator('td').nth(2).locator('div').innerText();
-    expect(reason === `Passed the filter: ${LONG_REASON}`, `the reason reads ${reason}`);
+    expect(reason === `Passed filter: ${LONG_REASON}`, `the reason reads ${reason}`);
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width <= VIEWPORTS.phone.width, `the page is ${width} px wide`);
     // the changed display must not remove the table roles
@@ -736,6 +737,7 @@ Object.assign(PAGE_CHECKS, {
     expect(await delivery(1) === bad, `the failed delivery has the colour ${await delivery(1)}`);
     expect(await delivery(2) !== bad, 'a sent delivery is red');
     expect(await colorOf(feedRow(page, 'SMOKE/TEST UP confirmed @ 90').locator('td').last()) === bad, 'the failed watch message is not red in the feed');
+    expect(await colorOf(page.locator('.timeline').getByText('Message failed', { exact: true })) === bad, 'the failed message is not red in its watch');
     const line = (id, text) => colorOf(ruleRow(page, id).getByText(text, { exact: true }));
     expect(await line(1, 'message failed') === bad, `the failed message of the rule has the colour ${await line(1, 'message failed')}`);
     expect(await line(2, 'message sent') === muted, 'a sent message of a rule is not neutral');
@@ -941,13 +943,14 @@ const ALERT_SIGNALS = [barSignal('supertrend-flip', 'sell', 'suppress', 69.7, 'T
 const candle = (i) => ({ time: bar(i), open: 69.5, high: 69.9, low: 69.1, close: i % 2 ? 69.6 : 69.4, volume: 100 + i, complete: true });
 // opens the page with this query; a later push to `live.candles` is a new bar for the next poll
 const openAlert = async (page, query, signals = ALERT_SIGNALS) => {
-  const live = { source: 'store', symbol: 'SMOKE/TEST', fetchedAt: bar(80), candles: Array.from({ length: 80 }, (_, i) => candle(i)), supertrend: [], signals, quote: { last: 93.02 } };
+  const live = { source: 'store', symbol: 'SMOKE/TEST', fetchedAt: bar(80), candles: Array.from({ length: 80 }, (_, i) => candle(i)), supertrend: Array.from({ length: 80 }, (_, i) => ({ time: bar(i), value: 66, trend: 'up' })), signals, quote: { last: 93.02 } };
   const detail = await getJSON('/api/v1/instruments/smoke-test');
   await stubMarket(page);
   await page.route(/\/api\/v1\/instruments\/smoke-test\/live/, (route) => route.fulfill({ json: live }));
   await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => {
     const granularity = new URL(route.request().url()).searchParams.get('granularity') ?? 'M5';
-    return route.fulfill({ json: { ...detail, granularity, granularities: ['M1', 'M5'].map((g) => ({ granularity: g, candles: 80, last: null })), candles: [], signals, trades: [] } });
+    const on = granularity === 'M5'; // the only pair with a bot
+    return route.fulfill({ json: { ...detail, botState: { configured: on, enabled: on, halted: false, strategyName: null, strategyRef: null, openPosition: null }, granularity, granularities: ['M1', 'M5'].map((g) => ({ granularity: g, candles: 80, last: null })), candles: [], signals, trades: [] } });
   });
   await page.goto(`${BASE}/instruments/smoke-test?${query}`, { waitUntil: 'load' });
   await alertChart(page).waitFor({ timeout: SETTLE_CAP_MS });
@@ -1014,6 +1017,66 @@ Object.assign(PAGE_CHECKS, {
       expect(new URL(page.url()).search === '?granularity=M1', `after ${step} the address is ${page.url()}`);
       expect(await alertLine(page).count() === 0, `after ${step} the alert line stays`);
       if (step === 'the click') await page.reload({ waitUntil: 'load' });
+    }
+  },
+  ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`a bar with a held back flip and a sent impulse shows the impulse, and the Supertrend stays in the plot on ${vp}`, async (page) => {
+    await page.setViewportSize(viewport);
+    await openAlert(page, `granularity=M5&t=${linkTo(ALERT_BAR)}`);
+    const chart = alertChart(page);
+    const fills = await chart.locator('polygon').evaluateAll((els) => els.map((el) => getComputedStyle(el).fill));
+    expect(fills.join() === (await colorVars(page)).good, `the marks have the fills ${fills}`);
+    const mark = await chart.locator('polygon').boundingBox(), box = await chart.boundingBox();
+    await chart.hover({ position: { x: mark.x + mark.width / 2 - box.x, y: 100 } });
+    const tip = await page.locator('.chart-tip').innerText();
+    expect(tip.includes('Volume impulse, buy · No filter @ 69.74') && tip.includes(IMPULSE_REASON) && tip.includes('Sell flip · Suppressed @ 69.7'), `the chart box reads ${tip}`);
+    const line = await chart.locator('path[stroke="var(--good)"]').first().boundingBox();
+    const labels = Math.min(...await chart.getByText(/^(?:\d\d:\d\d|[A-Z][a-z]{2} \d+)$/).evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top)));
+    expect(line.y + line.height < labels, `the Supertrend ends at ${line.y + line.height}, and the time labels start at ${labels}`);
+  }])),
+  'a flip whose filter failed reads as not judged in the feed and in the table': async (page) => {
+    const failed = 'filter error: gateway: timeout after 120 s';
+    const rows = [{ ...signal(0, 'alert', 1), reason: failed }, { ...signal(1, 'alert', 1), kind: 'volume-impulse', reason: IMPULSE_REASON }, { ...signal(2, null, 1), reason: null }];
+    await stubFeed(page);
+    await page.route(/\/api\/v1\/signals\?/, (route) => route.fulfill({ json: { signals: rows } }));
+    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+    expect(await page.getByRole('checkbox', { name: 'hide filtered-out signals' }).isChecked(), 'the filtered-out signals are not hidden');
+    const { accent, bad } = await colorVars(page);
+    for (const [i, title, detail, color] of [
+      [0, 'Buy flip SMOKE/TEST M5 at 90', `Not judged, filter failed: ${failed}`, accent],
+      [1, 'Volume impulse SMOKE/TEST M5 at 91', `No filter: ${IMPULSE_REASON}`, bad],
+      [2, 'Buy flip SMOKE/TEST M5 at 92', 'Not alerted', accent],
+    ]) {
+      const row = feedRow(page, title), link = row.getByRole('link');
+      await row.waitFor({ timeout: SETTLE_CAP_MS });
+      const got = [await row.locator('td').nth(2).locator('div').innerText(), await row.locator('td').last().innerText(), await colorOf(link), await link.getAttribute('href')];
+      const want = [detail, 'sent', color, `/instruments/smoke-test?granularity=M5&t=${encodeURIComponent(rows[i].time)}${i === 1 ? '&kind=volume-impulse' : ''}`];
+      expect(got.join('|') === want.join('|'), `the row ${title} reads ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+    }
+
+    await page.setViewportSize(VIEWPORTS.phone);
+    await openAlert(page, 'granularity=M5', [barSignal('supertrend-flip', 'buy', 'alert', 69.7, failed), ...ALERT_SIGNALS.slice(1), barSignal('volume-impulse', 'sell', null, 69.6, null)].map((s, i) => ({ ...s, time: bar(ALERT_BAR - i) })));
+    const table = page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Verdict' }) });
+    const verdicts = await table.locator('tbody td:nth-child(3)').allInnerTexts();
+    expect(verdicts.join('|') === 'Not judged, filter failed|No filter|Not alerted', `the verdicts read ${verdicts}`);
+    // on a phone the time takes at most two lines, and the reason has the width of the table
+    const layout = await table.locator('tbody tr').evaluateAll((els) => els.map((tr) => {
+      const time = document.createRange();
+      time.selectNodeContents(tr.cells[0]);
+      const tops = new Set([...time.getClientRects()].map((r) => Math.round(r.bottom)));
+      return { lines: tops.size, reason: tr.cells[3].clientWidth, row: tr.clientWidth, shown: [...tr.cells].every((c) => c.checkVisibility()), over: tr.closest('.scroll').scrollWidth - tr.closest('.scroll').clientWidth };
+    }));
+    expect(layout.length === 3 && layout.every((r) => r.lines <= 2 && r.reason === r.row && r.shown && r.over <= 0), `the rows are laid out as ${JSON.stringify(layout)}`);
+    expect(await table.getByRole('columnheader').filter({ visible: true }).count() === 4, 'a column header is hidden');
+  },
+  'the header names the bot of another timeframe and links to the paper bots': async (page) => {
+    await page.route(BASE + '/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { bot: { bots: { 'SMOKE/TEST|M5': { enabled: true } } } } } }));
+    await page.route(BASE + '/api/v1/health', (route) => route.fulfill({ json: { ...health, bots: [] } }));
+    for (const granularity of ['M1', 'M5']) {
+      await openAlert(page, `granularity=${granularity}`);
+      const link = page.locator('.top').getByRole('link', { name: 'Bot on · M5', exact: true });
+      await link.waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await link.getAttribute('href') === '/settings#bots', `${granularity}: the label links to ${await link.getAttribute('href')}`);
+      expect(await page.locator('.top').getByText(/^Bot /).count() === 1, `${granularity}: the header shows more than one bot state`);
     }
   },
 });
