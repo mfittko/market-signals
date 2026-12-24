@@ -22,7 +22,7 @@ func sortedKeys(m map[string]any) []string { return slices.Sorted(maps.Keys(m)) 
 type Origin string
 
 const (
-	FromImport   Origin = "import"   // a stored value, imported ones included; may carry file paths, so chat checks its settings with it
+	FromImport   Origin = "import"   // checks a stored value, which may hold file paths; only tests write with it
 	FromAPI      Origin = "api"      // the console route; refuses paths and goOnly keys
 	FromOperator Origin = "operator" // the operator routes; goOnly keys only
 )

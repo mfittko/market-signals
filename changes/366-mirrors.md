@@ -1,1 +1,1 @@
-- Platform: `cmd/engine-export` and the code that copied engine settings, strategies, memories and gate prompts into the Go store are removed. `settings.Write` applies the watched pair rules to every writer. `cmd/import` and `cmd/ledger-import` stay (#366)
+- Platform: `cmd/engine-export` and the mirror functions for settings, strategies, memories and gate prompts are removed. `settings.Write` applies the watched pair rules to every writer. `cmd/import` still adds missing gate prompt versions, and `cmd/ledger-import` stays (#366)
