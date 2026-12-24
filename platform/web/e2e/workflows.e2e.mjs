@@ -1108,6 +1108,11 @@ scenario('the Evaluation page shows the bot decisions of the selected pair', asy
   want(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page scrolls sideways at 390 px');
 
   sent.length = 0;
+  // an address that names no valid pair selects the first bot
+  await page.goto(BASE + '/evaluation?instrument=WTICO%2FUSD%7CH1&granularity=M5', { waitUntil: 'load' });
+  await see(reason('WTICO/USD'), 'Reason for WTICO/USD after an invalid address', 'console.log');
+  await holds(select, 'WTICO/USD|M5', 'console.log');
+  requested('?instrument=WTICO%2FUSD&granularity=M5');
   await page.goto(BASE + '/evaluation?instrument=XAU%2FUSD&granularity=H1', { waitUntil: 'load' });
   await see(reason('XAU/USD'), 'Reason for XAU/USD', 'console.log');
   await holds(select, 'XAU/USD|H1', 'console.log');

@@ -7,6 +7,7 @@ import { pairOf } from '@/lib/bots';
 import { ContractError, evaluationSchema, type Evaluation } from '@/lib/contract';
 import type { GoSettings } from '@/lib/settings';
 import { when } from '@/lib/time';
+import { validPair } from '@/lib/watcher-merge';
 
 const pct = (value: number | null) => value == null ? '—' : `${Number(value.toFixed(4))}%`;
 const money = (value: number | null) => value == null ? '—' : value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -32,8 +33,8 @@ export default function EvaluationPage() {
   // The page is prebuilt, so only an effect can read the address.
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
-    const instrument = query.get('instrument'), granularity = query.get('granularity');
-    const wanted = instrument && granularity ? [`${instrument}|${granularity}`] : [];
+    const address = `${query.get('instrument') ?? ''}|${query.get('granularity') ?? ''}`;
+    const wanted = validPair(address) ? [address] : [];
     api<GoSettings>('/settings').then(({ settings }) => Object.keys(settings.bot?.bots ?? {}).map(pairOf)).catch(() => []).then((bots) => {
       const all = bots.length ? [...new Set([...bots, ...wanted])] : [];
       setPairs(all);
