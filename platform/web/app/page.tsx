@@ -134,10 +134,6 @@ export default function Desk() {
     }).catch(() => { if (!dead) setHealth(null); });
     return () => { dead = true; };
   }, [minute]);
-  // The failed reads of a lost connection are old when it ends. A layout effect clears them before the page shows them.
-  useLayoutEffect(() => {
-    if (!lost) { setError(null); setHealth((h) => h ?? undefined); }
-  }, [lost]);
 
   useEffect(() => {
     let dead = false;
@@ -153,6 +149,10 @@ export default function Desk() {
       .catch(() => { if (!dead) setSwing({ trades: [], error: 'Swing trades unavailable: the console cannot load them.' }); });
     return () => { dead = true; };
   }, [tick, minute]);
+  // The failed reads of a lost connection are old when it ends. A layout effect clears them before the page shows them.
+  useLayoutEffect(() => {
+    if (!lost) { setError(null); setHealth((h) => h ?? undefined); setSwing((s) => (s?.error ? null : s)); }
+  }, [lost]);
   const agentPositions = usePositions<ShadowPosition>('/positions?status=open', (b) => b.positions, `${tick} ${minute}`);
   const paperPositions = usePositions<PaperPosition>('/portfolio', (b) => b.portfolio?.positions, `${tick} ${minute}`, newDesign);
 
@@ -234,7 +234,7 @@ export default function Desk() {
         </div>}
       </div>
       {error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{error}</div>}
-      {swing?.error && !error && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{swing.error}</div>}
+      {swing?.error && !error && !lost && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>{swing.error}</div>}
       {!!swing?.trades.length && <section aria-label="Swing trades" className="small" style={{ marginBottom: 16 }}>{swing.trades.map((t) => <SwingLine key={t.instrument + t.entryTime} t={t} />)}</section>}
       {!rows ? !error && !lost && <Loading /> : <>
         {favRows.length > 0 && <section aria-label="Favourites" style={{ marginBottom: 20 }}>
