@@ -82,8 +82,13 @@ const LOST_AFTER_MS = 5000, READ_LIMIT_MS = 4000; // the limit ends each read be
 
 export default function Desk() {
   // The page waits for the first read of the settings, so the layout never jumps. After a failed read, the held settings count.
+  // The limit also ends the wait while the read still stands behind another settings request.
   const [ready, setReady] = useState(false);
-  useEffect(() => { void loadSettings().then(() => setReady(true)); }, []);
+  useEffect(() => {
+    const limit = AbortSignal.timeout(READ_LIMIT_MS), show = () => setReady(true);
+    limit.addEventListener('abort', show);
+    void loadSettings(limit).then(show);
+  }, []);
   const newDesign = useSettings().data?.settings.newDesign === true;
   const [rows, setRows] = useState<DeskRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -126,11 +131,14 @@ export default function Desk() {
   // undefined before the first answer, null after a failed read
   const [health, setHealth] = useState<Health | null>();
   const [mode, setMode] = useState<string>(); // constant for one api process, so a later failed read keeps it
+  // The paused pairs of the last successful read. A failed read keeps them, so no tile moves and no link loses its timeframe.
+  const [pausedPairs, setPausedPairs] = useState<string[]>([]);
+  const pausedGran = (symbol: string) => pausedPairs.find((p) => p.startsWith(`${symbol}|`))?.split('|')[1];
   useEffect(() => {
     let dead = false;
     api<Health>('/health').then((h) => {
       if (dead) return;
-      setHealth(h); setMode(h.mode);
+      setHealth(h); setMode(h.mode); setPausedPairs((h.bots ?? []).filter((b) => b.pause).map((b) => b.combo));
     }).catch(() => { if (!dead) setHealth(null); });
     return () => { dead = true; };
   }, [minute]);
@@ -163,7 +171,7 @@ export default function Desk() {
   // A favourite missing from /desk is skipped, not deleted: a partial response must not wipe stored favourites.
   const favRows = favs.map((s) => (rows ?? []).find((r) => r.symbol === s)).filter((r): r is DeskRow => !!r);
   const shown = (rows ?? []).filter((r) => !favs.includes(r.symbol) && (market === 'all' || r.market === market) && (!active || isActive(r)));
-  if (newDesign) shown.sort((a, b) => Number(!!bots?.get(b.symbol)?.paused) - Number(!!bots?.get(a.symbol)?.paused));
+  if (newDesign) shown.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));
   const total = (rows ?? []).reduce((s, r) => s + r.realized, 0);
   const trades = (rows ?? []).reduce((s, r) => s + r.trades, 0);
   const wins = (rows ?? []).reduce((s, r) => s + r.wins, 0);
@@ -172,7 +180,7 @@ export default function Desk() {
 
   const tile = (r: DeskRow) => {
     const fav = favs.includes(r.symbol);
-    const paused = bots?.get(r.symbol)?.paused?.[0];
+    const paused = pausedGran(r.symbol);
     // the position links stand outside the card, because the whole card is one link
     return <div className="tile" key={r.symbol}>
       <Link href={`/instruments/${r.slug}${paused ? `?granularity=${encodeURIComponent(paused)}` : ''}`} className="card inst">

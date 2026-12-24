@@ -948,7 +948,7 @@ const DESK_ROWS = [
 const agentPosition = (id, instrument, status, needsAttention) => ({ id, instrument, granularity: 'M15', side: 'long', status, needsAttention });
 const deskState = (newDesign) => ({
   down: false, // true: every route of the Desk fails
-  hang: false, // true: no route of the Desk answers
+  hang: false, // true: no route of the Desk answers; a path: only that route does not answer
   '/desk': { instruments: DESK_ROWS },
   '/settings': { revision: 1, settings: { ...(newDesign === undefined ? {} : { newDesign }), bot: { bots: Object.fromEntries(['NAS100/USD|M5', 'WTICO/USD|M5', 'XAU/USD|M5', 'XAG/USD|M15'].map((pair) => [pair, { enabled: true }])) } } },
   '/health': { ok: true, mode: 'shadow', degraded: [], halted: false, bots: [{ combo: 'XAG/USD|M15', pause: { id: 1, reason: 'loss' } }] },
@@ -961,8 +961,9 @@ const stubDesk = async (page, state) => {
   await stubMarket(page);
   await page.route(/\/api\/v1\/(?:desk|settings|health|positions|portfolio|swing-trades)(?:\?|$)/, (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
-    let json = state[pathname.slice('/api/v1'.length)];
-    if (state.hang) return;
+    const path = pathname.slice('/api/v1'.length);
+    let json = state[path];
+    if (state.hang === true || state.hang === path) return;
     if (state.down || !json) return route.fulfill({ status: 500, json: { error: 'down' } });
     const status = searchParams.get('status');
     if (json.positions && status) json = { positions: json.positions.filter((p) => p.status === status) };
@@ -1076,6 +1077,34 @@ Object.assign(PAGE_CHECKS, {
     await deskTile(page, 'Germany 40').getByRole('button', { name: 'Add Germany 40 to favourites' }).click();
     await page.getByRole('region', { name: 'Favourites' }).waitFor({ timeout: SETTLE_CAP_MS });
     await expectNames(page, ['Germany 40', 'Silver', 'US Nasdaq 100', 'WTI Crude Oil', 'Gold']);
+  },
+  'a failed health read keeps the place and the link of a paused bot until a read reports no pause': async (page) => {
+    await page.clock.install();
+    for (const newDesign of [false, true]) {
+      const state = deskState(newDesign);
+      const health = state['/health'];
+      await openDesk(page, state);
+      const plain = ['US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Silver', 'Germany 40'];
+      const first = newDesign ? ['Silver', ...plain.filter((name) => name !== 'Silver')] : plain;
+      const reads = async (label, names, href) => {
+        await page.clock.fastForward(60_000);
+        await deskTile(page, 'Silver').getByText(label, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+        await expectNames(page, names);
+        const got = await deskTile(page, 'Silver').locator('a.card.inst').getAttribute('href');
+        expect(got === href, `newDesign ${newDesign}, ${label}: the silver tile links to ${got}`);
+      };
+      delete state['/health'];
+      await reads('Bot state unknown · M15', first, '/instruments/xag-usd?granularity=M15');
+      state['/health'] = { ...health, bots: [{ combo: 'XAG/USD|M15', pause: null }] };
+      await reads('Bot on · M15', plain, '/instruments/xag-usd');
+      await page.unrouteAll();
+    }
+  },
+  'the Desk shows its tiles while the first settings read hangs': async (page) => {
+    await stubDesk(page, { ...deskState(true), hang: '/settings' });
+    await page.goto(BASE + '/', { waitUntil: 'load' });
+    await deskTile(page, 'US Nasdaq 100').waitFor({ timeout: 10_000 });
+    expect(await page.getByText('Loading').count() === 0, 'the page still loads');
   },
   'the new Desk shows open paper positions, and none after a failed portfolio read': async (page) => {
     await page.clock.install();

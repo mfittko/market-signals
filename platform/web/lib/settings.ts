@@ -30,12 +30,12 @@ async function request(init?: RequestInit): Promise<GoSettings> {
   return data;
 }
 
-// Reads the settings again. False means the read failed and the held values stay.
-export function loadSettings(): Promise<boolean> {
+// Reads the settings again. False means the read failed or the signal ended it, and the held values stay.
+export function loadSettings(signal?: AbortSignal): Promise<boolean> {
   set({ loading: held.loading + 1 });
   return inTurn(async () => {
     try {
-      set({ data: await request(), reads: held.reads + 1, error: '' });
+      set({ data: await request({ signal }), reads: held.reads + 1, error: '' });
       return true;
     } catch (e) { set({ error: e instanceof Error ? e.message : String(e) }); return false; }
     finally { set({ loading: held.loading - 1 }); }
