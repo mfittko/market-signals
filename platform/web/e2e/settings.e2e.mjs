@@ -747,6 +747,16 @@ await scenario('a toggle refusal while Node owns the bot names a way that works'
   await says(watchersOf(page), 'alert', 'then repeat your change. A position without a timeframe closes only with a balance reset, which closes every open position and has no undo. The position closes only while Go owns the paper bot.');
 }, GO_SETTINGS);
 
+await scenario('a toggle refusal for a flat bot names the settings route', 'go', 1280, async ({ stack, open }) => {
+  // the first settings remove the default pair, and an enabled flat bot would refuse that
+  const { revision } = await stack.call('PATCH', '/settings', { bot: { enabled: true }, baseRevision: (await stack.stored()).revision });
+  const page = await open();
+  await ready(pairBox(page, 'WTICO/USD M5'));
+  await pairBox(page, 'WTICO/USD M5').click();
+  await says(watchersOf(page), 'alert', 'Not watched: WTICO/USD M5. First switch each of these bots off in "bot" with PATCH /api/v1/settings and reload this page, then repeat your change.');
+  assert.equal((await stack.stored()).revision, revision);
+}, GO_SETTINGS);
+
 await scenario('without an engine file a refusal at a toggle leads to the bot card', 'go', 1280, async ({ stack, open }) => {
   const page = await open();
   const pair = pairBox(page, 'SMOKE/TEST M5');
