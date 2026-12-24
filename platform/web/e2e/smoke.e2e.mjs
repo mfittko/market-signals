@@ -845,29 +845,33 @@ Object.assign(PAGE_CHECKS, {
       await measure('/alerts');
     } finally { await context.close(); }
   },
-  'the menu covers no item that the keyboard reaches backwards on a phone': async (page) => {
+  'the menu covers no item that the keyboard reaches backwards on a phone, and the ring of a feed link is inside the link': async (page) => {
     await openFeed(page, VIEWPORTS.phone);
     await page.locator('.feed a').last().focus();
     const covered = [];
+    const feedRings = [];
     let steps = 0;
     for (; steps < 120; steps++) {
       await page.keyboard.press(`Shift+${TAB}`);
       const at = await page.evaluate(() => {
         const el = document.activeElement;
         if (!el || el === document.body || el.closest('.nav')) return null;
-        return { top: el.getBoundingClientRect().top, menu: document.querySelector('.nav').getBoundingClientRect().bottom, item: el.outerHTML.slice(0, 100) };
+        return { top: el.getBoundingClientRect().top, menu: document.querySelector('.nav').getBoundingClientRect().bottom, item: el.outerHTML.slice(0, 100), feedRing: el.matches('.feed a') ? getComputedStyle(el).outlineOffset : null };
       });
       if (!at) break;
       if (at.top < at.menu) covered.push(at);
+      if (at.feedRing) feedRings.push(at.feedRing);
     }
     expect(steps > 60 && steps < 120, `the focus made ${steps} steps before the menu`);
     expect(!covered.length, `${covered.length} of ${steps} items are behind the menu, the first is ${JSON.stringify(covered[0])}`);
+    expect(feedRings.length && feedRings.every((offset) => offset === '-2px'), `the feed links have the outline offsets ${JSON.stringify(feedRings)}, want -2px`);
   },
-  'the focused chart and the focused timeframe button show their ring': async (page) => {
+  'the focused menu link, chart and timeframe button show their ring': async (page) => {
     await stubInstrument(page);
     await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
     const ring = (el) => { const s = getComputedStyle(el); return `${s.outlineStyle} ${s.outlineWidth} ${s.outlineOffset}`; };
     for (const [name, item, want] of [
+      ['menu link', page.locator('.nav .brand'), 'solid 2px -2px'],
       ['timeframe button', page.getByRole('group', { name: 'Granularity' }).getByRole('button').first(), 'solid 2px -4px'],
       ['chart', page.locator('.chart-card svg[role="img"]'), 'solid 2px -2px'],
     ]) {

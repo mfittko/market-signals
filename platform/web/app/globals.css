@@ -118,6 +118,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .chart-card { margin-bottom: 16px; }
 .nav { display: flex; flex-wrap: wrap; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--surface); position: sticky; top: 0; z-index: 5; }
 .nav a { color: var(--muted); font-weight: 500; line-height: 44px; padding: 0 8px; } .nav a:hover { color: var(--text); text-decoration: none; }
+.nav a:focus-visible { outline-offset: -2px; } /* the first row touches the top edge of the window */
 .nav .brand { color: var(--text); font-weight: 700; margin-right: 8px; }
 .nav a[aria-current]:not(.brand) { color: var(--text); text-decoration: underline 2px var(--accent); text-underline-offset: 6px; }
 /* on a phone the brand is the Desk link */
@@ -232,6 +233,7 @@ input:not([type=checkbox]) { background: var(--surface); color: var(--text); bor
   .feed td { padding: 0; border: 0; overflow-wrap: anywhere; }
   .feed td:nth-child(3) { grid-area: 2 / 1 / auto / -1; }
   .feed td:last-child { text-align: right; }
+  .feed a:focus-visible { outline-offset: -2px; } /* .scroll cuts off everything outside the cell */
 }
 textarea { background: var(--surface); color: var(--text); border: 1px solid var(--field); border-radius: var(--radius); padding: 8px 10px; font: inherit; max-width: 100%; }
 /* iPhone Safari zooms the page on a tap into a smaller field; !important also covers the inline sizes of the prompt editors */

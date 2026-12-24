@@ -89,13 +89,20 @@ func Read(ctx context.Context, d *sql.DB, instrument, gran string, strategyID in
 	return r, err
 }
 
+// LedgerTradesFrom joins each ledger trade t with its position p, the journal row j of its open and the snapshot s
+// of that decision. The bot journals its open as "<decision key>:open", and the snapshot under the decision key
+// names the strategy. A partial close books a child position, while the open row names its parent.
+const LedgerTradesFrom = `FROM ledger_trades t
+		JOIN ledger_positions p ON p.id=t.position_id
+		LEFT JOIN ledger_journal j ON j.action='open' AND j.position_id=COALESCE(p.parent_id,p.id)
+			AND j.idempotency_key LIKE '%:open'
+		LEFT JOIN snapshots s ON s.idem_key=substr(j.idempotency_key,1,length(j.idempotency_key)-length(':open'))`
+
 func readTrades(ctx context.Context, d *sql.Tx) ([]ScoreRow, error) {
 	_, through, err := ledger.BalanceReset(ctx, d)
 	if err != nil {
 		return nil, err
 	}
-	// The bot journals its open as "<decision key>:open", and the snapshot under the decision key names the
-	// strategy. A partial close books a child position, while the open row names its parent.
 	// The stop never changes, so it gives the initial risk. SQLite returns NULL for a division by zero.
 	rows, err := d.QueryContext(ctx, `SELECT t.entry_time,t.close_time,t.realized,
 		t.realized/(abs(t.entry_price-NULLIF(p.stop,0))*t.units),
@@ -103,11 +110,7 @@ func readTrades(ctx context.Context, d *sql.Tx) ([]ScoreRow, error) {
 		COALESCE((SELECT starting_balance FROM ledger_account WHERE id=1),10000),
 		t.instrument,t.granularity,t.side,t.close_reason,t.entry_price,p.stop,p.target,
 		CASE WHEN json_type(j.context,'$.spread') IN ('integer','real') THEN j.context->>'$.spread' END
-		FROM ledger_trades t
-		JOIN ledger_positions p ON p.id=t.position_id
-		LEFT JOIN ledger_journal j ON j.action='open' AND j.position_id=COALESCE(p.parent_id,p.id)
-			AND j.idempotency_key LIKE '%:open'
-		LEFT JOIN snapshots s ON s.idem_key=substr(j.idempotency_key,1,length(j.idempotency_key)-length(':open'))
+		`+LedgerTradesFrom+`
 		WHERE t.id>? ORDER BY t.id`, through)
 	if err != nil {
 		return nil, err

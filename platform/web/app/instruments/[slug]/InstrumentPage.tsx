@@ -239,7 +239,7 @@ function InstrumentView() {
               <div className="scroll"><table>
                 <thead><tr><th>Closed</th><th>Side</th><th>Entry</th><th>Exit</th><th>P&amp;L</th><th>Why</th></tr></thead>
                 <tbody>{(allTr ? d.trades : d.trades.slice(0, LIMIT)).map((t) => (
-                  <tr key={t.positionId}>
+                  <tr key={`${t.positionId}-${t.closeTime}`}>
                     <td className="num">{when(t.closeTime)}<div className="muted small">{t.granularity ?? ''} · #{t.positionId}</div></td>
                     <td>{t.side}</td>
                     <td className="num">{t.entryPrice}</td><td className="num">{t.closePrice}</td>
