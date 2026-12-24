@@ -284,7 +284,7 @@ scenario('failed model run from the console', async (page, problems) => {
   await page.goto(BASE + '/runs', { waitUntil: 'load' });
   await see(row, name, 'console.log');
   await see(row.getByText('SMOKE/TEST M5 · E2E strategy', { exact: true }), 'SMOKE/TEST M5 · E2E strategy', 'console.log');
-  await see(row.getByRole('checkbox', { name: `${name} agent on`, exact: true }), `${name} agent on`, 'console.log');
+  await see(row.getByRole('checkbox', { name: `${name} M5 agent on`, exact: true }), `${name} M5 agent on`, 'console.log');
   await press(row.locator('summary .agent-title'), name, 'console.log');
   await see(row.getByText(/^Runtime: llm/), 'Runtime: llm', 'console.log');
   await see(page.getByRole('cell', { name: new RegExp(`^${name}`) }), name, 'console.log');

@@ -166,7 +166,9 @@ export default function Desk() {
 
   const markets = useMemo(() => ['all', ...Array.from(new Set((rows ?? []).map((r) => r.market)))], [rows]);
   const bots = useActiveBots(minute); // a pause sends no run event
-  const isActive = (r: DeskRow) => bots?.has(r.symbol) || r.agents.some((a) => a.enabled);
+  // an open position stays in view after its bot or agent is switched off
+  const isActive = (r: DeskRow) => bots?.has(r.symbol) || r.agents.some((a) => a.enabled)
+    || agentPositions.some((p) => p.instrument === r.symbol && p.needsAttention) || paperPositions.some((p) => p.instrument === r.symbol);
   // Favourites ignore the filters and keep the order they were starred in; the filtered grid below leaves them out.
   // A favourite missing from /desk is skipped, not deleted: a partial response must not wipe stored favourites.
   const favRows = favs.map((s) => (rows ?? []).find((r) => r.symbol === s)).filter((r): r is DeskRow => !!r);

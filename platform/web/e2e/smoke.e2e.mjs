@@ -974,7 +974,7 @@ const openDesk = async (page, state, viewport) => {
   await stubDesk(page, state);
   if (viewport) await page.setViewportSize(viewport);
   await page.goto(BASE + '/', { waitUntil: 'load' });
-  if (!state.down) await deskTile(page, 'Silver').getByText('Bot paused · M15', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+  await deskTile(page, 'Silver').getByText('Bot paused · M15', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
 };
 const deskTile = (page, name) => page.locator('.tile').filter({ has: page.getByRole('heading', { name, exact: true }) });
 const tileNames = (page) => page.locator('a.card.inst h3').allInnerTexts();
@@ -1071,6 +1071,29 @@ Object.assign(PAGE_CHECKS, {
       await page.unrouteAll();
     }
   },
+  'the filter of the Desk keeps a market with an open position and no bot or agent': async (page) => {
+    const filtered = async (count) => {
+      const filter = page.getByRole('checkbox', { name: new RegExp(`^Only .*\\(${count} of 6\\)$`) });
+      await filter.waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await filter.isChecked(), 'the filter is off, so this check proves nothing');
+    };
+    for (const newDesign of [false, true]) {
+      const state = deskState(newDesign);
+      state['/positions'].positions = [agentPosition(10, 'EUR/USD', 'open', true)];
+      await openDesk(page, state);
+      const link = deskTile(page, 'Euro').getByRole('link', { name: 'Agent position needs attention: open it', exact: true });
+      await link.waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await link.getAttribute('href') === '/positions/10', `newDesign ${newDesign}: the link is wrong`);
+      await filtered(6);
+      await page.unrouteAll();
+    }
+    const state = deskState(true);
+    state['/positions'].positions = [];
+    state['/portfolio'].portfolio.positions = [{ id: 3, instrument: 'EUR/USD', side: 'long', unrealized: 1 }];
+    await openDesk(page, state);
+    await deskTile(page, 'Euro').getByText('Open paper position', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await filtered(6);
+  },
   'the new Desk puts a paused bot first and keeps the favourites above it': async (page) => {
     await openDesk(page, deskState(true));
     await expectNames(page, ['Silver', 'US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Germany 40']);
@@ -1160,12 +1183,19 @@ Object.assign(PAGE_CHECKS, {
     expect(above.length === 2 && above.every((b) => b.y < first.y), 'the desktop has the controls below the tiles');
   },
   'a Desk that opens without the api shows one error and no loading text': async (page) => {
-    await openDesk(page, { ...deskState(true), down: true });
-    await page.getByRole('alert').filter({ hasText: 'Cannot reach the control plane: down' }).waitFor({ timeout: SETTLE_CAP_MS });
-    await page.waitForTimeout(500); // the loading text waits for 200 ms, and the other reads may still fail
-    const messages = await page.locator('main .msg, main [role="alert"]').allInnerTexts();
-    expect(messages.length === 1, `the messages are ${JSON.stringify(messages)}`);
-    expect(await page.getByText('Loading').count() === 0, 'the page still loads');
+    const state = deskState(true);
+    // without the settings the page has the old layout; when only the settings answer, it has the new one
+    for (const [answers, newLayout] of [[{ ...state, down: true }, 0], [{ '/settings': state['/settings'] }, 1]]) {
+      await stubDesk(page, answers);
+      await page.goto(BASE + '/', { waitUntil: 'load' });
+      await page.getByRole('alert').filter({ hasText: 'Cannot reach the control plane: down' }).waitFor({ timeout: SETTLE_CAP_MS });
+      await page.waitForTimeout(500); // the loading text waits for 200 ms, and the other reads may still fail
+      expect(await page.locator('main.desk-new').count() === newLayout, `new layout ${newLayout}: the page has the other layout`);
+      const messages = await page.locator('main .msg, main [role="alert"]').allInnerTexts();
+      expect(messages.length === 1, `new layout ${newLayout}: the messages are ${JSON.stringify(messages)}`);
+      expect(await page.getByText('Loading').count() === 0, `new layout ${newLayout}: the page still loads`);
+      await page.unrouteAll();
+    }
   },
   'an empty filter offers all instruments and keeps the focus': async (page) => {
     for (const newDesign of [false, true]) {

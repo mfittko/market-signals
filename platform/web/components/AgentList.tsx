@@ -17,7 +17,7 @@ export function AgentList({ agents, onChange, showInstrument }: { agents: Row[];
               <span className="muted small">{showInstrument && a.instrument ? `${a.instrument} ` : ''}{a.granularity} · {a.strategy || 'no strategy'}</span>
             </span>
             <label className="switch" onClick={(e) => e.stopPropagation()}>
-              <input type="checkbox" checked={a.enabled} aria-label={`${a.name} agent on`} onChange={async (e) => { await api(`/agents/${a.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: e.target.checked }) }); onChange(); }} />
+              <input type="checkbox" checked={a.enabled} aria-label={`${a.name} ${a.granularity} agent on`} onChange={async (e) => { await api(`/agents/${a.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: e.target.checked }) }); onChange(); }} />
               {a.enabled ? 'On' : 'Off'}
             </label>
           </summary>
