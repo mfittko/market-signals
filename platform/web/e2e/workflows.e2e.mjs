@@ -945,7 +945,7 @@ scenario('each paper trade and position shows why it opened and closed', async (
     positions: [position(91, { unrealized: 49.300000000000004, stop: 69.30000000000001, open_reason: 'Volume impulse above the range.' }), position(92, { instrument: 'NAS100/USD', side: 'short', unrealized: -66.63 })],
     trades: [
       trade(90, -273.35941789203156, { ...wti, close_reason: 'decision', open_reason: 'The flip follows a higher low.', close_decision: `The momentum is gone. ${'The higher timeframe turned down. '.repeat(5)}End of the reason.` }),
-      trade(89, 12.5, { ...wti, close_reason: 'stop', open_reason: null, close_decision: null }),
+      trade(89, 12.5, { ...wti, close_time: '2026-01-05T11:45:00Z', close_reason: 'stop', open_reason: null, close_decision: null }),
       ...Array.from({ length: 48 }, (_, i) => trade(88 - i, 1, { close_time: '2026-01-05T11:30:00Z' })),
     ],
   };
@@ -974,7 +974,20 @@ scenario('each paper trade and position shows why it opened and closed', async (
     await see(agents.getByRole('columnheader', { name: 'Held', exact: true }), 'Held', 'console.log');
     const titles = await page.locator('main h2').allTextContents();
     want(titles.indexOf('Latest 50 closed trades') < titles.findIndex((t) => t.startsWith('Agent positions')), `the cards stand in the order ${titles}`);
-    const opened = `Opened ${await page.evaluate(() => new Date('2026-01-05T10:00:00Z').toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }))}`;
+    const at = (time) => page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), time);
+    const openedAt = await at('2026-01-05T10:00:00Z'), opened = `Opened ${openedAt}`;
+
+    // the time in the name tells the buttons of one instrument apart
+    const names = await page.getByRole('button', { name: /^Reasons for (WTICO|NAS100)/ }).evaluateAll((all) => all.map((b) => b.getAttribute('aria-label')));
+    const wantNames = [`WTICO/USD, opened ${openedAt}`, `NAS100/USD, opened ${openedAt}`, `WTICO/USD, closed ${await at(wti.close_time)}`, `WTICO/USD, closed ${await at('2026-01-05T11:45:00Z')}`].map((n) => `Reasons for ${n}`);
+    want(names.join('|') === wantNames.join('|'), `the reason buttons are named ${names.join('|')}`);
+
+    // a click on a link follows the link and leaves the row closed; the page stays here to read the row
+    await page.evaluate(() => document.addEventListener('click', (e) => { if (e.target.closest('td a')) e.preventDefault(); }, true));
+    for (const box of [open, closed]) {
+      await box.getByRole('link', { name: 'WTICO/USD', exact: true }).first().click();
+      want(await box.getByRole('button', { name: 'Reasons for WTICO/USD' }).first().getAttribute('aria-expanded') === 'false', 'a click on a link opened the row');
+    }
 
     // one click anywhere on the row
     const lastWti = closed.getByRole('row').filter({ hasText: 'WTICO/USD' }).first();
@@ -1083,11 +1096,15 @@ scenario('the Evaluation page shows the bot decisions of the selected pair', asy
 
   await page.setViewportSize({ width: 390, height: 900 });
   const region = page.getByRole('region', { name: 'Scoreboard', exact: true });
-  // The arrow keys scroll nothing in the WebKit of Playwright on macOS, so evaluation.e2e.mjs presses them in Chromium.
-  // Here the browser must see a focusable box that scrolls.
   await region.focus();
   const box = await region.evaluate((el) => ({ focused: el === document.activeElement, tab: el.tabIndex, hidden: el.scrollWidth - el.clientWidth, overflow: getComputedStyle(el).overflowX }));
   want(box.focused && box.tab === 0 && box.hidden > 0 && box.overflow === 'auto', `the keyboard cannot scroll the scoreboard: ${JSON.stringify(box)}`);
+  // WebKit under Playwright on macOS does not scroll with arrow keys, so evaluation.e2e.mjs presses them there in Chromium.
+  if (process.platform !== 'darwin') {
+    await page.keyboard.press('ArrowRight');
+    await page.waitForFunction((el) => el.scrollLeft > 0, await region.elementHandle(), { timeout: WAIT_MS })
+      .catch(() => { throw new Error(`${current}: ArrowRight does not scroll the scoreboard`); });
+  }
   want(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page scrolls sideways at 390 px');
 
   sent.length = 0;

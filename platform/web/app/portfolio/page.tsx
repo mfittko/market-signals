@@ -29,13 +29,15 @@ const slug = (s: string) => s.toLowerCase().replace('/', '-');
 const price = (v?: number | null) => (v == null ? '–' : Number(v.toFixed(5)));
 
 // A table row that opens a second row with the time and the reasons. A click on the button reaches the row.
+// A click on a link in the row only follows the link.
 function ReasonRow({ t, first, columns, children }: { t: Trade | Position; first: ReactNode; columns: number; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const none = 'No reason recorded';
+  const at = t.close_time ? `closed ${when(t.close_time)}` : `opened ${when(t.entry_time)}`;
   return (
     <>
-      <tr className="link" onClick={() => setOpen(!open)}>
-        <td><span style={{ whiteSpace: 'nowrap' }}><button type="button" className="linkish" style={{ padding: '0 5px 0 0', fontSize: 20, lineHeight: '16px', verticalAlign: -2 }} aria-expanded={open} aria-label={`Reasons for ${t.instrument}`}>{open ? '▾' : '▸'}</button>{first}</span>{t.beforeReset && <> <span className="pill">before reset</span></>}</td>
+      <tr className="link" onClick={(e) => { if (!(e.target as Element).closest('a')) setOpen(!open); }}>
+        <td><span style={{ whiteSpace: 'nowrap' }}><button type="button" className="linkish" style={{ padding: '0 5px 0 0', fontSize: 20, lineHeight: '16px', verticalAlign: -2 }} aria-expanded={open} aria-label={`Reasons for ${t.instrument}, ${at}`}>{open ? '▾' : '▸'}</button>{first}</span>{t.beforeReset && <> <span className="pill">before reset</span></>}</td>
         {children}
       </tr>
       {open && <tr><td colSpan={columns}>

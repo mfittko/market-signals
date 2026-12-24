@@ -639,7 +639,7 @@ const FEED = {
   signals: { signals: [signal(0, 'alert', 1), signal(1, 'unfiltered'), signal(2, 'suppress'), signal(3, 'duplicate'), signal(4, null)] },
   runs: { runs: Array.from({ length: 40 }, (_, i) => ({ id: i + 1, status: 'succeeded', agentName: 'Trend agent', finishedAt: minute(i), proposal: { action: 'open', side: 'long', reasoning: 'Trend and volume agree.' } })) },
   portfolio: { portfolio: {
-    startingBalance: 10000, cash: 9000, marginLocked: 500, unrealized: 5, equity: 10020, halted: false, dayPnl: 15, realizedTotal: 15,
+    startingBalance: 10000, cash: 9000, marginLocked: 500, unrealized: 5, equity: 10020, halted: false, dayPnl: 15, realizedTotal: 15, tradeCount: 15, winCount: 15,
     positions: [{ id: 1, instrument: 'SMOKE/TEST', side: 'long', entry_price: 90, entry_time: minute(80), notional: 500, unrealized: 5 }],
     trades: Array.from({ length: 15 }, (_, i) => ({ id: i + 1, instrument: 'SMOKE/TEST', side: 'short', notional: 500, entry_price: 91, entry_time: `${DAY}12:30:00Z`, close_price: 90, close_time: minute(40 + i), leverage: 1, realized: 1, close_reason: 'target' })),
   } },
