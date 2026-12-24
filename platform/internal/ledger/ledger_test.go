@@ -36,8 +36,83 @@ func TestConsolePortfolio(t *testing.T) {
 	// Local midnight falls between the first and second closes.
 	now := t0.In(time.FixedZone("trader", -10*3600-60)).Add(time.Hour)
 	view, err := ConsolePortfolio(ctx, d, now)
-	if err != nil || view["realizedTotal"] != 51.0 || view["dayPnl"] != 50.0 || len(view["trades"].([]map[string]any)) != 50 {
+	if err != nil || view["realizedTotal"] != 51.0 || view["dayPnl"] != 50.0 || len(view["trades"].([]map[string]any)) != 50 ||
+		view["tradeCount"] != int64(51) || view["winCount"] != int64(51) {
 		t.Fatal(view, err)
+	}
+}
+
+func TestConsolePortfolioNamesTheReasons(t *testing.T) {
+	d := setup(t, 1000)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	decide := func(key, reason string) {
+		t.Helper()
+		_, err := d.ExecContext(ctx, `INSERT INTO ledger_journal (at, action, reason, idempotency_key)
+			VALUES ('2026-01-05T10:00:00.000000Z', 'decision', NULLIF(?, ''), ?)`, reason, key)
+		check(err)
+	}
+	open := func(key string) int64 {
+		t.Helper()
+		return mustOpen(t, d, key, OpenInput{Notional: 100, Price: 100, Leverage: 2, Stop: 95})
+	}
+
+	decide("a", "flip up")
+	normal := open("a:open")
+	check(Close(ctx, d, "stop-a", normal, 95, "stop", t0))
+
+	decide("b", "breakout")
+	parent := open("b:open")
+	_, err := ClosePartial(ctx, d, "part", parent, 0.5, 101, "target", t0)
+	check(err)
+
+	decide("c", "momentum")
+	decide("d", "momentum is gone")
+	byBot := open("c:open")
+	check(Close(ctx, d, "d:close", byBot, 101, "decision", t0))
+
+	bare := open("e:open") // no decision row
+	check(Close(ctx, d, "f:close", bare, 99, "decision", t0))
+	decide("g", "")
+	check(Close(ctx, d, "stop-g", open("g:open"), 95, "stop", t0))
+	open("manual") // no decision key
+
+	// The import writes this row for a position of the engine.
+	imported := open("engine")
+	_, err = d.ExecContext(ctx, `UPDATE ledger_journal SET action='import' WHERE action='open' AND position_id=?`, imported)
+	check(err)
+
+	view, err := ConsolePortfolio(ctx, d, t0)
+	check(err)
+	text := func(v any) string {
+		switch s := v.(type) {
+		case string:
+			return s
+		case *string:
+			if s != nil {
+				return *s
+			}
+		}
+		return "none"
+	}
+	var got []string
+	for _, tr := range view["trades"].([]map[string]any) {
+		got = append(got, fmt.Sprintf("%v: %s, %s", tr["close_reason"], text(tr["open_reason"]), text(tr["close_decision"])))
+	}
+	want := []string{"stop: none, none", "decision: none, none", "decision: momentum, momentum is gone", "target: breakout, none", "stop: flip up, none"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("trades %q, want %q", got, want)
+	}
+	got = nil
+	for _, p := range view["positions"].([]map[string]any) {
+		got = append(got, text(p["open_reason"]))
+	}
+	if want := []string{"breakout", "none", "none"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("positions %q, want %q", got, want)
 	}
 }
 
@@ -55,12 +130,12 @@ func TestConsolePortfolioCountsFromTheBalanceReset(t *testing.T) {
 		check(Close(ctx, d, key+"-close", id, price, "exit", t0))
 	}
 	// Each case books one unit, so a trade realizes its price minus 100. old lists the trades newest first.
-	view := func(step string, realized float64, resetAt *time.Time, old ...bool) {
+	view := func(step string, realized float64, count, wins int64, resetAt *time.Time, old ...bool) {
 		t.Helper()
 		v, err := ConsolePortfolio(ctx, d, t0.Add(time.Hour))
 		check(err)
 		at := v["resetAt"].(*time.Time)
-		if v["realizedTotal"] != realized || v["dayPnl"] != realized || (at == nil) != (resetAt == nil) || at != nil && !at.Equal(*resetAt) {
+		if v["realizedTotal"] != realized || v["dayPnl"] != realized || v["tradeCount"] != count || v["winCount"] != wins || (at == nil) != (resetAt == nil) || at != nil && !at.Equal(*resetAt) {
 			t.Fatalf("%s: %v, resetAt %v", step, v, at)
 		}
 		trades := v["trades"].([]map[string]any)
@@ -77,24 +152,24 @@ func TestConsolePortfolioCountsFromTheBalanceReset(t *testing.T) {
 	check(Halt(ctx, d, "halt", "test", t0))
 	check(ResetHalt(ctx, d, "halt-reset", t0))
 	trade("a", 101)
-	view("halt reset only", 1, nil, false)
+	view("halt reset only", 1, 1, 1, nil, false)
 
 	first, second := t0.Add(time.Minute), t0.Add(2*time.Minute)
 	mustOpen(t, d, "forced", OpenInput{Notional: 100, Price: 100, Leverage: 2, Stop: 95})
 	check(Mark(ctx, d, "mark", map[string]float64{"WTI": 103}, t0))
 	check(ResetBalance(ctx, d, "r1", first))
-	view("after the reset", 0, &first, true, true)
+	view("after the reset", 0, 0, 0, &first, true, true)
 	trade("b", 105)
-	view("trade after the reset", 5, &first, false, true, true)
+	view("trade after the reset", 5, 1, 1, &first, false, true, true)
 	check(ResetBalance(ctx, d, "r2", second))
 	trade("c", 98)
-	view("newest reset", -2, &second, false, true, true, true)
+	view("newest reset", -2, 1, 0, &second, false, true, true, true)
 
 	d = setup(t, 1000)
 	check(ResetBalance(ctx, d, "empty", first))
-	view("reset without trades", 0, &first)
+	view("reset without trades", 0, 0, 0, &first)
 	trade("d", 101)
-	view("first trade ever", 1, &first, false)
+	view("first trade ever", 1, 1, 1, &first, false)
 }
 
 func TestResetBalance(t *testing.T) {

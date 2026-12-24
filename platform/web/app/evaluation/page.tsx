@@ -3,10 +3,20 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Card, Loading, Stat } from '@/components/ui';
 import { api } from '@/lib/api';
+import { pairOf } from '@/lib/bots';
 import { ContractError, evaluationSchema, type Evaluation } from '@/lib/contract';
+import type { GoSettings } from '@/lib/settings';
 import { when } from '@/lib/time';
 
-const pct = (value: number | null) => value == null ? '—' : `${value}%`;
+const pct = (value: number | null) => value == null ? '—' : `${Number(value.toFixed(4))}%`;
+const money = (value: number | null) => value == null ? '—' : value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// The names of the market conditions and of their states. An unknown key shows unchanged.
+const NAMES = new Map(Object.entries({
+  trendStrength: 'Trend strength', direction: 'Direction', impulse: 'Impulse', location: 'Distance from average price', exhaustion: 'Exhaustion',
+  trending: 'Trending', ranging: 'Sideways', neutral: 'Neutral', aligned: 'With the signal', counter: 'Against the signal', mixed: 'Mixed',
+  impulsive: 'Strong', thin: 'Weak', clear: 'Not exhausted', veto: 'Exhausted',
+}));
 
 function strategy({ strategyName, strategyId, strategyDbVersion }: Evaluation['audit'][number] | Evaluation['scoreboard'][number]) {
   const name = strategyName || (strategyId == null ? 'Unattributed' : `Strategy #${strategyId}`);
@@ -14,46 +24,84 @@ function strategy({ strategyName, strategyId, strategyDbVersion }: Evaluation['a
 }
 
 export default function EvaluationPage() {
+  const [pairs, setPairs] = useState<string[]>([]);
+  const [pair, setPair] = useState<string | null>(null); // empty: the api picks the pair. null: not known yet.
+  const [answered, setAnswered] = useState<string | null>(null); // the pair of the last answer
   const [report, setReport] = useState<Evaluation | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The page is prebuilt, so only an effect can read the address.
   useEffect(() => {
+    const query = new URLSearchParams(window.location.search);
+    const instrument = query.get('instrument'), granularity = query.get('granularity');
+    const wanted = instrument && granularity ? [`${instrument}|${granularity}`] : [];
+    api<GoSettings>('/settings').then(({ settings }) => Object.keys(settings.bot?.bots ?? {}).map(pairOf)).catch(() => []).then((bots) => {
+      const all = bots.length ? [...new Set([...bots, ...wanted])] : [];
+      setPairs(all);
+      setPair(all.length ? wanted[0] ?? all[0] : '');
+    });
+  }, []);
+  useEffect(() => {
+    if (pair == null) return;
     let active = true;
-    api('/evaluation', undefined, evaluationSchema).then(
-      data => { if (active) setReport(data); },
+    const [instrument, granularity] = pair.split('|');
+    api(`/evaluation${pair && `?${new URLSearchParams({ instrument, granularity })}`}`, undefined, evaluationSchema).then(
+      data => { if (active) { setReport(data); setError(null); setAnswered(pair); } },
       e => {
-        if (active) setError(e instanceof ContractError ? e.message : 'Evaluation unavailable. Check the API connection and reload the page.');
+        if (active) { setError(e instanceof ContractError ? e.message : 'Evaluation unavailable. Check the API connection and reload the page.'); setAnswered(pair); }
       },
     );
     return () => { active = false; };
-  }, []);
-
-  if (error) return <main className="wrap"><p role="alert" className="msg err">{error}</p></main>;
-  if (!report) return <Loading full />;
-  const { scoreboard, baselines, gateDisagreement: gate, axisExpectancy, audit, stale } = report;
-  const axes = Object.entries(axisExpectancy ?? {}).flatMap(([axis, buckets]) =>
-    Object.entries(buckets).map(([verdict, bucket]) => ({ axis, verdict, ...bucket })));
+  }, [pair]);
+  const choose = (next: string) => {
+    const [instrument, granularity] = next.split('|');
+    window.history.replaceState(null, '', `?${new URLSearchParams({ instrument, granularity })}`);
+    setPair(next);
+  };
 
   return (
     <main className="wrap grid">
       <div className="top"><h1>Evaluation</h1><Link href="/portfolio">Portfolio</Link></div>
-      <Card title="Scoreboard" aside={<span className="chip">All instruments · paper account</span>}>
-        {!scoreboard.length ? <p className="muted">No trades to score.</p> : (
-          <div className="scroll"><table>
-            <thead><tr><th>Strategy</th><th>Trades</th><th>Realized</th><th>Wins</th><th>Losses</th><th>Win rate</th>
-              <th>Avg win</th><th>Avg loss</th><th>Profit factor</th><th>Max drawdown</th></tr></thead>
-            <tbody>{scoreboard.map((row, i) => <tr key={i}>
-              <td>{strategy(row)} {row.strategyVersion}</td><td>{row.trades}</td><td>{row.totalRealized}</td>
-              <td>{row.wins}</td><td>{row.losses}</td><td>{pct(row.winRatePct)}</td>
-              <td>{row.avgWin ?? '—'}</td><td>{row.avgLoss ?? '—'}</td>
-              <td>{row.profitFactor === 'inf' ? '∞' : row.profitFactor ?? '—'}</td><td>{pct(row.maxDrawdownPct)}</td>
-            </tr>)}</tbody>
-          </table></div>
-        )}
-      </Card>
+      {report && <Scoreboard rows={report.scoreboard} />}
+      {pair && <label className="field" style={{ margin: 0, justifyItems: 'start' }}><span>Instrument and timeframe</span>
+        <select value={pair} onChange={(e) => choose(e.target.value)}>{pairs.map((p) => <option key={p} value={p}>{p.replace('|', ' ')}</option>)}</select></label>}
+      {/* the figures of one pair never stand under the name of another */}
+      {pair == null || answered !== pair ? <Loading full /> : error ? <p role="alert" className="msg err">{error}</p>
+        : report && <PairCards report={report} pair={pair.replace('|', ' ')} />}
+    </main>
+  );
+}
+
+function Scoreboard({ rows }: { rows: Evaluation['scoreboard'] }) {
+  const worstFirst = [...rows].sort((a, b) => a.totalRealized - b.totalRealized);
+  return (
+    <Card title="Scoreboard" aside={<span className="chip">All instruments · paper account</span>}>
+      {!rows.length ? <p className="muted">No trades to score.</p> : (
+        <div className="scroll" tabIndex={0} role="region" aria-label="Scoreboard"><table>
+          <thead><tr><th>Strategy</th><th>Trades</th><th>Realized</th><th>Wins</th><th>Losses</th><th>Win rate</th>
+            <th>Avg win</th><th>Avg loss</th><th>Profit factor</th><th>Max drawdown</th></tr></thead>
+          <tbody>{worstFirst.map((row, i) => <tr key={i}>
+            <td>{strategy(row)} {row.strategyVersion}</td><td>{row.trades}</td>
+            <td className={row.totalRealized > 0 ? 'good-t' : row.totalRealized < 0 ? 'bad-t' : ''}>{money(row.totalRealized)}</td>
+            <td>{row.wins}</td><td>{row.losses}</td><td>{pct(row.winRatePct)}</td>
+            <td>{money(row.avgWin)}</td><td>{money(row.avgLoss)}</td>
+            <td>{row.profitFactor === 'inf' ? '∞' : money(row.profitFactor)}</td><td>{pct(row.maxDrawdownPct)}</td>
+          </tr>)}</tbody>
+        </table></div>
+      )}
+    </Card>
+  );
+}
+
+function PairCards({ report, pair }: { report: Evaluation; pair: string }) {
+  const { baselines, gateDisagreement: gate, axisExpectancy, audit, stale } = report;
+  const axes = Object.entries(axisExpectancy ?? {}).flatMap(([axis, buckets]) =>
+    Object.entries(buckets).map(([verdict, bucket]) => ({ axis, verdict, ...bucket })));
+  return (
+    <>
       <Card title="Baselines" aside={<span className={stale == null ? 'chip' : stale ? 'chip warn' : 'chip ok'}>
         {stale == null ? 'Candle freshness unavailable' : stale ? 'Stale candles' : 'Fresh candles'}
       </span>}>
-        <p className="muted">Configured instrument and granularity{baselines && <> · {baselines.window.candles} candles · {when(baselines.window.from, { year: 'numeric' })} – {when(baselines.window.to, { year: 'numeric' })}</>}</p>
+        <p className="muted">{pair || 'Configured instrument and timeframe'}{baselines && <> · {baselines.window.candles} candles · {when(baselines.window.from, { year: 'numeric' })} – {when(baselines.window.to, { year: 'numeric' })}</>}</p>
         {!baselines ? <p>Insufficient candle history.</p> : (
           <div className="grid stats">
             <Stat label="Buy and hold return" value={pct(baselines.buyAndHold.totalReturnPct)} />
@@ -63,21 +111,7 @@ export default function EvaluationPage() {
           </div>
         )}
       </Card>
-      <Card title="Gate disagreement">
-        {gate ? <p>{gate.disagreements} of {gate.checked} comparable decisions disagreed with the gate.</p>
-          : <p className="muted">Insufficient history. The gate needs 10 comparable decisions.</p>}
-      </Card>
-      <Card title="Axis expectancy">
-        {!axes.length ? <p className="muted">No resolved signals.</p> : (
-          <div className="scroll"><table>
-            <thead><tr><th>Axis</th><th>Verdict</th><th>Signals</th><th>Expectancy</th></tr></thead>
-            <tbody>{axes.map((row, i) => <tr key={i}>
-              <td>{row.axis}</td><td>{row.verdict}</td><td>{row.signals}</td><td>{pct(row.expectancyPct)}</td>
-            </tr>)}</tbody>
-          </table></div>
-        )}
-      </Card>
-      <Card title="Decision audit" aside={<span className="muted">Newest first · Up to 50 entries</span>}>
+      <Card title="Bot decisions" aside={<span className="muted">Newest first · Up to 50 entries</span>}>
         {!audit.length ? <p className="muted">No journal entries.</p> : (
           <ol className="news">{audit.map(entry => (
             <li key={entry.id}>
@@ -90,6 +124,20 @@ export default function EvaluationPage() {
           ))}</ol>
         )}
       </Card>
-    </main>
+      <Card title="Bot against alert filter">
+        {gate ? <p>{gate.disagreements} of {gate.checked} comparable decisions disagreed with the alert filter.</p>
+          : <p className="muted">Insufficient history. The comparison needs 10 comparable decisions.</p>}
+      </Card>
+      <Card title="Result by market condition">
+        {!axes.length ? <p className="muted">No resolved signals.</p> : (
+          <div className="scroll"><table>
+            <thead><tr><th>Condition</th><th>State</th><th>Signals</th><th>Average result</th></tr></thead>
+            <tbody>{axes.map((row, i) => <tr key={i}>
+              <td>{NAMES.get(row.axis) ?? row.axis}</td><td>{NAMES.get(row.verdict) ?? row.verdict}</td><td>{row.signals}</td><td>{pct(row.expectancyPct)}</td>
+            </tr>)}</tbody>
+          </table></div>
+        )}
+      </Card>
+    </>
   );
 }
