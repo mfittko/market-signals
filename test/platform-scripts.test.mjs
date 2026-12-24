@@ -684,7 +684,7 @@ const launcherFixture = (dir) => {
   const la = join(dir, 'home', 'LaunchAgents'), settings = join(dir, 'settings.json');
   const run = (body, extra) => sh(`source platform/scripts/switch-launchd.sh
     WT="$DIR"; MAIN="$DIR"; PLAT="$DIR/plat"; LA="$DIR/home/LaunchAgents"; SETTINGS="$DIR/settings.json"
-    ${body}`, { DIR: dir, HOME: join(dir, 'home'), PATH: `${join(dir, 'bin')}:${process.env.PATH}`, MS_ALLOW_LIVE_SWITCH: '1', STUB_SERVED: 'want', ...extra });
+    ${body}`, { DIR: dir, HOME: join(dir, 'home'), PATH: `${join(dir, 'bin')}:${process.env.PATH}`, MS_ALLOW_LIVE_SWITCH: '1', MS_CONSOLE_PORT: '', STUB_SERVED: 'want', ...extra });
   const log = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : '');
   return { la, settings, read, run, log };
 };
