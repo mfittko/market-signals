@@ -6,7 +6,7 @@ import { pairOf, readPauses } from '@/lib/bots';
 import { LABELS, loadSettings, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, Loading } from '@/components/ui';
-import { AlertsCard, CardSave, FilterCard, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Run } from '@/components/MoreSettings';
+import { AlertsCard, CardSave, DesignCard, FilterCard, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Run } from '@/components/MoreSettings';
 
 type LlmSettings = {
   provider?: string; model?: string; models?: Record<string, string>;
@@ -63,6 +63,7 @@ export default function SettingsPage() {
           {/* the card shows the held settings, and a new key would drop its message and focus */}
           <WatchersCard reload={reloadAll} />
           <GoBotsCard bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} />
+          <DesignCard reload={reloadAll} />
         </div>
       </div>
     </main>

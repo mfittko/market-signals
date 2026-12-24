@@ -49,18 +49,23 @@ export function WatchersCard({ reload }: { reload: Reload }) {
   );
 }
 
-// This switch belongs to the Go cycles.
-function NoTradeGate({ reload }: { reload: Reload }) {
+// One stored switch with its own save. unset is the state of a key that is not stored.
+function SettingSwitch({ name, field, unset, hint, reload, children }: { name: string; field: 'noTradeGateEnabled' | 'newDesign'; unset: boolean; hint: string; reload: Reload; children: ReactNode }) {
   const { data, loading } = useSettings();
   const saving = useGoSave();
   const card = useRef<HTMLDivElement>(null);
-  return <div className="form" ref={card} tabIndex={-1} role="group" aria-label="No-trade gate">
-    <label><span><input type="checkbox" disabled={!data || loading > 0} checked={data?.settings.noTradeGateEnabled ?? true}
-      onChange={(e) => { const noTradeGateEnabled = e.target.checked; void saving.save(() => ({ noTradeGateEnabled }), 'Saved.'); }} /> Mute alerts and block new paper entries during wide spreads or thin hours</span></label>
-    <span className="small muted">Alert rules are not muted.</span>
+  return <div className="form" ref={card} tabIndex={-1} role="group" aria-label={name}>
+    <label><span><input type="checkbox" disabled={!data || loading > 0} checked={data?.settings[field] ?? unset}
+      onChange={(e) => { const on = e.target.checked; void saving.save(() => ({ [field]: on }), 'Saved.'); }} /> {children}</span></label>
+    <span className="small muted">{hint}</span>
     <SaveNote saving={saving} reload={reload} card={card} />
   </div>;
 }
+
+export const DesignCard = ({ reload }: { reload: Reload }) => <Card title="Console">
+  <SettingSwitch name="Console design" field="newDesign" unset={false} reload={reload}
+    hint="The Desk shows the system status and your open paper positions, and it lists markets with a paused bot first. The switch applies to every browser.">New design</SettingSwitch>
+</Card>;
 
 type Reload = () => Promise<boolean>;
 // The result of a Go save, beside the control that saved. Both regions stay mounted, so a screen reader announces a change.
@@ -125,7 +130,8 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
   return (
     <Card title="Alerts and notifications">
       <div className="form">
-        <NoTradeGate reload={reload} />
+        <SettingSwitch name="No-trade gate" field="noTradeGateEnabled" unset reload={reload}
+          hint="Alert rules are not muted.">Mute alerts and block new paper entries during wide spreads or thin hours</SettingSwitch>
         <div>
           <strong>Desktop notifications from this console</strong>
           {perm === 'unsupported' && <p className="small muted">This browser has no notification support.</p>}

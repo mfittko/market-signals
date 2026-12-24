@@ -3,7 +3,7 @@ import { api, type ApiError } from '@/lib/api';
 
 export type BotEntry = { enabled?: boolean; allocationPct?: number | null; strategyName?: string; riskPct?: number | null };
 export type Bots = Record<string, BotEntry>;
-type Values = { watchers?: string; instrument?: string; granularity?: string; bot?: { bots?: Bots }; noTradeGateEnabled?: boolean; [key: string]: unknown };
+type Values = { watchers?: string; instrument?: string; granularity?: string; bot?: { bots?: Bots }; noTradeGateEnabled?: boolean; newDesign?: boolean; [key: string]: unknown };
 export type GoSettings = { revision: number; settings: Values };
 type Held = { data?: GoSettings; reads: number; loading: number; error: string }; // reads: the number of successful reads
 
