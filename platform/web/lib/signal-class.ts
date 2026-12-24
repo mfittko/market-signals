@@ -1,8 +1,9 @@
 import { barMs } from './forming-bar.ts';
 import { timeMs } from './time.ts';
 
-// The alert owner records a verdict on every signal row. 'alert' (the filter said yes) and 'unfiltered' (the filter is
-// off) passed; the notified field tells whether the alert was sent.
+// The alert owner records a verdict on every signal row. 'alert' covers a flip that the filter passed, a
+// flip whose filter call failed, and an impulse, which no filter judges. 'unfiltered' is a flip while the filter is off.
+// Both count as alerted; the notified field tells whether the alert was sent.
 // Other values: 'suppress' (filter said no), 'duplicate' (re-detected flip), 'backfill' (history loaded at start-up),
 // 'muted' (held back by the no-trade gate), and null (not judged yet, or an impulse the notify rules held back).
 export const isAlerted = (s: { verdict?: string | null }) => s.verdict === 'alert' || s.verdict === 'unfiltered';
