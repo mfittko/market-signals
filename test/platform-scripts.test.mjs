@@ -626,6 +626,7 @@ const deployFixture = (dir) => {
   stub(join(bin, 'launchctl'), `case "$1" in
   print) [ -f "$DIR/loaded-\${2##*/}" ] ;;
   bootstrap) [ -z "$STUB_BOOTSTRAP_FAIL" ] || exit 1; echo "bootstrap \${3##*/}" >>"$DIR/launchctl.log" ;;
+  bootout) echo "$*" >>"$DIR/launchctl.log"; rm -f "$DIR/loaded-\${2##*/}" ;;
   *) echo "$*" >>"$DIR/launchctl.log" ;;
 esac`);
   stub(join(bin, 'curl'), 'echo "$*" >>"$DIR/curl.log"; echo "{\\"build\\":{\\"commit\\":\\"$STUB_SERVED\\"}}"');
@@ -736,14 +737,32 @@ test('up leaves the plists and the loaded jobs of the engine and of the old watc
   }
 });
 
-test('up stops before any change without MS_ALLOW_LIVE_SWITCH=1, after the answer no, or when settings.json is missing or not JSON', () => {
+test('up unloads a loaded platform job before it loads the job again', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-up-reload-'));
+  try {
+    const { settings, run, log } = launcherFixture(dir);
+    writeFileSync(settings, '{"backupDir":"/x"}');
+    const jobs = ['api', 'backup'].map((j) => `com.market-signals.platform-${j}`);
+    for (const j of jobs) writeFileSync(join(dir, `loaded-${j}`), '');
+    const r = run('up -y');
+    assert.equal(r.status, 0, r.stderr);
+    const calls = log('launchctl.log').trim().split('\n');
+    for (const j of jobs) {
+      assert.deepEqual(calls.filter((c) => c.includes(j)), [`bootout gui/${process.getuid()}/${j}`, `bootstrap ${j}.plist`]);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('up stops before any change without MS_ALLOW_LIVE_SWITCH=1, after the answer no, or when settings.json is missing, empty, blank, not JSON or no JSON object', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-up-refuse-'));
   try {
     const cases = [
       ['{}', 'up -y', { MS_ALLOW_LIVE_SWITCH: '' }, /set MS_ALLOW_LIVE_SWITCH=1/],
       ['{}', 'echo n | up', {}, /cancelled/],
       [null, 'up -y', {}, /could not read .*settings\.json; nothing changed/],
-      ['{not json', 'up -y', {}, /could not read .*settings\.json; nothing changed/],
+      ...['{not json', '', ' \n', '[]', 'null', '"/x"'].map((file) => [file, 'up -y', {}, /could not read .*settings\.json; nothing changed/]),
     ];
     for (const [i, [file, body, env, message]] of cases.entries()) {
       const caseDir = join(dir, String(i));
@@ -796,7 +815,10 @@ test('status lists the engine job and the old watcher job while each is loaded o
     assert.deepEqual(lines(), loaded, 'loaded without a plist');
     for (const f of jobs) rmSync(f);
     for (const f of plists) writeFileSync(f, '');
-    assert.deepEqual(lines(), OLD_JOBS.map((j) => `not loaded:     ${j} (retired, plist installed)`));
+    const installed = OLD_JOBS.map((j) => `not loaded:     ${j} (retired, plist installed)`);
+    assert.deepEqual(lines(), installed);
+    for (const f of plists) { rmSync(f); symlinkSync(join(dir, 'gone.plist'), f); }
+    assert.deepEqual(lines(), installed, 'dangling symlink');
     for (const f of plists) rmSync(f);
     assert.deepEqual(lines(), []);
   } finally {
@@ -1106,7 +1128,7 @@ const liveCheckouts = () => {
   Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), MS_RUN_DIR: '', MS_SETTINGS: undefined, HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
   const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main, env, encoding: 'utf8' }).status, 0);
   git('init', '-q'); git('add', '.'); git('commit', '-qm', 'x'); git('worktree', 'add', '-q', wt);
-  const run = (checkout, ...args) => spawnSync('bash', [join(checkout, 'platform', 'scripts', args[0]), ...args.slice(1)], { cwd: dir, env: { ...env,...(args[0] === 'switch-launchd.sh' && { MS_ALLOW_LIVE_SWITCH: '1' }) }, encoding: 'utf8' });
+  const run = (checkout, ...args) => spawnSync('bash', [join(checkout, 'platform', 'scripts', args[0]), ...args.slice(1)], { cwd: dir, env: { ...env, ...(args[0] === 'switch-launchd.sh' && { MS_ALLOW_LIVE_SWITCH: '1' }) }, encoding: 'utf8' });
   return { dir, main, wt, run };
 };
 

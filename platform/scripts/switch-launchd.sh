@@ -6,8 +6,9 @@
 #   scripts/switch-launchd.sh status     show what launchd runs and from where (read-only)
 #   MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up   install or update the live setup; main checkout only (asks first; -y skips the question)
 #
-# `up` writes nothing to data/settings.json and reads only backupDir from it. A file that it cannot read stops `up`
-# before any change. `up` changes the live stack, so it refuses to run unless MS_ALLOW_LIVE_SWITCH=1 is set.
+# `up` writes nothing to data/settings.json and reads only backupDir from it. A missing file, or one
+# that holds no JSON object, stops `up` before any change. `up` changes the live stack, so it refuses to run unless
+# MS_ALLOW_LIVE_SWITCH=1 is set.
 #
 # The Node engine and the old five-minute watcher are retired. `up` never touches their jobs or plists. `status` lists
 # each of the two while its job is loaded or its plist exists. docs/launch-agents.md says how the owner removes them.
@@ -183,9 +184,9 @@ status() {
   console_health && echo "console:        answering on http://127.0.0.1:$PORT" || echo "console:        not answering on port $PORT"
   echo "worktree:       $WT ($(git -C "$WT" branch --show-current))"
   echo "main checkout:  $MAIN"
-  for j in $OLD_JOBS; do
+  for j in $OLD_JOBS; do # -L also finds a dangling symlink
     if loaded "$j"; then echo "loaded:         $j (retired)"
-    elif [ -f "$LA/$j.plist" ]; then echo "not loaded:     $j (retired, plist installed)"; fi
+    elif [ -f "$LA/$j.plist" ] || [ -L "$LA/$j.plist" ]; then echo "not loaded:     $j (retired, plist installed)"; fi
   done
   if [ "$WT" = "$MAIN" ]; then echo "data:           $MAIN/data (main checkout, no link needed)"
   elif [ -L "$WT/data" ]; then echo "worktree data:  symlink to $(readlink "$WT/data")"
@@ -198,7 +199,8 @@ up() {
   [ "$WT" = "$MAIN" ] || die "up runs only in the main checkout $MAIN"
   command -v jq >/dev/null || die "jq is required"
   # the api reports the newest backup in its health
-  BACKUP_DIR="$(jq -r '.backupDir // empty' "$SETTINGS")" || die "could not read $SETTINGS; nothing changed"
+  # -e also fails on an empty or blank file, which gives jq no value at all
+  BACKUP_DIR="$(jq -er 'if type == "object" then .backupDir // "" else error("not a JSON object") end' "$SETTINGS")" || die "could not read a JSON object from $SETTINGS; nothing changed"
   status; echo
   echo "This will:"
   echo "  1. build the console stack and run it as three launchd jobs on port $PORT (replaces the dev.sh processes);"

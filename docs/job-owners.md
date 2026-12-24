@@ -352,8 +352,10 @@ the commit does not repeat the comparison and would go through. The commit itsel
 `cash reconciles with realized profit`, `candles per instrument and granularity`, `content:news_provider_state` or
 `every trade has a journal open entry`. An import creates each agent as disabled.
 
-If a step before step 5 fails, or `GET` still shows `node` after step 5, no stack sends. Keep the engine stopped, correct
-the cause and repeat the failed step. If the api is stopped, start it with step 4. Then continue with step 5.
+If a step before step 5 fails, or `GET` still shows `node` after step 5, no stack sends. Keep the engine stopped.
+If the api is stopped, start it again with the `launchctl bootstrap` command of step 4 while you correct the cause. Then
+stop it as in step 1. Repeat step 2 if it failed. Then run steps 3 to 6 in order, also when a later step than 3 failed.
+Do not skip the import of step 3.
 
 If `GET` gives no owners, read the flag from the store: `sqlite3 .dev/ms.db "SELECT value FROM settings WHERE key =
 'jobOwner.alerts'"`. No row and `"node"` both mean `node`.
@@ -540,7 +542,8 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
    `--commit`. The import carries the Node cash and the Node peak equity into the new Go account.
 
    If the dry run reports a difference or `"accountCreated": false`, do not commit.
-   Start the api with the `launchctl bootstrap` command of step 3. Leave `owners.bot` at `node`. With
+   Start the api with the `launchctl bootstrap` command of step 3. Leave `owners.bot` at `node`. With a difference,
+   correct the cause and repeat step 2. No paper bot runs until then, because step 1 disabled the Node combos. With
    `"accountCreated": false`, open a new issue for the Go store: it already holds a paper account from an
    earlier import, and these steps do not change an existing account.
 3. Start the api: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`.
@@ -697,11 +700,21 @@ reason.
 
 ## Way back
 
-Go keeps every job kind. The flag value `node` only stops the Go job, and no other stack takes the job over.
+Go keeps every job kind. For `alerts` and `bot`, the flag value `node` stops the Go job, and no other stack takes the job
+over. Candles and news ignore the flag.
 
 To undo a faulty change, revert its commit on `main` in a pull request and merge it. Pull `main` in the main checkout.
 Then run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from `platform/`. The api, the worker and the console
 then run the reverted code.
 
-Do not revert the [settings handoff](#settings-handoff) change, and do not deploy a commit from before it. The api of
-such a commit imports `data/settings.json` at each start and overwrites the Go settings with the old values of that file.
+If the change added a migration file in `platform/migrations/sqlite/`, keep that file in the revert. The live store has
+already applied it, and the api applies only files with a higher number (`platform/internal/db/sqlite.go`). Undo the
+schema change with a new migration file that has the next number.
+
+After the first edit in step 5 of the [settings handoff](#settings-handoff), do not revert the handoff change, and do not
+deploy a commit from before it. The api of such a commit imports `data/settings.json` at each start and overwrites the Go
+settings with the old values of that file.
+
+After the [old LaunchAgents are removed](launch-agents.md#remove-the-old-launchagents), do not revert the change that made
+`up` independent of the engine plist, and do not deploy a commit from before it. The older `up` refuses to run without
+that plist.

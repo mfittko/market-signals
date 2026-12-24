@@ -56,7 +56,8 @@ These are owner steps. Do them only after a version of `up` that does not need t
    ```
 
    If `rmdir` reports that the folder is not empty, list it with `ls -A ~/Library/LaunchAgents/.ms-backup`. Remove each
-   other copy of the two plists and run `rmdir` again.
+   other copy of the two plists and run `rmdir` again. When you repeat this step, `rmdir` can report
+   `No such file or directory`. You can ignore that error.
 4. Check that `platform/scripts/switch-launchd.sh status` names neither job.
 
 The files in `data/` stay. `data/settings.json` still holds `backupDir`, and the daily backup copies the Node databases.
