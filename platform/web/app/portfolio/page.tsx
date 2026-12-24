@@ -70,9 +70,11 @@ export default function PortfolioPage() {
   const ret = ((p.equity - p.startingBalance) / p.startingBalance) * 100;
   // Equity after each closed trade, oldest first, ending at the live equity.
   const byClose = [...counted].sort((a, b) => +new Date(a.close_time) - +new Date(b.close_time));
-  // The API returns recent closes only. Carry earlier gains and losses into the window.
-  // The SQL total and this sum add in another order, so a sub-cent difference is float residue.
-  const carried = Math.abs(realized - recentRealized) < 0.005 ? 0 : realized - recentRealized;
+  // The cash holds every result, but the list holds recent closes only, and results from before the import have no trade.
+  // The account and the trades add in another order, so a sub-cent difference is float residue.
+  const beyond = (known: number) => { const rest = p.cash + p.marginLocked - p.startingBalance - known; return Math.abs(rest) < 0.005 ? 0 : rest; };
+  const earlier = beyond(realized);
+  const carried = beyond(recentRealized);
   let run = p.startingBalance + carried;
   // Carried results predate the first retained close only, never its entry: positions can overlap.
   const start = byClose.length ? +new Date(carried ? byClose[0].close_time : byClose[0].entry_time) : Date.now();
@@ -84,12 +86,13 @@ export default function PortfolioPage() {
   return (
     <main className="wrap grid">
       {heading}
+      <p className="muted small" style={{ margin: 0 }}>Paper money. Each result is the position size times the price change in percent. Exchange rates are not included.</p>
       {p.halted && <p className="msg err">Kill switch is on. The bot opens no new positions.</p>}
       <div className="grid stats">
         <Stat label="Equity" value={money(p.equity)} hint={`${money(ret, true)}% since start`} tone={tone(p.equity - p.startingBalance)} />
         <Stat label="Cash" value={money(p.cash)} hint={`${money(p.marginLocked)} margin locked`} />
         <Stat label="Unrealized" value={money(p.unrealized, true)} tone={tone(p.unrealized)} />
-        <Stat label="Realized" value={money(realized, true)} tone={tone(realized)} hint={`${wins} of ${counted.length} trades won`} />
+        <Stat label="Realized" value={money(realized, true)} tone={tone(realized)} hint={`${wins} of ${counted.length} trades won${earlier ? ` · earlier result of ${money(earlier, true)} not included` : ''}`} />
         <Stat label="Today" value={money(p.dayPnl, true)} tone={tone(p.dayPnl)} />
       </div>
 
