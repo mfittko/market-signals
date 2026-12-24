@@ -4,9 +4,9 @@ import Link from 'next/link';
 import { Card, Loading, Stat } from '@/components/ui';
 import { api } from '@/lib/api';
 import { ContractError, evaluationSchema, type Evaluation } from '@/lib/contract';
+import { when } from '@/lib/time';
 
 const pct = (value: number | null) => value == null ? '—' : `${value}%`;
-const time = (stamp: string) => new Date(stamp).toLocaleString();
 
 function strategy({ strategyName, strategyId, strategyDbVersion }: Evaluation['audit'][number] | Evaluation['scoreboard'][number]) {
   const name = strategyName || (strategyId == null ? 'Unattributed' : `Strategy #${strategyId}`);
@@ -53,7 +53,7 @@ export default function EvaluationPage() {
       <Card title="Baselines" aside={<span className={stale == null ? 'chip' : stale ? 'chip warn' : 'chip ok'}>
         {stale == null ? 'Candle freshness unavailable' : stale ? 'Stale candles' : 'Fresh candles'}
       </span>}>
-        <p className="muted">Configured instrument and granularity{baselines && <> · {baselines.window.candles} candles · {time(baselines.window.from)} – {time(baselines.window.to)}</>}</p>
+        <p className="muted">Configured instrument and granularity{baselines && <> · {baselines.window.candles} candles · {when(baselines.window.from, { year: 'numeric' })} – {when(baselines.window.to, { year: 'numeric' })}</>}</p>
         {!baselines ? <p>Insufficient candle history.</p> : (
           <div className="grid stats">
             <Stat label="Buy and hold return" value={pct(baselines.buyAndHold.totalReturnPct)} />
@@ -82,7 +82,7 @@ export default function EvaluationPage() {
           <ol className="news">{audit.map(entry => (
             <li key={entry.id}>
               <strong>{entry.action === 'decision' ? `Proposal · ${entry.decision?.action ?? '—'} ${entry.decision?.side ?? ''}` : entry.action}</strong>
-              {' · '}<time dateTime={entry.at}>{time(entry.at)}</time>
+              {' · '}<time dateTime={entry.at}>{when(entry.at)}</time>
               {entry.action === 'decision' && <div className="muted">{entry.instrument} {entry.granularity} · {entry.event ?? '—'} · {strategy(entry)}</div>}
               {entry.reason && entry.reason !== entry.decision?.reasoning && <div>{entry.reason}</div>}
               {entry.decision?.reasoning && <div>{entry.decision.reasoning}</div>}

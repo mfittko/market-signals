@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { api, slugOf, type ShadowPosition } from '@/lib/api';
+import { held } from '@/lib/time';
 import { Card } from '@/components/ui';
 
 export const pnl = (p: ShadowPosition) => {
@@ -31,7 +32,7 @@ export function ShadowPositions() {
     <Card title={`Agent positions, advisory (${open} open)`}>
       {rows.length === 0 ? <p className="muted">No agent has opened a position yet. Advisory positions never touch the live paper portfolio.</p> : (
         <div className="scroll"><table>
-          <thead><tr><th>Instrument</th><th className="num">P/L</th><th>Status</th><th>Side</th><th className="num">Entry</th><th className="num">Stop</th><th className="num">Min held</th></tr></thead>
+          <thead><tr><th>Instrument</th><th className="num">P/L</th><th>Status</th><th>Side</th><th className="num">Entry</th><th className="num">Stop</th><th className="num">Held</th></tr></thead>
           <tbody>{rows.map((p) => {
             const v = pnl(p);
             return (
@@ -42,7 +43,7 @@ export function ShadowPositions() {
                 <td>{p.side}</td>
                 <td className="num">{p.entryPrice}</td>
                 <td className="num">{p.stop}</td>
-                <td className="num">{p.barsHeld}</td>
+                <td className="num" style={{ whiteSpace: 'nowrap' }}>{held(p.barsHeld)}</td>
               </tr>
             );
           })}</tbody>

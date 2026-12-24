@@ -20,7 +20,7 @@ const newestFirst = (a: Prediction, b: Prediction) => timeMs(b.askedAt) - timeMs
 const LABEL: Record<Action, string> = { long: 'Long', short: 'Short', no_trade: 'No trade' };
 const TONE: Record<Action, string> = { long: 'var(--good)', short: 'var(--bad)', no_trade: 'var(--muted)' };
 const pct = (v: number | null | undefined) => (v == null ? '–' : `${Math.round(v * 100)}%`);
-const hm = (iso: string) => new Date(timeMs(iso)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+const hm = (iso: string) => new Date(timeMs(iso)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const day = (iso: string) => new Date(timeMs(iso)).toLocaleDateString([], { month: 'short', day: 'numeric' });
 const age = (iso: string, now: number) => {
   const s = Math.max(0, Math.round((now - timeMs(iso)) / 1000));

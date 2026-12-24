@@ -10,6 +10,9 @@
 // instrument page, and three layout checks measure the run chart labels, the card gap on /runs and the version buttons.
 // The monitor check answers the health route and reads the Monitor pass stat and the condition chips on /runs.
 // The alert rule checks read the rule states on /alerts and change one rule through the isolated Go API.
+// The last checks read the menu, the phone layout, colours and filter of a stubbed alert feed, the 24-hour times, the
+// held times, the field size on a touch device, the focus below the sticky menu, the position of both
+// chart tooltips and a long tool argument.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -32,6 +35,7 @@ const THEMES = ['light', 'dark'];
 // the recovery line of every contract error; an unstubbed page that shows it failed to parse an api response
 const CONTRACT_RECOVERY = 'Rebuild and restart the console and the api from one commit.';
 const fixture = JSON.parse(readFileSync(join(here, 'fixtures/market-data.json'), 'utf8'));
+const evaluation = JSON.parse(readFileSync(join(here, 'fixtures/evaluation.json'), 'utf8'));
 
 const getJSON = async (path) => {
   const res = await fetch(BASE + path);
@@ -96,8 +100,8 @@ const stubKey = (method, path) => `${method} ${path.replace(/^\/instruments\/[^/
 const runPath = targets['/runs/[id]'];
 // the seeded flip run succeeded, so its detail page has a validation, an engine snapshot and the mock proposal
 const TEXT_CHECKS = [
-  { path: '/', text: 'Shadow · agents advise, nothing is traded', exact: true },
-  { path: '/runs', text: 'Shadow · agents advise, nothing is traded', exact: true },
+  { path: '/', text: 'Paper trading only', exact: true },
+  { path: '/runs', text: 'Paper trading only', exact: true },
   { path: runPath, text: 'not executed', exact: false },
   // "engine" shows in many places; the frozen snapshot card ends its Taken line with the source
   { path: runPath, text: /· engine$/, exact: false },
@@ -618,6 +622,319 @@ Object.assign(PAGE_CHECKS, {
   },
 });
 
+// The seed has one instrument and almost no feed, so these checks answer the reads of the alert feed in the browser:
+// 60 rows with one long reason, a failed and a sent rule fire, one expired rule, and signals that the filter held back.
+const LONG_REASON = `The flip follows a volume impulse and a higher low. ${'The spread is normal and the trend of the higher timeframe agrees. '.repeat(8)}${'x'.repeat(120)} End of the reason.`;
+const DAY = '2026-12-24T';
+const minute = (i) => `${DAY}${String(13 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00.123456789Z`;
+const signal = (i, verdict, notified = 0) => ({ kind: 'supertrend-flip', instrument: 'SMOKE/TEST', granularity: 'M5', time: minute(100 + i), signal: i % 2 ? 'sell' : 'buy', price: 90 + i, verdict, reason: i ? 'Short reason' : LONG_REASON, notified });
+const PASSED = ['Buy flip SMOKE/TEST M5 at 90', 'Sell flip SMOKE/TEST M5 at 91'];
+const HELD_BACK = ['Buy flip SMOKE/TEST M5 at 92', 'Sell flip SMOKE/TEST M5 at 93', 'Buy flip SMOKE/TEST M5 at 94'];
+const feedRule = (id, state, delivery) => ({
+  id, version: 1, instrument: 'SMOKE/TEST', timeframe: 'M5', cooldownBars: 5, mode: 'repeat', expiresAt: '2026-12-29T15:00:00Z', muted: false, state, reason: '',
+  conditions: [{ kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0 }], lastFire: { barTime: minute(90 + id), close: 91.5, delivery },
+});
+const FEED = {
+  settings: { revision: 1, settings: { watchers: 'SMOKE/TEST|M5' } },
+  signals: { signals: [signal(0, 'alert', 1), signal(1, 'unfiltered'), signal(2, 'suppress'), signal(3, 'duplicate'), signal(4, null)] },
+  runs: { runs: Array.from({ length: 40 }, (_, i) => ({ id: i + 1, status: 'succeeded', agentName: 'Trend agent', finishedAt: minute(i), proposal: { action: 'open', side: 'long', reasoning: 'Trend and volume agree.' } })) },
+  portfolio: { portfolio: {
+    startingBalance: 10000, cash: 9000, marginLocked: 500, unrealized: 5, equity: 10020, halted: false, dayPnl: 15, realizedTotal: 15,
+    positions: [{ id: 1, instrument: 'SMOKE/TEST', side: 'long', entry_price: 90, entry_time: minute(80), notional: 500, unrealized: 5 }],
+    trades: Array.from({ length: 15 }, (_, i) => ({ id: i + 1, instrument: 'SMOKE/TEST', side: 'short', notional: 500, entry_price: 91, entry_time: `${DAY}12:30:00Z`, close_price: 90, close_time: minute(40 + i), leverage: 1, realized: 1, close_reason: 'target' })),
+  } },
+  'alert-rules': { ok: true, rules: [feedRule(1, 'active', 'failed'), feedRule(2, 'active', 'sent'), feedRule(3, 'expired', 'sent')] },
+  watches: { ok: true, watches: [{
+    id: 1, instrument: 'SMOKE/TEST', openedAt: `${DAY}13:00:00Z`, deadline: `${DAY}14:30:00Z`, hardDeadline: `${DAY}17:00:00Z`, state: 'open', outcome: '',
+    triggers: [{ granularity: 'M1', barTime: `${DAY}12:59:00Z`, signal: 'buy', arrivedAt: `${DAY}13:00:00Z` }],
+    events: [{ time: minute(5), close: 90, decision: 'confirmed', text: 'SMOKE/TEST UP confirmed @ 90', delivery: 'failed', inputs: { judged: { signal: 'buy' }, impulseOpen: 89 } }],
+  }] },
+};
+const stubFeed = (page) => page.route(/\/api\/v1\/(?:settings|signals|runs|portfolio|alert-rules|watches)(?:\?|$)/, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: FEED[new URL(route.request().url()).pathname.slice('/api/v1/'.length)] }));
+const stubMarket = (page) => page.route(STUBBED, (route) => route.fulfill({ json: fixture[stubKey('GET', new URL(route.request().url()).pathname.slice('/api/v1'.length))] }));
+// the instrument page with two timeframes, signals and one trade, and with the live routes from the fixture
+const stubInstrument = async (page) => {
+  const detail = await getJSON('/api/v1/instruments/smoke-test');
+  const [trade] = FEED.portfolio.portfolio.trades;
+  Object.assign(detail, {
+    granularity: 'M5', granularities: ['M5', 'H1'].map((granularity) => ({ granularity, candles: 3, last: null })), signals: FEED.signals.signals,
+    trades: [{ positionId: 1, side: 'short', entryPrice: 91, entryTime: trade.entry_time, closePrice: 90, closeTime: trade.close_time, realized: 1, closeReason: 'target' }],
+  });
+  await stubMarket(page);
+  await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => route.fulfill({ json: detail }));
+};
+const openFeed = async (page, viewport) => {
+  await stubFeed(page);
+  if (viewport) await page.setViewportSize(viewport);
+  await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  await page.locator('.feed').waitFor({ timeout: SETTLE_CAP_MS });
+  await page.locator('.timeline').waitFor({ timeout: SETTLE_CAP_MS });
+};
+const feedRow = (page, title) => page.locator('.feed tbody tr').filter({ has: page.getByRole('link', { name: title, exact: true }) });
+const colorOf = (locator) => locator.evaluate((el) => getComputedStyle(el).color);
+// the colours that the variables of globals.css give on this page
+const colorVars = (page) => page.evaluate(() => Object.fromEntries(['good', 'bad', 'warn', 'accent', 'text', 'muted'].map((name) => {
+  const el = document.body.appendChild(document.createElement('i'));
+  el.style.color = `var(--${name})`;
+  const { color } = getComputedStyle(el);
+  el.remove();
+  return [name, color];
+})));
+const positionStub = async (page, status) => {
+  const { position, events } = await getJSON('/api/v1' + targets['/positions/[id]']);
+  Object.assign(position, { status, barsHeld: 1515, exitReason: 'stop' });
+  await page.route(/\/api\/v1\/positions(?:[/?]|$)/, (route) => route.fulfill({ json: new URL(route.request().url()).pathname.endsWith('/positions') ? { positions: [position] } : { position, events } }));
+};
+
+Object.assign(PAGE_CHECKS, {
+  ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`the menu marks the section of each page on ${vp}`, async (page) => {
+    await stubMarket(page);
+    await page.setViewportSize(viewport);
+    for (const [route, label, href] of [
+      ['/', 'Desk', '/'], ['/instruments/[slug]', 'Desk', '/'], ['/portfolio', 'Portfolio', '/portfolio'], ['/evaluation', 'Portfolio', '/portfolio'], ['/positions/[id]', 'Portfolio', '/portfolio'],
+      ['/strategies', 'Strategies', '/strategies'], ['/runs', 'Runs', '/runs'], ['/runs/[id]', 'Runs', '/runs'], ['/runs/coverage', 'Runs', '/runs'], ['/alerts', 'Alerts', '/alerts'], ['/settings', 'Settings', '/settings'],
+    ]) {
+      await page.goto(BASE + targets[route], { waitUntil: 'load' });
+      const links = await page.locator('.nav a').evaluateAll((els) => els.map((el) => ({
+        text: el.textContent, href: el.getAttribute('href'), current: el.getAttribute('aria-current'), visible: el.checkVisibility(),
+        underlined: getComputedStyle(el).textDecorationLine === 'underline', height: el.getBoundingClientRect().height,
+      })));
+      const underlined = links.filter((l) => l.visible && l.underlined).map((l) => l.text).join();
+      expect(underlined === (vp === 'phone' && href === '/' ? 'Market Signals' : label), `${route} underlines ${underlined}`);
+      const current = links.filter((l) => l.current).map((l) => `${l.text} ${l.current} ${l.href}`).join();
+      expect(current === (href === '/' ? 'Market Signals page /,Desk page /' : `${label} page ${href}`), `${route} marks ${current} as the current page`);
+      const low = links.filter((l) => l.visible && l.height < 44);
+      expect(vp !== 'phone' || !low.length, `menu links below 44 px: ${JSON.stringify(low)}`);
+    }
+  }])),
+  'a feed row on a phone shows time and delivery above the full text over the card width': async (page) => {
+    await openFeed(page, VIEWPORTS.phone);
+    const { rows, scroll, view } = await page.locator('.feed').evaluate((feed) => ({
+      scroll: feed.parentElement.scrollWidth, view: feed.parentElement.clientWidth,
+      rows: [...feed.tBodies[0].rows].map((r) => {
+        const [time, , text, delivery] = [...r.cells].map((c) => c.getBoundingClientRect());
+        return { width: text.width, firstLine: Math.abs(time.top - delivery.top) < 1, below: text.top >= Math.max(time.bottom, delivery.bottom), cut: [...r.querySelectorAll('td, a, div')].some((el) => el.scrollWidth > el.clientWidth && el.clientWidth > 0 || el.scrollHeight > el.clientHeight && el.clientHeight > 0) };
+      }),
+    }));
+    expect(rows.length === 60, `the feed has ${rows.length} rows`);
+    expect(scroll <= view, `the feed is ${scroll} px wide in ${view} px`);
+    const wrong = rows.filter((r) => Math.abs(r.width - view) > 1 || !r.firstLine || !r.below || r.cut);
+    expect(!wrong.length, `${wrong.length} rows are laid out wrong in ${view} px, the first is ${JSON.stringify(wrong[0])}`);
+    const reason = await feedRow(page, PASSED[0]).locator('td').nth(2).locator('div').innerText();
+    expect(reason === `Passed the filter: ${LONG_REASON}`, `the reason reads ${reason}`);
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(width <= VIEWPORTS.phone.width, `the page is ${width} px wide`);
+    // the changed display must not remove the table roles
+    const feed = page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Delivered' }) });
+    expect(await feed.getByRole('row').count() === 61, `the feed has ${await feed.getByRole('row').count()} rows for a screen reader`);
+    expect(await feed.getByRole('cell').count() === 180, `the feed has ${await feed.getByRole('cell').count()} cells for a screen reader`);
+  },
+  'red marks a failed delivery, and normal states have a neutral colour': async (page) => {
+    await openFeed(page);
+    const { bad, warn, accent, muted } = await colorVars(page);
+    const delivery = (id) => colorOf(feedRow(page, `SMOKE/TEST M5 alert rule ${id} fired at close 91.5`).locator('td').last());
+    expect(await delivery(1) === bad, `the failed delivery has the colour ${await delivery(1)}`);
+    expect(await delivery(2) !== bad, 'a sent delivery is red');
+    expect(await colorOf(feedRow(page, 'SMOKE/TEST UP confirmed @ 90').locator('td').last()) === bad, 'the failed watch message is not red in the feed');
+    const line = (id, text) => colorOf(ruleRow(page, id).getByText(text, { exact: true }));
+    expect(await line(1, 'message failed') === bad, `the failed message of the rule has the colour ${await line(1, 'message failed')}`);
+    expect(await line(2, 'message sent') === muted, 'a sent message of a rule is not neutral');
+    expect(await colorOf(ruleRow(page, 3).locator('.pill')) === muted, 'the pill of an expired rule is not neutral');
+    for (const title of ['Trend agent proposes to open long', 'Paper long opened on SMOKE/TEST at 90']) {
+      const color = await colorOf(page.getByRole('link', { name: title, exact: true }).first());
+      expect(color === accent && color !== warn, `${title} has the colour ${color}`);
+    }
+    const { runs } = await getJSON('/api/v1/runs?limit=50');
+    await page.unrouteAll();
+    await page.route(BASE + '/api/v1/runs?limit=50', (route) => route.fulfill({ json: { runs: runs.map((r) => ({ ...r, comparison: 'differ' })) } }));
+    await page.goto(BASE + '/runs', { waitUntil: 'load' });
+    const pill = page.locator('.pill').filter({ hasText: /^Differs from engine$/ }).first();
+    await pill.waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await colorOf(pill) === muted, `Differs from engine has the colour ${await colorOf(pill)}`);
+  },
+  'hide filtered-out signals hides exactly the signals that the filter held back': async (page) => {
+    await openFeed(page);
+    const filter = page.getByRole('checkbox', { name: 'hide filtered-out signals' });
+    const titles = () => page.locator('.feed tbody a').allTextContents();
+    const expectTitles = async (state, shown, hidden) => {
+      const got = await titles();
+      expect(shown.every((t) => got.includes(t)) && !hidden.some((t) => got.includes(t)), `${state}: the feed shows ${JSON.stringify(got.slice(0, 8))}`);
+    };
+    const others = ['Trend agent proposes to open long', 'Paper long opened on SMOKE/TEST at 90', 'Paper short on SMOKE/TEST closed +1.00', 'SMOKE/TEST M5 alert rule 1 fired at close 91.5', 'SMOKE/TEST UP confirmed @ 90'];
+    expect(await filter.isChecked(), 'the filter is off at the start');
+    await expectTitles('on', [...PASSED, ...others], HELD_BACK);
+    await filter.uncheck();
+    await feedRow(page, HELD_BACK[0]).waitFor({ timeout: SETTLE_CAP_MS });
+    // the feed stops at 60 rows, so the oldest rows can go
+    await expectTitles('off', [...PASSED, ...HELD_BACK, 'SMOKE/TEST M5 alert rule 1 fired at close 91.5'], []);
+    await filter.check();
+    await expectTitles('on again', PASSED, HELD_BACK);
+  },
+  'no page shows AM or PM in an en-US browser': async (page) => {
+    await stubFeed(page);
+    await positionStub(page, 'open');
+    await page.route(BASE + '/api/v1/evaluation', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: evaluation }));
+    await stubInstrument(page);
+    const read = async (what) => {
+      const text = await page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll('[title]')].map((el) => el.title)].join('\n'));
+      const found = text.match(/.*\b[AP]\.?M\b.*/);
+      expect(!found, `${what} shows ${found?.[0]}`);
+      expect(/\b\d\d:\d\d\b/.test(text), `${what} shows no time, so this check proves nothing`);
+    };
+    // the times that show only under the pointer
+    const hover = async (chart) => { await chart.waitFor({ timeout: SETTLE_CAP_MS }); await chart.hover(); };
+    const opened = {
+      '/': async () => { await page.getByRole('checkbox', { name: /^Only instruments/ }).uncheck({ timeout: SETTLE_CAP_MS }); await hover(page.getByRole('img', { name: /M5 candles, last/ }).first()); },
+      '/alerts': async () => { await page.locator('.feed').waitFor({ timeout: SETTLE_CAP_MS }); await page.locator('.timeline').waitFor({ timeout: SETTLE_CAP_MS }); await seeRule(page, 1, /Last fire/); },
+      '/portfolio': async () => { await page.getByRole('cell', { name: '25 h 15 min' }).waitFor({ timeout: SETTLE_CAP_MS }); await hover(page.getByRole('img', { name: /Equity from/ })); },
+      '/evaluation': () => page.getByText(/candles · .*20\d\d.* – .*20\d\d/).waitFor({ timeout: SETTLE_CAP_MS }), // the baseline window keeps its year
+      '/positions/[id]': () => page.getByRole('heading', { name: /^Audit trail/ }).waitFor({ timeout: SETTLE_CAP_MS }),
+      '/instruments/[slug]': async () => { await page.getByText('Short reason').first().waitFor({ timeout: SETTLE_CAP_MS }); await hover(page.locator('.chart-card svg[role="img"]')); },
+    };
+    for (const [route, ready] of Object.entries(opened)) {
+      await page.goto(BASE + targets[route], { waitUntil: 'load' });
+      expect(await page.evaluate(() => navigator.language) === 'en-US', 'the browser is not en-US');
+      await ready();
+      await read(route);
+    }
+    // the runs list and a run show their times only in the tooltips
+    await page.unrouteAll();
+    for (const route of ['/runs', '/runs/[id]']) {
+      await page.goto(BASE + targets[route], { waitUntil: 'load' });
+      await page.locator('time[title]').first().waitFor({ timeout: SETTLE_CAP_MS });
+      await read(route);
+    }
+  },
+  'a held time reads in hours and minutes on Portfolio and on the position page': async (page) => {
+    await positionStub(page, 'open');
+    await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
+    const table = page.locator('section.card').filter({ has: page.getByRole('heading', { name: /^Agent positions/ }) }).getByRole('table');
+    await table.getByRole('columnheader', { name: 'Held', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await table.getByRole('cell', { name: '25 h 15 min', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.goto(BASE + targets['/positions/[id]'], { waitUntil: 'load' });
+    await page.getByText('25 h 15 min held', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.unrouteAll();
+    await positionStub(page, 'closed');
+    await page.reload({ waitUntil: 'load' });
+    await page.getByText('stop, after 25 h 15 min', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+  },
+  'every field has a font of at least 16 px on a touch device': async (desktop) => {
+    const context = await desktop.context().browser().newContext({ viewport: VIEWPORTS.phone, hasTouch: true, isMobile: true });
+    try {
+      const page = await context.newPage();
+      await stubMarket(page);
+      const measure = async (what) => {
+        const sizes = await page.locator('input:not([type=checkbox]), select, textarea').evaluateAll((els) => els.map((el) => [el.outerHTML.slice(0, 100), parseFloat(getComputedStyle(el).fontSize)]));
+        expect(sizes.length, `${what} has no field, so this check proves nothing`);
+        const small = sizes.filter(([, size]) => size < 16);
+        expect(!small.length, `${what} has fields below 16 px: ${JSON.stringify(small)}`);
+      };
+      for (const [route, field] of [['/', 'select'], ['/instruments/[slug]', '.chat-form textarea'], ['/catalogue', 'textarea'], ['/settings', 'select'], ['/runs', 'select'], ['/runs/coverage', 'input']]) {
+        await page.goto(BASE + targets[route], { waitUntil: 'load' });
+        await page.locator('main').locator(field).first().waitFor({ timeout: SETTLE_CAP_MS });
+        await measure(route);
+      }
+      const { dialog } = await openStrategies(page, { status: 200, json: {} });
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await page.getByRole('textbox', { name: 'Strategy prompt', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      await measure('/strategies');
+      await openFeed(page);
+      await page.getByRole('button', { name: 'Edit rule 1', exact: true }).click();
+      await page.getByRole('form', { name: 'Edit rule 1' }).waitFor({ timeout: SETTLE_CAP_MS });
+      await measure('/alerts');
+    } finally { await context.close(); }
+  },
+  'the menu covers no item that the keyboard reaches backwards on a phone, and the ring of a feed link is inside the link': async (page) => {
+    await openFeed(page, VIEWPORTS.phone);
+    await page.locator('.feed a').last().focus();
+    const covered = [];
+    const feedRings = [];
+    let steps = 0;
+    for (; steps < 120; steps++) {
+      await page.keyboard.press(`Shift+${TAB}`);
+      const at = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el || el === document.body || el.closest('.nav')) return null;
+        return { top: el.getBoundingClientRect().top, menu: document.querySelector('.nav').getBoundingClientRect().bottom, item: el.outerHTML.slice(0, 100), feedRing: el.matches('.feed a') ? getComputedStyle(el).outlineOffset : null };
+      });
+      if (!at) break;
+      if (at.top < at.menu) covered.push(at);
+      if (at.feedRing) feedRings.push(at.feedRing);
+    }
+    expect(steps > 60 && steps < 120, `the focus made ${steps} steps before the menu`);
+    expect(!covered.length, `${covered.length} of ${steps} items are behind the menu, the first is ${JSON.stringify(covered[0])}`);
+    expect(feedRings.length && feedRings.every((offset) => offset === '-2px'), `the feed links have the outline offsets ${JSON.stringify(feedRings)}, want -2px`);
+  },
+  'the focused menu link, chart and timeframe button show their ring': async (page) => {
+    await stubInstrument(page);
+    await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+    const ring = (el) => { const s = getComputedStyle(el); return `${s.outlineStyle} ${s.outlineWidth} ${s.outlineOffset}`; };
+    for (const [name, item, want] of [
+      ['menu link', page.locator('.nav .brand'), 'solid 2px -2px'],
+      ['timeframe button', page.getByRole('group', { name: 'Granularity' }).getByRole('button').first(), 'solid 2px -4px'],
+      ['chart', page.locator('.chart-card svg[role="img"]'), 'solid 2px -2px'],
+    ]) {
+      await tabTo(page, item);
+      const got = await item.evaluate(ring);
+      expect(got === want, `the ${name} has the outline ${got}, want ${want}`);
+    }
+  },
+  'the equity tooltip stays inside the chart on a phone': async (page) => {
+    await stubFeed(page);
+    await page.setViewportSize(VIEWPORTS.phone);
+    await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
+    const chart = page.getByRole('img', { name: /^Equity from/ });
+    await chart.waitFor({ timeout: SETTLE_CAP_MS });
+    const { width } = await chart.boundingBox();
+    for (const x of [1, width / 4, width / 2, width * 3 / 4, width - 1]) {
+      await chart.hover({ position: { x, y: 100 } });
+      const at = await chart.evaluate((svg) => {
+        const box = svg.parentElement.getBoundingClientRect(), tip = svg.nextElementSibling.getBoundingClientRect();
+        return { left: tip.left - box.left, right: box.right - tip.right, page: document.documentElement.scrollWidth };
+      });
+      expect(at.left >= -0.5 && at.right >= -0.5 && at.page <= VIEWPORTS.phone.width, `at ${x} px the tooltip is at ${JSON.stringify(at)}`);
+    }
+  },
+  ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`the chart box keeps its width and stays off the focus ring at every bar on ${vp}`, async (page) => {
+    await stubInstrument(page);
+    const live = structuredClone(fixture['GET /instruments/*/live']);
+    live.candles = Array.from({ length: 20 }, (_, i) => ({ ...live.candles[0], time: minute(i * 5) }));
+    // the reason makes the box wider than its limit at each bar
+    live.signals = live.candles.map((c) => ({ ...FEED.signals.signals[0], time: c.time }));
+    await page.route(/\/api\/v1\/instruments\/smoke-test\/live/, (route) => route.fulfill({ json: live }));
+    await page.setViewportSize(viewport);
+    await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+    const chart = page.getByRole('img', { name: /^Candle chart of 20 bars/ });
+    await chart.waitFor({ timeout: SETTLE_CAP_MS });
+    await chart.focus();
+    await page.keyboard.press('ArrowRight'); // the last bar
+    const tip = page.locator('.chart-card .chart-tip');
+    for (let bar = 20; bar > 0; bar--) {
+      const at = await tip.evaluate((el) => {
+        const box = el.parentElement.getBoundingClientRect(), r = el.getBoundingClientRect();
+        return { left: r.left - box.left, right: box.right - r.right, width: r.width, want: Math.min(420, box.width * 0.8) };
+      });
+      expect(at.left >= 3.5 && at.right >= 3.5 && Math.abs(at.width - at.want) < 1, `at bar ${bar} the box is at ${JSON.stringify(at)}`);
+      await page.keyboard.press('ArrowLeft');
+    }
+  }])),
+  'a long tool argument does not widen the run page at 320 px': async (page) => {
+    const detail = await getJSON('/api/v1' + runPath);
+    const call = detail.events.find((e) => e.kind === 'tool_call');
+    call.payload.args = { reason: 'x'.repeat(200) };
+    call.at = new Date(new Date(call.at).setHours(0, 5, 12, 0)).toISOString();
+    await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: detail }));
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.goto(BASE + runPath, { waitUntil: 'load' });
+    await page.getByText('x'.repeat(200)).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.locator('.chart-card svg[role="img"]').waitFor({ timeout: SETTLE_CAP_MS });
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(width <= 320, `the page is ${width} px wide`);
+    const times = await page.locator('.timeline .t').allTextContents();
+    expect(times.includes('00:05:12'), `the tool call just after midnight is not 00:05:12 in ${times.join(', ')}`);
+  },
+});
+
 mkdirSync(OUT, { recursive: true });
 for (const f of readdirSync(OUT)) if (f === 'failures.jsonl' || f.endsWith('.png')) rmSync(join(OUT, f), { force: true });
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
@@ -705,6 +1022,7 @@ try {
             const rest = line.replace(STORED_ENGINE, '');
             if (/engine/i.test(route === '/runs/[id]' ? rest.replace(SNAPSHOT_SOURCE, '') : rest)) note(`the page names an engine: ${line}`);
           }
+          if (/nothing is traded/i.test(found.texts)) note('the page says that nothing is traded');
           if (found.contractError) note(`contract error shown: the page did not parse an api response`);
           if (found.scrollWidth > found.innerWidth) note(`horizontal overflow: scrollWidth ${found.scrollWidth} > ${found.innerWidth}`);
           for (const u of found.unnamed) note(`control without an accessible name: ${u}`);

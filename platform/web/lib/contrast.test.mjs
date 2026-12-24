@@ -48,6 +48,21 @@ test('text on every filled rule has a contrast of at least 4.5 in light and dark
   assert.deepEqual(low, []);
 });
 
+test('the border of every field has a contrast of at least 3 to its fill and to the page in light and dark', () => {
+  const fields = rules.filter(({ selector, decl }) => /\b(?:input|select|textarea)\b/.test(selector) && decl.border);
+  assert.deepEqual(fields.map((r) => r.selector), ['select', '.chat-form textarea', 'input:not([type=checkbox])', 'textarea']);
+  const low = [];
+  for (const [name, theme] of Object.entries(THEMES)) {
+    for (const { selector, decl } of fields) {
+      for (const against of [decl.background, 'var(--bg)']) {
+        const r = ratio(resolve(decl.border.replace('1px solid ', ''), theme), resolve(against, theme));
+        if (r < 3) low.push(`${name} ${selector} on ${against} ${r.toFixed(2)}`);
+      }
+    }
+  }
+  assert.deepEqual(low, []);
+});
+
 test('button, wizard, tab and chart price label text uses no literal white', () => {
   const white = /#fff(?:fff)?\b|\bwhite\b/i;
   const literal = rules.filter(({ selector, decl }) => /button|wizard|tabs|seg/.test(selector) && white.test(decl.color ?? '')).map((r) => r.selector);

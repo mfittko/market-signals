@@ -3,12 +3,13 @@ import { api, type RunRow } from '@/lib/api';
 import { alertRulesSchema, watchesSchema, type WatchEvent } from '@/lib/contract';
 import { loadSettings, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
 import { isAlerted, notAlertedLabel, notifiesSignal, signalId, signalTitle } from '@/lib/signal-class';
+import { timeMs } from '@/lib/time';
 import { validPair, watcherEntries } from '@/lib/watcher-merge';
 
 export type AlertKind = 'signal' | 'proposal' | 'trade' | 'rule' | 'watch';
 export type AlertEvent = {
   id: string; kind: AlertKind; at: string; title: string; detail: string;
-  href?: string; tone?: 'good' | 'bad' | 'warn'; alerted?: boolean; why?: string;
+  href?: string; tone?: 'good' | 'bad'; alerted?: boolean; why?: string;
   notifies?: boolean; // signals: sent and still new; rule fires: still new; watch events: not muted and still new
   delivery?: string; // rule fires and watch events only
 };
@@ -19,9 +20,7 @@ type Open = { id: number; instrument: string; side: string; entry_price: number;
 
 const slug = (s: string) => s.toLowerCase().replace('/', '-');
 
-// The engine writes nanosecond timestamps. WebKit cannot parse more than three
-// fractional digits, so trim them before parsing.
-export const timeMs = (t: string) => Date.parse(t.replace(/(\.\d{3})\d+/, '$1'));
+export { timeMs };
 const money = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`;
 
 // The pairs that Go watches, by the rule of WatchedPairs in internal/settings/schema.go: the entries with an instrument,
@@ -67,14 +66,14 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
     if (r.status !== 'succeeded' || !p || p.action === 'hold') continue;
     out.push({
       id: `r:${r.id}`, kind: 'proposal', at: r.finishedAt ?? r.updatedAt, title: `${r.agentName} proposes to ${p.action}${p.side ? ` ${p.side}` : ''}`,
-      detail: p.reasoning ?? '', href: `/runs/${r.id}`, tone: 'warn',
+      detail: p.reasoning ?? '', href: `/runs/${r.id}`,
     });
   }
   for (const t of pf?.trades ?? []) {
     out.push({ id: `t:${t.id}`, kind: 'trade', at: t.close_time, title: `Paper ${t.side} on ${t.instrument} closed ${money(t.realized)}`, detail: t.close_reason, href: `/instruments/${slug(t.instrument)}`, tone: t.realized >= 0 ? 'good' : 'bad' });
   }
   for (const o of pf?.positions ?? []) {
-    out.push({ id: `o:${o.id}`, kind: 'trade', at: o.entry_time, title: `Paper ${o.side} opened on ${o.instrument} at ${o.entry_price}`, detail: 'Open position', href: `/instruments/${slug(o.instrument)}`, tone: 'warn' });
+    out.push({ id: `o:${o.id}`, kind: 'trade', at: o.entry_time, title: `Paper ${o.side} opened on ${o.instrument} at ${o.entry_price}`, detail: 'Open position', href: `/instruments/${slug(o.instrument)}` });
   }
   for (const { id, instrument, timeframe, lastFire } of rules ?? []) {
     if (!lastFire) continue;

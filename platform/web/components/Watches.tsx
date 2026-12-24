@@ -1,9 +1,9 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import { timeMs, watchDelivery } from '@/lib/alerts';
+import { watchDelivery } from '@/lib/alerts';
 import { watchesSchema, type Watch, type WatchEvent } from '@/lib/contract';
-import { when } from '@/components/AlertRules';
+import { timeMs, when } from '@/lib/time';
 import { Card, Loading } from '@/components/ui';
 
 const PILL: Record<Watch['state'], [string, string]> = {
@@ -55,7 +55,7 @@ function WatchRow({ watch: w }: { watch: Watch }) {
         {w.outcome ? `Ended: ${endReason(w)}` : w.state === 'waiting for data' ? `Waits for new M1 bars. Ends ${when(w.hardDeadline)} at the latest.` : `Ends ${when(w.deadline)} if nothing new happens, and ${when(w.hardDeadline)} at the latest.`}
       </div>
       <ul className="timeline" style={{ gridColumn: '1 / -1' }}>
-        {steps.map((s, i) => <li key={i}><span className="t">{when(new Date(s.at).toISOString())}</span><div>{s.text}{s.note && <div className="small muted">{s.note}</div>}</div></li>)}
+        {steps.map((s, i) => <li key={i}><span className="t">{when(s.at)}</span><div>{s.text}{s.note && <div className="small muted">{s.note}</div>}</div></li>)}
       </ul>
     </li>
   );

@@ -83,7 +83,7 @@ export function SaveNote({ saving: { note: saved, setNote, saves }, reload, card
     setNote({ ok: true, text: 'Settings reloaded.', reload: true });
     card.current?.focus({ preventScroll: true });
   };
-  return <div ref={region} style={{ scrollMarginTop: 80 }}>{/* clears the sticky navigation, two lines high on a narrow screen */}
+  return <div ref={region}>
     <div role="status">{note?.ok && <p className="msg ok">{note.text}</p>}</div>
     <div role="alert">{note && !note.ok && <p className="msg err">{note.text}</p>}</div>
     {note?.conflict && <button type="button" ref={button} onClick={() => void again()}>Reload</button>}

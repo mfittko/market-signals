@@ -51,7 +51,7 @@ export const DELIVERY = 'A new fire sends a Pushover message while Pushover is o
 export function ruleState({ state, reason }: Pick<AlertRule, 'state' | 'reason'>): { label: string; cls: string; note?: string } {
   const unwatched = reason === 'pair not watched' ? UNWATCHED : undefined;
   if (state === 'fired') return { label: 'Fired', cls: '', note: unwatched };
-  if (state === 'expired') return { label: 'Expired', cls: 's-expired', note: unwatched };
+  if (state === 'expired') return { label: 'Expired', cls: '', note: unwatched };
   if (state === 'muted') return { label: 'Muted', cls: '', note: unwatched };
   if (unwatched) return { label: 'Not watched', cls: 's-waiting_for_event', note: unwatched };
   if (reason === '') return { label: 'Active', cls: 's-succeeded' };

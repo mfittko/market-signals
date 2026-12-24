@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { when } from '@/lib/time';
 import { Card, ConfirmDialog, Stat, Loading } from '@/components/ui';
 import { ShadowPositions } from '@/components/ShadowPositions';
 import { EquityChart, type EquityPoint } from '@/components/EquityChart';
@@ -21,7 +22,6 @@ type Portfolio = {
 const money = (v: number | undefined, signed = false) =>
   v == null ? '–' : `${signed && v > 0 ? '+' : ''}${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const tone = (v: number | undefined) => (v == null || v === 0 ? undefined : v > 0 ? 'good' : 'bad') as 'good' | 'bad' | undefined;
-const short = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const slug = (s: string) => s.toLowerCase().replace('/', '-');
 
 export default function PortfolioPage() {
@@ -133,7 +133,7 @@ export default function PortfolioPage() {
           <thead><tr><th>Closed</th><th>Instrument</th><th className="num">Result</th><th>Side</th><th>Reason</th><th className="num">Entry</th><th className="num">Exit</th></tr></thead>
           <tbody>{closed.map((t) => (
             <tr key={t.id}>
-              <td><span style={{ whiteSpace: "nowrap" }}>{short(t.close_time)}</span>{t.beforeReset && <> <span className="pill">before reset</span></>}</td>
+              <td><span style={{ whiteSpace: "nowrap" }}>{when(t.close_time)}</span>{t.beforeReset && <> <span className="pill">before reset</span></>}</td>
               <td><Link href={`/instruments/${slug(t.instrument)}`}>{t.instrument}</Link></td>
               <td className="num" style={{ color: `var(--${t.realized >= 0 ? "good" : "bad"})` }}>{money(t.realized, true)}</td>
               <td style={{ whiteSpace: "nowrap" }}>{t.side}</td>

@@ -5,6 +5,7 @@ import { isAlerted } from '@/lib/signal-class';
 import { zoomFactor } from '@/lib/chart-zoom-key';
 import { tickShowsDate } from '@/lib/axis-label';
 import { bollingerBands } from '@/lib/bollinger';
+import { timeMs, when } from '@/lib/time';
 
 export type Candle = { time: string; open: number; high: number; low: number; close: number; volume: number; complete?: boolean };
 export type STPoint = { time: string; value: number; trend: string };
@@ -31,15 +32,13 @@ const MIN_BAR = 7; // px per candle slot: fewer bars are drawn on narrow screens
 const BANDS_KEY = 'market-signals.chart.bollinger';
 const fmt = (v: number) => (Math.abs(v) >= 1000 ? v.toFixed(1) : v.toFixed(3));
 
-// The engine writes nanosecond timestamps. Keep three fractional digits so every browser parses them.
 const cache = new Map<string, number>();
 const ms = (t: string) => {
   let v = cache.get(t);
-  if (v === undefined) { v = Date.parse(t.replace(/(\.\d{3})\d+/, '$1')); cache.set(t, v); }
+  if (v === undefined) { v = timeMs(t); cache.set(t, v); }
   return v;
 };
-const stamp = (t: string) => new Date(ms(t)).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-const hm = (t: string) => new Date(ms(t)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+const hm = (t: string) => new Date(ms(t)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const md = (t: string) => new Date(ms(t)).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
 function levels(d: Decision | undefined) {
@@ -191,17 +190,14 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
     + (agent?.action === 'open' ? ` Agent proposes ${agent.side} with stop ${agent.stop}${agent.target ? ` and target ${agent.target}` : ''}.` : agent ? ` Agent proposes ${agent.action}.` : '')
     + (engine?.action === 'open' ? ` Engine opened ${engine.side} with stop ${engine.stop}.` : engine ? ` Engine decided ${engine.action}.` : '')
     + ' Use the arrow keys to read single bars, minus and plus to show more or fewer bars.';
-  const hvText = hv ? `${stamp(hv.time)}: open ${hv.open}, high ${hv.high}, low ${hv.low}, close ${hv.close}, volume ${hv.volume}${hv.complete === false ? ', still forming' : ''}` : '';
+  const hvText = hv ? `${when(hv.time)}: open ${hv.open}, high ${hv.high}, low ${hv.low}, close ${hv.close}, volume ${hv.volume}${hv.complete === false ? ', still forming' : ''}` : '';
 
   if (!W) return <div ref={box} style={{ minHeight: 300 }} />; // reserves the space until the width is measured
   return (
     <div ref={box} style={{ position: 'relative', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
         <div className="seg">
-          <button type="button" aria-pressed={showBands} onClick={toggleBands}
-            style={{ outlineOffset: -4, outlineColor: 'currentColor' }}>
-            Bollinger (20, 2)
-          </button>
+          <button type="button" aria-pressed={showBands} onClick={toggleBands}>Bollinger (20, 2)</button>
         </div>
         <div className="seg">
           <button type="button" onClick={() => zoom(1.5)} disabled={fit >= all.length} aria-label="Show more candles" title="Show more candles (−)">−</button>
@@ -209,7 +205,7 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
         </div>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary} tabIndex={0}
-        style={{ width: '100%', height: 'auto', display: 'block', touchAction: 'pan-y', outline: 'none' }}
+        style={{ width: '100%', height: 'auto', display: 'block', touchAction: 'pan-y' }}
         onPointerMove={setFromEvent} onPointerDown={setFromEvent}
         onPointerLeave={(e) => { if (e.pointerType === 'mouse') setHover(null); }}
         onKeyDown={onKey} onBlur={() => setHover(null)}>
@@ -316,8 +312,9 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
       </svg>
 
       {hover && hv && (
-        <div className="chart-tip" role="status" style={{ gridRow: 2, left: Math.min(Math.max(x(hover.i), 0), W), transform: `translateX(${x(hover.i) > W * 0.55 ? 'calc(-100% - 14px)' : '14px'})` }}>
-          <div className="tip-h">{stamp(hv.time)}{hv.complete === false && <span className="tip-live">forming</span>}</div>
+        // beside the bar and 4 px inside the chart, which keeps the focus ring free; 100% is the width of the box
+        <div className="chart-tip" role="status" style={{ gridRow: 2, left: 0, width: 'max-content', transform: `translateX(clamp(4px, calc(${x(hover.i)}px ${x(hover.i) > W * 0.55 ? '- 100% - 14px' : '+ 14px'}), calc(${W}px - 100% - 4px)))` }}>
+          <div className="tip-h">{when(hv.time)}{hv.complete === false && <span className="tip-live">forming</span>}</div>
           <div className="tip-grid num">
             <span>O</span><span>{hv.open}</span><span>H</span><span>{hv.high}</span>
             <span>L</span><span>{hv.low}</span><span>C</span><span className={hv.close >= hv.open ? 'good-t' : 'bad-t'}>{hv.close}</span>
