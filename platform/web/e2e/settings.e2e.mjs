@@ -603,10 +603,32 @@ await scenario('a save with an answer that is not JSON is not confirmed and offe
   await says(filter, 'status', 'Settings reloaded.');
   assert.ok(await focused(filter), 'Reload moves the focus to the card');
   assert.equal(await bars.inputValue(), '9', 'Reload does not show the stored value');
+
+  // the api stores neither of the next two saves, so the revision stays, and one Reload must still end both notes
+  const before = await stack.stored();
+  let down = true;
+  await page.route('**/api/v1/settings', (route) => {
+    if (route.request().method() === 'PATCH') return route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Bad gateway</body></html>' });
+    return down ? route.fulfill({ status: 500, json: { error: 'down' } }) : route.fallback();
+  });
+  await bars.fill('4');
+  await pressed(page, saveIn(filter));
+  await says(filter, 'alert', text);
+  await pressed(page, gateOf(page).getByRole('checkbox'));
+  await says(gateOf(page), 'alert', text);
+  await pressed(page, again);
+  await says(filter, 'alert', 'The settings could not be read again.');
+  assert.equal(await gateOf(page).getByRole('alert').innerText(), text, 'a failed Reload changed the note of the other card');
+  down = false;
+  await pressed(page, again);
+  await says(filter, 'status', 'Settings reloaded.');
+  assert.equal(await gateOf(page).getByRole('alert').innerText(), '', 'the note of the other card stays after Reload');
+  assert.equal(await bars.inputValue(), '9', 'Reload does not show the stored value');
+  assert.deepEqual(await stack.stored(), before, 'an unconfirmed save stored something');
 }, GO_SETTINGS);
 
 for (const width of [1280, 390]) {
-  await scenario('a stale save of each card conflicts','', width, async ({ stack, open }) => {
+  await scenario('a stale save of each card conflicts', '', width, async ({ stack, open }) => {
     const [winner, loser] = [await open(), await open()];
     const fresh = (page) => cardNamed(page, 'Signal filter and news').getByLabel('Fresh flip window');
     const [llm, alerts, filter, prediction] = ['Chat and model', 'Alerts and notifications', 'Signal filter and news', 'Prediction model'].map((n) => cardNamed(loser, n));

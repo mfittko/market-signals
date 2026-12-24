@@ -65,20 +65,21 @@ function refusal(e: ApiError, toggle: boolean): string {
   }
 }
 
-export type Note = { ok: boolean; text: string; conflict?: boolean; stale?: number; reload?: boolean };
+export type Note = { ok: boolean; text: string; conflict?: boolean; stale?: GoSettings; reload?: boolean };
 const SAVING: Note = { ok: true, text: 'Saving…' };
-// a reload from any card ends the conflict of every card
-const current = (n: Note | null, revision?: number) => (n?.stale !== undefined && n.stale !== revision ? null : n);
+// A reload from any card ends the conflict of every card. Each successful read or save sets a new object, also when the
+// revision stays the same, so stale holds the object and not its revision.
+const current = (n: Note | null, data?: GoSettings) => (n?.stale !== undefined && n.stale !== data ? null : n);
 // The saves of one control and their note. A stale save is never repeated against a fresh revision.
 // toggle: the control changes a watched pair.
 export function useGoSave(toggle = false) {
   const [last, setLast] = useState<Note | null>(null);
   const { data } = useSettings();
-  const note = current(last, data?.revision);
+  const note = current(last, data);
   const saves = useRef(0); // the number of clicks, so a late Reload result can see a newer save
   // A click clears the visible note, so a refusal found here came from an earlier queued save and is still unread.
   const setNote = (next: Note) => setLast((prev) => {
-    const unread = current(prev, held.data?.revision);
+    const unread = current(prev, held.data);
     if (!unread || unread.ok) return next;
     if (next === SAVING || unread.text.includes(next.text)) return unread;
     return { ...next, ok: false, text: `${unread.text} ${next.text}`, conflict: unread.conflict || next.conflict, stale: next.stale ?? unread.stale };
@@ -101,7 +102,7 @@ export function useGoSave(toggle = false) {
     } catch (e) {
       const err = e as ApiError;
       const conflict = err.code === 'stale_base_revision' || err.code === 'no_settings'; // both need a Reload
-      setNote({ ok: false, text: refusal(err, toggle), conflict, stale: conflict ? held.data?.revision : undefined });
+      setNote({ ok: false, text: refusal(err, toggle), conflict, stale: conflict ? held.data : undefined });
       return false;
     }
   };
