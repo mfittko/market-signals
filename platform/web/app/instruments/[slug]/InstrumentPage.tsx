@@ -53,7 +53,8 @@ function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<Ins
   // Before the first answer the header shows nothing, so a paused bot never shows as on.
   // After a failed read, a pair that was paused stays with an unknown state.
   if (!pauses) return null;
-  if (!bot.configured && !position && !pauses.last?.has(pair)) return <ActiveBot detail={detail} />;
+  // ActiveBot does not know the halt of the account, so a halted account would read as on.
+  if (!bot.configured && !position && !pauses.last?.has(pair)) return bot.halted ? null : <ActiveBot detail={detail} />;
   const decisions = detail.botDecisions ?? {};
   const bar = Object.keys(decisions).sort().at(-1);
   const label = bot.halted === null ? 'unavailable' : bot.halted ? (paused ? 'halted and paused' : 'halted')
@@ -232,7 +233,8 @@ function InstrumentView() {
           // Draw once, from the source that will stay: imported history first would jump when the live candles arrive.
           <div className="chart-wait" aria-busy="true"><Loading /></div>
         ) : candles.length ? (
-          <CandleChart candles={candles} supertrend={live?.supertrend} lastPrice={lastPrice}
+          // the first live data can end later than the history, so the chart sets its view to the alert bar again
+          <CandleChart key={live ? 'live' : 'history'} candles={candles} supertrend={live?.supertrend} lastPrice={lastPrice}
             alertTime={t && alert ? t : undefined} signals={signals}
             trades={d.trades.filter((t) => !t.granularity || t.granularity === d.granularity)}
             news={relevantNews.map((n) => ({ time: n.time, title: n.title, source: n.source, escalation: n.escalation, impact: n.tone }))} />

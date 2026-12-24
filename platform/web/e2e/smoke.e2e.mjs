@@ -641,8 +641,8 @@ const FEED = {
   runs: { runs: Array.from({ length: 40 }, (_, i) => ({ id: i + 1, status: 'succeeded', agentName: 'Trend agent', finishedAt: minute(i), proposal: { action: 'open', side: 'long', reasoning: 'Trend and volume agree.' } })) },
   portfolio: { portfolio: {
     startingBalance: 10000, cash: 9000, marginLocked: 500, unrealized: 5, equity: 10020, halted: false, dayPnl: 15, realizedTotal: 15,
-    positions: [{ id: 1, instrument: 'SMOKE/TEST', side: 'long', entry_price: 90, entry_time: minute(80), notional: 500, unrealized: 5 }],
-    trades: Array.from({ length: 15 }, (_, i) => ({ id: i + 1, instrument: 'SMOKE/TEST', side: 'short', notional: 500, entry_price: 91, entry_time: `${DAY}12:30:00Z`, close_price: 90, close_time: minute(40 + i), leverage: 1, realized: 1, close_reason: 'target' })),
+    positions: [{ id: 1, instrument: 'SMOKE/TEST', side: 'long', entry_price: 90, entry_time: minute(80), notional: 500, unrealized: 5, granularity: 'M5' }],
+    trades: Array.from({ length: 15 }, (_, i) => ({ id: i + 1, instrument: 'SMOKE/TEST', side: 'short', notional: 500, entry_price: 91, entry_time: `${DAY}12:30:00Z`, close_price: 90, close_time: minute(40 + i), leverage: 1, realized: 1, close_reason: 'target', granularity: i === 14 ? 'M5' : null })),
   } },
   'alert-rules': { ok: true, rules: [feedRule(1, 'active', 'failed'), feedRule(2, 'active', 'sent'), feedRule(3, 'expired', 'sent')] },
   watches: { ok: true, watches: [{
@@ -942,15 +942,21 @@ const barSignal = (kind, signal, verdict, price, reason) => ({ kind, signal, ver
 const ALERT_SIGNALS = [barSignal('supertrend-flip', 'sell', 'suppress', 69.7, 'The trend of the higher timeframe is up.'), barSignal('volume-impulse', 'buy', 'alert', 69.74, IMPULSE_REASON)];
 const candle = (i) => ({ time: bar(i), open: 69.5, high: 69.9, low: 69.1, close: i % 2 ? 69.6 : 69.4, volume: 100 + i, complete: true });
 // opens the page with this query; a later push to `live.candles` is a new bar for the next poll
-const openAlert = async (page, query, signals = ALERT_SIGNALS) => {
+// with a `history`, the first live read fails and the chart draws the history until the next poll
+const openAlert = async (page, query, signals = ALERT_SIGNALS, { history = [], halted = false } = {}) => {
+  let liveFails = history.length > 0;
   const live = { source: 'store', symbol: 'SMOKE/TEST', fetchedAt: bar(80), candles: Array.from({ length: 80 }, (_, i) => candle(i)), supertrend: Array.from({ length: 80 }, (_, i) => ({ time: bar(i), value: 66, trend: 'up' })), signals, quote: { last: 93.02 } };
   const detail = await getJSON('/api/v1/instruments/smoke-test');
   await stubMarket(page);
-  await page.route(/\/api\/v1\/instruments\/smoke-test\/live/, (route) => route.fulfill({ json: live }));
+  await page.route(/\/api\/v1\/instruments\/smoke-test\/live/, (route) => {
+    if (!liveFails) return route.fulfill({ json: live });
+    liveFails = false;
+    return route.fulfill({ status: 502, json: { error: 'no live data' } });
+  });
   await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => {
     const granularity = new URL(route.request().url()).searchParams.get('granularity') ?? 'M5';
     const on = granularity === 'M5'; // the only pair with a bot
-    return route.fulfill({ json: { ...detail, botState: { configured: on, enabled: on, halted: false, strategyName: null, strategyRef: null, openPosition: null }, granularity, granularities: ['M1', 'M5'].map((g) => ({ granularity: g, candles: 80, last: null })), candles: [], signals, trades: [] } });
+    return route.fulfill({ json: { ...detail, botState: { configured: on, enabled: on, halted, strategyName: null, strategyRef: null, openPosition: null }, granularity, granularities: ['M1', 'M5'].map((g) => ({ granularity: g, candles: 80, last: null })), candles: history, signals, trades: [] } });
   });
   await page.goto(`${BASE}/instruments/smoke-test?${query}`, { waitUntil: 'load' });
   await alertChart(page).waitFor({ timeout: SETTLE_CAP_MS });
@@ -987,6 +993,19 @@ Object.assign(PAGE_CHECKS, {
     const text = await alertLine(page).innerText();
     expect(text.startsWith(`Alert · ${await localTime(page, ALERT_BAR)} · price then 69.740 · `) && text.includes('\nVolume impulse, buy on this bar') && text.includes('\nSell flip on this bar'), `with signals the line reads ${text}`);
     await alertMark(page).waitFor({ timeout: SETTLE_CAP_MS });
+  },
+  'the alert bar stays in the chart when live data replaces the history after a failed first read': async (page) => {
+    await page.setViewportSize(VIEWPORTS.phone);
+    const markInChart = async (state) => {
+      const [mark, chart] = [await alertMark(page).boundingBox({ timeout: SETTLE_CAP_MS }), await alertChart(page).boundingBox()];
+      expect(mark.x >= chart.x && mark.x + mark.width <= chart.x + chart.width, `${state}: the mark is at ${JSON.stringify(mark)} in ${JSON.stringify(chart)}`);
+    };
+    await openAlert(page, `granularity=M5&t=${linkTo(ALERT_BAR)}&kind=volume-impulse`, ALERT_SIGNALS, { history: Array.from({ length: 50 }, (_, i) => candle(i)) });
+    await page.getByText('Live data unavailable: no live data. Showing imported history.').waitFor({ timeout: SETTLE_CAP_MS });
+    await markInChart('history');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.getByRole('img', { name: new RegExp(`to ${(await localTime(page, 79)).slice(-5)}\\.`) }).waitFor({ timeout: SETTLE_CAP_MS });
+    await markInChart('live data');
   },
   'an alert outside the loaded candles shows its time and no change': async (page) => {
     await openAlert(page, `granularity=M5&t=${linkTo(-60)}&kind=volume-impulse`);
@@ -1054,7 +1073,7 @@ Object.assign(PAGE_CHECKS, {
     }
 
     await page.setViewportSize(VIEWPORTS.phone);
-    await openAlert(page, 'granularity=M5', [barSignal('supertrend-flip', 'buy', 'alert', 69.7, failed), ...ALERT_SIGNALS.slice(1), barSignal('volume-impulse', 'sell', null, 69.6, null)].map((s, i) => ({ ...s, time: bar(ALERT_BAR - i) })));
+    await openAlert(page, 'granularity=M5', [barSignal('supertrend-flip', 'buy', 'alert', 69.7, failed), ...ALERT_SIGNALS.slice(1), { ...barSignal('volume-impulse', 'sell', null, 69.6, null), granularity: 'M15' }].map((s, i) => ({ ...s, time: bar(ALERT_BAR - i) })));
     const table = page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Verdict' }) });
     const verdicts = await table.locator('tbody td:nth-child(3)').allInnerTexts();
     expect(verdicts.join('|') === 'Not judged, filter failed|No filter|Not alerted', `the verdicts read ${verdicts}`);
@@ -1065,6 +1084,12 @@ Object.assign(PAGE_CHECKS, {
       return { lines: time.getClientRects().length, reason: tr.cells[3].clientWidth, row: tr.clientWidth, shown: [...tr.cells].every((c) => c.checkVisibility()), over: tr.closest('.scroll').scrollWidth - tr.closest('.scroll').clientWidth };
     }));
     expect(layout.length === 3 && layout.every((r) => r.lines <= 2 && r.reason === r.row && r.shown && r.over <= 0), `the rows are laid out as ${JSON.stringify(layout)}`);
+    // the text of a cell can be wider than its cell, so the text is measured
+    const overlaps = await table.locator('tr').evaluateAll((els) => els.flatMap((tr) => {
+      const text = [...tr.cells].slice(0, 3).map((c) => { const r = document.createRange(); r.selectNodeContents(c); return { text: c.innerText, box: r.getBoundingClientRect() }; });
+      return text.slice(1).flatMap((next, i) => (text[i].box.right > next.box.left ? [`${text[i].text} ends at ${text[i].box.right}, ${next.text} starts at ${next.box.left}`] : []));
+    }));
+    expect(!overlaps.length && await table.getByText('M15 · volume-impulse', { exact: true }).isVisible(), `cells overlap: ${overlaps.join('; ')}`);
     expect(await table.getByRole('columnheader').filter({ visible: true }).count() === 4, 'a column header is hidden');
   },
   'the header names the bot of another timeframe and links to the paper bots': async (page) => {
@@ -1077,6 +1102,21 @@ Object.assign(PAGE_CHECKS, {
       expect(await link.getAttribute('href') === '/settings#bots', `${granularity}: the label links to ${await link.getAttribute('href')}`);
       expect(await page.locator('.top').getByText(/^Bot /).count() === 1, `${granularity}: the header shows more than one bot state`);
     }
+    await openAlert(page, 'granularity=M5', ALERT_SIGNALS, { halted: true });
+    await page.locator('.top').getByRole('link', { name: 'Bot halted · M5', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const pauses = page.waitForResponse(BASE + '/api/v1/health');
+    await openAlert(page, 'granularity=M1', ALERT_SIGNALS, { halted: true });
+    await pauses;
+    await page.waitForTimeout(QUIET_MS); // the settings read of a wrong badge would follow the health read
+    expect(await page.locator('.top').getByText(/^Bot /).count() === 0, 'a halted account shows a bot state on M1');
+  },
+  'a paper trade and an open position link to the timeframe of their bot': async (page) => {
+    await openFeed(page);
+    const hrefs = async (name) => (await page.locator('.feed').getByRole('link', { name, exact: true }).evaluateAll((els) => els.map((el) => el.getAttribute('href')))).sort().reverse();
+    const plain = '/instruments/smoke-test';
+    const closed = await hrefs('Paper short on SMOKE/TEST closed +1.00'), opened = await hrefs('Paper long opened on SMOKE/TEST at 90');
+    expect(closed[0] === `${plain}?granularity=M5` && closed.length > 1 && closed.slice(1).every((h) => h === plain), `the closed trades link to ${closed}`);
+    expect(opened.join() === `${plain}?granularity=M5`, `the open position links to ${opened}`);
   },
 });
 
