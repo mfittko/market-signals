@@ -34,7 +34,12 @@ func TestCheck(t *testing.T) {
 		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "riskPct": float64(1)}}}, ""},
 		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": "yes"}}}, "enabled must be true"},
 		{FromAPI, "bot", map[string]any{"resetHalt": true}, "unknown key bot.resetHalt"},
-		// paths: refused over HTTP, by key or by value, and accepted from the import
+		{FromAPI, "noTradeGateEnabled", "false", "must be true or false"},
+		// a NUL character is refused in a value, a secret and a map key
+		{FromAPI, "model", "m\x00", "NUL character"},
+		{FromAPI, "PUSHOVER_TOKEN", "p\x00", "NUL character"},
+		{FromAPI, "llmModelPrices", map[string]any{"m\x00": map[string]any{"inputPerMTok": float64(1), "outputPerMTok": float64(1)}}, "NUL character"},
+		// paths: refused over HTTP, by key or by value, and accepted from FromImport
 		{FromAPI, "piBin", "/opt/homebrew/bin/pi", "path is not accepted"},
 		{FromAPI, "piBin", nil, "path is not accepted"},
 		{FromImport, "piBin", "/opt/homebrew/bin/pi", ""},
@@ -50,7 +55,7 @@ func TestCheck(t *testing.T) {
 		{FromAPI, "model", "openai/../../../bin/sh", "path is not accepted"},
 		{FromAPI, "model", "openai/..", "path is not accepted"},
 		{FromAPI, "model", "..", "path is not accepted"},
-		// the engine accepts any integer strategy id, so the import does too
+		// the engine accepts any integer strategy id, so an imported bot can hold one
 		{FromImport, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "strategyId": float64(0)}}}, ""},
 		{FromImport, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"strategyId": float64(-3)}}}, ""},
 		{FromImport, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"strategyId": float64(1.5)}}}, "must be an integer"},

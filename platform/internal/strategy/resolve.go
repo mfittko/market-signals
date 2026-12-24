@@ -198,7 +198,7 @@ func (s Store) NameByEngineID(ctx context.Context, id int64) (string, bool, erro
 	return found(n, err)
 }
 
-// ActiveByName returns the one active version of a name: the engine, the console and Mirror each keep
+// ActiveByName returns the one active version of a name: the engine and the console each keep
 // one active version per name. ORDER BY version DESC only breaks a tie in a state no writer produces;
 // the engine's unordered read takes the first row in id order there, so the two differ only then.
 func (s Store) ActiveByName(ctx context.Context, name string) (Active, bool, error) {

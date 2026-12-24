@@ -1,1 +1,1 @@
-- Platform: the Go bot gets the operator-only paid-call switch `botModelCalls`, off when unset and written only through `PUT /api/v1/operator/bot-model-calls`. While `jobOwner.bot` is `go`, the settings import keeps the stored `bot` value. No Go bot job runs yet, so live trading is unchanged (#613)
+- Platform: the Go bot gets the operator-only paid-call switch `botModelCalls`, off when unset and written only through `PUT /api/v1/operator/bot-model-calls`. No Go bot job runs yet, so live trading is unchanged (#613)

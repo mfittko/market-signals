@@ -1,1 +1,0 @@
-- Platform: `cmd/engine-export` writes the Go settings, strategies, memories and gate prompts into a copy of the Node files, in a new folder that `backup.sh restore-sqlite` accepts. Every bot in the export is disabled, and an incomplete export has no marker. `docs/job-owners.md` holds the order of use and the limit for a second switch (#667)

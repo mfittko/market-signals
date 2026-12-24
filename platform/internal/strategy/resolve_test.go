@@ -6,10 +6,15 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/golden"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
+
+// created is the created_at the tests bind for rows they store directly.
+var created = db.TS(time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC))
 
 type resolveInput struct {
 	Instrument  string         `json:"instrument"`
@@ -152,6 +157,20 @@ func TestActiveNameSortsAReleasedVersionLikeOneWithoutEngineID(t *testing.T) {
 		}
 		if _, err := d.Exec(`UPDATE strategies SET active=false WHERE name=$1`, want); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestNameByEngineIDSkipsAReleasedVersion(t *testing.T) {
+	d := testutil.DB(t)
+	if _, err := d.Exec(`INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
+		(-5,'gamma',1,'released','manual',$1,false,false,false),
+		(7,'zeta',1,'engine','manual',$1,false,true,false)`, created); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int64]string{7: "zeta", 5: "", -5: ""} {
+		if n, ok, err := (Store{d}).NameByEngineID(t.Context(), id); err != nil || ok != (want != "") || n != want {
+			t.Fatalf("engine id %d: %q %v %v, want %q", id, n, ok, err, want)
 		}
 	}
 }
