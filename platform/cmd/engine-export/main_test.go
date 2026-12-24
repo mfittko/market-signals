@@ -7,14 +7,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -484,87 +482,4 @@ func TestExportRepeats(t *testing.T) {
 	if !slices.ContainsFunc(content("three"), func(r string) bool { return strings.Contains(r, "go memory later") }) {
 		t.Error("the later export misses the later edit")
 	}
-}
-
-// restore runs a copy of backup.sh inside a scratch repository, so the script resolves every path below that folder.
-// The stand-in launchctl and lsof report no engine job and no holder, and the real ones are never called.
-func restore(t *testing.T, from string) (data string, output string, err error) {
-	t.Helper()
-	root := t.TempDir()
-	data = filepath.Join(root, "main", "data")
-	scripts, bin := filepath.Join(root, "main", "platform", "scripts"), filepath.Join(root, "bin")
-	for _, dir := range []string{data, scripts, bin} {
-		must(t, os.MkdirAll(dir, 0o700))
-	}
-	for _, name := range []string{"backup.sh", "main-root.sh"} {
-		b, err := os.ReadFile(filepath.Join("..", "..", "scripts", name))
-		must(t, err)
-		must(t, os.WriteFile(filepath.Join(scripts, name), b, 0o700))
-	}
-	for _, name := range []string{"launchctl", "lsof"} {
-		must(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 1\n"), 0o700))
-	}
-	must(t, os.WriteFile(filepath.Join(data, "settings.json"), []byte(`{"old":true}`), 0o600))
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
-	defer cancel()
-	// A fresh environment: an inherited GIT_DIR would point the script at another checkout.
-	env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + root, "TMPDIR=" + root}
-	run := func(stdin, name string, args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, name, args...)
-		cmd.Env, cmd.Dir, cmd.Stdin = env, root, strings.NewReader(stdin)
-		b, err := cmd.CombinedOutput()
-		return string(b), err
-	}
-	if out, err := run("", "git", "init", "-q", filepath.Join(root, "main")); err != nil {
-		t.Fatalf("git init: %v %s", err, out)
-	}
-	output, err = run("restore\n", "bash", filepath.Join(scripts, "backup.sh"), "restore-sqlite", from)
-	return data, output, err
-}
-
-func TestAnInterruptedExportCannotBeRestored(t *testing.T) {
-	s := seed(t, perCombo)
-	// The memory step never ends, so the test stops the command after candles.db exists and before the marker.
-	s.sql(t, s.engine, `CREATE VIEW endless AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT i FROM n;
-		CREATE TRIGGER halt BEFORE INSERT ON memories BEGIN SELECT count(*) FROM endless; END`)
-	cut := s.out("cut")
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
-	defer cancel()
-	cmd := s.command(ctx, cut)
-	must(t, cmd.Start())
-	for ctx.Err() == nil {
-		// The rollback journal exists only inside the write transaction.
-		if _, err := os.Stat(filepath.Join(cut, "candles.db-journal")); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	must(t, cmd.Process.Signal(syscall.SIGTERM))
-	if err := cmd.Wait(); err == nil || ctx.Err() != nil {
-		t.Fatalf("the interrupted command must fail in time: %v", err)
-	}
-	left, err := os.ReadDir(os.Getenv("TMPDIR"))
-	must(t, err)
-	same(t, "private copies left behind", len(left), 0)
-	if _, ok := files(t, cut)["candles.db"]; !ok {
-		t.Fatal("the command stopped before it wrote candles.db")
-	}
-	if _, ok := files(t, cut)[marker]; ok {
-		t.Fatal("the interrupted export holds the marker")
-	}
-	data, output, err := restore(t, cut)
-	if err == nil || !strings.Contains(output, "backup-dir containing "+marker) {
-		t.Fatalf("restore-sqlite must refuse the folder: %v %s", err, output)
-	}
-	same(t, "files after the refusal", slices.Collect(maps.Keys(files(t, data))), []string{"settings.json"})
-
-	s.sql(t, s.engine, `DROP TRIGGER halt; DROP VIEW endless`)
-	again := s.out("again")
-	s.export(t, again, 0)
-	data, output, err = restore(t, again)
-	if err != nil {
-		t.Fatalf("restore-sqlite must accept the second export: %v %s", err, output)
-	}
-	same(t, "restored settings", readSettings(t, data), readSettings(t, again))
-	same(t, "restored active versions", readNode(t, data).Active, map[string]int{"alpha": 3, "beta": 1, "gone": 0, "solo": 0, "filter": 2, "recheck": 1})
 }

@@ -1,131 +1,63 @@
-# LaunchAgent setup (signal web app)
+# LaunchAgent setup
 
-The signal-server runs as a single user LaunchAgent on macOS
-(`com.market-signals.signal-server`) — the server's own heartbeat
-(`scripts/keep-fresh.mjs`) owns candle fetching, the decision cycle, and
-alerts; the LaunchAgent's only job is `KeepAlive` so the process (and
-notification deep links) survive a crash/reboot. Plists live in
-`~/Library/LaunchAgents/` (user-local, not committed) and run from your
-clone of this repo, so a `git pull` updates the running code. Replace
-`REPO` below with your absolute clone path and check `which node` for the
-node path (launchd does not read your shell PATH). The plist also needs the `PATH` entry shown below: without it, the news tools and scripts with an env-node shebang fail with `env: node: No such file or directory`.
+The live stack runs as user LaunchAgents on macOS. `platform/scripts/switch-launchd.sh up` writes their plists to
+`~/Library/LaunchAgents/` and loads them. The jobs run from the main checkout and only while you are logged in. The
+[README](../README.md#3-install-under-launchd) describes `up` and its checks.
 
-## `com.market-signals.signal-server` — the web app + decision cycle
+| Job | Runs |
+|---|---|
+| `com.market-signals.platform-api` | the control plane, kept alive |
+| `com.market-signals.platform-worker` | the worker, kept alive |
+| `com.market-signals.platform-web` | the console on port 3737, kept alive |
+| `com.market-signals.platform-backup` | `backup.sh scheduled`, every day at 03:30 |
+| `com.market-signals.platform-rotate-logs` | `rotate-logs.sh`, every day at 04:00 |
+| `com.market-signals.platform-watchdog` | `watchdog.sh`, every 5 minutes |
 
-Always-on localhost server (`KeepAlive`) so notification deep links resolve
-the moment an alert arrives. Its heartbeat (`scripts/keep-fresh.mjs`) runs
-the decision cycle (`runWatcherCycle`) on each watched combo's own
-candle-aligned cadence (`cycleMinutes[gran]`, default: the bar length capped at 5, so M1 cycles every bar — see https://github.com/mfittko/market-signals/issues/195), plus:
+Each job writes its log to `platform/.dev/<name>.launchd.log`, for example `platform/.dev/api.launchd.log`.
 
-- **per-combo bots** deliberate on a fresh flip or an adverse-move event for
-  their combo (paper trades against `data/candles.db`'s virtual portfolio);
-- **higher-timeframe cache refresh** (https://github.com/mfittko/market-signals/issues/81): after the watched combos are
-  processed, tops up M15/M30/H1/H4 candles for every instrument that's
-  either watched or has a configured bot, staleness-gated (only fetches a
-  rung once it's actually stale) and capped per tick (bounded fan-out after
-  a long downtime) — cache-only, no signal evaluation or notifications;
-- **sentinel news cache refresh** (https://github.com/mfittko/market-signals/issues/86): same after-the-signal-path,
-  best-effort placement as the HTF cache, staleness-gated per instrument
-  (~8 min) and capped per tick — polls the market-sentinel skill into the
-  `news` table so the filter/bot prompts always read a warm cache instead of
-  fetching live news on the alert path.
-
-Both background refreshes are failure-isolated (a fetch error is logged and
-skipped, never surfaced as a cycle failure) and never delay or block the
-watched combo's own alert.
-
-`~/Library/LaunchAgents/com.market-signals.signal-server.plist`:
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>com.market-signals.signal-server</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/opt/homebrew/bin/node</string>
-    <string>scripts/signal-server.mjs</string>
-  </array>
-  <key>WorkingDirectory</key><string>REPO</string>
-  <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
-  <key>KeepAlive</key><true/>
-  <key>RunAtLoad</key><true/>
-  <key>StandardOutPath</key><string>REPO/data/signal-server-launchd.log</string>
-  <key>StandardErrorPath</key><string>REPO/data/signal-server-launchd.log</string>
-</dict>
-</plist>
+```sh
+platform/scripts/switch-launchd.sh status                                        # read-only
+launchctl bootout gui/$(id -u)/com.market-signals.platform-api                   # stop one job until the next login or up
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist   # start it again
 ```
 
-Port defaults to 8787 (`settings.port` overrides). Watched combos,
-cadence, and every other field the cycle needs come from `data/settings.json`
-(`watchers`/`instrument`/`granularity`/`freshBars`/`cycleMinutes`, etc.), so
-there are no CLI flags to keep in sync. Edit that file by hand. The running
-engine does not write it.
+## Remove the old LaunchAgents
 
-Set `MS_DEBUG_LLM=1` in this LaunchAgent's environment (or your shell, for a
-manual run) to log a one-line provider/model/token-usage summary per LLM
-completion (filter and bot) to stderr — a local dev flag, not a persisted
-setting, and a no-op cost when unset. `/api/recheck`
-(non-streamed) gets all four `X-LLM-Provider`/`X-LLM-Model`/`X-LLM-Usage-Input`/
-`X-LLM-Usage-Output` headers; the chat SSE stream gets the `X-LLM-Provider`/
-`X-LLM-Model` headers plus a trailing `{type:'usage'}` SSE event (headers flush
-before the completion, so usage can't ride a header there). With the flag off,
-no headers/event are added; `/api/recheck` is byte-identical and the chat SSE
-body carries no usage event.
+The Node engine (`com.market-signals.signal-server`) and the old five-minute watcher (`com.market-signals.supertrend`)
+are retired. `up` does not install, start, stop or change them. `status` lists each one as `retired` while its job is
+loaded or its plist exists.
 
-## `scripts/supertrend.mjs` CLI — manual/debug runner only (https://github.com/mfittko/market-signals/issues/199)
+These are owner steps. Do them only after a version of `up` that does not need the engine plist is deployed. An older
+`up` refuses to run without that plist. Run the commands from the main checkout.
 
-The server heartbeat above is the only decision-cycle owner. `scripts/
-supertrend.mjs` still exists as a manual/debug CLI (`node scripts/
-supertrend.mjs --instrument ... --granularity ...`, `--help` for the full
-flag list) for one-off checks or backtests. Running it while the
-signal-server is up is **not guarded against**: it will execute its own
-decision cycle independently of the heartbeat, which can double-notify or
-double-write a decision for the same bar. That's on you — don't run it
-against a combo the live server is already watching unless you mean to.
+1. Pull `main` and deploy it:
 
-## Install / manage
+   ```sh
+   MS_ALLOW_LIVE_SWITCH=1 platform/scripts/switch-launchd.sh up
+   ```
 
-```bash
-# clickable notifications (optional; osascript fallback otherwise)
-brew install terminal-notifier
+   Continue only when `up` ends without an error and its last status shows each installed old job with `retired`.
+2. Unload both jobs. For a job that is not loaded, `launchctl` prints an error, which you can ignore:
 
-# load (once; repeat after editing the plist)
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist
+   ```sh
+   launchctl bootout gui/$(id -u)/com.market-signals.signal-server
+   launchctl bootout gui/$(id -u)/com.market-signals.supertrend
+   ```
 
-# verify
-launchctl print gui/$(id -u)/com.market-signals.signal-server | grep -E "state|last exit"
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8787/
-curl -s http://127.0.0.1:8787/api/health | head -c 400   # cycle: {lastCycleAt, lastCycleError}
-tail -f REPO/data/signal-server-launchd.log
+3. Remove the plists and the copies that earlier versions of `up` kept in `.ms-backup`:
 
-# stop / reload
-launchctl bootout gui/$(id -u)/com.market-signals.signal-server
-```
+   ```sh
+   command rm -f ~/Library/LaunchAgents/com.market-signals.signal-server.plist \
+     ~/Library/LaunchAgents/com.market-signals.supertrend.plist \
+     ~/Library/LaunchAgents/.ms-backup/com.market-signals.signal-server.plist \
+     ~/Library/LaunchAgents/.ms-backup/com.market-signals.supertrend.plist \
+     ~/Library/LaunchAgents/.ms-backup/com.market-signals.supertrend.plist.disabled
+   rmdir ~/Library/LaunchAgents/.ms-backup
+   ```
 
-### Decommissioning an existing supertrend watcher install (https://github.com/mfittko/market-signals/issues/199)
+   If `rmdir` reports that the folder is not empty, list it with `ls -A ~/Library/LaunchAgents/.ms-backup`. Remove each
+   other copy of the two plists and run `rmdir` again. When you repeat this step, `rmdir` can report
+   `No such file or directory`. You can ignore that error.
+4. Check that `platform/scripts/switch-launchd.sh status` names neither job.
 
-If you previously ran the two-process (https://github.com/mfittko/market-signals/issues/193) setup, the standalone watcher
-LaunchAgent is no longer needed — the server heartbeat has taken over its
-job. Unload and remove it:
-
-```bash
-launchctl bootout gui/$(id -u)/com.market-signals.supertrend
-rm ~/Library/LaunchAgents/com.market-signals.supertrend.plist
-```
-
-A stored `watcherOwner` key in `data/settings.json` is harmless and ignored
-(no read/write in the code reads it anymore); it's fine to leave it or
-delete it manually.
-
-Notes:
-
-- macOS notifications: the first osascript-fallback notification may require
-  allowing "Script Editor" under System Settings → Notifications;
-  terminal-notifier registers its own entry on first use.
-- Everything under `data/` (db, logs, settings with API keys, notes) is
-  gitignored and stays local.
-- `RunAtLoad` fires one immediate run at login/bootstrap; the agent only
-  runs while you are logged in.
+The files in `data/` stay. `data/settings.json` still holds `backupDir`, and the daily backup copies the Node databases.

@@ -10,34 +10,6 @@ import { gunzipSync } from 'node:zlib';
 
 const sh = (script, env) => spawnSync('bash', ['-c', script], { env: { ...process.env, ...env }, encoding: 'utf8' });
 
-// Sources switch-launchd.sh (its dispatch only runs when executed directly) and calls edit_settings on a scratch file.
-test('edit_settings replaces the file atomically, and a jq failure leaves the original and no temp file', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-settings-'));
-  try {
-    const file = join(dir, 'settings.json');
-    writeFileSync(file, '{"a":1}');
-    const bin = join(dir, 'bin');
-    mkdirSync(bin);
-    writeFileSync(join(bin, 'mv'), "#!/bin/sh\necho \"mv:$*\" >&2\nexec /bin/mv \"$@\"\n", { mode: 0o755 });
-    const run = (body) => sh(`source platform/scripts/switch-launchd.sh; SETTINGS="$DIR/settings.json"; ${body}`, { DIR: dir, PATH: `${bin}:${process.env.PATH}` });
-
-    let r = run(`
-      edit_settings --arg u http://x '.consoleUrl = $u'`);
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stderr, new RegExp(`mv:-f ${dir}/settings\\.json\\.\\w+ ${dir}/settings\\.json`));
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { a: 1, consoleUrl: 'http://x' });
-    assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith('settings')), ['settings.json']);
-
-    writeFileSync(file, '{not json');
-    r = run(`edit_settings '.b = 2'`);
-    assert.notEqual(r.status, 0);
-    assert.equal(readFileSync(file, 'utf8'), '{not json');
-    assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith('settings')), ['settings.json']);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('backup marks a folder only after its copies verify and holds no console.pgdump, a failing run leaves no folder, and a run in a taken second leaves that folder', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-backup-'));
   try {
@@ -128,36 +100,22 @@ test('smoke.sh switches the private smoke agent off and deletes its shadow posit
 // A stand-in sqlite3 starts with this line, so $1 is the database file and $2 the command.
 const SKIP_SQLITE_OPTIONS = 'while :; do case "$1" in -cmd|-init) shift 2 ;; -*) shift ;; *) break ;; esac; done;';
 
-// A scratch main checkout with data/, a backup root, and stand-in sqlite3, launchctl and lsof. The stand-in launchctl logs each call with the candles.db content at that moment, so the order of stop,
-// copy and start is visible. The engine job counts as loaded while the STUB_LOADED file exists. The stand-in sqlite3
-// reports the file named in STUB_CORRUPT as damaged, and the stand-in lsof reports a holder for STUB_HELD.
+// A scratch main checkout with data/, a backup root, and stand-in sqlite3, launchctl and lsof. In the stand-in launchctl
+// a job counts as loaded while the STUB_LOADED file exists. The stand-in sqlite3 reports the file named in STUB_CORRUPT
+// as damaged, and the stand-in lsof reports a holder for STUB_HELD.
 const backupFixture = (dir) => {
   const bin = join(dir, 'bin'), main = join(dir, 'main'), data = join(main, 'data');
   mkdirSync(bin); mkdirSync(data, { recursive: true });
   const stub = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  // the leading options (-cmd and -init take a value) are skipped. STUB_BACKUP_RM: the rollback .backup also removes
-  // that folder, like a prune landing during the rollback copy
-  stub('sqlite3', `${SKIP_SQLITE_OPTIONS} case "$2" in .backup*) cp "$1" "$(echo "$2" | sed "s/^.backup '//; s/'$//")"; rm -rf "\${STUB_BACKUP_RM:-/nonexistent-ms-stub}" ;; pragma*) if [ "$1" = "$STUB_CORRUPT" ]; then echo corrupt; else echo ok; fi ;; esac`);
-  // STUB_STUCK keeps the job loaded after bootout for that many print calls, like a slow engine shutdown; like
-  // launchd, bootstrap fails while the job is loaded; sleep returns at once
-  stub('sleep', 'exit 0');
-  stub('launchctl', [
-    'n=$(cat "$STUB_PRINTS" 2>/dev/null || echo 0)',
-    'loaded() { [ -f "$STUB_LOADED" ] || [ "$n" -le "${STUB_STUCK:-0}" ]; }',
-    'case "$1" in',
-    '  print) n=$((n + 1)); echo "$n" >"$STUB_PRINTS"; loaded ;;',
-    '  bootstrap) if loaded; then echo "bootstrap refused: already loaded" >>"$STUB_LAUNCHCTL"; exit 5; fi',
-    '    echo "bootstrap $(cat "$DATA/candles.db")" >>"$STUB_LAUNCHCTL"; : >"$STUB_LOADED" ;;',
-    // STUB_BOOTOUT_RM: bootout also removes that folder, like the scheduled prune running while the prompt waits
-    '  *) echo "$1 $(cat "$DATA/candles.db")" >>"$STUB_LAUNCHCTL"; [ "$1" = bootout ] && rm -f "$STUB_LOADED" && rm -rf "${STUB_BOOTOUT_RM:-/nonexistent-ms-stub}" ;;',
-    'esac',
-  ].join('\n'));
+  // the leading options (-cmd and -init take a value) are skipped
+  stub('sqlite3', `${SKIP_SQLITE_OPTIONS} case "$2" in .backup*) cp "$1" "$(echo "$2" | sed "s/^.backup '//; s/'$//")" ;; pragma*) if [ "$1" = "$STUB_CORRUPT" ]; then echo corrupt; else echo ok; fi ;; esac`);
+  stub('launchctl', '[ "$1" = print ] && [ -f "$STUB_LOADED" ]');
   // STUB_LSOF_ERR: lsof fails with an error and lists no holder. STUB_LSOF_RM: lsof also removes that folder, like the
   // scheduled prune running while the restore prompt waits
   stub('lsof', 'rm -rf "${STUB_LSOF_RM:-/nonexistent-ms-stub}"; [ -z "$STUB_LSOF_ERR" ] || { echo "lsof: status error" >&2; exit 1; }; case "$*" in *"$STUB_HELD"*) [ -n "$STUB_HELD" ] && echo 4242 && exit 0 ;; esac; exit 1');
   writeFileSync(join(data, 'candles.db'), 'old candles');
   writeFileSync(join(data, 'signals.db'), 'old signals');
-  const env = { PATH: `${bin}:${process.env.PATH}`, MAIN_DIR: main, DATA: data, HOME: dir, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), STUB_LOADED: join(dir, 'loaded'), STUB_PRINTS: join(dir, 'prints') };
+  const env = { PATH: `${bin}:${process.env.PATH}`, MAIN_DIR: main, HOME: dir, STUB_LOADED: join(dir, 'loaded') };
   const run = (body, extra = {}) => sh(`source platform/scripts/backup.sh; MAIN="$MAIN_DIR"; ${body}`, { ...env, ...extra });
   return { main, data, env, run };
 };
@@ -269,17 +227,6 @@ test('clock failures and failed backup verification leave stale copies untouched
   assert.match(r.stderr, /failed its integrity check/);
   assert.deepEqual(readdirSync(root).sort(), stale);
 });
-
-// A marked backup folder with new copies of the three files.
-const backupFolder = (dir) => {
-  const bk = join(dir, 'bk');
-  mkdirSync(bk);
-  writeFileSync(join(bk, 'candles.db'), 'new candles');
-  writeFileSync(join(bk, 'signals.db'), 'new signals');
-  writeFileSync(join(bk, 'settings.json'), '{"new":true}');
-  writeFileSync(join(bk, '.ms-backup'), '');
-  return bk;
-};
 
 test('scheduled backup writes a marked folder into backupDir and refuses an unset, relative, in-checkout, missing or unwritable target and a missing ms.db', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-scheduled-'));
@@ -434,187 +381,6 @@ test('backup copies platform/.dev/ms.db and checks its integrity when the file e
     assert.match(r.stderr, /the SQLite copy failed its integrity check: .*\/ms\.db/);
     assert.deepEqual(readdirSync(root), []);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('restore-sqlite needs the marker, stops the engine for the copy, starts it again, and keeps a pre-restore copy', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-restore-sqlite-'));
-  try {
-    const { data, env, run } = backupFixture(dir);
-    writeFileSync(join(data, 'settings.json'), '{"old":true}');
-    writeFileSync(join(data, 'candles.db-wal'), 'wal');
-    writeFileSync(env.STUB_LOADED, '');
-    const bk = backupFolder(dir);
-    rmSync(join(bk, '.ms-backup'));
-
-    let r = run(`echo restore | restore_sqlite "${bk}"`);
-    assert.notEqual(r.status, 0);
-    assert.equal(existsSync(env.STUB_LAUNCHCTL), false);
-    assert.equal(readFileSync(join(data, 'candles.db'), 'utf8'), 'old candles');
-
-    writeFileSync(join(bk, '.ms-backup'), '');
-    r = run(`echo restore | restore_sqlite "${bk}"`);
-    assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(readFileSync(env.STUB_LAUNCHCTL, 'utf8').trim().split('\n'), ['bootout old candles', 'bootstrap new candles']);
-    for (const f of ['candles.db', 'signals.db', 'settings.json']) assert.equal(readFileSync(join(data, f), 'utf8'), readFileSync(join(bk, f), 'utf8'));
-    assert.equal(existsSync(join(data, 'candles.db-wal')), false);
-    const [pre] = readdirSync(data).filter((f) => f.startsWith('.pre-restore-'));
-    assert.equal(readFileSync(join(data, pre, 'candles.db'), 'utf8'), 'old candles');
-    assert.equal(readFileSync(join(data, pre, 'settings.json'), 'utf8'), '{"old":true}');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('restore-sqlite refuses a damaged backup file and a held database with nothing changed, and starts the engine again after a failed copy', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-restore-fail-'));
-  try {
-    const live = (data) => ['candles.db', 'signals.db'].map((f) => readFileSync(join(data, f), 'utf8'));
-    const preFolders = (data) => readdirSync(data).filter((f) => f.startsWith('.pre-restore-'));
-
-    // the backup's signals.db is damaged: refused before the engine stops or a live file changes
-    let case_ = join(dir, 'corrupt-backup'); mkdirSync(case_);
-    let { data, env, run } = backupFixture(case_);
-    writeFileSync(env.STUB_LOADED, '');
-    let bk = backupFolder(case_);
-    let r = run(`echo restore | restore_sqlite "${bk}"`, { STUB_CORRUPT: join(bk, 'signals.db') });
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /backup file failed its integrity check/);
-    assert.equal(existsSync(env.STUB_LAUNCHCTL), false);
-    assert.deepEqual(live(data), ['old candles', 'old signals']);
-    assert.deepEqual(preFolders(data), []);
-
-    // the restored candles.db fails the post-copy check: exit 1, the engine job starts again, the old files are kept
-    case_ = join(dir, 'corrupt-copy'); mkdirSync(case_);
-    ({ data, env, run } = backupFixture(case_));
-    writeFileSync(env.STUB_LOADED, '');
-    bk = backupFolder(case_);
-    r = run(`echo restore | restore_sqlite "${bk}"`, { STUB_CORRUPT: join(data, 'candles.db') });
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /restored file failed its integrity check/);
-    assert.deepEqual(readFileSync(env.STUB_LAUNCHCTL, 'utf8').trim().split('\n'), ['bootout old candles', 'bootstrap new candles']);
-    const [pre] = preFolders(data);
-    assert.equal(readFileSync(join(data, pre, 'candles.db'), 'utf8'), 'old candles');
-    assert.equal(readFileSync(join(data, pre, 'signals.db'), 'utf8'), 'old signals');
-
-    // an engine runs outside launchd and holds candles.db: refused, no job is stopped or started, the live files stay
-    case_ = join(dir, 'held'); mkdirSync(case_);
-    ({ data, env, run } = backupFixture(case_));
-    bk = backupFolder(case_);
-    r = run(`echo restore | restore_sqlite "${bk}"`, { STUB_HELD: join(data, 'candles.db') });
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /still holds .*candles\.db/);
-    assert.equal(existsSync(env.STUB_LAUNCHCTL), false);
-    assert.deepEqual(live(data), ['old candles', 'old signals']);
-    assert.deepEqual(preFolders(data), []); // the rollback copy is taken only after the stop and the holder check
-
-    // the engine job unloads only after the 10 s wait (21 print calls) gives up: exit 1, nothing changes, and the
-    // restart waits for the unload, so the bootstrap succeeds and the job is loaded again
-    case_ = join(dir, 'stuck'); mkdirSync(case_);
-    ({ data, env, run } = backupFixture(case_));
-    writeFileSync(env.STUB_LOADED, '');
-    bk = backupFolder(case_);
-    r = run(`echo restore | restore_sqlite "${bk}"`, { STUB_STUCK: '25' });
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /was asked to stop but did not stop/);
-    assert.doesNotMatch(r.stderr, /could not start/);
-    assert.equal(existsSync(env.STUB_LOADED), true);
-    assert.deepEqual(readFileSync(env.STUB_LAUNCHCTL, 'utf8').trim().split('\n'), ['bootout old candles', 'bootstrap old candles']);
-    assert.deepEqual(live(data), ['old candles', 'old signals']);
-    assert.deepEqual(preFolders(data), []);
-
-    // the backup folder vanishes after the confirmation (the prune ran while the prompt waited): exit 1, nothing is
-    // restored, and the engine job starts again after the bootout
-    case_ = join(dir, 'vanished'); mkdirSync(case_);
-    ({ data, env, run } = backupFixture(case_));
-    writeFileSync(env.STUB_LOADED, '');
-    bk = backupFolder(case_);
-    r = run(`echo restore | restore_sqlite "${bk}"`, { STUB_BOOTOUT_RM: bk });
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /backup folder changed after the check .*nothing was restored/);
-    assert.doesNotMatch(r.stdout, /restored\./);
-    assert.deepEqual(readFileSync(env.STUB_LAUNCHCTL, 'utf8').trim().split('\n'), ['bootout old candles', 'bootstrap old candles']);
-    assert.deepEqual(live(data), ['old candles', 'old signals']);
-    assert.deepEqual(preFolders(data), []);
-
-    // the backup folder vanishes during the rollback copy, after the re-check: exit 1, no "restored.", the engine
-    // job starts again, and the old files are kept in the pre-restore folder
-    case_ = join(dir, 'vanished-late'); mkdirSync(case_);
-    ({ data, env, run } = backupFixture(case_));
-    writeFileSync(env.STUB_LOADED, '');
-    bk = backupFolder(case_);
-    r = run(`echo restore | restore_sqlite "${bk}"`, { STUB_BACKUP_RM: bk });
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /backup folder changed during the restore .*restore incomplete/);
-    assert.doesNotMatch(r.stdout, /restored\./);
-    assert.deepEqual(readFileSync(env.STUB_LAUNCHCTL, 'utf8').trim().split('\n'), ['bootout old candles', 'bootstrap old candles']);
-    assert.deepEqual(live(data), ['old candles', 'old signals']);
-    const [late] = preFolders(data);
-    assert.equal(readFileSync(join(data, late, 'candles.db'), 'utf8'), 'old candles');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('restore-sqlite rollback copy waits for a locked SQLite database, and a lock past the timeout fails it with nothing restored', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-restore-lock-'));
-  const writers = [];
-  try {
-    const files = (folder) => ['candles.db', 'signals.db'].map((f) => readFileSync(join(folder, f)));
-    // the real sqlite3 makes the rollback copy and checks integrity, so every file is a real database with its own row
-    const fixture = (name) => {
-      const case_ = join(dir, name); mkdirSync(case_);
-      const { data, env } = backupFixture(case_);
-      rmSync(join(case_, 'bin', 'sqlite3'));
-      const bk = backupFolder(case_);
-      for (const [folder, tag] of [[data, 'old'], [bk, 'new']]) for (const f of ['candles.db', 'signals.db']) {
-        rmSync(join(folder, f));
-        const db = new DatabaseSync(join(folder, f));
-        db.exec(`CREATE TABLE t (x); INSERT INTO t VALUES ('${tag} ${f}')`);
-        db.close();
-      }
-      // read before the lock: closing any descriptor on a file drops this process's POSIX locks on it
-      const before = files(data);
-      const writer = new DatabaseSync(join(data, 'signals.db'));
-      writers.push(writer);
-      writer.exec('BEGIN EXCLUSIVE');
-      // asynchronous, so this process can release its lock while the restore waits
-      const restore = (setup = '') => new Promise((resolve) => {
-        execFile('bash', ['-c', `source platform/scripts/backup.sh; MAIN="$MAIN_DIR"; ${setup} echo restore | restore_sqlite "${bk}"`], { env: { ...process.env, ...env }, timeout: 20000 },
-          (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }));
-      });
-      return { data, bk, before, writer, restore };
-    };
-
-    let { data, bk, before, writer, restore } = fixture('released');
-    const waiting = restore();
-    // sqlite3 creates the destination file before it first asks for the source lock, so the 1 s wait starts at the copy
-    const copying = () => readdirSync(data).some((f) => f.startsWith('.pre-restore-') && existsSync(join(data, f, 'signals.db')));
-    const deadline = Date.now() + 10000;
-    let early = null;
-    while (!early && !copying()) {
-      assert.ok(Date.now() < deadline, 'the restore did not start the rollback copy of the locked database');
-      early = await Promise.race([waiting, delay(20, null)]);
-    }
-    early ??= await Promise.race([waiting, delay(1000, null)]);
-    assert.equal(early, null, `the restore ended while the lock was held: ${early?.stderr}`);
-    writer.exec('COMMIT');
-    let r = await waiting;
-    assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(files(data), files(bk));
-
-    // a fresh fixture, so the held lock is on a file no restore has overwritten
-    ({ data, before, restore } = fixture('timeout'));
-    r = await restore('BUSY_TIMEOUT_MS=200;');
-    assert.equal(r.status, 1, r.stderr);
-    assert.match(r.stderr, /database is locked/);
-    assert.ok(r.stderr.includes(`the rollback copy failed: ${join(data, 'signals.db')}; nothing was restored`), r.stderr);
-    assert.doesNotMatch(r.stdout, /restored\./);
-    assert.deepEqual(files(data), before);
-    assert.equal(existsSync(join(data, 'settings.json')), false);
-  } finally {
-    for (const w of writers) w.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -792,7 +558,7 @@ test('restore from folder A and then from folder B gives the rows of B and keeps
 // sqlite3 finds the home directory through the password database before $HOME, so the rc file also goes into
 // $XDG_CONFIG_HOME/sqlite3/sqliterc, which sqlite3 3.44 and later read first. With the headers on, a plain integrity
 // check prints "integrity_check" above "ok".
-test('backup, restore-sqlite and restore pass their integrity checks when the owner\'s sqlite3 rc file turns headers on', () => {
+test('backup and restore pass their integrity checks when the owner\'s sqlite3 rc file turns headers on', () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-sqliterc-')));
   try {
     const { db, live, rows, run, restore } = restoreFixture(dir);
@@ -815,9 +581,6 @@ test('backup, restore-sqlite and restore pass their integrity checks when the ow
     const [folder] = readdirSync(dest);
     const bk = join(dest, folder);
     assert.deepEqual(readdirSync(bk).sort(), ['.ms-backup', 'candles.db', 'ms.db', 'signals.db']);
-    r = run(`echo restore | restore_sqlite "${bk}"`, rcEnv);
-    assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(rows(join(data, 'candles.db')), ['candles.db']);
     r = restore(bk, rcEnv);
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(rows(live), ['old']);
@@ -847,174 +610,10 @@ test('switch-launchd writes a daily backup plist without KeepAlive and passes ba
   }
 });
 
-// Sources switch-launchd.sh with LA in a scratch dir and a stand-in launchctl that treats a job as loaded while
-// its loaded-<label> file exists.
-test('rollback removal unloads the backup job and deletes its plist and the watchdog plist', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-remove-'));
-  try {
-    const bin = join(dir, 'bin'), la = join(dir, 'la');
-    mkdirSync(bin); mkdirSync(la);
-    writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\ncase "$1" in print) [ -f "$DIR/loaded-${2##*/}" ] ;; bootout) echo "bootout $2" >>"$DIR/launchctl.log"; rm -f "$DIR/loaded-${2##*/}" ;; esac\n', { mode: 0o755 });
-    const label = 'com.market-signals.platform-backup';
-    writeFileSync(join(dir, `loaded-${label}`), '');
-    const r = sh(`source platform/scripts/switch-launchd.sh; LA="$DIR/la"; write_backup_plist; write_watchdog_plist; remove_console`, { DIR: dir, PATH: `${bin}:${process.env.PATH}` });
-    assert.equal(r.status, 0, r.stderr);
-    const uid = spawnSync('id', ['-u'], { encoding: 'utf8' }).stdout.trim();
-    assert.deepEqual(readFileSync(join(dir, 'launchctl.log'), 'utf8').trim().split('\n'), [`bootout gui/${uid}/${label}`]);
-    assert.equal(existsSync(join(la, 'com.market-signals.platform-watchdog.plist')), false);
-    assert.deepEqual(readdirSync(la), []);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// A scratch live store <dir>/platform/.dev/ms.db (the script reads it under MAIN) built with the real sqlite3, holding
-// the stored jobOwner.alerts value (null: no row, undefined: no file, a string starting with "!": that text as a
-// non-database file).
-const storeAlertOwner = (dir, value) => {
-  const dev = join(dir, 'platform', '.dev');
-  mkdirSync(dev, { recursive: true });
-  const db = join(dev, 'ms.db');
-  rmSync(db, { force: true });
-  if (value === undefined) return;
-  if (typeof value === 'string' && value.startsWith('!')) { writeFileSync(db, value.slice(1)); return; }
-  const insert = value === null ? '' : `INSERT INTO settings VALUES ('jobOwner.alerts', '${value}');`;
-  const r = spawnSync('sqlite3', ['-init', '/dev/null', db, `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); ${insert}`], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-};
-
-test('alert_owner reads the live store under MAIN: go only for a stored JSON "go", node for "node", no row and no file, and fails on a store it cannot read', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-owner-'));
-  try {
-    // an owner rc file prints a line that the helper's flags do not override; it must not reach the answer
-    const rc = join(dir, 'xdg', 'sqlite3');
-    mkdirSync(rc, { recursive: true });
-    writeFileSync(join(rc, 'sqliterc'), '.print rc\n');
-    writeFileSync(join(dir, '.sqliterc'), '.print rc\n');
-    const env = { DIR: dir, HOME: dir, XDG_CONFIG_HOME: join(dir, 'xdg') };
-    const db = join(dir, 'platform', '.dev', 'ms.db');
-    // PLAT points at a worktree without a store, so only the read under MAIN can see the stored value
-    const owner = () => sh('source platform/scripts/switch-launchd.sh; PLAT="$DIR/worktree/platform"; MAIN="$DIR"; alert_owner', env);
-    for (const [value, want] of [['"go"', 'go'], [' "go" ', 'go'], ['"node"', 'node'], [null, 'node'], [undefined, 'node'], ['"Go"', 'node']]) {
-      storeAlertOwner(dir, value);
-      if (value === '"go"') {
-        const plain = sh('sqlite3 "$DB" "SELECT 1"', { ...env, DB: db });
-        assert.match(plain.stdout, /^rc$/m, 'a plain sqlite3 call shows the rc output');
-      }
-      const r = owner();
-      assert.equal(r.status, 0, `${value}: ${r.stderr}`);
-      assert.equal(r.stdout, `${want}\n`, String(value));
-    }
-    // the api keeps the store in WAL mode; after a clean close no -wal file is left
-    storeAlertOwner(dir, '"go"');
-    const wal = new DatabaseSync(db);
-    wal.exec('PRAGMA journal_mode = WAL');
-    wal.close();
-    assert.equal(readFileSync(db)[18], 2, 'the store is in WAL mode');
-    assert.equal(existsSync(`${db}-wal`), false, 'the store is closed cleanly');
-    const closed = owner();
-    assert.equal(closed.status, 0, closed.stderr);
-    assert.equal(closed.stdout, 'go\n', 'cleanly closed WAL store');
-    const refuses = (label) => {
-      const r = owner();
-      assert.notEqual(r.status, 0, label);
-      assert.equal(r.stdout, '', label);
-      assert.ok(r.stderr.includes(`could not read jobOwner.alerts from ${db}; repair the store or the sqlite3 install`), r.stderr);
-      return r.stderr;
-    };
-    storeAlertOwner(dir, '!not a database, just text that is long enough to fill the sqlite header bytes');
-    assert.match(refuses('non-database file'), /not a database/);
-    storeAlertOwner(dir, 'go');
-    assert.match(refuses('non-JSON value'), /malformed JSON/);
-    storeAlertOwner(dir, undefined);
-    symlinkSync(join(dir, 'gone.db'), db);
-    refuses('dangling link');
-    assert.equal(existsSync(join(dir, 'gone.db')), false, 'the read creates no file behind the link');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// Stand-in launchctl and curl that log each call; a job counts as loaded while its loaded-<label> file exists.
-const engineStubs = (dir) => {
-  const bin = join(dir, 'bin');
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\necho "$*" >>"$DIR/launchctl.log"\ncase "$1" in print) [ -f "$DIR/loaded-${2##*/}" ] ;; bootout) rm -f "$DIR/loaded-${2##*/}" ;; esac\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'curl'), '#!/bin/sh\necho "$*" >>"$DIR/curl.log"\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8') : '');
-  return { PATH: `${bin}:${process.env.PATH}`, read };
-};
-
-test('reload_engine leaves the engine job alone and probes no health while Go owns alerts, and reloads it and waits for health while Node owns them', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-engine-'));
-  try {
-    const uid = spawnSync('id', ['-u'], { encoding: 'utf8' }).stdout.trim();
-    for (const owner of ['go', 'node']) {
-      const caseDir = join(dir, owner);
-      mkdirSync(caseDir);
-      const { PATH, read } = engineStubs(caseDir);
-      writeFileSync(join(caseDir, 'loaded-com.market-signals.signal-server'), '');
-      const r = sh(`source platform/scripts/switch-launchd.sh; LA="$DIR/la"; reload_engine ${owner}`, { DIR: caseDir, PATH });
-      assert.equal(r.status, 0, `${owner}: ${r.stderr}`);
-      if (owner === 'go') {
-        assert.doesNotMatch(read('launchctl.log'), /signal-server/);
-        assert.equal(read('curl.log'), '');
-      } else {
-        const log = read('launchctl.log');
-        assert.ok(log.includes(`bootout gui/${uid}/com.market-signals.signal-server\n`), log);
-        assert.ok(log.includes(`bootstrap gui/${uid} ${caseDir}/la/com.market-signals.signal-server.plist\n`), log);
-        assert.match(read('curl.log'), /\/api\/health/);
-      }
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('rollback refuses before any change while Go owns alerts or the store cannot be read, and runs to the engine bootstrap while Node owns them', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-rollback-'));
-  try {
-    const uid = spawnSync('id', ['-u'], { encoding: 'utf8' }).stdout.trim();
-    const cases = [
-      ['"go"', /Go owns alerts \(jobOwner\.alerts is go in .*ms\.db\); follow docs\/job-owners\.md#alert-rollback, which sets the flag to node, then run rollback again; nothing changed/],
-      ['!not a database, just text that is long enough to fill the sqlite header bytes', /not a database[\s\S]*could not read jobOwner\.alerts/],
-      ['"node"', null],
-    ];
-    for (const [i, [value, refusal]] of cases.entries()) {
-      const caseDir = join(dir, String(i));
-      const la = join(caseDir, 'la'), bk = join(la, '.ms-backup');
-      mkdirSync(bk, { recursive: true });
-      const { PATH, read } = engineStubs(caseDir);
-      const files = {
-        [join(la, 'com.market-signals.signal-server.plist')]: 'engine plist',
-        [join(bk, 'com.market-signals.signal-server.plist')]: 'original engine plist',
-        [join(la, 'com.market-signals.platform-api.plist')]: 'api plist',
-        [join(la, 'com.market-signals.platform-backup.plist')]: 'backup plist',
-        [join(caseDir, 'settings.json')]: '{"consoleUrl":"http://127.0.0.1:3737"}',
-      };
-      for (const [f, body] of Object.entries(files)) writeFileSync(f, body);
-      storeAlertOwner(caseDir, value);
-      const r = sh('source platform/scripts/switch-launchd.sh; LA="$DIR/la"; BK="$LA/.ms-backup"; SETTINGS="$DIR/settings.json"; PLAT="$DIR/plat"; MAIN="$DIR"; rollback', { DIR: caseDir, PATH });
-      if (refusal) {
-        assert.notEqual(r.status, 0, value);
-        assert.match(r.stderr, refusal);
-        assert.equal(read('launchctl.log'), '', value);
-        for (const [f, body] of Object.entries(files)) assert.equal(readFileSync(f, 'utf8'), body, `${value} ${f}`);
-      } else {
-        assert.equal(r.status, 0, r.stderr);
-        assert.ok(read('launchctl.log').includes(`bootstrap gui/${uid} ${la}/com.market-signals.signal-server.plist\n`), read('launchctl.log'));
-        assert.equal(readFileSync(join(la, 'com.market-signals.signal-server.plist'), 'utf8'), 'original engine plist');
-      }
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 // A scratch platform tree with an old build, and stand-in go, pnpm, launchctl, curl, git and sleep first on PATH.
 // go writes the api binary before it can fail, and pnpm writes a half build before it fails, like a real broken build.
-// curl serves STUB_SERVED as the console's build.commit; git reports HEAD as "want".
+// launchctl logs each call that changes a job, and a job counts as loaded while its loaded-<label> file exists.
+// curl logs its arguments and serves STUB_SERVED as the console's build.commit; git reports HEAD as "want".
 const deployFixture = (dir) => {
   const bin = join(dir, 'bin'), plat = join(dir, 'plat');
   for (const d of [bin, join(dir, 'la'), join(plat, 'scripts'), join(plat, '.dev', 'bin'), join(plat, 'web', '.next'), join(plat, 'web', 'node_modules')]) mkdirSync(d, { recursive: true });
@@ -1024,14 +623,13 @@ const deployFixture = (dir) => {
   writeFileSync(join(plat, 'web', '.next', 'BUILD'), 'old');
   stub(join(bin, 'go'), 'while [ "$1" != -o ]; do shift; done; mkdir -p "$2"; echo new >"$2/api"; [ -z "$STUB_GO_FAIL" ] || exit 1; echo new >"$2/worker"');
   stub(join(bin, 'pnpm'), '[ -z "$STUB_PNPM_TERM" ] || { echo half >.next/BUILD; kill -TERM "$DEPLOY_PID"; exit 1; }; [ -z "$STUB_PNPM_FAIL" ] || { echo half >.next/BUILD; exit 1; }; echo new >.next/BUILD');
-  stub(join(bin, 'launchctl'), '[ "$1" = bootstrap ] && { [ -z "$STUB_BOOTSTRAP_FAIL" ] || exit 1; echo "bootstrap ${3##*/}" >>"$DIR/launchctl.log"; }; [ "$1" != print ]');
-  // the engine answers /api/portfolio with STUB_CASH_BEFORE until a job is loaded, then with STUB_CASH_AFTER; unset: no answer
-  stub(join(bin, 'curl'), `case "$*" in
-  */api/portfolio) cash="$STUB_CASH_BEFORE"; [ ! -f "$DIR/launchctl.log" ] || cash="$STUB_CASH_AFTER"
-    [ -n "$cash" ] || exit 7; echo "{\\"portfolio\\":{\\"equity\\":$cash,\\"cash\\":$cash,\\"trades\\":[],\\"positions\\":[]}}" ;;
-  *) echo "{\\"build\\":{\\"commit\\":\\"$STUB_SERVED\\"}}" ;;
+  stub(join(bin, 'launchctl'), `case "$1" in
+  print) [ -f "$DIR/loaded-\${2##*/}" ] ;;
+  bootstrap) [ -z "$STUB_BOOTSTRAP_FAIL" ] || exit 1; echo "bootstrap \${3##*/}" >>"$DIR/launchctl.log" ;;
+  bootout) echo "$*" >>"$DIR/launchctl.log"; rm -f "$DIR/loaded-\${2##*/}" ;;
+  *) echo "$*" >>"$DIR/launchctl.log" ;;
 esac`);
-  stub(join(bin, 'plutil'), '[ -z "$STUB_PLUTIL_FAIL" ]');
+  stub(join(bin, 'curl'), 'echo "$*" >>"$DIR/curl.log"; echo "{\\"build\\":{\\"commit\\":\\"$STUB_SERVED\\"}}"');
   stub(join(bin, 'git'), 'case "$*" in *"rev-parse HEAD") echo want ;; *) exec /usr/bin/git "$@" ;; esac');
   stub(join(bin, 'sleep'), 'exit 0');
   // STUB_CP_TERM sends TERM while restore_build copies a .prev folder back
@@ -1075,50 +673,154 @@ test('install_console keeps the previous build, restores it after a failed build
   }
 });
 
-// Runs up -y in a scratch checkout. The function named /usr/libexec/PlistBuddy replaces the macOS binary, also on Linux.
-test('up writes nothing to settings.json, names a recovery that works for the alert owner when a job does not load or the engine plist is invalid, and compares the portfolio only when both readings exist', () => {
+const OLD_JOBS = ['com.market-signals.signal-server', 'com.market-signals.supertrend'];
+// deployFixture as a whole scratch checkout. It has no scripts/signal-server.mjs, no LaunchAgents folder and a live
+// store that no sqlite3 can read, so an up that needs one of them fails. run sources switch-launchd.sh and runs body.
+const launcherFixture = (dir) => {
+  mkdirSync(dir, { recursive: true });
+  const { read } = deployFixture(dir);
+  mkdirSync(join(dir, 'platform', '.dev'), { recursive: true });
+  writeFileSync(join(dir, 'platform', '.dev', 'ms.db'), 'not a database');
+  const la = join(dir, 'home', 'LaunchAgents'), settings = join(dir, 'settings.json');
+  const run = (body, extra) => sh(`source platform/scripts/switch-launchd.sh
+    WT="$DIR"; MAIN="$DIR"; PLAT="$DIR/plat"; LA="$DIR/home/LaunchAgents"; SETTINGS="$DIR/settings.json"
+    ${body}`, { DIR: dir, HOME: join(dir, 'home'), PATH: `${join(dir, 'bin')}:${process.env.PATH}`, MS_ALLOW_LIVE_SWITCH: '1', MS_CONSOLE_PORT: '', STUB_SERVED: 'want', ...extra });
+  const log = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : '');
+  return { la, settings, read, run, log };
+};
+
+test('up deploys without an engine plist, without signal-server.mjs and without a readable live store, writes nothing to settings.json and asks port 8787 nothing', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-up-'));
   try {
-    const goHint = 'fix the cause, then run up again', nodeHint = 'run: .* rollback';
-    const notCompared = 'portfolio not compared: the engine gave no reading', unchanged = 'portfolio unchanged: ok', differ = 'note: figures differ';
-    const cases = [
-      ['go', { STUB_BOOTSTRAP_FAIL: '1' }, 1, `platform-api did not load; ${goHint}`],
-      ['go', { STUB_PLUTIL_FAIL: '1' }, 1, `plist is invalid; ${goHint}`],
-      ['node', { STUB_BOOTSTRAP_FAIL: '1' }, 1, `signal-server did not load; ${nodeHint}`],
-      ['node', { STUB_PLUTIL_FAIL: '1' }, 1, `plist is invalid; ${nodeHint}`],
-      ['go', {}, 0, notCompared],
-      ['node', { STUB_CASH_BEFORE: '1000' }, 0, notCompared],
-      ['node', { STUB_CASH_AFTER: '1000' }, 0, notCompared],
-      ['node', { STUB_CASH_BEFORE: '1000', STUB_CASH_AFTER: '1000' }, 0, unchanged],
-      ['node', { STUB_CASH_BEFORE: '1000', STUB_CASH_AFTER: '1001' }, 0, differ],
-      ['go', { FILE: '{not json' }, 1, 'could not read .*settings\\.json'],
-    ];
-    for (const [i, [owner, env, status, want]] of cases.entries()) {
-      const label = `${owner} ${JSON.stringify(env)}`;
-      const caseDir = join(dir, String(i));
-      mkdirSync(join(caseDir, 'scripts'), { recursive: true });
-      deployFixture(caseDir);
-      writeFileSync(join(caseDir, 'scripts', 'signal-server.mjs'), '');
-      // no console serves this loopback link, and up still keeps it
-      const file = join(caseDir, 'settings.json'), body = env.FILE ?? '{ "consoleUrl":"http://127.0.0.1:3999", "backupDir":"/x" }';
-      writeFileSync(file, body);
-      const { ino, mtimeMs } = statSync(file);
-      for (const job of ['signal-server', 'supertrend']) writeFileSync(join(caseDir, 'la', `com.market-signals.${job}.plist`), 'plist');
-      storeAlertOwner(caseDir, `"${owner}"`);
-      const r = sh(`source platform/scripts/switch-launchd.sh
-        /usr/libexec/PlistBuddy() { :; }
-        WT="$DIR"; MAIN="$DIR"; PLAT="$DIR/plat"; LA="$DIR/la"; BK="$LA/.ms-backup"; SETTINGS="$DIR/settings.json"
-        up -y`, { DIR: caseDir, HOME: caseDir, PATH: `${join(caseDir, 'bin')}:${process.env.PATH}`, MS_ALLOW_LIVE_SWITCH: '1', STUB_SERVED: 'want', ...env });
-      assert.equal(r.status, status, `${label}: ${r.stderr}`);
-      const now = statSync(file);
-      assert.deepEqual([readFileSync(file, 'utf8'), now.ino, now.mtimeMs], [body, ino, mtimeMs], `${label}: up wrote settings.json`);
-      if (status) {
-        assert.match(r.stderr, new RegExp(want), label);
-        if (owner === 'go') assert.doesNotMatch(r.stdout + r.stderr, /rollback/, label);
-      } else {
-        assert.deepEqual([notCompared, unchanged, differ].filter((line) => r.stdout.includes(line)), [want], label);
-      }
+    const { la, settings, read, run, log } = launcherFixture(dir);
+    // no console serves this loopback link, and up still keeps it
+    const body = '{ "consoleUrl":"http://127.0.0.1:3999", "backupDir":"/x" }';
+    writeFileSync(settings, body);
+    const { ino, mtimeMs } = statSync(settings);
+    const r = run('up -y');
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(read('.dev', 'bin', 'api'), 'new');
+    const jobs = ['api', 'backup', 'rotate-logs', 'watchdog', 'web', 'worker'].map((j) => `com.market-signals.platform-${j}.plist`);
+    assert.deepEqual(readdirSync(la).sort(), jobs);
+    assert.deepEqual(log('launchctl.log').trim().split('\n').sort(), jobs.map((j) => `bootstrap ${j}`));
+    assert.match(readFileSync(join(la, jobs[0]), 'utf8'), /<key>MS_BACKUP_DIR<\/key>\s*<string>\/x</);
+    const now = statSync(settings);
+    assert.deepEqual([readFileSync(settings, 'utf8'), now.ino, now.mtimeMs], [body, ino, mtimeMs]);
+    assert.match(log('curl.log'), /:3737\/api\/v1\/health/);
+    assert.doesNotMatch(log('curl.log'), /:8787/);
+    assert.doesNotMatch(r.stdout + r.stderr, /signal-server|supertrend|rollback/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('up leaves the plists and the loaded jobs of the engine and of the old watcher alone and makes no .ms-backup', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-up-old-'));
+  try {
+    const { la, settings, run, log } = launcherFixture(dir);
+    writeFileSync(settings, '{"backupDir":"/x"}');
+    mkdirSync(la, { recursive: true });
+    const state = () => OLD_JOBS.map((j) => {
+      const file = join(la, `${j}.plist`), { ino, mtimeMs } = statSync(file);
+      return [readFileSync(file, 'utf8'), ino, mtimeMs];
+    });
+    for (const j of OLD_JOBS) { writeFileSync(join(la, `${j}.plist`), `plist of ${j}`); writeFileSync(join(dir, `loaded-${j}`), ''); }
+    const before = state();
+    const r = run('up -y');
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(state(), before);
+    assert.equal(existsSync(join(la, '.ms-backup')), false);
+    assert.match(log('launchctl.log'), /bootstrap com\.market-signals\.platform-api\.plist/);
+    assert.doesNotMatch(log('launchctl.log'), /signal-server|supertrend/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('up unloads a loaded platform job before it loads the job again', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-up-reload-'));
+  try {
+    const { settings, run, log } = launcherFixture(dir);
+    writeFileSync(settings, '{"backupDir":"/x"}');
+    const jobs = ['api', 'backup'].map((j) => `com.market-signals.platform-${j}`);
+    for (const j of jobs) writeFileSync(join(dir, `loaded-${j}`), '');
+    const r = run('up -y');
+    assert.equal(r.status, 0, r.stderr);
+    const calls = log('launchctl.log').trim().split('\n');
+    for (const j of jobs) {
+      assert.deepEqual(calls.filter((c) => c.includes(j)), [`bootout gui/${process.getuid()}/${j}`, `bootstrap ${j}.plist`]);
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('up stops before any change without MS_ALLOW_LIVE_SWITCH=1, after the answer no, or when settings.json is missing, empty, blank, not JSON or no JSON object', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-up-refuse-'));
+  try {
+    const cases = [
+      ['{}', 'up -y', { MS_ALLOW_LIVE_SWITCH: '' }, /set MS_ALLOW_LIVE_SWITCH=1/],
+      ['{}', 'echo n | up', {}, /cancelled/],
+      [null, 'up -y', {}, /could not read .*settings\.json; nothing changed/],
+      ...['{not json', '', ' \n', '[]', 'null', '"/x"'].map((file) => [file, 'up -y', {}, /could not read .*settings\.json; nothing changed/]),
+    ];
+    for (const [i, [file, body, env, message]] of cases.entries()) {
+      const caseDir = join(dir, String(i));
+      const { la, settings, read, run, log } = launcherFixture(caseDir);
+      if (file !== null) writeFileSync(settings, file);
+      const r = run(body, env);
+      assert.equal(r.status, 1, `${i}: ${r.stderr}`);
+      assert.match(r.stderr, message);
+      assert.equal(existsSync(la), false, String(i));
+      assert.equal(log('launchctl.log'), '', String(i));
+      assert.equal(read('.dev', 'bin', 'api'), 'old');
+      assert.equal(existsSync(join(caseDir, 'plat', '.dev', 'bin.prev')), false, String(i));
+      assert.equal(existsSync(settings), file !== null, String(i));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('up says to run up again when a job does not load, and warns when backupDir is not set', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-up-fail-'));
+  try {
+    const { settings, run } = launcherFixture(dir);
+    writeFileSync(settings, '{}');
+    const r = run('up -y', { STUB_BOOTSTRAP_FAIL: '1' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /warning: backupDir is not set/);
+    assert.match(r.stderr, /platform-api did not load; fix the cause, then run up again/);
+    assert.doesNotMatch(r.stdout + r.stderr, /rollback/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('status lists the engine job and the old watcher job while each is loaded or its plist exists, and not after their removal', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-status-'));
+  try {
+    const { la, run } = launcherFixture(dir);
+    mkdirSync(la, { recursive: true });
+    const lines = () => {
+      const r = run('status');
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.split('\n').filter((l) => /signal-server|supertrend/.test(l));
+    };
+    const plists = OLD_JOBS.map((j) => join(la, `${j}.plist`)), jobs = OLD_JOBS.map((j) => join(dir, `loaded-${j}`));
+    for (const f of [...plists, ...jobs]) writeFileSync(f, '');
+    const loaded = OLD_JOBS.map((j) => `loaded:         ${j} (retired)`);
+    assert.deepEqual(lines(), loaded);
+    for (const f of plists) rmSync(f);
+    assert.deepEqual(lines(), loaded, 'loaded without a plist');
+    for (const f of jobs) rmSync(f);
+    for (const f of plists) writeFileSync(f, '');
+    const installed = OLD_JOBS.map((j) => `not loaded:     ${j} (retired, plist installed)`);
+    assert.deepEqual(lines(), installed);
+    for (const f of plists) { rmSync(f); symlinkSync(join(dir, 'gone.plist'), f); }
+    assert.deepEqual(lines(), installed, 'dangling symlink');
+    for (const f of plists) rmSync(f);
+    assert.deepEqual(lines(), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1420,13 +1122,13 @@ const liveCheckouts = () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-livecheckout=-')));
   const bin = join(dir, 'bin'), main = join(dir, 'main'), wt = join(dir, 'wt');
   mkdirSync(bin); mkdirSync(join(main, 'platform', 'scripts'), { recursive: true });
-  for (const f of ['dev.sh', 'api-origins.sh', 'main-root.sh', 'switch-launchd.sh']) writeFileSync(join(main, 'platform', 'scripts', f), readFileSync(join('platform/scripts', f)), { mode: 0o755 });
+  for (const f of ['dev.sh', 'api-origins.sh', 'main-root.sh', 'switch-launchd.sh', 'backup.sh']) writeFileSync(join(main, 'platform', 'scripts', f), readFileSync(join('platform/scripts', f)), { mode: 0o755 });
   writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\necho "$*" >>"$STUB_LAUNCHCTL"; exit 1\n', { mode: 0o755 });
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
   Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), MS_RUN_DIR: '', MS_SETTINGS: undefined, HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
   const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main, env, encoding: 'utf8' }).status, 0);
   git('init', '-q'); git('add', '.'); git('commit', '-qm', 'x'); git('worktree', 'add', '-q', wt);
-  const run = (checkout, ...args) => spawnSync('bash', [join(checkout, 'platform', 'scripts', args[0]), ...args.slice(1)], { env: { ...env, ...(args[0] === 'switch-launchd.sh' && { MS_ALLOW_LIVE_SWITCH: '1' }) }, encoding: 'utf8' });
+  const run = (checkout, ...args) => spawnSync('bash', [join(checkout, 'platform', 'scripts', args[0]), ...args.slice(1)], { cwd: dir, env: { ...env, ...(args[0] === 'switch-launchd.sh' && { MS_ALLOW_LIVE_SWITCH: '1' }) }, encoding: 'utf8' });
   return { dir, main, wt, run };
 };
 
@@ -1488,13 +1190,40 @@ test('switch-launchd.sh up accepts the main checkout by its physical path and th
     symlinkSync(main, link);
     for (const checkout of [main, link]) {
       const r = run(checkout, 'switch-launchd.sh', 'up', '-y');
-      assert.notEqual(r.status, 0); // the scratch HOME has no server plist, so up stops at the next check
+      assert.notEqual(r.status, 0); // the scratch checkout has no data/settings.json, so up stops at the next check
       assert.ok(!r.stderr.includes('runs only in the main checkout'), r.stderr);
-      assert.match(r.stderr, /jq is required|plist found/);
+      assert.match(r.stderr, /jq is required|could not read .*settings\.json/);
     }
     assert.equal(existsSync(join(dir, 'launchctl.log')), false);
     const w = run(wt, 'switch-launchd.sh', 'up', '-y');
     assert.ok(w.stderr.includes(`up runs only in the main checkout ${main}`), w.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('switch-launchd.sh rollback and backup.sh restore-sqlite are refused, change no file and call no launchctl', () => {
+  const { dir, main, run } = liveCheckouts();
+  try {
+    const la = join(dir, 'home', 'Library', 'LaunchAgents'), bk = join(la, '.ms-backup');
+    mkdirSync(bk, { recursive: true }); mkdirSync(join(main, 'data'));
+    for (const folder of [la, bk]) writeFileSync(join(folder, `${OLD_JOBS[0]}.plist`), folder);
+    writeFileSync(join(main, 'data', 'settings.json'), '{"consoleUrl":"http://127.0.0.1:3737"}');
+    writeFileSync(join(main, 'data', 'candles.db'), 'candles');
+    const files = () => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => !e.parentPath.includes('.git'))
+      .map((e) => join(e.parentPath, e.name)).sort().map((f) => [f, statSync(f).isFile() ? readFileSync(f, 'utf8') : null]);
+    const before = files();
+    for (const [args, message] of [
+      [['switch-launchd.sh', 'rollback'], /usage: .* status\|up \[-y\]/],
+      [['switch-launchd.sh', 'rollback', '--with-watcher'], /usage: .* status\|up \[-y\]/],
+      [['backup.sh', 'restore-sqlite', bk], /restore-sqlite is removed/],
+      [['backup.sh', 'restore-sqlite'], /restore-sqlite is removed/],
+    ]) {
+      const r = run(main, ...args);
+      assert.equal(r.status, 1, `${args}: ${r.stdout}`);
+      assert.match(r.stderr, message);
+      assert.deepEqual(files(), before, String(args));
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

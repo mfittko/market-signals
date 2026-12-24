@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Back up everything that would be painful to lose:
 #   - the console's SQLite file platform/.dev/ms.db: agents, strategies, runs, imported history, advisory positions
-#   - the engine's SQLite files (candles, signals) and its settings and notes
+#   - the files of the retired Node engine in data/: its SQLite files, its notes and settings.json, which holds backupDir
 #
 #   scripts/backup.sh [dest-dir]      copy into <dest-dir>/<timestamp>/ (default: <main checkout>/tmp/backups)
 #   (a folder is marked and kept only after its copies verify; a failed run removes its folder)
@@ -13,15 +13,11 @@
 #                                     a symlinked ms.db and refuses while the api job is loaded or a process holds
 #                                     ms.db (stop the api job first), and keeps the old file in a
 #                                     new platform/.dev/.pre-restore-<timestamp>.XXXXXX/
-#   scripts/backup.sh restore-sqlite <dir>  restore candles.db, signals.db and settings.json (asks first); checks the
-#                                     backup files first, stops the engine job during the copy, refuses while another
-#                                     process holds the databases, and, once the engine is stopped, keeps the old files
-#                                     in data/.pre-restore-<timestamp>/
 #   scripts/backup.sh prune <dest-dir> apply the retention rule below without taking a backup
 #
 # Each destination keeps verified backups up to seven days old (604800 seconds inclusive, by local folder time)
 # and always keeps its newest verified nonfuture copy. SQLite copies use the online backup API, so they are
-# consistent while the engine runs. Files are mode 600 because settings.json holds API keys.
+# consistent while the api runs. Files are mode 600 because settings.json holds API keys.
 set -euo pipefail
 
 WT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -164,74 +160,11 @@ scheduled() {
   backup "$root"
 }
 
-SRV=com.market-signals.signal-server
-start_engine() {
-  local n=0
-  # launchd refuses a bootstrap while a slow bootout still has the job loaded, so wait up to 60 s for it to go
-  while launchctl print "gui/$(id -u)/$SRV" >/dev/null 2>&1 && [ "$n" -lt 120 ]; do n=$((n + 1)); sleep 0.5; done
-  launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$SRV.plist" ||
-    echo "warning: could not start $SRV; run: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/$SRV.plist" >&2
-}
-
-restore_sqlite() {
-  local dir="${1:-}" data="$MAIN/data" pre f n=0 stopped=0 want=""
-  [ -f "$dir/$MARKER" ] || die "usage: $0 restore-sqlite <backup-dir containing $MARKER>"
-  command -v sqlite3 >/dev/null || die "sqlite3 is required"
-  command -v lsof >/dev/null || die "lsof is required"
-  for f in candles.db signals.db settings.json; do if [ -f "$dir/$f" ]; then want="$want $f"; fi; done
-  # a damaged backup file is refused before anything stops or changes
-  for f in candles.db signals.db; do
-    [ -f "$dir/$f" ] || continue
-    intact "$dir/$f" || die "the backup file failed its integrity check: $dir/$f; nothing was restored"
-  done
-  echo "This replaces candles.db, signals.db and settings.json in $data with the copies in $dir."
-  read -r -p "Type 'restore' to continue: " a; [ "$a" = restore ] || die "cancelled"
-  if launchctl print "gui/$(id -u)/$SRV" >/dev/null 2>&1; then
-    launchctl bootout "gui/$(id -u)/$SRV" 2>/dev/null || true
-    # armed before the wait: a job that unloads only after the wait gives up still starts again
-    stopped=1
-    trap start_engine EXIT # the engine job this run stopped starts again on a failure too
-    while launchctl print "gui/$(id -u)/$SRV" >/dev/null 2>&1; do
-      n=$((n + 1)); [ "$n" -gt 20 ] && die "$SRV was asked to stop but did not stop within 10 s; nothing was restored"
-      sleep 0.5
-    done
-  fi
-  # an engine started outside launchd (node scripts/signal-server.mjs) still holds the files
-  for f in candles.db signals.db; do
-    if [ -f "$data/$f" ] && lsof -t -- "$data/$f" >/dev/null 2>&1; then
-      die "a process still holds $data/$f (an engine running outside launchd?); stop it first; nothing was restored"
-    fi
-  done
-  # the scheduled prune can remove the folder while the prompt waits; a vanished file must not end as "restored."
-  for f in "$MARKER" $want; do
-    [ -f "$dir/$f" ] || die "the backup folder changed after the check ($dir/$f is gone); nothing was restored"
-  done
-  # the rollback copy is taken only now, so no engine write lands between it and the restore
-  pre="$data/.pre-restore-$(date +%Y%m%d-%H%M%S)"
-  mkdir -p "$pre" && chmod 700 "$pre"
-  for f in candles.db signals.db; do
-    [ -f "$data/$f" ] || continue
-    sqlite3 -cmd ".timeout $BUSY_TIMEOUT_MS" "$data/$f" ".backup '$pre/$f'" || die "the rollback copy failed: $data/$f; nothing was restored"
-  done
-  if [ -f "$data/settings.json" ]; then command cp -p "$data/settings.json" "$pre/settings.json"; fi
-  echo "the current files are kept in $pre"
-  # the rollback copy above can take seconds, so a prune can still remove the folder before this copy
-  for f in $want; do
-    [ -f "$dir/$f" ] || die "the backup folder changed during the restore ($dir/$f is gone); restore incomplete (old files in $pre)"
-    [ "$f" = settings.json ] && { command cp -p "$dir/$f" "$data/$f"; continue; }
-    command rm -f "$data/$f-wal" "$data/$f-shm"
-    command cp -p "$dir/$f" "$data/$f"
-    intact "$data/$f" || die "the restored file failed its integrity check: $data/$f (old files in $pre)"
-  done
-  trap - EXIT
-  if [ "$stopped" = 1 ]; then start_engine; fi
-  echo "restored."
-}
-
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 case "${1:-}" in
   restore) restore "${2:-}" ;;
-  restore-sqlite) restore_sqlite "${2:-}" ;;
+  # without this case the removed command would be taken as a destination and create a folder of that name
+  restore-sqlite) die "restore-sqlite is removed, because the Node engine is retired; use restore <backup-dir> for platform/.dev/ms.db" ;;
   scheduled) scheduled ;;
   prune) prune "${2:-}" ;;
   # only a manual run creates its root; the scheduled job never does
