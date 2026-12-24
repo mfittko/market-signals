@@ -59,7 +59,8 @@ test('llmPatch: only a key of the selected provider is sent', () => {
   assert.deepEqual(keys('openai'), ['sk-o', undefined]);
   assert.deepEqual(keys('openai-compatible'), ['sk-o', undefined]);
   assert.deepEqual(keys('anthropic'), [undefined, 'sk-a']);
-  for (const provider of ['none', 'claude-code', 'pi']) assert.deepEqual(keys(provider), [undefined, undefined], provider);});
+  for (const provider of ['none', 'claude-code', 'pi']) assert.deepEqual(keys(provider), [undefined, undefined], provider);
+});
 
 test('llmPatch: a key typed under another provider keeps the provider that Go derives', () => {
   for (const [stored, want] of [[{}, 'none'], [{ provider: 'none' }, 'none'], [{ OPENAI_API_KEY: '•••' }, 'openai']]) {

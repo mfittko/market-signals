@@ -694,7 +694,7 @@ scenario('the Recent alerts card names each source that cannot be read', async (
   await source('**/api/v1/alert-rules', 'rule', () => ({ ok: true, rules: [] }));
   await source('**/api/v1/portfolio', 'trade', () => fixture['GET /portfolio']);
   await source('**/api/v1/signals?*', 'signal', () => fixture['GET /signals']);
-  await source('**/api/v1/settings', 'settings',() => ({ revision: 1, settings: { watchers: 'SMOKE/TEST|M5' } }));
+  await source('**/api/v1/settings', 'settings', () => ({ revision: 1, settings: { watchers: 'SMOKE/TEST|M5' } }));
   await source('**/api/v1/runs?limit=40', 'proposal', () => ({ runs }));
   const card = page.locator('section.card', { has: page.getByRole('heading', { name: 'Recent', exact: true }) });
   const error = card.getByRole('alert');

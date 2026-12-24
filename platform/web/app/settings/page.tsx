@@ -18,7 +18,8 @@ const NO_GO_BACKEND = ['pi', 'anthropic']; // FlipJudge.backend in internal/api/
 const MASK = '•••';
 
 export default function SettingsPage() {
-  // The cards start only from the values of this visit; the tab may still hold older ones. The read waits for the queued saves.
+  // The cards wait for the first read of this visit, which waits for the queued saves. If it fails while the tab already holds
+  // settings, the cards start from the held values and each card shows the error. Without held settings there is no card.
   const [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     const ok = await loadSettings();
