@@ -76,11 +76,11 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
               <details className="agent-row" key={a.id} open={!!c || undefined}>
                 <summary>
                   <span className="agent-title">
-                    <strong>{a.granularity} · {a.runtime}</strong>
-                    <span className="muted small">{a.strategy || 'no strategy'}</span>
+                    <strong>{a.name}</strong>
+                    <span className="muted small">{a.granularity} · {a.strategy || 'no strategy'}</span>
                   </span>
                   <label className="switch" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" checked={a.enabled} aria-label={`${a.granularity} ${a.runtime} agent on`}
+                    <input type="checkbox" checked={a.enabled} aria-label={`${a.name} agent on`}
                       onChange={async (e) => { await api(`/agents/${a.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: e.target.checked }) }); onChange(); }} />
                     {a.enabled ? 'On' : 'Off'}
                   </label>
@@ -102,14 +102,14 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
                   )}
                   <label className="small" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                     Strategy
-                    <select value={a.strategy ?? ""} aria-label={`Strategy for ${a.granularity} ${a.runtime} agent`}
+                    <select value={a.strategy ?? ""} aria-label={`Strategy for ${a.name}`}
                       onChange={async (e) => { await api(`/agents/${a.id}`, { method: "PATCH", body: JSON.stringify({ strategy: e.target.value }) }); onChange(); }}>
                       <option value="">none</option>
                       {(a.strategy && !strategies.includes(a.strategy) ? [a.strategy, ...strategies] : strategies).map((n) => <option key={n} value={n}>{n}</option>)}
                     </select>
                     {a.strategy && <Link href={`/strategies?name=${encodeURIComponent(a.strategy)}`}>Read and edit</Link>}
                   </label>
-                  <div className="muted">{a.name}{a.legacy ? ' · from the previous bot map' : ''}</div>
+                  <div className="muted">{a.runtime}{a.legacy ? ' · from the previous bot map' : ''}</div>
                   {a.lastRunId && (
                     <div>
                       <Link href={`/runs/${a.lastRunId}`}>Last run #{a.lastRunId}</Link> {a.lastStatus && <StatusPill status={a.lastStatus} />} <span className="muted"><Ago iso={a.lastAt} /></span>
