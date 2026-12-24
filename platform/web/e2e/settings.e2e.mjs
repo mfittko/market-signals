@@ -566,8 +566,47 @@ await scenario('a failed first read offers Reload and shows no card', '', 1280, 
   assert.equal(await page.evaluate(() => scrollY), 0, 'Reload moved the page');
 }, GO_SETTINGS);
 
+await scenario('a save with an answer that is not JSON is not confirmed and offers Reload', '', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const [filter, llm] = [cardNamed(page, 'Signal filter and news'), cardNamed(page, 'Chat and model')];
+  const bars = filter.getByLabel('Fresh flip window');
+  await filter.waitFor();
+  const sent = patchesOf(page);
+  // the api stores the change, and a proxy replaces its answer
+  let lost = false;
+  await page.route('**/api/v1/settings', async (route) => {
+    if (lost || route.request().method() !== 'PATCH') return route.fallback();
+    lost = true;
+    await stack.call('PATCH', '/settings', route.request().postDataJSON());
+    await route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Bad gateway</body></html>' });
+  });
+  await bars.fill('9');
+  await pressed(page, saveIn(filter));
+  const text = 'The save was not confirmed. Reload to see the stored settings. If your change is missing, repeat it.';
+  await says(filter, 'alert', text);
+  assert.equal(await filter.getByRole('alert').innerText(), text);
+  const again = saveIn(filter, 'Reload');
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Reload');
+  assert.ok(await focused(again), 'the note moves the focus to Reload, as after a conflict');
+  assert.equal(await bars.inputValue(), '9', 'the unconfirmed save changed the draft');
+  assert.equal(await llm.getByLabel('Model').inputValue(), 'old-model', 'the unconfirmed save changed a card');
+  await ticked(botBox(page, 'WTICO/USD M5'), true);
+
+  // the tab still holds the revision from before the save
+  await pressed(page, gateOf(page).getByRole('checkbox'));
+  await says(gateOf(page), 'alert', 'Another tab or client changed the settings.');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].baseRevision, sent[0].baseRevision, 'the unconfirmed save changed the held revision');
+
+  await bars.fill('4'); // a draft that Reload replaces with the stored value
+  await pressed(page, again);
+  await says(filter, 'status', 'Settings reloaded.');
+  assert.ok(await focused(filter), 'Reload moves the focus to the card');
+  assert.equal(await bars.inputValue(), '9', 'Reload does not show the stored value');
+}, GO_SETTINGS);
+
 for (const width of [1280, 390]) {
-  await scenario('a stale save of each card conflicts', '', width, async ({ stack, open }) => {
+  await scenario('a stale save of each card conflicts','', width, async ({ stack, open }) => {
     const [winner, loser] = [await open(), await open()];
     const fresh = (page) => cardNamed(page, 'Signal filter and news').getByLabel('Fresh flip window');
     const [llm, alerts, filter, prediction] = ['Chat and model', 'Alerts and notifications', 'Signal filter and news', 'Prediction model'].map((n) => cardNamed(loser, n));

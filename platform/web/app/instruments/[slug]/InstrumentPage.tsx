@@ -32,13 +32,13 @@ export default function InstrumentPage() {
   return <InstrumentView key={slug} />;
 }
 
-function EngineBot({ symbol }: { symbol: string }) {
+function ActiveBot({ symbol }: { symbol: string }) {
   const bots = useActiveBots();
   return <BotBadge grans={bots?.get(symbol)} />;
 }
 
 function ChartBot({ detail }: { detail: InstrumentDetail }) {
-  return detail.botState ? <GoBot detail={detail} bot={detail.botState} /> : <EngineBot symbol={detail.symbol} />;
+  return detail.botState ? <GoBot detail={detail} bot={detail.botState} /> : <ActiveBot symbol={detail.symbol} />;
 }
 
 function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<InstrumentDetail['botState']> }) {

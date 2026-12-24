@@ -17,10 +17,17 @@ export const useSettings = () => useSyncExternalStore(subscribe, () => held, () 
 
 // Settings requests of one tab run in turn, so its own saves never conflict with each other.
 let tail: Promise<unknown> = Promise.resolve();
-export function inTurn<T>(job: () => Promise<T>): Promise<T> {
+function inTurn<T>(job: () => Promise<T>): Promise<T> {
   const run = tail.then(job);
   tail = run.catch(() => {});
   return run;
+}
+
+// api() gives {} for a body that is not JSON, which must not show as empty stored values
+async function request(init?: RequestInit): Promise<GoSettings> {
+  const data = await api<GoSettings>('/settings', init);
+  if (!data?.settings) throw Object.assign(new Error('the answer holds no settings'), { code: 'no_settings' });
+  return data;
 }
 
 // Reads the settings again. False means the read failed and the held values stay.
@@ -28,10 +35,7 @@ export function loadSettings(): Promise<boolean> {
   set({ loading: held.loading + 1 });
   return inTurn(async () => {
     try {
-      const data = await api<GoSettings>('/settings');
-      // api() gives {} for a body that is not JSON, which must not show as empty stored values
-      if (!data.settings) throw new Error('the answer holds no settings');
-      set({ data, error: '' });
+      set({ data: await request(), error: '' });
       return true;
     } catch (e) { set({ error: e instanceof Error ? e.message : String(e) }); return false; }
     finally { set({ loading: held.loading - 1 }); }
@@ -49,6 +53,8 @@ const labelled = (text: string) => text.replace(/^invalid settings: /, '').repla
 function refusal(e: ApiError, toggle: boolean): string {
   switch (e.code) {
     case 'stale_base_revision': return 'Not saved. Another tab or client changed the settings. Reload to see the current settings, then repeat your change.';
+    // the api may have stored the change
+    case 'no_settings': return 'The save was not confirmed. Reload to see the stored settings. If your change is missing, repeat it.';
     case 'invalid_setting': return `Not saved. ${labelled(e.message)}. Correct the value, then save again.`;
     case 'position_needs_pair': return `Not saved. The paper bot holds an open position on ${pairList(e)}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change. A position without a timeframe closes only with a balance reset, which closes every open position and has no undo.`;
     case 'bot_needs_pair': return `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. ${toggle
@@ -86,7 +92,7 @@ export function useGoSave(toggle = false) {
         setNote(SAVING); // again, because an earlier save of this control may have ended while this one waited
         if (!held.data) throw new Error('The settings are not loaded.');
         const body = JSON.stringify({ ...patch(held.data.settings), baseRevision: held.data.revision });
-        const { revision, settings } = await api<GoSettings>('/settings', { method: 'PATCH', body });
+        const { revision, settings } = await request({ method: 'PATCH', body });
         set({ data: { ...held.data, revision, settings } });
         stored?.();
       });
@@ -94,7 +100,7 @@ export function useGoSave(toggle = false) {
       return true;
     } catch (e) {
       const err = e as ApiError;
-      const conflict = err.code === 'stale_base_revision';
+      const conflict = err.code === 'stale_base_revision' || err.code === 'no_settings'; // both need a Reload
       setNote({ ok: false, text: refusal(err, toggle), conflict, stale: conflict ? held.data?.revision : undefined });
       return false;
     }
