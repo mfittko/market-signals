@@ -47,7 +47,7 @@ for (const width of [1440, 390]) {
       await page.goto('/', { waitUntil: 'load' });
       await read;
       // the instruments below stay in place in every case
-      await page.getByRole('region', { name: 'Favourites' }).waitFor({ timeout: 15000 });
+      await page.getByRole('group', { name: 'Market', exact: true }).waitFor({ timeout: 15000 });
       const section = page.getByRole('region', { name: 'Swing trades' });
       if (c.lines.length) await section.waitFor({ timeout: 15000 });
       else if (c.alert) await page.locator('main').getByText(c.alert).waitFor({ timeout: 15000 });

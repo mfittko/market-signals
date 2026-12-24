@@ -1350,5 +1350,49 @@ await scenario('a failed settings read keeps the bots on the Desk with an unknow
   await shows(tile(desk, 'WTI oil'), 'Bot on · M5');
 });
 
+for (const width of [1280, 390]) {
+  await scenario('the switch New design changes the Desk, and a paused bot opens its timeframe in both layouts', 'go', width, async ({ stack, open }) => {
+    stack.pause('SMOKE/TEST', 'H1');
+    const before = await stack.stored();
+    assert.ok(!('newDesign' in before.settings), 'a fresh store holds the switch');
+    const page = await open();
+    const card = cardNamed(page, 'Console design');
+    const box = card.getByRole('checkbox', { name: 'New design', exact: true });
+    const pausedOpens = async (desk) => {
+      await shows(tile(desk, 'Smoke test'), 'Bot paused · H1');
+      await tile(desk, 'Smoke test').getByRole('heading').click();
+      await desk.waitForURL('**/instruments/smoke-test?granularity=H1');
+      await shows(chartBot(desk), 'Bot paused · H1');
+    };
+    await ticked(box, false);
+    const old = await open('/');
+    await shows(tile(old, 'Gold'), 'No signals');
+    await old.getByRole('checkbox', { name: /^Only instruments with a bot or agent on, or a paused bot/ }).waitFor();
+    assert.equal(await old.locator('.system').count(), 0, 'the old Desk shows a status line');
+    await pausedOpens(old);
+
+    await pressed(page, box);
+    await says(card, 'status', 'Saved.');
+    await page.reload();
+    await ticked(box, true);
+    assert.deepEqual((await stack.stored()).settings, { ...before.settings, newDesign: true }, 'the switch changed another setting');
+    await fits(page);
+
+    const desk = await open('/');
+    await desk.locator('.system').getByRole('link').waitFor();
+    await desk.getByRole('checkbox', { name: /^Only with a bot or agent \(/ }).waitFor();
+    await fits(desk);
+    await pausedOpens(desk);
+
+    await pressed(page, box);
+    await says(card, 'status', 'Saved.');
+    await ticked(box, false);
+    await desk.goto(`${BASE}/`);
+    await desk.getByRole('checkbox', { name: /^Only instruments/ }).waitFor();
+    assert.equal(await desk.locator('.system').count(), 0, 'the status line stays after the switch is off');
+    assert.deepEqual((await stack.stored()).settings, { ...before.settings, newDesign: false });
+  }, { ...PAUSE_SETTINGS, bot: { bots: { ...PAUSE_SETTINGS.bot.bots, 'XAU/USD|H1': { enabled: true } } } });
+}
+
 await browser.close();
 if (failed) { console.error(`${failed} scenario(s) failed`); process.exitCode = 1; }

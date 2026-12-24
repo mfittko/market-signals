@@ -13,16 +13,16 @@ export function AgentList({ agents, onChange, showInstrument }: { agents: Row[];
         <details className="agent-row" key={a.id}>
           <summary>
             <span className="agent-title">
-              <strong>{showInstrument && a.instrument ? `${a.instrument} ` : ''}{a.granularity} · {a.runtime}</strong>
-              <span className="muted small">{a.strategy || 'no strategy'}</span>
+              <strong>{a.name}</strong>
+              <span className="muted small">{showInstrument && a.instrument ? `${a.instrument} ` : ''}{a.granularity} · {a.strategy || 'no strategy'}</span>
             </span>
             <label className="switch" onClick={(e) => e.stopPropagation()}>
-              <input type="checkbox" checked={a.enabled} onChange={async (e) => { await api(`/agents/${a.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: e.target.checked }) }); onChange(); }} />
+              <input type="checkbox" checked={a.enabled} aria-label={`${a.name} ${a.granularity} agent on`} onChange={async (e) => { await api(`/agents/${a.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: e.target.checked }) }); onChange(); }} />
               {a.enabled ? 'On' : 'Off'}
             </label>
           </summary>
           <div className="agent-more small">
-            <div>{a.name}{a.legacy ? ' · from the previous bot map' : ''}{a.model ? ` · ${a.model}` : ''}</div>
+            <div>Runtime: {a.runtime}{a.legacy ? ' · from the previous bot map' : ''}{a.model ? ` · ${a.model}` : ''}</div>
             <div>
               {a.lastRunId ? <><Link href={`/runs/${a.lastRunId}`}>Last run #{a.lastRunId}</Link> {a.lastStatus && <StatusPill status={a.lastStatus} />} <span className="muted"><Ago iso={a.lastAt} /></span></> : <span className="muted">No runs yet</span>}
             </div>
