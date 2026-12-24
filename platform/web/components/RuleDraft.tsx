@@ -4,7 +4,7 @@ import { api, type ApiError } from '@/lib/api';
 import { timeMs } from '@/lib/alerts';
 import type { Draft } from '@/lib/chat-stream';
 import { DELIVERY, firesWhen, localInput, modeText, ruleBody, UNWATCHED } from '@/lib/rule-text';
-import { when } from '@/components/AlertRules';
+import { when } from '@/lib/time';
 
 // a new tab, because leaving the page removes the card
 const alertsPage = <a href="/alerts" target="_blank" rel="noopener">Alerts page</a>;

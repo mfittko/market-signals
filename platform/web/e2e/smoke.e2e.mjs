@@ -918,6 +918,7 @@ Object.assign(PAGE_CHECKS, {
     const detail = await getJSON('/api/v1' + runPath);
     const call = detail.events.find((e) => e.kind === 'tool_call');
     call.payload.args = { reason: 'x'.repeat(200) };
+    call.at = new Date(new Date(call.at).setHours(0, 5, 12, 0)).toISOString();
     await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: detail }));
     await page.setViewportSize({ width: 320, height: 700 });
     await page.goto(BASE + runPath, { waitUntil: 'load' });
@@ -925,6 +926,8 @@ Object.assign(PAGE_CHECKS, {
     await page.locator('.chart-card svg[role="img"]').waitFor({ timeout: SETTLE_CAP_MS });
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width <= 320, `the page is ${width} px wide`);
+    const times = await page.locator('.timeline .t').allTextContents();
+    expect(times.includes('00:05:12'), `the tool call just after midnight is not 00:05:12 in ${times.join(', ')}`);
   },
 });
 

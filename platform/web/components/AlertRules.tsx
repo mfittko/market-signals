@@ -6,8 +6,6 @@ import { conditionText, DELIVERY, firesWhen, localInput, modeText, ruleBody, rul
 import { timeMs, when } from '@/lib/time';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 
-export { when }; // the rule draft of the chat imports it from here
-
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // The operator's alert rules with their state. There is no create control: a rule comes from a chat draft or the api.

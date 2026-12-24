@@ -83,7 +83,7 @@ export default function RunPage() {
               return (
                 <Fragment key={e.id}>
                   {newAttempt && <li><span className="sep" style={{ gridColumn: '1 / -1' }}>Attempt {attemptNo.get(e.attemptId!)}</span></li>}
-                  <li><span className="t">{new Date(e.at).toLocaleTimeString([], { hour12: false })}</span><Event e={e} /></li>
+                  <li><span className="t">{new Date(e.at).toLocaleTimeString([], { hourCycle: 'h23' })}</span><Event e={e} /></li>
                 </Fragment>
               );
             })}
