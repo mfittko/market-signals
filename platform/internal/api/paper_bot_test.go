@@ -205,8 +205,8 @@ func TestBotHookSkips(t *testing.T) {
 		{"disabled", "disabled", func(r *botRig) {
 			r.write(settings.FromAPI, map[string]any{"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": false}}}})
 		}, false},
-		// Only the import may store an enabled bot without a watcher.
-		{"unwatched", "not watched", func(r *botRig) { r.write(settings.FromImport, map[string]any{"watchers": "WTICO/USD|M1"}) }, false},
+		// settings.Write refuses an enabled bot without its watcher, but an older store can hold one.
+		{"unwatched", "not watched", func(r *botRig) { r.exec(`UPDATE settings SET value='"WTICO/USD|M1"' WHERE key='watchers'`) }, false},
 		{"halted", "halted", func(r *botRig) { r.exec("UPDATE ledger_account SET halted=true") }, true},
 		{"no event", "no event", func(r *botRig) { r.now = eventBar(511).Add(time.Minute) }, true},
 		{"no strategy", "no strategy assigned to this bot", func(r *botRig) { r.exec("UPDATE strategies SET active=false") }, true},

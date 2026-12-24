@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -158,8 +157,6 @@ func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base 
 			old, had := cur.Values[k]
 			switch {
 			case IsSecret(k) && v == Mask:
-			// While Go owns the bot, the stored bot block is its combo switch; the flag is read in this transaction.
-			case o == FromImport && k == "bot" && cur.Values[JobOwnerKey("bot")] == "go":
 			case Cleared(k, v):
 				if had {
 					delete(next, k)
@@ -175,9 +172,8 @@ func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base 
 			return nil
 		}
 		sort.Strings(changed)
-		// The import mirrors the live file as it is; the rule binds the writers that the Go store owns.
 		// instrument and granularity count because they define the watched pair when no watchers entry has an instrument.
-		if o != FromImport && slices.ContainsFunc(changed, func(k string) bool {
+		if slices.ContainsFunc(changed, func(k string) bool {
 			return k == "watchers" || k == "bot" || k == "instrument" || k == "granularity"
 		}) {
 			// The position rule comes first: disabling the bot, the recovery of the bot rule, does not free the pair
@@ -233,82 +229,4 @@ func sameJSON(a, b any) bool {
 	x, err1 := json.Marshal(a)
 	y, err2 := json.Marshal(b)
 	return err1 == nil && err2 == nil && string(x) == string(y)
-}
-
-// ImportReport lists what one import run did. Skipped lists each key the schema refused as
-// "key: reason". The reason can quote nested key names from the file, never a value.
-type ImportReport struct {
-	Revision int64    `json:"revision"`
-	Changed  []string `json:"changed"`
-	Skipped  []string `json:"skipped"`
-	Notes    []string `json:"notes"`
-}
-
-// Import mirrors a legacy settings.json into the store, one way. A schema key absent from
-// the file is deleted; a refused key keeps its stored value and is reported, except that a
-// refused OPENAI_BASE_URL or OPENAI_API_KEY removes OPENAI_API_KEY (see importPatch). Job owners, BotModelCalls and the
-// Go gate are never touched, nor is bot while jobOwner.bot is "go". Rerunning it on an unchanged file adds no revision.
-func Import(ctx context.Context, d *sql.DB, path string) (ImportReport, error) {
-	rep := ImportReport{Changed: []string{}, Skipped: []string{}, Notes: []string{}}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return rep, err
-	}
-	var file map[string]any
-	if err := json.Unmarshal(b, &file); err != nil || file == nil {
-		return rep, fmt.Errorf("%s is not a JSON object", path)
-	}
-	if fi, err := os.Stat(path); err == nil && fi.Mode().Perm()&0o077 != 0 {
-		rep.Notes = append(rep.Notes, fmt.Sprintf("%s holds secrets and is readable by other users (mode %o); chmod 600 it", path, fi.Mode().Perm()))
-	}
-	patch, skipped := importPatch(file)
-	rep.Skipped = append(rep.Skipped, skipped...)
-	snap, changed, err := Write(ctx, d, FromImport, patch, nil)
-	rep.Revision, rep.Changed = snap.Revision, changed
-	return rep, err
-}
-
-// importPatch builds the import's write patch and the sorted list of refused keys. It trims OPENAI_BASE_URL and
-// consoleUrl, as the engine does, so a blank value clears the stored one. A refused OPENAI_BASE_URL keeps its stored value and removes OPENAI_API_KEY
-// from the store (fail closed), and so does a refused OPENAI_API_KEY, so the gateway reports not_configured.
-func importPatch(file map[string]any) (map[string]any, []string) {
-	patch, skipped := map[string]any{}, []string{}
-	for k, sp := range schema {
-		if !sp.goOnly && k != NoTradeGate {
-			patch[k] = nil
-		}
-	}
-	baseRefused, keyRefused := false, false
-	for k, v := range file {
-		if k == NoTradeGate {
-			continue
-		}
-		if s, ok := v.(string); ok && (k == "OPENAI_BASE_URL" || k == "consoleUrl") {
-			v = strings.TrimSpace(s) // the engine trims both before use: a padded URL imports and a blank one clears
-		}
-		if err := Check(FromImport, k, v); err != nil {
-			skipped = append(skipped, err.Error())
-			delete(patch, k)
-			baseRefused = baseRefused || k == "OPENAI_BASE_URL"
-			keyRefused = keyRefused || k == "OPENAI_API_KEY"
-			continue
-		}
-		patch[k] = v
-	}
-	// A refused base URL keeps its stored value, so any key, new or stored, would go to that stale endpoint or to
-	// official OpenAI. A refused key would keep the stored key while the base URL imports or clears, so it would go
-	// to an endpoint it was never paired with. Fail closed in both cases: remove the key, and the gateway reports
-	// not_configured.
-	switch {
-	case baseRefused:
-		if v, ok := patch["OPENAI_API_KEY"]; !ok || !Cleared("OPENAI_API_KEY", v) {
-			skipped = append(skipped, "OPENAI_API_KEY: removed because OPENAI_BASE_URL was refused")
-		}
-		patch["OPENAI_API_KEY"] = nil
-	case keyRefused:
-		skipped = append(skipped, "OPENAI_API_KEY: removed because its value was refused")
-		patch["OPENAI_API_KEY"] = nil
-	}
-	sort.Strings(skipped)
-	return patch, skipped
 }

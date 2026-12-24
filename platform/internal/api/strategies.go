@@ -366,8 +366,7 @@ func (s *Server) activateVersion(w http.ResponseWriter, r *http.Request) {
 
 // archived retires a strategy: every version is archived, so no snapshot uses it and
 // the console hides it by default. The console refuses it while an agent or an enabled Go bot
-// still uses it; the strategy mirror can still archive an engine version that is in use. Restore clears archived on every version,
-// including a version that was archived before the strategy was.
+// still uses it. Restore clears archived on every version, including a version that was archived before the strategy was.
 func (s *Server) setArchived(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var b struct {

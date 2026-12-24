@@ -1,6 +1,6 @@
 // Package settings is the typed settings store in the SQLite database. Each key has one schema
 // entry, secrets are masked on read, and every change adds a revision. This store owns
-// the settings; no command or api start runs Import, the old mirror of settings.json.
+// the settings.
 package settings
 
 import (
@@ -22,7 +22,7 @@ func sortedKeys(m map[string]any) []string { return slices.Sorted(maps.Keys(m)) 
 type Origin string
 
 const (
-	FromImport   Origin = "import"   // the settings.json mirror; may carry the engine's file paths
+	FromImport   Origin = "import"   // a stored value, imported ones included; may carry file paths, so chat checks its settings with it
 	FromAPI      Origin = "api"      // the console route; refuses paths and goOnly keys
 	FromOperator Origin = "operator" // the operator routes; goOnly keys only
 )
@@ -39,7 +39,7 @@ func JobOwnerKey(kind string) string { return "jobOwner." + kind }
 type spec struct {
 	check  func(any) error
 	secret bool // masked on read
-	path   bool // an executable or file path: accepted only from the import
+	path   bool // an executable or file path: accepted only from FromImport
 	goOnly bool // a job owner flag or BotModelCalls: accepted only from the operator routes
 }
 

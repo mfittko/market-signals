@@ -5,9 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"maps"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,15 +16,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
-
-// writeFile writes a fake settings.json; no test reads the real one.
-func writeFile(t *testing.T, path string, v map[string]any) {
-	t.Helper()
-	b, _ := json.Marshal(v)
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func load(t *testing.T, pool *sql.DB) settings.Snapshot {
 	t.Helper()
@@ -63,59 +51,33 @@ func revisionKeys(t *testing.T, pool *sql.DB) [][]string {
 	return out
 }
 
-func fileSettings() map[string]any {
-	return map[string]any{
-		"provider": "openai", "OPENAI_API_KEY": "sk-fake-1", "port": 8787, "piBin": "/fake/bin/pi",
-		"watchers": "WTICO/USD|M5", "keepFresh": "1",
-		"bot":          map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "flip"}}},
-		"watcherOwner": "node", // a retired key: skipped, never stored
-	}
-}
-
-func TestImportIsIdempotentAndImportsOnlyChanges(t *testing.T) {
+func TestWriteStoresOnlyChanges(t *testing.T) {
 	pool := testutil.DB(t)
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "settings.json")
-	file := fileSettings()
-	writeFile(t, path, file)
-
-	first, err := settings.Import(ctx, pool, path)
-	if err != nil {
-		t.Fatal(err)
+	patch := map[string]any{
+		"provider": "openai", "OPENAI_API_KEY": "sk-fake-1", "port": float64(8787), "watchers": "WTICO/USD|M5", "keepFresh": "1",
+		"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "flip"}}},
 	}
-	if first.Revision != 1 || len(first.Changed) != 7 || !slices.Equal(first.Skipped, []string{"watcherOwner: unknown settings key"}) {
-		t.Fatalf("first import: %+v", first)
+	first, changed, err := settings.Write(ctx, pool, settings.FromAPI, patch, nil)
+	if err != nil || first.Revision != 1 || len(changed) != 6 {
+		t.Fatalf("first write: %+v %v %v", first, changed, err)
 	}
 	before := load(t, pool)
-	if before.Values["piBin"] != "/fake/bin/pi" || before.Values["port"] != float64(8787) {
-		t.Fatalf("stored: %v", before.Values)
+
+	again, changed, err := settings.Write(ctx, pool, settings.FromAPI, patch, nil)
+	// the console reads the list, so it must be [] and never null
+	if err != nil || again.Revision != 1 || string(mustJSON(changed)) != "[]" {
+		t.Fatalf("the same write again: %+v %v %v", again, changed, err)
+	}
+	if after := load(t, pool); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the store changed: %+v, was %+v", after, before)
 	}
 
-	again, err := settings.Import(ctx, pool, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after := load(t, pool)
-	if again.Revision != 1 || len(again.Changed) != 0 || after.Revision != 1 {
-		t.Fatalf("second import of the same file: %+v, revision %d", again, after.Revision)
-	}
-	if b1, _ := json.Marshal(before.Values); string(b1) != string(mustJSON(after.Values)) {
-		t.Fatalf("rows changed: %s", mustJSON(after.Values))
-	}
-	if got := string(mustJSON(again)); !strings.Contains(got, `"changed":[]`) || !strings.Contains(got, `"notes":[]`) {
-		t.Fatalf("empty lists must marshal as arrays: %s", got)
-	}
-
-	// One key changes and one disappears: the next revision names exactly those two.
-	file["OPENAI_API_KEY"] = "sk-fake-2"
-	delete(file, "keepFresh")
-	writeFile(t, path, file)
-	third, err := settings.Import(ctx, pool, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if third.Revision != 2 || !slices.Equal(third.Changed, []string{"OPENAI_API_KEY", "keepFresh"}) {
-		t.Fatalf("delta import: %+v", third)
+	// One key changes and one is cleared: the next revision names exactly those two.
+	patch["OPENAI_API_KEY"], patch["keepFresh"] = "sk-fake-2", nil
+	third, changed, err := settings.Write(ctx, pool, settings.FromAPI, patch, nil)
+	if err != nil || third.Revision != 2 || !slices.Equal(changed, []string{"OPENAI_API_KEY", "keepFresh"}) {
+		t.Fatalf("delta write: %+v %v %v", third, changed, err)
 	}
 	keys := revisionKeys(t, pool)
 	if len(keys) != 2 || !slices.Equal(keys[1], []string{"OPENAI_API_KEY", "keepFresh"}) {
@@ -127,43 +89,6 @@ func TestImportIsIdempotentAndImportsOnlyChanges(t *testing.T) {
 }
 
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
-
-func TestImportRefusesAFileThatIsNotAJSONObject(t *testing.T) {
-	pool := testutil.DB(t)
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "settings.json")
-	writeFile(t, path, fileSettings())
-	if _, err := settings.Import(ctx, pool, path); err != nil {
-		t.Fatal(err)
-	}
-	before := load(t, pool)
-	// null decodes to a nil map; without the guard every stored key would be deleted.
-	for _, body := range []string{"null", "[]", "{"} {
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := settings.Import(ctx, pool, path); err == nil || !strings.Contains(err.Error(), "is not a JSON object") {
-			t.Fatalf("%s: got %v", body, err)
-		}
-		after := load(t, pool)
-		if after.Revision != before.Revision || string(mustJSON(after.Values)) != string(mustJSON(before.Values)) {
-			t.Fatalf("%s: store changed: revision %d, %s", body, after.Revision, mustJSON(after.Values))
-		}
-	}
-}
-
-func TestImportReportsAWideFileMode(t *testing.T) {
-	pool := testutil.DB(t)
-	path := filepath.Join(t.TempDir(), "settings.json")
-	writeFile(t, path, map[string]any{"port": 1})
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rep, err := settings.Import(context.Background(), pool, path)
-	if err != nil || len(rep.Notes) != 1 {
-		t.Fatalf("%+v %v", rep, err)
-	}
-}
 
 func TestRefusedWriteChangesNothing(t *testing.T) {
 	pool := testutil.DB(t)
@@ -268,26 +193,24 @@ func TestThePairOfAnEnabledFlatBotStaysWatched(t *testing.T) {
 	unwatch := map[string]any{"watchers": "XAU/USD|H1"}
 	for name, tc := range map[string]struct {
 		bot, patch map[string]any
-		origin     settings.Origin
 		refused    []string // empty means the write is allowed
 	}{
-		"its named pair":              {flat("BTC/USD|M5, WTICO/USD | M5"), unwatch, settings.FromAPI, []string{"WTICO/USD|M5"}},
-		"no bot.watchers":             {map[string]any{"enabled": true}, unwatch, settings.FromAPI, []string{"WTICO/USD|M5"}},
-		"blank bot.watchers":          {flat(" "), unwatch, settings.FromAPI, []string{"WTICO/USD|M5"}},
-		"every pair by a cleared key": {flat(nil), map[string]any{"watchers": ""}, settings.FromAPI, []string{"WTICO/USD|M5", "XAU/USD|H1"}},
-		"null bots":                   {with(nil), unwatch, settings.FromAPI, []string{"WTICO/USD|M5"}},
-		"another named pair":          {flat("XAU/USD|H1"), unwatch, settings.FromAPI, nil},
-		"a name without a timeframe":  {flat("WTICO/USD"), unwatch, settings.FromAPI, nil}, // ResolveBotFor adds no default timeframe
-		"only separators":             {flat(","), unwatch, settings.FromAPI, nil},
-		"empty bots":                  {with(map[string]any{}), unwatch, settings.FromAPI, nil},
-		"a disabled per-combo bot":    {with(map[string]any{"WTICO/USD|M5": off}), unwatch, settings.FromAPI, nil},
-		"a disabled bot":              {off, unwatch, settings.FromAPI, nil},
-		"switched off in the write":   {flat(nil), map[string]any{"watchers": "XAU/USD|H1", "bot": off}, settings.FromAPI, nil},
-		"switched on in the write":    {off, map[string]any{"watchers": "XAU/USD|H1", "bot": flat(nil)}, settings.FromAPI, []string{"WTICO/USD|M5"}},
-		"switched on, unwatched pair": {off, map[string]any{"bot": flat("BTC/USD|M5")}, settings.FromAPI, nil},
-		"an unrelated edit":           {flat("BTC/USD|M5"), map[string]any{"port": float64(9000)}, settings.FromAPI, nil},
-		"an added pair":               {flat(nil), map[string]any{"watchers": "WTICO/USD,XAU/USD|H1,BTC/USD|M5"}, settings.FromAPI, nil},
-		"the import":                  {flat(nil), unwatch, settings.FromImport, nil},
+		"its named pair":              {flat("BTC/USD|M5, WTICO/USD | M5"), unwatch, []string{"WTICO/USD|M5"}},
+		"no bot.watchers":             {map[string]any{"enabled": true}, unwatch, []string{"WTICO/USD|M5"}},
+		"blank bot.watchers":          {flat(" "), unwatch, []string{"WTICO/USD|M5"}},
+		"every pair by a cleared key": {flat(nil), map[string]any{"watchers": ""}, []string{"WTICO/USD|M5", "XAU/USD|H1"}},
+		"null bots":                   {with(nil), unwatch, []string{"WTICO/USD|M5"}},
+		"another named pair":          {flat("XAU/USD|H1"), unwatch, nil},
+		"a name without a timeframe":  {flat("WTICO/USD"), unwatch, nil}, // ResolveBotFor adds no default timeframe
+		"only separators":             {flat(","), unwatch, nil},
+		"empty bots":                  {with(map[string]any{}), unwatch, nil},
+		"a disabled per-combo bot":    {with(map[string]any{"WTICO/USD|M5": off}), unwatch, nil},
+		"a disabled bot":              {off, unwatch, nil},
+		"switched off in the write":   {flat(nil), map[string]any{"watchers": "XAU/USD|H1", "bot": off}, nil},
+		"switched on in the write":    {off, map[string]any{"watchers": "XAU/USD|H1", "bot": flat(nil)}, []string{"WTICO/USD|M5"}},
+		"switched on, unwatched pair": {off, map[string]any{"bot": flat("BTC/USD|M5")}, nil},
+		"an unrelated edit":           {flat("BTC/USD|M5"), map[string]any{"port": float64(9000)}, nil},
+		"an added pair":               {flat(nil), map[string]any{"watchers": "WTICO/USD,XAU/USD|H1,BTC/USD|M5"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, d := t.Context(), testutil.DB(t)
@@ -298,7 +221,7 @@ func TestThePairOfAnEnabledFlatBotStaysWatched(t *testing.T) {
 				}
 			}
 			before := load(t, d)
-			_, _, err := settings.Write(ctx, d, tc.origin, tc.patch, nil)
+			_, _, err := settings.Write(ctx, d, settings.FromAPI, tc.patch, nil)
 			if len(tc.refused) == 0 {
 				if err != nil || load(t, d).Revision != before.Revision+1 {
 					t.Fatalf("got %v, want the write stored", err)
@@ -431,178 +354,6 @@ func TestAnUnreadableLedgerRefusesOnlyARemoval(t *testing.T) {
 	}
 	if err := write("WTICO/USD|M5,XAU/USD|H1,BTC/USD|M5"); err != nil {
 		t.Fatalf("an addition needs no position check: %v", err)
-	}
-}
-
-func TestTheImportMayRemoveThePairOfAnOpenPosition(t *testing.T) {
-	ctx, d := t.Context(), testutil.DB(t)
-	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,XAU/USD|H1"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	openPosition(t, d, "open", "XAU/USD", "H1")
-	path := filepath.Join(t.TempDir(), "settings.json")
-	writeFile(t, path, map[string]any{"watchers": "WTICO/USD|M5"})
-	rep, err := settings.Import(ctx, d, path)
-	if err != nil || !slices.Equal(rep.Changed, []string{"watchers"}) || load(t, d).Values["watchers"] != "WTICO/USD|M5" {
-		t.Fatalf("%+v %v", rep, err)
-	}
-}
-
-func TestImportKeepsTheStoredValueOfARefusedKey(t *testing.T) {
-	pool := testutil.DB(t)
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "settings.json")
-	writeFile(t, path, map[string]any{"port": 8787})
-	if _, err := settings.Import(ctx, pool, path); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, path, map[string]any{"port": "abc"})
-	rep, err := settings.Import(ctx, pool, path)
-	if err != nil || len(rep.Skipped) != 1 || !strings.HasPrefix(rep.Skipped[0], "port:") {
-		t.Fatalf("%+v %v", rep, err)
-	}
-	if v := load(t, pool).Values["port"]; v != float64(8787) {
-		t.Fatalf("refused key lost its stored value: %v", v)
-	}
-}
-
-func TestImportRefusesNULAndKeepsTheFailClosedKeyRule(t *testing.T) {
-	stored := map[string]any{"port": 8787, "model": "m1", "PUSHOVER_TOKEN": "p1", "OPENAI_BASE_URL": "https://one.example/v1", "OPENAI_API_KEY": "sk-one",
-		"llmModelPrices": map[string]any{"m1": map[string]any{"inputPerMTok": 1, "outputPerMTok": 2}}}
-	for key, tc := range map[string]struct {
-		value   any
-		dropKey bool // the refusal also removes the stored OPENAI_API_KEY
-	}{
-		"model":           {value: "m2\x00"},
-		"PUSHOVER_TOKEN":  {value: "secret-two\x00"},
-		"llmModelPrices":  {value: map[string]any{"m2\x00": map[string]any{"inputPerMTok": 1, "outputPerMTok": 2}}},
-		"OPENAI_BASE_URL": {value: "https://two.example/\x00", dropKey: true},
-		"OPENAI_API_KEY":  {value: "secret-two\x00", dropKey: true},
-	} {
-		t.Run(key, func(t *testing.T) {
-			pool := testutil.DB(t)
-			path := filepath.Join(t.TempDir(), "settings.json")
-			writeFile(t, path, stored)
-			if _, err := settings.Import(t.Context(), pool, path); err != nil {
-				t.Fatal(err)
-			}
-			want := load(t, pool).Values
-			next := maps.Clone(stored)
-			next["port"], next[key] = 8788, tc.value
-			writeFile(t, path, next)
-			rep, err := settings.Import(t.Context(), pool, path)
-			if err != nil || !slices.ContainsFunc(rep.Skipped, func(s string) bool { return strings.HasPrefix(s, key+": ") }) {
-				t.Fatalf("%+v %v", rep, err)
-			}
-			if strings.Contains(string(mustJSON(rep)), "secret-two") {
-				t.Fatalf("the report shows a secret: %+v", rep)
-			}
-			want["port"] = float64(8788)
-			if tc.dropKey {
-				delete(want, "OPENAI_API_KEY")
-			}
-			if got := load(t, pool).Values; !reflect.DeepEqual(got, want) {
-				t.Fatalf("got %v, want %v", got, want)
-			}
-		})
-	}
-}
-
-func TestNoTradeGateSurvivesLegacyImport(t *testing.T) {
-	d := testutil.DB(t)
-	ctx := t.Context()
-	const key = "noTradeGateEnabled"
-	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{key: "false"}, nil); err == nil {
-		t.Fatal("accepted a string")
-	}
-	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{key: false}, nil); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "settings.json")
-	for _, file := range []map[string]any{{}, {key: true}} {
-		writeFile(t, path, file)
-		if _, err := settings.Import(ctx, d, path); err != nil || settings.Masked(load(t, d).Values)[key] != false {
-			t.Fatalf("lost console override: %v", err)
-		}
-	}
-}
-
-func TestImportKeepsOperatorOnlyKeys(t *testing.T) {
-	pool := testutil.DB(t)
-	ctx := context.Background()
-	if _, _, err := settings.Write(ctx, pool, settings.FromOperator, map[string]any{"jobOwner.news": "go", "botModelCalls": true}, nil); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "settings.json")
-	writeFile(t, path, map[string]any{"port": 1, "jobOwner.news": "node", "botModelCalls": false})
-	rep, err := settings.Import(ctx, pool, path)
-	if err != nil || len(rep.Skipped) != 2 {
-		t.Fatalf("%+v %v", rep, err)
-	}
-	if v := load(t, pool).Values; v["jobOwner.news"] != "go" || v["botModelCalls"] != true {
-		t.Fatalf("operator key changed by the import: %v", v)
-	}
-	// A file without the keys deletes neither.
-	writeFile(t, path, map[string]any{"port": 1})
-	if _, err := settings.Import(ctx, pool, path); err != nil {
-		t.Fatal(err)
-	}
-	if v := load(t, pool).Values; v["jobOwner.news"] != "go" || v["botModelCalls"] != true {
-		t.Fatalf("operator key deleted by the import: %v", v)
-	}
-}
-
-func TestImportKeepsTheStoredBotWhileGoOwnsTheBot(t *testing.T) {
-	pool := testutil.DB(t)
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "settings.json")
-	combo := func(on bool) map[string]any {
-		return map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": on, "strategyName": "flip"}}}
-	}
-	enabled, disabled := combo(true), combo(false)
-	importBot := func(bot map[string]any) {
-		t.Helper()
-		writeFile(t, path, map[string]any{"watchers": "WTICO/USD|M5", "bot": bot})
-		if _, err := settings.Import(ctx, pool, path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	setOwner := func(owner string) {
-		t.Helper()
-		if _, _, err := settings.Write(ctx, pool, settings.FromOperator, map[string]any{"jobOwner.bot": owner}, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Flag unset: the import mirrors the file.
-	importBot(enabled)
-	if v := load(t, pool).Values["bot"]; string(mustJSON(v)) != string(mustJSON(enabled)) {
-		t.Fatalf("unset flag: stored bot %s", mustJSON(v))
-	}
-	setOwner("go")
-	importBot(disabled)
-	if v := load(t, pool).Values["bot"]; string(mustJSON(v)) != string(mustJSON(enabled)) {
-		t.Fatalf("flag go: the import changed the stored bot to %s", mustJSON(v))
-	}
-	// A file without a bot block deletes nothing either.
-	writeFile(t, path, map[string]any{"watchers": "WTICO/USD|M5"})
-	if _, err := settings.Import(ctx, pool, path); err != nil {
-		t.Fatal(err)
-	}
-	if v := load(t, pool).Values["bot"]; string(mustJSON(v)) != string(mustJSON(enabled)) {
-		t.Fatalf("flag go: the import deleted the stored bot: %v", v)
-	}
-	setOwner("node")
-	importBot(disabled)
-	if v := load(t, pool).Values["bot"]; string(mustJSON(v)) != string(mustJSON(disabled)) {
-		t.Fatalf("flag node: stored bot %s, want the file value", mustJSON(v))
-	}
-	// Under node a file without a bot block deletes the stored bot.
-	writeFile(t, path, map[string]any{"watchers": "WTICO/USD|M5"})
-	if _, err := settings.Import(ctx, pool, path); err != nil {
-		t.Fatal(err)
-	}
-	if v, ok := load(t, pool).Values["bot"]; ok {
-		t.Fatalf("flag node: the import kept bot %s, want it deleted", mustJSON(v))
 	}
 }
 

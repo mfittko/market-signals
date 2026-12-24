@@ -1,5 +1,4 @@
-// Package strategy holds the Go strategy store rules: spec validation, the mirror of
-// the engine strategies, and per-combo strategy resolution.
+// Package strategy holds the Go strategy store rules: spec validation and per-combo strategy resolution.
 package strategy
 
 import (
