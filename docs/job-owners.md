@@ -598,9 +598,9 @@ backup, the watchdog and `switch-launchd.sh up` still read `backupDir` from `dat
 
 ### Settings handoff
 
-The final import ended on 2026-12-24 at 08:25. It changed no setting, no memory and no active strategy. The handoff
-change (commit `62ce36d`) is deployed. The commands `settings-import`, `strategies-import` and `memories-import` no
-longer exist on `main`.
+The final import ended on 2026-12-24 at 08:25. It changed no setting, no memory and no active strategy. It overwrote the
+activation state of one gate prompt with the engine value. The handoff change (commit `62ce36d`) is deployed. The
+commands `settings-import`, `strategies-import` and `memories-import` no longer exist on `main`.
 
 An edit of the engine files does not reach Go. Make each edit here:
 
