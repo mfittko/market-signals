@@ -1,45 +1,31 @@
 #!/usr/bin/env bash
-# Install the live Market Signals setup under launchd: the engine from this checkout, and the console stack
-# (control plane, worker, web) as three KeepAlive jobs, plus a daily backup job, a daily log rotation job and a five-minute watchdog job. Also retires the old five-minute watcher, which duplicates
-# the server's own watcher cycle. Every step is idempotent: run `up` again after a pull to rebuild and reload.
+# Install the live Market Signals setup under launchd: the console stack (control plane, worker, web) as three
+# KeepAlive jobs, plus a daily backup job, a daily log rotation job and a five-minute watchdog job.
+# Every step is idempotent: run `up` again after a pull to rebuild and reload.
 #
 #   scripts/switch-launchd.sh status     show what launchd runs and from where (read-only)
 #   MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up   install or update the live setup; main checkout only (asks first; -y skips the question)
-#   scripts/switch-launchd.sh rollback [--with-watcher]   remove the console jobs, the daily jobs, the watchdog job and consoleUrl, restore the original server plist and the main checkout;
-#                                        the old five-minute watcher stays off unless you add --with-watcher
 #
-# The engine keeps its files in data/ of the main checkout, so no state is copied or lost. `up` writes nothing to
-# data/settings.json and reads only backupDir from it.
-# Original plists are kept in ~/Library/LaunchAgents/.ms-backup.
+# `up` writes nothing to data/settings.json and reads only backupDir from it. A file that it cannot read stops `up`
+# before any change. `up` changes the live stack, so it refuses to run unless MS_ALLOW_LIVE_SWITCH=1 is set.
 #
-# `up` repoints the live KeepAlive server, which the spike itself must never do. It refuses to run
-# unless MS_ALLOW_LIVE_SWITCH=1 is set, so only an explicit operator decision can move the live engine.
-#
-# Both commands read jobOwner.alerts from platform/.dev/ms.db in the main checkout before they change anything. While
-# Go owns alerts, `up` deploys the api, the worker and the console, updates the engine plist and leaves the engine
-# stopped, and `rollback` refuses until docs/job-owners.md#alert-rollback sets the flag to node. A store that exists
-# and cannot be read stops both commands.
+# The Node engine and the old five-minute watcher are retired. `up` never touches their jobs or plists. `status` lists
+# each of the two while its job is loaded or its plist exists. docs/launch-agents.md says how the owner removes them.
 set -euo pipefail
 
 WT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"                  # worktree root, physical like MAIN
 . "$(dirname "${BASH_SOURCE[0]}")/main-root.sh"
 MAIN="$(main_root "$WT")"  # main checkout
 LA="$HOME/Library/LaunchAgents"
-BK="$LA/.ms-backup"
 UID_="$(id -u)"
-SRV=com.market-signals.signal-server
-WATCH=com.market-signals.supertrend
-API=http://127.0.0.1:8787
+OLD_JOBS="com.market-signals.signal-server com.market-signals.supertrend"
 PLAT="$WT/platform"
 PORT="${MS_CONSOLE_PORT:-3737}"          # the console; 3000 stays free for other projects
 PLAT_JOBS="api worker web"
 SETTINGS="$MAIN/data/settings.json"
-RECOVERY="run: $0 rollback"              # up replaces it while Go owns alerts, because rollback then refuses
 
 die() { echo "error: $*" >&2; exit 1; }
 loaded() { launchctl print "gui/$UID_/$1" >/dev/null 2>&1; }
-equity() { curl -fsS -m 8 "$API/api/portfolio" | jq -c '.portfolio | {equity, cash, trades: (.trades | length), positions: (.positions | length)}'; }
-workdir() { /usr/libexec/PlistBuddy -c 'Print :WorkingDirectory' "$LA/$SRV.plist" 2>/dev/null || echo "?"; }
 
 # bootout returns before the job is gone, and a bootstrap right after can then fail.
 # unload waits for the job to disappear; load retries a few times.
@@ -55,38 +41,9 @@ unload() {
 load() {
   local n=0
   until launchctl bootstrap "gui/$UID_" "$LA/$1.plist" 2>/dev/null; do
-    n=$((n + 1)); [ "$n" -ge 5 ] && die "$1 did not load; $RECOVERY"
+    n=$((n + 1)); [ "$n" -ge 5 ] && die "$1 did not load; fix the cause, then run up again"
     sleep 1
   done
-}
-
-wait_health() {
-  for _ in $(seq 1 30); do curl -fsS -m 3 "$API/api/health" >/dev/null 2>&1 && return 0; sleep 1; done
-  return 1
-}
-
-# alert_owner prints go only when the stored JSON value decodes to "go"; no row, "node" and a missing store mean node,
-# as in the api. It reads the live store in the main checkout, so a run from a worktree sees the live owner.
-# -init /dev/null and the output flags keep an owner sqlite3 rc file from changing the answer. A value that is not
-# JSON fails the query. Without -readonly: a read-only open of a WAL store can fail while the api is stopped. A dangling
-# link fails before the open, because sqlite3 would create a file behind it.
-alert_owner() {
-  local db="$MAIN/platform/.dev/ms.db" v
-  [ -e "$db" ] || [ -L "$db" ] || { echo node; return 0; }
-  v="$([ -e "$db" ] && sqlite3 -init /dev/null -batch -noheader -list -cmd 'PRAGMA query_only=1' "$db" "SELECT json_extract(value, '\$') FROM settings WHERE key = 'jobOwner.alerts'")" || {
-    echo "error: could not read jobOwner.alerts from $db; repair the store or the sqlite3 install, then run the command again" >&2
-    return 1
-  }
-  if [ "$v" = go ]; then echo go; else echo node; fi
-}
-
-# reload_engine owner: while Go owns alerts the engine stays stopped, because it would be a second alert sender.
-reload_engine() {
-  [ "$1" = go ] && return 0
-  # a changed plist only takes effect after a full unload and load; kickstart alone would keep the old directory
-  unload "$SRV"
-  load "$SRV"
-  wait_health || die "engine did not answer within 30 seconds; run: $0 rollback"
 }
 
 # --- console stack: three KeepAlive jobs that run `dev.sh run <name>` ---
@@ -176,14 +133,6 @@ PLIST
 
 console_health() { curl -fsS -m 3 "http://127.0.0.1:$PORT/api/v1/health" >/dev/null 2>&1; }
 
-# Only rollback edits settings.json: it removes the consoleUrl that an earlier version of up wrote, because the engine
-# would then link its alerts to a console that no longer runs. up writes nothing to the file.
-edit_settings() { # jq filter args...
-  local tmp; tmp="$(mktemp "$SETTINGS.XXXXXX")"
-  jq "$@" "$SETTINGS" >"$tmp" || { rm -f "$tmp"; return 1; }
-  command mv -f "$tmp" "$SETTINGS"
-}
-
 reload_jobs() { for j in $PLAT_JOBS; do unload "$(plabel "$j")"; write_plist "$j"; load "$(plabel "$j")"; done; }
 served_commit() { curl -fsS -m 3 "http://127.0.0.1:$PORT/api/v1/health" 2>/dev/null | jq -r '.build.commit // empty' 2>/dev/null || true; }
 
@@ -229,102 +178,45 @@ install_console() {
   trap - EXIT INT TERM
 }
 
-remove_console() {
-  for j in $PLAT_JOBS $TIMED_JOBS; do unload "$(plabel "$j")"; rm -f "$LA/$(plabel "$j").plist"; done
-}
-
 status() {
   for j in $PLAT_JOBS $TIMED_JOBS; do loaded "$(plabel "$j")" && echo "loaded:         $(plabel "$j")" || echo "not loaded:     $(plabel "$j")"; done
   console_health && echo "console:        answering on http://127.0.0.1:$PORT" || echo "console:        not answering on port $PORT"
   echo "worktree:       $WT ($(git -C "$WT" branch --show-current))"
   echo "main checkout:  $MAIN"
-  echo "server plist:   working directory $(workdir)"
-  for j in "$SRV" "$WATCH"; do loaded "$j" && echo "loaded:         $j" || echo "not loaded:     $j"; done
+  for j in $OLD_JOBS; do
+    if loaded "$j"; then echo "loaded:         $j (retired)"
+    elif [ -f "$LA/$j.plist" ]; then echo "not loaded:     $j (retired, plist installed)"; fi
+  done
   if [ "$WT" = "$MAIN" ]; then echo "data:           $MAIN/data (main checkout, no link needed)"
   elif [ -L "$WT/data" ]; then echo "worktree data:  symlink to $(readlink "$WT/data")"
   else echo "worktree data:  not linked"; fi
-  curl -fsS -m 3 "$API/api/health" >/dev/null 2>&1 && echo "engine:         answering on $API" || echo "engine:         not answering"
 }
 
 up() {
-  [ "${MS_ALLOW_LIVE_SWITCH:-}" = 1 ] || die "up repoints the live server; set MS_ALLOW_LIVE_SWITCH=1 to confirm this is an operator decision"
+  [ "${MS_ALLOW_LIVE_SWITCH:-}" = 1 ] || die "up changes the live stack; set MS_ALLOW_LIVE_SWITCH=1 to confirm this is an operator decision"
   # the launchd jobs run dev.sh run, which refuses outside the main checkout; refuse here before anything changes
   [ "$WT" = "$MAIN" ] || die "up runs only in the main checkout $MAIN"
   command -v jq >/dev/null || die "jq is required"
-  [ -f "$LA/$SRV.plist" ] || [ -f "$BK/$SRV.plist" ] || die "no $SRV plist found"
-  [ -f "$WT/scripts/signal-server.mjs" ] || die "worktree has no engine scripts"
-  local owner; owner="$(alert_owner)" || exit 1
-  if [ "$owner" = go ]; then RECOVERY="fix the cause, then run up again"; fi
+  # the api reports the newest backup in its health
+  BACKUP_DIR="$(jq -r '.backupDir // empty' "$SETTINGS")" || die "could not read $SETTINGS; nothing changed"
   status; echo
   echo "This will:"
-  echo "  1. back up the two plists to $BK (only when no backup exists)"
-  echo "  2. keep $MAIN/data as it is (this is the main checkout)"
-  if [ "$owner" = go ]; then
-    echo "  3. point the $SRV plist at $WT and not reload the job, because Go owns alerts"
-  else
-    echo "  3. point $SRV at $WT and reload it"
-  fi
-  echo "  4. stop and disable $WATCH (the old five-minute watcher)"
-  echo "  5. build the console stack and run it as three launchd jobs on port $PORT (replaces the dev.sh processes);"
+  echo "  1. build the console stack and run it as three launchd jobs on port $PORT (replaces the dev.sh processes);"
   echo "     a failed build, a console that does not answer on port $PORT within 60 seconds, a console that serves"
   echo "     another commit than HEAD, or a deploy that stops before that check restores the previous build"
-  echo "  6. install the daily backup job (03:30, backup.sh scheduled into backupDir from $SETTINGS), log rotation (04:00) and the watchdog (every 5 minutes)"
+  echo "  2. install the daily backup job (03:30, backup.sh scheduled into backupDir from $SETTINGS), log rotation (04:00) and the watchdog (every 5 minutes)"
   if [ "${1:-}" != "-y" ]; then read -r -p "Continue? [y/N] " a; [ "$a" = y ] || die "cancelled"; fi
 
-  before="$(equity || echo unavailable)"
-  mkdir -p "$BK"
-  for p in "$SRV" "$WATCH"; do [ -f "$BK/$p.plist" ] || { [ -f "$LA/$p.plist" ] && command cp -f "$LA/$p.plist" "$BK/$p.plist"; }; done
-
-  /usr/libexec/PlistBuddy -c "Set :WorkingDirectory $WT" "$LA/$SRV.plist"
-  # A LaunchAgent starts with PATH=/usr/bin:/bin:/usr/sbin:/sbin, which has no node. The news tools and any script
-  # with an env-node shebang then fail with "env: node: No such file or directory". Give the engine the Homebrew paths.
-  ENGINE_PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-  /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables dict" "$LA/$SRV.plist" 2>/dev/null || true
-  /usr/libexec/PlistBuddy -c "Set :EnvironmentVariables:PATH $ENGINE_PATH" "$LA/$SRV.plist" 2>/dev/null \
-    || /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:PATH string $ENGINE_PATH" "$LA/$SRV.plist"
-  plutil -lint "$LA/$SRV.plist" >/dev/null || die "plist is invalid; $RECOVERY"
-
-  if loaded "$WATCH"; then launchctl bootout "gui/$UID_/$WATCH"; fi
-  [ -f "$LA/$WATCH.plist" ] && command mv "$LA/$WATCH.plist" "$BK/$WATCH.plist.disabled"
-
-  # the api reports the newest backup in its health
-  BACKUP_DIR="$(jq -r '.backupDir // empty' "$SETTINGS")" || die "could not read $SETTINGS"
-  reload_engine "$owner"
   [ -n "$BACKUP_DIR" ] || echo "warning: backupDir is not set in $SETTINGS; the daily backup job will fail until it is, and health reports it only after you run up again" >&2
+  mkdir -p "$LA" # a new macOS account has no LaunchAgents folder
   install_console
-  after="$(equity || echo unavailable)"
-  echo; echo "portfolio before: $before"; echo "portfolio after:  $after"
-  if [ "$before" = unavailable ] || [ "$after" = unavailable ]; then echo "portfolio not compared: the engine gave no reading"
-  elif [ "$before" = "$after" ]; then echo "portfolio unchanged: ok"
-  else echo "note: figures differ. A trade or a price move can explain a small change; compare before deciding."; fi
   echo; status
-}
-
-# The old five-minute watcher is restored only with --with-watcher: the server already
-# watches every pair, and two cycle owners send duplicate alerts.
-rollback() {
-  local owner; owner="$(alert_owner)" || exit 1
-  # the engine start below skips the bar wait of the alert rollback, so Node could send a fresh Go flip again
-  [ "$owner" = node ] || die "Go owns alerts (jobOwner.alerts is go in $MAIN/platform/.dev/ms.db); follow docs/job-owners.md#alert-rollback, which sets the flag to node, then run rollback again; nothing changed"
-  [ -f "$BK/$SRV.plist" ] || die "no backup at $BK"
-  remove_console
-  edit_settings 'del(.consoleUrl)' || echo "warning: could not clear consoleUrl from settings; continuing rollback" >&2
-  unload "$SRV"
-  command cp -f "$BK/$SRV.plist" "$LA/$SRV.plist"
-  load "$SRV"
-  if [ "${2:-}" = "--with-watcher" ] && [ -f "$BK/$WATCH.plist" ] && ! loaded "$WATCH"; then
-    command cp -f "$BK/$WATCH.plist" "$LA/$WATCH.plist"
-    load "$WATCH"
-  fi
-  wait_health || die "engine did not answer within 30 seconds"
-  echo "rolled back."; status
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 case "${1:-status}" in
   status) status ;;
   up) up "${2:-}" ;;
-  rollback) rollback "$@" ;;
-  *) die "usage: $0 status|up [-y]|rollback [--with-watcher]  (up needs MS_ALLOW_LIVE_SWITCH=1)" ;;
+  *) die "usage: $0 status|up [-y]  (up needs MS_ALLOW_LIVE_SWITCH=1)" ;;
 esac
 fi
