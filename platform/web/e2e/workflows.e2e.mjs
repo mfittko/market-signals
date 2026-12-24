@@ -480,10 +480,9 @@ scenario('a new alert rule fire raises one browser notification and shows its de
   await check('a new fire with the signal preference off', [next, old, quiet], '', [3, 73, 'sent']);
 });
 
-scenario('a sent signal raises one browser notification while the engine is stopped', async (page) => {
+scenario('a sent signal raises one browser notification', async (page) => {
   // the H1 bar that closed last: its open is already more than 30 minutes ago
   const time = new Date(Math.floor(Date.now() / 3600e3 - 1) * 3600e3).toISOString();
-  await page.route('**/api/v1/engine/settings', (route) => route.fulfill({ status: 502, json: { error: 'engine unreachable' } }));
   await page.route('**/api/v1/settings', (route) => route.fulfill({ status: 200, json: { revision: 1, settings: { watchers: 'SMOKE/TEST|H1' } } }));
   let sent = false; // the owner stores the row first and marks it as sent later
   await page.route('**/api/v1/signals?*', (route) => {
@@ -498,7 +497,7 @@ scenario('a sent signal raises one browser notification while the engine is stop
   await page.getByLabel('hide filtered-out signals').uncheck();
   await see(row.getByText('not alerted', { exact: true }), 'not alerted', 'console.log');
   const recent = page.locator('section.card', { has: page.getByRole('heading', { name: 'Recent', exact: true }) });
-  if (await recent.getByRole('alert').count()) throw new Error(`${current}: the Recent card shows an error while only the engine is stopped`);
+  if (await recent.getByRole('alert').count()) throw new Error(`${current}: the Recent card shows an error`);
   const unsent = await raised();
   if (unsent) throw new Error(`${current}: raised "${unsent}" for an unsent signal`);
   sent = true;
@@ -721,8 +720,7 @@ scenario('the Recent alerts card names each source that cannot be read', async (
   await source('**/api/v1/alert-rules', 'rule', () => ({ ok: true, rules: [] }));
   await source('**/api/v1/portfolio', 'trade', () => fixture['GET /portfolio']);
   await source('**/api/v1/signals?*', 'signal', () => fixture['GET /signals']);
-  await source('**/api/v1/engine/settings', 'settings', () => fixture['GET /engine/settings']);
-  await source('**/api/v1/settings', 'goSettings', () => ({ revision: 1, settings: { watchers: 'SMOKE/TEST|M5' } }));
+  await source('**/api/v1/settings', 'settings', () => ({ revision: 1, settings: { watchers: 'SMOKE/TEST|M5' } }));
   await source('**/api/v1/runs?limit=40', 'proposal', () => ({ runs }));
   const card = page.locator('section.card', { has: page.getByRole('heading', { name: 'Recent', exact: true }) });
   const error = card.getByRole('alert');
@@ -740,18 +738,17 @@ scenario('the Recent alerts card names each source that cannot be read', async (
   if (await empty.count() || !await error.isVisible()) throw new Error('a filter without rows hid the failed read');
   await card.getByLabel('Kind').selectOption('all');
 
-  for (const [names, kind] of [[['signal'], 'Signals'], [['settings', 'goSettings'], 'Signals'], [['rule'], 'Alert rules']]) {
-    down = names;
+  for (const [name, kind] of [['signal', 'Signals'], ['settings', 'Signals'], ['rule', 'Alert rules']]) {
+    down = [name];
     await poll();
     await failed(kind);
-    if (!await proposal.isVisible()) throw new Error(`a failed ${names[0]} read hid the proposal row`);
+    if (!await proposal.isVisible()) throw new Error(`a failed ${name} read hid the proposal row`);
     down = [];
     await poll();
     await error.waitFor({ state: 'detached', timeout: WAIT_MS });
   }
 
-  down = ['settings']; // the Go settings name the watched pairs
-  for (const [name, kind] of [['signal', 'Signals'], ['proposal', 'Agent proposals'], ['goSettings', 'Signals'], ['trade', 'Paper trades'], ['rule', 'Alert rules']]) {
+  for (const [name, kind] of [['signal', 'Signals'], ['proposal', 'Agent proposals'], ['settings', 'Signals'], ['trade', 'Paper trades'], ['rule', 'Alert rules']]) {
     bare = name;
     await poll();
     await failed(kind);

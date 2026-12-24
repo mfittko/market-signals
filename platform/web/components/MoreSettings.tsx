@@ -1,13 +1,13 @@
 'use client';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { api } from '@/lib/api';
-import { LABELS, useGoOnly, useGoSave, useSettings } from '@/lib/settings';
+import { LABELS, useGoSave, useSettings } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
 import { Card } from '@/components/ui';
 import { DEFAULT_PREFS, loadPrefs, savePrefs, useWatchers, type NotifyPrefs } from '@/lib/alerts';
 
 export type MoreSettingsData = {
-  watchers?: string; ind?: string; keepFresh?: string | boolean; freshBars?: number; filterMaxCompletionTokens?: number;
+  watchers?: string; freshBars?: number; filterMaxCompletionTokens?: number;
   llmFallbackProvider?: string; impulseVolMult?: number; impulseVolWindow?: number; impulseCooldownBars?: number;
   NEWSAPI_AI_MODE?: string; GNEWS_MODE?: string; sentinelSourceFootnotes?: string | boolean;
   PUSHOVER_ENABLED?: string | boolean; PUSHOVER_USER?: string; PUSHOVER_TOKEN?: string; notifierBin?: string;
@@ -27,8 +27,7 @@ const num = (v: string) => (v.trim() === '' ? null : Number(v));
 export function WatchersCard({ reload }: { reload: Reload }) {
   const [symbols, setSymbols] = useState<string[]>([]);
   useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol))).catch(() => {}); }, []);
-  // an engine toggle ignores a click while another toggle waits or runs; the box stays enabled to keep the focus
-  const { watched: got, toggle, busy, err, saving } = useWatchers();
+  const { watched: got, toggle, busy, saving } = useWatchers();
   const card = useRef<HTMLDivElement>(null);
   const rows = useRef(new Set<string>()); // a row stays after its last box is cleared, so that box keeps the focus
   const watched = got ?? new Set<string>();
@@ -36,19 +35,16 @@ export function WatchersCard({ reload }: { reload: Reload }) {
   const all = [...rows.current].sort();
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per market"><Card title={`Signal alerts per market (${watched.size} watched)`}>
-      <p className="small muted">{saving
-        ? 'A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. The box stays ticked while the paper bot is on or holds a position there.'
-        : 'A ticked box means the engine looks for flips on that instrument and timeframe and alerts you when the filter passes one. While the paper bot is on or holds a position there, the console keeps the box ticked.'}</p>
+      <p className="small muted">A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. The box stays ticked while the paper bot is on or holds a position there.</p>
       <div className="scroll"><table>
         <thead><tr><th>Instrument</th>{GRANS.map((g) => <th key={g}>{g}</th>)}</tr></thead>
         <tbody>{all.map((sym) => (
           <tr key={sym}><td>{sym}</td>{GRANS.map((g) => (
-            <td key={g}><input type="checkbox" checked={watched.has(`${sym}|${g}`)} disabled={!got || (!!saving && busy)} onChange={(e) => void toggle(sym, g, e.target.checked)} aria-label={`${sym} ${g} alerts`} /></td>
+            <td key={g}><input type="checkbox" checked={watched.has(`${sym}|${g}`)} disabled={!got || busy} onChange={(e) => void toggle(sym, g, e.target.checked)} aria-label={`${sym} ${g} alerts`} /></td>
           ))}</tr>
         ))}</tbody>
       </table></div>
-      {err && <p className="msg err" role="alert">{err}</p>}
-      {saving && <SaveNote saving={saving} reload={reload} card={card} />}
+      <SaveNote saving={saving} reload={reload} card={card} />
     </Card></div>
   );
 }
@@ -61,16 +57,15 @@ function NoTradeGate({ reload }: { reload: Reload }) {
   return <div className="form" ref={card} tabIndex={-1} role="group" aria-label="No-trade gate">
     <label><span><input type="checkbox" disabled={!data || loading > 0} checked={data?.settings.noTradeGateEnabled ?? true}
       onChange={(e) => { const noTradeGateEnabled = e.target.checked; void saving.save(() => ({ noTradeGateEnabled }), 'Saved.'); }} /> Mute alerts and block new paper entries during wide spreads or thin hours</span></label>
-    <span className="small muted">Applies to Go alerts and paper decisions only. Alert rules are not muted.</span>
+    <span className="small muted">Alert rules are not muted.</span>
     <SaveNote saving={saving} reload={reload} card={card} />
   </div>;
 }
 
 type Reload = () => Promise<boolean>;
 // The result of a Go save, beside the control that saved. Both regions stay mounted, so a screen reader announces a change.
-// readErr: the error of a settings read from the engine, which this control also needs.
-export function SaveNote({ saving: { note: saved, setNote, saves }, readErr, reload, card }: { saving: ReturnType<typeof useGoSave>; readErr?: string | null; reload: Reload; card: RefObject<HTMLDivElement | null> }) {
-  const error = useSettings().error || readErr;
+export function SaveNote({ saving: { note: saved, setNote, saves }, reload, card }: { saving: ReturnType<typeof useGoSave>; reload: Reload; card: RefObject<HTMLDivElement | null> }) {
+  const { error } = useSettings();
   const note = saved ?? (error ? { ok: false, text: `The settings could not be read: ${error}`, conflict: true } : null);
   const button = useRef<HTMLButtonElement>(null);
   const region = useRef<HTMLDivElement>(null);
@@ -95,34 +90,29 @@ export function SaveNote({ saving: { note: saved, setNote, saves }, readErr, rel
   </div>;
 }
 
-// The save of one settings card. With an engine file it is the save of the page. Without one, the card saves to Go,
-// and its result stays mounted here while a Reload starts the fields again. Its controls stay enabled during a save to keep the focus.
-// busy then means that the settings are read, not saved.
-export function CardSave({ name, run, busy, reload, children }: { name: string; run: Run; busy: boolean; reload: Reload; children: (save: { run: Run; busy: boolean }) => ReactNode }) {
-  const goOnly = useGoOnly();
+// The save of one settings card. Its result stays mounted here while a Reload starts the fields again. Its controls stay
+// enabled during a save to keep the focus. busy means that the settings are read, not saved.
+export function CardSave({ name, reload, children }: { name: string; reload: Reload; children: (save: { run: Run; busy: boolean }) => ReactNode }) {
   const { loading } = useSettings();
   const saving = useGoSave();
   const card = useRef<HTMLDivElement>(null);
-  if (!goOnly) return children({ run, busy });
-  const goRun: Run = (patch, text = 'Saved.', base) => {
+  const run: Run = (patch, text = 'Saved.', base) => {
     let sent = {};
     return saving.save((current) => changedPatch(base.current, current, sent = patch()), text, () => Object.assign(base.current, sent));
   };
   return <div ref={card} tabIndex={-1} role="group" aria-label={name}>
-    {children({ run: goRun, busy: loading > 0 })}
+    {children({ run, busy: loading > 0 })}
     <SaveNote saving={saving} reload={reload} card={card} />
   </div>;
 }
 
-// A key button without a typed key. Without an engine file it stays focusable, because a save clears the typed key.
+// A key button without a typed key stays focusable, because a save clears the typed key.
 function KeyButton({ blank, busy, onClick, children }: { blank: boolean; busy: boolean; onClick: () => void; children: ReactNode }) {
-  const goOnly = useGoOnly();
-  return <button type="button" disabled={busy || (blank && !goOnly)} aria-disabled={blank} className={blank && goOnly ? 'ghost' : undefined} onClick={() => { if (!blank) onClick(); }}>{children}</button>;
+  return <button type="button" disabled={busy} aria-disabled={blank} className={blank ? 'ghost' : undefined} onClick={() => { if (!blank) onClick(); }}>{children}</button>;
 }
 
-// Channels: desktop notification from this console, Pushover, and the macOS alert that only the Node engine sends.
+// Channels: desktop notification from this console, and Pushover.
 export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsData; run: Run; busy: boolean; epoch: number; reload: Reload }) {
-  const goOnly = useGoOnly();
   const [perm, setPerm] = useState<string>(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
   const [prefs, setPrefs] = useState<NotifyPrefs>(DEFAULT_PREFS);
   useEffect(() => setPrefs(loadPrefs()), []);
@@ -144,7 +134,7 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
           {perm === 'granted' && <>
             <label><span><input type="checkbox" checked={prefs.proposal} onChange={(e) => set('proposal', e.target.checked)} /> Agent proposals to open or close</span></label>
             <label><span><input type="checkbox" checked={prefs.trade} onChange={(e) => set('trade', e.target.checked)} /> Paper trades opened or closed</span></label>
-            <label><span><input type="checkbox" checked={prefs.signal} onChange={(e) => set('signal', e.target.checked)} /> Signals sent as alerts, new alert rule fires, and follow-through watches{!goOnly && ' (only the Node engine also sends a macOS alert, and only for signals)'}</span></label>
+            <label><span><input type="checkbox" checked={prefs.signal} onChange={(e) => set('signal', e.target.checked)} /> Signals sent as alerts, new alert rule fires, and follow-through watches</span></label>
             <label><span><input type="checkbox" checked={prefs.prediction} onChange={(e) => set('prediction', e.target.checked)} /> Prediction flips between long and short, on instrument pages with auto-update on</span></label>
             <p className="small muted">They fire while a console tab is open. Each preference applies to this browser only.</p>
           </>}
@@ -163,55 +153,51 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
   );
 }
 
-// Filter and data-freshness knobs. A blank field returns to the engine default.
+// Filter and news knobs. A blank field returns to the default.
 export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; busy: boolean }) {
-  const goOnly = useGoOnly(); // no Go code reads ind and keepFresh, so their fields are hidden then
   const [f, setF] = useState({
-    ind: s.ind ?? '', freshBars: String(s.freshBars ?? ''), impulseVolMult: String(s.impulseVolMult ?? ''), impulseVolWindow: String(s.impulseVolWindow ?? ''),
+    freshBars: String(s.freshBars ?? ''), impulseVolMult: String(s.impulseVolMult ?? ''), impulseVolWindow: String(s.impulseVolWindow ?? ''),
     impulseCooldownBars: String(s.impulseCooldownBars ?? ''), filterMaxCompletionTokens: String(s.filterMaxCompletionTokens ?? ''),
   });
-  const [keep, setKeep] = useState(on(s.keepFresh));
-  const [foot, setFoot] = useState(on(s.sentinelSourceFootnotes ?? goOnly)); // Go shows the footnotes when the key is unset
+  const [foot, setFoot] = useState(on(s.sentinelSourceFootnotes ?? true)); // Go shows the footnotes when the key is unset
   const [news, setNews] = useState(s.NEWSAPI_AI_MODE ?? 'auto'); const [gnews, setGnews] = useState(s.GNEWS_MODE ?? 'off');
   // baseline: the form's own initial values, advanced after each successful save. A key the operator leaves alone is not sent.
   const bl = useRef<Record<string, unknown>>({
-    ind: f.ind.trim() || null, freshBars: num(f.freshBars), impulseVolMult: num(f.impulseVolMult), impulseVolWindow: num(f.impulseVolWindow),
+    freshBars: num(f.freshBars), impulseVolMult: num(f.impulseVolMult), impulseVolWindow: num(f.impulseVolWindow),
     impulseCooldownBars: num(f.impulseCooldownBars), filterMaxCompletionTokens: num(f.filterMaxCompletionTokens),
-    keepFresh: keep ? '1' : '0', sentinelSourceFootnotes: foot ? '1' : '0', NEWSAPI_AI_MODE: news, GNEWS_MODE: gnews,
+    sentinelSourceFootnotes: foot ? '1' : '0', NEWSAPI_AI_MODE: news, GNEWS_MODE: gnews,
   });
   // numeric fields refuse non-numbers natively: Number("abc") would send NaN, which JSON turns into a silent reset
-  const field = (k: keyof typeof f, hint?: string, numeric = true) => (
-    <label>{LABELS[k]}{hint && <span className="muted small"> ({hint})</span>}<input value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} {...(numeric ? { inputMode: 'decimal' as const, pattern: '\\s*\\d*(\\.\\d+)?\\s*', title: 'a number, or blank for the default' } : {})} /></label>
+  const field = (k: keyof typeof f, hint?: string) => (
+    <label>{LABELS[k]}{hint && <span className="muted small"> ({hint})</span>}<input value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} inputMode="decimal" pattern="\s*\d*(\.\d+)?\s*" title="a number, or blank for the default" /></label>
   );
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     void run(() => ({
-      ind: f.ind.trim() || null, freshBars: num(f.freshBars), impulseVolMult: num(f.impulseVolMult), impulseVolWindow: num(f.impulseVolWindow),
+      freshBars: num(f.freshBars), impulseVolMult: num(f.impulseVolMult), impulseVolWindow: num(f.impulseVolWindow),
       impulseCooldownBars: num(f.impulseCooldownBars), filterMaxCompletionTokens: num(f.filterMaxCompletionTokens),
-      keepFresh: keep ? '1' : '0', sentinelSourceFootnotes: foot ? '1' : '0', NEWSAPI_AI_MODE: news, GNEWS_MODE: gnews,
-    }), goOnly ? 'Saved. The next cycle and the next chat news call read these.' : 'Saved. The engine reads these on its next cycle.', bl);
+      sentinelSourceFootnotes: foot ? '1' : '0', NEWSAPI_AI_MODE: news, GNEWS_MODE: gnews,
+    }), 'Saved. The next cycle and the next chat news call read these.', bl);
   };
   return (
-    <Card title={goOnly ? 'Signal filter and news' : 'Signal filter, indicators and news'}>
+    <Card title="Signal filter and news">
       <form className="form" onSubmit={submit}>
-        {!goOnly && field('ind', 'comma list, for example ema,bb,vwap,rsi', false)}
         {field('freshBars', 'bars')}
         {field('impulseVolMult', 'at least 1')}
         {field('impulseVolWindow', 'bars')}
         {field('impulseCooldownBars', 'bars')}
         {field('filterMaxCompletionTokens')}
-        {!goOnly && <label><span><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> Keep candle data fresh in the background</span></label>}
         <label><span><input type="checkbox" checked={foot} onChange={(e) => setFoot(e.target.checked)} /> Show source footnotes on breaking news</span></label>
         <label>NewsAPI.ai mode<select value={news} onChange={(e) => setNews(e.target.value)}>{['auto', 'shadow', 'off'].map((m) => <option key={m}>{m}</option>)}</select></label>
         <label>GNews mode<select value={gnews} onChange={(e) => setGnews(e.target.value)}>{['off', 'shadow', 'auto'].map((m) => <option key={m}>{m}</option>)}</select></label>
-        <div><button type="submit" disabled={busy}>{busy && !goOnly ? 'Saving…' : 'Save'}</button></div>
+        <div><button type="submit" disabled={busy}>Save</button></div>
       </form>
     </Card>
   );
 }
 
 // Live prediction: the instrument page shows its card only when a provider key is stored and this is on.
-// The engine applies the same rule, so a toggle saved without a key still makes no call.
+// The api applies the same rule, so a toggle saved without a key still makes no call.
 export function PredictionCard({ s, run, busy }: { s: MoreSettingsData; run: Run; busy: boolean }) {
   const [key, setKey] = useState('');
   const stored = s.TYPESAFE_API_KEY === MASK;

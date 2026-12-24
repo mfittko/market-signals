@@ -13,7 +13,7 @@ export const withFlatModel = (models: Models, active?: string, flat?: string): M
 // When the model or the provider changes, a flat model moves into models and is cleared, so neither change brings it back.
 export function llmPatch(i: {
   provider: string; model: string; tokens: string; base: string; needsBase: boolean; key: string; akey: string;
-  models: Models; active?: string; flat?: string; goOnly?: boolean;
+  models: Models; active?: string; flat?: string;
 }): Record<string, unknown> {
   const patch: Record<string, unknown> = { provider: i.provider };
   const model = i.model.trim();
@@ -23,12 +23,12 @@ export function llmPatch(i: {
     else if (i.flat) patch.models = models;
     if (i.flat) patch.model = null;
   }
-  // the official provider must not keep a stored base URL: the engine reads openai plus a base URL as openai-compatible
+  // the official provider must not keep a stored base URL: openai plus a base URL counts as openai-compatible
   if (i.needsBase) patch.OPENAI_BASE_URL = i.base.trim();
   else if (i.provider === 'openai') patch.OPENAI_BASE_URL = '';
-  // Go derives an unset provider from the stored keys, so without an engine file only a key of the selected provider is sent
-  if (i.key.trim() && (!i.goOnly || i.provider === 'openai' || i.provider === 'openai-compatible')) patch.OPENAI_API_KEY = i.key.trim();
-  if (i.akey.trim() && (!i.goOnly || i.provider === 'anthropic')) patch.ANTHROPIC_API_KEY = i.akey.trim();
+  // Go derives an unset provider from the stored keys, so only a key of the selected provider is sent
+  if (i.key.trim() && (i.provider === 'openai' || i.provider === 'openai-compatible')) patch.OPENAI_API_KEY = i.key.trim();
+  if (i.akey.trim() && i.provider === 'anthropic') patch.ANTHROPIC_API_KEY = i.akey.trim();
   patch.maxCompletionTokens = i.tokens.trim() ? Number(i.tokens) : null;
   return patch;
 }

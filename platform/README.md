@@ -268,9 +268,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
   `POST /api/v1/operator/paper/reset-balance` with the same token closes every open Go paper position and starts the
   account again at its starting balance. The Portfolio page offers it as `Reset paper balance`. The refusals are in
   [Balance reset](../docs/job-owners.md#balance-reset).
-- `GET /api/v1/settings` also returns `owners`, the owner of each job kind. While `owners.bot` is `go`, the **Paper bots**
-  card on the Settings page switches each configured bot on or off through the Go `PATCH` and resumes a paused bot, also
-  without the engine.
+- `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the Settings page always switches
+  each configured bot on or off through the Go `PATCH` and resumes a paused bot. A bot trades only while `jobOwner.bot`
+  is `go`.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
   rule), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but

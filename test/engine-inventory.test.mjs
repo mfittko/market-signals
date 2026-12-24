@@ -8,10 +8,6 @@ import { join } from 'node:path';
 // Console: "GET /engine/settings" per call; "?" is a call whose method the scan cannot read.
 // Go: the engine path, or the method and route of an entry in the proxy allowlist. A repeated entry is a second use.
 const LISTED = {
-  'web/app/settings/page.tsx': ['GET /engine/settings', 'GET /engine/settings', 'POST /engine/settings'],
-  'web/components/PredictionPanel.tsx': ['GET /engine/settings'],
-  'web/lib/alerts.ts': ['GET /engine/settings', 'GET /engine/settings', 'GET /engine/settings', 'POST /engine/settings'],
-  'web/lib/bots.tsx': ['GET /engine/settings'],
   'internal/api/proxy.go': ['/api'],
   'internal/api/server.go': ['/api/health'],
 };

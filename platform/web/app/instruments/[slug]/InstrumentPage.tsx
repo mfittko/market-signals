@@ -32,13 +32,13 @@ export default function InstrumentPage() {
   return <InstrumentView key={slug} />;
 }
 
-function EngineBot({ symbol }: { symbol: string }) {
+function ActiveBot({ symbol }: { symbol: string }) {
   const bots = useActiveBots();
   return <BotBadge grans={bots?.get(symbol)} />;
 }
 
 function ChartBot({ detail }: { detail: InstrumentDetail }) {
-  return detail.botState ? <GoBot detail={detail} bot={detail.botState} /> : <EngineBot symbol={detail.symbol} />;
+  return detail.botState ? <GoBot detail={detail} bot={detail.botState} /> : <ActiveBot symbol={detail.symbol} />;
 }
 
 function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<InstrumentDetail['botState']> }) {
@@ -179,10 +179,9 @@ function InstrumentView() {
         <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><ChartBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
           <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
-            <label className="chip" title={`${w.watched && !w.saving ? 'The engine looks for flips on this market and alerts you' : 'This market is checked for flips, and you get an alert'} when the filter passes one. It stays on while the paper bot is on or holds a position here.`}><input type="checkbox" checked={w.watched?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
-            {w.readNote && <SaveNote {...w.readNote} card={alerts} />}
-          </div>
-          {w.err && <span className="msg err" role="alert">{w.err}</span>}</div>
+            <label className="chip" title="This market is checked for flips, and you get an alert when the filter passes one. It stays on while the paper bot is on or holds a position here."><input type="checkbox" checked={w.watched?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
+            <SaveNote saving={w.saving} reload={w.reload} card={alerts} />
+          </div></div>
         <div className="seg" role="group" aria-label="Granularity">
           {d.granularities.map((g) => <button key={g.granularity} aria-pressed={g.granularity === d.granularity} onClick={() => setGran(g.granularity)}>{g.granularity}{w.watched?.has(`${d.symbol}|${g.granularity}`) && <span title="Signal alerts on" aria-label="alerts on"> ●</span>}</button>)}
         </div>

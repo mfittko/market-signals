@@ -118,12 +118,12 @@ async function scenario(name, owner, width, run, goSettings = GO_SETTINGS) {
     return route.fetch({ url: stack.url + pathname.slice('/api/v1'.length) + search }).then((response) => route.fulfill({ response })).catch(() => {});
   });
   const engineCalls = [];
-  context.on('request', (r) => { if (r.url().includes('/engine/settings')) engineCalls.push(`${r.method()} ${r.url()}`); });
+  context.on('request', (r) => { if (r.url().includes('/api/v1/engine')) engineCalls.push(`${r.method()} ${r.url()}`); });
   const pages = [];
   const open = async (path = '/settings') => { const page = await context.newPage(); pages.push(page); await page.goto(BASE + path); return page; };
   try {
-    await run({ stack, open, context, engineCalls });
-    assert.deepEqual(engineCalls, [], 'the page asked the engine for settings');
+    await run({ stack, open, context });
+    assert.deepEqual(engineCalls, [], 'the page asked the engine');
     console.log(`ok   ${name} (${width} px)`);
   } catch (e) {
     failed++;
@@ -321,6 +321,35 @@ await scenario('a queued bot save keeps the refusal of the save before it', 'go'
   assert.equal(await cardOf(page).getByRole('alert').innerText(), '', 'a new click keeps a refusal that was visible');
 });
 
+await scenario('a queued bot save keeps the note of the unconfirmed save before it', 'go', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const [lost, accepted] = [botBox(page, 'WTICO/USD M5'), botBox(page, 'XAU/USD H1')];
+  await ticked(lost, true);
+  let release;
+  const held = new Promise((done) => { release = done; });
+  let patches = 0;
+  // a proxy answers the first save, and the api never gets it
+  await page.route('**/api/v1/settings', async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    const first = ++patches === 1;
+    await held;
+    return first ? route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Bad gateway</body></html>' }) : route.fallback();
+  });
+  await lost.click();
+  await accepted.click();
+  release();
+  await says(cardOf(page), 'alert', /The save was not confirmed\. Reload to see the stored settings\..*Saved\. The XAU\/USD H1 paper bot is on\./);
+  const again = cardOf(page).getByRole('button', { name: 'Reload', exact: true });
+  await again.waitFor();
+  assert.equal(patches, 2);
+  const { bots } = (await stack.stored()).settings.bot;
+  assert.deepEqual([bots['WTICO/USD|M5'].enabled, bots['XAU/USD|H1'].enabled], [true, true]);
+  await again.click();
+  await says(cardOf(page), 'status', 'Settings reloaded.');
+  assert.equal(await cardOf(page).getByRole('alert').innerText(), '', 'the note stays after Reload');
+  await ticked(lost, true);
+});
+
 await scenario('a failed reload keeps the conflict', 'go', 1280, async ({ open }) => {
   const [winner, loser] = [await open(), await open()];
   await ticked(botBox(loser, 'WTICO/USD M5'), false);
@@ -398,7 +427,7 @@ const patchesOf = (page) => {
 };
 
 for (const width of [1280, 390]) {
-  await scenario('without an engine file each card reads and saves in Go', '', width, async ({ stack, open }) => {
+  await scenario('each card reads and saves in Go', '', width, async ({ stack, open }) => {
     const page = await open();
     const sent = patchesOf(page);
     const [llm, alerts, filter, prediction] = ['Chat and model', 'Alerts and notifications', 'Signal filter and news', 'Prediction model'].map((n) => cardNamed(page, n));
@@ -422,10 +451,9 @@ for (const width of [1280, 390]) {
     assert.equal(await key.inputValue(), '');
     assert.equal(await key.getAttribute('placeholder'), MASK);
     const text = await page.locator('main').innerText();
-    assert.doesNotMatch(text, /engine|settings\.json|sk-e2e|Chart indicators|Keep candle data/i);
-    const bots = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Paper bots', exact: true }) });
-    assert.match(await bots.innerText(), /1 of 3 on.*read-only until Go owns the paper bot/s);
-    assert.equal(await bots.getByRole('checkbox').count(), 0);
+    assert.doesNotMatch(text, /engine|settings\.json|sk-e2e|Chart indicators|Keep candle data|read-only/i);
+    assert.doesNotMatch(text, /\bGo\b/);
+    await gateOf(page).getByText('Alert rules are not muted.', { exact: true }).waitFor();
     for (const card of [llm, alerts, filter, prediction]) assert.ok(await card.getByRole('status').count() && await card.getByRole('alert').count(), 'a region is not mounted before the save');
 
     assert.deepEqual(await provider.locator('option').allInnerTexts(), ['openai-compatible', 'openai', 'claude-code', 'none'], 'the card offers a provider that Go cannot run');
@@ -508,7 +536,7 @@ await scenario('a provider that Go cannot run is named and can be replaced', '',
   const page = await open();
   const llm = cardNamed(page, 'Chat and model');
   const provider = llm.getByLabel('Provider');
-  const line = llm.getByText('Go cannot run this provider. Choose another one.', { exact: true });
+  const line = llm.getByText('This provider is not supported. Choose another one.', { exact: true });
   await line.waitFor();
   const options = () => provider.locator('option').allInnerTexts();
   assert.equal(await provider.inputValue(), 'anthropic'); // derived from the stored key
@@ -543,17 +571,23 @@ await scenario('a provider that Go cannot run is named and can be replaced', '',
   await page.waitForFunction((el) => el.value === '', await llm.getByLabel('API key').elementHandle());
 }, { ANTHROPIC_API_KEY: 'sk-a' });
 
-await scenario('a failed first read offers Reload', '', 1280, async ({ open, context, engineCalls }) => {
-  let down = true;
-  await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
+await scenario('a failed first read offers Reload and shows no card', '', 1280, async ({ open, context }) => {
+  let answer = { status: 500, json: { error: 'store down' } };
+  await context.route('**/api/v1/settings', (route) => (answer ? route.fulfill(answer) : route.fallback()));
   const page = await open();
-  await says(page, 'alert', 'The settings could not be read: store down');
   const again = page.getByRole('button', { name: 'Reload', exact: true });
-  await Promise.all([page.waitForResponse((r) => r.url().endsWith('/engine/settings')), again.click()]); // the last request of a load
-  await says(page, 'alert', 'The settings could not be read: store down');
-  // the page asks the engine only while it does not know its source
-  assert.equal(engineCalls.splice(0).length, 2);
-  down = false;
+  const fails = async (reason) => {
+    await says(page, 'alert', `The settings could not be read: ${reason}`);
+    await again.waitFor();
+    assert.equal(await page.locator('main section.card, main input, main select').count(), 0, 'the page shows a settings card without stored values');
+  };
+  await fails('store down');
+  // an answer that is not JSON holds no settings either
+  answer = { status: 200, body: 'not JSON' };
+  await pressed(page, again);
+  await fails('the answer holds no settings');
+  assert.ok(await focused(again), 'the button loses the focus after a failed Reload');
+  answer = null;
   await pressed(page, again);
   assert.equal(await cardNamed(page, 'Chat and model').getByLabel('Model').inputValue(), 'old-model');
   assert.equal(await page.getByRole('alert').filter({ hasText: 'could not be read' }).count(), 0);
@@ -561,8 +595,79 @@ await scenario('a failed first read offers Reload', '', 1280, async ({ open, con
   assert.equal(await page.evaluate(() => scrollY), 0, 'Reload moved the page');
 }, GO_SETTINGS);
 
+await scenario('a save with an answer that is not JSON is not confirmed and offers Reload', '', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const [filter, llm] = [cardNamed(page, 'Signal filter and news'), cardNamed(page, 'Chat and model')];
+  const bars = filter.getByLabel('Fresh flip window');
+  await filter.waitFor();
+  const sent = patchesOf(page);
+  // the api stores the change, and a proxy replaces its answer
+  let lost = false;
+  await page.route('**/api/v1/settings', async (route) => {
+    if (lost || route.request().method() !== 'PATCH') return route.fallback();
+    lost = true;
+    await stack.call('PATCH', '/settings', route.request().postDataJSON());
+    await route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Bad gateway</body></html>' });
+  });
+  await bars.fill('9');
+  await pressed(page, saveIn(filter));
+  const text = 'The save was not confirmed. Reload to see the stored settings. If your change is missing, repeat it.';
+  await says(filter, 'alert', text);
+  assert.equal(await filter.getByRole('alert').innerText(), text);
+  const again = saveIn(filter, 'Reload');
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Reload');
+  assert.ok(await focused(again), 'the note moves the focus to Reload, as after a conflict');
+  assert.equal(await bars.inputValue(), '9', 'the unconfirmed save changed the draft');
+  assert.equal(await llm.getByLabel('Model').inputValue(), 'old-model', 'the unconfirmed save changed a card');
+  await ticked(botBox(page, 'WTICO/USD M5'), true);
+
+  // the tab still holds the revision from before the save
+  await pressed(page, gateOf(page).getByRole('checkbox'));
+  await says(gateOf(page), 'alert', 'Another tab or client changed the settings.');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].baseRevision, sent[0].baseRevision, 'the unconfirmed save changed the held revision');
+
+  await bars.fill('4'); // a draft that Reload replaces with the stored value
+  await pressed(page, again);
+  await says(filter, 'status', 'Settings reloaded.');
+  assert.ok(await focused(filter), 'Reload moves the focus to the card');
+  assert.equal(await bars.inputValue(), '9', 'Reload does not show the stored value');
+
+  // the api never gets the next save of the filter card, so its revision stays and a save of another control succeeds
+  let down = true;
+  let confirmed = false;
+  await page.route('**/api/v1/settings', (route) => {
+    if (route.request().method() === 'PATCH') return confirmed ? route.fallback() : route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Bad gateway</body></html>' });
+    return down ? route.fulfill({ status: 500, json: { error: 'down' } }) : route.fallback();
+  });
+  await bars.fill('4');
+  await pressed(page, saveIn(filter));
+  await says(filter, 'alert', text);
+  confirmed = true;
+  await pressed(page, gateOf(page).getByRole('checkbox'));
+  await says(gateOf(page), 'status', 'Saved.');
+  assert.equal(await filter.getByRole('alert').innerText(), text, 'a save of another control ended the note');
+  assert.equal(await again.count(), 1, 'a save of another control removed Reload');
+  assert.equal(await bars.inputValue(), '4', 'a save of another control changed the draft');
+
+  // the api does not get this save either, and one Reload must end both notes
+  confirmed = false;
+  const before = await stack.stored();
+  await pressed(page, gateOf(page).getByRole('checkbox'));
+  await says(gateOf(page), 'alert', text);
+  await pressed(page, again);
+  await says(filter, 'alert', 'The settings could not be read again.');
+  assert.equal(await gateOf(page).getByRole('alert').innerText(), text, 'a failed Reload changed the note of the other card');
+  down = false;
+  await pressed(page, again);
+  await says(filter, 'status', 'Settings reloaded.');
+  assert.equal(await gateOf(page).getByRole('alert').innerText(), '', 'the note of the other card stays after Reload');
+  assert.equal(await bars.inputValue(), '9', 'Reload does not show the stored value');
+  assert.deepEqual(await stack.stored(), before, 'an unconfirmed save stored something');
+}, GO_SETTINGS);
+
 for (const width of [1280, 390]) {
-  await scenario('without an engine file a stale save of each card conflicts', '', width, async ({ stack, open }) => {
+  await scenario('a stale save of each card conflicts', '', width, async ({ stack, open }) => {
     const [winner, loser] = [await open(), await open()];
     const fresh = (page) => cardNamed(page, 'Signal filter and news').getByLabel('Fresh flip window');
     const [llm, alerts, filter, prediction] = ['Chat and model', 'Alerts and notifications', 'Signal filter and news', 'Prediction model'].map((n) => cardNamed(loser, n));
@@ -628,7 +733,7 @@ for (const width of [1280, 390]) {
   }, GO_SETTINGS);
 }
 
-await scenario('without an engine file the saves of one tab do not conflict', 'go', 1280, async ({ stack, open }) => {
+await scenario('the saves of one tab do not conflict', 'go', 1280, async ({ stack, open }) => {
   const page = await open();
   const [llm, filter] = [cardNamed(page, 'Chat and model'), cardNamed(page, 'Signal filter and news')];
   await llm.getByLabel('Max completion tokens').fill('77');
@@ -670,6 +775,15 @@ await scenario('without an engine file the saves of one tab do not conflict', 'g
   await page.locator('main').getByText('Loading…', { exact: true }).waitFor(); // no card starts before the new read answers
   answer();
   assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '7', 'the card starts with the settings of the earlier visit');
+
+  // a visit whose read fails keeps the held values and shows the error in the card
+  await page.getByRole('link', { name: 'Strategies', exact: true }).click();
+  await page.waitForURL('**/strategies');
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await says(filter, 'alert', 'The settings could not be read: store down');
+  await saveIn(filter, 'Reload').waitFor();
+  assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '7', 'a failed read changed the held value');
 }, GO_SETTINGS);
 
 const watchersOf = (page) => cardNamed(page, 'Signal alerts per market');
@@ -680,7 +794,7 @@ const ready = (box) => box.and(box.page().locator(':enabled')).waitFor();
 const fits = async (page) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the page scrolls sideways');
 
 for (const width of [1280, 390]) {
-  await scenario('without an engine file both watcher toggles save in Go', 'go', width, async ({ stack, open }) => {
+  await scenario('both watcher toggles save in Go', 'go', width, async ({ stack, open }) => {
     const before = (await stack.stored()).settings;
     const page = await open();
     const sent = patchesOf(page);
@@ -715,7 +829,7 @@ for (const width of [1280, 390]) {
     await page.reload();
     await ticked(pairBox(page, 'SMOKE/TEST M5'), true);
 
-    const bot = 'Not saved. Each bot that is on needs its watched pair. Not watched: WTICO/USD M5. First switch each of these bots off under "Paper bots" on the Settings page, then repeat your change.';
+    const bot = 'Not saved. Each bot that is on needs its watched pair. Not watched: WTICO/USD M5. First switch each of these bots off, then repeat your change.';
     await refuses(card, pairBox(page, 'WTICO/USD M5'), bot);
     stack.holdPosition('XAU/USD', 'H1');
     const position = (pair) => `Not saved. The paper bot holds an open position on ${pair}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change. A position without a timeframe closes only with a balance reset, which closes every open position and has no undo.`;
@@ -737,14 +851,20 @@ for (const width of [1280, 390]) {
   }, GO_SETTINGS);
 }
 
-await scenario('a toggle refusal while Node owns the bot names a way that works', '', 1280, async ({ stack, open }) => {
+await scenario('without an owner flag the bot switch saves and the refusals stay the same', '', 1280, async ({ stack, open }) => {
   const page = await open();
   await ready(pairBox(page, 'WTICO/USD M5'));
   await pairBox(page, 'WTICO/USD M5').click();
-  await says(watchersOf(page), 'alert', 'Not watched: WTICO/USD M5. First switch each of these bots off in "bot" with PATCH /api/v1/settings and reload this page, then repeat your change.');
+  await says(watchersOf(page), 'alert', /Not watched: WTICO\/USD M5\. First switch each of these bots off, then repeat your change\.$/);
   stack.holdPosition('XAU/USD', 'H1');
   await pairBox(page, 'XAU/USD H1').click();
-  await says(watchersOf(page), 'alert', 'then repeat your change. A position without a timeframe closes only with a balance reset, which closes every open position and has no undo. The position closes only while Go owns the paper bot.');
+  await says(watchersOf(page), 'alert', /open position on XAU\/USD H1\..*which closes every open position and has no undo\.$/);
+  await cardOf(page).getByText('1 of 3 on', { exact: true }).waitFor();
+  const desk = await open('/');
+  await badge(desk, 'WTI oil').waitFor();
+  await botBox(page, 'WTICO/USD M5').click();
+  await says(cardOf(page), 'status', 'The WTICO/USD M5 paper bot is off.');
+  assert.equal((await stack.stored()).settings.bot.bots['WTICO/USD|M5'].enabled, false);
 }, GO_SETTINGS);
 
 await scenario('a toggle refusal for a flat bot names the settings route', 'go', 1280, async ({ stack, open }) => {
@@ -757,7 +877,7 @@ await scenario('a toggle refusal for a flat bot names the settings route', 'go',
   assert.equal((await stack.stored()).revision, revision);
 }, GO_SETTINGS);
 
-await scenario('without an engine file a refusal at a toggle leads to the bot card', 'go', 1280, async ({ stack, open }) => {
+await scenario('a refusal at a toggle names the bot and no page', 'go', 1280, async ({ stack, open }) => {
   const page = await open();
   const pair = pairBox(page, 'SMOKE/TEST M5');
   await ready(pair);
@@ -780,7 +900,7 @@ await scenario('without an engine file a refusal at a toggle leads to the bot ca
   await ticked(pairBox(page, 'BTC/USD H1'), true);
   assert.equal((await stack.stored()).settings.watchers, 'WTICO/USD|M5, XAU/USD|H1, SMOKE/TEST|M5, BTC/USD|H1');
 
-  const text = 'Not watched: SMOKE/TEST M5. First switch each of these bots off under "Paper bots" on the Settings page, then repeat your change.';
+  const text = 'Not watched: SMOKE/TEST M5. First switch each of these bots off, then repeat your change.';
   await pair.click();
   await says(watchersOf(page), 'alert', text);
   const chart = await open('/instruments/smoke-test');
@@ -799,7 +919,7 @@ await scenario('without an engine file a refusal at a toggle leads to the bot ca
 }, GO_SETTINGS);
 
 for (const width of [1280, 390]) {
-  await scenario('without an engine file a stale toggle conflicts', 'go', width, async ({ stack, open, context }) => {
+  await scenario('a stale toggle conflicts', 'go', width, async ({ stack, open, context }) => {
     // the alert notifier polls the settings on every page while notifications are allowed
     await context.addInitScript(() => { window.Notification = class { static permission = 'granted'; }; });
     const loser = await context.newPage();
@@ -845,7 +965,7 @@ for (const width of [1280, 390]) {
   }, GO_SETTINGS);
 }
 
-await scenario('without an engine file the alert feed and the prediction panel read Go', 'go', 1280, async ({ stack, open, context }) => {
+await scenario('the alert feed and the prediction panel read Go', 'go', 1280, async ({ stack, open, context }) => {
   const pairs = [];
   await context.route('**/api/v1/signals?*', (route) => {
     const q = new URL(route.request().url()).searchParams;
@@ -867,7 +987,7 @@ await scenario('without an engine file the alert feed and the prediction panel r
   assert.equal(await chart.getByRole('button', { name: 'Predict now', exact: true }).count(), 0);
 }, { ...GO_SETTINGS, TYPESAFE_API_KEY: 'ts-1', predictionEnabled: '1' });
 
-await scenario('without an engine file and a watched pair the console shows the default pair of Go', 'go', 1280, async ({ stack, open, context }) => {
+await scenario('without a watched pair the console shows the default pair of Go', 'go', 1280, async ({ stack, open, context }) => {
   const page = await open();
   const [sent, card] = [patchesOf(page), watchersOf(page)];
   const [usual, smoke] = [pairBox(page, 'BCO/USD M5'), pairBox(page, 'SMOKE/TEST M5')];
@@ -914,7 +1034,7 @@ await scenario('without an engine file and a watched pair the console shows the 
   assert.equal(sent.at(-1).watchers, 'XAU/USD|H1, SMOKE/TEST|M5');
 }, { ...GO_SETTINGS, watchers: undefined, bot: undefined });
 
-await scenario('the alerts box of an instrument page recovers from a failed read', 'node', 1280, async ({ open, context, engineCalls }) => {
+await scenario('the alerts box of an instrument page recovers from a failed read', 'node', 1280, async ({ open, context }) => {
   let down = true;
   await context.route('**/api/v1/settings', (route) => (down ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
   const page = await open('/instruments/smoke-test');
@@ -926,7 +1046,6 @@ await scenario('the alerts box of an instrument page recovers from a failed read
   assert.equal(await predict.count(), 0);
   assert.doesNotMatch(await title(), /engine/i);
   down = false;
-  engineCalls.length = 0; // the page asks the engine only while it does not know its source
   await pressed(page, saveIn(region, 'Reload'));
   await says(region, 'status', 'Settings reloaded.');
   await ready(box);
@@ -937,6 +1056,13 @@ await scenario('the alerts box of an instrument page recovers from a failed read
   await box.click();
   await ticked(box, true);
   assert.equal(await predict.count(), 1, 'a save hides the panel');
+
+  // the panel reads the settings again after a save; when that read fails, it stays
+  await page.route('**/api/v1/settings', (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
+  await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/v1/settings') && r.status() === 500), box.click()]);
+  await ticked(box, false);
+  await delay(200); // the panel must not go away, so only time can show that
+  assert.equal(await predict.count(), 1, 'a failed settings read hides the panel');
 }, { ...GO_SETTINGS, TYPESAFE_API_KEY: 'ts-1', predictionEnabled: '1' });
 
 // One instrument with two timeframes, one of them under a padded key, and a bot that is switched off.
@@ -1203,7 +1329,7 @@ await scenario('the chart header shows a slow pause read and never an older one'
   await shows(chartBot(chart), 'Bot on · M5');
 }, PAUSE_SETTINGS);
 
-await scenario('a failed settings read keeps the bots on the Desk with an unknown state', 'go', 390, async ({ stack, open, context, engineCalls }) => {
+await scenario('a failed settings read keeps the bots on the Desk with an unknown state', 'go', 390, async ({ stack, open, context }) => {
   stack.pause('BTC/USD', 'M5');
   await context.clock.install();
   const desk = await open('/');
@@ -1222,7 +1348,6 @@ await scenario('a failed settings read keeps the bots on the Desk with an unknow
   await context.unroute('**/api/v1/settings', refuse);
   await nextRead();
   await shows(tile(desk, 'WTI oil'), 'Bot on · M5');
-  engineCalls.length = 0; // the page asks the engine only while it does not know its source
 });
 
 await browser.close();

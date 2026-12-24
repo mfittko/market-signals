@@ -168,19 +168,12 @@ func TestBotModelCallsOnlyThroughTheOperatorRoute(t *testing.T) {
 	}
 }
 
-func TestSettingsRouteNamesTheJobOwners(t *testing.T) {
+func TestSettingsRouteReturnsOnlyRevisionAndSettings(t *testing.T) {
 	api := settingsServer(t)
-	for _, want := range []string{"node", "go", "node"} {
-		if want == "go" {
-			call(t, "PUT", api+"/operator/job-owners", "op", `{"bot":"go"}`, nil)
-		}
-		code, out := call(t, "GET", api+"/settings", "", "", nil)
-		if owners, _ := out["owners"].(map[string]any); code != http.StatusOK || owners["bot"] != want || owners["alerts"] != "node" || out["engineFile"] != false {
-			t.Fatalf("want bot owner %s and no engine file: %d %v", want, code, out)
-		}
-		if want == "go" {
-			call(t, "PUT", api+"/operator/job-owners", "op", `{"bot":"node"}`, nil)
-		}
+	call(t, "PUT", api+"/operator/job-owners", "op", `{"bot":"go"}`, nil)
+	want := map[string]any{"revision": float64(1), "settings": map[string]any{}}
+	if code, out := call(t, "GET", api+"/settings", "", "", nil); code != http.StatusOK || !reflect.DeepEqual(out, want) {
+		t.Fatalf("got %d %v, want %v", code, out, want)
 	}
 }
 
