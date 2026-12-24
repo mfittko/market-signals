@@ -92,7 +92,7 @@ const targets = Object.fromEntries(await Promise.all(Object.entries(ROUTES).map(
 
 // The labels of stored engine records, the only texts that may name an engine.
 const STORED_ENGINE = /engine decision|(?:agrees with|differs from) engine|agreed with the engine|engine (?:stop|target|opened|decided)\b|queued by engine/gi;
-// only the run page shows a frozen snapshot, whose Taken line ends with the source
+// only the run page has the card "Market data at the time", whose Taken line ends with the source
 const SNAPSHOT_SOURCE = /· engine$/i;
 // stubbed paths below /api/v1
 const STUBBED = /^https?:\/\/[^/]+\/api\/v1\/instruments\/[^/]+\/(?:live|price)(?:\?|$)/;
@@ -104,7 +104,7 @@ const TEXT_CHECKS = [
   { path: '/', text: 'Paper trading only', exact: true },
   { path: '/runs', text: 'Paper trading only', exact: true },
   { path: runPath, text: 'not executed', exact: false },
-  // "engine" shows in many places; the frozen snapshot card ends its Taken line with the source
+  // "engine" shows in many places; the card "Market data at the time" ends its Taken line with the source
   { path: runPath, text: /· engine$/, exact: false },
   { path: runPath, text: 'follow the sell flip; stop beyond the supertrend line, target 1.5R', exact: false },
   { path: '/evaluation', text: 'All instruments · paper account', exact: true },
@@ -938,6 +938,8 @@ const FAILED_RUN = { status: 'failed', comparison: 'agree', stopReason: 'model g
   proposal: { action: 'hold', reasoning: 'fail-safe hold: model gateway: not_configured' }, validation: { valid: true, reasons: ['fail-safe hold recorded; nothing to execute'], freshnessSeconds: 0, priceUsed: 0, committed: false } };
 const EXPIRED_RUN = { ...FAILED_RUN, status: 'expired', stopReason: 'expired in queue' };
 const FAIL_SAFE_RUN = { ...FAILED_RUN, status: 'succeeded', stopReason: 'malformed decision', proposal: { action: 'hold', reasoning: 'fail-safe hold: malformed decision' } };
+// a hold without a usable answer that the safety checks also refused still counts only as no decision
+const FAIL_SAFE_INVALID_RUN = { ...FAIL_SAFE_RUN, validation: { ...FAILED_RUN.validation, valid: false, reasons: ['the price is stale'] } };
 const REJECTED_RUN = { status: 'succeeded', comparison: 'differ', stopReason: 'completed', proposal: { action: 'open', side: 'long', stop: 99, reasoning: 'Trend is up.' },
   validation: { valid: false, reasons: ['stop 99 is not below the price 93.02', 'the price is stale'], freshnessSeconds: 3, priceUsed: 93.02, committed: false } };
 const ENGINE_HOLD = { legacyDecision: { action: 'hold', reasoning: 'Stored engine reasoning' } };
@@ -979,20 +981,21 @@ const openPosition = async (page, events) => {
 
 Object.assign(PAGE_CHECKS, {
   'the runs list shows no proposal and no result for a run without a decision': async (page) => {
-    await openRuns(page, [FAILED_RUN, EXPIRED_RUN, FAIL_SAFE_RUN, REJECTED_RUN, {}]);
+    await openRuns(page, [FAILED_RUN, EXPIRED_RUN, FAIL_SAFE_RUN, FAIL_SAFE_INVALID_RUN, REJECTED_RUN, {}]);
     const heads = await page.locator('thead th').allTextContents();
     expect(heads.slice(0, 2).join() === 'Run,Status', `the columns are ${heads.join()}`);
     const cells = async (row) => (await page.locator('tbody tr').nth(row).locator('td').allTextContents()).filter((_, i) => [1, 3, 4, 5].includes(i)).join('|');
-    for (const [row, want] of ['Failed|–|hold|–', 'Expired|–|hold|–', 'No decision|–|hold|–', 'Rejected|open longrejected by checks|hold|Differs from engine'].entries()) {
+    for (const [row, want] of ['Failed|–|hold|–', 'Expired|–|hold|–', 'No decision|–|hold|–', 'No decision|–|hold|–', 'Rejected|open longrejected by checks|hold|Differs from engine'].entries()) {
       expect(await cells(row) === want, `row ${row + 1} reads ${await cells(row)}, want ${want}`);
     }
-    expect((await cells(4)).startsWith('Done|open short'), `a normal run reads ${await cells(4)}`);
+    expect((await cells(5)).startsWith('Done|open short'), `a normal run reads ${await cells(5)}`);
   },
   'a run without a decision shows the cause first and keeps the engine decision': async (page) => {
     await page.setViewportSize(VIEWPORTS.phone);
-    for (const [run, pill] of [[FAILED_RUN, 'Failed'], [EXPIRED_RUN, 'Expired'], [FAIL_SAFE_RUN, 'No decision']]) {
+    for (const [run, pill] of [[FAILED_RUN, 'Failed'], [EXPIRED_RUN, 'Expired'], [FAIL_SAFE_RUN, 'No decision'], [FAIL_SAFE_INVALID_RUN, 'No decision']]) {
       await page.unrouteAll();
       await openRun(page, run);
+      expect(await page.locator('.msg.err').count() === 1, `${pill}: the page has ${await page.locator('.msg.err').count()} red boxes`);
       await expectInFirstView(page.getByText('No decision, nothing was traded', { exact: true }), 'the headline');
       await expectInFirstView(page.locator('.msg.err').getByText(run.stopReason), 'the cause');
       expect(await page.locator('.top .pill').allTextContents().then((t) => t.join()) === pill, `${pill}: the header has other badges`);

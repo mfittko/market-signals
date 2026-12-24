@@ -18,7 +18,7 @@ type Outcome = Pick<Run, 'status' | 'proposal' | 'validation'>;
 // the store records this hold when the agent gave no usable answer
 export const isFailSafe = (d?: Decision) => !!d?.reasoning?.startsWith('fail-safe hold:');
 export const noDecision = (r: Outcome) => r.status === 'failed' || r.status === 'expired' || (r.status === 'succeeded' && isFailSafe(r.proposal));
-export const isRejected = (r: Outcome) => r.status === 'succeeded' && r.validation?.valid === false;
+export const isRejected = (r: Outcome) => r.status === 'succeeded' && !isFailSafe(r.proposal) && r.validation?.valid === false;
 
 // The status of a run, but a succeeded run without a usable decision is red instead of a green "Done".
 export function RunPill({ run }: { run: Outcome & Pick<Run, 'cancelRequested'> }) {
