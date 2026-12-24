@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, money, type DeskRow, type Health, type ShadowPosition } from '@/lib/api';
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { priceStopped, systemStatus } from '@/lib/health-text';
@@ -78,7 +78,7 @@ function usePositions<T>(path: string, pick: (body: any) => T[] | undefined, ref
 }
 
 type PaperPosition = { id: number; instrument: string; side: string; unrealized: number };
-const LOST_AFTER_MS = 5000;
+const LOST_AFTER_MS = 5000, READ_LIMIT_MS = 4000; // the limit ends each read before the next one starts
 
 export default function Desk() {
   // The page waits for the first read of the settings, so the layout never jumps. After a failed read, the held settings count.
@@ -111,12 +111,16 @@ export default function Desk() {
   const { tick, connected } = useLive();
   // the server sets the stale label per /desk response, so refetch once a minute too: a stopped feed sends no run event
   const now = useNow(60000);
-  // Only the new design shows a lost connection. The wait also covers the page load.
+  // Only the new design shows a lost connection. The browser does not open a refused event stream again, so without a
+  // stream a read of /health decides, the first one 5 s after the drop or the page load.
   const [lost, setLost] = useState(false);
   useEffect(() => {
     if (!newDesign || connected) return setLost(false);
-    const t = setTimeout(() => setLost(true), LOST_AFTER_MS);
-    return () => clearTimeout(t);
+    let dead = false;
+    const read = () => api('/health', { signal: AbortSignal.timeout(READ_LIMIT_MS) })
+      .then(() => { if (!dead) setLost(false); }, () => { if (!dead) setLost(true); });
+    const t = setInterval(read, LOST_AFTER_MS);
+    return () => { dead = true; clearInterval(t); };
   }, [newDesign, connected]);
   const minute = `${now} ${lost}`; // a lost connection reads everything again at once
   // undefined before the first answer, null after a failed read
@@ -127,10 +131,13 @@ export default function Desk() {
     api<Health>('/health').then((h) => {
       if (dead) return;
       setHealth(h); setMode(h.mode);
-      setLost(false); // the server answers, although the browser does not open a refused event stream again
     }).catch(() => { if (!dead) setHealth(null); });
     return () => { dead = true; };
   }, [minute]);
+  // The failed reads of a lost connection are old when it ends. A layout effect clears them before the page shows them.
+  useLayoutEffect(() => {
+    if (!lost) { setError(null); setHealth((h) => h ?? undefined); }
+  }, [lost]);
 
   useEffect(() => {
     let dead = false;

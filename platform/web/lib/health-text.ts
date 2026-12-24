@@ -47,5 +47,5 @@ export function systemStatus(lost: boolean, health: Pick<Health, 'degraded' | 'h
 }
 
 // The api also marks a row as stale while its market is closed, so stale alone is no fault.
-export const priceStopped = (row: Pick<DeskRow, 'symbol' | 'stale'>, degraded: Fault[] = []) => degraded.some(({ name, detail }) =>
+export const priceStopped = (row: Pick<DeskRow, 'symbol' | 'stale'>, degraded?: Fault[] | null) => !!degraded?.some(({ name, detail }) =>
   (name === 'feed_unreachable' && !!row.stale) || ((name === 'feed_unreachable' || name === 'feed_age') && symbolsIn(detail).includes(row.symbol)));

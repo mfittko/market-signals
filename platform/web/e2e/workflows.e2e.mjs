@@ -260,11 +260,11 @@ scenario('failed model run from the console', async (page, problems) => {
   await see(page.locator('a.card.inst').getByText(`${name} · M5 · off`, { exact: true }), `${name} · M5 · off`, 'console.log');
   await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
   const row = page.locator('details.agent-row').filter({ has: page.locator('summary strong').getByText(name, { exact: true }) });
-  await see(row.getByRole('checkbox', { name: `${name} agent on`, exact: true }), `${name} agent on`, 'console.log');
+  await see(row.getByRole('checkbox', { name: `${name} M5 agent on`, exact: true }), `${name} M5 agent on`, 'console.log');
   await see(row.getByText('M5 · no strategy', { exact: true }), 'M5 · no strategy', 'console.log');
   // open the row by its title; the summary also holds the on/off switch
   await press(row.locator('summary .agent-title'), name, 'api.log');
-  await see(row.getByRole('combobox', { name: `Strategy for ${name}`, exact: true }), `Strategy for ${name}`, 'console.log');
+  await see(row.getByRole('combobox', { name: `Strategy for ${name} M5`, exact: true }), `Strategy for ${name} M5`, 'console.log');
   await see(row.locator('.agent-more').getByText('llm', { exact: true }), 'llm', 'console.log');
   await press(row.getByRole('button', { name: 'Check this one now' }), 'Check this one now', 'console.log');
   await see(row.getByText('Run failed', { exact: true }), 'Run failed', 'worker.log', 30000);

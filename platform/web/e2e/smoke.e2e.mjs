@@ -948,6 +948,7 @@ const DESK_ROWS = [
 const agentPosition = (id, instrument, status, needsAttention) => ({ id, instrument, granularity: 'M15', side: 'long', status, needsAttention });
 const deskState = (newDesign) => ({
   down: false, // true: every route of the Desk fails
+  hang: false, // true: no route of the Desk answers
   '/desk': { instruments: DESK_ROWS },
   '/settings': { revision: 1, settings: { ...(newDesign === undefined ? {} : { newDesign }), bot: { bots: Object.fromEntries(['NAS100/USD|M5', 'WTICO/USD|M5', 'XAU/USD|M5', 'XAG/USD|M15'].map((pair) => [pair, { enabled: true }])) } } },
   '/health': { ok: true, mode: 'shadow', degraded: [], halted: false, bots: [{ combo: 'XAG/USD|M15', pause: { id: 1, reason: 'loss' } }] },
@@ -961,6 +962,7 @@ const stubDesk = async (page, state) => {
   await page.route(/\/api\/v1\/(?:desk|settings|health|positions|portfolio|swing-trades)(?:\?|$)/, (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
     let json = state[pathname.slice('/api/v1'.length)];
+    if (state.hang) return;
     if (state.down || !json) return route.fulfill({ status: 500, json: { error: 'down' } });
     const status = searchParams.get('status');
     if (json.positions && status) json = { positions: json.positions.filter((p) => p.status === status) };
@@ -1005,7 +1007,6 @@ Object.assign(PAGE_CHECKS, {
     expect(await page.getByText(HEALTHY).count() === 0, 'a Desk with faults shows the healthy text');
   },
   'the new Desk shows one message for a lost connection and never flashes it on a page load': async (page) => {
-    await page.clock.install(); // time still runs; the last step jumps to the next read of the minute
     // the page keeps each text that it showed; the stream opens after one second
     await page.addInitScript(() => {
       window.EventSource = class extends EventTarget {
@@ -1038,9 +1039,19 @@ Object.assign(PAGE_CHECKS, {
 
     // the server answers again, although the browser gave up on the stream
     state.down = false;
-    await page.clock.fastForward(60_000);
     await healthy.waitFor({ timeout: SETTLE_CAP_MS });
-    expect(await page.locator('main .msg').count() === 0, 'the message stays after the server answers');
+    await page.waitForTimeout(6000); // longer than the time between two reads
+    expect(await page.locator('main .msg').count() === 0, 'a closed stream shows a message while the server answers');
+
+    // the server stops answering while the stream is still closed; at the end the stream opens again
+    state.hang = true;
+    await lost.waitFor({ timeout: 10_000 });
+    state.hang = false;
+    await page.evaluate(() => window.stream.onopen());
+    await healthy.waitFor({ timeout: SETTLE_CAP_MS });
+    const shown = await page.evaluate(() => window.shown);
+    const text = 'No connection to the server. The data on this page can be old.\nOpen Runs';
+    expect(JSON.stringify(shown.map((s) => s.replace(/\n+/g, '\n'))) === JSON.stringify(['', text, '', text, '']), `the page showed ${JSON.stringify(shown)}`);
   },
   'the Desk links an open agent position that needs attention, in both designs': async (page) => {
     for (const newDesign of [false, true]) {

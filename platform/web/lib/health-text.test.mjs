@@ -72,6 +72,6 @@ test('prices stopped for a named pair, and for a stale row while the keeper is s
   assert.equal(priceStopped(row('XAG/USD', true), named('feed_age')), false);
   assert.equal(priceStopped(row('AU/USD', false), named('feed_age')), false, 'part of a symbol matches');
   assert.equal(priceStopped(row('XAU/USD', true), []), false, 'a closed market');
-  assert.equal(priceStopped(row('XAU/USD', true), undefined), false);
+  for (const none of [undefined, null]) assert.equal(priceStopped(row('XAU/USD', true), none), false, 'no fault list');
   assert.equal(priceStopped(row('XAU/USD', false), [fault('other', 'XAU/USD|M5')]), false);
 });

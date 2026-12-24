@@ -80,7 +80,7 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
                     <span className="muted small">{a.granularity} · {a.strategy || 'no strategy'}</span>
                   </span>
                   <label className="switch" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" checked={a.enabled} aria-label={`${a.name} agent on`}
+                    <input type="checkbox" checked={a.enabled} aria-label={`${a.name} ${a.granularity} agent on`}
                       onChange={async (e) => { await api(`/agents/${a.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: e.target.checked }) }); onChange(); }} />
                     {a.enabled ? 'On' : 'Off'}
                   </label>
@@ -102,7 +102,7 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
                   )}
                   <label className="small" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                     Strategy
-                    <select value={a.strategy ?? ""} aria-label={`Strategy for ${a.name}`}
+                    <select value={a.strategy ?? ""} aria-label={`Strategy for ${a.name} ${a.granularity}`}
                       onChange={async (e) => { await api(`/agents/${a.id}`, { method: "PATCH", body: JSON.stringify({ strategy: e.target.value }) }); onChange(); }}>
                       <option value="">none</option>
                       {(a.strategy && !strategies.includes(a.strategy) ? [a.strategy, ...strategies] : strategies).map((n) => <option key={n} value={n}>{n}</option>)}
