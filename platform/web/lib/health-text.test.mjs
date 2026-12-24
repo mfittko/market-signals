@@ -1,0 +1,77 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { priceStopped, systemStatus } from './health-text.ts';
+
+const at = (h, m, day = 24) => new Date(2026, 11, day, h, m).toISOString();
+const NOW = new Date(2026, 11, 24, 14, 0).getTime();
+const gold = { symbol: 'XAU/USD', name: 'Gold', dataThrough: at(13, 5) };
+const silver = { symbol: 'XAG/USD', name: 'Silver', dataThrough: at(12, 50) };
+const rows = [gold, silver];
+const health = (degraded = [], halted = false) => ({ degraded, halted });
+const fault = (name, detail = 'raw detail') => ({ name, detail });
+const lines = (degraded, halted, list = rows) => systemStatus(false, health(degraded, halted), list, NOW).lines;
+
+test('each known fault reads as one plain sentence', () => {
+  for (const [name, detail, want] of [
+    ['worker_missing', 'no online worker offers runtime llm', 'Some agents cannot run, because no worker is online for them.'],
+    ['model_cap_reached', 'model spend $5.00 of the $5.00 daily cap', 'The daily model budget is used up, so model calls stop until 00:00 UTC.'],
+    ['feed_unreachable', 'the candle keeper could not fetch or store XAU/USD|M5', 'Gold gets no new prices since 13:05.'],
+    ['feed_unreachable', 'the candle keeper has not finished a sweep for over 5 minutes', 'The price feed has stopped for all markets.'],
+    ['feed_unreachable', 'the candle keeper could not fetch or store XAU/USD|M5; the candle keeper has not finished a sweep for over 5 minutes', 'The price feed has stopped for all markets.'],
+    ['feed_age', 'stored candles are more than 3 bars behind for XAU/USD|M5, XAU/USD|H1, XAG/USD|M15', 'Gold gets no new prices since 13:05, Silver since 12:50.'],
+    ['monitor_overdue', 'the position monitor has not judged', 'Open positions are not checked right now, so a stop or target can be missed.'],
+    ['cycle_deadline', 'H1, M5: the last cycle passed its deadline', 'The last market check took too long for H1, M5.'],
+    ['cycle_hook_error', 'M5: a cycle hook failed (alerts)', 'A step of the last market check failed for M5.'],
+    ['cycle_overdue', 'M5: no cycle started or finished on time', 'The market check is late for M5.'],
+    ['filter_failing', 'the alert filter got no usable model answer', 'The alert filter gets no answer from its model, so alerts arrive unfiltered.'],
+  ]) assert.deepEqual(lines([fault(name, detail)]), [want], name);
+  assert.deepEqual(lines([], true), ['Paper trading is halted, so the bots open no new trades.']);
+});
+
+test('an unknown fault shows the detail of the api', () => {
+  assert.deepEqual(lines([fault('disk_full', 'the disk is full')]), ['the disk is full']);
+  assert.deepEqual(lines([fault('constructor', 'an inherited name')]), ['an inherited name']);
+});
+
+test('the feed sentence names a day, a missing time and an unknown pair', () => {
+  const feed = [fault('feed_age', 'behind for XAU/USD|M5')];
+  assert.match(lines(feed, false, [{ ...gold, dataThrough: at(13, 5, 22) }])[0], /^Gold gets no new prices since .*22.*13:05\.$/);
+  assert.deepEqual(lines(feed, false, [{ ...gold, dataThrough: undefined }]), ['Gold gets no new prices.']);
+  assert.deepEqual(lines(feed, false, null), ['XAU/USD gets no new prices.']);
+});
+
+test('the faults keep the order of the api, halted trading is last and no sentence shows twice', () => {
+  const same = 'behind for XAU/USD|M5';
+  assert.deepEqual(lines([fault('monitor_overdue'), fault('feed_unreachable', same), fault('feed_age', same), fault('worker_missing')], true), [
+    'Open positions are not checked right now, so a stop or target can be missed.',
+    'Gold gets no new prices since 13:05.',
+    'Some agents cannot run, because no worker is online for them.',
+    'Paper trading is halted, so the bots open no new trades.',
+  ]);
+});
+
+test('the first state that applies wins: lost, unknown, faults, healthy', () => {
+  const faulty = health([fault('worker_missing')], true);
+  for (const h of [undefined, null, faulty, health()]) {
+    assert.deepEqual(systemStatus(true, h, rows, NOW), { ok: false, lines: ['No connection to the server. The data on this page can be old.'] });
+  }
+  assert.equal(systemStatus(false, undefined, rows, NOW), null, 'a status before the first answer');
+  // a body without the fault list is no healthy answer
+  for (const h of [null, {}]) assert.deepEqual(systemStatus(false, h, rows, NOW), { ok: false, lines: ['The system status could not be read.'] });
+  assert.equal(systemStatus(false, faulty, rows, NOW).ok, false);
+  assert.deepEqual(systemStatus(false, health(), rows, NOW), { ok: true, lines: ['All systems working'] });
+  assert.equal(systemStatus(false, health([], null), rows, NOW).ok, true, 'an account without a state is not halted');
+});
+
+test('prices stopped for a named pair, and for a stale row while the keeper is stopped', () => {
+  const named = (name) => [fault(name, 'could not fetch or store XAU/USD|M5')];
+  const row = (symbol, stale) => ({ symbol, stale });
+  for (const name of ['feed_unreachable', 'feed_age']) assert.equal(priceStopped(row('XAU/USD', false), named(name)), true, name);
+  assert.equal(priceStopped(row('XAG/USD', true), named('feed_unreachable')), true);
+  assert.equal(priceStopped(row('XAG/USD', false), named('feed_unreachable')), false);
+  assert.equal(priceStopped(row('XAG/USD', true), named('feed_age')), false);
+  assert.equal(priceStopped(row('AU/USD', false), named('feed_age')), false, 'part of a symbol matches');
+  assert.equal(priceStopped(row('XAU/USD', true), []), false, 'a closed market');
+  assert.equal(priceStopped(row('XAU/USD', true), undefined), false);
+  assert.equal(priceStopped(row('XAU/USD', false), [fault('other', 'XAU/USD|M5')]), false);
+});

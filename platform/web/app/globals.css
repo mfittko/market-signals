@@ -46,7 +46,7 @@ h2 { font-size: 13px; margin: 0; text-transform: uppercase; letter-spacing: 0.06
 .stat.good .stat-v { color: var(--good); } .stat.warn .stat-v { color: var(--warn); } .stat.bad .stat-v { color: var(--bad); }
 .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: var(--fs-small); font-weight: 600; white-space: nowrap; background: var(--neutral-bg); color: var(--muted); }
 .s-running { background: var(--info-bg); color: var(--info); animation: ring 1.6s ease-in-out infinite; }
-.s-waiting_for_event, .s-awaiting_approval { background: var(--warn-bg); color: var(--warn); }
+.pill.warn, .desk-new .chip.warn, .s-waiting_for_event, .s-awaiting_approval { background: var(--warn-bg); color: var(--warn); }
 .s-succeeded { background: var(--good-bg); color: var(--good); }
 .s-failed, .s-expired { background: var(--bad-bg); color: var(--bad); }
 .c-agree { background: var(--good-bg); color: var(--good); } .c-differ { background: var(--warn-bg); color: var(--warn); }
@@ -126,6 +126,32 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .inst { display: grid; gap: 8px; color: inherit; } .inst:hover { text-decoration: none; border-color: var(--accent); }
 .fav { background: none; border: 0; padding: 0; min-width: 28px; min-height: 28px; font-size: 16px; line-height: 1; color: var(--muted); cursor: pointer; } .fav:hover, .fav.on { color: var(--warn); }
 .inst h3 { margin: 0; font-size: 15px; } .inst .row { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.inst .tool { overflow-wrap: anywhere; min-width: 0; }
+.tile { display: grid; grid-template: 1fr / minmax(0, 1fr); min-width: 0; }
+.attention { color: var(--warn); font-weight: 600; padding: 8px 0; }
+/* the new design of the Desk; the setting newDesign turns it on */
+.desk-new { --fs-small: 13px; }
+.desk-new :is(.chip, .bot-on, .pill, .tool) { font-size: 12px; }
+.desk-new .chip.warn { font-weight: 600; }
+.desk-new .tool { font-family: inherit; padding: 2px 8px; }
+.desk-new .fav { font-size: 22px; }
+.desk-new .inst-grid { align-items: start; }
+.desk-new .inst .row:has(h3) { align-items: center; } .desk-new .inst .tools { margin: 0; }
+.desk-new .inst .muted strong { color: var(--text); }
+.desk-new .attention { background: var(--surface); border: 1px solid var(--border); border-top: 0; padding: 11px 16px; } .desk-new .attention:last-child { border-radius: 0 0 var(--radius-card) var(--radius-card); }
+.desk-new .inst:has(+ .attention) { border-radius: var(--radius-card) var(--radius-card) 0 0; }
+.desk-new .seg button { min-width: 44px; min-height: 42px; padding: 4px 9px; } .desk-new .controls select { height: 44px; }
+.desk-new .switch input { width: 18px; height: 18px; accent-color: var(--accent); }
+.system { flex: 1 0 100%; min-height: 44px; display: grid; align-items: center; } /* the height stays while the first answer is on its way */
+.system > a { justify-self: start; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 600; } .system .dot { width: 8px; height: 8px; }
+.system .msg { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; padding: 8px 12px; font-weight: 600; } .system .msg a { color: inherit; line-height: 44px; }
+.controls.below { display: none; }
+@media (max-width: 559px) {
+  .desk-new .top { justify-content: flex-start; } .desk-new .top .left { display: contents; }
+  .desk-new .system { order: 1; } .desk-new .realized { order: 2; }
+  .desk-new .top .controls { display: none; }
+  .desk-new .controls.below { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+}
 .good-t { color: var(--good); } .bad-t { color: var(--bad); }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; background: transparent; color: var(--muted); padding: 4px 12px; cursor: pointer; font: inherit; }
