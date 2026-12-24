@@ -350,7 +350,7 @@ await scenario('a queued bot save keeps the note of the unconfirmed save before 
   await ticked(lost, true);
 });
 
-await scenario('a failed reload keeps the conflict','go', 1280, async ({ open }) => {
+await scenario('a failed reload keeps the conflict', 'go', 1280, async ({ open }) => {
   const [winner, loser] = [await open(), await open()];
   await ticked(botBox(loser, 'WTICO/USD M5'), false);
   await gateOf(winner).getByRole('checkbox').click();
