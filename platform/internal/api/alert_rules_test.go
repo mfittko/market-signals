@@ -311,7 +311,7 @@ func TestConcurrentRuleCreatesTakeOnePlace(t *testing.T) {
 	}
 }
 
-func TestRuleRoutesRefuseForeignPagesAndTheEngineProxy(t *testing.T) {
+func TestRuleRoutesRefuseForeignPages(t *testing.T) {
 	a := newRuleAPI(t)
 	id := a.create(a.body("WTICO/USD", ruleDay, ""))
 	before := a.rows()

@@ -756,7 +756,7 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b, 4<<10) {
 		return
 	}
-	// a misspelled source must not start a live engine run
+	// a misspelled source must not start a run on the stored candles
 	if b.Source != "" && b.Source != "engine" && b.Source != "demo" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "source must be engine or demo"})
 		return

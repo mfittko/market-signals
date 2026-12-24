@@ -86,7 +86,9 @@ console.log(`console ${BASE} answered 200; /api/v1/health reports an online work
 const targets = Object.fromEntries(await Promise.all(Object.entries(ROUTES).map(async ([k, f]) => [k, await f()])));
 
 // The labels of stored engine records, the only texts that may name an engine.
-const STORED_ENGINE = /engine decision|(?:agrees with|differs from) engine|agreed with the engine|engine (?:stop|target|opened|decided)|· engine$|queued by engine/gim;
+const STORED_ENGINE = /engine decision|(?:agrees with|differs from) engine|agreed with the engine|engine (?:stop|target|opened|decided)\b|queued by engine/gi;
+// only the run page shows a frozen snapshot, whose Taken line ends with the source
+const SNAPSHOT_SOURCE = /· engine$/i;
 // stubbed paths below /api/v1
 const STUBBED = /^https?:\/\/[^/]+\/api\/v1\/instruments\/[^/]+\/(?:live|price)(?:\?|$)/;
 const stubKey = (method, path) => `${method} ${path.replace(/^\/instruments\/[^/]+\//, '/instruments/*/')}`;
@@ -699,7 +701,10 @@ try {
               ...[...document.querySelectorAll('[title], [aria-label]')].flatMap((el) => [el.getAttribute('title') ?? '', el.getAttribute('aria-label') ?? ''])].join('\n');
             return { unnamed, texts, scrollWidth: document.documentElement.scrollWidth, innerWidth, contractError: document.body.innerText.includes(recovery) };
           }, CONTRACT_RECOVERY);
-          for (const line of found.texts.split('\n')) if (/engine/i.test(line.replace(STORED_ENGINE, ''))) note(`the page names an engine: ${line}`);
+          for (const line of found.texts.split('\n')) {
+            const rest = line.replace(STORED_ENGINE, '');
+            if (/engine/i.test(route === '/runs/[id]' ? rest.replace(SNAPSHOT_SOURCE, '') : rest)) note(`the page names an engine: ${line}`);
+          }
           if (found.contractError) note(`contract error shown: the page did not parse an api response`);
           if (found.scrollWidth > found.innerWidth) note(`horizontal overflow: scrollWidth ${found.scrollWidth} > ${found.innerWidth}`);
           for (const u of found.unnamed) note(`control without an accessible name: ${u}`);

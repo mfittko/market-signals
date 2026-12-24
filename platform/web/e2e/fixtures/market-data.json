@@ -1,6 +1,6 @@
 {
   "GET /instruments/*/live": {
-    "source": "store","symbol": "SMOKE/TEST", "granularity": "M5", "fetchedAt": "2026-11-20T12:15:00Z",
+    "source": "store", "symbol": "SMOKE/TEST", "granularity": "M5", "fetchedAt": "2026-11-20T12:15:00Z",
     "candles": [
       { "time": "2026-11-20T12:00:00.000000000Z", "open": 93.4, "high": 93.7, "low": 93.2, "close": 93.5, "volume": 120, "complete": true },
       { "time": "2026-11-20T12:05:00.000000000Z", "open": 93.5, "high": 93.6, "low": 93.0, "close": 93.1, "volume": 140, "complete": true },

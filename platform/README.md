@@ -383,8 +383,8 @@ also identifies which conditions the existing monitor accepts as tripwires.
 - A write answers `{"ok": true, "id": <id>}`. A refusal answers `{"error": <text>}`: 400 names the invalid field, 404
   means an unknown id, and 409 names the limit.
 
-The routes need no token. The host and origin guards of the console routes cover them. No chat tool, worker tool or
-engine proxy route reaches them.
+The routes need no token. The host and origin guards of the console routes cover them. No chat tool or worker
+tool reaches them.
 
 The console chat has one rule tool, `draft_alert_rule`. It only drafts a rule and writes nothing. It takes `conditions` and
 optionally `instrument`, `timeframe`, `mode` and `cooldownBars`. The instrument and timeframe default to the chat view, and
@@ -666,8 +666,8 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   sentinel block (optional) comes from the Go store.
   Otherwise the run answers 503 with the stale-store error
   and the hint `check the keeper in health`.
-- The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar, and
-  the engine health call is not made. A watched pair with no stored bar keeps its imported time.
+- The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar.
+  A watched pair with no stored bar keeps its imported time.
 - `/api/v1/instruments/{slug}/live` and the run chart answer from the store with `source` `store` while the newest
   stored bar opened less than 3 bars ago. The live route adds the closed bars the
   keeper has not stored yet and the forming bar from one provider read of the newest 3 bars, kept in memory for 8 s

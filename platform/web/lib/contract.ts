@@ -134,7 +134,7 @@ export const runSchema = z.object({
   validation: validationSchema.optional(),
   // display only: a stored engine reply with a malformed field shows as no engine decision, never a ContractError
   legacyDecision: legacyDecisionSchema.nullish().catch(undefined),
-  // the console strategy frozen at enqueue; absent when the engine's governs
+  // the console strategy frozen at enqueue; absent when the paper bot's strategy governs
   strategy: z.object({ name: z.string(), version: z.number() }).optional(),
   comparison: z.string(),
   usage: z.record(z.string(), z.number()),
