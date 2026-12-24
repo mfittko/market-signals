@@ -274,9 +274,10 @@ scenario('failed model run from the console', async (page, problems) => {
   await see(page.getByRole('heading', { name: 'Engine decision', exact: true }), 'Engine decision', 'console.log');
 });
 
+const trade = (id, realized, more) => ({ id, instrument: 'SMOKE/TEST', side: 'long', notional: 100, entry_price: 100, entry_time: '2026-01-05T10:00:00Z', close_price: 100 + realized, close_time: `2026-01-05T1${id}:00:00Z`, leverage: 2, realized, close_reason: 'decision', granularity: 'M5', ...more });
+
 scenario('reset the paper balance from the Portfolio page', async (page) => {
-  const trade = (id, realized, more) => ({ id, instrument: 'SMOKE/TEST', side: 'long', notional: 100, entry_price: 100, entry_time: '2026-01-05T10:00:00Z', close_price: 100 + realized, close_time: `2026-01-05T1${id}:00:00Z`, leverage: 2, realized, close_reason: 'decision', granularity: 'M5', ...more });
-  const book = { startingBalance: 10000, cash: 9900, marginLocked: 100, unrealized: 3, equity: 10010, halted: true, dayPnl: 10, realizedTotal: 7, positions: [{ id: 3, instrument: 'SMOKE/TEST', side: 'long', entry_price: 100, notional: 100, unrealized: 3 }] };
+  const book = { startingBalance: 10000, cash: 9907, marginLocked: 100, unrealized: 3, equity: 10010, halted: true, dayPnl: 10, realizedTotal: 7, positions: [{ id: 3, instrument: 'SMOKE/TEST', side: 'long', entry_price: 100, notional: 100, unrealized: 3 }] };
   let portfolio = { ...book, trades: [trade(1, 7)] };
   let held; // a held read fails once it is released
   await page.route('**/api/v1/portfolio', async (route) => {
@@ -367,6 +368,31 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
   // the curve starts at the starting balance: the older results are not in it
   await page.getByRole('img', { name: /Equity from/ }).hover({ position: { x: 1, y: 20 } });
   await see(page.locator('strong').filter({ hasText: /^10.000.00$/ }), '10,000.00 at the start of the curve', 'console.log');
+});
+
+scenario('the Portfolio page names the earlier result that the trades do not contain', async (page) => {
+  const book = { startingBalance: 10000, cash: 9864.15, marginLocked: 0, unrealized: 0, equity: 9864.15, halted: false, dayPnl: 0, realizedTotal: -7.62, positions: [], trades: [trade(1, -7.62)] };
+  const open = { cash: 9764.15, marginLocked: 100, unrealized: 3, equity: 9867.15, positions: [{ id: 2, instrument: 'SMOKE/TEST', side: 'long', entry_price: 100, notional: 100, unrealized: 3 }] };
+  const earlier = '0 of 1 trades won · earlier result of -128.23 not included';
+  let portfolio;
+  await page.route('**/api/v1/portfolio', (route) => route.fulfill({ status: 200, json: { portfolio } }));
+  for (const [name, change, hint, start] of [
+    ['an earlier result', {}, earlier, '9,871.77'],
+    ['an open position', open, earlier, '9,871.77'],
+    ['older trades outside the list', { realizedTotal: 12.38, cash: 9884.15, equity: 9884.15 }, earlier, '9,891.77'],
+    ['no earlier result', { cash: 9992.38, equity: 9992.38 }, '0 of 1 trades won', '10,000.00'],
+  ]) {
+    portfolio = { ...book, ...change };
+    await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
+    await see(page.locator('.stat', { hasText: 'Realized' }).getByText(hint, { exact: true }), `${name}: ${hint}`, 'console.log');
+    await see(page.getByText('Paper money. Each result is the position size times the price change in percent. Exchange rates are not included.', { exact: true }), `${name}: the money line`, 'console.log');
+    const chart = page.getByRole('img', { name: /Equity from/ });
+    await chart.hover({ position: { x: 1, y: 20 } });
+    await see(page.locator('strong').getByText(start, { exact: true }), `${name}: ${start} at the start of the curve`, 'console.log');
+    // only an open position may move the curve after the last trade
+    const [close, now] = (await chart.locator('path[fill="none"]').getAttribute('d')).split(' ').slice(-2).map((point) => point.split(',')[1]);
+    if ((close === now) !== !portfolio.positions.length) throw new Error(`${current}: ${name}: the curve ends at y ${close}, then ${now}`);
+  }
 });
 
 scenario('cancel a queued run', async (page) => {
@@ -678,7 +704,7 @@ scenario('a new run uses an agent of the filtered instrument', async (page) => {
 });
 
 scenario('a failed portfolio poll hides the old figures until the next good poll', async (page) => {
-  const book = (equity) => ({ startingBalance: 10000, cash: 9000, marginLocked: 0, unrealized: 0, equity, halted: false, dayPnl: 0, realizedTotal: 0, positions: [], trades: [] });
+  const book = (equity) => ({ startingBalance: 10000, cash: equity, marginLocked: 0, unrealized: 0, equity, halted: false, dayPnl: 0, realizedTotal: 0, positions: [], trades: [] });
   let portfolio = book(10123.45); // null fails every read; the notifier may read this route too, so no request count
   await page.route('**/api/v1/portfolio', (route) => route.fulfill(portfolio ? { status: 200, json: { portfolio } } : { status: 500, json: { error: 'Book read failed' } }));
   const poll = () => page.clock.fastForward(16000); // jumps over the 15 s interval
