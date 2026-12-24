@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Decision } from '@/lib/api';
-import { isAlerted } from '@/lib/signal-class';
+import { fmtPrice as fmt, isAlerted } from '@/lib/signal-class';
 import { zoomFactor } from '@/lib/chart-zoom-key';
 import { tickShowsDate } from '@/lib/axis-label';
 import { bollingerBands } from '@/lib/bollinger';
@@ -17,6 +17,7 @@ type Flip = { signal?: string; time?: string; price?: number } | null | undefine
 type Props = {
   candles: Candle[];
   asOf?: string;
+  alertTime?: string; // the bar of an alert link: marked, and inside the first view
   price?: number; // entry price line (run page)
   lastPrice?: number; // live price line
   flip?: Flip;
@@ -30,7 +31,6 @@ type Props = {
 
 const MIN_BAR = 7; // px per candle slot: fewer bars are drawn on narrow screens
 const BANDS_KEY = 'market-signals.chart.bollinger';
-const fmt = (v: number) => (Math.abs(v) >= 1000 ? v.toFixed(1) : v.toFixed(3));
 
 const cache = new Map<string, number>();
 const ms = (t: string) => {
@@ -49,7 +49,7 @@ function levels(d: Decision | undefined) {
   return out;
 }
 
-export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent, engine, supertrend, signals, trades, news }: Props) {
+export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, flip, agent, engine, supertrend, signals, trades, news }: Props) {
   // Draw at the real pixel width so text stays 11px on a phone instead of scaling down.
   const box = useRef<HTMLDivElement>(null);
   const [W, setW] = useState(0); // 0 until measured, so the first paint is already at the real width
@@ -81,8 +81,12 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
   const longLabels = price != null || !!agent || !!engine;
   const PAD = { l: 8, r: longLabels ? 150 : (narrow ? 80 : 88), t: 14, b: 32 };
   const fitW = Math.max(10, Math.floor((W - PAD.l - PAD.r) / MIN_BAR));
+  // The candles from the alert bar on, with some room before it. Set once, so new candles do not move the view back to it.
+  const [alertSpan, setAlertSpan] = useState(0);
+  const alertIdx = alertTime && !alertSpan ? all.findIndex((c) => ms(c.time) === ms(alertTime)) : -1;
+  if (alertIdx >= 0) setAlertSpan(all.length - alertIdx + 5);
   // x-axis zoom: null fits the width at MIN_BAR px per candle; a number shows that many candles (at most the loaded ones)
-  const fit = Math.min(all.length, span ?? fitW);
+  const fit = Math.min(all.length, span ?? Math.max(fitW, alertSpan));
   const zoom = (f: number) => { setHover(null); setSpan(Math.max(20, Math.min(all.length, Math.round(fit * f)))); };
   const candles = useMemo(() => all.slice(-fit), [all, fit]);
 
@@ -145,7 +149,7 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
   // Skip an axis tick when a level label sits within 18px of it, so labels never overprint.
   const ticks = Array.from({ length: 5 }, (_, i) => lo + ((hi - lo) * i) / 4).filter((t) => !labelled.some((v) => Math.abs(y(v) - y(t)) < 18));
   const flipIdx = barAt(flip?.time);
-  const asOfIdx = barAt(asOf);
+  const timeMarks = [['snapshot', barAt(asOf)], ['alert', barAt(alertTime)]] as const;
   const labelEvery = Math.max(1, Math.ceil(candles.length / Math.max(2, Math.floor(pw / 64)))); // one label per ~64px
   const tickStep = barMs * labelEvery;
 
@@ -267,12 +271,12 @@ export function CandleChart({ candles: all, asOf, price, lastPrice, flip, agent,
             {m.news.length > 0 && <path d={`M${x(i)},${H - PAD.b - 9} l4,4.5 l-4,4.5 l-4,-4.5 z`} fill={m.news.some((n) => n.escalation) ? 'var(--bad)' : 'var(--warn)'} stroke="var(--surface)" strokeWidth={1} />}
           </g>
         ))}
-        {asOfIdx >= 0 && (
-          <g>
-            <line x1={x(asOfIdx)} x2={x(asOfIdx)} y1={PAD.t} y2={H - PAD.b} stroke="var(--accent)" strokeWidth={1} strokeDasharray="2 4" />
-            <text x={x(asOfIdx)} y={PAD.t + 10} fontSize={11} fill="var(--accent)" textAnchor={asOfIdx > candles.length * 0.8 ? 'end' : 'start'} dx={asOfIdx > candles.length * 0.8 ? -4 : 4}>snapshot</text>
+        {timeMarks.map(([label, i]) => i >= 0 && (
+          <g key={label}>
+            <line x1={x(i)} x2={x(i)} y1={PAD.t} y2={H - PAD.b} stroke="var(--accent)" strokeWidth={1} strokeDasharray="2 4" />
+            <text x={x(i)} y={PAD.t + 10} fontSize={11} fill="var(--accent)" textAnchor={i > candles.length * 0.8 ? 'end' : 'start'} dx={i > candles.length * 0.8 ? -4 : 4}>{label}</text>
           </g>
-        )}
+        ))}
         {flipIdx >= 0 && flip?.signal && !signals?.length && (() => {
           const c = candles[flipIdx];
           const buy = flip.signal === 'buy';

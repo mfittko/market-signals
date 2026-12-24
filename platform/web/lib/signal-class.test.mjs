@@ -1,8 +1,37 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isAlerted, notifiesSignal } from './signal-class.ts';
+import { alertAt, fmtPrice, isAlerted, notifiesSignal, signalName } from './signal-class.ts';
 
 const MIN = 60_000, HOUR = 60 * MIN;
+
+test('a price has 5 decimals below 10, 3 below 1000 and 1 above, and a difference takes the decimals of its price', () => {
+  assert.deepEqual([1.16846, 9.99999, 10, 69.74, 999.5, 1000, -1.5].map((v) => fmtPrice(v)), ['1.16846', '9.99999', '10.000', '69.740', '999.500', '1000.0', '-1.50000']);
+  assert.equal(fmtPrice(0.00012, 1.168), '0.00012');
+  assert.equal(fmtPrice(0.15, 69.74), '0.150');
+  // the five axis labels of a EUR/USD M5 chart
+  const axis = Array.from({ length: 5 }, (_, i) => fmtPrice(1.1679 + (0.0021 * i) / 4));
+  assert.equal(new Set(axis).size, 5, axis.join());
+});
+
+test('a signal name holds the type and the side, and an absent kind is a flip', () => {
+  assert.equal(signalName({ kind: 'volume-impulse', signal: 'sell' }), 'Volume impulse, sell');
+  assert.equal(signalName({ kind: 'supertrend-flip', signal: 'buy' }), 'Buy flip');
+  assert.equal(signalName({ signal: 'sell' }), 'Sell flip');
+});
+
+test('the alert line holds the signals of its bar, a passed one first, and the price then', () => {
+  const candles = [{ time: '2026-12-24T08:45:00.000000000Z', close: 69 }, { time: '2026-12-24T08:50:00.000000000Z', close: 70 }];
+  const flip = { time: '2026-12-24T08:50:00.000000000Z', signal: 'sell', price: 69.9, verdict: 'suppress' };
+  const impulse = { ...flip, kind: 'volume-impulse', price: 69.95, verdict: 'alert' };
+  const signals = [flip, impulse, { ...flip, time: candles[0].time }];
+  const at = (kind, rows = signals, t = '2026-12-24T08:50:00Z') => alertAt(t, kind, rows, candles);
+  assert.deepEqual(at(null), { signals: [impulse, flip], price: 69.95 });
+  assert.deepEqual(at('volume-impulse'), { signals: [impulse], price: 69.95 });
+  assert.deepEqual(at('supertrend-flip'), { signals: [flip], price: 69.9 }, 'an absent kind is a flip');
+  assert.deepEqual(at('alert-rule'), { signals: [], price: 70 }, 'the close of the bar');
+  assert.deepEqual(at(null, [{ ...flip, price: null }]).price, 70, 'a signal without a price');
+  assert.equal(at(null, signals, '2026-12-24T08:40:00Z'), null, 'a bar outside the candles');
+});
 
 test('a recent sent row notifies and a recent unsent row does not', () => {
   assert.equal(notifiesSignal({ notified: 1, granularity: 'M5' }, 5 * MIN), true);

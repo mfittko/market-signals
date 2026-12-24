@@ -931,6 +931,93 @@ Object.assign(PAGE_CHECKS, {
   },
 });
 
+// The instrument page of an alert link: 80 M5 candles and signals on the bar of 4 hours before the last one. The fixture
+// price of 93.02 is the price now. The browser answers the page, because the seeded instrument has no candle and no bot.
+const bar = (i) => minute(i * 5).replace('.123456789', '.000000000');
+const ALERT_BAR = 31;
+const IMPULSE_REASON = 'The volume is 3.1 times the average of the 20 bars before. The close is above the 20-bar high, and the next resistance is 2.4 ATR away, which leaves room for the move. The spread is normal, and the higher timeframe points in the same direction. End of the reason.';
+const barSignal = (kind, signal, verdict, price, reason) => ({ kind, signal, verdict, price, reason, granularity: 'M5', time: bar(ALERT_BAR) });
+const ALERT_SIGNALS = [barSignal('supertrend-flip', 'sell', 'suppress', 69.7, 'The trend of the higher timeframe is up.'), barSignal('volume-impulse', 'buy', 'alert', 69.74, IMPULSE_REASON)];
+const candle = (i) => ({ time: bar(i), open: 69.5, high: 69.9, low: 69.1, close: i % 2 ? 69.6 : 69.4, volume: 100 + i, complete: true });
+// opens the page with this query; a later push to `live.candles` is a new bar for the next poll
+const openAlert = async (page, query, signals = ALERT_SIGNALS) => {
+  const live = { source: 'store', symbol: 'SMOKE/TEST', fetchedAt: bar(80), candles: Array.from({ length: 80 }, (_, i) => candle(i)), supertrend: [], signals, quote: { last: 93.02 } };
+  const detail = await getJSON('/api/v1/instruments/smoke-test');
+  await stubMarket(page);
+  await page.route(/\/api\/v1\/instruments\/smoke-test\/live/, (route) => route.fulfill({ json: live }));
+  await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => {
+    const granularity = new URL(route.request().url()).searchParams.get('granularity') ?? 'M5';
+    return route.fulfill({ json: { ...detail, granularity, granularities: ['M1', 'M5'].map((g) => ({ granularity: g, candles: 80, last: null })), candles: [], signals, trades: [] } });
+  });
+  await page.goto(`${BASE}/instruments/smoke-test?${query}`, { waitUntil: 'load' });
+  await alertChart(page).waitFor({ timeout: SETTLE_CAP_MS });
+  return live;
+};
+const alertChart = (page) => page.locator('.chart-card svg[role="img"]');
+const alertLine = (page) => page.getByRole('note', { name: 'Alert', exact: true });
+const alertMark = (page) => alertChart(page).getByText('alert', { exact: true });
+const barsShown = async (page) => Number(/of (\d+) bars/.exec(await alertChart(page).getAttribute('aria-label'))[1]);
+const localTime = (page, i) => page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), bar(i).replace('000000000', '000'));
+const linkTo = (i) => encodeURIComponent(bar(i).replace('.000000000', ''));
+
+Object.assign(PAGE_CHECKS, {
+  ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`an impulse link shows the alert, its price, reason and bar in the first view on ${vp}`, async (page) => {
+    await page.setViewportSize(viewport);
+    await openAlert(page, `granularity=M5&t=${linkTo(ALERT_BAR)}&kind=volume-impulse`);
+    const text = await alertLine(page).innerText();
+    const head = `Volume impulse, buy · ${await localTime(page, ALERT_BAR)} · price then 69.740 · +23.280 since\n`;
+    expect(text.startsWith(head) && text.endsWith(IMPULSE_REASON) && !text.includes('higher timeframe is up'), `the alert line reads ${text}`);
+    const line = await alertLine(page).boundingBox();
+    expect(line.y >= 0 && line.y + line.height <= viewport.height, `the alert line is at ${JSON.stringify(line)}`);
+    const [mark, chart] = [await alertMark(page).boundingBox(), await alertChart(page).boundingBox()];
+    expect(mark.x >= chart.x && mark.x + mark.width <= chart.x + chart.width, `the mark is at ${JSON.stringify(mark)} in ${JSON.stringify(chart)}`);
+    expect(await barsShown(page) >= 80 - ALERT_BAR, `the chart shows ${await barsShown(page)} bars`);
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(width <= viewport.width, `the page is ${width} px wide`);
+  }])),
+  'a rule link names no signal as the cause and marks its bar': async (page) => {
+    await openAlert(page, `granularity=M5&t=${linkTo(40)}`);
+    const plain = await alertLine(page).innerText();
+    expect(plain === `Alert · ${await localTime(page, 40)} · price then 69.400 · +23.620 since`, `without a signal the line reads ${plain}`);
+    await alertMark(page).waitFor({ timeout: SETTLE_CAP_MS });
+    await openAlert(page, `granularity=M5&t=${linkTo(ALERT_BAR)}`);
+    const text = await alertLine(page).innerText();
+    expect(text.startsWith(`Alert · ${await localTime(page, ALERT_BAR)} · price then 69.740 · `) && text.includes('\nVolume impulse, buy on this bar') && text.includes('\nSell flip on this bar'), `with signals the line reads ${text}`);
+    await alertMark(page).waitFor({ timeout: SETTLE_CAP_MS });
+  },
+  'an alert outside the loaded candles shows its time and no change': async (page) => {
+    await openAlert(page, `granularity=M5&t=${linkTo(-60)}&kind=volume-impulse`);
+    const text = await alertLine(page).innerText();
+    expect(text === `Alert · ${await localTime(page, -60)} · This bar is not in the chart.`, `the line reads ${text}`);
+    expect(await alertMark(page).count() === 0, 'the chart marks a bar');
+  },
+  'the alert goes away with the timeframe, and zoom, live updates and a reload do not bring it back': async (page) => {
+    for (const query of ['granularity=M5', 'granularity=M5&t=soon']) {
+      await openAlert(page, query);
+      expect(await alertLine(page).count() + await alertMark(page).count() === 0, `${query} shows an alert`);
+    }
+    await page.setViewportSize(VIEWPORTS.phone);
+    const live = await openAlert(page, `granularity=M5&t=${linkTo(ALERT_BAR)}&kind=volume-impulse`);
+    const first = await barsShown(page);
+    await page.getByRole('button', { name: 'Show fewer candles' }).click();
+    const zoomed = await barsShown(page);
+    expect(zoomed < first && await alertMark(page).count() === 0, `the zoom from ${first} to ${zoomed} bars still shows the alert bar`);
+    live.candles.push({ ...candle(80), close: 69.8 });
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.getByRole('img', { name: new RegExp(`to ${(await localTime(page, 80)).slice(-5)}\\.`) }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await barsShown(page) === zoomed && await alertMark(page).count() === 0, 'the live update moved the view back to the alert');
+    const pressed = page.getByRole('button', { name: 'M1', exact: true, pressed: true });
+    await page.getByRole('button', { name: 'M1', exact: true }).click();
+    for (const step of ['the click', 'the reload']) {
+      await pressed.waitFor({ timeout: SETTLE_CAP_MS });
+      await page.getByRole('heading', { name: 'Chart · M1' }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect(new URL(page.url()).search === '?granularity=M1', `after ${step} the address is ${page.url()}`);
+      expect(await alertLine(page).count() === 0, `after ${step} the alert line stays`);
+      if (step === 'the click') await page.reload({ waitUntil: 'load' });
+    }
+  },
+});
+
 mkdirSync(OUT, { recursive: true });
 for (const f of readdirSync(OUT)) if (f === 'failures.jsonl' || f.endsWith('.png')) rmSync(join(OUT, f), { force: true });
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
