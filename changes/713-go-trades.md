@@ -1,0 +1,1 @@
+- Platform: the Desk, the instrument pages and the strategy coach count the closed trades of the Go paper bot next to the imported trades of the old engine. The totals can differ from the Portfolio page, which counts only the Go trades since the newest balance reset (#713)
