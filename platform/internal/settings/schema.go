@@ -488,10 +488,30 @@ func RemovedPairs(before, after map[string]any) []string {
 	return slices.Sorted(maps.Keys(removed))
 }
 
+// flatBotPairs lists the pairs of removed that an enabled flat bot (bot.enabled without a bots map) trades, by the
+// match of strategy.ResolveBotFor: bot.watchers names the pairs, each with its timeframe, and a blank list means every pair.
+func flatBotPairs(vals map[string]any, removed []string) []string {
+	b, _ := vals["bot"].(map[string]any)
+	if b["enabled"] != true || b["bots"] != nil {
+		return nil
+	}
+	csv, _ := b["watchers"].(string)
+	if strings.TrimSpace(csv) == "" {
+		return removed
+	}
+	named := map[string]bool{}
+	for _, c := range strings.Split(csv, ",") {
+		// NormPair would default the timeframe to M5, but ResolveBotFor matches no pair for such an entry.
+		if strings.Contains(c, "|") {
+			named[NormPair(c)] = true
+		}
+	}
+	return slices.DeleteFunc(removed, func(p string) bool { return !named[p] })
+}
+
 // botsWithoutPair lists each enabled per-combo bot whose pair is not in the watcher list.
-// The engine runs a bot only for watched pairs, so such a bot would never trade or close.
-// shortcut: the legacy flat bot (bot.enabled without a bots map) is not checked; the
-// console has written the bots map since per-combo bots shipped.
+// The bot runs only for watched pairs, so such a bot would never trade or close.
+// A flat bot has no entry here; flatBotPairs checks it, and only when a write stops watching a pair.
 func botsWithoutPair(vals map[string]any) []string {
 	watched := WatchedPairs(vals)
 	b, _ := vals["bot"].(map[string]any)

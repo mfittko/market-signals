@@ -261,6 +261,61 @@ func TestInstrumentChangeUnderAFallbackWatchedBotIsRefused(t *testing.T) {
 	}
 }
 
+func TestThePairOfAnEnabledFlatBotStaysWatched(t *testing.T) {
+	flat := func(watchers any) map[string]any { return map[string]any{"enabled": true, "watchers": watchers} }
+	with := func(bots any) map[string]any { return map[string]any{"enabled": true, "bots": bots} }
+	off := map[string]any{"enabled": false}
+	unwatch := map[string]any{"watchers": "XAU/USD|H1"}
+	for name, tc := range map[string]struct {
+		bot, patch map[string]any
+		origin     settings.Origin
+		refused    []string // empty means the write is allowed
+	}{
+		"its named pair":              {flat("BTC/USD|M5, WTICO/USD | M5"), unwatch, settings.FromAPI, []string{"WTICO/USD|M5"}},
+		"no bot.watchers":             {map[string]any{"enabled": true}, unwatch, settings.FromAPI, []string{"WTICO/USD|M5"}},
+		"blank bot.watchers":          {flat(" "), unwatch, settings.FromAPI, []string{"WTICO/USD|M5"}},
+		"every pair by a cleared key": {flat(nil), map[string]any{"watchers": ""}, settings.FromAPI, []string{"WTICO/USD|M5", "XAU/USD|H1"}},
+		"null bots":                   {with(nil), unwatch, settings.FromAPI, []string{"WTICO/USD|M5"}},
+		"another named pair":          {flat("XAU/USD|H1"), unwatch, settings.FromAPI, nil},
+		"a name without a timeframe":  {flat("WTICO/USD"), unwatch, settings.FromAPI, nil}, // ResolveBotFor adds no default timeframe
+		"only separators":             {flat(","), unwatch, settings.FromAPI, nil},
+		"empty bots":                  {with(map[string]any{}), unwatch, settings.FromAPI, nil},
+		"a disabled per-combo bot":    {with(map[string]any{"WTICO/USD|M5": off}), unwatch, settings.FromAPI, nil},
+		"a disabled bot":              {off, unwatch, settings.FromAPI, nil},
+		"switched off in the write":   {flat(nil), map[string]any{"watchers": "XAU/USD|H1", "bot": off}, settings.FromAPI, nil},
+		"switched on in the write":    {off, map[string]any{"watchers": "XAU/USD|H1", "bot": flat(nil)}, settings.FromAPI, []string{"WTICO/USD|M5"}},
+		"switched on, unwatched pair": {off, map[string]any{"bot": flat("BTC/USD|M5")}, settings.FromAPI, nil},
+		"an unrelated edit":           {flat("BTC/USD|M5"), map[string]any{"port": float64(9000)}, settings.FromAPI, nil},
+		"an added pair":               {flat(nil), map[string]any{"watchers": "WTICO/USD,XAU/USD|H1,BTC/USD|M5"}, settings.FromAPI, nil},
+		"the import":                  {flat(nil), unwatch, settings.FromImport, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, d := t.Context(), testutil.DB(t)
+			// The list comes first, because it replaces the default pair, which an enabled flat bot would hold.
+			for _, seed := range []map[string]any{{"watchers": "WTICO/USD|M5,XAU/USD|H1"}, {"bot": tc.bot}} {
+				if _, _, err := settings.Write(ctx, d, settings.FromAPI, seed, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := load(t, d)
+			_, _, err := settings.Write(ctx, d, tc.origin, tc.patch, nil)
+			if len(tc.refused) == 0 {
+				if err != nil || load(t, d).Revision != before.Revision+1 {
+					t.Fatalf("got %v, want the write stored", err)
+				}
+				return
+			}
+			var pe settings.PairError
+			if !errors.As(err, &pe) || !slices.Equal(pe.Pairs, tc.refused) {
+				t.Fatalf("got %v, want %v refused", err, tc.refused)
+			}
+			if after := load(t, d); !reflect.DeepEqual(after, before) {
+				t.Fatalf("a refused write changed the store: %+v, was %+v", after, before)
+			}
+		})
+	}
+}
+
 // openPosition books a paper position; an empty timeframe stores none.
 func openPosition(t *testing.T, d *sql.DB, key, instrument, gran string) int64 {
 	t.Helper()

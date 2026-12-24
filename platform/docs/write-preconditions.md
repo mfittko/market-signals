@@ -64,12 +64,13 @@ Settings are one resource with one revision counter, so the settings route uses 
 
 The store compares the base inside db.Write, which makes settings writes serial, so of two saves with the same base that both change a value, exactly one succeeds. A save that changes nothing keeps the revision. A refused write stores nothing, even when its patch would change nothing. The `stale_base_revision` body names the current revision in `currentRevision`. The strategy route uses `currentVersion` for the same value. A successful write returns `{"ok": true, "revision": <n>, "changed": [...], "settings": {...}}`.
 
-Two more rules protect the watched pairs. They compare `watchers`, or the default pair from `instrument` and `granularity` when no `watchers` entry has an instrument. A refusal returns `409`, names the pairs in `pairs` and stores nothing:
+Three more rules protect the watched pairs. They compare `watchers`, or the default pair from `instrument` and `granularity` when no `watchers` entry has an instrument. A refusal returns `409`, names the pairs in `pairs` and stores nothing:
 
 | Case | `code` | Recovery |
 |---|---|---|
 | The write removes the watched pair of an open Go paper position. A position without a timeframe needs every watched pair of its instrument. | `position_needs_pair` | Keep the pair watched until the position closes. The bot may be off: a disabled bot still settles its open position. A Go position left open after a [rollback to Node](../../docs/job-owners.md#live-switch) closes only after `jobOwner.bot` is `go` again. Until then, no write can remove its pair. The bot does not settle a position without a timeframe. While `jobOwner.bot` is `go`, a [balance reset](../../docs/job-owners.md#balance-reset) closes it together with every other open Go position. |
-| The write leaves an enabled bot without its watched pair. | `bot_needs_pair` | Add the pair to `watchers`, or disable the bot in the same write. |
+| The write leaves an enabled `bot.bots` entry without its watched pair. | `bot_needs_pair` | Add the pair to `watchers`, or disable the bot in the same write. |
+| The write removes a watched pair of an enabled flat bot. A flat bot is a `bot` block with `enabled` set to `true` and no `bots` object. It trades the pairs in `bot.watchers`, or every watched pair when that list is empty. A write that enables a flat bot is refused only when it also removes such a pair. | `bot_needs_pair` | Keep the pair in `watchers`, or set `bot.enabled` to `false` in the same write. |
 
 The operator routes `PUT /api/v1/operator/job-owners` and `PUT /api/v1/operator/bot-model-calls` take no base revision. A change through either operator route still raises the revision, so a console tab that loaded settings before it gets `409` on its next save.
 

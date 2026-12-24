@@ -164,7 +164,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | The engine keeps deciding when the control plane is down | `test/control-plane.test.mjs` |
 | A settings write with an unknown key, a wrong type or a path is refused and stores nothing; secrets read masked | `settings/store_test.go`, `api/settings_test.go` |
 | An api start and the history import keep the Go settings, strategies and memories | `cmd/api/main_test.go` `TestStartIgnoresALegacySettingsFile`, `legacy/import_test.go` `TestImportKeepsGoStrategiesAndMemories` |
-| An enabled bot without its watcher pair is refused in the write transaction; job owner flags and `botModelCalls` change only through the operator routes | `settings/store_test.go`, `api/settings_test.go` |
+| An enabled `bot.bots` entry without its watcher pair, and the removal of a watched pair of an enabled flat bot, are refused in the write transaction; job owner flags and `botModelCalls` change only through the operator routes | `settings/store_test.go`, `api/settings_test.go` |
 | A failed ledger operation writes nothing | `ledger/ledger_test.go` `TestInjectedErrorLeavesLedgerUnchanged` |
 | A repeated ledger idempotency key books nothing twice; a key reused for another position is refused | `ledger/ledger_test.go` `TestSameKeyBooksOnce`, `TestKeyBoundToTarget` |
 | A second close of a position is refused by the UNIQUE key and leaves one trade | `ledger/ledger_test.go` `TestSecondCloseRefusedByUniqueKey` |
@@ -246,8 +246,9 @@ has no effect. The command that copied `data/settings.json` into the store exist
 [settings handoff](../docs/job-owners.md#settings-handoff).
 
 - `GET /api/v1/settings` returns the store and its `revision`, with every secret masked. `PATCH /api/v1/settings`
-  refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled bot whose pair is not in the
-  watcher list, and a write that removes the watched pair of an open Go paper position.
+  refuses unknown keys, wrong types, NUL characters, any file or executable path, an enabled `bot.bots` entry whose
+  pair is not in the watcher list, and a write that removes the watched pair of an open Go paper position or of an
+  enabled flat bot (`bot.enabled` without `bot.bots`).
   Secret values are opaque tokens and are not scanned for paths. A refused write stores nothing.
   A `PATCH` names the revision it was based on in `baseRevision` and answers `409` when that revision is stale
   (`docs/write-preconditions.md`).

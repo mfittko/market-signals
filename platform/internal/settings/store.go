@@ -182,12 +182,16 @@ func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base 
 		}) {
 			// The position rule comes first: disabling the bot, the recovery of the bot rule, does not free the pair
 			// while the position is open.
-			held, err := HeldPairs(ctx, tx, RemovedPairs(cur.Values, next))
+			removed := RemovedPairs(cur.Values, next)
+			held, err := HeldPairs(ctx, tx, removed)
 			if err != nil {
 				return err
 			}
 			if len(held) > 0 {
 				return PositionError{held}
+			}
+			if pairs := flatBotPairs(next, removed); len(pairs) > 0 {
+				return PairError{pairs}
 			}
 			if err := out.CheckBotPairs(); err != nil {
 				return err
