@@ -53,7 +53,7 @@ export function WatchersCard({ reload }: { reload: Reload }) {
   );
 }
 
-// This switch belongs to the Go cycles. The engine settings proxy writes the legacy file.
+// This switch belongs to the Go cycles.
 function NoTradeGate({ reload }: { reload: Reload }) {
   const { data, loading } = useSettings();
   const saving = useGoSave();

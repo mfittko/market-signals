@@ -20,7 +20,7 @@ const NO_GO_BACKEND = ['pi', 'anthropic']; // FlipJudge.backend in internal/api/
 const MASK = '•••';
 
 // Every save sends only the fields that changed. Keys are write-only: blank keeps the stored key.
-// The console proxy accepts only known keys (consoleSettingsKeys in internal/api/proxy.go); a new field goes there too.
+// The api no longer forwards this route; it always names Go as the source of the settings, so no save reaches it.
 async function save(patch: object) {
   return api<{ ok: boolean; error?: string }>('/engine/settings', { method: 'POST', body: JSON.stringify(patch) });
 }
@@ -187,8 +187,7 @@ function LlmCard({ s, run, busy }: { s: Settings; run: Run; busy: boolean }) {
   );
 }
 
-// Read-only while Node owns the bot: the console proxy accepts only the settings this page writes and refuses bot writes, because the switch
-// and the allocation change what the engine trades on the paper ledger. Console agents only advise.
+// Read-only while Node owns the bot: the api forwards no settings to the engine. Console agents only advise.
 // unread: the error of the Go settings read. The owner of the bot is then unknown, and only a health answer without bots names Node.
 function BotsCard({ s, unread }: { s: Settings; unread: string }) {
   const noEngine = useGoOnly();

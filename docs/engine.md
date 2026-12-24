@@ -64,9 +64,7 @@ The running engine does not write `data/settings.json` or the `strategies` and `
 {"action":"archive","id":1}
 ```
 
-These strategy and memory changes reach the Go stores only. The engine keeps using the rows in its own tables. `memories-import` replaces Go edits to imported memories, archiving included, with the engine rows. Make such an edit again after the import. Memories that were created in Go stay. `strategies-import` copies the active and archived state of the engine versions, so it can undo a console activation, archive or restore. Check these states after the import and make the change again if needed.
-
-While the platform api has an engine settings file (`MS_SETTINGS`), the settings cards and the alert toggles of the console still save through the engine, so these saves are refused too. Until the console saves them to Go, edit `data/settings.json` by hand. Go reads the edit at the next api start.
+These strategy and memory changes reach the Go stores only. The engine keeps using the rows in its own tables. The console saves settings and watched pairs to the Go store, and the engine does not see them either. Go does not read `data/settings.json`, so an edit of that file changes only the engine. No command copies engine settings, strategies or memories into Go. The [settings handoff](job-owners.md#settings-handoff) describes the last import, and [Export to Node](job-owners.md#export-to-node) describes the way back.
 
 - `POST` requests to `/api/settings`, `/api/strategies`, `/api/strategies/activate` and `/api/memories` answer 409 with the reason. The halt reset is a settings save, so it is refused too.
 - The dashboard still shows the controls. A refused save shows the reason beside the control and restores the stored value. The settings form keeps its fields as you typed them.
@@ -115,7 +113,7 @@ Deterministic work runs on every candle close: candle fills, mark-to-market and 
 
 Trader memory holds durable standing rules in the `memories` table. They ride along as advisory context in the filter, bot deliberation and chat prompts. They never replace the fail-safe clamps above. The Gates & notes tab of the settings modal shows them.
 
-Changes go to the separate Go store. The console chat adds a memory there after you confirm it. `POST /api/v1/memories` of the platform api edits, reweights and archives a memory there. Archiving hides a memory from the Go prompts and keeps the row. The engine prompts and the Gates & notes tab do not change. `memories-import` can undo an edit or an archive (see [Read-only settings, strategies and memories](#read-only-settings-strategies-and-memories)).
+Changes go to the separate Go store. The console chat adds a memory there after you confirm it. `POST /api/v1/memories` of the platform api edits, reweights and archives a memory there. Archiving hides a memory from the Go prompts and keeps the row. The engine prompts and the Gates & notes tab do not change.
 
 ## Gates and prompts
 
@@ -183,7 +181,7 @@ The model binds per provider through the `models` map (`models[provider]`). So s
 
 Optional keys: `model`, `models`, `notesFile`, `piBin`, `claudeBin`, `notifierBin`, `port`, `instrument`, `instruments` (dropdown CSV), `granularity`, `freshBars`, `watchers`, `bot` (per-combo bot config) and `info` (overlays toggle).
 
-The platform key `consoleUrl` makes alert links open the console. You set it by hand in `settings.json`, or `platform/scripts/switch-launchd.sh up` sets it.
+The platform key `consoleUrl` makes the alert links of the engine open the console. You set it by hand in `settings.json`. `platform/scripts/switch-launchd.sh up` does not write it, and `rollback` removes it. Go reads its own `consoleUrl` from the Go store.
 
 The platform key `backupDir` names the root folder of the daily backups. `platform/scripts/backup.sh scheduled` and `platform/scripts/switch-launchd.sh up` read it. The README backup section has the details.
 

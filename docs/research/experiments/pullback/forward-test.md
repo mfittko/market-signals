@@ -54,7 +54,7 @@ Only the owner does these steps. Run the commands from `platform/` of the main c
      ELSE json_extract(value, '\$') <> '' END FROM settings WHERE key LIKE 'PUSHOVER_%'"
    ```
 
-   If a row is missing or ends in `0`, correct the setting in `data/settings.json`. The restart in step 6 copies it into the store. Then repeat this query.
+   If a row is missing or ends in `0`, correct the Pushover values under **Alerts and notifications** on the Settings page of the console. The console saves them in the store at once. Then repeat this query.
 3. Choose the journal path. It must be absolute and stable, and its folder must exist. Do not use a temporary folder or a worktree. The daily backup does not cover this file, so include it in your own backup.
 4. On a Saturday before 16:00 New York, check whether the feed marks the Friday daily bar as complete. This is the request that the recorder sends for one index. It needs no credential:
 

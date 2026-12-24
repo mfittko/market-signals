@@ -195,7 +195,7 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 	ctx, d := r.Context(), s.st.DB
 	model, err := s.cfg.ChatModel(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Chat unavailable. Check the selected provider and spending cap. Restart the API after changing model prices."})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Chat unavailable. Check the selected provider and spending cap."})
 		return
 	}
 	var key, title, user string

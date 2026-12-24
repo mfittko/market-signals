@@ -347,72 +347,84 @@ func TestDryRunComparesJSONByContent(t *testing.T) {
 		// A number above the float64 range cannot be decoded, so its text is compared.
 		`INSERT INTO bot_journal VALUES (5,'2026-07-22T09:00:00.000Z','note',NULL,'x','{"x":1e400}')`,
 		`UPDATE chat_messages SET context='{"price":80,"side":"long"}' WHERE id=1`,
-		`INSERT INTO signal_snapshots VALUES ('WTICO/USD','M5','2026-07-22T07:40:00Z',1,'{"x":1,"y":null}',NULL,NULL,NULL,'{"p":1,"q":2}',NULL)`,
-		`UPDATE strategies SET spec='{"rules":["a","b"],"size":1}'`)
+		`INSERT INTO signal_snapshots VALUES ('WTICO/USD','M5','2026-07-22T07:40:00Z',1,'{"x":1,"y":null}',NULL,NULL,NULL,'{"p":1,"q":2}',NULL)`)
 	if !run(t, d, o).Committed {
 		t.Fatal("first import")
 	}
 	o.DryRun = true
 	if _, err := d.Exec(`UPDATE bot_journal SET context='{ "b": {"d": 5e-1, "c": [1.0, 2]}, "a": 1.0 }' WHERE source_key='journal:2';
 		UPDATE chat_messages SET context='{"side": "long", "price": 8.0e1}';
-		UPDATE signal_snapshots SET snapshot='{"y": null, "x": 1.0}', context='{"q": 2, "p": 1}';
-		UPDATE strategies SET spec='{"size": 1.0, "rules": ["a", "b"]}'`); err != nil {
+		UPDATE signal_snapshots SET snapshot='{"y": null, "x": 1.0}', context='{"q": 2, "p": 1}'`); err != nil {
 		t.Fatal(err)
 	}
 	r := run(t, d, o)
 	if !r.OK() || r.Differences != nil {
 		t.Fatalf("equal JSON must be no difference: %+v", r)
 	}
-	for _, name := range []string{"bot_journal", "chat_messages", "signal_snapshots", "strategies"} {
+	for _, name := range []string{"bot_journal", "chat_messages", "signal_snapshots"} {
 		if !slices.ContainsFunc(r.Invariants, func(c legacy.Check) bool { return c.Name == "content:"+name && c.OK }) {
 			t.Errorf("content:%s must pass", name)
 		}
 	}
 
-	// In this order: another value, another undecodable number, a missing key, a missing null key, another array order.
-	if _, err := d.Exec(`UPDATE bot_journal SET context='{"a":2,"b":{"c":[1,2],"d":0.5}}' WHERE source_key='journal:2';
+	// In this order: another array order, another undecodable number, a missing key, a missing null key.
+	if _, err := d.Exec(`UPDATE bot_journal SET context='{"a":1,"b":{"c":[2,1],"d":0.5}}' WHERE source_key='journal:2';
 		UPDATE bot_journal SET context='{"x":1e401}' WHERE source_key='journal:5';
 		UPDATE chat_messages SET context='{"price":80}';
-		UPDATE signal_snapshots SET snapshot='{"x":1}';
-		UPDATE strategies SET spec='{"rules":["b","a"],"size":1}'`); err != nil {
+		UPDATE signal_snapshots SET snapshot='{"x":1}'`); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string][]legacy.Difference{
 		"bot_journal":      {{Key: "journal:2", State: "different"}, {Key: "journal:5", State: "different"}},
 		"chat_messages":    {{Key: "message:1", State: "different"}},
 		"signal_snapshots": {{Key: "WTICO/USD|M5|2026-07-22T07:40:00.000000Z", State: "different"}},
-		"strategies":       {{Key: "wti-s|1", State: "different"}},
 	}
 	if r := run(t, d, o); r.OK() || !reflect.DeepEqual(r.Differences, want) {
 		t.Fatalf("differences %+v, want %+v", r.Differences, want)
 	}
 }
 
-func TestStrategyCheckCoversEnabledAgentsOnly(t *testing.T) {
-	for _, tc := range []struct {
-		name, change string
-		ok           bool
-	}{
-		{"active", `UPDATE strategies SET active=1`, true},
-		{"archived", `UPDATE strategies SET archived=1`, false},
-		{"missing", `DELETE FROM strategies`, false},
+func TestImportKeepsGoStrategiesAndMemories(t *testing.T) {
+	for name, source := range map[string]string{
+		"other rows": `UPDATE strategies SET prompt='engine edit', active=1, created_at='unreadable'; ALTER TABLE strategies ADD COLUMN extra TEXT;
+			INSERT INTO strategies (id,name,version,prompt) VALUES (2,'engine-only',1,'x');
+			INSERT INTO memories VALUES (1,'engine memory',5,'chat','unreadable','unreadable',0)`,
+		"no tables": `DROP TABLE strategies; DROP TABLE memories`,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			d, o := testutil.DB(t), fixture(t, 101)
-			alterSource(t, o, tc.change)
-			// The import creates the agent as disabled.
-			if r := run(t, d, o); !r.Committed || count(t, d, "SELECT count(*) FROM agents WHERE legacy_bot AND NOT enabled AND strategy_name='wti-s'") != 1 {
-				t.Fatalf("a disabled agent must not stop the import: %+v", r.Invariants)
+			// A console edit of the same name and version, archived in Go, and an edited memory with an engine key.
+			if _, err := d.Exec(`INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated)
+				VALUES (1,'wti-s',1,'console edit','console','2026-07-01T00:00:00.000000Z',0,1,0);
+				INSERT INTO standing_rules (source_key,content,weight,source,archived,created_at,updated_at)
+				VALUES ('memory:1','console memory',2,'chat',1,'2026-07-01T00:00:00.000000Z','2026-07-02T00:00:00.000000Z')`); err != nil {
+				t.Fatal(err)
 			}
+			alterSource(t, o, source)
+			stored := func() (out string) {
+				t.Helper()
+				if err := d.QueryRow(`SELECT (SELECT json_group_array(json_array(engine_id,name,version,prompt,active,archived)) FROM strategies) ||
+					(SELECT json_group_array(json_array(source_key,content,weight,archived,updated_at)) FROM standing_rules)`).Scan(&out); err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			before := stored()
+			if r := run(t, d, o); !r.Committed || count(t, d, "SELECT count(*) FROM agents WHERE legacy_bot AND NOT enabled AND strategy_name='wti-s'") != 1 {
+				t.Fatalf("import: %+v", r.Invariants)
+			}
+			// An enabled agent whose strategy is archived in Go stops no import either.
 			if _, err := d.Exec("UPDATE agents SET enabled=1"); err != nil {
 				t.Fatal(err)
 			}
-			want := legacy.Check{Name: "every bot strategy exists and is active", OK: tc.ok, Detail: "1 checked, 1 missing [wti-s]"}
-			if tc.ok {
-				want.Detail = "1 checked, 0 missing []"
+			for _, dry := range []bool{true, false} {
+				o.DryRun = dry
+				if r := run(t, d, o); !r.OK() || r.Committed == dry || r.Differences != nil {
+					t.Fatalf("dry=%t: %+v", dry, r)
+				}
 			}
-			if r := run(t, d, o); r.Committed != tc.ok || !slices.Contains(r.Invariants, want) {
-				t.Fatalf("enabled agent: %+v, want %+v", r.Invariants, want)
+			if after := stored(); after != before {
+				t.Fatalf("the import changed Go edits: %s, was %s", after, before)
 			}
 		})
 	}
@@ -580,12 +592,8 @@ func testImportIsIdempotentAndChecksTheBooks(t *testing.T, d *sql.DB) {
 	}
 }
 
-func TestReimportFollowsNewTradesAndFlagsVersionClashes(t *testing.T) {
-	testReimportFollowsNewTradesAndFlagsVersionClashes(t, testutil.DB(t))
-}
-
-func testReimportFollowsNewTradesAndFlagsVersionClashes(t *testing.T, d *sql.DB) {
-	opts := fixture(t, 101)
+func TestReimportFollowsNewTrades(t *testing.T) {
+	d, opts := testutil.DB(t), fixture(t, 101)
 	if r := run(t, d, opts); !r.Committed {
 		t.Fatalf("first import: %+v", r)
 	}
@@ -601,14 +609,6 @@ func testReimportFollowsNewTradesAndFlagsVersionClashes(t *testing.T, d *sql.DB)
 	var cash float64
 	if err := d.QueryRowContext(ctx, `SELECT cash FROM portfolio_account WHERE id=1`).Scan(&cash); err != nil || cash != 103 {
 		t.Fatalf("cash must follow the source, got %v %v", cash, err)
-	}
-
-	// a console edit that took the same name and number must be reported, not skipped silently
-	if _, err := d.ExecContext(ctx, `UPDATE strategies SET prompt='console edit' WHERE name='wti-s' AND version=1`); err != nil {
-		t.Fatal(err)
-	}
-	if c := run(t, d, opts); c.OK() || c.Committed {
-		t.Fatalf("a version clash must block the commit: %+v", c.Invariants)
 	}
 }
 
@@ -699,7 +699,6 @@ func TestDryRunReconcilesHistoryAndBalances(t *testing.T) {
 	alterSource(t, o,
 		`INSERT INTO signal_snapshots VALUES ('WTICO/USD','M5','2026-07-22T07:40:00Z',1,'{}',NULL,NULL,NULL,'text',NULL)`,
 		`INSERT INTO gate_prompts VALUES (8,'filter',1,'test','manual','2026-07-01T00:00:00Z',1)`,
-		`INSERT INTO memories VALUES (1,'test',2,'chat','2026-07-01T00:00:00Z','2026-07-02T00:00:00Z',0)`,
 		`INSERT INTO signal_rechecks VALUES (1,'2026-07-22T07:40:00Z','WTICO/USD','M5','2026-07-22T08:00:00Z','ok',NULL,NULL)`,
 		`CREATE TABLE predictions (id INTEGER PRIMARY KEY, instrument, granularity, candle_time, forming, price,
 			horizon_bars, asked_at, provider, model, action, probabilities, confidence, quality, trend_confirmed, latency_ms, state)`,
@@ -708,7 +707,7 @@ func TestDryRunReconcilesHistoryAndBalances(t *testing.T) {
 		// The only known column that no import statement reads.
 		`UPDATE news_provider_state SET cursor_news='cursor-1'`)
 	r := run(t, d, o)
-	if !r.OK() || r.Committed || imported(t, d) != 0 || count(t, d, "SELECT count(*) FROM predictions") != 0 || len(r.Tables) != 16 {
+	if !r.OK() || r.Committed || imported(t, d) != 0 || count(t, d, "SELECT count(*) FROM predictions") != 0 || len(r.Tables) != 14 {
 		t.Fatal(r)
 	}
 	if !slices.Contains(r.Invariants, legacy.Check{Name: "source columns", OK: true, Detail: "0 source columns are not imported []"}) {
@@ -809,13 +808,13 @@ func TestDryRunNamesEachDifferentRow(t *testing.T) {
 	alterSource(t, o,
 		`UPDATE news SET title='private-headline', summary='private-summary' WHERE url='https://a/1'`,
 		`UPDATE candles SET close=1.0625 WHERE instrument='WTICO/USD' AND time LIKE '%07:45%'`,
-		`UPDATE strategies SET prompt='private-prompt'`)
+		`UPDATE bot_journal SET reason='private-reason' WHERE id=2`)
 	before = sources()
 	r := run(t, d, o)
 	want := map[string][]legacy.Difference{
-		"news":       {{Key: "WTICO/USD|2026-07-22T07:40:00.000000Z|" + urlHash("https://a/1"), State: "different"}},
-		"candles":    {{Key: "WTICO/USD|M5|2026-07-22T07:45:00.000000Z", State: "different"}},
-		"strategies": {{Key: "wti-s|1", State: "different"}},
+		"news":        {{Key: "WTICO/USD|2026-07-22T07:40:00.000000Z|" + urlHash("https://a/1"), State: "different"}},
+		"candles":     {{Key: "WTICO/USD|M5|2026-07-22T07:45:00.000000Z", State: "different"}},
+		"bot_journal": {{Key: "journal:2", State: "different"}},
 	}
 	if r.OK() || !reflect.DeepEqual(r.Differences, want) {
 		t.Fatalf("differences %+v, want %+v", r.Differences, want)
@@ -833,14 +832,14 @@ func TestDryRunNamesEachDifferentRow(t *testing.T) {
 			t.Errorf("a report holds %q", secret)
 		}
 	}
-	for _, key := range []string{urlHash("https://a/1"), "07:45:00.000000Z|", "M5|2026", "wti-s"} {
+	for _, key := range []string{urlHash("https://a/1"), "07:45:00.000000Z|", "M5|2026", "journal:2"} {
 		if strings.Contains(stored, key) {
 			t.Errorf("the stored report holds the key %q", key)
 		}
 	}
 	var counts legacy.Report
 	if err := json.Unmarshal([]byte(stored), &counts); err != nil ||
-		!maps.Equal(counts.DifferenceCounts, map[string]int{"news": 1, "candles": 1, "strategies": 1}) {
+		!maps.Equal(counts.DifferenceCounts, map[string]int{"news": 1, "candles": 1, "bot_journal": 1}) {
 		t.Fatalf("stored counts %v %v", counts.DifferenceCounts, err)
 	}
 }
@@ -933,8 +932,8 @@ func TestDryRunReportsSourceSchemaGaps(t *testing.T) {
 		}
 	}
 	o.NewsOnly = false
-	alterSource(t, o, `DROP TABLE memories`)
-	if _, err := legacy.Run(ctx, d, o); err == nil || !strings.Contains(err.Error(), "memories") {
+	alterSource(t, o, `DROP TABLE gate_prompts`)
+	if _, err := legacy.Run(ctx, d, o); err == nil || !strings.Contains(err.Error(), "gate_prompts") {
 		t.Fatalf("a missing table must fail the run and be named: %v", err)
 	}
 }
@@ -942,20 +941,15 @@ func TestDryRunReportsSourceSchemaGaps(t *testing.T) {
 func TestImportErrorsHoldNoSourceValue(t *testing.T) {
 	const at = "2026-07-22T07:40:00.000000Z"
 	for change, step := range map[string]string{
-		`UPDATE strategies SET version='private-value'`:                              "import strategies",
-		`INSERT INTO memories VALUES (1,'x','private-value','chat','2026','2026',0)`: "import standing_rules",
-		`UPDATE candles SET close='private-value' WHERE instrument='XAU/USD'`:        "import candles",
+		`UPDATE candles SET close='private-value' WHERE instrument='XAU/USD'`: "import candles",
 		// A time error also names the row.
 		`UPDATE signals SET time='private-value'`: "import signals: WTICO/USD|M5|supertrend-flip: unrecognised time",
 		`INSERT INTO signal_snapshots (instrument,granularity,time,schema_version,snapshot) VALUES ('WTICO/USD','M5','private-value',1,'{}')`: "import signal_snapshots: WTICO/USD|M5: unrecognised time",
-		`UPDATE strategies SET created_at='private-value'`:                                                      "import strategies: strategy:1: unrecognised time",
 		`UPDATE bot_trades SET entry_time='private-value'`:                                                      "import trades: trade:1: unrecognised time",
 		`UPDATE bot_trades SET close_time='private-value'`:                                                      "import trades: trade:1: unrecognised time",
 		`UPDATE bot_journal SET at='private-value' WHERE id=2`:                                                  "import bot_journal: journal:2: unrecognised time",
 		`UPDATE chat_threads SET created_at='private-value'`:                                                    "import chat: thread:1: unrecognised time",
 		`UPDATE chat_messages SET created_at='private-value' WHERE content <> 'orphan'`:                         "import chat: message:1: unrecognised time",
-		`INSERT INTO memories VALUES (3,'x',1,'chat','private-value','` + at + `',0)`:                           "import standing_rules: memory:3: unrecognised time",
-		`INSERT INTO memories VALUES (4,'x',1,'chat','` + at + `','private-value',0)`:                           "import standing_rules: memory:4: unrecognised time",
 		`INSERT INTO gate_prompts VALUES (5,'filter',1,'x','manual','private-value',1)`:                         "import prompt_versions: prompt:5: unrecognised time",
 		`INSERT INTO signal_rechecks VALUES (6,'private-value','WTICO/USD','M5','` + at + `','valid','x',NULL)`: "import rechecks: recheck:6: unrecognised time",
 		`INSERT INTO signal_rechecks VALUES (7,'` + at + `','WTICO/USD','M5','private-value','valid','x',NULL)`: "import rechecks: recheck:7: unrecognised time",

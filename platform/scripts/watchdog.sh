@@ -15,8 +15,7 @@
 # Each failure notifies once, and the first passing run after that notification notifies the recovery once.
 # The notification is a desktop notification, plus a Pushover push when PUSHOVER_ENABLED, PUSHOVER_TOKEN and
 # PUSHOVER_USER are set in the Go store (platform/.dev/ms.db), where the console saves them. When the store cannot be
-# read, the watchdog logs a warning and uses the values in data/settings.json. An edit of that file by hand or a save on
-# the engine's own settings page reaches the store at the next api restart or the next settings save in the console.
+# read, the watchdog logs a warning and sends the desktop notification only.
 # State lives in platform/.dev/watchdog/, one file per check.
 set -euo pipefail
 
@@ -34,7 +33,7 @@ MARKER=.ms-backup
 
 now() { date +%s; }
 
-# Prints the three PUSHOVER_ values as one JSON object. A readable store decides alone; it wins over the settings file.
+# Prints the three PUSHOVER_ values of the Go store as one JSON object, and nothing when the store cannot be read.
 # Without -readonly: a read-only open of a WAL store can fail while the api is stopped. A value that is not JSON fails
 # the query. The sqlite3 error stays hidden, because it could quote a value.
 pushover_values() {
@@ -44,8 +43,7 @@ pushover_values() {
     printf '%s\n' "$v"
     return 0
   fi
-  echo "warning: could not read the Pushover values from the Go store; using the settings file" >&2
-  jq -c '{PUSHOVER_ENABLED, PUSHOVER_TOKEN, PUSHOVER_USER}' "$SETTINGS" 2>/dev/null || true
+  echo "warning: could not read the Pushover values from the Go store; no Pushover push is sent" >&2
 }
 
 notify() { # message

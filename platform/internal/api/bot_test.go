@@ -258,6 +258,7 @@ func TestBotPauseRoutes(t *testing.T) {
 	}
 
 	// The old single-bot settings have no entries, so only a paused pair is listed.
+	write(map[string]any{"enabled": false}) // the list replaces the default pair before the flat bot is on
 	write(map[string]any{"enabled": true})
 	if h := health(); len(h) != 0 {
 		t.Fatal(h)

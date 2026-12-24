@@ -59,7 +59,8 @@ function refusal(e: ApiError, watcherCard: boolean, toggle: boolean): string {
     case 'invalid_setting': return `Not saved. ${labelled(e.message)}. Correct the value, then save again.`;
     case 'position_needs_pair': return `Not saved. The paper bot holds an open position on ${pairList(e)}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change. A position without a timeframe closes only with a balance reset, which closes every open position and has no undo.${goBot ? '' : ' The position closes only while Go owns the paper bot.'}`;
     case 'bot_needs_pair': return `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. ${toggle
-      ? `First switch each of these bots off ${goBot ? 'under "Paper bots" on the Settings page' : 'in "bot" with PATCH /api/v1/settings and reload this page'}, then repeat your change.`
+      // the Paper bots card lists only bot.bots, so a flat bot has no switch there
+      ? `First switch each of these bots off ${goBot && held.data?.settings.bot?.bots ? 'under "Paper bots" on the Settings page' : 'in "bot" with PATCH /api/v1/settings and reload this page'}, then repeat your change.`
       : goOnly() ? 'Tick each of these pairs under "Signal alerts per market", then repeat your change. Add a pair without a box there to "watchers" with PATCH /api/v1/settings. Then reload this page and repeat your change.'
       : `${watcherCard ? 'Tick each of these pairs under "Signal alerts per market"' : 'Add each of these pairs to "watchers" in data/settings.json and restart the api'}, then repeat your change.${watcherCard ? ' A pair without a box there goes to "watchers" in data/settings.json. Then restart the api.' : ''}`}`;
     default: return `Not saved. ${e.message || 'The settings could not be written.'}`;

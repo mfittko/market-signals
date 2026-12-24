@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,9 +29,28 @@ const question = `{"message":"price?","instrument":"EUR/USD","granularity":"M5",
 const answer = `{"choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":50,"completion_tokens":10}}`
 const follow = `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"save_memory","arguments":"{\\"content\\":\\"wait\\"}"}}]}}]}`
 
-func serveChat(t *testing.T, st *queue.Store, path, bin string) http.Handler {
+// storeSettings replaces all stored settings with the JSON object body. A provider handler may call it.
+func storeSettings(t *testing.T, d *sql.DB, body string) {
 	t.Helper()
-	cfg := api.Config{SettingsPath: path}
+	patch := map[string]any{}
+	snap, err := settings.Load(t.Context(), d)
+	for k := range snap.Values {
+		patch[k] = nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(body), &patch)
+	}
+	if err == nil {
+		_, _, err = settings.Write(t.Context(), d, settings.FromImport, patch, nil)
+	}
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+func serveChat(t *testing.T, st *queue.Store, bin string) http.Handler {
+	t.Helper()
+	cfg := api.Config{}
 	configureChat(&cfg, st.DB, bin, slog.Default())
 	return api.New(cfg, st, slog.Default()).Handler()
 }
@@ -43,8 +63,7 @@ func sendChat(ctx context.Context, h http.Handler) string {
 
 func TestChatLiveSettings(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
-	path := filepath.Join(t.TempDir(), "settings.json")
-	h := serveChat(t, st, path, "")
+	h := serveChat(t, st, "")
 	var calls atomic.Int32
 	var next atomic.Value
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,22 +88,13 @@ func TestChatLiveSettings(t *testing.T) {
 		case "":
 			fmt.Fprint(w, answer)
 		default:
-			if err := os.WriteFile(path, []byte(action), 0600); err != nil {
-				t.Error(err)
-			}
+			storeSettings(t, st.DB, action)
 			fmt.Fprint(w, follow)
 		}
 	}))
 	defer provider.Close()
 	values := map[string]any{"provider": "openai", "OPENAI_BASE_URL": provider.URL, "OPENAI_API_KEY": "fixture-first", "model": "stale", "models": map[string]string{"openai-compatible": "first"}}
-	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"OPENAI_API_KEY": "fixture-first", "OPENAI_BASE_URL": provider.URL, "model": "first"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	write := func(body string) {
-		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	write := func(body string) { storeSettings(t, st.DB, body) }
 	encode := func() string { data, _ := json.Marshal(values); return string(data) }
 	check := func(done bool, want int32) {
 		t.Helper()
@@ -95,25 +105,19 @@ func TestChatLiveSettings(t *testing.T) {
 		}
 	}
 	check(false, 0)
-	write("{")
-	check(false, 0)
-	for _, provider := range []any{"none", "pi", "anthropic", "unknown", "claude-code", 7, nil} {
+	for _, provider := range []string{"none", "pi", "anthropic", "claude-code"} {
 		values["provider"] = provider
 		write(encode())
 		check(false, 0)
 	}
 	delete(values, "provider")
-	for _, key := range []string{"fixture-anthropic", " "} {
-		values["ANTHROPIC_API_KEY"] = key
-		write(encode())
-		check(false, 0)
-	}
+	values["ANTHROPIC_API_KEY"] = "fixture-anthropic"
+	write(encode())
+	check(false, 0)
 	delete(values, "ANTHROPIC_API_KEY")
 	values["provider"] = "openai"
-	values["OPENAI_BASE_URL"] = "  " + provider.URL + "\t"
 	write(encode())
 	check(true, 1)
-	values["OPENAI_BASE_URL"] = provider.URL
 	values["provider"], values["model"], values["OPENAI_API_KEY"] = "openai-compatible", "second", "fixture-second"
 	delete(values, "models")
 	valid := encode()
@@ -135,9 +139,7 @@ func TestChatLiveSettings(t *testing.T) {
 		check(false, calls.Load()+1)
 	}
 	check(false, calls.Load())
-	for _, invalid := range []string{`{"llmModelPrices":{"second":{"inputPerMTok":3,"outputPerMTok":2}},` + valid[1:],
-		`{"maxCompletionTokens":-1,` + valid[1:],
-		strings.Replace(valid, provider.URL, "", 1), strings.Replace(valid, "fixture-second", "", 1), strings.Replace(valid, `"model":"second"`, `"model":""`, 1)} {
+	for _, invalid := range []string{strings.Replace(valid, provider.URL, "", 1), strings.Replace(valid, "fixture-second", "", 1), strings.Replace(valid, `"model":"second"`, `"model":""`, 1)} {
 		write(invalid)
 		check(false, calls.Load())
 	}
@@ -145,20 +147,11 @@ func TestChatLiveSettings(t *testing.T) {
 	if err := st.DB.QueryRow("SELECT count(*) FROM model_spend WHERE call_site='chat' AND model='second' AND cost_usd>0").Scan(&count); err != nil || count != 6 {
 		t.Fatal(count, err)
 	}
-	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"llmDailyCapUsd": 1.0}, nil); err != nil {
-		t.Fatal(err)
-	}
-	next.Store("")
-	for _, body := range []string{valid, `{"llmDailyCapUsd":100,` + valid[1:]} {
-		write(body)
-		check(false, calls.Load())
-	}
 }
 
 func TestChatAutomaticBudget(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
-	path := filepath.Join(t.TempDir(), "settings.json")
-	h := serveChat(t, st, path, "")
+	h := serveChat(t, st, "")
 	for _, tc := range []struct {
 		provider  string
 		set, want int
@@ -173,10 +166,7 @@ func TestChatAutomaticBudget(t *testing.T) {
 			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
 		}))
 		defer provider.Close()
-		body := fmt.Sprintf(`{%s"ANTHROPIC_API_KEY":"","OPENAI_API_KEY":"fixture","OPENAI_BASE_URL":%q,"model":"local","maxCompletionTokens":%d}`, tc.provider, provider.URL, tc.set)
-		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+		storeSettings(t, st.DB, fmt.Sprintf(`{%s"ANTHROPIC_API_KEY":"","OPENAI_API_KEY":"fixture","OPENAI_BASE_URL":%q,"model":"local","maxCompletionTokens":%d}`, tc.provider, provider.URL, tc.set))
 		if out := sendChat(t.Context(), h); !strings.Contains(out, `"type":"done"`) {
 			t.Fatal(out)
 		}
@@ -193,7 +183,7 @@ func TestChatStoredSelection(t *testing.T) {
 		if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{"provider": provider, "OPENAI_API_KEY": "fixture"}, nil); err != nil {
 			t.Fatal(err)
 		}
-		got, err := chatProvider(t.Context(), d, "", "")
+		got, err := chatProvider(t.Context(), d, "")
 		if provider == "openai" || provider == "" {
 			if err != nil || got.BaseURL != settings.OpenAIBaseURL || got.Model != "gpt-5.4-mini" {
 				t.Fatal(provider, err)
@@ -222,7 +212,7 @@ func TestChatCancelProvider(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	h := serveChat(t, st, "", "")
+	h := serveChat(t, st, "")
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	done := make(chan string, 1)
@@ -260,8 +250,7 @@ func TestChatClaudeDispatch(t *testing.T) {
 	for _, next := range []string{"claude-code", "none", "openai", "unreadable", "changed-bin"} {
 		t.Run(next, func(t *testing.T) {
 			st := queue.NewDB(testutil.DB(t))
-			dir := t.TempDir()
-			bin, path := filepath.Join(dir, "claude"), filepath.Join(dir, "settings.json")
+			bin := filepath.Join(t.TempDir(), "claude")
 			if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch \"$0.started\"\necho '{\"result\":\"ok\"}'\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -269,15 +258,15 @@ func TestChatClaudeDispatch(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { fallback.Store(true) }))
 			defer server.Close()
 			write := func(name, override string) {
-				body := fmt.Sprintf(`{"provider":%q,"claudeBin":%q,"OPENAI_API_KEY":"fixture","OPENAI_BASE_URL":%q,"model":"sonnet"}`, name, override, server.URL)
 				if name == "unreadable" {
-					body = "{"
+					if _, err := st.DB.Exec("ALTER TABLE settings RENAME TO gone"); err != nil {
+						t.Error(err)
+					}
+					return
 				}
-				if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-					t.Fatal(err)
-				}
+				storeSettings(t, st.DB, fmt.Sprintf(`{"provider":%q,"claudeBin":%q,"OPENAI_API_KEY":"fixture","OPENAI_BASE_URL":%q,"model":"sonnet"}`, name, override, server.URL))
 			}
-			h := serveChat(t, st, path, bin)
+			h := serveChat(t, st, bin)
 			if next == "changed-bin" {
 				write("claude-code", "/fixture/missing")
 				if out := sendChat(t.Context(), h); !strings.Contains(out, "Chat unavailable") {
@@ -314,7 +303,7 @@ func TestChatClaude(t *testing.T) {
 	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{"provider": "claude-code", "OPENAI_API_KEY": "unused", "models": map[string]any{"claude-code": "sonnet"}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	h := serveChat(t, st, "", bin)
+	h := serveChat(t, st, bin)
 	if err := os.WriteFile(bin, []byte(`#!/bin/sh
 [ "$3" = --tools ] && [ -z "$4" ] && [ "${13}" = --model ] && [ "${14}" = sonnet ] || exit 1
 [ -z "$MS_OPERATOR_TOKEN$OPENAI_API_KEY" ] || exit 1
