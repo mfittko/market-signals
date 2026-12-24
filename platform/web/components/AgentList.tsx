@@ -22,7 +22,7 @@ export function AgentList({ agents, onChange, showInstrument }: { agents: Row[];
             </label>
           </summary>
           <div className="agent-more small">
-            <div>{a.runtime}{a.legacy ? ' · from the previous bot map' : ''}{a.model ? ` · ${a.model}` : ''}</div>
+            <div>Runtime: {a.runtime}{a.legacy ? ' · from the previous bot map' : ''}{a.model ? ` · ${a.model}` : ''}</div>
             <div>
               {a.lastRunId ? <><Link href={`/runs/${a.lastRunId}`}>Last run #{a.lastRunId}</Link> {a.lastStatus && <StatusPill status={a.lastStatus} />} <span className="muted"><Ago iso={a.lastAt} /></span></> : <span className="muted">No runs yet</span>}
             </div>

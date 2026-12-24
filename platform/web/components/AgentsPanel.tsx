@@ -109,7 +109,7 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
                     </select>
                     {a.strategy && <Link href={`/strategies?name=${encodeURIComponent(a.strategy)}`}>Read and edit</Link>}
                   </label>
-                  <div className="muted">{a.runtime}{a.legacy ? ' · from the previous bot map' : ''}</div>
+                  <div>Runtime: {a.runtime}{a.legacy ? ' · from the previous bot map' : ''}</div>
                   {a.lastRunId && (
                     <div>
                       <Link href={`/runs/${a.lastRunId}`}>Last run #{a.lastRunId}</Link> {a.lastStatus && <StatusPill status={a.lastStatus} />} <span className="muted"><Ago iso={a.lastAt} /></span>

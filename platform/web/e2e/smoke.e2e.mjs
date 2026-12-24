@@ -1003,7 +1003,10 @@ Object.assign(PAGE_CHECKS, {
     await block.waitFor({ timeout: SETTLE_CAP_MS });
     const lines = await block.locator('div div').allInnerTexts();
     expect(lines.length === 2 && /^Gold gets no new prices since .*\d\d:\d\d\.$/.test(lines[0]) && lines[1] === 'Paper trading is halted, so the bots open no new trades.', `the faults read ${JSON.stringify(lines)}`);
-    expect(await block.getByRole('link', { name: 'Open Runs', exact: true }).getAttribute('href') === '/runs', 'the faults do not link to Runs');
+    const link = block.getByRole('link', { name: 'Open Runs', exact: true });
+    expect(await link.getAttribute('href') === '/runs', 'the faults do not link to Runs');
+    const last = await block.locator('div div').last().boundingBox();
+    expect((await link.boundingBox()).y >= last.y + last.height, 'the link stands beside the sentences');
     expect(await page.getByText(HEALTHY).count() === 0, 'a Desk with faults shows the healthy text');
   },
   'the new Desk shows one message for a lost connection and never flashes it on a page load': async (page) => {
@@ -1036,6 +1039,10 @@ Object.assign(PAGE_CHECKS, {
     const messages = await page.locator('main .msg, main [role="alert"]').allInnerTexts();
     expect(messages.length === 1 && await lost.count() === 1, `the messages are ${JSON.stringify(messages)}`);
     expect(await page.getByText(HEALTHY).count() === 0, 'a lost connection shows the healthy text');
+    const nasdaq = deskTile(page, 'US Nasdaq 100');
+    const chip = await nasdaq.getByText('Bot state unknown · M5', { exact: true }).boundingBox();
+    const star = await nasdaq.getByRole('button').boundingBox();
+    expect(star.x >= chip.x + chip.width && star.y < chip.y + chip.height, `the star stands at ${JSON.stringify(star)}, the chip at ${JSON.stringify(chip)}`);
 
     // the server answers again, although the browser gave up on the stream
     state.down = false;
@@ -1111,6 +1118,8 @@ Object.assign(PAGE_CHECKS, {
     const last = await tiles.last().boundingBox();
     const below = await visible();
     expect(below.length === 2 && below.every((b) => b.y >= last.y + last.height), `the controls stand at ${JSON.stringify(below)}, the last tile at ${JSON.stringify(last)}`);
+    const filter = await page.locator('.filters .switch').boundingBox();
+    expect(filter.height >= 44, `the filter row is ${filter.height} px high`);
     await tiles.last().getByRole('button').focus();
     await page.keyboard.press(TAB);
     expect(await focused(page.getByRole('group', { name: 'Tile size' }).getByRole('button', { name: 'S', exact: true })), 'Tab does not go from the last tile to the size control');
@@ -1130,14 +1139,21 @@ Object.assign(PAGE_CHECKS, {
     expect(await page.getByText('Loading').count() === 0, 'the page still loads');
   },
   'an empty filter offers all instruments and keeps the focus': async (page) => {
-    await openDesk(page, deskState(false));
-    await page.getByRole('button', { name: 'forex', exact: true }).click();
-    await page.getByText('No other instruments match these filters.').waitFor({ timeout: SETTLE_CAP_MS });
-    await page.getByRole('button', { name: 'Show all instruments', exact: true }).focus();
-    await page.keyboard.press('Enter');
-    await deskTile(page, 'Euro').getByText('EUR/USD', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-    expect((await tileNames(page)).length === 6, 'not every instrument shows');
-    expect(await focused(page.getByRole('button', { name: 'all', exact: true })), 'the focus is lost with the button');
+    for (const newDesign of [false, true]) {
+      await openDesk(page, deskState(newDesign), VIEWPORTS.phone);
+      if (newDesign) await deskTile(page, 'Gold').getByRole('button', { name: 'Add Gold to favourites' }).click();
+      await page.getByRole('button', { name: 'forex', exact: true }).click();
+      await page.getByText(`No ${newDesign ? 'other ' : ''}instruments match these filters.`).waitFor({ timeout: SETTLE_CAP_MS });
+      const all = page.getByRole('button', { name: 'Show all instruments', exact: true });
+      const { height } = await all.boundingBox();
+      expect(height >= 44, `newDesign ${newDesign}: the button is ${height} px high`);
+      await all.focus();
+      await page.keyboard.press('Enter');
+      await deskTile(page, 'Euro').getByText('EUR/USD', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect((await tileNames(page)).length === 6, 'not every instrument shows');
+      expect(await focused(page.getByRole('button', { name: 'all', exact: true })), 'the focus is lost with the button');
+      await page.unrouteAll();
+    }
   },
   'without the new design the Desk keeps its order, its controls and its header': async (page) => {
     for (const newDesign of [undefined, false]) {

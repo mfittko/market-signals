@@ -265,7 +265,7 @@ scenario('failed model run from the console', async (page, problems) => {
   // open the row by its title; the summary also holds the on/off switch
   await press(row.locator('summary .agent-title'), name, 'api.log');
   await see(row.getByRole('combobox', { name: `Strategy for ${name} M5`, exact: true }), `Strategy for ${name} M5`, 'console.log');
-  await see(row.locator('.agent-more').getByText('llm', { exact: true }), 'llm', 'console.log');
+  await see(row.getByText('Runtime: llm', { exact: true }), 'Runtime: llm', 'console.log');
   await press(row.getByRole('button', { name: 'Check this one now' }), 'Check this one now', 'console.log');
   await see(row.getByText('Run failed', { exact: true }), 'Run failed', 'worker.log', 30000);
   await see(row.getByText('Failed', { exact: true }), 'Failed', 'worker.log');
@@ -285,6 +285,8 @@ scenario('failed model run from the console', async (page, problems) => {
   await see(row, name, 'console.log');
   await see(row.getByText('SMOKE/TEST M5 · E2E strategy', { exact: true }), 'SMOKE/TEST M5 · E2E strategy', 'console.log');
   await see(row.getByRole('checkbox', { name: `${name} agent on`, exact: true }), `${name} agent on`, 'console.log');
+  await press(row.locator('summary .agent-title'), name, 'console.log');
+  await see(row.getByText(/^Runtime: llm/), 'Runtime: llm', 'console.log');
   await see(page.getByRole('cell', { name: new RegExp(`^${name}`) }), name, 'console.log');
 });
 

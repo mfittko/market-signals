@@ -64,7 +64,7 @@ function SettingSwitch({ name, field, unset, hint, reload, children }: { name: s
 
 export const DesignCard = ({ reload }: { reload: Reload }) => <Card title="Console">
   <SettingSwitch name="Console design" field="newDesign" unset={false} reload={reload}
-    hint="The Desk shows the system status and your open paper positions, and it lists markets with a paused bot first. The switch applies to every browser.">New design</SettingSwitch>
+    hint="When on, the Desk shows the system status and your open paper positions, and it lists markets with a paused bot first. The switch applies to every browser.">New design</SettingSwitch>
 </Card>;
 
 type Reload = () => Promise<boolean>;

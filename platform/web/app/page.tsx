@@ -177,7 +177,7 @@ export default function Desk() {
     return <div className="tile" key={r.symbol}>
       <Link href={`/instruments/${r.slug}${paused ? `?granularity=${encodeURIComponent(paused)}` : ''}`} className="card inst">
         <div className="row"><h3>{r.name}</h3>
-          <span style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'end', gap: 6, alignItems: 'center' }}><BotBadge grans={bots?.get(r.symbol)} />
+          <span className="marks"><span className="bots"><BotBadge grans={bots?.get(r.symbol)} /></span>
             {/* shortcut: a button inside the card link; preventDefault keeps the click from navigating. Split the card into link + actions if more buttons arrive. */}
             <button type="button" data-fav={r.symbol} className={`fav${fav ? ' on' : ''}`} aria-pressed={fav} aria-label={fav ? `Remove ${r.name} from favourites` : `Add ${r.name} to favourites`}
               onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleFav(r.symbol, e.detail === 0); }}>{fav ? '★' : '☆'}</button></span></div>
@@ -248,8 +248,8 @@ export default function Desk() {
           <label className="switch"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> {newDesign ? 'Only with a bot or agent' : 'Only instruments with a bot or agent on, or a paused bot'} ({rows.filter(isActive).length} of {rows.length})</label>
         </div>
         {shown.length === 0 ? (
-          <Card><div className="empty">{rows.length === 0 ? <>No instruments yet. Run the importer to bring in the previous engine&apos;s instruments and bots.</> : 'No other instruments match these filters.'}
-            {rows.length > 0 && (active || market !== 'all') && <p><button type="button" onClick={() => {
+          <Card><div className="empty">{rows.length === 0 ? <>No instruments yet. Run the importer to bring in the previous engine&apos;s instruments and bots.</> : `No ${favRows.length ? 'other ' : ''}instruments match these filters.`}
+            {rows.length > 0 && (active || market !== 'all') && <p><button type="button" className="show-all" onClick={() => {
               setMarket('all'); setActive(false);
               document.querySelector<HTMLButtonElement>('.filters button')?.focus(); // this button goes away
             }}>Show all instruments</button></p>}</div></Card>

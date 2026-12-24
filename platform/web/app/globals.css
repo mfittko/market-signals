@@ -136,21 +136,27 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .desk-new .tool { font-family: inherit; padding: 2px 8px; }
 .desk-new .fav { font-size: 22px; }
 .desk-new .inst-grid { align-items: start; }
+.inst .marks { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; align-items: center; } .inst .bots { display: contents; }
+.desk-new .inst .marks { flex-wrap: nowrap; } .desk-new .inst .bots { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; }
+.desk-new .inst h3 { flex: 1; } /* the name gives way before the chips */
 .desk-new .inst .row:has(h3) { align-items: center; } .desk-new .inst .tools { margin: 0; }
 .desk-new .inst .muted strong { color: var(--text); }
 .desk-new .attention { background: var(--surface); border: 1px solid var(--border); border-top: 0; padding: 11px 16px; } .desk-new .attention:last-child { border-radius: 0 0 var(--radius-card) var(--radius-card); }
 .desk-new .inst:has(+ .attention) { border-radius: var(--radius-card) var(--radius-card) 0 0; }
 .desk-new .seg button { min-width: 44px; min-height: 42px; padding: 4px 9px; } .desk-new .controls select { height: 44px; }
-.desk-new .switch input { width: 18px; height: 18px; accent-color: var(--accent); }
+.desk-new .switch input { width: 18px; height: 18px; }
 .system { flex: 1 0 100%; min-height: 44px; display: grid; align-items: center; } /* the height stays while the first answer is on its way */
 .system > a { justify-self: start; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 600; } .system .dot { width: 8px; height: 8px; }
 .system .msg { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; padding: 8px 12px; font-weight: 600; } .system .msg a { color: inherit; line-height: 44px; }
+.system .msg > div:has(> :nth-child(2)) { flex-basis: 100%; } /* the link stands below several sentences */
 .controls.below { display: none; }
 @media (max-width: 559px) {
   .desk-new .top { justify-content: flex-start; } .desk-new .top .left { display: contents; }
   .desk-new .system { order: 1; } .desk-new .realized { order: 2; }
   .desk-new .top .controls { display: none; }
   .desk-new .controls.below { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+  .desk-new .filters { row-gap: 0; margin-bottom: 4px; } .desk-new .switch { min-height: 44px; } /* the tap area takes the place of the gaps */
+  .show-all { min-height: 44px; }
 }
 .good-t { color: var(--good); } .bad-t { color: var(--bad); }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
