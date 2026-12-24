@@ -45,7 +45,6 @@ func env(k, d string) string {
 func main() {
 	addr := flag.String("addr", env("MS_API_ADDR", "127.0.0.1:8080"), "listen address (keep it on loopback)")
 	dbPath := flag.String("db", os.Getenv("MS_DB_PATH"), "SQLite database file (default $MS_DB_PATH)")
-	engine := flag.String("engine", env("MS_ENGINE_URL", ""), "engine base URL for the health probe, e.g. http://127.0.0.1:4123")
 	seed := flag.Bool("seed", false, "create the default demo agents when missing")
 	flag.Parse()
 
@@ -60,7 +59,7 @@ func main() {
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := start(ctx, log, *addr, *dbPath, *engine, *seed, worker, ingest)
+	err := start(ctx, log, *addr, *dbPath, *seed, worker, ingest)
 	stop()
 	// start has returned, so its deferred cleanup (database close, lock release) already ran.
 	if err != nil {
@@ -70,7 +69,7 @@ func main() {
 }
 
 // start prepares the database and the server, then hands both to run.
-func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, seed bool, worker, ingest string) error {
+func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool, worker, ingest string) error {
 	// One control plane per database: a second reaper and monitor would duplicate or reap the first one's runs.
 	// The OS frees the stack lock when the process ends, also on os.Exit and kill -9.
 	store, release, err := db.OpenStack(ctx, dbPath, "ms-api "+addr)
@@ -85,7 +84,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 			return fmt.Errorf("seed: %w", err)
 		}
 	}
-	cfg := api.Config{WorkerToken: worker, IngestToken: ingest, EngineURL: engine, AllowedOrigins: parseOrigins(env("MS_ALLOWED_ORIGINS", "localhost:3000,127.0.0.1:3000")), BackupDir: os.Getenv("MS_BACKUP_DIR"), OperatorToken: os.Getenv("MS_OPERATOR_TOKEN")}
+	cfg := api.Config{WorkerToken: worker, IngestToken: ingest, AllowedOrigins: parseOrigins(env("MS_ALLOWED_ORIGINS", "localhost:3000,127.0.0.1:3000")), BackupDir: os.Getenv("MS_BACKUP_DIR"), OperatorToken: os.Getenv("MS_OPERATOR_TOKEN")}
 	cfg.STTBin = os.Getenv("MS_STT_BIN")
 	home, _ := os.UserHomeDir()
 	claude := runtime.FindClaude(home, os.Getenv("PATH"))
@@ -121,7 +120,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	// after the stack lock, so one api writes the journal
 	p.pullback = pullbackLoop(os.Getenv, pullbackSpec, st.DB, zone, cfg.Swing, log)
 	p.reviews = func(ctx context.Context) { evaluation.RunReviews(ctx, st.DB, log, time.Hour) }
-	log.Info("control plane starting", "addr", addr, "engine", engine)
+	log.Info("control plane starting", "addr", addr)
 	return run(ctx, p)
 }
 

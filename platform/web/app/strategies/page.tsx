@@ -205,8 +205,7 @@ export default function StrategiesPage() {
     <main className="wrap grid">
       <h1>Strategies</h1>
       <p className="muted small" style={{ margin: 0 }}>
-        An agent judges entries with the active version of its strategy. Saving adds a new version and makes it active. Older versions stay, so any change can be rolled back.
-        These edits stay in this console. The live engine keeps its own strategies.
+        Agents and paper bots judge entries with the active version of their strategy. Saving adds a new version and makes it active. Older versions stay, so any change can be rolled back.
       </p>
       {msg && <p ref={msgEl} className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}{msg.reload && sel && <> <button className="ghost" disabled={busy} onClick={() => void loadList().then(() => open(sel)).catch((e) => setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) }))}>Reload</button></>}</p>}
       <div className="grid strat">

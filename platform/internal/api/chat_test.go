@@ -131,29 +131,16 @@ func TestChatQuoteElapsedDay(t *testing.T) {
 	}
 }
 
-func TestEngineProxyForwardsNoRoute(t *testing.T) {
-	h := New(Config{EngineURL: noEngine(t)}, queue.NewDB(testutil.DB(t)), slog.Default()).Handler()
-	for _, tc := range []struct {
-		method, route string
-		code          int
-	}{
-		{"POST", "chat", 404},
-		{"GET", "threads", 404},
-		{"GET", "messages", 404},
-		{"DELETE", "threads", 405},
-		{"GET", "settings", 404},
-		{"POST", "settings", 404},
-		{"PATCH", "settings", 405},
-		{"POST", "strategies", 404},
-		{"POST", "strategies/activate", 404},
-		{"POST", "memories", 404},
-		{"GET", "portfolio", 404}, // an old console tab never gets the retired Node book
-		{"GET", "signals", 404},   // or the retired Node signals
-	} {
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(tc.method, "http://localhost/api/v1/engine/"+tc.route, strings.NewReader("{}")))
-		if w.Code != tc.code {
-			t.Errorf("%s %s: got %d, want %d", tc.method, tc.route, w.Code, tc.code)
+// An old console tab can still call the paths of the removed engine proxy.
+func TestEnginePathsAreGone(t *testing.T) {
+	h := New(Config{}, queue.NewDB(testutil.DB(t)), slog.Default()).Handler()
+	for _, route := range []string{"chat", "threads", "messages", "settings", "strategies", "strategies/activate", "memories", "portfolio", "signals", "health", "predict", "predictions", "alert-rules"} {
+		for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(method, "http://localhost/api/v1/engine/"+route, strings.NewReader("{}")))
+			if w.Code != 404 {
+				t.Errorf("%s %s: got %d, want 404", method, route, w.Code)
+			}
 		}
 	}
 }

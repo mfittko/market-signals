@@ -17,7 +17,7 @@ export function StatusPill({ status, cancelRequested }: { status: Status; cancel
 const CMP: Record<string, [string, string]> = {
   agree: ['Agrees with engine', 'c-agree'],
   differ: ['Differs from engine', 'c-differ'],
-  pending: ['Awaiting comparison', 'c-pending'],
+  pending: ['Not compared', 'c-pending'],
   no_legacy: ['No engine decision', 'c-pending'],
 };
 
@@ -29,7 +29,7 @@ export function ComparisonPill({ value, status }: { value: string; status?: Stat
 
 export function ModeChip({ mode }: { mode?: string }) {
   const title = mode === 'shadow'
-    ? 'Shadow mode: agents record what they would do, next to the old bot. They never place orders on your paper portfolio.'
+    ? 'Shadow mode: agents record what they would do, next to the paper bot. They never place orders on your paper portfolio.'
     : 'The console cannot read the api mode. Check that the control plane is reachable on the Runs page, then reload.';
   return <span className="chip mode" title={title}>{modeLabel(mode)}</span>;
 }

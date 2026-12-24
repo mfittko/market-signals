@@ -17,7 +17,7 @@ try {
   for (const width of [1440, 390]) {
     const page = await browser.newPage({ baseURL, locale: 'en-US', viewport: { width, height: 900 } });
     const health = await (await page.request.get('/api/v1/health')).json();
-    assert.equal(health.engine.configured, false);
+    assert.equal(health.engine, undefined);
     assert.equal(health.halted, false);
     assert.ok(health.llm.lastOkAt);
     assert.equal(health.bots.find(b => b.combo === 'WTICO/USD|M5').lastDecisionAt, health.llm.lastOkAt);

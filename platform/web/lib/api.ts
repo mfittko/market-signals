@@ -23,7 +23,6 @@ export const modeLabel = (mode?: string) => (mode === 'shadow' ? 'Shadow · agen
 export type Health = {
   ok: boolean;
   mode: string;
-  engine: { configured: boolean; reachable: boolean; error?: string };
   build?: { commit: string; dirty: boolean; builtAt: string | null };
   stats: {
     byStatus: Record<string, number>;

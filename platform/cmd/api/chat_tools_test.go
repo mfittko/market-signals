@@ -136,10 +136,7 @@ esac`)
 		?,'typesafe-jev',NULL,'short','{"short":1,"long":0,"no_trade":0}',0.5,3,1,1,'{}')`, time.Now().UTC().Format("2006-01-02T15:04:05.000Z")); err != nil {
 		t.Fatal(err)
 	}
-	// a running engine must not take part in a turn, not even in the two save tools
-	engine := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { t.Error("engine request", r.Method, r.URL) }))
-	defer engine.Close()
-	cfg := api.Config{EngineURL: engine.URL}
+	cfg := api.Config{}
 	configureChat(&cfg, st.DB, "", slog.Default())
 	cfg.ChatTools = chatTools(st.DB, client)
 	if out := sendChat(t.Context(), api.New(cfg, st, slog.Default()).Handler()); !strings.Contains(out, `"type":"done"`) {

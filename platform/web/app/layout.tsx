@@ -6,7 +6,7 @@ import { Notifier } from '@/components/Notifier';
 
 export const metadata: Metadata = {
   title: 'Market Signals',
-  description: 'Trading agents per instrument, advising beside the deterministic engine, paper only',
+  description: 'Trading agents per instrument, paper only',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

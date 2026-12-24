@@ -1,16 +1,12 @@
-// The list of every engine call in the console and every engine path in the Go code. A change that adds, moves or
-// removes such a call updates LISTED in the same pull request.
+// The console and the Go code hold no engine call and no engine path, so LISTED stays empty.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // Console: "GET /engine/settings" per call; "?" is a call whose method the scan cannot read.
-// Go: the engine path, or the method and route of an entry in the proxy allowlist. A repeated entry is a second use.
-const LISTED = {
-  'internal/api/proxy.go': ['/api'],
-  'internal/api/server.go': ['/api/health'],
-};
+// Go: the engine path, or a method and route in one string. A repeated entry is a second use.
+const LISTED = {};
 
 // The console finds a call by its path text, so a template, a joined path and a path held in a variable count too.
 // The path ends at "?", "${" or the closing quote. In both languages, a path built from separate segments is not
@@ -59,8 +55,11 @@ function sources() {
   return Object.fromEntries([...web, ...walk('cmd', /\.go$/), ...walk('internal', /\.go$/)].map((f) => [f, readFileSync(join(root, f), 'utf8')]));
 }
 
-test('every engine call of the console and every engine path in Go is listed', () => {
-  assert.deepEqual(drift(LISTED, scan(sources())), [], 'update LISTED in test/engine-inventory.test.mjs');
+test('the console has no engine call and Go has no engine path', () => {
+  const files = sources();
+  // the scan must have read both sides, or an empty result proves nothing
+  for (const file of ['web/lib/api.ts', 'internal/api/server.go']) assert.ok(files[file], `${file} was not scanned`);
+  assert.deepEqual(drift(LISTED, scan(files)), [], 'remove the engine call');
 });
 
 test('an added, moved or removed engine call is reported', () => {

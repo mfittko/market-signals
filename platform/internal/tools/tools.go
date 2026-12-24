@@ -11,13 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"maps"
-	"net/http"
-	"net/url"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
@@ -65,70 +59,6 @@ func GoPortfolio(ctx context.Context, d *sql.DB) (map[string]any, error) {
 		err = errors.New("paper account not seeded; run the ledger import of the live switch steps in docs/job-owners.md")
 	}
 	return pf, err
-}
-
-var (
-	requestsMu sync.Mutex
-	requests   = map[string]int{}
-)
-
-// CountRequest counts one request to the engine by method and engine path. The count is process-wide. The
-// Engine and the console proxy are the only senders, and both call it for each request they send. Pass a fixed path
-// and no query: each new pair stays in the map.
-func CountRequest(method, path string) {
-	requestsMu.Lock()
-	defer requestsMu.Unlock()
-	requests[method+" "+path]++
-}
-
-// RequestCounts returns a copy of the counts since the process started, keyed like "GET /api/health".
-func RequestCounts() map[string]int {
-	requestsMu.Lock()
-	defer requestsMu.Unlock()
-	return maps.Clone(requests)
-}
-
-// Engine reads the deterministic engine's HTTP API with GET calls.
-type Engine struct {
-	BaseURL string
-	Client  *http.Client
-}
-
-func NewEngine(base string) *Engine {
-	return &Engine{BaseURL: strings.TrimRight(base, "/"), Client: &http.Client{Timeout: 10 * time.Second}}
-}
-
-func (e *Engine) Get(ctx context.Context, path string, q url.Values, out any) error {
-	body, err := e.fetch(ctx, path, q)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(body, out)
-}
-
-func (e *Engine) fetch(ctx context.Context, path string, q url.Values) ([]byte, error) {
-	if e == nil || e.BaseURL == "" {
-		return nil, errors.New("engine URL is not configured")
-	}
-	u := e.BaseURL + path
-	if len(q) > 0 {
-		u += "?" + q.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	CountRequest(req.Method, path)
-	resp, err := e.Client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("engine unreachable: %w", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("engine %s returned %d", path, resp.StatusCode)
-	}
-	return body, nil
 }
 
 func bound(v any) (string, error) { return boundTo(v, MaxOutputBytes) }

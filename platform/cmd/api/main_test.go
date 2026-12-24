@@ -450,9 +450,9 @@ func (offline) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("the test has no network")
 }
 
-// The api starts the position monitor without an engine URL: health reports a clean monitor pass. It also starts the
-// weekly strategy review, which stores its first review at once.
-func TestStartRunsTheMonitorAndTheReviewWithoutAnEngine(t *testing.T) {
+// The api starts the position monitor: health reports a clean monitor pass. It also starts the weekly strategy review,
+// which stores its first review at once.
+func TestStartRunsTheMonitorAndTheReview(t *testing.T) {
 	for _, k := range []string{"MS_PULLBACK_JOURNAL", "MS_PULLBACK_START"} {
 		t.Setenv(k, "")
 	}
@@ -479,7 +479,7 @@ func TestStartRunsTheMonitorAndTheReviewWithoutAnEngine(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	addr, done := freeAddr(t), make(chan error, 1)
 	go func() {
-		done <- start(ctx, slog.New(slog.DiscardHandler), addr, path, "", false, "w", "i")
+		done <- start(ctx, slog.New(slog.DiscardHandler), addr, path, false, "w", "i")
 	}()
 	var pass any
 	var reviews int
@@ -508,7 +508,7 @@ func TestStartRunsTheMonitorAndTheReviewWithoutAnEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	if pass == nil {
-		t.Fatal("health reports no monitor pass without an engine URL")
+		t.Fatal("health reports no monitor pass")
 	}
 	if reviews != 1 {
 		t.Fatalf("%d strategy reviews after the start, want 1", reviews)
@@ -580,7 +580,7 @@ func TestStartIgnoresALegacySettingsFile(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		addr, done := freeAddr(t), make(chan error, 1)
 		go func() {
-			done <- start(ctx, slog.New(slog.DiscardHandler), addr, path, "", false, "w", "i")
+			done <- start(ctx, slog.New(slog.DiscardHandler), addr, path, false, "w", "i")
 		}()
 		var resp *http.Response
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {

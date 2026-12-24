@@ -70,8 +70,8 @@ In the console:
    that, start more mock runs through the API:
    `curl -XPOST http://127.0.0.1:3000/api/v1/runs -d '{"agentId":"smoke-mock","source":"demo"}'`. The `"source":"demo"` field uses
    the bundled fixture and reads neither the candle store nor the engine. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and the Go paper account.
-   A new store has no paper account, so such a run answers 502 with `paper account not seeded` until `go run ./cmd/ledger-import --book <node book SQLite file> --db .dev/dev/ms.db --commit` has created one. Stop the stack for that import. The launcher connects to `127.0.0.1:8787` when it is up, or to `MS_ENGINE_URL`.
-2. The control plane asks the engine only for its health. The agent `get_prediction` tool and the console use
+   A new store has no paper account, so such a run answers 502 with `paper account not seeded` until `go run ./cmd/ledger-import --book <node book SQLite file> --db .dev/dev/ms.db --commit` has created one. Stop the stack for that import.
+2. The control plane and the console send no request to the engine. The agent `get_prediction` tool and the console use
    the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the Go settings
    enable it. Each paid attempt checks the opt-in and the key in the Go settings again, so a change on the Settings page
    also stops the retries of a running request.
@@ -79,13 +79,9 @@ In the console:
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
    keeper), and the paper book comes from the Go paper account. The console reads the book at `GET /api/v1/portfolio` and the signal
-   feed at `GET /api/v1/signals`. Every signal read uses the Go store for each value of `jobOwner.alerts`. The engine proxy
-   forwards no route: a `GET` or `POST` below `/api/v1/engine/` answers 404, or 502 when the api has no engine URL.
-   `engine.requests` in `/api/v1/health` counts each request that the api sent to the engine since it started, also a
-   failed one. The key is the method and the engine path, such as `GET /api/health`. `uptimeSeconds` gives the covered
-   time. Each health read asks the engine for `GET /api/health`, so that count is never 0 while an engine URL is set.
-   `test/engine-inventory.test.mjs` lists the engine calls of the console and the engine paths in Go per file. A change
-   that adds, moves or removes such a call updates the list in the same pull request.
+   feed at `GET /api/v1/signals`. Every signal read uses the Go store for each value of `jobOwner.alerts`. Each path
+   below `/api/v1/engine/` answers 404. `test/engine-inventory.test.mjs` fails when the console or the Go code gets an
+   engine call.
 3. Open a run to see the audit trail: tool calls, model rounds, the proposal, the deterministic checks and the frozen snapshot.
    Each model round names the model and the provider endpoint (without credentials or query) that the gateway resolved for it.
 4. Cancel a run from its page. A queued run stops at once. A running one stops at its next heartbeat.
@@ -116,9 +112,7 @@ the run wait, release the worker and resume as a second attempt.
 
 ## Feed it real engine events
 
-Start the engine with the hook enabled. Use a copy of `data/` so nothing touches the live database. The copy
-listens on port 4123, so start the stack with `MS_ENGINE_URL=http://127.0.0.1:4123 scripts/dev.sh up` to make
-the health check use the same copy.
+Start the engine with the hook enabled. Use a copy of `data/` so nothing touches the live database.
 
 ```sh
 MS_NO_NOTIFY=1 MS_CONTROL_PLANE_URL=http://127.0.0.1:8081 MS_INGEST_TOKEN=$(grep INGEST platform/.dev/dev/env | cut -d= -f2) \
