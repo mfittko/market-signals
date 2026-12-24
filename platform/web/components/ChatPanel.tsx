@@ -71,7 +71,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
 
   const remove = async () => {
     if (!selected?.deletable || busy || saving || deleting || history !== 'ready') return;
-    if (!confirm(`Delete “${selected.title}” from Go history for ${symbol} · ${granularity}?\n\nThis removes the conversation and its messages. Importing the legacy source again can restore imported history.`)) return;
+    if (!confirm(`Delete “${selected.title}” for ${symbol} · ${granularity}?\n\nThis removes the conversation and its messages. Importing the legacy source again can restore imported history.`)) return;
     const ctl = new AbortController();
     abort.current = ctl;
     setDeleting(true); setError(null);

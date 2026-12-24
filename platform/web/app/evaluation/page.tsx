@@ -36,7 +36,7 @@ export default function EvaluationPage() {
   return (
     <main className="wrap grid">
       <div className="top"><h1>Evaluation</h1><Link href="/portfolio">Portfolio</Link></div>
-      <Card title="Scoreboard" aside={<span className="chip">All instruments · Go paper account</span>}>
+      <Card title="Scoreboard" aside={<span className="chip">All instruments · paper account</span>}>
         {!scoreboard.length ? <p className="muted">No trades to score.</p> : (
           <div className="scroll"><table>
             <thead><tr><th>Strategy</th><th>Trades</th><th>Realized</th><th>Wins</th><th>Losses</th><th>Win rate</th>

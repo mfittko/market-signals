@@ -1,7 +1,7 @@
 // Route-family smoke of the built console. It drives every page under app/ in WebKit at a
 // desktop and a phone width, in light and dark, against a running console (next start) that
-// proxies /api/v1 to an isolated Go API. Engine-backed routes are answered from
-// fixtures/engine.json inside the browser, so no engine process runs. Label checks read the mode chip
+// proxies /api/v1 to an isolated Go API. No engine runs, and no page may name one as a live source. The two routes
+// that need the market data provider are answered from fixtures/market-data.json inside the browser. Label checks read the mode chip
 // on / and /runs and the execution text, snapshot source and proposal text on the run page. One more check answers one
 // run detail with a malformed body and expects the compatibility error on the run page. The catalogue checks read
 // touch sizes, focus outlines, running animations and api requests; the archive checks drive the confirmation
@@ -31,7 +31,7 @@ const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, 
 const THEMES = ['light', 'dark'];
 // the recovery line of every contract error; an unstubbed page that shows it failed to parse an api response
 const CONTRACT_RECOVERY = 'Rebuild and restart the console and the api from one commit.';
-const fixture = JSON.parse(readFileSync(join(here, 'fixtures/engine.json'), 'utf8'));
+const fixture = JSON.parse(readFileSync(join(here, 'fixtures/market-data.json'), 'utf8'));
 
 const getJSON = async (path) => {
   const res = await fetch(BASE + path);
@@ -80,12 +80,17 @@ const home = await fetch(BASE + '/');
 if (home.status !== 200) throw new Error(`console ${BASE}/ answered ${home.status}`);
 const health = await getJSON('/api/v1/health');
 if (!health.stats?.workers?.some((w) => w.online)) throw new Error('no online worker via the console proxy');
-console.log(`console ${BASE} answered 200; /api/v1/health reports an online worker`);
+if (!health.bots || health.halted !== false) throw new Error('Go does not own the paper bot or the paper account is not seeded; run e2e/seed.sh first');
+console.log(`console ${BASE} answered 200; /api/v1/health reports an online worker and a seeded paper account`);
 
 const targets = Object.fromEntries(await Promise.all(Object.entries(ROUTES).map(async ([k, f]) => [k, await f()])));
 
-// stubbed paths below /api/v1: the engine proxy, the signal feed, the paper book and the live instrument routes
-const ENGINE = /^https?:\/\/[^/]+\/api\/v1\/(?:engine\/|(?:signals|portfolio)(?:\?|$)|instruments\/[^/]+\/(?:live|price|news)(?:\?|$))/;
+// The labels of stored engine records, the only texts that may name an engine.
+const STORED_ENGINE = /engine decision|(?:agrees with|differs from) engine|agreed with the engine|engine (?:stop|target|opened|decided)\b|queued by engine/gi;
+// only the run page shows a frozen snapshot, whose Taken line ends with the source
+const SNAPSHOT_SOURCE = /· engine$/i;
+// stubbed paths below /api/v1
+const STUBBED = /^https?:\/\/[^/]+\/api\/v1\/instruments\/[^/]+\/(?:live|price)(?:\?|$)/;
 const stubKey = (method, path) => `${method} ${path.replace(/^\/instruments\/[^/]+\//, '/instruments/*/')}`;
 
 const runPath = targets['/runs/[id]'];
@@ -97,6 +102,8 @@ const TEXT_CHECKS = [
   // "engine" shows in many places; the frozen snapshot card ends its Taken line with the source
   { path: runPath, text: /· engine$/, exact: false },
   { path: runPath, text: 'follow the sell flip; stop beyond the supertrend line, target 1.5R', exact: false },
+  { path: '/evaluation', text: 'All instruments · paper account', exact: true },
+  { path: '/strategies', text: 'Agents and paper bots judge entries with the active version of their strategy. Saving adds a new version and makes it active. Older versions stay, so any change can be rolled back.', exact: true },
 ];
 
 // WebKit on macOS skips buttons on a plain Tab unless the system setting for keyboard navigation is on
@@ -235,7 +242,7 @@ const PAGE_CHECKS = {
     expect(await row('traded').count() === 0, 'the strategy of the bot is under Unused');
   },
   'history tabs move with Left, Right, Home and End': async (page) => {
-    await page.route(ENGINE, (route) => {
+    await page.route(STUBBED, (route) => {
       const req = route.request();
       return route.fulfill({ json: fixture[stubKey(req.method(), new URL(req.url()).pathname.slice('/api/v1'.length))] });
     });
@@ -280,16 +287,15 @@ const PAGE_CHECKS = {
     let answer;
     await page.route(BASE + '/api/v1/health', (route) => route.fulfill({ json: { ...health, ...answer } }));
     const overdue = [{ name: 'monitor_overdue', detail: 'the position monitor has not judged every open position for over 2 minutes; stops and targets may be missed' }];
-    const none = { configured: false, reachable: false };
-    const unseeded = { engine: none, bots: [], halted: null };
-    const noEngine = { engine: none, bots: undefined, halted: undefined };
-    const engine = { engine: { configured: true, reachable: true }, bots: undefined, halted: undefined };
+    const unseeded = { bots: [], halted: null };
+    const seeded = { bots: [], halted: false };
+    const noBots = { bots: undefined, halted: undefined };
     for (const [state, degraded, lastPassAgeSeconds, want] of [
       [unseeded, overdue, 300, 'stat bad|5 min ago|paper account not seeded|monitor overdue'],
-      [noEngine, overdue, null, 'stat bad|none yet|no engine configured|monitor overdue'],
-      [engine, overdue, 300, 'stat bad|5 min ago|open positions not judged|monitor overdue'],
+      [noBots, overdue, null, 'stat bad|none yet|open positions not judged|monitor overdue'],
+      [seeded, overdue, 300, 'stat bad|5 min ago|open positions not judged|monitor overdue'],
       [unseeded, [], 5, 'stat|5 s ago|runs every 15 s|No degraded conditions'],
-      [engine, [], 45, 'stat|45 s ago|runs every 15 s|No degraded conditions'],
+      [noBots, [], 45, 'stat|45 s ago|runs every 15 s|No degraded conditions'],
     ]) {
       answer = { ...state, degraded, monitor: { intervalSeconds: 15, lastPassAgeSeconds } };
       await page.goto(BASE + '/runs', { waitUntil: 'load' });
@@ -299,6 +305,41 @@ const PAGE_CHECKS = {
       const read = await stat.evaluate((el) => [el.className.trim(), ...['.stat-v', '.stat-h'].map((c) => el.querySelector(c).textContent)]);
       const got = [...read, ...await card.locator('.chip').allTextContents()].join('|');
       expect(got === want, `the stat and the chips read ${got}, want ${want}`);
+    }
+  },
+  'runs page has no engine chip and counts the stored comparisons in the past tense': async (page) => {
+    await page.route(BASE + '/api/v1/health', (route) => route.fulfill({ json: { ...health, stats: { ...health.stats, shadow: { agree: 2, differ: 1 } } } }));
+    await page.route(BASE + '/api/v1/runs?limit=50', (route) => route.fulfill({ json: { runs: [] } }));
+    await page.goto(BASE + '/runs', { waitUntil: 'load' });
+    await page.getByText('No runs yet. Start one from “New research run”.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByText(/· 2 of 3 agreed with the engine(?: ·|$)/).waitFor({ timeout: SETTLE_CAP_MS });
+    const chips = await page.locator('.top .chip').allTextContents();
+    expect(chips.includes('Control plane') && !chips.some((c) => /engine/i.test(c)), `the chips are ${JSON.stringify(chips)}`);
+    const title = await page.locator('.chip.mode').getAttribute('title');
+    expect(title.includes('next to the paper bot.'), `the mode chip says ${title}`);
+  },
+  'run page shows a stored engine decision, or that none was recorded, and the governing strategy': async (page) => {
+    const detail = await getJSON('/api/v1' + runPath);
+    const decision = { action: 'open', side: 'short', stop: 95.5, reasoning: 'Stored engine reasoning' };
+    const none = 'No engine decision was recorded for this run.';
+    const frozen = { name: 'Trend', version: 3 }, bot = { name: 'st-follow' };
+    await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: detail }));
+    for (const [comparison, legacyDecision, strategy, engineStrategy, pill, text, governed] of [
+      ['no_legacy', undefined, frozen, undefined, 'No engine decision', none, 'Governed by console strategy Trend, version 3. Paper bot strategy: none recorded.'],
+      ['pending', undefined, frozen, bot, 'Not compared', none, 'Governed by console strategy Trend, version 3. Paper bot strategy: st-follow.'],
+      // an old run can stay pending although it holds a decision
+      ['pending', decision, undefined, bot, 'Not compared', decision.reasoning, "Governed by the paper bot's strategy st-follow."],
+      ['agree', { decision, executed: true }, undefined, bot, 'Agrees with engine', decision.reasoning, "Governed by the paper bot's strategy st-follow."],
+      ['differ', { decision, error: 'order refused' }, undefined, bot, 'Differs from engine', 'Engine error: order refused', "Governed by the paper bot's strategy st-follow."],
+    ]) {
+      Object.assign(detail.run, { comparison, legacyDecision, strategy });
+      detail.snapshot.payload.engineStrategy = engineStrategy;
+      await page.goto(BASE + runPath, { waitUntil: 'load' });
+      const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Engine decision', exact: true }) });
+      await card.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      await card.getByText(pill, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      await page.getByText(governed, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await card.getByText(none).count() === (legacyDecision ? 0 : 1), `${comparison}: the card contradicts the stored decision`);
     }
   },
   'version buttons are fully visible at phone width': async (page) => {
@@ -586,12 +627,12 @@ try {
     for (const theme of THEMES) {
       const context = await browser.newContext({ viewport, colorScheme: theme });
       let note = () => {}; // records against the page under check; set per page below
-      await context.route(ENGINE, (route) => {
+      await context.route(STUBBED, (route) => {
         const req = route.request();
         const path = new URL(req.url()).pathname.slice('/api/v1'.length);
         const key = stubKey(req.method(), path);
         if (!(key in fixture)) {
-          note(`unstubbed engine route ${key}`);
+          note(`no fixture for ${key}`);
           return route.fulfill({ status: 501, json: { error: `no fixture for ${key}` } });
         }
         return route.fulfill({ status: 200, json: fixture[key] });
@@ -655,8 +696,15 @@ try {
             const unnamed = [...document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link]')]
               .filter((el) => el.checkVisibility() && !named(el))
               .map((el) => el.outerHTML.slice(0, 120));
-            return { unnamed, scrollWidth: document.documentElement.scrollWidth, innerWidth, contractError: document.body.innerText.includes(recovery) };
+            // the visible text, the tooltips, the names for a screen reader, and the title and description of the document
+            const texts = [document.body.innerText, document.title, document.querySelector('meta[name=description]')?.content ?? '',
+              ...[...document.querySelectorAll('[title], [aria-label]')].flatMap((el) => [el.getAttribute('title') ?? '', el.getAttribute('aria-label') ?? ''])].join('\n');
+            return { unnamed, texts, scrollWidth: document.documentElement.scrollWidth, innerWidth, contractError: document.body.innerText.includes(recovery) };
           }, CONTRACT_RECOVERY);
+          for (const line of found.texts.split('\n')) {
+            const rest = line.replace(STORED_ENGINE, '');
+            if (/engine/i.test(route === '/runs/[id]' ? rest.replace(SNAPSHOT_SOURCE, '') : rest)) note(`the page names an engine: ${line}`);
+          }
           if (found.contractError) note(`contract error shown: the page did not parse an api response`);
           if (found.scrollWidth > found.innerWidth) note(`horizontal overflow: scrollWidth ${found.scrollWidth} > ${found.innerWidth}`);
           for (const u of found.unnamed) note(`control without an accessible name: ${u}`);

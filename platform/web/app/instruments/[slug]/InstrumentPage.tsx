@@ -101,7 +101,7 @@ function InstrumentView() {
   }, [slug, gran]);
   useEffect(() => { void load(); }, [load, tick]);
 
-  // Live candles from the engine every 15s while the tab is visible. On failure the chart keeps its last data
+  // Live candles every 15s while the tab is visible. On failure the chart keeps its last data
   // (the last live candles, or the imported history when no live poll has succeeded yet).
   useEffect(() => {
     if (!gran) return;
@@ -193,8 +193,8 @@ function InstrumentView() {
         <span className="muted small chart-aside">
           {!live && !liveErr ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
-            ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>engine not answering · last update {liveAt}</span>
-            : `live · updated ${liveAt}${price ? ` · spread ${price.spread}` : ''}`) : `imported history through ${d.candles.length ? when(d.candles[d.candles.length - 1].time) : "n/a"}${liveErr ? " · engine offline" : ""}`}
+            ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>
+            : `live · updated ${liveAt}${price ? ` · spread ${price.spread}` : ''}`) : `imported history through ${d.candles.length ? when(d.candles[d.candles.length - 1].time) : "n/a"}`}
           {(live || liveErr) && lastFlip ? ` · ${lastFlip.signal} flip marked` : ''}
         </span>}>
         {!live && !liveErr ? (

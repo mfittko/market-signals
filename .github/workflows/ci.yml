@@ -77,9 +77,9 @@ jobs:
     # Builds the console and drives every route family in WebKit against an isolated Go stack, then checks the
     # swing trade lines and runs the operator workflow scenarios; the last scenario stops the worker.
     # Only a test database file (/tmp/ms-console-e2e.db), test ports (API 18080, console 13000) and test
-    # tokens. MS_ENGINE_URL stays unset and no provider key or notification token is set: the smoke and
-    # workflow tests stub the engine routes in the browser, and the swing test stubs only its own route. The
-    # settings test starts its own api on a free port, with a temporary database and no engine.
+    # tokens. No provider key or notification token is set: the smoke and workflow tests stub the market data
+    # routes in the browser, and the swing test stubs only its own route. The settings test starts its own api
+    # on a free port, with a temporary database.
     runs-on: ubuntu-latest
     # green runs take 3 to 5 min; a WebKit install hang ran for 40+ min and must fail instead
     timeout-minutes: 20
@@ -95,6 +95,7 @@ jobs:
       MS_ALLOWED_ORIGINS: 127.0.0.1:13000
       MS_WORKER_TOKEN: e2e-worker-token
       MS_INGEST_TOKEN: e2e-ingest-token
+      MS_OPERATOR_TOKEN: e2e-operator-token
       E2E_BASE_URL: http://127.0.0.1:13000
     steps:
       - uses: actions/checkout@v4

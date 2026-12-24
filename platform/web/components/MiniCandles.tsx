@@ -14,7 +14,7 @@ const cache = new Map<string, { at: number; cs: C[] }>();
 
 // Last BARS candles of one instrument at one resolution, refreshed every 30 s while the tab is visible.
 // `price` is the card's latest tick; it moves the forming (last) candle between refreshes.
-// shortcut: one /live call per card (engine caches 5 s per instrument+granularity); add a batch endpoint if the grid grows large.
+// shortcut: one /live call per card (the api caches its provider read 8 s per instrument+granularity); add a batch endpoint if the grid grows large.
 export function MiniCandles({ slug, gran, height: H = 44, price = null }: { slug: string; gran: string; height?: number; price?: Price | null }) {
   const key = `${slug}|${gran}`;
   const [raw, setCs] = useState<C[] | null>(() => cache.get(key)?.cs ?? null);

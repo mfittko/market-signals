@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,23 +22,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
-
-func TestBotHealthSurvivesEngineTimeout(t *testing.T) {
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
-	}))
-	defer eng.Close()
-	st, _, _, _ := paperSetup(t, false)
-	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": "go"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	hs := httptest.NewServer(New(Config{EngineURL: eng.URL}, st, slog.Default()).Handler())
-	defer hs.Close()
-	code, h := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
-	if code != 200 || h["bots"] == nil || h["engine"].(map[string]any)["reachable"] != false {
-		t.Fatal(code, h)
-	}
-}
 
 func TestResetHaltOnlyThroughTheOperatorRoute(t *testing.T) {
 	pool := testutil.DB(t)
@@ -187,7 +169,7 @@ func TestResetBalanceRefusals(t *testing.T) {
 
 func TestBotPauseRoutes(t *testing.T) {
 	ctx, at := t.Context(), time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
-	st, s, _ := goOwned(t)
+	st, s := goOwned(t)
 	hs := httptest.NewServer(s.Handler())
 	defer hs.Close()
 	defer s.StopStreams()
@@ -318,10 +300,9 @@ func eachBotOwner(t *testing.T, st *queue.Store, do func(owner any)) {
 	}
 }
 
-// For every bot owner the portfolio route serves the Go book or its error, and the old engine path is gone. The engine
-// would answer both.
+// For every bot owner the portfolio route serves the Go book or its error, and the old engine path is gone.
 func TestPortfolioServesTheGoBook(t *testing.T) {
-	st, s, calls := goOwned(t)
+	st, s := goOwned(t)
 	hs := httptest.NewServer(s.Handler())
 	defer hs.Close()
 	defer s.StopStreams()
@@ -347,35 +328,24 @@ func TestPortfolioServesTheGoBook(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(500, nil)
-	if n := calls.Load(); n != 0 {
-		t.Fatalf("the engine got %d requests", n)
-	}
 }
 
-// goOwned returns a store on which Go owns the bot and the alerts, a server whose engine counts every request and
-// would answer each one, and that count.
-func goOwned(t *testing.T) (*queue.Store, *Server, *atomic.Int32) {
+// goOwned returns a store on which Go owns the bot and the alerts, and a server on it.
+func goOwned(t *testing.T) (*queue.Store, *Server) {
 	t.Helper()
-	var calls atomic.Int32
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		io.WriteString(w, `{"portfolio":{"equity":7,"cash":7},"traderMemories":"from the engine","indicators":{"atr14":7},"signals":[]}`)
-	}))
-	t.Cleanup(eng.Close)
-	down := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(down.Close)
+	down := noProvider(t)
 	st := queue.NewDB(testutil.DB(t))
 	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": "go", "jobOwner.alerts": "go"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	return st, New(Config{EngineURL: eng.URL, PricingURL: down.URL, CandlesURL: down.URL}, st, slog.New(slog.DiscardHandler)), &calls
+	return st, New(Config{PricingURL: down, CandlesURL: down}, st, slog.New(slog.DiscardHandler))
 }
 
 // For every bot owner an operator run stores the Go paper account and the Go rules. It fails without a run while the
 // account or the settings cannot be read, and a failed rules read omits only the rules.
 func TestOperatorRunReadsTheGoBook(t *testing.T) {
 	ctx := t.Context()
-	st, s, calls := goOwned(t)
+	st, s := goOwned(t)
 	hs := httptest.NewServer(s.Handler())
 	defer hs.Close()
 	defer s.StopStreams()
@@ -453,15 +423,12 @@ func TestOperatorRunReadsTheGoBook(t *testing.T) {
 	exec("ALTER TABLE standing_rules RENAME TO away")
 	matches(nil)
 	exec("ALTER TABLE away RENAME TO standing_rules")
-	if n := calls.Load(); n != 0 {
-		t.Fatalf("the engine got %d requests while Go owns the alerts", n)
-	}
 }
 
 // For every bot owner, also when the settings cannot be read, a wake or an engine event that the store cannot serve is
-// labelled missing without an engine request.
+// labelled missing.
 func TestIndicatorsWithoutStoreBarsAreMissing(t *testing.T) {
-	st, s, calls := goOwned(t)
+	st, s := goOwned(t)
 	missing := func(any) {
 		t.Helper()
 		wake, err := s.WakeEnricher()(t.Context(), queue.Agent{Instrument: "WTICO/USD", Granularity: "M5"}, json.RawMessage(`{"event":"tripwire","close":1}`))
@@ -473,9 +440,6 @@ func TestIndicatorsWithoutStoreBarsAreMissing(t *testing.T) {
 			if l := readLabelled(t, out); l.Source != "missing" || l.Indicators != nil || l.Status != "missing" {
 				t.Fatalf("want missing: %s", out)
 			}
-		}
-		if n := calls.Load(); n != 0 {
-			t.Fatalf("the engine got %d requests", n)
 		}
 	}
 	eachBotOwner(t, st, missing)
@@ -511,7 +475,7 @@ func TestSwitchedBotReads(t *testing.T) {
 		}},
 	}, nil)
 	check(err)
-	// No engine, provider or scheduler. The browser uses this same disposable database.
+	// No provider or scheduler. The browser uses this same disposable database.
 	s := New(Config{PricingURL: "http://127.0.0.1:1", CandlesURL: "http://127.0.0.1:1"}, st, slog.Default())
 	hs := httptest.NewServer(s.Handler())
 	defer hs.Close()

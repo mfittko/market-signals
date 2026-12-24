@@ -51,7 +51,7 @@ export default function Home() {
   // one line instead of five tiles; zero counts are left out
   const summary = [
     `${total} recorded`,
-    compared ? `${sh.agree ?? 0} of ${compared} agree with the engine` : null,
+    compared ? `${sh.agree ?? 0} of ${compared} agreed with the engine` : null,
     rejected ? `${rejected} rejected by checks` : null,
     queued ? `${queued} queued` : null,
   ].filter(Boolean).join(' · ');
@@ -71,9 +71,6 @@ export default function Home() {
               Build {health.build.commit.slice(0, 7)} · console {consoleCommit.slice(0, 7)}{build === 'same' ? '' : ` · ${build}`}
             </span>
           )}
-          <span className={`chip ${health?.engine.reachable ? 'ok' : health?.engine.configured ? 'bad' : 'warn'}`} title={health?.engine.error}>
-            Engine {health?.engine.reachable ? 'reachable' : health?.engine.configured ? 'unreachable' : 'not configured'}
-          </span>
           <span className={`chip ${online > 0 ? 'ok' : 'bad'}`}>{online} worker{online === 1 ? '' : 's'} online</span>
           <span className={`chip ${connected ? 'ok' : 'warn'}`}>{connected ? 'Live' : 'Reconnecting'}</span>
         </div>
@@ -95,7 +92,7 @@ export default function Home() {
       <div className="grid two">
         <Card title="Runs" aside={<span className="muted small">{summary}</span>}>
           {!runs ? <Loading /> : shownRuns.length === 0 ? (
-            <div className="empty">No runs yet. Start one from “New research run”, or enable the engine hook to record real events.</div>
+            <div className="empty">No runs yet. Start one from “New research run”.</div>
           ) : (
             <div className="scroll">
               <table>
@@ -138,7 +135,7 @@ function PipelineHealth({ h }: { h: Health }) {
   const { leases } = h.stats;
   const pass = h.monitor.lastPassAgeSeconds;
   const overdue = h.degraded.some((d) => d.name === 'monitor_overdue');
-  const cause = h.bots ? h.halted == null && 'paper account not seeded' : !h.engine.configured && 'no engine configured';
+  const cause = h.bots && h.halted == null && 'paper account not seeded';
   return (
     <Card title="Pipeline health" className="chart-card" aside={
       <span className="chips">

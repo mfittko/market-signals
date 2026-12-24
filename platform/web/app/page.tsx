@@ -18,8 +18,8 @@ const load = (k: string) => { try { return localStorage.getItem(k); } catch { re
 const save = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private window */ } };
 
 // Latest tick (near-live mid) for one Desk card, polled every 2 s while the tab is visible, like the instrument page.
-// Green or red shows the direction of the last change; the first colour compares with the engine's previous different mid. A failed poll hides the price.
-// shortcut: one poll per card; the engine caches 1 s per instrument, add a batch endpoint if the grid grows large.
+// Green or red shows the direction of the last change; the first colour compares with the api's previous different mid. A failed poll hides the price.
+// shortcut: one poll per card; the api caches 1 s per instrument, add a batch endpoint if the grid grows large.
 const PRICE_POLL_MS = 2000;
 type Tick = { mid: number; dir: number; time: string | null };
 function useLivePrice(slug: string) {
@@ -32,7 +32,7 @@ function useLivePrice(slug: string) {
       busy = true;
       try {
         const r = await api<{ mid: number; prevMid?: number | null; time?: string | null }>(`/instruments/${slug}/price`);
-        // the first colour comes from the engine's previous different mid; later ones from this card's own last mid
+        // the first colour comes from the api's previous different mid; later ones from this card's own last mid
         if (!dead && Number.isFinite(r.mid)) setP((o) => ({ mid: r.mid, time: r.time ?? null, dir: Math.sign(r.mid - (o?.mid ?? r.prevMid ?? r.mid)) || (o?.dir ?? 0) }));
       } catch { if (!dead) setP(null); }
       finally { busy = false; }

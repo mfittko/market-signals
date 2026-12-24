@@ -8,9 +8,7 @@
 #   scripts/dev.sh status  show what of the development stack is running
 #   scripts/dev.sh logs    tail the development logs
 #   scripts/dev.sh run api|worker|web   one live service in the foreground, for a supervisor such as launchd
-# Environment: MS_ENGINE_URL (default: the engine on 127.0.0.1:8787 when reachable). The control plane reads only
-#              its health and sends no write to the engine.
-#              The settings live in the database of the stack. No data/settings.json is passed or imported.
+# Settings: they live in the database of the stack. No data/settings.json is passed or imported.
 # Secrets: each stack's env file (.dev/env live, .dev/dev/env development; mode 600, gitignored) holds its own worker
 #          and ingest tokens, generated once.
 set -euo pipefail
@@ -127,20 +125,13 @@ load_env() {
   set +a
 }
 
-engine_url() {
-  if [ -n "${MS_ENGINE_URL:-}" ]; then echo "$MS_ENGINE_URL"; return; fi
-  if curl -fsS -m 6 http://127.0.0.1:8787/api/health >/dev/null 2>&1; then echo http://127.0.0.1:8787; else echo ""; fi
-}
-
 # run <api|worker|web>: one service in the foreground, for a supervisor such as launchd.
-# The engine URL is not probed here: the engine may start after this service, and the control plane retries.
 run() {
   load_env
   case "${1:-}" in
     api) cd "$ROOT"
       # The database path goes in as an env var only: a prebuilt api that predates it ignores the variable.
-      MS_DB_PATH="$RUN/ms.db" MS_ALLOWED_ORIGINS="$(api_origins)" \
-        MS_ENGINE_URL="${MS_ENGINE_URL:-http://127.0.0.1:8787}" exec "$RUN/bin/api" ;;
+      MS_DB_PATH="$RUN/ms.db" MS_ALLOWED_ORIGINS="$(api_origins)" exec "$RUN/bin/api" ;;
     worker) cd "$ROOT"
       # same sh step as `up`: a path with `=` in it must not be an operand of env
       exec env -u MS_OPERATOR_TOKEN -u MS_INGEST_TOKEN sh -c 'exec "$0"' "$RUN/bin/worker" ;;
@@ -173,13 +164,12 @@ up() {
   load_env
 
   go build -o "$RUN/bin/" ./cmd/api ./cmd/worker
-  local engine; engine="$(engine_url)"
 
   # two concurrent ups both pass the preflight, so the other checkout's api can answer on 8081 while this api still
   # starts; the api logs "control plane listening" only after its listen succeeded. An api that was already up needs
   # no proof: alive() already showed it is this checkout's.
   if ! alive api; then
-    MS_DB_PATH="$RUN/ms.db" MS_ENGINE_URL="$engine" start api "$ROOT" "$RUN/bin/api"
+    MS_DB_PATH="$RUN/ms.db" start api "$ROOT" "$RUN/bin/api"
     wait_listening api "control plane" "control plane listening" 8081 "$MS_API_URL/api/v1/health" 20
   fi
   wait_http "$MS_API_URL/api/v1/health" "control plane" 20
@@ -204,7 +194,6 @@ up() {
   echo "Console:        http://127.0.0.1:3000"
   echo "Control plane:  $MS_API_URL/api/v1/health"
   echo "Database:       $RUN/ms.db"
-  echo "Engine (read):  ${engine:-not connected}"
   echo "Ingest token for the engine hook: $RUN/env"
 }
 

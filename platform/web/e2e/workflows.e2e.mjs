@@ -1,14 +1,15 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification with the engine stopped, the follow-through watches with their notification and link,
-// strategy creation, coach replies and edit conflicts, the weekly strategy review, the agent choice of a new run, and worker offline. Engine-backed routes are answered from
-// fixtures/engine.json inside the browser, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
+// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification, the follow-through watches with their notification and link,
+// strategy creation, coach replies and edit conflicts, the weekly strategy review, the agent choice of a new run, and worker offline. The live and price routes are answered from
+// fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
 // but 127.0.0.1 fails its scenario, so E2E_BASE_URL must use 127.0.0.1.
 //   E2E_BASE_URL         console origin (default http://127.0.0.1:13000)
 //   E2E_OUT              failure artifacts: one screenshot per failing scenario and lines appended
 //                        to failures.jsonl; nothing there is deleted, so the smoke's artifacts stay
 //   E2E_WORKER_PID_FILE  pid of the worker; the last scenario stops it
+//   PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH  another WebKit build (default: the one Playwright pins)
 // Exits non-zero on any failure. A missing browser is a failure, never a skip.
 import { mkdirSync, readFileSync, appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -21,9 +22,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000';
 const OUT = process.env.E2E_OUT ?? join(tmpdir(), 'console-e2e');
 const WAIT_MS = 15000;
-const fixture = JSON.parse(readFileSync(join(here, 'fixtures/engine.json'), 'utf8'));
-// stubbed paths below /api/v1, as in the smoke
-const ENGINE = /^https?:\/\/[^/]+\/api\/v1\/(?:engine\/|(?:signals|portfolio)(?:\?|$)|instruments\/[^/]+\/(?:live|price|news)(?:\?|$))/;
+// no stored signal of a real pair may raise a notification in a scenario
+const fixture = { 'GET /signals': { signals: [] }, ...JSON.parse(readFileSync(join(here, 'fixtures/market-data.json'), 'utf8')) };
+// stubbed paths below /api/v1
+const STUBBED = /^https?:\/\/[^/]+\/api\/v1\/(?:signals(?:\?|$)|instruments\/[^/]+\/(?:live|price)(?:\?|$))/;
 const stubKey = (method, path) => `${method} ${path.replace(/^\/instruments\/[^/]+\//, '/instruments/*/')}`;
 const STREAM = /\/api\/v1\/stream(?:\?|$)/;
 
@@ -79,7 +81,7 @@ const wizardReview = async (page, name) => {
 };
 
 mkdirSync(OUT, { recursive: true });
-const browser = await webkit.launch();
+const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
 const scenarios = [];
 const scenario = (name, fn) => scenarios.push([name, fn]);
@@ -240,7 +242,7 @@ scenario('a refused, unanswered or discarded rule draft stores nothing', async (
 
 scenario('failed model run from the console', async (page, problems) => {
   await api('POST', '/agents', { id: 'e2e-llm-fail', name: 'E2E failing model agent', instrument: 'SMOKE/TEST', granularity: 'M5', runtime: 'llm', budgets: { maxAttempts: 1 }, enabled: false });
-  // CI runs no engine, so the console's engine run request becomes a demo run
+  // SMOKE/TEST has no stored candles, so the run request of the console becomes a demo run
   await page.route(BASE + '/api/v1/runs', (route) => {
     const req = route.request();
     if (req.method() !== 'POST') return route.continue();
@@ -417,13 +419,18 @@ scenario('failed live poll', async (page) => {
   const label = page.locator('.chart-aside');
   await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
   await see(label.filter({ hasText: 'live · updated' }), 'live · updated', 'console.log');
-  // a page route wins over the context's engine fixture
-  await page.route(LIVE, (route) => route.fulfill({ status: 502, json: { error: 'engine request failed' } }));
+  // a page route wins over the fixture of the context
+  await page.route(LIVE, (route) => route.fulfill({ status: 503, json: { error: 'stored candles are stale' } }));
   await poll();
   // 30 s: an interval poll already in flight before the route may still succeed; the next one fails
-  await see(label.filter({ hasText: 'engine not answering · last update' }), 'engine not answering · last update', 'console.log', 30000);
+  await see(label.filter({ hasText: 'live data unavailable · last update' }), 'live data unavailable · last update', 'console.log', 30000);
   await see(page.locator('.chart-card svg[role="img"]'), 'the chart', 'console.log');
-  if (await page.getByText('Live data unavailable').count()) throw new Error(`${current}: "Live data unavailable" shown while the chart keeps the last live data`);
+  if (await page.getByText(/^Live data unavailable: /).count()) throw new Error(`${current}: "Live data unavailable" shown while the chart keeps the last live data`);
+  // without an earlier success only the line below the chart gives the reason
+  await page.reload({ waitUntil: 'load' });
+  await see(page.getByText('Live data unavailable: stored candles are stale. Showing imported history.', { exact: true }), 'Live data unavailable: stored candles are stale.', 'console.log');
+  const aside = await label.innerText();
+  if (!aside.startsWith('imported history through') || /engine|offline/i.test(aside)) throw new Error(`${current}: the chart header reads "${aside}"`);
   await page.unroute(LIVE);
   await poll();
   await see(label.filter({ hasText: 'live · updated' }), 'live · updated', 'console.log');
@@ -718,7 +725,7 @@ scenario('the Recent alerts card names each source that cannot be read', async (
   let bare = ''; // this source answers 200 without its field
   const source = (url, name, json) => page.route(url, (route) => route.fulfill(down.includes(name) ? { status: 500, json: { error: 'read failed' } } : bare === name ? { status: 200, body: 'not JSON' } : { status: 200, headers: { 'X-MS-Contract': '1' }, json: json() }));
   await source('**/api/v1/alert-rules', 'rule', () => ({ ok: true, rules: [] }));
-  await source('**/api/v1/portfolio', 'trade', () => fixture['GET /portfolio']);
+  await source('**/api/v1/portfolio', 'trade', () => ({ portfolio: { trades: [], positions: [] } }));
   await source('**/api/v1/signals?*', 'signal', () => fixture['GET /signals']);
   await source('**/api/v1/settings', 'settings', () => ({ revision: 1, settings: { watchers: 'SMOKE/TEST|M5' } }));
   await source('**/api/v1/runs?limit=40', 'proposal', () => ({ runs }));
@@ -947,11 +954,11 @@ try {
       const u = new URL(r.url());
       if (u.protocol.startsWith('http') && u.hostname !== '127.0.0.1') problems.push(`request outside 127.0.0.1: ${r.method()} ${r.url()}`);
     });
-    await context.route(ENGINE, (route) => {
+    await context.route(STUBBED, (route) => {
       const req = route.request();
       const key = stubKey(req.method(), new URL(req.url()).pathname.slice('/api/v1'.length));
       if (!(key in fixture)) {
-        problems.push(`unstubbed engine route ${key}`);
+        problems.push(`no fixture for ${key}`);
         return route.fulfill({ status: 501, json: { error: `no fixture for ${key}` } });
       }
       return route.fulfill({ status: 200, json: fixture[key] });

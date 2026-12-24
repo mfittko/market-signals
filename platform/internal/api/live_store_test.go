@@ -24,8 +24,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-// storeEnv is a server on a fresh store with an engine stub that fails the test on any request and a fake candle
-// provider that counts its requests.
+// storeEnv is a server on a fresh store with a fake candle provider that counts its requests.
 type storeEnv struct {
 	st      *queue.Store
 	srv     *Server
@@ -60,7 +59,7 @@ func newStoreEnv(t *testing.T) *storeEnv {
 	if _, err := e.st.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
 	}
-	e.srv = New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: noEngine(t), CandlesURL: up.URL}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.srv = New(Config{WorkerToken: "w", IngestToken: "i", CandlesURL: up.URL}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.hs = httptest.NewServer(e.srv.Handler())
 	t.Cleanup(e.hs.Close)
 	return e
@@ -354,7 +353,7 @@ func TestLiveStoreFreshServerReadsTheTailOnItsFirstCall(t *testing.T) {
 		t.Fatalf("the first call of a fresh server reads the tail once: %s, %d requests", a.Source, e.upCalls.Load())
 	}
 	// a replacement server on the same store starts with an empty cache
-	e.srv = New(Config{EngineURL: e.srv.cfg.EngineURL, CandlesURL: e.srv.cfg.CandlesURL}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.srv = New(Config{CandlesURL: e.srv.cfg.CandlesURL}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.hs = httptest.NewServer(e.srv.Handler())
 	t.Cleanup(e.hs.Close)
 	if a := e.live(t, "M5"); a.Source != "store" || e.upCalls.Load() != 2 {
@@ -599,8 +598,7 @@ func TestConsoleSignalFeedReadsTheStore(t *testing.T) {
 }
 
 // For every alerts owner the signal feed, /live, the instrument page, the Desk, an operator run, the event stream digest
-// and get_recent_signals read the stored rows, and the old feed path is gone. The engine stub fails the test on any
-// request.
+// and get_recent_signals read the stored rows, and the old feed path is gone.
 func TestSignalReadsUseTheStoreForEveryAlertsOwner(t *testing.T) {
 	e := newStoreEnv(t)
 	ctx := t.Context()

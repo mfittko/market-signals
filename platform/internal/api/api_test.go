@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/mfittko/market-signals/platform/internal/tools"
 	"io"
 	"log/slog"
 	"math"
@@ -22,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,44 +39,10 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-// enginePriceCalls counts the requests any fake engine gets on /api/price.
-var enginePriceCalls atomic.Int32
-
-// engineNewsCalls counts the requests any fake engine gets on /api/news.
-var engineNewsCalls atomic.Int32
-
-func fakeEngine(t *testing.T) *httptest.Server {
+// noProvider is the URL of a price and candle provider that answers 404, so no test reads the network.
+func noProvider(t *testing.T) string {
 	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/news", func(w http.ResponseWriter, r *http.Request) {
-		engineNewsCalls.Add(1) // news reads the store, so nothing may reach this
-		http.Error(w, "news is read from the store", http.StatusGone)
-	})
-	mux.HandleFunc("/api/price", func(w http.ResponseWriter, r *http.Request) {
-		enginePriceCalls.Add(1) // the price route reads the provider, so nothing may reach this
-		io.WriteString(w, `{"ok":true,"instrument":"WTICO/USD","time":"2026-01-01T10:05:01Z","bid":93.1,"ask":93.13,"mid":93.115,"spread":0.03}`)
-	})
-	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"method":"`+r.Method+`","origin":"`+r.Header.Get("Origin")+`"}`)
-	})
-	mux.HandleFunc("/api/portfolio-secret", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `leak`) })
-	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"ok":true,"feed":[{"instrument":"WTICO/USD","granularity":"M5","lastCandleTime":"2026-01-01T10:05:00.000000000Z"}]}`)
-	})
-	mux.HandleFunc("/api/signals", func(w http.ResponseWriter, r *http.Request) {
-		t.Error("the engine got a signal request")
-	})
-	s := httptest.NewServer(mux)
-	t.Cleanup(s.Close)
-	return s
-}
-
-// noEngine is the URL of an engine stub that fails the test on any request.
-func noEngine(t *testing.T) string {
-	t.Helper()
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("the engine got %s %s", r.Method, r.URL.Path)
-	}))
+	s := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(s.Close)
 	return s.URL
 }
@@ -93,9 +57,8 @@ func setup(t *testing.T) (*httptest.Server, *queue.Store) {
 
 func serve(t *testing.T, st *queue.Store) (*httptest.Server, *queue.Store) {
 	t.Helper()
-	eng := fakeEngine(t)
-	// the providers point at the fake engine, which has no provider routes, so no test reads the network
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: eng.URL, PricingURL: eng.URL + "/no-pricing", CandlesURL: eng.URL + "/no-candles"},
+	down := noProvider(t)
+	srv := New(Config{WorkerToken: "w", IngestToken: "i", PricingURL: down, CandlesURL: down},
 		st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
@@ -273,7 +236,7 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 		io.WriteString(w, `{"prices":[{"bids":[{"price":"71.10"}],"asks":[{"price":"71.14"}]}]}`)
 	}))
 	t.Cleanup(up.Close)
-	s := New(Config{EngineURL: noEngine(t), PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(Config{PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	started := time.Now().UTC().Truncate(time.Second)
 	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
@@ -335,7 +298,7 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 }
 
 // storeSnapshot stores 300 fresh M5 bars and a paper account, runs the operator snapshot against the pricing fake up
-// and an engine that must get no request, and returns the decoded snapshot and the stored bars.
+// and returns the decoded snapshot and the stored bars.
 func storeSnapshot(t *testing.T, up http.Handler, seed func(st *queue.Store, cs []marketdata.Candle)) (map[string]any, []marketdata.Candle) {
 	t.Helper()
 	ctx := context.Background()
@@ -347,7 +310,7 @@ func storeSnapshot(t *testing.T, up http.Handler, seed func(st *queue.Store, cs 
 	}
 	pr := httptest.NewServer(up)
 	t.Cleanup(pr.Close)
-	s := New(Config{EngineURL: noEngine(t), PricingURL: pr.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(Config{PricingURL: pr.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
 	if err != nil {
 		t.Fatal(err)
@@ -829,13 +792,12 @@ func TestNewsForOneInstrument(t *testing.T) {
 		t.Fatal(err)
 	}
 	// without the jobOwner.news setting the route reads the store; an empty store is 200 with no items
-	before := engineNewsCalls.Load()
 	code, news := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news", "", "", nil)
 	if items, ok := news["items"].([]any); code != 200 || !ok || len(items) != 0 {
 		t.Fatalf("an empty store must answer 200 with no items: %d %v", code, news)
 	}
 
-	// dated rows only, in the engine shape, and no engine call
+	// dated rows only, in the engine shape
 	now := time.Now()
 	ms := func(ago time.Duration) string { return now.Add(-ago).UTC().Format("2006-01-02T15:04:05.000Z") }
 	seedNews(t, st.DB, now, []storedRow{
@@ -858,23 +820,17 @@ func TestNewsForOneInstrument(t *testing.T) {
 	if code, news = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news?hours=48", "", "", nil); code != 200 || len(news["items"].([]any)) != 4 {
 		t.Fatalf("48 hours of stored news must add the old story: %d %v", code, news)
 	}
-	if n := engineNewsCalls.Load() - before; n != 0 {
-		t.Fatalf("the engine got %d news calls", n)
-	}
 
 	if code, _ := call(t, "GET", hs.URL+"/api/v1/instruments/nope/live", "", "", nil); code != 404 {
 		t.Fatalf("unknown instrument must be 404, got %d", code)
 	}
 
-	// a failed store read is a 500, never the engine's copy or an empty list
+	// a failed store read is a 500, never an empty list
 	if _, err := st.DB.ExecContext(ctx, `DROP TABLE news`); err != nil {
 		t.Fatal(err)
 	}
 	if code, news = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news", "", "", nil); code != 500 {
 		t.Fatalf("a failed store read must answer 500: %d %v", code, news)
-	}
-	if n := engineNewsCalls.Load() - before; n != 0 {
-		t.Fatalf("a failed store read must not fall back to the engine, got %d news calls", n)
 	}
 }
 
@@ -1041,7 +997,7 @@ func TestNewsContextMatchesTheEngine(t *testing.T) {
 	}
 }
 
-func TestPriceAnswersFromTheProviderWithoutTheEngine(t *testing.T) {
+func TestPriceAnswersFromTheProvider(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
 	if _, err := st.DB.ExecContext(context.Background(), `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
@@ -1057,19 +1013,15 @@ func TestPriceAnswersFromTheProviderWithoutTheEngine(t *testing.T) {
 			io.WriteString(w, body)
 		}))
 		t.Cleanup(up.Close)
-		srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: fakeEngine(t).URL, PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		srv := New(Config{WorkerToken: "w", IngestToken: "i", PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		hs := httptest.NewServer(srv.Handler())
 		t.Cleanup(hs.Close)
 		return call(t, "GET", hs.URL+"/api/v1/instruments/"+slug+"/price", "", "", nil)
 	}
-	before := enginePriceCalls.Load()
 	code, p := price("wtico-usd", 200, `{"prices":[{"time":"2026-01-01T10:05:01Z","bids":[{"price":"1.12"}],"asks":[{"price":"1.13"}]}]}`)
 	want := map[string]any{"ok": true, "instrument": "WTICO/USD", "time": "2026-01-01T10:05:01Z", "bid": 1.12, "ask": 1.13, "mid": 1.13, "prevMid": nil, "spread": 0.01}
 	if code != 200 || !reflect.DeepEqual(p, want) {
 		t.Fatalf("price: %d %v, want %v", code, p, want)
-	}
-	if n := enginePriceCalls.Load() - before; n != 0 {
-		t.Errorf("the price route must not call the engine, it made %d calls", n)
 	}
 	if code, p := price("wtico-usd", 200, `{"prices":[{"bids":[{"price":"2"}],"asks":[{"price":"2"}]}]}`); code != 200 || !reflect.DeepEqual(p,
 		map[string]any{"ok": true, "instrument": "WTICO/USD", "time": nil, "bid": 2.0, "ask": 2.0, "mid": 2.0, "prevMid": nil, "spread": 0.0}) {
@@ -1089,42 +1041,6 @@ func TestPriceAnswersFromTheProviderWithoutTheEngine(t *testing.T) {
 	} {
 		if code, body := price("wtico-usd", c.status, c.body); code != 502 || !reflect.DeepEqual(body, map[string]any{"error": c.err}) {
 			t.Errorf("%d %s: want 502 with %q, got %d %v", c.status, c.body, c.err, code, body)
-		}
-	}
-}
-
-func TestEngineProxyAllowlist(t *testing.T) {
-	ts, _ := setup(t)
-	get := func(method, path string) (int, string) {
-		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader("{}"))
-		req.Header.Set("Origin", ts.URL)
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		b, _ := io.ReadAll(res.Body)
-		return res.StatusCode, string(b)
-	}
-	for _, p := range []string{"/api/v1/engine/portfolio-secret", "/api/v1/engine/health", "/api/v1/engine/../x"} {
-		if code, _ := get("GET", p); code != 404 {
-			t.Fatalf("%s should be refused, got %d", p, code)
-		}
-	}
-	// standing rules the bot reads are not a console surface
-	for _, m := range []string{"GET", "POST"} {
-		if code, _ := get(m, "/api/v1/engine/memories"); code != 404 {
-			t.Fatalf("%s memories should be refused, got %d", m, code)
-		}
-	}
-	if code, _ := get("DELETE", "/api/v1/engine/settings"); code != 405 {
-		t.Fatalf("DELETE settings should be refused, got %d", code)
-	}
-	for _, route := range []string{"/api/v1/engine/predict", "/api/v1/engine/predictions"} {
-		for _, method := range []string{"GET", "POST"} {
-			if code, _ := get(method, route); code != 404 {
-				t.Fatalf("%s %s should be refused, got %d", method, route, code)
-			}
 		}
 	}
 }
@@ -2427,7 +2343,7 @@ func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 	now := time.Now()
 	seedNews(t, st.DB, now, []storedRow{{"WTICO/USD", "gdelt", "gdelt", "Tanker hit", time.Hour, "https://n.example/a", nil, 0}})
 	storeSignal(t, st.DB, "M5", time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC), "sell")
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: noEngine(t)}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	srv.hub.every = 100 * time.Millisecond
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
@@ -2582,89 +2498,19 @@ func TestHealthReportsTheNewestMarkedBackup(t *testing.T) {
 	}
 }
 
-// The counter is process-wide, so the test compares the counts before and after.
-func TestHealthCountsEveryEngineRequest(t *testing.T) {
-	ctx := t.Context()
-	st := queue.NewDB(testutil.DB(t))
-	// the newest bar opens in the current minute, so the monitor feed is fresh and holds nothing back
-	bars := make([]marketdata.Candle, 130)
-	newest := time.Now().UTC().Truncate(time.Minute)
-	for i := range bars {
-		bars[i] = marketdata.Candle{Time: newest.Add(-time.Duration(len(bars)-1-i) * time.Minute), Open: 70, High: 71, Low: 69, Close: 70, Volume: 10, Complete: true}
-	}
-	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M1", bars); err != nil {
-		t.Fatal(err)
-	}
-	eng := fakeEngine(t)
-	const dead = "http://127.0.0.1:1" // refuses every connection
-	start := func(engine string) string {
-		hs := httptest.NewServer(New(Config{EngineURL: engine}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
-		t.Cleanup(hs.Close)
-		return hs.URL
-	}
-	up, down, unset := start(eng.URL), start(dead), start("")
-	read := func(base string) map[string]any {
-		t.Helper()
-		code, out := call(t, "GET", base+"/api/v1/health", "", "", nil)
-		counts, ok := out["engine"].(map[string]any)["requests"].(map[string]any)
-		if code != 200 || !ok {
-			t.Fatalf("health: %d %v", code, out["engine"])
-		}
-		return counts
-	}
-	send := func(want int, method, target, body string) {
-		t.Helper()
-		code, out := call(t, method, target, "", body, map[string]string{"X-Test": "secret-header"})
-		if code != want {
-			t.Fatalf("%s %s: got %d, want %d: %v", method, target, code, want, out)
-		}
-	}
-
-	before := read(unset)
-	var out any
-	if err := tools.NewEngine(eng.URL).Get(ctx, "/api/settings", url.Values{"instrument": {"secret-query"}}, &out); err != nil {
-		t.Fatal(err)
-	}
-	if err := tools.NewEngine(dead).Get(ctx, "/api/settings", nil, &out); err == nil {
-		t.Fatal("the dead engine answered")
-	}
-	// refused before any request is sent
-	send(404, "GET", up+"/api/v1/engine/health", "")
-	send(404, "GET", up+"/api/v1/engine/signals", "")
-	send(404, "GET", down+"/api/v1/engine/signals", "")
-	send(404, "POST", up+"/api/v1/engine/settings", `{"watchers":"SECRET/BODY|M5"}`)
-	send(502, "GET", unset+"/api/v1/engine/signals", "")
-	// the signal feed and the monitor ask the engine for nothing
-	send(200, "GET", up+"/api/v1/signals?instrument=secret-query", "")
-	seedAccount(t, st)
-	if m, err := (monitor.EngineFeed{DB: st.DB}).Market(ctx, "WTICO/USD", "M1"); err != nil || m.Stale {
-		t.Fatal(m.Stale, err)
-	}
-
-	got := map[string]float64{}
-	for route, n := range read(up) { // this read asks the engine for its health and counts that request
-		was, _ := before[route].(float64)
-		if d := n.(float64) - was; d != 0 {
-			got[route] = d
-		}
-	}
-	want := map[string]float64{"GET /api/settings": 2, "GET /api/health": 1}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("engine requests:\n got %v\nwant %v", got, want)
-	}
-}
-
 func TestHealthReportsTheBuild(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
-	// port 1 refuses the engine probe, so the health answer is degraded and must still be 200 and ok
-	hs := httptest.NewServer(New(Config{EngineURL: "http://127.0.0.1:1"}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	hs := httptest.NewServer(New(Config{}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
 	defer hs.Close()
 	code, out := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
 	if code != 200 || out["ok"] != true {
 		t.Fatalf("health: %d %v", code, out["ok"])
 	}
-	if d, _ := out["degraded"].([]any); len(d) == 0 || d[0].(map[string]any)["name"] != "engine_unreachable" {
+	if d, ok := out["degraded"].([]any); !ok || len(d) != 0 {
 		t.Fatalf("degraded: %v", out["degraded"])
+	}
+	if engine, ok := out["engine"]; ok {
+		t.Fatalf("health still reports an engine: %v", engine)
 	}
 	capReached := func(out map[string]any) bool {
 		d, _ := out["degraded"].([]any)
