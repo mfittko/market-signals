@@ -50,6 +50,7 @@ try {
           const response = await route.fetch();
           const json = await response.json();
           json.portfolio.realizedTotal = total;
+          json.portfolio.cash = 900 + (total ?? 10);
           json.portfolio.equity = 1006 + (total ?? 10);
           await route.fulfill({ response, json });
         });
@@ -67,6 +68,8 @@ try {
           const [trade] = json.portfolio.trades;
           trade.entry_time = new Date(+new Date(trade.close_time) - 2 * 86400e3).toISOString();
           json.portfolio.realizedTotal = trade.realized + carry;
+          json.portfolio.cash += carry;
+          json.portfolio.equity += carry;
           await route.fulfill({ response, json });
         });
         await page.goto('/portfolio');
