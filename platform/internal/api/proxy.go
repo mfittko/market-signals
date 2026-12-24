@@ -1,91 +1,20 @@
 package api
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
-	"fmt"
-	"io"
-	"maps"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"slices"
-	"strings"
-	"sync"
 	"time"
 
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 // engineRoutes is the allowlist of engine routes the console may reach through
 // /api/v1/engine/. A GET, HEAD or POST outside this list answers 404, any other method
 // answers 405 from the router, so the proxy never becomes a general gateway to the engine.
-// Secrets come back masked from the engine itself.
-var engineRoutes = map[string]bool{
-	"GET /settings": true, "POST /settings": true,
-}
-
-// consoleSettingsKeys is the allowlist of engine settings the console Settings page writes.
-// Every other key is refused. That keeps out the bot object (paper bot switches, allocation
-// and risk change what the engine trades; console agents only advise), keys ending in Bin
-// (an executable the engine runs), file paths such as notesFile, and any key the engine
-// adds later. A new console field must be added here.
-var consoleSettingsKeys = map[string]bool{
-	// Chat and model
-	"provider": true, "models": true, "OPENAI_BASE_URL": true, "OPENAI_API_KEY": true,
-	"ANTHROPIC_API_KEY": true, "maxCompletionTokens": true,
-	// Watchers
-	"watchers": true,
-	// Alerts
-	"PUSHOVER_ENABLED": true, "PUSHOVER_USER": true, "PUSHOVER_TOKEN": true,
-	// Signal filter, indicators and news
-	"ind": true, "freshBars": true, "impulseVolMult": true, "impulseVolWindow": true,
-	"impulseCooldownBars": true, "filterMaxCompletionTokens": true, "keepFresh": true,
-	"sentinelSourceFootnotes": true, "NEWSAPI_AI_MODE": true, "GNEWS_MODE": true,
-	// Live prediction
-	"TYPESAFE_API_KEY": true, "predictionEnabled": true,
-}
-
-// refusedSettingsKeys lists, sorted, the patch keys the console may not write.
-func refusedSettingsKeys(patch map[string]json.RawMessage) []string {
-	var out []string
-	for _, k := range slices.Sorted(maps.Keys(patch)) {
-		if !consoleSettingsKeys[k] {
-			out = append(out, k)
-		}
-	}
-	return out
-}
-
-// settingsRevisionHeader names the store revisions before and after the import of an engine save, as "6 7". A
-// console tab that holds the first one moves to the second, so its own engine save is no conflict for it.
-const settingsRevisionHeader = "X-MS-Settings-Revision"
-
-// importEngineSave mirrors the engine file into the store after the engine accepted a settings save. A failed
-// import is logged and the engine's answer stands.
-func (s *Server) importEngineSave(res *http.Response) error {
-	req := res.Request
-	if s.cfg.SettingsPath == "" || res.StatusCode != http.StatusOK || req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/api/settings") {
-		return nil
-	}
-	// The engine has saved, so a browser that leaves now must not stop the import.
-	rep, err := settings.Import(context.WithoutCancel(req.Context()), s.st.DB, s.cfg.SettingsPath)
-	if err != nil {
-		s.log.Error("settings import failed after a console save; the stored settings stay", "err", err)
-		return nil
-	}
-	if len(rep.Skipped) > 0 {
-		s.log.Warn("settings import skipped keys after a console save", "skipped", rep.Skipped)
-	}
-	before := rep.Revision
-	if len(rep.Changed) > 0 {
-		before-- // a write adds exactly one revision
-	}
-	res.Header.Set(settingsRevisionHeader, fmt.Sprintf("%d %d", before, rep.Revision))
-	return nil
-}
+// The list is empty, so no request reaches the engine: Go owns the settings, strategies and memories, and every
+// signal read uses the Go store. A console tab from before a deploy gets 404, or 502 without an engine URL.
+var engineRoutes = map[string]bool{}
 
 // engineProxy forwards an allowlisted request to the engine.
 func (s *Server) engineProxy() http.Handler {
@@ -97,10 +26,6 @@ func (s *Server) engineProxy() http.Handler {
 	}
 	rp := httputil.NewSingleHostReverseProxy(target)
 	rp.Transport = &http.Transport{ResponseHeaderTimeout: 180 * time.Second}
-	rp.ModifyResponse = s.importEngineSave
-	// One settings save at a time, from the watcher guard to the import. Else an import could store a file that a
-	// later save has already replaced.
-	var saving sync.Mutex
 	rp.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "engine unreachable", "hint": err.Error()})
 	}
@@ -109,28 +34,6 @@ func (s *Server) engineProxy() http.Handler {
 		if !engineRoutes[r.Method+" "+sub] {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not an allowed engine route"})
 			return
-		}
-		if r.Method == http.MethodPost && sub == "/settings" {
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
-			var patch map[string]json.RawMessage
-			if err != nil || json.Unmarshal(body, &patch) != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "settings must be a JSON object"})
-				return
-			}
-			if ks := refusedSettingsKeys(patch); len(ks) > 0 {
-				writeJSON(w, http.StatusForbidden, map[string]any{"error": "the console may not write the engine settings " + strings.Join(ks, ", "), "hint": "change them in the engine's own settings page"})
-				return
-			}
-			saving.Lock()
-			defer saving.Unlock()
-			if wl, ok := patch["watchers"]; ok {
-				if msg := s.watcherRemovalRefusal(r.Context(), wl); msg != "" {
-					writeJSON(w, http.StatusConflict, map[string]any{"error": msg})
-					return
-				}
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			r.ContentLength = int64(len(body))
 		}
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/api" + sub

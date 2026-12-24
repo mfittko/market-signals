@@ -136,9 +136,12 @@ esac`)
 		?,'typesafe-jev',NULL,'short','{"short":1,"long":0,"no_trade":0}',0.5,3,1,1,'{}')`, time.Now().UTC().Format("2006-01-02T15:04:05.000Z")); err != nil {
 		t.Fatal(err)
 	}
-	cfg := api.Config{}
+	// a running engine must not take part in a turn, not even in the two save tools
+	engine := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { t.Error("engine request", r.Method, r.URL) }))
+	defer engine.Close()
+	cfg := api.Config{EngineURL: engine.URL}
 	configureChat(&cfg, st.DB, "", slog.Default())
-	cfg.ChatTools = chatTools(st.DB, "", client)
+	cfg.ChatTools = chatTools(st.DB, client)
 	if out := sendChat(t.Context(), api.New(cfg, st, slog.Default()).Handler()); !strings.Contains(out, `"type":"done"`) {
 		t.Fatal(out)
 	}
@@ -158,7 +161,8 @@ func TestChatSourceFailure(t *testing.T) {
 	t.Chdir("../..")
 	fakeNode(t, `echo private
 exit 1`)
-	g := chatTools(testutil.DB(t), "", &http.Client{Transport: chatTransport(func(r *http.Request) (*http.Response, error) {
+	d := testutil.DB(t)
+	g := chatTools(d, &http.Client{Transport: chatTransport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader("private"))}, nil
 	})})
 	for _, name := range []string{"fxempire_articles", "truthsocial_posts"} {
@@ -167,15 +171,12 @@ exit 1`)
 			t.Fatal(out, failed, err)
 		}
 	}
-	path := filepath.Join(t.TempDir(), "settings.json")
-	sentinel := chatTools(testutil.DB(t), path, nil)
-	for _, body := range []string{"{", `{"GNEWS_MODE":"invalid"}`} {
-		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := sentinel.Sentinel(t.Context(), "EUR/USD", 12, 15); err == nil {
-			t.Fatal("accepted invalid settings")
-		}
+	if _, err := d.Exec("ALTER TABLE settings RENAME TO gone"); err != nil {
+		t.Fatal(err)
+	}
+	// errChatSource would come from the script, which must not run
+	if _, err := g.Sentinel(t.Context(), "EUR/USD", 12, 15); err == nil || err == errChatSource {
+		t.Fatal("Sentinel ran without readable settings", err)
 	}
 	fakeNode(t, "/bin/sleep 20 & wait")
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)

@@ -4,6 +4,9 @@
 // transaction and proves a list of invariants before it commits. A dry run
 // executes the same code and rolls back. Every table uses natural or source keys
 // with ON CONFLICT DO NOTHING, so a re-run only adds what is new.
+//
+// Go owns the strategies and the memories, so the importer neither reads nor
+// checks these two engine tables.
 package legacy
 
 import (
@@ -189,12 +192,10 @@ func (im *importer) run(o Options) error {
 		{"candles", im.candles},
 		{"signals", im.signals},
 		{"signal_snapshots", im.signalSnapshots},
-		{"strategies", im.strategies},
 		{"trades", im.trades},
 		{"bot_journal", im.journal},
 		{"portfolio_account", im.portfolio},
 		{"chat", im.chat},
-		{"standing_rules", im.rules},
 		{"prompt_versions", im.prompts},
 		{"predictions", im.predictions},
 		{"rechecks", im.rechecks},
@@ -493,22 +494,6 @@ func readStrategies(ctx context.Context, src *sql.DB) ([]EngineStrategy, error) 
 	return out, rows.Err()
 }
 
-func (im *importer) strategies() error {
-	rows, err := readStrategies(im.ctx, im.src)
-	if err != nil {
-		return err
-	}
-	b := &batch{}
-	for _, s := range rows {
-		b.Queue(StrategyInsert, s.Args()...)
-	}
-	n, err := im.send("strategies", b)
-	if err != nil {
-		return err
-	}
-	return im.finish("strategies", `SELECT count(*) FROM strategies`, n)
-}
-
 // trades also links each trade to the strategy version recorded when its
 // position opened (the journal's open entry carries a strategyVersion hash)
 // and to the strategy name (the bot's decision entry carries strategyName and
@@ -754,41 +739,6 @@ func (im *importer) chat() error {
 	return im.finish("chat_messages", `SELECT count(*)`+messages, mn)
 }
 
-func (im *importer) rules() error {
-	rows, err := im.src.QueryContext(im.ctx, `SELECT id, content, weight, source, archived, created_at, updated_at FROM memories`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	b := &batch{}
-	for rows.Next() {
-		var id int64
-		var content, source, created, updated string
-		var weight, archived int
-		if err := rows.Scan(&id, &content, &weight, &source, &archived, &created, &updated); err != nil {
-			return err
-		}
-		ct, err := ParseTime(created)
-		if err != nil {
-			return fmt.Errorf("memory:%d: %w", id, err)
-		}
-		ut, err := ParseTime(updated)
-		if err != nil {
-			return fmt.Errorf("memory:%d: %w", id, err)
-		}
-		b.Queue(`INSERT INTO standing_rules (source_key,content,weight,source,archived,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
-			fmt.Sprintf("memory:%d", id), content, weight, source, archived != 0, db.TS(ct), db.TS(ut))
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	n, err := im.send("standing_rules", b)
-	if err != nil {
-		return err
-	}
-	return im.finish("standing_rules", `SELECT count(*) FROM memories`, n)
-}
-
 func (im *importer) prompts() error {
 	rows, err := im.src.QueryContext(im.ctx, `SELECT id, gate, version, prompt, created_by, created_at, active FROM gate_prompts`)
 	if err != nil {
@@ -807,7 +757,7 @@ func (im *importer) prompts() error {
 		if err != nil {
 			return fmt.Errorf("prompt:%d: %w", id, err)
 		}
-		// Bulk import only appends history. memories-import -prompts reconciles activation.
+		// The import only appends history. A version that is active in Go stays active.
 		b.Queue(`INSERT INTO prompt_versions (gate,version,prompt,created_by,created_at,active,engine_id)
 			VALUES ($1,$2,$3,$4,$5,$6 AND NOT EXISTS(SELECT 1 FROM prompt_versions WHERE gate=$1 AND active=1),$7)
 			ON CONFLICT(gate,version) DO NOTHING`, gate, version, prompt, by, db.TS(t), active != 0, id)
@@ -1307,41 +1257,6 @@ func (im *importer) invariants(o Options) error {
 		}
 	}
 
-	// 1b. a console-authored version with the same name and number would make the
-	// insert skip the legacy row; the row counts alone would still pass
-	var clashes []string
-	srows, err := im.src.QueryContext(ctx, `SELECT name, version, prompt FROM strategies`)
-	if err != nil {
-		return err
-	}
-	type sv struct {
-		name, prompt string
-		version      int
-	}
-	var svs []sv
-	for srows.Next() {
-		var s sv
-		if err := srows.Scan(&s.name, &s.version, &s.prompt); err != nil {
-			srows.Close()
-			return err
-		}
-		svs = append(svs, s)
-	}
-	srows.Close()
-	if err := srows.Err(); err != nil {
-		return err
-	}
-	for _, s := range svs {
-		var same bool
-		if err := im.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND version=$2 AND prompt=$3)`, s.name, s.version, s.prompt).Scan(&same); err != nil {
-			return err
-		}
-		if !same {
-			clashes = append(clashes, fmt.Sprintf("%s v%d", s.name, s.version))
-		}
-	}
-	im.rep.check("legacy strategy versions kept intact", len(clashes) == 0, "%d clash with a different console version %v", len(clashes), clashes)
-
 	// 2. candles match per instrument and granularity
 	src := map[string]int{}
 	rows, err := im.src.QueryContext(ctx, `SELECT instrument||'|'||granularity, count(*) FROM candles GROUP BY 1`)
@@ -1422,36 +1337,6 @@ func (im *importer) invariants(o Options) error {
 		return err
 	}
 	im.rep.check("every trade has a journal open entry", orphan == 0, "%d trades without one", orphan)
-
-	// 5. each enabled imported agent points at a strategy that exists and is active
-	var missing []string
-	arows, err := im.tx.QueryContext(ctx, `SELECT DISTINCT strategy_name FROM agents WHERE legacy_bot AND enabled AND strategy_name IS NOT NULL`)
-	if err != nil {
-		return err
-	}
-	var names []string
-	for arows.Next() {
-		var n string
-		if err := arows.Scan(&n); err != nil {
-			arows.Close()
-			return err
-		}
-		names = append(names, n)
-	}
-	arows.Close()
-	if err := arows.Err(); err != nil {
-		return err
-	}
-	for _, n := range names {
-		var ok bool
-		if err := im.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM strategies WHERE name=$1 AND active AND NOT archived)`, n).Scan(&ok); err != nil {
-			return err
-		}
-		if !ok {
-			missing = append(missing, n)
-		}
-	}
-	im.rep.check("every bot strategy exists and is active", len(missing) == 0, "%d checked, %d missing %v", len(names), len(missing), missing)
 	return nil
 }
 

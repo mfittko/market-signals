@@ -1,1 +1,1 @@
-- Platform: `cmd/import` leaves out the predictions of the provider `local` and notes their number. A dry run compares the JSON columns `context`, `snapshot` and `spec` by content, and a value in `predictions.detail` fails it only for another provider. The strategy check covers enabled agents only (#697)
+- Platform: `cmd/import` leaves out the predictions of the provider `local` and notes their number. A dry run compares the JSON columns `context` and `snapshot` by content, and a value in `predictions.detail` fails it only for another provider (#697)

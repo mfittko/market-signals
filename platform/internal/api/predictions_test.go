@@ -5,8 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,15 +31,12 @@ func TestPredictionRoutes(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}
 	})
 	const post = "/api/v1/predict"
-	path := filepath.Join(t.TempDir(), "settings.json")
-	e.srv.gw.Predictions.SettingsPath = path
-	configure := func(body string) {
+	configure := func(enabled, key string) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		if _, _, err := settings.Write(t.Context(), e.st.DB, settings.FromAPI, map[string]any{"predictionEnabled": enabled, "TYPESAFE_API_KEY": key}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	configure(`{"predictionEnabled":true,"TYPESAFE_API_KEY":"fixture"}`)
 	const history = "/api/v1/predictions?instrument=WTICO/USD&granularity=M5"
 	const reuse = `{"instrument":"WTICO/USD","granularity":"M5","reuse":true}`
 	request := func(method, path, body string, status int) []prediction.Run {
@@ -68,9 +63,7 @@ func TestPredictionRoutes(t *testing.T) {
 	}
 	request("GET", post, "", 405)
 	request("POST", post, reuse, 409)
-	if _, _, err := settings.Write(t.Context(), e.st.DB, settings.FromImport, map[string]any{"predictionEnabled": "1", "TYPESAFE_API_KEY": "fixture"}, nil); err != nil {
-		t.Fatal(err)
-	}
+	configure("1", "fixture")
 	for _, body := range []string{"", "null", reuse + "{}", strings.Replace(reuse, "true", "null", 1),
 		strings.Replace(reuse, "true", "1", 1), strings.Replace(reuse, "reuse", "reUse", 1),
 		strings.Replace(reuse, "M5", "M7", 1), strings.Replace(reuse, "WTICO/USD", "?", 1)} {
@@ -119,20 +112,14 @@ func TestPredictionRoutes(t *testing.T) {
 	if runs := request("GET", strings.Replace(history, "M5", "M1", 1), "", 200); len(runs) != 0 || calls.Load() != 3 {
 		t.Fatal(runs)
 	}
-	for _, cfg := range []string{
-		`{"predictionEnabled":false,"TYPESAFE_API_KEY":"fixture"}`,
-		`{"predictionEnabled":true}`,
-		`{"predictionEnabled":true,"TYPESAFE_API_KEY":"rotated"}`,
-		`{"predictionEnabled":true,"TYPESAFE_API_KEY":"fixture"`,
-	} {
-		configure(cfg)
+	for _, cfg := range [][2]string{{"0", "fixture"}, {"1", ""}} {
+		configure(cfg[0], cfg[1])
 		request("POST", post, strings.Replace(reuse, "true", "false", 1), 409)
 	}
-	e.srv.gw.Predictions.SettingsPath = path + ".missing"
-	request("POST", post, strings.Replace(reuse, "true", "false", 1), 409)
 	if calls.Load() != 3 {
 		t.Fatal("paid after settings changed")
 	}
+	configure("1", "fixture")
 	if _, err := e.st.DB.Exec("DROP TABLE predictions"); err != nil {
 		t.Fatal(err)
 	}

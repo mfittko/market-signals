@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -20,19 +19,18 @@ var (
 	ErrStore = errors.New("prediction store unavailable")
 )
 
-// MatchesConsent checks that prediction is enabled for the same credential.
-func MatchesConsent(values map[string]any, key string) bool {
+// matchesConsent checks that prediction is enabled for the same credential.
+func matchesConsent(values map[string]any, key string) bool {
 	current, _ := values["TYPESAFE_API_KEY"].(string)
 	return Active(current, values["predictionEnabled"]) && trimKey(current) == trimKey(key)
 }
 
 type Service struct {
-	LoadCandles  func(context.Context, string, string) ([]indicator.Candle, error)
-	Transport    http.RoundTripper
-	Now          func() time.Time
-	SettingsPath string
-	mu           sync.Mutex
-	inflight     map[string]*flight
+	LoadCandles func(context.Context, string, string) ([]indicator.Candle, error)
+	Transport   http.RoundTripper
+	Now         func() time.Time
+	mu          sync.Mutex
+	inflight    map[string]*flight
 }
 
 type flight struct {
@@ -120,18 +118,10 @@ func (s *Service) Current(ctx context.Context, d *sql.DB, instrument, gran strin
 				q.Latest = &latest[0]
 			}
 		}
-		// Either the Go store or a configured engine file can revoke consent between attempts.
+		// A settings change can revoke consent between attempts.
 		q.allowAttempt = func() bool {
 			store, err := settings.Load(ctx, d)
-			if err != nil || !MatchesConsent(store.Values, key) {
-				return false
-			}
-			if s.SettingsPath == "" {
-				return true
-			}
-			data, err := os.ReadFile(s.SettingsPath)
-			var engine map[string]any
-			return err == nil && json.Unmarshal(data, &engine) == nil && MatchesConsent(engine, key)
+			return err == nil && matchesConsent(store.Values, key)
 		}
 		r, err := Predict(ctx, s.Transport, q)
 		if err != nil {

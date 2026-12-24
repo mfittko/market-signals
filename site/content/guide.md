@@ -26,9 +26,9 @@ scripts/dev.sh up
 open http://127.0.0.1:3000
 ```
 
-In the console's Settings, choose a model provider and enter its endpoint and key. This provider drives the engine's filter and chat. The console's `llm` agents need an OpenAI-compatible endpoint and key. Only agents with the `claude-code` runtime use your local Claude Code login. Then tick the markets and timeframes you want to watch.
+In the console's Settings, choose a model provider and enter its endpoint and key. This provider drives the copilot chat and the alert filter of the Go control plane. The console's `llm` agents need an OpenAI-compatible endpoint and key. Only agents with the `claude-code` runtime use your local Claude Code login. Then tick the markets and timeframes you want to watch.
 
-While the api has an engine settings file (`MS_SETTINGS`), the running engine refuses these saves. Set the values by hand in `data/settings.json` instead: `provider`, the endpoint `OPENAI_BASE_URL`, the model under the provider's name in `models`, the key `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, and the watched pairs in `watchers`, for example `"WTICO/USD|M5"`. Go reads the edit at the next api start.
+The console saves these settings in the Go database. The engine keeps its own settings in `data/settings.json`, and neither side reads the settings of the other.
 
 ## Check the desk
 
@@ -52,7 +52,9 @@ The news card on the instrument page shows headlines in English and only those t
 
 ![The news card for WTI.](screen:news "Each headline names its source and shows whether it was translated, summarized or flagged as an escalation.")
 
-The free news stack needs no key: Google News, GDELT, Al Jazeera, OilPrice.com and Yahoo Finance. For fresher articles, add a [NewsAPI.ai](https://newsapi.ai) key as `NEWSAPI_AI_KEY` in the engine's `data/settings.json` and adjust its request budget, `NEWSAPI_AI_REQUEST_BUDGET`. Edit the file by hand. The engine fetches NewsAPI.ai when it filters a fresh signal, when a bot deliberates and when you ask the copilot chat for news. The budget caps only the engine's own pulls. When it is used up, these pulls stop, and decisions use the other providers and the articles already stored. News requests that the chat or a bot makes through the `sentinel_news` tool are not counted and continue. Set the NewsAPI.ai mode, `NEWSAPI_AI_MODE`, to `auto`, `shadow` or `off` in the same file. In `shadow` the engine records the articles but keeps them out of prompts. GNews is a second provider and stays off until you enable it.
+The free news stack needs no key: Google News, GDELT, Al Jazeera, OilPrice.com and Yahoo Finance. For fresher articles, get a [NewsAPI.ai](https://newsapi.ai) key. The copilot chat uses it when you ask for news. It reads `NEWSAPI_AI_KEY` from the Go settings. The Settings page has no field for this key, so send it with `PATCH /api/v1/settings`. Choose the NewsAPI.ai mode, `auto`, `shadow` or `off`, on the Settings page. These chat requests are not counted against a budget.
+
+The engine reads its own key, mode and request budget (`NEWSAPI_AI_KEY`, `NEWSAPI_AI_MODE` and `NEWSAPI_AI_REQUEST_BUDGET`) from `data/settings.json`, which you edit by hand. It fetches NewsAPI.ai when it filters a fresh signal and when a bot deliberates. When the budget is used up, these pulls stop, and decisions use the other providers and the articles already stored. In `shadow` the engine records the articles but keeps them out of prompts. GNews is a second provider and stays off until you enable it.
 
 ## Ask for a prediction
 
@@ -60,15 +62,15 @@ The prediction card on the instrument page asks a paid prediction provider wheth
 
 ![The prediction card for WTI M5.](screen:prediction "One prediction with its probabilities, setup quality and the warning that it has no demonstrated edge.")
 
-Prediction is off by default. Enter the provider key and switch it on in the "Prediction model" card on the console Settings page. While the api has an engine settings file (`MS_SETTINGS`), the running engine refuses this save. Then set `TYPESAFE_API_KEY` and `predictionEnabled` (`"1"` for on) by hand in `data/settings.json` and restart the api. Every run is a paid provider call. The prediction is advisory: the bots, the alert filter and the notifier never read it. When an auto-updated prediction flips between long and short, the visible console tab can send a desktop notification. This needs the browser's notification permission and the "Prediction flips between long and short" option under "Desktop notifications from this console" on the Settings page. In a historic backtest these predictions were not more accurate than chance, so treat a prediction as one input among others.
+Prediction is off by default. Enter the provider key and switch it on in the "Prediction model" card on the console Settings page. Every run is a paid provider call. The prediction is advisory: the bots, the alert filter and the notifier never read it. When an auto-updated prediction flips between long and short, the visible console tab can send a desktop notification. This needs the browser's notification permission and the "Prediction flips between long and short" option under "Desktop notifications from this console" on the Settings page. In a historic backtest these predictions were not more accurate than chance, so treat a prediction as one input among others.
 
 ## Ask the copilot
 
-The copilot chat sits on every instrument page. It is the console's trading copilot on your configured model provider. Each question carries the current view: the quote, the candles, the signal history, your notes, your trader memory and the bot's results. On the OpenAI and Anthropic providers, the copilot can widen that context with tools: FXEmpire articles, the breaking-news feed (with NewsAPI.ai when it is configured), Truth Social posts and live rates. Its answers link the articles it used.
+The copilot chat sits on every instrument page. It is the console's trading copilot on your configured model provider. It runs on OpenAI, on an OpenAI-compatible endpoint or on your Claude Code login. It has no backend for the Anthropic API or for pi. Each question carries the current view: the quote, the latest candles, the latest signals, the indicator summary, your trader memory and the last messages of the conversation. With OpenAI or an OpenAI-compatible endpoint, the copilot can widen that context with tools: FXEmpire articles, the breaking-news feed (with NewsAPI.ai when it is configured), Truth Social posts, live rates and, when predictions are on, the market prediction. Claude Code answers without tools.
 
 ![The copilot chat on the WTI page, answering with linked headlines.](screen:chat "The copilot ties fresh headlines to the chart and the last signal, with links to each article.")
 
-Conversations are saved per market and timeframe, so you can reopen one later. The copilot can save a strategy, memory or gate-prompt draft for you, but a draft never takes effect on its own. You activate it yourself.
+Conversations are saved per market and timeframe, so you can reopen one later. With tools, the copilot can save an inactive draft of a strategy or gate prompt, which you activate yourself. It can also propose a memory or draft an alert rule. A memory is saved only after you press "Confirm memory", and a rule only after you press "Create".
 
 ## Ask an agent
 

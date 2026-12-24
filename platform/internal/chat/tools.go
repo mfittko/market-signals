@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -59,35 +58,14 @@ func limit(maximum, fallback int) map[string]any {
 	return map[string]any{"type": "integer", "minimum": 1, "maximum": maximum, "default": fallback}
 }
 
-// CurrentSettings uses the live file over the startup mirror until the console writes through Go.
-func CurrentSettings(ctx context.Context, d *sql.DB, path string) (map[string]any, error) {
-	if path == "" {
-		snap, err := settings.Load(ctx, d)
-		return snap.Values, err
-	}
-	var values map[string]any
-	raw, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(raw, &values) != nil || values == nil {
-		return nil, errUnavailable
-	}
-	return values, nil
-}
-
-// Check both sources even for cached results. Current also checks before paid attempts.
+// Check consent even for cached results. Current also checks before paid attempts.
 func (g *ToolGateway) predictionEnabled(ctx context.Context) bool {
 	if g.Prediction == nil || g.DB == nil {
 		return false
 	}
 	cfg, err := settings.Load(ctx, g.DB)
 	key, _ := cfg.Values["TYPESAFE_API_KEY"].(string)
-	if err != nil || !prediction.Active(key, cfg.Values["predictionEnabled"]) {
-		return false
-	}
-	if g.Prediction.SettingsPath == "" {
-		return true
-	}
-	live, err := CurrentSettings(ctx, g.DB, g.Prediction.SettingsPath)
-	return err == nil && prediction.MatchesConsent(live, key)
+	return err == nil && prediction.Active(key, cfg.Values["predictionEnabled"])
 }
 
 func (g *ToolGateway) Defs() []tools.Def {

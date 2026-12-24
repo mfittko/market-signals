@@ -3,9 +3,6 @@ package prediction
 import (
 	"context"
 	"net/http"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,11 +14,9 @@ import (
 )
 
 func TestCurrentRechecksTheGoStoreBeforeRetry(t *testing.T) {
-	for _, name := range []string{"unchanged", "disabled", "cleared", "rotated", "unreadable",
-		"no file: unchanged", "no file: disabled", "no file: cleared", "no file: rotated", "no file: unreadable"} {
-		t.Run(name, func(t *testing.T) {
+	for _, mode := range []string{"unchanged", "disabled", "cleared", "rotated", "unreadable"} {
+		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			mode, noFile := strings.CutPrefix(name, "no file: ")
 			ctx, d, q := t.Context(), testutil.DB(t), sample()
 			write := func(key, enabled string) {
 				t.Helper()
@@ -30,17 +25,9 @@ func TestCurrentRechecksTheGoStoreBeforeRetry(t *testing.T) {
 				}
 			}
 			write(q.Key, "1")
-			path := filepath.Join(t.TempDir(), "settings.json")
-			if err := os.WriteFile(path, []byte(`{"predictionEnabled":true,"TYPESAFE_API_KEY":"k"}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if noFile {
-				path = ""
-			}
 			calls := 0
 			s := Service{
-				SettingsPath: path,
-				Now:          func() time.Time { return q.Now },
+				Now: func() time.Time { return q.Now },
 				LoadCandles: func(ctx context.Context, _, _ string) ([]indicator.Candle, error) {
 					return q.LoadCandles(ctx)
 				},

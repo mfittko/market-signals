@@ -8,7 +8,8 @@
 #   scripts/switch-launchd.sh rollback [--with-watcher]   remove the console jobs, the daily jobs, the watchdog job and consoleUrl, restore the original server plist and the main checkout;
 #                                        the old five-minute watcher stays off unless you add --with-watcher
 #
-# The engine reads and writes data/ (settings, candles, portfolio) in the main checkout, so no state is copied or lost.
+# The engine keeps its files in data/ of the main checkout, so no state is copied or lost. `up` writes nothing to
+# data/settings.json and reads only backupDir from it.
 # Original plists are kept in ~/Library/LaunchAgents/.ms-backup.
 #
 # `up` repoints the live KeepAlive server, which the spike itself must never do. It refuses to run
@@ -67,11 +68,12 @@ wait_health() {
 # alert_owner prints go only when the stored JSON value decodes to "go"; no row, "node" and a missing store mean node,
 # as in the api. It reads the live store in the main checkout, so a run from a worktree sees the live owner.
 # -init /dev/null and the output flags keep an owner sqlite3 rc file from changing the answer. A value that is not
-# JSON fails the query. -readonly keeps sqlite3 from creating a file behind a dangling link, which then fails too.
+# JSON fails the query. Without -readonly: a read-only open of a WAL store can fail while the api is stopped. A dangling
+# link fails before the open, because sqlite3 would create a file behind it.
 alert_owner() {
   local db="$MAIN/platform/.dev/ms.db" v
   [ -e "$db" ] || [ -L "$db" ] || { echo node; return 0; }
-  v="$(sqlite3 -init /dev/null -batch -noheader -list -readonly "$db" "SELECT json_extract(value, '\$') FROM settings WHERE key = 'jobOwner.alerts'")" || {
+  v="$([ -e "$db" ] && sqlite3 -init /dev/null -batch -noheader -list -cmd 'PRAGMA query_only=1' "$db" "SELECT json_extract(value, '\$') FROM settings WHERE key = 'jobOwner.alerts'")" || {
     echo "error: could not read jobOwner.alerts from $db; repair the store or the sqlite3 install, then run the command again" >&2
     return 1
   }
@@ -174,8 +176,8 @@ PLIST
 
 console_health() { curl -fsS -m 3 "http://127.0.0.1:$PORT/api/v1/health" >/dev/null 2>&1; }
 
-# Alert links open the new console once settings.json carries consoleUrl. up sets it when it is unset or holds a
-# http://127.0.0.1:<port> value an earlier up wrote, so a changed MS_CONSOLE_PORT moves it; any other value is kept.
+# Only rollback edits settings.json: it removes the consoleUrl that an earlier version of up wrote, because the engine
+# would then link its alerts to a console that no longer runs. up writes nothing to the file.
 edit_settings() { # jq filter args...
   local tmp; tmp="$(mktemp "$SETTINGS.XXXXXX")"
   jq "$@" "$SETTINGS" >"$tmp" || { rm -f "$tmp"; return 1; }
@@ -263,12 +265,10 @@ up() {
     echo "  3. point $SRV at $WT and reload it"
   fi
   echo "  4. stop and disable $WATCH (the old five-minute watcher)"
-  echo "  5. set consoleUrl in $SETTINGS to http://127.0.0.1:$PORT when it is unset or a http://127.0.0.1 loopback URL,"
-  echo "     so alerts open the new console; any other owner-set value is kept"
-  echo "  6. build the console stack and run it as three launchd jobs on port $PORT (replaces the dev.sh processes);"
+  echo "  5. build the console stack and run it as three launchd jobs on port $PORT (replaces the dev.sh processes);"
   echo "     a failed build, a console that does not answer on port $PORT within 60 seconds, a console that serves"
   echo "     another commit than HEAD, or a deploy that stops before that check restores the previous build"
-  echo "  7. install the daily backup job (03:30, backup.sh scheduled into backupDir from $SETTINGS), log rotation (04:00) and the watchdog (every 5 minutes)"
+  echo "  6. install the daily backup job (03:30, backup.sh scheduled into backupDir from $SETTINGS), log rotation (04:00) and the watchdog (every 5 minutes)"
   if [ "${1:-}" != "-y" ]; then read -r -p "Continue? [y/N] " a; [ "$a" = y ] || die "cancelled"; fi
 
   before="$(equity || echo unavailable)"
@@ -287,10 +287,9 @@ up() {
   if loaded "$WATCH"; then launchctl bootout "gui/$UID_/$WATCH"; fi
   [ -f "$LA/$WATCH.plist" ] && command mv "$LA/$WATCH.plist" "$BK/$WATCH.plist.disabled"
 
-  edit_settings --arg u "http://127.0.0.1:$PORT" '.consoleUrl |= (if ((. // "") | tostring | test("^\\s*$|^http://127\\.0\\.0\\.1:[0-9]+/?$")) then $u else . end)' || die "could not edit $SETTINGS"
-
+  # the api reports the newest backup in its health
+  BACKUP_DIR="$(jq -r '.backupDir // empty' "$SETTINGS")" || die "could not read $SETTINGS"
   reload_engine "$owner"
-  BACKUP_DIR="$(jq -r '.backupDir // empty' "$SETTINGS")" # the api reports the newest backup in its health
   [ -n "$BACKUP_DIR" ] || echo "warning: backupDir is not set in $SETTINGS; the daily backup job will fail until it is, and health reports it only after you run up again" >&2
   install_console
   after="$(equity || echo unavailable)"

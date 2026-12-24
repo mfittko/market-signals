@@ -81,7 +81,7 @@ func CountRequest(method, path string) {
 	requests[method+" "+path]++
 }
 
-// RequestCounts returns a copy of the counts since the process started, keyed like "GET /api/settings".
+// RequestCounts returns a copy of the counts since the process started, keyed like "GET /api/health".
 func RequestCounts() map[string]int {
 	requestsMu.Lock()
 	defer requestsMu.Unlock()

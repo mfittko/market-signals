@@ -1106,9 +1106,6 @@ func TestEngineProxyAllowlist(t *testing.T) {
 		b, _ := io.ReadAll(res.Body)
 		return res.StatusCode, string(b)
 	}
-	if code, body := get("POST", "/api/v1/engine/settings"); code != 200 || !strings.Contains(body, `"method":"POST"`) || strings.Contains(body, ts.URL) {
-		t.Fatalf("settings not forwarded cleanly: %d %s", code, body)
-	}
 	for _, p := range []string{"/api/v1/engine/portfolio-secret", "/api/v1/engine/health", "/api/v1/engine/../x"} {
 		if code, _ := get("GET", p); code != 404 {
 			t.Fatalf("%s should be refused, got %d", p, code)
@@ -1128,46 +1125,6 @@ func TestEngineProxyAllowlist(t *testing.T) {
 			if code, _ := get(method, route); code != 404 {
 				t.Fatalf("%s %s should be refused, got %d", method, route, code)
 			}
-		}
-	}
-	// paper bot switches, allocation and executable paths never pass through the console
-	post := func(body string) int {
-		req, _ := http.NewRequest("POST", ts.URL+"/api/v1/engine/settings", strings.NewReader(body))
-		req.Header.Set("Origin", ts.URL)
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res.Body.Close()
-		return res.StatusCode
-	}
-	for _, body := range []string{
-		`{"bot":{"bots":{"WTICO/USD|M5":{"enabled":true}}}}`,
-		`{"bot":{"bots":{"WTICO/USD|M5":{"allocationPct":50}}}}`,
-		`{"claudeBin":"/tmp/x"}`, `{"provider":"pi","piBin":"/tmp/x"}`,
-		`{"notesFile":"/etc/passwd"}`,
-	} {
-		if code := post(body); code != http.StatusForbidden {
-			t.Fatalf("%s must be refused, got %d", body, code)
-		}
-	}
-	// the refusal names every refused key in a stable order
-	for i := 0; i < 5; i++ {
-		_, out := call(t, "POST", ts.URL+"/api/v1/engine/settings", "", `{"piBin":"x","bot":{},"watchers":"","notesFile":"y"}`, map[string]string{"Origin": ts.URL})
-		if out["error"] != "the console may not write the engine settings bot, notesFile, piBin" {
-			t.Fatalf("refusal message: %v", out["error"])
-		}
-	}
-	// every key the console Settings page writes still passes
-	for _, body := range []string{
-		`{"watchers":"WTICO/USD|M5"}`,
-		`{"provider":"openai","models":{"openai":"m"},"OPENAI_BASE_URL":"u","OPENAI_API_KEY":"k","ANTHROPIC_API_KEY":"k","maxCompletionTokens":100}`,
-		`{"PUSHOVER_ENABLED":"1","PUSHOVER_USER":"u","PUSHOVER_TOKEN":"t"}`,
-		`{"TYPESAFE_API_KEY":"k","predictionEnabled":"1"}`,
-		`{"ind":"ema","freshBars":3,"impulseVolMult":2,"impulseVolWindow":20,"impulseCooldownBars":5,"filterMaxCompletionTokens":200,"keepFresh":"1","sentinelSourceFootnotes":"0","NEWSAPI_AI_MODE":"auto","GNEWS_MODE":"off"}`,
-	} {
-		if code := post(body); code != 200 {
-			t.Fatalf("%s must still pass, got %d", body, code)
 		}
 	}
 }
@@ -2132,8 +2089,8 @@ func TestPositionsEndpoints(t *testing.T) {
 // The Host itself must be a name the server serves.
 func TestRebindingHostIsRefusedEvenWhenOriginMatches(t *testing.T) {
 	hs, _ := setup(t)
-	for _, method := range []string{"GET", "POST"} {
-		req, _ := http.NewRequest(method, hs.URL+"/api/v1/engine/settings", strings.NewReader(`{"OPENAI_BASE_URL":"https://attacker.example"}`))
+	for _, method := range []string{"GET", "PATCH"} {
+		req, _ := http.NewRequest(method, hs.URL+"/api/v1/settings", strings.NewReader(`{"OPENAI_BASE_URL":"https://attacker.example"}`))
 		req.Host = "attacker.example:8080"
 		req.Header.Set("Origin", "http://attacker.example:8080")
 		resp, err := http.DefaultClient.Do(req)
@@ -2550,13 +2507,12 @@ func TestHealthCountsEveryEngineRequest(t *testing.T) {
 		}
 		return counts
 	}
-	send := func(want int, method, target, body string) map[string]any {
+	send := func(want int, method, target, body string) {
 		t.Helper()
 		code, out := call(t, method, target, "", body, map[string]string{"X-Test": "secret-header"})
 		if code != want {
 			t.Fatalf("%s %s: got %d, want %d: %v", method, target, code, want, out)
 		}
-		return out
 	}
 
 	before := read(unset)
@@ -2567,18 +2523,14 @@ func TestHealthCountsEveryEngineRequest(t *testing.T) {
 	if err := tools.NewEngine(dead).Get(ctx, "/api/settings", nil, &out); err == nil {
 		t.Fatal("the dead engine answered")
 	}
-	send(502, "GET", down+"/api/v1/engine/settings", "")
-	// the watcher guard reads the engine settings before the proxy forwards the save
-	send(200, "POST", up+"/api/v1/engine/settings", `{"watchers":"SECRET/BODY|M5"}`)
-	if got := send(409, "POST", down+"/api/v1/engine/settings", `{"watchers":""}`); got["error"] != "The alert list was not changed: the engine settings could not be read." {
-		t.Fatalf("guard message: %v", got)
-	}
 	// refused before any request is sent
 	send(404, "GET", up+"/api/v1/engine/health", "")
-	send(403, "POST", up+"/api/v1/engine/settings", `{"bot":{}}`)
-	send(502, "GET", unset+"/api/v1/engine/settings", "")
+	send(404, "GET", up+"/api/v1/engine/signals", "")
+	send(404, "GET", down+"/api/v1/engine/signals", "")
+	send(404, "POST", up+"/api/v1/engine/settings", `{"watchers":"SECRET/BODY|M5"}`)
+	send(502, "GET", unset+"/api/v1/engine/signals", "")
 	// the signal feed and the monitor ask the engine for nothing
-	send(200, "GET", up+"/api/v1/signals", "")
+	send(200, "GET", up+"/api/v1/signals?instrument=secret-query", "")
 	seedAccount(t, st)
 	if m, err := (monitor.EngineFeed{DB: st.DB}).Market(ctx, "WTICO/USD", "M1"); err != nil || m.Stale {
 		t.Fatal(m.Stale, err)
@@ -2591,7 +2543,7 @@ func TestHealthCountsEveryEngineRequest(t *testing.T) {
 			got[route] = d
 		}
 	}
-	want := map[string]float64{"GET /api/settings": 5, "POST /api/settings": 1, "GET /api/health": 1}
+	want := map[string]float64{"GET /api/settings": 2, "GET /api/health": 1}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("engine requests:\n got %v\nwant %v", got, want)
 	}

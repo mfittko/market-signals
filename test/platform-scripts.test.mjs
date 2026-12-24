@@ -905,6 +905,16 @@ test('alert_owner reads the live store under MAIN: go only for a stored JSON "go
       assert.equal(r.status, 0, `${value}: ${r.stderr}`);
       assert.equal(r.stdout, `${want}\n`, String(value));
     }
+    // the api keeps the store in WAL mode; after a clean close no -wal file is left
+    storeAlertOwner(dir, '"go"');
+    const wal = new DatabaseSync(db);
+    wal.exec('PRAGMA journal_mode = WAL');
+    wal.close();
+    assert.equal(readFileSync(db)[18], 2, 'the store is in WAL mode');
+    assert.equal(existsSync(`${db}-wal`), false, 'the store is closed cleanly');
+    const closed = owner();
+    assert.equal(closed.status, 0, closed.stderr);
+    assert.equal(closed.stdout, 'go\n', 'cleanly closed WAL store');
     const refuses = (label) => {
       const r = owner();
       assert.notEqual(r.status, 0, label);
@@ -918,7 +928,7 @@ test('alert_owner reads the live store under MAIN: go only for a stored JSON "go
     assert.match(refuses('non-JSON value'), /malformed JSON/);
     storeAlertOwner(dir, undefined);
     symlinkSync(join(dir, 'gone.db'), db);
-    assert.match(refuses('dangling link'), /unable to open/);
+    refuses('dangling link');
     assert.equal(existsSync(join(dir, 'gone.db')), false, 'the read creates no file behind the link');
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1066,7 +1076,7 @@ test('install_console keeps the previous build, restores it after a failed build
 });
 
 // Runs up -y in a scratch checkout. The function named /usr/libexec/PlistBuddy replaces the macOS binary, also on Linux.
-test('up names a recovery that works for the alert owner when a job does not load or the engine plist is invalid, and compares the portfolio only when both readings exist', () => {
+test('up writes nothing to settings.json, names a recovery that works for the alert owner when a job does not load or the engine plist is invalid, and compares the portfolio only when both readings exist', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-up-'));
   try {
     const goHint = 'fix the cause, then run up again', nodeHint = 'run: .* rollback';
@@ -1081,6 +1091,7 @@ test('up names a recovery that works for the alert owner when a job does not loa
       ['node', { STUB_CASH_AFTER: '1000' }, 0, notCompared],
       ['node', { STUB_CASH_BEFORE: '1000', STUB_CASH_AFTER: '1000' }, 0, unchanged],
       ['node', { STUB_CASH_BEFORE: '1000', STUB_CASH_AFTER: '1001' }, 0, differ],
+      ['go', { FILE: '{not json' }, 1, 'could not read .*settings\\.json'],
     ];
     for (const [i, [owner, env, status, want]] of cases.entries()) {
       const label = `${owner} ${JSON.stringify(env)}`;
@@ -1088,7 +1099,10 @@ test('up names a recovery that works for the alert owner when a job does not loa
       mkdirSync(join(caseDir, 'scripts'), { recursive: true });
       deployFixture(caseDir);
       writeFileSync(join(caseDir, 'scripts', 'signal-server.mjs'), '');
-      writeFileSync(join(caseDir, 'settings.json'), '{}');
+      // no console serves this loopback link, and up still keeps it
+      const file = join(caseDir, 'settings.json'), body = env.FILE ?? '{ "consoleUrl":"http://127.0.0.1:3999", "backupDir":"/x" }';
+      writeFileSync(file, body);
+      const { ino, mtimeMs } = statSync(file);
       for (const job of ['signal-server', 'supertrend']) writeFileSync(join(caseDir, 'la', `com.market-signals.${job}.plist`), 'plist');
       storeAlertOwner(caseDir, `"${owner}"`);
       const r = sh(`source platform/scripts/switch-launchd.sh
@@ -1096,6 +1110,8 @@ test('up names a recovery that works for the alert owner when a job does not loa
         WT="$DIR"; MAIN="$DIR"; PLAT="$DIR/plat"; LA="$DIR/la"; BK="$LA/.ms-backup"; SETTINGS="$DIR/settings.json"
         up -y`, { DIR: caseDir, HOME: caseDir, PATH: `${join(caseDir, 'bin')}:${process.env.PATH}`, MS_ALLOW_LIVE_SWITCH: '1', STUB_SERVED: 'want', ...env });
       assert.equal(r.status, status, `${label}: ${r.stderr}`);
+      const now = statSync(file);
+      assert.deepEqual([readFileSync(file, 'utf8'), now.ino, now.mtimeMs], [body, ino, mtimeMs], `${label}: up wrote settings.json`);
       if (status) {
         assert.match(r.stderr, new RegExp(want), label);
         if (owner === 'go') assert.doesNotMatch(r.stdout + r.stderr, /rollback/, label);
@@ -1130,44 +1146,6 @@ test('rotate-logs gzips a log over 10 MB, truncates it in place, keeps 7 copies,
   }
 });
 
-// A scratch main checkout with its own data/settings.json and two linked worktrees without one: one nested inside
-// the main checkout, where ../../data is the main checkout's data, and one beside it.
-test('settings_file finds only its own checkout settings: a worktree never falls back to the main checkout, MS_SETTINGS wins', () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ms-settings-file-')));
-  try {
-    const main = join(dir, 'main');
-    mkdirSync(join(main, 'platform', 'scripts'), { recursive: true });
-    for (const f of ['dev.sh', 'api-origins.sh']) writeFileSync(join(main, 'platform', 'scripts', f), readFileSync(join('platform/scripts', f)));
-    // GIT_* variables from a calling hook would point git at the real repo, and user config could sign or prompt
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
-    Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
-    const git = (...args) => {
-      const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: main, env, encoding: 'utf8' });
-      assert.equal(r.status, 0, r.stderr);
-    };
-    git('init', '-q');
-    git('add', 'platform');
-    git('commit', '-qm', 'init');
-    git('worktree', 'add', '-q', join(main, 'nested'));
-    git('worktree', 'add', '-q', join(dir, 'beside'));
-    mkdirSync(join(main, 'data'));
-    writeFileSync(join(main, 'data', 'settings.json'), '{"live":true}');
-    writeFileSync(join(dir, 'fake.json'), '{}');
-    const resolve = (checkout, extra = {}) => {
-      const r = spawnSync('bash', ['-c', `source "$CHECKOUT/platform/scripts/dev.sh"; settings_file`], { env: { ...env, CHECKOUT: checkout, MS_SETTINGS: '', ...extra }, encoding: 'utf8' });
-      assert.equal(r.status, 0, r.stderr);
-      return r.stdout.trim();
-    };
-    assert.equal(resolve(main), `${main}/platform/../data/settings.json`);
-    assert.equal(resolve(join(main, 'nested')), '');
-    assert.equal(resolve(join(dir, 'beside')), '');
-    assert.equal(resolve(join(dir, 'beside'), { MS_SETTINGS: join(dir, 'fake.json') }), join(dir, 'fake.json'));
-    assert.equal(resolve(main, { MS_SETTINGS: join(dir, 'fake.json') }), join(dir, 'fake.json'));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('every line dev.sh prints for a launchd job carries a time and a level', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-devlog-'));
   try {
@@ -1196,13 +1174,14 @@ const devUpFixture = (dir, { api, web, curl, path = process.env.PATH } = {}) => 
   const bin = join(dir, 'bin'), plat = join(dir, 'plat'), out = join(dir, 'services.log');
   for (const d of [bin, join(plat, 'scripts'), join(plat, 'web', 'node_modules')]) mkdirSync(d, { recursive: true });
   for (const f of ['dev.sh', 'api-origins.sh']) writeFileSync(join(plat, 'scripts', f), readFileSync(join('platform/scripts', f)));
-  writeFileSync(join(dir, 'none.json'), '{}');
+  mkdirSync(join(dir, 'data'));
+  writeFileSync(join(dir, 'data', 'settings.json'), '{}'); // the engine file of this checkout, which the launcher must not pass
   const stub = (path, body) => writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   const stay = 'for _ in $(seq 1 30); do sleep 1; done';
   const svc = `echo "$(basename "$0")|$MS_API_ADDR|$MS_API_URL|${inherited(TOKENS)}" >>"$STUB_OUT"; ${stay}`;
   stub(join(dir, 'svc'), svc);
-  // the api also records its database path and its argument count, so a test sees the path arrive as an env var only
-  stub(join(dir, 'api'), api ?? `echo 'level=INFO msg="control plane listening"'; echo "$MS_DB_PATH|$#" >"$STUB_API_DB"; ${svc}`);
+  // the api also records its database path, its argument count and MS_SETTINGS, so a test sees the path arrive as an env var only
+  stub(join(dir, 'api'), api ?? `echo 'level=INFO msg="control plane listening"'; echo "$MS_DB_PATH|$#|\${MS_SETTINGS-unset}" >"$STUB_API_DB"; ${svc}`);
   stub(join(bin, 'go'), 'while [ "$1" != -o ]; do shift; done; mkdir -p "$2"; cp "$STUB_API" "$2/api"; cp "$STUB_SVC" "$2/worker"');
   stub(join(bin, 'pnpm'), web ?? `echo ' ✓ Ready in 1s'; echo "web|$MS_API_ADDR|$MS_API_URL|${inherited(SECRETS)}" >>"$STUB_OUT"; ${stay}`);
   // by default a port answers only after the stubbed service on it started, so the preflight sees free ports
@@ -1210,7 +1189,7 @@ const devUpFixture = (dir, { api, web, curl, path = process.env.PATH } = {}) => 
   const run = join(plat, '.dev', 'dev');
   const env = { PATH: `${bin}:${path}`, STUB_OUT: out, STUB_SVC: join(dir, 'svc'), STUB_API: join(dir, 'api'), STUB_CURL: join(dir, 'curl.log'),
     STUB_API_PID: join(run, 'api.pid'), STUB_WEB_PID: join(run, 'web.pid'),
-    STUB_API_DB: join(dir, 'api-db.log'), MS_DB_PATH: '', MS_RUN_DIR: '', MS_API_ADDR: '', MS_API_URL: '', MS_SETTINGS: join(dir, 'none.json'), MS_ENGINE_URL: 'http://engine.invalid' };
+    STUB_API_DB: join(dir, 'api-db.log'), MS_DB_PATH: '', MS_RUN_DIR: '', MS_API_ADDR: '', MS_API_URL: '', MS_SETTINGS: undefined, MS_ENGINE_URL: 'http://engine.invalid' };
   const up = () => spawnSync('bash', [join(plat, 'scripts', 'dev.sh'), 'up'], { env: { ...process.env, ...env }, encoding: 'utf8' });
   const stop = () => {
     for (const p of ['api', 'worker', 'web']) {
@@ -1250,8 +1229,8 @@ test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API
       'web|127.0.0.1:8081|http://127.0.0.1:8081|',
       'worker|127.0.0.1:8081|http://127.0.0.1:8081|MS_WORKER_TOKEN',
     ]);
-    // the SQLite path reaches the api as an env var, never as an argument
-    assert.equal(readFileSync(env.STUB_API_DB, 'utf8'), `${join(run, 'ms.db')}|0\n`);
+    // the SQLite path reaches the api as an env var, never as an argument, and no engine settings file is passed
+    assert.equal(readFileSync(env.STUB_API_DB, 'utf8'), `${join(run, 'ms.db')}|0|unset\n`);
     const curls = readFileSync(env.STUB_CURL, 'utf8');
     assert.match(curls, /http:\/\/127\.0\.0\.1:8081\/api\/v1\/health/);
     assert.match(curls, /http:\/\/127\.0\.0\.1:3000\/api\/v1\/health/);
@@ -1444,7 +1423,7 @@ const liveCheckouts = () => {
   for (const f of ['dev.sh', 'api-origins.sh', 'main-root.sh', 'switch-launchd.sh']) writeFileSync(join(main, 'platform', 'scripts', f), readFileSync(join('platform/scripts', f)), { mode: 0o755 });
   writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\necho "$*" >>"$STUB_LAUNCHCTL"; exit 1\n', { mode: 0o755 });
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
-  Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), MS_RUN_DIR: '', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+  Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, STUB_LAUNCHCTL: join(dir, 'launchctl.log'), MS_RUN_DIR: '', MS_SETTINGS: undefined, HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
   const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main, env, encoding: 'utf8' }).status, 0);
   git('init', '-q'); git('add', '.'); git('commit', '-qm', 'x'); git('worktree', 'add', '-q', wt);
   const run = (checkout, ...args) => spawnSync('bash', [join(checkout, 'platform', 'scripts', args[0]), ...args.slice(1)], { env: { ...env, ...(args[0] === 'switch-launchd.sh' && { MS_ALLOW_LIVE_SWITCH: '1' }) }, encoding: 'utf8' });
@@ -1468,15 +1447,17 @@ test('dev.sh run and switch-launchd.sh up refuse in a worktree before they write
 });
 
 // KeepAlive runs this line with a prebuilt api, so the path arrives as an env var only, the way every api reads it.
-test('dev.sh run api in the main checkout passes the live SQLite path as MS_DB_PATH and no argument', () => {
+test('dev.sh run api in the main checkout passes the live SQLite path as MS_DB_PATH, no argument and no engine settings file', () => {
   const { dir, main, run } = liveCheckouts();
   try {
     const record = join(dir, 'api-db.log');
     mkdirSync(join(main, 'platform', '.dev', 'bin'), { recursive: true });
-    writeFileSync(join(main, 'platform', '.dev', 'bin', 'api'), `#!/bin/sh\necho "$MS_DB_PATH|$#" >'${record}'\n`, { mode: 0o755 });
+    writeFileSync(join(main, 'platform', '.dev', 'bin', 'api'), `#!/bin/sh\necho "$MS_DB_PATH|$#|\${MS_SETTINGS-unset}" >'${record}'\n`, { mode: 0o755 });
+    mkdirSync(join(main, 'data'));
+    writeFileSync(join(main, 'data', 'settings.json'), '{}');
     const r = run(main, 'dev.sh', 'run', 'api');
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(readFileSync(record, 'utf8'), `${join(main, 'platform', '.dev', 'ms.db')}|0\n`);
+    assert.equal(readFileSync(record, 'utf8'), `${join(main, 'platform', '.dev', 'ms.db')}|0|unset\n`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1787,23 +1768,6 @@ test('switch-launchd writes a watchdog plist that runs every 300 seconds without
   }
 });
 
-test('watchdog sends the Pushover push with the token on stdin when Pushover is set in settings', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-watchdog-'));
-  try {
-    const { run, notes } = watchdogFixture(dir);
-    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ backupDir: join(dir, 'backups'), PUSHOVER_ENABLED: '1', PUSHOVER_TOKEN: 'tok&1', PUSHOVER_USER: 'usr' }));
-    assert.equal(run(1000).status, 0);
-    assert.equal(notes().length, 1);
-    const body = new URLSearchParams(readFileSync(join(dir, 'push.body'), 'utf8'));
-    assert.equal(body.get('token'), 'tok&1');
-    assert.equal(body.get('user'), 'usr');
-    assert.match(body.get('message'), /backup/i);
-    assert.doesNotMatch(readFileSync(join(dir, 'push.args'), 'utf8'), /tok|usr/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 const FILE_PUSH = { PUSHOVER_ENABLED: '1', PUSHOVER_TOKEN: 'file-tok', PUSHOVER_USER: 'file-usr' };
 const STORE_PUSH = { PUSHOVER_ENABLED: true, PUSHOVER_TOKEN: 'store-tok&1', PUSHOVER_USER: 'store-usr' };
 
@@ -1832,6 +1796,7 @@ const pushedFrom = (dir, { run, notes }) => {
   assert.doesNotMatch(r.stdout + r.stderr + toolArgs + (pushed ? readFileSync(join(dir, 'push.args'), 'utf8') : ''), /(file|store|open)-(tok|usr)/);
   if (!pushed) return { push: null, stderr: r.stderr };
   const body = new URLSearchParams(readFileSync(join(dir, 'push.body'), 'utf8'));
+  assert.match(body.get('message'), /backup/i);
   return { push: [body.get('token'), body.get('user')], stderr: r.stderr };
 };
 
@@ -1873,7 +1838,7 @@ test('watchdog reads the committed Pushover values while another connection hold
   }
 });
 
-test('watchdog warns and uses the settings file when the Go store cannot be read, and does not create a missing store', () => {
+test('watchdog warns and sends no push from a stale settings file when the Go store cannot be read, and does not create a missing store', () => {
   const store = (dir) => join(dir, 'ms.db');
   const cases = {
     missing: () => {},
@@ -1896,7 +1861,7 @@ test('watchdog warns and uses the settings file when the Go store cannot be read
       const fixture = watchdogFixture(dir);
       prepare(dir);
       const { push, stderr } = pushedFrom(dir, fixture);
-      assert.deepEqual(push, ['file-tok', 'file-usr'], name);
+      assert.equal(push, null, name);
       assert.match(stderr, /^warning: [^\n]*Go store[^\n]*\n$/, name);
       if (name === 'missing') assert.equal(existsSync(store(dir)), false);
     } finally {
