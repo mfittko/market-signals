@@ -1832,6 +1832,111 @@ func TestAnEnabledBotKeepsItsStrategyInUse(t *testing.T) {
 	expect("traded", 2, false)
 }
 
+func TestDeskAndInstrumentReadImportedAndLedgerTrades(t *testing.T) {
+	hs, st := setup(t)
+	// Both tables hold the position ids 1 to 30. Imported trade n closes at minute 2n and ledger trade n one minute later.
+	// Imported trade 100 and ledger trade 101 close together with ledger trade 30.
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.DB.ExecContext(t.Context(), q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	imported := func(id, minute int) {
+		t.Helper()
+		exec(`INSERT INTO trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason,strategy_hash)
+			VALUES ('t'||$1,$1,'WTICO/USD','long',100,1,1,$2,2,$3,20,2,'target','h')`, id, db.TS(base), db.TS(base.Add(time.Duration(minute)*time.Minute)))
+	}
+	booked := func(id int, instrument string, minute int) {
+		t.Helper()
+		exec(`INSERT INTO ledger_positions (id,instrument,side,notional,units,entry_price,entry_time,leverage,margin,stop,last_mark,last_mark_at,closed_at)
+			VALUES ($1,$2,'long',100,1,1,$3,20,5,0.5,1,$3,$4)`, id, instrument, db.TS(base), db.TS(base.Add(time.Duration(minute)*time.Minute)))
+	}
+	exec(`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities'), ('XAU/USD','Gold','commodities')`)
+	for id := 1; id <= 30; id++ {
+		imported(id, 2*id)
+		booked(id, "WTICO/USD", 2*id+1)
+	}
+	imported(100, 61)
+	booked(101, "WTICO/USD", 61)
+	booked(200, "XAU/USD", 61)
+	exec(`INSERT INTO ledger_trades (position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason)
+		SELECT id,instrument,side,notional,units,entry_price,entry_time,2,closed_at,leverage,iif(id%2,0.5,-1),'stop' FROM ledger_positions`)
+	_, body := call(t, "GET", hs.URL+"/api/v1/desk", "", "", nil)
+	got := map[string][3]any{}
+	for _, r := range body["instruments"].([]any) {
+		d := r.(map[string]any)
+		got[d["symbol"].(string)] = [3]any{d["trades"], d["wins"], d["realized"]}
+	}
+	// 31 imported wins of 2, 16 ledger wins of 0.5 and 15 ledger losses of 1
+	if got["WTICO/USD"] != [3]any{62.0, 47.0, 55.0} || got["XAU/USD"] != [3]any{1.0, 0.0, -1.0} {
+		t.Fatalf("desk trades, wins and realized: %v", got)
+	}
+	want := []string{"101 <nil>", "100 h"}
+	for id := 30; len(want) < 40; id-- {
+		want = append(want, fmt.Sprintf("%d <nil>", id), fmt.Sprintf("%d h", id))
+	}
+	_, body = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd", "", "", nil)
+	var list []string
+	for _, r := range body["trades"].([]any) {
+		d := r.(map[string]any)
+		list = append(list, fmt.Sprintf("%v %v", d["positionId"], d["strategyHash"]))
+	}
+	if !slices.Equal(list, want) {
+		t.Fatalf("newest trades:\n%v\nwant\n%v", list, want)
+	}
+	if first := body["trades"].([]any)[0].(map[string]any); !sameTime(first["entryTime"], "2026-01-01T00:00:00Z") || !sameTime(first["closeTime"], "2026-01-01T01:01:00Z") {
+		t.Fatalf("times of a ledger trade: %v", first)
+	}
+}
+
+func TestGrillRecordHoldsTheLedgerTradesOfTheStrategy(t *testing.T) {
+	st := queue.NewDB(testutil.DB(t))
+	seedAccount(t, st)
+	ctx, at := t.Context(), time.Now()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := st.DB.ExecContext(ctx, `INSERT INTO trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason,strategy_name)
+		VALUES ('g1',1,'WTICO/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',2,'2026-01-01T01:00:00.000000Z',20,5,'target','Trend'),
+		('g2',2,'WTICO/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',1,'2026-01-01T02:00:00.000000Z',20,-50,'stop','Other')`)
+	must(err)
+	_, err = st.DB.ExecContext(ctx, `INSERT INTO snapshots (idem_key,instrument,granularity,event,source,payload,digest) VALUES
+		('v1','WTICO/USD','M5','bar','engine','{"engineStrategy":{"name":"Trend","dbVersion":1}}','d'),
+		('v2','WTICO/USD','M5','bar','engine','{"engineStrategy":{"name":"Trend","dbVersion":2}}','d'),
+		('other','WTICO/USD','M5','bar','engine','{"engineStrategy":{"name":"Other","dbVersion":1}}','d'),
+		('nameless','WTICO/USD','M5','bar','engine','{}','d')`)
+	must(err)
+	open := func(key, side string, stop float64) int64 {
+		t.Helper()
+		id, err := ledger.Open(ctx, st.DB, key+":open", ledger.OpenInput{Instrument: "WTICO/USD", Side: side, Notional: 100, Price: 100, Leverage: 1, Stop: stop}, at)
+		must(err)
+		return id
+	}
+	id := open("v1", "long", 80)
+	_, err = ledger.ClosePartial(ctx, st.DB, "part", id, 0.25, 110, "target", at)
+	must(err)
+	must(ledger.Close(ctx, st.DB, "rest", id, 96, "stop", at))
+	must(ledger.ResetBalance(ctx, st.DB, "reset", at)) // the coach keeps the trades before a reset
+	must(ledger.Close(ctx, st.DB, "second", open("v2", "short", 120), 98, "target", at))
+	must(ledger.Close(ctx, st.DB, "foreign", open("other", "long", 80), 90, "stop", at))
+	must(ledger.Close(ctx, st.DB, "unnamed", open("nameless", "long", 80), 120, "target", at))
+
+	got := (&Server{st: st}).grillContext(ctx, "Trend", "refine", "", "")
+	if want := `Paper-trade record: 4 closed trades, 3 wins, net 6.50, best 5.00, worst -3.00.
+Breakdown (instrument, side, close reason, trades, net):
+- WTICO/USD long target: 2 trades, 7.50
+- WTICO/USD long stop: 1 trades, -3.00
+- WTICO/USD short target: 1 trades, 2.00
+`; !strings.HasSuffix(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestGrillGroundsTheModelInTheTradeRecordAndRefusesBadInput(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
 	ctx := context.Background()

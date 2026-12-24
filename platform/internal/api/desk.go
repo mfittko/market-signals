@@ -88,6 +88,7 @@ func addGranularity(d *deskRow, gran *string, last *time.Time) {
 // ins computes the per-instrument values once per instrument instead of once per granularity row. MATERIALIZED
 // keeps SQLite from inlining them back into the per-row subqueries. ins holds each instrument's newest signal time,
 // so no step sorts the whole signal table; among signals at that time the lowest granularity and kind win.
+// paper counts the imported engine trades and the trades of the Go ledger. No trade is in both tables.
 const deskQuery = `
 		WITH RECURSIVE g(instrument, gran) AS (
 		  SELECT i.symbol, (SELECT min(granularity) FROM candles c WHERE c.instrument=i.symbol) FROM instruments i
@@ -95,15 +96,18 @@ const deskQuery = `
 		  SELECT g.instrument, (SELECT min(granularity) FROM candles c WHERE c.instrument=g.instrument AND c.granularity > g.gran)
 		  FROM g WHERE g.gran IS NOT NULL
 		),
+		paper AS (
+		  SELECT instrument, count(*) AS trades, count(*) FILTER (WHERE realized>0) AS wins, sum(realized) AS realized
+		  FROM (SELECT instrument, realized FROM trades UNION ALL SELECT instrument, realized FROM ledger_trades)
+		  GROUP BY instrument
+		),
 		ins AS MATERIALIZED (
 		  SELECT i.symbol AS instrument,
 		    (SELECT max(time) FROM signals s WHERE s.instrument=i.symbol) AS last_signal,
 		    (SELECT count(*) FROM signals s WHERE s.instrument=i.symbol) AS signals,
-		    (SELECT count(*) FROM trades t WHERE t.instrument=i.symbol) AS trades,
-		    (SELECT count(*) FROM trades t WHERE t.instrument=i.symbol AND t.realized>0) AS wins,
-		    COALESCE((SELECT sum(realized) FROM trades t WHERE t.instrument=i.symbol),0) AS realized,
+		    COALESCE(paper.trades,0) AS trades, COALESCE(paper.wins,0) AS wins, COALESCE(paper.realized,0) AS realized,
 		    (SELECT count(*) FROM agents a WHERE a.instrument=i.symbol AND a.enabled) AS agents
-		  FROM instruments i
+		  FROM instruments i LEFT JOIN paper ON paper.instrument=i.symbol
 		)
 		SELECT i.symbol, i.name, i.market, g.gran, c.time, ins.signals, ls.signal, ls.time, ins.trades, ins.wins, ins.realized
 		FROM instruments i
@@ -318,7 +322,13 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 		StrategyHash *string   `json:"strategyHash"`
 	}
 	trades := []trade{}
-	trow, err := s.st.DB.QueryContext(ctx, `SELECT position_id, granularity, side, entry_price, entry_time, close_price, close_time, realized, close_reason, strategy_hash FROM trades WHERE instrument=$1 ORDER BY close_time DESC, source_key LIMIT 40`, symbol)
+	// a ledger trade has no strategy hash, and its position id can equal the one of an imported trade
+	trow, err := s.st.DB.QueryContext(ctx, `SELECT position_id, granularity, side, entry_price, entry_time, close_price, close_time, realized, close_reason, strategy_hash
+		FROM trades WHERE instrument=$1
+		UNION ALL
+		SELECT position_id, granularity, side, entry_price, entry_time, close_price, close_time, realized, close_reason, NULL
+		FROM ledger_trades WHERE instrument=$1
+		ORDER BY close_time DESC, position_id DESC LIMIT 40`, symbol)
 	if err != nil {
 		s.fail500(w, err)
 		return
