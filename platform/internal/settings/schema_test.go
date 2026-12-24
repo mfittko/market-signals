@@ -68,6 +68,12 @@ func TestCheck(t *testing.T) {
 		{FromOperator, "jobOwner.bot", "go", ""},
 		{FromOperator, "jobOwner.bot", "rust", "must be one of"},
 		{FromOperator, "port", float64(1), "only job owner flags"},
+		// the switch of the console design: the console writes it, a boolean, and null clears it
+		{FromAPI, "newDesign", true, ""},
+		{FromAPI, "newDesign", false, ""},
+		{FromAPI, "newDesign", nil, ""},
+		{FromAPI, "newDesign", "1", "must be true or false"},
+		{FromOperator, "newDesign", true, "only job owner flags"},
 		// the paid-call switch of the Go bot: operator route only, a boolean
 		{FromAPI, "botModelCalls", true, "operator route"},
 		{FromImport, "botModelCalls", true, "operator route"},
