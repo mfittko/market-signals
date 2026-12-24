@@ -1061,9 +1061,8 @@ Object.assign(PAGE_CHECKS, {
     // on a phone the time takes at most two lines, and the reason has the width of the table
     const layout = await table.locator('tbody tr').evaluateAll((els) => els.map((tr) => {
       const time = document.createRange();
-      time.selectNodeContents(tr.cells[0]);
-      const tops = new Set([...time.getClientRects()].map((r) => Math.round(r.bottom)));
-      return { lines: tops.size, reason: tr.cells[3].clientWidth, row: tr.clientWidth, shown: [...tr.cells].every((c) => c.checkVisibility()), over: tr.closest('.scroll').scrollWidth - tr.closest('.scroll').clientWidth };
+      time.selectNode(tr.cells[0].firstChild); // the text before the line with the timeframe
+      return { lines: time.getClientRects().length, reason: tr.cells[3].clientWidth, row: tr.clientWidth, shown: [...tr.cells].every((c) => c.checkVisibility()), over: tr.closest('.scroll').scrollWidth - tr.closest('.scroll').clientWidth };
     }));
     expect(layout.length === 3 && layout.every((r) => r.lines <= 2 && r.reason === r.row && r.shown && r.over <= 0), `the rows are laid out as ${JSON.stringify(layout)}`);
     expect(await table.getByRole('columnheader').filter({ visible: true }).count() === 4, 'a column header is hidden');

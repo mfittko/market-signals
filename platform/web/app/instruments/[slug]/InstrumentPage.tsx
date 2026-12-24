@@ -253,7 +253,7 @@ function InstrumentView() {
                 <thead><tr role="row"><th role="columnheader">Time</th><th role="columnheader">Signal</th><th role="columnheader">Verdict</th><th role="columnheader">Reason</th></tr></thead>
                 <tbody>{(allSig ? d.signals : d.signals.slice(0, LIMIT)).map((s) => (
                   <tr key={s.granularity + s.time + s.kind} role="row">
-                    <td role="cell" className="num">{when(s.time)}<div className="muted small">{s.granularity} · {s.kind.replace('supertrend-', '')}</div></td>
+                    <td role="cell" className="num" style={{ whiteSpace: 'nowrap' }}>{when(s.time)}<div className="muted small">{s.granularity} · {s.kind.replace('supertrend-', '')}</div></td>
                     <td role="cell" className={s.signal === 'buy' ? 'good-t' : 'bad-t'}>{s.signal}{s.price ? <div className="muted small num">{s.price}</div> : null}</td>
                     <td role="cell">{verdictLabel(s)}</td>
                     <td role="cell" className="small">{s.reason ?? ''}</td>
