@@ -3,9 +3,10 @@
 Each job kind (`candles`, `alerts`, `bot`, `news`) has one owner, `node` or `go`. This runbook lists, per kind, how to
 switch the owner, what runs twice while both stacks run and how to verify the switch. No step changes Node code.
 
-On the live setup, Go owns every kind since 2026-12-23 and the Node engine is stopped. The switch steps stay as the
-record and for another store that holds a Node history. There is no rollback to Node. [Way back](#way-back) says how to
-undo a faulty change.
+On the live setup, Go owns every kind since 2026-12-23 and the Node engine is stopped. The switch steps of the job kinds
+stay as the record and for another store that holds a Node history. The [settings handoff](#settings-handoff) is a record
+only, because its import commands are removed. There is no rollback to Node. [Way back](#way-back) says how to undo a
+faulty change.
 
 ## How the flags work
 
@@ -597,96 +598,23 @@ backup, the watchdog and `switch-launchd.sh up` still read `backupDir` from `dat
 
 ### Settings handoff
 
-These are owner steps. They need the completed [live switch](#live-switch) and [Alert handover](#alert-handover): both
-`owners.bot` and `owners.alerts` are `go`, and the engine is stopped. The import commands exist only up to the commit
-before the handoff change. Run the commands from `platform/` of the main checkout.
+The final import ended on 2026-12-24 at 08:25. It changed no setting, no memory and no active strategy. The handoff
+change (commit `62ce36d`) is deployed. The commands `settings-import`, `strategies-import` and `memories-import` no
+longer exist on `main`.
 
-1. Pause every edit of settings, strategies, memories and gate prompts in the console, through the api and in the engine
-   files. The commands of step 2 overwrite some Go edits. While the api still runs, note these edits:
+An edit of the engine files does not reach Go. Make each edit here:
 
-   - `GET /api/v1/settings` shows the Go settings. Compare them with `data/settings.json`, except for `backupDir`,
-     which Go does not store, and the kept values that this section names below. Note the Go value of each key that
-     differs, also when only one side holds the key. The response masks the secrets. The `changed` list of the first
-     `settings-import` in step 2 names every overwritten key, a secret included.
-   - `GET /api/v1/strategies` shows `activeVersion` and `archived` of each strategy.
-   - `GET /api/v1/gate-prompts` shows the draft with `active` 1 of each gate. Without one, the gate uses its built-in
-     prompt.
-   - This command compares the imported memories. A line with `<` is the Go row, a line with `>` is the engine row:
+- Settings: the console Settings page or `PATCH /api/v1/settings`, as in step 4 of the [live switch](#live-switch). The
+  value `null` removes a key.
+- Strategies: the console Strategies page.
+- Gate prompts: `POST /api/v1/gate-prompts`. The body `{"action": "save", "gate": "<gate>", "prompt": "<text>"}` stores
+  a new draft. The body `{"action": "activate", "id": <id>}` or `{"action": "deactivate", "id": <id>}` changes the
+  activation. Take the id from `GET /api/v1/gate-prompts`.
+- Memories: the console chat or `POST /api/v1/memories`, as
+  [engine.md](engine.md#read-only-settings-strategies-and-memories) shows.
 
-     ```sh
-     diff <(sqlite3 -cmd 'PRAGMA query_only=1' .dev/ms.db "SELECT source_key, source, weight, archived, content
-         FROM standing_rules WHERE source_key LIKE 'memory:%' ORDER BY 1") \
-       <(sqlite3 -cmd 'PRAGMA query_only=1' ../data/candles.db "SELECT 'memory:' || id, source, weight, archived, content
-         FROM memories ORDER BY 1")
-     ```
-
-   Keep these first notes until step 5, also when you repeat a step. Then stop the api:
-   `launchctl bootout gui/$(id -u)/com.market-signals.platform-api`. Keep the engine stopped. Back up both stores with
-   `scripts/backup.sh`.
-2. Keep the checkout on the commit before the handoff change. Run each command and read its report before the next one:
-
-   ```sh
-   go run ./cmd/settings-import --settings ../data/settings.json --db .dev/ms.db
-   go run ./cmd/strategies-import --sqlite ../data/candles.db --db .dev/ms.db
-   go run ./cmd/memories-import --sqlite ../data/candles.db --db .dev/ms.db
-   go run ./cmd/memories-import -prompts --sqlite ../data/candles.db --db .dev/ms.db
-   go run ./cmd/settings-import --settings ../data/settings.json --db .dev/ms.db
-   ```
-
-   Add the `changed` list of the first `settings-import` to your notes. Read the reason of each skipped key.
-   The entry `backupDir: unknown settings key` is expected. `strategies-import` must exit with 0. For a clash, keep the
-   api stopped, follow [Strategy store](../platform/README.md#strategy-store) and run the command again. If that recovery
-   tells you to stop, the check failed. The last `settings-import` must print an empty `changed` list.
-
-   If one of these checks fails, do not continue with step 3. While the api is stopped, no stack sends alerts or settles
-   the stops and targets of open paper positions. Leave the checkout on the commit before the handoff change and start the
-   api again: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`. Keep the
-   edits paused and correct the cause. Then stop the api as in step 1 and repeat step 2 from its first command.
-
-   `memories-import -prompts` exits with 0 also when its `clashes` list has entries, so read that list. The command left
-   each gate in the list unchanged: Go keeps its own versions and its active prompt. This does not stop the handoff. If
-   you want the engine prompt of such a gate, note its text from the table `gate_prompts` for step 5.
-3. Merge the handoff change, pull `main` and deploy it with `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up`.
-   `up` leaves the engine stopped.
-4. Before the first edit, compare the Go side with `data/settings.json` and the tables of `data/candles.db`:
-
-   - `GET /api/v1/settings` shows the settings and masks the secrets. The empty `changed` list of step 2 proves that the
-     secrets match, except for a key that step 2 skipped.
-   - `GET /api/v1/strategies` lists the names. `GET /api/v1/strategies/{name}` shows the versions of one name with their
-     prompts and the active version. Compare them with the table `strategies`.
-   - `GET /api/v1/gate-prompts` shows the prompt versions of each gate. Compare them with the table `gate_prompts`.
-   - `GET /api/v1/memories` shows the active memories and only counts the archived ones. The `diff` command of step 1
-     compares both kinds. It must print nothing now.
-
-   These differences are allowed:
-
-   - the kept values below and the keys that step 2 skipped
-   - memories that were created in Go
-   - strategy versions that exist only in Go, and released rows of versions that the engine deleted
-   - prompt drafts that exist only in Go, and each gate in the `clashes` list of step 2
-
-   If another value differs, keep the edits paused, deploy the previous commit and correct the source. Then stop
-   the api and do steps 2 to 4 one more time. If a value still differs after that, do not repeat the steps. Keep the
-   handoff change deployed and the edits paused, and open an issue that names the differing keys or rows without any
-   secret value.
-5. Make the edits that you noted in step 1 again. Until then the Go bot and the alert filter use the active versions of
-   the engine. Set the noted settings in the console or with `PATCH /api/v1/settings`, as in step 4 of the
-   [live switch](#live-switch). The value `null` removes a key. Enter a secret again if the noted `changed` list names it
-   and the engine file does not hold the value that you want. Activate or archive strategies in the console. Use
-   `POST /api/v1/gate-prompts` for a gate prompt: the body `{"action": "activate", "id": <id>}` or
-   `{"action": "deactivate", "id": <id>}` changes the activation, and
-   `{"action": "save", "gate": "<gate>", "prompt": "<text>"}` stores a new draft. Use `POST /api/v1/memories` for a
-   memory, as [engine.md](engine.md) shows. Take each id from the Go `GET` routes. Then end the pause. Edit settings in
-   the console or with `PATCH /api/v1/settings`, and strategies in the console. An edit of the engine files does not
-   reach Go. Memories change through the console chat and `POST /api/v1/memories`.
-
-The import keeps these Go values: the `bot` block while `jobOwner.bot` is `go`, the job owner flags, `botModelCalls` and
-`noTradeGateEnabled`. The commands of step 2 overwrite these Go values with the values of the engine: every other
-setting, the active and archived states of imported strategies, the activation of gate prompts, and edits of imported
-memories, their archive state included.
-
-After the first edit in step 5, do not deploy a commit from before the handoff change. [Way back](#way-back) names the
-reason.
+Do not revert the handoff change, and do not deploy a commit from before it. The api of such a commit imports
+`data/settings.json` at each start and overwrites Go settings with the old values of that file.
 
 ### Settings limits
 
@@ -695,8 +623,6 @@ reason.
 - The **Paper bots** card changes only the enabled state of a bot. Change its allocation, risk, leverage and strategy
   with `PATCH /api/v1/settings`, as in step 4 of the [live switch](#live-switch). Send the whole `bot` block.
 - No console field changes `consoleUrl`. Change it with `PATCH /api/v1/settings`. `switch-launchd.sh up` does not set it.
-- The mirror cannot detect every restored engine database before step 2. See the known limit in
-  [Strategy store](../platform/README.md#strategy-store).
 
 ## Way back
 
@@ -707,13 +633,13 @@ To undo a faulty change, revert its commit on `main` in a pull request and merge
 Then run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from `platform/`. The api, the worker and the console
 then run the reverted code.
 
+When several changes are merged, revert the newest change first, down to the faulty one, in one pull request.
+
 If the change added a migration file in `platform/migrations/sqlite/`, keep that file in the revert. The live store has
 already applied it, and the api applies only files with a higher number (`platform/internal/db/sqlite.go`). Undo the
 schema change with a new migration file that has the next number.
 
-After the first edit in step 5 of the [settings handoff](#settings-handoff), do not revert the handoff change, and do not
-deploy a commit from before it. The api of such a commit imports `data/settings.json` at each start and overwrites the Go
-settings with the old values of that file.
+Never go back past the handoff change. [Settings handoff](#settings-handoff) gives the reason.
 
 After the [old LaunchAgents are removed](launch-agents.md#remove-the-old-launchagents), do not revert the change that made
 `up` independent of the engine plist, and do not deploy a commit from before it. The older `up` refuses to run without
