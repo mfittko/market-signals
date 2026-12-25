@@ -1271,6 +1271,21 @@ scenario('a strategy opened during Save, Reload or Create stays open', async (pa
   await shows(`Created ${behind}.`);
   await answer(discard(page), 'Discard');
   await staysOpen(page, name, 'Text 1.');
+
+  // Save ends while the Discard dialog is open: Discard keeps the saved text
+  const saveBehind = async (version, opener, label) => {
+    const held = await save(version, `Text ${version}.`);
+    await press(opener, label, 'console.log');
+    await asked(page);
+    await held.continue();
+    await shows(saved);
+    await answer(discard(page), 'Discard');
+  };
+  await saveBehind(6, listRow(page, name), name);
+  await staysOpen(page, name, 'Text 6.');
+  await saveBehind(7, button(page, 'New strategy'), 'New strategy');
+  await press(button(page, 'Cancel'), 'Cancel', 'console.log');
+  await staysOpen(page, name, 'Text 7.');
 });
 
 scenario('the search, answer and number fields and the editors keep a key press that an answer lands in', async (page) => {

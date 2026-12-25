@@ -86,4 +86,4 @@ The legacy dashboard saves through the Node engine route `POST /api/settings`. T
 
 ## Console
 
-`api()` in `platform/web/lib/api.ts` attaches `status`, `code` and the parsed `body` to the error it throws. On `stale_base_version`, the strategies page shows the server text with the current version and a Reload button. The draft text stays until the operator presses Reload. Reload fetches the strategy again. The console never merges a stale draft.
+`api()` in `platform/web/lib/api.ts` attaches `status`, `code` and the parsed `body` to the error it throws. On `stale_base_version`, the strategies page shows the server text with the current version and a Reload button. The draft text stays until the operator presses Reload. Reload fetches the strategy again. When the operator opened another strategy before the conflict arrives, the page shows the name of the refused strategy and the server text, without the current version number and without a Reload button. The console never merges a stale draft.

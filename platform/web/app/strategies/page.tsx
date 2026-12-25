@@ -211,6 +211,7 @@ export default function StrategiesPage() {
   const cur = list?.find((s) => s.name === sel);
   const archived = !!cur?.archived;
   const active = versions.find((v) => v.active) ?? versions[0];
+  const activeText = useRef<string | undefined>(undefined); activeText.current = active?.prompt;
   const dirty = active != null && draft.trim() !== active.prompt.trim();
   const unsaved = versions.length > 0 && versions.every((v) => v.prompt.trim() !== draft.trim());
   const diff = useMemo(() => (active ? diffLines(active.prompt, draft) : []), [active, draft]);
@@ -225,10 +226,11 @@ export default function StrategiesPage() {
   }
   const tap = (name: string) => {
     const phone = window.matchMedia('(max-width: 900px)').matches; // the list stands above the details
-    // the Discard dialog can keep the tap of an old render, so the ref says which strategy is open now
-    if (name === sel && active && latest.current?.name === name) {
+    // the Discard dialog can keep the tap of an old render, so the refs hold the strategy and the text that are open now
+    const text = activeText.current;
+    if (latest.current?.name === name && text != null) {
       // the open strategy needs no request, and its coach conversation stays; flushSync mounts the details that a wizard replaced
-      flushSync(() => { setWizard(false); setDraft(active.prompt); });
+      flushSync(() => { setWizard(false); setDraft(text); });
       if (phone) intoView(details.current);
       return;
     }
@@ -293,7 +295,7 @@ export default function StrategiesPage() {
               ))}
             </ul>
           )}
-          <button style={{ width: "100%", marginTop: 12 }} onClick={(e) => { if (!wizard) askFirst(e, () => { if (active) setDraft(active.prompt); setWizard(true); }); }}>New strategy</button>
+          <button style={{ width: "100%", marginTop: 12 }} onClick={(e) => { if (!wizard) askFirst(e, () => { if (activeText.current != null) setDraft(activeText.current); setWizard(true); }); }}>New strategy</button>
         </Card>
 
         {wizard ? (
