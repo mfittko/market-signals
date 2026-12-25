@@ -72,7 +72,8 @@ Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.
 fresh supertrend flip of the watched pairs from the Go candle store and judges it with the LLM filter
 (`platform/internal/api/flip_judge.go`). One transaction then commits the flip with its verdict, its snapshot, the
 impulse and their delivery rows. The Go Pushover dispatcher delivers these rows. `PUSHOVER_ENABLED` decides at enqueue
-time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`).
+time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`). When one pair fails, the other
+pairs of the timeframe still run, and the cycle reports the error with the name of the pair.
 
 The flag `go` also enables Pushover messages for new fires of the [alert rules](../platform/README.md#alert-rules)
 (`platform/internal/rules/evaluate.go`). These messages need no model call. A fire that was stored while the flag was
@@ -514,8 +515,10 @@ stay watched.
 
 Each skipped bar logs `bot skips the bar` with a `reason`: `disabled`, `not watched`, `no stored bar`, `halted`,
 `paused`, `no event`, `no strategy assigned to this bot`, `combo not in active strategy scope` or `paid model calls are off`.
-For the two strategy reasons, assign a strategy whose scope includes the combo; the next event decides. A failed pair
-logs `bot pair failed`, and the health route then lists `cycle_hook_error` with the hook name `bot`.
+For the two strategy reasons, assign a strategy whose scope includes the combo; the next event decides. An enabled bot
+whose strategy is archived or missing also logs `no strategy assigned to this bot`, with the name in `strategy`. Its
+open position keeps its stop and target. A failed pair logs `bot pair failed`, and the health route
+then lists `cycle_hook_error` with the hook name `bot`.
 
 Two switches control the Go bot:
 
@@ -535,6 +538,12 @@ curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: a
 ```
 
 The response carries the stored value in `botModelCalls`.
+
+Two stops halt the Go account when the bot marks a bar. The drawdown stop acts above `killSwitchDrawdownPct` and leaves
+the positions open. This limit must be above 0 and below 100. At equity 0 or lower, the second stop closes all
+positions, also after a drawdown stop. With `PUSHOVER_ENABLED` on, each stop sends one message with a link to the
+Portfolio page. Equity 0 or lower sends no second message when the last open position already closed after a drawdown
+stop, for example through its stop or a margin close.
 
 A halted Go account skips every bar of an enabled combo with the reason `halted`. To clear the halt, call the halt reset
 route. It sets the peak equity to the current equity, as the Node halt reset does. A healthy account stays unchanged:

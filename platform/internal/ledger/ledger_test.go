@@ -788,10 +788,45 @@ func TestLiquidationAfterDrawdownHalt(t *testing.T) {
 			if count(t, d, "SELECT count(*) FROM ledger_trades WHERE close_reason='margin'") != 1 ||
 				count(t, d, "SELECT count(*) FROM ledger_trades WHERE close_reason='halt'") != 1 ||
 				count(t, d, "SELECT count(*) FROM ledger_journal WHERE action='halt'") != 2 ||
-				count(t, d, "SELECT count(*) FROM alert_deliveries") != 1 {
-				t.Fatal("expected one margin close, one liquidation and one drawdown notice")
+				count(t, d, "SELECT count(*) FROM alert_deliveries") != 2 {
+				t.Fatal("expected one margin close, one liquidation, one drawdown notice and one liquidation notice")
 			}
+			wantLiquidationNotice(t, d, 3, 1000+50*(price-100))
 		})
+	}
+}
+
+// wantLiquidationNotice requires exactly one halt message for bar i of WTI|M5 that reports equity and links the Portfolio.
+func wantLiquidationNotice(t *testing.T, d *sql.DB, i int, equity float64) {
+	t.Helper()
+	var message, link string
+	id := "WTI|M5|" + t0.Add(time.Duration(i)*5*time.Minute).Format(time.RFC3339) + "|halt"
+	if err := d.QueryRow("SELECT event->>'message', event->>'deepLink' FROM alert_deliveries WHERE alert_id=?", id).Scan(&message, &link); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("bot halted — equity %.2f, all positions closed", equity); message != want || !strings.HasSuffix(link, "/portfolio") {
+		t.Fatalf("message %q link %q, want %q and the Portfolio", message, link, want)
+	}
+}
+
+// One gap takes the equity below 0 without an earlier drawdown stop. The bot also loses more than its own limit.
+func TestLiquidationQueuesOneHaltAndKeepsThePause(t *testing.T) {
+	d := setup(t, 1000)
+	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	g := "M5"
+	mustOpen(t, d, "first", OpenInput{Notional: 5000, Price: 100, Leverage: 10, Stop: 50, Granularity: &g})
+	for _, i := range []int{1, 1, 2} {
+		bar := t0.Add(time.Duration(i) * 5 * time.Minute)
+		if halted, err := MarkCombo(ctx, d, fmt.Sprintf("mark%d", i), "WTI", g, 79, 20, 3, bar, bar.Add(5*time.Minute)); err != nil || !halted {
+			t.Fatalf("mark %d: halted=%v, err=%v", i, halted, err)
+		}
+	}
+	wantLiquidationNotice(t, d, 1, -50)
+	if count(t, d, "SELECT count(*) FROM alert_deliveries WHERE event->>'kind'='halt'") != 1 ||
+		count(t, d, "SELECT count(*) FROM alert_deliveries WHERE event->>'kind'='pause'") != 1 {
+		t.Fatal("want one halt message and one pause message")
 	}
 }
 

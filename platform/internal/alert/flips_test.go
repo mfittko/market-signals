@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -196,6 +197,48 @@ func TestFlipHookLogsOnlyCommittedInserts(t *testing.T) {
 		if err := h.Run(t.Context(), c); err != nil || strings.Count(logs.String(), "flip recorded") != 1 {
 			t.Fatalf("commit and replay: err %v, logs %q", err, logs.String())
 		}
+	}
+}
+
+func TestFlipHookRunsTheNextPairAfterAnError(t *testing.T) {
+	d := testutil.DB(t)
+	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5,B/USD|M5"})
+	storeSeries(t, d, "A/USD", 0, 499, 499)
+	storeSeries(t, d, "B/USD", 0, 499, 499)
+	if _, err := d.Exec(`CREATE TRIGGER fail_a BEFORE INSERT ON signals WHEN NEW.instrument='A/USD'
+		BEGIN SELECT RAISE(ABORT, 'insert failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	err := FlipHook(d, slog.New(slog.NewTextHandler(io.Discard, nil)), nil).Run(t.Context(), scheduler.Cycle{Granularity: "M5", Start: m5(500)})
+	if err == nil || !strings.Contains(err.Error(), "A/USD|M5: ") || !strings.Contains(err.Error(), "insert failed") || strings.Contains(err.Error(), "B/USD") {
+		t.Fatalf("err %v, want the failure of A/USD|M5 only", err)
+	}
+	wantRows(t, flipRows(t, d, "A/USD"))
+	wantRows(t, flipRows(t, d, "B/USD"), "01-06T17:35 supertrend-flip buy 880.25 100 null null 0")
+}
+
+// The context ends while the first pair is judged.
+func TestFlipHookStartsNoPairAfterTheContextEnds(t *testing.T) {
+	d := testutil.DB(t)
+	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5,B/USD|M5,C/USD|M5"})
+	for _, inst := range []string{"A/USD", "B/USD", "C/USD"} {
+		storeSeries(t, d, inst, 0, 499, 499)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var judged []string
+	judge := func(_ context.Context, inst, _ string, _ []marketdata.Candle) (FlipDecision, error) {
+		judged = append(judged, inst)
+		cancel()
+		return FlipDecision{}, nil
+	}
+	err := FlipHook(d, slog.New(slog.NewTextHandler(io.Discard, nil)), &Notify{Judge: judge, Location: time.UTC}).
+		Run(ctx, scheduler.Cycle{Granularity: "M5", Start: m5(500)})
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "B/USD|M5: ") || strings.Contains(err.Error(), "C/USD") {
+		t.Fatalf("err %v, want a cancel that stops at B/USD|M5", err)
+	}
+	if fmt.Sprint(judged) != "[A/USD]" {
+		t.Fatalf("judged %v, want A/USD only", judged)
 	}
 }
 

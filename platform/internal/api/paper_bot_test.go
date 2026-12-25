@@ -570,6 +570,20 @@ func TestBotHookSettlesAfterAConfigurationChange(t *testing.T) {
 	}
 }
 
+// Archiving keeps the active flag. Bar 518 is an event bar whose low reaches the stop of the open position.
+func TestBotHookArchivedStrategyOpensNothing(t *testing.T) {
+	r := newBotRig(t, botOpen)
+	r.openPosition(513, 105.02)
+	r.exec("UPDATE strategies SET archived=true")
+	r.runDisabled(518, "no strategy assigned to this bot")
+	if logs := r.logs.String(); !strings.Contains(logs, "strategy=trend") {
+		t.Fatalf("the log does not name the strategy: %s", logs)
+	}
+	if r.count("SELECT count(*) FROM ledger_trades WHERE close_price=105.02 AND close_reason='stop'") != 1 {
+		t.Fatalf("the open position did not close at its stop: %s", r.book())
+	}
+}
+
 // The crash bar costs about 0.5 % of the equity: over the limit of the entry, far below the 20 % default.
 func TestBotHookDisabledReachesTheKillSwitch(t *testing.T) {
 	r := newBotRig(t, botOpen)
