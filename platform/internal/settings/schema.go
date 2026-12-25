@@ -73,6 +73,7 @@ var schema = func() map[string]spec {
 		"bot":                       {check: bot},
 		"snapshotContext":           {check: boolean},
 		"info":                      {check: boolean},
+		"newDesign":                 {check: boolean}, // the opt-in console design; an unset key reads as off
 		"ind":                       {check: pattern(`^[a-z,]{1,40}$`)},
 		"keepFresh":                 {check: flag},
 		"predictionEnabled":         {check: flag},

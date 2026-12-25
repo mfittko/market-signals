@@ -254,10 +254,18 @@ scenario('failed model run from the console', async (page, problems) => {
     }
     return route.continue({ postData: JSON.stringify({ ...body, source: 'demo' }) });
   });
+  const name = 'E2E failing model agent';
+  await page.goto(BASE + '/', { waitUntil: 'load' });
+  await page.getByRole('checkbox', { name: /^Only instruments/ }).uncheck({ timeout: WAIT_MS });
+  await see(page.locator('a.card.inst').getByText(`${name} · M5 · off`, { exact: true }), `${name} · M5 · off`, 'console.log');
   await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
-  const row = page.locator('details.agent-row', { hasText: 'M5 · llm' });
+  const row = page.locator('details.agent-row').filter({ has: page.locator('summary strong').getByText(name, { exact: true }) });
+  await see(row.getByRole('checkbox', { name: `${name} M5 agent on`, exact: true }), `${name} M5 agent on`, 'console.log');
+  await see(row.getByText('M5 · no strategy', { exact: true }), 'M5 · no strategy', 'console.log');
   // open the row by its title; the summary also holds the on/off switch
-  await press(row.locator('summary .agent-title'), 'M5 · llm', 'api.log');
+  await press(row.locator('summary .agent-title'), name, 'api.log');
+  await see(row.getByRole('combobox', { name: `Strategy for ${name} M5`, exact: true }), `Strategy for ${name} M5`, 'console.log');
+  await see(row.getByText('Runtime: llm', { exact: true }), 'Runtime: llm', 'console.log');
   await press(row.getByRole('button', { name: 'Check this one now' }), 'Check this one now', 'console.log');
   await see(row.getByText('Run failed', { exact: true }), 'Run failed', 'worker.log', 30000);
   await see(row.getByText('Failed', { exact: true }), 'Failed', 'worker.log');
@@ -272,6 +280,20 @@ scenario('failed model run from the console', async (page, problems) => {
   const proposal = await page.locator('section.card', { has: page.getByRole('heading', { name: 'Agent proposal', exact: true }) }).innerText();
   if (/hold|safety checks|engine/i.test(proposal)) throw new Error(`${current}: the proposal card reads ${proposal}`);
   await see(page.getByRole('heading', { name: 'Engine decision', exact: true }), 'Engine decision', 'console.log');
+
+  // the Runs page lists only agents with a strategy
+  await page.route(BASE + '/api/v1/agents', async (route) => {
+    const response = await route.fetch();
+    const { agents } = await response.json();
+    await route.fulfill({ response, json: { agents: agents.map((a) => (a.id === 'e2e-llm-fail' ? { ...a, strategyName: 'E2E strategy' } : a)) } });
+  });
+  await page.goto(BASE + '/runs', { waitUntil: 'load' });
+  await see(row, name, 'console.log');
+  await see(row.getByText('SMOKE/TEST M5 · E2E strategy', { exact: true }), 'SMOKE/TEST M5 · E2E strategy', 'console.log');
+  await see(row.getByRole('checkbox', { name: `${name} M5 agent on`, exact: true }), `${name} M5 agent on`, 'console.log');
+  await press(row.locator('summary .agent-title'), name, 'console.log');
+  await see(row.getByText(/^Runtime: llm/), 'Runtime: llm', 'console.log');
+  await see(page.getByRole('cell', { name: new RegExp(`^${name}`) }), name, 'console.log');
 });
 
 const trade = (id, realized, more) => ({ id, instrument: 'SMOKE/TEST', side: 'long', notional: 100, entry_price: 100, entry_time: '2026-01-05T10:00:00Z', close_price: 100 + realized, close_time: `2026-01-05T1${id}:00:00Z`, leverage: 2, realized, close_reason: 'decision', granularity: 'M5', ...more });
