@@ -4,7 +4,7 @@ import { alertRulesSchema, watchesSchema, type WatchEvent } from '@/lib/contract
 import { loadSettings, needsPair, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
 import { filterFailed, isAlerted, isMutedImpulse, notifiesSignal, signalId, signalTitle, verdictLabel } from '@/lib/signal-class';
 import { timeMs } from '@/lib/time';
-import { validPair, watcherEntries } from '@/lib/watcher-merge';
+import { mutedEntries, validPair, watcherEntries } from '@/lib/watcher-merge';
 
 export type AlertKind = 'signal' | 'proposal' | 'trade' | 'rule' | 'watch';
 export type AlertEvent = {
@@ -133,14 +133,14 @@ export function useWatchers(read = false) {
   }, []);
   useEffect(() => { if (read) void reload(); }, [read, reload]);
   const watched = loaded && data ? new Set(goPairs(data.settings)) : null;
-  const muted = new Set(watcherEntries(data?.settings.mutedPairs));
+  const muted = new Set(mutedEntries(data?.settings.mutedPairs));
   const alerting = watched && new Set([...watched].filter((p) => !muted.has(p)));
   const toggle = async (symbol: string, gran: string, on: boolean) => {
     const pair = `${symbol}|${gran}`;
     if (!watched || !validPair(pair)) return;
     // the list is built when the save runs, so it keeps the change of a save that waited before it
     await saving.save((current) => {
-      const [pairs, muted] = [goPairs(current), watcherEntries(current.mutedPairs)];
+      const [pairs, muted] = [goPairs(current), mutedEntries(current.mutedPairs)];
       const unmute = muted.includes(pair) ? { mutedPairs: muted.filter((p) => p !== pair).join(', ') } : {};
       if (on) return pairs.includes(pair) ? unmute : { ...unmute, watchers: [...pairs, pair].join(', ') };
       const rest = pairs.filter((p) => p !== pair);
@@ -149,7 +149,7 @@ export function useWatchers(read = false) {
       return { ...unmute, watchers: rest.join(', ') };
     }, `Saved. Signal alerts for ${symbol} ${gran} are ${on ? 'on' : 'off'}.`, undefined,
     // a pair that its bot or its open position needs stays watched, and only its alerts stop
-    (current, e) => (!on && needsPair(e, pair) ? { mutedPairs: [...new Set([...watcherEntries(current.mutedPairs), pair])].join(', ') } : null));
+    (current, e) => (!on && needsPair(e, pair) ? { mutedPairs: [...new Set([...mutedEntries(current.mutedPairs), pair])].join(', ') } : null));
   };
   // busy means that the settings are read; a box stays enabled during its save to keep the focus
   return { watched, alerting, toggle, busy: loading > 0, saving, reload };

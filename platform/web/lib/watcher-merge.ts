@@ -10,3 +10,7 @@ export function watcherEntries(csv: unknown): string[] {
     return `${instrument.trim()}|${rest.length ? rest[0].trim() : 'M5'}`;
   });
 }
+
+// Go mutes only an exact pair, so an entry of mutedPairs with more than one separator mutes nothing.
+export const mutedEntries = (csv: unknown) =>
+  watcherEntries(typeof csv === 'string' ? csv.split(',').filter((c) => c.split('|').length <= 2).join(',') : '');
