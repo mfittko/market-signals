@@ -63,6 +63,18 @@ test('the first state that applies wins: lost, unknown, faults, healthy', () => 
   assert.equal(systemStatus(false, health([], null), rows, NOW).ok, true, 'an account without a state is not halted');
 });
 
+test('a failed read of the positions replaces the healthy text and is one more line beside the faults', () => {
+  const failed = (lost, h) => systemStatus(lost, h, rows, NOW, true);
+  const text = 'Positions could not be read';
+  assert.deepEqual(failed(false, health()), { ok: false, lines: [text] });
+  assert.deepEqual(failed(false, health([fault('worker_missing')], true)).lines, [
+    'Some agents cannot run, because no worker is online for them.', 'Paper trading is halted, so the bots open no new trades.', text,
+  ]);
+  assert.deepEqual(failed(false, null).lines, ['The system status could not be read.', text]);
+  assert.equal(failed(false, undefined), null, 'a status before the first health answer');
+  assert.deepEqual(failed(true, health()).lines, ['No connection to the server. The data on this page can be old.']);
+});
+
 test('prices stopped for a named pair, and for a stale row while the keeper is stopped', () => {
   const named = (name) => [fault(name, 'could not fetch or store XAU/USD|M5')];
   const row = (symbol, stale) => ({ symbol, stale });

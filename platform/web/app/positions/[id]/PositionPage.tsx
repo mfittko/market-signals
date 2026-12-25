@@ -12,9 +12,10 @@ const GENERAL = 'a failed agent wake, a gap in the price feed, an unknown granul
 export default function PositionPage({ id }: { id: string }) {
   const [d, setD] = useState<{ position: ShadowPosition; events: PositionEvent[] } | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [readAt, setReadAt] = useState(0); // the last good read
   useEffect(() => {
     let alive = true;
-    const load = () => api<{ position: ShadowPosition; events: PositionEvent[] }>(`/positions/${id}`).then((r) => alive && setD(r)).catch((e) => alive && setErr(String(e.message ?? e)));
+    const load = () => api<{ position: ShadowPosition; events: PositionEvent[] }>(`/positions/${id}`).then((r) => { if (alive) { setD(r); setErr(null); setReadAt(Date.now()); } }).catch((e) => alive && setErr(String(e.message ?? e)));
     load();
     const t = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 10000);
     return () => { alive = false; clearInterval(t); };
@@ -27,6 +28,7 @@ export default function PositionPage({ id }: { id: string }) {
   return (
     <main className="wrap grid">
       <h1><Link href={`/instruments/${slugOf(p.instrument)}`}>{p.instrument}</Link> {p.granularity} {p.side} <span className="muted">advisory #{p.id}</span></h1>
+      {err && <div className="msg err" role="alert">This page shows data from {when(readAt)}, because the last read failed: {err}</div>}
       {p.needsAttention && <p className="msg err">This position needs attention: {raised?.why || raised?.note || GENERAL}. The stop stays in force. Check the events below.</p>}
       <div className="grid stats">
         <Stat label={p.status === 'open' ? 'Unrealized' : 'Realized'} value={`${v > 0 ? '+' : ''}${v.toFixed(2)}`} tone={v === 0 ? undefined : v > 0 ? 'good' : 'bad'} hint={p.status === 'closed' ? `${p.exitReason}, after ${held(p.barsHeld)}` : `${held(p.barsHeld)} held`} />

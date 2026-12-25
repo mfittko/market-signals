@@ -1,7 +1,7 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
 // cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification, the follow-through watches with their notification and link,
-// strategy creation, coach replies and edit conflicts, the weekly strategy review, the agent choice of a new run, the filters of the runs list, the reasons and totals of the paper trades, the pair of the Evaluation page, and worker offline. The live and price routes are answered from
+// strategy creation, coach replies and edit conflicts, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
 // but 127.0.0.1 fails its scenario, so E2E_BASE_URL must use 127.0.0.1.
@@ -996,6 +996,52 @@ scenario('the filters of the runs list stay after opening a run', async (page) =
   await page.reload({ waitUntil: 'load' });
   await see(page.getByText('No failed or rejected run in the newest 50.', { exact: true }), 'No failed or rejected run in the newest 50.', 'console.log');
   await holds(instrument, 'all', 'console.log');
+});
+
+scenario('a refused change of an agent shows the message of the api in the agent list and in the agents panel', async (page) => {
+  const { agents: [seeded] } = await api('GET', '/agents');
+  const detail = await api('GET', '/instruments/smoke-test');
+  const agents = ['One', 'Two'].map((name) => ({ ...seeded, id: `refused-${name}`, name, granularity: 'M5', runtime: 'llm', enabled: true, strategy: 'Trend', strategyName: 'Trend' }));
+  let refuse = true;
+  await page.route(BASE + '/api/v1/agents', (route) => route.fulfill({ json: { agents } }));
+  await page.route(BASE + '/api/v1/strategies', (route) => route.fulfill({ json: { strategies: ['Trend', 'Range'].map((name) => ({ name, archived: false })) } }));
+  await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => route.fulfill({ json: { ...detail, agents } }));
+  await page.route(/\/api\/v1\/agents\/refused-/, (route) => {
+    const agent = agents.find((a) => route.request().url().endsWith(a.id)), patch = route.request().postDataJSON();
+    if (refuse) return route.fulfill({ status: 409, json: { error: `${agent.name} refused`, hint: Object.keys(patch).join() } });
+    Object.assign(agent, patch);
+    return route.fulfill({ json: { ok: true } });
+  });
+  const message = (text) => page.getByRole('alert').filter({ hasText: text });
+  const toggle = (name) => page.getByRole('checkbox', { name: `${name} M5 agent on`, exact: true });
+  const on = async (name, want) => { if (await toggle(name).isChecked() !== want) throw new Error(`${current}: the switch of ${name} is ${want ? 'off' : 'on'}`); };
+  for (const path of ['/runs', '/instruments/smoke-test']) {
+    refuse = true;
+    await page.goto(BASE + path, { waitUntil: 'load' });
+    // each agent keeps its own message
+    for (const name of ['One', 'Two']) {
+      await press(toggle(name), `the switch of ${name}`, 'console.log');
+      await see(message(`${name} refused: enabled`), `${name} refused: enabled`, 'console.log');
+      await on(name, true);
+    }
+    if (!await message('One refused').isVisible()) throw new Error(`${current}: ${path} lost the first message`);
+    if (path !== '/runs') {
+      await page.getByText('One', { exact: true }).click();
+      const strategy = page.getByRole('combobox', { name: 'Strategy for One M5', exact: true });
+      await strategy.selectOption('Range');
+      await see(message('One refused: strategy'), 'One refused: strategy', 'console.log');
+      await holds(strategy, 'Trend', 'console.log');
+      refuse = false;
+      await strategy.selectOption('Range');
+      await holds(strategy, 'Range', 'console.log');
+      await message('One refused').waitFor({ state: 'detached', timeout: WAIT_MS });
+    }
+    refuse = false;
+    await toggle('Two').click();
+    await message('Two refused').waitFor({ state: 'detached', timeout: WAIT_MS });
+    await page.waitForFunction((label) => !document.querySelector(`[aria-label="${label}"]`).checked, 'Two M5 agent on', { timeout: WAIT_MS });
+    agents[1].enabled = true;
+  }
 });
 
 const RESIDUE = /\d\.\d{6,}/;
