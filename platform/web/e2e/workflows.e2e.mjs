@@ -823,7 +823,7 @@ scenario('a late strategy answer replaces no typed text', async (page) => {
   await editor.fill('Typed after the answer.'); // fill waits until the editor takes text again
 });
 
-scenario('a list tap opens the strategy on a phone and in place of the wizard',async (page) => {
+scenario('a list tap opens the strategy on a phone and in place of the wizard', async (page) => {
   const name = 'E2E tap first', other = 'E2E tap second', text = 'Stored text of the first strategy.', otherText = 'Stored text of the second strategy.';
   await createStrategy(name, text);
   await createStrategy(other, otherText);
