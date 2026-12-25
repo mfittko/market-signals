@@ -542,7 +542,8 @@ The response carries the stored value in `botModelCalls`.
 Two stops halt the Go account when the bot marks a bar. The drawdown stop acts above `killSwitchDrawdownPct` and leaves
 the positions open. This limit must be above 0 and below 100. At equity 0 or lower, the second stop closes all
 positions, also after a drawdown stop. With `PUSHOVER_ENABLED` on, each stop sends one message with a link to the
-Portfolio page.
+Portfolio page. If a margin close already took the last open position after a drawdown stop, equity 0 or lower sends no
+second message.
 
 A halted Go account skips every bar of an enabled combo with the reason `halted`. To clear the halt, call the halt reset
 route. It sets the peak equity to the current equity, as the Node halt reset does. A healthy account stays unchanged:
