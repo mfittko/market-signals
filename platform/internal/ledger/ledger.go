@@ -500,8 +500,9 @@ func Mark(ctx context.Context, d *sql.DB, key string, quotes map[string]float64,
 }
 
 // MarkCombo updates this combo after replay and returns the account halt at that bar, even on retry. The same
-// transaction queues one halt message for a drawdown stop and one for a stop at equity <= 0. It also pauses the bot of the combo when its closed trades lost more than limit / maxPositions percent of the
-// starting balance (checkPause).
+// transaction queues one halt message for a drawdown stop and one for a stop at equity <= 0. It also pauses the
+// bot of the combo when its closed trades lost more than limit / maxPositions percent of the starting balance
+// (checkPause).
 func MarkCombo(ctx context.Context, d *sql.DB, key, instrument, granularity string, price, limit float64, maxPositions int, bar, at time.Time) (bool, error) {
 	if !positive(price) || instrument == "" || granularity == "" || bar.IsZero() {
 		return false, invalid("mark needs a combo, bar and positive price")

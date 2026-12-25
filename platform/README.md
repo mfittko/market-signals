@@ -517,8 +517,8 @@ Known limits:
 
 ## Alert delivery
 
-`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice and the bot pause
-notice. The pullback recorder, when it is on, enqueues its
+`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice, the notice of the
+stop at equity 0 or lower and the bot pause notice. The pullback recorder, when it is on, enqueues its
 [setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages)
 whatever `jobOwner.alerts` says. The [weekly strategy review](#weekly-strategy-review) enqueues its message while
 `jobOwner.bot` is `go`. The `rules` hook enqueues the new fires of the [alert rules](#alert-rules) while
@@ -553,8 +553,9 @@ before the handover.
   unknown zone, and an impulse signal; 404 when the view has no flip or `?signal=` names none; 409 while
   `jobOwner.alerts` is not `go`; and 502 when the model call fails.
 - Links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
-  loopback link, as the Node engine does. The bot pause notice links to `/settings#bots` and the drawdown halt notice to
-  `/portfolio`. When `consoleUrl` cannot be read, both use the default address, so the pause and the halt still take effect.
+  loopback link, as the Node engine does. The bot pause notice links to `/settings#bots`. The drawdown halt notice
+  and the notice of the stop at equity 0 or lower link to `/portfolio`. When `consoleUrl` cannot be read, all three use
+  the default address, so the pause and each halt still take effect.
 - While `jobOwner.alerts` is `go`, `/api/v1/health` lists `filter_failing` in `degraded` when the LLM filter failed for
   every judged flip at the newest three bar close times of all pairs. Flips that close together count once, so one
   short outage does not raise it. Failed flips that the Node engine stored count too, so the condition can appear right
