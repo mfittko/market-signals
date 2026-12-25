@@ -1546,15 +1546,18 @@ Object.assign(PAGE_CHECKS, {
     await page.clock.fastForward(20_000);
     await expectStreams(page, 3, '20 s after the page with a refused stream was left');
   },
-  'a Desk that opens without the api gets the new design and its bots when a later stream opens, and then keeps the settings': async (page) => {
+  'a Desk that opens without the api gets the new design, its status and its bots when a later stream opens, and then reads the settings and a good health no more': async (page) => {
     await stubStreams(page);
     const state = { ...deskState(true), down: true };
     state['/settings'].settings.bot.bots['EUR/USD|M5'] = { enabled: true }; // the Euro tile shows only because of this bot
     await stubDesk(page, state);
-    let reads = 0;
-    page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/v1/settings') reads++; });
+    const reads = { settings: 0, health: 0 };
+    page.on('request', (r) => { const route = new URL(r.url()).pathname.slice('/api/v1/'.length); if (route in reads) reads[route]++; });
+    const healthy = page.getByRole('link', { name: HEALTHY, exact: true });
+    const unknown = page.getByText(/^(?:Mode unknown|Bot state unknown.*|The system status could not be read\.)$/);
     await page.goto(BASE + '/', { waitUntil: 'load' });
     await page.getByRole('alert').filter({ hasText: 'Cannot reach the control plane: down' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByText('Mode unknown', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     await refuseStream(page, 1);
     expect(await page.locator('main.desk-new').count() === 0, 'the page has the new design without the settings');
     state.down = false;
@@ -1562,12 +1565,30 @@ Object.assign(PAGE_CHECKS, {
     await page.locator('main.desk-new').waitFor({ timeout: SETTLE_CAP_MS });
     await deskTile(page, 'Silver').waitFor({ timeout: SETTLE_CAP_MS });
     await deskTile(page, 'Euro').getByText('Bot on · M5').waitFor({ timeout: SETTLE_CAP_MS }); // before the next one-minute refresh
+    await healthy.waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByText('Paper trading only', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await unknown.count() === 0, `the page still shows ${JSON.stringify(await unknown.allInnerTexts())}`);
 
-    const before = reads;
-    await setStream(page, 0);
-    await Promise.all([page.waitForRequest((r) => new URL(r.url()).pathname === '/api/v1/desk', { timeout: 3000 }), setStream(page, 1)]);
-    await page.waitForTimeout(500); // a read of the settings would start with the read of the tiles
-    expect(reads === before, `a later open of the stream led to ${reads - before} more reads of the held settings`);
+    const before = JSON.stringify(reads);
+    const openAgain = async () => {
+      await setStream(page, 0);
+      await Promise.all([page.waitForRequest((r) => new URL(r.url()).pathname === '/api/v1/desk', { timeout: 3000 }), setStream(page, 1)]);
+    };
+    await openAgain();
+    await page.waitForTimeout(500); // these reads would start with the read of the tiles
+    expect(JSON.stringify(reads) === before, `a later open of the stream changed the reads from ${before} to ${JSON.stringify(reads)}`);
+
+    // only the health read fails, at the one-minute refresh
+    const health = state['/health'];
+    delete state['/health'];
+    await page.clock.fastForward(60_000);
+    await deskTile(page, 'Euro').getByText('Bot state unknown · M5', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByText('The system status could not be read.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    state['/health'] = health;
+    await openAgain();
+    await deskTile(page, 'Euro').getByText('Bot on · M5', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await healthy.waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await unknown.count() === 0, `after a failed health read the page still shows ${JSON.stringify(await unknown.allInnerTexts())}`);
   },
   'an instrument page that opens without the settings enables its signal alerts when a later stream opens': async (page) => {
     await stubStreams(page);
