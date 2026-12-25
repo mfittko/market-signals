@@ -83,6 +83,13 @@ async function startStack(owner, goSettings) {
       for (const row of rows) insert.run(...row);
       store.close();
     },
+    // The api refuses an enabled bot without its watched pair, so only the store can hold one.
+    enableBot(combo) {
+      const store = new DatabaseSync(db);
+      store.exec('PRAGMA busy_timeout = 5000');
+      store.prepare("UPDATE settings SET value = json_set(value, ?, json('true')) WHERE key = 'bot'").run(`$.bots."${combo}".enabled`);
+      store.close();
+    },
     halt(halted) {
       const store = new DatabaseSync(db);
       store.exec('PRAGMA busy_timeout = 5000');
@@ -765,7 +772,7 @@ await scenario('the saves of one tab do not conflict', 'go', 1280, async ({ stac
   await botBox(page, 'XAU/USD H1').click();
   await botBox(page, 'BTC/USD M5').click();
   release();
-  await says(cardOf(page), 'alert', 'Not watched: BTC/USD M5. Tick each of these pairs under "Signal alerts per market", then repeat your change. Add a pair without a box there to "watchers" with PATCH /api/v1/settings. Then reload this page and repeat your change.');
+  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per market", then repeat your change\.$/);
   for (const region of [llm, gateOf(page), filter]) await says(region, 'status', 'Saved.');
   assert.equal(await llm.getByLabel('API key').inputValue(), 'sk-second', 'a save cleared a key that was typed while it ran');
   assert.doesNotMatch(await page.locator('main').innerText(), /engine|settings\.json|Another tab/i);
@@ -811,29 +818,28 @@ for (const width of [1280, 390]) {
     const page = await open();
     const sent = patchesOf(page);
     const card = watchersOf(page);
-    // one toggle by keyboard: the note beside the box, the focus and the stored values
-    const saves = async (region, box, on, watchers) => {
+    // one toggle by keyboard: the note beside the box, the focus and the stored values. No refusal may appear on the way.
+    const saves = async (region, box, on, watchers, mutedPairs, pair = 'SMOKE/TEST M5') => {
       await ready(box);
       assert.equal(await region.getByRole('status').count() + await region.getByRole('alert').count(), 2, 'a region is not mounted before the save');
+      await region.getByRole('alert').evaluate((el) => {
+        window.refusals = [];
+        window.watcher?.disconnect();
+        window.watcher = new MutationObserver(() => window.refusals.push(el.textContent));
+        window.watcher.observe(el, { childList: true, subtree: true, characterData: true });
+      });
       await pressed(box.page(), box);
-      await says(region, 'status', `Saved. Signal alerts for SMOKE/TEST M5 are ${on ? 'on' : 'off'}.`);
+      await says(region, 'status', `Saved. Signal alerts for ${pair} are ${on ? 'on' : 'off'}.`);
       await ticked(box, on);
+      assert.deepEqual(await box.page().evaluate(() => window.refusals.filter(Boolean)), [], 'a refusal appeared before the save');
       assert.ok(await focused(box), 'the box keeps the focus after a save');
-      assert.deepEqual((await stack.stored()).settings, { ...before, watchers }, 'the toggle changed another field or bot');
-    };
-    const refuses = async (region, box, text) => {
-      const { revision } = await stack.stored();
-      await pressed(box.page(), box);
-      await says(region, 'alert', text);
-      assert.doesNotMatch(await region.innerText(), /_needs_pair|USD\|/);
-      assert.ok(await focused(box), 'the box keeps the focus after a refusal');
-      await ticked(box, true);
-      assert.equal(await region.getByRole('alert').innerText(), text);
-      assert.equal((await stack.stored()).revision, revision);
+      const want = { ...before, watchers, ...(mutedPairs && { mutedPairs }) };
+      assert.deepEqual((await stack.stored()).settings, want, 'the toggle changed another field or bot');
       await fits(box.page());
     };
+    const all = 'WTICO/USD|M5, XAU/USD|H1, SMOKE/TEST|M5';
 
-    await saves(card, pairBox(page, 'SMOKE/TEST M5'), true, 'WTICO/USD|M5, XAU/USD|H1, SMOKE/TEST|M5');
+    await saves(card, pairBox(page, 'SMOKE/TEST M5'), true, all);
     assert.deepEqual(Object.keys(sent[0]).sort(), ['baseRevision', 'watchers']);
     await card.getByText('Signal alerts per market (3 watched)', { exact: true }).waitFor();
     assert.match(await card.innerText(), /checked for flips/);
@@ -841,36 +847,129 @@ for (const width of [1280, 390]) {
     await page.reload();
     await ticked(pairBox(page, 'SMOKE/TEST M5'), true);
 
-    const bot = 'Not saved. Each bot that is on needs its watched pair. Not watched: WTICO/USD M5. First switch each of these bots off, then repeat your change.';
-    await refuses(card, pairBox(page, 'WTICO/USD M5'), bot);
+    // the api keeps the pair of a bot that is on and of an open position, so the box mutes it
+    const [wti, gold] = [pairBox(page, 'WTICO/USD M5'), pairBox(page, 'XAU/USD H1')];
+    await saves(card, wti, false, all, 'WTICO/USD|M5', 'WTICO/USD M5');
     stack.holdPosition('XAU/USD', 'H1');
-    const position = (pair) => `Not saved. The paper bot holds an open position on ${pair}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change. A position without a timeframe closes only with a balance reset, which closes every open position and has no undo.`;
-    await refuses(card, pairBox(page, 'XAU/USD H1'), position('XAU/USD H1'));
+    await saves(card, gold, false, all, 'WTICO/USD|M5, XAU/USD|H1', 'XAU/USD H1');
+    await page.reload();
+    await ready(wti);
+    await ticked(wti, false);
+    await ticked(gold, false);
+    await ticked(botBox(page, 'WTICO/USD M5'), true);
+    await card.getByText('Signal alerts per market (3 watched)', { exact: true }).waitFor();
     await page.screenshot({ path: join(OUT, `settings-watchers-${width}.png`), fullPage: true });
+    await saves(card, wti, true, all, 'XAU/USD|H1', 'WTICO/USD M5');
+    await saves(card, gold, true, all, undefined, 'XAU/USD H1');
 
     const chart = await open('/instruments/smoke-test');
     const [region, box] = [alertsOf(chart), alertsBox(chart)];
+    const dot = chart.getByRole('button', { name: /^M5/ }).getByLabel('alerts on', { exact: true });
     await ticked(box, true);
-    assert.equal(await region.locator('label').getAttribute('title'), 'This market is checked for flips, and you get an alert when the filter passes one. It stays on while the paper bot is on or holds a position here.');
+    assert.doesNotMatch(await region.locator('label').getAttribute('title'), /stays on/);
     await saves(region, box, false, before.watchers);
-    await saves(region, box, true, 'WTICO/USD|M5, XAU/USD|H1, SMOKE/TEST|M5');
-    await fits(chart);
+    await saves(region, box, true, all);
     await chart.reload();
     await ticked(box, true);
+    await dot.waitFor();
     stack.holdPosition('SMOKE/TEST', 'M5');
-    await refuses(region, box, position('SMOKE/TEST M5'));
+    await saves(region, box, false, all, 'SMOKE/TEST|M5');
+    await chart.reload();
+    await ready(box);
+    await ticked(box, false);
+    assert.equal(await dot.count(), 0, 'the timeframe button shows alerts for a muted pair');
     await chart.screenshot({ path: join(OUT, `instrument-watcher-${width}.png`) });
+    await saves(region, box, true, all);
+    await dot.waitFor();
+  }, GO_SETTINGS);
+
+  await scenario('a tap anywhere in an alert cell changes the box', 'go', width, async ({ open }) => {
+    const page = await open();
+    const chart = await open('/instruments/smoke-test');
+    for (const [box, area] of [
+      [pairBox(page, 'BTC/USD M15'), pairBox(page, 'BTC/USD M15').locator('xpath=ancestor::td')],
+      [alertsBox(chart), alertsBox(chart).locator('..')],
+    ]) {
+      await box.page().bringToFront();
+      await box.page().reload(); // the save on the other page raised the revision
+      await ready(box);
+      await area.scrollIntoViewIfNeeded();
+      const { width: w, height: h } = await area.boundingBox();
+      assert.ok(w >= 40 && h >= 40, `the tap area is ${w} x ${h} px`);
+      let on = await box.isChecked();
+      // 2 px inside each corner, because the cell has a border line of 1 px and the chip has round ends
+      const inset = await area.evaluate((el) => (el.tagName === 'TD' ? 2 : 14));
+      for (const [x, y] of [[inset, 2], [w - inset, 2], [inset, h - 3], [w - inset, h - 3], [w / 2, h / 2]]) {
+        await area.click({ position: { x, y } });
+        await ticked(box, on = !on);
+      }
+    }
   }, GO_SETTINGS);
 }
 
-await scenario('without an owner flag the bot switch saves and the refusals stay the same', '', 1280, async ({ stack, open }) => {
+await scenario('a refusal that names only other pairs is shown and mutes nothing', 'go', 1280, async ({ stack, open }) => {
+  stack.enableBot('BTC/USD|M5');
+  const page = await open();
+  const chart = await open('/instruments/smoke-test');
+  const before = await stack.stored();
+  const bot = 'Not saved. Each bot that is on needs its watched pair. Not watched: BTC/USD M5. First switch each of these bots off, then repeat your change.';
+  const refuses = async (region, box, text, was) => {
+    await ready(box);
+    const sent = patchesOf(box.page());
+    await pressed(box.page(), box);
+    await says(region, 'alert', text);
+    assert.equal(await region.getByRole('alert').innerText(), text);
+    assert.doesNotMatch(await region.innerText(), /PATCH|balance reset|_needs_pair|USD\|/);
+    assert.ok(await focused(box), 'the box keeps the focus after a refusal');
+    await ticked(box, was);
+    assert.equal(sent.length, 1, 'a refusal for another pair sent a second save');
+    assert.deepEqual(await stack.stored(), before);
+    box.page().removeAllListeners('request');
+  };
+  await refuses(watchersOf(page), pairBox(page, 'XAU/USD H1'), bot, true);
+  await refuses(alertsOf(chart), alertsBox(chart), bot, false);
+  // the api names only removed pairs of a position, so a list without this pair needs a made answer
+  await page.route('**/api/v1/settings', (route) => (route.request().method() === 'PATCH'
+    ? route.fulfill({ status: 409, json: { error: 'x', code: 'position_needs_pair', pairs: ['WTICO/USD|M5'] } }) : route.fallback()));
+  await refuses(watchersOf(page), pairBox(page, 'XAU/USD H1'),
+    'Not saved. The paper bot holds an open position on WTICO/USD M5. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change.', true);
+}, GO_SETTINGS);
+
+await scenario('a stale revision mutes nothing', 'go', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const box = pairBox(page, 'WTICO/USD M5');
+  const change = async (freshBars) => stack.call('PATCH', '/settings', { freshBars, baseRevision: (await stack.stored()).revision });
+  const conflicts = async () => {
+    await box.click();
+    await says(watchersOf(page), 'alert', 'Another tab or client changed the settings.');
+    await ticked(box, true);
+    const { settings } = await stack.stored();
+    assert.deepEqual([settings.mutedPairs, settings.watchers], [undefined, GO_SETTINGS.watchers]);
+    await saveIn(watchersOf(page), 'Reload').click();
+    await says(watchersOf(page), 'status', 'Settings reloaded.');
+  };
+  await ready(box);
+  await change(2);
+  await conflicts();
+  // another client saves between the refusal and the mute
+  let patches = 0;
+  await page.route('**/api/v1/settings', async (route) => {
+    if (route.request().method() === 'PATCH' && ++patches === 2) await change(3);
+    await route.fallback();
+  });
+  await conflicts();
+  assert.equal(patches, 2);
+}, GO_SETTINGS);
+
+await scenario('without an owner flag the bot switch saves and a needed pair is muted', '', 1280, async ({ stack, open }) => {
   const page = await open();
   await ready(pairBox(page, 'WTICO/USD M5'));
   await pairBox(page, 'WTICO/USD M5').click();
-  await says(watchersOf(page), 'alert', /Not watched: WTICO\/USD M5\. First switch each of these bots off, then repeat your change\.$/);
+  await says(watchersOf(page), 'status', 'Signal alerts for WTICO/USD M5 are off.');
   stack.holdPosition('XAU/USD', 'H1');
   await pairBox(page, 'XAU/USD H1').click();
-  await says(watchersOf(page), 'alert', /open position on XAU\/USD H1\..*which closes every open position and has no undo\.$/);
+  await says(watchersOf(page), 'status', 'Signal alerts for XAU/USD H1 are off.');
+  assert.equal((await stack.stored()).settings.mutedPairs, 'WTICO/USD|M5, XAU/USD|H1');
   await cardOf(page).getByText('1 of 3 on', { exact: true }).waitFor();
   const desk = await open('/');
   await badge(desk, 'WTI oil').waitFor();
@@ -879,17 +978,40 @@ await scenario('without an owner flag the bot switch saves and the refusals stay
   assert.equal((await stack.stored()).settings.bot.bots['WTICO/USD|M5'].enabled, false);
 }, GO_SETTINGS);
 
-await scenario('a toggle refusal for a flat bot names the settings route', 'go', 1280, async ({ stack, open }) => {
+await scenario('the pair of a flat bot is muted, and a pair that nothing needs is unwatched with its mute', 'go', 1280, async ({ stack, open }) => {
   // the first settings remove the default pair, and an enabled flat bot would refuse that
-  const { revision } = await stack.call('PATCH', '/settings', { bot: { enabled: true }, baseRevision: (await stack.stored()).revision });
+  await stack.call('PATCH', '/settings', { bot: { enabled: true }, baseRevision: (await stack.stored()).revision });
   const page = await open();
   await ready(pairBox(page, 'WTICO/USD M5'));
   await pairBox(page, 'WTICO/USD M5').click();
-  await says(watchersOf(page), 'alert', 'Not watched: WTICO/USD M5. First switch each of these bots off in "bot" with PATCH /api/v1/settings and reload this page, then repeat your change.');
-  assert.equal((await stack.stored()).revision, revision);
+  await says(watchersOf(page), 'status', 'Signal alerts for WTICO/USD M5 are off.');
+  const lists = async () => { const { settings } = await stack.stored(); return [settings.watchers, settings.mutedPairs]; };
+  assert.deepEqual(await lists(), [GO_SETTINGS.watchers, 'WTICO/USD|M5']);
+
+  // the second click waits behind the first, so it still unticks a pair that is muted by then, and the bot is off
+  await stack.call('PATCH', '/settings', { bot: { enabled: false }, mutedPairs: 'BTC/USD|H1', baseRevision: (await stack.stored()).revision });
+  await page.reload();
+  const gold = pairBox(page, 'XAU/USD H1');
+  await ready(gold);
+  let release;
+  const held = new Promise((done) => { release = done; });
+  let patches = 0;
+  await page.route('**/api/v1/settings', async (route) => {
+    if (route.request().method() !== 'PATCH' || ++patches > 1) return route.fallback();
+    await held;
+    return route.fulfill({ status: 409, json: { error: 'x', code: 'position_needs_pair', pairs: ['XAU/USD|H1'] } }); // the position closes now
+  });
+  await gold.click();
+  await gold.click();
+  release();
+  await says(watchersOf(page), 'status', 'Signal alerts for XAU/USD H1 are off.');
+  for (let i = 0; patches < 3 && i < 50; i++) await delay(100);
+  await ticked(gold, false);
+  await delay(200); // the last answer is stored right after its request
+  assert.deepEqual([patches, ...await lists()], [3, 'WTICO/USD|M5', 'BTC/USD|H1']);
 }, GO_SETTINGS);
 
-await scenario('a refusal at a toggle names the bot and no page', 'go', 1280, async ({ stack, open }) => {
+await scenario('two pairs and the bot of the first are saved in turn', 'go', 1280, async ({ stack, open }) => {
   const page = await open();
   const pair = pairBox(page, 'SMOKE/TEST M5');
   await ready(pair);
@@ -912,18 +1034,6 @@ await scenario('a refusal at a toggle names the bot and no page', 'go', 1280, as
   await ticked(pairBox(page, 'BTC/USD H1'), true);
   assert.equal((await stack.stored()).settings.watchers, 'WTICO/USD|M5, XAU/USD|H1, SMOKE/TEST|M5, BTC/USD|H1');
 
-  const text = 'Not watched: SMOKE/TEST M5. First switch each of these bots off, then repeat your change.';
-  await pair.click();
-  await says(watchersOf(page), 'alert', text);
-  const chart = await open('/instruments/smoke-test');
-  await ready(alertsBox(chart));
-  await alertsBox(chart).click();
-  await says(alertsOf(chart), 'alert', text);
-  await bot.click();
-  await says(cardOf(page), 'status', 'The SMOKE/TEST M5 paper bot is off.');
-  stack.holdPosition('SMOKE/TEST', 'M5');
-  await pair.click();
-  await says(watchersOf(page), 'alert', /open position on SMOKE\/TEST M5\..*only with a balance reset, which closes every open position and has no undo\.$/);
   // a row without another watched pair stays, so its box keeps the focus
   await pressed(page, pairBox(page, 'BTC/USD H1'));
   await says(watchersOf(page), 'status', 'Signal alerts for BTC/USD H1 are off.');

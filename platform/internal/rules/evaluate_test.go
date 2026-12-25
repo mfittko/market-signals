@@ -185,6 +185,19 @@ func TestNewFireQueuesOneMessageOnlyWhileGoOwnsTheAlertsAndPushoverIsOn(t *testi
 	}
 }
 
+func TestFireOfAMutedPairIsQueued(t *testing.T) {
+	r := newEvalRig(t)
+	r.notify("go", true)
+	_, _, err := settings.Write(t.Context(), r.s.DB, settings.FromAPI, map[string]any{"mutedPairs": "A/USD|M5"}, nil)
+	check(t, err)
+	r.create(rule("A/USD", "once", 0, above100))
+	r.store("A/USD", flats(30, at(10, 0))...)
+	r.store("A/USD", flat(at(10, 5), 101))
+	r.run(at(10, 10))
+	r.want("1 10:05")
+	r.queued("A/USD|M5|2026-01-05T10:05:00Z|rule-1")
+}
+
 func TestStoredFireIsNeverQueuedLater(t *testing.T) {
 	r := newEvalRig(t)
 	r.notify("node", true)

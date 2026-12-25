@@ -361,6 +361,8 @@ func TestThePairOfAnOpenPositionStaysWatched(t *testing.T) {
 			map[string]any{"watchers": "WTICO/USD|M5"}, []string{"XAU/USD|H1"}},
 		"an entry of three parts": {map[string]any{"watchers": "WTICO/USD|M5|x,XAU/USD|H1"}, "WTICO/USD", "M5",
 			map[string]any{"watchers": "XAU/USD|H1"}, []string{"WTICO/USD|M5"}},
+		"a muted pair": {map[string]any{"watchers": "WTICO/USD|M5,XAU/USD|H1", "mutedPairs": "WTICO/USD|M5"}, "WTICO/USD", "M5",
+			map[string]any{"watchers": "XAU/USD|H1", "mutedPairs": nil}, []string{"WTICO/USD|M5"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, d := t.Context(), testutil.DB(t)

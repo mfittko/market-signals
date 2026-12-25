@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, slugOf, type RunRow } from '@/lib/api';
 import { alertRulesSchema, watchesSchema, type WatchEvent } from '@/lib/contract';
-import { loadSettings, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
+import { loadSettings, needsPair, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
 import { filterFailed, isAlerted, notifiesSignal, signalId, signalTitle, verdictLabel } from '@/lib/signal-class';
 import { timeMs } from '@/lib/time';
 import { validPair, watcherEntries } from '@/lib/watcher-merge';
@@ -119,7 +119,8 @@ export function loadSeen(): Set<string> | null {
 export function saveSeen(s: Set<string>) { try { localStorage.setItem(SEEN, JSON.stringify([...s].slice(-400))); } catch { /* ignore */ } }
 
 // The watched instrument and timeframe pairs of the held settings, so a toggle sends the revision that its box shows, and saving
-// carries the result. read: the page itself does not read the settings, and reload is the Reload action of its note.
+// carries the result. alerting holds the watched pairs that are not muted: their boxes are ticked.
+// read: the page itself does not read the settings, and reload is the Reload action of its note.
 export function useWatchers(read = false) {
   const { data, loading } = useSettings();
   const saving = useGoSave(true);
@@ -131,18 +132,24 @@ export function useWatchers(read = false) {
   }, []);
   useEffect(() => { if (read) void reload(); }, [read, reload]);
   const watched = loaded && data ? new Set(goPairs(data.settings)) : null;
+  const muted = new Set(watcherEntries(data?.settings.mutedPairs));
+  const alerting = watched && new Set([...watched].filter((p) => !muted.has(p)));
   const toggle = async (symbol: string, gran: string, on: boolean) => {
     const pair = `${symbol}|${gran}`;
     if (!watched || !validPair(pair)) return;
     // the list is built when the save runs, so it keeps the change of a save that waited before it
     await saving.save((current) => {
-      const rest = goPairs(current).filter((p) => p !== pair);
-      const next = on ? [...rest, pair] : rest;
+      const [pairs, muted] = [goPairs(current), watcherEntries(current.mutedPairs)];
+      const unmute = muted.includes(pair) ? { mutedPairs: muted.filter((p) => p !== pair).join(', ') } : {};
+      if (on) return pairs.includes(pair) ? unmute : { ...unmute, watchers: [...pairs, pair].join(', ') };
+      const rest = pairs.filter((p) => p !== pair);
       // Go watches the default pair for an empty list, so the box could not stay clear
-      if (!next.length) throw new Error('One pair stays watched. Tick another pair first, then repeat your change.');
-      return { watchers: next.join(', ') };
-    }, `Saved. Signal alerts for ${symbol} ${gran} are ${on ? 'on' : 'off'}.`);
+      if (!rest.length) throw new Error('One pair stays watched. Tick another pair first, then repeat your change.');
+      return { ...unmute, watchers: rest.join(', ') };
+    }, `Saved. Signal alerts for ${symbol} ${gran} are ${on ? 'on' : 'off'}.`, undefined,
+    // a pair that its bot or its open position needs stays watched, and only its alerts stop
+    (current, e) => (!on && needsPair(e, pair) ? { mutedPairs: [...new Set([...watcherEntries(current.mutedPairs), pair])].join(', ') } : null));
   };
   // busy means that the settings are read; a box stays enabled during its save to keep the focus
-  return { watched, toggle, busy: loading > 0, saving, reload };
+  return { watched, alerting, toggle, busy: loading > 0, saving, reload };
 }

@@ -212,6 +212,10 @@ func TestPauseAndStopLinkToTheConsole(t *testing.T) {
 	}{
 		{"set", store(`"https://desk.example/"`), "https://desk.example"},
 		{"missing", func(*pauseRig) {}, fallback},
+		{"muted pair", func(r *pauseRig) { // a mute stops only the flip and impulse messages
+			_, _, err := settings.Write(ctx, r.d, settings.FromAPI, map[string]any{"mutedPairs": "WTI|M5"}, nil)
+			r.check(err)
+		}, fallback},
 		{"blank", store(`" "`), fallback},
 		{"null", store(`null`), fallback},
 		{"number", store(`5`), fallback},

@@ -201,10 +201,11 @@ func active(ctx context.Context, tx *sql.Tx, instrument string) (w Watch, p prog
 	return
 }
 
-// counterFlips returns the sent M1 flips against the watch direction that close after the opening, oldest first.
+// counterFlips returns the M1 flips against the watch direction that close after the opening, oldest first. A flip counts
+// when it was sent or passed the filter, so a muted pair does not change the watch.
 func counterFlips(ctx context.Context, tx *sql.Tx, instrument string, p progress) ([]Alert, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT granularity,time,kind,signal FROM signals
-		WHERE instrument=? AND granularity='M1' AND kind='supertrend-flip' AND notified=1 AND signal<>? AND time>? ORDER BY time`,
+		WHERE instrument=? AND granularity='M1' AND kind='supertrend-flip' AND (notified=1 OR verdict IN ('alert','unfiltered')) AND signal<>? AND time>? ORDER BY time`,
 		instrument, p.opening.Signal, db.TS(p.openedAt.Add(-time.Minute)))
 	if err != nil {
 		return nil, err
