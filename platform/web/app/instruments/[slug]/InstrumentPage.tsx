@@ -223,7 +223,7 @@ function InstrumentView() {
           {d.granularities.map((g) => <button key={g.granularity} aria-pressed={g.granularity === d.granularity} onClick={() => pick(g.granularity)}>{g.granularity}{w.watched?.has(`${d.symbol}|${g.granularity}`) && <span title="Signal alerts on" aria-label="alerts on"> ●</span>}</button>)}
         </div>
       </div>
-      {error && <div className="msg err" role="alert" style={{ marginBottom: 16 }}>This page shows data from {when(readAt)}, because the last read failed: {error}</div>}
+      {error && <div className="msg err" role="alert" style={{ marginBottom: 16, overflowWrap: 'anywhere' }}>This page shows data from {when(readAt)}, because the last read failed: {error}</div>}
 
       <div className="grid desk">
         <div className="grid">

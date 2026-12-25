@@ -1714,7 +1714,7 @@ Object.assign(PAGE_CHECKS, {
     await shows('M1', 30);
     expect(await oldData(page).count() === 0, 'the line stays after a good read');
   },
-  'a failed read of the position page shows the time of the last good read until the next one': async (page) => {
+  'a failed read of the position page shows the time of the last good read until the next one, and an older read never replaces a newer one': async (page) => {
     await page.clock.install({ time: FIRST_READ });
     const path = targets['/positions/[id]'];
     const answer = await getJSON('/api/v1' + path);
@@ -1734,6 +1734,35 @@ Object.assign(PAGE_CHECKS, {
     await page.clock.fastForward(120_000);
     await stop.getByText('12.5', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     expect(await oldData(page).count() === 0, 'the line stays after a good read');
+
+    // four reads wait, each started after the one before it
+    let take;
+    await page.route(BASE + '/api/v1' + path, (route) => take(route));
+    const poll = async () => {
+      const read = new Promise((resolve) => { take = resolve; });
+      await page.clock.fastForward(10_000);
+      return read;
+    };
+    const end = (read, value) => read.fulfill({ json: { ...answer, position: { ...answer.position, stop: value } } });
+    const shows = (value) => stop.getByText(String(value), { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const first = await poll(), second = await poll(), third = await poll(), fourth = await poll();
+    await end(first, 13.5);
+    await shows(13.5); // although later reads have started
+    await end(fourth, 14.5);
+    await shows(14.5);
+    // every text that the page shows from here on, so an older result that shows only for a moment counts too
+    await page.evaluate(() => {
+      const main = document.querySelector('main');
+      window.shownTexts = [];
+      new MutationObserver(() => window.shownTexts.push(main.innerText)).observe(main, { subtree: true, childList: true, characterData: true });
+    });
+    await end(second, 7777.5);
+    await third.fulfill({ status: 500, json: { error: READ_ERROR } });
+    await end(await poll(), 15.5);
+    await shows(15.5);
+    const texts = (await page.evaluate(() => window.shownTexts)).join('\n');
+    expect(texts.includes('15.5'), 'the texts of the page were not recorded');
+    expect(!texts.includes('7777.5') && !texts.includes(READ_ERROR), 'an older read replaced the result of a newer one');
   },
   'a failed first read of the instrument page and of the position page shows the error page': async (page) => {
     for (const path of ['/instruments/smoke-test', targets['/positions/[id]']]) {
