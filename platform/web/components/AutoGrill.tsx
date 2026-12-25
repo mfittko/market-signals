@@ -19,14 +19,12 @@ const r2 = (v: number) => (v >= 0 ? '' : '−') + Math.abs(v).toFixed(2);
 const describe = (p: Params) => [`${p.stopAtr} ATR stop`, p.rr ? `${p.rr}R target` : 'no target', `exit on reversal or after ${p.maxBars} bars`, p.minAdx ? `ADX ≥ ${p.minAdx}` : null, p.minVolume ? `volume ≥ ${p.minVolume}×` : null].filter(Boolean).join(' · ');
 
 function Row({ label, c }: { label: string; c: Cand }) {
-  const good = c.holds;
   return (
     <tr>
-      <td>{label}<div className="muted small">{describe(c.params)}</div></td>
+      <td>{label} {c.holds !== undefined && <span className={`pill ${c.holds ? 's-succeeded' : 's-cancelled'}`}>{c.holds ? 'Holds' : 'Does not hold'}</span>}<div className="muted small">{describe(c.params)}</div></td>
       <td className="num">{c.train.trades}</td><td className="num">{r2(c.train.expectancy)}</td>
       <td className="num">{c.test.trades}</td><td className="num">{r2(c.test.expectancy)}</td>
       <td className="num">{c.test.profitFactor.toFixed(2)}</td>
-      <td>{c.holds === undefined ? '' : good ? <span className="pill s-succeeded">Holds</span> : <span className="pill s-cancelled">Does not hold</span>}</td>
     </tr>
   );
 }
@@ -86,14 +84,14 @@ export function AutoGrill({ name, draft, scopes, onApply, reset = 0 }: { name: s
         <select value={scope ? key(scope) : ''} onChange={(e) => setScope(options.find((s) => key(s) === e.target.value) ?? null)} aria-label="History to test on">
           {options.map((s) => <option key={key(s)} value={key(s)}>{s.instrument} · {s.granularity}</option>)}
         </select>
-        <button onClick={() => void run()} disabled={busy || !scope}>{busy ? 'Backtesting…' : 'Run the auto grill'}</button>
+        <button onClick={() => void run()} disabled={busy || !scope}>{busy ? 'Backtesting…' : 'Test settings automatically'}</button>
       </div>
       {error && <p className="msg err" role="alert">{error}</p>}
       {bt && (
         <div style={{ marginTop: 12 }}>
           <div className="muted small">{bt.instrument} {bt.granularity} · {new Date(bt.from).toLocaleDateString()} to {new Date(bt.to).toLocaleDateString()} · {bt.candles.toLocaleString()} candles · {bt.flips} flips · {bt.tried} settings tried</div>
           <div className="scroll"><table>
-            <thead><tr><th>Setting</th><th className="num">Train n</th><th className="num">Train R</th><th className="num">Test n</th><th className="num">Test R</th><th className="num">Test PF</th><th /></tr></thead>
+            <thead><tr><th>Setting</th><th className="num">Train n</th><th className="num">Train R</th><th className="num">Test n</th><th className="num">Test R</th><th className="num">Test PF</th></tr></thead>
             <tbody>
               <Row label="Plain flip (baseline)" c={bt.baseline} />
               {bt.candidates.map((c, i) => <Row key={i} label={`Candidate ${i + 1}`} c={c} />)}
@@ -122,24 +120,29 @@ export function AutoGrill({ name, draft, scopes, onApply, reset = 0 }: { name: s
 
 // One place for both ways to sharpen a strategy. A proposed prompt goes straight into the editor.
 // The text from before the first proposal is kept, so one click on Undo the proposal restores it.
-export function Sharpen({ name, mode, draft, brief, scopes, onApply }: {
-  name: string; mode: 'refine' | 'create'; draft: string; brief?: string; scopes: Scope[]; onApply: (p: string) => void;
+export function Sharpen({ name, activeVersion, mode, draft, brief, scopes, onApply, onReview }: {
+  name: string; activeVersion?: number; mode: 'refine' | 'create'; draft: string; brief?: string; scopes: Scope[]; onApply: (p: string) => void; onReview?: () => void;
 }) {
   const [tab, setTab] = useState<'guided' | 'auto'>('guided');
-  const [before, setBefore] = useState<string | null>(null);
+  const [undo, setUndo] = useState<{ before: string; proposal: string } | null>(null);
   const [reset, setReset] = useState(0);
-  useEffect(() => { setBefore(null); }, [name]);
-  const apply = (p: string) => { setBefore((b) => b ?? draft); onApply(p); };
-  const discard = () => { if (before === null) return; onApply(before); setBefore(null); setReset((n) => n + 1); };
+  useEffect(() => { setUndo(null); }, [name, activeVersion]); // a save makes a new version active
+  // The strategy page passes onReview only while the editor differs from the active version. Without it, another text than the
+  // proposal means that the user went back to the stored text. A proposal that equals the active version keeps its Undo.
+  const dropped = mode === 'refine' && !onReview && undo !== null && draft.trim() !== undo.proposal.trim();
+  useEffect(() => { if (dropped) { setUndo(null); setReset((n) => n + 1); } }, [dropped]);
+  const apply = (p: string) => { setUndo((u) => ({ before: u ? u.before : draft, proposal: p })); onApply(p); };
+  const discard = () => { if (!undo) return; onApply(undo.before); setUndo(null); setReset((n) => n + 1); };
   return (
     <div>
-      <div role="group" aria-label="Grill mode" style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
+      <div role="group" aria-label="Coach mode" style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
         <button className={tab === 'guided' ? '' : 'ghost'} aria-pressed={tab === 'guided'} onClick={() => setTab('guided')}>Guided</button>
         <button className={tab === 'auto' ? '' : 'ghost'} aria-pressed={tab === 'auto'} onClick={() => setTab('auto')}>Auto (backtest)</button>
       </div>
-      {before !== null && (
+      {undo && (
         <p className="msg" role="status" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span>The editor now holds the coach's proposal. Nothing is saved until you save a version.</span>
+          <span>The coach put a proposal into the editor. Nothing is saved until you save a version.</span>
+          {onReview && <button onClick={onReview}>Review and save</button>}
           <button className="ghost" onClick={discard}>Undo the proposal</button>
         </p>
       )}
