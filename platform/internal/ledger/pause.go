@@ -119,7 +119,7 @@ func checkPause(ctx context.Context, tx *sql.Tx, key string, at time.Time, event
 }
 
 // consoleLink links a console page through the stored consoleUrl. A missing or unreadable value gives the default
-// address, because an error here would roll back the pause or the drawdown stop.
+// address, because an error here would roll back the pause or the stop.
 func consoleLink(ctx context.Context, tx *sql.Tx, path string) string {
 	var raw []byte
 	var base string

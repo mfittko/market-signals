@@ -1745,7 +1745,8 @@ func TestAnEnabledBotKeepsItsStrategyInUse(t *testing.T) {
 		t.Errorf("archive after the bot is off: %d %s", c, msg)
 	}
 	enable(true)
-	expect("traded", 2, true)
+	// An enabled bot does not trade an archived strategy, so the list counts no bot for it until the restore.
+	expect("traded", 0, true)
 	if c, msg := archive("traded", false); c != 200 {
 		t.Errorf("restore while the bot is on: %d %s", c, msg)
 	}

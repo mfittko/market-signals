@@ -138,6 +138,27 @@ func TestActiveScope(t *testing.T) {
 	}
 }
 
+// ActiveName still returns the archived name, so an old bot without a name does not move to another strategy.
+func TestActiveByNameSkipsAnArchivedStrategy(t *testing.T) {
+	d := testutil.DB(t)
+	if _, err := d.Exec(`INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated)
+		VALUES ('trend',1,'rules','test',$1,true,true,false)`, created); err != nil {
+		t.Fatal(err)
+	}
+	if a, ok, err := (Store{d}).ActiveByName(t.Context(), "trend"); err != nil || ok {
+		t.Fatalf("archived strategy found: %+v %v %v", a, ok, err)
+	}
+	if n, ok, err := (Store{d}).ActiveName(t.Context()); err != nil || !ok || n != "trend" {
+		t.Fatalf("active name %q %v %v, want trend", n, ok, err)
+	}
+	if _, err := d.Exec(`UPDATE strategies SET archived=false`); err != nil {
+		t.Fatal(err)
+	}
+	if a, ok, err := (Store{d}).ActiveByName(t.Context(), "trend"); err != nil || !ok || a.Version != 1 {
+		t.Fatalf("restored strategy: %+v %v %v", a, ok, err)
+	}
+}
+
 func TestActiveNameSortsAReleasedVersionLikeOneWithoutEngineID(t *testing.T) {
 	d := testutil.DB(t)
 	if _, err := d.Exec(`INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
