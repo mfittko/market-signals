@@ -1,0 +1,1 @@
+- Tests: CI runs the browser check of the Evaluation page and the paper scorecard in WebKit with `pnpm e2e:evaluation`. The check expects the current column order (#743)
