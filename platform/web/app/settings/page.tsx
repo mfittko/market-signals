@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { api, type ApiError, type BotPause } from '@/lib/api';
+import { api, slugOf, type ApiError, type BotPause } from '@/lib/api';
 import { pairOf, readPauses } from '@/lib/bots';
 import { LABELS, loadSettings, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
@@ -221,7 +221,7 @@ function BotFields({ name, bot, strategies, loading, save }: { name: string; bot
         </select>
       </label>
       <label>Allocation %
-        <input type="number" inputMode="decimal" required min="0.01" max="100" step="any" title="above 0 and at most 100"
+        <input type="number" inputMode="decimal" required min="0.01" max="100" step="any" title="from 0.01 to 100"
           value={draft ?? stored} onChange={(e) => setDraft(e.target.value)} aria-label={`${name} allocation %`} />
       </label>
       <button type="submit" className={(draft ?? stored) === stored ? 'ghost' : undefined} disabled={loading} aria-label={`Save ${name} allocation`}>Save</button>
@@ -285,7 +285,7 @@ function BotTable({ bots, count, control, fields, children }: { bots: Rows; coun
             return (
               <Fragment key={combo}>
                 <tr className={more ? 'bot-head' : undefined}>
-                  <td><Link href={`/instruments/${inst.toLowerCase().replace('/', '-')}?granularity=${encodeURIComponent(gran)}`}>{inst} {gran}</Link></td>
+                  <td><Link href={`/instruments/${slugOf(inst)}?granularity=${encodeURIComponent(gran)}`}>{inst} {gran}</Link></td>
                   <td>{control(combo, `${inst} ${gran}`, b)}</td>
                 </tr>
                 {more && <tr><td colSpan={2}>{more}</td></tr>}
