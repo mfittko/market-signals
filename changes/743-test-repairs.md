@@ -1,1 +1,2 @@
 - Tests: CI runs the browser check of the Evaluation page and the paper scorecard in WebKit with `pnpm e2e:evaluation`. The check expects the current column order (#743)
+- Tests: the phone focus check waits up to 500 ms for the browser to scroll a focused item out from behind the menu. An item that stays behind the menu still fails the check (#743)

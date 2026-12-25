@@ -923,10 +923,15 @@ Object.assign(PAGE_CHECKS, {
     let steps = 0;
     for (; steps < 120; steps++) {
       await page.keyboard.press(`Shift+${TAB}`);
-      const at = await page.evaluate(() => {
+      const at = await page.evaluate(async () => {
         const el = document.activeElement;
         if (!el || el === document.body || el.closest('.nav')) return null;
-        return { top: el.getBoundingClientRect().top, menu: document.querySelector('.nav').getBoundingClientRect().bottom, item: el.outerHTML.slice(0, 100), feedRing: el.matches('.feed a') ? getComputedStyle(el).outlineOffset : null };
+        const item = { item: el.outerHTML.slice(0, 100), feedRing: el.matches('.feed a') ? getComputedStyle(el).outlineOffset : null };
+        const read = () => ({ top: el.getBoundingClientRect().top, menu: document.querySelector('.nav').getBoundingClientRect().bottom });
+        let place = read();
+        // the browser can scroll the item into view some frames after the key
+        for (const end = performance.now() + 500; place.top < place.menu && performance.now() < end; place = read()) await new Promise(requestAnimationFrame);
+        return { ...place, ...item };
       });
       if (!at) break;
       if (at.top < at.menu) covered.push(at);
