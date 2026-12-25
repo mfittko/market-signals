@@ -124,6 +124,11 @@ function diffLines(a: string, b: string): { t: ' ' | '+' | '-'; s: string }[] {
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 type Msg = { ok: boolean; text: string; reload?: boolean; failed?: string }; // failed: the text with the name of the strategy that a tap could not open
+// one message for the strategy that failed to open and the result of a request, the same whichever arrives first
+const beside = (failed: string, result: Msg): Msg => {
+  const text = `${failed} · ${result.text}`;
+  return { ...result, ok: false, text, failed: text };
+};
 // a stable ref, so only the opening of the wizard scrolls and not each render
 const intoView = (el: HTMLElement | null) => { el?.scrollIntoView({ block: 'start' }); };
 
@@ -136,11 +141,7 @@ export default function StrategiesPage() {
   const [wizard, setWizard] = useState(false);
   const [msg, setMsg] = useState<Msg | null>(null);
   // the end of a request keeps the error of a strategy that failed to open meanwhile, because the page shows no details for it
-  const report = (next: Msg) => setMsg((m) => {
-    if (!m?.failed) return next;
-    const text = `${m.failed} · ${next.text}`;
-    return { ...next, ok: false, text, failed: text };
-  });
+  const report = (next: Msg) => setMsg((m) => (m?.failed ? beside(m.failed, next) : next));
   const [busy, setBusy] = useState(false);
   const running = useRef(false); // busy for run and onDone: the wizard calls the onDone of the click on Create, whose busy can be old
   const [filter, setFilter] = useState<Filter>("inuse");
@@ -243,7 +244,11 @@ export default function StrategiesPage() {
     }
     toDetails.current = phone;
     setWizard(false);
-    void open(name).catch((e) => setMsg({ ok: false, text: errorText(e), failed: `${name}: ${errorText(e)}` }));
+    void open(name).catch((e) => {
+      const failed = `${name}: ${errorText(e)}`;
+      // open cleared the message at the tap, so a message shown now is the result of a request that ended meanwhile
+      setMsg((m) => (m ? beside(failed, m) : { ok: false, text: errorText(e), failed }));
+    });
   };
 
   // Opens the named strategy at the end, unless the operator opened another one meanwhile. The editor takes no text while it runs.

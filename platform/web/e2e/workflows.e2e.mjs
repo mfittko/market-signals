@@ -1288,10 +1288,13 @@ scenario('a strategy opened during Save, Reload or Create stays open', async (pa
   await staysOpen(page, name, 'Text 7.');
 
   // the other strategy fails to open during Save: its error stays, and each result that arrives later follows it
-  const failsToOpen = async () => {
-    await page.route(detailOf(other), (route) => route.fulfill({ status: 503, json: { error: 'Strategy unavailable' } }), { times: 1 });
+  const unavailable = { status: 503, json: { error: 'Strategy unavailable' } };
+  const opensOther = () => heldBy(page, detailOf(other), async () => {
     await press(listRow(page, other), other, 'console.log');
     await answer(discard(page), 'Discard');
+  });
+  const failsToOpen = async () => {
+    await (await opensOther()).fulfill(unavailable);
     await see(page.getByRole('alert').getByText('Strategy unavailable', { exact: true }), 'Strategy unavailable', 'console.log');
   };
   const keepsError = async (text) => {
@@ -1314,9 +1317,30 @@ scenario('a strategy opened during Save, Reload or Create stays open', async (pa
   const conflicting = await save(9, 'Draft of the stale page.');
   await failsToOpen();
   await conflicting.continue();
-  await keepsError(`${name}: `);
-  await see(conflict, 'a conflict', 'api.log');
-  if (await reload.count()) throw new Error(`${current}: the conflict of ${name} offers Reload over ${other}`);
+  const keepsConflict = async () => {
+    await keepsError(`${name}: `);
+    await see(conflict, 'a conflict', 'api.log');
+    if (await reload.count()) throw new Error(`${current}: the conflict of ${name} offers Reload over ${other}`);
+  };
+  await keepsConflict();
+
+  // the other order: Save ends first, and the late error of the other strategy keeps its result
+  await switchTo(page, name, 'Text 9.');
+  const savedFirst = await save(10, 'Text 10.');
+  const failsLate = await opensOther();
+  await savedFirst.continue();
+  await shows(saved);
+  await failsLate.fulfill(unavailable);
+  await keepsError(saved);
+
+  await switchTo(page, name, 'Text 10.');
+  await createStrategy(name, 'Text 11.', 10);
+  const refusedFirst = await save(11, 'Draft of the stale page.');
+  const failsLast = await opensOther();
+  await refusedFirst.continue();
+  await see(conflict.filter({ hasText: `${name}: ` }), `${name}: a conflict`, 'api.log');
+  await failsLast.fulfill(unavailable);
+  await keepsConflict();
 });
 
 scenario('the search, answer and number fields and the editors keep a key press that an answer lands in', async (page) => {
