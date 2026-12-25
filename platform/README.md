@@ -82,7 +82,7 @@ In the console:
    feed at `GET /api/v1/signals`. Every signal read uses the Go store for each value of `jobOwner.alerts`. Each path
    below `/api/v1/engine/` answers 404. `test/engine-inventory.test.mjs` fails when the console or the Go code gets an
    engine call.
-3. Open a run to see the audit trail: tool calls, model rounds, the proposal, the deterministic checks and the frozen snapshot.
+3. Open a run to see the audit trail: tool calls, model rounds, the proposal, the safety checks and the market data at the time.
    Each model round names the model and the provider endpoint (without credentials or query) that the gateway resolved for it.
 4. Cancel a run from its page. A queued run stops at once. A running one stops at its next heartbeat.
 
@@ -631,8 +631,8 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   last clean pass as `monitor.lastPassAgeSeconds`, `null` before the first one. It lists `monitor_overdue` in `degraded`
   when that age is more than 2 minutes; before the first clean pass the age runs from the api start. The limit is above
   a single hold-back of 60 s plus one monitor interval of 15 s. Hold-backs that follow each other, of one or several
-  instruments, can still raise the condition briefly. The Runs page shows the `Monitor pass` stat in red while the
-  condition is listed. The watchdog pushes and clears the condition like its other conditions.
+  instruments, can still raise the condition briefly. The Runs page shows the `Last position check` stat in red
+  while the condition is listed. The watchdog pushes and clears the condition like its other conditions.
 - The indicator levels added to position monitor wakes read the store while the newest stored bar of the
   granularity opened less than 2 bars ago. The indicator levels are then `indicator.Summary` over the newest 300
   stored bars; otherwise a wake has none.

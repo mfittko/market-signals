@@ -1,7 +1,7 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
 // cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification, the follow-through watches with their notification and link,
-// strategy creation, coach replies and edit conflicts, the weekly strategy review, the agent choice of a new run, the reasons and totals of the paper trades, the pair of the Evaluation page, and worker offline. The live and price routes are answered from
+// strategy creation, coach replies and edit conflicts, the weekly strategy review, the agent choice of a new run, the filters of the runs list, the reasons and totals of the paper trades, the pair of the Evaluation page, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
 // but 127.0.0.1 fails its scenario, so E2E_BASE_URL must use 127.0.0.1.
@@ -273,7 +273,13 @@ scenario('failed model run from the console', async (page, problems) => {
   // the panel also shows "Failed", so the check waits for the run detail page first
   await page.waitForURL(/\/runs\/\d+$/, { timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: run detail not opened within ${WAIT_MS} ms; read console.log in the failure artifact`); });
   await see(page.getByText('Failed', { exact: true }), 'Failed', 'api.log');
-  await see(page.getByText('fail-safe hold recorded; nothing to execute', { exact: true }), 'fail-safe hold recorded; nothing to execute', 'worker.log');
+  await see(page.getByText('No decision, nothing was traded', { exact: true }), 'No decision, nothing was traded', 'worker.log');
+  const box = page.locator('.msg.err', { hasText: 'No decision, nothing was traded' });
+  await see(box.getByText('model gateway: not_configured'), 'model gateway: not_configured', 'worker.log');
+  await see(box.getByRole('link', { name: 'Open Settings', exact: true }), 'Open Settings', 'console.log');
+  const proposal = await page.locator('section.card', { has: page.getByRole('heading', { name: 'Agent proposal', exact: true }) }).innerText();
+  if (/hold|safety checks|engine/i.test(proposal)) throw new Error(`${current}: the proposal card reads ${proposal}`);
+  await see(page.getByRole('heading', { name: 'Engine decision', exact: true }), 'Engine decision', 'console.log');
 
   // the Runs page lists only agents with a strategy
   await page.route(BASE + '/api/v1/agents', async (route) => {
@@ -951,6 +957,45 @@ scenario('a new watch message raises one browser notification and its link opens
   await page.goto(BASE + '/alerts', { waitUntil: 'load' });
   await see(page.getByText(/^These alerts cannot be loaded: .*Follow-through watches\.$/), 'These alerts cannot be loaded: Follow-through watches.', 'console.log');
   await see(page.getByRole('link', { name: 'E2E agent proposes to open long', exact: true }), 'the proposal row', 'console.log');
+});
+
+scenario('the filters of the runs list stay after opening a run', async (page) => {
+  const { runs: [stored] } = await api('GET', '/runs?limit=1');
+  const { agents: [seeded] } = await api('GET', '/agents');
+  const row = (id, more) => ({ ...stored, id, instrument: 'SMOKE/TEST', status: 'succeeded', proposal: { action: 'hold', reasoning: 'no setup' }, validation: { valid: true, reasons: [], freshnessSeconds: 1, priceUsed: 1, committed: false }, ...more });
+  const failSafe = { action: 'hold', reasoning: 'fail-safe hold: malformed decision' }, invalid = { valid: false, reasons: ['too late'], freshnessSeconds: 1, priceUsed: 1, committed: false };
+  const good = [row(9001), row(9002, { status: 'running' }), row(9003, { status: 'cancelled', validation: invalid }), row(9004, { status: 'waiting_for_event', validation: invalid })];
+  // the first row has the id of a stored run, so its page opens
+  const bad = [row(stored.id, { status: 'failed' }), row(9005, { status: 'expired' }), row(9006, { validation: invalid }), row(9007, { proposal: failSafe })];
+  let runs = [...good, ...bad, row(9008, { status: 'failed', instrument: 'OTHER/TEST' })], instruments = ['SMOKE/TEST', 'OTHER/TEST'];
+  await page.route(BASE + '/api/v1/runs?limit=50', (route) => route.fulfill({ json: { runs } }));
+  await page.route(BASE + '/api/v1/agents', (route) => route.fulfill({ json: { agents: instruments.map((instrument, i) => ({ ...seeded, id: `a${i}`, instrument, runtime: 'llm', strategyName: 'Trend' })) } }));
+  await page.goto(BASE + '/runs', { waitUntil: 'load' });
+  const problems = page.getByRole('checkbox', { name: 'Only failed or rejected', exact: true });
+  const instrument = page.getByRole('combobox', { name: 'Filter by instrument', exact: true });
+  const shows = async (want) => {
+    const ids = want.map((r) => `#${r.id}`).join();
+    await page.waitForFunction((text) => [...document.querySelectorAll('tbody tr td:first-child a')].map((a) => a.textContent).join() === text, ids, { timeout: WAIT_MS })
+      .catch(async () => { throw new Error(`${current}: the list shows ${(await page.locator('tbody tr td:first-child a').allTextContents()).join()}, want ${ids}; read console.log in the failure artifact`); });
+  };
+  await shows(runs);
+  await problems.check();
+  await shows(runs.slice(good.length));
+  await instrument.selectOption('SMOKE/TEST');
+  await shows(bad);
+  await page.getByRole('link', { name: `#${stored.id}`, exact: true }).click();
+  await press(page.getByRole('link', { name: 'Back to runs', exact: true }), 'Back to runs', 'api.log');
+  await shows(bad);
+  if (!await problems.isChecked() || await instrument.inputValue() !== 'SMOKE/TEST') throw new Error(`${current}: Back to runs lost a filter`);
+
+  runs = good;
+  await page.reload({ waitUntil: 'load' });
+  await see(page.getByText('No failed or rejected run for SMOKE/TEST in the newest 50.', { exact: true }), 'No failed or rejected run for SMOKE/TEST in the newest 50.', 'console.log');
+  // no agent uses the kept instrument any more
+  instruments = ['OTHER/TEST'];
+  await page.reload({ waitUntil: 'load' });
+  await see(page.getByText('No failed or rejected run in the newest 50.', { exact: true }), 'No failed or rejected run in the newest 50.', 'console.log');
+  await holds(instrument, 'all', 'console.log');
 });
 
 const RESIDUE = /\d\.\d{6,}/;

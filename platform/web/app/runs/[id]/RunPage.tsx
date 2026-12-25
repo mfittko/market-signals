@@ -5,7 +5,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { api, describe, engineDecision, type Decision, type RunDetail, type RunEvent, type Tripwire } from '@/lib/api';
 import { cancelSchema, runDetailSchema } from '@/lib/contract';
 import { useLive } from '@/lib/live';
-import { Ago, Card, ComparisonPill, Json, StatusPill, Loading } from '@/components/ui';
+import { Ago, Card, ComparisonPill, isFailSafe, isRejected, Json, noDecision, RunPill, Loading } from '@/components/ui';
 import { CandleChart, type Candle } from '@/components/CandleChart';
 import { governedBy } from '@/lib/governed-by';
 
@@ -39,6 +39,7 @@ export default function RunPage() {
   const engine = engineDecision(run);
   const attemptNo = new Map(attempts.map((a) => [a.id, a.attemptNo]));
   const terminal = TERMINAL.includes(run.status);
+  const none = noDecision(run), rejected = isRejected(run);
   // Tool-call budget window: every attempt after the last follow-up wait ('waiting'), as the store counts it.
   const lastWait = Math.max(0, ...attempts.filter((a) => a.status === 'waiting').map((a) => a.attemptNo));
   const budgetWindow = attempts.filter((a) => a.attemptNo > lastWait);
@@ -51,26 +52,34 @@ export default function RunPage() {
       <div className="top">
         <div className="left">
           <h1>Run #{run.id}</h1>
-          <StatusPill status={run.status} cancelRequested={run.cancelRequested} />
-          <ComparisonPill value={run.comparison} status={run.status} />
+          <RunPill run={run} />
+          {!none && <ComparisonPill value={run.comparison} status={run.status} />}
           <span className="muted">{agent.name} · {snapshot.event} · <Ago iso={run.createdAt} /></span>
         </div>
-        <div>
-          {run.cancelRequested && !terminal && <span className="cancel-note">Cancel requested, waiting for the worker to stop. </span>}
-          <button className="danger" disabled={busy || terminal || run.cancelRequested} onClick={async () => {
+        {!terminal && <div>
+          {run.cancelRequested && <span className="cancel-note">Cancel requested, waiting for the worker to stop. </span>}
+          <button className="danger" disabled={busy || run.cancelRequested} onClick={async () => {
             setBusy(true);
             try { await api(`/runs/${run.id}/cancel`, { method: 'POST' }, cancelSchema); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
           }}>Cancel run</button>
-        </div>
+        </div>}
       </div>
       {error && <div className="msg err" role="alert" style={{ marginBottom: 12 }}>{error}</div>}
+      {none && <div className="msg err" style={{ marginBottom: 16, overflowWrap: 'anywhere' }}>
+        <strong>No decision, nothing was traded</strong>
+        {run.stopReason && <div className="small">{run.stopReason}{run.stopReason.includes('not_configured') && <> <Link href="/settings">Open Settings</Link></>}</div>}
+      </div>}
+      {rejected && <div className="msg err" style={{ marginBottom: 16, overflowWrap: 'anywhere' }}>
+        <strong>Rejected by the safety checks</strong>
+        <ul className="reasons">{run.validation?.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+      </div>}
       <p className="muted" style={{ marginTop: -6 }}>{governedBy(run.strategy, snapshot.payload)}</p>
-      {run.stopReason && <p className="muted" style={{ marginTop: -6 }}>Stop reason: {run.stopReason}</p>}
+      {run.stopReason && !none && <p className="muted" style={{ marginTop: -6 }}>Stop reason: {run.stopReason}</p>}
 
       <Card title="Chart" aside={chart && chart.source !== 'none' && <span className="muted small">{chart.source === 'snapshot' ? 'candles frozen in the snapshot' : 'live window, not frozen'}</span>} className="chart-card">
         {chart?.reason ? <p className="muted">No chart: {chart.reason}.</p> : chart ? (
           <CandleChart candles={chart.candles} asOf={snapshot.payload.asOf} price={snapshot.payload.quote?.last ?? snapshot.payload.close}
-            flip={snapshot.payload.flip} agent={run.proposal} engine={engine} />
+            flip={snapshot.payload.flip} agent={none ? undefined : run.proposal} engine={engine} />
         ) : chartError ? <p className="muted">{chartError}</p> : <p className="muted">Loading chart…</p>}
       </Card>
 
@@ -92,17 +101,17 @@ export default function RunPage() {
 
         <div className="grid">
           <Card title="Agent proposal">
-            {run.proposal ? <ProposalView p={run.proposal} /> : <p className="muted">{terminal ? 'No proposal was recorded.' : 'Waiting for the agent.'}</p>}
-            {run.validation && (
+            {none ? <p className="muted">The agent made no decision.</p> : run.proposal ? <ProposalView p={run.proposal} /> : <p className="muted">{terminal ? 'No proposal was recorded.' : 'Waiting for the agent.'}</p>}
+            {run.validation && !none && (
               <div style={{ marginTop: 10 }}>
-                <span className={`pill ${run.validation.valid ? 'c-agree' : 's-failed'}`}>{run.validation.valid ? 'Passed deterministic checks' : 'Rejected by deterministic checks'}</span>
+                <span className={`pill ${run.validation.valid ? 'c-agree' : 's-failed'}`}>{run.validation.valid ? 'Passed the safety checks' : 'Rejected by the safety checks'}</span>
                 <span className="muted small"> · {run.validation.committed ? 'executed' : 'not executed'} · snapshot {run.validation.freshnessSeconds}s old at completion</span>
-                {run.validation.reasons?.length > 0 && <ul className="reasons">{run.validation.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+                {!rejected && run.validation.reasons?.length > 0 && <ul className="reasons">{run.validation.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
               </div>
             )}
           </Card>
 
-          <Card title="Engine decision" aside={<ComparisonPill value={run.comparison} status={run.status} />}>
+          <Card title="Engine decision" aside={!none && <ComparisonPill value={run.comparison} status={run.status} />}>
             {engine ? <ProposalView p={engine} /> : <p className="muted">No engine decision was recorded for this run.</p>}
             {run.legacyDecision?.error && <p className="small" style={{ color: 'var(--bad)' }}>Engine error: {run.legacyDecision.error}</p>}
           </Card>
@@ -121,7 +130,7 @@ export default function RunPage() {
             <p className="muted small" style={{ margin: '4px 0 0' }}>Tool calls since the last follow-up: {windowCalls} of {agent.budgets.maxToolCalls}{uncertain && <span title="An expired or failed attempt may have counted calls that never finished."> (uncertain)</span>}</p>
           </Card>
 
-          <Card title="Frozen snapshot">
+          <Card title="Market data at the time">
             <dl className="kv">
               <dt>Taken</dt><dd><Ago iso={snapshot.takenAt} /> · {snapshot.source}</dd>
               <dt>Digest</dt><dd className="mono">{snapshot.digest.slice(0, 16)}</dd>
@@ -172,7 +181,8 @@ function Event({ e }: { e: RunEvent }) {
         </div>
       );
     case 'interim_proposal': return <div className="ev-prop"><span className="k">Interim proposal</span> {describe(p.proposal)} <span className="muted">(the follow-up run checks it against the original snapshot)</span></div>;
-    case 'proposal': return <div className="ev-prop"><span className="k">Final proposal</span> {describe(p.proposal)}</div>;
+    // the reasoning holds the exact cause, for example the parse error of a malformed reply
+    case 'proposal': return isFailSafe(p.proposal) ? <div className="ev-reject"><span className="k">No decision</span> <span className="muted">{p.proposal.reasoning}</span></div> : <div className="ev-prop"><span className="k">Final proposal</span> {describe(p.proposal)}</div>;
     case 'proposal_rejected': return <div className="ev-reject"><span className="k">Proposal rejected</span> {describe(p.proposal)} <span className="muted">{p.validation?.reasons?.join('; ')}</span></div>;
     case 'waiting': return <div className="ev-wait"><span className="k">Waiting {p.seconds}s</span> {p.reason}</div>;
     case 'woken': return <div className="ev-wait"><span className="k">Woken</span> {p.reason}</div>;

@@ -141,9 +141,9 @@ The report omits prompts, reasons and diagnostics. Inconsistent links,
 duplicate decisions, invalid outcomes, unreadable times or database errors
 invalidate the whole report. Restore consistent records or access and retry.
 
-### Console decision backlog
+### Missed decisions in the console
 
-From Runs, open Decision backlog. Supply the original regular schedule for
+From Runs, open Missed decisions. Supply the original regular schedule for
 one instrument and granularity. `GET /api/v1/decision-coverage` accepts
 `instrument`, `granularity`, `first` and `through` (inclusive UTC cycle starts
 like `2026-01-02T03:05:00Z`), `cadence` (positive seconds between starts) and

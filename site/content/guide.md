@@ -74,13 +74,13 @@ Conversations are saved per market and timeframe, so you can reopen one later. W
 
 ## Ask an agent
 
-Press "Check this one now" on an agent, or "Check all now" to ask every model agent of the market. The console freezes the current state and asks the agent whether its strategy's entry conditions hold, and the answer arrives within seconds. The run page shows every tool call, every model round and the result of the deterministic checks.
+Press "Check this one now" on an agent, or "Check all now" to ask every model agent of the market. The console freezes the current state and asks the agent whether its strategy's entry conditions hold, and the answer arrives within seconds. The run page shows every tool call, every model round and the result of the safety checks.
 
 ![A finished run.](screen:run "The run page shows whether the agent chose hold or open, and why.")
 
-The Runs page lists every run. Above the list it shows how many workers are online and a pipeline health card with the queue, the leases, the last monitor pass and the model spend of the day. The Portfolio page shows the paper account, its open positions and its closed trades.
+The Runs page lists the newest 50 runs. The top of the page shows how many workers are online, and the summary line of the list includes the model spend of the day. The pipeline health card shows the queue, "Runs in progress", the cancel requests and "Last position check". It stands below the runs while all is well and above them when there is a fault. The Portfolio page shows the paper account, its open positions and its closed trades.
 
-![The Runs page with the pipeline health card.](screen:runs "Queue age, leases, cancel requests, the last monitor pass and the model spend of the day, above the list of runs.")
+![The Runs page with the pipeline health card.](screen:runs "The list of runs, and the health card with the queue age, the runs in progress, the cancel requests and the last position check.")
 
 ## Refine a strategy
 

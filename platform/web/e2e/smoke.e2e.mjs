@@ -8,11 +8,12 @@
 // dialog of /strategies with the keyboard against stubbed strategy routes. The bot use check reads the filters, the
 // row and the Archive button of a strategy that only a paper bot uses. The tab check drives the history tabs of the
 // instrument page, and three layout checks measure the run chart labels, the card gap on /runs and the version buttons.
-// The monitor check answers the health route and reads the Monitor pass stat and the condition chips on /runs.
+// The monitor check answers the health route and reads the Last position check stat and the condition chips on /runs.
 // The alert rule checks read the rule states on /alerts and change one rule through the isolated Go API.
 // The last checks read the menu, the phone layout, colours and filter of a stubbed alert feed, the 24-hour times, the
 // held times, the field size on a touch device, the focus below the sticky menu, the position of both
-// chart tooltips, a long tool argument, the alert line and the bar mark of an alert link, the names of the verdicts, the
+// chart tooltips and a long tool argument, then runs without a decision, rejected runs, the place of the health card,
+// the reasons on the position page, the alert line and the bar mark of an alert link, the names of the verdicts, the
 // signals table on a phone and the bot label of the instrument page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks and the order of the tiles, the controls on a phone and
 // the messages.
@@ -94,7 +95,7 @@ const targets = Object.fromEntries(await Promise.all(Object.entries(ROUTES).map(
 
 // The labels of stored engine records, the only texts that may name an engine.
 const STORED_ENGINE = /engine decision|(?:agrees with|differs from) engine|agreed with the engine|engine (?:stop|target|opened|decided)\b|queued by engine/gi;
-// only the run page shows a frozen snapshot, whose Taken line ends with the source
+// only the run page has the card "Market data at the time", whose Taken line ends with the source
 const SNAPSHOT_SOURCE = /· engine$/i;
 // stubbed paths below /api/v1
 const STUBBED = /^https?:\/\/[^/]+\/api\/v1\/instruments\/[^/]+\/(?:live|price)(?:\?|$)/;
@@ -106,7 +107,7 @@ const TEXT_CHECKS = [
   { path: '/', text: 'Paper trading only', exact: true },
   { path: '/runs', text: 'Paper trading only', exact: true },
   { path: runPath, text: 'not executed', exact: false },
-  // "engine" shows in many places; the frozen snapshot card ends its Taken line with the source
+  // "engine" shows in many places; the card "Market data at the time" ends its Taken line with the source
   { path: runPath, text: /· engine$/, exact: false },
   { path: runPath, text: 'follow the sell flip; stop beyond the supertrend line, target 1.5R', exact: false },
   { path: '/evaluation', text: 'All instruments · paper account', exact: true },
@@ -284,13 +285,15 @@ const PAGE_CHECKS = {
     expect(!cut.length, `labels past the right edge, in px: ${JSON.stringify(cut)}`);
   },
   'runs page keeps the gap under the pipeline health card': async (page) => {
+    // the card stands above the runs only while a fault exists
+    await page.route(BASE + '/api/v1/health', (route) => route.fulfill({ json: { ...health, degraded: [{ name: 'feed_age', detail: 'stored candles are behind' }] } }));
     await page.goto(BASE + '/runs', { waitUntil: 'load' });
     const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Pipeline health' }) });
     await card.waitFor({ timeout: SETTLE_CAP_MS });
     const gap = await card.evaluate((el) => el.nextElementSibling.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
     expect(Math.abs(gap - 16) < 0.5, `the gap is ${gap} px`);
   },
-  'monitor pass is red exactly while the monitor_overdue chip shows': async (page) => {
+  'last position check is red exactly while the monitor_overdue chip shows': async (page) => {
     let answer;
     await page.route(BASE + '/api/v1/health', (route) => route.fulfill({ json: { ...health, ...answer } }));
     const overdue = [{ name: 'monitor_overdue', detail: 'the position monitor has not judged every open position for over 2 minutes; stops and targets may be missed' }];
@@ -301,13 +304,13 @@ const PAGE_CHECKS = {
       [unseeded, overdue, 300, 'stat bad|5 min ago|paper account not seeded|monitor overdue'],
       [noBots, overdue, null, 'stat bad|none yet|open positions not judged|monitor overdue'],
       [seeded, overdue, 300, 'stat bad|5 min ago|open positions not judged|monitor overdue'],
-      [unseeded, [], 5, 'stat|5 s ago|runs every 15 s|No degraded conditions'],
-      [noBots, [], 45, 'stat|45 s ago|runs every 15 s|No degraded conditions'],
+      [unseeded, [], 5, 'stat|5 s ago|runs every 15 s|All working'],
+      [noBots, [], 45, 'stat|45 s ago|runs every 15 s|All working'],
     ]) {
       answer = { ...state, degraded, monitor: { intervalSeconds: 15, lastPassAgeSeconds } };
       await page.goto(BASE + '/runs', { waitUntil: 'load' });
       const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Pipeline health' }) });
-      const stat = card.locator('.stat').filter({ hasText: 'Monitor pass' });
+      const stat = card.locator('.stat').filter({ hasText: 'Last position check' });
       await stat.waitFor({ timeout: SETTLE_CAP_MS });
       const read = await stat.evaluate((el) => [el.className.trim(), ...['.stat-v', '.stat-h'].map((c) => el.querySelector(c).textContent)]);
       const got = [...read, ...await card.locator('.chip').allTextContents()].join('|');
@@ -936,6 +939,167 @@ Object.assign(PAGE_CHECKS, {
     expect(width <= 320, `the page is ${width} px wide`);
     const times = await page.locator('.timeline .t').allTextContents();
     expect(times.includes('00:05:12'), `the tool call just after midnight is not 00:05:12 in ${times.join(', ')}`);
+  },
+});
+
+const FAILED_RUN = { status: 'failed', comparison: 'agree', stopReason: 'model gateway: not_configured',
+  proposal: { action: 'hold', reasoning: 'fail-safe hold: model gateway: not_configured' }, validation: { valid: true, reasons: ['fail-safe hold recorded; nothing to execute'], freshnessSeconds: 0, priceUsed: 0, committed: false } };
+const EXPIRED_RUN = { ...FAILED_RUN, status: 'expired', stopReason: 'expired in queue' };
+const FAIL_SAFE_RUN = { ...FAILED_RUN, status: 'succeeded', stopReason: 'malformed decision', proposal: { action: 'hold', reasoning: 'fail-safe hold: malformed decision' } };
+// a hold without a usable answer that the safety checks also refused still counts only as no decision
+const FAIL_SAFE_INVALID_RUN = { ...FAIL_SAFE_RUN, validation: { ...FAILED_RUN.validation, valid: false, reasons: ['the price is stale'] } };
+// an accepted trade whose model repeats the fail-safe text is still a decision
+const ECHO_RUN = { status: 'succeeded', comparison: 'differ', stopReason: 'completed', proposal: { action: 'open', side: 'long', stop: 90, reasoning: 'fail-safe hold: x' },
+  validation: { valid: true, reasons: [], freshnessSeconds: 3, priceUsed: 93.02, committed: true } };
+const REJECTED_RUN = { status: 'succeeded', comparison: 'differ', stopReason: 'completed', proposal: { action: 'open', side: 'long', stop: 99, reasoning: 'Trend is up.' },
+  validation: { valid: false, reasons: ['stop 99 is not below the price 93.02', 'the price is stale'], freshnessSeconds: 3, priceUsed: 93.02, committed: false } };
+const ENGINE_HOLD = { legacyDecision: { action: 'hold', reasoning: 'Stored engine reasoning' } };
+const cardOf = (page, name) => page.locator('section.card').filter({ has: page.getByRole('heading', { name, exact: true }) });
+const openRun = async (page, run) => {
+  const detail = await getJSON('/api/v1' + runPath);
+  Object.assign(detail.run, ENGINE_HOLD, run);
+  await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: detail }));
+  await page.goto(BASE + runPath, { waitUntil: 'load' });
+  await cardOf(page, 'Engine decision').waitFor({ timeout: SETTLE_CAP_MS });
+};
+// opens /runs with one row for each given change of the seeded run, numbered from 1
+const openRuns = async (page, changes, degraded = []) => {
+  const { runs } = await getJSON('/api/v1/runs?limit=50');
+  const seeded = runs.find((r) => runPath.endsWith(`/${r.id}`));
+  await page.route(BASE + '/api/v1/runs?limit=50', (route) => route.fulfill({ json: { runs: changes.map((c, i) => ({ ...seeded, ...ENGINE_HOLD, ...c, id: i + 1 })) } }));
+  await page.route(BASE + '/api/v1/health', (route) => route.fulfill({ json: { ...health, degraded } }));
+  await page.goto(BASE + '/runs', { waitUntil: 'load' });
+  await page.locator('tbody tr').first().waitFor({ timeout: SETTLE_CAP_MS });
+};
+// the element lies inside the window and inside its table before any scroll
+const expectInFirstView = async (locator, what) => {
+  await locator.waitFor({ timeout: SETTLE_CAP_MS });
+  const at = await locator.evaluate((el) => {
+    const r = el.getBoundingClientRect(), right = Math.min(innerWidth, el.closest('.scroll')?.getBoundingClientRect().right ?? innerWidth);
+    return { scrolled: scrollY, top: r.top, bottom: r.bottom, left: r.left, right: r.right, maxRight: right, maxBottom: innerHeight };
+  });
+  expect(at.scrolled === 0 && at.top >= 0 && at.left >= 0 && at.bottom <= at.maxBottom && at.right <= at.maxRight, `${what} is outside the first view: ${JSON.stringify(at)}`);
+};
+const openPosition = async (page, events) => {
+  const answer = await getJSON('/api/v1' + targets['/positions/[id]']);
+  answer.position.needsAttention = true;
+  answer.events = events.map(([kind, payload], i) => ({ id: i + 1, at: `2026-01-02T12:0${i}:00Z`, kind, payload }));
+  await page.unrouteAll();
+  await page.route(BASE + '/api/v1' + targets['/positions/[id]'], (route) => route.fulfill({ json: answer }));
+  await page.goto(BASE + targets['/positions/[id]'], { waitUntil: 'load' });
+  await page.locator('.msg.err').waitFor({ timeout: SETTLE_CAP_MS });
+};
+
+Object.assign(PAGE_CHECKS, {
+  'the runs list shows no proposal and no result for a run without a decision': async (page) => {
+    await openRuns(page, [FAILED_RUN, EXPIRED_RUN, FAIL_SAFE_RUN, FAIL_SAFE_INVALID_RUN, REJECTED_RUN, {}]);
+    const heads = await page.locator('thead th').allTextContents();
+    expect(heads.slice(0, 2).join() === 'Run,Status', `the columns are ${heads.join()}`);
+    const cells = async (row) => (await page.locator('tbody tr').nth(row).locator('td').allTextContents()).filter((_, i) => [1, 3, 4, 5].includes(i)).join('|');
+    for (const [row, want] of ['Failed|–|hold|–', 'Expired|–|hold|–', 'No decision|–|hold|–', 'No decision|–|hold|–', 'Rejected|open longrejected by checks|hold|Differs from engine'].entries()) {
+      expect(await cells(row) === want, `row ${row + 1} reads ${await cells(row)}, want ${want}`);
+    }
+    expect((await cells(5)).startsWith('Done|open short'), `a normal run reads ${await cells(5)}`);
+  },
+  'a run without a decision shows the cause first and keeps the engine decision': async (page) => {
+    await page.setViewportSize(VIEWPORTS.phone);
+    for (const [run, pill] of [[FAILED_RUN, 'Failed'], [EXPIRED_RUN, 'Expired'], [FAIL_SAFE_RUN, 'No decision'], [FAIL_SAFE_INVALID_RUN, 'No decision']]) {
+      await page.unrouteAll();
+      await openRun(page, run);
+      expect(await page.locator('.msg.err').count() === 1, `${pill}: the page has ${await page.locator('.msg.err').count()} red boxes`);
+      await expectInFirstView(page.getByText('No decision, nothing was traded', { exact: true }), 'the headline');
+      await expectInFirstView(page.locator('.msg.err').getByText(run.stopReason), 'the cause');
+      expect(await page.locator('.top .pill').allTextContents().then((t) => t.join()) === pill, `${pill}: the header has other badges`);
+      const proposal = await cardOf(page, 'Agent proposal').innerText();
+      expect(!/hold|safety checks|engine/i.test(proposal), `${pill}: the proposal card reads ${proposal}`);
+      expect(await cardOf(page, 'Engine decision').getByText('Stored engine reasoning', { exact: true }).isVisible(), `${pill}: the engine decision is hidden`);
+      expect(await cardOf(page, 'Engine decision').locator('.pill').count() === 0, `${pill}: the engine card compares`);
+      const settings = page.locator('.msg.err').getByRole('link', { name: 'Open Settings' });
+      expect(await settings.count() === (run === FAILED_RUN ? 1 : 0), `${pill}: ${await settings.count()} links to Settings`);
+    }
+  },
+  'an accepted trade with the fail-safe text in its reasoning shows its proposal and Done': async (page) => {
+    await openRun(page, ECHO_RUN);
+    expect(await page.locator('.top').getByText('Done', { exact: true }).isVisible(), 'the header does not show Done');
+    expect(await page.getByText('No decision, nothing was traded', { exact: true }).count() === 0, 'the page denies the trade');
+    const proposal = await cardOf(page, 'Agent proposal').innerText();
+    expect(proposal.includes('open long') && proposal.includes(ECHO_RUN.proposal.reasoning), `the proposal card reads ${proposal}`);
+  },
+  'a rejected run shows the first reason in the first view and no green Done': async (page) => {
+    await page.setViewportSize(VIEWPORTS.phone);
+    await openRun(page, REJECTED_RUN);
+    await expectInFirstView(page.locator('.top').getByText('Rejected', { exact: true }), 'Rejected');
+    const reason = page.getByText(REJECTED_RUN.validation.reasons[0], { exact: true });
+    await expectInFirstView(reason, 'the first reason');
+    expect((await reason.boundingBox()).y < (await page.locator('.chart-card').boundingBox()).y, 'the chart stands above the reasons');
+    expect(await page.getByText('Done', { exact: true }).count() === 0, 'the page shows Done');
+    expect(await cardOf(page, 'Agent proposal').getByText('Rejected by the safety checks', { exact: true }).isVisible(), 'the proposal card has no check badge');
+    await cardOf(page, 'Market data at the time').waitFor({ timeout: SETTLE_CAP_MS });
+  },
+  'Rejected is readable in the runs list at phone width': async (page) => {
+    await page.setViewportSize(VIEWPORTS.phone);
+    await openRuns(page, [REJECTED_RUN]);
+    await expectInFirstView(page.locator('tbody').getByText('Rejected', { exact: true }), 'Rejected');
+    expect(await page.locator('tbody').getByText('Done', { exact: true }).count() === 0, 'the list shows Done');
+  },
+  'only an unfinished run has a Cancel button': async (page) => {
+    for (const [status, want] of [['running', 1], ['queued', 1], ['waiting_for_event', 1], ['succeeded', 0], ['failed', 0], ['cancelled', 0], ['expired', 0]]) {
+      await page.unrouteAll();
+      await openRun(page, { status, cancelRequested: false });
+      const count = await page.getByRole('button', { name: 'Cancel run', exact: true }).count();
+      expect(count === want, `a ${status} run has ${count} Cancel buttons`);
+    }
+  },
+  'the health card stands below the runs while all is well and above them with a fault': async (page) => {
+    await page.setViewportSize(VIEWPORTS.phone);
+    const order = async () => {
+      await cardOf(page, 'Pipeline health').waitFor({ timeout: SETTLE_CAP_MS });
+      const top = async (name) => (await cardOf(page, name).boundingBox()).y;
+      return await top('Pipeline health') < await top('Runs') ? 'health first' : 'runs first';
+    };
+    await openRuns(page, [{}, {}]);
+    await expectInFirstView(page.locator('tbody tr').first().getByRole('link', { name: '#1', exact: true }), 'the first run');
+    expect(await order() === 'runs first', 'the health card stands above the runs');
+    await cardOf(page, 'Pipeline health').getByText('Runs in progress', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await cardOf(page, 'Runs').getByText(/ · model spend today \$\d+\.\d\d of \$\d+\.\d\d$/).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.unrouteAll();
+    await openRuns(page, [{}, {}], [{ name: 'feed_age', detail: 'stored candles are behind' }]);
+    expect(await order() === 'health first', 'the health card stands below the runs despite a fault');
+    await expectInFirstView(page.getByText('feed age', { exact: true }), 'the fault');
+  },
+  'the red box on a position shows the newest stored cause': async (page) => {
+    const why = ['attention', { why: '3 wakes in a row got no answer' }];
+    const gap = ['feed_gap', { from: '2026-01-02T12:00:00Z', to: '2026-01-02T12:09:00Z', note: 'bars in this span were not judged' }];
+    // the last kind never fills the box
+    const later = ['wake_failed', { note: 'no answer; the stop stays in force' }];
+    const general = 'a failed agent wake, a gap in the price feed';
+    for (const [events, want] of [
+      [[gap, why, later], why[1].why], [[why, gap, later], gap[1].note], [[why, ['wake_refused', { why: 'over the size limit', note: 'unused' }]], 'over the size limit'],
+      [[why, ['wake_skipped', { why: 'the daily wake limit is reached' }]], 'the daily wake limit is reached'], [[why, ['attention', {}]], general], [[later], general],
+    ]) {
+      await openPosition(page, events);
+      const text = await page.locator('.msg.err').innerText();
+      expect(text.startsWith(`This position needs attention: ${want}`), `the box reads ${text}, want ${want}`);
+    }
+  },
+  'the audit trail shows each reason without a click': async (page) => {
+    await openPosition(page, [
+      ['attention', { why: 'why text', note: 'hidden' }], ['feed_gap', { note: 'note text', reason: 'hidden' }], ['wake_hold', { rejected: ['first rule', 'second rule'] }],
+      ['exit', { reason: 'stop' }], ['wake_hold', { rejected: null, reasoning: 'reasoning text' }], ['trail', { stop: 95 }],
+    ]);
+    const rows = await page.locator('tbody tr').evaluateAll((trs) => trs.map((tr) => {
+      const [, kind, detail] = tr.cells;
+      return `${kind.innerText}|${[...detail.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.data).join('')}|${detail.querySelector('details').open}`;
+    }));
+    const want = ['trail||false', 'wake hold|reasoning text|false', 'exit|stop|false', 'wake hold|first rule; second rule|false', 'feed gap|note text|false', 'attention|why text|false'];
+    expect(JSON.stringify(rows) === JSON.stringify(want), `the rows read ${JSON.stringify(rows)}`);
+  },
+  'the link and the title read Missed decisions': async (page) => {
+    await page.goto(BASE + '/runs', { waitUntil: 'load' });
+    await page.getByRole('link', { name: 'Missed decisions', exact: true }).click();
+    await page.getByRole('heading', { name: 'Missed decisions', exact: true, level: 1 }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(new URL(page.url()).pathname === '/runs/coverage', `the link opened ${page.url()}`);
+    await page.getByRole('button', { name: 'Check', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
   },
 });
 

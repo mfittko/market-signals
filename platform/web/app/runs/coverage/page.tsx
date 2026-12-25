@@ -53,7 +53,7 @@ export default function Coverage() {
   return (
     <main className="wrap">
       <div className="top"><div className="left">
-        <Link href="/runs">← Runs</Link><h1>Decision backlog</h1>
+        <Link href="/runs">← Runs</Link><h1>Missed decisions</h1>
         <span className="chip mode">Read only</span>
       </div></div>
       <Card title="Cycle schedule">
@@ -66,7 +66,7 @@ export default function Coverage() {
             <label>Through (UTC)<input required name="through" type="datetime-local" step="1" /></label>
             <label>Cadence (seconds)<input required name="cadence" type="number" min="1" /></label>
             <label>Deadline after close (seconds)<input required name="afterClose" type="number" min="0" /></label>
-            <button type="submit">{busy ? 'Loading…' : 'Show coverage'}</button>
+            <button type="submit">{busy ? 'Loading…' : 'Check'}</button>
           </fieldset>
         </form>
         {error && <p className="msg err" role="alert">{error}</p>}

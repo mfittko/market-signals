@@ -143,6 +143,26 @@ func TestStatsReportQueueAgeLeasesAndCancelRequests(t *testing.T) {
 	}
 }
 
+func TestStatsCompareOnlyRunsWithADecision(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a1")))
+	for _, r := range []struct{ status, comparison, proposal string }{
+		{"succeeded", "agree", `{"action":"hold","reasoning":"no setup"}`},
+		{"succeeded", "agree", `{"action":"hold","reasoning":"the last run was a fail-safe hold: wait"}`},
+		{"succeeded", "differ", `{"action":"open"}`},
+		{"succeeded", "differ", `{"action":"open","side":"long","reasoning":"fail-safe hold: x"}`},
+		{"succeeded", "agree", `{"action":"hold","reasoning":"fail-safe hold: malformed decision"}`},
+		{"failed", "agree", `{"action":"hold","reasoning":"fail-safe hold: all 3 attempts failed"}`},
+		{"expired", "differ", `{"action":"hold","reasoning":"fail-safe hold: expired in the queue"}`},
+	} {
+		exec(t, s, `UPDATE runs SET status=$2, comparison=$3, proposal=$4 WHERE id=$1`, ingest(t, s, ctx).Runs[0].RunID, r.status, r.comparison, r.proposal)
+	}
+	st, err := s.Stats(ctx)
+	if want := map[string]int{"agree": 2, "differ": 2}; err != nil || !reflect.DeepEqual(st.Shadow, want) {
+		t.Fatalf("shadow: %v %v, want %v", err, st.Shadow, want)
+	}
+}
+
 func TestStatsCountsLateEngineEventsOfTheLast24Hours(t *testing.T) {
 	s, ctx := lite(t)
 	for key, body := range map[string]string{"late-1": `{"late":true}`, "late-2": `{"close":1,"late":true}`, "on-time": `{"close":1}`} {
