@@ -74,7 +74,7 @@ export function GrillPanel({ name, mode, draft, brief, onApply, reset = 0 }: {
           The coach reviews the strategy against its paper-trade record, then asks one question at a time. Every question has predefined answers
           and a recommended one, so you can shape the strategy with clicks. It never saves anything.
         </p>
-        <button onClick={() => void send(START)} disabled={busy}>{busy ? 'Reviewing…' : 'Start the grill'}</button>
+        <button onClick={() => void send(START)} disabled={busy}>{busy ? 'Reviewing…' : 'Start the coach'}</button>
         {error && <p className="msg err" role="alert">{error}</p>}
       </div>
     );
