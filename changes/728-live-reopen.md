@@ -1,0 +1,1 @@
+- Console: a page that is open during an api restart gets its live updates back and reads its data again without a reload. While the api is down, the page tries to open the event stream every 5 s (#728)

@@ -28,9 +28,13 @@ const STATES = ['on', 'paused', 'state unknown'] as const;
 type Grans = Partial<Record<(typeof STATES)[number], string[]>>;
 
 // Instruments whose paper bot is switched on or paused, with the timeframes of each state. A changed refresh reads again.
-export function useActiveBots(refresh?: unknown): Map<string, Grans> | null {
+// A changed tick reads again only when the last read failed, because each read also reads the settings and the health.
+export function useActiveBots(refresh?: unknown, tick?: number): Map<string, Grans> | null {
   const [bots, setBots] = useState<Map<string, Grans> | null>(null);
   const last = useRef<Map<string, BotPause>>(new Map()); // the pauses of the last successful health read
+  const failed = useRef(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => { if (failed.current) setRetry((n) => n + 1); }, [tick]);
   useEffect(() => {
     let dead = false;
     const read = async () => {
@@ -49,11 +53,13 @@ export function useActiveBots(refresh?: unknown): Map<string, Grans> | null {
       return m;
     };
     // a failed read keeps the pairs of the last answer with an unknown state; without one it shows no indicator
-    read().then((m) => { if (!dead) setBots(m); }, () => {
-      if (!dead) setBots((old) => new Map([...(old ?? [])].map(([inst, grans]) => [inst, { 'state unknown': Object.values(grans).flat() }])));
+    read().then((m) => { if (!dead) { failed.current = false; setBots(m); } }, () => {
+      if (dead) return;
+      failed.current = true;
+      setBots((old) => new Map([...(old ?? [])].map(([inst, grans]) => [inst, { 'state unknown': Object.values(grans).flat() }])));
     });
     return () => { dead = true; };
-  }, [refresh]);
+  }, [refresh, retry]);
   return bots;
 }
 
