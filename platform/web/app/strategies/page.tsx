@@ -135,6 +135,7 @@ export default function StrategiesPage() {
   const [wizard, setWizard] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string; reload?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const running = useRef(false); // busy for run and onDone: the wizard calls the onDone of the click on Create, whose busy can be old
   const [filter, setFilter] = useState<Filter>("inuse");
   const [q, setQ] = useState("");
   const [board, setBoard] = useState<Evaluation['scoreboard'] | null>(null);
@@ -195,7 +196,7 @@ export default function StrategiesPage() {
       const target = l.find((s) => s.name === want);
       if (target && !matches(target, "inuse")) setFilter(target.archived ? "archived" : "unused");
       const first = target?.name ?? l.find((s) => matches(s, "inuse"))?.name ?? l[0]?.name;
-      if (first) void open(first);
+      if (first) return open(first);
     }).catch((e) => setMsg({ ok: false, text: errorText(e) }));
   }, [loadList, open]);
   // Each response holds the rows of all strategies, so the page loads it once. It may take seconds and land inside a key press.
@@ -224,7 +225,8 @@ export default function StrategiesPage() {
   }
   const tap = (name: string) => {
     const phone = window.matchMedia('(max-width: 900px)').matches; // the list stands above the details
-    if (name === sel && active) {
+    // the Discard dialog can keep the tap of an old render, so the ref says which strategy is open now
+    if (name === sel && active && latest.current?.name === name) {
       // the open strategy needs no request, and its coach conversation stays; flushSync mounts the details that a wizard replaced
       flushSync(() => { setWizard(false); setDraft(active.prompt); });
       if (phone) intoView(details.current);
@@ -235,23 +237,29 @@ export default function StrategiesPage() {
     void open(name).catch((e) => setMsg({ ok: false, text: errorText(e) }));
   };
 
-  async function run(fn: () => Promise<unknown>, ok: string, then?: string) {
-    if (busy) return;
-    setBusy(true); setMsg(null);
-    try { await fn(); await loadList(); await open(then ?? sel!); setMsg({ ok: true, text: ok }); }
-    catch (e) {
+  // Opens the named strategy at the end, unless the operator opened another one meanwhile. The editor takes no text while it runs.
+  async function run(name: string, fn: () => Promise<unknown>, ok?: string) {
+    if (running.current) return;
+    const before = latest.current?.name;
+    const moved = () => latest.current?.name !== before;
+    running.current = true; setBusy(true); setMsg(null);
+    try {
+      await fn(); await loadList();
+      if (!moved()) await open(name);
+      if (ok) setMsg({ ok: true, text: ok });
+    } catch (e) {
       // a stale base keeps the draft; Reload fetches the strategy again and replaces it
-      const c = strategyConflict((e as ApiError).status, (e as ApiError).body);
-      setMsg(c ? { ok: false, text: c.text, reload: true } : { ok: false, text: errorText(e) });
+      const c = moved() ? null : strategyConflict((e as ApiError).status, (e as ApiError).body);
+      setMsg(c ? { ok: false, text: c.text, reload: true } : { ok: false, text: `${name}: ${errorText(e)}` });
     }
-    finally { setBusy(false); }
+    finally { running.current = false; setBusy(false); }
   }
   const baseVersion = versions[0]?.version; // versions are newest first: the highest version this tab loaded
   const save = (name: string, prompt: string) =>
     api<{ version: number }>(`/strategies/${encodeURIComponent(name)}/versions`, { method: 'POST', body: JSON.stringify({ prompt, baseVersion, editedVersion: active.version }) });
   const setArchived = (archived: boolean, ok: string) => {
     refocus.current = true;
-    void run(() => api(`/strategies/${encodeURIComponent(sel!)}/archive`, { method: 'POST', body: JSON.stringify({ archived, baseVersion }) }), ok);
+    void run(sel!, () => api(`/strategies/${encodeURIComponent(sel!)}/archive`, { method: 'POST', body: JSON.stringify({ archived, baseVersion }) }), `${sel}: ${ok}`);
   };
 
   return (
@@ -260,7 +268,7 @@ export default function StrategiesPage() {
       <p className="muted small" style={{ margin: 0 }}>
         Agents and paper bots judge entries with the active version of their strategy. Saving adds a new version and makes it active. Older versions stay, so any change can be rolled back.
       </p>
-      {msg && <p ref={msgEl} tabIndex={-1} className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}{msg.reload && sel && <> <button className="ghost" disabled={busy} onClick={() => void loadList().then(() => open(sel)).catch((e) => setMsg({ ok: false, text: errorText(e) }))}>Reload</button></>}</p>}
+      {msg && <p ref={msgEl} tabIndex={-1} className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}{(msg.reload || !list) && <> <button className="ghost" disabled={busy} onClick={(e) => (list ? void run(sel!, async () => {}) : askFirst(e, () => window.location.reload()))}>Reload</button></>}</p>}
       <div className="grid strat">
         <Card title="All strategies">
           <div role="group" aria-label="Filter strategies" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
@@ -270,8 +278,9 @@ export default function StrategiesPage() {
               </button>
             ))}
           </div>
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name" aria-label="Search strategies" style={{ width: "100%", boxSizing: "border-box", marginBottom: 8 }} />
-          {!list ? <Loading /> : shown.length === 0 ? <p className="muted">No {filter === "all" ? "" : FILTERS.find((f) => f[0] === filter)![1].toLowerCase() + " "}strategies{q ? " match" : ""}.</p> : (
+          {/* uncontrolled, so an answer that lands inside a key press keeps the typed text */}
+          <input autoComplete="off" defaultValue={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name" aria-label="Search strategies" style={{ width: "100%", boxSizing: "border-box", marginBottom: 8 }} />
+          {!list ? !msg && <Loading /> : shown.length === 0 ? <p className="muted">No {filter === "all" ? "" : FILTERS.find((f) => f[0] === filter)![1].toLowerCase() + " "}strategies{q ? " match" : ""}.</p> : (
             <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 6 }}>
               {shown.map((s) => (
                 <li key={s.name}>
@@ -291,10 +300,13 @@ export default function StrategiesPage() {
           <div ref={intoView}><Card title="New strategy">
             <StrategyWizard existing={(list ?? []).map((s) => s.name)} nameRef={wizardName} onCancel={() => setWizard(false)}
               onDone={(n, discarded) => {
-                // the user already works on something else, so only the list changes
-                if (discarded) return void loadList().catch(() => {});
+                const refresh = () => void loadList().catch(() => {});
+                if (discarded) return refresh(); // the user already works on something else, so only the list changes
+                const ok = `Created ${n}.`;
                 setWizard(false);
-                void loadList().then(() => { setFilter("all"); return open(n); }).then(() => setMsg({ ok: true, text: `Created ${n}.` })).catch((e) => setMsg({ ok: false, text: errorText(e) }));
+                setFilter("all");
+                if (running.current) { setMsg({ ok: true, text: ok }); return refresh(); } // the end of the other request opens its strategy
+                void run(n, async () => {}, ok);
               }} />
           </Card></div>
         ) : sel && active && (
@@ -308,7 +320,7 @@ export default function StrategiesPage() {
               <textarea ref={editor} value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} aria-label="Strategy prompt" readOnly={archived || busy}
                 style={{ width: '100%', fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5, boxSizing: 'border-box' }} />
               <div ref={saveRow} style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
-                <button disabled={busy || !dirty || !draft.trim()} onClick={() => void run(() => save(sel, draft), 'Saved as a new version. It is active now.')}>
+                <button disabled={busy || !dirty || !draft.trim()} onClick={() => void run(sel, () => save(sel, draft), `${sel}: Saved as a new version. It is active now.`)}>
                   Save as v{(versions[0]?.version ?? 0) + 1}
                 </button>
                 <button className="ghost" disabled={!dirty} onClick={() => setDraft(active.prompt)}>Discard changes</button>
@@ -340,7 +352,7 @@ export default function StrategiesPage() {
                     <td>{v.createdBy}</td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <button className="ghost" onClick={(e) => askFirst(e, () => { setDraft(v.prompt); intoView(editor.current); })}>Load</button>{' '}
-                      {!v.active && !archived && <button className="ghost" disabled={busy} onClick={(e) => askFirst(e, () => void run(() => api(`/strategies/${encodeURIComponent(sel)}/versions/${v.version}/activate`, { method: 'POST', body: JSON.stringify({ baseVersion }) }), `v${v.version} is active again.`))}>Activate</button>}
+                      {!v.active && !archived && <button className="ghost" disabled={busy} onClick={(e) => askFirst(e, () => void run(sel, () => api(`/strategies/${encodeURIComponent(sel)}/versions/${v.version}/activate`, { method: 'POST', body: JSON.stringify({ baseVersion }) }), `${sel}: v${v.version} is active again.`))}>Activate</button>}
                     </td>
                   </tr>
                 ))}</tbody>

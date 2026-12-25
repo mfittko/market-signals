@@ -27,23 +27,21 @@ const pick = (o: Option) => `I choose: ${o.label}${o.detail ? ` (${o.detail})` :
 // Grill mode: the coach asks one question at a time with predefined answers and a recommendation.
 // The trader clicks an answer, accepts the recommendation, skips, or types their own.
 // Applying a proposed prompt only fills the editor. Nothing is saved until the trader saves a version.
-export function GrillPanel({ name, mode, draft, brief, onApply, reset = 0 }: {
-  name: string; mode: 'refine' | 'create'; draft: string; brief?: string; onApply: (prompt: string) => void; reset?: number;
+export function GrillPanel({ name, mode, draft, brief, onApply }: {
+  name: string; mode: 'refine' | 'create'; draft: string; brief?: string; onApply: (prompt: string, requestedWith?: string) => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
   const [own, setOwn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [applied, setApplied] = useState<number | null>(null);
   const alive = useRef(true); // a reply that lands after the strategy changed must not touch the editor
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const onScreen = useRef(""); onScreen.current = name;
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }); }, [msgs, busy]);
   // a different strategy is a different interview
-  useEffect(() => { setMsgs([]); setError(null); setApplied(null); setOwn(false); }, [name]);
-  useEffect(() => { setApplied(null); }, [reset]); // the editor text was restored
+  useEffect(() => { setMsgs([]); setError(null); setOwn(false); }, [name]);
 
   async function send(text: string) {
     if (busy || !text.trim()) return;
@@ -62,7 +60,7 @@ export function GrillPanel({ name, mode, draft, brief, onApply, reset = 0 }: {
       setMsgs([...next, { role: 'assistant', content: r.reply, turn: r.turn }]);
       // a proposed prompt goes straight into the editor; the wrapper offers Undo the proposal
       const proposal = r.turn?.prompt ?? proposedPrompt(r.reply);
-      if (proposal) { onApply(proposal); setApplied(next.length); }
+      if (proposal) onApply(proposal, draft);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
@@ -118,7 +116,7 @@ export function GrillPanel({ name, mode, draft, brief, onApply, reset = 0 }: {
               {p && (
                 <div style={{ marginTop: 6 }}>
                   {t?.prompt && <pre className="diff" style={{ maxHeight: 220, overflow: 'auto' }}>{p}</pre>}
-                  <button onClick={() => { onApply(p); setApplied(i); }} disabled={applied === i}>{applied === i ? 'Applied to the editor' : 'Apply to the editor'}</button>
+                  <button onClick={() => onApply(p)} disabled={draft === p}>{draft === p ? 'Applied to the editor' : 'Apply to the editor'}</button>
                 </div>
               )}
             </div>
@@ -145,11 +143,12 @@ export function GrillPanel({ name, mode, draft, brief, onApply, reset = 0 }: {
         <button className="ghost" onClick={() => void send(SKIP)} disabled={busy}>Skip</button>
         <button className="ghost" onClick={() => setOwn(!own)} disabled={busy} aria-expanded={own}>Answer in my own words</button>
         <button className="ghost" onClick={() => void send(SHOW)} disabled={busy}>Show the revised prompt</button>
-        <button className="ghost" onClick={() => { setMsgs([]); setApplied(null); }} disabled={busy}>Start over</button>
+        <button className="ghost" onClick={() => setMsgs([])} disabled={busy}>Start over</button>
       </div>
       {own && (
         <form className="chat-form" style={{ marginTop: 8 }} onSubmit={(e) => { e.preventDefault(); void send(input); }}>
-          <textarea value={input} onChange={(e) => setInput(e.target.value)} rows={2} placeholder="Your answer" aria-label="Your answer" autoFocus
+          {/* uncontrolled, so an answer that lands inside a key press keeps the typed text; send closes the form */}
+          <textarea defaultValue={input} onChange={(e) => setInput(e.target.value)} rows={2} placeholder="Your answer" aria-label="Your answer" autoFocus
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(input); } }} />
           <button disabled={busy || !input.trim()}>Send</button>
         </form>

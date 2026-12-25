@@ -1079,6 +1079,311 @@ scenario('typed strategy text survives an api answer that lands inside the key p
   await holds(editor, 'Typed after a discarded Create.', 'console.log');
 });
 
+const STRATEGIES = BASE + '/api/v1/strategies', detailOf = (name) => `${STRATEGIES}/${encodeURIComponent(name)}`;
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+const promptBox = (page) => page.getByRole('textbox', { name: 'Strategy prompt', exact: true });
+// acts and returns the request that the act sends to the url; the test answers it later
+const heldBy = async (page, url, act) => {
+  const sent = Promise.withResolvers();
+  await page.route(url, (route) => sent.resolve(route), { times: 1 });
+  await Promise.all([page.waitForRequest(url), act()]);
+  return sent.promise;
+};
+const takesNoText = (page, when) => see(page.locator('textarea[readonly]'), `an editor that takes no text ${when}`, 'console.log');
+// opens another strategy over an unsaved text
+const switchTo = async (page, name, text, dirty) => {
+  await press(listRow(page, name), name, 'console.log');
+  if (dirty) await answer(discard(page), 'Discard');
+  await holds(promptBox(page), text, 'api.log');
+};
+// fill waits until the editor takes text again, so the request that ran is finished
+const staysOpen = async (page, name, text) => {
+  await holds(promptBox(page), text, 'console.log');
+  await promptBox(page).fill('Typed in the strategy that stayed open.');
+  await holds(promptBox(page), 'Typed in the strategy that stayed open.', 'console.log');
+  if (await listRow(page, name).getAttribute('aria-current') !== 'true') throw new Error(`${current}: ${name} is not the open strategy`);
+};
+
+scenario('text typed while the coach works stays, and Undo restores the text from before the reply', async (page) => {
+  const name = 'E2E typed for the coach', first = 'Stored version 1.';
+  await createStrategy(name, first);
+  await createStrategy(name, 'Stored version 2.', 1);
+  const stats = { trades: 12, winRate: 0.5, expectancy: 0.2, profitFactor: 1.4, maxDrawdownR: 2 };
+  const baseline = { params: { stopAtr: 1.5, rr: 2, maxBars: 60, minAdx: 0, minVolume: 0 }, train: stats, test: stats };
+  const backtest = { instrument: 'SMOKE/TEST', granularity: 'M5', from: '2026-11-01T00:00:00Z', to: '2026-11-20T00:00:00Z', candles: 5000, flips: 40, tried: 192, baseline, candidates: [], caveats: [] };
+  const undo = button(page, 'Undo the proposal'), apply = page.locator('button:enabled', { hasText: /^Apply to the editor$/ }).last();
+  const noNotice = async (when) => { if (await undo.count()) throw new Error(`${current}: the notice of the proposal is shown ${when}`); };
+  const modes = [['Guided', GRILL, 'Start the coach', 'Show the revised prompt'], ['Auto (backtest)', STRATEGIES + '/autogrill', 'Test settings automatically', 'Test settings automatically']];
+  for (const place of ['page', 'wizard']) for (const [mode, url, start, again] of modes) {
+    const editor = place === 'page' ? await openStrategy(page, name, 'Stored version 2.') : await wizardReview(page, 'E2E typed in the wizard');
+    const generated = await editor.inputValue();
+    const reply = async (ask, prompt, typed) => {
+      const route = await heldBy(page, url, () => press(button(page, ask), ask, 'console.log'));
+      if (typed) await editor.fill(typed);
+      await route.fulfill({ json: { reply: 'A rewrite.', turn: { prompt }, backtest } });
+    };
+    const undoTo = async (text) => {
+      await press(undo, 'Undo the proposal', 'console.log');
+      await holds(editor, text, 'console.log');
+    };
+    await press(button(page, mode), mode, 'console.log');
+    await editor.fill('Text of the request.');
+    await reply(start, 'First proposal.', 'Typed while the coach works.');
+    await see(apply, 'Apply to the editor', 'console.log');
+    await holds(editor, 'Typed while the coach works.', 'console.log');
+    await noNotice('over a typed text');
+    await press(apply, 'Apply to the editor', 'console.log');
+    await holds(editor, 'First proposal.', 'console.log');
+    await undoTo('Typed while the coach works.');
+
+    await press(apply, 'Apply to the editor', 'console.log');
+    await holds(editor, 'First proposal.', 'console.log');
+    await editor.fill('First proposal, changed by hand.');
+    await see(apply, 'Apply to the editor', 'console.log');
+    await noNotice('after a change of the proposal');
+    await reply(again, 'Second proposal.');
+    await holds(editor, 'Second proposal.', 'console.log');
+    await undoTo('First proposal, changed by hand.');
+    // a proposal that directly replaces another one keeps the last text of the operator for Undo
+    await press(apply, 'Apply to the editor', 'console.log');
+    await holds(editor, 'Second proposal.', 'console.log');
+    await reply(again, 'Third proposal.');
+    await holds(editor, 'Third proposal.', 'console.log');
+    await undoTo('First proposal, changed by hand.');
+    await press(apply, 'Apply to the editor', 'console.log');
+    await holds(editor, 'Third proposal.', 'console.log');
+
+    if (place === 'page') {
+      await press(versionRow(page, 1).getByRole('button', { name: 'Load', exact: true }), 'Load', 'console.log');
+      await answer(discard(page), 'Discard');
+    } else await press(button(page, 'Regenerate from my answers'), 'Regenerate from my answers', 'console.log');
+    await holds(editor, place === 'page' ? first : generated, 'console.log');
+    await noNotice('after another text replaced the proposal');
+    await press(apply, 'Apply to the editor', 'console.log');
+    await holds(editor, 'Third proposal.', 'console.log');
+    await undoTo(place === 'page' ? first : generated);
+    await reply(again, place === 'page' ? first : generated);
+    await see(button(page, 'Applied to the editor'), 'Applied to the editor', 'console.log');
+    await page.evaluate(() => new Promise((ok) => setTimeout(ok, 100))); // a wrong notice comes with the next render
+    await noNotice('after a proposal equal to the text');
+  }
+});
+
+scenario('a strategy opened during Save, Reload or Create stays open', async (page) => {
+  const name = 'E2E left behind', other = 'E2E opened meanwhile', otherText = 'Stored text of the strategy opened meanwhile.', created = 'E2E created meanwhile';
+  await createStrategy(name, 'Text 1.');
+  await createStrategy(other, otherText);
+  const editor = await openStrategy(page, name, 'Text 1.');
+  const save = async (version, text) => {
+    await editor.fill(text);
+    return heldBy(page, `${detailOf(name)}/versions`, () => press(button(page, `Save as v${version}`), `Save as v${version}`, 'console.log'));
+  };
+  const saving = await save(2, 'Text 2.');
+  await switchTo(page, other, otherText, true);
+  await saving.continue();
+  const saved = `${name}: Saved as a new version. It is active now.`;
+  await see(page.getByRole('status').filter({ hasText: saved }), saved, 'api.log');
+  await staysOpen(page, other, otherText);
+
+  const conflict = page.getByRole('alert').filter({ hasText: 'reload to see the current version' }), reload = conflict.getByRole('button', { name: 'Reload', exact: true });
+  await switchTo(page, name, 'Text 2.', true);
+  await createStrategy(name, 'Text 3.', 2);
+  const refused = await save(3, 'Draft of the stale page.');
+  await switchTo(page, other, otherText, true);
+  await refused.continue();
+  await see(conflict.filter({ hasText: `${name}: ` }), `${name}: a conflict`, 'api.log');
+  if (await reload.count()) throw new Error(`${current}: the conflict of ${name} offers Reload over ${other}`);
+  await staysOpen(page, other, otherText);
+
+  // the editor takes no text until the answer of Reload arrives
+  await switchTo(page, name, 'Text 3.', true);
+  await createStrategy(name, 'Text 4.', 3);
+  await (await save(4, 'Draft of the stale page.')).continue();
+  const reading = await heldBy(page, detailOf(name), () => press(reload, 'Reload', 'api.log'));
+  await takesNoText(page, 'while Reload runs');
+  await reading.continue();
+  await holds(editor, 'Text 4.', 'api.log');
+  await createStrategy(name, 'Text 5.', 4);
+  await (await save(5, 'Draft of the stale page.')).continue();
+  const listing = await heldBy(page, STRATEGIES, () => press(reload, 'Reload', 'api.log'));
+  await takesNoText(page, 'while Reload runs');
+  await switchTo(page, other, otherText, true);
+  await listing.continue();
+  await staysOpen(page, other, otherText);
+
+  await wizardStep(page, created, 'Review', `?name=${encodeURIComponent(name)}`);
+  const creating = await heldBy(page, `${detailOf(created)}/versions`, () => press(button(page, 'Create strategy'), 'Create strategy', 'console.log'));
+  await takesNoText(page, 'while Create runs');
+  const refreshing = await heldBy(page, STRATEGIES, () => creating.continue());
+  await see(editor, 'Strategy prompt', 'console.log');
+  await takesNoText(page, 'after Create');
+  await switchTo(page, other, otherText);
+  await refreshing.continue();
+  await see(page.getByRole('status').filter({ hasText: `Created ${created}.` }), `Created ${created}.`, 'api.log');
+  await see(listRow(page, created), created, 'api.log');
+  await staysOpen(page, other, otherText);
+
+  // activates a version of the open strategy, and walks the wizard to its last step while the request runs
+  const wizardDuringActivate = async (version, wizardName) => {
+    const activating = await heldBy(page, `${detailOf(name)}/versions/${version}/activate`, () => press(versionRow(page, version).getByRole('button', { name: 'Activate', exact: true }), 'Activate', 'console.log'));
+    await press(button(page, 'New strategy'), 'New strategy', 'console.log');
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill(wizardName);
+    for (const step of ['Style', 'Entry', 'Risk', 'Review']) await wizardMove(page, 'Next', step);
+    return activating;
+  };
+  const shows = (text) => see(page.getByRole('status').filter({ hasText: text }), text, 'api.log');
+
+  // Create ends first: it shows its message and refreshes only the list
+  const late = 'E2E created during Activate';
+  await switchTo(page, name, 'Text 5.', true);
+  const activating = await wizardDuringActivate(1, late);
+  await press(page.getByRole('button', { name: /^In use \(/ }), 'In use', 'console.log'); // the new strategy is not in use, so Create must change the filter
+  await press(button(page, 'Create strategy'), 'Create strategy', 'console.log');
+  await shows(`Created ${late}.`);
+  await see(listRow(page, late), late, 'api.log');
+  await see(editor, 'Strategy prompt', 'console.log');
+  await activating.continue();
+  await shows(`${name}: v1 is active again.`);
+  await staysOpen(page, name, 'Text 1.');
+
+  // Create starts during Activate and ends after it: the new strategy opens
+  const last = 'E2E created after Activate';
+  await page.route('**/no-such-request', () => {}); // Playwright releases every held request when it drops its last route
+  await switchTo(page, name, 'Text 1.', true);
+  const older = await wizardDuringActivate(5, last);
+  const text = await page.getByRole('textbox', { name: 'Strategy prompt. You can edit it.', exact: true }).inputValue();
+  const younger = await heldBy(page, `${detailOf(last)}/versions`, () => press(button(page, 'Create strategy'), 'Create strategy', 'console.log'));
+  await older.continue();
+  await shows(`${name}: v5 is active again.`);
+  await younger.continue();
+  await shows(`Created ${last}.`);
+  await staysOpen(page, last, text);
+
+  // Create ends while the Discard dialog of a tap is open: Discard opens the tapped strategy
+  const behind = 'E2E created behind the dialog';
+  await switchTo(page, name, 'Text 5.', true);
+  await (await wizardDuringActivate(1, behind)).continue();
+  await shows(`${name}: v1 is active again.`);
+  const ending = await heldBy(page, `${detailOf(behind)}/versions`, () => press(button(page, 'Create strategy'), 'Create strategy', 'console.log'));
+  await press(listRow(page, name), name, 'console.log');
+  await asked(page);
+  await ending.continue();
+  await shows(`Created ${behind}.`);
+  await answer(discard(page), 'Discard');
+  await staysOpen(page, name, 'Text 1.');
+});
+
+scenario('the search, answer and number fields and the editors keep a key press that an answer lands in', async (page) => {
+  // The page gets the next answer of the path in window.late in the first listener of the input event of type().
+  await page.addInitScript(() => {
+    const load = window.fetch;
+    window.fetch = async (url, init) => {
+      const res = await load(url, init);
+      if (!window.late || !String(url).endsWith(window.late)) return res;
+      window.late = '';
+      const body = await res.json();
+      await new Promise((ok) => { window.land = ok; });
+      return { ok: true, status: 200, headers: res.headers, json: async () => body };
+    };
+  });
+  const type = async (field, text) => {
+    await page.waitForFunction(() => window.land, null, { timeout: WAIT_MS });
+    await page.evaluate(() => { addEventListener('input', () => { window.land(); window.land = null; }, { capture: true, once: true }); });
+    await field.fill(text);
+    await page.evaluate(() => new Promise((ok) => setTimeout(ok, 100))); // a lost text is gone after the next render
+    await holds(field, text, 'console.log');
+  };
+  const holdLate = (path) => page.evaluate((p) => { window.late = p; }, path);
+  const name = 'E2E key press', other = 'E2E other key press', stored = 'Stored text of the key press check.', otherText = 'Stored text of the other key press check.';
+  await createStrategy(name, stored);
+  await createStrategy(other, otherText);
+  const asked = [];
+  await page.route(GRILL, (route) => { asked.push(route.request().postDataJSON()); return route.fulfill({ json: { reply: 'A rewrite.', turn: { question: 'Which session?', prompt: 'Proposed text.' } } }); });
+  const openLate = async () => {
+    await holdLate(`/strategies/${encodeURIComponent(other)}`);
+    await press(listRow(page, other), other, 'console.log');
+  };
+
+  const editor = await openStrategy(page, name, stored);
+  await openLate();
+  await type(page.getByRole('textbox', { name: 'Search strategies', exact: true }), other);
+  await holds(editor, otherText, 'api.log');
+  if (await listRow(page, name).count()) throw new Error(`${current}: the list ignores the typed search`);
+
+  // the reply of the coach, then the end of a Save
+  await holdLate('/strategies/grill');
+  await press(button(page, 'Start the coach'), 'Start the coach', 'console.log');
+  await type(editor, 'Typed text of the editor.');
+  await see(page.locator('button:enabled', { hasText: /^Apply to the editor$/ }), 'Apply to the editor', 'console.log');
+  await press(button(page, 'Answer in my own words'), 'Answer in my own words', 'console.log');
+  await holdLate(`/strategies/${encodeURIComponent(other)}`);
+  await press(button(page, 'Save as v2'), 'Save as v2', 'console.log');
+  await type(page.getByRole('textbox', { name: 'Your answer', exact: true }), 'Typed answer.');
+  await press(button(page, 'Send'), 'Send', 'console.log');
+  await see(page.locator('.grill-msg.user', { hasText: 'Typed answer.' }), 'Typed answer.', 'console.log');
+  if (asked.at(-1).messages.at(-1).content !== 'Typed answer.') throw new Error(`${current}: the coach got ${JSON.stringify(asked.at(-1).messages.at(-1))}`);
+
+  // the answer of a tap lands in the wizard that the operator opened after the tap
+  const prompt = page.getByRole('textbox', { name: 'Strategy prompt. You can edit it.', exact: true });
+  const walk = async (steps) => { for (const step of steps) await wizardMove(page, 'Next', step); };
+  const openWizard = async () => {
+    await openStrategy(page, name, stored);
+    await openLate();
+    await press(button(page, 'New strategy'), 'New strategy', 'console.log');
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('E2E number');
+    await walk(['Style', 'Entry']);
+  };
+  const numbers = [['Minimum ADX (0 = off)', '31', 'ADX of at least 31.'], ['Minimum volume ratio (0 = off)', '1.7', 'volume ratio of at least 1.7.'], ['Stop distance (ATR)', '3.5', 'stop 3.5 ATR'],
+    ['Target (times the stop, 0 = none)', '4.5', 'at 4.5 times'], ['Time stop (minutes held, 0 = none)', '45', 'after 45 one-minute']];
+  for (const [i, [label, value, want]] of numbers.entries()) {
+    await openWizard();
+    if (i > 1) await walk(['Risk']);
+    const field = page.getByLabel(label);
+    await type(field, value);
+    await walk(i > 1 ? ['Review'] : ['Risk', 'Review']);
+    if (!(await prompt.inputValue()).includes(want)) throw new Error(`${current}: the prompt lacks "${want}": ${await prompt.inputValue()}`);
+    if (i !== 1) continue;
+    // the box shows the number that the prompt uses once the operator leaves it
+    await wizardMove(page, 'Back', 'Risk');
+    await wizardMove(page, 'Back', 'Entry');
+    await field.fill('-5');
+    await field.blur();
+    await holds(field, '0', 'console.log');
+  }
+
+  // the coach reply in the wizard
+  await holdLate('/strategies/grill');
+  await press(page.getByText('Sharpen it with the coach (optional)', { exact: true }), 'Sharpen it with the coach', 'console.log');
+  await press(button(page, 'Start the coach'), 'Start the coach', 'console.log');
+  await type(prompt, 'Typed text of the wizard.');
+  await see(page.locator('button:enabled', { hasText: /^Apply to the editor$/ }), 'Apply to the editor', 'console.log');
+  await holds(prompt, 'Typed text of the wizard.', 'console.log');
+});
+
+scenario('a failed first read offers Reload and names its cause', async (page) => {
+  const name = 'E2E failed first read', stored = 'Stored text of the failed first read.';
+  await createStrategy(name, stored);
+  await page.route(STRATEGIES, (route) => route.fulfill({ status: 500, body: '' }), { times: 1 });
+  await page.goto(`${BASE}/strategies?name=${encodeURIComponent(name)}`, { waitUntil: 'load' });
+  const failure = page.getByRole('alert').filter({ hasText: 'request failed (500)' });
+  await see(failure, 'request failed (500)', 'console.log');
+  await page.evaluate(() => new Promise((ok) => setTimeout(ok, 300))); // the loading text appears after 200 ms
+  if (await page.getByText('Loading…', { exact: true }).count()) throw new Error(`${current}: the page still loads after the failure`);
+  // Reload asks before it closes a named wizard
+  await press(button(page, 'New strategy'), 'New strategy', 'console.log');
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill('E2E named before Reload');
+  await press(failure.getByRole('button', { name: 'Reload', exact: true }), 'Reload', 'console.log');
+  await answer(discard(page), 'Discard');
+  await holds(promptBox(page), stored, 'api.log');
+  if (await failure.count()) throw new Error(`${current}: the failure stays after Reload`);
+
+  await page.route(detailOf(name), (route) => route.fulfill({ status: 503, json: { error: 'Strategy unavailable' } }), { times: 1 });
+  await page.reload({ waitUntil: 'load' });
+  await see(page.getByRole('alert').filter({ hasText: 'Strategy unavailable' }), 'Strategy unavailable', 'console.log');
+  await press(listRow(page, name), name, 'console.log');
+  await holds(promptBox(page), stored, 'api.log');
+});
+
 scenario('the Strategies page shows the weekly review and its empty cases', async (page) => {
   const name = 'E2E weekly review', other = 'E2E not reviewed', text = 'Text of the weekly review check.';
   await createStrategy(name, text);
