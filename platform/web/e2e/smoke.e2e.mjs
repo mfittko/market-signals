@@ -18,7 +18,7 @@
 // signals table on a phone and the bot label of the instrument page. The stream checks replace EventSource and refuse
 // the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks and the order of the tiles, the controls on a phone and
-// the messages.
+// the messages. The checks of failed reads read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -1177,7 +1177,7 @@ const ALERT_SIGNALS = [barSignal('supertrend-flip', 'sell', 'suppress', 69.7, 'T
 const candle = (i) => ({ time: bar(i), open: 69.5, high: 69.9, low: 69.1, close: i % 2 ? 69.6 : 69.4, volume: 100 + i, complete: true });
 // opens the page with this query; a later push to `live.candles` is a new bar for the next poll
 // with a `history`, the first live read fails and the chart draws the history until the next poll
-const openAlert = async (page, query, signals = ALERT_SIGNALS, { history = [], halted = false } = {}) => {
+const openAlert = async (page, query, signals = ALERT_SIGNALS, { history = [], halted = false, agents = [] } = {}) => {
   let liveFails = history.length > 0;
   const live = { source: 'store', symbol: 'SMOKE/TEST', fetchedAt: bar(80), candles: Array.from({ length: 80 }, (_, i) => candle(i)), supertrend: Array.from({ length: 80 }, (_, i) => ({ time: bar(i), value: 66, trend: 'up' })), signals, quote: { last: 93.02 } };
   const detail = await getJSON('/api/v1/instruments/smoke-test');
@@ -1190,7 +1190,7 @@ const openAlert = async (page, query, signals = ALERT_SIGNALS, { history = [], h
   await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => {
     const granularity = new URL(route.request().url()).searchParams.get('granularity') ?? 'M5';
     const on = granularity === 'M5'; // the only pair with a bot
-    return route.fulfill({ json: { ...detail, botState: { configured: on, enabled: on, halted, strategyName: null, strategyRef: null, openPosition: null }, granularity, granularities: ['M1', 'M5'].map((g) => ({ granularity: g, candles: 80, last: null })), candles: history, signals, trades: [] } });
+    return route.fulfill({ json: { ...detail, botState: { configured: on, enabled: on, halted, strategyName: null, strategyRef: null, openPosition: null }, granularity, granularities: ['M1', 'M5'].map((g) => ({ granularity: g, candles: 80, last: null })), candles: history, signals, trades: [], agents } });
   });
   await page.goto(`${BASE}/instruments/smoke-test?${query}`, { waitUntil: 'load' });
   await alertChart(page).waitFor({ timeout: SETTLE_CAP_MS });
@@ -1558,7 +1558,7 @@ const stoppedOn = async (page) => {
   for (const tile of await page.locator('.tile').all()) if (await tile.getByText('Price data stopped', { exact: true }).count()) names.push(await tile.locator('h3').innerText());
   return names.join();
 };
-const HEALTHY = 'All systems working';
+const HEALTHY = 'All systems working', POSITIONS_FAILED = 'Positions could not be read';
 
 Object.assign(PAGE_CHECKS, {
   'the new Desk says that all systems work and links to Runs': async (page) => {
@@ -1702,7 +1702,7 @@ Object.assign(PAGE_CHECKS, {
     await deskTile(page, 'US Nasdaq 100').waitFor({ timeout: 10_000 });
     expect(await page.getByText('Loading').count() === 0, 'the page still loads');
   },
-  'the new Desk shows open paper positions, and none after a failed portfolio read': async (page) => {
+  'the new Desk keeps its positions after a failed read and names the failure until the next good one': async (page) => {
     await page.clock.install();
     const state = deskState(true);
     await openDesk(page, state);
@@ -1712,11 +1712,27 @@ Object.assign(PAGE_CHECKS, {
       const text = await row(name).locator('strong').innerText();
       expect(text === want && await row(name).locator(`.${tone}`).count() === 1, `${name} shows ${text}`);
     }
-    expect(await page.getByText('Open paper position').count() === 2, 'another tile shows a position');
-    delete state['/portfolio'];
-    await page.clock.fastForward(60_000);
-    await row('Gold').waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
-    expect(await page.getByText('Open paper position').count() === 0, 'a position stays after a failed read');
+    const kept = async (when) => {
+      expect(await page.getByText('Open paper position').count() === 2, `${when}: not exactly two tiles show a paper position`);
+      expect(await page.getByRole('link', { name: 'Agent position needs attention: open it', exact: true }).count() === 1, `${when}: not exactly one link to an agent position shows`);
+    };
+    const healthy = page.getByRole('link', { name: HEALTHY, exact: true });
+    await healthy.waitFor({ timeout: SETTLE_CAP_MS });
+    await kept('at first');
+    // a failed read of each route, and an answer without a list
+    for (const [path, answer] of [['/portfolio'], ['/positions'], ['/portfolio', { portfolio: null }]]) {
+      const good = state[path];
+      state[path] = answer;
+      await page.clock.fastForward(60_000);
+      await page.locator('.system').getByText(POSITIONS_FAILED, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await healthy.count() === 0, `${path}: the failure shows beside the healthy text`);
+      await kept(`${path} failed`);
+      state[path] = good;
+      await page.clock.fastForward(60_000);
+      await healthy.waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await page.getByText(POSITIONS_FAILED).count() === 0, `${path}: the failure stays after a good read`);
+      await kept(`${path} read again`);
+    }
   },
   'the Desk marks stopped price data only with a feed fault': async (page) => {
     const state = deskState(false);
@@ -1804,6 +1820,206 @@ Object.assign(PAGE_CHECKS, {
       expect(await page.getByText('Open paper position').count() === 0, 'the old Desk shows a paper position');
       expect(await page.getByRole('region', { name: 'Favourites' }).count() === 0, 'the empty Favourites section shows');
       await page.unrouteAll();
+    }
+  },
+});
+
+// Failed reads. While `state.fails`, each read of the path answers an error; otherwise the routes set before answer it.
+const READ_ERROR = 'the page read failed';
+const FIRST_READ = '2026-12-22T12:05:00Z';
+const failReads = async (page, path) => {
+  const state = { fails: false };
+  await page.route((url) => url.pathname === `/api/v1${path}`, (route) => (state.fails ? route.fulfill({ status: 500, json: { error: READ_ERROR } }) : route.fallback()));
+  return state;
+};
+const oldData = (page) => page.getByRole('alert').filter({ hasText: 'This page shows data from' });
+// the line names the first read and not the failed one, which is minutes later
+const expectOldData = async (page) => {
+  await oldData(page).waitFor({ timeout: SETTLE_CAP_MS });
+  const at = await page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), FIRST_READ);
+  const text = await oldData(page).innerText();
+  expect(text === `This page shows data from ${at}, because the last read failed: ${READ_ERROR}`, `the line reads ${text}`);
+};
+const expectErrorPage = async (page) => {
+  await page.locator('main .msg.err').filter({ hasText: new RegExp(`^${READ_ERROR}$`) }).waitFor({ timeout: SETTLE_CAP_MS });
+  expect(await page.locator('main h1').count() === 0 && await oldData(page).count() === 0, 'the page of a failed first read shows more than the error');
+};
+// The first request that matches waits until the check answers it. The returned function gives its route.
+const holdFirst = async (page, url) => {
+  let hold;
+  const held = new Promise((resolve) => { hold = resolve; });
+  await page.route(url, (route) => hold(route), { times: 1 });
+  return () => held;
+};
+// The instrument page on M5 with one agent and typed text. The first read of the M1 page waits, and `held` gives its route.
+const openTimeframes = async (page) => {
+  await page.clock.install({ time: FIRST_READ });
+  // 80 live M5 bars and 30 live M1 bars, so the number of bars names the timeframe
+  const live = await openAlert(page, 'granularity=M5', [], { agents: [deskAgent('held', 'Test agent', 'M5')] });
+  await page.route(/\/instruments\/smoke-test\/live\?granularity=M1$/, (route) => route.fulfill({ json: { ...live, candles: live.candles.slice(0, 30) } }));
+  const held = await holdFirst(page, /\/instruments\/smoke-test\?granularity=M1$/);
+  const shows = async (title, bars) => {
+    await page.getByRole('heading', { name: `Chart · ${title}`, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await alertChart(page).and(page.locator(`[aria-label*="of ${bars} bars"]`)).waitFor({ timeout: SETTLE_CAP_MS });
+  };
+  await shows('M5', 80);
+  const message = page.getByLabel('Message', { exact: true });
+  await message.fill('Half a question');
+  return { held, shows, message, m1: page.getByRole('button', { name: 'M1', exact: true }) };
+};
+// `start` switches the agent, and the change waits until `answer`, which expects that the next read of the page is of this timeframe.
+const changeAgent = async (page) => {
+  const held = await holdFirst(page, /\/api\/v1\/agents\/held$/);
+  return {
+    start: async () => { await page.getByRole('checkbox', { name: 'Test agent M5 agent on', exact: true }).click(); await held(); },
+    answer: async (granularity) => {
+      const [read] = await Promise.all([page.waitForResponse(/\/instruments\/smoke-test\?granularity=\w+$/), held().then((route) => route.fulfill({ json: {} }))]);
+      expect(read.url().endsWith(`=${granularity}`), `after the agent change the page read ${read.url()}`);
+    },
+  };
+};
+
+Object.assign(PAGE_CHECKS, {
+  'the new Desk shows no positions message while a first read is pending, and shows it after a failed one': async (page) => {
+    for (const path of ['/portfolio', '/positions']) {
+      await openDesk(page, { ...deskState(true), hang: path });
+      await page.getByRole('link', { name: HEALTHY, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await page.getByText(POSITIONS_FAILED).count() === 0, `${path}: a pending read shows as failed`);
+      await page.unrouteAll();
+      await openDesk(page, { ...deskState(true), [path]: undefined });
+      await page.getByText(POSITIONS_FAILED, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      const shown = await page.getByText(path === '/portfolio' ? 'Open paper position' : 'Agent position needs attention: open it').count();
+      expect(shown === 0, `${path}: a failed first read shows a position`);
+      await page.unrouteAll();
+    }
+  },
+  'the old Desk keeps the attention link after a failed read and shows no message': async (page) => {
+    await page.clock.install();
+    const state = deskState(false);
+    await openDesk(page, state);
+    const link = page.getByRole('link', { name: 'Agent position needs attention: open it', exact: true });
+    await link.waitFor({ timeout: SETTLE_CAP_MS });
+    delete state['/positions'];
+    await Promise.all([page.waitForResponse((r) => r.url().includes('/api/v1/positions') && r.status() === 500), page.clock.fastForward(60_000)]);
+    await page.waitForTimeout(500);
+    expect(await link.count() === 1, 'the link is gone');
+    expect(await page.locator('main .msg').count() === 0 && await page.getByText(POSITIONS_FAILED).count() === 0, 'the old Desk shows a message');
+  },
+  'a failed read of the instrument page keeps the typed text and shows the time of the last good read': async (page) => {
+    await page.clock.install({ time: FIRST_READ });
+    await openAlert(page, 'granularity=M5');
+    const reads = await failReads(page, '/instruments/smoke-test');
+    const message = page.getByLabel('Message', { exact: true });
+    await message.fill('Half a question');
+    reads.fails = true;
+    for (let i = 0; i < 2; i++) {
+      await page.clock.fastForward(120_000);
+      await expectOldData(page);
+    }
+    expect(await message.inputValue() === 'Half a question' && await alertChart(page).count() === 1, 'the failed read removed the typed text or the chart');
+    reads.fails = false;
+    await page.clock.fastForward(120_000);
+    await oldData(page).waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    expect(await message.inputValue() === 'Half a question', 'the good read removed the typed text');
+  },
+  'after a timeframe click with a failed read, the page stays on the old timeframe with the typed text until a new click': async (page) => {
+    const { held, shows, message, m1 } = await openTimeframes(page);
+    await Promise.all([page.waitForResponse(/live\?granularity=M1$/), m1.click()]);
+    await page.waitForTimeout(500);
+    expect(await page.getByRole('heading', { name: 'Chart · M5', exact: true }).count() === 1 && await alertChart(page).count() === 0, 'the live M1 candles show under the M5 title');
+    await (await held()).fulfill({ status: 500, json: { error: READ_ERROR } });
+    await oldData(page).waitFor({ timeout: SETTLE_CAP_MS });
+    await shows('M5', 80);
+    await page.waitForTimeout(500);
+    expect(await oldData(page).count() === 1, 'the line of the failed click goes away before the next regular read');
+    expect(new URL(page.url()).search === '?granularity=M5', `the address after the failed click is ${page.url()}`);
+    await message.fill('Half a question, and more');
+    await page.clock.fastForward(16_000);
+    await oldData(page).waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    await shows('M5', 80);
+    expect(await message.inputValue() === 'Half a question, and more', 'the good read after the failed click removed the typed text');
+    await m1.click();
+    await shows('M1', 30);
+  },
+  'an agent change that the api answers after a failed timeframe click keeps the old timeframe and the typed text': async (page) => {
+    const { held, shows, message, m1 } = await openTimeframes(page);
+    const change = await changeAgent(page);
+    await m1.click();
+    const read = await held();
+    await change.start();
+    await read.fulfill({ status: 500, json: { error: READ_ERROR } });
+    await oldData(page).waitFor({ timeout: SETTLE_CAP_MS });
+    await shows('M5', 80);
+    await change.answer('M5');
+    await oldData(page).waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    await shows('M5', 80);
+    expect(new URL(page.url()).search === '?granularity=M5', `the address after the agent change is ${page.url()}`);
+    expect(await message.inputValue() === 'Half a question', 'the read after the agent change removed the typed text');
+  },
+  'an agent change that the api answers while the read of a clicked timeframe waits shows the clicked timeframe': async (page) => {
+    const { held, shows, m1 } = await openTimeframes(page);
+    const change = await changeAgent(page);
+    await change.start();
+    await m1.click();
+    await held();
+    await change.answer('M1');
+    await shows('M1', 30);
+  },
+  'a failed read of the position page shows the time of the last good read until the next one, and an older read never replaces a newer one': async (page) => {
+    await page.clock.install({ time: FIRST_READ });
+    const path = targets['/positions/[id]'];
+    const answer = await getJSON('/api/v1' + path);
+    await page.route(BASE + '/api/v1' + path, (route) => route.fulfill({ json: answer }));
+    const reads = await failReads(page, path);
+    await page.goto(BASE + path, { waitUntil: 'load' });
+    const stop = page.locator('.stat', { hasText: 'Stop' }).locator('.stat-v');
+    await stop.getByText(String(answer.position.stop), { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    reads.fails = true;
+    answer.position.stop = 12.5;
+    for (let i = 0; i < 2; i++) {
+      await page.clock.fastForward(120_000);
+      await expectOldData(page);
+    }
+    expect(await stop.innerText() !== '12.5', 'the failed read changed the stop');
+    reads.fails = false;
+    await page.clock.fastForward(120_000);
+    await stop.getByText('12.5', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await oldData(page).count() === 0, 'the line stays after a good read');
+
+    // four reads wait, each started after the one before it
+    let take;
+    await page.route(BASE + '/api/v1' + path, (route) => take(route));
+    const poll = async () => {
+      const read = new Promise((resolve) => { take = resolve; });
+      await page.clock.fastForward(10_000);
+      return read;
+    };
+    const end = (read, value) => read.fulfill({ json: { ...answer, position: { ...answer.position, stop: value } } });
+    const shows = (value) => stop.getByText(String(value), { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const first = await poll(), second = await poll(), third = await poll(), fourth = await poll();
+    await end(first, 13.5);
+    await shows(13.5); // although later reads have started
+    await end(fourth, 14.5);
+    await shows(14.5);
+    // every text that the page shows from here on, so an older result that shows only for a moment counts too
+    await page.evaluate(() => {
+      const main = document.querySelector('main');
+      window.shownTexts = [];
+      new MutationObserver(() => window.shownTexts.push(main.innerText)).observe(main, { subtree: true, childList: true, characterData: true });
+    });
+    await end(second, 7777.5);
+    await third.fulfill({ status: 500, json: { error: READ_ERROR } });
+    await end(await poll(), 15.5);
+    await shows(15.5);
+    const texts = (await page.evaluate(() => window.shownTexts)).join('\n');
+    expect(texts.includes('15.5'), 'the texts of the page were not recorded');
+    expect(!texts.includes('7777.5') && !texts.includes(READ_ERROR), 'an older read replaced the result of a newer one');
+  },
+  'a failed first read of the instrument page and of the position page shows the error page': async (page) => {
+    for (const path of ['/instruments/smoke-test', targets['/positions/[id]']]) {
+      (await failReads(page, path)).fails = true;
+      await page.goto(BASE + path, { waitUntil: 'load' });
+      await expectErrorPage(page);
     }
   },
 });

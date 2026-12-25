@@ -92,6 +92,7 @@ function InstrumentView() {
   const t = linked && !Number.isNaN(timeMs(linked)) ? linked : null;
   const [d, setD] = useState<InstrumentDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [readAt, setReadAt] = useState(0); // the last good read
   const { tick, newsTick } = useLive(undefined, slug);
   const [tab, setTab] = useState<(typeof TABS)[number]>('signals');
   const w = useWatchers(true);
@@ -101,7 +102,7 @@ function InstrumentView() {
   const alerts = useRef<HTMLDivElement>(null);
   const [allSig, setAllSig] = useState(false);
   const [allTr, setAllTr] = useState(false);
-  const [live, setLive] = useState<Live | null>(null);
+  const [liveData, setLive] = useState<Live | null>(null);
   const [liveErr, setLiveErr] = useState<string | null>(null);
   const [price, setPrice] = useState<Price | null>(null);
   const pollRange = useRef<PollRange | null>(null);
@@ -116,17 +117,35 @@ function InstrumentView() {
   const shownNews = onlyEscalation ? relevantNews.filter((n) => n.escalation) : relevantNews;
 
   const latestLoad = useRef(0);
+  const shown = useRef<string | undefined>(undefined); // the timeframe in the title
+  shown.current = d?.granularity;
+  const wentBack = useRef(false);
+  // The address holds only the new timeframe, so a reload keeps it and the alert of the link is gone.
+  const pick = (g: string) => {
+    wentBack.current = false;
+    setGran(g);
+    window.history.replaceState(null, '', `?granularity=${encodeURIComponent(g)}`);
+  };
   const load = useCallback(async () => {
     const key = ++latestLoad.current;
     try {
       const r = await api<InstrumentDetail>(`/instruments/${slug}${gran ? `?granularity=${gran}` : ''}`);
       if (latestLoad.current !== key) return; // a later selection already owns the page
-      setD(r); setError(null);
+      setD(r); setError(null); setReadAt(Date.now());
       // The server falls back to an imported granularity when the requested one has none; follow it so title, button, filter and live candles agree.
       if (r.granularity && r.granularity !== gran) setGran(r.granularity);
-    } catch (e) { if (latestLoad.current === key) setError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) {
+      if (latestLoad.current !== key) return;
+      setError(e instanceof Error ? e.message : String(e));
+      // Go back to the shown timeframe, so that no later read changes the timeframe without a new click.
+      if (shown.current && shown.current !== gran) { pick(shown.current); wentBack.current = true; }
+    }
   }, [slug, gran]);
-  useEffect(() => { void load(); }, [load, tick]);
+  useEffect(() => {
+    // no read right after going back: its success would remove the error line at once
+    if (wentBack.current) { wentBack.current = false; return; }
+    void load();
+  }, [load, tick]);
 
   // Live candles every 15s while the tab is visible. On failure the chart keeps its last data
   // (the last live candles, or the imported history when no live poll has succeeded yet).
@@ -190,15 +209,12 @@ function InstrumentView() {
     document.getElementById(`tab-${to}`)?.focus();
   };
 
-  // The address holds only the new timeframe, so a reload keeps it and the alert of the link is gone.
-  const pick = (g: string) => {
-    setGran(g);
-    window.history.replaceState(null, '', `?granularity=${encodeURIComponent(g)}`);
-  };
-
-  if (error) return <main className="wrap"><Link href="/">← Desk</Link><div className="msg err" role="alert" style={{ marginTop: 12 }}>{error}</div></main>;
+  if (error && !d) return <main className="wrap"><Link href="/">← Desk</Link><div className="msg err" role="alert" style={{ marginTop: 12 }}>{error}</div></main>;
   if (!d) return <main className="wrap"><Loading full /></main>;
 
+  // After a timeframe click, the live candles can arrive before the page of that timeframe. They show only under their own title.
+  const live = liveData?.granularity === d.granularity ? liveData : null;
+  const connecting = !live && !liveErr;
   const won = d.trades.filter((t) => t.realized > 0).length;
   const pnl = d.trades.reduce((s, t) => s + t.realized, 0);
   const candles = live?.candles.length ? withPrice(live.candles, price, live.granularity, pollRange) : d.candles;
@@ -221,18 +237,19 @@ function InstrumentView() {
           {d.granularities.map((g) => <button key={g.granularity} aria-pressed={g.granularity === d.granularity} onClick={() => pick(g.granularity)}>{g.granularity}{w.watched?.has(`${d.symbol}|${g.granularity}`) && <span title="Signal alerts on" aria-label="alerts on"> ●</span>}</button>)}
         </div>
       </div>
+      {error && <div className="msg err" role="alert" style={{ marginBottom: 16, overflowWrap: 'anywhere' }}>This page shows data from {when(readAt)}, because the last read failed: {error}</div>}
 
       <div className="grid desk">
         <div className="grid">
       <Card title={`Chart · ${d.granularity}`} className="chart-card" aside={
         <span className="muted small chart-aside">
-          {!live && !liveErr ? 'connecting to live data…' : live ? (liveErr
+          {connecting ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
             ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>
             : `live · updated ${liveAt}${price ? ` · spread ${price.spread}` : ''}`) : `imported history through ${d.candles.length ? when(d.candles[d.candles.length - 1].time) : "n/a"}`}
         </span>}>
-        {t && (live || liveErr) && <AlertLine t={t} kind={kind} alert={alert} now={lastPrice} />}
-        {!live && !liveErr ? (
+        {t && !connecting && <AlertLine t={t} kind={kind} alert={alert} now={lastPrice} />}
+        {connecting ? (
           // Draw once, from the source that will stay: imported history first would jump when the live candles arrive.
           <div className="chart-wait" aria-busy="true"><Loading /></div>
         ) : candles.length ? (
@@ -293,9 +310,10 @@ function InstrumentView() {
         </div>
 
         <div className="grid">
-          <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.granularity === d.granularity ? live.candles.at(-1)?.time : undefined} />
+          <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.candles.at(-1)?.time} />
           <AgentsPanel agents={d.agents} onChange={load} />
-          {gran === d.granularity && <ChatPanel key={gran} symbol={d.symbol} granularity={gran} />}
+          {/* follows the title, so a failed read after a timeframe click keeps the typed text */}
+          <ChatPanel key={d.granularity} symbol={d.symbol} granularity={d.granularity} />
           <Card title="News" aside={<span className="muted small">last 72h{!newsErr && ` · ${relevantNews.length}`}{escalations > 0 && ` · ${escalations} escalation${escalations === 1 ? "" : "s"}`}</span>}>
             {newsErr ? <p className="msg err" role="alert">Headlines cannot be loaded: {newsErr}</p> : shownNews.length === 0 ? <div className="empty">{pendingNews > 0 ? `Translating and sorting ${pendingNews} headlines…` : news.length > 0 ? 'No headlines on this market.' : 'No cached headlines.'}</div> : (
               <ul className="news">

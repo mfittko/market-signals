@@ -65,16 +65,23 @@ function SwingLine({ t }: { t: SwingTrade }) {
     : <span className={`num ${pct > 0 ? 'good-t' : pct < 0 ? 'bad-t' : ''}`} title="Price change since the entry, before costs">{pct >= 0 ? '+' : '−'}{Math.abs(pct).toFixed(1)}%</span>}</div>;
 }
 
-// The positions of a route, read again on each change of refresh. Empty before the first answer and after a failed read.
-function usePositions<T>(path: string, pick: (body: any) => T[] | undefined, refresh: string, on = true): T[] {
+// The positions of a route, read again on each change of refresh. Empty before the first good answer. A failed read keeps
+// the last list, and an answer without a list counts as a failed read.
+function usePositions<T>(path: string, pick: (body: any) => T[] | undefined, refresh: string, on = true) {
   const [list, setList] = useState<T[]>([]);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!on) return;
     let dead = false;
-    api(path).then((body) => { if (!dead) setList(pick(body) ?? []); }).catch(() => { if (!dead) setList([]); });
+    api(path).then((body) => {
+      const read = pick(body);
+      if (dead) return;
+      if (read) setList(read);
+      setFailed(!read);
+    }).catch(() => { if (!dead) setFailed(true); });
     return () => { dead = true; };
   }, [path, refresh, on]);
-  return list;
+  return { list, failed, setFailed };
 }
 
 type PaperPosition = { id: number; instrument: string; side: string; unrealized: number };
@@ -160,12 +167,12 @@ export default function Desk() {
       .catch(() => { if (!dead) setSwing({ trades: [], error: 'Swing trades unavailable: the console cannot load them.' }); });
     return () => { dead = true; };
   }, [tick, minute]);
+  const { list: agentPositions, failed: agentsFailed, setFailed: setAgentsFailed } = usePositions<ShadowPosition>('/positions?status=open', (b) => b.positions, `${tick} ${minute}`);
+  const { list: paperPositions, failed: paperFailed, setFailed: setPaperFailed } = usePositions<PaperPosition>('/portfolio', (b) => b.portfolio?.positions, `${tick} ${minute}`, newDesign);
   // The failed reads of a lost connection are old when it ends. A layout effect clears them before the page shows them.
   useLayoutEffect(() => {
-    if (!lost) { setError(null); setHealth((h) => h ?? undefined); setSwing((s) => (s?.error ? null : s)); }
+    if (!lost) { setError(null); setHealth((h) => h ?? undefined); setSwing((s) => (s?.error ? null : s)); setAgentsFailed(false); setPaperFailed(false); }
   }, [lost]);
-  const agentPositions = usePositions<ShadowPosition>('/positions?status=open', (b) => b.positions, `${tick} ${minute}`);
-  const paperPositions = usePositions<PaperPosition>('/portfolio', (b) => b.portfolio?.positions, `${tick} ${minute}`, newDesign);
 
   const markets = useMemo(() => ['all', ...Array.from(new Set((rows ?? []).map((r) => r.market)))], [rows]);
   const bots = useActiveBots(minute, tick); // a pause sends no run event
@@ -234,7 +241,7 @@ export default function Desk() {
     <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>
   </>;
   // one message for one cause: a lost connection explains a failed /desk read, and that explains the other failed reads
-  const status = systemStatus(lost, health, rows, now);
+  const status = systemStatus(lost, health, rows, now, agentsFailed || paperFailed);
 
   return (
     <main className={`wrap${newDesign ? ' desk-new' : ''}`}>

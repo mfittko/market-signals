@@ -1,8 +1,9 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { applyPoll } from '@/lib/check-poll';
 import { api, describe, isModelAgent, type DeskAgent, type Run } from '@/lib/api';
+import { useAgentChange } from '@/components/AgentList';
 import { Ago, Card, StatusPill } from '@/components/ui';
 
 type Check = { runId?: number; run?: Run; error?: string };
@@ -26,6 +27,7 @@ function verdict(run?: Run): { text: string; tone: 'good' | 'muted' | 'bad'; why
 export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChange: () => void }) {
   const [checks, setChecks] = useState<Record<string, Check>>({});
   const [busy, setBusy] = useState(false);
+  const { change, refused } = useAgentChange(onChange);
   const live = useRef(checks);
   live.current = checks;
   const [strategies, setStrategies] = useState<string[]>([]);
@@ -73,7 +75,8 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
             const c = checks[a.id];
             const v = c ? verdict(c.run) : null;
             return (
-              <details className="agent-row" key={a.id} open={!!c || undefined}>
+              <Fragment key={a.id}>
+              <details className="agent-row" open={!!c || undefined} style={refused(a.id) ? { borderBottom: 0 } : undefined}>
                 <summary>
                   <span className="agent-title">
                     <strong>{a.name}</strong>
@@ -81,7 +84,7 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
                   </span>
                   <label className="switch" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" checked={a.enabled} aria-label={`${a.name} ${a.granularity} agent on`}
-                      onChange={async (e) => { await api(`/agents/${a.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: e.target.checked }) }); onChange(); }} />
+                      onChange={(e) => void change(a.id, { enabled: e.target.checked })} />
                     {a.enabled ? 'On' : 'Off'}
                   </label>
                 </summary>
@@ -103,7 +106,7 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
                   <label className="small" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                     Strategy
                     <select value={a.strategy ?? ""} aria-label={`Strategy for ${a.name} ${a.granularity}`}
-                      onChange={async (e) => { await api(`/agents/${a.id}`, { method: "PATCH", body: JSON.stringify({ strategy: e.target.value }) }); onChange(); }}>
+                      onChange={(e) => void change(a.id, { strategy: e.target.value })}>
                       <option value="">none</option>
                       {(a.strategy && !strategies.includes(a.strategy) ? [a.strategy, ...strategies] : strategies).map((n) => <option key={n} value={n}>{n}</option>)}
                     </select>
@@ -117,6 +120,8 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
                   )}
                 </div>
               </details>
+              {refused(a.id)}
+              </Fragment>
             );
           })}
         </>
