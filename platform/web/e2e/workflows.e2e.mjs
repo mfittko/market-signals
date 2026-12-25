@@ -927,12 +927,17 @@ scenario('the wizard keeps an entry rule that the user wrote', async (page) => {
 
 scenario('Review and save brings the Save button into view and saves nothing', async (page) => {
   await page.route(GRILL, (route) => route.fulfill({ status: 200, json: { reply: 'A rewrite.', turn: { prompt: 'Proposed line.\n'.repeat(60).trim() } } }));
+  const notice = page.getByText("The editor now holds the coach's proposal.", { exact: false }), undo = page.getByRole('button', { name: 'Undo the proposal', exact: true });
+  const noNotice = async (when) => {
+    if (await notice.count() || await undo.count()) throw new Error(`${current}: the notice of the proposal is shown ${when}`);
+  };
   for (const size of SIZES) {
     const name = `E2E review ${size.width}`;
     await createStrategy(name, 'Stored text.');
     await page.setViewportSize(size);
-    await openStrategy(page, name, 'Stored text.');
+    const editor = await openStrategy(page, name, 'Stored text.');
     await press(page.getByRole('button', { name: 'Start the coach', exact: true }), 'Start the coach', 'console.log');
+    await see(notice, 'the notice of the proposal', 'console.log');
     await press(page.getByRole('button', { name: 'Review and save', exact: true }), 'Review and save', 'console.log');
     await onScreen(page.getByRole('button', { name: 'Save as v2', exact: true }), 'Save as v2');
     const { versions } = await readStrategy(name);
@@ -940,10 +945,15 @@ scenario('Review and save brings the Save button into view and saves nothing', a
     await press(page.getByRole('button', { name: 'Save as v2', exact: true }), 'Save as v2', 'console.log');
     await see(page.getByRole('status').filter({ hasText: 'Saved as a new version.' }), 'Saved as a new version.', 'api.log');
     if (await page.getByRole('button', { name: 'Review and save', exact: true }).count()) throw new Error(`${current}: Review and save is shown after the save`);
+    await noNotice('after the save');
+    await editor.pressSequentially(' More.');
+    await see(page.locator('button:enabled', { hasText: /^Save as v3$/ }), 'Save as v3', 'console.log'); // the page has rendered the typed text
+    await noNotice('after typing');
   }
   await wizardReview(page, 'E2E review wizard');
   await press(page.getByRole('button', { name: 'Start the coach', exact: true }), 'Start the coach', 'console.log');
-  await see(page.getByRole('button', { name: 'Undo the proposal', exact: true }), 'Undo the proposal', 'console.log');
+  await see(notice, 'the notice of the proposal', 'console.log');
+  await see(undo, 'Undo the proposal', 'console.log');
   if (await page.getByRole('button', { name: 'Review and save', exact: true }).count()) throw new Error(`${current}: the wizard shows Review and save`);
 });
 

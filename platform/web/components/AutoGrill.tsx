@@ -127,6 +127,9 @@ export function Sharpen({ name, mode, draft, brief, scopes, onApply, onReview }:
   const [before, setBefore] = useState<string | null>(null);
   const [reset, setReset] = useState(0);
   useEffect(() => { setBefore(null); }, [name]);
+  // the strategy page passes onReview only while the editor differs from the active version, so without it nothing of the proposal is unsaved
+  const settled = mode === 'refine' && !onReview;
+  useEffect(() => { if (settled) setBefore(null); }, [settled, before]);
   const apply = (p: string) => { setBefore((b) => b ?? draft); onApply(p); };
   const discard = () => { if (before === null) return; onApply(before); setBefore(null); setReset((n) => n + 1); };
   return (
