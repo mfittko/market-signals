@@ -141,7 +141,7 @@ export function Sharpen({ name, activeVersion, mode, draft, brief, scopes, onApp
       </div>
       {undo && (
         <p className="msg" role="status" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span>The editor now holds the coach's proposal. Nothing is saved until you save a version.</span>
+          <span>The coach put a proposal into the editor. Nothing is saved until you save a version.</span>
           {onReview && <button onClick={onReview}>Review and save</button>}
           <button className="ghost" onClick={discard}>Undo the proposal</button>
         </p>

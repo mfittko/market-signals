@@ -927,7 +927,7 @@ scenario('the wizard keeps an entry rule that the user wrote', async (page) => {
 
 scenario('Review and save brings the Save button into view and saves nothing', async (page) => {
   await page.route(GRILL, (route) => route.fulfill({ status: 200, json: { reply: 'A rewrite.', turn: { prompt: 'Proposed line.\n'.repeat(60).trim() } } }));
-  const notice = page.getByText("The editor now holds the coach's proposal.", { exact: false }), undo = page.getByRole('button', { name: 'Undo the proposal', exact: true });
+  const notice = page.getByText('The coach put a proposal into the editor.', { exact: false }), undo = page.getByRole('button', { name: 'Undo the proposal', exact: true });
   const noNotice = async (when) => {
     if (await notice.count() || await undo.count()) throw new Error(`${current}: the notice of the proposal is shown ${when}`);
   };
