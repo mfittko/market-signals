@@ -916,8 +916,10 @@ Open **Portfolio → Evaluation** (`/evaluation`) for a read-only snapshot from 
 The scoreboard counts recorded paper trades across the whole account, one row per strategy name and version.
 It counts from the newest balance reset, so a trade that closed before or in that reset is left out. A
 trade belongs to the version in the snapshot of the bot decision that opened it. A manual, imported or otherwise
-unlinked trade stays unattributed. Even when the scoreboard is empty, the decision audit can show Go proposals
-alongside halts and resets. The other sections show baselines, gate disagreement and axis expectancy.
+unlinked trade stays unattributed. One select below the scoreboard picks the instrument and timeframe of the other
+cards, and the page address keeps the choice. Even when the scoreboard is empty, `Bot decisions` can show Go
+proposals alongside halts and resets. The other cards are `Baselines`, `Bot against alert filter` and
+`Result by market condition`.
 
 The Strategies page shows the rows of the selected strategy in its `Paper scorecard` card:
 

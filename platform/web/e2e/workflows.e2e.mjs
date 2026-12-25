@@ -1,7 +1,7 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
 // cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification, the follow-through watches with their notification and link,
-// strategy creation, coach replies and edit conflicts, the weekly strategy review, the agent choice of a new run, the filters of the runs list, and worker offline. The live and price routes are answered from
+// strategy creation, coach replies and edit conflicts, the weekly strategy review, the agent choice of a new run, the filters of the runs list, the reasons and totals of the paper trades, the pair of the Evaluation page, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
 // but 127.0.0.1 fails its scenario, so E2E_BASE_URL must use 127.0.0.1.
@@ -299,7 +299,7 @@ scenario('failed model run from the console', async (page, problems) => {
 const trade = (id, realized, more) => ({ id, instrument: 'SMOKE/TEST', side: 'long', notional: 100, entry_price: 100, entry_time: '2026-01-05T10:00:00Z', close_price: 100 + realized, close_time: `2026-01-05T1${id}:00:00Z`, leverage: 2, realized, close_reason: 'decision', granularity: 'M5', ...more });
 
 scenario('reset the paper balance from the Portfolio page', async (page) => {
-  const book = { startingBalance: 10000, cash: 9907, marginLocked: 100, unrealized: 3, equity: 10010, halted: true, dayPnl: 10, realizedTotal: 7, positions: [{ id: 3, instrument: 'SMOKE/TEST', side: 'long', entry_price: 100, notional: 100, unrealized: 3 }] };
+  const book = { startingBalance: 10000, cash: 9907, marginLocked: 100, unrealized: 3, equity: 10010, halted: true, dayPnl: 10, realizedTotal: 7, tradeCount: 1, winCount: 1, positions: [{ id: 3, instrument: 'SMOKE/TEST', side: 'long', entry_price: 100, notional: 100, unrealized: 3 }] };
   let portfolio = { ...book, trades: [trade(1, 7)] };
   let held; // a held read fails once it is released
   await page.route('**/api/v1/portfolio', async (route) => {
@@ -378,7 +378,7 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
   want(await dialog.isVisible() && await dialog.getByRole('alert').count() === 0, 'a reopened dialog still shows the last refusal');
 
   // the reset closed the position as trade 2, and trade 3 closed after it
-  portfolio = { ...book, cash: 9998, marginLocked: 0, unrealized: 0, equity: 9998, halted: false, dayPnl: -2, realizedTotal: -2, positions: [], resetAt: '2026-01-05T12:00:00Z', trades: [trade(3, -2), trade(2, 3, { close_reason: 'reset', beforeReset: true }), trade(1, 7, { beforeReset: true })] };
+  portfolio = { ...book, cash: 9998, marginLocked: 0, unrealized: 0, equity: 9998, halted: false, dayPnl: -2, realizedTotal: -2, tradeCount: 1, winCount: 0, positions: [], resetAt: '2026-01-05T12:00:00Z', trades: [trade(3, -2), trade(2, 3, { close_reason: 'reset', beforeReset: true }), trade(1, 7, { beforeReset: true })] };
   await send('second');
   await dialog.waitFor({ state: 'hidden', timeout: WAIT_MS });
   await realized('0 of 1 trades won');
@@ -393,7 +393,7 @@ scenario('reset the paper balance from the Portfolio page', async (page) => {
 });
 
 scenario('the Portfolio page names the earlier result that the trades do not contain', async (page) => {
-  const book = { startingBalance: 10000, cash: 9864.15, marginLocked: 0, unrealized: 0, equity: 9864.15, halted: false, dayPnl: 0, realizedTotal: -7.62, positions: [], trades: [trade(1, -7.62)] };
+  const book = { startingBalance: 10000, cash: 9864.15, marginLocked: 0, unrealized: 0, equity: 9864.15, halted: false, dayPnl: 0, realizedTotal: -7.62, tradeCount: 1, winCount: 0, positions: [], trades: [trade(1, -7.62)] };
   const open = { cash: 9764.15, marginLocked: 100, unrealized: 3, equity: 9867.15, positions: [{ id: 2, instrument: 'SMOKE/TEST', side: 'long', entry_price: 100, notional: 100, unrealized: 3 }] };
   const earlier = '0 of 1 trades won · earlier result of -128.23 not included';
   let portfolio;
@@ -726,7 +726,7 @@ scenario('a new run uses an agent of the filtered instrument', async (page) => {
 });
 
 scenario('a failed portfolio poll hides the old figures until the next good poll', async (page) => {
-  const book = (equity) => ({ startingBalance: 10000, cash: equity, marginLocked: 0, unrealized: 0, equity, halted: false, dayPnl: 0, realizedTotal: 0, positions: [], trades: [] });
+  const book = (equity) => ({ startingBalance: 10000, cash: equity, marginLocked: 0, unrealized: 0, equity, halted: false, dayPnl: 0, realizedTotal: 0, tradeCount: 0, winCount: 0, positions: [], trades: [] });
   let portfolio = book(10123.45); // null fails every read; the notifier may read this route too, so no request count
   await page.route('**/api/v1/portfolio', (route) => route.fulfill(portfolio ? { status: 200, json: { portfolio } } : { status: 500, json: { error: 'Book read failed' } }));
   const poll = () => page.clock.fastForward(16000); // jumps over the 15 s interval
@@ -996,6 +996,202 @@ scenario('the filters of the runs list stay after opening a run', async (page) =
   await page.reload({ waitUntil: 'load' });
   await see(page.getByText('No failed or rejected run in the newest 50.', { exact: true }), 'No failed or rejected run in the newest 50.', 'console.log');
   await holds(instrument, 'all', 'console.log');
+});
+
+const RESIDUE = /\d\.\d{6,}/;
+// the light theme: --good and --bad
+const GOOD = 'rgb(20, 117, 56)', BAD = 'rgb(179, 38, 30)';
+const colorOf = (locator) => locator.evaluate((el) => getComputedStyle(el).color);
+
+scenario('each paper trade and position shows why it opened and closed', async (page) => {
+  const want = (ok, text) => { if (!ok) throw new Error(`${current}: ${text}`); };
+  const wti = { instrument: 'WTICO/USD', entry_price: 70.14099999999999, close_time: '2026-01-05T12:00:00Z' };
+  const position = (id, more) => ({ id, instrument: 'WTICO/USD', side: 'long', notional: 1000, entry_price: 70.14099999999999, entry_time: '2026-01-05T10:00:00Z', stop: null, target: null, ...more });
+  const portfolio = {
+    startingBalance: 10000, cash: 10847.06, marginLocked: 100, unrealized: -17.33, equity: 10929.73, halted: false, dayPnl: 0, realizedTotal: 1075.2899999999997, tradeCount: 89, winCount: 39, resetAt: null,
+    positions: [position(91, { unrealized: 49.300000000000004, stop: 69.30000000000001, open_reason: 'Volume impulse above the range.' }), position(92, { instrument: 'NAS100/USD', side: 'short', unrealized: -66.63 })],
+    trades: [
+      trade(90, -273.35941789203156, { ...wti, close_reason: 'decision', open_reason: 'The flip follows a higher low.', close_decision: `The momentum is gone. ${'The higher timeframe turned down. '.repeat(5)}End of the reason.` }),
+      trade(89, 12.5, { ...wti, close_time: '2026-01-05T11:45:00Z', close_reason: 'stop', open_reason: null, close_decision: null }),
+      ...Array.from({ length: 48 }, (_, i) => trade(88 - i, 1, { close_time: '2026-01-05T11:30:00Z' })),
+    ],
+  };
+  const advisory = { id: 5, instrument: 'WTICO/USD', granularity: 'M5', side: 'long', notional: 100, entryPrice: 70.14099999999999, stop: 69.30000000000001, lastClose: 70.5, barsHeld: 75, status: 'open' };
+  await page.route('**/api/v1/portfolio', (route) => route.fulfill({ json: { portfolio } }));
+  await page.route('**/api/v1/positions?limit=50', (route) => route.fulfill({ json: { positions: [advisory] } }));
+  const card = (name) => page.locator('section.card', { has: page.getByRole('heading', { name }) });
+  const closed = card('Latest 50 closed trades'), open = card(/^Open positions/), agents = card(/^Agent positions, advisory/);
+  // the visible part of the scroll box that holds the item, before any sideways scroll
+  const inView = async (item, what) => {
+    const at = await item.evaluate((el) => {
+      const box = el.closest('.scroll'), view = box.getBoundingClientRect(), range = document.createRange();
+      range.selectNodeContents(el);
+      const text = range.getBoundingClientRect();
+      return { left: text.left - view.left, right: view.right - text.right, scrolled: box.scrollLeft };
+    });
+    want(at.left >= 0 && at.right >= 0 && at.scrolled === 0, `${what} is outside the visible table: ${JSON.stringify(at)}`);
+  };
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
+    const hint = '39 of 89 trades won · earlier result of -128.23 not included';
+    await see(page.locator('.stat', { hasText: 'Realized' }).getByText(hint, { exact: true }), hint, 'console.log');
+    await see(closed, 'Latest 50 closed trades', 'console.log');
+    await see(agents.getByText('not in the paper balance', { exact: true }), 'not in the paper balance', 'console.log');
+    await see(agents.getByRole('columnheader', { name: 'Held', exact: true }), 'Held', 'console.log');
+    const titles = await page.locator('main h2').allTextContents();
+    want(titles.indexOf('Latest 50 closed trades') < titles.findIndex((t) => t.startsWith('Agent positions')), `the cards stand in the order ${titles}`);
+    const at = (time) => page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), time);
+    const openedAt = await at('2026-01-05T10:00:00Z'), opened = `Opened ${openedAt}`;
+
+    // the time in the name tells the buttons of one instrument apart
+    const names = await page.getByRole('button', { name: /^Reasons for (WTICO|NAS100)/ }).evaluateAll((all) => all.map((b) => b.getAttribute('aria-label')));
+    const wantNames = [`WTICO/USD, opened ${openedAt}`, `NAS100/USD, opened ${openedAt}`, `WTICO/USD, closed ${await at(wti.close_time)}`, `WTICO/USD, closed ${await at('2026-01-05T11:45:00Z')}`].map((n) => `Reasons for ${n}`);
+    want(names.join('|') === wantNames.join('|'), `the reason buttons are named ${names.join('|')}`);
+
+    // a click on a link follows the link and leaves the row closed; the page stays here to read the row
+    await page.evaluate(() => document.addEventListener('click', (e) => { if (e.target.closest('td a')) e.preventDefault(); }, true));
+    for (const box of [open, closed]) {
+      await box.getByRole('link', { name: 'WTICO/USD', exact: true }).first().click();
+      want(await box.getByRole('button', { name: 'Reasons for WTICO/USD' }).first().getAttribute('aria-expanded') === 'false', 'a click on a link opened the row');
+    }
+
+    // one click anywhere on the row
+    const lastWti = closed.getByRole('row').filter({ hasText: 'WTICO/USD' }).first();
+    const result = lastWti.getByText('-273.36', { exact: true }), reason = lastWti.getByText('decision', { exact: true });
+    await see(result, '-273.36', 'console.log');
+    await inView(result, 'the result');
+    await inView(reason, 'the close reason');
+    await result.click();
+    const shows = async (box, text) => { await see(box.getByText(text, { exact: true }), text, 'console.log'); await inView(box.getByText(text, { exact: true }).first(), text); };
+    for (const text of [opened, 'Opening reason The flip follows a higher low.', `Close reason ${portfolio.trades[0].close_decision}`]) await shows(closed, text);
+    await lastWti.getByRole('button', { name: 'Reasons for WTICO/USD', expanded: true }).press('Enter');
+    await closed.getByText(opened, { exact: true }).waitFor({ state: 'detached', timeout: WAIT_MS });
+
+    // the row without a journal entry
+    await closed.getByRole('button', { name: 'Reasons for WTICO/USD' }).nth(1).click();
+    await shows(closed, 'Opening reason No reason recorded');
+    await shows(closed, 'Close reason stop');
+
+    const won = open.getByText('+49.30', { exact: true }), lost = open.getByText('-66.63', { exact: true });
+    await inView(won, 'the open result');
+    await inView(lost, 'the open result');
+    want(await colorOf(won) === GOOD && await colorOf(lost) === BAD, `the open results have the colors ${await colorOf(won)} and ${await colorOf(lost)}`);
+    want(await colorOf(result) === BAD, `the closed result has the color ${await colorOf(result)}`);
+    await open.getByRole('button', { name: 'Reasons for WTICO/USD' }).click();
+    for (const text of [opened, 'Opening reason Volume impulse above the range.']) await shows(open, text);
+    want(await open.getByText('Close reason').count() === 0, 'an open position shows a close reason');
+    await open.getByRole('button', { name: 'Reasons for NAS100/USD' }).click();
+    await shows(open, 'Opening reason No reason recorded');
+
+    const text = await page.locator('main').innerText();
+    want(!RESIDUE.test(text), `the page shows ${text.match(/\S*\d\.\d{6,}/)?.[0]}`);
+    const cells = await open.getByRole('row').filter({ hasText: 'NAS100/USD' }).first().getByRole('cell').allInnerTexts();
+    want(cells.slice(2).join() === 'short,70.141,–,–,1,000.00', `the cells of the short position are ${cells}`);
+    want(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `the page scrolls sideways at ${width} px`);
+  }
+});
+
+scenario('the Evaluation page shows the bot decisions of the selected pair', async (page) => {
+  const want = (ok, text) => { if (!ok) throw new Error(`${current}: ${text}`); };
+  const row = (strategyName, totalRealized, more) => ({ strategyId: 1, strategyName, strategyDbVersion: 1, strategyVersion: null, trades: 3, wins: 1, losses: 2, winRatePct: 33.33333333333333, avgWin: 5.000000000000001, avgLoss: null,
+    profitFactor: 0.8300000000000001, totalRealized, maxDrawdownPct: 2.7300000000000004, days: 1, meanR: null, meanRInterval: null, baseline: null, ...more });
+  const bucket = { signals: 4, expectancyPct: 0.12340000000000001 };
+  const report = (instrument, granularity) => ({
+    ok: true, stale: false, scoreboard: [row('Best', 12.000000000000002, { profitFactor: 'inf' }), row('Worst', -273.35941789203156), row('Even', 0, { profitFactor: null })],
+    baselines: { window: { from: '2026-01-02T03:00:00Z', to: '2026-01-02T04:35:00Z', candles: 20 }, flipFollowing: { trades: 0, winRatePct: null, totalReturnPct: 0 }, buyAndHold: { totalReturnPct: -1.5000000000000002 } },
+    gateDisagreement: { checked: 10, disagreements: 2 },
+    axisExpectancy: { trendStrength: { trending: bucket, ranging: bucket, neutral: bucket }, direction: { aligned: bucket, counter: bucket, mixed: bucket }, impulse: { impulsive: bucket, thin: bucket }, location: { aligned: bucket }, exhaustion: { clear: bucket, veto: bucket }, newAxis: { newState: bucket } },
+    audit: [{ id: 8, at: '2026-01-02T04:00:00Z', action: 'decision', reason: `Reason for ${instrument}`, instrument, granularity, event: 'flip', strategyId: 1, strategyName: 'Best', strategyDbVersion: 1, decision: { action: 'open', side: 'long' } }],
+  });
+  let bots = { 'WTICO/USD|M5': { enabled: true }, 'NAS100/USD|M5': { enabled: false } }; // null fails the read of the settings
+  let held, down = false;
+  const sent = [];
+  await page.route('**/api/v1/settings', (route) => route.fulfill(bots ? { json: { revision: 1, settings: { bot: { bots } } } } : { status: 500, json: { error: 'private' } }));
+  await page.route(/\/api\/v1\/evaluation(\?|$)/, async (route) => {
+    const { search, searchParams } = new URL(route.request().url());
+    sent.push(search);
+    await held?.promise;
+    return route.fulfill(down ? { status: 500, json: { error: 'private' } } : { headers: { 'X-MS-Contract': '1' }, json: report(searchParams.get('instrument') ?? 'DEFAULT/PAIR', searchParams.get('granularity') ?? 'M5') });
+  });
+  const select = page.getByRole('combobox', { name: 'Instrument and timeframe', exact: true });
+  const card = (name) => page.locator('section.card', { has: page.getByRole('heading', { name, exact: true }) });
+  const decisions = card('Bot decisions');
+  const reason = (instrument) => decisions.getByText(`Reason for ${instrument}`, { exact: true });
+  const requested = (query) => { const got = JSON.stringify(sent.splice(0)); want(got === JSON.stringify([query]), `the page sent ${got}, want one request with "${query}"`); };
+
+  await page.goto(BASE + '/evaluation', { waitUntil: 'load' });
+  await see(reason('WTICO/USD'), 'Reason for WTICO/USD', 'console.log');
+  requested('?instrument=WTICO%2FUSD&granularity=M5');
+  await holds(select, 'WTICO/USD|M5', 'console.log');
+  const titles = (await page.locator('main h2').allTextContents()).join();
+  want(titles === 'Scoreboard,Baselines,Bot decisions,Bot against alert filter,Result by market condition', `the cards stand in the order ${titles}`);
+
+  const text = await page.locator('main').innerText();
+  want(!RESIDUE.test(text), `the page shows ${text.match(/\S*\d\.\d{6,}/)?.[0]}`);
+  const rows = async (name) => (await card(name).locator('tbody tr').evaluateAll((all) => all.map((r) => [...r.cells].map((c) => c.innerText.trim()).join(' | '))));
+  const board = await rows('Scoreboard');
+  want(board.join('\n') === ['Worst v1 | 3 | -273.36 | 1 | 2 | 33.3333% | 5.00 | — | 0.83 | 2.73%', 'Even v1 | 3 | 0.00 | 1 | 2 | 33.3333% | 5.00 | — | — | 2.73%', 'Best v1 | 3 | 12.00 | 1 | 2 | 33.3333% | 5.00 | — | ∞ | 2.73%'].join('\n'), `the scoreboard shows ${JSON.stringify(board)}`);
+  const conditions = await rows('Result by market condition');
+  want(conditions.map((r) => r.replace(' | 4 | 0.1234%', '')).join() === ['Trend strength | Trending', 'Trend strength | Sideways', 'Trend strength | Neutral', 'Direction | With the signal', 'Direction | Against the signal', 'Direction | Mixed',
+    'Impulse | Strong', 'Impulse | Weak', 'Distance from average price | With the signal', 'Exhaustion | Not exhausted', 'Exhaustion | Exhausted', 'newAxis | newState'].join(), `the market conditions are ${JSON.stringify(conditions)}`);
+  want(await colorOf(card('Scoreboard').getByText('-273.36', { exact: true })) === BAD && await colorOf(card('Scoreboard').getByText('12.00', { exact: true })) === GOOD, 'the realized results have no color');
+
+  // while the next answer is on its way, no decision of the old pair stands under the new name
+  held = Promise.withResolvers();
+  await select.selectOption('NAS100/USD|M5');
+  await reason('WTICO/USD').waitFor({ state: 'detached', timeout: WAIT_MS });
+  want(await card('Scoreboard').isVisible(), 'the scoreboard of all instruments went away');
+  held.resolve();
+  await see(reason('NAS100/USD'), 'Reason for NAS100/USD', 'console.log');
+  await see(decisions.getByText(/^NAS100\/USD M5 · /), 'NAS100/USD M5', 'console.log');
+  await see(card('Baselines').getByText(/^NAS100\/USD M5 · 20 candles/), 'NAS100/USD M5 in Baselines', 'console.log');
+  requested('?instrument=NAS100%2FUSD&granularity=M5');
+  await page.reload({ waitUntil: 'load' });
+  await see(reason('NAS100/USD'), 'Reason for NAS100/USD after a reload', 'console.log');
+  await holds(select, 'NAS100/USD|M5', 'console.log');
+  requested('?instrument=NAS100%2FUSD&granularity=M5');
+
+  // a failed read keeps the select, so another pair can still be read
+  down = true;
+  await select.selectOption('WTICO/USD|M5');
+  await see(page.getByRole('alert').getByText(/^Evaluation unavailable\./), 'Evaluation unavailable.', 'console.log');
+  down = false;
+  await select.selectOption('NAS100/USD|M5');
+  await see(reason('NAS100/USD'), 'Reason for NAS100/USD after an error', 'console.log');
+  want(await page.locator('main').getByRole('alert').count() === 0, 'the error stays after a good read');
+
+  await page.setViewportSize({ width: 390, height: 900 });
+  const region = page.getByRole('region', { name: 'Scoreboard', exact: true });
+  await region.focus();
+  const box = await region.evaluate((el) => ({ focused: el === document.activeElement, tab: el.tabIndex, hidden: el.scrollWidth - el.clientWidth, overflow: getComputedStyle(el).overflowX }));
+  want(box.focused && box.tab === 0 && box.hidden > 0 && box.overflow === 'auto', `the keyboard cannot scroll the scoreboard: ${JSON.stringify(box)}`);
+  // WebKit under Playwright on macOS does not scroll with arrow keys, so evaluation.e2e.mjs presses them there in Chromium.
+  if (process.platform !== 'darwin') {
+    await page.keyboard.press('ArrowRight');
+    await page.waitForFunction((el) => el.scrollLeft > 0, await region.elementHandle(), { timeout: WAIT_MS })
+      .catch(() => { throw new Error(`${current}: ArrowRight does not scroll the scoreboard`); });
+  }
+  want(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page scrolls sideways at 390 px');
+
+  sent.length = 0;
+  // an address that names no valid pair selects the first bot
+  await page.goto(BASE + '/evaluation?instrument=WTICO%2FUSD%7CH1&granularity=M5', { waitUntil: 'load' });
+  await see(reason('WTICO/USD'), 'Reason for WTICO/USD after an invalid address', 'console.log');
+  await holds(select, 'WTICO/USD|M5', 'console.log');
+  requested('?instrument=WTICO%2FUSD&granularity=M5');
+  await page.goto(BASE + '/evaluation?instrument=XAU%2FUSD&granularity=H1', { waitUntil: 'load' });
+  await see(reason('XAU/USD'), 'Reason for XAU/USD', 'console.log');
+  await holds(select, 'XAU/USD|H1', 'console.log');
+  want((await select.locator('option').allTextContents()).join() === 'WTICO/USD M5,NAS100/USD M5,XAU/USD H1', 'the select does not hold the bots and the pair of the address');
+  requested('?instrument=XAU%2FUSD&granularity=H1');
+  for (const none of [{}, null]) {
+    bots = none;
+    await page.reload({ waitUntil: 'load' });
+    await see(reason('DEFAULT/PAIR'), 'Reason for DEFAULT/PAIR', 'console.log');
+    want(await select.count() === 0, 'the page shows a select without configured bots');
+    requested('');
+  }
 });
 
 // last: nothing restarts the worker
