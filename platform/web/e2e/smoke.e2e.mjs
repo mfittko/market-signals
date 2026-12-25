@@ -1390,7 +1390,9 @@ Object.assign(PAGE_CHECKS, {
       await page.getByRole('heading', { name: 'Portfolio', exact: true }).first().waitFor({ timeout: SETTLE_CAP_MS });
     };
     await openPortfolio();
-    expect(await page.evaluate(() => window.streams.at(-1).readyState) === 2, 'the stream stays open after the page was left');
+    // React shows the next page before it runs the effect cleanup of the page that was left, so the stream closes shortly after the heading appears
+    await page.waitForFunction(() => window.streams.at(-1).readyState === 2, null, { timeout: SETTLE_CAP_MS })
+      .catch((e) => { throw new Error('the stream stays open after the page was left', { cause: e }); });
     await page.goBack();
     await cardOf(page, 'Agent proposal').waitFor({ timeout: SETTLE_CAP_MS });
     await expectStreams(page, 3, 'after the return to the run');
