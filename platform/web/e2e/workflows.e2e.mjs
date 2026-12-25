@@ -1286,6 +1286,37 @@ scenario('a strategy opened during Save, Reload or Create stays open', async (pa
   await saveBehind(7, button(page, 'New strategy'), 'New strategy');
   await press(button(page, 'Cancel'), 'Cancel', 'console.log');
   await staysOpen(page, name, 'Text 7.');
+
+  // the other strategy fails to open during Save: its error stays, and each result that arrives later follows it
+  const failsToOpen = async () => {
+    await page.route(detailOf(other), (route) => route.fulfill({ status: 503, json: { error: 'Strategy unavailable' } }), { times: 1 });
+    await press(listRow(page, other), other, 'console.log');
+    await answer(discard(page), 'Discard');
+    await see(page.getByRole('alert').getByText('Strategy unavailable', { exact: true }), 'Strategy unavailable', 'console.log');
+  };
+  const keepsError = async (text) => {
+    await see(page.getByRole('alert').filter({ hasText: `${other}: Strategy unavailable · ${text}` }), `the error of ${other} and "${text}"`, 'api.log');
+    if (await listRow(page, other).getAttribute('aria-current') !== 'true') throw new Error(`${current}: ${other} is not the open strategy`);
+  };
+  const besideError = 'E2E created beside the error';
+  const kept = await save(8, 'Text 8.');
+  await failsToOpen();
+  await press(button(page, 'New strategy'), 'New strategy', 'console.log');
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill(besideError);
+  for (const step of ['Style', 'Entry', 'Risk', 'Review']) await wizardMove(page, 'Next', step);
+  await press(button(page, 'Create strategy'), 'Create strategy', 'console.log');
+  await keepsError(`Created ${besideError}.`);
+  await kept.continue();
+  await keepsError(`Created ${besideError}. · ${saved}`);
+
+  await switchTo(page, name, 'Text 8.');
+  await createStrategy(name, 'Text 9.', 8);
+  const conflicting = await save(9, 'Draft of the stale page.');
+  await failsToOpen();
+  await conflicting.continue();
+  await keepsError(`${name}: `);
+  await see(conflict, 'a conflict', 'api.log');
+  if (await reload.count()) throw new Error(`${current}: the conflict of ${name} offers Reload over ${other}`);
 });
 
 scenario('the search, answer and number fields and the editors keep a key press that an answer lands in', async (page) => {

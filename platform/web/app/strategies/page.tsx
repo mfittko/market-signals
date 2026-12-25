@@ -123,6 +123,7 @@ function diffLines(a: string, b: string): { t: ' ' | '+' | '-'; s: string }[] {
 }
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+type Msg = { ok: boolean; text: string; reload?: boolean; failed?: string }; // failed: the text with the name of the strategy that a tap could not open
 // a stable ref, so only the opening of the wizard scrolls and not each render
 const intoView = (el: HTMLElement | null) => { el?.scrollIntoView({ block: 'start' }); };
 
@@ -133,7 +134,13 @@ export default function StrategiesPage() {
   const [scopes, setScopes] = useState<Scope[]>([]);
   const [draft, setDraft] = useState('');
   const [wizard, setWizard] = useState(false);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string; reload?: boolean } | null>(null);
+  const [msg, setMsg] = useState<Msg | null>(null);
+  // the end of a request keeps the error of a strategy that failed to open meanwhile, because the page shows no details for it
+  const report = (next: Msg) => setMsg((m) => {
+    if (!m?.failed) return next;
+    const text = `${m.failed} · ${next.text}`;
+    return { ...next, ok: false, text, failed: text };
+  });
   const [busy, setBusy] = useState(false);
   const running = useRef(false); // busy for run and onDone: the wizard calls the onDone of the click on Create, whose busy can be old
   const [filter, setFilter] = useState<Filter>("inuse");
@@ -236,7 +243,7 @@ export default function StrategiesPage() {
     }
     toDetails.current = phone;
     setWizard(false);
-    void open(name).catch((e) => setMsg({ ok: false, text: errorText(e) }));
+    void open(name).catch((e) => setMsg({ ok: false, text: errorText(e), failed: `${name}: ${errorText(e)}` }));
   };
 
   // Opens the named strategy at the end, unless the operator opened another one meanwhile. The editor takes no text while it runs.
@@ -248,11 +255,11 @@ export default function StrategiesPage() {
     try {
       await fn(); await loadList();
       if (!moved()) await open(name);
-      if (ok) setMsg({ ok: true, text: ok });
+      if (ok) report({ ok: true, text: ok });
     } catch (e) {
       // a stale base keeps the draft; Reload fetches the strategy again and replaces it
       const c = moved() ? null : strategyConflict((e as ApiError).status, (e as ApiError).body);
-      setMsg(c ? { ok: false, text: c.text, reload: true } : { ok: false, text: `${name}: ${errorText(e)}` });
+      report(c ? { ok: false, text: c.text, reload: true } : { ok: false, text: `${name}: ${errorText(e)}` });
     }
     finally { running.current = false; setBusy(false); }
   }
@@ -307,7 +314,7 @@ export default function StrategiesPage() {
                 const ok = `Created ${n}.`;
                 setWizard(false);
                 setFilter("all");
-                if (running.current) { setMsg({ ok: true, text: ok }); return refresh(); } // the end of the other request opens its strategy
+                if (running.current) { report({ ok: true, text: ok }); return refresh(); } // the end of the other request opens its strategy
                 void run(n, async () => {}, ok);
               }} />
           </Card></div>
