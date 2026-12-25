@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useId, useMemo, useState, type RefObject } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { api, isModelAgent, type DeskRow } from '@/lib/api';
 import { STYLES, buildPrompt, withStyle, type Answers } from '@/lib/strategy-prompt';
 import { Sharpen } from '@/components/AutoGrill';
@@ -10,7 +10,7 @@ const TIMEFRAMES = ['M1', 'M5', 'M15', 'H1'];
 
 // The Name and Entry fields are uncontrolled. An api answer that lands inside a key press renders a controlled field with
 // its old text before onChange runs, and the typed text is lost.
-export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existing: string[]; nameRef: RefObject<string>; onDone: (name: string) => void; onCancel: () => void }) {
+export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existing: string[]; nameRef: RefObject<string>; onDone: (name: string, discarded: boolean) => void; onCancel: () => void }) {
   const [step, setStep] = useState(0);
   const [desk, setDesk] = useState<DeskRow[]>([]);
   const [f, setF] = useState<Answers>({ name: '', instrument: '', granularity: 'M5', direction: 'both', style: 'trend',
@@ -22,6 +22,8 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof Answers>(k: K, v: Answers[K]) => setF((x) => ({ ...x, [k]: v }));
+  const alive = useRef(true); // a list tap can close the wizard while Create runs
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   // a ref, so typing does not render the page
   useEffect(() => { nameRef.current = f.name; }, [nameRef, f.name]);
 
@@ -49,7 +51,7 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
       for (const a of candidates.filter((c) => assign[c.id])) {
         await api(`/agents/${a.id}`, { method: 'PATCH', body: JSON.stringify({ strategy: name }) });
       }
-      onDone(name);
+      onDone(name, !alive.current);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); setBusy(false); }
   }
 

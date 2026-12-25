@@ -1,5 +1,6 @@
 'use client';
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { api, type ApiError } from '@/lib/api';
 import { ContractError, evaluationSchema, reviewsSchema, type Evaluation, type Reviews } from '@/lib/contract';
@@ -181,8 +182,9 @@ export default function StrategiesPage() {
     // another strategy's versions must not supply this one's baseVersion: no write panel until it loads
     if (latest.current?.name !== name) { setVersions([]); setDraft(''); }
     const request = latest.current = { name };
-    const r = await api<{ versions: Version[]; scopes: Scope[] }>(`/strategies/${encodeURIComponent(name)}`);
-    if (latest.current !== request) return; // a later click already owns the panel
+    const r = await api<{ versions: Version[]; scopes: Scope[] }>(`/strategies/${encodeURIComponent(name)}`)
+      .catch((e) => { if (latest.current === request) throw e; return null; });
+    if (!r || latest.current !== request) return; // a later click already owns the panel
     setVersions(r.versions);
     setScopes(r.scopes ?? []);
     setDraft((r.versions.find((v) => v.active) ?? r.versions[0]).prompt);
@@ -221,9 +223,15 @@ export default function StrategiesPage() {
     discardDialog.current?.showModal();
   }
   const tap = (name: string) => {
-    toDetails.current = window.matchMedia('(max-width: 900px)').matches; // the list stands above the details
+    const phone = window.matchMedia('(max-width: 900px)').matches; // the list stands above the details
+    if (name === sel && active) {
+      // the open strategy needs no request, and its coach conversation stays; flushSync mounts the details that a wizard replaced
+      flushSync(() => { setWizard(false); setDraft(active.prompt); });
+      if (phone) intoView(details.current);
+      return;
+    }
+    toDetails.current = phone;
     setWizard(false);
-    latest.current = null; // no editor until the answer arrives, also for the open strategy: the answer replaces its text
     void open(name).catch((e) => setMsg({ ok: false, text: errorText(e) }));
   };
 
@@ -282,7 +290,12 @@ export default function StrategiesPage() {
         {wizard ? (
           <div ref={intoView}><Card title="New strategy">
             <StrategyWizard existing={(list ?? []).map((s) => s.name)} nameRef={wizardName} onCancel={() => setWizard(false)}
-              onDone={(n) => { setWizard(false); void loadList().then(() => { setFilter("all"); return open(n); }).then(() => setMsg({ ok: true, text: `Created ${n}.` })).catch((e) => setMsg({ ok: false, text: errorText(e) })); }} />
+              onDone={(n, discarded) => {
+                // the user already works on something else, so only the list changes
+                if (discarded) return void loadList().catch(() => {});
+                setWizard(false);
+                void loadList().then(() => { setFilter("all"); return open(n); }).then(() => setMsg({ ok: true, text: `Created ${n}.` })).catch((e) => setMsg({ ok: false, text: errorText(e) }));
+              }} />
           </Card></div>
         ) : sel && active && (
           <div ref={details} className="grid">
@@ -312,7 +325,7 @@ export default function StrategiesPage() {
             </Card>
             {!archived && (
               <Card title="Sharpen with the coach">
-                <Sharpen name={sel} mode="refine" draft={draft} scopes={scopes} onApply={(p) => setDraft(p)} onReview={() => saveRow.current?.scrollIntoView({ block: 'center' })} />
+                <Sharpen name={sel} mode="refine" draft={draft} scopes={scopes} onApply={(p) => setDraft(p)} onReview={dirty ? () => saveRow.current?.scrollIntoView({ block: 'center' }) : undefined} />
               </Card>
             )}
             <Card title="Weekly review"><WeeklyReview name={sel} reviews={reviews} error={reviewsError} /></Card>
