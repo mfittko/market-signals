@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { Fragment, useRef, useState } from 'react';
 import { api, type Agent, type DeskAgent } from '@/lib/api';
-import { Ago, StatusPill } from '@/components/ui';
+import { Ago, RunPill } from '@/components/ui';
 
 type Row = Pick<DeskAgent, 'id' | 'granularity' | 'runtime' | 'enabled'> & Partial<DeskAgent> & Partial<Pick<Agent, 'name' | 'model' | 'allowedTools' | 'instrument'>>;
 
@@ -43,7 +43,7 @@ export function AgentList({ agents, onChange, showInstrument }: { agents: Row[];
           <div className="agent-more small">
             <div>Runtime: {a.runtime}{a.legacy ? ' · from the previous bot map' : ''}{a.model ? ` · ${a.model}` : ''}</div>
             <div>
-              {a.lastRunId ? <><Link href={`/runs/${a.lastRunId}`}>Last run #{a.lastRunId}</Link> {a.lastStatus && <StatusPill status={a.lastStatus} />} <span className="muted"><Ago iso={a.lastAt} /></span></> : <span className="muted">No runs yet</span>}
+              {a.lastRunId ? <><Link href={`/runs/${a.lastRunId}`}>Last run #{a.lastRunId}</Link> {a.lastStatus && <RunPill run={{ status: a.lastStatus, proposal: a.lastProposal, validation: a.lastValidation }} />} <span className="muted"><Ago iso={a.lastAt} /></span></> : <span className="muted">No runs yet</span>}
             </div>
             {a.allowedTools && <div className="tools">{a.allowedTools.map((t) => <span className="tool" key={t}>{t}</span>)}</div>}
           </div>

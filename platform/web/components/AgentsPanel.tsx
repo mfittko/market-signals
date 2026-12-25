@@ -4,7 +4,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { applyPoll } from '@/lib/check-poll';
 import { api, describe, isModelAgent, type DeskAgent, type Run } from '@/lib/api';
 import { useAgentChange } from '@/components/AgentList';
-import { Ago, Card, StatusPill } from '@/components/ui';
+import { Ago, Card, RunPill } from '@/components/ui';
 
 type Check = { runId?: number; run?: Run; error?: string };
 const finished = (s?: string) => s === 'succeeded' || s === 'failed' || s === 'cancelled' || s === 'expired';
@@ -97,7 +97,7 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
                     <div>
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
                         <span className={v.tone === 'good' ? 'good-t' : v.tone === 'bad' ? 'bad-t' : 'muted'} style={{ fontWeight: 600 }}>{v.text}</span>
-                        {c?.run && <StatusPill status={c.run.status} />}
+                        {c?.run && <RunPill run={c.run} />}
                       </div>
                       {v.why && <div className="muted">{v.why}</div>}
                       {c?.runId && <Link href={`/runs/${c.runId}`}>Open run #{c.runId}</Link>}
@@ -115,7 +115,7 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
                   <div>Runtime: {a.runtime}{a.legacy ? ' · from the previous bot map' : ''}</div>
                   {a.lastRunId && (
                     <div>
-                      <Link href={`/runs/${a.lastRunId}`}>Last run #{a.lastRunId}</Link> {a.lastStatus && <StatusPill status={a.lastStatus} />} <span className="muted"><Ago iso={a.lastAt} /></span>
+                      <Link href={`/runs/${a.lastRunId}`}>Last run #{a.lastRunId}</Link> {a.lastStatus && <RunPill run={{ status: a.lastStatus, proposal: a.lastProposal, validation: a.lastValidation }} />} <span className="muted"><Ago iso={a.lastAt} /></span>
                     </div>
                   )}
                 </div>

@@ -14,7 +14,8 @@
 // The last checks read the menu, the phone layout, colours and filter of a stubbed alert feed, the 24-hour times, the
 // held times, the field size on a touch device, the focus below the sticky menu, the position of both
 // chart tooltips and a long tool argument, then runs without a decision, rejected runs, the place of the health card,
-// the reasons on the position page, the alert line and the bar mark of an alert link, the names of the verdicts, the
+// the reasons on the position page, the last run of each agent, the size of the filter label of /runs, the timeframe of
+// the chart links of a position, the contrast of the copilot placeholder, the alert line and the bar mark of an alert link, the names of the verdicts, the
 // signals table on a phone and the bot label of the instrument page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks and the order of the tiles, the controls on a phone and
 // the messages. The checks of failed reads read what the Desk, the instrument page and the position page keep and say.
@@ -340,7 +341,9 @@ const PAGE_CHECKS = {
     await page.setViewportSize(VIEWPORTS.phone);
     await page.goto(BASE + runPath, { waitUntil: 'load' });
     const chart = page.locator('.chart-card svg[role="img"]');
-    for (const text of ['agent stop 25120.4', 'agent target 24780.6', 'engine stop 25190.4', 'engine target 24650.6', 'entry 25010.5']) await chart.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    for (const text of ['agent stop 25120.4', 'agent target 24780.6', 'engine stop 25190.4', 'engine target 24650.6', 'price 25010.5']) await chart.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const card = await page.locator('.chart-card').innerText();
+    expect(card.includes('price at the time') && !/entry/i.test(card), `the chart card reads ${card}`);
     const cut = await chart.evaluate((svg) => {
       const right = svg.getBoundingClientRect().right;
       return [...svg.querySelectorAll('text')].map((t) => [t.textContent, t.getBoundingClientRect().right - right]).filter(([, over]) => over > 0);
@@ -1133,12 +1136,12 @@ Object.assign(PAGE_CHECKS, {
   'the red box on a position shows the newest stored cause': async (page) => {
     const why = ['attention', { why: '3 wakes in a row got no answer' }];
     const gap = ['feed_gap', { from: '2026-01-02T12:00:00Z', to: '2026-01-02T12:09:00Z', note: 'bars in this span were not judged' }];
-    // the last kind never fills the box
-    const later = ['wake_failed', { note: 'no answer; the stop stays in force' }];
+    // these kinds never fill the box
+    const later = ['wake_failed', { note: 'no answer; the stop stays in force' }], skip = ['wake_skipped', { why: 'an earlier wake has not finished' }];
     const general = 'a failed agent wake, a gap in the price feed';
     for (const [events, want] of [
       [[gap, why, later], why[1].why], [[why, gap, later], gap[1].note], [[why, ['wake_refused', { why: 'over the size limit', note: 'unused' }]], 'over the size limit'],
-      [[why, ['wake_skipped', { why: 'the daily wake limit is reached' }]], 'the daily wake limit is reached'], [[why, ['attention', {}]], general], [[later], general],
+      [[why, skip], why[1].why], [[skip], general], [[why, ['attention', {}]], general], [[later], general],
     ]) {
       await openPosition(page, events);
       const text = await page.locator('.msg.err').innerText();
@@ -1156,6 +1159,83 @@ Object.assign(PAGE_CHECKS, {
     }));
     const want = ['trail||false', 'wake hold|reasoning text|false', 'exit|stop|false', 'wake hold|first rule; second rule|false', 'feed gap|note text|false', 'attention|why text|false'];
     expect(JSON.stringify(rows) === JSON.stringify(want), `the rows read ${JSON.stringify(rows)}`);
+  },
+  'the agent list and the agents panel name a rejected last run and one without a decision, and the panel a rejected check': async (page) => {
+    const wanted = [['Rejected', REJECTED_RUN], ['No decision', FAIL_SAFE_RUN], ['Done', ECHO_RUN]];
+    const agents = wanted.map(([name, { status, proposal, validation }], i) => ({
+      id: `last-${i}`, name: `Agent ${name}`, instrument: 'SMOKE/TEST', granularity: 'M5', runtime: 'llm', enabled: true, legacy: false, strategy: 'Trend', strategyName: 'Trend', allowedTools: [],
+      lastRunId: i + 1, lastStatus: status, lastAt: '2026-01-02T12:00:00Z', lastProposal: proposal, lastValidation: validation,
+    }));
+    const row = (name) => page.locator('.agent-row').filter({ hasText: `Agent ${name}` });
+    const expectPills = async () => {
+      for (const [name] of wanted) {
+        await row(name).locator('.agent-title').click();
+        const last = row(name).locator('div').filter({ has: page.getByRole('link', { name: /^Last run #/ }) }).last();
+        await last.waitFor({ timeout: SETTLE_CAP_MS });
+        const pills = (await last.locator('.pill').allTextContents()).join();
+        expect(pills === name, `the last run shows ${pills}, want ${name}`);
+      }
+    };
+    await page.route(BASE + '/api/v1/agents', (route) => route.fulfill({ json: { agents } }));
+    await page.goto(BASE + '/runs', { waitUntil: 'load' });
+    await expectPills();
+    await openAlert(page, 'granularity=M5', [], { agents });
+    await expectPills();
+    await page.route(BASE + '/api/v1/runs', (route) => route.fulfill({ json: { runs: [{ runId: 77 }] } }));
+    await page.route(BASE + '/api/v1/runs/77', (route) => route.fulfill({ json: { run: { ...REJECTED_RUN, id: 77 } } }));
+    await row('Done').getByRole('button', { name: 'Check this one now', exact: true }).click();
+    await row('Done').getByText('Rejected by checks (open long)').waitFor({ timeout: SETTLE_CAP_MS });
+    const pills = (await row('Done').locator('.pill').allTextContents()).join();
+    expect(pills === 'Rejected,Done', `the check and the last run show ${pills}`);
+  },
+  'the label of the filter Only failed or rejected is at least 44 px high on a phone': async (page) => {
+    await page.setViewportSize(VIEWPORTS.phone);
+    await openRuns(page, [{}]);
+    const { height } = await page.locator('label').filter({ hasText: 'Only failed or rejected' }).boundingBox();
+    expect(height >= 44, `the label is ${height} px high`);
+  },
+  'the chart link of a position on M15 opens M15 from the position page and from the Portfolio': async (page) => {
+    const { position } = await getJSON('/api/v1' + targets['/positions/[id]']);
+    const { portfolio } = structuredClone(FEED.portfolio);
+    portfolio.positions[0].granularity = portfolio.trades[0].granularity = 'M15';
+    await stubMarket(page);
+    await page.route(BASE + '/api/v1' + targets['/positions/[id]'], (route) => route.fulfill({ json: { position: { ...position, granularity: 'M15' }, events: [] } }));
+    await page.route(BASE + '/api/v1/portfolio', (route) => route.fulfill({ json: { portfolio } }));
+    const detail = await getJSON('/api/v1/instruments/smoke-test');
+    await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => {
+      const granularity = new URL(route.request().url()).searchParams.get('granularity') ?? 'M5';
+      return route.fulfill({ json: { ...detail, granularity, granularities: ['M5', 'M15'].map((g) => ({ granularity: g, candles: 3, last: null })) } });
+    });
+    const link = (within) => within.getByRole('link', { name: 'SMOKE/TEST', exact: true }).first();
+    for (const [what, path, find] of [
+      ['the position page', targets['/positions/[id]'], () => link(page.getByRole('heading', { level: 1 }))],
+      ['an open position', '/portfolio', () => link(cardOf(page, 'Open positions (1)'))],
+      ['a closed trade', '/portfolio', () => link(cardOf(page, 'Closed trades (15)'))],
+    ]) {
+      await page.goto(BASE + path, { waitUntil: 'load' });
+      await find().click({ timeout: SETTLE_CAP_MS });
+      await page.getByRole('heading', { name: 'Chart · M15', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect(new URL(page.url()).search === '?granularity=M15', `${what} opens ${page.url()}`);
+    }
+  },
+  'the placeholder of the copilot field has a contrast of at least 4.5 in light and dark': async (page) => {
+    await stubMarket(page);
+    for (const colorScheme of THEMES) {
+      await page.emulateMedia({ colorScheme });
+      await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+      const field = page.getByLabel('Message', { exact: true });
+      await field.waitFor({ timeout: SETTLE_CAP_MS });
+      const at = await field.evaluate((el) => {
+        const { color, opacity } = getComputedStyle(el, '::placeholder'), { backgroundColor } = getComputedStyle(el);
+        const luminance = (rgb) => {
+          const [r, g, b] = rgb.match(/[\d.]+/g).map((c) => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const [hi, lo] = [luminance(color), luminance(backgroundColor)].sort((x, y) => y - x);
+        return { color, backgroundColor, opacity, ratio: (hi + 0.05) / (lo + 0.05) };
+      });
+      expect(at.color === (await colorVars(page)).muted && at.opacity === '1' && at.ratio >= 4.5, `${colorScheme}: the placeholder is ${JSON.stringify(at)}`);
+    }
   },
   'the link and the title read Missed decisions': async (page) => {
     await page.goto(BASE + '/runs', { waitUntil: 'load' });

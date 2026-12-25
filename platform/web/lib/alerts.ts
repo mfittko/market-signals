@@ -11,7 +11,7 @@ export type AlertEvent = {
   id: string; kind: AlertKind; at: string; title: string; detail: string;
   href?: string; tone?: 'good' | 'bad';
   passed?: boolean; // signals only: sent, or not held back
-  notifies?: boolean; // signals: sent and still new; rule fires: still new; watch events: not muted and still new
+  notifies?: boolean; // signals: sent and still new; rule fires: still new; watch events: not muted and still new; proposals: false after a rejection
   delivery?: string; // signals, rule fires and watch events only
 };
 
@@ -20,7 +20,7 @@ type Trade = { id: number; instrument: string; side: string; realized: number; c
 type Open = { id: number; instrument: string; side: string; entry_price: number; entry_time: string; granularity?: string | null };
 
 // The page of an instrument, in the form of the push links: t is the bar to mark, and only a volume impulse names its kind.
-const chartLink = (instrument: string, granularity?: string | null, t?: string, kind?: string) => {
+export const chartLink = (instrument: string, granularity?: string | null, t?: string, kind?: string) => {
   const query = Object.entries({ granularity, t, kind }).flatMap(([k, v]) => (v ? [`${k}=${encodeURIComponent(v)}`] : [])).join('&');
   return `/instruments/${slugOf(instrument)}${query && `?${query}`}`;
 };
@@ -70,9 +70,10 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   for (const r of runs ?? []) {
     const p = r.proposal;
     if (r.status !== 'succeeded' || !p || p.action === 'hold') continue;
+    const refused = r.validation?.valid === false ? `Rejected by the safety checks: ${r.validation.reasons.join('; ')}` : undefined;
     out.push({
       id: `r:${r.id}`, kind: 'proposal', at: r.finishedAt ?? r.updatedAt, title: `${r.agentName} proposes to ${p.action}${p.side ? ` ${p.side}` : ''}`,
-      detail: p.reasoning ?? '', href: `/runs/${r.id}`,
+      detail: refused ?? p.reasoning ?? '', notifies: refused ? false : undefined, href: `/runs/${r.id}`,
     });
   }
   for (const t of pf?.trades ?? []) {

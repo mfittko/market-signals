@@ -673,6 +673,10 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 	if _, err := time.Parse(time.RFC3339, lastAt); err != nil || ag["lastRunId"] != float64(lastRun) || ag["lastStatus"] != "queued" {
 		t.Fatalf("the agent must carry its newest run %d with an RFC 3339 lastAt: %v", lastRun, ag)
 	}
+	expectLastResult(t, st.DB, lastRun, func() map[string]any {
+		_, body := call(t, "GET", hs.URL+"/api/v1/desk", "", "", nil)
+		return body["instruments"].([]any)[0].(map[string]any)["agents"].([]any)[0].(map[string]any)
+	})
 	// a watched pair's freshness is its newest stored bar and signal
 	if wti["live"] != true || !sameTime(wti["dataThrough"], "2026-01-01T10:05:00Z") || wti["lastSignal"] != "sell" || !sameTime(wti["lastSignalAt"], "2026-01-01T10:00:00Z") {
 		t.Fatalf("wti freshness must come from the store: %v", wti)
@@ -2253,7 +2257,7 @@ func TestConsoleOriginOnOtherPortNeedsAnAllowlistEntry(t *testing.T) {
 func TestAgentListCarriesTheNewestRun(t *testing.T) { agentListCarriesTheNewestRun(t, setup) }
 
 func agentListCarriesTheNewestRun(t *testing.T, setup setupFunc) {
-	hs, _ := setup(t)
+	hs, st := setup(t)
 	agents := func() []any {
 		c, out := call(t, "GET", hs.URL+"/api/v1/agents", "", "", nil)
 		if c != 200 {
@@ -2275,6 +2279,28 @@ func agentListCarriesTheNewestRun(t *testing.T, setup setupFunc) {
 	a := agents()[0].(map[string]any)
 	if a["lastRunId"] != newest || a["lastStatus"] != "queued" || a["lastAt"] == nil || a["name"] != "a1" {
 		t.Fatalf("newest run %v, agent %v", newest, a)
+	}
+	expectLastResult(t, st.DB, int64(newest), func() map[string]any { return agents()[0].(map[string]any) })
+}
+
+// expectLastResult checks that an agent read omits the proposal and the validation of a last run without them, because the
+// console refuses null there, and returns them after the run stored them.
+func expectLastResult(t *testing.T, d *sql.DB, run int64, agent func() map[string]any) {
+	t.Helper()
+	a := agent()
+	for _, k := range []string{"lastProposal", "lastValidation"} {
+		if v, ok := a[k]; ok {
+			t.Fatalf("%s of a run without a result is %v, want no field", k, v)
+		}
+	}
+	if _, err := d.Exec(`UPDATE runs SET proposal='{"action":"open","side":"long"}', validation='{"valid":false,"reasons":["too late"]}' WHERE id=?`, run); err != nil {
+		t.Fatal(err)
+	}
+	a = agent()
+	p, _ := a["lastProposal"].(map[string]any)
+	v, _ := a["lastValidation"].(map[string]any)
+	if p["action"] != "open" || p["side"] != "long" || v["valid"] != false || len(v["reasons"].([]any)) != 1 {
+		t.Fatalf("the agent must carry the result of its last run: %v", a)
 	}
 }
 
