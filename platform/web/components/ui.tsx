@@ -15,8 +15,8 @@ export function StatusPill({ status, cancelRequested, label }: { status: Status;
 }
 
 type Outcome = Pick<Run, 'status' | 'proposal' | 'validation'>;
-// the store records this hold when the agent gave no usable answer
-export const isFailSafe = (d?: Decision) => !!d?.reasoning?.startsWith('fail-safe hold:');
+// the platform records this hold when the agent gave no usable answer; a model can write the same text into another action
+export const isFailSafe = (d?: Decision) => d?.action === 'hold' && !!d.reasoning?.startsWith('fail-safe hold:');
 export const noDecision = (r: Outcome) => r.status === 'failed' || r.status === 'expired' || (r.status === 'succeeded' && isFailSafe(r.proposal));
 export const isRejected = (r: Outcome) => r.status === 'succeeded' && !isFailSafe(r.proposal) && r.validation?.valid === false;
 

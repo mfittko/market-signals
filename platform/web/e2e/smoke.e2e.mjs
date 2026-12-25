@@ -945,6 +945,9 @@ const EXPIRED_RUN = { ...FAILED_RUN, status: 'expired', stopReason: 'expired in 
 const FAIL_SAFE_RUN = { ...FAILED_RUN, status: 'succeeded', stopReason: 'malformed decision', proposal: { action: 'hold', reasoning: 'fail-safe hold: malformed decision' } };
 // a hold without a usable answer that the safety checks also refused still counts only as no decision
 const FAIL_SAFE_INVALID_RUN = { ...FAIL_SAFE_RUN, validation: { ...FAILED_RUN.validation, valid: false, reasons: ['the price is stale'] } };
+// an accepted trade whose model repeats the fail-safe text is still a decision
+const ECHO_RUN = { status: 'succeeded', comparison: 'differ', stopReason: 'completed', proposal: { action: 'open', side: 'long', stop: 90, reasoning: 'fail-safe hold: x' },
+  validation: { valid: true, reasons: [], freshnessSeconds: 3, priceUsed: 93.02, committed: true } };
 const REJECTED_RUN = { status: 'succeeded', comparison: 'differ', stopReason: 'completed', proposal: { action: 'open', side: 'long', stop: 99, reasoning: 'Trend is up.' },
   validation: { valid: false, reasons: ['stop 99 is not below the price 93.02', 'the price is stale'], freshnessSeconds: 3, priceUsed: 93.02, committed: false } };
 const ENGINE_HOLD = { legacyDecision: { action: 'hold', reasoning: 'Stored engine reasoning' } };
@@ -1011,6 +1014,13 @@ Object.assign(PAGE_CHECKS, {
       const settings = page.locator('.msg.err').getByRole('link', { name: 'Open Settings' });
       expect(await settings.count() === (run === FAILED_RUN ? 1 : 0), `${pill}: ${await settings.count()} links to Settings`);
     }
+  },
+  'an accepted trade with the fail-safe text in its reasoning shows its proposal and Done': async (page) => {
+    await openRun(page, ECHO_RUN);
+    expect(await page.locator('.top').getByText('Done', { exact: true }).isVisible(), 'the header does not show Done');
+    expect(await page.getByText('No decision, nothing was traded', { exact: true }).count() === 0, 'the page denies the trade');
+    const proposal = await cardOf(page, 'Agent proposal').innerText();
+    expect(proposal.includes('open long') && proposal.includes(ECHO_RUN.proposal.reasoning), `the proposal card reads ${proposal}`);
   },
   'a rejected run shows the first reason in the first view and no green Done': async (page) => {
     await page.setViewportSize(VIEWPORTS.phone);

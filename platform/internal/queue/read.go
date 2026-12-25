@@ -194,9 +194,9 @@ func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 		FROM attempts WHERE status='running'`, db.TS(now), db.TS(now.Add(15*time.Second))).Scan(&st.Leases.Running, &st.Leases.ExpiringSoon, &st.Leases.Expired); err != nil {
 		return nil, err
 	}
-	// a fail-safe hold is no decision of the agent, so it neither agrees nor differs
+	// a fail-safe hold is no decision of the agent, so it neither agrees nor differs; a model can write the same text into another action
 	rows, err = s.DB.QueryContext(ctx, `SELECT comparison, count(*) FROM runs
-		WHERE status='succeeded' AND COALESCE(proposal->>'reasoning','') NOT GLOB 'fail-safe hold:*' GROUP BY comparison`)
+		WHERE status='succeeded' AND NOT (proposal->>'action' IS 'hold' AND COALESCE(proposal->>'reasoning','') GLOB 'fail-safe hold:*') GROUP BY comparison`)
 	if err != nil {
 		return nil, err
 	}
