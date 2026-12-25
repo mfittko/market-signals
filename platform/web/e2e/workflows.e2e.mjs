@@ -1647,7 +1647,7 @@ scenario('the Evaluation page shows the bot decisions of the selected pair', asy
   await region.focus();
   const box = await region.evaluate((el) => ({ focused: el === document.activeElement, tab: el.tabIndex, hidden: el.scrollWidth - el.clientWidth, overflow: getComputedStyle(el).overflowX }));
   want(box.focused && box.tab === 0 && box.hidden > 0 && box.overflow === 'auto', `the keyboard cannot scroll the scoreboard: ${JSON.stringify(box)}`);
-  // WebKit under Playwright on macOS does not scroll with arrow keys, so evaluation.e2e.mjs presses them there in Chromium.
+  // WebKit under Playwright on macOS does not scroll with arrow keys, so only other systems, such as the Linux CI, press them.
   if (process.platform !== 'darwin') {
     await page.keyboard.press('ArrowRight');
     await page.waitForFunction((el) => el.scrollLeft > 0, await region.elementHandle(), { timeout: WAIT_MS })

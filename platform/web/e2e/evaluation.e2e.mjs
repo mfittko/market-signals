@@ -1,9 +1,9 @@
 // With the local console running, use E2E_BASE_URL as for smoke.e2e.mjs.
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { webkit } from 'playwright';
 import report from './fixtures/evaluation.json' with { type: 'json' };
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 try {
   for (const width of [1440, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
@@ -30,12 +30,6 @@ try {
       assert.ok(full.includes(value), value);
     }
     assert.equal(full.match(/Confirmed breakout/g)?.length, 1);
-    if (width === 390) {
-      const region = page.getByRole('region', { name: 'Scoreboard', exact: true });
-      await region.focus();
-      await page.keyboard.press('ArrowRight');
-      await page.waitForFunction(el => el.scrollLeft > 0, await region.elementHandle(), { timeout: 5000 });
-    }
     const proposals = await show({ ...report, scoreboard: [], stale: false, gateDisagreement: null,
       audit: [{ ...report.audit[0], reason: 'Journal note' }] });
     assert.match(proposals, /Journal note/);
@@ -79,14 +73,14 @@ try {
       row(8, 30, 20, 0.1, [-0.11, 0.5], against(0.2, [-0.01, 0.6], 30))] });
     await card('Paper scorecard').getByRole('table').waitFor();
     assert.deepEqual(await cells('Paper scorecard'), [
-      ['v8', '30', '20', '0.10 (-0.11 to 0.50)', '-0.10', '0.20 (-0.01 to 0.60)'],
-      ['v7', '30', '20', '-0.10 (-0.20 to 0.00)', '-0.10', '0.00 (-0.10 to 0.10)'],
-      ['v6', '30', '20', '-0.05 (-0.15 to 0.05)', '-0.10', '0.05 (-0.05 to 0.15)'],
-      ['v5', '30', '20', '-0.40 (-0.60 to -0.20)', '-0.10', '-0.30 (-0.50 to -0.10)'],
-      ['v4', '30', '20', '0.40 (0.20 to 0.60)', '-0.10', '0.50 (0.30 to 0.70)'],
-      ['v3', '30', '20', '0.40 (0.20 to 0.60)', '—', '—'],
-      ['v2', '1', '1', '—', '—', '—'],
-      ['v1', '3', '2', '-0.26', '—', '—']]);
+      ['v8', '0.20 (-0.01 to 0.60)', '30', '20', '0.10 (-0.11 to 0.50)', '-0.10'],
+      ['v7', '0.00 (-0.10 to 0.10)', '30', '20', '-0.10 (-0.20 to 0.00)', '-0.10'],
+      ['v6', '0.05 (-0.05 to 0.15)', '30', '20', '-0.05 (-0.15 to 0.05)', '-0.10'],
+      ['v5', '-0.30 (-0.50 to -0.10)', '30', '20', '-0.40 (-0.60 to -0.20)', '-0.10'],
+      ['v4', '0.50 (0.30 to 0.70)', '30', '20', '0.40 (0.20 to 0.60)', '-0.10'],
+      ['v3', '—', '30', '20', '0.40 (0.20 to 0.60)', '—'],
+      ['v2', '—', '1', '1', '—', '—'],
+      ['v1', '—', '3', '2', '-0.26', '—']]);
     const heights = await card('Paper scorecard').locator('tbody tr').evaluateAll(rows => rows.map(r => r.offsetHeight));
     assert.ok(Math.max(...heights) - Math.min(...heights) <= 1, `a value and its interval share one line: ${heights}`);
     assert.deepEqual(await card('Paper scorecard').locator('p:has(strong)').allInnerTexts(), [
