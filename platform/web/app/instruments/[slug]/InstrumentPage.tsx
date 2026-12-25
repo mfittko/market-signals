@@ -95,6 +95,9 @@ function InstrumentView() {
   const { tick, newsTick } = useLive(undefined, slug);
   const [tab, setTab] = useState<(typeof TABS)[number]>('signals');
   const w = useWatchers(true);
+  const { reload } = w, unread = !w.watched;
+  // A page that opened while the api was down holds no settings. Held settings stay, because an edit is based on their revision.
+  useEffect(() => { if (tick > 0 && unread) void reload(); }, [tick, unread, reload]);
   const alerts = useRef<HTMLDivElement>(null);
   const [allSig, setAllSig] = useState(false);
   const [allTr, setAllTr] = useState(false);

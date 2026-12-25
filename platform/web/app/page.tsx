@@ -89,7 +89,8 @@ export default function Desk() {
     limit.addEventListener('abort', show);
     void loadSettings(limit).then(show);
   }, []);
-  const newDesign = useSettings().data?.settings.newDesign === true;
+  const { data: settings } = useSettings();
+  const newDesign = settings?.settings.newDesign === true;
   const [rows, setRows] = useState<DeskRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [market, setMarket] = useState('all');
@@ -114,6 +115,8 @@ export default function Desk() {
     refocus.current = null;
   }, [favs]);
   const { tick, connected } = useLive();
+  // A page that opened while the api was down holds no settings. Held settings stay, because an edit is based on their revision.
+  useEffect(() => { if (tick > 0 && !settings) void loadSettings(AbortSignal.timeout(READ_LIMIT_MS)); }, [tick, settings]);
   // the server sets the stale label per /desk response, so refetch once a minute too: a stopped feed sends no run event
   const now = useNow(60000);
   // Only the new design shows a lost connection. A refused event stream opens again only some seconds after the server is

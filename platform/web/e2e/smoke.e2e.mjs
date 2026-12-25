@@ -1399,6 +1399,41 @@ Object.assign(PAGE_CHECKS, {
     await page.clock.fastForward(20_000);
     await expectStreams(page, 3, '20 s after the page with a refused stream was left');
   },
+  'a Desk that opens without the api gets the new design when a later stream opens, and then keeps the settings': async (page) => {
+    await stubStreams(page);
+    const state = { ...deskState(true), down: true };
+    await stubDesk(page, state);
+    let reads = 0;
+    page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/v1/settings') reads++; });
+    await page.goto(BASE + '/', { waitUntil: 'load' });
+    await page.getByRole('alert').filter({ hasText: 'Cannot reach the control plane: down' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await refuseStream(page, 1);
+    expect(await page.locator('main.desk-new').count() === 0, 'the page has the new design without the settings');
+    state.down = false;
+    await setStream(page, 1);
+    await page.locator('main.desk-new').waitFor({ timeout: SETTLE_CAP_MS });
+    await deskTile(page, 'Silver').waitFor({ timeout: SETTLE_CAP_MS });
+
+    const before = reads;
+    await setStream(page, 0);
+    await Promise.all([page.waitForRequest((r) => new URL(r.url()).pathname === '/api/v1/desk', { timeout: 3000 }), setStream(page, 1)]);
+    await page.waitForTimeout(500); // a read of the settings would start with the read of the tiles
+    expect(reads === before, `a later open of the stream led to ${reads - before} more reads of the held settings`);
+  },
+  'an instrument page that opens without the settings enables its signal alerts when a later stream opens': async (page) => {
+    await stubStreams(page);
+    await stubInstrument(page);
+    let down = true;
+    await page.route(BASE + '/api/v1/settings', (route) => route.fulfill(down ? { status: 500, json: { error: 'down' } } : { json: FEED.settings }));
+    await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+    const box = page.getByRole('checkbox', { name: 'Signal alerts M5', exact: true });
+    await box.waitFor({ timeout: SETTLE_CAP_MS });
+    await refuseStream(page, 1);
+    expect(await box.isDisabled(), 'the signal alerts are enabled without the settings');
+    down = false;
+    await setStream(page, 1);
+    await page.getByRole('checkbox', { name: 'Signal alerts M5', exact: true, disabled: false, checked: true }).waitFor({ timeout: SETTLE_CAP_MS });
+  },
 });
 
 // Six markets for the Desk. Silver is stale and has a paused M15 bot, WTI and gold hold a paper position, and EUR/USD
