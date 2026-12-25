@@ -1037,9 +1037,9 @@ await scenario('the pair of a flat bot is muted, and a pair that nothing needs i
   await gold.click();
   release();
   await says(watchersOf(page), 'status', 'Signal alerts for XAU/USD H1 are off.');
-  for (let i = 0; patches < 3 && i < 50; i++) await delay(100);
+  // the page looks the same after the second save, so only the stored lists show the third
+  for (let i = 0; String(await lists()) !== 'WTICO/USD|M5,BTC/USD|H1' && i < 50; i++) await delay(100);
   await ticked(gold, false);
-  await delay(200); // the last answer is stored right after its request
   assert.deepEqual([patches, ...await lists()], [3, 'WTICO/USD|M5', 'BTC/USD|H1']);
 }, GO_SETTINGS);
 

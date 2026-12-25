@@ -10,8 +10,8 @@ test('a bare entry reads as M5, as Go reads it', () => {
 test('an empty timeframe after the separator is not M5, and case is kept', () => {
   assert.deepEqual(watcherEntries('WTICO/USD|, wtico/usd|M5'), ['WTICO/USD|', 'wtico/usd|M5']);
 });
-test('a missing or empty list has no entry', () => {
-  for (const list of [undefined, '', ' , ']) assert.deepEqual(watcherEntries(list), []);
+test('a missing or empty list, or a value that is no string, has no entry', () => {
+  for (const list of [undefined, '', ' , ', null, 5, true, ['WTICO/USD|M5'], {}]) assert.deepEqual(watcherEntries(list), [], JSON.stringify(list));
 });
 test('only an instrument with a timeframe is a valid pair', () => {
   assert.equal(validPair('XAU/USD|M5'), true);
