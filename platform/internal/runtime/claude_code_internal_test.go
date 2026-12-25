@@ -154,6 +154,9 @@ func chatPastDeadline(t *testing.T, body string) (string, time.Duration, error) 
 		if raw, _ := os.ReadFile(filepath.Join(dir, "child")); strings.HasSuffix(string(raw), "\n") {
 			return dir, over, err
 		}
+		if !hasReason(err, ReasonTimeout) {
+			t.Fatalf("the stub wrote no child pid and the call ended without a timeout: %v: %v", err, errors.Unwrap(err))
+		}
 		t.Logf("the stub wrote no child pid before the deadline of %v", deadline)
 	}
 	t.Fatalf("the stub never wrote its child pid, last error: %v", err)
