@@ -201,9 +201,10 @@ func (s Store) NameByEngineID(ctx context.Context, id int64) (string, bool, erro
 // ActiveByName returns the one active version of a name: the engine, the console and Mirror each keep
 // one active version per name. ORDER BY version DESC only breaks a tie in a state no writer produces;
 // the engine's unordered read takes the first row in id order there, so the two differ only then.
+// An archived version keeps its active flag, and no bot may trade it, so it is not found here.
 func (s Store) ActiveByName(ctx context.Context, name string) (Active, bool, error) {
 	var a Active
 	err := s.Q.QueryRowContext(ctx, `SELECT name, version, prompt, coalesce(instruments,'') FROM strategies
-		WHERE name=$1 AND active ORDER BY version DESC LIMIT 1`, name).Scan(&a.Name, &a.Version, &a.Prompt, &a.Instruments)
+		WHERE name=$1 AND active AND NOT archived ORDER BY version DESC LIMIT 1`, name).Scan(&a.Name, &a.Version, &a.Prompt, &a.Instruments)
 	return found(a, err)
 }

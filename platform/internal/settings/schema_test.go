@@ -132,6 +132,21 @@ func TestFindPathInputForms(t *testing.T) {
 	}
 }
 
+func TestCheckBoundsTheDrawdownLimit(t *testing.T) {
+	for _, c := range []struct {
+		limit any
+		ok    bool
+	}{{99.0, true}, {0.5, true}, {0.0, false}, {-1.0, false}, {100.0, false}, {"20", false}} {
+		entry := map[string]any{"killSwitchDrawdownPct": c.limit}
+		for name, v := range map[string]map[string]any{"bot block": entry, "per bot": {"bots": map[string]any{"A/USD|M5": entry}}} {
+			err := Check(FromAPI, "bot", v)
+			if c.ok && err != nil || !c.ok && (err == nil || !strings.Contains(err.Error(), "killSwitchDrawdownPct must be a number above 0 and below 100")) {
+				t.Errorf("%s %v: got %v, want accepted %v", name, c.limit, err, c.ok)
+			}
+		}
+	}
+}
+
 func TestCheckNamesTheFirstSortedBadEntry(t *testing.T) {
 	v := map[string]any{"bots": map[string]any{
 		"B/USD|M5": map[string]any{"enabled": "y"},
