@@ -30,7 +30,7 @@ export default function RunPage() {
     let dead = false;
     api<{ candles: Candle[]; source: string; reason?: string }>(`/runs/${id}/chart`).then((c) => { if (!dead) { setChart(c); setChartError(null); } }).catch((e) => { if (!dead) setChartError(e instanceof Error ? e.message : String(e)); });
     return () => { dead = true; };
-  }, [id]);
+  }, [id, tick]);
 
   if (error && !d) return <main className="wrap"><p className="crumb"><Link href="/runs">Back to runs</Link></p><div className="msg err" role="alert">{error}</div></main>;
   if (!d) return <main className="wrap"><Loading full /></main>;

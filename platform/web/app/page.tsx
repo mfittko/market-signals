@@ -96,7 +96,8 @@ export default function Desk() {
     limit.addEventListener('abort', show);
     void loadSettings(limit).then(show);
   }, []);
-  const newDesign = useSettings().data?.settings.newDesign === true;
+  const { data: settings } = useSettings();
+  const newDesign = settings?.settings.newDesign === true;
   const [rows, setRows] = useState<DeskRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [market, setMarket] = useState('all');
@@ -121,10 +122,12 @@ export default function Desk() {
     refocus.current = null;
   }, [favs]);
   const { tick, connected } = useLive();
+  // A page that opened while the api was down holds no settings. Held settings stay, because an edit is based on their revision.
+  useEffect(() => { if (tick > 0 && !settings) void loadSettings(AbortSignal.timeout(READ_LIMIT_MS)); }, [tick, settings]);
   // the server sets the stale label per /desk response, so refetch once a minute too: a stopped feed sends no run event
   const now = useNow(60000);
-  // Only the new design shows a lost connection. The browser does not open a refused event stream again, so without a
-  // stream a read of /health decides, the first one 5 s after the drop or the page load.
+  // Only the new design shows a lost connection. A refused event stream opens again only some seconds after the server is
+  // back, so without a stream a read of /health decides, the first one 5 s after the drop or the page load.
   const [lost, setLost] = useState(false);
   useEffect(() => {
     if (!newDesign || connected) return setLost(false);
@@ -172,7 +175,7 @@ export default function Desk() {
   }, [lost]);
 
   const markets = useMemo(() => ['all', ...Array.from(new Set((rows ?? []).map((r) => r.market)))], [rows]);
-  const bots = useActiveBots(minute); // a pause sends no run event
+  const bots = useActiveBots(minute, tick); // a pause sends no run event
   // an open position stays in view after its bot or agent is switched off
   const isActive = (r: DeskRow) => bots?.has(r.symbol) || r.agents.some((a) => a.enabled)
     || agentPositions.some((p) => p.instrument === r.symbol && p.needsAttention) || paperPositions.some((p) => p.instrument === r.symbol);
