@@ -744,7 +744,7 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
   does not suppress, and the impulse alerts. [Alert delivery](#alert-delivery) describes the paid filter calls.
 - The `watch` hook feeds the [follow-through watches](#follow-through-watches). It works only in the M1 cycle and idles
   unless `jobOwner.alerts` is `go`. It reads the store only and makes no network call. It runs after `flips`, because a
-  watch judges the sent flips of the bar, and before `bot`, whose slow reply can use up the cycle deadline. Its clock is
+  watch judges the flips of the bar, and before `bot`, whose slow reply can use up the cycle deadline. Its clock is
   the cycle start.
   - First it ticks each active watch with the newest 740 stored M1 bars that closed by the cycle start and by the hard
     deadline of the watch. A watch whose pair left `watchers` is still ticked.

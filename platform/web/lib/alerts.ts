@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, slugOf, type RunRow } from '@/lib/api';
 import { alertRulesSchema, watchesSchema, type WatchEvent } from '@/lib/contract';
 import { loadSettings, needsPair, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
-import { filterFailed, isAlerted, notifiesSignal, signalId, signalTitle, verdictLabel } from '@/lib/signal-class';
+import { filterFailed, isAlerted, isMutedImpulse, notifiesSignal, signalId, signalTitle, verdictLabel } from '@/lib/signal-class';
 import { timeMs } from '@/lib/time';
 import { validPair, watcherEntries } from '@/lib/watcher-merge';
 
@@ -10,7 +10,7 @@ export type AlertKind = 'signal' | 'proposal' | 'trade' | 'rule' | 'watch';
 export type AlertEvent = {
   id: string; kind: AlertKind; at: string; title: string; detail: string;
   href?: string; tone?: 'good' | 'bad';
-  passed?: boolean; // signals only: sent, or not held back
+  passed?: boolean; // signals only: sent, not held back, or the impulse of a muted pair
   notifies?: boolean; // signals: sent and still new; rule fires: still new; watch events: not muted and still new
   delivery?: string; // signals, rule fires and watch events only
 };
@@ -58,7 +58,7 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   const lists = await Promise.all((pairs ?? []).map(([i, g]) =>
     api<{ signals: Signal[] }>(`/signals?instrument=${encodeURIComponent(i)}&granularity=${g}&limit=6`).then((r) => [...r.signals]).catch(fail('signal'))));
   for (const s of lists.flatMap((l) => l ?? [])) {
-    const passed = isAlerted(s), label = verdictLabel(s);
+    const passed = isAlerted(s) || isMutedImpulse(s), label = verdictLabel(s);
     out.push({
       id: signalId(s), kind: 'signal', at: s.time, passed: passed || !!s.notified, delivery: s.notified ? 'sent' : passed ? 'not sent' : label.toLowerCase(),
       notifies: notifiesSignal(s, Date.now() - timeMs(s.time)),

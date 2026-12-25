@@ -772,7 +772,7 @@ await scenario('the saves of one tab do not conflict', 'go', 1280, async ({ stac
   await botBox(page, 'XAU/USD H1').click();
   await botBox(page, 'BTC/USD M5').click();
   release();
-  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per market", then repeat your change\.$/);
+  await says(cardOf(page), 'alert', /Not watched: BTC\/USD M5\. Tick each of these pairs under "Signal alerts per market", then repeat your change\. A pair without a box there cannot be added on this page\.$/);
   for (const region of [llm, gateOf(page), filter]) await says(region, 'status', 'Saved.');
   assert.equal(await llm.getByLabel('API key').inputValue(), 'sk-second', 'a save cleared a key that was typed while it ran');
   assert.doesNotMatch(await page.locator('main').innerText(), /engine|settings\.json|Another tab/i);
@@ -961,6 +961,38 @@ await scenario('a stale revision mutes nothing', 'go', 1280, async ({ stack, ope
   assert.equal(patches, 2);
 }, GO_SETTINGS);
 
+await scenario('a failed mute shows its error and mutes nothing', 'go', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const box = pairBox(page, 'WTICO/USD M5');
+  await ready(box);
+  const before = await stack.stored();
+  let patches = 0;
+  await page.route('**/api/v1/settings', (route) => (route.request().method() === 'PATCH' && ++patches === 2
+    ? route.fulfill({ status: 500, json: { error: 'store down' } }) : route.fallback()));
+  await pressed(page, box);
+  await says(watchersOf(page), 'alert', 'Not saved. store down');
+  await ticked(box, true);
+  assert.ok(await focused(box), 'the box keeps the focus after a failed mute');
+  await delay(300); // a third request never comes, so only time can show that
+  assert.equal(patches, 2);
+  assert.deepEqual(await stack.stored(), before);
+}, GO_SETTINGS);
+
+await scenario('a stored mute list that is no string mutes nothing and can be replaced', 'go', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const { revision, settings } = await stack.stored();
+  await page.route('**/api/v1/settings', (route) => (route.request().method() === 'GET'
+    ? route.fulfill({ json: { revision, settings: { ...settings, mutedPairs: 5 } } }) : route.fallback()));
+  await page.reload();
+  const box = pairBox(page, 'WTICO/USD M5');
+  await ready(box);
+  await ticked(box, true);
+  await box.click();
+  await says(watchersOf(page), 'status', 'Signal alerts for WTICO/USD M5 are off.');
+  await ticked(box, false);
+  assert.equal((await stack.stored()).settings.mutedPairs, 'WTICO/USD|M5');
+}, GO_SETTINGS);
+
 await scenario('without an owner flag the bot switch saves and a needed pair is muted', '', 1280, async ({ stack, open }) => {
   const page = await open();
   await ready(pairBox(page, 'WTICO/USD M5'));
@@ -1108,6 +1140,33 @@ await scenario('the alert feed and the prediction panel read Go', 'go', 1280, as
   await delay(500); // the panel never appears, so only time can show that
   assert.equal(await chart.getByRole('button', { name: 'Predict now', exact: true }).count(), 0);
 }, { ...GO_SETTINGS, TYPESAFE_API_KEY: 'ts-1', predictionEnabled: '1' });
+
+await scenario('the feed shows the signals of a muted pair as not sent and raises no browser notification', 'go', 1280, async ({ open, context }) => {
+  await context.addInitScript(() => {
+    localStorage['ms.notify.prefs'] = JSON.stringify({ signal: true });
+    localStorage['ms.notify.seen'] ??= '[]'; // an earlier visit, so the first poll may notify
+    window.raised = [];
+    window.Notification = class { static permission = 'granted'; constructor(title) { window.raised.push(title); } close() {} };
+  });
+  const bar = Math.floor(Date.now() / 300e3) * 300e3;
+  const row = (kind, price, verdict, reason, notified = 0) => ({ instrument: 'WTICO/USD', granularity: 'M5', time: new Date(bar - (price - 69) * 300e3).toISOString(), kind, signal: 'buy', price, verdict, reason, notified });
+  const signals = [
+    row('volume-impulse', 70, null, 'recorded (notify off)'), row('supertrend-flip', 71, 'alert', 'The trend agrees.'),
+    row('volume-impulse', 72, null, 'impulse alert already sent on M1'), row('supertrend-flip', 73, 'alert', 'The trend agrees.', 1),
+  ];
+  await context.route('**/api/v1/signals?*', (route) => route.fulfill({ json: { signals: new URL(route.request().url()).searchParams.get('granularity') === 'M5' ? signals : [] } }));
+  const page = await open('/alerts');
+  const rows = page.locator('table.feed tbody tr');
+  const shown = async () => (await rows.evaluateAll((all) => all.map((tr) => [tr.querySelector('a').textContent, tr.lastElementChild.textContent].join('|'))));
+  const [impulse, flip, folded, sent] = ['Volume impulse WTICO/USD M5 at 70|not sent', 'Buy flip WTICO/USD M5 at 71|not sent', 'Volume impulse WTICO/USD M5 at 72|not alerted', 'Buy flip WTICO/USD M5 at 73|sent'];
+  await rows.first().waitFor();
+  assert.deepEqual(await shown(), [impulse, flip, sent]);
+  await page.getByLabel('hide filtered-out signals').uncheck();
+  await rows.nth(3).waitFor();
+  assert.deepEqual(await shown(), [impulse, flip, folded, sent]);
+  await page.waitForFunction(() => window.raised.length);
+  assert.deepEqual(await page.evaluate(() => window.raised), ['Buy flip WTICO/USD M5 at 73'], 'an unsent signal raised a notification');
+}, GO_SETTINGS);
 
 await scenario('without a watched pair the console shows the default pair of Go', 'go', 1280, async ({ stack, open, context }) => {
   const page = await open();

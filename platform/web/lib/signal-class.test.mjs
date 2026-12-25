@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { alertAt, filterFailed, fmtPrice, isAlerted, notifiesSignal, signalName, verdictLabel } from './signal-class.ts';
+import { alertAt, filterFailed, fmtPrice, isAlerted, isMutedImpulse, notifiesSignal, signalName, verdictLabel } from './signal-class.ts';
 
 const MIN = 60_000, HOUR = 60 * MIN;
 
@@ -58,6 +58,14 @@ test('a recent sent row notifies and a recent unsent row does not', () => {
 
 test('an unfiltered row counts as passed', () => {
   assert.equal(isAlerted({ verdict: 'unfiltered' }), true);
+});
+
+test('only an impulse with the reason of a mute counts as muted', () => {
+  const reason = 'recorded (notify off)';
+  assert.deepEqual([
+    { kind: 'volume-impulse', reason }, { kind: 'supertrend-flip', reason }, { reason },
+    { kind: 'volume-impulse', reason: 'flip alert already sent' }, { kind: 'volume-impulse', reason: null },
+  ].map(isMutedImpulse), [true, false, false, false, false]);
 });
 
 test('a signal is new for 30 minutes or 3 bars after its bar opens, whichever is longer', () => {

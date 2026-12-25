@@ -79,8 +79,8 @@ func Impulse(ctx context.Context, d *sql.DB, now time.Time, s *alert.Signal) err
 
 // Tick decides each newly completed M1 bar that closes after the opening, and queues the message of a decision in the
 // transaction that stores it. bars is in time order. A late tick needs marketdata.SignalWindow bars through its oldest
-// undecided bar to see the same window as a punctual one. The signals of the bars must be stored first, because a sent
-// flip changes the judged alert.
+// undecided bar to see the same window as a punctual one. The signals of the bars must be stored first, because a flip
+// that was sent, or that passed the filter while its pair was muted, changes the judged alert.
 func Tick(ctx context.Context, d *sql.DB, now time.Time, instrument string, bars []indicator.Candle) error {
 	return db.Write(ctx, d, func(tx *sql.Tx) error {
 		w, p, decided, err := active(ctx, tx, instrument)
