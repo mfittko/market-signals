@@ -1,24 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, type RunRow } from '@/lib/api';
+import { api, slugOf, type RunRow } from '@/lib/api';
 import { alertRulesSchema, watchesSchema, type WatchEvent } from '@/lib/contract';
 import { loadSettings, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
-import { isAlerted, notAlertedLabel, notifiesSignal, signalId, signalTitle } from '@/lib/signal-class';
+import { filterFailed, isAlerted, notifiesSignal, signalId, signalTitle, verdictLabel } from '@/lib/signal-class';
 import { timeMs } from '@/lib/time';
 import { validPair, watcherEntries } from '@/lib/watcher-merge';
 
 export type AlertKind = 'signal' | 'proposal' | 'trade' | 'rule' | 'watch';
 export type AlertEvent = {
   id: string; kind: AlertKind; at: string; title: string; detail: string;
-  href?: string; tone?: 'good' | 'bad'; alerted?: boolean; why?: string;
+  href?: string; tone?: 'good' | 'bad';
+  passed?: boolean; // signals only: sent, or not held back
   notifies?: boolean; // signals: sent and still new; rule fires: still new; watch events: not muted and still new
-  delivery?: string; // rule fires and watch events only
+  delivery?: string; // signals, rule fires and watch events only
 };
 
 type Signal = { kind?: string; instrument: string; granularity: string; time: string; signal: string; price: number; verdict: string; reason: string; notified: number };
-type Trade = { id: number; instrument: string; side: string; realized: number; close_time: string; close_reason: string; granularity?: string };
-type Open = { id: number; instrument: string; side: string; entry_price: number; entry_time: string };
+type Trade = { id: number; instrument: string; side: string; realized: number; close_time: string; close_reason: string; granularity?: string | null };
+type Open = { id: number; instrument: string; side: string; entry_price: number; entry_time: string; granularity?: string | null };
 
-const slug = (s: string) => s.toLowerCase().replace('/', '-');
+// The page of an instrument, in the form of the push links: t is the bar to mark, and only a volume impulse names its kind.
+const chartLink = (instrument: string, granularity?: string | null, t?: string, kind?: string) => {
+  const query = Object.entries({ granularity, t, kind }).flatMap(([k, v]) => (v ? [`${k}=${encodeURIComponent(v)}`] : [])).join('&');
+  return `/instruments/${slugOf(instrument)}${query && `?${query}`}`;
+};
 
 export { timeMs };
 const money = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`;
@@ -53,12 +58,13 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   const lists = await Promise.all((pairs ?? []).map(([i, g]) =>
     api<{ signals: Signal[] }>(`/signals?instrument=${encodeURIComponent(i)}&granularity=${g}&limit=6`).then((r) => [...r.signals]).catch(fail('signal'))));
   for (const s of lists.flatMap((l) => l ?? [])) {
-    const passed = isAlerted(s);
+    const passed = isAlerted(s), label = verdictLabel(s);
     out.push({
-      id: signalId(s), kind: 'signal', at: s.time, alerted: !!s.notified, why: passed ? undefined : notAlertedLabel(s),
+      id: signalId(s), kind: 'signal', at: s.time, passed: passed || !!s.notified, delivery: s.notified ? 'sent' : passed ? 'not sent' : label.toLowerCase(),
       notifies: notifiesSignal(s, Date.now() - timeMs(s.time)),
-      title: signalTitle(s),
-      detail: `${s.verdict === 'unfiltered' ? 'Unfiltered' : passed ? 'Passed the filter' : notAlertedLabel(s)}${s.reason ? `: ${s.reason}` : ''}`, href: `/instruments/${slug(s.instrument)}?granularity=${encodeURIComponent(s.granularity)}`, tone: passed ? (s.signal === 'buy' ? 'good' : 'bad') : undefined,
+      title: signalTitle(s), detail: `${label}${s.reason ? `: ${s.reason}` : ''}`,
+      href: chartLink(s.instrument, s.granularity, s.time, s.kind === 'volume-impulse' ? s.kind : undefined),
+      tone: passed && !filterFailed(s) ? (s.signal === 'buy' ? 'good' : 'bad') : undefined,
     });
   }
   for (const r of runs ?? []) {
@@ -70,10 +76,10 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
     });
   }
   for (const t of pf?.trades ?? []) {
-    out.push({ id: `t:${t.id}`, kind: 'trade', at: t.close_time, title: `Paper ${t.side} on ${t.instrument} closed ${money(t.realized)}`, detail: t.close_reason, href: `/instruments/${slug(t.instrument)}`, tone: t.realized >= 0 ? 'good' : 'bad' });
+    out.push({ id: `t:${t.id}`, kind: 'trade', at: t.close_time, title: `Paper ${t.side} on ${t.instrument} closed ${money(t.realized)}`, detail: t.close_reason, href: chartLink(t.instrument, t.granularity), tone: t.realized >= 0 ? 'good' : 'bad' });
   }
   for (const o of pf?.positions ?? []) {
-    out.push({ id: `o:${o.id}`, kind: 'trade', at: o.entry_time, title: `Paper ${o.side} opened on ${o.instrument} at ${o.entry_price}`, detail: 'Open position', href: `/instruments/${slug(o.instrument)}` });
+    out.push({ id: `o:${o.id}`, kind: 'trade', at: o.entry_time, title: `Paper ${o.side} opened on ${o.instrument} at ${o.entry_price}`, detail: 'Open position', href: chartLink(o.instrument, o.granularity) });
   }
   for (const { id, instrument, timeframe, lastFire } of rules ?? []) {
     if (!lastFire) continue;
@@ -81,7 +87,7 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
       id: `rule:${id}:${lastFire.barTime}`, kind: 'rule', at: lastFire.barTime, delivery: lastFire.delivery || 'not sent',
       // a fire notifies whether or not it queued a push
       notifies: notifiesSignal({ notified: 1, granularity: timeframe }, Date.now() - timeMs(lastFire.barTime)),
-      title: `${instrument} ${timeframe} alert rule ${id} fired at close ${lastFire.close}`, detail: '', href: `/instruments/${slug(instrument)}?granularity=${encodeURIComponent(timeframe)}`,
+      title: `${instrument} ${timeframe} alert rule ${id} fired at close ${lastFire.close}`, detail: '', href: chartLink(instrument, timeframe, lastFire.barTime),
     });
   }
   for (const w of watches ?? []) {
@@ -90,7 +96,7 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
       out.push({
         id: `watch:${w.id}:${e.time}`, kind: 'watch', at: e.time, delivery: watchDelivery(e),
         notifies: notifiesSignal({ notified: e.inputs.muted ? 0 : 1, granularity: 'M1' }, Date.now() - timeMs(e.time)),
-        title: e.text, detail: '', href: `/instruments/${slug(w.instrument)}?granularity=M1`,
+        title: e.text, detail: '', href: chartLink(w.instrument, 'M1', e.time),
       });
     }
   }

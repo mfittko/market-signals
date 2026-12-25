@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isAlerted, notAlertedLabel, signalId, signalTitle } from '../platform/web/lib/signal-class.ts';
+import { isAlerted, signalId, signalTitle } from '../platform/web/lib/signal-class.ts';
 
 // The verdicts 'alert' and 'unfiltered' pass. Every other value that the alert owner writes must not pass.
 test('only an alert or unfiltered verdict counts as passed', () => {
@@ -13,14 +13,6 @@ test('an impulse row is titled as an impulse and a flip as a flip', () => {
   assert.equal(signalTitle({ ...base, kind: 'volume-impulse' }), 'Volume impulse WTI M5 at 70');
   assert.equal(signalTitle({ ...base, kind: 'supertrend-flip' }), 'Buy flip WTI M5 at 70');
   assert.equal(signalTitle({ ...base, signal: 'sell' }), 'Sell flip WTI M5 at 70');
-});
-
-test('every non-alert verdict has its own label', () => {
-  assert.equal(notAlertedLabel({ verdict: 'suppress' }), 'Suppressed');
-  assert.equal(notAlertedLabel({ verdict: 'duplicate' }), 'Duplicate');
-  assert.equal(notAlertedLabel({ verdict: 'backfill' }), 'Backfilled');
-  assert.equal(notAlertedLabel({ verdict: null }), 'Not alerted');
-  assert.equal(notAlertedLabel({}), 'Not alerted');
 });
 
 test('a flip and an impulse on the same bar get different ids, and an absent kind is a flip', () => {
