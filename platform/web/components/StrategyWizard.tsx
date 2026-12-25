@@ -8,7 +8,7 @@ const STEPS = ['Basics', 'Style', 'Entry', 'Risk', 'Review'] as const;
 const NAME_OK = /^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,63}$/;
 const TIMEFRAMES = ['M1', 'M5', 'M15', 'H1'];
 
-// The Name, Entry and prompt fields are uncontrolled. An api answer that lands inside a key press renders a controlled field
+// The text and number fields are uncontrolled. An api answer that lands inside a key press renders a controlled field
 // with its old text before onChange runs, and the typed text is lost.
 export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existing: string[]; nameRef: RefObject<string>; onDone: (name: string, discarded: boolean) => void; onCancel: () => void }) {
   const [step, setStep] = useState(0);
@@ -24,6 +24,10 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof Answers>(k: K, v: Answers[K]) => setF((x) => ({ ...x, [k]: v }));
+  // on blur the box shows the number that the prompt uses, for example 0 after an entry of -5
+  const number = (k: 'adx' | 'vol' | 'stop' | 'rr' | 'maxBars', min: number, step: number, use = (v: number) => Math.max(0, v)) => (
+    <input type="number" min={min} step={step} defaultValue={f[k]} onChange={(e) => set(k, use(+e.target.value))} onBlur={(e) => { e.target.value = String(f[k]); }} style={{ width: 110 }} />
+  );
   const alive = useRef(true); // a list tap can close the wizard while Create runs
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   // a ref, so typing does not render the page
@@ -102,8 +106,8 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
             <textarea rows={4} defaultValue={f.entry} onChange={(e) => set('entry', e.target.value)} placeholder="Describe the setup in plain sentences." />
           </label>
           <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-            <label className="field"><span>Minimum ADX (0 = off)</span><input type="number" min={0} step={1} value={f.adx} onChange={(e) => set('adx', Math.max(0, +e.target.value))} style={{ width: 110 }} /></label>
-            <label className="field"><span>Minimum volume ratio (0 = off)</span><input type="number" min={0} step={0.1} value={f.vol} onChange={(e) => set('vol', Math.max(0, +e.target.value))} style={{ width: 110 }} /></label>
+            <label className="field"><span>Minimum ADX (0 = off)</span>{number('adx', 0, 1)}</label>
+            <label className="field"><span>Minimum volume ratio (0 = off)</span>{number('vol', 0, 0.1)}</label>
           </div>
           <label className="small" style={{ display: 'block', marginBottom: 6 }}><input type="checkbox" checked={f.exhaustion} onChange={(e) => set('exhaustion', e.target.checked)} /> Skip entries when the exhaustion axis vetoes</label>
           <label className="small" style={{ display: 'block' }}><input type="checkbox" checked={f.htf} onChange={(e) => set('htf', e.target.checked)} /> Trade only with the higher-timeframe trend</label>
@@ -112,16 +116,16 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
 
       {step === 3 && (
         <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-          <label className="field"><span>Stop distance (ATR)</span><input type="number" min={0.1} step={0.1} value={f.stop} onChange={(e) => set('stop', +e.target.value)} style={{ width: 110 }} /></label>
-          <label className="field"><span>Target (times the stop, 0 = none)</span><input type="number" min={0} step={0.5} value={f.rr} onChange={(e) => set('rr', Math.max(0, +e.target.value))} style={{ width: 110 }} /></label>
-          <label className="field"><span>Time stop (minutes held, 0 = none)</span><input type="number" min={0} step={1} value={f.maxBars} onChange={(e) => set('maxBars', Math.max(0, Math.round(+e.target.value)))} style={{ width: 110 }} /><span className="muted small">Counted in one-minute bars, whatever the chart timeframe.</span></label>
+          <label className="field"><span>Stop distance (ATR)</span>{number('stop', 0.1, 0.1, (v) => v)}</label>
+          <label className="field"><span>Target (times the stop, 0 = none)</span>{number('rr', 0, 0.5)}</label>
+          <label className="field"><span>Time stop (minutes held, 0 = none)</span>{number('maxBars', 0, 1, (v) => Math.max(0, Math.round(v)))}<span className="muted small">Counted in one-minute bars, whatever the chart timeframe.</span></label>
         </div>
       )}
 
       {step === 4 && (
         <div className="grid">
           <div className="field"><span><label htmlFor={promptId}>Strategy prompt. You can edit it.</label> {edited && <button type="button" className="ghost" onClick={() => replacePrompt(generated, false)}>Regenerate from my answers</button>}</span>
-            <textarea key={replaced} id={promptId} rows={14} defaultValue={prompt} onChange={(e) => { setPrompt(e.target.value); setEdited(true); }} style={{ fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5 }} />
+            <textarea key={replaced} id={promptId} rows={14} defaultValue={prompt} readOnly={busy} onChange={(e) => { setPrompt(e.target.value); setEdited(true); }} style={{ fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5 }} />
           </div>
           <details>
             <summary>Sharpen it with the coach (optional)</summary>
