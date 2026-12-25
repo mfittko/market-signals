@@ -66,9 +66,9 @@ const openStrategy = async (page, name, prompt) => {
   return editor;
 };
 // opens the wizard, names the strategy and walks to the given step
-const wizardStep = async (page, name, last) => {
+const wizardStep = async (page, name, last, query = '') => {
   // the page requests its list only after hydration, and a click before that is lost
-  await Promise.all([page.waitForRequest(BASE + '/api/v1/strategies'), page.goto(BASE + '/strategies', { waitUntil: 'load' })]);
+  await Promise.all([page.waitForRequest(BASE + '/api/v1/strategies'), page.goto(BASE + '/strategies' + query, { waitUntil: 'load' })]);
   await press(page.getByRole('button', { name: 'New strategy', exact: true }), 'New strategy', 'console.log');
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
   await page.getByRole('combobox', { name: 'Instrument', exact: true }).selectOption('SMOKE/TEST');
@@ -80,8 +80,8 @@ const wizardMove = async (page, button, step) => {
   await see(page.locator('[aria-current="step"]', { hasText: step }), step, 'console.log');
 };
 // walks the wizard to its Review step and returns the prompt editor
-const wizardReview = async (page, name) => {
-  await wizardStep(page, name, 'Review');
+const wizardReview = async (page, name, query) => {
+  await wizardStep(page, name, 'Review', query);
   await press(page.getByText('Sharpen it with the coach (optional)', { exact: true }), 'Sharpen it with the coach', 'console.log');
   return page.getByRole('textbox', { name: 'Strategy prompt. You can edit it.', exact: true });
 };
@@ -957,6 +957,31 @@ scenario('Review and save brings the Save button into view and saves nothing', a
   if (await page.getByRole('button', { name: 'Review and save', exact: true }).count()) throw new Error(`${current}: the wizard shows Review and save`);
 });
 
+scenario('a coach proposal can be undone when it equals the active version and applied again after a discard', async (page) => {
+  const name = 'E2E proposal again', stored = 'Stored text of the proposal check.', typed = 'Typed before the coach.', other = 'Proposed text of the coach.';
+  await createStrategy(name, stored);
+  let proposal = stored;
+  await page.route(GRILL, (route) => route.fulfill({ status: 200, json: { reply: 'A rewrite.', turn: { prompt: proposal } } }));
+  const start = page.getByRole('button', { name: 'Start the coach', exact: true }), undo = page.getByRole('button', { name: 'Undo the proposal', exact: true });
+  let editor = await openStrategy(page, name, stored);
+  await editor.fill(typed);
+  await press(start, 'Start the coach', 'console.log');
+  await holds(editor, stored, 'console.log');
+  await press(undo, 'Undo the proposal', 'console.log');
+  await holds(editor, typed, 'console.log');
+
+  proposal = other;
+  editor = await openStrategy(page, name, stored);
+  await press(start, 'Start the coach', 'console.log');
+  await holds(editor, other, 'console.log');
+  await press(listRow(page, name), name, 'console.log');
+  await answer(discard(page), 'Discard');
+  await holds(editor, stored, 'console.log');
+  await press(page.getByRole('button', { name: 'Apply to the editor', exact: true }), 'Apply to the editor', 'console.log');
+  await holds(editor, other, 'console.log');
+  await see(undo, 'Undo the proposal', 'console.log');
+});
+
 scenario('typed strategy text survives an api answer that lands inside the key press', async (page) => {
   // The page gets the held answer in the first listener of an input event, so its state changes before React reads the field.
   await page.addInitScript(() => {
@@ -980,7 +1005,7 @@ scenario('typed strategy text survives an api answer that lands inside the key p
     await holds(field, text, 'console.log');
   };
   const wizardPrompt = page.getByRole('textbox', { name: 'Strategy prompt. You can edit it.', exact: true });
-  // Name and Entry are uncontrolled, so the box can show a text that the answers of the wizard lost
+  // the wizard fields are uncontrolled, so the box can show a text that the answers of the wizard lost
   const reaches = async (text, steps) => {
     for (const step of steps) await wizardMove(page, 'Next', step);
     const prompt = await wizardPrompt.inputValue();
@@ -997,9 +1022,38 @@ scenario('typed strategy text survives an api answer that lands inside the key p
   await wizardStep(page, 'E2E typed entry', 'Entry');
   await type(page.getByRole('textbox', { name: 'When should the agent enter?', exact: true }), 'Typed entry rule.');
   await reaches('Typed entry rule.', ['Risk', 'Review']);
-  await wizardReview(page, 'E2E typed prompt');
-  await type(wizardPrompt, 'Typed wizard prompt.');
+  const query = `?name=${encodeURIComponent(name)}`;
+  for (const path of ['/api/v1/evaluation', `/api/v1/strategies/${encodeURIComponent(name)}`, '/api/v1/strategies']) {
+    await hold(path);
+    await wizardReview(page, 'E2E typed prompt', query);
+    const generated = await wizardPrompt.inputValue();
+    await type(wizardPrompt, 'Typed wizard prompt.');
+    await wizardMove(page, 'Back', 'Risk');
+    await wizardMove(page, 'Next', 'Review');
+    await holds(wizardPrompt, 'Typed wizard prompt.', 'console.log');
+    await press(page.getByRole('button', { name: 'Regenerate from my answers', exact: true }), 'Regenerate from my answers', 'console.log');
+    await holds(wizardPrompt, generated, 'console.log');
+  }
+  await hold('/api/v1/evaluation');
   await type(await openStrategy(page, name, stored), 'Typed strategy prompt.');
+
+  // the list answer after a discarded Create
+  const created = 'E2E late list', write = BASE + `/api/v1/strategies/${encodeURIComponent(created)}/versions`;
+  const release = Promise.withResolvers();
+  await page.route(write, async (route) => { await release.promise; await route.continue(); });
+  await hold('');
+  await wizardStep(page, created, 'Review');
+  await press(page.getByRole('button', { name: /^All \(/ }), 'All', 'console.log');
+  await Promise.all([page.waitForRequest(write), press(page.getByRole('button', { name: 'Create strategy', exact: true }), 'Create strategy', 'console.log')]);
+  await press(listRow(page, name), name, 'console.log');
+  await answer(discard(page), 'Discard');
+  const editor = page.getByRole('textbox', { name: 'Strategy prompt', exact: true });
+  await holds(editor, stored, 'api.log');
+  await hold('/api/v1/strategies');
+  release.resolve();
+  await type(editor, 'Typed after a discarded Create.');
+  await see(listRow(page, created), created, 'api.log');
+  await holds(editor, 'Typed after a discarded Create.', 'console.log');
 });
 
 scenario('the Strategies page shows the weekly review and its empty cases', async (page) => {

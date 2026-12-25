@@ -120,25 +120,26 @@ export function AutoGrill({ name, draft, scopes, onApply, reset = 0 }: { name: s
 
 // One place for both ways to sharpen a strategy. A proposed prompt goes straight into the editor.
 // The text from before the first proposal is kept, so one click on Undo the proposal restores it.
-export function Sharpen({ name, mode, draft, brief, scopes, onApply, onReview }: {
-  name: string; mode: 'refine' | 'create'; draft: string; brief?: string; scopes: Scope[]; onApply: (p: string) => void; onReview?: () => void;
+export function Sharpen({ name, activeVersion, mode, draft, brief, scopes, onApply, onReview }: {
+  name: string; activeVersion?: number; mode: 'refine' | 'create'; draft: string; brief?: string; scopes: Scope[]; onApply: (p: string) => void; onReview?: () => void;
 }) {
   const [tab, setTab] = useState<'guided' | 'auto'>('guided');
-  const [before, setBefore] = useState<string | null>(null);
+  const [undo, setUndo] = useState<{ before: string; proposal: string } | null>(null);
   const [reset, setReset] = useState(0);
-  useEffect(() => { setBefore(null); }, [name]);
-  // the strategy page passes onReview only while the editor differs from the active version, so without it nothing of the proposal is unsaved
-  const settled = mode === 'refine' && !onReview;
-  useEffect(() => { if (settled) setBefore(null); }, [settled, before]);
-  const apply = (p: string) => { setBefore((b) => b ?? draft); onApply(p); };
-  const discard = () => { if (before === null) return; onApply(before); setBefore(null); setReset((n) => n + 1); };
+  useEffect(() => { setUndo(null); }, [name, activeVersion]); // a save makes a new version active
+  // The strategy page passes onReview only while the editor differs from the active version. Without it, another text than the
+  // proposal means that the user went back to the stored text. A proposal that equals the active version keeps its Undo.
+  const dropped = mode === 'refine' && !onReview && undo !== null && draft.trim() !== undo.proposal.trim();
+  useEffect(() => { if (dropped) { setUndo(null); setReset((n) => n + 1); } }, [dropped]);
+  const apply = (p: string) => { setUndo((u) => ({ before: u ? u.before : draft, proposal: p })); onApply(p); };
+  const discard = () => { if (!undo) return; onApply(undo.before); setUndo(null); setReset((n) => n + 1); };
   return (
     <div>
       <div role="group" aria-label="Coach mode" style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
         <button className={tab === 'guided' ? '' : 'ghost'} aria-pressed={tab === 'guided'} onClick={() => setTab('guided')}>Guided</button>
         <button className={tab === 'auto' ? '' : 'ghost'} aria-pressed={tab === 'auto'} onClick={() => setTab('auto')}>Auto (backtest)</button>
       </div>
-      {before !== null && (
+      {undo && (
         <p className="msg" role="status" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <span>The editor now holds the coach's proposal. Nothing is saved until you save a version.</span>
           {onReview && <button onClick={onReview}>Review and save</button>}

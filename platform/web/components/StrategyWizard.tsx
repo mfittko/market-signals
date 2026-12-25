@@ -8,8 +8,8 @@ const STEPS = ['Basics', 'Style', 'Entry', 'Risk', 'Review'] as const;
 const NAME_OK = /^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,63}$/;
 const TIMEFRAMES = ['M1', 'M5', 'M15', 'H1'];
 
-// The Name and Entry fields are uncontrolled. An api answer that lands inside a key press renders a controlled field with
-// its old text before onChange runs, and the typed text is lost.
+// The Name, Entry and prompt fields are uncontrolled. An api answer that lands inside a key press renders a controlled field
+// with its old text before onChange runs, and the typed text is lost.
 export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existing: string[]; nameRef: RefObject<string>; onDone: (name: string, discarded: boolean) => void; onCancel: () => void }) {
   const [step, setStep] = useState(0);
   const [desk, setDesk] = useState<DeskRow[]>([]);
@@ -18,6 +18,8 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
   const promptId = useId();
   const [prompt, setPrompt] = useState('');
   const [edited, setEdited] = useState(false);
+  const [replaced, setReplaced] = useState(0); // the key of the prompt field, so a replaced text mounts it again
+  const replacePrompt = (p: string, byHand: boolean) => { setPrompt(p); setEdited(byHand); setReplaced((n) => n + 1); };
   const [assign, setAssign] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -118,13 +120,13 @@ export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existi
 
       {step === 4 && (
         <div className="grid">
-          <div className="field"><span><label htmlFor={promptId}>Strategy prompt. You can edit it.</label> {edited && <button type="button" className="ghost" onClick={() => setEdited(false)}>Regenerate from my answers</button>}</span>
-            <textarea id={promptId} rows={14} value={prompt} onChange={(e) => { setPrompt(e.target.value); setEdited(true); }} style={{ fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5 }} />
+          <div className="field"><span><label htmlFor={promptId}>Strategy prompt. You can edit it.</label> {edited && <button type="button" className="ghost" onClick={() => replacePrompt(generated, false)}>Regenerate from my answers</button>}</span>
+            <textarea key={replaced} id={promptId} rows={14} defaultValue={prompt} onChange={(e) => { setPrompt(e.target.value); setEdited(true); }} style={{ fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5 }} />
           </div>
           <details>
             <summary>Sharpen it with the coach (optional)</summary>
             <div style={{ marginTop: 8 }}>
-              <Sharpen name={f.name.trim()} mode="create" draft={prompt} brief={brief} scopes={f.instrument ? [{ instrument: f.instrument, granularity: f.granularity }] : []} onApply={(p) => { setPrompt(p); setEdited(true); }} />
+              <Sharpen name={f.name.trim()} mode="create" draft={prompt} brief={brief} scopes={f.instrument ? [{ instrument: f.instrument, granularity: f.granularity }] : []} onApply={(p) => replacePrompt(p, true)} />
             </div>
           </details>
           <div className="field"><span>Use it now</span>

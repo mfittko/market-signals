@@ -174,7 +174,7 @@ export default function StrategiesPage() {
 
   const loadList = useCallback(async () => {
     const r = await api<{ strategies: Summary[] }>('/strategies');
-    setList(r.strategies);
+    startTransition(() => setList(r.strategies)); // the answer can land inside a key press, see the effect below
     return r.strategies;
   }, []);
   const open = useCallback(async (name: string) => {
@@ -325,7 +325,7 @@ export default function StrategiesPage() {
             </Card>
             {!archived && (
               <Card title="Sharpen with the coach">
-                <Sharpen name={sel} mode="refine" draft={draft} scopes={scopes} onApply={(p) => setDraft(p)} onReview={dirty ? () => saveRow.current?.scrollIntoView({ block: 'center' }) : undefined} />
+                <Sharpen name={sel} activeVersion={active.version} mode="refine" draft={draft} scopes={scopes} onApply={(p) => setDraft(p)} onReview={dirty ? () => saveRow.current?.scrollIntoView({ block: 'center' }) : undefined} />
               </Card>
             )}
             <Card title="Weekly review"><WeeklyReview name={sel} reviews={reviews} error={reviewsError} /></Card>
