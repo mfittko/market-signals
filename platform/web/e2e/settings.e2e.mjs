@@ -1516,8 +1516,9 @@ for (const width of [1440, 390]) {
     assert.deepEqual(columns, width === 390 ? [[...side, ...main]] : [main, side]);
     await fits(page);
 
-    // in a short window the card is below the end of the window without the scroll
-    const direct = await open('/settings');
+    // In a short window the card is below the end of the window without the scroll. The page before is another one, so the
+    // address loads a new document: on an open /settings only the hash changes, and the router drops it while it hydrates.
+    const direct = await open('/alerts');
     await direct.setViewportSize({ width, height: 200 });
     await direct.goto(`${BASE}/settings#bots`);
     await cardOf(direct).waitFor();
