@@ -1113,7 +1113,7 @@ const ALERT_SIGNALS = [barSignal('supertrend-flip', 'sell', 'suppress', 69.7, 'T
 const candle = (i) => ({ time: bar(i), open: 69.5, high: 69.9, low: 69.1, close: i % 2 ? 69.6 : 69.4, volume: 100 + i, complete: true });
 // opens the page with this query; a later push to `live.candles` is a new bar for the next poll
 // with a `history`, the first live read fails and the chart draws the history until the next poll
-const openAlert = async (page, query, signals = ALERT_SIGNALS, { history = [], halted = false } = {}) => {
+const openAlert = async (page, query, signals = ALERT_SIGNALS, { history = [], halted = false, agents = [] } = {}) => {
   let liveFails = history.length > 0;
   const live = { source: 'store', symbol: 'SMOKE/TEST', fetchedAt: bar(80), candles: Array.from({ length: 80 }, (_, i) => candle(i)), supertrend: Array.from({ length: 80 }, (_, i) => ({ time: bar(i), value: 66, trend: 'up' })), signals, quote: { last: 93.02 } };
   const detail = await getJSON('/api/v1/instruments/smoke-test');
@@ -1126,7 +1126,7 @@ const openAlert = async (page, query, signals = ALERT_SIGNALS, { history = [], h
   await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => {
     const granularity = new URL(route.request().url()).searchParams.get('granularity') ?? 'M5';
     const on = granularity === 'M5'; // the only pair with a bot
-    return route.fulfill({ json: { ...detail, botState: { configured: on, enabled: on, halted, strategyName: null, strategyRef: null, openPosition: null }, granularity, granularities: ['M1', 'M5'].map((g) => ({ granularity: g, candles: 80, last: null })), candles: history, signals, trades: [] } });
+    return route.fulfill({ json: { ...detail, botState: { configured: on, enabled: on, halted, strategyName: null, strategyRef: null, openPosition: null }, granularity, granularities: ['M1', 'M5'].map((g) => ({ granularity: g, candles: 80, last: null })), candles: history, signals, trades: [], agents } });
   });
   await page.goto(`${BASE}/instruments/smoke-test?${query}`, { waitUntil: 'load' });
   await alertChart(page).waitFor({ timeout: SETTLE_CAP_MS });
@@ -1646,6 +1646,40 @@ const expectErrorPage = async (page) => {
   await page.locator('main .msg.err').filter({ hasText: new RegExp(`^${READ_ERROR}$`) }).waitFor({ timeout: SETTLE_CAP_MS });
   expect(await page.locator('main h1').count() === 0 && await oldData(page).count() === 0, 'the page of a failed first read shows more than the error');
 };
+// The first request that matches waits until the check answers it. The returned function gives its route.
+const holdFirst = async (page, url) => {
+  let hold;
+  const held = new Promise((resolve) => { hold = resolve; });
+  await page.route(url, (route) => hold(route), { times: 1 });
+  return () => held;
+};
+// The instrument page on M5 with one agent and typed text. The first read of the M1 page waits, and `held` gives its route.
+const openTimeframes = async (page) => {
+  await page.clock.install({ time: FIRST_READ });
+  // 80 live M5 bars and 30 live M1 bars, so the number of bars names the timeframe
+  const live = await openAlert(page, 'granularity=M5', [], { agents: [deskAgent('held', 'Test agent', 'M5')] });
+  await page.route(/\/instruments\/smoke-test\/live\?granularity=M1$/, (route) => route.fulfill({ json: { ...live, candles: live.candles.slice(0, 30) } }));
+  const held = await holdFirst(page, /\/instruments\/smoke-test\?granularity=M1$/);
+  const shows = async (title, bars) => {
+    await page.getByRole('heading', { name: `Chart · ${title}`, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await alertChart(page).and(page.locator(`[aria-label*="of ${bars} bars"]`)).waitFor({ timeout: SETTLE_CAP_MS });
+  };
+  await shows('M5', 80);
+  const message = page.getByLabel('Message', { exact: true });
+  await message.fill('Half a question');
+  return { held, shows, message, m1: page.getByRole('button', { name: 'M1', exact: true }) };
+};
+// `start` switches the agent, and the change waits until `answer`, which expects that the next read of the page is of this timeframe.
+const changeAgent = async (page) => {
+  const held = await holdFirst(page, /\/api\/v1\/agents\/held$/);
+  return {
+    start: async () => { await page.getByRole('checkbox', { name: 'Test agent M5 agent on', exact: true }).click(); await held(); },
+    answer: async (granularity) => {
+      const [read] = await Promise.all([page.waitForResponse(/\/instruments\/smoke-test\?granularity=\w+$/), held().then((route) => route.fulfill({ json: {} }))]);
+      expect(read.url().endsWith(`=${granularity}`), `after the agent change the page read ${read.url()}`);
+    },
+  };
+};
 
 Object.assign(PAGE_CHECKS, {
   'the new Desk shows no positions message while a first read is pending, and shows it after a failed one': async (page) => {
@@ -1691,26 +1725,11 @@ Object.assign(PAGE_CHECKS, {
     expect(await message.inputValue() === 'Half a question', 'the good read removed the typed text');
   },
   'after a timeframe click with a failed read, the page stays on the old timeframe with the typed text until a new click': async (page) => {
-    await page.clock.install({ time: FIRST_READ });
-    // 80 live M5 bars and 30 live M1 bars, so the number of bars names the timeframe
-    const live = await openAlert(page, 'granularity=M5', []);
-    await page.route(/\/instruments\/smoke-test\/live\?granularity=M1$/, (route) => route.fulfill({ json: { ...live, candles: live.candles.slice(0, 30) } }));
-    // the first read of the M1 page waits, and only that read fails
-    let hold;
-    const held = new Promise((resolve) => { hold = resolve; });
-    await page.route(/\/instruments\/smoke-test\?granularity=M1$/, (route) => hold(route), { times: 1 });
-    const shows = async (title, bars) => {
-      await page.getByRole('heading', { name: `Chart · ${title}`, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-      await alertChart(page).and(page.locator(`[aria-label*="of ${bars} bars"]`)).waitFor({ timeout: SETTLE_CAP_MS });
-    };
-    await shows('M5', 80);
-    const message = page.getByLabel('Message', { exact: true });
-    await message.fill('Half a question');
-    const m1 = page.getByRole('button', { name: 'M1', exact: true });
+    const { held, shows, message, m1 } = await openTimeframes(page);
     await Promise.all([page.waitForResponse(/live\?granularity=M1$/), m1.click()]);
     await page.waitForTimeout(500);
     expect(await page.getByRole('heading', { name: 'Chart · M5', exact: true }).count() === 1 && await alertChart(page).count() === 0, 'the live M1 candles show under the M5 title');
-    await (await held).fulfill({ status: 500, json: { error: READ_ERROR } });
+    await (await held()).fulfill({ status: 500, json: { error: READ_ERROR } });
     await oldData(page).waitFor({ timeout: SETTLE_CAP_MS });
     await shows('M5', 80);
     await page.waitForTimeout(500);
@@ -1722,6 +1741,30 @@ Object.assign(PAGE_CHECKS, {
     await shows('M5', 80);
     expect(await message.inputValue() === 'Half a question, and more', 'the good read after the failed click removed the typed text');
     await m1.click();
+    await shows('M1', 30);
+  },
+  'an agent change that the api answers after a failed timeframe click keeps the old timeframe and the typed text': async (page) => {
+    const { held, shows, message, m1 } = await openTimeframes(page);
+    const change = await changeAgent(page);
+    await m1.click();
+    const read = await held();
+    await change.start();
+    await read.fulfill({ status: 500, json: { error: READ_ERROR } });
+    await oldData(page).waitFor({ timeout: SETTLE_CAP_MS });
+    await shows('M5', 80);
+    await change.answer('M5');
+    await oldData(page).waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    await shows('M5', 80);
+    expect(new URL(page.url()).search === '?granularity=M5', `the address after the agent change is ${page.url()}`);
+    expect(await message.inputValue() === 'Half a question', 'the read after the agent change removed the typed text');
+  },
+  'an agent change that the api answers while the read of a clicked timeframe waits shows the clicked timeframe': async (page) => {
+    const { held, shows, m1 } = await openTimeframes(page);
+    const change = await changeAgent(page);
+    await change.start();
+    await m1.click();
+    await held();
+    await change.answer('M1');
     await shows('M1', 30);
   },
   'a failed read of the position page shows the time of the last good read until the next one, and an older read never replaces a newer one': async (page) => {

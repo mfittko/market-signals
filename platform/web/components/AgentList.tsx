@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { Fragment, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
 import { api, type Agent, type DeskAgent } from '@/lib/api';
 import { Ago, StatusPill } from '@/components/ui';
 
@@ -9,11 +9,14 @@ type Row = Pick<DeskAgent, 'id' | 'granularity' | 'runtime' | 'enabled'> & Parti
 // Changes an agent. After a refusal, refused(id) shows the message of the api until the next change of that agent.
 export function useAgentChange(onChange: () => void) {
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // the page can select another timeframe or filter before the api answers, so the newest onChange reads it again
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const change = async (id: string, patch: { enabled?: boolean; strategy?: string }) => {
     setErrors((e) => ({ ...e, [id]: '' }));
     try { await api(`/agents/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }); }
     catch (e) { return setErrors((all) => ({ ...all, [id]: e instanceof Error ? e.message : String(e) })); }
-    onChange();
+    onChangeRef.current();
   };
   // stands below the row, whose divider then goes away, so the message does not read as part of the next agent
   const refused = (id: string) => errors[id] && <div className="msg err" role="alert" style={{ overflowWrap: 'anywhere', marginBottom: 8 }}>{errors[id]}</div>;
