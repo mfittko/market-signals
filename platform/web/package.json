@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test 'lib/*.test.mjs'",
     "e2e": "node e2e/smoke.e2e.mjs",
+    "e2e:evaluation": "node e2e/evaluation.e2e.mjs",
     "e2e:settings": "node e2e/settings.e2e.mjs",
     "e2e:swing": "node e2e/swing.e2e.mjs",
     "e2e:workflows": "node e2e/workflows.e2e.mjs"

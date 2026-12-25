@@ -75,10 +75,10 @@ jobs:
 
   console-e2e:
     # Builds the console and drives every route family in WebKit against an isolated Go stack, then checks the
-    # swing trade lines and runs the operator workflow scenarios; the last scenario stops the worker.
+    # swing trade lines and the scorecards and runs the operator workflow scenarios; the last scenario stops the worker.
     # Only a test database file (/tmp/ms-console-e2e.db), test ports (API 18080, console 13000) and test
     # tokens. No provider key or notification token is set: the smoke and workflow tests stub the market data
-    # routes in the browser, and the swing test stubs only its own route. The settings test starts its own api
+    # routes in the browser, and the swing and evaluation tests stub only their own routes. The settings test starts its own api
     # on a free port, with a temporary database.
     runs-on: ubuntu-latest
     # green runs take 3 to 5 min; a WebKit install hang ran for 40+ min and must fail instead
@@ -164,6 +164,8 @@ jobs:
         run: pnpm e2e:swing
         env:
           E2E_OUT: ${{ runner.temp }}/console-e2e
+      - name: Evaluation page and paper scorecard (WebKit)
+        run: pnpm e2e:evaluation
       - name: Settings and paper bot saves (WebKit)
         run: pnpm e2e:settings
         env:
