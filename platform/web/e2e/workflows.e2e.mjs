@@ -753,7 +753,53 @@ scenario('unsaved strategy text is replaced only after a question', async (page)
   await holds(editor, 'Stored text of the other strategy.', 'api.log');
 });
 
-scenario('a list tap opens the strategy on a phone and in place of the wizard', async (page) => {
+scenario('a late strategy answer replaces no typed text', async (page) => {
+  const name = 'E2E pending answer', stored = 'Stored text of the pending answer check.', saved = 'Saved while the answer is late.';
+  await createStrategy(name, stored);
+  const editor = await openStrategy(page, name, stored);
+  const detail = BASE + `/api/v1/strategies/${encodeURIComponent(name)}`;
+  const held = [];
+  await page.route(detail, (route) => { held.push(route); });
+  const pending = async (locator, text) => {
+    await Promise.all([page.waitForRequest(detail), press(locator, text, 'console.log')]);
+    await page.evaluate(() => new Promise((ok) => setTimeout(ok, 100))); // the state of the press is rendered
+  };
+  const noEditor = async (when) => { if (await editor.count()) throw new Error(`${current}: the editor is shown ${when}`); };
+
+  // a second tap makes the first answer stale, so the editor waits for the second one
+  await pending(listRow(page, name), name);
+  await noEditor('while the answer is late');
+  await pending(listRow(page, name), name);
+  const stale = page.waitForResponse(detail);
+  await held.shift().continue();
+  await (await stale).finished();
+  await page.evaluate(() => new Promise((ok) => setTimeout(ok, 100)));
+  await noEditor('after the answer of an earlier tap');
+  await held.shift().continue();
+  await holds(editor, stored, 'api.log');
+
+  // a failed tap leaves the list, and the next tap opens the strategy
+  await pending(listRow(page, name), name);
+  await held.shift().fulfill({ status: 503, json: { error: 'Strategy unavailable' } });
+  await see(page.getByRole('alert').filter({ hasText: 'Strategy unavailable' }), 'Strategy unavailable', 'console.log');
+  await pending(listRow(page, name), name);
+  await held.shift().continue();
+  await holds(editor, stored, 'api.log');
+
+  await editor.fill(saved);
+  const steps = [['Save as v2', page, 'Saved as a new version. It is active now.', saved], ['Activate', versionRow(page, 1), 'v1 is active again.', stored]];
+  for (const [button, scope, message, want] of steps) {
+    await pending(scope.getByRole('button', { name: button, exact: true }), button);
+    if (!await editor.evaluate((el) => el.readOnly)) throw new Error(`${current}: the editor takes text while ${button} runs`);
+    await held.shift().continue();
+    await see(page.getByRole('status').filter({ hasText: message }), message, 'api.log');
+    await holds(editor, want, 'api.log');
+    if (await page.evaluate(() => document.activeElement === document.body)) throw new Error(`${current}: the focus is on the page body after ${button}`);
+  }
+  await editor.fill('Typed after the answer.'); // fill waits until the editor takes text again
+});
+
+scenario('a list tap opens the strategy on a phone and in place of the wizard',async (page) => {
   const name = 'E2E tap first', other = 'E2E tap second', text = 'Stored text of the first strategy.', otherText = 'Stored text of the second strategy.';
   await createStrategy(name, text);
   await createStrategy(other, otherText);
@@ -846,17 +892,26 @@ scenario('typed strategy text survives an api answer that lands inside the key p
     await page.evaluate(() => new Promise((ok) => setTimeout(ok, 100))); // a lost text is gone after the next render
     await holds(field, text, 'console.log');
   };
+  const wizardPrompt = page.getByRole('textbox', { name: 'Strategy prompt. You can edit it.', exact: true });
+  // Name and Entry are uncontrolled, so the box can show a text that the answers of the wizard lost
+  const reaches = async (text, steps) => {
+    for (const step of steps) await wizardMove(page, 'Next', step);
+    const prompt = await wizardPrompt.inputValue();
+    if (!prompt.includes(text)) throw new Error(`${current}: the prompt lacks "${text}": ${prompt}`);
+  };
   const name = 'E2E late answer', stored = 'Stored text of the late answer check.';
   await createStrategy(name, stored);
   await openStrategy(page, name, stored);
   await hold('/api/v1/desk');
   await press(page.getByRole('button', { name: 'New strategy', exact: true }), 'New strategy', 'console.log');
   await type(page.getByRole('textbox', { name: 'Name', exact: true }), 'E2E typed name');
+  await reaches('E2E typed name', ['Style', 'Entry', 'Risk', 'Review']);
   await hold('/api/v1/evaluation');
   await wizardStep(page, 'E2E typed entry', 'Entry');
   await type(page.getByRole('textbox', { name: 'When should the agent enter?', exact: true }), 'Typed entry rule.');
+  await reaches('Typed entry rule.', ['Risk', 'Review']);
   await wizardReview(page, 'E2E typed prompt');
-  await type(page.getByRole('textbox', { name: 'Strategy prompt. You can edit it.', exact: true }), 'Typed wizard prompt.');
+  await type(wizardPrompt, 'Typed wizard prompt.');
   await type(await openStrategy(page, name, stored), 'Typed strategy prompt.');
 });
 

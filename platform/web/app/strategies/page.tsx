@@ -140,7 +140,7 @@ export default function StrategiesPage() {
   const [boardError, setBoardError] = useState<string | null>(null);
   const [reviews, setReviews] = useState<Reviews | null>(null);
   const [reviewsError, setReviewsError] = useState<string | null>(null);
-  const latest = useRef<string | null>(null);
+  const latest = useRef<{ name: string } | null>(null); // one object per request, so an earlier answer for the same strategy is stale too
   const msgEl = useRef<HTMLParagraphElement>(null);
   const archiveDialog = useRef<HTMLDialogElement>(null);
   const archiveToggle = useRef<HTMLButtonElement>(null);
@@ -179,10 +179,10 @@ export default function StrategiesPage() {
   const open = useCallback(async (name: string) => {
     setSel(name); setMsg(null);
     // another strategy's versions must not supply this one's baseVersion: no write panel until it loads
-    if (latest.current !== name) { setVersions([]); setDraft(''); }
-    latest.current = name;
+    if (latest.current?.name !== name) { setVersions([]); setDraft(''); }
+    const request = latest.current = { name };
     const r = await api<{ versions: Version[]; scopes: Scope[] }>(`/strategies/${encodeURIComponent(name)}`);
-    if (latest.current !== name) return; // a later click already owns the panel
+    if (latest.current !== request) return; // a later click already owns the panel
     setVersions(r.versions);
     setScopes(r.scopes ?? []);
     setDraft((r.versions.find((v) => v.active) ?? r.versions[0]).prompt);
@@ -223,6 +223,7 @@ export default function StrategiesPage() {
   const tap = (name: string) => {
     toDetails.current = window.matchMedia('(max-width: 900px)').matches; // the list stands above the details
     setWizard(false);
+    latest.current = null; // no editor until the answer arrives, also for the open strategy: the answer replaces its text
     void open(name).catch((e) => setMsg({ ok: false, text: errorText(e) }));
   };
 
@@ -291,7 +292,7 @@ export default function StrategiesPage() {
                   onClick={(e) => { e.currentTarget.focus(); archiveDialog.current?.showModal(); }}>Archive</button>}>
               {archived && <p className="msg" style={{ marginTop: 0 }}>This strategy is archived. It is read-only and no agent can use it.</p>}
               {!archived && cur && inUse(cur) && <p className="muted small" style={{ marginTop: 0 }}>Used by {[cur.agents > 0 && count(cur.agents, 'agent'), cur.bots > 0 && count(cur.bots, 'bot')].filter(Boolean).join(' and ')}. Archive unlocks when none use it.{cur.bots > 0 && <> Switch each bot off or change its strategy under <Link href="/settings#bots">Paper bots in Settings</Link>.</>}</p>}
-              <textarea ref={editor} value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} aria-label="Strategy prompt" readOnly={archived}
+              <textarea ref={editor} value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} aria-label="Strategy prompt" readOnly={archived || busy}
                 style={{ width: '100%', fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5, boxSizing: 'border-box' }} />
               <div ref={saveRow} style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
                 <button disabled={busy || !dirty || !draft.trim()} onClick={() => void run(() => save(sel, draft), 'Saved as a new version. It is active now.')}>

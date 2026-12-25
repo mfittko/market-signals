@@ -24,7 +24,8 @@ function Row({ label, c }: { label: string; c: Cand }) {
       <td>{label} {c.holds !== undefined && <span className={`pill ${c.holds ? 's-succeeded' : 's-cancelled'}`}>{c.holds ? 'Holds' : 'Does not hold'}</span>}<div className="muted small">{describe(c.params)}</div></td>
       <td className="num">{c.train.trades}</td><td className="num">{r2(c.train.expectancy)}</td>
       <td className="num">{c.test.trades}</td><td className="num">{r2(c.test.expectancy)}</td>
-      <td className="num">{c.test.profitFactor.toFixed(2)}</td>    </tr>
+      <td className="num">{c.test.profitFactor.toFixed(2)}</td>
+    </tr>
   );
 }
 
