@@ -168,7 +168,7 @@ export default function Desk() {
   const paperPositions = usePositions<PaperPosition>('/portfolio', (b) => b.portfolio?.positions, `${tick} ${minute}`, newDesign);
 
   const markets = useMemo(() => ['all', ...Array.from(new Set((rows ?? []).map((r) => r.market)))], [rows]);
-  const bots = useActiveBots(minute); // a pause sends no run event
+  const bots = useActiveBots(minute, tick); // a pause sends no run event
   // an open position stays in view after its bot or agent is switched off
   const isActive = (r: DeskRow) => bots?.has(r.symbol) || r.agents.some((a) => a.enabled)
     || agentPositions.some((p) => p.instrument === r.symbol && p.needsAttention) || paperPositions.some((p) => p.instrument === r.symbol);

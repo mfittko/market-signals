@@ -1403,9 +1403,10 @@ Object.assign(PAGE_CHECKS, {
     await page.clock.fastForward(20_000);
     await expectStreams(page, 3, '20 s after the page with a refused stream was left');
   },
-  'a Desk that opens without the api gets the new design when a later stream opens, and then keeps the settings': async (page) => {
+  'a Desk that opens without the api gets the new design and its bots when a later stream opens, and then keeps the settings': async (page) => {
     await stubStreams(page);
     const state = { ...deskState(true), down: true };
+    state['/settings'].settings.bot.bots['EUR/USD|M5'] = { enabled: true }; // the Euro tile shows only because of this bot
     await stubDesk(page, state);
     let reads = 0;
     page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/v1/settings') reads++; });
@@ -1417,6 +1418,7 @@ Object.assign(PAGE_CHECKS, {
     await setStream(page, 1);
     await page.locator('main.desk-new').waitFor({ timeout: SETTLE_CAP_MS });
     await deskTile(page, 'Silver').waitFor({ timeout: SETTLE_CAP_MS });
+    await deskTile(page, 'Euro').getByText('Bot on · M5').waitFor({ timeout: SETTLE_CAP_MS }); // before the next one-minute refresh
 
     const before = reads;
     await setStream(page, 0);
