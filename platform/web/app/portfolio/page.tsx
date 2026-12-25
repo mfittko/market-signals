@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/lib/api';
 import { when } from '@/lib/time';
 import { Card, ConfirmDialog, Stat, Loading } from '@/components/ui';
@@ -10,19 +10,47 @@ import { EquityChart, type EquityPoint } from '@/components/EquityChart';
 type Trade = {
   id: number; instrument: string; side: 'long' | 'short'; notional: number; entry_price: number; entry_time: string;
   close_price: number; close_time: string; leverage: number; realized: number; close_reason: string; granularity?: string;
+  open_reason?: string | null; close_decision?: string | null; // the texts of the decisions that opened and closed it
   beforeReset?: boolean;
 };
-type Position = Partial<Trade> & { id: number; unrealized?: number; stop?: number; target?: number; price?: number; mark?: number };
+type Position = Partial<Trade> & { id: number; entry_time: string; unrealized?: number; stop?: number; target?: number; price?: number; mark?: number };
 type Portfolio = {
   startingBalance: number; cash: number; marginLocked: number; unrealized: number; equity: number; halted: boolean;
-  dayPnl?: number; realizedTotal?: number; positions: Position[]; trades: Trade[];
+  dayPnl?: number; realizedTotal?: number; positions: Position[]; trades: Trade[]; // the newest 50 trades
+  tradeCount: number; winCount: number; // of all trades since the reset, as realizedTotal
   resetAt?: string | null; // only the Go ledger sends it, and only that book can be reset
 };
 
 const money = (v: number | undefined, signed = false) =>
   v == null ? '–' : `${signed && v > 0 ? '+' : ''}${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const tone = (v: number | undefined) => (v == null || v === 0 ? undefined : v > 0 ? 'good' : 'bad') as 'good' | 'bad' | undefined;
+const toneClass = (v: number | undefined) => (tone(v) ? `${tone(v)}-t` : '');
 const slug = (s: string) => s.toLowerCase().replace('/', '-');
+const price = (v?: number | null) => (v == null ? '–' : Number(v.toFixed(5)));
+
+// A table row that opens a second row with the time and the reasons. A click on the button reaches the row.
+// A click on a link in the row only follows the link.
+function ReasonRow({ t, first, columns, children }: { t: Trade | Position; first: ReactNode; columns: number; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const none = 'No reason recorded';
+  const at = t.close_time ? `closed ${when(t.close_time)}` : `opened ${when(t.entry_time)}`;
+  return (
+    <>
+      <tr className="link" onClick={(e) => { if (!(e.target as Element).closest('a')) setOpen(!open); }}>
+        <td><span style={{ whiteSpace: 'nowrap' }}><button type="button" className="linkish" style={{ padding: '0 5px 0 0', fontSize: 20, lineHeight: '16px', verticalAlign: -2 }} aria-expanded={open} aria-label={`Reasons for ${t.instrument}, ${at}`}>{open ? '▾' : '▸'}</button>{first}</span>{t.beforeReset && <> <span className="pill">before reset</span></>}</td>
+        {children}
+      </tr>
+      {open && <tr><td colSpan={columns}>
+        {/* the table can be wider than a phone, so the text keeps to the visible width of the scroll box */}
+        <div style={{ position: 'sticky', left: 8, width: 'calc(100cqi - 16px)', overflowWrap: 'anywhere' }}>
+          <div><span className="muted">Opened</span> {when(t.entry_time)}</div>
+          <div><span className="muted">Opening reason</span> {t.open_reason ?? none}</div>
+          {t.close_reason && <div><span className="muted">Close reason</span> {t.close_reason === 'decision' ? t.close_decision ?? none : t.close_reason}</div>}
+        </div>
+      </td></tr>}
+    </>
+  );
+}
 
 export default function PortfolioPage() {
   const [p, setP] = useState<Portfolio | null>(null);
@@ -64,7 +92,6 @@ export default function PortfolioPage() {
   if (!p) return <main className="wrap grid">{heading}{error ? <p className="msg err">Portfolio unavailable: {error}</p> : <Loading full />}</main>;
 
   const counted = p.trades.filter((t) => !t.beforeReset);
-  const wins = counted.filter((t) => t.realized > 0).length;
   const recentRealized = counted.reduce((s, t) => s + t.realized, 0);
   const realized = p.realizedTotal ?? recentRealized;
   const ret = ((p.equity - p.startingBalance) / p.startingBalance) * 100;
@@ -92,7 +119,7 @@ export default function PortfolioPage() {
         <Stat label="Equity" value={money(p.equity)} hint={`${money(ret, true)}% since start`} tone={tone(p.equity - p.startingBalance)} />
         <Stat label="Cash" value={money(p.cash)} hint={`${money(p.marginLocked)} margin locked`} />
         <Stat label="Unrealized" value={money(p.unrealized, true)} tone={tone(p.unrealized)} />
-        <Stat label="Realized" value={money(realized, true)} tone={tone(realized)} hint={`${wins} of ${counted.length} trades won${earlier ? ` · earlier result of ${money(earlier, true)} not included` : ''}`} />
+        <Stat label="Realized" value={money(realized, true)} tone={tone(realized)} hint={`${p.winCount} of ${p.tradeCount} trades won${earlier ? ` · earlier result of ${money(earlier, true)} not included` : ''}`} />
         <Stat label="Today" value={money(p.dayPnl, true)} tone={tone(p.dayPnl)} />
       </div>
 
@@ -109,41 +136,38 @@ export default function PortfolioPage() {
 
       <Card title={`Open positions (${p.positions.length})`}>
         {p.positions.length === 0 ? <p className="muted">No open positions.</p> : (
-          <div className="scroll"><table>
-            <thead><tr><th>Instrument</th><th>Side</th><th className="num">Entry</th><th className="num">Stop</th><th className="num">Target</th><th className="num">Notional</th><th className="num">Unrealized</th></tr></thead>
+          <div className="scroll" style={{ containerType: 'inline-size' }}><table>
+            <thead><tr><th>Instrument</th><th className="num">Unrealized</th><th>Side</th><th className="num">Entry</th><th className="num">Stop</th><th className="num">Target</th><th className="num">Notional</th></tr></thead>
             <tbody>{p.positions.map((o) => (
-              <tr key={o.id}>
-                <td><Link href={`/instruments/${slug(o.instrument ?? '')}`}>{o.instrument}</Link></td>
+              <ReasonRow key={o.id} t={o} columns={7} first={<Link href={`/instruments/${slug(o.instrument ?? '')}`}>{o.instrument}</Link>}>
+                <td className={`num ${toneClass(o.unrealized)}`}>{money(o.unrealized, true)}</td>
                 <td>{o.side}</td>
-                <td className="num">{o.entry_price}</td>
-                <td className="num">{o.stop ?? '–'}</td>
-                <td className="num">{o.target ?? '–'}</td>
+                <td className="num">{price(o.entry_price)}</td>
+                <td className="num">{price(o.stop)}</td>
+                <td className="num">{price(o.target)}</td>
                 <td className="num">{money(o.notional)}</td>
-                <td className={`num ${tone(o.unrealized) ?? ''}`}>{money(o.unrealized, true)}</td>
-              </tr>
+              </ReasonRow>
             ))}</tbody>
           </table></div>
         )}
       </Card>
 
-      <ShadowPositions />
-
-      <Card title={`Closed trades (${p.trades.length})`} aside={p.trades.length > 10 && <button className="link" onClick={() => setShowAll(!showAll)}>{showAll ? 'Show 10' : 'Show all'}</button>}>
-        <div className="scroll"><table>
-          <thead><tr><th>Closed</th><th>Instrument</th><th className="num">Result</th><th>Side</th><th>Reason</th><th className="num">Entry</th><th className="num">Exit</th></tr></thead>
+      <Card title={p.trades.length === 50 ? 'Latest 50 closed trades' : `Closed trades (${p.trades.length})`} aside={p.trades.length > 10 && <button className="link" onClick={() => setShowAll(!showAll)}>{showAll ? 'Show 10' : 'Show all'}</button>}>
+        <div className="scroll" style={{ containerType: 'inline-size' }}><table>
+          <thead><tr><th>Closed</th><th>Instrument</th><th className="num">Result</th><th>Side</th><th className="num">Entry</th><th className="num">Exit</th></tr></thead>
           <tbody>{closed.map((t) => (
-            <tr key={t.id}>
-              <td><span style={{ whiteSpace: "nowrap" }}>{when(t.close_time)}</span>{t.beforeReset && <> <span className="pill">before reset</span></>}</td>
+            <ReasonRow key={t.id} t={t} columns={6} first={when(t.close_time)}>
               <td><Link href={`/instruments/${slug(t.instrument)}`}>{t.instrument}</Link></td>
-              <td className="num" style={{ color: `var(--${t.realized >= 0 ? "good" : "bad"})` }}>{money(t.realized, true)}</td>
+              <td className="num"><span className={toneClass(t.realized)}>{money(t.realized, true)}</span><div className="muted small">{t.close_reason}</div></td>
               <td style={{ whiteSpace: "nowrap" }}>{t.side}</td>
-              <td style={{ whiteSpace: "nowrap" }}>{t.close_reason}</td>
-              <td className="num">{t.entry_price}</td>
-              <td className="num">{t.close_price}</td>
-            </tr>
+              <td className="num">{price(t.entry_price)}</td>
+              <td className="num">{price(t.close_price)}</td>
+            </ReasonRow>
           ))}</tbody>
         </table></div>
       </Card>
+
+      <ShadowPositions />
     </main>
   );
 }

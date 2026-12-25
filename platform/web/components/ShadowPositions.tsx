@@ -29,7 +29,7 @@ export function ShadowPositions() {
   if (!rows) return null;
   const open = rows.filter((r) => r.status === 'open').length;
   return (
-    <Card title={`Agent positions, advisory (${open} open)`}>
+    <Card title={`Agent positions, advisory (${open} open)`} aside={<span className="muted small">not in the paper balance</span>}>
       {rows.length === 0 ? <p className="muted">No agent has opened a position yet. Advisory positions never touch the live paper portfolio.</p> : (
         <div className="scroll"><table>
           <thead><tr><th>Instrument</th><th className="num">P/L</th><th>Status</th><th>Side</th><th className="num">Entry</th><th className="num">Stop</th><th className="num">Held</th></tr></thead>
@@ -41,8 +41,8 @@ export function ShadowPositions() {
                 <td className="num" style={{ color: v === 0 ? undefined : `var(--${v > 0 ? 'good' : 'bad'})` }}>{fmt(v)}</td>
                 <td>{p.needsAttention ? <span className="pill s-failed">needs attention</span> : p.status === 'open' ? <span className="pill s-running">open</span> : <span className="muted">{p.exitReason || 'closed'}</span>}</td>
                 <td>{p.side}</td>
-                <td className="num">{p.entryPrice}</td>
-                <td className="num">{p.stop}</td>
+                <td className="num">{Number(p.entryPrice.toFixed(5))}</td>
+                <td className="num">{Number(p.stop.toFixed(5))}</td>
                 <td className="num" style={{ whiteSpace: 'nowrap' }}>{held(p.barsHeld)}</td>
               </tr>
             );
