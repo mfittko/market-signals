@@ -4,7 +4,7 @@ import { api } from '@/lib/api';
 import { GrillPanel } from '@/components/GrillPanel';
 import { replyIsCurrent } from '@/lib/reply-current';
 import { scopeKey as keyOf } from '@/lib/scope-key';
-import { when } from '@/lib/time';
+import { day } from '@/lib/time';
 
 export type Scope = { instrument: string; granularity: string };
 type Stats = { trades: number; winRate: number; expectancy: number; profitFactor: number; maxDrawdownR: number };
@@ -16,7 +16,6 @@ type Result = {
   coachError?: string;
 };
 
-const day = (at: string) => when(at, { hour: undefined, minute: undefined });
 const r2 = (v: number) => (v >= 0 ? '' : '−') + Math.abs(v).toFixed(2);
 const describe = (p: Params) => [`${p.stopAtr} ATR stop`, p.rr ? `${p.rr}R target` : 'no target', `exit on reversal or after ${p.maxBars} bars`, p.minAdx ? `ADX ≥ ${p.minAdx}` : null, p.minVolume ? `volume ≥ ${p.minVolume}×` : null].filter(Boolean).join(' · ');
 
