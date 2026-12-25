@@ -1,69 +1,37 @@
 'use client';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState, type RefObject } from 'react';
 import { api, isModelAgent, type DeskRow } from '@/lib/api';
-import { Sharpen, type Scope } from '@/components/AutoGrill';
+import { STYLES, buildPrompt, withStyle, type Answers } from '@/lib/strategy-prompt';
+import { Sharpen } from '@/components/AutoGrill';
 
 const STEPS = ['Basics', 'Style', 'Entry', 'Risk', 'Review'] as const;
 const NAME_OK = /^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,63}$/;
 const TIMEFRAMES = ['M1', 'M5', 'M15', 'H1'];
 
-type Style = { id: string; title: string; blurb: string; entry: string; adx: number; vol: number; htf: boolean; stop: number; rr: number };
-const STYLES: Style[] = [
-  { id: 'trend', title: 'Trend following', blurb: 'Enter when the Supertrend flips with the trend already strong.',
-    entry: 'Enter in the direction of a fresh Supertrend flip. The flip must be recent and the close must be on the flip side of the Supertrend line.', adx: 25, vol: 1, htf: true, stop: 1.5, rr: 2 },
-  { id: 'breakout', title: 'Breakout', blurb: 'Enter when price breaks the 20-bar high or low on real volume.',
-    entry: 'Enter when the close breaks the 20-bar high (long) or low (short) with the impulse axis confirming. Skip breaks that come after an extended run.', adx: 20, vol: 1.3, htf: true, stop: 1.2, rr: 2 },
-  { id: 'reversion', title: 'Mean reversion', blurb: 'Fade a stretched move back toward VWAP or the mean.',
-    entry: 'Enter against a stretched move when price is far from VWAP and the exhaustion axis shows the move is tiring. Target a return toward VWAP.', adx: 0, vol: 0, htf: false, stop: 1, rr: 1.5 },
-  { id: 'blank', title: 'Start blank', blurb: 'Write the entry rule yourself.', entry: '', adx: 0, vol: 0, htf: false, stop: 1.5, rr: 2 },
-];
-
-type F = { name: string; instrument: string; granularity: string; direction: 'both' | 'long' | 'short'; style: string;
-  entry: string; adx: number; vol: number; exhaustion: boolean; htf: boolean; stop: number; rr: number; maxBars: number };
-
-function build(f: F): string {
-  const dir = f.direction === 'both' ? 'Trade long and short.' : `Trade ${f.direction} only.`;
-  const rules = [f.entry.trim()].filter(Boolean);
-  if (f.adx > 0) rules.push(`Require ADX of at least ${f.adx}.`);
-  if (f.vol > 0) rules.push(`Require a volume ratio of at least ${f.vol}.`);
-  if (f.exhaustion) rules.push('Do not enter when the exhaustion axis vetoes the move.');
-  if (f.htf) rules.push('Trade only with the higher-timeframe trend.');
-  const lines = [
-    `Strategy ${f.name} for ${f.instrument} on ${f.granularity}. ${dir}`,
-    '',
-    'Entry:', ...rules.map((r) => `- ${r}`),
-    '',
-    'Risk:',
-    `- Place the stop ${f.stop} ATR from the entry, and beyond the nearest 20-bar extreme when that is further.`,
-    ...(f.rr > 0 ? [`- Set the target at ${f.rr} times the stop distance.`] : []),
-    ...(f.maxBars > 0 ? [`- Close the trade after ${f.maxBars} one-minute bars (${f.maxBars} minutes) without progress.`] : []),
-    '',
-    'Hold when any condition is unclear, when the flip is stale, or when the higher-timeframe trend disagrees.',
-  ];
-  return lines.join('\n');
-}
-
-export function StrategyWizard({ existing, onDone, onCancel }: { existing: string[]; onDone: (name: string) => void; onCancel: () => void }) {
+// The Name and Entry fields are uncontrolled. An api answer that lands inside a key press renders a controlled field with
+// its old text before onChange runs, and the typed text is lost.
+export function StrategyWizard({ existing, nameRef, onDone, onCancel }: { existing: string[]; nameRef: RefObject<string>; onDone: (name: string) => void; onCancel: () => void }) {
   const [step, setStep] = useState(0);
   const [desk, setDesk] = useState<DeskRow[]>([]);
-  const [f, setF] = useState<F>({ name: '', instrument: '', granularity: 'M5', direction: 'both', style: 'trend',
-    entry: STYLES[0].entry, adx: STYLES[0].adx, vol: STYLES[0].vol, exhaustion: true, htf: STYLES[0].htf, stop: STYLES[0].stop, rr: STYLES[0].rr, maxBars: 0 });
+  const [f, setF] = useState<Answers>({ name: '', instrument: '', granularity: 'M5', direction: 'both', style: 'trend',
+    entry: STYLES[0].entry, adx: STYLES[0].adx, vol: STYLES[0].vol, exhaustion: STYLES[0].exhaustion, htf: STYLES[0].htf, stop: STYLES[0].stop, rr: STYLES[0].rr, maxBars: 0 });
   const promptId = useId();
   const [prompt, setPrompt] = useState('');
   const [edited, setEdited] = useState(false);
   const [assign, setAssign] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const set = <K extends keyof F>(k: K, v: F[K]) => setF((x) => ({ ...x, [k]: v }));
+  const set = <K extends keyof Answers>(k: K, v: Answers[K]) => setF((x) => ({ ...x, [k]: v }));
+  // a ref, so typing does not render the page
+  useEffect(() => { nameRef.current = f.name; }, [nameRef, f.name]);
 
   useEffect(() => {
     api<{ instruments: DeskRow[] }>('/desk').then((r) => { setDesk(r.instruments); setF((x) => (x.instrument ? x : { ...x, instrument: r.instruments[0]?.symbol ?? '' })); }).catch(() => {});
   }, []);
   // the generated prompt follows the answers until the trader edits it by hand
-  const generated = useMemo(() => build(f), [f]);
+  const generated = useMemo(() => buildPrompt(f), [f]);
   useEffect(() => { if (!edited) setPrompt(generated); }, [generated, edited]);
 
-  const pick = (s: Style) => setF((x) => ({ ...x, style: s.id, entry: s.entry, adx: s.adx, vol: s.vol, htf: s.htf, stop: s.stop, rr: s.rr }));
   const nameError = !f.name.trim() ? 'Give the strategy a name.' : !NAME_OK.test(f.name.trim()) ? 'Use letters, digits, spaces, dots, dashes or underscores (up to 64).'
     : existing.some((n) => n.toLowerCase() === f.name.trim().toLowerCase()) ? 'A strategy with this name exists.' : null;
   const problem = step === 0 ? nameError ?? (!f.instrument ? 'Pick an instrument.' : null)
@@ -94,7 +62,7 @@ export function StrategyWizard({ existing, onDone, onCancel }: { existing: strin
       {step === 0 && (
         <div>
           <label className="field"><span>Name</span>
-            <input value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="For example: Oil breakout M5" autoFocus />
+            <input defaultValue={f.name} onChange={(e) => set('name', e.target.value)} placeholder="For example: Oil breakout M5" autoFocus />
           </label>
           <label className="field"><span>Instrument</span>
             <select value={f.instrument} onChange={(e) => set('instrument', e.target.value)}>
@@ -117,7 +85,7 @@ export function StrategyWizard({ existing, onDone, onCancel }: { existing: strin
       {step === 1 && (
         <div className="choices" role="group" aria-label="Style">
           {STYLES.map((s) => (
-            <button key={s.id} type="button" className="choice" aria-pressed={f.style === s.id} onClick={() => pick(s)}>
+            <button key={s.id} type="button" className="choice" aria-pressed={f.style === s.id} onClick={() => setF((x) => withStyle(x, s))}>
               <strong>{s.title}</strong><span className="muted small">{s.blurb}</span>
             </button>
           ))}
@@ -127,7 +95,7 @@ export function StrategyWizard({ existing, onDone, onCancel }: { existing: strin
       {step === 2 && (
         <div>
           <label className="field"><span>When should the agent enter?</span>
-            <textarea rows={4} value={f.entry} onChange={(e) => set('entry', e.target.value)} placeholder="Describe the setup in plain sentences." />
+            <textarea rows={4} defaultValue={f.entry} onChange={(e) => set('entry', e.target.value)} placeholder="Describe the setup in plain sentences." />
           </label>
           <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
             <label className="field"><span>Minimum ADX (0 = off)</span><input type="number" min={0} step={1} value={f.adx} onChange={(e) => set('adx', Math.max(0, +e.target.value))} style={{ width: 110 }} /></label>
@@ -152,7 +120,7 @@ export function StrategyWizard({ existing, onDone, onCancel }: { existing: strin
             <textarea id={promptId} rows={14} value={prompt} onChange={(e) => { setPrompt(e.target.value); setEdited(true); }} style={{ fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5 }} />
           </div>
           <details>
-            <summary>Sharpen it with the grill (optional)</summary>
+            <summary>Sharpen it with the coach (optional)</summary>
             <div style={{ marginTop: 8 }}>
               <Sharpen name={f.name.trim()} mode="create" draft={prompt} brief={brief} scopes={f.instrument ? [{ instrument: f.instrument, granularity: f.granularity }] : []} onApply={(p) => { setPrompt(p); setEdited(true); }} />
             </div>

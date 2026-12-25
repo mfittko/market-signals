@@ -1,5 +1,6 @@
 'use client';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import Link from 'next/link';
 import { api, type ApiError } from '@/lib/api';
 import { ContractError, evaluationSchema, reviewsSchema, type Evaluation, type Reviews } from '@/lib/contract';
 import { strategyConflict } from '@/lib/strategy-conflict';
@@ -23,13 +24,14 @@ function Scorecard({ name, board, error }: { name: string; board: Evaluation['sc
   return (
     <>
       <div className="scroll"><table>
-        <thead><tr><th>Version</th><th>Trades</th><th>Days</th><th>Mean R after costs</th><th>Mean R of random entries</th><th>Excess R</th></tr></thead>
+        <thead><tr><th>Version</th><th>Excess R</th><th>Trades</th><th>Days</th><th>Mean R after costs</th><th>Mean R of random entries</th></tr></thead>
         <tbody style={{ whiteSpace: 'nowrap' }}>{rows.map((r) => (
           <tr key={r.strategyDbVersion}>
-            <td>v{r.strategyDbVersion}</td><td className="num">{r.trades}</td><td className="num">{r.days}</td>
+            <td>v{r.strategyDbVersion}</td>
+            <td className="num">{withInterval(r.baseline?.excessR, r.baseline?.excessRInterval)}</td>
+            <td className="num">{r.trades}</td><td className="num">{r.days}</td>
             <td className="num">{withInterval(r.meanR, r.meanRInterval)}</td>
             <td className="num">{withInterval(r.baseline?.meanR)}</td>
-            <td className="num">{withInterval(r.baseline?.excessR, r.baseline?.excessRInterval)}</td>
           </tr>
         ))}</tbody>
       </table></div>
@@ -86,6 +88,13 @@ const fixed = (v: number) => v.toFixed(2).replace('-0.00', '0.00');
 const withInterval = (v?: number | null, range?: [number, number] | null) =>
   v == null ? '—' : fixed(v) + (range ? ` (${fixed(range[0])} to ${fixed(range[1])})` : '');
 
+// the paper result of the active version for the list; empty without a scoreboard or an active version
+function activeResult(s: Summary, board: Evaluation['scoreboard'] | null) {
+  if (!board || s.activeVersion == null) return null;
+  const r = board.find((x) => x.strategyName === s.name && x.strategyDbVersion === s.activeVersion);
+  return r ? `Mean R after costs ${withInterval(r.meanR)} · ${count(r.trades, 'trade')}` : 'no trades';
+}
+
 function verdict({ trades, days, baseline: b }: Evaluation['scoreboard'][number]) {
   if (days < 20) return `${days} of 20 trading days. The comparison with random entries needs 20.`;
   if (!b) return 'No comparison with random entries. The stored bars or the trade data do not cover every trade.';
@@ -112,13 +121,16 @@ function diffLines(a: string, b: string): { t: ' ' | '+' | '-'; s: string }[] {
   return out;
 }
 
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// a stable ref, so only the opening of the wizard scrolls and not each render
+const intoView = (el: HTMLElement | null) => { el?.scrollIntoView({ block: 'start' }); };
+
 export default function StrategiesPage() {
   const [list, setList] = useState<Summary[] | null>(null);
   const [sel, setSel] = useState<string | null>(null);
   const [versions, setVersions] = useState<Version[]>([]);
   const [scopes, setScopes] = useState<Scope[]>([]);
   const [draft, setDraft] = useState('');
-  const [compare, setCompare] = useState<number | null>(null);
   const [wizard, setWizard] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string; reload?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -133,14 +145,31 @@ export default function StrategiesPage() {
   const archiveDialog = useRef<HTMLDialogElement>(null);
   const archiveToggle = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
+  const discardDialog = useRef<HTMLDialogElement>(null);
+  const afterDiscard = useRef(() => {});
+  const wizardName = useRef('');
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const saveRow = useRef<HTMLDivElement>(null);
+  const details = useRef<HTMLDivElement>(null);
+  const toDetails = useRef(false);
   // the request disables Archive or Restore, and a disabled button loses the focus; the button shown afterwards gets it unless the operator moved on
   useEffect(() => {
     if (busy || !refocus.current) return;
     refocus.current = false;
     if (document.activeElement === document.body) archiveToggle.current?.focus({ preventScroll: true });
   }, [busy]);
-  // a conflict appears above the editor; bring it into view on a phone where the editor fills the screen
-  useEffect(() => { if (msg?.reload) msgEl.current?.scrollIntoView({ block: 'center' }); }, [msg]);
+  // the message stands above the list and the editor; it takes the focus only when the pressed button lost it and none got it back above
+  useEffect(() => {
+    if (!msg) return;
+    msgEl.current?.scrollIntoView({ block: 'center' });
+    if (document.activeElement?.matches('body, :disabled')) msgEl.current?.focus({ preventScroll: true });
+  }, [msg]);
+  // a tap in the list on a phone shows the details once they have loaded
+  useEffect(() => {
+    if (!versions.length || !toDetails.current) return;
+    toDetails.current = false;
+    intoView(details.current);
+  }, [versions]);
 
   const loadList = useCallback(async () => {
     const r = await api<{ strategies: Summary[] }>('/strategies');
@@ -148,7 +177,7 @@ export default function StrategiesPage() {
     return r.strategies;
   }, []);
   const open = useCallback(async (name: string) => {
-    setSel(name); setMsg(null); setCompare(null);
+    setSel(name); setMsg(null);
     // another strategy's versions must not supply this one's baseVersion: no write panel until it loads
     if (latest.current !== name) { setVersions([]); setDraft(''); }
     latest.current = name;
@@ -165,22 +194,37 @@ export default function StrategiesPage() {
       if (target && !matches(target, "inuse")) setFilter(target.archived ? "archived" : "unused");
       const first = target?.name ?? l.find((s) => matches(s, "inuse"))?.name ?? l[0]?.name;
       if (first) void open(first);
-    }).catch((e) => setMsg({ ok: false, text: String(e.message ?? e) }));
+    }).catch((e) => setMsg({ ok: false, text: errorText(e) }));
   }, [loadList, open]);
-  // each response holds the rows of all strategies, so the page loads it once
+  // Each response holds the rows of all strategies, so the page loads it once. It may take seconds and land inside a key press.
+  // An urgent render would then put the old text back into the prompt before its onChange runs, so these renders are transitions.
   useEffect(() => {
     const failed = (what: string, e: unknown) => (e instanceof ContractError ? e.message : `${what} unavailable. Check the API connection and reload the page.`);
-    api('/evaluation', undefined, evaluationSchema).then((r) => setBoard(r.scoreboard), (e) => setBoardError(failed('Scorecard', e)));
-    api('/strategy-reviews', undefined, reviewsSchema).then((r) => setReviews(r.reviews), (e) => setReviewsError(failed('Weekly review', e)));
+    api('/evaluation', undefined, evaluationSchema).then((r) => startTransition(() => setBoard(r.scoreboard)), (e) => startTransition(() => setBoardError(failed('Scorecard', e))));
+    api('/strategy-reviews', undefined, reviewsSchema).then((r) => startTransition(() => setReviews(r.reviews)), (e) => startTransition(() => setReviewsError(failed('Weekly review', e))));
   }, []);
 
   const shown = (list ?? []).filter((s) => matches(s, filter) && s.name.toLowerCase().includes(q.trim().toLowerCase()));
   const cur = list?.find((s) => s.name === sel);
   const archived = !!cur?.archived;
   const active = versions.find((v) => v.active) ?? versions[0];
-  const base = versions.find((v) => v.version === compare) ?? active;
   const dirty = active != null && draft.trim() !== active.prompt.trim();
-  const diff = useMemo(() => (base ? diffLines(base.prompt, draft) : []), [base, draft]);
+  const unsaved = versions.length > 0 && versions.every((v) => v.prompt.trim() !== draft.trim());
+  const diff = useMemo(() => (active ? diffLines(active.prompt, draft) : []), [active, draft]);
+
+  // Asks before an action that replaces unsaved text or closes a named wizard. Safari does not focus a clicked button, so
+  // the opener focuses itself and the dialog returns the focus to it.
+  function askFirst(e: MouseEvent<HTMLButtonElement>, go: () => void) {
+    if (!unsaved && !(wizard && wizardName.current.trim())) return go();
+    e.currentTarget.focus();
+    afterDiscard.current = go;
+    discardDialog.current?.showModal();
+  }
+  const tap = (name: string) => {
+    toDetails.current = window.matchMedia('(max-width: 900px)').matches; // the list stands above the details
+    setWizard(false);
+    void open(name).catch((e) => setMsg({ ok: false, text: errorText(e) }));
+  };
 
   async function run(fn: () => Promise<unknown>, ok: string, then?: string) {
     if (busy) return;
@@ -189,7 +233,7 @@ export default function StrategiesPage() {
     catch (e) {
       // a stale base keeps the draft; Reload fetches the strategy again and replaces it
       const c = strategyConflict((e as ApiError).status, (e as ApiError).body);
-      setMsg(c ? { ok: false, text: c.text, reload: true } : { ok: false, text: e instanceof Error ? e.message : String(e) });
+      setMsg(c ? { ok: false, text: c.text, reload: true } : { ok: false, text: errorText(e) });
     }
     finally { setBusy(false); }
   }
@@ -207,7 +251,7 @@ export default function StrategiesPage() {
       <p className="muted small" style={{ margin: 0 }}>
         Agents and paper bots judge entries with the active version of their strategy. Saving adds a new version and makes it active. Older versions stay, so any change can be rolled back.
       </p>
-      {msg && <p ref={msgEl} className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}{msg.reload && sel && <> <button className="ghost" disabled={busy} onClick={() => void loadList().then(() => open(sel)).catch((e) => setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) }))}>Reload</button></>}</p>}
+      {msg && <p ref={msgEl} tabIndex={-1} className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}{msg.reload && sel && <> <button className="ghost" disabled={busy} onClick={() => void loadList().then(() => open(sel)).catch((e) => setMsg({ ok: false, text: errorText(e) }))}>Reload</button></>}</p>}
       <div className="grid strat">
         <Card title="All strategies">
           <div role="group" aria-label="Filter strategies" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
@@ -222,33 +266,34 @@ export default function StrategiesPage() {
             <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 6 }}>
               {shown.map((s) => (
                 <li key={s.name}>
-                  <button className={s.name === sel ? '' : 'ghost'} style={{ width: '100%', textAlign: 'left' }} onClick={() => void open(s.name)} aria-current={s.name === sel}>
+                  <button className={s.name === sel ? '' : 'ghost'} style={{ width: '100%', textAlign: 'left' }} onClick={(e) => askFirst(e, () => tap(s.name))} aria-current={s.name === sel}>
                     <strong>{s.name}</strong>
                     <div className="small">{s.archived ? "archived" : (s.activeVersion == null ? "no active version" : `v${s.activeVersion} active`)} · {count(s.versions, 'version')} · {count(s.agents, 'agent')} · {count(s.bots, 'bot')}</div>
+                    <div className="small num">{activeResult(s, board)}</div>
                   </button>
                 </li>
               ))}
             </ul>
           )}
-          <button style={{ width: "100%", marginTop: 12 }} onClick={() => setWizard(true)}>New strategy</button>
+          <button style={{ width: "100%", marginTop: 12 }} onClick={(e) => { if (!wizard) askFirst(e, () => { if (active) setDraft(active.prompt); setWizard(true); }); }}>New strategy</button>
         </Card>
 
         {wizard ? (
-          <div ref={(el) => { el?.scrollIntoView({ block: "start" }); }}><Card title="New strategy">
-            <StrategyWizard existing={(list ?? []).map((s) => s.name)} onCancel={() => setWizard(false)}
-              onDone={(n) => { setWizard(false); void loadList().then(() => { setFilter("all"); return open(n); }).then(() => setMsg({ ok: true, text: `Created ${n}.` })).catch((e) => setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) })); }} />
+          <div ref={intoView}><Card title="New strategy">
+            <StrategyWizard existing={(list ?? []).map((s) => s.name)} nameRef={wizardName} onCancel={() => setWizard(false)}
+              onDone={(n) => { setWizard(false); void loadList().then(() => { setFilter("all"); return open(n); }).then(() => setMsg({ ok: true, text: `Created ${n}.` })).catch((e) => setMsg({ ok: false, text: errorText(e) })); }} />
           </Card></div>
         ) : sel && active && (
-          <div className="grid">
+          <div ref={details} className="grid">
             <Card title={`${sel} · ${archived ? "archived" : active.active ? `v${active.version} active` : `no active version, showing v${active.version}`}`} aside={archived
               ? <button ref={archiveToggle} className="ghost" disabled={busy} onClick={() => setArchived(false, "Restored.")}>Restore</button>
               : <button ref={archiveToggle} className="ghost" disabled={busy || inUse(cur)} title={(cur?.agents ?? 0) > 0 ? "Assign its agents another strategy first" : inUse(cur) ? "Switch its bots off or give them another strategy first" : "Archive this strategy"}
                   onClick={(e) => { e.currentTarget.focus(); archiveDialog.current?.showModal(); }}>Archive</button>}>
               {archived && <p className="msg" style={{ marginTop: 0 }}>This strategy is archived. It is read-only and no agent can use it.</p>}
-              {!archived && cur && inUse(cur) && <p className="muted small" style={{ marginTop: 0 }}>Used by {[cur.agents > 0 && count(cur.agents, 'agent'), cur.bots > 0 && count(cur.bots, 'bot')].filter(Boolean).join(' and ')}. Archive unlocks when none use it.{cur.bots > 0 && ' Switch each bot off in the Paper bots card in Settings or with PATCH /api/v1/settings, or give it another strategy with PATCH /api/v1/settings.'}</p>}
-              <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} aria-label="Strategy prompt" readOnly={archived}
+              {!archived && cur && inUse(cur) && <p className="muted small" style={{ marginTop: 0 }}>Used by {[cur.agents > 0 && count(cur.agents, 'agent'), cur.bots > 0 && count(cur.bots, 'bot')].filter(Boolean).join(' and ')}. Archive unlocks when none use it.{cur.bots > 0 && <> Switch each bot off or change its strategy under <Link href="/settings#bots">Paper bots in Settings</Link>.</>}</p>}
+              <textarea ref={editor} value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} aria-label="Strategy prompt" readOnly={archived}
                 style={{ width: '100%', fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5, boxSizing: 'border-box' }} />
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
+              <div ref={saveRow} style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
                 <button disabled={busy || !dirty || !draft.trim()} onClick={() => void run(() => save(sel, draft), 'Saved as a new version. It is active now.')}>
                   Save as v{(versions[0]?.version ?? 0) + 1}
                 </button>
@@ -257,7 +302,7 @@ export default function StrategiesPage() {
               </div>
               {dirty && (
                 <details open style={{ marginTop: 12 }}>
-                  <summary>Changes against v{base?.version}</summary>
+                  <summary>Changes against v{active.version}</summary>
                   <pre className="diff">{diff.map((d, i) => (
                     <div key={i} className={d.t === '+' ? 'd-add' : d.t === '-' ? 'd-del' : undefined}>{d.t} {d.s}</div>
                   ))}</pre>
@@ -265,8 +310,8 @@ export default function StrategiesPage() {
               )}
             </Card>
             {!archived && (
-              <Card title="Sharpen with the grill">
-                <Sharpen name={sel} mode="refine" draft={draft} scopes={scopes} onApply={(p) => setDraft(p)} />
+              <Card title="Sharpen with the coach">
+                <Sharpen name={sel} mode="refine" draft={draft} scopes={scopes} onApply={(p) => setDraft(p)} onReview={() => saveRow.current?.scrollIntoView({ block: 'center' })} />
               </Card>
             )}
             <Card title="Weekly review"><WeeklyReview name={sel} reviews={reviews} error={reviewsError} /></Card>
@@ -280,8 +325,8 @@ export default function StrategiesPage() {
                     <td style={{ whiteSpace: 'nowrap' }}>{new Date(v.createdAt).toLocaleDateString()}</td>
                     <td>{v.createdBy}</td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      <button className="ghost" onClick={() => { setCompare(v.version); setDraft(v.prompt); }}>Load</button>{' '}
-                      {!v.active && !archived && <button className="ghost" disabled={busy} onClick={() => void run(() => api(`/strategies/${encodeURIComponent(sel)}/versions/${v.version}/activate`, { method: 'POST', body: JSON.stringify({ baseVersion }) }), `v${v.version} is active again.`)}>Activate</button>}
+                      <button className="ghost" onClick={(e) => askFirst(e, () => { setDraft(v.prompt); intoView(editor.current); })}>Load</button>{' '}
+                      {!v.active && !archived && <button className="ghost" disabled={busy} onClick={(e) => askFirst(e, () => void run(() => api(`/strategies/${encodeURIComponent(sel)}/versions/${v.version}/activate`, { method: 'POST', body: JSON.stringify({ baseVersion }) }), `v${v.version} is active again.`))}>Activate</button>}
                     </td>
                   </tr>
                 ))}</tbody>
@@ -290,11 +335,14 @@ export default function StrategiesPage() {
             </Card>
             <ConfirmDialog ref={archiveDialog} title={`Archive ${sel}?`} confirmLabel="Archive"
               onConfirm={() => setArchived(true, "Archived. Find it under the Archived filter.")}>
-              It leaves the default list and no agent can use it. You can restore it later.
+              It leaves the default list and no agent can use it. You can restore it later.{unsaved && ' Your unsaved changes are lost.'}
             </ConfirmDialog>
           </div>
         )}
       </div>
+      <ConfirmDialog ref={discardDialog} title="Discard your unsaved changes?" confirmLabel="Discard" onConfirm={() => afterDiscard.current()}>
+        If you continue, the text that you wrote is lost.
+      </ConfirmDialog>
     </main>
   );
 }
