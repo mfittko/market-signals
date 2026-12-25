@@ -12,7 +12,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-// nodeData is testdata/node.json, recorded from the Node engine by scripts/record-candle-testdata.mjs.
+// nodeData is testdata/node.json, frozen data that was recorded from the Node engine.
 type nodeData struct {
 	Payload json.RawMessage `json:"payload"`
 	Rows    []struct {

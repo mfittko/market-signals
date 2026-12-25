@@ -126,14 +126,6 @@ so the route answers `no LLM provider configured`.
 
 ### Alert handover
 
-Run the offline rehearsal from `platform/`, with Node supporting `node:sqlite`:
-
-```sh
-go test -count=1 -v -run '^(TestAlertHandoverKeepsOneSender|TestFlipRecordDelayAtTheCycleOffset)$' ./internal/alert
-```
-
-It runs both orders below on synthetic bars with disposable stores, a fake notifier, a fake judge and a fake adapter.
-
 Run the live commands from `platform/` of the main checkout. Check these points before the start:
 
 - This checkout contains https://github.com/mfittko/market-signals/issues/609. An api without that change records flips
@@ -916,3 +908,34 @@ The Go store does not learn the Node ids of the exported rows. The commands of t
 exported Go memory a second time. Go chat drafts would clash in `strategies-import` and in `memories-import -prompts`.
 A second switch to Go after such a rollback therefore starts with a backup of the Go store (`scripts/backup.sh`) and
 needs a review of these rows before any import runs.
+
+### Rollback drill
+
+The drill passed on 2026-12-24, from 08:58 to 09:02. It ran on copies of a fresh backup. It changed no live store and
+used no live job or port. `engine-export` was built from `62ce36d`. The engine ran from a clone at `ce1e98b`, the last
+commit whose engine accepts settings writes.
+
+The owner made the backup with `platform/scripts/backup.sh <folder>` and then ran a script on it. The script did these
+steps. `<work>` is a temporary folder that the script deleted at the end:
+
+1. Copy `ms.db`, `candles.db` and `settings.json` from the backup to `<work>`.
+2. Add one Go-only edit of each kind to the copy of `ms.db`: a setting, an active strategy, a memory and an active
+   `filter` prompt.
+3. Export: `engine-export --db <work>/ms.db --sqlite <work>/candles.db --settings <work>/settings.json --out <work>/export`.
+4. Remove the API keys, the notification settings, the provider URLs, the fallback provider, the notes file and the
+   background settings from the exported `settings.json`. Set `provider` to `none`, `predictionEnabled` to `false` and
+   each cycle to one minute. Point `piBin` and `claudeBin` to `/usr/bin/false`.
+5. Start the engine as a temporary LaunchAgent with `MS_NO_NOTIFY=1`:
+   `node scripts/signal-server.mjs --port 18787 --db <work>/export/candles.db --settings <work>/export/settings.json`.
+
+| Check | Result |
+|---|---|
+| Go strategies, active versions, memories and gate prompts against the export | No row missing or different |
+| Go settings against the export, without the keys that only Go reads and the `bot` block | No key differs |
+| Enabled Node bots in the export | 0 |
+| The four Go-only edits, read from the running engine | All present, the strategy and the prompt active |
+| Strategy versions that the engine serves | 34, the number of unarchived versions in the export |
+| API keys in the running engine | None |
+| Paper cash that the engine serves | Equal to the export |
+| Signal cycle | One complete cycle without an error |
+| Paper trades after the cycle | 125, the same number as before the engine start |

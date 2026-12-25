@@ -25,8 +25,8 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-// nodeRecheck is one case of runtime/testdata/recheck.json, recorded from recheckSignal by runtime/testdata/recheck.mjs.
-// A case stores the first Bars of the file's shared candles.
+// nodeRecheck is one case of runtime/testdata/recheck.json, frozen data that was recorded from recheckSignal of the
+// Node engine. A case stores the first Bars of the file's shared candles.
 type nodeRecheck struct {
 	Name  string
 	Input struct {

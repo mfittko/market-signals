@@ -8,8 +8,7 @@ import (
 	"time"
 )
 
-// nodeData is platform/internal/alert/testdata/node.json, recorded from the Node engine by
-// scripts/record-alert-testdata.mjs.
+// nodeData is testdata/node.json, frozen data that was recorded from the Node engine.
 type nodeData struct {
 	Payloads []struct {
 		Name string            `json:"name"`

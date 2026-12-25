@@ -20,7 +20,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-// nodeFlip is one case of testdata/filter.json, recorded from processSignal by testdata/filter.mjs.
+// nodeFlip is one case of testdata/filter.json, frozen data that was recorded from processSignal of the Node engine.
 type nodeFlip struct {
 	Name  string
 	Input struct {

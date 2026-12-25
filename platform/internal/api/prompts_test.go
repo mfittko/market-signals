@@ -36,17 +36,21 @@ func TestGatePrompts(t *testing.T) {
 	if len(g) != 4 {
 		t.Fatal(g)
 	}
-	engine, err := os.ReadFile("../../../scripts/supertrend.mjs")
-	if err != nil {
-		t.Fatal(err)
+	// The first case of each fixture holds a request that the Node engine sent with its built-in prompt.
+	var filterCases []nodeContext
+	var recheck struct{ Cases []nodeContext }
+	for name, v := range map[string]any{"filter": &filterCases, "recheck": &recheck} {
+		data, err := os.ReadFile("../runtime/testdata/" + name + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, v); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for _, name := range []string{"filter", "recheck"} {
+	for name, c := range map[string]nodeContext{"filter": filterCases[0], "recheck": recheck.Cases[0]} {
 		v := g[name].(map[string]any)
-		rules, suffix, ok := strings.Cut(v["prompt"].(string), " Reply JSON:")
-		prefix := strings.ToUpper(name)
-		if !ok || !strings.Contains(string(engine), prefix+"_RULES = '"+strings.ReplaceAll(rules, "'", "\\'")+"';") ||
-			!strings.Contains(string(engine), prefix+"_SCHEMA_SUFFIX = ' Reply JSON:"+suffix+"';") ||
-			v["promptVersion"] != "builtin" || len(v["toolset"].([]any)) != 0 || len(v["drafts"].([]any)) != 0 {
+		if v["prompt"] != c.Want.Requests[0].Body.Messages[0].Content || v["promptVersion"] != "builtin" || len(v["toolset"].([]any)) != 0 || len(v["drafts"].([]any)) != 0 {
 			t.Fatal(v)
 		}
 	}
@@ -59,14 +63,10 @@ func TestGatePrompts(t *testing.T) {
 	}
 	bot := g["bot"].(map[string]any)
 	chatGate := g["chat"].(map[string]any)
-	server, err := os.ReadFile("../../../scripts/signal-server.mjs")
-	if err != nil {
-		t.Fatal(err)
-	}
 	if len(bot) != 3 || bot["strategyName"] != nil || bot["prompt"] != nil ||
 		!reflect.DeepEqual(bot["toolset"], []any{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", "web_search"}) ||
 		!reflect.DeepEqual(chatGate["toolset"], chatTools) ||
-		!strings.Contains(string(server), "const CHAT_SYSTEM = `"+strings.ReplaceAll(chatGate["prompt"].(string), "`", "\\`")+"`;") {
+		chatGate["prompt"] != chatSystem {
 		t.Fatal(bot, chatGate)
 	}
 	if _, err := st.DB.Exec(`INSERT INTO strategies(name,version,prompt,created_by,created_at,active,archived,dedicated)
