@@ -72,7 +72,8 @@ Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.
 fresh supertrend flip of the watched pairs from the Go candle store and judges it with the LLM filter
 (`platform/internal/api/flip_judge.go`). One transaction then commits the flip with its verdict, its snapshot, the
 impulse and their delivery rows. The Go Pushover dispatcher delivers these rows. `PUSHOVER_ENABLED` decides at enqueue
-time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`).
+time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`). The flip and the impulse of a
+pair in the setting `mutedPairs` get no delivery row.
 
 The flag `go` also enables Pushover messages for new fires of the [alert rules](../platform/README.md#alert-rules)
 (`platform/internal/rules/evaluate.go`). These messages need no model call. A fire that was stored while the flag was
@@ -451,7 +452,8 @@ Go-sent impulse. Go keeps ownership during the wait.
    `{"alerts": "go"}` and check it with `GET`, so Go sends again. Then repair the engine and start again at step 1.
 
 After a rollback Node does not know the impulse cooldown of Go (`impulseCooldownBars`, default 10). A new impulse soon
-after a Go-sent one can alert again.
+after a Go-sent one can alert again. Node also does not read `mutedPairs`, so it sends the flip and impulse alerts of a
+muted pair again.
 
 ### Alert delays
 

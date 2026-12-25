@@ -740,8 +740,9 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
   `signals` once, with the win rate; a flip of the same signal within 3 bars of one of the pair's newest 10 stored
   flips gets the verdict `duplicate`. A pair without that bar or without 500 bars is skipped until a later cycle. The
   hook sends each new tradeable flip to the LLM filter, unless the
-  [provider settings](../docs/job-owners.md#alerts) turn the filter off. It enqueues the flip alerts that the filter
-  does not suppress, and the impulse alerts. [Alert delivery](#alert-delivery) describes the paid filter calls.
+  [provider settings](../docs/job-owners.md#alerts) turn the filter off. For a pair that is not in
+  `mutedPairs`, it enqueues the flip alerts that the filter does not suppress, and the impulse alerts.
+  [Alert delivery](#alert-delivery) describes the paid filter calls.
 - The `watch` hook feeds the [follow-through watches](#follow-through-watches). It works only in the M1 cycle and idles
   unless `jobOwner.alerts` is `go`. It reads the store only and makes no network call. It runs after `flips`, because a
   watch judges the flips of the bar, and before `bot`, whose slow reply can use up the cycle deadline. Its clock is
