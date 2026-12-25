@@ -507,7 +507,7 @@ scenario('a new alert rule fire raises one browser notification and shows its de
   const old = rule(2, '2026-12-22T09:00:00Z', 72, 'failed'), quiet = rule(3, '2026-12-22T11:00:00Z', 73, 'sent');
   await check('a new fire without a push', [first], title(1, 70), [1, 70, 'not sent']);
   await page.evaluate(() => window.raised[0].onclick());
-  await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1', { timeout: WAIT_MS });
+  await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1&t=2026-12-22T10%3A00%3A00Z', { timeout: WAIT_MS });
   await check('a reload', [first], '', [1, 70, 'not sent']);
   await check('the next fire', [next], title(1, 71), [1, 71, 'pending']);
   await check('an old fire', [next, old], '', [2, 72, 'failed']);
@@ -538,11 +538,11 @@ scenario('a sent signal raises one browser notification', async (page) => {
   sent = true;
   await page.reload({ waitUntil: 'load' });
   await see(row.getByText('sent', { exact: true }), 'sent', 'console.log');
-  await see(row.getByText('Unfiltered', { exact: true }), 'Unfiltered', 'console.log');
+  await see(row.getByText('No filter', { exact: true }), 'No filter', 'console.log');
   const first = await raised();
   if (first !== title) throw new Error(`${current}: raised "${first}", want one "${title}"`);
   await page.evaluate(() => window.raised[0].onclick());
-  await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1', { timeout: WAIT_MS });
+  await page.waitForURL(BASE + `/instruments/smoke-test?granularity=H1&t=${encodeURIComponent(time)}`, { timeout: WAIT_MS });
   await page.goto(BASE + '/alerts', { waitUntil: 'load' });
   await page.reload({ waitUntil: 'load' });
   const again = await raised();
@@ -927,7 +927,7 @@ scenario('a new watch message raises one browser notification and its link opens
   const fresh = watchEvent('11:40', 'confirmed', 'Fresh text', '');
   await check('a new event', fresh, 'Fresh text', 'not sent');
   await page.evaluate(() => window.raised[0].onclick());
-  await page.waitForURL(BASE + '/instruments/smoke-test?granularity=M1', { timeout: WAIT_MS });
+  await page.waitForURL(BASE + '/instruments/smoke-test?granularity=M1&t=2026-12-22T11%3A40%3A00.000000000Z', { timeout: WAIT_MS });
   await check('a reload', fresh, '', 'not sent');
   await check('an old event', watchEvent('11:34', 'confirmed', 'Old text', 'failed'), '', 'failed');
   await check('a muted event', watchEvent('11:41', 'confirmed', 'SMOKE/TEST UP confirmed @ 70.2: 20-bar high on 1.7x volume', '', { muted: 'spread wide, thin hour' }), '', 'muted: wide spread, thin trading hour');
