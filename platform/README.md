@@ -263,8 +263,8 @@ has no effect. The command that copied `data/settings.json` into the store exist
   account again at its starting balance. The Portfolio page offers it as `Reset paper balance`. The refusals are in
   [Balance reset](../docs/job-owners.md#balance-reset).
 - `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the Settings page always switches
-  each configured bot on or off through the Go `PATCH` and resumes a paused bot. A bot trades only while `jobOwner.bot`
-  is `go`.
+  each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. A bot
+  trades only while `jobOwner.bot` is `go`.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
   rule), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but
@@ -552,8 +552,9 @@ before the handover.
   "verdict", "reason", "at", "promptVersion"}`. It answers 400 for a missing field, a `tz` of `Local` or an
   unknown zone, and an impulse signal; 404 when the view has no flip or `?signal=` names none; 409 while
   `jobOwner.alerts` is not `go`; and 502 when the model call fails.
-- Chart links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
-  loopback link, as the Node engine does.
+- Links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
+  loopback link, as the Node engine does. The bot pause notice links to `/settings#bots` and the drawdown halt notice to
+  `/portfolio`. When `consoleUrl` cannot be read, both use the default address, so the pause and the halt still take effect.
 - While `jobOwner.alerts` is `go`, `/api/v1/health` lists `filter_failing` in `degraded` when the LLM filter failed for
   every judged flip at the newest three bar close times of all pairs. Flips that close together count once, so one
   short outage does not raise it. Failed flips that the Node engine stored count too, so the condition can appear right

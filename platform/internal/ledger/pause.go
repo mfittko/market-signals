@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -113,7 +114,18 @@ func checkPause(ctx context.Context, tx *sql.Tx, key string, at time.Time, event
 	}
 	event.Kind = "pause"
 	event.Message = fmt.Sprintf("%s %s paused: %s. Open positions keep their stop and target.", event.Instrument, event.Timeframe, reason)
+	event.DeepLink = consoleLink(ctx, tx, "/settings#bots")
 	return alert.Enqueue(ctx, tx, event)
+}
+
+// consoleLink links a console page through the stored consoleUrl. A missing or unreadable value gives the default
+// address, because an error here would roll back the pause or the drawdown stop.
+func consoleLink(ctx context.Context, tx *sql.Tx, path string) string {
+	var raw []byte
+	var base string
+	_ = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='consoleUrl'").Scan(&raw)
+	_ = json.Unmarshal(raw, &base)
+	return alert.PageLink(base, path)
 }
 
 // ResumePause ends the pause with this journal ID, and the sum of its bot starts again at 0. A repeated resume writes
