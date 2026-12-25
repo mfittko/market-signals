@@ -1355,8 +1355,8 @@ Object.assign(PAGE_CHECKS, {
 
     // the browser repairs this drop itself
     await setStream(page, 0);
-    await page.clock.fastForward(10_000);
-    await expectStreams(page, 1, '10 s after a drop that the browser repairs');
+    await page.clock.fastForward(6000);
+    await expectStreams(page, 1, '6 s after a drop that the browser repairs');
     await Promise.all([page.waitForRequest(isData, { timeout: REFETCH_MS }), setStream(page, 1)]);
     expect(news === 2, `after a repaired drop the page has read the news ${news} times`);
 
@@ -1372,7 +1372,9 @@ Object.assign(PAGE_CHECKS, {
   'the page of one run loads after a refused first stream, and leaving a page ends its stream and its attempts': async (page) => {
     await stubStreams(page);
     let down = true;
-    await page.route(BASE + '/api/v1' + runPath, (route) => (down ? route.fulfill({ status: 500, json: { error: 'down' } }) : route.fallback()));
+    for (const path of [runPath, runPath + '/chart']) {
+      await page.route(BASE + '/api/v1' + path, (route) => (down ? route.fulfill({ status: 500, json: { error: 'down' } }) : route.fallback()));
+    }
     await page.goto(BASE + runPath, { waitUntil: 'load' });
     await page.getByRole('alert').filter({ hasText: 'down' }).waitFor({ timeout: SETTLE_CAP_MS });
     await refuseStream(page, 1);
@@ -1380,6 +1382,7 @@ Object.assign(PAGE_CHECKS, {
     await setStream(page, 1);
     await cardOf(page, 'Agent proposal').waitFor({ timeout: SETTLE_CAP_MS });
     expect(await page.locator('main [role="alert"]').count() === 0, 'the page keeps the error of its first read');
+    await cardOf(page, 'Chart').locator('svg[role="img"]').waitFor({ timeout: SETTLE_CAP_MS });
 
     // Portfolio opens no stream, so a later stream can only come from the page that was left
     const openPortfolio = async () => {
