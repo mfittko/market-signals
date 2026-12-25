@@ -1310,6 +1310,7 @@ Object.assign(PAGE_CHECKS, {
 
 // The event stream of a page. The stub keeps every stream, and the check opens, drops or refuses the newest one:
 // readyState 0 is a drop that the browser repairs itself, 1 is open and 2 is a stream that the browser gave up.
+// closedByPage is true only after the page itself closed the stream.
 const stubStreams = async (page) => {
   await page.clock.install();
   await page.addInitScript(() => {
@@ -1317,7 +1318,7 @@ const stubStreams = async (page) => {
     window.EventSource = class extends EventTarget {
       readyState = 0;
       constructor(url) { super(); this.url = url; window.streams.push(this); }
-      close() { this.readyState = 2; }
+      close() { this.readyState = 2; this.closedByPage = true; }
     };
   });
 };
@@ -1388,11 +1389,12 @@ Object.assign(PAGE_CHECKS, {
     const openPortfolio = async () => {
       await page.getByRole('link', { name: 'Portfolio', exact: true }).first().click();
       await page.getByRole('heading', { name: 'Portfolio', exact: true }).first().waitFor({ timeout: SETTLE_CAP_MS });
+      // React shows the next page before it runs the effect cleanup of the page that was left. The cleanup closes the stream
+      // and clears the timer of the next attempt in one step, so the clock may move only after the close.
+      await page.waitForFunction(() => window.streams.at(-1).closedByPage, null, { timeout: SETTLE_CAP_MS })
+        .catch((e) => { throw new Error('the page that was left did not close its stream', { cause: e }); });
     };
     await openPortfolio();
-    // React shows the next page before it runs the effect cleanup of the page that was left, so the stream closes shortly after the heading appears
-    await page.waitForFunction(() => window.streams.at(-1).readyState === 2, null, { timeout: SETTLE_CAP_MS })
-      .catch((e) => { throw new Error('the stream stays open after the page was left', { cause: e }); });
     await page.goBack();
     await cardOf(page, 'Agent proposal').waitFor({ timeout: SETTLE_CAP_MS });
     await expectStreams(page, 3, 'after the return to the run');
