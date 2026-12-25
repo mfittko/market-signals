@@ -9,10 +9,11 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     let response;
     const methods = [];
-    await page.route('**/api/v1/evaluation', route => {
+    await page.route(/\/api\/v1\/evaluation(\?|$)/, route => {
       methods.push(route.request().method());
       return route.fulfill(response);
     });
+    await page.route('**/api/v1/settings', route => route.fulfill({ json: { revision: 1, settings: { bot: { bots: { 'WTICO/USD|M5': { enabled: true } } } } } }));
     const show = async (json, status = 200) => {
       methods.length = 0;
       response = { json, status, headers: { 'X-MS-Contract': '1' } };
@@ -24,11 +25,17 @@ try {
     };
     const full = await show(report);
     assert.deepEqual(await page.locator('main h2').allTextContents(),
-      ['Scoreboard', 'Baselines', 'Gate disagreement', 'Axis expectancy', 'Decision audit']);
+      ['Scoreboard', 'Baselines', 'Bot decisions', 'Bot against alert filter', 'Result by market condition']);
     for (const value of ['Stale candles', 'Unattributed', '∞', '0%', '—', '-1.5%', '2 of 10', '0.1234%', 'Trend', 'v3', 'open long', 'Confirmed breakout']) {
       assert.ok(full.includes(value), value);
     }
     assert.equal(full.match(/Confirmed breakout/g)?.length, 1);
+    if (width === 390) {
+      const region = page.getByRole('region', { name: 'Scoreboard', exact: true });
+      await region.focus();
+      await page.keyboard.press('ArrowRight');
+      await page.waitForFunction(el => el.scrollLeft > 0, await region.elementHandle(), { timeout: 5000 });
+    }
     const proposals = await show({ ...report, scoreboard: [], stale: false, gateDisagreement: null,
       audit: [{ ...report.audit[0], reason: 'Journal note' }] });
     assert.match(proposals, /Journal note/);

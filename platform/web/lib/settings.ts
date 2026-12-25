@@ -3,7 +3,7 @@ import { api, type ApiError } from '@/lib/api';
 
 export type BotEntry = { enabled?: boolean; allocationPct?: number | null; strategyName?: string; riskPct?: number | null };
 export type Bots = Record<string, BotEntry>;
-type Values = { watchers?: string; instrument?: string; granularity?: string; bot?: { bots?: Bots }; noTradeGateEnabled?: boolean; [key: string]: unknown };
+type Values = { watchers?: string; instrument?: string; granularity?: string; bot?: { bots?: Bots }; noTradeGateEnabled?: boolean; newDesign?: boolean; [key: string]: unknown };
 export type GoSettings = { revision: number; settings: Values };
 type Held = { data?: GoSettings; reads: number; loading: number; error: string }; // reads: the number of successful reads
 
@@ -30,12 +30,12 @@ async function request(init?: RequestInit): Promise<GoSettings> {
   return data;
 }
 
-// Reads the settings again. False means the read failed and the held values stay.
-export function loadSettings(): Promise<boolean> {
+// Reads the settings again. False means the read failed or the signal ended it, and the held values stay.
+export function loadSettings(signal?: AbortSignal): Promise<boolean> {
   set({ loading: held.loading + 1 });
   return inTurn(async () => {
     try {
-      set({ data: await request(), reads: held.reads + 1, error: '' });
+      set({ data: await request({ signal }), reads: held.reads + 1, error: '' });
       return true;
     } catch (e) { set({ error: e instanceof Error ? e.message : String(e) }); return false; }
     finally { set({ loading: held.loading - 1 }); }

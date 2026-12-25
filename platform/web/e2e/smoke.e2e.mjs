@@ -13,7 +13,9 @@
 // The last checks read the menu, the phone layout, colours and filter of a stubbed alert feed, the 24-hour times, the
 // held times, the field size on a touch device, the focus below the sticky menu, the position of both
 // chart tooltips, a long tool argument, the alert line and the bar mark of an alert link, the names of the verdicts, the
-// signals table on a phone and the bot label of the instrument page.
+// signals table on a phone and the bot label of the instrument page. The Desk checks answer the routes of the Desk with
+// six markets and read both designs: the status line, the marks and the order of the tiles, the controls on a phone and
+// the messages.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -640,7 +642,7 @@ const FEED = {
   signals: { signals: [signal(0, 'alert', 1), signal(1, 'unfiltered'), signal(2, 'suppress'), signal(3, 'duplicate'), signal(4, null)] },
   runs: { runs: Array.from({ length: 40 }, (_, i) => ({ id: i + 1, status: 'succeeded', agentName: 'Trend agent', finishedAt: minute(i), proposal: { action: 'open', side: 'long', reasoning: 'Trend and volume agree.' } })) },
   portfolio: { portfolio: {
-    startingBalance: 10000, cash: 9000, marginLocked: 500, unrealized: 5, equity: 10020, halted: false, dayPnl: 15, realizedTotal: 15,
+    startingBalance: 10000, cash: 9000, marginLocked: 500, unrealized: 5, equity: 10020, halted: false, dayPnl: 15, realizedTotal: 15, tradeCount: 15, winCount: 15,
     positions: [{ id: 1, instrument: 'SMOKE/TEST', side: 'long', entry_price: 90, entry_time: minute(80), notional: 500, unrealized: 5, granularity: 'M5' }],
     trades: Array.from({ length: 15 }, (_, i) => ({ id: i + 1, instrument: 'SMOKE/TEST', side: 'short', notional: 500, entry_price: 91, entry_time: `${DAY}12:30:00Z`, close_price: 90, close_time: minute(40 + i), leverage: 1, realized: 1, close_reason: 'target', granularity: i === 14 ? 'M5' : null })),
   } },
@@ -1138,6 +1140,309 @@ Object.assign(PAGE_CHECKS, {
     const closed = await hrefs('Paper short on SMOKE/TEST closed +1.00'), opened = await hrefs('Paper long opened on SMOKE/TEST at 90');
     expect(closed[0] === `${plain}?granularity=M5` && closed.length > 1 && closed.slice(1).every((h) => h === plain), `the closed trades link to ${closed}`);
     expect(opened.join() === `${plain}?granularity=M5`, `the open position links to ${opened}`);
+  },
+});
+
+// Six markets for the Desk. Silver is stale and has a paused M15 bot, WTI and gold hold a paper position, and EUR/USD
+// has no bot and no agent.
+const hourAgo = new Date(Date.now() - 3600_000);
+const deskRow = (symbol, name, market, agents = []) => ({
+  symbol, slug: symbol.toLowerCase().replace('/', '-'), name, market, granularities: ['M5', 'M15'], dataThrough: hourAgo.toISOString(), live: true, stale: false,
+  signals: 1, lastSignal: 'sell', lastSignalAt: hourAgo.toISOString(), trades: 4, wins: 1, realized: -10, agents,
+});
+const deskAgent = (id, name, granularity, enabled = true) => ({ id, name, granularity, runtime: 'llm', enabled, legacy: false });
+const DESK_ROWS = [
+  deskRow('NAS100/USD', 'US Nasdaq 100', 'indices', [deskAgent('nas', 'Index agent', 'H1')]), deskRow('WTICO/USD', 'WTI Crude Oil', 'commodities'), deskRow('XAU/USD', 'Gold', 'metals'),
+  { ...deskRow('XAG/USD', 'Silver', 'metals', [deskAgent('xag', 'Silver swing agent', 'M15', false)]), stale: true },
+  deskRow('DE30/EUR', 'Germany 40', 'indices', [deskAgent('de', 'Index agent', 'M15')]), deskRow('EUR/USD', 'Euro', 'forex'),
+];
+const agentPosition = (id, instrument, status, needsAttention) => ({ id, instrument, granularity: 'M15', side: 'long', status, needsAttention });
+const deskState = (newDesign) => ({
+  down: false, // true: every route of the Desk fails
+  hang: false, // true: no route of the Desk answers; a path: only that route does not answer
+  '/desk': { instruments: DESK_ROWS },
+  '/settings': { revision: 1, settings: { ...(newDesign === undefined ? {} : { newDesign }), bot: { bots: Object.fromEntries(['NAS100/USD|M5', 'WTICO/USD|M5', 'XAU/USD|M5', 'XAG/USD|M15'].map((pair) => [pair, { enabled: true }])) } } },
+  '/health': { ok: true, mode: 'shadow', degraded: [], halted: false, bots: [{ combo: 'XAG/USD|M15', pause: { id: 1, reason: 'loss' } }] },
+  '/positions': { positions: [agentPosition(7, 'XAG/USD', 'open', true), agentPosition(8, 'XAU/USD', 'open', false), agentPosition(9, 'NAS100/USD', 'closed', true)] },
+  '/portfolio': { portfolio: { positions: [{ id: 1, instrument: 'WTICO/USD', side: 'short', unrealized: 49.3 }, { id: 2, instrument: 'XAU/USD', side: 'long', unrealized: -66.63 }] } },
+  '/swing-trades': { ok: true, trades: [], error: null },
+});
+// state[path] is the answer of a route, and a missing one fails
+const stubDesk = async (page, state) => {
+  await stubMarket(page);
+  await page.route(/\/api\/v1\/(?:desk|settings|health|positions|portfolio|swing-trades)(?:\?|$)/, (route) => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    const path = pathname.slice('/api/v1'.length);
+    let json = state[path];
+    if (state.hang === true || state.hang === path) return;
+    if (state.down || !json) return route.fulfill({ status: 500, json: { error: 'down' } });
+    const status = searchParams.get('status');
+    if (json.positions && status) json = { positions: json.positions.filter((p) => p.status === status) };
+    return route.fulfill({ headers: { 'X-MS-Contract': '1' }, json });
+  });
+};
+const openDesk = async (page, state, viewport) => {
+  await stubDesk(page, state);
+  if (viewport) await page.setViewportSize(viewport);
+  await page.goto(BASE + '/', { waitUntil: 'load' });
+  await deskTile(page, 'Silver').getByText('Bot paused · M15', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+};
+const deskTile = (page, name) => page.locator('.tile').filter({ has: page.getByRole('heading', { name, exact: true }) });
+const tileNames = (page) => page.locator('a.card.inst h3').allInnerTexts();
+const expectNames = async (page, want) => { const names = (await tileNames(page)).join(); expect(names === want.join(), `the tiles are ${names}`); };
+const DESK_FAULT = (name, detail) => ({ name, detail });
+const stoppedOn = async (page) => {
+  const names = [];
+  for (const tile of await page.locator('.tile').all()) if (await tile.getByText('Price data stopped', { exact: true }).count()) names.push(await tile.locator('h3').innerText());
+  return names.join();
+};
+const HEALTHY = 'All systems working';
+
+Object.assign(PAGE_CHECKS, {
+  'the new Desk says that all systems work and links to Runs': async (page) => {
+    await openDesk(page, deskState(true));
+    const link = page.getByRole('link', { name: HEALTHY, exact: true });
+    await link.waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await link.getAttribute('href') === '/runs', 'the status does not link to Runs');
+    expect(await page.locator('main [role="alert"], main .msg').count() === 0, 'a healthy Desk shows a message');
+  },
+  'the new Desk names a stopped feed in one sentence with a link to Runs': async (page) => {
+    const state = deskState(true);
+    state['/health'].degraded = [DESK_FAULT('feed_unreachable', 'the candle keeper could not fetch or store XAU/USD|M5')];
+    state['/health'].halted = true;
+    await openDesk(page, state);
+    const block = page.locator('.system .msg');
+    await block.waitFor({ timeout: SETTLE_CAP_MS });
+    const lines = await block.locator('div div').allInnerTexts();
+    expect(lines.length === 2 && /^Gold gets no new prices since .*\d\d:\d\d\.$/.test(lines[0]) && lines[1] === 'Paper trading is halted, so the bots open no new trades.', `the faults read ${JSON.stringify(lines)}`);
+    const link = block.getByRole('link', { name: 'Open Runs', exact: true });
+    expect(await link.getAttribute('href') === '/runs', 'the faults do not link to Runs');
+    const last = await block.locator('div div').last().boundingBox();
+    expect((await link.boundingBox()).y >= last.y + last.height, 'the link stands beside the sentences');
+    expect(await page.getByText(HEALTHY).count() === 0, 'a Desk with faults shows the healthy text');
+  },
+  'the new Desk shows one message for a lost connection and never flashes it on a page load': async (page) => {
+    // the page keeps each text that it showed; the stream opens after one second
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        constructor() { super(); window.stream = this; setTimeout(() => this.onopen?.(), 1000); }
+        close() {}
+      };
+      window.shown = [];
+      new MutationObserver(() => {
+        const now = [...document.querySelectorAll('main .msg')].map((el) => el.innerText).join(' | ');
+        if (now !== window.shown.at(-1)) window.shown.push(now);
+      }).observe(document, { childList: true, subtree: true, characterData: true });
+    });
+    const state = deskState(true);
+    await openDesk(page, state);
+    const healthy = page.getByRole('link', { name: HEALTHY, exact: true });
+    await healthy.waitFor({ timeout: SETTLE_CAP_MS });
+    await page.waitForTimeout(6000); // longer than the wait before the message
+    const early = (await page.evaluate(() => window.shown)).filter(Boolean);
+    expect(!early.length, `the page load showed ${JSON.stringify(early)}`);
+
+    state.down = true;
+    await page.evaluate(() => window.stream.onerror());
+    const lost = page.locator('main .msg').filter({ hasText: 'No connection to the server.' });
+    await lost.waitFor({ timeout: 10_000 });
+    await deskTile(page, 'Silver').getByText('Bot state unknown · M15', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS }); // the reads after the drop have failed
+    await page.waitForTimeout(500);
+    const messages = await page.locator('main .msg, main [role="alert"]').allInnerTexts();
+    expect(messages.length === 1 && await lost.count() === 1, `the messages are ${JSON.stringify(messages)}`);
+    expect(await page.getByText(HEALTHY).count() === 0, 'a lost connection shows the healthy text');
+    const nasdaq = deskTile(page, 'US Nasdaq 100');
+    const chip = await nasdaq.getByText('Bot state unknown · M5', { exact: true }).boundingBox();
+    const star = await nasdaq.getByRole('button').boundingBox();
+    expect(star.x >= chip.x + chip.width && star.y < chip.y + chip.height, `the star stands at ${JSON.stringify(star)}, the chip at ${JSON.stringify(chip)}`);
+
+    // the server answers again, although the browser gave up on the stream
+    state.down = false;
+    await healthy.waitFor({ timeout: SETTLE_CAP_MS });
+    await page.waitForTimeout(6000); // longer than the time between two reads
+    expect(await page.locator('main .msg').count() === 0, 'a closed stream shows a message while the server answers');
+
+    // the server stops answering while the stream is still closed; at the end the stream opens again
+    state.hang = true;
+    await lost.waitFor({ timeout: 10_000 });
+    state.hang = false;
+    await page.evaluate(() => window.stream.onopen());
+    await healthy.waitFor({ timeout: SETTLE_CAP_MS });
+    const shown = await page.evaluate(() => window.shown);
+    const text = 'No connection to the server. The data on this page can be old.\nOpen Runs';
+    expect(JSON.stringify(shown.map((s) => s.replace(/\n+/g, '\n'))) === JSON.stringify(['', text, '', text, '']), `the page showed ${JSON.stringify(shown)}`);
+  },
+  'the Desk links an open agent position that needs attention, in both designs': async (page) => {
+    for (const newDesign of [false, true]) {
+      await openDesk(page, deskState(newDesign));
+      const links = page.getByRole('link', { name: 'Agent position needs attention: open it', exact: true });
+      await links.first().waitFor({ timeout: SETTLE_CAP_MS });
+      const hrefs = await links.evaluateAll((els) => els.map((el) => `${el.closest('.tile').querySelector('h3').textContent} ${el.getAttribute('href')} ${!!el.parentElement.closest('a')}`));
+      expect(hrefs.join() === 'Silver /positions/7 false', `newDesign ${newDesign}: the links are ${hrefs}`);
+      await page.unrouteAll();
+    }
+  },
+  'the filter of the Desk keeps a market with an open position and no bot or agent': async (page) => {
+    const filtered = async (count) => {
+      const filter = page.getByRole('checkbox', { name: new RegExp(`^Only .*\\(${count} of 6\\)$`) });
+      await filter.waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await filter.isChecked(), 'the filter is off, so this check proves nothing');
+    };
+    for (const newDesign of [false, true]) {
+      const state = deskState(newDesign);
+      state['/positions'].positions = [agentPosition(10, 'EUR/USD', 'open', true)];
+      await openDesk(page, state);
+      const link = deskTile(page, 'Euro').getByRole('link', { name: 'Agent position needs attention: open it', exact: true });
+      await link.waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await link.getAttribute('href') === '/positions/10', `newDesign ${newDesign}: the link is wrong`);
+      await filtered(6);
+      await page.unrouteAll();
+    }
+    const state = deskState(true);
+    state['/positions'].positions = [];
+    state['/portfolio'].portfolio.positions = [{ id: 3, instrument: 'EUR/USD', side: 'long', unrealized: 1 }];
+    await openDesk(page, state);
+    await deskTile(page, 'Euro').getByText('Open paper position', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await filtered(6);
+  },
+  'the new Desk puts a paused bot first and keeps the favourites above it': async (page) => {
+    await openDesk(page, deskState(true));
+    await expectNames(page, ['Silver', 'US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Germany 40']);
+    await deskTile(page, 'Germany 40').getByRole('button', { name: 'Add Germany 40 to favourites' }).click();
+    await page.getByRole('region', { name: 'Favourites' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await expectNames(page, ['Germany 40', 'Silver', 'US Nasdaq 100', 'WTI Crude Oil', 'Gold']);
+  },
+  'a failed health read keeps the place and the link of a paused bot until a read reports no pause': async (page) => {
+    await page.clock.install();
+    for (const newDesign of [false, true]) {
+      const state = deskState(newDesign);
+      const health = state['/health'];
+      await openDesk(page, state);
+      const plain = ['US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Silver', 'Germany 40'];
+      const first = newDesign ? ['Silver', ...plain.filter((name) => name !== 'Silver')] : plain;
+      const reads = async (label, names, href) => {
+        await page.clock.fastForward(60_000);
+        await deskTile(page, 'Silver').getByText(label, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+        await expectNames(page, names);
+        const got = await deskTile(page, 'Silver').locator('a.card.inst').getAttribute('href');
+        expect(got === href, `newDesign ${newDesign}, ${label}: the silver tile links to ${got}`);
+      };
+      delete state['/health'];
+      await reads('Bot state unknown · M15', first, '/instruments/xag-usd?granularity=M15');
+      state['/health'] = { ...health, bots: [{ combo: 'XAG/USD|M15', pause: null }] };
+      await reads('Bot on · M15', plain, '/instruments/xag-usd');
+      await page.unrouteAll();
+    }
+  },
+  'the Desk shows its tiles while the first settings read hangs': async (page) => {
+    await stubDesk(page, { ...deskState(true), hang: '/settings' });
+    await page.goto(BASE + '/', { waitUntil: 'load' });
+    await deskTile(page, 'US Nasdaq 100').waitFor({ timeout: 10_000 });
+    expect(await page.getByText('Loading').count() === 0, 'the page still loads');
+  },
+  'the new Desk shows open paper positions, and none after a failed portfolio read': async (page) => {
+    await page.clock.install();
+    const state = deskState(true);
+    await openDesk(page, state);
+    const row = (name) => deskTile(page, name).locator('.row').filter({ hasText: 'Open paper position' });
+    await row('Gold').waitFor({ timeout: SETTLE_CAP_MS });
+    for (const [name, want, tone] of [['WTI Crude Oil', 'short +49.30', 'good-t'], ['Gold', 'long −66.63', 'bad-t']]) {
+      const text = await row(name).locator('strong').innerText();
+      expect(text === want && await row(name).locator(`.${tone}`).count() === 1, `${name} shows ${text}`);
+    }
+    expect(await page.getByText('Open paper position').count() === 2, 'another tile shows a position');
+    delete state['/portfolio'];
+    await page.clock.fastForward(60_000);
+    await row('Gold').waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    expect(await page.getByText('Open paper position').count() === 0, 'a position stays after a failed read');
+  },
+  'the Desk marks stopped price data only with a feed fault': async (page) => {
+    const state = deskState(false);
+    for (const [name, detail, want] of [
+      [null, null, ''], // Silver is stale, as on a closed market
+      ['monitor_overdue', 'positions not judged', ''],
+      ['feed_age', 'stored candles are more than 3 bars behind for XAU/USD|M5', 'Gold'],
+      ['feed_unreachable', 'the candle keeper has not finished a sweep for over 5 minutes', 'Silver'],
+      ['feed_unreachable', 'the candle keeper could not fetch or store WTICO/USD|M5', 'WTI Crude Oil,Silver'],
+    ]) {
+      state['/health'].degraded = name ? [DESK_FAULT(name, detail)] : [];
+      await openDesk(page, state);
+      const got = await stoppedOn(page);
+      expect(got === want, `with ${name} the chip stands on "${got}"`);
+      expect(await page.locator('main').getByText('stale').count() === 0, 'the word stale shows');
+      await page.unrouteAll();
+    }
+  },
+  'the new Desk on a phone has the size and candle controls below the tiles': async (page) => {
+    await openDesk(page, deskState(true), VIEWPORTS.phone);
+    const controls = page.locator('main [aria-label="Tile size"], main [aria-label="Candle resolution"]');
+    const tiles = page.locator('.tile');
+    const visible = async () => (await Promise.all((await controls.all()).map(async (c) => (await c.isVisible() ? c.boundingBox() : null)))).filter(Boolean);
+    const last = await tiles.last().boundingBox();
+    const below = await visible();
+    expect(below.length === 2 && below.every((b) => b.y >= last.y + last.height), `the controls stand at ${JSON.stringify(below)}, the last tile at ${JSON.stringify(last)}`);
+    const filter = await page.locator('.filters .switch').boundingBox();
+    expect(filter.height >= 44, `the filter row is ${filter.height} px high`);
+    await tiles.last().getByRole('button').focus();
+    await page.keyboard.press(TAB);
+    expect(await focused(page.getByRole('group', { name: 'Tile size' }).getByRole('button', { name: 'S', exact: true })), 'Tab does not go from the last tile to the size control');
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(width <= VIEWPORTS.phone.width, `the page is ${width} px wide`);
+    await page.setViewportSize(VIEWPORTS.desktop);
+    const first = await tiles.first().boundingBox();
+    const above = await visible();
+    expect(above.length === 2 && above.every((b) => b.y < first.y), 'the desktop has the controls below the tiles');
+  },
+  'a Desk that opens without the api shows one error and no loading text': async (page) => {
+    const state = deskState(true);
+    // without the settings the page has the old layout; when only the settings answer, it has the new one
+    for (const [answers, newLayout] of [[{ ...state, down: true }, 0], [{ '/settings': state['/settings'] }, 1]]) {
+      await stubDesk(page, answers);
+      await page.goto(BASE + '/', { waitUntil: 'load' });
+      await page.getByRole('alert').filter({ hasText: 'Cannot reach the control plane: down' }).waitFor({ timeout: SETTLE_CAP_MS });
+      await page.waitForTimeout(500); // the loading text waits for 200 ms, and the other reads may still fail
+      expect(await page.locator('main.desk-new').count() === newLayout, `new layout ${newLayout}: the page has the other layout`);
+      const messages = await page.locator('main .msg, main [role="alert"]').allInnerTexts();
+      expect(messages.length === 1, `new layout ${newLayout}: the messages are ${JSON.stringify(messages)}`);
+      expect(await page.getByText('Loading').count() === 0, `new layout ${newLayout}: the page still loads`);
+      await page.unrouteAll();
+    }
+  },
+  'an empty filter offers all instruments and keeps the focus': async (page) => {
+    for (const newDesign of [false, true]) {
+      await openDesk(page, deskState(newDesign), VIEWPORTS.phone);
+      if (newDesign) await deskTile(page, 'Gold').getByRole('button', { name: 'Add Gold to favourites' }).click();
+      await page.getByRole('button', { name: 'forex', exact: true }).click();
+      await page.getByText(`No ${newDesign ? 'other ' : ''}instruments match these filters.`).waitFor({ timeout: SETTLE_CAP_MS });
+      const all = page.getByRole('button', { name: 'Show all instruments', exact: true });
+      const { height } = await all.boundingBox();
+      expect(height >= 44, `newDesign ${newDesign}: the button is ${height} px high`);
+      await all.focus();
+      await page.keyboard.press('Enter');
+      await deskTile(page, 'Euro').getByText('EUR/USD', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect((await tileNames(page)).length === 6, 'not every instrument shows');
+      expect(await focused(page.getByRole('button', { name: 'all', exact: true })), 'the focus is lost with the button');
+      await page.unrouteAll();
+    }
+  },
+  'without the new design the Desk keeps its order, its controls and its header': async (page) => {
+    for (const newDesign of [undefined, false]) {
+      const state = deskState(newDesign);
+      state['/health'].degraded = [DESK_FAULT('monitor_overdue', 'positions not judged')];
+      await openDesk(page, state, VIEWPORTS.phone);
+      await expectNames(page, ['US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Silver', 'Germany 40']);
+      const header = (await page.locator('.top').innerText()).replace(/\s+/g, ' ');
+      expect(header.startsWith('Desk Paper trading only Realized −60.00 · 6 of 24 trades won Tiles S M L Candles'), `the header reads ${header}`);
+      expect(await page.locator('[aria-label="Tile size"]').count() === 1 && await page.locator('[aria-label="Candle resolution"]').count() === 1, 'the controls show twice');
+      expect((await page.getByRole('group', { name: 'Tile size' }).boundingBox()).y < (await page.locator('.tile').first().boundingBox()).y, 'the controls stand below the tiles');
+      await page.getByRole('checkbox', { name: 'Only instruments with a bot or agent on, or a paused bot (5 of 6)', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      const gold = (await deskTile(page, 'Gold').innerText()).replace(/\s+/g, ' ');
+      expect(/metals · M5 M15 −10\.00 · 1\/4 won Last signal sell 1h ago · last candle 1h ago No agents$/.test(gold), `the gold tile reads ${gold}`);
+      expect(await page.locator('.system').count() === 0 && await page.getByText(HEALTHY).count() === 0, 'the old Desk shows a status line');
+      expect(await page.getByText('Open paper position').count() === 0, 'the old Desk shows a paper position');
+      expect(await page.getByRole('region', { name: 'Favourites' }).count() === 0, 'the empty Favourites section shows');
+      await page.unrouteAll();
+    }
   },
 });
 
