@@ -75,6 +75,14 @@ async function startStack(owner, goSettings) {
     },
     pause: (instrument, granularity, loss = '690.00') => stack.journal('pause', `closed trades lost ${loss}, limit 666.67`,
       { instrument, granularity, loss: Number(loss), limit: 2000 / 3, startingBalance: 10000 }),
+    strategies(rows) { // [name, active, archived]
+      const store = new DatabaseSync(db);
+      store.exec('PRAGMA busy_timeout = 5000');
+      const insert = store.prepare(`INSERT INTO strategies (name, version, prompt, created_by, created_at, active, archived, dedicated)
+        VALUES (?, 1, 'Buy.', 'e2e', '2026-01-02T12:00:00.000000Z', ?, ?, 0)`);
+      for (const row of rows) insert.run(...row);
+      store.close();
+    },
     halt(halted) {
       const store = new DatabaseSync(db);
       store.exec('PRAGMA busy_timeout = 5000');
@@ -210,7 +218,8 @@ for (const width of [1280, 390]) {
     const box = botBox(page, 'WTICO/USD M5');
     await ticked(box, false);
     const card = cardOf(page);
-    assert.match(await card.innerText(), /A bot that is off opens nothing\. Its open position keeps its stop and target\..*PATCH \/api\/v1\/settings/s);
+    assert.match(await card.innerText(), /A bot that is off opens nothing\. Its open position keeps its stop and target\. A strategy can exclude a pair, and then the bot opens nothing there\./);
+    assert.doesNotMatch(await card.innerText(), /PATCH/);
     assert.equal(await card.getByRole('status').count(), 1, 'the status region is mounted before the save');
     assert.equal(await card.getByRole('alert').count(), 1, 'the alert region is mounted before the save');
     await box.focus();
@@ -463,11 +472,14 @@ for (const width of [1280, 390]) {
     await saves(llm, saveIn(llm), { maxCompletionTokens: 2048 });
     await model.fill('new-model');
     await saves(llm, saveIn(llm), { model: null, models: { 'openai-compatible': 'new-model' } });
-    await model.fill('');
-    await saves(llm, saveIn(llm), { models: { 'openai-compatible': null } });
-
-    // the browser stops a missing base URL, and Go refuses another one
+    // the browser stops a missing model and a missing base URL, and Go refuses another base URL
     const count = sent.length;
+    for (const missing of ['', '  ']) {
+      await model.fill(missing);
+      await pressed(page, saveIn(llm));
+      assert.equal(await model.evaluate((el) => el.validity.valid), false, `the model "${missing}" is accepted`);
+    }
+    await model.fill('new-model');
     await key.fill('sk-draft');
     for (const missing of ['', '  ', 'models.example']) {
       await base.fill(missing);
@@ -513,7 +525,7 @@ for (const width of [1280, 390]) {
     await page.reload();
     await llm.waitFor();
     assert.deepEqual([await provider.inputValue(), await model.inputValue(), await base.inputValue(), await tokens.inputValue()],
-      ['openai-compatible', '', 'https://models.example/v2', '2048'], 'the reload shows other model settings');
+      ['openai-compatible', 'new-model', 'https://models.example/v2', '2048'], 'the reload shows other model settings');
     assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '3');
     await ticked(footnotes, false);
     await ticked(alerts.getByRole('checkbox', { name: /^Pushover/ }), true);
@@ -1072,6 +1084,7 @@ const PAUSE_SETTINGS = {
 };
 const pausedBot = (page, pair) => cardOf(page).getByRole('group', { name: `${pair} pause`, exact: true });
 const resumeOf = (page, pair) => cardOf(page).getByRole('button', { name: `Resume ${pair} paper bot`, exact: true });
+const clearOf = (page, pair) => cardOf(page).getByRole('button', { name: `Clear pause of ${pair} paper bot`, exact: true });
 const tile = (page, name) => page.locator('a.card.inst').filter({ has: page.getByRole('heading', { name, exact: true }) });
 const chartBot = (page) => page.getByRole('group', { name: 'Paper bot', exact: true });
 const shows = (region, text) => region.getByText(text, { exact: true }).waitFor();
@@ -1088,9 +1101,9 @@ for (const width of [1280, 390]) {
     const smoke = pausedBot(page, 'SMOKE/TEST M5');
     await shows(smoke, 'Paused');
     await shows(smoke, 'closed trades lost 690.00, limit 666.67');
-    await shows(card, '1 of 4 on, 3 paused');
+    await shows(card, '1 of 4 on, 2 paused'); // without the bot that is off
     assert.equal(await pausedBot(page, 'SMOKE/TEST H1').count(), 0);
-    await shows(pausedBot(page, 'XAU/USD H1'), 'Paused');
+    await shows(pausedBot(page, 'XAU/USD H1'), 'Off, loss limit reached');
     await ticked(botBox(page, 'XAU/USD H1'), false);
     await shows(pausedBot(page, 'BTC/USD M5'), 'closed trades lost 710.00, limit 666.67');
     assert.equal(await botBox(page, 'BTC/USD M5').count(), 0, 'a pair without a bot entry has a switch');
@@ -1128,13 +1141,13 @@ for (const width of [1280, 390]) {
     await says(smoke, 'status', 'Resumed. Earlier losses no longer count.');
     await resumeOf(page, 'SMOKE/TEST M5').waitFor({ state: 'detached' });
     assert.ok(await focused(smoke), 'the focus is lost with the button');
-    await shows(card, '2 of 4 on, 2 paused');
+    await shows(card, '2 of 4 on, 1 paused');
     assert.deepEqual(posts, [`/api/v1/bot-pauses/${before[1]['SMOKE/TEST|M5']}/resume`], 'the second press sent a request');
     assert.deepEqual([await stack.stored(), await stack.pauses()], [before[0], { ...before[1], 'SMOKE/TEST|M5': null }], 'the resume changed another bot');
 
     await pressed(page, resumeOf(page, 'BTC/USD M5'));
     await says(pausedBot(page, 'BTC/USD M5'), 'status', 'Resumed. Earlier losses no longer count.');
-    await shows(card, '2 of 4 on, 1 paused');
+    await shows(card, '2 of 4 on');
     assert.ok(await focused(pausedBot(page, 'BTC/USD M5')));
     await says(smoke, 'status', 'Resumed.');
     await shows(pausedBot(page, 'XAU/USD H1'), 'closed trades lost 700.00, limit 666.67');
@@ -1142,7 +1155,7 @@ for (const width of [1280, 390]) {
     await card.screenshot({ path: join(OUT, `settings-resumed-${width}.png`) });
 
     await page.reload();
-    await shows(card, '2 of 3 on, 1 paused');
+    await shows(card, '2 of 3 on');
     assert.equal(await smoke.count() + await pausedBot(page, 'BTC/USD M5').count(), 0);
     await desk.reload();
     await shows(tile(desk, 'Smoke test'), 'Bot on · M5 H1');
@@ -1277,7 +1290,7 @@ await scenario('a late state, a lost resume answer and a newer pause are told ap
   const [card, smoke, gold] = [cardOf(page), pausedBot(page, 'SMOKE/TEST M5'), pausedBot(page, 'XAU/USD H1')];
   await shows(card, 'reading state…');
   held.resolve();
-  await shows(card, '1 of 3 on, 2 paused');
+  await shows(card, '1 of 3 on, 1 paused');
 
   await pressed(page, resumeOf(page, 'SMOKE/TEST M5'));
   await says(smoke, 'status', 'Resumed.');
@@ -1285,9 +1298,9 @@ await scenario('a late state, a lost resume answer and a newer pause are told ap
   // the api stores the resume, and its answer never arrives
   let lose = (route) => route.abort();
   await page.route('**/api/v1/bot-pauses/*/resume', async (route) => { await stack.call('POST', new URL(route.request().url()).pathname.slice('/api/v1'.length)); await lose(route); });
-  await pressed(page, resumeOf(page, 'XAU/USD H1'));
-  await says(gold, 'alert', 'The resume was not confirmed. ');
-  await resumeOf(page, 'XAU/USD H1').waitFor({ state: 'detached' });
+  await pressed(page, clearOf(page, 'XAU/USD H1'));
+  await says(gold, 'alert', 'The end of the pause was not confirmed. ');
+  await clearOf(page, 'XAU/USD H1').waitFor({ state: 'detached' });
   assert.ok(await focused(gold), 'the focus is lost with the button');
   await shows(smoke, 'closed trades lost 800.00, limit 666.67');
   await lacks(smoke, /Resumed/);
@@ -1393,6 +1406,197 @@ for (const width of [1280, 390]) {
     assert.deepEqual((await stack.stored()).settings, { ...before.settings, newDesign: false });
   }, { ...PAUSE_SETTINGS, bot: { bots: { ...PAUSE_SETTINGS.bot.bots, 'XAU/USD|H1': { enabled: true } } } });
 }
+
+const strategyOf = (page, pair) => cardOf(page).getByRole('combobox', { name: `${pair} strategy`, exact: true });
+const allocationOf = (page, pair) => cardOf(page).getByRole('spinbutton', { name: `${pair} allocation %`, exact: true });
+const saveAllocation = (page, pair) => cardOf(page).getByRole('button', { name: `Save ${pair} allocation`, exact: true });
+// a stored key with spaces, and a bot whose stored strategy is archived
+const TUNE_SETTINGS = {
+  ...GO_SETTINGS, watchers: 'WTICO/USD|M5, SMOKE/TEST|H1',
+  bot: { riskPct: 2, bots: { ...BOTS, 'SMOKE/TEST | H1': { enabled: true, allocationPct: 25, riskPct: 1.5, strategyName: 'old', killSwitchDrawdownPct: 9 } } },
+};
+const STRATEGIES = [['trend', 1, 0], ['swing-2', 1, 0], ['old', 0, 1], ['draft', 0, 0], ['Trend Big', 1, 0], ['x', 1, 0]];
+
+for (const width of [1280, 390]) {
+  await scenario('the strategy and the allocation of one bot are saved alone', 'go', width, async ({ stack, open }) => {
+    stack.strategies(STRATEGIES);
+    const want = (await stack.stored()).settings;
+    const bot = want.bot.bots['SMOKE/TEST | H1'];
+    const page = await open();
+    const sent = patchesOf(page);
+    const card = cardOf(page);
+    const [strategy, allocation, button] = [strategyOf, allocationOf, saveAllocation].map((f) => f(page, 'SMOKE/TEST H1'));
+    await ready(strategy);
+    const options = (pair) => strategyOf(page, pair).locator('option').allInnerTexts();
+    assert.deepEqual(await options('SMOKE/TEST H1'), ['old', 'swing-2', 'trend']);
+    assert.deepEqual(await options('WTICO/USD M5'), ['trend', 'swing-2']);
+    assert.deepEqual(await options('BTC/USD M5'), ['Choose a strategy', 'swing-2', 'trend']);
+    assert.equal(await strategyOf(page, 'BTC/USD M5').inputValue(), '');
+    assert.ok(await strategyOf(page, 'BTC/USD M5').locator('option').first().isDisabled(), 'the missing strategy can be saved');
+
+    await strategy.selectOption('swing-2');
+    await says(card, 'status', 'Saved. The SMOKE/TEST H1 paper bot uses the strategy swing-2.');
+    bot.strategyName = 'swing-2';
+    assert.deepEqual((await stack.stored()).settings, want, 'the strategy changed another field or bot');
+
+    for (const wrong of ['', '0', '101']) {
+      await allocation.fill('');
+      await allocation.pressSequentially(wrong);
+      await allocation.press('Enter');
+      await button.click();
+      assert.equal(await allocation.evaluate((el) => el.validity.valid), false, `the allocation "${wrong}" is accepted`);
+    }
+    await allocation.fill('');
+    await allocation.pressSequentially('12.5');
+    await delay(300); // a save per keystroke never comes, so only time can show that
+    assert.equal(sent.length, 1, 'typing or a wrong value sent a save');
+    await allocation.press('Enter');
+    await says(card, 'status', 'Saved. The allocation of the SMOKE/TEST H1 paper bot is 12.5%.');
+    bot.allocationPct = 12.5;
+    assert.deepEqual((await stack.stored()).settings, want, 'the allocation changed another field or bot');
+
+    // a refused save keeps the draft
+    const refuse = (route) => (route.request().method() === 'PATCH' ? route.fulfill({ status: 500, json: { error: 'database is locked' } }) : route.fallback());
+    await page.route('**/api/v1/settings', refuse);
+    await allocation.fill('100');
+    await pressed(page, button);
+    await says(card, 'alert', 'Not saved. database is locked');
+    assert.equal(await allocation.inputValue(), '100', 'a refused save dropped the draft');
+    assert.ok(await focused(button), 'the button loses the focus after a refusal');
+    await fits(page);
+    await page.unroute('**/api/v1/settings', refuse);
+    await pressed(page, button);
+    await says(card, 'status', 'The allocation of the SMOKE/TEST H1 paper bot is 100%.');
+    bot.allocationPct = 100;
+
+    await page.reload();
+    await ready(strategy);
+    assert.deepEqual([await strategy.inputValue(), await allocation.inputValue(), await allocationOf(page, 'WTICO/USD M5').inputValue()], ['swing-2', '100', '40']);
+    assert.deepEqual((await stack.stored()).settings, want);
+
+    // Reload after a conflict drops the draft
+    await stack.call('PATCH', '/settings', { freshBars: 7, baseRevision: (await stack.stored()).revision });
+    await allocation.fill('50');
+    await pressed(page, button);
+    await says(card, 'alert', 'Another tab or client changed the settings.');
+    assert.equal(await allocation.inputValue(), '50');
+    await card.getByRole('button', { name: 'Reload', exact: true }).click();
+    await says(card, 'status', 'Settings reloaded.');
+    assert.equal(await allocation.inputValue(), '100', 'Reload keeps the draft');
+  }, TUNE_SETTINGS);
+}
+
+await scenario('without the strategy list the allocation still saves', 'go', 390, async ({ stack, open, context }) => {
+  await context.route('**/api/v1/strategies', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  stack.pause('BTC/USD', 'M5'); // a pair without a bot entry
+  await stack.call('PATCH', '/settings', { bot: { bots: { 'SMOKE/TEST|H1': { enabled: true, strategyName: 'trend' } } }, baseRevision: (await stack.stored()).revision });
+  const page = await open();
+  await says(cardOf(page), 'alert', 'The strategies could not be read. Reload the page to try again.');
+  const strategy = strategyOf(page, 'SMOKE/TEST H1');
+  assert.ok(await strategy.isDisabled());
+  assert.equal(await strategy.inputValue(), 'trend');
+  await shows(pausedBot(page, 'BTC/USD M5'), 'Paused');
+  assert.equal(await strategyOf(page, 'BTC/USD M5').count() + await allocationOf(page, 'BTC/USD M5').count(), 0, 'a pair without a bot entry has fields');
+  await allocationOf(page, 'SMOKE/TEST H1').fill('30');
+  await pressed(page, saveAllocation(page, 'SMOKE/TEST H1'));
+  await says(cardOf(page), 'status', 'The allocation of the SMOKE/TEST H1 paper bot is 30%.');
+  assert.deepEqual((await stack.stored()).settings.bot.bots, { 'SMOKE/TEST|H1': { enabled: true, strategyName: 'trend', allocationPct: 30 } });
+  await fits(page);
+}, TUNE_SETTINGS);
+
+for (const width of [1440, 390]) {
+  await scenario('the bots come first on a phone, and an address and a bot link open their target', 'go', width, async ({ open }) => {
+    const page = await open();
+    await cardOf(page).waitFor();
+    const cards = await page.locator('main section.card').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { title: el.querySelector('h2').textContent.replace(/ \(.*/, ''), x: r.x, y: r.y }; }));
+    const side = ['Paper bots', 'Signal alerts per market', 'Console'];
+    const main = ['Chat and model', 'Alerts and notifications', 'Signal filter and news', 'Prediction model'];
+    const columns = [...new Set(cards.map((c) => c.x))].sort((a, b) => a - b)
+      .map((x) => cards.filter((c) => c.x === x).sort((a, b) => a.y - b.y).map((c) => c.title));
+    assert.deepEqual(columns, width === 390 ? [[...side, ...main]] : [main, side]);
+    await fits(page);
+
+    // In a short window the card is below the end of the window without the scroll. The page before is another one, so the
+    // address loads a new document: on an open /settings only the hash changes, and the router drops it while it hydrates.
+    const direct = await open('/alerts');
+    await direct.setViewportSize({ width, height: 200 });
+    await direct.goto(`${BASE}/settings#bots`);
+    await cardOf(direct).waitFor();
+    await direct.waitForFunction(() => scrollY > 0);
+    const [top, nav] = await cardOf(direct).evaluate((el) => [el.getBoundingClientRect().top, document.querySelector('.nav').getBoundingClientRect().bottom]);
+    assert.ok(top >= nav && top < 200, `the card starts at ${top}, with the menu end at ${nav}`);
+
+    await cardOf(page).getByRole('link', { name: 'SMOKE/TEST H1', exact: true }).click();
+    await page.waitForURL('**/instruments/smoke-test?granularity=H1');
+    await shows(chartBot(page), 'Bot on · H1');
+  }, TUNE_SETTINGS);
+}
+
+await scenario('openai needs a key and no model', '', 1280, async ({ stack, open }) => {
+  const page = await open();
+  const llm = cardNamed(page, 'Chat and model');
+  const [provider, model, key] = ['Provider', 'Model', 'API key'].map((l) => llm.getByLabel(l));
+  await llm.waitFor();
+  const sent = patchesOf(page);
+  await provider.selectOption('openai');
+  assert.equal(await model.getAttribute('placeholder'), 'gpt-5.4-mini');
+  for (const missing of ['', '  ']) {
+    await key.fill(missing);
+    await pressed(page, saveIn(llm));
+    assert.equal(await key.evaluate((el) => el.validity.valid), false, `the key "${missing}" is accepted`);
+  }
+  assert.equal(sent.length, 0);
+  await key.fill('sk-new');
+  await pressed(page, saveIn(llm));
+  await says(llm, 'status', 'Saved.');
+  const { settings } = await stack.stored();
+  assert.deepEqual([settings.provider, settings.OPENAI_API_KEY, settings.models], ['openai', MASK, undefined]);
+
+  // with the stored key a model is saved and removed again
+  await model.fill('gpt-x');
+  await saveIn(llm).click();
+  await llm.getByText('active: openai', { exact: true }).waitFor();
+  await page.waitForFunction((el) => el.value === '', await key.elementHandle());
+  for (let i = 0; (await stack.stored()).settings.models?.openai !== 'gpt-x'; i++) { assert.ok(i < 50, 'the model is not stored'); await delay(100); }
+  await model.fill('');
+  await saveIn(llm).click();
+  for (let i = 0; (await stack.stored()).settings.models?.openai; i++) { assert.ok(i < 50, 'the model is not removed'); await delay(100); }
+}, { watchers: 'WTICO/USD|M5' });
+
+await scenario('the pause of a bot that is off is cleared, and the bot stays off', 'go', 390, async ({ stack, open }) => {
+  stack.pause('XAU/USD', 'H1');
+  const page = await open();
+  const [card, bot, button] = [cardOf(page), pausedBot(page, 'XAU/USD H1'), clearOf(page, 'XAU/USD H1')];
+  await shows(bot, 'Off, loss limit reached');
+  await shows(card, '2 of 3 on');
+  assert.equal(await resumeOf(page, 'XAU/USD H1').count(), 0);
+  const refuse = (route) => route.fulfill({ status: 500, json: { error: 'database is locked' } });
+  await page.route('**/api/v1/bot-pauses/*/resume', refuse);
+  await pressed(page, button);
+  await says(bot, 'alert', 'Not cleared. database is locked. Try again.');
+  await page.unroute('**/api/v1/bot-pauses/*/resume', refuse);
+  await pressed(page, button);
+  await says(bot, 'status', 'Pause cleared. Earlier losses no longer count. The bot is still off.');
+  await button.waitFor({ state: 'detached' });
+  assert.ok(await focused(bot), 'the focus is lost with the button');
+  await ticked(botBox(page, 'XAU/USD H1'), false);
+  assert.equal((await stack.pauses())['XAU/USD|H1'], null);
+  assert.equal((await stack.stored()).settings.bot.bots['XAU/USD|H1'].enabled, false);
+  await botBox(page, 'XAU/USD H1').click();
+  await says(card, 'status', 'The XAU/USD H1 paper bot is on.');
+  await lacks(bot, /still off/);
+
+  // a bot that was on at the press and is switched off later was not "still" off
+  stack.pause('SMOKE/TEST', 'M5');
+  await page.reload();
+  const smoke = pausedBot(page, 'SMOKE/TEST M5');
+  await pressed(page, resumeOf(page, 'SMOKE/TEST M5'));
+  await says(smoke, 'status', 'Resumed. Earlier losses no longer count.');
+  await botBox(page, 'SMOKE/TEST M5').click();
+  await says(card, 'status', 'The SMOKE/TEST M5 paper bot is off.');
+  await says(smoke, 'status', 'Resumed.');
+  await lacks(smoke, /still off/);
+}, PAUSE_SETTINGS);
 
 await browser.close();
 if (failed) { console.error(`${failed} scenario(s) failed`); process.exitCode = 1; }
