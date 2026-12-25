@@ -214,7 +214,7 @@ function BotFields({ name, bot, strategies, loading, save }: { name: string; bot
   return (
     <form className="form bot-fields" onSubmit={submit}>
       <label>Strategy{strategies === null && ' (the list could not be read)'}
-        <select value={bot.strategyName ?? ''} disabled={loading || !strategies} aria-label={`${name} strategy`}
+        <select className={strategies === null ? 'unread' : undefined} value={bot.strategyName ?? ''} disabled={loading || !strategies} aria-label={`${name} strategy`}
           onChange={(e) => void save({ strategyName: e.target.value }, `Saved. The ${name} paper bot uses the strategy ${e.target.value}.`)}>
           {!bot.strategyName && <option value="" disabled>Choose a strategy</option>}
           {names.map((n) => <option key={n}>{n}</option>)}
@@ -232,7 +232,7 @@ function BotFields({ name, bot, strategies, loading, save }: { name: string; bot
 // The pause of one bot beside its switch, with the result of the last resume. Both regions are mounted before a press,
 // so a screen reader announces the result. A bot that is off stays off, so its button only clears the pause.
 function PausedBot({ name, off, pause, unread, readAgain, ended }: { name: string; off: boolean; pause?: BotPause | null; unread: boolean; readAgain: () => Promise<void>; ended: () => void }) {
-  const [result, setResult] = useState<{ id: number; ok: boolean; text: string } | null>(null);
+  const [result, setResult] = useState<{ id: number; ok: boolean; off: boolean; text: string } | null>(null); // off: the bot was off at the press
   const running = useRef(false);
   const place = useRef<HTMLDivElement>(null);
   // the button goes away with the pause, so the focus moves to the result
@@ -240,16 +240,16 @@ function PausedBot({ name, off, pause, unread, readAgain, ended }: { name: strin
   const resume = async (id: number) => {
     if (running.current) return;
     running.current = true;
-    setResult({ id, ok: true, text: off ? 'Clearing the pause…' : 'Resuming…' });
+    setResult({ id, ok: true, off, text: off ? 'Clearing the pause…' : 'Resuming…' });
     const refused = off ? 'Not cleared.' : 'Not resumed.';
     try {
       await api(`/bot-pauses/${id}/resume`, { method: 'POST' });
       ended();
-      setResult({ id, ok: true, text: `${off ? 'Pause cleared' : 'Resumed'}. Earlier losses no longer count.` });
+      setResult({ id, ok: true, off, text: `${off ? 'Pause cleared' : 'Resumed'}. Earlier losses no longer count.` });
     } catch (e) {
       const { status, message, body } = e as ApiError;
       // an answer without an api error did not come from the api, which may have stored the resume
-      setResult({ id, ok: false, text: !body?.error ? `${off ? 'The end of the pause' : 'The resume'} was not confirmed. ${message}.`
+      setResult({ id, ok: false, off, text: !body?.error ? `${off ? 'The end of the pause' : 'The resume'} was not confirmed. ${message}.`
         : status === 404 || status === 409 ? `${refused} The pause changed. Check the state shown here.` : `${refused} ${message}. Try again.` });
     }
     running.current = false;
@@ -263,8 +263,8 @@ function PausedBot({ name, off, pause, unread, readAgain, ended }: { name: strin
         <button type="button" className={off ? 'ghost' : undefined} style={{ marginTop: 4 }} onClick={() => void resume(pause.id)}
           aria-label={off ? `Clear pause of ${name} paper bot` : `Resume ${name} paper bot`}>{off ? 'Clear pause' : 'Resume'}</button>
       </>}
-      <div role="status">{result?.ok && (!pause || pause.id === result.id) && <p className="msg ok">{result.text}{off && !pause && ' The bot is still off.'}</p>}</div>
-      <div role="alert">{result && !result.ok && <p className="msg err">{result.text}</p>}</div>
+      <div role="status">{result?.ok && (!pause || pause.id === result.id) && <p className="msg ok" style={{ margin: '4px 0 0' }}>{result.text}{result.off && off && !pause && ' The bot is still off.'}</p>}</div>
+      <div role="alert">{result && !result.ok && <p className="msg err" style={{ margin: '4px 0 0' }}>{result.text}</p>}</div>
     </div>
   );
 }

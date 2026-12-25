@@ -525,7 +525,7 @@ for (const width of [1280, 390]) {
     await page.reload();
     await llm.waitFor();
     assert.deepEqual([await provider.inputValue(), await model.inputValue(), await base.inputValue(), await tokens.inputValue()],
-      ['openai-compatible', 'new-model', 'https://models.example/v2', '2048'],'the reload shows other model settings');
+      ['openai-compatible', 'new-model', 'https://models.example/v2', '2048'], 'the reload shows other model settings');
     assert.equal(await filter.getByLabel('Fresh flip window').inputValue(), '3');
     await ticked(footnotes, false);
     await ticked(alerts.getByRole('checkbox', { name: /^Pushover/ }), true);
@@ -1584,6 +1584,17 @@ await scenario('the pause of a bot that is off is cleared, and the bot stays off
   await botBox(page, 'XAU/USD H1').click();
   await says(card, 'status', 'The XAU/USD H1 paper bot is on.');
   await lacks(bot, /still off/);
+
+  // a bot that was on at the press and is switched off later was not "still" off
+  stack.pause('SMOKE/TEST', 'M5');
+  await page.reload();
+  const smoke = pausedBot(page, 'SMOKE/TEST M5');
+  await pressed(page, resumeOf(page, 'SMOKE/TEST M5'));
+  await says(smoke, 'status', 'Resumed. Earlier losses no longer count.');
+  await botBox(page, 'SMOKE/TEST M5').click();
+  await says(card, 'status', 'The SMOKE/TEST M5 paper bot is off.');
+  await says(smoke, 'status', 'Resumed.');
+  await lacks(smoke, /still off/);
 }, PAUSE_SETTINGS);
 
 await browser.close();
