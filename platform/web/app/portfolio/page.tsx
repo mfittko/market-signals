@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { chartLink } from '@/lib/alerts';
 import { api } from '@/lib/api';
 import { when } from '@/lib/time';
 import { Card, ConfirmDialog, Stat, Loading } from '@/components/ui';
@@ -25,7 +26,6 @@ const money = (v: number | undefined, signed = false) =>
   v == null ? '–' : `${signed && v > 0 ? '+' : ''}${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const tone = (v: number | undefined) => (v == null || v === 0 ? undefined : v > 0 ? 'good' : 'bad') as 'good' | 'bad' | undefined;
 const toneClass = (v: number | undefined) => (tone(v) ? `${tone(v)}-t` : '');
-const slug = (s: string) => s.toLowerCase().replace('/', '-');
 const price = (v?: number | null) => (v == null ? '–' : Number(v.toFixed(5)));
 
 // A table row that opens a second row with the time and the reasons. A click on the button reaches the row.
@@ -139,7 +139,7 @@ export default function PortfolioPage() {
           <div className="scroll" style={{ containerType: 'inline-size' }}><table>
             <thead><tr><th>Instrument</th><th className="num">Unrealized</th><th>Side</th><th className="num">Entry</th><th className="num">Stop</th><th className="num">Target</th><th className="num">Notional</th></tr></thead>
             <tbody>{p.positions.map((o) => (
-              <ReasonRow key={o.id} t={o} columns={7} first={<Link href={`/instruments/${slug(o.instrument ?? '')}`}>{o.instrument}</Link>}>
+              <ReasonRow key={o.id} t={o} columns={7} first={<Link href={chartLink(o.instrument ?? '', o.granularity)}>{o.instrument}</Link>}>
                 <td className={`num ${toneClass(o.unrealized)}`}>{money(o.unrealized, true)}</td>
                 <td>{o.side}</td>
                 <td className="num">{price(o.entry_price)}</td>
@@ -157,7 +157,7 @@ export default function PortfolioPage() {
           <thead><tr><th>Closed</th><th>Instrument</th><th className="num">Result</th><th>Side</th><th className="num">Entry</th><th className="num">Exit</th></tr></thead>
           <tbody>{closed.map((t) => (
             <ReasonRow key={t.id} t={t} columns={6} first={when(t.close_time)}>
-              <td><Link href={`/instruments/${slug(t.instrument)}`}>{t.instrument}</Link></td>
+              <td><Link href={chartLink(t.instrument, t.granularity)}>{t.instrument}</Link></td>
               <td className="num"><span className={toneClass(t.realized)}>{money(t.realized, true)}</span><div className="muted small">{t.close_reason}</div></td>
               <td style={{ whiteSpace: "nowrap" }}>{t.side}</td>
               <td className="num">{price(t.entry_price)}</td>

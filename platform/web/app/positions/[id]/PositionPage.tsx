@@ -1,12 +1,13 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { api, slugOf, type PositionEvent, type ShadowPosition } from '@/lib/api';
+import { chartLink } from '@/lib/alerts';
+import { api, type PositionEvent, type ShadowPosition } from '@/lib/api';
 import { Card, Json, Stat, Loading } from '@/components/ui';
 import { pnl } from '@/components/ShadowPositions';
 import { held, when } from '@/lib/time';
 
-const ATTENTION = ['attention', 'feed_gap', 'wake_refused', 'wake_skipped'];
+const ATTENTION = ['attention', 'feed_gap', 'wake_refused'];
 const GENERAL = 'a failed agent wake, a gap in the price feed, an unknown granularity, or an agent that moved to another instrument or timeframe';
 
 export default function PositionPage({ id }: { id: string }) {
@@ -36,7 +37,7 @@ export default function PositionPage({ id }: { id: string }) {
   const raised = events.find((e) => ATTENTION.includes(e.kind))?.payload;
   return (
     <main className="wrap grid">
-      <h1><Link href={`/instruments/${slugOf(p.instrument)}`}>{p.instrument}</Link> {p.granularity} {p.side} <span className="muted">advisory #{p.id}</span></h1>
+      <h1><Link href={chartLink(p.instrument, p.granularity)}>{p.instrument}</Link> {p.granularity} {p.side} <span className="muted">advisory #{p.id}</span></h1>
       {err && <div className="msg err" role="alert" style={{ overflowWrap: 'anywhere' }}>This page shows data from {when(readAt)}, because the last read failed: {err}</div>}
       {p.needsAttention && <p className="msg err">This position needs attention: {raised?.why || raised?.note || GENERAL}. The stop stays in force. Check the events below.</p>}
       <div className="grid stats">

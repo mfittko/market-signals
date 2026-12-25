@@ -18,7 +18,7 @@ type Props = {
   candles: Candle[];
   asOf?: string;
   alertTime?: string; // the bar of an alert link: marked, and inside the first view
-  price?: number; // entry price line (run page)
+  price?: number; // line of the price at the time of the run (run page)
   lastPrice?: number; // live price line
   flip?: Flip;
   agent?: Decision;
@@ -76,7 +76,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   }, []);
   const narrow = W < 560;
   const H = narrow ? 300 : 380;
-  // The right margin holds the price labels. Long labels ("engine target 24650.6", "entry 91.344") only exist on
+  // The right margin holds the price labels. Long labels ("engine target 24650.6", "price 91.344") only exist on
   // run pages, so other charts use a narrow margin and give the plot the space.
   const longLabels = price != null || !!agent || !!engine;
   const PAD = { l: 8, r: longLabels ? 150 : (narrow ? 80 : 88), t: 14, b: 32 };
@@ -288,7 +288,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
         {price ? (
           <g>
             <line x1={PAD.l} x2={W - PAD.r} y1={y(price)} y2={y(price)} stroke="var(--text)" strokeWidth={1} strokeDasharray="1 3" opacity={0.7} />
-            <text x={W - PAD.r + 8} y={y(price) + 4} fontSize={11} fill="var(--text)" fontWeight={600}>entry {fmt(price)}</text>
+            <text x={W - PAD.r + 8} y={y(price) + 4} fontSize={11} fill="var(--text)" fontWeight={600}>price {fmt(price)}</text>
           </g>
         ) : null}
         {lastPrice ? (
@@ -341,7 +341,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
 
       <div className="legend small muted">
         {(agentLv.length > 0 || engineLv.length > 0) && <><span><i className="sw solid" /> agent stop / target</span><span><i className="sw dashed" /> engine stop / target</span></>}
-        {price ? <span><i className="sw dot" /> entry price</span> : null}
+        {price ? <span><i className="sw dot" /> price at the time</span> : null}
         {stSegs.length > 0 && <span><i className="sw solid" style={{ borderTopColor: 'var(--good)' }} /> Supertrend</span>}
         {((signals?.length ?? 0) > 0 || flip) && <span>▲ buy · ▼ sell (hollow: suppressed)</span>}
         {tradeLines.length > 0 && <span>● entry · ■ exit</span>}

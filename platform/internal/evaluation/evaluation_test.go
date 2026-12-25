@@ -523,9 +523,17 @@ func TestGateExclusions(t *testing.T) {
 	g.compare("alert", &domain.Decision{Action: "hold", Reasoning: "no budget left"}, "successful")
 	g.compare("alert", &domain.Decision{Action: "hold", Reasoning: "fail-safe hold: invalid"}, "successful")
 	g.compare("backfill", &domain.Decision{Action: "open"}, "")
+	if g != (Gate{}) {
+		t.Fatalf("excluded decisions count: %+v", g)
+	}
+	// a model can write the fail-safe text into an accepted trade, which still counts
+	g.compare("alert", &domain.Decision{Action: "open", Reasoning: "fail-safe hold: x"}, "successful")
+	if g != (Gate{Checked: 1}) {
+		t.Fatalf("an accepted trade with the fail-safe text does not count: %+v", g)
+	}
 	g.compare("suppress", &domain.Decision{Action: "open"}, "")
 	g.compare("suppress", &domain.Decision{Action: "hold"}, "successful")
-	if g != (Gate{Checked: 2, Disagreements: 1}) {
+	if g != (Gate{Checked: 3, Disagreements: 1}) {
 		t.Fatalf("gate: %+v", g)
 	}
 }
