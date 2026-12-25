@@ -37,6 +37,8 @@ h2 { font-size: 13px; margin: 0; text-transform: uppercase; letter-spacing: 0.06
 .two { grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
 .run-grid { grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); align-items: start; }
 @media (max-width: 900px) { .two, .run-grid { grid-template-columns: 1fr; } }
+/* the side column comes first in the markup, so a phone shows it first; beside the main column it must not hold the scroll position */
+@media (min-width: 901px) { .side-first > * { grid-area: 1 / 1; } .side-first > :first-child { grid-area: 1 / 2; overflow-anchor: none; } }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 14px 16px; }
 .card-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; flex-wrap: wrap; }
 .stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 12px 14px; }
@@ -80,6 +82,9 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 svg:focus-visible { outline-offset: -2px; } /* the buttons above the chart touch it, and an outer ring would cross them */
 .form { display: grid; gap: 10px; }
 .form label { display: grid; gap: 3px; font-size: var(--fs-small); color: var(--muted); }
+/* the strategy over the full width, then the allocation with its button */
+.bot-fields { grid-template-columns: minmax(0, 1fr) auto; align-items: end; } .bot-fields > :first-child { grid-column: 1 / -1; }
+.bot-head td { border-bottom: 0; padding-bottom: 0; } .bot-head a { white-space: nowrap; }
 .msg { padding: 8px 10px; border-radius: var(--radius); font-size: 13px; }
 .msg.err { background: var(--bad-bg); color: var(--bad); } .msg.ok { background: var(--good-bg); color: var(--good); }
 dialog { width: min(440px, calc(100vw - 32px)); background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 16px; overflow-wrap: anywhere; }

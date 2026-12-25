@@ -188,6 +188,78 @@ func TestPauseWithoutPushover(t *testing.T) {
 	}
 }
 
+// A console address that is missing or cannot be read must not roll back the pause or the drawdown stop.
+func TestPauseAndStopLinkToTheConsole(t *testing.T) {
+	const fallback = "http://127.0.0.1:3737"
+	store := func(value string) func(*pauseRig) {
+		return func(r *pauseRig) {
+			// one connection, because the switch that lets a value without valid JSON pass holds for its connection only
+			c, err := r.d.Conn(ctx)
+			r.check(err)
+			defer c.Close()
+			_, err = c.ExecContext(ctx, "PRAGMA ignore_check_constraints=ON")
+			r.check(err)
+			_, err = c.ExecContext(ctx, "INSERT INTO settings (key, value, revision) SELECT 'consoleUrl', ?, max(revision) FROM settings_revisions", value)
+			r.check(err)
+			_, err = c.ExecContext(ctx, "PRAGMA ignore_check_constraints=OFF")
+			r.check(err)
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		prepare func(*pauseRig)
+		base    string
+	}{
+		{"set", store(`"https://desk.example/"`), "https://desk.example"},
+		{"missing", func(*pauseRig) {}, fallback},
+		{"blank", store(`" "`), fallback},
+		{"null", store(`null`), fallback},
+		{"number", store(`5`), fallback},
+		{"object", store(`{"url":"https://desk.example"}`), fallback},
+		{"not JSON", store(`https://desk.example`), fallback},
+		{"failing read", func(r *pauseRig) {
+			_, err := r.d.Exec(`ALTER TABLE settings RENAME TO stored_settings;
+				CREATE VIEW settings AS SELECT key, CASE key WHEN 'consoleUrl' THEN json('{') ELSE value END AS value FROM
+				(SELECT key, value FROM stored_settings UNION ALL SELECT 'consoleUrl', '')`)
+			r.check(err)
+			var value string
+			err = r.d.QueryRow("SELECT value FROM settings WHERE key='consoleUrl'").Scan(&value)
+			if err == nil || errors.Is(err, sql.ErrNoRows) {
+				r.t.Fatalf("the read of consoleUrl does not fail: %q, %v", value, err)
+			}
+		}, fallback},
+	} {
+		queued := func(r *pauseRig, kind, path string) {
+			r.t.Helper()
+			var got, link string
+			r.check(r.d.QueryRow("SELECT event->>'kind', event->>'deepLink' FROM alert_deliveries").Scan(&got, &link))
+			if got != kind || link != c.base+path || count(r.t, r.d, "SELECT count(*) FROM alert_deliveries") != 1 {
+				r.t.Fatalf("queued %s with the link %s, want one %s with %s", got, link, kind, c.base+path)
+			}
+		}
+		t.Run("pause/"+c.name, func(t *testing.T) {
+			r := newPauseRig(t)
+			r.pushover()
+			c.prepare(r)
+			r.book(&m5, -700)
+			r.expect("breach", true)
+			queued(r, "pause", "/settings#bots")
+		})
+		t.Run("stop/"+c.name, func(t *testing.T) {
+			r := newPauseRig(t)
+			r.pushover()
+			c.prepare(r)
+			mustOpen(t, r.d, "big", OpenInput{Notional: 60000, Price: 100, Leverage: 20, Stop: 1, Granularity: &m5})
+			r.expect("before the drop", false)
+			halted, err := MarkCombo(ctx, r.d, "drop", "WTI", m5, 96, 20, 3, bar(2), bar(3))
+			if err != nil || !halted || count(t, r.d, "SELECT halted FROM ledger_account") != 1 {
+				t.Fatalf("halted %t, error %v", halted, err)
+			}
+			queued(r, "halt", "/portfolio")
+		})
+	}
+}
+
 // Equity at or below 0 closes the position and halts the account. The same bar also pauses the bot.
 func TestPauseAtTheEquityHalt(t *testing.T) {
 	r := newPauseRig(t)
