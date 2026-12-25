@@ -3,7 +3,7 @@ import { api, type ApiError } from '@/lib/api';
 
 export type BotEntry = { enabled?: boolean; allocationPct?: number | null; strategyName?: string; riskPct?: number | null };
 export type Bots = Record<string, BotEntry>;
-type Values = { watchers?: string; instrument?: string; granularity?: string; bot?: { bots?: Bots }; noTradeGateEnabled?: boolean; newDesign?: boolean; [key: string]: unknown };
+type Values = { watchers?: string; mutedPairs?: string; instrument?: string; granularity?: string; bot?: { bots?: Bots }; noTradeGateEnabled?: boolean; newDesign?: boolean; [key: string]: unknown };
 export type GoSettings = { revision: number; settings: Values };
 type Held = { data?: GoSettings; reads: number; loading: number; error: string }; // reads: the number of successful reads
 
@@ -42,7 +42,10 @@ export function loadSettings(signal?: AbortSignal): Promise<boolean> {
   });
 }
 
-const pairList = (e: ApiError) => (Array.isArray(e.body?.pairs) ? e.body.pairs as string[] : []).map((p) => p.replace('|', ' ')).join(', ');
+const refusedPairs = (e: ApiError) => (Array.isArray(e.body?.pairs) ? e.body.pairs as string[] : []);
+const pairList = (e: ApiError) => refusedPairs(e).map((p) => p.replace('|', ' ')).join(', ');
+// The api refused to unwatch this pair, because its bot or its open position needs it.
+export const needsPair = (e: ApiError, pair: string) => (e.code === 'position_needs_pair' || e.code === 'bot_needs_pair') && refusedPairs(e).includes(pair);
 // The labels of the fields whose typed value the api can refuse.
 export const LABELS = {
   models: 'Model', OPENAI_BASE_URL: 'Base URL', maxCompletionTokens: 'Max completion tokens', freshBars: 'Fresh flip window',
@@ -56,11 +59,10 @@ function refusal(e: ApiError, toggle: boolean): string {
     // the api may have stored the change
     case 'no_settings': return 'The save was not confirmed. Reload to see the stored settings. If your change is missing, repeat it.';
     case 'invalid_setting': return `Not saved. ${labelled(e.message)}. Correct the value, then save again.`;
-    case 'position_needs_pair': return `Not saved. The paper bot holds an open position on ${pairList(e)}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change. A position without a timeframe closes only with a balance reset, which closes every open position and has no undo.`;
+    case 'position_needs_pair': return `Not saved. The paper bot holds an open position on ${pairList(e)}. Its stop and target are checked only while the pair is watched. Keep the pair ticked until the position closes, then repeat your change.`;
     case 'bot_needs_pair': return `Not saved. Each bot that is on needs its watched pair. Not watched: ${pairList(e)}. ${toggle
-      // the Paper bots card lists only bot.bots, so a flat bot has no switch there
-      ? `First switch each of these bots off${held.data?.settings.bot?.bots ? '' : ' in "bot" with PATCH /api/v1/settings and reload this page'}, then repeat your change.`
-      : 'Tick each of these pairs under "Signal alerts per market", then repeat your change. Add a pair without a box there to "watchers" with PATCH /api/v1/settings. Then reload this page and repeat your change.'}`;
+      ? 'First switch each of these bots off, then repeat your change.'
+      : 'Tick each of these pairs under "Signal alerts per market", then repeat your change. A pair without a box there cannot be added on this page.'}`;
     default: return `Not saved. ${e.message || 'The settings could not be written.'}`;
   }
 }
@@ -85,15 +87,21 @@ export function useGoSave(toggle = false) {
     return { ...next, ok: false, text: `${unread.text} ${next.text}`, conflict: unread.conflict || next.conflict, stale: next.stale ?? unread.stale };
   });
   // stored runs before the next waiting save, so that save sees the new baseline. The result says whether this save was stored.
-  const save = async (patch: (current: Values) => object, done: string, stored?: () => void): Promise<boolean> => {
+  // instead gives the patch that answers a refusal, or null to show the refusal. It is sent in the same turn and on the same revision.
+  const save = async (patch: (current: Values) => object, done: string, stored?: () => void, instead?: (current: Values, e: ApiError) => object | null): Promise<boolean> => {
     saves.current++;
     setLast(SAVING);
     try {
       await inTurn(async () => {
         setNote(SAVING); // again, because an earlier save of this control may have ended while this one waited
         if (!held.data) throw new Error('The settings are not loaded.');
-        const body = JSON.stringify({ ...patch(held.data.settings), baseRevision: held.data.revision });
-        const { revision, settings } = await request({ method: 'PATCH', body });
+        const { settings: before, revision: baseRevision } = held.data;
+        const send = (body: object) => request({ method: 'PATCH', body: JSON.stringify({ ...body, baseRevision }) });
+        const { revision, settings } = await send(patch(before)).catch((e: ApiError) => {
+          const other = instead?.(before, e);
+          if (!other) throw e;
+          return send(other);
+        });
         set({ data: { ...held.data, revision, settings } });
         stored?.();
       });

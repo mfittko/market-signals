@@ -23,11 +23,11 @@ const on = (v: unknown) => v === true || v === '1' || v === 'true' || v === 'on'
 export const unlessEdited = (saved: string) => (now: string) => (now === saved ? '' : now);
 const num = (v: string) => (v.trim() === '' ? null : Number(v));
 
-// The alerts cover exactly the instrument and timeframe pairs in the watcher list.
+// A ticked box is a watched pair that is not muted. The count in the title includes the muted pairs.
 export function WatchersCard({ reload }: { reload: Reload }) {
   const [symbols, setSymbols] = useState<string[]>([]);
   useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol))).catch(() => {}); }, []);
-  const { watched: got, toggle, busy, saving } = useWatchers();
+  const { watched: got, alerting, toggle, busy, saving } = useWatchers();
   const card = useRef<HTMLDivElement>(null);
   const rows = useRef(new Set<string>()); // a row stays after its last box is cleared, so that box keeps the focus
   const watched = got ?? new Set<string>();
@@ -35,12 +35,14 @@ export function WatchersCard({ reload }: { reload: Reload }) {
   const all = [...rows.current].sort();
   return (
     <div ref={card} tabIndex={-1} role="group" aria-label="Signal alerts per market"><Card title={`Signal alerts per market (${watched.size} watched)`}>
-      <p className="small muted">A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. The box stays ticked while the paper bot is on or holds a position there.</p>
+      <p className="small muted">A ticked box means that this instrument and timeframe are checked for flips, and you get an alert when the filter passes one. Clear a box to stop its flip and volume impulse alerts. While a paper bot is on or holds a position there, the pair stays watched: the bot keeps trading, and the signals are still stored and shown.</p>
       <div className="scroll"><table>
         <thead><tr><th>Instrument</th>{GRANS.map((g) => <th key={g}>{g}</th>)}</tr></thead>
         <tbody>{all.map((sym) => (
           <tr key={sym}><td>{sym}</td>{GRANS.map((g) => (
-            <td key={g}><input type="checkbox" checked={watched.has(`${sym}|${g}`)} disabled={!got || busy} onChange={(e) => void toggle(sym, g, e.target.checked)} aria-label={`${sym} ${g} alerts`} /></td>
+            <td key={g} style={{ padding: 0 }}><label style={{ display: 'grid', placeItems: 'center start', minWidth: 40, minHeight: 40, paddingInline: 8 }}>
+              <input type="checkbox" checked={alerting?.has(`${sym}|${g}`) ?? false} disabled={!got || busy} onChange={(e) => void toggle(sym, g, e.target.checked)} aria-label={`${sym} ${g} alerts`} />
+            </label></td>
           ))}</tr>
         ))}</tbody>
       </table></div>

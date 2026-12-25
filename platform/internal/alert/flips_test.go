@@ -404,3 +404,54 @@ func TestFlipHookRerunKeepsALaterVerdict(t *testing.T) {
 	runFlips(t, d, 499)
 	wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:35 supertrend-flip buy 880.25 100 pass filter 1")
 }
+
+func TestMutedPairStoresItsFlipWithoutAMessage(t *testing.T) {
+	const unsentFlip = "01-06T17:35 supertrend-flip buy 880.25 100 alert looks good 0"
+	for _, c := range []struct {
+		name  string
+		value string // the stored JSON of mutedPairs, "" when it is absent
+		muted bool
+	}{
+		{"the pair", `"B/USD|H1, A/USD | M5"`, true},
+		{"the pair without a timeframe", `"A/USD"`, true},
+		{"absent", "", false},
+		{"empty", `""`, false},
+		{"only separators", `" , |"`, false},
+		{"a number", `5`, false},
+		{"a list", `["A/USD|M5"]`, false},
+		{"another timeframe and another instrument", `"A/USD|M1,B/USD|M5"`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := notifyStore(t)
+			spike(t, d, 499)
+			if c.value != "" {
+				mustExec(t, d, `INSERT INTO settings (key, value, revision) SELECT 'mutedPairs', ?, max(revision) FROM settings_revisions`, c.value)
+			}
+			if err := runNotify(t.Context(), d, discard, &notifyJudge{}, 499); err != nil {
+				t.Fatal(err)
+			}
+			wantRows(t, snapshots(t, d), flipSnapshot)
+			if c.muted {
+				wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:35 volume-impulse buy 880.25 null null recorded (notify off) 0", unsentFlip)
+				wantRows(t, outbox(t, d))
+				return
+			}
+			wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:35 volume-impulse buy 880.25 null null flip alert already sent 0", sentFlip)
+			wantRows(t, outbox(t, d), flipID+" pushover pending 0")
+		})
+	}
+}
+
+// The judge can take seconds. The settings of the commit decide, so a mute during that time stops the message.
+func TestMuteDuringTheJudgeStopsTheFlipMessage(t *testing.T) {
+	d := notifyStore(t)
+	j := &notifyJudge{before: func(ctx context.Context, _ int) error {
+		_, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"mutedPairs": "A/USD|M5"}, nil)
+		return err
+	}}
+	if err := runNotify(t.Context(), d, discard, j, 499); err != nil {
+		t.Fatal(err)
+	}
+	wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:35 supertrend-flip buy 880.25 100 alert looks good 0")
+	wantRows(t, outbox(t, d))
+}

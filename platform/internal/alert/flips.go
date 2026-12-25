@@ -29,7 +29,7 @@ type FlipSnapshot struct {
 type FlipDecision struct {
 	Row      Signal
 	Snapshot *FlipSnapshot // nil below 30 bars, where the engine records none
-	Event    *Event        // nil when the filter suppresses the flip
+	Event    *Event        // nil when the filter suppresses the flip or the pair is muted
 }
 
 // FlipJudge decides the last flip of closed, the closed bars of one pair oldest first. The hook calls it with no
@@ -88,6 +88,13 @@ func FreshBars(values map[string]any) int {
 		return int(v)
 	}
 	return 1
+}
+
+// pairMuted reports that mutedPairs stops the flip and impulse messages of exactly this pair. A value that is no string
+// mutes nothing. Every other message of the pair is still sent.
+func pairMuted(values map[string]any, inst, gran string) bool {
+	csv, _ := values["mutedPairs"].(string)
+	return settings.PairSet(csv)[inst+"|"+gran]
 }
 
 // flipCandidate is the fresh last flip of a pair's window.
@@ -164,6 +171,9 @@ func recordPass(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, ins
 				// The flip changed again after the second read pass. A later cycle judges it while it is still fresh.
 				log.Warn("flip hook drops a decision that no longer matches the flip", "instrument", inst, "granularity", gran, "time", c.at)
 				break
+			}
+			if pairMuted(values, inst, gran) {
+				judged.Event = nil
 			}
 			if sent, err = commitFlip(ctx, tx, inst, gran, c, *judged); err != nil {
 				return err

@@ -455,8 +455,8 @@ table describes an up watch. A down watch mirrors it. The first matching rule wi
 | `observe` | No other rule matches. | Silent |
 
 The judged alert is the opening impulse until an M1 flip against the watch
-direction was sent (`notified=1`). From the bar of that flip on, the newest such
-flip is judged. The line of the alert is the M1 supertrend value (10, 3) on the
+direction was sent (`notified=1`) or passed the filter while its pair was muted.
+From the bar of that flip on, the newest such flip is judged. The line of the alert is the M1 supertrend value (10, 3) on the
 newest bar whose trend has the direction of the alert, from the bar on which the
 alert closed. ATR is ATR(14), and the volume ratio compares with the 20 bars
 before. A rule without its inputs does not fire.
@@ -529,7 +529,8 @@ flip outside the write lock (`internal/api/flip_judge.go`). Otherwise the flip h
 no row, and the Node engine sends the alerts. Setting `jobOwner.alerts` to `go` therefore also starts the paid filter
 calls, unless the provider settings turn the filter off; `botModelCalls` does not cover them. When the filter is
 off, flips go out unfiltered. [Job owners](../docs/job-owners.md#alerts) lists the provider settings and the check
-before the handover.
+before the handover. A pair in the setting `mutedPairs` still gets its verdict and its stored signals, but the flip hook
+enqueues no flip or impulse alert for it. The other producers do not read `mutedPairs`.
 
 - `alert.Enqueue` writes one `pending` row in `alert_deliveries` per enabled adapter, inside the producer's
   transaction. The only adapter is Pushover, enabled by `PUSHOVER_ENABLED`. It reads `PUSHOVER_TOKEN` and
@@ -740,11 +741,12 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
   `signals` once, with the win rate; a flip of the same signal within 3 bars of one of the pair's newest 10 stored
   flips gets the verdict `duplicate`. A pair without that bar or without 500 bars is skipped until a later cycle. The
   hook sends each new tradeable flip to the LLM filter, unless the
-  [provider settings](../docs/job-owners.md#alerts) turn the filter off. It enqueues the flip alerts that the filter
-  does not suppress, and the impulse alerts. [Alert delivery](#alert-delivery) describes the paid filter calls.
+  [provider settings](../docs/job-owners.md#alerts) turn the filter off. For a pair that is not in
+  `mutedPairs`, it enqueues the flip alerts that the filter does not suppress, and the impulse alerts.
+  [Alert delivery](#alert-delivery) describes the paid filter calls.
 - The `watch` hook feeds the [follow-through watches](#follow-through-watches). It works only in the M1 cycle and idles
   unless `jobOwner.alerts` is `go`. It reads the store only and makes no network call. It runs after `flips`, because a
-  watch judges the sent flips of the bar, and before `bot`, whose slow reply can use up the cycle deadline. Its clock is
+  watch judges the flips of the bar, and before `bot`, whose slow reply can use up the cycle deadline. Its clock is
   the cycle start.
   - First it ticks each active watch with the newest 740 stored M1 bars that closed by the cycle start and by the hard
     deadline of the watch. A watch whose pair left `watchers` is still ticked.

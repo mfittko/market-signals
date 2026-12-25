@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, slugOf, type RunRow } from '@/lib/api';
 import { alertRulesSchema, watchesSchema, type WatchEvent } from '@/lib/contract';
-import { loadSettings, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
-import { filterFailed, isAlerted, notifiesSignal, signalId, signalTitle, verdictLabel } from '@/lib/signal-class';
+import { loadSettings, needsPair, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
+import { filterFailed, isAlerted, isMutedImpulse, notifiesSignal, signalId, signalTitle, verdictLabel } from '@/lib/signal-class';
 import { timeMs } from '@/lib/time';
-import { validPair, watcherEntries } from '@/lib/watcher-merge';
+import { mutedEntries, validPair, watcherEntries } from '@/lib/watcher-merge';
 
 export type AlertKind = 'signal' | 'proposal' | 'trade' | 'rule' | 'watch';
 export type AlertEvent = {
   id: string; kind: AlertKind; at: string; title: string; detail: string;
   href?: string; tone?: 'good' | 'bad';
-  passed?: boolean; // signals only: sent, or not held back
+  passed?: boolean; // signals only: sent, not held back, or the impulse of a muted pair
   notifies?: boolean; // signals: sent and still new; rule fires: still new; watch events: not muted and still new; proposals: false after a rejection
   delivery?: string; // signals, rule fires and watch events only
 };
@@ -58,7 +58,7 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   const lists = await Promise.all((pairs ?? []).map(([i, g]) =>
     api<{ signals: Signal[] }>(`/signals?instrument=${encodeURIComponent(i)}&granularity=${g}&limit=6`).then((r) => [...r.signals]).catch(fail('signal'))));
   for (const s of lists.flatMap((l) => l ?? [])) {
-    const passed = isAlerted(s), label = verdictLabel(s);
+    const passed = isAlerted(s) || isMutedImpulse(s), label = verdictLabel(s);
     out.push({
       id: signalId(s), kind: 'signal', at: s.time, passed: passed || !!s.notified, delivery: s.notified ? 'sent' : passed ? 'not sent' : label.toLowerCase(),
       notifies: notifiesSignal(s, Date.now() - timeMs(s.time)),
@@ -120,7 +120,8 @@ export function loadSeen(): Set<string> | null {
 export function saveSeen(s: Set<string>) { try { localStorage.setItem(SEEN, JSON.stringify([...s].slice(-400))); } catch { /* ignore */ } }
 
 // The watched instrument and timeframe pairs of the held settings, so a toggle sends the revision that its box shows, and saving
-// carries the result. read: the page itself does not read the settings, and reload is the Reload action of its note.
+// carries the result. alerting holds the watched pairs that are not muted: their boxes are ticked.
+// read: the page itself does not read the settings, and reload is the Reload action of its note.
 export function useWatchers(read = false) {
   const { data, loading } = useSettings();
   const saving = useGoSave(true);
@@ -132,18 +133,24 @@ export function useWatchers(read = false) {
   }, []);
   useEffect(() => { if (read) void reload(); }, [read, reload]);
   const watched = loaded && data ? new Set(goPairs(data.settings)) : null;
+  const muted = new Set(mutedEntries(data?.settings.mutedPairs));
+  const alerting = watched && new Set([...watched].filter((p) => !muted.has(p)));
   const toggle = async (symbol: string, gran: string, on: boolean) => {
     const pair = `${symbol}|${gran}`;
     if (!watched || !validPair(pair)) return;
     // the list is built when the save runs, so it keeps the change of a save that waited before it
     await saving.save((current) => {
-      const rest = goPairs(current).filter((p) => p !== pair);
-      const next = on ? [...rest, pair] : rest;
+      const [pairs, muted] = [goPairs(current), mutedEntries(current.mutedPairs)];
+      const unmute = muted.includes(pair) ? { mutedPairs: muted.filter((p) => p !== pair).join(', ') } : {};
+      if (on) return pairs.includes(pair) ? unmute : { ...unmute, watchers: [...pairs, pair].join(', ') };
+      const rest = pairs.filter((p) => p !== pair);
       // Go watches the default pair for an empty list, so the box could not stay clear
-      if (!next.length) throw new Error('One pair stays watched. Tick another pair first, then repeat your change.');
-      return { watchers: next.join(', ') };
-    }, `Saved. Signal alerts for ${symbol} ${gran} are ${on ? 'on' : 'off'}.`);
+      if (!rest.length) throw new Error('One pair stays watched. Tick another pair first, then repeat your change.');
+      return { ...unmute, watchers: rest.join(', ') };
+    }, `Saved. Signal alerts for ${symbol} ${gran} are ${on ? 'on' : 'off'}.`, undefined,
+    // a pair that its bot or its open position needs stays watched, and only its alerts stop
+    (current, e) => (!on && needsPair(e, pair) ? { mutedPairs: [...new Set([...mutedEntries(current.mutedPairs), pair])].join(', ') } : null));
   };
   // busy means that the settings are read; a box stays enabled during its save to keep the focus
-  return { watched, toggle, busy: loading > 0, saving, reload };
+  return { watched, alerting, toggle, busy: loading > 0, saving, reload };
 }

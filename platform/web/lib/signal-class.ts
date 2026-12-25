@@ -8,6 +8,10 @@ import { timeMs } from './time.ts';
 // 'muted' (held back by the no-trade gate), and null (not judged yet, or an impulse the notify rules held back).
 export const isAlerted = (s: { verdict?: string | null }) => s.verdict === 'alert' || s.verdict === 'unfiltered';
 
+// The impulse of a muted pair has no verdict, and only this stored reason names the mute. The impulses that the Node engine
+// recorded while its messages were off have the same reason.
+export const isMutedImpulse = (s: { kind?: string; reason?: string | null }) => s.kind === 'volume-impulse' && s.reason === 'recorded (notify off)';
+
 // Only a sent signal raises a browser notification, and only while it is new. The age counts from the open of the bar,
 // so an H1 signal is already an hour old when its bar closes: it stays new for 3 bars, and every signal for 30 minutes.
 export const notifiesSignal = (s: { notified: number; granularity: string }, ageMs: number) =>

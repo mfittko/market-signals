@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -289,6 +290,56 @@ func TestImpulseFoldHistory(t *testing.T) {
 	in.Notify, in.FlipSent = true, true
 	if got := decideImpulse(in, closed); got.Reason != "flip alert already sent" {
 		t.Fatalf("flip lost precedence: %+v", got)
+	}
+}
+
+// An M5 impulse and an M1 impulse of the same direction close one minute apart. Only a sent one holds back the other.
+func TestMutedImpulseIsStoredWithoutAMessageAndHoldsBackNoOtherTimeframe(t *testing.T) {
+	const inst, sent = "WTICO/USD", "2 alert volume impulse 1"
+	m5At := time.Date(2026, 1, 5, 14, 0, 0, 0, time.UTC)
+	const m5ID, m1ID = inst + "|M5|2026-01-05T14:00:00Z|volume-impulse", inst + "|M1|2026-01-05T14:05:00Z|volume-impulse"
+	for _, c := range []struct {
+		name           string
+		value          string // the stored JSON of mutedPairs, "" when it is absent
+		m5, m1, outbox []string
+	}{
+		{"M5 muted", `"WTICO/USD|M5"`, []string{"2 null recorded (notify off) 0"}, []string{sent}, []string{m1ID}},
+		{"M1 muted", `"WTICO/USD|M1"`, []string{sent}, []string{"2 null recorded (notify off) 0"}, []string{m5ID}},
+		{"absent", "", []string{sent}, []string{"2 null impulse alert already sent on M5 0"}, []string{m5ID}},
+		{"unreadable", `5`, []string{sent}, []string{"2 null impulse alert already sent on M5 0"}, []string{m5ID}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := testutil.DB(t)
+			setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": inst + "|M1," + inst + "|M5",
+				"impulseVolWindow": 1.0, settings.NoTradeGate: false})
+			enablePushover(t, d, true)
+			if c.value != "" {
+				mustExec(t, d, `INSERT INTO settings (key, value, revision) SELECT 'mutedPairs', ?, max(revision) FROM settings_revisions`, c.value)
+			}
+			for _, s := range []struct {
+				gran string
+				at   time.Time
+				bar  time.Duration
+			}{{"M5", m5At, 5 * time.Minute}, {"M1", m5At.Add(5 * time.Minute), time.Minute}} {
+				var cs []marketdata.Candle
+				for i, volume := range []float64{10, 20, 20} {
+					cs = append(cs, marketdata.Candle{Time: s.at.Add(time.Duration(i-2) * s.bar), Open: 1, High: 2, Low: 1, Close: 2, Volume: volume, Complete: true})
+				}
+				if _, err := marketdata.Upsert(t.Context(), d, inst, s.gran, cs); err != nil {
+					t.Fatal(err)
+				}
+				start := s.at.Add(s.bar)
+				if err := notifyHook(d, discard, &notifyJudge{}).Run(t.Context(), scheduler.Cycle{Granularity: s.gran, Start: start, End: start.Add(s.bar)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows := func(gran string) []string {
+				return query(t, d, `SELECT price, coalesce(verdict, 'null'), reason, notified FROM signals WHERE kind = 'volume-impulse' AND granularity = '`+gran+`'`)
+			}
+			wantRows(t, rows("M5"), c.m5...)
+			wantRows(t, rows("M1"), c.m1...)
+			wantRows(t, query(t, d, `SELECT alert_id FROM alert_deliveries ORDER BY alert_id`), c.outbox...)
+		})
 	}
 }
 

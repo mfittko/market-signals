@@ -64,6 +64,7 @@ var schema = func() map[string]spec {
 		"instruments":               {check: text},
 		"granularity":               {check: text},
 		"watchers":                  {check: text},
+		"mutedPairs":                {check: text}, // the pairs without flip and impulse messages, a list like watchers
 		"freshBars":                 {check: integer(0, math.MaxInt32)},
 		"maxCompletionTokens":       {check: integer(1, math.MaxInt32)},
 		"filterMaxCompletionTokens": {check: integer(1, math.MaxInt32)},
