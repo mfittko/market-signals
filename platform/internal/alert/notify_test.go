@@ -465,7 +465,7 @@ func TestNotifyReturnsAJudgeErrorAndRetriesTheFlip(t *testing.T) {
 		}
 		return nil
 	}}
-	if err := runNotify(t.Context(), d, discard, j, 499); err == nil || err.Error() != "judge broke" {
+	if err := runNotify(t.Context(), d, discard, j, 499); err == nil || err.Error() != "A/USD|M5: judge broke" {
 		t.Fatalf("judge error: %v", err)
 	}
 	wantRows(t, flipRows(t, d, "A/USD"))

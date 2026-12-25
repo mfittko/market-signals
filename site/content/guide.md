@@ -80,7 +80,7 @@ Press "Check this one now" on an agent, or "Check all now" to ask every model ag
 
 The Runs page lists the newest 50 runs. The top of the page shows how many workers are online, and the summary line of the list includes the model spend of the day. The pipeline health card shows the queue, "Runs in progress", the cancel requests and "Last position check". It stands below the runs while all is well and above them when there is a fault. The Portfolio page shows the paper account, its open positions and its closed trades.
 
-![The Runs page with the pipeline health card.](screen:runs "The list of runs, and the health card with the queue age, the runs in progress, the cancel requests and the last position check.")
+![The Runs page with the list of runs and the agents beside it.](screen:runs "The list of runs with the status, the agent proposal and the engine decision of each run, and the agents beside it.")
 
 ## Refine a strategy
 

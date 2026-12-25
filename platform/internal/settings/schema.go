@@ -329,16 +329,22 @@ func baseURL(v any) error {
 }
 
 var (
-	comboRx      = regexp.MustCompile(`^[A-Za-z0-9/ ]{3,20}\|\s*[MH]\d{1,2}$`)
-	leverageRx   = regexp.MustCompile(`^[A-Za-z0-9/]{3,20}$`)
-	positive     = number(math.SmallestNonzeroFloat64)
+	comboRx     = regexp.MustCompile(`^[A-Za-z0-9/ ]{3,20}\|\s*[MH]\d{1,2}$`)
+	leverageRx  = regexp.MustCompile(`^[A-Za-z0-9/]{3,20}$`)
+	positive    = number(math.SmallestNonzeroFloat64)
+	drawdownPct = func(v any) error {
+		if f, ok := v.(float64); !ok || !(f > 0 && f < 100) {
+			return errors.New("must be a number above 0 and below 100")
+		}
+		return nil
+	}
 	botFieldSpec = map[string]func(any) error{
-		"enabled": boolean, "riskPct": positive, "reviewTriggerPct": positive, "killSwitchDrawdownPct": positive,
+		"enabled": boolean, "riskPct": positive, "reviewTriggerPct": positive, "killSwitchDrawdownPct": drawdownPct,
 		"maxPositions": integer(1, math.MaxInt32), "watchers": text, "leverage": leverage, "bots": bots,
 	}
 	perBotSpec = map[string]func(any) error{
 		"enabled": boolean, "strategyId": integer(-(1 << 53), 1<<53), "strategyName": pattern(`^[a-z0-9][a-z0-9-]{1,47}$`),
-		"riskPct": positive, "killSwitchDrawdownPct": positive, "allocationPct": func(v any) error {
+		"riskPct": positive, "killSwitchDrawdownPct": drawdownPct, "allocationPct": func(v any) error {
 			if f, ok := v.(float64); !ok || f <= 0 || f > 100 {
 				return errors.New("must be in (0,100]")
 			}

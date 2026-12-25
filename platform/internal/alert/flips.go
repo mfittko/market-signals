@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -43,7 +44,8 @@ type Notify struct {
 
 // FlipHook records fresh flips and volume impulses of watched pairs. It idles unless Go owns alerts. It reads
 // candles from the store only, so a pair whose last closed bar is not stored yet waits for a later cycle. Skips
-// are logged and return nil; a store or judge error fails the hook.
+// are logged and return nil. After a store or judge error of one pair the later pairs still run, and the hook returns
+// the joined errors with their pair names. An ended context starts no further pair.
 //
 // A nil n keeps notify off: flips keep their null verdict or duplicate mark, and only muted impulses are stored.
 // With n, n.Judge decides each new tradeable flip outside the write lock, and one transaction writes the flip,
@@ -66,12 +68,17 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 			return nil
 		}
 		fresh := FreshBars(snap.Values)
+		var errs []error
 		for _, inst := range scheduler.Watched(snap.Values, c.Granularity) {
+			if err := ctx.Err(); err != nil {
+				errs = append(errs, fmt.Errorf("%s|%s: %w", inst, c.Granularity, err))
+				break
+			}
 			if err := recordSignals(ctx, d, log, n, inst, c.Granularity, bar, fresh, c.Start); err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("%s|%s: %w", inst, c.Granularity, err))
 			}
 		}
-		return nil
+		return errors.Join(errs...)
 	}}
 }
 

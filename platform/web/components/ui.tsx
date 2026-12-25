@@ -21,7 +21,7 @@ export const noDecision = (r: Outcome) => r.status === 'failed' || r.status === 
 export const isRejected = (r: Outcome) => r.status === 'succeeded' && !isFailSafe(r.proposal) && r.validation?.valid === false;
 
 // The status of a run, but a succeeded run without a usable decision is red instead of a green "Done".
-export function RunPill({ run }: { run: Outcome & Pick<Run, 'cancelRequested'> }) {
+export function RunPill({ run }: { run: Outcome & Partial<Pick<Run, 'cancelRequested'>> }) {
   if (isRejected(run)) return <StatusPill status="failed" label="Rejected" />;
   if (run.status === 'succeeded' && noDecision(run)) return <StatusPill status="failed" label="No decision" />;
   return <StatusPill status={run.status} cancelRequested={run.cancelRequested} />;

@@ -179,6 +179,7 @@ export const runDetailSchema = z.object({
 const deskAgentSchema = z.object({
   id: z.string(), name: z.string(), granularity: z.string(), runtime: runtimeSchema, strategy: z.string().optional(),
   enabled: z.boolean(), legacy: z.boolean(), lastRunId: z.number().optional(), lastStatus: statusSchema.optional(), lastAt: z.string().optional(),
+  lastProposal: decisionSchema.optional(), lastValidation: validationSchema.optional(),
 });
 
 const deskRowSchema = z.object({

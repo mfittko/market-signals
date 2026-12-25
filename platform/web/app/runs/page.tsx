@@ -94,7 +94,7 @@ export default function Home() {
             {instruments.map((i) => <option key={i} value={i}>{i}</option>)}
           </select>
         </label>
-        <label className="small"><input type="checkbox" checked={filter.problems} onChange={(e) => changeFilter({ ...filter, problems: e.target.checked })} /> Only failed or rejected</label>
+        <label className="small tap"><input type="checkbox" checked={filter.problems} onChange={(e) => changeFilter({ ...filter, problems: e.target.checked })} /> Only failed or rejected</label>
       </div>
 
       {fault && healthCard}

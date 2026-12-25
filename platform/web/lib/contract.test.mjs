@@ -234,6 +234,19 @@ test('a desk response parses and an unknown desk agent status or runtime fails c
   assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, 'instruments.0.agents.0.lastStatus');
 });
 
+test('a desk agent keeps the proposal and the validation of its last run, and null there fails closed', async () => {
+  const last = { lastProposal: { action: 'open', side: 'long', stop: 99, reasoning: 'Trend is up.' }, lastValidation: { valid: false, reasons: ['the price is stale'], freshnessSeconds: 3, priceUsed: 93.02, committed: false } };
+  const agent = { id: 'a1', name: 'WTI scout', granularity: 'M5', runtime: 'llm', enabled: true, legacy: false, lastRunId: 7, lastStatus: 'succeeded', lastAt: '2026-12-03T10:00:00Z', ...last };
+  const row = { symbol: 'WTICO/USD', slug: 'wtico-usd', name: 'WTI', market: 'commodities', granularities: ['M5'], signals: 1, trades: 0, wins: 0, realized: 0, agents: [agent] };
+  stub({ instruments: [row] });
+  const { lastProposal, lastValidation } = (await api('/desk', undefined, deskSchema)).instruments[0].agents[0];
+  assert.deepEqual({ lastProposal, lastValidation }, last);
+  for (const field of Object.keys(last)) {
+    stub({ instruments: [{ ...row, agents: [{ ...agent, [field]: null }] }] });
+    assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, `instruments.0.agents.0.${field}`);
+  }
+});
+
 test('a desk row keeps stale through parsing and a non-boolean stale fails closed', async () => {
   const row = { symbol: 'WTICO/USD', slug: 'wtico-usd', name: 'WTI', market: 'commodities', granularities: ['M5'], live: true, stale: true, signals: 1, trades: 0, wins: 0, realized: 0, agents: [] };
   stub({ instruments: [row] });

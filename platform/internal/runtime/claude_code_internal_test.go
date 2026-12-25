@@ -138,18 +138,38 @@ func chatOnce(c *ClaudeCode, ctx context.Context) error {
 	return err
 }
 
+// chatPastDeadline calls a stub that never answers. The deadline also covers the start of the stub, so the call repeats
+// with twice the deadline until the stub wrote its child pid in time. It returns the stub dir, the time that this
+// attempt took beyond its deadline, and its error.
+func chatPastDeadline(t *testing.T, body string) (string, time.Duration, error) {
+	t.Helper()
+	var err error
+	for deadline := time.Second; deadline <= 16*time.Second; deadline *= 2 {
+		bin, dir := stubClaude(t, body)
+		c := NewClaudeCode(bin, (&spendLog{}).record, nil)
+		c.Deadline = deadline
+		t0 := time.Now()
+		err = chatOnce(c, context.Background())
+		over := time.Since(t0) - deadline
+		if raw, _ := os.ReadFile(filepath.Join(dir, "child")); strings.HasSuffix(string(raw), "\n") {
+			return dir, over, err
+		}
+		if !hasReason(err, ReasonTimeout) {
+			t.Fatalf("the stub wrote no child pid and the call ended without a timeout: %v: %v", err, errors.Unwrap(err))
+		}
+		t.Logf("the stub wrote no child pid before the deadline of %v", deadline)
+	}
+	t.Fatalf("the stub never wrote its child pid, last error: %v", err)
+	return "", 0, nil
+}
+
 func TestClaudeCodeDeadlineKillsTheGroupWithReasonTimeout(t *testing.T) {
-	// the pid is written first, so a slow start under -race still leaves it before the deadline
-	bin, dir := stubClaude(t, "sleep 30 & echo $! > '%D/child'; wait")
-	c := NewClaudeCode(bin, (&spendLog{}).record, nil)
-	c.Deadline = time.Second
-	t0 := time.Now()
-	err := chatOnce(c, context.Background())
+	dir, over, err := chatPastDeadline(t, hang)
 	if !hasReason(err, ReasonTimeout) {
 		t.Fatalf("got %v, want a timeout", err)
 	}
-	if d := time.Since(t0); d > c.Deadline+2*time.Second {
-		t.Fatalf("took %v", d)
+	if over > 2*time.Second {
+		t.Fatalf("took %v beyond the deadline", over)
 	}
 	assertGone(t, dir)
 }
@@ -406,23 +426,18 @@ func TestClaudeCodeDrainsBothPipesAgainstOneDeadline(t *testing.T) {
 		t.Skip("perl moves the child out of the group")
 	}
 	// the child leaves the process group, so the group kill misses it and it keeps stdout and stderr open
-	bin, dir := stubClaude(t, `perl -e 'setpgrp(0,0); sleep 30' &
+	dir, over, err := chatPastDeadline(t, `perl -e 'setpgrp(0,0); sleep 30' &
 echo $! > '%D/child'
 wait`)
-	c := NewClaudeCode(bin, (&spendLog{}).record, nil)
-	c.Deadline = time.Second
-	t.Cleanup(func() {
-		if pid, err := strconv.Atoi(waitFile(t, filepath.Join(dir, "child"))); err == nil {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
-	t0 := time.Now()
-	if err := chatOnce(c, context.Background()); !hasReason(err, ReasonTimeout) {
+	if pid, perr := strconv.Atoi(waitFile(t, filepath.Join(dir, "child"))); perr == nil {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+	if !hasReason(err, ReasonTimeout) {
 		t.Fatalf("got %v, want a timeout", err)
 	}
 	// sequential drains would take the deadline plus two wait delays
-	if d := time.Since(t0); d > c.Deadline+claudeWaitDelay+time.Second {
-		t.Fatalf("took %v", d)
+	if over > claudeWaitDelay+time.Second {
+		t.Fatalf("took %v beyond the deadline", over)
 	}
 }
 
