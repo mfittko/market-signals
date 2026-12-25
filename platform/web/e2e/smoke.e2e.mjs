@@ -6,7 +6,8 @@
 // run detail with a malformed body and expects the compatibility error on the run page. The catalogue checks read
 // touch sizes, focus outlines, running animations and api requests; the archive checks drive the confirmation
 // dialog of /strategies with the keyboard against stubbed strategy routes. The bot use check reads the filters, the
-// row and the Archive button of a strategy that only a paper bot uses. The tab check drives the history tabs of the
+// row and the Archive button of a strategy that only a paper bot uses. Two more checks of that page read the results in the
+// list, the verdicts on a phone and the words of the coach. The tab check drives the history tabs of the
 // instrument page, and three layout checks measure the run chart labels, the card gap on /runs and the version buttons.
 // The monitor check answers the health route and reads the Last position check stat and the condition chips on /runs.
 // The alert rule checks read the rule states on /alerts and change one rule through the isolated Go API.
@@ -162,6 +163,10 @@ const confirmArchive = async (page, dialog) => {
   await dialog.waitFor({ state: 'hidden', timeout: SETTLE_CAP_MS });
 };
 const focusOn = (page, name) => page.locator('button:focus', { hasText: name }).waitFor({ timeout: SETTLE_CAP_MS });
+// one row of the scoreboard, and an /evaluation answer that holds only such rows
+const EVALUATION = BASE + '/api/v1/evaluation';
+const scored = (strategyName, strategyDbVersion, more) => ({ ...evaluation.scoreboard[0], strategyId: 1, strategyName, strategyDbVersion, meanR: null, ...more });
+const stubScoreboard = (page, scoreboard) => page.route(EVALUATION, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: { ...evaluation, scoreboard } }));
 const expectOneArchive = (sent) => expect(JSON.stringify(sent) === '[{"archived":true,"baseVersion":3}]', `archive requests: ${JSON.stringify(sent)}`);
 
 const PAGE_CHECKS = {
@@ -239,16 +244,74 @@ const PAGE_CHECKS = {
     await page.route(/\/api\/v1\/strategies(?:\/|$)/, (route) => route.fulfill({ json: new URL(route.request().url()).pathname.endsWith('/strategies')
       ? { strategies: [summary('free', 0), summary('traded', 1)] }
       : { versions: [{ version: 1, kind: 'prompt-only', prompt: 'Prompt', active: true, createdBy: 'console', createdAt: '2026-11-20T11:40:00Z' }], scopes: [] } }));
+    // free has a result of its active version, traded only one of another version
+    await stubScoreboard(page, [scored('free', 1, { trades: 3, meanR: -0.214 }), scored('traded', 2)]);
     await page.goto(BASE + '/strategies', { waitUntil: 'load' });
     const row = (name) => page.getByRole('listitem').getByRole('button', { name });
-    await row(/^traded.* 0 agents · 1 bot$/).waitFor({ timeout: SETTLE_CAP_MS });
+    await row(/^traded.* 0 agents · 1 bot no trades$/).waitFor({ timeout: SETTLE_CAP_MS });
     expect(await row('free').count() === 0, 'the strategy without a bot is under In use');
     // the page opens the first strategy in use
-    await page.getByText('Used by 1 bot. Archive unlocks when none use it. Switch each bot off in the Paper bots card in Settings or with PATCH /api/v1/settings, or give it another strategy with PATCH /api/v1/settings.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByText('Used by 1 bot. Archive unlocks when none use it. Switch each bot off or change its strategy under Paper bots in Settings.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const target = await page.getByRole('link', { name: 'Paper bots in Settings', exact: true }).getAttribute('href');
+    expect(target === '/settings#bots', `the link opens ${target}`);
     expect(await page.getByRole('button', { name: 'Archive', exact: true }).isDisabled(), 'Archive is enabled while a bot uses the strategy');
     await page.getByRole('button', { name: /^Unused/ }).click();
-    await row(/^free.* 0 agents · 0 bots$/).waitFor({ timeout: SETTLE_CAP_MS });
+    await row(/^free.* 0 agents · 0 bots Mean R after costs -0\.21 · 3 trades$/).waitFor({ timeout: SETTLE_CAP_MS });
     expect(await row('traded').count() === 0, 'the strategy of the bot is under Unused');
+  },
+  'a strategy row shows a dash without a mean, and no result without an active version or a scoreboard': async (page) => {
+    const summary = (name, activeVersion) => ({ name, activeVersion, versions: 1, agents: 0, bots: 0, updatedAt: '2026-11-20T11:40:00Z', archived: false });
+    await page.route(/\/api\/v1\/strategies(?:\/|$)/, (route) => route.fulfill({ json: new URL(route.request().url()).pathname.endsWith('/strategies')
+      ? { strategies: [summary('unmeasured', 1), summary('inactive', null)] }
+      : { versions: [{ version: 1, kind: 'prompt-only', prompt: 'Prompt', active: false, createdBy: 'console', createdAt: '2026-11-20T11:40:00Z' }], scopes: [] } }));
+    await stubScoreboard(page, [scored('unmeasured', 1), scored('inactive', 1)]);
+    const rows = async () => {
+      await page.goto(BASE + '/strategies', { waitUntil: 'load' });
+      await page.getByRole('button', { name: /^Unused/ }).click();
+      return (name) => page.getByRole('listitem').getByRole('button', { name }).waitFor({ timeout: SETTLE_CAP_MS });
+    };
+    let row = await rows();
+    await row(/^unmeasured.* 0 bots Mean R after costs — · 1 trade$/);
+    await row(/^inactive.* 0 bots$/);
+    await page.unroute(EVALUATION);
+    await page.route(EVALUATION, (route) => route.fulfill({ status: 500, json: { error: 'private' } }));
+    row = await rows();
+    await page.getByRole('alert').filter({ hasText: 'Scorecard unavailable.' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await row(/^unmeasured.* 0 bots$/);
+  },
+  'the Strategies page shows both verdicts on a phone without a sideways scroll and says coach instead of grill': async (page) => {
+    await page.setViewportSize(VIEWPORTS.phone);
+    await page.route(/\/api\/v1\/strategies(?:\/|$)/, (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/strategies')) return route.fulfill({ json: { strategies: [{ name: 'alpha', activeVersion: 1, versions: 1, agents: 1, bots: 1, updatedAt: '2026-11-20T11:40:00Z', archived: false }] } });
+      if (path.endsWith('/grill')) return route.fulfill({ json: { reply: 'A rewrite.', turn: { prompt: 'Proposed text.' } } });
+      if (!path.endsWith('/autogrill')) return route.fulfill({ json: { versions: [{ version: 1, kind: 'prompt-only', prompt: 'Prompt', active: true, createdBy: 'console', createdAt: '2026-11-20T11:40:00Z' }], scopes: [{ instrument: 'SMOKE/TEST', granularity: 'M5' }] } });
+      const stats = { trades: 1234, winRate: 0.5, expectancy: -0.21, profitFactor: 1.44, maxDrawdownR: 2 }, params = { stopAtr: 1.5, rr: 2, maxBars: 120, minAdx: 25, minVolume: 1.3 };
+      const candidate = (holds) => ({ params, train: stats, test: stats, holds });
+      return route.fulfill({ json: { backtest: { instrument: 'SMOKE/TEST', granularity: 'M5', from: '2026-11-01T00:00:00Z', to: '2026-11-20T00:00:00Z', candles: 5000, flips: 40, tried: 192,
+        baseline: candidate(undefined), candidates: [candidate(true), candidate(false)], caveats: ['Stubbed caveat'] }, turn: null } });
+    });
+    await stubScoreboard(page, [scored('alpha', 1, { trades: 812, days: 251, meanR: -0.11, meanRInterval: [-0.4, 0.05], baseline: { meanR: 0.1, excessR: -0.21, excessRInterval: [-0.4, -0.05], tradesNeeded: 900 } })]);
+    const words = async (what) => {
+      const found = await page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll('[aria-label], [title], [placeholder]')].flatMap((el) => [el.ariaLabel, el.title, el.placeholder])]
+        .filter((t) => /grill|\bPATCH\b/i.test(t ?? '')));
+      expect(!found.length, `${what} shows an internal word: ${JSON.stringify(found).slice(0, 300)}`);
+    };
+    const visible = async (locator, what) => {
+      await locator.waitFor({ timeout: SETTLE_CAP_MS });
+      const over = await locator.evaluate((el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect().right - el.closest('.scroll').getBoundingClientRect().right; });
+      expect(over <= 0, `${what} is ${over} px past the right edge`);
+    };
+    await page.goto(BASE + '/strategies', { waitUntil: 'load' });
+    await visible(page.getByRole('columnheader', { name: 'Excess R', exact: true }), 'the heading Excess R');
+    await visible(page.getByRole('cell', { name: '-0.21 (-0.40 to -0.05)', exact: true }), 'Excess R');
+    await page.getByRole('button', { name: 'Start the coach', exact: true }).click();
+    await page.getByRole('button', { name: 'Undo the proposal', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await words('the guided coach');
+    await page.getByRole('button', { name: 'Auto (backtest)', exact: true }).click();
+    await page.getByRole('button', { name: 'Test settings automatically', exact: true }).click();
+    for (const badge of ['Holds', 'Does not hold']) await visible(page.locator('.pill').getByText(badge, { exact: true }), badge);
+    await words('the automatic test');
   },
   'history tabs move with Left, Right, Home and End': async (page) => {
     await page.route(STUBBED, (route) => {

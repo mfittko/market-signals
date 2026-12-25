@@ -41,6 +41,17 @@ func readNode(t *testing.T) nodeData {
 	return d
 }
 
+func TestPageLink(t *testing.T) {
+	for base, want := range map[string]string{
+		"": DefaultConsole + "/settings#bots", "  ": DefaultConsole + "/settings#bots",
+		" https://desk.example/ ": "https://desk.example/settings#bots",
+	} {
+		if got := PageLink(base, "/settings#bots"); got != want {
+			t.Errorf("consoleUrl %q: got %s, want %s", base, got, want)
+		}
+	}
+}
+
 func TestDeepLinkMatchesNode(t *testing.T) {
 	d := readNode(t)
 	if len(d.DeepLinks) != 3 {

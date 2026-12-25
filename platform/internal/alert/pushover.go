@@ -75,12 +75,15 @@ func (p *Pushover) Send(ctx context.Context, ev Event) error {
 }
 
 // payload builds the Pushover fields of buildPushoverPayload in scripts/lib/pushover.mjs, with its caps. A
-// loopback or unparsable link is dropped, since a phone cannot open it.
+// loopback or unparsable link is dropped, since a phone cannot open it. Only Go links the console pages without a chart.
 func payload(msg, link string) map[string]string {
 	p := map[string]string{"title": "market-signals", "message": truncate(msg, 1024)}
 	if link != "" && !loopback(link) {
 		p["url"] = truncate(link, 512)
 		p["url_title"] = "open chart"
+		if strings.HasSuffix(link, "/settings#bots") || strings.HasSuffix(link, "/portfolio") {
+			p["url_title"] = "open console"
+		}
 	}
 	return p
 }

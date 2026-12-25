@@ -84,7 +84,7 @@ The Runs page lists the newest 50 runs. The top of the page shows how many worke
 
 ## Refine a strategy
 
-A strategy is a versioned prompt. You can edit it, compare it with an earlier version or refine it with the grill. The guided grill asks one question at a time and marks a recommended answer. The automatic grill replays past signals and reports which settings held up on data it did not tune on.
+A strategy is a versioned prompt. You can edit it, compare it with an earlier version or refine it with the coach. The guided coach asks one question at a time and marks a recommended answer. The automatic test replays past signals and reports which settings held up on data it did not tune on.
 
 ![The strategy editor.](screen:strategies "Each save creates a new version, and nothing changes until you press save.")
 
