@@ -14,7 +14,8 @@
 // held times, the field size on a touch device, the focus below the sticky menu, the position of both
 // chart tooltips and a long tool argument, then runs without a decision, rejected runs, the place of the health card,
 // the reasons on the position page, the alert line and the bar mark of an alert link, the names of the verdicts, the
-// signals table on a phone and the bot label of the instrument page. The Desk checks answer the routes of the Desk with
+// signals table on a phone and the bot label of the instrument page. The stream checks replace EventSource and refuse
+// the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks and the order of the tiles, the controls on a phone and
 // the messages.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
@@ -1304,6 +1305,96 @@ Object.assign(PAGE_CHECKS, {
     const closed = await hrefs('Paper short on SMOKE/TEST closed +1.00'), opened = await hrefs('Paper long opened on SMOKE/TEST at 90');
     expect(closed[0] === `${plain}?granularity=M5` && closed.length > 1 && closed.slice(1).every((h) => h === plain), `the closed trades link to ${closed}`);
     expect(opened.join() === `${plain}?granularity=M5`, `the open position links to ${opened}`);
+  },
+});
+
+// The event stream of a page. The stub keeps every stream, and the check opens, drops or refuses the newest one:
+// readyState 0 is a drop that the browser repairs itself, 1 is open and 2 is a stream that the browser gave up.
+const stubStreams = async (page) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    window.streams = [];
+    window.EventSource = class extends EventTarget {
+      readyState = 0;
+      constructor(url) { super(); this.url = url; window.streams.push(this); }
+      close() { this.readyState = 2; }
+    };
+  });
+};
+const setStream = (page, readyState) => page.evaluate((state) => {
+  const stream = window.streams.at(-1);
+  stream.readyState = state;
+  stream[state === 1 ? 'onopen' : 'onerror']();
+}, readyState);
+const expectStreams = async (page, count, when) => {
+  const urls = await page.evaluate(() => window.streams.map((s) => s.url));
+  expect(urls.length === count && new Set(urls).size === 1, `${when}: the page asked for the streams ${urls.join(', ')}, want ${count}`);
+};
+// refuses the newest stream, the count-th of the page, and waits until the page opens the next one
+const refuseStream = async (page, count) => {
+  await setStream(page, 2);
+  await page.clock.fastForward(3000);
+  await expectStreams(page, count, '3 s after a refused stream');
+  await page.clock.fastForward(3000);
+  await expectStreams(page, count + 1, '6 s after a refused stream');
+};
+
+Object.assign(PAGE_CHECKS, {
+  'a refused stream opens again without a reload and the page reads its data and the news again': async (page) => {
+    await stubStreams(page);
+    await stubInstrument(page);
+    let news = 0;
+    await page.route(/\/api\/v1\/instruments\/smoke-test\/news\?/, (route) => { news++; return route.fulfill({ json: { items: [] } }); });
+    const isData = (r) => new URL(r.url()).pathname === '/api/v1/instruments/smoke-test';
+    const REFETCH_MS = 3000; // ends before the next 15 s read of the page, which must not pass for the refetch
+    await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+    await page.locator('.chart-card svg[role="img"]').waitFor({ timeout: SETTLE_CAP_MS });
+    await setStream(page, 1);
+    await page.waitForTimeout(500); // longer than the wait before a refetch
+    expect(news === 1, `the first open of the stream led to ${news} reads of the news`);
+
+    // the browser repairs this drop itself
+    await setStream(page, 0);
+    await page.clock.fastForward(10_000);
+    await expectStreams(page, 1, '10 s after a drop that the browser repairs');
+    await Promise.all([page.waitForRequest(isData, { timeout: REFETCH_MS }), setStream(page, 1)]);
+    expect(news === 2, `after a repaired drop the page has read the news ${news} times`);
+
+    await setStream(page, 0);
+    await refuseStream(page, 1);
+    await refuseStream(page, 2);
+    expect(news === 2, 'the page read the news before a stream was open');
+    await Promise.all([page.waitForRequest(isData, { timeout: REFETCH_MS }), setStream(page, 1)]);
+    expect(news === 3, `after a refused stream the page has read the news ${news} times`);
+    await page.clock.fastForward(10_000);
+    await expectStreams(page, 3, '10 s after the stream opened again');
+  },
+  'the page of one run loads after a refused first stream, and leaving a page ends its stream and its attempts': async (page) => {
+    await stubStreams(page);
+    let down = true;
+    await page.route(BASE + '/api/v1' + runPath, (route) => (down ? route.fulfill({ status: 500, json: { error: 'down' } }) : route.fallback()));
+    await page.goto(BASE + runPath, { waitUntil: 'load' });
+    await page.getByRole('alert').filter({ hasText: 'down' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await refuseStream(page, 1);
+    down = false;
+    await setStream(page, 1);
+    await cardOf(page, 'Agent proposal').waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await page.locator('main [role="alert"]').count() === 0, 'the page keeps the error of its first read');
+
+    // Portfolio opens no stream, so a later stream can only come from the page that was left
+    const openPortfolio = async () => {
+      await page.getByRole('link', { name: 'Portfolio', exact: true }).first().click();
+      await page.getByRole('heading', { name: 'Portfolio', exact: true }).first().waitFor({ timeout: SETTLE_CAP_MS });
+    };
+    await openPortfolio();
+    expect(await page.evaluate(() => window.streams.at(-1).readyState) === 2, 'the stream stays open after the page was left');
+    await page.goBack();
+    await cardOf(page, 'Agent proposal').waitFor({ timeout: SETTLE_CAP_MS });
+    await expectStreams(page, 3, 'after the return to the run');
+    await setStream(page, 2);
+    await openPortfolio();
+    await page.clock.fastForward(20_000);
+    await expectStreams(page, 3, '20 s after the page with a refused stream was left');
   },
 });
 

@@ -116,8 +116,8 @@ export default function Desk() {
   const { tick, connected } = useLive();
   // the server sets the stale label per /desk response, so refetch once a minute too: a stopped feed sends no run event
   const now = useNow(60000);
-  // Only the new design shows a lost connection. The browser does not open a refused event stream again, so without a
-  // stream a read of /health decides, the first one 5 s after the drop or the page load.
+  // Only the new design shows a lost connection. A refused event stream opens again only some seconds after the server is
+  // back, so without a stream a read of /health decides, the first one 5 s after the drop or the page load.
   const [lost, setLost] = useState(false);
   useEffect(() => {
     if (!newDesign || connected) return setLost(false);
