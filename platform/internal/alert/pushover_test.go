@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -29,6 +30,23 @@ func TestPushoverPayloadMatchesNode(t *testing.T) {
 		if !seen[n] {
 			t.Errorf("testdata lacks the %s case", n)
 		}
+	}
+}
+
+func TestPushoverLinkTitle(t *testing.T) {
+	const base = "https://desk.example/console"
+	chart := DeepLink(base, "WTICO/USD", "M5", time.Unix(0, 0), "volume-impulse")
+	for link, want := range map[string]string{
+		PageLink(base, "/settings#bots"): "open console",
+		PageLink(base, "/portfolio"):     "open console",
+		chart:                            "open chart",
+	} {
+		if got := payload("m", link); got["url"] != link || got["url_title"] != want {
+			t.Errorf("%s: got %v, want the title %q", link, got, want)
+		}
+	}
+	if got := payload("m", PageLink("", "/portfolio")); got["url"] != "" || got["url_title"] != "" {
+		t.Errorf("a loopback link is sent: %v", got)
 	}
 }
 

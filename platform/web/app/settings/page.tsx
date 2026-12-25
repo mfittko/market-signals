@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { api, type ApiError, type BotPause } from '@/lib/api';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { api, slugOf, type ApiError, type BotPause } from '@/lib/api';
 import { pairOf, readPauses } from '@/lib/bots';
 import { LABELS, loadSettings, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
@@ -39,6 +39,9 @@ export default function SettingsPage() {
   const [recovered, setRecovered] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { if (recovered) heading.current?.focus({ preventScroll: true }); }, [recovered]);
+  // the browser looks for the card of the address before the cards exist
+  const shown = loaded && !!data;
+  useEffect(() => { if (shown) document.getElementById(location.hash.slice(1))?.scrollIntoView(); }, [shown]);
 
   if (!loaded) return <main className="wrap"><Loading full /></main>;
   if (!data) return (
@@ -52,18 +55,18 @@ export default function SettingsPage() {
   return (
     <main className="wrap">
       <div className="top"><div className="left"><h1 ref={heading} tabIndex={-1}>Settings</h1></div></div>
-      <div className="grid two">
+      <div className="grid two side-first">
+        <div className="grid">
+          {/* these cards show the held settings, and a new key would drop their message and focus */}
+          <GoBotsCard bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />
+          <WatchersCard reload={reloadAll} />
+          <DesignCard reload={reloadAll} />
+        </div>
         <div className="grid">
           <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>
           <CardSave name="Alerts and notifications" reload={reloadAll}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>
           <CardSave name="Signal filter and news" reload={reloadAll}>{(save) => <FilterCard key={epoch} s={s} {...save} />}</CardSave>
           <CardSave name="Prediction model" reload={reloadAll}>{(save) => <PredictionCard key={epoch} s={s} {...save} />}</CardSave>
-        </div>
-        <div className="grid">
-          {/* the card shows the held settings, and a new key would drop its message and focus */}
-          <WatchersCard reload={reloadAll} />
-          <GoBotsCard bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} />
-          <DesignCard reload={reloadAll} />
         </div>
       </div>
     </main>
@@ -85,6 +88,8 @@ function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) 
   const noBackend = (p: string) => NO_GO_BACKEND.includes(p);
   // baseline: what this card last loaded or saved, advanced by run() after each successful save
   const bl = useRef<Record<string, unknown>>({ provider: active, model: flat, models: s.models ?? {}, OPENAI_BASE_URL: s.OPENAI_BASE_URL ?? '', maxCompletionTokens: s.maxCompletionTokens });
+  // each provider with a key field answers no call without its key
+  const keyRule = (stored?: string) => (stored === MASK ? {} : { required: true, pattern: '.*\\S.*', title: 'an API key' });
   const onProvider = (p: string) => { setProvider(p); setModel(models[p] ?? ''); };
 
   const submit = (e: React.FormEvent) => {
@@ -111,19 +116,20 @@ function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) 
         {noBackend(provider) && <p className="small">This provider is not supported. Choose another one.</p>}
         {provider !== 'none' && provider !== 'pi' && (
           <label>{LABELS.models}
-            <input value={model} onChange={(e) => setModel(e.target.value)} autoCapitalize="off" spellCheck={false} />
+            <input value={model} onChange={(e) => setModel(e.target.value)} autoCapitalize="off" spellCheck={false}
+              placeholder={provider === 'openai' ? 'gpt-5.4-mini' : undefined} required={needsBase} pattern={needsBase ? '.*\\S.*' : undefined} title={needsBase ? 'a model name' : undefined} />
           </label>
         )}
         {needsBase && <label>{LABELS.OPENAI_BASE_URL}<input value={base} onChange={(e) => setBase(e.target.value)} inputMode="url" autoCapitalize="off" spellCheck={false}
           required pattern="\s*https?://\S+\s*" title="an address that starts with http:// or https://" /></label>}
         {(provider === 'openai' || provider === 'openai-compatible') && (
           <label>API key {s.OPENAI_API_KEY === MASK && <span className="muted small">(stored, leave blank to keep)</span>}
-            <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" placeholder={s.OPENAI_API_KEY === MASK ? MASK : ''} />
+            <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" placeholder={s.OPENAI_API_KEY === MASK ? MASK : ''} {...keyRule(s.OPENAI_API_KEY)} />
           </label>
         )}
         {provider === 'anthropic' && (
           <label>API key {s.ANTHROPIC_API_KEY === MASK && <span className="muted small">(stored, leave blank to keep)</span>}
-            <input type="password" value={akey} onChange={(e) => setAkey(e.target.value)} autoComplete="off" placeholder={s.ANTHROPIC_API_KEY === MASK ? MASK : ''} />
+            <input type="password" value={akey} onChange={(e) => setAkey(e.target.value)} autoComplete="off" placeholder={s.ANTHROPIC_API_KEY === MASK ? MASK : ''} {...keyRule(s.ANTHROPIC_API_KEY)} />
           </label>
         )}
         {provider === 'claude-code' && <p className="small muted">Uses your local Claude Code login. No key is stored.</p>}
@@ -134,13 +140,23 @@ function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) 
   );
 }
 
-// The patch of a switch carries the whole stored bot block, because the api replaces it, and changes one enabled field.
-function GoBotsCard({ bots, loading, reload }: { bots: Bots; loading: boolean; reload: () => Promise<boolean> }) {
+type StrategySummary = { name: string; activeVersion: number | null; archived: boolean };
+const BOT_STRATEGY = /^[a-z0-9][a-z0-9-]{1,47}$/; // the api refuses another strategyName, perBotSpec in internal/settings/schema.go
+
+// Each patch carries the whole stored bot block, because the api replaces it, and changes one field of one bot.
+function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loading: boolean; reload: () => Promise<boolean>; epoch: number }) {
   const saving = useGoSave();
   const card = useRef<HTMLDivElement>(null);
-  const flip = (combo: string, enabled: boolean) => void saving.save(({ bot }) => ({
-    bot: { ...bot, bots: { ...bot?.bots, [combo]: { ...bot?.bots?.[combo], enabled } } },
-  }), `Saved. The ${pairOf(combo).replace('|', ' ')} paper bot is ${enabled ? 'on' : 'off'}.`);
+  const save = (combo: string, field: BotEntry, done: string) => saving.save(({ bot }) => ({
+    bot: { ...bot, bots: { ...bot?.bots, [combo]: { ...bot?.bots?.[combo], ...field } } },
+  }), done);
+  // The strategies that a bot can use, undefined before the answer and null after a failed read.
+  const [strategies, setStrategies] = useState<string[] | null>();
+  useEffect(() => {
+    api<{ strategies: StrategySummary[] }>('/strategies')
+      .then((r) => setStrategies(r.strategies.filter((x) => !x.archived && x.activeVersion != null && BOT_STRATEGY.test(x.name)).map((x) => x.name)))
+      .catch(() => setStrategies(null));
+  }, []);
   // The pauses by pair, undefined before the first answer. An ended pause keeps its pair with null, so the row of a pair
   // without a bot entry stays with its result. After a failed read, the last known pauses stay and unread holds the error.
   const [pauses, setPauses] = useState<Map<string, BotPause | null>>();
@@ -159,32 +175,64 @@ function GoBotsCard({ bots, loading, reload }: { bots: Bots; loading: boolean; r
   const known = new Set(Object.keys(bots).map(pairOf));
   const rows: Rows = { ...bots, ...Object.fromEntries([...(pauses?.keys() ?? [])].filter((pair) => !known.has(pair)).map((pair) => [pair, undefined])) };
   const on = Object.entries(rows).filter(([combo, b]) => b?.enabled && !pauses?.get(pairOf(combo))).length;
-  const paused = [...(pauses?.values() ?? [])].filter(Boolean).length;
+  const paused = Object.entries(rows).filter(([combo, b]) => !isOff(b) && pauses?.get(pairOf(combo))).length;
   const count = unread ? 'state unknown' : pauses ? `${on} of ${Object.keys(rows).length} on${paused ? `, ${paused} paused` : ''}` : 'reading state…';
   return (
-    <div ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
-      <BotTable bots={rows} count={count} control={(combo, name, bot) => {
+    <div id="bots" ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
+      <BotTable bots={rows} count={count} fields={(combo, name, bot) => bot && <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
+        save={(field, done) => save(combo, field, done)} />} control={(combo, name, bot) => {
         const pair = pairOf(combo);
-        return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        return <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'start', gap: 8 }}>
           {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 24, minHeight: 24 }}>
-            <input type="checkbox" checked={!!bot.enabled} disabled={loading} onChange={(e) => flip(combo, e.target.checked)} aria-label={`${name} paper bot`} />
+            <input type="checkbox" checked={!!bot.enabled} disabled={loading} aria-label={`${name} paper bot`}
+              onChange={(e) => void save(combo, { enabled: e.target.checked }, `Saved. The ${name} paper bot is ${e.target.checked ? 'on' : 'off'}.`)} />
           </label>}
-          {pauses?.has(pair) ? <PausedBot name={name} pause={pauses.get(pair)} unread={!!unread} readAgain={readAgain}
+          {pauses?.has(pair) ? <PausedBot name={name} off={isOff(bot)} pause={pauses.get(pair)} unread={!!unread} readAgain={readAgain}
             ended={() => setPauses((old) => new Map(old).set(pair, null))} /> : unread && <strong className="small">State unknown</strong>}
         </div>;
       }}>
         {unread && <p className="msg err" role="alert">The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>}
+        {strategies === null && <p className="msg err" role="alert">The strategies could not be read. Reload the page to try again.</p>}
         <SaveNote saving={saving} reload={reload} card={card} />
-        <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. This card switches a bot on or off and resumes a paused bot. Change allocation, risk, leverage and strategy with PATCH /api/v1/settings. Agents on this console only advise. They never place orders on the paper portfolio.</p>
+        <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. A strategy can exclude a pair, and then the bot opens nothing there.</p>
       </BotTable>
     </div>
   );
 }
 
+// The strategy saves on selection. The allocation is a draft until Enter or Save, and a refused save keeps it.
+function BotFields({ name, bot, strategies, loading, save }: { name: string; bot: BotEntry; strategies?: string[] | null; loading: boolean; save: (field: BotEntry, done: string) => Promise<boolean> }) {
+  const stored = String(bot.allocationPct ?? '');
+  const [draft, setDraft] = useState<string>(); // undefined shows the stored value
+  const names = [...new Set([...(bot.strategyName ? [bot.strategyName] : []), ...(strategies ?? [])])];
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const sent = draft ?? stored;
+    void save({ allocationPct: Number(sent) }, `Saved. The allocation of the ${name} paper bot is ${Number(sent)}%.`)
+      .then((ok) => { if (ok) setDraft((now) => (now === sent ? undefined : now)); });
+  };
+  return (
+    <form className="form bot-fields" onSubmit={submit}>
+      <label>Strategy{strategies === null && ' (the list could not be read)'}
+        <select className={strategies === null ? 'unread' : undefined} value={bot.strategyName ?? ''} disabled={loading || !strategies} aria-label={`${name} strategy`}
+          onChange={(e) => void save({ strategyName: e.target.value }, `Saved. The ${name} paper bot uses the strategy ${e.target.value}.`)}>
+          {!bot.strategyName && <option value="" disabled>Choose a strategy</option>}
+          {names.map((n) => <option key={n}>{n}</option>)}
+        </select>
+      </label>
+      <label>Allocation %
+        <input type="number" inputMode="decimal" required min="0.01" max="100" step="any" title="from 0.01 to 100"
+          value={draft ?? stored} onChange={(e) => setDraft(e.target.value)} aria-label={`${name} allocation %`} />
+      </label>
+      <button type="submit" className={(draft ?? stored) === stored ? 'ghost' : undefined} disabled={loading} aria-label={`Save ${name} allocation`}>Save</button>
+    </form>
+  );
+}
+
 // The pause of one bot beside its switch, with the result of the last resume. Both regions are mounted before a press,
-// so a screen reader announces the result.
-function PausedBot({ name, pause, unread, readAgain, ended }: { name: string; pause?: BotPause | null; unread: boolean; readAgain: () => Promise<void>; ended: () => void }) {
-  const [result, setResult] = useState<{ id: number; ok: boolean; text: string } | null>(null);
+// so a screen reader announces the result. A bot that is off stays off, so its button only clears the pause.
+function PausedBot({ name, off, pause, unread, readAgain, ended }: { name: string; off: boolean; pause?: BotPause | null; unread: boolean; readAgain: () => Promise<void>; ended: () => void }) {
+  const [result, setResult] = useState<{ id: number; ok: boolean; off: boolean; text: string } | null>(null); // off: the bot was off at the press
   const running = useRef(false);
   const place = useRef<HTMLDivElement>(null);
   // the button goes away with the pause, so the focus moves to the result
@@ -192,50 +240,56 @@ function PausedBot({ name, pause, unread, readAgain, ended }: { name: string; pa
   const resume = async (id: number) => {
     if (running.current) return;
     running.current = true;
-    setResult({ id, ok: true, text: 'Resuming…' });
+    setResult({ id, ok: true, off, text: off ? 'Clearing the pause…' : 'Resuming…' });
+    const refused = off ? 'Not cleared.' : 'Not resumed.';
     try {
       await api(`/bot-pauses/${id}/resume`, { method: 'POST' });
       ended();
-      setResult({ id, ok: true, text: 'Resumed. Earlier losses no longer count.' });
+      setResult({ id, ok: true, off, text: `${off ? 'Pause cleared' : 'Resumed'}. Earlier losses no longer count.` });
     } catch (e) {
       const { status, message, body } = e as ApiError;
       // an answer without an api error did not come from the api, which may have stored the resume
-      setResult({ id, ok: false, text: !body?.error ? `The resume was not confirmed. ${message}.`
-        : status === 404 || status === 409 ? 'Not resumed. The pause changed. Check the state shown here.' : `Not resumed. ${message}. Try again.` });
+      setResult({ id, ok: false, off, text: !body?.error ? `${off ? 'The end of the pause' : 'The resume'} was not confirmed. ${message}.`
+        : status === 404 || status === 409 ? `${refused} The pause changed. Check the state shown here.` : `${refused} ${message}. Try again.` });
     }
     running.current = false;
     void readAgain();
   };
   return (
     <div ref={place} tabIndex={-1} role="group" aria-label={`${name} pause`} className="small" style={{ flex: '1 1 140px' }}>
-      {(unread || pause) && <strong>{unread ? 'State unknown' : 'Paused'}</strong>}
+      {(unread || pause) && <strong>{unread ? 'State unknown' : off ? 'Off, loss limit reached' : 'Paused'}</strong>}
       {pause && <>
         <div>{unread && 'Last known state: paused, '}{pause.reason}</div>
-        <button type="button" style={{ marginTop: 4 }} onClick={() => void resume(pause.id)} aria-label={`Resume ${name} paper bot`}>Resume</button>
+        <button type="button" className={off ? 'ghost' : undefined} style={{ marginTop: 4 }} onClick={() => void resume(pause.id)}
+          aria-label={off ? `Clear pause of ${name} paper bot` : `Resume ${name} paper bot`}>{off ? 'Clear pause' : 'Resume'}</button>
       </>}
-      <div role="status">{result?.ok && (!pause || pause.id === result.id) && <p className="msg ok">{result.text}</p>}</div>
-      <div role="alert">{result && !result.ok && <p className="msg err">{result.text}</p>}</div>
+      <div role="status">{result?.ok && (!pause || pause.id === result.id) && <p className="msg ok" style={{ margin: '4px 0 0' }}>{result.text}{result.off && off && !pause && ' The bot is still off.'}</p>}</div>
+      <div role="alert">{result && !result.ok && <p className="msg err" style={{ margin: '4px 0 0' }}>{result.text}</p>}</div>
     </div>
   );
 }
 
 type Rows = Record<string, BotEntry | undefined>; // a paused pair without a bot entry has none
+const isOff = (bot?: BotEntry) => !!bot && !bot.enabled;
 type BotControl = (combo: string, name: string, bot?: BotEntry) => ReactNode;
-function BotTable({ bots, count, control, children }: { bots: Rows; count: string; control: BotControl; children: ReactNode }) {
+function BotTable({ bots, count, control, fields, children }: { bots: Rows; count: string; control: BotControl; fields: BotControl; children: ReactNode }) {
   const rows = Object.entries(bots);
   return (
     <Card title="Paper bots" aside={<span className="muted small">{count}</span>}>
       {rows.length === 0 ? <div className="empty">No bots configured.</div> : (
         <div className="scroll"><table>
-          <thead><tr><th>Bot</th><th>On</th><th>Allocation %</th></tr></thead>
+          <thead><tr><th>Bot</th><th>On</th></tr></thead>
           <tbody>{rows.map(([combo, b]) => {
             const [inst, gran] = pairOf(combo).split('|');
+            const more = fields(combo, `${inst} ${gran}`, b);
             return (
-              <tr key={combo}>
-                <td><Link href={`/instruments/${inst.toLowerCase().replace('/', '-')}`}>{inst} {gran}</Link><div className="small muted">{b?.strategyName}</div></td>
-                <td>{control(combo, `${inst} ${gran}`, b)}</td>
-                <td className="num">{b?.allocationPct ?? '–'}</td>
-              </tr>
+              <Fragment key={combo}>
+                <tr className={more ? 'bot-head' : undefined}>
+                  <td><Link href={`/instruments/${slugOf(inst)}?granularity=${encodeURIComponent(gran)}`}>{inst} {gran}</Link></td>
+                  <td>{control(combo, `${inst} ${gran}`, b)}</td>
+                </tr>
+                {more && <tr><td colSpan={2}>{more}</td></tr>}
+              </Fragment>
             );
           })}</tbody>
         </table></div>

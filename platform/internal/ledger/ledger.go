@@ -588,6 +588,7 @@ func checkDrawdown(ctx context.Context, tx *sql.Tx, key string, at time.Time, ev
 		return err
 	}
 	event.Message = fmt.Sprintf("bot halted — drawdown %.1f%% (equity %.2f)", pct, equity)
+	event.DeepLink = consoleLink(ctx, tx, "/portfolio")
 	return alert.Enqueue(ctx, tx, event)
 }
 
