@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
@@ -14,17 +15,32 @@ import (
 // slug turns a symbol into a URL-safe id: WTICO/USD becomes wtico-usd.
 func slug(symbol string) string { return strings.ToLower(strings.ReplaceAll(symbol, "/", "-")) }
 
+// lastRun is the newest run of an agent. An agent without runs and a run without a proposal omit the fields, because the
+// console refuses null there.
+type lastRun struct {
+	LastRunID      *int64          `json:"lastRunId,omitempty"`
+	LastStatus     *string         `json:"lastStatus,omitempty"`
+	LastAt         *time.Time      `json:"lastAt,omitempty"`
+	LastProposal   json.RawMessage `json:"lastProposal,omitempty"`
+	LastValidation json.RawMessage `json:"lastValidation,omitempty"`
+}
+
+// lastRunCols are the columns of lastRun, in the order of dest.
+const lastRunCols = `lr.id, lr.status, lr.created_at, lr.proposal, lr.validation`
+
+func (l *lastRun) dest() []any {
+	return []any{&l.LastRunID, &l.LastStatus, &l.LastAt, (*[]byte)(&l.LastProposal), (*[]byte)(&l.LastValidation)}
+}
+
 type deskAgent struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	Granularity string     `json:"granularity"`
-	Runtime     string     `json:"runtime"`
-	Strategy    string     `json:"strategy,omitempty"`
-	Enabled     bool       `json:"enabled"`
-	Legacy      bool       `json:"legacy"`
-	LastRunID   *int64     `json:"lastRunId,omitempty"`
-	LastStatus  *string    `json:"lastStatus,omitempty"`
-	LastAt      *time.Time `json:"lastAt,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Granularity string `json:"granularity"`
+	Runtime     string `json:"runtime"`
+	Strategy    string `json:"strategy,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Legacy      bool   `json:"legacy"`
+	lastRun
 }
 
 type deskRow struct {
@@ -48,7 +64,7 @@ type deskRow struct {
 func (s *Server) agentsByInstrument(r *http.Request) (map[string][]deskAgent, error) {
 	rows, err := s.st.DB.QueryContext(r.Context(), `
 		SELECT a.instrument, a.id, a.name, a.granularity, a.runtime, COALESCE(a.strategy_name,''), a.enabled, a.legacy_bot,
-		       lr.id, lr.status, lr.created_at
+		       `+lastRunCols+`
 		FROM agents a
 		LEFT JOIN runs lr ON lr.id = (SELECT max(id) FROM runs WHERE agent_id=a.id)
 		WHERE a.runtime <> 'mock'
@@ -61,7 +77,7 @@ func (s *Server) agentsByInstrument(r *http.Request) (map[string][]deskAgent, er
 	for rows.Next() {
 		var inst string
 		var a deskAgent
-		if err := rows.Scan(&inst, &a.ID, &a.Name, &a.Granularity, &a.Runtime, &a.Strategy, &a.Enabled, &a.Legacy, &a.LastRunID, &a.LastStatus, &a.LastAt); err != nil {
+		if err := rows.Scan(append([]any{&inst, &a.ID, &a.Name, &a.Granularity, &a.Runtime, &a.Strategy, &a.Enabled, &a.Legacy}, a.dest()...)...); err != nil {
 			return nil, err
 		}
 		out[inst] = append(out[inst], a)

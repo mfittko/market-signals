@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { api, type ApiError } from '@/lib/api';
 import { ContractError, evaluationSchema, reviewsSchema, type Evaluation, type Reviews } from '@/lib/contract';
 import { strategyConflict } from '@/lib/strategy-conflict';
+import { day } from '@/lib/time';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { Sharpen, type Scope } from '@/components/AutoGrill';
 import { StrategyWizard } from '@/components/StrategyWizard';
@@ -42,7 +43,6 @@ function Scorecard({ name, board, error }: { name: string; board: Evaluation['sc
   );
 }
 
-const day = (at: string) => new Date(at).toLocaleDateString();
 const verdictLabel = (v: string) => (v === 'retire' ? 'Retire (proposal)' : v.charAt(0).toUpperCase() + v.slice(1));
 
 // reviews is newest first. A strategy that the newest review leaves out keeps its earlier verdicts.
@@ -336,7 +336,7 @@ export default function StrategiesPage() {
                 <tbody>{versions.map((v) => (
                   <tr key={v.version}>
                     <td>v{v.version}{v.active && <span className="pill s-succeeded" style={{ marginLeft: 8 }}>Active</span>} <span className="pill">{v.kind}</span></td>
-                    <td style={{ whiteSpace: 'nowrap' }}>{new Date(v.createdAt).toLocaleDateString()}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>{day(v.createdAt)}</td>
                     <td>{v.createdBy}</td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <button className="ghost" onClick={(e) => askFirst(e, () => { setDraft(v.prompt); intoView(editor.current); })}>Load</button>{' '}

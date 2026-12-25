@@ -203,7 +203,7 @@ func readJournal(ctx context.Context, d *sql.Tx, instrument, gran string, strate
 
 func (g *Gate) compare(verdict string, p *domain.Decision, outcome string) {
 	if p == nil || outcome == "failed" || verdict != "alert" && verdict != "suppress" ||
-		strings.HasPrefix(p.Reasoning, "no budget") || strings.HasPrefix(p.Reasoning, "fail-safe hold:") {
+		strings.HasPrefix(p.Reasoning, "no budget") || p.Action == "hold" && strings.HasPrefix(p.Reasoning, "fail-safe hold:") {
 		return
 	}
 	if !(p.Action == "open" || p.Action == "hold" && outcome == "successful") {

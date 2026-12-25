@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -555,6 +555,22 @@ scenario('a sent signal raises one browser notification', async (page) => {
   if (again) throw new Error(`${current}: raised "${again}" again after a reload`);
 });
 
+scenario('a rejected proposal shows its rejection in the feed and raises no browser notification', async (page) => {
+  const run = (id, agentName, validation) => ({ id, status: 'succeeded', agentName, finishedAt: new Date().toISOString(), proposal: { action: 'open', side: 'long', reasoning: 'Trend is up.' }, validation: { freshnessSeconds: 1, priceUsed: 1, committed: false, ...validation } });
+  await page.route('**/api/v1/runs?limit=40', (route) => route.fulfill({ json: { runs: [
+    run(1, 'Rejected agent', { valid: false, reasons: ['too late', 'the price is stale'] }), run(2, 'Accepted agent', { valid: true, reasons: [] }),
+  ] } }));
+  await page.addInitScript(() => { localStorage['ms.notify.prefs'] = JSON.stringify({ signal: false, proposal: true, trade: false }); });
+  const raised = await recordNotifications(page);
+  await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  const got = await raised();
+  if (got !== 'Accepted agent proposes to open long') throw new Error(`${current}: raised "${got}"`);
+  for (const [agent, detail] of [['Rejected', 'Rejected by the safety checks: too late; the price is stale'], ['Accepted', 'Trend is up.']]) {
+    const row = page.locator('tr', { has: page.getByRole('link', { name: `${agent} agent proposes to open long`, exact: true }) });
+    await see(row.getByText(detail, { exact: true }), detail, 'console.log');
+  }
+});
+
 scenario('the wizard creates a strategy after a coach proposal is undone', async (page) => {
   const name = 'E2E wizard undo', edit = 'Edited by hand before the coach.', proposal = 'Proposed by the stubbed coach.';
   await page.route(GRILL, (route) => route.fulfill({ status: 200, json: { reply: 'A rewrite.', turn: { prompt: proposal } } }));
@@ -590,6 +606,11 @@ scenario('a failed coach reply shows the error and keeps the draft', async (page
   await holds(editor, draft, 'console.log');
 });
 
+const noSlashDate = async (page) => {
+  const found = (await page.locator('main').innerText()).match(/.*\d+\/\d+\/\d+.*/);
+  if (found) throw new Error(`${current}: the page shows a date with slashes: ${found[0]}`);
+};
+
 scenario('a backtest result stays while the wizard prompt is edited', async (page) => {
   const stats = { trades: 12, winRate: 0.5, expectancy: 0.2, profitFactor: 1.4, maxDrawdownR: 2 };
   const baseline = { params: { stopAtr: 1.5, rr: 2, maxBars: 60, minAdx: 0, minVolume: 0 }, train: stats, test: stats };
@@ -600,6 +621,8 @@ scenario('a backtest result stays while the wizard prompt is edited', async (pag
   await press(page.getByRole('button', { name: 'Test settings automatically', exact: true }), 'Test settings automatically', 'console.log');
   const result = page.getByText('Stubbed backtest caveat', { exact: true });
   await see(result, 'Stubbed backtest caveat', 'console.log');
+  await see(page.getByText(/^SMOKE\/TEST M5 · [A-Z][a-z]{2} \d+ to Nov \d+ · 5,000 candles/), 'the dates of the backtest', 'console.log');
+  await noSlashDate(page);
   await editor.fill('Edited while the result is shown.');
   // the button appears only after the page has processed the edit
   await see(page.getByText('Regenerate from my answers', { exact: true }), 'Regenerate from my answers', 'console.log');
@@ -1065,7 +1088,7 @@ scenario('the Strategies page shows the weekly review and its empty cases', asyn
     decision: { checkpoint: 240, days: 243, meanR: -0.11, excessR: -0.21, excessRInterval: [-0.4, -0.05] } };
   const early = { ...entry, version: 2, pairs: ['WTICO/USD|M5'], verdict: 'too early', reason: 'Too few days.', trades: 0, days: 0, meanR: null, excessR: null, decision: null };
   const review = (date, entries, balanceResetAt = null) => ({ dueAt: `${date}T06:00:00Z`, reviewedAt: `${date}T12:00:00Z`, balanceResetAt, entries });
-  const day = (date) => new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US');
+  const day = (date) => new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   const reviews = [review('2026-01-24', [entry], '2025-02-03T12:00:00Z'), review('2026-01-17', [{ ...entry, verdict: 'watch' }]), review('2026-01-10', [early])];
   const scored = { strategyId: 1, strategyName: name, strategyDbVersion: 1, strategyVersion: null, trades: 1, wins: 1, losses: 0, winRatePct: 100, avgWin: 1, avgLoss: null,
     profitFactor: 'inf', totalRealized: 1, maxDrawdownPct: 0, days: 1, meanR: 0.1, meanRInterval: null, baseline: null };
@@ -1088,6 +1111,8 @@ scenario('the Strategies page shows the weekly review and its empty cases', asyn
     for (const t of ['Retire (proposal)', `v3 · reviewed ${day('2026-01-24')}`, reason, 'WTICO/USD M5, XAU/USD H1, NAS100/USD M15, SPX500/USD M15', '812 on 251 entry days',
       `${day('2025-02-03')}, a balance reset`, '0.04', '-0.02', 'checkpoint 240, with 243 entry days: mean R -0.11, excess R -0.21 (-0.40 to -0.05)']) await shows(t);
     await earlier([`${day('2026-01-17')} v3 Watch`, `${day('2026-01-10')} v2 Too early`]);
+    await see(versionRow(page, 1), 'the row of version 1', 'api.log');
+    await noSlashDate(page);
     if (!await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)) throw new Error(`${current}: the page scrolls sideways at ${width} px`);
   }
   const verdictSource = 'Repeated looks find a difference by chance, so the weekly review gives the verdict.';

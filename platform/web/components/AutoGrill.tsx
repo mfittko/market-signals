@@ -4,6 +4,7 @@ import { api } from '@/lib/api';
 import { GrillPanel } from '@/components/GrillPanel';
 import { replyIsCurrent } from '@/lib/reply-current';
 import { scopeKey as keyOf } from '@/lib/scope-key';
+import { day } from '@/lib/time';
 
 export type Scope = { instrument: string; granularity: string };
 type Stats = { trades: number; winRate: number; expectancy: number; profitFactor: number; maxDrawdownR: number };
@@ -89,7 +90,7 @@ export function AutoGrill({ name, draft, scopes, onApply, reset = 0 }: { name: s
       {error && <p className="msg err" role="alert">{error}</p>}
       {bt && (
         <div style={{ marginTop: 12 }}>
-          <div className="muted small">{bt.instrument} {bt.granularity} · {new Date(bt.from).toLocaleDateString()} to {new Date(bt.to).toLocaleDateString()} · {bt.candles.toLocaleString()} candles · {bt.flips} flips · {bt.tried} settings tried</div>
+          <div className="muted small">{bt.instrument} {bt.granularity} · {day(bt.from)} to {day(bt.to)} · {bt.candles.toLocaleString()} candles · {bt.flips} flips · {bt.tried} settings tried</div>
           <div className="scroll"><table>
             <thead><tr><th>Setting</th><th className="num">Train n</th><th className="num">Train R</th><th className="num">Test n</th><th className="num">Test R</th><th className="num">Test PF</th></tr></thead>
             <tbody>

@@ -594,8 +594,12 @@ func TestWakeForAnAgentThatMovedMarketsAsksForAttention(t *testing.T) {
 	r.bar(0, 100, 100.2, 98.3, 98.4) // the tripwire fires on the newest bar
 	r.tick()
 	p := r.pos()
-	if r.wakeRuns() != 0 || !p.NeedsAttention || r.events()["wake_skipped"] != 1 || p.Status != "open" {
+	if r.wakeRuns() != 0 || !p.NeedsAttention || r.events()["attention"] != 1 || r.events()["wake_skipped"] != 0 || p.Status != "open" {
 		t.Fatalf("runs=%d attention=%v events=%v status=%s", r.wakeRuns(), p.NeedsAttention, r.events(), p.Status)
+	}
+	var why string
+	if err := r.st.DB.QueryRowContext(r.ctx, `SELECT payload->>'why' FROM position_events WHERE kind='attention'`).Scan(&why); err != nil || !strings.Contains(why, "no longer matches this position") {
+		t.Fatalf("the attention event has the reason %q: %v", why, err)
 	}
 	r.bar(1, 98.4, 98.5, 97.5, 97.8) // the stop still fills
 	r.tick()

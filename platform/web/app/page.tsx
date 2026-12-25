@@ -144,14 +144,19 @@ export default function Desk() {
   // The paused pairs of the last successful read. A failed read keeps them, so no tile moves and no link loses its timeframe.
   const [pausedPairs, setPausedPairs] = useState<string[]>([]);
   const pausedGran = (symbol: string) => pausedPairs.find((p) => p.startsWith(`${symbol}|`))?.split('|')[1];
+  // A run event changes no health, so a tick reads it again only after a failed read.
+  const healthFailed = useRef(false);
+  const [healthRetry, setHealthRetry] = useState(0);
+  useEffect(() => { if (healthFailed.current) setHealthRetry((n) => n + 1); }, [tick]);
   useEffect(() => {
     let dead = false;
     api<Health>('/health').then((h) => {
       if (dead) return;
+      healthFailed.current = false;
       setHealth(h); setMode(h.mode); setPausedPairs((h.bots ?? []).filter((b) => b.pause).map((b) => b.combo));
-    }).catch(() => { if (!dead) setHealth(null); });
+    }).catch(() => { if (!dead) { healthFailed.current = true; setHealth(null); } });
     return () => { dead = true; };
-  }, [minute]);
+  }, [minute, healthRetry]);
 
   useEffect(() => {
     let dead = false;

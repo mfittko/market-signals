@@ -587,9 +587,7 @@ func backupStatus(dir string, now time.Time) map[string]any {
 // agentWithLastRun is an agent plus its newest run, which the Runs page shows on each agent row.
 type agentWithLastRun struct {
 	queue.Agent
-	LastRunID  *int64     `json:"lastRunId,omitempty"`
-	LastStatus *string    `json:"lastStatus,omitempty"`
-	LastAt     *time.Time `json:"lastAt,omitempty"`
+	lastRun
 }
 
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
@@ -598,7 +596,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
-	rows, err := s.st.DB.QueryContext(r.Context(), `SELECT agent_id, id, status, created_at FROM runs WHERE id IN (SELECT max(id) FROM runs GROUP BY agent_id)`)
+	rows, err := s.st.DB.QueryContext(r.Context(), `SELECT lr.agent_id, `+lastRunCols+` FROM runs lr WHERE lr.id IN (SELECT max(id) FROM runs GROUP BY agent_id)`)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -608,7 +606,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var id string
 		var l agentWithLastRun
-		if err := rows.Scan(&id, &l.LastRunID, &l.LastStatus, &l.LastAt); err != nil {
+		if err := rows.Scan(append([]any{&id}, l.dest()...)...); err != nil {
 			s.fail500(w, err)
 			return
 		}
