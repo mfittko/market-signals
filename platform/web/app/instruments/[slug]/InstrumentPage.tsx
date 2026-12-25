@@ -114,6 +114,15 @@ function InstrumentView() {
   const shownNews = onlyEscalation ? relevantNews.filter((n) => n.escalation) : relevantNews;
 
   const latestLoad = useRef(0);
+  const shown = useRef<string | undefined>(undefined); // the timeframe in the title
+  shown.current = d?.granularity;
+  const wentBack = useRef(false);
+  // The address holds only the new timeframe, so a reload keeps it and the alert of the link is gone.
+  const pick = (g: string) => {
+    wentBack.current = false;
+    setGran(g);
+    window.history.replaceState(null, '', `?granularity=${encodeURIComponent(g)}`);
+  };
   const load = useCallback(async () => {
     const key = ++latestLoad.current;
     try {
@@ -122,9 +131,18 @@ function InstrumentView() {
       setD(r); setError(null); setReadAt(Date.now());
       // The server falls back to an imported granularity when the requested one has none; follow it so title, button, filter and live candles agree.
       if (r.granularity && r.granularity !== gran) setGran(r.granularity);
-    } catch (e) { if (latestLoad.current === key) setError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) {
+      if (latestLoad.current !== key) return;
+      setError(e instanceof Error ? e.message : String(e));
+      // Go back to the shown timeframe, so that no later read changes the timeframe without a new click.
+      if (shown.current && shown.current !== gran) { pick(shown.current); wentBack.current = true; }
+    }
   }, [slug, gran]);
-  useEffect(() => { void load(); }, [load, tick]);
+  useEffect(() => {
+    // no read right after going back: its success would remove the error line at once
+    if (wentBack.current) { wentBack.current = false; return; }
+    void load();
+  }, [load, tick]);
 
   // Live candles every 15s while the tab is visible. On failure the chart keeps its last data
   // (the last live candles, or the imported history when no live poll has succeeded yet).
@@ -188,19 +206,12 @@ function InstrumentView() {
     document.getElementById(`tab-${to}`)?.focus();
   };
 
-  // The address holds only the new timeframe, so a reload keeps it and the alert of the link is gone.
-  const pick = (g: string) => {
-    setGran(g);
-    window.history.replaceState(null, '', `?granularity=${encodeURIComponent(g)}`);
-  };
-
   if (error && !d) return <main className="wrap"><Link href="/">← Desk</Link><div className="msg err" role="alert" style={{ marginTop: 12 }}>{error}</div></main>;
   if (!d) return <main className="wrap"><Loading full /></main>;
 
-  // After a timeframe click, the live candles can arrive before the page of that timeframe, or its read can fail.
-  // They show only under their own title. After the failed read, the chart shows the history of the title.
+  // After a timeframe click, the live candles can arrive before the page of that timeframe. They show only under their own title.
   const live = liveData?.granularity === d.granularity ? liveData : null;
-  const connecting = !live && !liveErr && !(liveData && error);
+  const connecting = !live && !liveErr;
   const won = d.trades.filter((t) => t.realized > 0).length;
   const pnl = d.trades.reduce((s, t) => s + t.realized, 0);
   const candles = live?.candles.length ? withPrice(live.candles, price, live.granularity, pollRange) : d.candles;

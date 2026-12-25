@@ -1690,29 +1690,39 @@ Object.assign(PAGE_CHECKS, {
     await oldData(page).waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
     expect(await message.inputValue() === 'Half a question', 'the good read removed the typed text');
   },
-  'after a timeframe click with a failed read, the chart keeps the title and the candles of the old timeframe': async (page) => {
+  'after a timeframe click with a failed read, the page stays on the old timeframe with the typed text until a new click': async (page) => {
     await page.clock.install({ time: FIRST_READ });
-    // 40 bars of M5 history, 80 live M5 bars and 30 live M1 bars, so the number of bars names the source
-    const live = await openAlert(page, 'granularity=M5', [], { history: Array.from({ length: 40 }, (_, i) => candle(i)) });
+    // 80 live M5 bars and 30 live M1 bars, so the number of bars names the timeframe
+    const live = await openAlert(page, 'granularity=M5', []);
     await page.route(/\/instruments\/smoke-test\/live\?granularity=M1$/, (route) => route.fulfill({ json: { ...live, candles: live.candles.slice(0, 30) } }));
-    const reads = await failReads(page, '/instruments/smoke-test');
+    // the first read of the M1 page waits, and only that read fails
+    let hold;
+    const held = new Promise((resolve) => { hold = resolve; });
+    await page.route(/\/instruments\/smoke-test\?granularity=M1$/, (route) => hold(route), { times: 1 });
     const shows = async (title, bars) => {
       await page.getByRole('heading', { name: `Chart · ${title}`, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       await alertChart(page).and(page.locator(`[aria-label*="of ${bars} bars"]`)).waitFor({ timeout: SETTLE_CAP_MS });
     };
-    await page.clock.fastForward(16_000);
     await shows('M5', 80);
     const message = page.getByLabel('Message', { exact: true });
     await message.fill('Half a question');
-    reads.fails = true;
-    await Promise.all([page.waitForResponse(/live\?granularity=M1$/), page.getByRole('button', { name: 'M1', exact: true }).click()]);
+    const m1 = page.getByRole('button', { name: 'M1', exact: true });
+    await Promise.all([page.waitForResponse(/live\?granularity=M1$/), m1.click()]);
+    await page.waitForTimeout(500);
+    expect(await page.getByRole('heading', { name: 'Chart · M5', exact: true }).count() === 1 && await alertChart(page).count() === 0, 'the live M1 candles show under the M5 title');
+    await (await held).fulfill({ status: 500, json: { error: READ_ERROR } });
     await oldData(page).waitFor({ timeout: SETTLE_CAP_MS });
-    await shows('M5', 40);
-    expect(await message.inputValue() === 'Half a question', 'the failed click removed the typed text');
-    reads.fails = false;
+    await shows('M5', 80);
+    await page.waitForTimeout(500);
+    expect(await oldData(page).count() === 1, 'the line of the failed click goes away before the next regular read');
+    expect(new URL(page.url()).search === '?granularity=M5', `the address after the failed click is ${page.url()}`);
+    await message.fill('Half a question, and more');
     await page.clock.fastForward(16_000);
+    await oldData(page).waitFor({ state: 'detached', timeout: SETTLE_CAP_MS });
+    await shows('M5', 80);
+    expect(await message.inputValue() === 'Half a question, and more', 'the good read after the failed click removed the typed text');
+    await m1.click();
     await shows('M1', 30);
-    expect(await oldData(page).count() === 0, 'the line stays after a good read');
   },
   'a failed read of the position page shows the time of the last good read until the next one, and an older read never replaces a newer one': async (page) => {
     await page.clock.install({ time: FIRST_READ });
