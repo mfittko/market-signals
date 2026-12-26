@@ -94,7 +94,7 @@ export function EquityChart({ points, baseline }: { points: EquityPoint[]; basel
       </svg>
       {hp && (
         // centred on the point and clamped to the chart; 100% in the transform is the width of the tooltip
-        <div className="card" style={{ position: 'absolute', top: 4, left: 0, width: 'max-content', maxWidth: '100%', transform: `translateX(clamp(0px, calc(${g.x(hp.t)}px - 50%), calc(${w}px - 100%)))`, padding: '4px 10px', fontSize: 12, pointerEvents: 'none' }}>
+        <div className="card tip" style={{ position: 'absolute', top: 4, left: 0, width: 'max-content', maxWidth: '100%', transform: `translateX(clamp(0px, calc(${g.x(hp.t)}px - 50%), calc(${w}px - 100%)))`, padding: '4px 10px', fontSize: 12, pointerEvents: 'none' }}>
           <strong>{fmt(hp.v)}</strong> · {when(hp.t)}{hp.label ? ` · ${hp.label}` : ''}
         </div>
       )}

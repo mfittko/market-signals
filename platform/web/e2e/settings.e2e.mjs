@@ -2062,7 +2062,7 @@ await scenario('the keyboard moves between the tabs and never reaches a hidden a
   page.on('pageerror', (e) => errors.push(String(e)));
   await allocationOf(page, 'SMOKE/TEST M5').fill('33');
   await tabNamed(page, 'Bots').focus();
-  for (let i = 0; i < 124; i++) await page.keyboard.down('ArrowRight'); // the first is the press; one step for each would end at Console
+  for (let i = 0; i < 124; i++) await page.keyboard.down('ArrowRight'); // the first is the press; one step for each would end at Theme
   await showsArea(page, 'Alerts');
   assert.ok(await focused(tabNamed(page, 'Alerts')), 'a held key moves the focus on');
   assert.equal(await hashOf(page), '#alerts');

@@ -1147,7 +1147,7 @@ Object.assign(PAGE_CHECKS, {
       expect(got === want, `the ${name} has the outline ${got}, want ${want}`);
     }
   },
-  'the equity tooltip stays inside the chart on a phone': async (page) => {
+  'the equity tooltip stays inside the chart on a phone and has the fill of a card in every design':async (page) => {
     await stubFeed(page);
     await page.setViewportSize(VIEWPORTS.phone);
     await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
@@ -1161,6 +1161,15 @@ Object.assign(PAGE_CHECKS, {
         return { left: tip.left - box.left, right: box.right - tip.right, page: document.documentElement.scrollWidth };
       });
       expect(at.left >= -0.5 && at.right >= -0.5 && at.page <= VIEWPORTS.phone.width, `at ${x} px the tooltip is at ${JSON.stringify(at)}`);
+    }
+    for (const design of ['', ...LOOKS.design]) {
+      const [fill, card] = await chart.evaluate((svg, name) => {
+        document.documentElement.dataset.design = name;
+        const surface = Object.assign(document.createElement('i'), { style: 'background: var(--surface)' });
+        document.body.append(surface);
+        return [svg.nextElementSibling, surface].map((el) => getComputedStyle(el).backgroundColor);
+      }, design);
+      expect(fill === card, `in the design "${design}" the tooltip has the fill ${fill}, want ${card}`);
     }
   },
   ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`the chart box keeps its width and stays off the focus ring at every bar on ${vp}`, async (page) => {

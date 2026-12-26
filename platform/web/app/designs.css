@@ -70,7 +70,7 @@
   --accent: light-dark(#1f2bdc, #7189ff); --on-accent: light-dark(#ffffff, #080d2b); --on-bad: light-dark(#ffffff, #2b0808);
   --good: light-dark(#00703a, #45cb7c); --good-bg: light-dark(#d5eedf, #14381f); --warn: light-dark(#855200, #f5b838); --warn-bg: light-dark(#ffe9b5, #3d2d08);
   --bad: light-dark(#c91020, #ff7469); --bad-bg: light-dark(#fcdede, #451916); --info: light-dark(#1f2bdc, #a9b9ff); --info-bg: light-dark(#e2e2fb, #262c5e);
-  --neutral-bg: light-dark(#e6e6e6, #2d2d2d);
+  --neutral-bg: light-dark(#e6e6e6, #2a2a2a);
   --rule: light-dark(#0f0f0f, #f2f2f2); --on-rule: light-dark(#ffffff, #161616);
   --radius: 4px; --radius-card: 4px; --fs-small: 12.5px;
   --sans: 'Helvetica Neue', Helvetica, Arial, sans-serif;
@@ -90,6 +90,7 @@
 
 /* cards and figures hang from a square rule; only what floats above the page has a box */
 :root[data-design=grid] :is(.card, .stat) { background: transparent; border: 0; border-top: 4px solid var(--rule); border-radius: 0; color: var(--text); padding: 10px 0 14px; }
+:root[data-design=grid] .card.tip { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); color: var(--text); }
 :root[data-design=grid] .inst:hover { border-top-color: var(--accent); }
 :root[data-design=grid] .attention { background: transparent; border: 0; border-top: 1px solid var(--warn); border-radius: 0; color: var(--warn); padding-inline: 0; }
 :root[data-design=grid] :is(dialog, .chart-tip) { border-color: var(--rule); }
@@ -127,7 +128,7 @@
   --accent: light-dark(#00558a, #74c4fa); --on-accent: light-dark(#ffffff, #00263c); --on-bad: light-dark(#ffffff, #1a0503);
   --good: light-dark(#00702f, #56e394); --good-bg: light-dark(#dcf2e3, #06402f); --warn: light-dark(#7d4300, #ffcb2e); --warn-bg: light-dark(#ffe58f, #453400);
   --bad: light-dark(#c4121a, #ff8a80); --bad-bg: light-dark(#fde0df, #571c22); --info: light-dark(#00558a, #9fd6fc); --info-bg: light-dark(#d5e8f5, #0b4668);
-  --neutral-bg: light-dark(#d2dae2, #0d4160);
+  --neutral-bg: light-dark(#dae1e8, #0d4160);
   --sign: light-dark(#00558a, #005c8f); --on-sign: light-dark(#ffffff, #ffffff); --insert: light-dark(#00456f, #00456f); --line: light-dark(#a3bfd1, #2b6283);
   --radius: 4px; --radius-card: 8px; --fs-small: 13px;
   --sans: 'Helvetica Neue', Helvetica, Arial, sans-serif;

@@ -77,6 +77,20 @@ for (const { name: design, rules, themes } of DESIGNS) test(`${design}: text on 
   assert.deepEqual(low, []);
 });
 
+// text without an own fill stands on one of these: the page, a card, a hovered row, and the selected row of the predictions
+for (const { name: design, themes } of DESIGNS) test(`${design}: each text token has a contrast of at least 4.5 on each plain surface in light and dark`, () => {
+  const low = [];
+  for (const [name, theme] of Object.entries(themes)) {
+    for (const text of ['--text', '--muted', '--accent', '--good', '--bad', '--warn', '--info']) {
+      for (const surface of ['--bg', '--surface', '--surface-2', '--neutral-bg']) {
+        const r = ratio(resolve(theme[text], theme), resolve(theme[surface], theme));
+        if (r < 4.5) low.push(`${name} ${text} on ${surface} ${r.toFixed(2)}`);
+      }
+    }
+  }
+  assert.deepEqual(low, []);
+});
+
 for (const { name: design, rules, themes } of DESIGNS) test(`${design}: the border of every field has a contrast of at least 3 to its fill and to the page in light and dark`, () => {
   const fields = rules.filter(({ selector, decl }) => /\b(?:input|select|textarea)\b/.test(selector) && decl.border);
   assert.deepEqual(fields.map((r) => r.selector), ['select', '.chat-form textarea', 'input:not([type=checkbox])', 'textarea']);
