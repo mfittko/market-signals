@@ -124,7 +124,8 @@ You supply the rest:
 1. `MS_WORKER_TOKEN`, `MS_INGEST_TOKEN` and `MS_OPERATOR_TOKEN` in the env file. `dev.sh` creates only the first two.
 2. `MS_LOGIN`, when the api listens on an address that is not loopback (see [Login](#login)).
 3. A model provider with its key, on the Settings page. The provider `claude-code` needs no key. Pushover keys are optional.
-4. The watched pairs, each with the **Signal alerts** box on its instrument page, and a first strategy on the Strategies page.
+4. The watched pairs, in the card "Signal alerts per market" on the Settings page, which has a box for each instrument and
+   timeframe, and a first strategy on the Strategies page.
    A new copy watches BCO/USD M5. The Desk shows only markets with a bot or agent until you press "Show all instruments".
 5. The first bot and its watched pair through `PATCH /api/v1/settings` (see [Settings store](#settings-store)), and an
    agent through `POST /api/v1/agents`. The console has no control to add them.
