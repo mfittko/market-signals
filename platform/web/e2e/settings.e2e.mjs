@@ -2015,6 +2015,8 @@ for (const width of [1280, 390]) {
 // a touch device, where each field has the larger font
 await scenario('the strategy select shows a long name in full up to 720 px', 'go', 390, async ({ open }) => {
   const page = await open('/settings#bots');
+  // the default font of Linux is wider, and these two fonts have the same widths, so the check measures the same text on macOS and in CI
+  await page.addStyleTag({ content: "select { font-family: Arial, 'Liberation Sans' !important; }" });
   for (const [pair, length, widths] of [['SMOKE/TEST H1', 32, [390, 561, 720]], ['SMOKE/TEST M5', 23, [320, 390, 561, 720]]]) {
     const strategy = strategyOf(page, pair);
     await ready(strategy);
@@ -2022,7 +2024,7 @@ await scenario('the strategy select shows a long name in full up to 720 px', 'go
     for (const w of widths) {
       await page.setViewportSize({ width: w, height: 900 });
       // an empty copy of the select has only the borders, the padding and the arrow, and the name makes the copy wider by its text
-      const { space, text, font } =await strategy.evaluate((el) => {
+      const { space, text, font } = await strategy.evaluate((el) => {
         const natural = (name) => {
           const copy = el.cloneNode();
           copy.style.cssText = 'position: absolute; width: max-content; max-width: none';
@@ -2043,7 +2045,7 @@ await scenario('the strategy select shows a long name in full up to 720 px', 'go
   'SMOKE/TEST|M5': { enabled: true, strategyName: 'de30-volume-ignition-m5' }, 'SMOKE/TEST|H1': { enabled: true, strategyName: 'de30-volume-ignition-m5-v2-tight' },
 } } }, { hasTouch: true, isMobile: true });
 
-await scenario('the keyboard moves between the tabs and never reaches a hidden area','go', 1280, async ({ open }) => {
+await scenario('the keyboard moves between the tabs and never reaches a hidden area', 'go', 1280, async ({ open }) => {
   const page = await open();
   await showsArea(page, 'Bots');
   await ready(allocationOf(page, 'SMOKE/TEST M5'));
