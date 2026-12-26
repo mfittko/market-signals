@@ -122,9 +122,9 @@ async function startStack(owner, goSettings) {
 
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
-async function scenario(name, owner, width, run, goSettings = GO_SETTINGS) {
+async function scenario(name, owner, width, run, goSettings = GO_SETTINGS, device = {}) {
   const stack = await startStack(owner, goSettings);
-  const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'en-US' });
+  const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'en-US', ...device });
   context.setDefaultTimeout(10_000);
   // the event stream never ends, and no scenario needs it
   await context.route('**/api/v1/**', (route) => {
@@ -1976,16 +1976,17 @@ for (const width of [1280, 390]) {
     await ready(strategy);
     assert.equal(await card.getByRole('table').getByRole('row').count(), 7, 'the layout removes the table roles');
     const state = bot.getByText('Paused', { exact: true });
-    for (const w of width > 560 ? [561, 720, 721, 768, width] : [320, width]) {
+    for (const w of width > 720 ? [721, 768, width] : [320, 561, 720, width]) {
       await page.setViewportSize({ width: w, height: 900 });
       // the parts that share one line, from left to right
-      const line = [...(w > 560 ? [card.getByRole('link', { name: 'SMOKE/TEST M5', exact: true }), botBox(page, 'SMOKE/TEST M5'), state] : []), strategy, allocation, button];
+      const line = [...(w > 720 ? [card.getByRole('link', { name: 'SMOKE/TEST M5', exact: true }), botBox(page, 'SMOKE/TEST M5'), state, strategy] : []), allocation, button];
       const boxes = await Promise.all(line.map((part) => part.boundingBox()));
       const middle = boxes[0].y + boxes[0].height / 2;
       assert.ok(boxes.every((b, i) => b.y < middle && b.y + b.height > middle && (!i || b.x >= boxes[i - 1].x + boxes[i - 1].width)), `at ${w} px the parts of a bot stand at ${JSON.stringify(boxes)}`);
-      if (w <= 560) continue;
       const select = await strategy.boundingBox();
-      assert.ok(select.width >= 80, `at ${w} px the strategy is only ${select.width} px wide`);
+      if (w > 720) assert.ok(select.width >= 80, `at ${w} px the strategy is only ${select.width} px wide`);
+      // the strategy stands above that line and is as wide as it
+      else assert.ok(select.y + select.height <= boxes[0].y && Math.abs(select.x - boxes[0].x) < 1 && Math.abs(select.x + select.width - boxes[1].x - boxes[1].width) < 1, `at ${w} px the strategy stands at ${JSON.stringify(select)} and the line below it at ${JSON.stringify(boxes)}`);
     }
     // a narrow select cuts a long name, so its title holds the stored one
     const titled = (stored) => strategy.and(page.getByTitle(stored, { exact: true })).waitFor();
@@ -2011,7 +2012,38 @@ for (const width of [1280, 390]) {
   }, { ...TABS_SETTINGS, bot: { bots: { ...TABS_SETTINGS.bot.bots, 'SMOKE/TEST | M5': { enabled: true, strategyName: 'trend' } } } });
 }
 
-await scenario('the keyboard moves between the tabs and never reaches a hidden area', 'go', 1280, async ({ open }) => {
+// a touch device, where each field has the larger font
+await scenario('the strategy select shows a long name in full up to 720 px', 'go', 390, async ({ open }) => {
+  const page = await open('/settings#bots');
+  for (const [pair, length, widths] of [['SMOKE/TEST H1', 32, [390, 561, 720]], ['SMOKE/TEST M5', 23, [320, 390, 561, 720]]]) {
+    const strategy = strategyOf(page, pair);
+    await ready(strategy);
+    assert.equal((await strategy.inputValue()).length, length);
+    for (const w of widths) {
+      await page.setViewportSize({ width: w, height: 900 });
+      // an empty copy of the select has only the borders, the padding and the arrow, and the name makes the copy wider by its text
+      const { space, text, font } =await strategy.evaluate((el) => {
+        const natural = (name) => {
+          const copy = el.cloneNode();
+          copy.style.cssText = 'position: absolute; width: max-content; max-width: none';
+          copy.append(new Option(name));
+          el.after(copy);
+          const { width } = copy.getBoundingClientRect();
+          copy.remove();
+          return width;
+        };
+        const empty = natural('');
+        return { space: el.getBoundingClientRect().width - empty, text: natural(el.value) - empty, font: getComputedStyle(el).fontSize };
+      });
+      assert.equal(font, '16px');
+      assert.ok(text > length * 5 && text <= space, `at ${w} px the name needs ${text} px and has ${space} px`);
+    }
+  }
+}, { ...TABS_SETTINGS, bot: { bots: {
+  'SMOKE/TEST|M5': { enabled: true, strategyName: 'de30-volume-ignition-m5' }, 'SMOKE/TEST|H1': { enabled: true, strategyName: 'de30-volume-ignition-m5-v2-tight' },
+} } }, { hasTouch: true, isMobile: true });
+
+await scenario('the keyboard moves between the tabs and never reaches a hidden area','go', 1280, async ({ open }) => {
   const page = await open();
   await showsArea(page, 'Bots');
   await ready(allocationOf(page, 'SMOKE/TEST M5'));
