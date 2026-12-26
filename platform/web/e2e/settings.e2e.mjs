@@ -2014,7 +2014,7 @@ for (const width of [1280, 390]) {
 }
 
 // a touch device, where each field has the larger font
-await scenario('the strategy select shows a long name in full up to 720 px', 'go', 390, async ({ open }) => {
+await scenario('the strategy select shows a long name in full up to 720 px and on a landscape phone', 'go', 390, async ({ open }) => {
   const page = await open('/settings#bots');
   // the default font of Linux is wider, and these two fonts have the same widths, so the check measures the same text on macOS and in CI
   await page.addStyleTag({ content: "select { font-family: Arial, 'Liberation Sans' !important; }" });
@@ -2022,8 +2022,8 @@ await scenario('the strategy select shows a long name in full up to 720 px', 'go
     const strategy = strategyOf(page, pair);
     await ready(strategy);
     assert.equal((await strategy.inputValue()).length, length);
-    for (const w of widths) {
-      await page.setViewportSize({ width: w, height: 900 });
+    for (const [w, height] of [...widths.map((w) => [w, 900]), [844, 340], [667, 320]]) {
+      await page.setViewportSize({ width: w, height });
       // an empty copy of the select has only the borders, the padding and the arrow, and the name makes the copy wider by its text
       const { space, text, font } = await strategy.evaluate((el) => {
         const natural = (name) => {
@@ -2039,7 +2039,7 @@ await scenario('the strategy select shows a long name in full up to 720 px', 'go
         return { space: el.getBoundingClientRect().width - empty, text: natural(el.value) - empty, font: getComputedStyle(el).fontSize };
       });
       assert.equal(font, '16px');
-      assert.ok(text > length * 5 && text <= space, `at ${w} px the name needs ${text} px and has ${space} px`);
+      assert.ok(text > length * 5 && text <= space, `at ${w} by ${height} px the name needs ${text} px and has ${space} px`);
     }
   }
 }, { ...TABS_SETTINGS, bot: { bots: {
