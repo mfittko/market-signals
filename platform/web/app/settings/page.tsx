@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import { useAddressed } from '@/lib/alerts';
 import { api, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
 import { pairOf, pausesOf } from '@/lib/bots';
-import { LABELS, loadSettings, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
+import { LABELS, loadSettings, putPaidDecisions, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { AlertsCard, CardSave, DesignCard, FilterCard, GRANS, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Run } from '@/components/MoreSettings';
@@ -198,14 +198,15 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
     } catch (e) { if (n === reads.current) { setHealth(undefined); setUnread(e instanceof Error ? e.message : String(e)); } }
   }, []);
   useEffect(() => { void readAgain(); }, [readAgain]);
-  // The change raised the revision of the settings, so both are read again. Without a state, the answer of the api was lost.
+  // Without a state, the answer of the api was lost. An open conflict note keeps its text and its Reload button.
+  const { reads: settingsReads } = useSettings();
   const paidChanged = (on?: boolean) => {
     if (on !== undefined) {
       setHealth((old) => old && { ...old, botModelCalls: on });
-      saving.setNote({ ok: true, text: `Paid decisions are ${on ? 'on' : 'off'}.` });
+      const text = `Paid decisions are ${on ? 'on' : 'off'}.`;
+      saving.setNote((old) => (old?.conflict && old.stale === settingsReads ? { ...old, text: `${old.text} ${text}` } : { ok: true, text }));
     }
     void readAgain();
-    void loadSettings();
   };
   const known = new Set(Object.keys(bots).map(pairOf));
   const rows: Rows = { ...bots, ...Object.fromEntries([...(pauses?.keys() ?? [])].filter((pair) => !known.has(pair)).map((pair) => [pair, undefined])) };
@@ -251,16 +252,17 @@ function PaidDecisions({ health, changed }: { health?: Health; changed: (on?: bo
   const token = useRef<HTMLInputElement>(null);
   const clearToken = () => { if (token.current) token.current.value = ''; };
   const send = async () => {
-    const Authorization = `Bearer ${token.current?.value ?? ''}`;
+    const typed = token.current?.value ?? '';
     clearToken();
     setBusy(true); setRefusal('');
     try {
-      const { botModelCalls } = await api<Health>('/operator/bot-model-calls', { method: 'PUT', headers: { Authorization }, body: JSON.stringify({ botModelCalls: ask.on }) });
+      const stored = await putPaidDecisions(ask.on, typed);
       dialog.current?.close();
-      changed(botModelCalls);
+      changed(stored);
     } catch (e) {
       const { status, code, message, body } = e as ApiError;
-      setRefusal(status === 401 && !code ? 'Not changed. The api did not accept the operator token.' : `${body?.error ? 'Not changed.' : 'The change was not confirmed.'} ${message}.`);
+      // without an answer of the api, the message comes from the browser and can hold the token
+      setRefusal(status === 401 && !code ? 'Not changed. The api did not accept the operator token.' : body?.error ? `Not changed. ${message}.` : 'The change was not confirmed. Check the state shown on the card.');
       token.current?.focus();
       if (!body?.error) changed(); // the api may have stored the change
     }
@@ -277,7 +279,7 @@ function PaidDecisions({ health, changed }: { health?: Health; changed: (on?: bo
     <ConfirmDialog ref={dialog} title={`${next} paid decisions?`} confirmLabel={next} busy={busy} onConfirm={() => void send()} onClose={() => { clearToken(); setRefusal(''); }}
       fields={<>
         {/* one row, so that the dialog with a refusal fits on a phone that is held sideways */}
-        <label className="field" style={{ gridTemplateColumns: 'auto 1fr', alignItems: 'center', columnGap: 8 }}><span>Operator token</span><input ref={token} type="password" autoComplete="off" /></label>
+        <label className="field" style={{ gridTemplateColumns: 'auto 1fr', alignItems: 'center', columnGap: 12 }}><span>Operator token</span><input ref={token} type="password" autoComplete="off" /></label>
         {refusal && <p className="msg err" role="alert">{refusal}</p>}
       </>}>
       {ask.on ? `Each bot that is on then makes at most one paid model call for each event of its pair. Bots use the OpenAI key from Chat and model. The provider claude-code does not work for bots. Calls stop at the daily limit of $${ask.cap}.`

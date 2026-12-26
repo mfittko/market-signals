@@ -42,6 +42,18 @@ export function loadSettings(signal?: AbortSignal): Promise<boolean> {
   });
 }
 
+// Stores the switch for the paid decisions of the paper bots and returns the stored state. The held revision follows only
+// the change of this call. When another change came first or an answer was lost, it stays, and the next save is refused.
+export function putPaidDecisions(on: boolean, token: string): Promise<boolean> {
+  return inTurn(async () => {
+    const { botModelCalls, revision, changed } = await api<{ botModelCalls?: unknown; revision: number; changed: string[] }>('/operator/bot-model-calls',
+      { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ botModelCalls: on }) });
+    if (typeof botModelCalls !== 'boolean') throw new Error('the answer holds no state');
+    if (changed?.length && held.data && revision === held.data.revision + 1) set({ data: { ...held.data, revision } });
+    return botModelCalls;
+  });
+}
+
 const refusedPairs = (e: ApiError) => (Array.isArray(e.body?.pairs) ? e.body.pairs as string[] : []);
 const pairList = (e: ApiError) => refusedPairs(e).map((p) => p.replace('|', ' ')).join(', ');
 // The api refused to unwatch this pair, because its bot or its open position needs it.

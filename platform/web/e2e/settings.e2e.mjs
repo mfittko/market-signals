@@ -2209,6 +2209,33 @@ const sendToken = async (dialog, to, token) => {
   await dialog.getByRole('button', { name: `Switch ${to}`, exact: true }).click();
 };
 const emptyToken = async (dialog) => assert.equal(await dialog.getByLabel('Operator token').inputValue(), '', 'the token is kept');
+const UNCONFIRMED = /^The change was not confirmed\. Check the state shown on the card\.$/;
+
+await scenario('a change of the paid decisions hides no change of another client, and an answer without a state is not confirmed', 'go', 390, async ({ stack, open, context }) => {
+  const page = await open();
+  const card = cardOf(page);
+  await ready(botBox(page, 'WTICO/USD M5'));
+  await stack.call('PATCH', '/settings', { freshBars: 7, baseRevision: (await stack.stored()).revision });
+  await paidButton(page, 'on').click();
+  await sendToken(paidDialog(page, 'on'), 'on', 'e2e-o');
+  await says(card, 'status', 'Paid decisions are on.');
+  const { settings } = await stack.stored();
+  await botBox(page, 'WTICO/USD M5').click();
+  await says(card, 'alert', /^Not saved\. Another tab or client changed the settings\./);
+  await paidButton(page, 'off').click();
+  await sendToken(paidDialog(page, 'off'), 'off', 'e2e-o');
+  await says(card, 'alert', /^Not saved\. Another tab or client changed the settings\..* Paid decisions are off\.$/);
+  await card.getByRole('button', { name: 'Reload', exact: true }).waitFor();
+  assert.equal(settings.freshBars, 7);
+  assert.deepEqual((await stack.stored()).settings, settings);
+
+  await context.route('**/api/v1/operator/bot-model-calls', (route) => route.fulfill({ contentType: 'text/html', body: '<p>proxy</p>' }));
+  await paidButton(page, 'on').click();
+  await sendToken(paidDialog(page, 'on'), 'on', 'e2e-o');
+  await says(paidDialog(page, 'on'), 'alert', UNCONFIRMED);
+  await emptyToken(paidDialog(page, 'on'));
+  await shows(card, 'Paid decisions: off');
+}, BOTS_OFF);
 
 for (const [owner, width] of [['go', 390], ['node', 1280]]) {
   await scenario('paid decisions change only with the operator token, and the next save needs no Reload', owner, width, async ({ stack, open }) => {
@@ -2266,7 +2293,7 @@ await scenario('a failed change of the paid decisions names its reason, and an o
   answer = async (route) => { await route.fetch({ url: `${stack.url}/operator/bot-model-calls` }); await route.abort(); };
   await context.route('**/api/v1/health', late, { times: 1 });
   await sendToken(dialog, 'on', 'e2e-o');
-  await says(dialog, 'alert', 'The change was not confirmed.');
+  await says(dialog, 'alert', UNCONFIRMED);
   answer = (route) => route.fallback();
   await sendToken(dialog, 'on', 'e2e-o');
   await says(card, 'status', 'Paid decisions are on.');
@@ -2277,6 +2304,8 @@ await scenario('a failed change of the paid decisions names its reason, and an o
   assert.equal(await landed.promise, true, 'the late answer holds the newer state');
   await page.evaluate(() => new Promise((done) => { setTimeout(done, 200); }));
   await shows(card, 'Paid decisions: off');
+  await botBox(page, 'WTICO/USD M5').click(); // after the lost answer, the page cannot know who raised the revision
+  await says(card, 'alert', 'Not saved. Another tab or client changed the settings.');
 
   await context.route('**/api/v1/health', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
   await page.reload();
