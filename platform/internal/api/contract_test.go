@@ -50,7 +50,7 @@ func TestPilotResponsesCarryTheContractVersion(t *testing.T) {
 	}
 }
 
-// The expected names are those of shadowSchema in web/lib/contract.ts.
+// shadowSchema in web/lib/contract.ts reads a part of the expected names.
 func TestShadowRouteReturnsTheComparisonOfTheCommand(t *testing.T) {
 	d := testutil.DB(t)
 	st := queue.NewDB(d)
