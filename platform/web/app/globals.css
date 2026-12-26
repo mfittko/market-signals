@@ -17,7 +17,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-html { scroll-padding-top: 96px; } /* the sticky menu, two rows high on a phone, covers no focused or scrolled-to item */
+html { scroll-padding-top: 96px; } /* the sticky menu covers no focused or scrolled-to item; the phone rule of the menu has a lower value */
 body { background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -128,8 +128,8 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .nav a:focus-visible { outline-offset: -2px; } /* the first row touches the top edge of the window */
 .nav .brand { color: var(--text); font-weight: 700; margin-right: 8px; }
 .nav a[aria-current]:not(.brand) { color: var(--text); text-decoration: underline 2px var(--accent); text-underline-offset: 6px; }
-/* on a phone the brand is the Desk link */
-@media (max-width: 559px) { .nav .brand + a { display: none; } .nav .brand[aria-current] { text-decoration: underline 2px var(--accent); text-underline-offset: 6px; } }
+/* on a phone the six links share one row, down to 320 px wide, and the brand is hidden */
+@media (max-width: 559px) { html { scroll-padding-top: 52px; } .nav { padding: 0; } .nav .brand { display: none; } .nav a { flex: 1 0 auto; padding: 0 1px; text-align: center; } }
 .inst-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 .inst { display: grid; gap: 8px; color: inherit; } .inst:hover { text-decoration: none; border-color: var(--accent); }
 .fav { background: none; border: 0; padding: 0; min-width: 28px; min-height: 28px; font-size: 16px; line-height: 1; color: var(--muted); cursor: pointer; } .fav:hover, .fav.on { color: var(--warn); }

@@ -1,0 +1,1 @@
+- Console: on a phone, the main menu stands in one row with the six page names and without the name "Market Signals", so each page shows more of its content (#750)

@@ -568,7 +568,7 @@ for (const width of [1440, 390]) {
     await page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).waitFor();
     const [top, nav, after] = await place();
     if (width === 390) assert.ok(after - before > 30, `the late rows move the card by ${after - before} px, too little to check its place`);
-    assert.ok(top >= nav && top < 100, `the card starts at ${top}, with the menu end at ${nav}`); // the page keeps 96 px free for the menu
+    assert.ok(top >= nav && top < (width === 390 ? 56 : 100), `the card starts at ${top}, with the menu end at ${nav}`); // the page keeps 52 px free for the menu on a phone and 96 px from 560 px
 
     const sent = patchesOf(page);
     const pushover = alerts.getByRole('checkbox', { name: /^Pushover/ });
