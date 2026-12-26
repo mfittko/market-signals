@@ -132,7 +132,8 @@ You supply the rest:
 5. The first bot, with "Add bot" in the card "Paper bots" on the Settings page, and an agent, with "Add agent for M5" in
    the card "Agents" on the page of an instrument. Both start switched off. Before you switch the bot on, choose its
    strategy and tick its pair under "Signal alerts per market".
-6. The switch for paid bot decisions, `PUT /api/v1/operator/bot-model-calls`. It is off by default.
+6. The switch for paid bot decisions, "Switch on" beside "Paid decisions" in the card "Paper bots". It is off by default
+   and asks for the operator token.
 7. `bot` and `alerts` set to `go` through `PUT /api/v1/operator/job-owners`. Without them, bots and alerts do nothing.
 
 ### Login
@@ -339,7 +340,8 @@ has no effect. The command that copied `data/settings.json` into the store exist
   [docs/job-owners.md](../docs/job-owners.md).
   `PUT /api/v1/operator/bot-model-calls` with the same token sets `botModelCalls` (`{"botModelCalls": true}` or
   `false`) and returns the stored value. This Go-only switch gates the paid model calls of the Go bot and reads
-  as off when unset. The console `PATCH` cannot write it.
+  as off when unset. The console `PATCH` cannot write it. The **Paper bots** card offers it as "Paid decisions", and
+  `GET /api/v1/health` shows it in `botModelCalls` for every value of `jobOwner.bot`.
   `POST /api/v1/operator/paper/reset-halt` with the same token clears a halt of the Go paper account and sets its
   peak equity to the current equity. A healthy account stays unchanged. A success answers 200 with `{"ok": true}`,
   also for a healthy account. Without a seeded account it answers 503.
