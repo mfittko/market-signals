@@ -2294,6 +2294,34 @@ scenario('a refused agent shows the message of the api, and a second try adds on
   if (costs.length) throw new Error(`${current}: the page sent ${costs}`);
 });
 
+scenario('an agent whose answer is lost shows its row and is stored once', async (page) => {
+  let posts = 0, readsFail = false;
+  await page.route(/\/api\/v1\/instruments\/xag-usd\?/, (route) => (readsFail ? route.abort() : route.continue()));
+  // with H4 the read after the first POST fails too, so the button is used a second time
+  await page.route(BASE + '/api/v1/agents', async (route) => {
+    posts++;
+    readsFail = route.request().postDataJSON().granularity === 'H4' && !readsFail;
+    await route.fetch();
+    await route.abort();
+  });
+  for (const [granularity, tries] of [['H1', 1], ['H4', 2]]) {
+    posts = 0;
+    await page.goto(`${BASE}/instruments/xag-usd?granularity=${granularity}`, { waitUntil: 'load' });
+    const button = addAgent(page, granularity);
+    for (let i = 0; i < tries; i++) {
+      await expect(button).toBeEnabled({ timeout: WAIT_MS });
+      await button.click();
+      if (i + 1 < tries) await see(agentsCard(page).getByRole('alert'), 'the message of the lost answer', 'console.log');
+    }
+    // less than the time between two polls of the page
+    await see(agentsCard(page).getByRole('checkbox', { name: `XAG/USD ${granularity} ${granularity} agent on`, exact: true }), `XAG/USD ${granularity}`, 'console.log', 8000);
+    await cardFocused(page);
+    if (await button.count() || await agentsCard(page).getByRole('alert').count()) throw new Error(`${current}: the button or the message stays`);
+    const stored = (await agentsOf('XAG/USD')).filter((a) => a.granularity === granularity).length;
+    if (posts !== tries || stored !== 1) throw new Error(`${current}: ${posts} requests stored ${stored} agents of ${granularity}`);
+  }
+});
+
 // last: nothing restarts the worker
 scenario('worker offline', async (page) => {
   const pidFile = process.env.E2E_WORKER_PID_FILE;

@@ -38,7 +38,8 @@ export function AgentsPanel({ symbol, granularity, agents, onChange }: { symbol:
 
   const { data: settings, loading } = useSettings();
   const [adding, setAdding] = useState(false);
-  const [added, setAdded] = useState<Record<string, string>>({}); // the new agent by timeframe; its button stays disabled until the list holds the agent
+  const [added, setAdded] = useState<Record<string, boolean>>({}); // by timeframe; the button stays disabled until the list holds the agent
+  const ids = useRef<Record<string, string>>({}); // the id of the new agent by timeframe
   const [refusal, setRefusal] = useState<{ granularity: string; text: string } | null>(null);
   const card = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
@@ -49,7 +50,7 @@ export function AgentsPanel({ symbol, granularity, agents, onChange }: { symbol:
   // The button loses the focus when it is disabled or goes away, and a mouse click in WebKit focuses the card in its place.
   // A focus that is elsewhere by then stays there.
   const unfocused = () => [document.body, card.current, addButton.current].some((el) => el === document.activeElement);
-  useLayoutEffect(() => { if (refusal && unfocused()) addButton.current?.focus(); }, [refusal]);
+  useLayoutEffect(() => { if (refusal?.granularity === granularity && unfocused()) addButton.current?.focus(); }, [refusal]);
   useLayoutEffect(() => {
     if (!refocus.current || !agents.some((a) => a.id === refocus.current)) return;
     refocus.current = undefined;
@@ -59,15 +60,16 @@ export function AgentsPanel({ symbol, granularity, agents, onChange }: { symbol:
     if (!settings) return;
     setAdding(true);
     setRefusal(null);
-    // the api overwrites an agent with the same id, so the id holds the time
-    const id = `${slugOf(symbol)}-${granularity}-${Date.now()}`;
+    // The api overwrites an agent with the same id, so the id holds the time. The api can store the agent and its answer
+    // can be lost, so the next try keeps the id and the page is read again after each outcome.
+    const id = ids.current[granularity] ??= `${slugOf(symbol)}-${granularity}-${Date.now()}`;
+    refocus.current = id;
     try {
       await api('/agents', { method: 'POST', body: JSON.stringify({ id, name: `${symbol} ${granularity}`, instrument: symbol, granularity, enabled: false,
         runtime: activeProvider(settings.settings as Parameters<typeof activeProvider>[0]) === 'claude-code' ? 'claude-code' : 'llm' }) });
-      refocus.current = id;
-      setAdded((all) => ({ ...all, [granularity]: id }));
-      newest.current();
+      setAdded((all) => ({ ...all, [granularity]: true }));
     } catch (e) { setRefusal({ granularity, text: e instanceof Error ? e.message : String(e) }); }
+    newest.current();
     setAdding(false);
   }
 
