@@ -86,6 +86,7 @@ svg:focus-visible { outline-offset: -2px; } /* the buttons above the chart touch
 select.unread { background: var(--surface-2); color: var(--muted); border-color: var(--border); opacity: 1; cursor: not-allowed; } /* :disabled would flash on each load and save */
 /* the strategy over the full width, then the allocation with its button */
 .bot-fields { grid-template-columns: minmax(0, 1fr) auto; align-items: end; } .bot-fields > :first-child { grid-column: 1 / -1; }
+.bot-control { display: flex; flex-wrap: wrap; align-items: start; gap: 8px; }
 .bot-head td { border-bottom: 0; padding-bottom: 0; } .bot-head a { white-space: nowrap; }
 .msg { padding: 8px 10px; border-radius: var(--radius); font-size: 13px; }
 .msg.err { background: var(--bad-bg); color: var(--bad); } .msg.ok { background: var(--good-bg); color: var(--good); }
@@ -237,6 +238,41 @@ input:not([type=checkbox]) { background: var(--surface); color: var(--text); bor
 .tabs button { background: none; color: var(--muted); border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; font-weight: 600; }
 .tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); }
 .tabs button:hover:not(:disabled) { filter: none; color: var(--text); }
+/* the new design of the Settings page: a row of tabs above one column */
+.settings-new > * { max-width: 760px; margin-inline: auto; }
+.settings-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; }
+.settings-tabs button { min-height: 44px; padding: 0 8px; background: transparent; color: var(--text); border: 1px solid var(--border); }
+.settings-tabs button[aria-selected=true] { color: var(--accent); border-color: var(--accent); }
+.settings-area > .grid { display: contents; } /* the cards of both columns follow each other, and an empty column leaves no gap */
+.settings-new .bot-fields { grid-template-columns: minmax(0, 1fr) 76px auto; } .settings-new .bot-fields > :first-child { grid-column: auto; }
+.settings-new .bot-fields button:not(.ghost) { border: 1px solid var(--accent); font-weight: 500; } /* the size of the ghost button, so a draft moves nothing */
+/* a label and its unit share one line above the field */
+.settings-new .filter-form label { display: block; } .settings-new .filter-form label > :is(input, select) { display: block; width: 100%; margin-top: 3px; }
+@media (min-width: 561px) {
+  .settings-tabs { gap: 6px; } .settings-tabs button { padding: 0 12px; }
+  /* the two table rows of a bot become one: the name, the switch with the state, and the fields */
+  .settings-new .bot-table, .settings-new .bot-table :is(thead, tbody, tr) { display: contents; }
+  .settings-new .scroll:has(> .bot-table) { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 2fr); }
+  .settings-new .bot-table th { position: absolute; clip-path: inset(50%); } /* for screen readers only */
+  .settings-new .bot-table td { border: 0; border-top: 1px solid var(--border); padding: 9px 8px; } .settings-new .bot-control { flex-wrap: nowrap; }
+  .settings-new .bot-table .bot-head td { padding-top: 35px; } /* level with the fields, which stand below their labels */
+  .settings-new .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: 2 / -1; } /* a pair without fields */
+  .settings-new .filter-form { grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: end; }
+  .settings-new .filter-form > * { grid-column: span 3; }
+  .settings-new .filter-form > :is(div, :has([type=checkbox])) { grid-column: 1 / -1; }
+}
+@media (min-width: 721px) { .settings-new .filter-form > :nth-child(-n+3) { grid-column: span 2; } }
+@media (min-width: 561px) and (max-width: 720px) {
+  /* the pause of a bot moves to a second line, and `dense` keeps the fields beside the switch */
+  .settings-new .scroll:has(> .bot-table) { grid-template-columns: auto auto minmax(0, 1fr); grid-auto-flow: dense; }
+  .settings-new .bot-table .bot-head :is(td:nth-child(2), .bot-control) { display: contents; }
+  .settings-new .bot-head .bot-control > label { border-top: 1px solid var(--border); padding: 35px 8px 9px; }
+  .settings-new .bot-head .bot-control > div { position: relative; display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; justify-items: start; padding: 0 8px; } .settings-new .bot-head .bot-control > :has(button, p) { padding-bottom: 9px; }
+  .settings-new .bot-head .bot-control > div > * { grid-column: 1 / -1; }
+  /* its state stays in the first line, in the space before the fields: level with the name, and a long one grows upwards */
+  .settings-new .bot-head .bot-control > div > strong { position: absolute; grid-column: 3; bottom: calc(100% + 9px); width: 60px; min-height: calc(1.5em + 6px); }
+  .settings-new .bot-head + tr > td { padding-left: 68px; }
+}
 
 /* strategies */
 .strat { grid-template-columns: 300px minmax(0, 1fr); align-items: start; }

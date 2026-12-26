@@ -20,7 +20,9 @@
 // link, the names of the verdicts, the signals table on a phone and the bot label of the instrument page. The stream
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks, the order and the height of the tiles, the controls and
-// the market filter on a phone and the messages. The landscape checks measure the charts and the menu. The checks of failed reads read what the Desk, the instrument page and the position page keep and say.
+// the market filter on a phone and the messages. The landscape checks measure the charts and the menu. One check
+// measures the Settings page in both designs, with each tab of the new one. The checks of failed reads read what the
+// Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -189,9 +191,9 @@ const layoutFaults = async () => {
   return [...faults];
 };
 // the layout faults of the open page at each size
-const measureLayout = async (page) => {
+const measureLayout = async (page, sizes = LAYOUT_SIZES) => {
   const faults = [];
-  for (const size of LAYOUT_SIZES) {
+  for (const size of sizes) {
     await page.setViewportSize(size);
     let found = await page.evaluate(layoutFaults);
     // on a loaded machine a chart can render its new width after the first measurement
@@ -1851,6 +1853,18 @@ const openDesk = async (page, state, viewport) => {
   await page.goto(BASE + '/', { waitUntil: 'load' });
   await deskTile(page, 'Silver').getByText('Bot paused · M15', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
 };
+// the Settings page with a paused bot and long strategy names, once the late rows of its cards are there
+const openSettings = async (page, newDesign, hash = '') => {
+  const bot = (enabled) => ({ enabled, allocationPct: 40, strategyName: 'a-strategy-with-a-very-long-name-of-48-characters' });
+  const state = deskState(newDesign);
+  state['/settings'].settings.bot = { bots: { 'WTICO/USD|M5': bot(true), 'NAS100/USD|M15': bot(true), 'XAG/USD|M15': bot(false) } };
+  state['/health'].bots = [{ combo: 'NAS100/USD|M15', pause: { id: 1, reason: 'closed trades lost 690.00, limit 666.67' } }];
+  await stubDesk(page, state);
+  await page.goto('about:blank'); // a change of the hash alone loads no page
+  await page.goto(`${BASE}/settings${hash}`, { waitUntil: 'load' });
+  // attached, because the tabs hide the cards of the other areas
+  for (const name of ['Resume NAS100/USD M15 paper bot', 'EUR/USD H1 alerts']) await page.locator(`[aria-label="${name}"]`).waitFor({ state: 'attached', timeout: SETTLE_CAP_MS });
+};
 const deskTile = (page, name) => page.locator('.tile').filter({ has: page.getByRole('heading', { name, exact: true }) });
 const tileNames = (page) => page.locator('a.card.inst h3').allInnerTexts();
 const expectNames = async (page, want) => { const names = (await tileNames(page)).join(); expect(names === want.join(), `the tiles are ${names}`); };
@@ -2140,6 +2154,42 @@ Object.assign(PAGE_CHECKS, {
     ]) {
       const got = await measure(html);
       expect(got.length === want.length && got.every((fault, i) => want[i].test(fault)), `${html} gives ${JSON.stringify(got)}`);
+    }
+  },
+  'the Settings page of the old design has no layout fault on a landscape phone': async (page) => {
+    await openSettings(page, false);
+    const faults = await measureLayout(page, Object.values(LANDSCAPE));
+    expect(!faults.length, faults.join('; '));
+  },
+  'a link to a card of the Settings page shows its title on a landscape phone, in both designs': async (page) => {
+    for (const newDesign of [false, true]) for (const viewport of Object.values(LANDSCAPE)) {
+      await page.setViewportSize(viewport);
+      for (const [hash, name] of [['#bots', 'Paper bots'], ['#notifications', 'Alerts and notifications']]) {
+        await openSettings(page, newDesign, hash);
+        const { top, bottom, menu, screen } = await page.getByRole('heading', { name, exact: true }).evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          return { top: box.top, bottom: box.bottom, menu: document.querySelector('.nav').getBoundingClientRect().bottom, screen: innerHeight };
+        });
+        expect(top >= Math.max(0, menu) && bottom > top && bottom <= screen, `newDesign ${newDesign}, ${hash}: the title is from ${top} to ${bottom} px, the menu ends at ${menu} px, the screen at ${screen} px`);
+        await page.unrouteAll();
+      }
+    }
+  },
+  'each tab of the new Settings page has no layout fault at any size, and the five tabs share one row at 390 px': async (page) => {
+    await openSettings(page, true);
+    const tabs = page.getByRole('tab');
+    const names = await tabs.allTextContents();
+    expect(names.join() === 'Bots,Alerts,Models,Filter,Console', `the tabs are ${names}`);
+    for (const name of names) {
+      await page.getByRole('tab', { name, exact: true }).click();
+      await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      if (name === 'Alerts') await page.getByRole('checkbox', { name: 'EUR/USD H1 alerts', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      // at 561 px, the smallest width with one row for each bot, the row has the least space
+      const faults = await measureLayout(page, name === 'Bots' ? [...LAYOUT_SIZES, { ...VIEWPORTS.desktop, width: 561 }] : undefined);
+      expect(!faults.length, `${name}: ${faults.join('; ')}`);
+      await page.setViewportSize(VIEWPORTS.phone);
+      const boxes = await tabs.evaluateAll((els) => els.map((el) => { const { top, height } = el.getBoundingClientRect(); return { top, height }; }));
+      expect(boxes.every((b) => b.top === boxes[0].top && b.height >= 44), `${name}: the tabs stand at ${JSON.stringify(boxes)}`);
     }
   },
   'the Desk with full data has no layout fault at any width, in both designs': async (page) => {
