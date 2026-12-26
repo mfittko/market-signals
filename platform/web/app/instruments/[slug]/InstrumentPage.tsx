@@ -227,7 +227,7 @@ function InstrumentView() {
 
   return (
     <main className="wrap">
-      <div className="top">
+      <div className="top inst-top">
         <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><ChartBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
           <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">

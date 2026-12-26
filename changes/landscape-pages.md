@@ -1,0 +1,1 @@
+- Console: on a phone that is held sideways, the strategies stand beside the editor, the Desk shows its first tiles sooner, the five figures of the Portfolio share one row, the alerts switch shares a row with the timeframes, and the tab Bots shows the full strategy names (#772)

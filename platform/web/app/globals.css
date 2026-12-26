@@ -138,11 +138,6 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
   .nav a[aria-current] img { padding-bottom: 1px; border-bottom: 2px solid var(--accent); } /* at the height of the underline of the other links */
   .nav img + span { position: absolute; inset: 0; clip-path: inset(50%); } /* hides the word only for the eye */
 }
-/* a phone that is held sideways: the menu scrolls away, and the waiting text has the height of the low chart with its legend row */
-@media (max-height: 500px) and (min-width: 560px) {
-  html { scroll-padding-top: 16px; } .nav { position: static; }
-  .chart-wait { min-height: calc(max(180px, 60dvh) + 40px); }
-}
 .inst-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 .inst { display: grid; gap: 8px; color: inherit; } .inst:hover { text-decoration: none; border-color: var(--accent); }
 .fav { background: none; border: 0; padding: 0; min-width: 28px; min-height: 28px; font-size: 16px; line-height: 1; color: var(--muted); cursor: pointer; } .fav:hover, .fav.on { color: var(--warn); }
@@ -253,14 +248,17 @@ input:not([type=checkbox]) { background: var(--surface); color: var(--text); bor
   .settings-new .filter-form > * { grid-column: span 3; }
   .settings-new .filter-form > :is(div, :has([type=checkbox])) { grid-column: 1 / -1; }
 }
-@media (min-width: 721px) {
-  /* the two table rows of a bot become one: the name, the switch with the state, and the fields */
+/* the two table rows of a bot become one: the name, the switch with the state, and the fields. On a landscape phone, which has
+   larger fields, they stay two, so that the strategy shows its full name. */
+@media (min-width: 721px) and (height > 500px) {
   .settings-new .bot-table, .settings-new .bot-table :is(thead, tbody, tr) { display: contents; }
   .settings-new .scroll:has(> .bot-table) { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 2fr); }
   .settings-new .bot-table th { position: absolute; clip-path: inset(50%); } /* for screen readers only */
   .settings-new .bot-table td { border: 0; border-top: 1px solid var(--border); padding: 9px 8px; } .settings-new .bot-control { flex-wrap: nowrap; }
   .settings-new .bot-table .bot-head td { padding-top: 35px; } /* level with the fields, which stand below their labels */
   .settings-new .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: 2 / -1; } /* a pair without fields */
+}
+@media (min-width: 721px) {
   .settings-new .bot-fields { grid-template-columns: minmax(0, 1fr) 76px auto; } .settings-new .bot-fields > :first-child { grid-column: auto; }
   .settings-new .filter-form > :nth-child(-n+3) { grid-column: span 2; }
 }
@@ -314,3 +312,24 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
 .news-pop { display: none; position: absolute; left: 0; right: 0; top: 100%; z-index: 5; margin-top: 4px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.25); font-size: 13px; }
 .news-item:hover .news-pop, .news-item:focus-within .news-pop { display: block; }
 @media (hover: none) { .news-item .news-pop { display: block; position: static; box-shadow: none; margin: 6px 0 0; } }
+/* a phone that is held sideways: the menu scrolls away, and the waiting text has the height of the low chart with its legend row.
+   This block stands last, so that its rules win over the rules above. */
+@media (max-height: 500px) and (min-width: 560px) {
+  html { scroll-padding-top: 16px; } .nav { position: static; }
+  .chart-wait { min-height: calc(max(180px, 60dvh) + 40px); }
+  .wrap { padding-top: 8px; } .top { gap: 4px 12px; margin-bottom: 8px; }
+  .stats { gap: 8px; } /* five figures share one row at 844 px */
+  .strat { grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr); } .strat textarea { max-height: 60dvh; }
+  .versions :is(th, td) { padding-inline: 4px; } .versions button { padding-inline: 8px; } /* both row buttons fit beside the list */
+  /* the Desk: the text of the switch wraps beside the markets; in the new design the good status stands beside the title,
+     a message keeps its own row, and the controls stand below the tiles */
+  .filters:has(> .seg) { flex-wrap: nowrap; margin-bottom: 8px; } .filters > .switch { flex: 1 1 0; min-width: 180px; }
+  .desk-new { padding-top: 0; } .desk-new .top { margin-bottom: 4px; }
+  .desk-new .system:not(:has(.msg)) { flex: none; }
+  .desk-new .top .controls { display: none; }
+  .desk-new .controls.below { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+  /* the instrument page: the title has the first row, the alerts and the timeframes share the second one */
+  .inst-top { justify-content: flex-start; } .inst-top > .left { display: contents; }
+  .inst-top::before { content: ''; order: 1; flex-basis: 100%; } /* the line break */
+  .inst-top [aria-label="Signal alerts"] { order: 1; flex: 1 1 0; } .inst-top .chip { white-space: nowrap; } .inst-top > .seg { order: 1; }
+}
