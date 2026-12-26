@@ -760,25 +760,40 @@ const positionStub = async (page, status) => {
 };
 
 Object.assign(PAGE_CHECKS, {
-  ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`the menu marks the section of each page on ${vp}`, async (page) => {
+  // the menu has its phone form below 560 px
+  ...Object.fromEntries([320, 390, 559, 560, 1440].map((width) => [`the menu shows its links and marks the section of each page at ${width} px`, async (page) => {
+    const phone = width < 560;
+    const names = [...(phone ? [] : ['Market Signals']), 'Desk', 'Portfolio', 'Strategies', 'Runs', 'Alerts', 'Settings'];
     await stubMarket(page);
-    await page.setViewportSize(viewport);
+    await page.setViewportSize({ width, height: 844 });
     for (const [route, label, href] of [
       ['/', 'Desk', '/'], ['/instruments/[slug]', 'Desk', '/'], ['/portfolio', 'Portfolio', '/portfolio'], ['/evaluation', 'Portfolio', '/portfolio'], ['/positions/[id]', 'Portfolio', '/portfolio'],
       ['/strategies', 'Strategies', '/strategies'], ['/runs', 'Runs', '/runs'], ['/runs/[id]', 'Runs', '/runs'], ['/runs/coverage', 'Runs', '/runs'], ['/alerts', 'Alerts', '/alerts'], ['/settings', 'Settings', '/settings'],
     ]) {
       await page.goto(BASE + targets[route], { waitUntil: 'load' });
-      const links = await page.locator('.nav a').evaluateAll((els) => els.map((el) => ({
-        text: el.textContent, href: el.getAttribute('href'), current: el.getAttribute('aria-current'), visible: el.checkVisibility(),
-        underlined: getComputedStyle(el).textDecorationLine === 'underline', height: el.getBoundingClientRect().height,
-      })));
-      const underlined = links.filter((l) => l.visible && l.underlined).map((l) => l.text).join();
-      expect(underlined === (vp === 'phone' && href === '/' ? 'Market Signals' : label), `${route} underlines ${underlined}`);
+      const links = await page.locator('.nav a').evaluateAll((els) => els.map((el) => {
+        const { top, left, right, height } = el.getBoundingClientRect();
+        return { text: el.textContent, href: el.getAttribute('href'), current: el.getAttribute('aria-current'), visible: el.checkVisibility(), underlined: getComputedStyle(el).textDecorationLine === 'underline', top, left, right, height };
+      }));
+      const shown = links.filter((l) => l.visible);
+      expect(shown.map((l) => l.text).join() === names.join(), `${route} shows the links ${shown.map((l) => l.text)}`);
+      const underlined = shown.filter((l) => l.underlined).map((l) => l.text).join();
+      expect(underlined === label, `${route} underlines ${underlined}`);
       const current = links.filter((l) => l.current).map((l) => `${l.text} ${l.current} ${l.href}`).join();
       expect(current === (href === '/' ? 'Market Signals page /,Desk page /' : `${label} page ${href}`), `${route} marks ${current} as the current page`);
-      const low = links.filter((l) => l.visible && l.height < 44);
-      expect(vp !== 'phone' || !low.length, `menu links below 44 px: ${JSON.stringify(low)}`);
+      // half a pixel for rounding
+      const wrong = shown.filter((l, i) => l.height < 43.5 || Math.abs(l.top - shown[0].top) > 0.5 || l.left < (shown[i - 1]?.right ?? 0) - 0.5 || l.right > width + 0.5);
+      expect(!phone || !wrong.length, `menu links that are low, outside the row or the window, or overlap: ${JSON.stringify(wrong)}`);
     }
+    await page.goto(BASE + targets['/instruments/[slug]'], { waitUntil: 'load' });
+    const reached = [];
+    for (const _ of names) {
+      await page.keyboard.press(TAB);
+      reached.push(await page.evaluate(() => document.activeElement.textContent));
+    }
+    expect(reached.join() === names.join(), `the Tab key reaches ${reached}`);
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Desk', exact: true }).click();
+    await page.waitForURL(BASE + '/', { timeout: SETTLE_CAP_MS });
   }])),
   'a feed row on a phone shows time and delivery above the full text over the card width': async (page) => {
     await openFeed(page, VIEWPORTS.phone);
