@@ -1,0 +1,1 @@
+- Platform: a new copy starts with the instruments of `config/candle-symbols.json` and a paper account of 10,000, without a file of the Node engine. A database that has an instrument does not change. The Desk without instruments says to read the api log and restart the api (#756)

@@ -1,5 +1,6 @@
 // Swing trade lines on the Desk of the built console. The browser answers GET /swing-trades from a stub per case,
-// because an open trade needs days of journal and the daily feed; every other request reaches the isolated Go API.
+// because an open trade needs days of journal and the daily feed. One case also stubs an empty GET /desk, because the
+// api fills an empty database when it starts. Every other request reaches the isolated Go API.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       one screenshot per failing case; nothing there is deleted
 // Exits non-zero on any failure. A missing browser is a failure, never a skip.
@@ -25,6 +26,7 @@ const CASES = {
     lines: ['Swing: DE30 long since Mon 1 Dec, price unavailable'],
   },
   none: { stub: answer([]), lines: [] },
+  noInstruments: { stub: answer([]), lines: [], desk: { headers, json: { instruments: [] } } },
   journal: { stub: answer([], 'Swing trades unavailable: the journal failed.'), lines: [], alert: 'Swing trades unavailable: the journal failed.' },
   refused: { stub: { status: 500, json: { error: 'raw cause' } }, lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
   malformed: { stub: { headers, json: { ok: true } }, lines: [], alert: 'Swing trades unavailable: the console cannot load them.' },
@@ -43,6 +45,7 @@ for (const width of [1440, 390]) {
       const crashes = [];
       page.on('pageerror', (e) => crashes.push(e.message));
       await page.route('**/api/v1/swing-trades', (route) => route.fulfill(c.stub));
+      if (c.desk) await page.route('**/api/v1/desk', (route) => route.fulfill(c.desk));
       const read = page.waitForResponse('**/api/v1/swing-trades');
       await page.goto('/', { waitUntil: 'load' });
       await read;
@@ -56,6 +59,7 @@ for (const width of [1440, 390]) {
       if (c.lines.length) assert.deepEqual((await section.innerText()).split('\n'), c.lines);
       assert.equal(await page.getByText('Swing', { exact: false }).count() > 0, c.lines.length > 0 || !!c.alert, 'any swing text');
       assert.deepEqual(await page.locator('main [role="alert"]').allInnerTexts(), c.alert ? [c.alert] : []);
+      if (c.desk) assert.equal(await page.locator('main .empty').innerText(), 'No instruments yet. The api adds them when it starts. Read the api log, then restart the api.');
       if (name === 'open') {
         assert.match(await section.getByText('+0.6%').getAttribute('title'), /before costs/);
         // a change that rounds to zero has neither the gain nor the loss colour

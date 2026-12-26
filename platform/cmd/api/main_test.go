@@ -23,6 +23,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/api"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/news"
 	"github.com/mfittko/market-signals/platform/internal/queue"
@@ -672,6 +673,213 @@ func TestStartAsksForTheLoginOfMSLOGIN(t *testing.T) {
 	}
 	if code != http.StatusUnauthorized {
 		t.Fatalf("settings answer %d without a session, want 401", code)
+	}
+}
+
+// content returns the instruments, the paper account and the ledger journal of d.
+func content(t *testing.T, d *sql.DB) (instruments, account, journal string) {
+	t.Helper()
+	if err := d.QueryRow(`SELECT (SELECT json_group_array(json_array(symbol,name,market) ORDER BY symbol) FROM instruments),
+		(SELECT json_group_array(json_array(id,starting_balance,cash,halted,created_at,peak_equity)) FROM ledger_account),
+		(SELECT json_group_array(json_array(id,at,action,context)) FROM ledger_journal)`).Scan(&instruments, &account, &journal); err != nil {
+		t.Fatal(err)
+	}
+	return instruments, account, journal
+}
+
+// symbolList writes an instrument list with the given text and returns its path.
+func symbolList(t *testing.T, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "symbols.json")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const (
+	goldList   = `{"markets": {"commodities": [{"symbol": "XAU/USD", "name": "Gold"}]}}`
+	longerList = `{"markets": {"commodities": [{"symbol": "XAU/USD", "name": "Gold"}], "crypto": [{"symbol": "BTC/USD", "name": "Bitcoin"}]}}`
+	goldRow    = `[["XAU/USD","Gold","commodities"]]`
+)
+
+// The api starts in platform/ with the list of the repository, and in a directory without the list.
+func TestStartFillsAnEmptyDatabaseAndStartsWithoutAList(t *testing.T) {
+	for _, k := range []string{"MS_PULLBACK_JOURNAL", "MS_PULLBACK_START", "MS_LOGIN"} {
+		t.Setenv(k, "")
+	}
+	local := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	network := http.DefaultTransport
+	http.DefaultTransport = offline{}
+	defer func() { http.DefaultTransport = network }()
+	platform, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(platform, candleSymbols))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Markets map[string][]map[string]string `json:"markets"`
+	}
+	if err := json.Unmarshal(b, &list); err != nil {
+		t.Fatal(err)
+	}
+	var rows [][]string
+	for market, instruments := range list.Markets {
+		for _, i := range instruments {
+			rows = append(rows, []string{i["symbol"], i["name"], market})
+		}
+	}
+	slices.SortFunc(rows, slices.Compare)
+	var want strings.Builder
+	enc := json.NewEncoder(&want)
+	enc.SetEscapeHTML(false) // SQLite writes the & of a name as it is
+	if err := enc.Encode(rows); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, dir, instruments, log string
+		accounts                    int
+	}{
+		{"platform", platform, strings.TrimSpace(want.String()), "level=INFO msg=\"filled an empty database", 1},
+		{"no list", t.TempDir(), "[]", "level=ERROR msg=\"the first content is not complete", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(tc.dir)
+			path := filepath.Join(t.TempDir(), "ms.db")
+			var out strings.Builder // read after start has returned
+			ctx, cancel := context.WithCancel(t.Context())
+			addr, done := freeAddr(t), make(chan error, 1)
+			go func() {
+				done <- start(ctx, slog.New(slog.NewTextHandler(&out, nil)), addr, path, false, "worker-secret", "ingest-secret")
+			}()
+			code := 0
+			for deadline := time.Now().Add(10 * time.Second); code == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				if resp, err := local.Get("http://" + addr + "/api/v1/health"); err == nil {
+					resp.Body.Close()
+					code = resp.StatusCode
+				}
+			}
+			cancel()
+			if err := <-done; err != nil || code != http.StatusOK {
+				t.Fatalf("health answers %d, the start ends with %v", code, err)
+			}
+			d, err := db.Open(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			if got, _, _ := content(t, d); got != tc.instruments {
+				t.Errorf("instruments %s, want %s", got, tc.instruments)
+			}
+			var accounts int
+			if err := d.QueryRow(`SELECT count(*) FROM ledger_account WHERE starting_balance = 10000 AND cash = 10000`).Scan(&accounts); err != nil || accounts != tc.accounts {
+				t.Errorf("%d accounts with 10,000, want %d: %v", accounts, tc.accounts, err)
+			}
+			if !strings.Contains(out.String(), tc.log) {
+				t.Errorf("the log lacks %q: %s", tc.log, out.String())
+			}
+			for _, line := range strings.Split(out.String(), "\n") {
+				if strings.Contains(line, "filled an empty") && (strings.Contains(line, path) || strings.Contains(line, "secret")) {
+					t.Errorf("the log line names a path or a secret: %s", line)
+				}
+			}
+		})
+	}
+}
+
+func TestFirstContentKeepsADatabaseWithAnInstrument(t *testing.T) {
+	const instrument = `INSERT INTO instruments (symbol,name,market) VALUES ('SMOKE/TEST','Smoke test','test');`
+	for name, setup := range map[string]string{
+		"without an account": instrument,
+		"with an account": instrument + `INSERT INTO ledger_account (id,starting_balance,cash,created_at) VALUES (1,500,400,'2026-01-02T12:00:00.000000Z');
+			INSERT INTO ledger_journal (at,action,context) VALUES ('2026-01-02T12:00:00.000000Z','init','{}')`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := testutil.DB(t)
+			if _, err := d.Exec(setup); err != nil {
+				t.Fatal(err)
+			}
+			i, a, j := content(t, d)
+			if err := firstContent(t.Context(), d, symbolList(t, longerList), slog.New(slog.DiscardHandler)); err != nil {
+				t.Fatal(err)
+			}
+			if i2, a2, j2 := content(t, d); i2 != i || a2 != a || j2 != j {
+				t.Errorf("the start changed %s %s %s to %s %s %s", i, a, j, i2, a2, j2)
+			}
+		})
+	}
+}
+
+func TestFirstContentKeepsAnExistingAccount(t *testing.T) {
+	// 500 is the account of a Node book, and 10,000 is the account that a crash before the instruments leaves
+	for _, balance := range []float64{500, firstBalance} {
+		d := testutil.DB(t)
+		if err := ledger.Seed(t.Context(), d, balance, flipStart); err != nil {
+			t.Fatal(err)
+		}
+		_, a, j := content(t, d)
+		if err := firstContent(t.Context(), d, symbolList(t, goldList), slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatal(err)
+		}
+		if i, a2, j2 := content(t, d); i != goldRow || a2 != a || j2 != j {
+			t.Errorf("balance %v: %s %s %s, want %s %s %s", balance, i, a2, j2, goldRow, a, j)
+		}
+		var accounts, inits int
+		if err := d.QueryRow(`SELECT (SELECT count(*) FROM ledger_account), (SELECT count(*) FROM ledger_journal WHERE action='init')`).Scan(&accounts, &inits); err != nil || accounts != 1 || inits != 1 {
+			t.Errorf("balance %v: %d accounts and %d init entries, want one each: %v", balance, accounts, inits, err)
+		}
+	}
+}
+
+func TestFirstContentOfASecondStartWritesNothing(t *testing.T) {
+	d := testutil.DB(t)
+	log := slog.New(slog.DiscardHandler)
+	if err := firstContent(t.Context(), d, symbolList(t, goldList), log); err != nil {
+		t.Fatal(err)
+	}
+	i, a, j := content(t, d)
+	if i != goldRow {
+		t.Fatalf("instruments %s, want %s", i, goldRow)
+	}
+	if err := firstContent(t.Context(), d, symbolList(t, longerList), log); err != nil {
+		t.Fatal(err)
+	}
+	if i2, a2, j2 := content(t, d); i2 != i || a2 != a || j2 != j {
+		t.Errorf("the second start changed %s %s %s to %s %s %s", i, a, j, i2, a2, j2)
+	}
+}
+
+func TestFirstContentRefusesABadListAndTheNextStartRecovers(t *testing.T) {
+	for name, tc := range map[string]struct{ list, want string }{
+		"invalid":     {`{"markets": `, "unexpected end"},
+		"empty file":  {``, "unexpected end"},
+		"no market":   {`{}`, "empty"},
+		"no entry":    {`{"markets": {"crypto": []}}`, "empty"},
+		"no symbol":   {`{"markets": {"commodities": [{"symbol": "XAU/USD", "name": "Gold"}, {"symbol": " ", "name": "Silver"}]}}`, "no symbol or no name"},
+		"no name":     {`{"markets": {"commodities": [{"symbol": "XAU/USD", "name": "Gold"}, {"symbol": "XAG/USD"}]}}`, "no symbol or no name"},
+		"same symbol": {`{"markets": {"commodities": [{"symbol": "XAU/USD", "name": "Gold"}], "metals": [{"symbol": "XAU/USD", "name": "Gold"}]}}`, "listed twice"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := testutil.DB(t)
+			log := slog.New(slog.DiscardHandler)
+			err := firstContent(t.Context(), d, symbolList(t, tc.list), log)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %v, want %q", err, tc.want)
+			}
+			if i, a, j := content(t, d); i != "[]" || a != "[]" || j != "[]" {
+				t.Errorf("the refused list wrote %s %s %s", i, a, j)
+			}
+			if err := firstContent(t.Context(), d, symbolList(t, goldList), log); err != nil {
+				t.Fatal(err)
+			}
+			if i, a, _ := content(t, d); i != goldRow || a == "[]" {
+				t.Errorf("the repaired list gave %s %s", i, a)
+			}
+		})
 	}
 }
 
