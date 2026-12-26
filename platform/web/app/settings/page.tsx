@@ -55,7 +55,7 @@ export default function SettingsPage() {
 
   return (
     <main className="wrap">
-      <div className="top"><div className="left"><h1 ref={heading} tabIndex={-1}>Settings</h1></div></div>
+      <div className="top"><div className="left"><h1 ref={heading} tabIndex={-1}>Settings</h1></div><LogOut /></div>
       <div className="grid two side-first">
         <div className="grid">
           {/* these cards show the held settings, and a new key would drop their message and focus */}
@@ -71,6 +71,31 @@ export default function SettingsPage() {
         </div>
       </div>
     </main>
+  );
+}
+
+// The user name and the logout, only while a login is configured. A failed read of the session shows neither.
+function LogOut() {
+  const [user, setUser] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => { if (error) button.current?.focus(); }, [error]); // the disabled button lost the focus
+  useEffect(() => { api<{ user: string; login: boolean }>('/session').then((s) => { if (s.login) setUser(s.user); }).catch(() => {}); }, []);
+  const logOut = async () => {
+    setBusy(true); setError('');
+    try {
+      await api('/session', { method: 'DELETE' });
+      location.reload(); // drops the data that this tab holds, and the first read then opens the login form
+    } catch (e) { setError(`Not logged out. ${(e as Error).message}`); setBusy(false); }
+  };
+  if (!user) return null;
+  return (
+    <div className="left">
+      {error && <span className="msg err" role="alert">{error}</span>}
+      <span className="muted small">Logged in as {user}</span>
+      <button ref={button} type="button" className="ghost" disabled={busy} onClick={() => void logOut()}>Log out</button>
+    </div>
   );
 }
 

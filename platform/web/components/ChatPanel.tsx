@@ -4,7 +4,7 @@ import { readChat, type Draft, type Memory } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useAddressed } from '@/lib/alerts';
-import { api, type ApiError } from '@/lib/api';
+import { api, askLogin, type ApiError } from '@/lib/api';
 import { Card } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
 import { RuleDraft } from '@/components/RuleDraft';
@@ -120,6 +120,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
       });
       if (!res.ok || !res.body) {
         const b = await res.json().catch(() => ({}));
+        askLogin(b.code);
         throw new Error(b.error || `chat failed (${res.status})`);
       }
       let content = '';
