@@ -23,10 +23,14 @@ try {
     const moved = { ...good, id: 'moved', name: 'Moved', from: undefined, otherViolations: 1, checks: [] };
     const shadow = { ok: true, start: '2026-12-24T00:00:00Z', events: 200, agents: [good, bad, moved] };
     let shadowAnswer = { json: shadow };
-    await page.route('**/api/v1/evaluation/shadow', route => route.fulfill({ headers: { 'X-MS-Contract': '1' }, ...shadowAnswer }));
-    await page.route('**/api/v1/settings', route => route.fulfill({ json: { revision: 1, settings: { bot: { bots: { 'WTICO/USD|M5': { enabled: true } } } } } }));
+    const shadowQueries = [];
+    await page.route(/\/api\/v1\/evaluation\/shadow(\?|$)/, route => {
+      shadowQueries.push(new URL(route.request().url()).search);
+      return route.fulfill({ headers: { 'X-MS-Contract': '1' }, ...shadowAnswer });
+    });
+    await page.route('**/api/v1/settings', route => route.fulfill({ json: { revision: 1, settings: { bot: { bots: { 'WTICO/USD|M5': { enabled: true }, 'NAS100/USD|M5': { enabled: true } } } } } }));
     const show = async (json, status = 200) => {
-      methods.length = 0;
+      methods.length = shadowQueries.length = 0;
       response = { json, status, headers: { 'X-MS-Contract': '1' } };
       await page.goto((process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000') + '/evaluation');
       // the last card of the pair, or the alert in its place
@@ -62,10 +66,15 @@ try {
         assert.match(error, /Evaluation unavailable/);
       }
       assert.doesNotMatch(error, /No trades to score|private/);
+      assert.ok(await page.getByRole('heading', { name: 'Agents against the paper bots', exact: true }).isVisible());
     }
 
     // Agents against the paper bots: the comparison does not depend on the chosen pair, and a failure stays in its card.
     await show(report);
+    await page.getByRole('combobox', { name: 'Instrument and timeframe', exact: true }).selectOption('NAS100/USD|M5');
+    await page.getByText(/^NAS100\/USD M5 · \d+ candles/).waitFor();
+    assert.deepEqual(methods, ['GET', 'GET']);
+    assert.deepEqual(shadowQueries, ['']);
     const comparison = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Agents against the paper bots', exact: true }) });
     const agent = name => comparison.getByRole('region', { name, exact: true });
     const lines = name => agent(name).locator('tbody tr').evaluateAll(rows => rows.map(r => [...r.cells].map(c => c.innerText)));
@@ -86,7 +95,7 @@ try {
       assert.equal(await metrics.isVisible(), false);
       await agent(name).getByText('Other metrics', { exact: true }).click();
       assert.deepEqual(await metrics.locator('dt, dd').allInnerTexts(), ['Missing events', '1', 'Late events', '0', 'Pending events', '2', 'Invalid decisions', '1',
-        'Recovery', '3 runs, 2 succeeded', 'Evidence freshness', freshness, 'Latency', 'median 31.0 s, maximum 60.0 s', 'Token cost', '1.2500 USD']);
+        'Recovery', '3 runs, 2 succeeded', 'Evidence freshness', freshness, 'Latency', 'median 31.0 s, maximum 60.0 s', 'Token cost', '1.250000 USD']);
     }
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     for (const [answer, text] of [

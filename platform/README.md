@@ -993,10 +993,10 @@ Open **Portfolio → Evaluation** (`/evaluation`) for a read-only snapshot from 
 The scoreboard counts recorded paper trades across the whole account, one row per strategy name and version.
 It counts from the newest balance reset, so a trade that closed before or in that reset is left out. A
 trade belongs to the version in the snapshot of the bot decision that opened it. A manual, imported or otherwise
-unlinked trade stays unattributed. One select below the scoreboard picks the instrument and timeframe of the other
-cards, and the page address keeps the choice. Even when the scoreboard is empty, `Bot decisions` can show Go
-proposals alongside halts and resets. The other cards are `Baselines`, `Bot against alert filter` and
-`Result by market condition`.
+unlinked trade stays unattributed. The select `Instrument and timeframe` picks the instrument and timeframe of the
+cards below it, and the page address keeps the choice. These cards are `Baselines`, `Bot decisions`,
+`Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
+show Go proposals alongside halts and resets.
 
 The card `Agents against the paper bots` shows how each agent compares with the paper bot and which threshold it does
 not meet. It covers all instruments and compares technical behavior only. `GET /api/v1/evaluation/shadow` computes it on

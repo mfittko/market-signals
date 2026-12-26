@@ -2151,7 +2151,7 @@ scenario('the Evaluation page shows the bot decisions of the selected pair', asy
   requested('?instrument=WTICO%2FUSD&granularity=M5');
   await holds(select, 'WTICO/USD|M5', 'console.log');
   const titles = (await page.locator('main h2').allTextContents()).join();
-  want(titles === 'Scoreboard,Baselines,Bot decisions,Bot against alert filter,Result by market condition', `the cards stand in the order ${titles}`);
+  want(titles === 'Scoreboard,Agents against the paper bots,Baselines,Bot decisions,Bot against alert filter,Result by market condition', `the cards stand in the order ${titles}`);
 
   const text = await page.locator('main').innerText();
   want(!RESIDUE.test(text), `the page shows ${text.match(/\S*\d\.\d{6,}/)?.[0]}`);

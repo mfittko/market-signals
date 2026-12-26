@@ -138,7 +138,7 @@ function ShadowAgent({ agent }: { agent: ShadowComparison['agents'][number] }) {
             <dt>Recovery</dt><dd>{agent.recovered} runs, {agent.recoveredOk} succeeded</dd>
             <dt>Evidence freshness</dt><dd>{spread(agent.freshness)}</dd>
             <dt>Latency</dt><dd>{spread(agent.latency)}</dd>
-            <dt>Token cost</dt><dd>{agent.costUsd.toFixed(4)} USD</dd>
+            <dt>Token cost</dt><dd>{agent.costUsd.toFixed(6)} USD</dd>
           </dl>
         </details>
       </>}
