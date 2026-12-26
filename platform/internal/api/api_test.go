@@ -711,10 +711,23 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 		h1["granularity"] != "H1" || h1["candles"] != float64(1) || !sameTime(h1["last"], "2026-01-01T11:00:00Z") {
 		t.Fatalf("gold granularities: %v", gs)
 	}
-	// an alert link can name a granularity that was never imported; the response names the fallback so the page can follow it
-	code, d = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity=M15", "", "", nil)
-	if code != 200 || d["granularity"] != "M5" || len(d["candles"].([]any)) != 2 {
-		t.Fatalf("a granularity with no imported candles must fall back to M5 and say so: %d %v", code, d)
+	// a link can name a granularity that is neither stored nor watched; it opens on its empty state and is listed last
+	for _, g := range []string{"M15", "H1"} {
+		code, d = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity="+g, "", "", nil)
+		gs, _ = d["granularities"].([]any)
+		if code != 200 || d["granularity"] != g || len(d["candles"].([]any)) != 0 || len(gs) != 2 {
+			t.Fatalf("a requested %s without candles must open: %d %v", g, code, d)
+		}
+		if last := gs[1].(map[string]any); last["granularity"] != g || last["candles"] != float64(0) || last["last"] != nil {
+			t.Fatalf("a requested %s without candles must be listed after the stored ones: %v", g, gs)
+		}
+	}
+	// an empty or malformed granularity answers the default, names it so the page can follow it, and is not listed
+	for _, g := range []string{"", "H0"} {
+		code, d = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity="+g, "", "", nil)
+		if gs, _ = d["granularities"].([]any); code != 200 || d["granularity"] != "M5" || len(d["candles"].([]any)) != 2 || len(gs) != 1 {
+			t.Fatalf("granularity %q must answer M5 and say so: %d %v", g, code, d)
+		}
 	}
 	// an instrument with no candles still names a real timeframe, so the chart does not wait forever
 	if code, d = call(t, "GET", hs.URL+"/api/v1/instruments/xag-usd?granularity=", "", "", nil); code != 200 || d["granularity"] != "M5" {

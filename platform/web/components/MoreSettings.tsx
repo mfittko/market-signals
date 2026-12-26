@@ -120,7 +120,7 @@ function KeyButton({ blank, busy, onClick, children }: { blank: boolean; busy: b
 }
 
 const pushoverKeys = (s: MoreSettingsData) => s.PUSHOVER_USER === MASK && s.PUSHOVER_TOKEN === MASK;
-// Whether a fire of an alert rule reaches the phone. Without read settings it shows nothing.
+// Whether the Pushover switch is on and both keys are stored. Without read settings it shows nothing.
 export function PhoneMessages({ s, target }: { s: MoreSettingsData | null; target?: '_blank' }) {
   if (!s) return null;
   if (on(s.PUSHOVER_ENABLED) && pushoverKeys(s)) return <div>Phone messages: on</div>;

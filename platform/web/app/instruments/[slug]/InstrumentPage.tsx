@@ -132,7 +132,7 @@ function InstrumentView() {
       const r = await api<InstrumentDetail>(`/instruments/${slug}${gran ? `?granularity=${gran}` : ''}`);
       if (latestLoad.current !== key) return; // a later selection already owns the page
       setD(r); setError(null); setReadAt(Date.now());
-      // The server falls back to an imported granularity when the requested one has none; follow it so title, button, filter and live candles agree.
+      // The server answers its default when the address names no valid granularity; follow it so title, button, filter and live candles agree.
       if (r.granularity && r.granularity !== gran) setGran(r.granularity);
     } catch (e) {
       if (latestLoad.current !== key) return;

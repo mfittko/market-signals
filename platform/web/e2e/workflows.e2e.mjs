@@ -154,6 +154,8 @@ const NOT_WATCHED = 'This instrument and timeframe are not watched, so the rule 
 scenario('only Create saves the structured rule draft of the chat', async (page) => {
   const before = (await storedRules()).map((r) => r.id);
   const rule = draftRule();
+  let watchers = 'SMOKE/TEST|H1';
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { watchers } } }));
   const card = await draftCard(page, rule, false);
   await cardShows(card, [
     'SMOKE/TEST M5 Fires when the bar closes below 91.69 and volume is at least 1.5 times the average of the 20 bars before.', 'Fires once', NOT_WATCHED,
@@ -164,6 +166,11 @@ scenario('only Create saves the structured rule draft of the chat', async (page)
   if (hidden > 0) throw new Error(`${current}: the phone line pushes Create ${hidden} px out of the conversation box`);
   const watch = card.getByRole('link', { name: 'Watch SMOKE/TEST M5', exact: true });
   if (await watch.getAttribute('href') !== '/instruments/smoke-test?granularity=M5' || await watch.getAttribute('target') !== '_blank') throw new Error(`${current}: the link to the unwatched pair does not open its chart in a new tab`);
+  // the operator watches the pair in the new tab and returns
+  watchers += ', SMOKE/TEST|M5';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await watch.waitFor({ state: 'detached', timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: the card still links to a pair that is watched now`); });
+  await cardShows(card, [], [NOT_WATCHED]);
   const expiry = card.getByLabel(/^Expiry/);
   await holds(expiry, localInput(Date.parse(rule.expiresAt)), 'console.log');
   const edited = localInput(Date.now() + 3 * DAY);
@@ -200,6 +207,7 @@ scenario('only Create saves the structured rule draft of the chat', async (page)
 
 scenario('a refused, unanswered or discarded rule draft stores nothing', async (page) => {
   const before = JSON.stringify(await storedRules());
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { watchers: 'SMOKE/TEST|M5' } } }));
   const card = await draftCard(page, draftRule({ mode: 'repeat', conditions: [{ kind: 'close_beyond', dir: 'below', level: -1, threshold: 0 }] }), true);
   await cardShows(card, ['Repeats, silent for 5 bars after a fire'], [NOT_WATCHED]);
   let posts = 0;
@@ -620,17 +628,8 @@ scenario('a fired or expired rule is used again with a new expiry and the same c
   if (!await button('Use again', 4).evaluate((el) => el === document.activeElement)) throw new Error(`${current}: the focus is lost with the Unmute button`);
 });
 
-// answers the page of an instrument with the timeframe of the address, because the seed stores no H1 candles
-const stubTimeframes = async (page) => {
-  const detail = await api('GET', '/instruments/smoke-test');
-  await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => {
-    const granularity = new URL(route.request().url()).searchParams.get('granularity') ?? 'M5';
-    return route.fulfill({ json: { ...detail, granularity, granularities: ['M5', 'H1'].map((g) => ({ granularity: g, candles: 3, last: null })) } });
-  });
-};
-
+// the seed stores no H1 candles, so the page of the link opens on a timeframe without any
 scenario('a rule that is not watched links to its instrument and timeframe', async (page) => {
-  await stubTimeframes(page);
   await listRules(page, () => [listedRule(1), listedRule(2, { timeframe: 'H1', reason: 'pair not watched' }),
     listedRule(3, { reason: 'pair not watched', conditions: [{ kind: 'news_escalation', threshold: 0 }] })]);
   await page.goto(BASE + '/alerts', { waitUntil: 'load' });
@@ -644,7 +643,6 @@ scenario('a rule that is not watched links to its instrument and timeframe', asy
 });
 
 scenario('Add a rule opens the chat of the chosen pair with the message field in view', async (page) => {
-  await stubTimeframes(page);
   await listRules(page, () => []);
   await page.route('**/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { watchers: 'SMOKE/TEST|M5, SMOKE/TEST|H1' } } }));
   let late; // the watches card stands above the chat on a phone
