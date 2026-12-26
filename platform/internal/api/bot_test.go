@@ -449,6 +449,23 @@ func TestIndicatorsWithoutStoreBarsAreMissing(t *testing.T) {
 	missing(nil)
 }
 
+func TestHealthHoldsThePaidSwitchForEachBotOwner(t *testing.T) {
+	st, s := goOwned(t)
+	hs := httptest.NewServer(s.Handler())
+	defer hs.Close()
+	defer s.StopStreams()
+	eachBotOwner(t, st, func(owner any) {
+		for _, on := range []any{nil, false, true} {
+			if _, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{settings.BotModelCalls: on}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if code, h := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil); code != 200 || h["botModelCalls"] != (on == true) {
+				t.Errorf("owner %v, stored %v: %d %v", owner, on, code, h["botModelCalls"])
+			}
+		}
+	})
+}
+
 func TestSwitchedBotReads(t *testing.T) {
 	ctx := t.Context()
 	st, e, llm, _ := paperSetupReply(t, false, `{"action":"hold","reasoning":"wait"}`)

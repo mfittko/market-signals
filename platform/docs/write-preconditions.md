@@ -72,7 +72,7 @@ Three more rules protect the watched pairs. They compare `watchers`, or the defa
 | The write leaves an enabled `bot.bots` entry without its watched pair. | `bot_needs_pair` | Add the pair to `watchers`, or disable the bot in the same write. |
 | The write removes a watched pair of an enabled flat bot. A flat bot is a `bot` block with `enabled` set to `true` and no `bots` object. It trades the pairs in `bot.watchers`, or every watched pair when that list is empty. A write that enables a flat bot is refused only when it also removes such a pair. | `bot_needs_pair` | Keep the pair in `watchers`, or set `bot.enabled` to `false` in the same write. |
 
-The operator routes `PUT /api/v1/operator/job-owners` and `PUT /api/v1/operator/bot-model-calls` take no base revision. A change through either operator route still raises the revision, so a console tab that loaded settings before it gets `409` on its next save.
+The operator routes `PUT /api/v1/operator/job-owners` and `PUT /api/v1/operator/bot-model-calls` take no base revision. A change through either operator route still raises the revision, so a console tab that loaded settings before it gets `409` on its next save. The tab that changes the paid decisions on the **Paper bots** card reads the settings again, so its next save works.
 
 The console checkbox under **Settings → Alerts and notifications** sends `noTradeGateEnabled` and the loaded `baseRevision` to `PATCH /api/v1/settings`. A disabled gate stays off across restarts until you enable it again.
 

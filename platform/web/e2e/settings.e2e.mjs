@@ -2202,6 +2202,89 @@ await scenario('without the list of instruments no bot is added and the switches
   assert.equal((await stack.stored()).settings.bot.bots['WTICO/USD|M5'].enabled, true);
 }, BOTS_OFF);
 
+const paidButton = (page, to) => cardOf(page).getByRole('button', { name: `Switch ${to} paid decisions`, exact: true });
+const paidDialog = (page, to) => page.getByRole('dialog', { name: `Switch ${to} paid decisions?`, exact: true });
+const sendToken = async (dialog, to, token) => {
+  await dialog.getByLabel('Operator token').fill(token);
+  await dialog.getByRole('button', { name: `Switch ${to}`, exact: true }).click();
+};
+const emptyToken = async (dialog) => assert.equal(await dialog.getByLabel('Operator token').inputValue(), '', 'the token is kept');
+
+for (const [owner, width] of [['go', 390], ['node', 1280]]) {
+  await scenario('paid decisions change only with the operator token, and the next save needs no Reload', owner, width, async ({ stack, open }) => {
+    const paid = async () => (await stack.call('GET', '/health')).botModelCalls;
+    const page = await open();
+    const card = cardOf(page);
+    for (const [to, from, text] of [['on', 'off', /^Each bot .* Calls stop at the daily limit of \$5\.$/], ['off', 'on', /^The bots then make no new decision\. Open positions keep their stop and target\.$/]]) {
+      await shows(card, `Paid decisions: ${from}`);
+      const dialog = paidDialog(page, to);
+      await pressed(page, paidButton(page, to));
+      await dialog.getByText(text).waitFor();
+      await dialog.getByLabel('Operator token').fill('e2e-o');
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await pressed(page, paidButton(page, to));
+      await emptyToken(dialog);
+
+      const { revision } = await stack.stored();
+      await sendToken(dialog, to, 'wrong');
+      await says(dialog, 'alert', /^Not changed\. The api did not accept the operator token\.$/);
+      await emptyToken(dialog);
+      assert.ok(await focused(dialog.getByLabel('Operator token')), 'the token field has no focus');
+      assert.deepEqual([await paid(), (await stack.stored()).revision], [from === 'on', revision]);
+
+      await sendToken(dialog, to, 'e2e-o');
+      await says(card, 'status', `Paid decisions are ${to}.`);
+      await shows(card, `Paid decisions: ${to}`);
+      assert.equal(await paid(), to === 'on');
+      assert.ok(await focused(paidButton(page, from)), 'the button loses the focus');
+      assert.equal(await page.locator('dialog input[type=password]').evaluateAll((all) => all.map((el) => el.value).join('')), '', 'the closed dialog keeps the token');
+      await ready(botBox(page, 'WTICO/USD M5'));
+      await botBox(page, 'WTICO/USD M5').click();
+      await says(card, 'status', `Saved. The WTICO/USD M5 paper bot is ${to}.`);
+    }
+    await fits(page);
+  }, BOTS_OFF);
+}
+
+await scenario('a failed change of the paid decisions names its reason, and an old answer replaces no newer state', 'go', 390, async ({ stack, open, context }) => {
+  let answer;
+  await context.route('**/api/v1/operator/bot-model-calls', (route) => answer(route));
+  const page = await open();
+  const card = cardOf(page);
+  await paidButton(page, 'on').click();
+  const dialog = paidDialog(page, 'on');
+  for (const [status, json] of [[500, { error: 'store down' }], [401, { error: 'log in first', code: 'other' }]]) {
+    answer = (route) => route.fulfill({ status, json });
+    await sendToken(dialog, 'on', 'e2e-o');
+    await says(dialog, 'alert', `Not changed. ${json.error}.`);
+    await emptyToken(dialog);
+  }
+
+  // the api stores the change, but its answer is lost; the page reads the state again
+  const [old, landed] = [Promise.withResolvers(), Promise.withResolvers()];
+  const late = async (route) => { const response = await route.fetch({ url: `${stack.url}/health` }); await old.promise; await route.fulfill({ response }); landed.resolve((await response.json()).botModelCalls); };
+  answer = async (route) => { await route.fetch({ url: `${stack.url}/operator/bot-model-calls` }); await route.abort(); };
+  await context.route('**/api/v1/health', late, { times: 1 });
+  await sendToken(dialog, 'on', 'e2e-o');
+  await says(dialog, 'alert', 'The change was not confirmed.');
+  answer = (route) => route.fallback();
+  await sendToken(dialog, 'on', 'e2e-o');
+  await says(card, 'status', 'Paid decisions are on.');
+  await paidButton(page, 'off').click();
+  await sendToken(paidDialog(page, 'off'), 'off', 'e2e-o');
+  await says(card, 'status', 'Paid decisions are off.');
+  old.resolve();
+  assert.equal(await landed.promise, true, 'the late answer holds the newer state');
+  await page.evaluate(() => new Promise((done) => { setTimeout(done, 200); }));
+  await shows(card, 'Paid decisions: off');
+
+  await context.route('**/api/v1/health', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  await page.reload();
+  await says(card, 'alert', 'The state of the paper bots could not be read: store down.');
+  await shows(card, 'Paid decisions: state unknown');
+  assert.equal(await card.getByRole('button', { name: /paid decisions/ }).count(), 0);
+}, BOTS_OFF);
+
 const CHOICE = { light: 'Light', dark: 'Dark' };
 const otherOf = (mode) => (mode === 'light' ? 'dark' : 'light');
 const colours = (page) => page.getByRole('group', { name: 'Colours', exact: true });

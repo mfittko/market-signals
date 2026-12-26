@@ -2,11 +2,11 @@
 import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useAddressed } from '@/lib/alerts';
-import { api, slugOf, type ApiError, type BotPause } from '@/lib/api';
-import { pairOf, readPauses } from '@/lib/bots';
+import { api, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
+import { pairOf, pausesOf } from '@/lib/bots';
 import { LABELS, loadSettings, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
-import { Card, Loading } from '@/components/ui';
+import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { AlertsCard, CardSave, DesignCard, FilterCard, GRANS, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Run } from '@/components/MoreSettings';
 import { SettingsTabs } from '@/components/SettingsTabs';
 
@@ -185,17 +185,28 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
   // without a bot entry stays with its result. After a failed read, the last known pauses stay and unread holds the error.
   const [pauses, setPauses] = useState<Map<string, BotPause | null>>();
   const [unread, setUnread] = useState('');
+  const [health, setHealth] = useState<Health>(); // undefined before the first answer and after a failed read
   const reads = useRef(0); // only the newest read counts
   const readAgain = useCallback(async () => {
     const n = ++reads.current;
     try {
-      const active = await readPauses();
+      const now = await api<Health>('/health');
       if (n !== reads.current) return;
-      setPauses((old) => new Map([...[...(old?.keys() ?? [])].map((pair) => [pair, null] as const), ...active]));
+      setHealth(now);
+      setPauses((old) => new Map([...[...(old?.keys() ?? [])].map((pair) => [pair, null] as const), ...pausesOf(now)]));
       setUnread('');
-    } catch (e) { if (n === reads.current) setUnread(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { if (n === reads.current) { setHealth(undefined); setUnread(e instanceof Error ? e.message : String(e)); } }
   }, []);
   useEffect(() => { void readAgain(); }, [readAgain]);
+  // The change raised the revision of the settings, so both are read again. Without a state, the answer of the api was lost.
+  const paidChanged = (on?: boolean) => {
+    if (on !== undefined) {
+      setHealth((old) => old && { ...old, botModelCalls: on });
+      saving.setNote({ ok: true, text: `Paid decisions are ${on ? 'on' : 'off'}.` });
+    }
+    void readAgain();
+    void loadSettings();
+  };
   const known = new Set(Object.keys(bots).map(pairOf));
   const rows: Rows = { ...bots, ...Object.fromEntries([...(pauses?.keys() ?? [])].filter((pair) => !known.has(pair)).map((pair) => [pair, undefined])) };
   const on = Object.entries(rows).filter(([combo, b]) => b?.enabled && !pauses?.get(pairOf(combo))).length;
@@ -218,6 +229,7 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
       }}>
         {unread && <p className="msg err" role="alert">The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>}
         {strategies === null && <p className="msg err" role="alert">The strategies could not be read. Reload the page to try again.</p>}
+        <PaidDecisions health={health} changed={paidChanged} />
         <SaveNote saving={saving} reload={reload} card={card} />
         <AddBot tabs={tabs} loading={loading} add={(pair) => {
           const name = pair.replace('|', ' ');
@@ -228,6 +240,50 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
       </BotTable>
     </div>
   );
+}
+
+// The switch for the paid model calls of all bots. The token leaves its field with each try, and nothing keeps it.
+function PaidDecisions({ health, changed }: { health?: Health; changed: (on?: boolean) => void }) {
+  const [ask, setAsk] = useState({ on: false, cap: 0 }); // fixed while the dialog is open, so a late read cannot reverse the change
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  const token = useRef<HTMLInputElement>(null);
+  const clearToken = () => { if (token.current) token.current.value = ''; };
+  const send = async () => {
+    const Authorization = `Bearer ${token.current?.value ?? ''}`;
+    clearToken();
+    setBusy(true); setRefusal('');
+    try {
+      const { botModelCalls } = await api<Health>('/operator/bot-model-calls', { method: 'PUT', headers: { Authorization }, body: JSON.stringify({ botModelCalls: ask.on }) });
+      dialog.current?.close();
+      changed(botModelCalls);
+    } catch (e) {
+      const { status, code, message, body } = e as ApiError;
+      setRefusal(status === 401 && !code ? 'Not changed. The api did not accept the operator token.' : `${body?.error ? 'Not changed.' : 'The change was not confirmed.'} ${message}.`);
+      token.current?.focus();
+      if (!body?.error) changed(); // the api may have stored the change
+    }
+    setBusy(false);
+  };
+  const on = health?.botModelCalls;
+  const [label, next] = [on ? 'Switch off' : 'Switch on', ask.on ? 'Switch on' : 'Switch off'];
+  return <>
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, marginTop: 12 }}>
+      <span>Paid decisions: {on === undefined ? 'state unknown' : on ? 'on' : 'off'}</span>
+      {health && on !== undefined && <button type="button" className="ghost" aria-label={`${label} paid decisions`}
+        onClick={(e) => { setAsk({ on: !on, cap: health.spend.capUsd }); e.currentTarget.focus(); dialog.current?.showModal(); }}>{label}</button>}
+    </div>
+    <ConfirmDialog ref={dialog} title={`${next} paid decisions?`} confirmLabel={next} busy={busy} onConfirm={() => void send()} onClose={() => { clearToken(); setRefusal(''); }}
+      fields={<>
+        {/* one row, so that the dialog with a refusal fits on a phone that is held sideways */}
+        <label className="field" style={{ gridTemplateColumns: 'auto 1fr', alignItems: 'center', columnGap: 8 }}><span>Operator token</span><input ref={token} type="password" autoComplete="off" /></label>
+        {refusal && <p className="msg err" role="alert">{refusal}</p>}
+      </>}>
+      {ask.on ? `Each bot that is on then makes at most one paid model call for each event of its pair. Bots use the OpenAI key from Chat and model. The provider claude-code does not work for bots. Calls stop at the daily limit of $${ask.cap}.`
+        : 'The bots then make no new decision. Open positions keep their stop and target.'}
+    </ConfirmDialog>
+  </>;
 }
 
 function AddBot({ tabs, loading, add }: { tabs: boolean; loading: boolean; add: (pair: string) => void }) {
