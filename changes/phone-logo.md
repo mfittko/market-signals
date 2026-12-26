@@ -1,0 +1,1 @@
+- Console: on a phone, the logo stands in the main menu in place of the word "Desk" and opens the Desk (#765)
