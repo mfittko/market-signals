@@ -1649,9 +1649,13 @@ for (const width of [1280, 390]) {
     assert.equal(await strategyOf(page, 'BTC/USD M5').inputValue(), '');
     assert.ok(await strategyOf(page, 'BTC/USD M5').locator('option').first().isDisabled(), 'the missing strategy can be saved');
 
+    // a narrow select cuts a long name, so its title holds the stored one
+    const titled = () => strategy.and(page.getByTitle(bot.strategyName, { exact: true })).waitFor();
+    await titled();
     await strategy.selectOption('swing-2');
     await says(card, 'status', 'Saved. The SMOKE/TEST H1 paper bot uses the strategy swing-2.');
     bot.strategyName = 'swing-2';
+    await titled();
     assert.deepEqual((await stack.stored()).settings, want, 'the strategy changed another field or bot');
 
     for (const wrong of ['', '0', '101']) {

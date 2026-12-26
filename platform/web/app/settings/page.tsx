@@ -240,7 +240,7 @@ function BotFields({ name, bot, strategies, loading, save }: { name: string; bot
   return (
     <form className="form bot-fields" onSubmit={submit}>
       <label>Strategy{strategies === null && ' (the list could not be read)'}
-        <select className={strategies === null ? 'unread' : undefined} value={bot.strategyName ?? ''} disabled={loading || !strategies} aria-label={`${name} strategy`}
+        <select className={strategies === null ? 'unread' : undefined} value={bot.strategyName ?? ''} disabled={loading || !strategies} aria-label={`${name} strategy`} title={bot.strategyName || undefined}
           onChange={(e) => void save({ strategyName: e.target.value }, `Saved. The ${name} paper bot uses the strategy ${e.target.value}.`)}>
           {!bot.strategyName && <option value="" disabled>Choose a strategy</option>}
           {names.map((n) => <option key={n}>{n}</option>)}
