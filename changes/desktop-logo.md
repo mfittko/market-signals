@@ -1,0 +1,1 @@
+- Console: from 560 px on, the logo stands beside the name "Market Signals" in the main menu (#769)
