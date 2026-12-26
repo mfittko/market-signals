@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import { useAddressed } from '@/lib/alerts';
 import { api, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
 import { pairOf, pausesOf } from '@/lib/bots';
-import { LABELS, loadSettings, putPaidDecisions, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
+import { LABELS, loadSettings, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { AlertsCard, CardSave, DesignCard, FilterCard, GRANS, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Run } from '@/components/MoreSettings';
@@ -202,12 +202,11 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
   const paidOpened = () => saving.setNote((old) => (old && !old.ok && !old.conflict ? null : old));
   // Without a state, the answer of the api was lost. A refusal found here is unread or an open conflict, so it keeps its
   // text and its Reload button, and only the newest result of the switch follows it.
-  const { reads: settingsReads } = useSettings();
   const paidChanged = (on?: boolean) => {
     if (on !== undefined) {
       setHealth((old) => old && { ...old, botModelCalls: on });
       const text = `Paid decisions are ${on ? 'on' : 'off'}.`;
-      saving.setNote((old) => (old && !old.ok && (!old.conflict || old.stale === settingsReads)
+      saving.setNote((old) => (old && !old.ok && (!old.conflict || old.stale === settingsReads())
         ? { ...old, text: `${old.text.replace(/ Paid decisions are (on|off)\./, '')} ${text}` } : { ok: true, text }));
     }
     void readAgain();

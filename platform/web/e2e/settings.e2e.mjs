@@ -2259,6 +2259,28 @@ await scenario('a refusal that arrives behind the dialog of the paid decisions s
   await lacks(card, 'Not watched');
 }, BOTS_OFF);
 
+await scenario('a Reload in another card that ends while the paid decisions change leaves only the result of the change', 'go', 390, async ({ stack, open, context }) => {
+  const page = await open();
+  const card = cardOf(page);
+  const conflict = 'Another tab or client changed the settings.';
+  await ready(botBox(page, 'WTICO/USD M5'));
+  await stack.call('PATCH', '/settings', { freshBars: 7, baseRevision: (await stack.stored()).revision });
+  await botBox(page, 'WTICO/USD M5').click();
+  await says(card, 'alert', conflict);
+  await gateOf(page).getByRole('checkbox').click();
+  await says(gateOf(page), 'alert', conflict);
+
+  const held = Promise.withResolvers();
+  await context.route('**/api/v1/settings', async (route) => { await held.promise; await route.fallback(); }, { times: 1 });
+  await gateOf(page).getByRole('button', { name: 'Reload', exact: true }).click();
+  await paidButton(page, 'on').click();
+  await says(card, 'alert', conflict);
+  await sendToken(paidDialog(page, 'on'), 'on', 'e2e-o'); // waits in the page for the answer of the read
+  held.resolve();
+  await says(card, 'status', /^Paid decisions are on\.$/);
+  await lacks(card, conflict);
+}, BOTS_OFF);
+
 for (const [owner, width] of [['go', 390], ['node', 1280]]) {
   await scenario('paid decisions change only with the operator token, and the next save needs no Reload', owner, width, async ({ stack, open }) => {
     const paid = async () => (await stack.call('GET', '/health')).botModelCalls;

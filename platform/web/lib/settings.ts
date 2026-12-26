@@ -14,6 +14,8 @@ const listeners = new Set<() => void>();
 const set = (next: Partial<Held>) => { held = { ...held, ...next }; listeners.forEach((f) => f()); };
 const subscribe = (f: () => void) => { listeners.add(f); return () => { listeners.delete(f); }; };
 export const useSettings = () => useSyncExternalStore(subscribe, () => held, () => initial);
+// The count at the time of the call, for code that runs after an answer. The count of a render can be older.
+export const settingsReads = () => held.reads;
 
 // Settings requests of one tab run in turn, so its own saves never conflict with each other.
 let tail: Promise<unknown> = Promise.resolve();
