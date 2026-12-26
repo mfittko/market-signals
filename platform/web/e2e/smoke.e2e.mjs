@@ -207,6 +207,13 @@ const labelOverlaps = (chart) => chart.evaluate((svg) => {
   const parts = [...svg.querySelectorAll('text, polygon')].map((el) => ({ name: el.textContent || 'mark', text: el.tagName === 'text', box: el.getBoundingClientRect() }));
   return parts.flatMap((a, i) => parts.slice(i + 1).filter((b) => (a.text || b.text) && Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left) > 1 && Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top) > 1).map((b) => `${a.name} and ${b.name}`));
 });
+// the level labels of a run chart touch nothing and read in the order of their prices
+const checkLevels = async (chart, want) => {
+  const overlaps = await labelOverlaps(chart);
+  expect(!overlaps.length, `labels overlap: ${overlaps.join('; ')}`);
+  const order = await chart.getByText(/^(?:agent|engine|price) /).evaluateAll((els) => els.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map((el) => el.textContent.split(' ').pop()));
+  expect(order.join() === want, `from top to bottom the labels read ${order}`);
+};
 const runningAnimations = (page) => page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length);
 
 // Opens /strategies with one unused strategy. Its newest version is 3 and its active version is 2. `archive` answers
@@ -432,10 +439,28 @@ const PAGE_CHECKS = {
     expect(!cut.length, `labels past the right edge, in px: ${JSON.stringify(cut)}`);
     if (viewport === VIEWPORTS.phone) return; // only the low chart moves labels apart
     expect(await chart.locator('polygon').count() === 1, 'the chart shows no mark of the flip');
-    const overlaps = await labelOverlaps(chart);
-    expect(!overlaps.length, `labels overlap: ${overlaps.join('; ')}`);
-    const order = await chart.getByText(/^(?:agent|engine|price) /).evaluateAll((els) => els.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map((el) => el.textContent.split(' ').pop()));
-    expect(order.join() === '25190.4,25120.4,25010.5,24780.6,24650.6', `from top to bottom the labels read ${order}`);
+    await checkLevels(chart, '25190.4,25120.4,25010.5,24780.6,24650.6');
+  }])),
+  ...Object.fromEntries(Object.entries(LANDSCAPE).map(([vp, viewport]) => [`run chart labels below the candles and a sell mark on the highest bar near the snapshot fit at ${vp}`, async (page) => {
+    const detail = await getJSON('/api/v1' + runPath);
+    const candles = Array.from({ length: 40 }, (_, i) => ({ time: new Date(Date.UTC(2026, 10, 20, 11, i)).toISOString(), open: 93.4, high: i === 35 ? 94 : 93.7, low: 92.9, close: 93.1, volume: 100 }));
+    detail.run.proposal = { action: 'open', side: 'long', stop: 91.05, target: 91.15 };
+    detail.run.legacyDecision = { action: 'open', side: 'long', stop: 91, target: 91.2 };
+    // the text of the snapshot mark ends at bar 37 and is wider than the two bars back to the flip
+    Object.assign(detail.snapshot.payload, { quote: { last: 91.1 }, flip: { signal: 'sell', time: candles[35].time }, asOf: candles[37].time });
+    await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: detail }));
+    await page.route(BASE + '/api/v1' + runPath + '/chart', (route) => route.fulfill({ json: { candles, source: 'snapshot' } }));
+    await page.setViewportSize(viewport);
+    await page.goto(BASE + runPath, { waitUntil: 'load' });
+    const chart = page.locator('.chart-card svg[role="img"]');
+    const snapshot = chart.getByText('snapshot', { exact: true });
+    await snapshot.waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await chart.locator('polygon').count() === 1, 'the chart shows no mark of the flip');
+    await checkLevels(chart, '91.200,91.150,91.100,91.050,91.000');
+    const over = await snapshot.evaluate((el) => el.ownerSVGElement.getBoundingClientRect().top - el.getBoundingClientRect().top);
+    expect(over <= 0, `the text of the snapshot mark starts ${over} px above the chart`);
+    const lowest = +await chart.getByText('engine stop 91.000', { exact: true }).getAttribute('y'), end = +await snapshot.locator('xpath=../*[local-name()="line"]').getAttribute('y2');
+    expect(lowest <= end, `the lowest label stands at ${lowest}, and the plot ends at ${end}`);
   }])),
   'runs page keeps the gap under the pipeline health card': async (page) => {
     // the card stands above the runs only while a fault exists

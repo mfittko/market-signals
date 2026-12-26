@@ -82,7 +82,8 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   // The right margin holds the price labels. Long labels ("engine target 24650.6", "price 91.344") only exist on
   // run pages, so other charts use a narrow margin and give the plot the space.
   const longLabels = price != null || !!agent || !!engine;
-  const PAD = { l: 8, r: longLabels ? 150 : (narrow ? 80 : 88), t: 14, b: 32 };
+  // In a low chart the text of a time mark stands above the plot, clear of a sell mark on the highest bar.
+  const PAD = { l: 8, r: longLabels ? 150 : (narrow ? 80 : 88), t: low ? 22 : 14, b: 32 };
   const fitW = Math.max(10, Math.floor((W - PAD.l - PAD.r) / MIN_BAR));
   // The candles from the alert bar on, with some room before it. Set once, so new candles do not move the view back to it.
   const [alertSpan, setAlertSpan] = useState(0);
@@ -289,7 +290,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
         {timeMarks.map(([label, i]) => i >= 0 && (
           <g key={label}>
             <line x1={x(i)} x2={x(i)} y1={PAD.t} y2={H - PAD.b} stroke="var(--accent)" strokeWidth={1} strokeDasharray="2 4" />
-            <text x={x(i)} y={PAD.t + 10} fontSize={11} fill="var(--accent)" textAnchor={i > candles.length * 0.8 ? 'end' : 'start'} dx={i > candles.length * 0.8 ? -4 : 4}>{label}</text>
+            <text x={x(i)} y={low ? 11 : PAD.t + 10} fontSize={11} fill="var(--accent)" textAnchor={i > candles.length * 0.8 ? 'end' : 'start'} dx={i > candles.length * 0.8 ? -4 : 4}>{label}</text>
           </g>
         ))}
         {flipIdx >= 0 && flip?.signal && !signals?.length && (() => {
