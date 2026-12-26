@@ -133,8 +133,8 @@ const tabTo = async (page, locator) => {
   throw new Error(`Tab never reached ${locator}`);
 };
 // Runs in the page and returns one text for each layout fault: a page that scrolls sideways, a control whose text is wider than
-// its box, a control that a parent with hidden overflow cuts off, and two controls that overlap. A box that can scroll and an
-// ellipsis only limit what is visible. One pixel is for the rounding of the positions.
+// its box, a control that a parent with hidden overflow cuts off, and two controls that overlap. A box that can scroll, and an
+// ellipsis from left to right, only limit what is visible. One pixel is for the rounding of the positions.
 const layoutFaults = async () => {
   for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); // the charts follow a new width one frame later
   const faults = new Set();
@@ -149,7 +149,7 @@ const layoutFaults = async () => {
       for (const [from, to, overflow] of [['left', 'right', style.overflowX], ['top', 'bottom', style.overflowY]]) {
         if (overflow === 'visible') continue;
         const over = Math.max(r[from] - box[from], box[to] - r[to]);
-        if (over > 1 && /hidden|clip/.test(overflow) && style.textOverflow !== 'ellipsis') cut(el, over);
+        if (over > 1 && /hidden|clip/.test(overflow) && !(from === 'left' && style.textOverflow === 'ellipsis')) cut(el, over);
         box[from] = Math.max(box[from], r[from]);
         box[to] = Math.min(box[to], r[to]);
       }
@@ -2013,6 +2013,7 @@ Object.assign(PAGE_CHECKS, {
       ['<div role="group"><button>One</button><button style="margin-left: -20px">Two</button></div>', [/^button "One" and button "Two" overlap$/]],
       ['<div class="seg" style="width: 100px; overflow: hidden; white-space: nowrap"><button>One</button><button>Two</button></div>', [/^button "Two" is cut off by [\d.]+ px in div\.seg$/]],
       ['<div class="low" style="height: 10px; overflow: hidden"><button style="height: 30px">One</button></div>', [/^button "One" is cut off by 20\.0 px in div\.low$/]],
+      ['<div class="low" style="height: 10px; overflow: hidden; text-overflow: ellipsis"><button style="height: 30px">One</button></div>', [/^button "One" is cut off by 20\.0 px in div\.low$/]],
       [`<div><button style="overflow: hidden; text-overflow: ellipsis">${long}</button></div>
         <div><button><span style="display: block; overflow: hidden; text-overflow: ellipsis">${long}</span></button></div>
         <div style="width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"><a href="/">${long}</a></div>
@@ -2032,6 +2033,7 @@ Object.assign(PAGE_CHECKS, {
       await page.getByRole('checkbox', { name: /^Only / }).uncheck();
       await deskTile(page, 'Euro').getByTitle('Live mid price').waitFor({ timeout: SETTLE_CAP_MS });
       if (newDesign) await page.getByText('Open paper position', { exact: true }).nth(1).waitFor({ timeout: SETTLE_CAP_MS });
+      await deskTile(page, 'Silver').getByRole('link', { name: 'Agent position needs attention: open it', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       expect((await tileNames(page)).length === 6, 'not every market has a tile');
       const faults = await measureLayout(page);
       expect(!faults.length, `newDesign ${newDesign}: ${faults.join('; ')}`);
