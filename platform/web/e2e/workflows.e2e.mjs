@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { webkit } from 'playwright';
+import { expect } from 'playwright/test';
 import { localInput } from '../lib/rule-text.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -49,10 +50,10 @@ const press = async (locator, text, log) => {
   await locator.first().click();
 };
 
-// waits until a text box or select holds the value
+// waits until a text box or select holds the value; each try finds the field again, because the page can replace it
 const holds = async (field, want, log) => {
   await see(field, want, log);
-  await field.page().waitForFunction(([el, value]) => el.value === value, [await field.elementHandle(), want], { timeout: WAIT_MS })
+  await expect(field).toHaveValue(want, { timeout: WAIT_MS })
     .catch(async () => { throw new Error(`${current}: field holds "${await field.inputValue()}", want "${want}"; read ${log} in the failure artifact`); });
 };
 
@@ -1120,9 +1121,9 @@ scenario('the wizard keeps an entry rule that the user wrote', async (page) => {
 scenario('Review and save brings the Save button into view and saves nothing', async (page) => {
   await page.route(GRILL, (route) => route.fulfill({ status: 200, json: { reply: 'A rewrite.', turn: { prompt: 'Proposed line.\n'.repeat(60).trim() } } }));
   const notice = page.getByText('The coach put a proposal into the editor.', { exact: false }), undo = page.getByRole('button', { name: 'Undo the proposal', exact: true });
-  const noNotice = async (when) => {
-    if (await notice.count() || await undo.count()) throw new Error(`${current}: the notice of the proposal is shown ${when}`);
-  };
+  // the page removes the notice in a render after the one that shows the message of the save
+  const noNotice = (when) => notice.or(undo).first().waitFor({ state: 'detached', timeout: WAIT_MS })
+    .catch(() => { throw new Error(`${current}: the notice of the proposal is shown ${when}`); });
   for (const size of SIZES) {
     const name = `E2E review ${size.width}`;
     await createStrategy(name, 'Stored text.');
