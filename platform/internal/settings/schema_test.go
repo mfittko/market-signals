@@ -36,6 +36,9 @@ func TestCheck(t *testing.T) {
 		{FromAPI, "consoleUrl", "ftp://console.example", "http(s) URL"},
 		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "riskPct": float64(1)}}}, ""},
 		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": "yes"}}}, "enabled must be true"},
+		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"strategyName": "Oil breakout M5"}}}, ""},
+		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"strategyName": "Oil breakout "}}}, "strategyName must match"},
+		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"strategyName": ""}}}, "strategyName must match"},
 		{FromAPI, "bot", map[string]any{"resetHalt": true}, "unknown key bot.resetHalt"},
 		// paths: refused over HTTP, by key or by value, and accepted from the import
 		{FromAPI, "piBin", "/opt/homebrew/bin/pi", "path is not accepted"},

@@ -1,8 +1,10 @@
 'use client';
 import Link from 'next/link';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { applyPoll } from '@/lib/check-poll';
-import { api, describe, isModelAgent, type DeskAgent, type Run } from '@/lib/api';
+import { api, describe, isModelAgent, slugOf, type DeskAgent, type Run } from '@/lib/api';
+import { activeProvider } from '@/lib/llm-patch';
+import { useSettings } from '@/lib/settings';
 import { useAgentChange } from '@/components/AgentList';
 import { Ago, Card, RunPill } from '@/components/ui';
 
@@ -24,7 +26,7 @@ function verdict(run?: Run): { text: string; tone: 'good' | 'muted' | 'bad'; why
 // Agents for one instrument and, in the same place, a check of each against live data.
 // A check freezes the live state and asks the agent to judge its strategy rules. Nothing is executed.
 // It works even when the agent is off, and costs one model call per agent.
-export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChange: () => void }) {
+export function AgentsPanel({ symbol, granularity, agents, onChange }: { symbol: string; granularity: string; agents: DeskAgent[]; onChange: () => void }) {
   const [checks, setChecks] = useState<Record<string, Check>>({});
   const [busy, setBusy] = useState(false);
   const { change, refused } = useAgentChange(onChange);
@@ -33,6 +35,43 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
   const [strategies, setStrategies] = useState<string[]>([]);
   useEffect(() => { api<{ strategies: { name: string; archived: boolean }[] }>("/strategies").then((r) => setStrategies(r.strategies.filter((s) => !s.archived).map((s) => s.name))).catch(() => {}); }, []);
   const llm = agents.filter(isModelAgent);
+
+  const { data: settings, loading } = useSettings();
+  const [adding, setAdding] = useState(false);
+  const [added, setAdded] = useState<Record<string, boolean>>({}); // by timeframe; the button stays disabled until the list holds the agent
+  const ids = useRef<Record<string, string>>({}); // the id of the new agent by timeframe
+  const [refusal, setRefusal] = useState<{ granularity: string; text: string } | null>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const refocus = useRef<string>(undefined);
+  // the page can select another timeframe before the api answers, so the newest onChange reads it again
+  const newest = useRef(onChange);
+  newest.current = onChange;
+  // The button loses the focus when it is disabled or goes away, and a mouse click in WebKit focuses the card in its place.
+  // A focus that is elsewhere by then stays there.
+  const unfocused = () => [document.body, card.current, addButton.current].some((el) => el === document.activeElement);
+  useLayoutEffect(() => { if (refusal?.granularity === granularity && unfocused()) addButton.current?.focus(); }, [refusal]);
+  useLayoutEffect(() => {
+    if (!refocus.current || !agents.some((a) => a.id === refocus.current)) return;
+    refocus.current = undefined;
+    if (unfocused()) card.current?.focus({ preventScroll: true });
+  }, [agents]);
+  async function add() {
+    if (!settings) return;
+    setAdding(true);
+    setRefusal(null);
+    // The api overwrites an agent with the same id, so the id holds the time. The api can store the agent and its answer
+    // can be lost, so the next try keeps the id and the page is read again after each outcome.
+    const id = ids.current[granularity] ??= `${slugOf(symbol)}-${granularity}-${Date.now()}`;
+    refocus.current = id;
+    try {
+      await api('/agents', { method: 'POST', body: JSON.stringify({ id, name: `${symbol} ${granularity}`, instrument: symbol, granularity, enabled: false,
+        runtime: activeProvider(settings.settings as Parameters<typeof activeProvider>[0]) === 'claude-code' ? 'claude-code' : 'llm' }) });
+      setAdded((all) => ({ ...all, [granularity]: true }));
+    } catch (e) { setRefusal({ granularity, text: e instanceof Error ? e.message : String(e) }); }
+    newest.current();
+    setAdding(false);
+  }
 
   async function start(list: DeskAgent[]) {
     setBusy(true);
@@ -62,7 +101,7 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
   }, [pending]);
 
   return (
-    <Card title="Agents" aside={<span className="muted small">{agents.filter((a) => a.enabled).length} on</span>}>
+    <div ref={card} tabIndex={-1} role="group" aria-label="Agents"><Card title="Agents" aside={<span className="muted small">{agents.filter((a) => a.enabled).length} on</span>}>
       <p className="small muted" style={{ marginTop: 0 }}>
         A check freezes the live state and asks the agent to judge its strategy rules. It works even when the agent is off. Nothing is executed.
       </p>
@@ -126,6 +165,11 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
           })}
         </>
       )}
-    </Card>
+      {!agents.some((a) => a.granularity === granularity) && <>
+        <button ref={addButton} type="button" className="ghost" style={{ width: '100%', marginTop: 8 }} disabled={!settings || loading > 0 || adding || !!added[granularity]} onClick={() => void add()}>Add agent for {granularity}</button>
+        {refusal?.granularity === granularity && <p className="msg err" role="alert" style={{ overflowWrap: 'anywhere', margin: '8px 0 0' }}>Not added. {refusal.text}</p>}
+        <p className="small muted" style={{ marginBottom: 0 }}>A new agent starts switched off. When it is on, it runs at each decision of the paper bot on this pair. Each run and each check makes model calls.</p>
+      </>}
+    </Card></div>
   );
 }

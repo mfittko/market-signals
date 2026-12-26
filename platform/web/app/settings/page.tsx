@@ -7,7 +7,7 @@ import { pairOf, readPauses } from '@/lib/bots';
 import { LABELS, loadSettings, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, Loading } from '@/components/ui';
-import { AlertsCard, CardSave, DesignCard, FilterCard, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Run } from '@/components/MoreSettings';
+import { AlertsCard, CardSave, DesignCard, FilterCard, GRANS, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Run } from '@/components/MoreSettings';
 import { SettingsTabs } from '@/components/SettingsTabs';
 
 type LlmSettings = {
@@ -166,7 +166,6 @@ function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) 
 }
 
 type StrategySummary = { name: string; activeVersion: number | null; archived: boolean };
-const BOT_STRATEGY = /^[a-z0-9][a-z0-9-]{1,47}$/; // the api refuses another strategyName, perBotSpec in internal/settings/schema.go
 
 // Each patch carries the whole stored bot block, because the api replaces it, and changes one field of one bot.
 function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bots: Bots; loading: boolean; reload: () => Promise<boolean>; epoch: number }) {
@@ -179,7 +178,7 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
   const [strategies, setStrategies] = useState<string[] | null>();
   useEffect(() => {
     api<{ strategies: StrategySummary[] }>('/strategies')
-      .then((r) => setStrategies(r.strategies.filter((x) => !x.archived && x.activeVersion != null && BOT_STRATEGY.test(x.name)).map((x) => x.name)))
+      .then((r) => setStrategies(r.strategies.filter((x) => !x.archived && x.activeVersion != null).map((x) => x.name)))
       .catch(() => setStrategies(null));
   }, []);
   // The pauses by pair, undefined before the first answer. An ended pause keeps its pair with null, so the row of a pair
@@ -220,10 +219,42 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
         {unread && <p className="msg err" role="alert">The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>}
         {strategies === null && <p className="msg err" role="alert">The strategies could not be read. Reload the page to try again.</p>}
         <SaveNote saving={saving} reload={reload} card={card} />
+        <AddBot tabs={tabs} loading={loading} add={(pair) => {
+          const name = pair.replace('|', ' ');
+          if (known.has(pair)) saving.setNote({ ok: false, text: `The ${name} paper bot exists already.` });
+          else void save(pair, { enabled: false }, `Added. The ${name} paper bot is off.`);
+        }} />
         <p className="small muted">Paper trading only. A bot that is off opens nothing. Its open position keeps its stop and target. A strategy can exclude a pair, and then the bot opens nothing there.</p>
       </BotTable>
     </div>
   );
+}
+
+function AddBot({ tabs, loading, add }: { tabs: boolean; loading: boolean; add: (pair: string) => void }) {
+  const [symbols, setSymbols] = useState<string[] | null>(); // undefined before the answer and null after a failed read
+  useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol).sort())).catch(() => setSymbols(null)); }, []);
+  if (symbols === null) return <p className="msg err" role="alert">The instruments could not be read. Reload the page to try again.</p>;
+  const submit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const fields = new FormData(e.currentTarget);
+    add(`${fields.get('instrument')}|${fields.get('timeframe')}`);
+  };
+  const alerts = '"Signal alerts per market"';
+  return <>
+    <form className="form" style={{ gridTemplateColumns: 'minmax(0, 1fr) auto auto', alignItems: 'end', marginTop: 12 }} onSubmit={submit}>
+      <label>Instrument
+        <select name="instrument" required defaultValue="" disabled={!symbols}>
+          <option value="" disabled>Choose an instrument</option>
+          {symbols?.map((s) => <option key={s}>{s}</option>)}
+        </select>
+      </label>
+      <label>Timeframe<select name="timeframe" defaultValue="M5">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>
+      <button type="submit" disabled={loading || !symbols}>Add bot</button>
+    </form>
+    {/* a plain link, because only a native change of the hash opens another tab; the tab takes the focus, as the link goes out of view */}
+    <p className="small muted">A new bot starts switched off. Before you switch it on, choose its <Link href="/strategies">strategy</Link> and tick its pair under {tabs
+      ? <a href="/settings#alerts" onClick={() => document.getElementById('settings-tab-alerts')?.focus()}>{alerts}</a> : alerts}.</p>
+  </>;
 }
 
 // The strategy saves on selection. The allocation is a draft until Enter or Save, and a refused save keeps it.
@@ -243,7 +274,7 @@ function BotFields({ tabs, name, bot, strategies, loading, save }: { tabs: boole
         <select className={strategies === null ? 'unread' : undefined} value={bot.strategyName ?? ''} disabled={loading || !strategies} aria-label={`${name} strategy`} title={(tabs && bot.strategyName) || undefined}
           onChange={(e) => void save({ strategyName: e.target.value }, `Saved. The ${name} paper bot uses the strategy ${e.target.value}.`)}>
           {!bot.strategyName && <option value="" disabled>Choose a strategy</option>}
-          {names.map((n) => <option key={n}>{n}</option>)}
+          {names.map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
       </label>
       <label>Allocation %
