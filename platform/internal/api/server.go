@@ -51,6 +51,8 @@ type Config struct {
 	PricingURL     string // the live price provider; "" means marketdata.PricingEndpoint, tests point it at a fake
 	CandlesURL     string // the candle provider for the live forming bar; "" means marketdata.Endpoint, tests point it at a fake
 	AllowedOrigins []string
+	// Login is the console login. The zero value asks for none.
+	Login Login
 	// BackupDir is the root of the daily backups; health reports the newest one. Empty when unset.
 	BackupDir string
 	// Native chat requires both a model and a template of tool providers.
@@ -97,12 +99,13 @@ type Server struct {
 	stopOnce    sync.Once
 	proposals   sync.Map // confirmation key -> pendingProposal
 	proposalNow func() time.Time
+	sessionNow  func() time.Time
 }
 
 func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
 	s := &Server{cfg: cfg, st: st, gw: &tools.Gateway{Store: st}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
 	s.prices = &marketdata.PriceSource{URL: cfg.PricingURL}
-	s.proposalNow = time.Now
+	s.proposalNow, s.sessionNow = time.Now, time.Now
 	s.tails.url = cfg.CandlesURL
 	s.gw.Predictions.LoadCandles = s.predictionCandles
 	bi, _ := debug.ReadBuildInfo()
@@ -149,7 +152,7 @@ func executableTime() *time.Time {
 const contractVersion = "1"
 
 func (s *Server) Handler() http.Handler {
-	h := s.hostGuard(s.originGuard(s.mux))
+	h := s.hostGuard(s.originGuard(s.loginGuard(s.mux)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-MS-Contract", contractVersion)
 		h.ServeHTTP(w, r)
@@ -220,7 +223,10 @@ func (s *Server) RunReaper(ctx context.Context, every time.Duration) {
 
 func (s *Server) routes() {
 	m := s.mux
-	// operator console (loopback only; origin-guarded)
+	// operator console (origin-guarded; every route needs a session while a login is configured, see loginGuard)
+	m.HandleFunc("GET /api/v1/session", s.getSession)
+	m.HandleFunc("POST /api/v1/session", s.logIn)
+	m.HandleFunc("DELETE /api/v1/session", s.logOut)
 	m.HandleFunc("GET /api/v1/health", s.health)
 	m.HandleFunc("POST /api/v1/transcribe", s.transcribe)
 	if s.cfg.ChatModel != nil && s.cfg.ChatTools != nil && s.st != nil && s.st.DB != nil {
@@ -303,14 +309,14 @@ func (s *Server) routes() {
 // --- plumbing ---------------------------------------------------------------
 
 func (s *Server) bearer(token string, next http.HandlerFunc) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return tokenRoute{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if token == "" || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 			return
 		}
 		next(w, r)
-	})
+	})}
 }
 
 // originGuard rejects browser requests from origins other than the console.
@@ -445,6 +451,10 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if err := s.botHealth(ctx, out); err != nil {
 		s.fail500(w, err)
 		return
+	}
+	// the watchdog has no session and calls the api directly
+	if requestUser(r) == "" && !directLocal(r) {
+		out = map[string]any{"ok": true, "build": s.bld}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

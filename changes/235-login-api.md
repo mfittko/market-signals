@@ -1,0 +1,1 @@
+- Platform: with `MS_LOGIN=<name>:<password>` the api asks for a login. Every route then needs a session of at most 30 days, except the login, the token routes and a short health answer. Without `MS_LOGIN` nothing changes on a loopback address, and the api refuses to start on any other address. The console has no login form yet (#235)

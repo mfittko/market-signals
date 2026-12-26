@@ -29,12 +29,19 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"revision": snap.Revision, "settings": settings.Masked(snap.Values)})
 }
 
-// localWorker answers 404 itself and returns false unless the request comes from a loopback peer without proxy
-// headers. A request with proxy headers came through a proxy on the host, such as the console's.
-func localWorker(w http.ResponseWriter, r *http.Request) bool {
+// directLocal reports whether the request comes from a loopback peer without proxy headers. A request with proxy
+// headers came through a proxy on the host, such as the console's. An empty header counts too, because a caller can
+// send one before the line that the proxy adds.
+func directLocal(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	proxied := r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("Forwarded") != ""
-	if ip, perr := netip.ParseAddr(host); err != nil || perr != nil || !ip.IsLoopback() || proxied {
+	proxied := len(r.Header.Values("X-Forwarded-For")) > 0 || len(r.Header.Values("X-Forwarded-Host")) > 0 || len(r.Header.Values("Forwarded")) > 0
+	ip, perr := netip.ParseAddr(host)
+	return err == nil && perr == nil && ip.IsLoopback() && !proxied
+}
+
+// localWorker answers 404 itself and returns false unless the request is directLocal.
+func localWorker(w http.ResponseWriter, r *http.Request) bool {
+	if !directLocal(r) {
 		http.NotFound(w, r)
 		return false
 	}
