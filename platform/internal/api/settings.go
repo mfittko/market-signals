@@ -30,10 +30,11 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // directLocal reports whether the request comes from a loopback peer without proxy headers. A request with proxy
-// headers came through a proxy on the host, such as the console's.
+// headers came through a proxy on the host, such as the console's. An empty header counts too, because a caller can
+// send one before the line that the proxy adds.
 func directLocal(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	proxied := r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("Forwarded") != ""
+	proxied := len(r.Header.Values("X-Forwarded-For")) > 0 || len(r.Header.Values("X-Forwarded-Host")) > 0 || len(r.Header.Values("Forwarded")) > 0
 	ip, perr := netip.ParseAddr(host)
 	return err == nil && perr == nil && ip.IsLoopback() && !proxied
 }

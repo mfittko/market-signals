@@ -200,6 +200,16 @@ func TestAChangedCookieIsNoSession(t *testing.T) {
 	}
 }
 
+func TestAnInvalidCookieDoesNotHideAValidSession(t *testing.T) {
+	s := loginServer(t, queue.NewDB(testutil.DB(t)), testLogin, io.Discard)
+	cookie := logInAs(t, s)
+	for header, want := range map[string]string{"ms_session=x; " + cookie: "200", "ms_session=x; ms_session=y": "401 login_required"} {
+		if got := answer(send(s, "GET", "/api/v1/session", "", "Cookie", header)); got != want {
+			t.Errorf("two cookies answer %q, want %q", got, want)
+		}
+	}
+}
+
 func TestARestartKeepsASessionAndANewLoginEndsIt(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
 	cookie := logInAs(t, loginServer(t, st, testLogin, io.Discard))
@@ -302,6 +312,32 @@ func TestHealthIsShortWithoutASession(t *testing.T) {
 		}
 		if keys := slices.Sorted(maps.Keys(out)); slices.Equal(keys, []string{"build", "ok"}) == tc.full {
 			t.Errorf("%s: health holds %v", tc.name, keys)
+		}
+	}
+}
+
+func TestAnEmptyProxyHeaderIsNoDirectLocalCall(t *testing.T) {
+	s := loginServer(t, queue.NewDB(testutil.DB(t)), testLogin, io.Discard)
+	for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Host", "Forwarded"} {
+		for _, values := range [][]string{{""}, {"", "192.0.2.1"}} {
+			r := httptest.NewRequest("GET", "http://localhost/api/v1/health", nil)
+			r.RemoteAddr = "127.0.0.1:1"
+			r.Header[name] = values
+			if directLocal(r) {
+				t.Errorf("%s %q counts as a direct local call", name, values)
+			}
+			if name == "X-Forwarded-Host" {
+				continue // hostGuard refuses an empty value before health answers
+			}
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, r)
+			var out map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 {
+				t.Fatalf("%s %q: %d %s", name, values, w.Code, w.Body)
+			}
+			if keys := slices.Sorted(maps.Keys(out)); !slices.Equal(keys, []string{"build", "ok"}) {
+				t.Errorf("%s %q: health holds %v", name, values, keys)
+			}
 		}
 	}
 }

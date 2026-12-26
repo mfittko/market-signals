@@ -57,18 +57,17 @@ func (l Login) session(end string) string {
 	return end + "." + hex.EncodeToString(mac.Sum(nil))
 }
 
-// sessionUser returns the user name of a valid session cookie, else "".
+// sessionUser returns the user name of a valid session cookie, else "". It reads every cookie of the name, because
+// another program on the host can set one that the browser sends first.
 func (s *Server) sessionUser(r *http.Request) string {
-	c, err := r.Cookie(sessionCookie)
-	if err != nil {
-		return ""
+	for _, c := range r.CookiesNamed(sessionCookie) {
+		end, _, _ := strings.Cut(c.Value, ".")
+		at, err := strconv.ParseInt(end, 10, 64)
+		if err == nil && hmac.Equal([]byte(c.Value), []byte(s.cfg.Login.session(end))) && s.sessionNow().Unix() < at {
+			return s.cfg.Login.user
+		}
 	}
-	end, _, _ := strings.Cut(c.Value, ".")
-	at, err := strconv.ParseInt(end, 10, 64)
-	if err != nil || !hmac.Equal([]byte(c.Value), []byte(s.cfg.Login.session(end))) || s.sessionNow().Unix() >= at {
-		return ""
-	}
-	return s.cfg.Login.user
+	return ""
 }
 
 type userKey struct{}
