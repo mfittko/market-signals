@@ -46,7 +46,7 @@ export type Health = {
 // The active pause of one paper bot. The id is the one that the resume route takes.
 export type BotPause = { id: number; at: string; reason: string; loss: number; limit: number; startingBalance: number };
 
-// LoginDialog opens on this event. Every request whose answer can ask for a login passes the code of a failure here.
+// LoginPage replaces the console on this event. Every request whose answer can ask for a login passes the code of a failure here.
 export const LOGIN_REQUIRED = 'ms-login-required';
 export const askLogin = (code: unknown) => { if (code === 'login_required') dispatchEvent(new Event(LOGIN_REQUIRED)); };
 

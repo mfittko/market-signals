@@ -1,0 +1,1 @@
+- Console: without a session, the console shows only a login page with the logo. The menu, the empty page and the message "Cannot reach the control plane" no longer stand behind the form, and the console sends no requests for page data until the login. The form fits on a phone in portrait and in landscape (#802)
