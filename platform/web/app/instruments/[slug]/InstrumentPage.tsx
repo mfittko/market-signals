@@ -312,7 +312,7 @@ function InstrumentView() {
 
         <div className="grid">
           <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.candles.at(-1)?.time} />
-          <AgentsPanel agents={d.agents} onChange={load} />
+          <AgentsPanel symbol={d.symbol} granularity={d.granularity} agents={d.agents} onChange={load} />
           {/* follows the title, so a failed read after a timeframe click keeps the typed text */}
           <ChatPanel key={d.granularity} symbol={d.symbol} granularity={d.granularity} />
           <Card title="News" aside={<span className="muted small">last 72h{!newsErr && ` · ${relevantNews.length}`}{escalations > 0 && ` · ${escalations} escalation${escalations === 1 ? "" : "s"}`}</span>}>

@@ -855,8 +855,9 @@ imports `data/settings.json` at each api start and overwrites the Go settings wi
 
 - `notesFile`, `piBin`, `claudeBin`, `notifierBin` and `sttBin` keep their stored values. No route changes them, because
   `PATCH /api/v1/settings` refuses file and executable paths.
-- The **Paper bots** card changes the enabled state, the strategy and the allocation of a bot. Change its risk and leverage
-  with `PATCH /api/v1/settings`, as in step 4 of the [live switch](#live-switch). Send the whole `bot` block.
+- The **Paper bots** card changes the enabled state, the strategy and the allocation of a bot, and its button **Add bot**
+  adds a bot that is off. Change the risk and leverage of a bot with `PATCH /api/v1/settings`, as in step 4 of the
+  [live switch](#live-switch). Send the whole `bot` block.
 - No console field changes `consoleUrl`. Change it with `PATCH /api/v1/settings`. `switch-launchd.sh up` does not set it.
 - The mirror cannot detect every restored engine database before step 2. See the known limit in
   [Strategy store](../platform/README.md#strategy-store).

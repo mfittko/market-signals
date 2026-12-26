@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -88,10 +87,6 @@ func writePrecondition(w http.ResponseWriter, err error) bool {
 	}
 	return true
 }
-
-// A name starts with a letter or digit and does not end with a space, so "Trend" and
-// "Trend " cannot become two strategies. Case is checked in saveVersion.
-var strategyName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9 _.\-]{0,62}[A-Za-z0-9_.\-])?$`)
 
 type strategySummary struct {
 	Name          string    `json:"name"`
@@ -244,7 +239,7 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 		spec = string(norm)
 	}
 	switch {
-	case !strategyName.MatchString(name):
+	case !settings.StrategyName.MatchString(name): // the write below also checks the case
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name: letters, digits, space, dot, dash or underscore, up to 64, no leading or trailing space"})
 		return
 	case b.Prompt == "":
