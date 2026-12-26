@@ -111,7 +111,7 @@ export default function PortfolioPage() {
   const closed = showAll ? p.trades : p.trades.slice(0, 10);
 
   return (
-    <main className="wrap grid">
+    <main className="wrap grid portfolio-page">
       {heading}
       <p className="muted small" style={{ margin: 0 }}>Paper money. Each result is the position size times the price change in percent. Exchange rates are not included.</p>
       {p.halted && <p className="msg err">Kill switch is on. The bot opens no new positions.</p>}

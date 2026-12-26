@@ -25,7 +25,7 @@ export default function AlertsPage() {
   const failed = KINDS.filter((k) => feed?.failed.has(k)).map((k) => LABEL[k]).join(', ');
   const shown = (feed?.events ?? []).filter((e) => (kind === 'all' || e.kind === kind) && !(passedOnly && e.kind === 'signal' && !e.passed)).slice(0, 60);
   return (
-    <main className="wrap grid">
+    <main className="wrap grid alerts-page">
       <div className="top"><div className="left"><h1>Alerts</h1><span className="muted">What the signals, the agents, your alert rules and the follow-through watches flagged. <Link href="/settings#alerts">Choose markets and channels in Settings.</Link></span></div></div>
       <AlertRules />
       <Card title="Recent" aside={

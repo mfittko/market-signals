@@ -284,11 +284,11 @@ this when a second consumer of the api appears or the checked shapes outgrow `co
 Each change of a console page meets this standard, phones that are held sideways included.
 
 1. The layout check in `web/e2e/smoke.e2e.mjs` passes. It measures each page at the widths 320, 390, 559, 768, 901,
-   1001 and 1440 px with a height of 900 px, and at 844 by 340 and 667 by 320 px, the sizes of a phone in landscape.
-   It reports a page that scrolls sideways, a name that is cut off, controls that overlap, and a chart that does not
-   fit on the screen together with its toolbar.
-2. A person or an agent looks at images of each changed page from the running console, at 390 by 844, 844 by 340 and
-   1440 by 900 px, in light and dark.
+   1001, 1440, 1600 and 2200 px with a height of 900 px, and at 844 by 340 and 667 by 320 px, the sizes of a phone in
+   landscape. It reports a page that scrolls sideways, a name that is cut off, controls that overlap, and a chart that
+   does not fit on the screen together with its toolbar.
+2. A person or an agent looks at images of each changed page from the running console, at 390 by 844, 844 by 340,
+   1440 by 900 and 1728 by 1000 px, in light and dark.
 
 A landscape phone is a screen that is at most 500 px high and at least 560 px wide. The media query in
 `web/app/globals.css` and `landscapeHeight` in `web/components/EquityChart.tsx` hold these limits.

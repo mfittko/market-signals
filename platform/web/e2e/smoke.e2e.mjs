@@ -1,5 +1,5 @@
 // Route-family smoke of the built console. It drives every page under app/ in WebKit at a
-// desktop and a phone width, in light and dark, and measures the layout of each page at seven widths and two
+// desktop and a phone width, in light and dark, and measures the layout of each page at nine widths and two
 // sizes of a phone in landscape, against a running console (next start) that proxies /api/v1 to an isolated Go API.
 // No engine runs, and no page may name one as a live source. The two routes
 // that need the market data provider are answered from fixtures/market-data.json inside the browser. Label checks read the mode chip
@@ -21,9 +21,9 @@
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks, the order and the height of the tiles, the controls and
 // the market filter on a phone, the colours of the results, the messages and the next step without a bot or agent. The
-// landscape checks measure the charts and the menu. One check measures the Settings page in both designs, with each tab
-// of the new one, and one follows the links to a tab. The checks of failed reads read what the Desk, the instrument page
-// and the position page keep and say.
+// landscape checks measure the charts and the menu. One check reads the columns and the line lengths on wide screens. One
+// check measures the Settings page in both designs, with each tab of the new one, and one follows the links to a tab. The
+// checks of failed reads read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -45,7 +45,7 @@ const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, 
 const LANDSCAPE = { 'a landscape phone': { width: 844, height: 340 }, 'a small landscape phone': { width: 667, height: 320 } };
 const THEMES = ['light', 'dark'];
 // each range between two layout limits of globals.css, the narrowest phone, and the phones in landscape
-const LAYOUT_SIZES = [...[320, 390, 559, 768, 901, 1001, 1440].map((width) => ({ ...VIEWPORTS.desktop, width })), ...Object.values(LANDSCAPE)];
+const LAYOUT_SIZES = [...[320, 390, 559, 768, 901, 1001, 1440, 1600, 2200].map((width) => ({ ...VIEWPORTS.desktop, width })), ...Object.values(LANDSCAPE)];
 // the recovery line of every contract error; an unstubbed page that shows it failed to parse an api response
 const CONTRACT_RECOVERY = 'Rebuild and restart the console and the api from one commit.';
 const fixture = JSON.parse(readFileSync(join(here, 'fixtures/market-data.json'), 'utf8'));
@@ -1594,22 +1594,85 @@ Object.assign(PAGE_CHECKS, {
       await page.unrouteAll();
     }
   }])),
-  'a turn of the phone changes the height of an open chart and keeps its zoom': async (page) => {
-    for (const [name, height] of [['instrument', 300], ['portfolio', 220]]) {
+  'a turn of the phone and a new size of a wide window change the height of an open chart and keep its zoom': async (page) => {
+    const wide = [[1728, 1000, 500], [1728, 1200, 600], [2560, 1300, 640], [1440, 900, 380]].map(([width, height, want]) => [{ width, height }, want]);
+    for (const [name, height, more] of [['portfolio', 220, []], ['instrument', 300, wide]]) {
       await page.setViewportSize(VIEWPORTS.phone);
       await CHART_PAGES[name](page);
       if (name === 'instrument') await page.getByRole('button', { name: 'Show fewer candles' }).click();
       const bars = await pageChart(page).getAttribute('aria-label');
       await page.evaluate(() => { window.sameDocument = true; });
-      for (const [viewport, want] of [[LANDSCAPE['a landscape phone'], 204], [VIEWPORTS.phone, height]]) {
+      for (const [viewport, want] of [[LANDSCAPE['a landscape phone'], 204], [VIEWPORTS.phone, height], ...more]) {
         await page.setViewportSize(viewport);
         await page.waitForFunction((px) => Math.abs(document.querySelector('.card div > svg[role="img"]').getBoundingClientRect().height - px) <= 1, want, { timeout: SETTLE_CAP_MS })
           .catch(async () => { throw new Error(`the ${name} chart is ${(await pageChart(page).boundingBox()).height} px high at ${viewport.width} by ${viewport.height} px, want ${want}`); });
         expect(await pageChart(page).getAttribute('aria-label') === bars, `the ${name} chart changed from ${bars} to ${await pageChart(page).getAttribute('aria-label')}`);
       }
       expect(await page.evaluate(() => window.sameDocument), `the ${name} page loaded again`);
+      if (name === 'portfolio') await page.unrouteAll();
+    }
+    // the placeholder and the chart of another timeframe
+    await page.setViewportSize(wide[0][0]);
+    let answer;
+    const held = new Promise((ok) => { answer = ok; });
+    await page.route(/\/instruments\/smoke-test\/live/, async (route) => { await held; await route.fallback(); });
+    await page.getByRole('button', { name: 'M1', exact: true }).click();
+    const waiting = await page.locator('.chart-wait').boundingBox({ timeout: SETTLE_CAP_MS });
+    answer();
+    const chart = await pageChart(page).locator('..').boundingBox({ timeout: SETTLE_CAP_MS });
+    expect(Math.abs(waiting.height - chart.height) <= 1, `the placeholder is ${waiting.height} px high and the chart ${chart.height} px`);
+  },
+  'wide screens put the parts of a page side by side and limit the length of a line': async (page) => {
+    const settings = (hash) => () => openSettings(page, true, hash);
+    const portfolio = async () => {
+      const book = FEED.portfolio.portfolio;
+      await page.route(/\/api\/v1\/portfolio$/, (route) => route.fulfill({ json: { portfolio: { ...book, trades: book.trades.slice(0, 1) } } })); // so low that all three lists start beside the chart
+      await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
+    };
+    const instrument = async () => {
+      await page.route(/\/api\/v1\/settings$/, (route) => route.fulfill({ json: { revision: 1, settings: { TYPESAFE_API_KEY: '•••', predictionEnabled: '1' } } })); // shows the panel Prediction
+      await openAlert(page, 'granularity=M5');
+    };
+    const card = (name) => cardOf(page, name), bot = (name) => page.locator('.bot-table').getByRole('link', { name, exact: true });
+    const laptop = { width: 1728, height: 1000 }, desktop = { width: 2560, height: 1300 };
+    for (const [viewport, open, part, pairs] of [
+      [laptop, settings('#bots'), bot, [['WTICO/USD M5', 'NAS100/USD M15'], ['XAG/USD M15', 'EUR/USD H1']]],
+      [laptop, settings('#alerts'), card, [[/^Signal alerts per market/, 'Alerts and notifications']]],
+      [laptop, settings('#models'), card, [['Chat and model', 'Prediction model']]],
+      [laptop, portfolio, card, [['Equity', 'Open positions (1)'], ['Equity', 'Closed trades (1)'], ['Equity', /^Agent positions/]]],
+      [laptop, () => openFeed(page), card, [['Alert rules', 'Recent'], ['Follow-through watches', 'Recent']]],
+      [desktop, instrument, card, [['Prediction', 'Agents'], ['Ask the copilot', 'News']]],
+    ]) {
+      await page.setViewportSize(viewport);
+      await open();
+      for (const names of pairs) {
+        for (const name of names) await part(name).waitFor({ timeout: SETTLE_CAP_MS });
+        const [left, right] = await Promise.all(names.map((name) => part(name).boundingBox()));
+        expect(left.x + left.width <= right.x && left.y < right.y + right.height && right.y < left.y + left.height, `${names.join(' and ')} stand at ${JSON.stringify([left, right])}`);
+        if (viewport === desktop) expect(Math.max(left.y, right.y) < viewport.height, `${names.join(' or ')} starts below the first screen`);
+      }
       await page.unrouteAll();
     }
+
+    await page.setViewportSize(laptop);
+    const expectWidth = async (locator, want) => {
+      await locator.waitFor({ timeout: SETTLE_CAP_MS });
+      const { got, max } = await locator.evaluate((el, width) => {
+        const probe = document.createElement('div');
+        probe.style.cssText = `position: absolute; width: ${width}; font: ${getComputedStyle(el).font}`;
+        document.body.append(probe);
+        const max = probe.getBoundingClientRect().width;
+        probe.remove();
+        return { got: el.getBoundingClientRect().width, max };
+      }, want);
+      expect(Math.abs(got - max) <= 1, `${locator} is ${got} px wide, want ${want}, which is ${max} px`);
+    };
+    await openFeed(page);
+    await expectWidth(cardOf(page, 'Alert rules').locator('p').first(), '95ch');
+    await expectWidth(page.locator('.agent > .small').first(), '95ch');
+    await page.unrouteAll();
+    await openStrategies(page, {});
+    await expectWidth(page.getByLabel('Strategy prompt', { exact: true }), '120ch');
   },
   'the menu scrolls away on a landscape phone only, and a link to a card shows its title': async (page) => {
     const title = page.getByRole('heading', { name: 'Alerts and notifications', exact: true });
@@ -1904,17 +1967,18 @@ const openDesk = async (page, state, viewport) => {
   await page.goto(BASE + '/', { waitUntil: 'load' });
   await deskTile(page, 'Silver').getByText('Bot paused · M15', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
 };
-// the Settings page with a paused bot and long strategy names, once the late rows of its cards are there
+// the Settings page with a paused bot, a paused pair without a bot entry and long strategy names, once the late rows of
+// its cards are there
 const openSettings = async (page, newDesign, hash = '') => {
   const bot = (enabled) => ({ enabled, allocationPct: 40, strategyName: 'a-strategy-with-a-very-long-name-of-48-characters' });
   const state = deskState(newDesign);
   state['/settings'].settings.bot = { bots: { 'WTICO/USD|M5': bot(true), 'NAS100/USD|M15': bot(true), 'XAG/USD|M15': bot(false) } };
-  state['/health'].bots = [{ combo: 'NAS100/USD|M15', pause: { id: 1, reason: 'closed trades lost 690.00, limit 666.67' } }];
+  state['/health'].bots = ['NAS100/USD|M15', 'EUR/USD|H1'].map((combo, i) => ({ combo, pause: { id: i + 1, reason: 'closed trades lost 690.00, limit 666.67' } }));
   await stubDesk(page, state);
   await page.goto('about:blank'); // a change of the hash alone loads no page
   await page.goto(`${BASE}/settings${hash}`, { waitUntil: 'load' });
   // attached, because the tabs hide the cards of the other areas
-  for (const name of ['Resume NAS100/USD M15 paper bot', 'EUR/USD H1 alerts']) await page.locator(`[aria-label="${name}"]`).waitFor({ state: 'attached', timeout: SETTLE_CAP_MS });
+  for (const name of ['Resume NAS100/USD M15 paper bot', 'Resume EUR/USD H1 paper bot', 'EUR/USD H1 alerts']) await page.locator(`[aria-label="${name}"]`).waitFor({ state: 'attached', timeout: SETTLE_CAP_MS });
 };
 const deskTile = (page, name) => page.locator('.tile').filter({ has: page.getByRole('heading', { name, exact: true }) });
 const tileNames = (page) => page.locator('a.card.inst h3').allInnerTexts();
