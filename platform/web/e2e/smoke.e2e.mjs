@@ -1,5 +1,5 @@
 // Route-family smoke of the built console. It drives every page under app/ in WebKit at a
-// desktop and a phone width, in light and dark, against a running console (next start) that
+// desktop and a phone width, in light and dark, and measures the layout of each page at seven widths, against a running console (next start) that
 // proxies /api/v1 to an isolated Go API. No engine runs, and no page may name one as a live source. The two routes
 // that need the market data provider are answered from fixtures/market-data.json inside the browser. Label checks read the mode chip
 // on / and /runs and the execution text, snapshot source and proposal text on the run page. One more check answers one
@@ -39,6 +39,8 @@ const QUIET_MS = 500;
 const SETTLE_CAP_MS = 15000;
 const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
 const THEMES = ['light', 'dark'];
+// each range between two layout limits of globals.css, and the narrowest phone
+const LAYOUT_WIDTHS = [320, 390, 559, 768, 901, 1001, 1440];
 // the recovery line of every contract error; an unstubbed page that shows it failed to parse an api response
 const CONTRACT_RECOVERY = 'Rebuild and restart the console and the api from one commit.';
 const fixture = JSON.parse(readFileSync(join(here, 'fixtures/market-data.json'), 'utf8'));
@@ -128,6 +130,65 @@ const tabTo = async (page, locator) => {
     await page.keyboard.press(TAB);
   }
   throw new Error(`Tab never reached ${locator}`);
+};
+// Runs in the page and returns one text for each layout fault: a page that scrolls sideways, a control whose text is wider than
+// its box, a control that a parent with hidden overflow cuts off, and two controls that overlap. A box that can scroll and an
+// ellipsis only limit what is visible. One pixel is for the rounding of the positions.
+const layoutFaults = async () => {
+  for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); // the charts follow a new width one frame later
+  const faults = new Set();
+  const { scrollWidth } = document.documentElement;
+  if (scrollWidth > innerWidth) faults.add(`the page is ${scrollWidth} px wide`);
+  const name = (el) => `${el.tagName.toLowerCase()} "${(el.getAttribute('aria-label') ?? el.textContent).replace(/\s+/g, ' ').trim().slice(0, 60)}"`;
+  // Limits the box to what the parents from `el` up to `end` show of it. `cut` gets each parent that hides a part for good.
+  const visible = ({ left, right, top, bottom }, el, end, cut) => {
+    const box = { left, right, top, bottom };
+    for (; el && el !== end; el = el.parentElement) {
+      const style = getComputedStyle(el), r = el.getBoundingClientRect();
+      for (const [from, to, overflow] of [['left', 'right', style.overflowX], ['top', 'bottom', style.overflowY]]) {
+        if (overflow === 'visible') continue;
+        const over = Math.max(r[from] - box[from], box[to] - r[to]);
+        if (over > 1 && /hidden|clip/.test(overflow) && style.textOverflow !== 'ellipsis') cut(el, over);
+        box[from] = Math.max(box[from], r[from]);
+        box[to] = Math.min(box[to], r[to]);
+      }
+    }
+    return box;
+  };
+  const parts = (node) => [...node.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
+  const controls = [...document.querySelectorAll('button, a[href], summary, input, select, textarea, .chip, .pill, .tool, .bot-on')]
+    .filter((el) => el.checkVisibility({ visibilityProperty: true }) && !el.closest('.sr-only'));
+  const boxes = controls.map((el) => {
+    const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), own = el.getBoundingClientRect();
+    while (texts.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(texts.currentNode);
+      if (texts.currentNode.parentElement.closest('.sr-only')) continue;
+      const large = (by) => faults.add(`the text of ${name(el)} is ${by.toFixed(1)} px larger than its box`);
+      for (const part of parts(range)) {
+        const box = visible(part, texts.currentNode.parentElement, el.parentElement, (_, over) => large(over));
+        const over = Math.max(own.left - box.left, box.right - own.right);
+        if (over > 1) large(over);
+      }
+    }
+    return parts(el).map((part) => visible(part, el.parentElement, document.body, (parent, over) => faults.add(`${name(el)} is cut off by ${over.toFixed(1)} px in ${parent.tagName.toLowerCase()}.${parent.className}`)))
+      .filter((b) => b.right - b.left > 1 && b.bottom - b.top > 1);
+  });
+  controls.forEach((a, i) => controls.slice(i + 1).forEach((b, j) => {
+    if (a.contains(b)) return;
+    const over = boxes[i].some((p) => boxes[i + 1 + j].some((q) => Math.min(p.right, q.right) - Math.max(p.left, q.left) > 1 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 1));
+    if (over) faults.add(`${name(a)} and ${name(b)} overlap`);
+  }));
+  return [...faults];
+};
+// the layout faults of the open page at each width
+const measureLayout = async (page) => {
+  const faults = [];
+  for (const width of LAYOUT_WIDTHS) {
+    await page.setViewportSize({ ...VIEWPORTS.desktop, width });
+    faults.push(...(await page.evaluate(layoutFaults)).map((fault) => `layout at ${width} px: ${fault}`));
+  }
+  return faults;
 };
 const runningAnimations = (page) => page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length);
 
@@ -1639,6 +1700,7 @@ const DESK_ROWS = [
   { ...deskRow('XAG/USD', 'Silver', 'metals', [deskAgent('xag', 'Silver swing agent', 'M15', false)]), stale: true },
   deskRow('DE30/EUR', 'Germany 40', 'indices', [deskAgent('de', 'Index agent', 'M15')]), deskRow('EUR/USD', 'Euro', 'forex'),
 ];
+const THREE_AGENTS = ['opening', 'midday', 'closing'].map((part) => deskAgent(part, `Index agent for the ${part} hours`, 'H1'));
 const agentPosition = (id, instrument, status, needsAttention) => ({ id, instrument, granularity: 'M15', side: 'long', status, needsAttention });
 const deskState = (newDesign) => ({
   down: false, // true: every route of the Desk fails
@@ -1895,8 +1957,7 @@ Object.assign(PAGE_CHECKS, {
   'the tiles of one row of the new Desk end at one line and keep their content at the top': async (page) => {
     const state = deskState(true);
     // three agents make the Nasdaq tile the highest one, and without paper positions each tile has the same lines above 'Last signal'
-    const agents = ['opening', 'midday', 'closing'].map((part) => deskAgent(part, `Index agent for the ${part} hours`, 'H1'));
-    state['/desk'] = { instruments: DESK_ROWS.map((r) => (r.symbol === 'NAS100/USD' ? { ...r, agents } : r)) };
+    state['/desk'] = { instruments: DESK_ROWS.map((r) => (r.symbol === 'NAS100/USD' ? { ...r, agents: THREE_AGENTS } : r)) };
     state['/portfolio'].portfolio.positions = [];
     await openDesk(page, state);
     await deskTile(page, 'Silver').locator('.attention').waitFor({ timeout: SETTLE_CAP_MS });
@@ -1931,6 +1992,45 @@ Object.assign(PAGE_CHECKS, {
       expect(buttons.every((b) => b.text <= b.width), `a name is wider than its button, ${seen}`);
       expect(buttons.every((a, i) => buttons.slice(i + 1).every((b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1)), `two buttons overlap, ${seen}`);
       expect(buttons.every((b) => b.left >= group.left - 1 && b.right <= group.right + 1 && b.top >= group.top - 1 && b.bottom <= group.bottom + 1), `a button stands outside the group, ${seen}`);
+      await page.unrouteAll();
+    }
+  },
+  'the layout measurement reports a wide page, a cut name, an overlap and a cut control, and no ellipsis and no box that can scroll': async (page) => {
+    // each example stands in its own row; the last row has the cases that are no fault
+    const measure = async (html) => {
+      await page.setContent(`<style>* { box-sizing: border-box; } body { margin: 0; } div { height: 40px; } button { width: 80px; padding: 0; white-space: nowrap; }</style>${html}`);
+      return page.evaluate(layoutFaults);
+    };
+    const long = 'A name that is much longer than its button';
+    for (const [html, want] of [
+      ['<div style="width: 2000px"></div>', [/^the page is 2000 px wide$/]],
+      [`<div><button>${long}</button></div>`, [/^the text of button "A name .+" is [\d.]+ px larger than its box$/]],
+      [`<div><button style="overflow: hidden">${long}</button></div>`, [/^the text of button "A name .+" is [\d.]+ px larger than its box$/]],
+      ['<div role="group"><button>One</button><button style="margin-left: -20px">Two</button></div>', [/^button "One" and button "Two" overlap$/]],
+      ['<div class="seg" style="width: 100px; overflow: hidden; white-space: nowrap"><button>One</button><button>Two</button></div>', [/^button "Two" is cut off by [\d.]+ px in div\.seg$/]],
+      ['<div class="low" style="height: 10px; overflow: hidden"><button style="height: 30px">One</button></div>', [/^button "One" is cut off by 20\.0 px in div\.low$/]],
+      [`<div><button style="overflow: hidden; text-overflow: ellipsis">${long}</button></div>
+        <div><button><span style="display: block; overflow: hidden; text-overflow: ellipsis">${long}</span></button></div>
+        <div style="width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"><a href="/">${long}</a></div>
+        <div><span style="display: inline-block; width: 100px; overflow-x: auto; white-space: nowrap"><button>One</button><button>Two</button></span><button>Three</button></div>
+        <div><button>Four</button><button>Five</button></div>`, []],
+    ]) {
+      const got = await measure(html);
+      expect(got.length === want.length && got.every((fault, i) => want[i].test(fault)), `${html} gives ${JSON.stringify(got)}`);
+    }
+  },
+  'the Desk with full data has no layout fault at any width, in both designs': async (page) => {
+    const markets = ['commodities', 'crypto', 'currencies', 'indices', 'metals', 'unknown'];
+    for (const newDesign of [false, true]) {
+      const state = deskState(newDesign);
+      state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i], ...(r.symbol === 'NAS100/USD' ? { name: 'US Nasdaq 100 Technology Index Future', agents: THREE_AGENTS } : {}) })) };
+      await openDesk(page, state);
+      await page.getByRole('checkbox', { name: /^Only / }).uncheck();
+      await deskTile(page, 'Euro').getByTitle('Live mid price').waitFor({ timeout: SETTLE_CAP_MS });
+      if (newDesign) await page.getByText('Open paper position', { exact: true }).nth(1).waitFor({ timeout: SETTLE_CAP_MS });
+      expect((await tileNames(page)).length === 6, 'not every market has a tile');
+      const faults = await measureLayout(page);
+      expect(!faults.length, `newDesign ${newDesign}: ${faults.join('; ')}`);
       await page.unrouteAll();
     }
   },
@@ -2195,6 +2295,7 @@ try {
   for (const [vp, viewport] of Object.entries(VIEWPORTS)) {
     for (const theme of THEMES) {
       const context = await browser.newContext({ viewport, colorScheme: theme });
+      const measured = vp === 'desktop' && theme === 'light'; // a theme changes only colours, so one pass measures the layout
       let note = () => {}; // records against the page under check; set per page below
       await context.route(STUBBED, (route) => {
         const req = route.request();
@@ -2286,11 +2387,12 @@ try {
               if (box.width < 24 || box.height < 24) note(`control smaller than 24 by 24: ${box.width} by ${box.height} ${await c.evaluate((el) => el.outerHTML.slice(0, 120))}`);
             }
           }
+          if (measured) for (const fault of await measureLayout(page)) note(fault);
         } catch (e) {
           note(`check aborted: ${e.message}`);
         }
         open = false;
-        const label = `${route} ${vp} ${theme}`;
+        const label = `${route} ${vp} ${theme}${measured ? `, layout at ${LAYOUT_WIDTHS.join(', ')} px` : ''}`;
         if (problems.length) {
           failed++;
           const shot = join(OUT, `${route.replace(/[^a-z0-9]+/gi, '_')}-${vp}-${theme}.png`);

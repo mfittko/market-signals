@@ -66,9 +66,13 @@ const openStrategy = async (page, name, prompt) => {
   return editor;
 };
 // opens the wizard, names the strategy and walks to the given step
-const wizardStep = async (page, name, last, query = '') => {
+// a scenario that holds the answer of the list passes listed = false
+const wizardStep = async (page, name, last, query = '', listed = true) => {
   // the page requests its list only after hydration, and a click before that is lost
   await Promise.all([page.waitForRequest(BASE + '/api/v1/strategies'), page.goto(BASE + '/strategies' + query, { waitUntil: 'load' })]);
+  // the button stands below the list, which pushes it down when it arrives; an empty list shows one sentence
+  const card = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'All strategies', exact: true }) });
+  if (listed) await see(card.locator('li, p'), 'the list of strategies', 'api.log');
   await press(page.getByRole('button', { name: 'New strategy', exact: true }), 'New strategy', 'console.log');
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
   await page.getByRole('combobox', { name: 'Instrument', exact: true }).selectOption('SMOKE/TEST');
@@ -80,8 +84,8 @@ const wizardMove = async (page, button, step) => {
   await see(page.locator('[aria-current="step"]', { hasText: step }), step, 'console.log');
 };
 // walks the wizard to its Review step and returns the prompt editor
-const wizardReview = async (page, name, query) => {
-  await wizardStep(page, name, 'Review', query);
+const wizardReview = async (page, name, query, listed) => {
+  await wizardStep(page, name, 'Review', query, listed);
   await press(page.getByText('Sharpen it with the coach (optional)', { exact: true }), 'Sharpen it with the coach', 'console.log');
   return page.getByRole('textbox', { name: 'Strategy prompt. You can edit it.', exact: true });
 };
@@ -1213,7 +1217,7 @@ scenario('typed strategy text survives an api answer that lands inside the key p
   const query = `?name=${encodeURIComponent(name)}`;
   for (const path of ['/api/v1/evaluation', `/api/v1/strategies/${encodeURIComponent(name)}`, '/api/v1/strategies']) {
     await hold(path);
-    await wizardReview(page, 'E2E typed prompt', query);
+    await wizardReview(page, 'E2E typed prompt', query, path !== '/api/v1/strategies');
     const generated = await wizardPrompt.inputValue();
     await type(wizardPrompt, 'Typed wizard prompt.');
     await wizardMove(page, 'Back', 'Risk');
