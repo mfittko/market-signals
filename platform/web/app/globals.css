@@ -324,7 +324,7 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
   .stats { gap: 8px; } /* five figures share one row at 844 px */
   .strat { grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr); } .strat textarea { max-height: 60dvh; }
   .strat li button { overflow-wrap: anywhere; } /* a name can be one long word with underscores */
-  .versions :is(th, td) { padding-inline: 4px; } .versions button { padding-inline: 8px; } /* both row buttons fit beside the list */
+  .strat .versions :is(th, td) { padding-inline: 4px; } .strat .versions button { padding-inline: 8px; } /* both row buttons fit beside the list */
   /* the Desk: the text of the switch wraps beside the markets; in the new design the good status stands beside the title,
      a message keeps its own row, and the controls stand below the tiles */
   .filters:has(> .seg) { flex-wrap: nowrap; margin-bottom: 8px; } .filters > .switch { flex: 1 1 0; min-width: 180px; }
