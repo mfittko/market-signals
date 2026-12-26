@@ -45,6 +45,10 @@ export type Health = {
 // The active pause of one paper bot. The id is the one that the resume route takes.
 export type BotPause = { id: number; at: string; reason: string; loss: number; limit: number; startingBalance: number };
 
+// LoginDialog opens on this event. Every request whose answer can ask for a login passes the code of a failure here.
+export const LOGIN_REQUIRED = 'ms-login-required';
+export const askLogin = (code: unknown) => { if (code === 'login_required') dispatchEvent(new Event(LOGIN_REQUIRED)); };
+
 // With a schema, a successful response must carry the supported contract version and parse, or the call
 // throws a ContractError. Without one, the body is returned unchecked.
 export async function api<S extends z.ZodType>(path: string, init: RequestInit | undefined, schema: S): Promise<z.output<S>>;
@@ -53,7 +57,10 @@ export async function api(path: string, init?: RequestInit, schema?: z.ZodType):
   const res = await fetch(`/api/v1${path}`, { ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) }, cache: 'no-store' });
   let body: any = {}, isJson = true;
   try { body = await res.json(); } catch { isJson = false; }
-  if (!res.ok) throw Object.assign(new Error(body.error ? `${body.error}${body.hint ? `: ${body.hint}` : ''}` : `request failed (${res.status})`), { status: res.status, code: body.code, body });
+  if (!res.ok) {
+    askLogin(body.code);
+    throw Object.assign(new Error(body.error ? `${body.error}${body.hint ? `: ${body.hint}` : ''}` : `request failed (${res.status})`), { status: res.status, code: body.code, body });
+  }
   return schema ? checkContract(schema, path, res.headers.get('X-MS-Contract'), body, isJson) : body;
 }
 
