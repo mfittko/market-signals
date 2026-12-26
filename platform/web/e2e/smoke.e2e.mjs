@@ -1551,6 +1551,7 @@ Object.assign(PAGE_CHECKS, {
     const labels = Math.min(...await chart.getByText(/^(?:\d\d:\d\d|[A-Z][a-z]{2} \d+)$/).evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top)));
     expect(line.y + line.height < labels, `the Supertrend ends at ${line.y + line.height}, and the time labels start at ${labels}`);
     await page.mouse.move(0, 0); // the price of the pointer covers a label on purpose
+    await page.locator('.chart-tip').waitFor({ state: 'detached' }); // it leaves the page together with that price
     const overlaps = await labelOverlaps(chart);
     expect(!overlaps.length, `labels overlap: ${overlaps.join('; ')}`);
   }])),
