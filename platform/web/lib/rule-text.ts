@@ -49,15 +49,16 @@ export const UNWATCHED = 'This instrument and timeframe are not watched, so the 
 export const DELIVERY = 'Browser notifications follow the signal preference in Settings.';
 
 // The pill label, its class and a sentence for a rule that cannot fire now.
-export function ruleState({ state, reason }: Pick<AlertRule, 'state' | 'reason'>): { label: string; cls: string; note?: string } {
-  const unwatched = reason === 'pair not watched' ? UNWATCHED : undefined;
-  if (state === 'fired') return { label: 'Fired', cls: '', note: unwatched };
-  if (state === 'expired') return { label: 'Expired', cls: '', note: unwatched };
-  if (state === 'muted') return { label: 'Muted', cls: '', note: unwatched };
-  if (unwatched) return { label: 'Not watched', cls: 's-waiting_for_event', note: unwatched };
+export function ruleState({ state, reason, conditions }: Pick<AlertRule, 'state' | 'reason' | 'conditions'>): { label: string; cls: string; note?: string } {
+  // a watch cannot repair a news rule, so its sentence comes first
+  const news = conditions.some((c) => c.kind === 'news_escalation');
+  const note = news ? 'News conditions are not available yet, so this rule never fires.' : reason === 'pair not watched' ? UNWATCHED : undefined;
+  if (state === 'fired') return { label: 'Fired', cls: '', note };
+  if (state === 'expired') return { label: 'Expired', cls: '', note };
+  if (state === 'muted') return { label: 'Muted', cls: '', note };
+  if (note) return { label: news ? 'Disabled' : 'Not watched', cls: 's-waiting_for_event', note };
   if (reason === '') return { label: 'Active', cls: 's-succeeded' };
   if (reason === 'waiting for data') return { label: 'Waiting for data', cls: 's-waiting_for_event', note: 'Price data that this rule needs is missing or not usable yet.' };
-  if (reason === 'news_escalation disabled') return { label: 'Disabled', cls: 's-waiting_for_event', note: 'News conditions are not available yet, so this rule never fires.' };
   return { label: 'Cannot fire', cls: 's-failed', note: `This rule cannot fire: ${reason}.` };
 }
 

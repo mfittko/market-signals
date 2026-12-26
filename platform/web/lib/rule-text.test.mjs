@@ -47,20 +47,25 @@ test('the mode names the cooldown of a repeating rule only', () => {
 });
 
 test('the state label follows the state first and then the reason', () => {
-  const label = (state, reason) => ruleState({ state, reason }).label;
+  const stateOf = (state, reason, kind = 'close_beyond') => ruleState({ state, reason, conditions: [{ kind: 'rsi' }, { kind }] });
+  const label = (state, reason) => stateOf(state, reason).label;
   assert.equal(label('active', ''), 'Active');
   assert.equal(label('active', 'waiting for data'), 'Waiting for data');
-  assert.equal(label('active', 'news_escalation disabled'), 'Disabled');
-  assert.equal(ruleState({ state: 'active', reason: 'news_escalation disabled' }).note, 'News conditions are not available yet, so this rule never fires.');
+  for (const reason of ['news_escalation disabled', 'pair not watched']) {
+    for (const [state, want] of [['active', 'Disabled'], ['muted', 'Muted'], ['expired', 'Expired']]) {
+      const { label, note } = stateOf(state, reason, 'news_escalation');
+      assert.deepEqual([label, note], [want, 'News conditions are not available yet, so this rule never fires.']);
+    }
+  }
   assert.equal(label('active', 'pair not watched'), 'Not watched');
   assert.equal(label('muted', 'pair not watched'), 'Muted');
   assert.equal(label('expired', 'pair not watched'), 'Expired');
-  assert.deepEqual(ruleState({ state: 'fired', reason: '' }), { label: 'Fired', cls: '', note: undefined });
+  assert.deepEqual(stateOf('fired', ''), { label: 'Fired', cls: '', note: undefined });
   assert.equal(label('fired', 'pair not watched'), 'Fired');
-  for (const state of ['muted', 'fired']) assert.match(ruleState({ state, reason: 'pair not watched' }).note, /not watched/);
+  for (const state of ['muted', 'fired']) assert.match(stateOf(state, 'pair not watched').note, /not watched/);
   // the hook leaves the last reason on an expired rule
-  assert.deepEqual(ruleState({ state: 'expired', reason: 'waiting for data' }), { label: 'Expired', cls: '', note: undefined });
-  const other = ruleState({ state: 'active', reason: 'cooldownBars: must be at most 10000' });
+  assert.deepEqual(stateOf('expired', 'waiting for data'), { label: 'Expired', cls: '', note: undefined });
+  const other = stateOf('active', 'cooldownBars: must be at most 10000');
   assert.equal(other.label, 'Cannot fire');
   assert.match(other.note, /cooldownBars: must be at most 10000/);
 });

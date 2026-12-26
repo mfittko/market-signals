@@ -562,10 +562,13 @@ for (const width of [1440, 390]) {
     const page = await open('/settings#notifications');
     const alerts = cardNamed(page, 'Alerts and notifications');
     await alerts.waitFor();
+    const place = () => alerts.evaluate((el) => { const { top } = el.getBoundingClientRect(); return [top, document.querySelector('.nav').getBoundingClientRect().bottom, top + scrollY]; });
+    const [, , before] = await place();
     late.resolve();
     await page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).waitFor();
-    const [top, nav] = await alerts.evaluate((el) => [el.getBoundingClientRect().top, document.querySelector('.nav').getBoundingClientRect().bottom]);
-    assert.ok(top >= nav && top < 450, `the card starts at ${top}, with the menu end at ${nav}`);
+    const [top, nav, after] = await place();
+    if (width === 390) assert.ok(after - before > 30, `the late rows move the card by ${after - before} px, too little to check its place`);
+    assert.ok(top >= nav && top < 100, `the card starts at ${top}, with the menu end at ${nav}`); // the page keeps 96 px free for the menu
 
     const sent = patchesOf(page);
     const pushover = alerts.getByRole('checkbox', { name: /^Pushover/ });
@@ -583,7 +586,7 @@ for (const width of [1440, 390]) {
   }, { ...GO_SETTINGS, PUSHOVER_ENABLED: '1' });
 }
 
-await scenario('a provider change keeps the old flat model at its provider','', 1280, async ({ stack, open }) => {
+await scenario('a provider change keeps the old flat model at its provider', '', 1280, async ({ stack, open }) => {
   const page = await open();
   const llm = cardNamed(page, 'Chat and model');
   await llm.getByLabel('Provider').selectOption('claude-code');

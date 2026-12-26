@@ -556,13 +556,18 @@ scenario('the rules card and a rule draft show whether phone messages are on', a
     await show({ ...keys, PUSHOVER_ENABLED: '0' }, 'Phone messages: off');
     if (await link.getAttribute('href') !== '/settings#notifications' || await link.getAttribute('target') !== target) throw new Error(`${current}: the link opens ${await link.getAttribute('href')} in ${await link.getAttribute('target')}`);
     await show(null, '');
+    return show;
   };
   await check(await draftCard(page, draftRule(), true), '_blank');
   await page.goto(BASE + '/alerts', { waitUntil: 'load' });
   // the feed names its failed read of the same settings
   await see(page.getByText('These alerts cannot be loaded: Signals.', { exact: true }), 'These alerts cannot be loaded: Signals.', 'console.log');
   if (await page.getByText(/^Phone messages/).count()) throw new Error(`${current}: the card shows a text after a failed first read`);
-  await check(alertRulesCard(page), null);
+  const show = await check(alertRulesCard(page), null);
+  await show({}, 'Phone messages: off');
+  await press(alertRulesCard(page).getByText('Add a rule', { exact: true }), 'Add a rule', 'console.log');
+  await show(null, '');
+  if (!await alertRulesCard(page).getByRole('link', { name: 'SMOKE/TEST M5', exact: true }).isVisible()) throw new Error(`${current}: a failed read closes the list of Add a rule`);
 
   stored = {};
   await page.setViewportSize({ width: 390, height: 844 });
@@ -571,7 +576,7 @@ scenario('the rules card and a rule draft show whether phone messages are on', a
   await page.waitForURL(BASE + '/settings#notifications', { timeout: WAIT_MS });
   const card = page.locator('#notifications');
   await see(card, 'Alerts and notifications', 'console.log');
-  await page.waitForFunction(() => { const { top } = document.getElementById('notifications').getBoundingClientRect(); return top >= document.querySelector('.nav').getBoundingClientRect().bottom && top < innerHeight / 2; }, null, { timeout: WAIT_MS })
+  await page.waitForFunction(() => { const { top } = document.getElementById('notifications').getBoundingClientRect(); return top >= document.querySelector('.nav').getBoundingClientRect().bottom && top < 100; }, null, { timeout: WAIT_MS })
     .catch(() => { throw new Error(`${current}: the link does not show the notifications card`); });
 });
 
@@ -626,8 +631,10 @@ const stubTimeframes = async (page) => {
 
 scenario('a rule that is not watched links to its instrument and timeframe', async (page) => {
   await stubTimeframes(page);
-  await listRules(page, () => [listedRule(1), listedRule(2, { timeframe: 'H1', reason: 'pair not watched' })]);
+  await listRules(page, () => [listedRule(1), listedRule(2, { timeframe: 'H1', reason: 'pair not watched' }),
+    listedRule(3, { reason: 'pair not watched', conditions: [{ kind: 'news_escalation', threshold: 0 }] })]);
   await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  await see(alertRulesCard(page).getByRole('listitem').nth(2).getByText('News conditions are not available yet, so this rule never fires.', { exact: true }), 'the news sentence', 'console.log');
   const link = alertRulesCard(page).getByRole('link', { name: /^Watch / });
   await see(link, 'Watch SMOKE/TEST H1', 'console.log');
   if ((await link.allTextContents()).join() !== 'Watch SMOKE/TEST H1') throw new Error(`${current}: the links are ${await link.allTextContents()}`);

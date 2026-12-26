@@ -14,6 +14,9 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // The operator's alert rules with their state. A new rule comes from a chat draft or the api, so "Add a rule" opens the chat.
 export function AlertRules() {
   const settings = useStoredSettings();
+  // a failed read keeps the last pairs, so an open list stays open
+  const [pairs, setPairs] = useState<string[][] | null>(null);
+  useEffect(() => { if (settings) setPairs(pairsOf(settings)); }, [settings]);
   const [rules, setRules] = useState<AlertRule[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleted, setDeleted] = useState('');
@@ -44,10 +47,10 @@ export function AlertRules() {
         one bar, a bar that opened more than three bars before the check is never evaluated.
       </p>
       <PhoneMessages s={settings} />
-      {settings && <details>
+      {pairs && <details>
         <summary style={{ cursor: 'pointer', lineHeight: '40px' }}>Add a rule</summary>
         <p className="small muted" style={{ margin: 0 }}>Choose a watched market. Its chat opens. Describe the alert there, then check the draft and create it.</p>
-        <div className="chips" style={{ columnGap: 16 }}>{pairsOf(settings).map(([i, g]) => <Link key={`${i}|${g}`} style={{ lineHeight: '40px' }} href={`${chartLink(i, g)}#chat`}>{i} {g}</Link>)}</div>
+        <div className="chips" style={{ columnGap: 16 }}>{pairs.map(([i, g]) => <Link key={`${i}|${g}`} style={{ lineHeight: '40px' }} href={`${chartLink(i, g)}#chat`}>{i} {g}</Link>)}</div>
       </details>}
       <p ref={status} tabIndex={-1} role="status" className={deleted ? 'msg ok' : 'sr-only'}>{deleted}</p>
       {error && <p className="msg err" role="alert">{error}{rules && ' The list shows the last loaded rules.'}</p>}

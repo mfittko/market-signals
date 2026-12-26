@@ -5,7 +5,7 @@ import { api } from '@/lib/api';
 import { LABELS, useGoSave, useSettings } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
 import { Card } from '@/components/ui';
-import { DEFAULT_PREFS, loadPrefs, savePrefs, useAddressed, useWatchers, type NotifyPrefs } from '@/lib/alerts';
+import { DEFAULT_PREFS, loadPrefs, savePrefs, useWatchers, type NotifyPrefs } from '@/lib/alerts';
 
 export type MoreSettingsData = {
   watchers?: string; freshBars?: number; filterMaxCompletionTokens?: number;
@@ -138,7 +138,6 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
   // Reload resets this card in place, because the no-trade gate in it keeps the focus and its message.
   useEffect(() => { bl.current = baseline(); setUser(''); setToken(''); }, [epoch]);
   const set = (k: keyof NotifyPrefs, v: boolean) => { const p = { ...prefs, [k]: v }; setPrefs(p); savePrefs(p); };
-  useAddressed('notifications', 'start');
   const pushover = on(s.PUSHOVER_ENABLED), keys = pushoverKeys(s);
   const locked = !pushover && !keys; // not disabled, because the box keeps the focus after it is switched off without keys
   return (
