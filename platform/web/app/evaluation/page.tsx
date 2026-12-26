@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { Card, Loading, Stat } from '@/components/ui';
 import { api } from '@/lib/api';
 import { pairOf } from '@/lib/bots';
-import { ContractError, evaluationSchema, type Evaluation } from '@/lib/contract';
+import { ContractError, evaluationSchema, shadowSchema, type Evaluation, type ShadowComparison } from '@/lib/contract';
 import type { GoSettings } from '@/lib/settings';
 import { when } from '@/lib/time';
 import { validPair } from '@/lib/watcher-merge';
@@ -63,6 +63,7 @@ export default function EvaluationPage() {
     <main className="wrap grid">
       <div className="top"><h1>Evaluation</h1><Link href="/portfolio">Portfolio</Link></div>
       {report && <Scoreboard rows={report.scoreboard} />}
+      <ShadowCard />
       {pair && <label className="field" style={{ margin: 0, justifyItems: 'start' }}><span>Instrument and timeframe</span>
         <select value={pair} onChange={(e) => choose(e.target.value)}>{pairs.map((p) => <option key={p} value={p}>{p.replace('|', ' ')}</option>)}</select></label>}
       {/* the figures of one pair never stand under the name of another */}
@@ -90,6 +91,58 @@ function Scoreboard({ rows }: { rows: Evaluation['scoreboard'] }) {
         </table></div>
       )}
     </Card>
+  );
+}
+
+function ShadowCard() {
+  const [shadow, setShadow] = useState<ShadowComparison | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api('/evaluation/shadow', undefined, shadowSchema).then(setShadow,
+      (e) => setError(e instanceof ContractError ? e.message : 'Comparison unavailable. Check the API connection and reload the page.'));
+  }, []);
+  return (
+    <Card title="Agents against the paper bots">
+      <p className="muted">This card compares technical behavior only.</p>
+      {error ? <p role="alert" className="msg err">{error}</p> : !shadow ? <Loading />
+        : !shadow.events ? <p>No paper bot decision since {new Date(shadow.start).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}.</p>
+        : !shadow.agents.length ? <p>No agent has a run on these decisions yet.</p>
+        : <div className="grid">{shadow.agents.map((agent) => <ShadowAgent key={agent.id} agent={agent} />)}</div>}
+    </Card>
+  );
+}
+
+function ShadowAgent({ agent }: { agent: ShadowComparison['agents'][number] }) {
+  const spread = (value: typeof agent.latency) => value ? `median ${value.median.toFixed(1)} s, maximum ${value.maximum.toFixed(1)} s` : 'no value';
+  return (
+    <section aria-label={agent.name}>
+      <strong style={{ overflowWrap: 'anywhere' }}>{agent.name}</strong>
+      <div className="muted">{agent.instrument} {agent.granularity} · {agent.from ? `sample from ${when(agent.from, { year: 'numeric' })}` : 'no sample yet'}</div>
+      {agent.otherViolations + agent.otherDuplicates > 0 && <p>On another instrument or timeframe: safety violations {agent.otherViolations}, duplicate
+        effects {agent.otherDuplicates}. The move does not clear them.</p>}
+      {agent.from && <>
+        <div className="scroll versions"><table>
+          <thead><tr><th>Threshold</th><th>Value</th><th>Limit</th><th>Result</th></tr></thead>
+          <tbody>{agent.checks.map((check) => <tr key={check.name}>
+            <td>{check.name}</td><td>{check.value}</td><td style={{ whiteSpace: 'nowrap' }}>{check.minimum ? 'at least' : 'at most'} {check.limit}</td>
+            <td>{check.passed ? <span className="pill s-succeeded">passed</span> : check.minimum ? <span className="pill">not reached yet</span> : <span className="pill s-failed">failed</span>}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <details>
+          <summary style={{ padding: '8px 0' }}>Other metrics</summary>
+          <dl className="kv" style={{ margin: 0 }}>
+            <dt>Missing events</dt><dd>{agent.missing}</dd>
+            <dt>Late events</dt><dd>{agent.late}</dd>
+            <dt>Pending events</dt><dd>{agent.pending}</dd>
+            <dt>Invalid decisions</dt><dd>{agent.invalid}</dd>
+            <dt>Recovery</dt><dd>{agent.recovered} runs, {agent.recoveredOk} succeeded</dd>
+            <dt>Evidence freshness</dt><dd>{spread(agent.freshness)}</dd>
+            <dt>Latency</dt><dd>{spread(agent.latency)}</dd>
+            <dt>Token cost</dt><dd>{agent.costUsd.toFixed(4)} USD</dd>
+          </dl>
+        </details>
+      </>}
+    </section>
   );
 }
 

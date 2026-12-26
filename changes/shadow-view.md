@@ -1,0 +1,1 @@
+- Console: the Evaluation page has the card "Agents against the paper bots". It shows each threshold of the shadow comparison with its value, its limit and its result for every agent (#790)
