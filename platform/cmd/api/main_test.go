@@ -605,6 +605,76 @@ func TestStartIgnoresALegacySettingsFile(t *testing.T) {
 	}
 }
 
+func TestAnOpenListenAddressNeedsALogin(t *testing.T) {
+	const login = "ops:fake-password-for-tests"
+	for addr, loopback := range map[string]bool{"0.0.0.0:8080": false, ":8080": false, "127.0.0.1:8080": true, "[::1]:8080": true, "localhost:8080": true,
+		"[::]:8080": false, "192.0.2.1:8080": false, "api.test:8080": false, "127.0.0.1": false} {
+		_, err := consoleLogin("", addr)
+		if (err == nil) != loopback {
+			t.Errorf("%s without a login: %v", addr, err)
+		}
+		if err != nil && (!strings.Contains(err.Error(), "set MS_LOGIN") || !strings.Contains(err.Error(), "listen on loopback")) {
+			t.Errorf("%s: the message names no recovery: %v", addr, err)
+		}
+		if got, err := consoleLogin(login, addr); err != nil || got == (api.Login{}) {
+			t.Errorf("%s with a login: %v", addr, err)
+		}
+	}
+}
+
+func TestStartRefusesABadLoginOrAnOpenAddressBeforeItOpensTheDatabase(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // a start that is not refused ends at once
+	for _, tc := range []struct{ login, addr, want string }{
+		{"ops:too-short", "127.0.0.1:0", "correct it"},
+		{"no-separator-in-this-value", "127.0.0.1:0", "correct it"},
+		{"", "0.0.0.0:0", "listen on loopback"},
+	} {
+		t.Setenv("MS_LOGIN", tc.login)
+		path := filepath.Join(t.TempDir(), "ms.db")
+		err := start(ctx, slog.New(slog.DiscardHandler), tc.addr, path, false, "w", "i")
+		if err == nil || !strings.Contains(err.Error(), "refusing to start") || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", tc.addr, err)
+		}
+		if err != nil && (strings.Contains(err.Error(), "too-short") || strings.Contains(err.Error(), "no-separator")) {
+			t.Error("the message holds the value of MS_LOGIN")
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("%s: the refused start touched the database: %v", tc.addr, err)
+		}
+	}
+}
+
+func TestStartAsksForTheLoginOfMSLOGIN(t *testing.T) {
+	for _, k := range []string{"MS_PULLBACK_JOURNAL", "MS_PULLBACK_START"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("MS_LOGIN", "ops:fake-password-for-tests")
+	local := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	network := http.DefaultTransport
+	http.DefaultTransport = offline{}
+	defer func() { http.DefaultTransport = network }()
+	ctx, cancel := context.WithCancel(t.Context())
+	addr, done := freeAddr(t), make(chan error, 1)
+	go func() {
+		done <- start(ctx, slog.New(slog.DiscardHandler), addr, filepath.Join(t.TempDir(), "ms.db"), false, "w", "i")
+	}()
+	code := 0
+	for deadline := time.Now().Add(10 * time.Second); code == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if resp, err := local.Get("http://" + addr + "/api/v1/settings"); err == nil {
+			resp.Body.Close()
+			code = resp.StatusCode
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if code != http.StatusUnauthorized {
+		t.Fatalf("settings answer %d without a session, want 401", code)
+	}
+}
+
 // awaitServe fails the test when run returns or stalls before it serves.
 func awaitServe(t *testing.T, served <-chan struct{}, done <-chan error) {
 	t.Helper()
