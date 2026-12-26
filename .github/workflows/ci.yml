@@ -73,6 +73,35 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
+  image:
+    # Builds the container image and runs a copy of it. Nothing is published.
+    runs-on: ubuntu-latest
+    # the build takes a few minutes and check.sh about one; the limit bounds a hang
+    timeout-minutes: 20
+    env:
+      IMAGE: market-signals:ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # the build reads the .git folder
+          persist-credentials: false
+      - name: The build gets no access token
+        run: |
+          if grep -qi 'authorization\|extraheader' .git/config; then echo ".git/config holds an access token"; exit 1; fi
+      - name: Create untracked marker files
+        run: |
+          mkdir -p data platform/.dev
+          touch data/untracked-marker platform/.dev/untracked-marker
+      - name: Build the image
+        run: docker build -f platform/deploy/Dockerfile -t "$IMAGE" .
+      - name: The image holds no untracked file and no history
+        run: |
+          found="$(docker run --rm --user 0 --entrypoint find "$IMAGE" / -xdev \( -name untracked-marker -o -path '*/.git/objects/*' -type f \))"
+          commits="$(docker run --rm --entrypoint git "$IMAGE" -C /app rev-list --all)"
+          if [ -n "$found$commits" ]; then echo "$found$commits"; exit 1; fi
+      - name: Run a copy
+        run: platform/deploy/check.sh "$IMAGE"
+
   console-e2e:
     # Builds the console and drives every route family in WebKit against an isolated Go stack, then checks the
     # swing trade lines and the scorecards and runs the operator workflow scenarios; the last scenario stops the worker.
