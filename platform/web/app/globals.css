@@ -143,7 +143,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .desk-new .chip.warn { font-weight: 600; }
 .desk-new .tool { font-family: inherit; padding: 2px 8px; }
 .desk-new .fav { font-size: 22px; }
-.desk-new .inst-grid { align-items: start; }
+.desk-new .inst { align-content: start; } /* a card that is stretched to the height of its row keeps its lines at the top */
 .inst .marks { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; align-items: center; } .inst .bots { display: contents; }
 .desk-new .inst .marks { flex-wrap: nowrap; } .desk-new .inst .bots { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; }
 .desk-new .inst h3 { flex: 1; } /* the name gives way before the chips */
@@ -172,7 +172,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .seg button { border: 0; background: transparent; color: var(--muted); padding: 4px 12px; cursor: pointer; font: inherit; }
 .seg button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
 .seg button:focus-visible { outline-color: currentColor; outline-offset: -4px; } /* .seg cuts off everything outside the button */
-.filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; } .filters .seg { flex-wrap: wrap; }
 .agent-row { border-bottom: 1px solid var(--border); padding: 8px 0; } .agent-row:last-child { border-bottom: 0; }
 .agent-row summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; cursor: pointer; list-style: none; }
 .agent-row summary::-webkit-details-marker { display: none; }
