@@ -60,8 +60,7 @@ export default function SettingsPage() {
       <div className="top"><div className="left"><h1 ref={heading} tabIndex={-1}>Settings</h1></div><LogOut /></div>
       <SettingsTabs on={tabs} side={[
         // these cards show the held settings, and a new key would drop their message and focus
-        // without the id, the browser does not scroll the row of tabs away for #bots
-        ['bots', <GoBotsCard id={tabs ? undefined : 'bots'} bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />],
+        ['bots', <GoBotsCard tabs={tabs} bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />],
         ['alerts', <WatchersCard reload={reloadAll} />],
         ['console', <DesignCard reload={reloadAll} />],
       ]} main={[
@@ -170,7 +169,7 @@ type StrategySummary = { name: string; activeVersion: number | null; archived: b
 const BOT_STRATEGY = /^[a-z0-9][a-z0-9-]{1,47}$/; // the api refuses another strategyName, perBotSpec in internal/settings/schema.go
 
 // Each patch carries the whole stored bot block, because the api replaces it, and changes one field of one bot.
-function GoBotsCard({ id, bots, loading, reload, epoch }: { id?: string; bots: Bots; loading: boolean; reload: () => Promise<boolean>; epoch: number }) {
+function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bots: Bots; loading: boolean; reload: () => Promise<boolean>; epoch: number }) {
   const saving = useGoSave();
   const card = useRef<HTMLDivElement>(null);
   const save = (combo: string, field: BotEntry, done: string) => saving.save(({ bot }) => ({
@@ -204,8 +203,9 @@ function GoBotsCard({ id, bots, loading, reload, epoch }: { id?: string; bots: B
   const paused = Object.entries(rows).filter(([combo, b]) => !isOff(b) && pauses?.get(pairOf(combo))).length;
   const count = unread ? 'state unknown' : pauses ? `${on} of ${Object.keys(rows).length} on${paused ? `, ${paused} paused` : ''}` : 'reading state…';
   return (
-    <div id={id} ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
-      <BotTable bots={rows} count={count} fields={(combo, name, bot) => bot && <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
+    // with the tabs, an id would make the browser scroll the row of tabs away for #bots
+    <div id={tabs ? undefined : 'bots'} ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
+      <BotTable bots={rows} count={count} fields={(combo, name, bot) => bot && <BotFields key={epoch} tabs={tabs} name={name} bot={bot} strategies={strategies} loading={loading}
         save={(field, done) => save(combo, field, done)} />} control={(combo, name, bot) => {
         const pair = pairOf(combo);
         return <div className="bot-control">
@@ -214,7 +214,7 @@ function GoBotsCard({ id, bots, loading, reload, epoch }: { id?: string; bots: B
               onChange={(e) => void save(combo, { enabled: e.target.checked }, `Saved. The ${name} paper bot is ${e.target.checked ? 'on' : 'off'}.`)} />
           </label>}
           {pauses?.has(pair) ? <PausedBot name={name} off={isOff(bot)} pause={pauses.get(pair)} unread={!!unread} readAgain={readAgain}
-            ended={() => setPauses((old) => new Map(old).set(pair, null))} /> : unread && <strong className="small">State unknown</strong>}
+            ended={() => setPauses((old) => new Map(old).set(pair, null))} /> : unread && <div className="small"><strong>State unknown</strong></div>}
         </div>;
       }}>
         {unread && <p className="msg err" role="alert">The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>}
@@ -227,7 +227,7 @@ function GoBotsCard({ id, bots, loading, reload, epoch }: { id?: string; bots: B
 }
 
 // The strategy saves on selection. The allocation is a draft until Enter or Save, and a refused save keeps it.
-function BotFields({ name, bot, strategies, loading, save }: { name: string; bot: BotEntry; strategies?: string[] | null; loading: boolean; save: (field: BotEntry, done: string) => Promise<boolean> }) {
+function BotFields({ tabs, name, bot, strategies, loading, save }: { tabs: boolean; name: string; bot: BotEntry; strategies?: string[] | null; loading: boolean; save: (field: BotEntry, done: string) => Promise<boolean> }) {
   const stored = String(bot.allocationPct ?? '');
   const [draft, setDraft] = useState<string>(); // undefined shows the stored value
   const names = [...new Set([...(bot.strategyName ? [bot.strategyName] : []), ...(strategies ?? [])])];
@@ -240,7 +240,7 @@ function BotFields({ name, bot, strategies, loading, save }: { name: string; bot
   return (
     <form className="form bot-fields" onSubmit={submit}>
       <label>Strategy{strategies === null && ' (the list could not be read)'}
-        <select className={strategies === null ? 'unread' : undefined} value={bot.strategyName ?? ''} disabled={loading || !strategies} aria-label={`${name} strategy`} title={bot.strategyName || undefined}
+        <select className={strategies === null ? 'unread' : undefined} value={bot.strategyName ?? ''} disabled={loading || !strategies} aria-label={`${name} strategy`} title={(tabs && bot.strategyName) || undefined}
           onChange={(e) => void save({ strategyName: e.target.value }, `Saved. The ${name} paper bot uses the strategy ${e.target.value}.`)}>
           {!bot.strategyName && <option value="" disabled>Choose a strategy</option>}
           {names.map((n) => <option key={n}>{n}</option>)}

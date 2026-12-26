@@ -1649,13 +1649,10 @@ for (const width of [1280, 390]) {
     assert.equal(await strategyOf(page, 'BTC/USD M5').inputValue(), '');
     assert.ok(await strategyOf(page, 'BTC/USD M5').locator('option').first().isDisabled(), 'the missing strategy can be saved');
 
-    // a narrow select cuts a long name, so its title holds the stored one
-    const titled = () => strategy.and(page.getByTitle(bot.strategyName, { exact: true })).waitFor();
-    await titled();
+    assert.equal(await strategy.getAttribute('title'), null, 'the old layout shows the title of the new one');
     await strategy.selectOption('swing-2');
     await says(card, 'status', 'Saved. The SMOKE/TEST H1 paper bot uses the strategy swing-2.');
     bot.strategyName = 'swing-2';
-    await titled();
     assert.deepEqual((await stack.stored()).settings, want, 'the strategy changed another field or bot');
 
     for (const wrong of ['', '0', '101']) {
@@ -1981,16 +1978,18 @@ for (const width of [1280, 390]) {
     const state = bot.getByText('Paused', { exact: true });
     for (const w of width > 560 ? [561, 720, 721, 768, width] : [320, width]) {
       await page.setViewportSize({ width: w, height: 900 });
-      // the parts that share one line, from left to right; up to 720 px the state has a second line
-      const line = [...(w > 560 ? [card.getByRole('link', { name: 'SMOKE/TEST M5', exact: true }), botBox(page, 'SMOKE/TEST M5')] : []), ...(w > 720 ? [state] : []), strategy, allocation, button];
+      // the parts that share one line, from left to right
+      const line = [...(w > 560 ? [card.getByRole('link', { name: 'SMOKE/TEST M5', exact: true }), botBox(page, 'SMOKE/TEST M5'), state] : []), strategy, allocation, button];
       const boxes = await Promise.all(line.map((part) => part.boundingBox()));
       const middle = boxes[0].y + boxes[0].height / 2;
       assert.ok(boxes.every((b, i) => b.y < middle && b.y + b.height > middle && (!i || b.x >= boxes[i - 1].x + boxes[i - 1].width)), `at ${w} px the parts of a bot stand at ${JSON.stringify(boxes)}`);
       if (w <= 560) continue;
       const select = await strategy.boundingBox();
-      assert.ok(select.width >= 110, `at ${w} px the strategy is only ${select.width} px wide`);
-      if (w <= 720) assert.ok((await state.boundingBox()).y >= select.y + select.height, `at ${w} px the state does not stand below the fields`);
+      assert.ok(select.width >= 80, `at ${w} px the strategy is only ${select.width} px wide`);
     }
+    // a narrow select cuts a long name, so its title holds the stored one
+    const titled = (stored) => strategy.and(page.getByTitle(stored, { exact: true })).waitFor();
+    await titled('trend');
     // a draft fills the button and moves nothing
     const places = () => Promise.all([strategy, allocation, button].map((part) => part.boundingBox()));
     const before = await places();
@@ -2002,13 +2001,14 @@ for (const width of [1280, 390]) {
     assert.ok(await focused(bot), 'the focus is lost with the button');
     await strategy.selectOption('swing-2');
     await says(card, 'status', 'paper bot uses the strategy swing-2.');
+    await titled('swing-2');
     await allocation.fill('12.5');
     await pressed(page, button);
     await says(card, 'status', 'The allocation of the SMOKE/TEST M5 paper bot is 12.5%.');
     assert.equal((await stack.pauses())['SMOKE/TEST|M5'], null);
     assert.deepEqual((await stack.stored()).settings.bot.bots['SMOKE/TEST | M5'], { enabled: true, strategyName: 'swing-2', allocationPct: 12.5 });
     await fits(page);
-  }, TABS_SETTINGS);
+  }, { ...TABS_SETTINGS, bot: { bots: { ...TABS_SETTINGS.bot.bots, 'SMOKE/TEST | M5': { enabled: true, strategyName: 'trend' } } } });
 }
 
 await scenario('the keyboard moves between the tabs and never reaches a hidden area', 'go', 1280, async ({ open }) => {
