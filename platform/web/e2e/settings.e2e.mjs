@@ -1643,9 +1643,10 @@ for (const width of [1280, 390]) {
     const [strategy, allocation, button] = [strategyOf, allocationOf, saveAllocation].map((f) => f(page, 'SMOKE/TEST H1'));
     await ready(strategy);
     const options = (pair) => strategyOf(page, pair).locator('option').allInnerTexts();
-    assert.deepEqual(await options('SMOKE/TEST H1'), ['old', 'swing-2', 'trend']);
-    assert.deepEqual(await options('WTICO/USD M5'), ['trend', 'swing-2']);
-    assert.deepEqual(await options('BTC/USD M5'), ['Choose a strategy', 'swing-2', 'trend']);
+    // each strategy with an active version
+    assert.deepEqual(await options('SMOKE/TEST H1'), ['old', 'Trend Big', 'swing-2', 'trend', 'x']);
+    assert.deepEqual(await options('WTICO/USD M5'), ['trend', 'Trend Big', 'swing-2', 'x']);
+    assert.deepEqual(await options('BTC/USD M5'), ['Choose a strategy', 'Trend Big', 'swing-2', 'trend', 'x']);
     assert.equal(await strategyOf(page, 'BTC/USD M5').inputValue(), '');
     assert.ok(await strategyOf(page, 'BTC/USD M5').locator('option').first().isDisabled(), 'the missing strategy can be saved');
 
@@ -2051,6 +2052,121 @@ await scenario('the keyboard moves between the tabs and never reaches a hidden a
     await page.evaluate(() => { for (const el of document.querySelectorAll('[role=tabpanel] [hidden] :is(a, button, input, select)')) { el.focus(); if (el === document.activeElement) throw new Error(`a hidden ${el.outerHTML} takes the focus`); } });
   }
 }, TABS_SETTINGS);
+
+const fieldOf = (page, name) => cardOf(page).getByRole('combobox', { name, exact: true });
+const addButton = (page) => cardOf(page).getByRole('button', { name: 'Add bot', exact: true });
+const addBot = async (page, instrument, timeframe) => {
+  await ready(fieldOf(page, 'Instrument'));
+  await fieldOf(page, 'Instrument').selectOption(instrument);
+  await fieldOf(page, 'Timeframe').selectOption(timeframe);
+  await pressed(page, addButton(page));
+};
+// the requests that could start a run or change a paid switch
+const costsOf = (context) => {
+  const sent = [];
+  context.on('request', (r) => { if (/\/api\/v1\/(?:runs|operator)(?:[/?]|$)/.test(r.url())) sent.push(`${r.method()} ${r.url()}`); });
+  return sent;
+};
+
+for (const [width, newDesign] of [[1280, false], [390, true]]) {
+  await scenario('the first bot is added, gets its strategy and its pair, and is switched on', 'go', width, async ({ stack, open, context }) => {
+    stack.strategies([['Oil breakout M5', 1, 0], ['two  spaces', 1, 0]]);
+    const costs = costsOf(context);
+    const want = (await stack.stored()).settings;
+    assert.ok(!('bot' in want), 'the store holds a bot setting');
+    const page = await open();
+    const card = cardOf(page);
+    await shows(card, 'No bots configured.');
+    await shows(card, 'A new bot starts switched off. Before you switch it on, choose its strategy and tick its pair under "Signal alerts per market".');
+    assert.equal(await card.getByRole('link', { name: 'strategy', exact: true }).getAttribute('href'), '/strategies');
+    await ready(fieldOf(page, 'Instrument'));
+    assert.deepEqual(await fieldOf(page, 'Timeframe').locator('option').allInnerTexts(), ['M1', 'M5', 'M15', 'H1']);
+    const sent = patchesOf(page);
+    await pressed(page, addButton(page));
+    assert.equal(await fieldOf(page, 'Instrument').evaluate((el) => el.validity.valid), false, 'a bot without an instrument is accepted');
+    assert.equal(sent.length, 0);
+
+    await addBot(page, 'WTICO/USD', 'M5');
+    await says(card, 'status', 'Added. The WTICO/USD M5 paper bot is off.');
+    assert.ok(await focused(addButton(page)), 'the button loses the focus');
+    want.bot = { bots: { 'WTICO/USD|M5': { enabled: false } } };
+    assert.deepEqual((await stack.stored()).settings, want);
+    const box = botBox(page, 'WTICO/USD M5');
+    await ticked(box, false);
+    await fits(page);
+
+    const strategy = strategyOf(page, 'WTICO/USD M5');
+    const entry = async () => (await stack.stored()).settings.bot.bots['WTICO/USD|M5'];
+    await strategy.selectOption('two  spaces');
+    await says(card, 'status', 'paper bot uses the strategy');
+    assert.deepEqual(await entry(), { enabled: false, strategyName: 'two  spaces' });
+    await strategy.selectOption('Oil breakout M5');
+    await says(card, 'status', 'Saved. The WTICO/USD M5 paper bot uses the strategy Oil breakout M5.');
+    await box.click();
+    await says(card, 'alert', 'Not watched: WTICO/USD M5.');
+    const link = card.getByRole('link', { name: '"Signal alerts per market"', exact: true });
+    assert.equal(await link.count(), newDesign ? 1 : 0);
+    if (newDesign) {
+      await pressed(page, link);
+      await showsArea(page, 'Alerts');
+      assert.equal(await hashOf(page), '#alerts');
+      assert.ok(await focused(tabNamed(page, 'Alerts')), 'the focus is lost with the link');
+    }
+    await pairBox(page, 'WTICO/USD M5').click();
+    await ticked(pairBox(page, 'WTICO/USD M5'), true);
+    if (newDesign) await tabNamed(page, 'Bots').click();
+    await box.click();
+    await says(card, 'status', 'Saved. The WTICO/USD M5 paper bot is on.');
+    assert.deepEqual(await entry(), { enabled: true, strategyName: 'Oil breakout M5' });
+    assert.deepEqual(costs, []);
+  }, { watchers: 'BTC/USD|M5', ...(newDesign && { newDesign }) });
+}
+
+await scenario('a pair with a bot is not added again, and a new bot changes no other one', 'go', 390, async ({ stack, open, context }) => {
+  const costs = costsOf(context);
+  const before = await stack.stored();
+  const page = await open();
+  const sent = patchesOf(page);
+  await addBot(page, 'SMOKE/TEST', 'H1');
+  await says(cardOf(page), 'alert', 'The SMOKE/TEST H1 paper bot exists already.');
+  await ticked(botBox(page, 'SMOKE/TEST H1'), true);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(await stack.stored(), before);
+
+  await addBot(page, 'SMOKE/TEST', 'M1');
+  await says(cardOf(page), 'status', 'Added. The SMOKE/TEST M1 paper bot is off.');
+  assert.equal(await cardOf(page).getByText('exists already').count(), 0, 'the old message stays');
+  before.settings.bot.bots['SMOKE/TEST|M1'] = { enabled: false };
+  assert.deepEqual((await stack.stored()).settings, before.settings, 'the new bot changed another field or bot');
+  assert.deepEqual(costs, []);
+}, TUNE_SETTINGS);
+
+await scenario('a stale page adds no bot and offers Reload', 'go', 390, async ({ stack, open, context }) => {
+  const costs = costsOf(context);
+  const page = await open();
+  await ready(fieldOf(page, 'Instrument'));
+  await stack.call('PATCH', '/settings', { freshBars: 7, baseRevision: (await stack.stored()).revision });
+  const before = await stack.stored();
+  await addBot(page, 'SMOKE/TEST', 'M5');
+  await says(cardOf(page), 'alert', 'Not saved. Another tab or client changed the settings.');
+  assert.deepEqual(await stack.stored(), before);
+  await cardOf(page).getByRole('button', { name: 'Reload', exact: true }).click();
+  await says(cardOf(page), 'status', 'Settings reloaded.');
+  await pressed(page, addButton(page)); // the fields keep the pair
+  await says(cardOf(page), 'status', 'Added. The SMOKE/TEST M5 paper bot is off.');
+  assert.deepEqual((await stack.stored()).settings.bot.bots, { ...before.settings.bot.bots, 'SMOKE/TEST|M5': { enabled: false } });
+  assert.deepEqual(costs, []);
+}, BOTS_OFF);
+
+await scenario('without the list of instruments no bot is added and the switches still work', 'go', 390, async ({ stack, open, context }) => {
+  await context.route('**/api/v1/desk', (route) => route.fulfill({ status: 500, json: { error: 'store down' } }));
+  const page = await open();
+  await says(cardOf(page), 'alert', 'The instruments could not be read. Reload the page to try again.');
+  assert.equal(await addButton(page).count(), 0);
+  await botBox(page, 'WTICO/USD M5').click();
+  await says(cardOf(page), 'status', 'Saved. The WTICO/USD M5 paper bot is on.');
+  assert.equal((await stack.stored()).settings.bot.bots['WTICO/USD|M5'].enabled, true);
+}, BOTS_OFF);
 
 await browser.close();
 if (failed) { console.error(`${failed} scenario(s) failed`); process.exitCode = 1; }

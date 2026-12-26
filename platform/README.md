@@ -129,8 +129,9 @@ You supply the rest:
 4. The watched pairs, in the card "Signal alerts per market" on the Settings page, which has a box for each instrument and
    timeframe, and a first strategy on the Strategies page.
    A new copy watches BCO/USD M5. The Desk shows only markets with a bot or agent until you press "Show all instruments".
-5. The first bot and its watched pair through `PATCH /api/v1/settings` (see [Settings store](#settings-store)), and an
-   agent through `POST /api/v1/agents`. The console has no control to add them.
+5. The first bot, with "Add bot" in the card "Paper bots" on the Settings page, and an agent, with "Add agent for M5" in
+   the card "Agents" on the page of an instrument. Both start switched off. Before you switch the bot on, choose its
+   strategy and tick its pair under "Signal alerts per market".
 6. The switch for paid bot decisions, `PUT /api/v1/operator/bot-model-calls`. It is off by default.
 7. `bot` and `alerts` set to `go` through `PUT /api/v1/operator/job-owners`. Without them, bots and alerts do nothing.
 
@@ -332,8 +333,8 @@ has no effect. The command that copied `data/settings.json` into the store exist
   account again at its starting balance. The Portfolio page offers it as `Reset paper balance`. The refusals are in
   [Balance reset](../docs/job-owners.md#balance-reset).
 - `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the Settings page always switches
-  each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. A bot
-  trades only while `jobOwner.bot` is `go`.
+  each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
+  button "Add bot" stores a new bot that is off. A bot trades only while `jobOwner.bot` is `go`.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
   rule), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but

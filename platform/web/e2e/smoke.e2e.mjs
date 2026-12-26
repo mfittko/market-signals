@@ -20,7 +20,7 @@
 // link, the names of the verdicts, the signals table on a phone and the bot label of the instrument page. The stream
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks, the order and the height of the tiles, the controls and
-// the market filter on a phone and the messages. One check measures each tab of the new Settings page. The checks of
+// the market filter on a phone, the messages and the next step without a bot or agent. One check measures each tab of the new Settings page. The checks of
 // failed reads read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
@@ -2153,6 +2153,52 @@ Object.assign(PAGE_CHECKS, {
       await deskTile(page, 'Euro').getByText('EUR/USD', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       expect((await tileNames(page)).length === 6, 'not every instrument shows');
       expect(await focused(page.getByRole('button', { name: 'all', exact: true })), 'the focus is lost with the button');
+      await page.unrouteAll();
+    }
+  },
+  'the Desk names the next step only while no bot or agent is on, in both designs': async (page) => {
+    const step = page.locator('.empty').filter({ hasText: /^No bot or agent is on\. Create a strategy\. Then add a bot, or switch one on, under Paper bots in Settings\. You can also add an agent on the page of an instrument\./ });
+    const none = page.locator('.empty').filter({ hasText: /^No instruments match these filters\./ });
+    const noStep = async (why) => {
+      await none.waitFor({ timeout: SETTLE_CAP_MS });
+      await page.waitForTimeout(500); // the other reads end
+      expect(await step.count() === 0 && await none.count() === 1, `the next step shows ${why}`);
+    };
+    for (const newDesign of [false, true]) {
+      const design = `newDesign ${newDesign}`;
+      await openDesk(page, deskState(newDesign), VIEWPORTS.phone);
+      await page.getByRole('button', { name: 'forex', exact: true }).click();
+      await noStep(`while the market filter hides the instruments, ${design}`);
+      await page.unrouteAll();
+
+      const state = deskState(newDesign);
+      state['/desk'] = { instruments: DESK_ROWS.map((r) => ({ ...r, agents: r.agents.map((a) => ({ ...a, enabled: false })) })) };
+      state['/settings'].settings.bot = { bots: { 'WTICO/USD|M5': { enabled: false } } };
+      state['/health'].bots = [];
+      state['/positions'] = { positions: [] };
+      state['/portfolio'] = { portfolio: { positions: [] } };
+      await stubDesk(page, state);
+      state.hang = '/health'; // the read of the bots needs its answer
+      await page.goto(BASE + '/', { waitUntil: 'load' });
+      await noStep(`before the first read of the bots, ${design}`);
+      state.hang = false;
+      const { '/settings': settings } = state;
+      delete state['/settings'];
+      await page.goto(BASE + '/', { waitUntil: 'load' });
+      await noStep('after a failed first read of the bots');
+      state['/settings'] = settings;
+
+      await page.goto(BASE + '/', { waitUntil: 'load' });
+      await step.waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await page.locator('main.desk-new').count() === Number(newDesign), `${design}: the page has the other layout`);
+      expect(await none.count() === 0, `${design}: the text about the filters shows too`);
+      for (const [name, href] of [['Create a strategy', '/strategies'], ['Paper bots in Settings', '/settings#bots']]) {
+        const got = await step.getByRole('link', { name, exact: true }).getAttribute('href');
+        expect(got === href, `${design}: "${name}" links to ${got}`);
+      }
+      await page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
+      await deskTile(page, 'Euro').waitFor({ timeout: SETTLE_CAP_MS });
+      expect(await step.count() === 0 && (await tileNames(page)).length === 6, `${design}: not every instrument shows`);
       await page.unrouteAll();
     }
   },

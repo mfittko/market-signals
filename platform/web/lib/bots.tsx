@@ -56,7 +56,7 @@ export function useActiveBots(refresh?: unknown, tick?: number): Map<string, Gra
     read().then((m) => { if (!dead) setBots(m); }, () => {
       if (dead) return;
       failed.current = true;
-      setBots((old) => new Map([...(old ?? [])].map(([inst, grans]) => [inst, { 'state unknown': Object.values(grans).flat() }])));
+      setBots((old) => old && new Map([...old].map(([inst, grans]) => [inst, { 'state unknown': Object.values(grans).flat() }])));
     });
     return () => { dead = true; };
   }, [refresh, retry]);
