@@ -13,6 +13,13 @@ The first push creates a private package. The owner of the repository makes it p
 `market-signals` on GitHub, then "Package settings", "Change visibility", "Public". GitHub does not allow a public
 package to become private again. Until this step, a pull without a login fails.
 
+The Docker commands below use the name of a local build, `market-signals:local`. Give the published image this name:
+
+```sh
+docker pull ghcr.io/mfittko/market-signals:<full commit>
+docker tag ghcr.io/mfittko/market-signals:<full commit> market-signals:local
+```
+
 For another processor or for a commit that is not on main, build the image.
 
 ### Build and check
@@ -270,13 +277,22 @@ This brings them back to a copy, also to a new one:
 kubectl -n <space> exec -i deployment/market-signals -c backup -- tar xf - -C /backup <backups.tar
 ```
 
+The next backup removes the copies that are older than seven days, and each start of the pod makes a backup. Restore such
+a copy directly after this step, and keep `backups.tar`.
+
 ### Remove a copy
 
-This removes the database, the backups and the secret. Copy the backups to another place first when you still need them.
+This removes the secret and the claims of the two volumes. With the reclaim policy `Delete`, it also removes the database
+and the backups. Copy the backups to another place first when you still need them.
 
 ```sh
+kubectl get pv
 kubectl delete namespace <space>
 ```
+
+The first command shows the reclaim policy of each volume. With the policy `Retain`, both volumes stay, and they hold the
+provider keys as plain text. Remove each one with `kubectl delete pv <volume>`, and then remove its disk in the storage
+system.
 
 ### Known limits
 
@@ -286,7 +302,12 @@ kubectl delete namespace <space>
 - A backup volume on the same disk does not survive the loss of the disk.
 - The backups hold the provider keys as plain text for seven days.
 - Each start of the pod makes one more backup, which also stays for seven days. Set the sizes of the volumes in
-  `kustomization.yaml` with a patch when 5 GiB for the database or 20 GiB for the backups do not fit.
-- Other pods of the cluster can reach the api at the address of the pod. The api asks them for the login as well.
+  `kustomization.yaml` with a patch when 5 GiB for the database or 20 GiB for the backups do not fit. Do this before you
+  create the copy. Later, a volume can only grow, and only when its storage class has `allowVolumeExpansion: true`.
+- While the backup keeps failing, for example on a full volume, the pod is not ready. The console stays online, but
+  `rollout status` does not end or ends with an error. Read the reason with
+  `kubectl -n <space> logs deployment/market-signals -c backup`.
+- Other pods of the cluster can reach the api at the address of the pod. The api asks them for the login, or for the
+  token on the routes of the worker, the engine and the operator. It refuses them the model settings with the key.
 - The pod has no limits for memory and CPU.
 - Nothing sends a message when a backup fails or when a copy is offline.

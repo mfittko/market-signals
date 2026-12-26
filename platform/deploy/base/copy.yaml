@@ -137,12 +137,15 @@ spec:
     requests:
       storage: 20Gi
 ---
-# The api has no service. Its routes for the worker answer only over the loopback address of the pod.
+# The api has no service. Its routes for the model settings with the key and for the spend of the worker answer only over
+# the loopback address of the pod. Its other token routes answer every pod that sends the token.
 apiVersion: v1
 kind: Service
 metadata:
   name: market-signals
 spec:
+  # a backup that keeps failing makes the whole pod not ready, and this must not take the console offline
+  publishNotReadyAddresses: true
   selector:
     app: market-signals
   ports:
