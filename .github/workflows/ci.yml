@@ -164,8 +164,9 @@ jobs:
           compression-level: 0
 
   publish-image:
-    # Pushes the image that passed check.sh in this run, without a second build. The version is the full commit.
-    needs: image
+    # Pushes the image that passed check.sh in this run, without a second build, after all other jobs passed.
+    # The version is the full commit. A new job of this workflow must be added to needs.
+    needs: [verify, platform-go, platform-console, image, console-e2e]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10

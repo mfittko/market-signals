@@ -7,7 +7,7 @@ One image holds the api, the worker, the console and the backup. The container a
 ## Get the image
 
 CI publishes the image of each push to main as `ghcr.io/mfittko/market-signals:<full commit>`, for amd64 only. It
-publishes only an image that passed `check.sh` in the same run.
+publishes only an image that passed `check.sh` in the same run, and only after all other CI jobs passed.
 
 The first push creates a private package. The owner of the repository makes it public once: open the package
 `market-signals` on GitHub, then "Package settings", "Change visibility", "Public". GitHub does not allow a public
