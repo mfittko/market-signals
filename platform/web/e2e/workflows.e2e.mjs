@@ -459,8 +459,11 @@ scenario('stream recovery', async (page) => {
   await see(page.locator('.chip', { hasText: /^Live$/ }), 'Live', 'api.log');
 });
 
+const LIVE = /\/api\/v1\/instruments\/[^/]+\/live(?:\?|$)/;
 scenario('failed live poll', async (page) => {
-  const LIVE = /\/api\/v1\/instruments\/[^/]+\/live(?:\?|$)/;
+  // the seed stores no candles, and only a page with candles names its history
+  const detail = { ...await api('GET', '/instruments/smoke-test'), candles: [{ time: '2026-11-20T11:40:00Z', open: 93.4, high: 93.7, low: 92.9, close: 93.1, volume: 100 }] };
+  await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => route.fulfill({ json: detail }));
   // the page polls at once on visibilitychange, so no 15 s wait
   const poll = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   const label = page.locator('.chart-aside');
@@ -630,6 +633,7 @@ scenario('a fired or expired rule is used again with a new expiry and the same c
 
 // the seed stores no H1 candles, so the page of the link opens on a timeframe without any
 scenario('a rule that is not watched links to its instrument and timeframe', async (page) => {
+  await page.route(LIVE, (route) => route.fulfill({ status: 503, json: { error: 'stored candles are stale' } }));
   await listRules(page, () => [listedRule(1), listedRule(2, { timeframe: 'H1', reason: 'pair not watched' }),
     listedRule(3, { reason: 'pair not watched', conditions: [{ kind: 'news_escalation', threshold: 0 }] })]);
   await page.goto(BASE + '/alerts', { waitUntil: 'load' });
@@ -640,6 +644,8 @@ scenario('a rule that is not watched links to its instrument and timeframe', asy
   await link.click();
   await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1', { timeout: WAIT_MS });
   await see(page.getByRole('checkbox', { name: 'Signal alerts H1', exact: true }), 'Signal alerts H1', 'console.log');
+  await see(page.getByText('No candles for this granularity. Switch on Signal alerts H1 to load them.', { exact: true }), 'the text of the empty chart', 'console.log');
+  if (await page.getByText(/imported history|Live data unavailable/).count()) throw new Error(`${current}: the page without candles names a history or blames the live data`);
 });
 
 scenario('Add a rule opens the chat of the chosen pair with the message field in view', async (page) => {
