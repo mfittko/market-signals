@@ -55,6 +55,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   const box = useRef<HTMLDivElement>(null);
   const [W, setW] = useState(0); // 0 until measured, so the first paint is already at the real width
   const [low, setLow] = useState(0);
+  const [tall, setTall] = useState(380);
   const [hover, setHover] = useState<{ i: number; py: number } | null>(null);
   const [span, setSpan] = useState<number | null>(null);
   const [showBands, setShowBands] = useState(false);
@@ -71,14 +72,20 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    const measure = (width: number) => { setW(Math.max(280, Math.round(width))); setLow(landscapeHeight()); };
+    const measure = (width: number) => {
+      setW(Math.max(280, Math.round(width))); setLow(landscapeHeight());
+      setTall(matchMedia('(min-width: 1600px)').matches ? Math.min(640, Math.max(380, Math.round(innerHeight / 2))) : 380); // .chart-wait has the same limits
+    };
+    // A change of only the height does not resize the box. On a phone it does not measure again: a browser toolbar that hides during a scroll must not move the chart.
+    const resized = () => { if (matchMedia('(min-width: 1600px)').matches) measure(el.clientWidth); };
     measure(el.clientWidth);
     const ro = new ResizeObserver(([e]) => measure(e.contentRect.width));
     ro.observe(el);
-    return () => ro.disconnect();
+    addEventListener('resize', resized);
+    return () => { ro.disconnect(); removeEventListener('resize', resized); };
   }, []);
   const narrow = W < 560;
-  const H = low || (narrow ? 300 : 380);
+  const H = low || (narrow ? 300 : tall);
   // The right margin holds the price labels. Long labels ("engine target 24650.6", "price 91.344") only exist on
   // run pages, so other charts use a narrow margin and give the plot the space.
   const longLabels = price != null || !!agent || !!engine;

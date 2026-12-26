@@ -320,7 +320,7 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
 .news-item:hover .news-pop, .news-item:focus-within .news-pop { display: block; }
 @media (hover: none) { .news-item .news-pop { display: block; position: static; box-shadow: none; margin: 6px 0 0; } }
 /* a phone that is held sideways: the menu scrolls away, and the waiting text has the height of the low chart with its legend row.
-   This block stands last, so that its rules win over the rules above. */
+   Only the rules for wide screens stand after this block, so that its rules win over the rules above. */
 @media (max-height: 500px) and (min-width: 560px) {
   html { scroll-padding-top: 16px; } .nav { position: static; }
   .chart-wait { min-height: calc(max(180px, 60dvh) + 40px); }
@@ -340,4 +340,28 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
   .inst-top { justify-content: flex-start; } .inst-top > .left { display: contents; }
   .inst-top::before { content: ''; order: 1; flex-basis: 100%; } /* the line break */
   .inst-top [aria-label="Signal alerts"] { order: 1; flex: 1 1 0; } .inst-top .chip { white-space: nowrap; } .inst-top > .seg { order: 1; }
+}
+/* wide screens; from 1600 px on, half of the page is as wide as the single column of the Settings page */
+@media (min-width: 1600px) {
+  .wrap :is(p:not(.msg, .empty), .agent > .small) { max-width: 95ch; }
+  .strat textarea { max-width: 120ch; }
+  .settings-new > * { max-width: 1776px; margin-inline: 0; }
+  .settings-area { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .settings-area > .grid > :has(.bot-table) { grid-column: 1 / -1; }
+  @media (height > 500px) { /* higher than a landscape phone; from this height the two table rows of a bot are one */
+    .chart-wait { min-height: calc(clamp(380px, 50vh, 640px) + 55px); } /* the chart with its toolbar and its legend */
+    .settings-new .scroll:has(> .bot-table) { grid-template-columns: repeat(2, auto minmax(0, 1fr) minmax(0, 2fr)); } /* two bots share a row */
+    .settings-new .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: span 2; }
+    .settings-new .bot-table tr:not(.bot-head) > td:last-child { padding-right: 24px; }
+    .settings-new .bot-table td:not(:only-child) { padding-top: 35px; } /* a pair without fields, level with the bot beside it */
+  }
+  .portfolio-page, .alerts-page { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .portfolio-page > :not(.card), .alerts-page > .top { grid-column: 1 / -1; }
+  .portfolio-page > .stats + .card { grid-row: span 3; } /* the equity chart stands beside the three lists */
+  .alerts-page { grid-template-rows: auto auto 1fr; } .alerts-page > .card:nth-child(3) { grid-area: 2 / 2 / span 2; }
+}
+/* the panels of the instrument page stand in two columns, and the chart is at least as wide as at 1728 px */
+@media (min-width: 2200px) {
+  .desk { grid-template-columns: minmax(0, 1fr) 896px; }
+  .desk > :last-child { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 }
