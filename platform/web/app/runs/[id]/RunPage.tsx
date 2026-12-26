@@ -67,7 +67,7 @@ export default function RunPage() {
       {error && <div className="msg err" role="alert" style={{ marginBottom: 12 }}>{error}</div>}
       {none && <div className="msg err" style={{ marginBottom: 16, overflowWrap: 'anywhere' }}>
         <strong>No decision, nothing was traded</strong>
-        {run.stopReason && <div className="small">{run.stopReason}{run.stopReason.includes('not_configured') && <> <Link href="/settings">Open Settings</Link></>}</div>}
+        {run.stopReason && <div className="small">{run.stopReason}{run.stopReason.includes('not_configured') && <> <Link href="/settings#models">Open Settings</Link></>}</div>}
       </div>}
       {rejected && <div className="msg err" style={{ marginBottom: 16, overflowWrap: 'anywhere' }}>
         <strong>Rejected by the safety checks</strong>

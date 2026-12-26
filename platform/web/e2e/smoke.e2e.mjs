@@ -20,9 +20,9 @@
 // link, the names of the verdicts, the signals table on a phone and the bot label of the instrument page. The stream
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks, the order and the height of the tiles, the controls and
-// the market filter on a phone and the messages. The landscape checks measure the charts and the menu. One check
-// measures the Settings page in both designs, with each tab of the new one. The checks of failed reads read what the
-// Desk, the instrument page and the position page keep and say.
+// the market filter on a phone, the colours of the results and the messages. The landscape checks measure the charts and
+// the menu. One check measures the Settings page in both designs, with each tab of the new one, and one follows the links
+// to a tab. The checks of failed reads read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -2234,12 +2234,50 @@ Object.assign(PAGE_CHECKS, {
       await page.getByRole('tab', { name, exact: true }).click();
       await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       if (name === 'Alerts') await page.getByRole('checkbox', { name: 'EUR/USD H1 alerts', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-      // at 561 px, the smallest width with one row for each bot, the row has the least space
-      const faults = await measureLayout(page, name === 'Bots' ? [...LAYOUT_SIZES, { ...VIEWPORTS.desktop, width: 561 }] : undefined);
+      // at 721 px, the smallest width with one row for each bot, the row has the least space
+      const faults = await measureLayout(page, name === 'Bots' ? [...LAYOUT_SIZES, ...[561, 720, 721].map((width) => ({ ...VIEWPORTS.desktop, width }))] : undefined);
       expect(!faults.length, `${name}: ${faults.join('; ')}`);
       await page.setViewportSize(VIEWPORTS.phone);
       const boxes = await tabs.evaluateAll((els) => els.map((el) => { const { top, height } = el.getBoundingClientRect(); return { top, height }; }));
       expect(boxes.every((b) => b.top === boxes[0].top && b.height >= 44), `${name}: the tabs stand at ${JSON.stringify(boxes)}`);
+    }
+  },
+  'the links on the Alerts page and on a failed run open their tab of Settings, and the whole page in the old design': async (page) => {
+    for (const newDesign of [false, true]) {
+      for (const [link, tab, card, other] of [
+        ['Choose markets and channels in Settings.', 'Alerts', 'Alerts and notifications', 'Chat and model'],
+        ['Open Settings', 'Models', 'Chat and model', 'Alerts and notifications'],
+      ]) {
+        await stubDesk(page, deskState(newDesign));
+        if (tab === 'Models') await openRun(page, FAILED_RUN);
+        else await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+        await page.getByRole('link', { name: link, exact: true }).click();
+        await page.waitForURL(`${BASE}/settings#${tab.toLowerCase()}`);
+        await page.getByRole('heading', { name: card }).waitFor({ timeout: SETTLE_CAP_MS });
+        if (newDesign) await page.getByRole('tabpanel', { name: tab, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+        expect(await page.getByRole('tablist').count() === (newDesign ? 1 : 0), `newDesign ${newDesign}: the link "${link}" opens the other design`);
+        expect(await page.getByRole('heading', { name: other }).isVisible() === !newDesign, `newDesign ${newDesign}: the link "${link}" shows the wrong cards`);
+        await page.unrouteAll();
+      }
+    }
+  },
+  'a tile without a trade shows its text in the muted colour, and a gain and a loss keep theirs': async (page) => {
+    for (const newDesign of [false, true]) {
+      const state = deskState(newDesign);
+      const results = { 'WTICO/USD': { trades: 0, wins: 0, realized: 0 }, 'XAU/USD': { realized: 10 } };
+      state['/desk'] = { instruments: DESK_ROWS.map((r) => ({ ...r, ...results[r.symbol] })) };
+      await openDesk(page, state);
+      for (const [name, text, token] of [['WTI Crude Oil', 'no trades yet', '--muted'], ['Gold', '+10.00 · 1/4 won', '--good'], ['Silver', '−10.00 · 1/4 won', '--bad']]) {
+        const [colour, want] = await deskTile(page, name).getByText(text, { exact: true }).evaluate((el, variable) => {
+          const probe = el.parentElement.appendChild(document.createElement('span'));
+          probe.style.color = `var(${variable})`;
+          const colours = [getComputedStyle(el).color, getComputedStyle(probe).color];
+          probe.remove();
+          return colours;
+        }, token);
+        expect(colour === want, `newDesign ${newDesign}: "${text}" has the colour ${colour}, want ${want}`);
+      }
+      await page.unrouteAll();
     }
   },
   'the Desk with full data has no layout fault at any width, in both designs': async (page) => {
