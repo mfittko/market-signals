@@ -23,7 +23,7 @@
 // the market filter on a phone, the colours of the results, the messages and the next step without a bot or agent. The
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check measures the Settings page in both designs, with each tab of
-// the new one, and one follows the links to a tab. The checks of failed reads read what the Desk, the instrument page and
+// the new one, one follows the links to a tab, and one measures the Desk and the instrument page in every design. The checks of failed reads read what the Desk, the instrument page and
 // the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
@@ -35,6 +35,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { webkit } from 'playwright';
+import { LOOKS } from '../lib/theme.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000';
@@ -2309,7 +2310,7 @@ Object.assign(PAGE_CHECKS, {
     await openSettings(page, true);
     const tabs = page.getByRole('tab');
     const names = await tabs.allTextContents();
-    expect(names.join() === 'Bots,Alerts,Models,Filter,Console', `the tabs are ${names}`);
+    expect(names.join() === 'Bots,Alerts,Models,Filter,Theme', `the tabs are ${names}`);
     for (const name of names) {
       await page.getByRole('tab', { name, exact: true }).click();
       await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
@@ -2320,6 +2321,21 @@ Object.assign(PAGE_CHECKS, {
       await page.setViewportSize(VIEWPORTS.phone);
       const boxes = await tabs.evaluateAll((els) => els.map((el) => { const { top, height } = el.getBoundingClientRect(); return { top, height }; }));
       expect(boxes.every((b) => b.top === boxes[0].top && b.height >= 44), `${name}: the tabs stand at ${JSON.stringify(boxes)}`);
+    }
+  },
+  'in every design the Desk and the instrument page have no layout fault and one row of menu links on a phone, upright and in landscape': async (page) => {
+    for (const [name, open] of [['the Desk', () => openDesk(page, deskState(true))], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
+      await open();
+      for (const design of ['standard', ...LOOKS.design]) {
+        await page.evaluate((value) => { document.documentElement.dataset.design = value; }, design); // no rule names standard
+        for (const size of [VIEWPORTS.phone, LANDSCAPE['a landscape phone']]) {
+          const faults = await measureLayout(page, [size]);
+          expect(!faults.length, `${design}, ${name}: ${faults.join('; ')}`);
+          const tops = await page.locator('.nav a').filter({ visible: true }).evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top));
+          expect(tops.length >= 6 && tops.every((top) => top === tops[0]), `${design}, ${name}, ${size.width} px: the menu links start at ${tops} px`);
+        }
+      }
+      await page.unrouteAll();
     }
   },
   'the links on the Alerts page and on a failed run open their tab of Settings, and the whole page in the old design': async (page) => {

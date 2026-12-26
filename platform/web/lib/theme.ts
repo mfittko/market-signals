@@ -1,14 +1,16 @@
-// The colours of this browser. Without a choice, globals.css follows the mode of the device.
-export type Theme = 'light' | 'dark';
-const KEY = 'ms-theme';
+// The look of this browser: its colours and its design. Without a choice, globals.css follows the mode of the device and
+// shows its own design, which has the name Standard. designs.css holds the other designs.
+export const LOOKS = { theme: ['light', 'dark'], design: ['ledger', 'grid', 'signpost'] };
+export type Look = keyof typeof LOOKS;
+const keyOf = (look: Look) => `ms-${look}`;
 
-// Runs in the head, so the first frame has the chosen colours. A constant text: a content security policy can allow it by its hash.
-export const THEME_SCRIPT = `try{const t=localStorage.getItem('${KEY}');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch{}`;
+// Runs in the head, so the first frame has the chosen look. A constant text: a content security policy can allow it by its hash.
+export const THEME_SCRIPT = `try{for(const[k,all]of ${JSON.stringify(Object.entries(LOOKS))}){const v=localStorage.getItem('ms-'+k);if(all.includes(v))document.documentElement.dataset[k]=v}}catch{}`;
 
-export const shownTheme = () => document.documentElement.dataset.theme as Theme | undefined;
+export const shownLook = (look: Look) => document.documentElement.dataset[look];
 
-export function setTheme(theme?: Theme) {
+export function setLook(look: Look, value?: string) {
   const root = document.documentElement;
-  if (theme) root.dataset.theme = theme; else delete root.dataset.theme;
-  try { if (theme) localStorage.setItem(KEY, theme); else localStorage.removeItem(KEY); } catch { /* blocked storage: the choice lasts until the next load */ }
+  if (value) root.dataset[look] = value; else delete root.dataset[look];
+  try { if (value) localStorage.setItem(keyOf(look), value); else localStorage.removeItem(keyOf(look)); } catch { /* blocked storage: the choice lasts until the next load */ }
 }

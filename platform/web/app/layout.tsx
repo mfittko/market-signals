@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import './globals.css';
+import './designs.css';
 import { LoginPage } from '@/components/LoginPage';
 import { MainNav } from '@/components/MainNav';
 import { Notifier } from '@/components/Notifier';
@@ -13,7 +14,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    // the script sets data-theme before React runs
+    // the script sets data-theme and data-design before React runs
     <html lang="en" suppressHydrationWarning>
       <head><script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} /></head>
       <body>

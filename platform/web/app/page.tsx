@@ -52,7 +52,7 @@ function LiveRow({ r, gran, height }: { r: DeskRow; gran: string; height: number
   const p = useLivePrice(r.slug);
   return <>
     <div className="row small"><span className="muted">{r.symbol}</span>
-      {p && <span className={`num ${p.dir > 0 ? 'good-t' : p.dir < 0 ? 'bad-t' : ''}`} title="Live mid price">{p.mid}</span>}</div>
+      {p && <span className={`num price ${p.dir > 0 ? 'good-t' : p.dir < 0 ? 'bad-t' : ''}`} title="Live mid price">{p.mid}</span>}</div>
     <MiniCandles slug={r.slug} gran={gran} height={height} price={p} />
   </>;
 }

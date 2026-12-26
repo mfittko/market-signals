@@ -187,7 +187,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .seg button { border: 0; background: transparent; color: var(--muted); padding: 4px 12px; cursor: pointer; font: inherit; }
 .seg button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
 .seg button:focus-visible { outline-color: currentColor; outline-offset: -4px; } /* .seg cuts off everything outside the button */
-.filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; } .filters .seg { flex-wrap: wrap; }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; } :is(.filters, .form) .seg { flex-wrap: wrap; }
 .agent-row { border-bottom: 1px solid var(--border); padding: 8px 0; } .agent-row:last-child { border-bottom: 0; }
 .agent-row summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; cursor: pointer; list-style: none; }
 .agent-row summary::-webkit-details-marker { display: none; }

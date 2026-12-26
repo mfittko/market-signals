@@ -62,7 +62,7 @@ export default function SettingsPage() {
         // these cards show the held settings, and a new key would drop their message and focus
         ['bots', <GoBotsCard tabs={tabs} bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />],
         ['alerts', <WatchersCard reload={reloadAll} />],
-        ['console', <DesignCard reload={reloadAll} />],
+        ['theme', <DesignCard reload={reloadAll} />],
       ]} main={[
         ['models', <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>],
         ['alerts', <CardSave name="Alerts and notifications" reload={reloadAll}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>],
