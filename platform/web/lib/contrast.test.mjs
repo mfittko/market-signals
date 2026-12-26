@@ -9,10 +9,17 @@ const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]
   selector: selector.trim(),
   decl: Object.fromEntries(body.split(';').filter((d) => d.includes(':')).map((d) => [d.slice(0, d.indexOf(':')).trim(), d.slice(d.indexOf(':') + 1).trim()])),
 }));
-const [light, darkOnly] = rules.filter((r) => r.selector === ':root').map((r) => r.decl);
-const THEMES = { light, dark: { ...light, ...darkOnly } };
+const root = rules.find((r) => r.selector === ':root').decl;
+const values = (i) => Object.fromEntries(Object.entries(root).map(([name, value]) => [name, value.replace(/^light-dark\(([^,]+), ([^)]+)\)$/, (_, ...both) => both[i])]));
+const THEMES = { light: values(0), dark: values(1) };
 
 const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+test('each colour token has a light and a dark value', () => {
+  const colours = Object.keys(root).filter((name) => HEX.test(THEMES.light[name]) || HEX.test(THEMES.dark[name]));
+  assert.ok(colours.includes('--bg') && colours.includes('--on-accent'), 'the scan does not see the colour tokens');
+  assert.deepEqual(colours.filter((name) => THEMES.light[name] === THEMES.dark[name]), []);
+});
+
 const resolve = (value, theme) => {
   const v = value.replace(/^var\((--[\w-]+)\)$/, (_, name) => theme[name]);
   assert.match(v, HEX, `cannot read the colour ${value}`);
