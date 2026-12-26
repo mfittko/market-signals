@@ -317,7 +317,7 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
 /* wide screens; from 1600 px on, half of the page is as wide as the single column of the Settings page */
 @media (min-width: 1600px) {
   @media (min-height: 501px) { .chart-wait { min-height: calc(clamp(380px, 50vh, 640px) + 55px); } } /* the chart with its toolbar and its legend */
-  .wrap :is(p:not(.msg), .agent > .small) { max-width: 95ch; }
+  .wrap :is(p:not(.msg, .empty), .agent > .small) { max-width: 95ch; }
   .strat textarea { max-width: 120ch; }
   .settings-new > * { max-width: 1776px; margin-inline: 0; }
   .settings-area { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
