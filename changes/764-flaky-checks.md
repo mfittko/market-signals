@@ -1,0 +1,1 @@
+- Tests: two browser checks of the Strategies page no longer fail at random. One follows a text box that the page replaces, the other waits until the notice of the coach is gone after a save. A wrong text or a notice that stays still fails the check (#764)
