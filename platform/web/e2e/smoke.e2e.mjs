@@ -881,7 +881,7 @@ Object.assign(PAGE_CHECKS, {
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Desk', exact: true }).click();
     await page.waitForURL(BASE + '/', { timeout: SETTLE_CAP_MS });
   }])),
-  ...Object.fromEntries([320, 390, 559, 560, 1440].map((width) => [`the menu shows ${width < 560 ? 'the logo in place of the word Desk and marks it on the pages of the Desk' : 'the word Desk and no logo'} at ${width} px`, async (page) => {
+  ...Object.fromEntries([320, 390, 559, 560, 1440].map((width) => [`the menu shows ${width < 560 ? 'the logo in place of the word Desk and marks it on the pages of the Desk' : 'the word Desk with no logo in its link'} at ${width} px`, async (page) => {
     await stubMarket(page);
     await page.setViewportSize({ width, height: 844 });
     const desk = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Desk', exact: true });
@@ -915,6 +915,30 @@ Object.assign(PAGE_CHECKS, {
       expect(marked ? at.mark === 2 && at.sameColor && Math.abs(at.offUnderline) <= 1 : at.mark === 0, said);
     }
     await (width < 560 ? desk.locator('img') : desk).click();
+    await page.waitForURL(BASE + '/', { timeout: SETTLE_CAP_MS });
+  }])),
+  ...Object.fromEntries([560, 1440].map((width) => [`the menu shows the logo at the left of the name Market Signals in one row at ${width} px`, async (page) => {
+    await stubMarket(page);
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+    const brand = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Market Signals', exact: true });
+    const at = await brand.evaluate((link) => {
+      const img = link.querySelector('img'), range = document.createRange();
+      range.selectNodeContents(link.lastChild);
+      const text = range.getBoundingClientRect(), logo = img.getBoundingClientRect(), box = link.getBoundingClientRect();
+      const middle = (r) => (r.top + r.bottom) / 2;
+      return {
+        logo: img.checkVisibility(), loaded: img.complete && img.naturalWidth > 0, size: [logo.width, logo.height].join(), gap: text.left - logo.right,
+        logoOff: middle(logo) - middle(box), textOff: middle(text) - middle(box),
+        menu: link.parentElement.getBoundingClientRect().height, rows: new Set([...link.parentElement.children].map((el) => el.getBoundingClientRect().top)).size,
+      };
+    });
+    const said = JSON.stringify(at);
+    expect(at.logo && at.loaded && at.size === '28,28' && Math.abs(at.gap - 8) <= 0.5, said);
+    expect(Math.abs(at.logoOff) <= 1 && Math.abs(at.textOff) <= 1, said);
+    // one row of 44 px and the border below it
+    expect(at.rows === 1 && at.menu === 45, said);
+    await brand.locator('img').click();
     await page.waitForURL(BASE + '/', { timeout: SETTLE_CAP_MS });
   }])),
   'a feed row on a phone shows time and delivery above the full text over the card width': async (page) => {
