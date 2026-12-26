@@ -233,7 +233,8 @@ start_api api-new db-new
 
 before="$(http api-3 GET "$api/api/v1/settings")"
 start_restore restore-busy "$folder"
-ended restore-busy 1 "stop the api, then run the restore again; nothing was restored"
+ended restore-busy 1 "an api, a backup copy or another restore uses the database; stop the api, or wait until the copy or \
+the other restore ends, then run the restore again; nothing was restored"
 [ "$(http api-3 GET "$api/api/v1/settings")" = "$before" ] || die "the refused restore changed the settings"
 [ -z "$(old_files api-3)" ] || die "the refused restore wrote beside the database"
 echo "ok   a restore refuses while an api runs and changes nothing"

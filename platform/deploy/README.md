@@ -88,8 +88,8 @@ docker start ms-api
 docker restart ms-worker ms-console
 ```
 
-- The restore refuses while an api runs or while the backup makes a copy. It also refuses a folder without the file
-  `.ms-backup`. After a refusal the database is unchanged.
+- The restore refuses while an api runs, while the backup makes a copy or while another restore runs. It also refuses a
+  folder without the file `.ms-backup`. A refused restore does not change the database.
 - The restore needs write access to the volume of the backups, because SQLite creates temporary files beside the copy
   while it checks it.
 - The restore is complete when it prints `restored.` and ends without an error.

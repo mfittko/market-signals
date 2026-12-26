@@ -32,7 +32,8 @@ backup() {
 restore() {
   exec 9>>"$mark" 8>>"$db.lock" # the second file is the lock of the api itself
   { flock -n 9 && flock -n 8; } ||
-    die "an api or a backup copy uses the database; stop the api, then run the restore again; nothing was restored"
+    die "an api, a backup copy or another restore uses the database; stop the api, or wait until the copy or the other" \
+      "restore ends, then run the restore again; nothing was restored"
   # after a restore that did not finish, the old text must stay until one completes
   if ! incomplete; then
     before="$(state)"
