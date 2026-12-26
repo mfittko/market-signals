@@ -441,7 +441,7 @@ const PAGE_CHECKS = {
 // because the states depend on the cycle runner and an unreadable rule cannot be created through the api.
 const RULES = BASE + '/api/v1/alert-rules';
 const rulesCard = (page) => page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Alert rules' }) });
-const ruleRow = (page, id) => rulesCard(page).getByRole('listitem').filter({ has: page.getByRole('button', { name: `Edit rule ${id}`, exact: true }) });
+const ruleRow = (page, id) => rulesCard(page).getByRole('listitem').filter({ has: page.getByRole('button', { name: new RegExp(`^(Edit|Use again) rule ${id}$`) }) });
 const seeRule = (page, id, text) => ruleRow(page, id).getByText(text).first().waitFor({ timeout: SETTLE_CAP_MS });
 const seeFeed = (page) => page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Recent' }) }).getByText('proposes to open').first().waitFor({ timeout: SETTLE_CAP_MS });
 const callRules = async (method, path, body) => {
@@ -481,7 +481,7 @@ Object.assign(PAGE_CHECKS, {
     await seeRule(page, 1, 'Fires when the bar closes below 91.69 and volume is at least 1.5 times the average of the 20 bars before.');
     await seeRule(page, 1, /Repeats, silent for 5 bars after a fire · Last fire: bar of .+, close 91\.5, message sent · Expires /);
     for (const [id, label, text] of [
-      [1, 'Active', 'Rule 1'], [2, 'Waiting for data', 'missing or not usable yet'], [3, 'Disabled', 'never fires'], [4, 'Not watched', 'not watched, so the rule is not evaluated'],
+      [1, 'Active', 'Rule 1'], [2, 'Waiting for data', 'missing or not usable yet'], [3, 'Disabled', 'News conditions are not available yet, so this rule never fires.'], [4, 'Not watched', 'not watched, so the rule is not evaluated'],
       [5, 'Muted', 'No fire yet'], [6, 'Expired', /message failed · Expired .*\d/], [7, 'Fired', /message not sent · Ended .*\d/],
     ]) {
       const pill = await ruleRow(page, id).locator('.pill').textContent();
@@ -489,8 +489,8 @@ Object.assign(PAGE_CHECKS, {
       await seeRule(page, id, text);
     }
     expect(await ruleRow(page, 7).locator('.pill').evaluate((el) => el.classList.length) === 1, 'the pill of a fired rule is not neutral');
-    await rulesCard(page).getByText('A new fire sends a Pushover message while Pushover is on and Go owns the alerts. Browser notifications follow the signal preference in Settings.').waitFor({ timeout: SETTLE_CAP_MS });
-    expect(await rulesCard(page).getByText('It sends no message yet').count() === 0, 'the card still says that a rule sends no message');
+    await rulesCard(page).getByText('Browser notifications follow the signal preference in Settings.').waitFor({ timeout: SETTLE_CAP_MS });
+    await rulesCard(page).getByText('Phone messages: off').waitFor({ timeout: SETTLE_CAP_MS }); // the seed stores no Pushover key
     await rulesCard(page).getByText('a bar that opened more than three bars before the check is never evaluated').waitFor({ timeout: SETTLE_CAP_MS });
     await seeFeed(page);
     await page.getByRole('button', { name: 'Edit rule 1', exact: true }).click();

@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, a signal notification, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -157,8 +157,13 @@ scenario('only Create saves the structured rule draft of the chat', async (page)
   const card = await draftCard(page, rule, false);
   await cardShows(card, [
     'SMOKE/TEST M5 Fires when the bar closes below 91.69 and volume is at least 1.5 times the average of the 20 bars before.', 'Fires once', NOT_WATCHED,
-    'A new fire sends a Pushover message while Pushover is on and Go owns the alerts. Browser notifications follow the signal preference in Settings.',
+    'Browser notifications follow the signal preference in Settings.',
   ], ['gold', 'silent for']);
+  await see(card.getByText(/^Phone messages: off/), 'Phone messages: off', 'console.log');
+  const hidden = await card.getByRole('button', { name: 'Create', exact: true }).evaluate((el) => el.getBoundingClientRect().bottom - el.closest('[role="log"]').getBoundingClientRect().bottom);
+  if (hidden > 0) throw new Error(`${current}: the phone line pushes Create ${hidden} px out of the conversation box`);
+  const watch = card.getByRole('link', { name: 'Watch SMOKE/TEST M5', exact: true });
+  if (await watch.getAttribute('href') !== '/instruments/smoke-test?granularity=M5' || await watch.getAttribute('target') !== '_blank') throw new Error(`${current}: the link to the unwatched pair does not open its chart in a new tab`);
   const expiry = card.getByLabel(/^Expiry/);
   await holds(expiry, localInput(Date.parse(rule.expiresAt)), 'console.log');
   const edited = localInput(Date.now() + 3 * DAY);
@@ -477,7 +482,7 @@ const recordNotifications = async (page) => {
     localStorage['ms.notify.prefs'] ??= JSON.stringify({ signal: true, proposal: false, trade: false });
     localStorage['ms.notify.seen'] ??= '[]'; // an earlier visit, so the first poll may notify
     window.raised = [];
-    window.Notification = class { static permission = 'granted'; constructor(title) { this.title = title; window.raised.push(this); } close() {} };
+    window.Notification = class { static permission = 'granted'; constructor(title, { body } = {}) { this.title = title; this.body = body; window.raised.push(this); } close() {} };
     // the notifier saves the ids it has seen after it raised its notifications, so this save ends a poll
     const set = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, value) { set.call(this, key, value); if (key === 'ms.notify.seen') window.polled = true; };
@@ -504,10 +509,12 @@ scenario('a new alert rule fire raises one browser notification and shows its de
     await page.goto(BASE + '/alerts', { waitUntil: 'load' });
     const got = await raised();
     if (got !== want) throw new Error(`${current}: ${what} raised "${got}", want "${want}"`);
+    const bodies = await page.evaluate(() => window.raised.map((n) => n.body));
+    if (bodies.some((body) => body !== '')) throw new Error(`${current}: the notification of ${what} reads ${JSON.stringify(bodies)}`);
     const row = page.locator('tr', { has: page.getByRole('link', { name: title(id, close), exact: true }) });
     await see(row, title(id, close), 'console.log');
     const cells = (await row.locator('td').allTextContents()).slice(1).join('|');
-    if (cells !== `Alert rule|${title(id, close)}|${delivery}`) throw new Error(`${current}: the row of ${what} reads "${cells}"`);
+    if (cells !== `Alert rule|${title(id, close)}Rule: the supertrend flips to sell|${delivery}`) throw new Error(`${current}: the row of ${what} reads "${cells}"`);
   };
   const first = rule(1, '2026-12-22T10:00:00Z', 70, ''), next = rule(1, '2026-12-22T11:00:00Z', 71, 'pending');
   const old = rule(2, '2026-12-22T09:00:00Z', 72, 'failed'), quiet = rule(3, '2026-12-22T11:00:00Z', 73, 'sent');
@@ -519,6 +526,146 @@ scenario('a new alert rule fire raises one browser notification and shows its de
   await check('an old fire', [next, old], '', [2, 72, 'failed']);
   await page.evaluate(() => localStorage.setItem('ms.notify.prefs', JSON.stringify({ signal: false, proposal: true, trade: true })));
   await check('a new fire with the signal preference off', [next, old, quiet], '', [3, 73, 'sent']);
+});
+
+const alertRulesCard = (page) => page.locator('section.card', { has: page.getByRole('heading', { name: 'Alert rules', exact: true }) });
+const listRules = (page, rules) => page.route(RULES, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: { ok: true, rules: rules() } }));
+const listedRule = (id, fields) => ({ id, ...draftRule(), muted: false, state: 'active', reason: '', lastFire: null, ...fields });
+
+scenario('the rules card and a rule draft show whether phone messages are on', async (page) => {
+  const KEY = '•••', keys = { PUSHOVER_USER: KEY, PUSHOVER_TOKEN: KEY };
+  let stored; // null fails the read
+  await page.route('**/api/v1/settings', (route) => route.fulfill(stored ? { json: { revision: 1, settings: { watchers: 'SMOKE/TEST|M5', ...stored } } } : { status: 500, json: { error: 'read failed' } }));
+  await listRules(page, () => []);
+  const check = async (region, target) => {
+    const text = region.getByText(/^Phone messages: /), link = region.getByRole('link', { name: 'Turn on phone messages', exact: true });
+    // the texts read the settings again when the tab is shown
+    const show = async (settings, want) => {
+      stored = settings;
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      if (!want) return text.waitFor({ state: 'detached', timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: a failed read keeps the text`); });
+      await see(region.getByText(want), String(want), 'console.log');
+      const links = want === 'Phone messages: on' ? 0 : 1;
+      if (await link.count() !== links) throw new Error(`${current}: ${JSON.stringify(settings)} shows ${await link.count()} links, want ${links}`);
+    };
+    for (const missing of ['PUSHOVER_USER', 'PUSHOVER_TOKEN']) {
+      await show({ ...keys, PUSHOVER_ENABLED: '1' }, 'Phone messages: on');
+      await show({ ...keys, PUSHOVER_ENABLED: '1', [missing]: undefined }, 'Phone messages: off');
+    }
+    await show({ ...keys, PUSHOVER_ENABLED: '1' }, 'Phone messages: on');
+    await show({ ...keys, PUSHOVER_ENABLED: '0' }, 'Phone messages: off');
+    if (await link.getAttribute('href') !== '/settings#notifications' || await link.getAttribute('target') !== target) throw new Error(`${current}: the link opens ${await link.getAttribute('href')} in ${await link.getAttribute('target')}`);
+    await show(null, '');
+  };
+  await check(await draftCard(page, draftRule(), true), '_blank');
+  await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  // the feed names its failed read of the same settings
+  await see(page.getByText('These alerts cannot be loaded: Signals.', { exact: true }), 'These alerts cannot be loaded: Signals.', 'console.log');
+  if (await page.getByText(/^Phone messages/).count()) throw new Error(`${current}: the card shows a text after a failed first read`);
+  await check(alertRulesCard(page), null);
+
+  stored = {};
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload({ waitUntil: 'load' });
+  await press(alertRulesCard(page).getByRole('link', { name: 'Turn on phone messages', exact: true }), 'Turn on', 'console.log');
+  await page.waitForURL(BASE + '/settings#notifications', { timeout: WAIT_MS });
+  const card = page.locator('#notifications');
+  await see(card, 'Alerts and notifications', 'console.log');
+  await page.waitForFunction(() => { const { top } = document.getElementById('notifications').getBoundingClientRect(); return top >= document.querySelector('.nav').getBoundingClientRect().bottom && top < innerHeight / 2; }, null, { timeout: WAIT_MS })
+    .catch(() => { throw new Error(`${current}: the link does not show the notifications card`); });
+});
+
+scenario('a fired or expired rule is used again with a new expiry and the same conditions', async (page) => {
+  const past = new Date(Date.now() - DAY).toISOString(), ahead = new Date(Date.now() + 2 * DAY).toISOString();
+  let rules = [
+    listedRule(1, { state: 'fired', expiresAt: past }), listedRule(2, { state: 'expired', expiresAt: past }), listedRule(3, { state: 'fired', expiresAt: ahead }),
+    listedRule(4, { state: 'fired', expiresAt: past, muted: true }), listedRule(5), listedRule(6, { state: 'muted', muted: true }),
+  ];
+  const sent = [];
+  await listRules(page, () => rules);
+  await page.route(RULES + '/*', (route) => {
+    const req = route.request(), id = Number(req.url().split('/').at(-1)), body = req.postDataJSON();
+    sent.push([req.method(), id, body]);
+    rules = rules.map((r) => (r.id !== id ? r : req.method() === 'PATCH' ? { ...r, ...body } : { ...r, ...body, state: 'active' }));
+    return route.fulfill({ json: { ok: true, id } });
+  });
+  await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  const button = (name, id) => alertRulesCard(page).getByRole('button', { name: `${name} rule ${id}`, exact: true });
+  await see(button('Use again', 1), 'Use again', 'console.log');
+  const names = async (id) => (await alertRulesCard(page).getByRole('listitem').nth(id - 1).getByRole('button').allTextContents()).join();
+  for (const [id, want] of [[1, 'Use again,Delete'], [2, 'Use again,Delete'], [3, 'Use again,Delete'], [4, 'Use again,Unmute,Delete'], [5, 'Edit,Mute,Delete'], [6, 'Edit,Unmute,Delete']]) {
+    if (await names(id) !== want) throw new Error(`${current}: rule ${id} shows ${await names(id)}, want ${want}`);
+  }
+  for (const id of [1, 2, 3]) {
+    const { conditions } = rules[id - 1], before = Date.now();
+    await button('Use again', id).click();
+    const form = page.getByRole('form', { name: `Edit rule ${id}`, exact: true });
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
+    await form.waitFor({ state: 'detached', timeout: WAIT_MS });
+    const [method, sentId, body] = sent.at(-1);
+    if (sent.length !== id || method !== 'PUT' || sentId !== id || JSON.stringify(body.conditions) !== JSON.stringify(conditions)) throw new Error(`${current}: rule ${id} sent ${JSON.stringify(sent)}`);
+    const at = Date.parse(body.expiresAt);
+    // the field holds whole minutes
+    if (id === 3 ? body.expiresAt !== ahead : at <= before + 7 * DAY - 60_000 || at > Date.now() + 7 * DAY) throw new Error(`${current}: rule ${id} expires ${body.expiresAt}`);
+    await see(button('Edit', id), `Edit rule ${id}`, 'console.log');
+  }
+  await button('Unmute', 4).click();
+  await button('Unmute', 4).waitFor({ state: 'detached', timeout: WAIT_MS });
+  if (JSON.stringify(sent.at(-1)) !== '["PATCH",4,{"muted":false}]') throw new Error(`${current}: Unmute sent ${JSON.stringify(sent.at(-1))}`);
+  if (!await button('Use again', 4).evaluate((el) => el === document.activeElement)) throw new Error(`${current}: the focus is lost with the Unmute button`);
+});
+
+// answers the page of an instrument with the timeframe of the address, because the seed stores no H1 candles
+const stubTimeframes = async (page) => {
+  const detail = await api('GET', '/instruments/smoke-test');
+  await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => {
+    const granularity = new URL(route.request().url()).searchParams.get('granularity') ?? 'M5';
+    return route.fulfill({ json: { ...detail, granularity, granularities: ['M5', 'H1'].map((g) => ({ granularity: g, candles: 3, last: null })) } });
+  });
+};
+
+scenario('a rule that is not watched links to its instrument and timeframe', async (page) => {
+  await stubTimeframes(page);
+  await listRules(page, () => [listedRule(1), listedRule(2, { timeframe: 'H1', reason: 'pair not watched' })]);
+  await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  const link = alertRulesCard(page).getByRole('link', { name: /^Watch / });
+  await see(link, 'Watch SMOKE/TEST H1', 'console.log');
+  if ((await link.allTextContents()).join() !== 'Watch SMOKE/TEST H1') throw new Error(`${current}: the links are ${await link.allTextContents()}`);
+  await link.click();
+  await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1', { timeout: WAIT_MS });
+  await see(page.getByRole('checkbox', { name: 'Signal alerts H1', exact: true }), 'Signal alerts H1', 'console.log');
+});
+
+scenario('Add a rule opens the chat of the chosen pair with the message field in view', async (page) => {
+  await stubTimeframes(page);
+  await listRules(page, () => []);
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { watchers: 'SMOKE/TEST|M5, SMOKE/TEST|H1' } } }));
+  let late; // the watches card stands above the chat on a phone
+  await page.route(WATCHES, async (route) => { await late?.promise; await route.fulfill(watchList([watchOf(1, 'open', '', [])])); });
+  const field = page.getByLabel('Message', { exact: true });
+  const inView = () => field.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= document.querySelector('.nav').getBoundingClientRect().bottom && r.bottom <= innerHeight; });
+  for (const width of [390, 1440]) {
+    late = undefined;
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+    const card = alertRulesCard(page);
+    await press(card.getByText('Add a rule', { exact: true }), 'Add a rule', 'console.log');
+    const links = (await card.locator('details a').allTextContents()).join();
+    if (links !== 'SMOKE/TEST M5,SMOKE/TEST H1') throw new Error(`${current}: the links are ${links}`);
+    late = Promise.withResolvers();
+    await card.getByRole('link', { name: 'SMOKE/TEST H1', exact: true }).click();
+    await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1#chat', { timeout: WAIT_MS });
+    await see(page.locator('section.card', { has: field }).getByText('SMOKE/TEST · H1', { exact: true }), 'the chat of SMOKE/TEST H1', 'console.log');
+    late.resolve();
+    await see(watchesCard(page), 'Follow-through watches', 'console.log');
+    if (!await inView()) throw new Error(`${current}: the message field is out of view at ${width} px`);
+  }
+  // after an input of the user, a change of the page scrolls nowhere
+  await page.mouse.move(700, 400);
+  await page.mouse.wheel(0, -5000);
+  await page.waitForFunction(() => scrollY === 0, null, { timeout: WAIT_MS });
+  await page.evaluate(() => new Promise((done) => { document.body.append(document.createElement('i')); requestAnimationFrame(() => requestAnimationFrame(done)); }));
+  if (await page.evaluate(() => scrollY)) throw new Error(`${current}: the page scrolls back to the chat after the user left it`);
 });
 
 scenario('a sent signal raises one browser notification', async (page) => {
@@ -565,6 +712,8 @@ scenario('a rejected proposal shows its rejection in the feed and raises no brow
   await page.goto(BASE + '/alerts', { waitUntil: 'load' });
   const got = await raised();
   if (got !== 'Accepted agent proposes to open long') throw new Error(`${current}: raised "${got}"`);
+  const body = await page.evaluate(() => window.raised[0].body);
+  if (body !== 'Trend is up.') throw new Error(`${current}: the notification reads "${body}"`);
   for (const [agent, detail] of [['Rejected', 'Rejected by the safety checks: too late; the price is stale'], ['Accepted', 'Trend is up.']]) {
     const row = page.locator('tr', { has: page.getByRole('link', { name: `${agent} agent proposes to open long`, exact: true }) });
     await see(row.getByText(detail, { exact: true }), detail, 'console.log');

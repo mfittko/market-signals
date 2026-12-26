@@ -504,12 +504,26 @@ for (const width of [1280, 390]) {
     await saves(llm, saveIn(llm), { OPENAI_BASE_URL: 'https://models.example/v2', OPENAI_API_KEY: 'sk-draft' }, { OPENAI_BASE_URL: 'https://models.example/v2' });
     assert.equal(await key.inputValue(), '');
 
-    await saves(alerts, alerts.getByRole('checkbox', { name: /^Pushover/ }), { PUSHOVER_ENABLED: '1' });
+    const pushover = alerts.getByRole('checkbox', { name: /^Pushover/ });
+    const reason = alerts.getByText('Save both keys below first. Then you can switch this on.', { exact: true });
+    const stays = async (what) => {
+      const blank = sent.length;
+      await pressed(page, pushover);
+      await reason.waitFor();
+      await ticked(pushover, false);
+      assert.equal(sent.length, blank, `Pushover was switched on with ${what}`);
+    };
+    await stays('no key');
     await alerts.getByLabel('Pushover user key').fill('user-1');
     await saves(alerts, saveIn(alerts, 'Save Pushover keys'), { PUSHOVER_USER: 'user-1' }, { PUSHOVER_USER: MASK });
     const blank = sent.length;
     await page.keyboard.press('Enter');
     assert.equal(sent.length, blank, 'a button without a typed key saved');
+    await stays('one key');
+    await alerts.getByLabel('Pushover app token').fill('token-1');
+    await saves(alerts, saveIn(alerts, 'Save Pushover keys'), { PUSHOVER_TOKEN: 'token-1' }, { PUSHOVER_TOKEN: MASK });
+    assert.equal(await reason.count(), 0, 'the reason stays with both keys');
+    await saves(alerts, pushover, { PUSHOVER_ENABLED: '1' });
 
     const footnotes = filter.getByRole('checkbox', { name: 'Show source footnotes on breaking news' });
     await ticked(footnotes, true); // Go shows them while the key is unset
@@ -540,7 +554,36 @@ for (const width of [1280, 390]) {
   }, GO_SETTINGS);
 }
 
-await scenario('a provider change keeps the old flat model at its provider', '', 1280, async ({ stack, open }) => {
+for (const width of [1440, 390]) {
+  await scenario('the address opens the notifications card, and Pushover without keys can only be switched off', '', width, async ({ stack, open, context }) => {
+    // the rows of the markets arrive late and move the card down
+    const late = Promise.withResolvers();
+    await context.route('**/api/v1/desk', async (route) => { await late.promise; await route.fallback(); });
+    const page = await open('/settings#notifications');
+    const alerts = cardNamed(page, 'Alerts and notifications');
+    await alerts.waitFor();
+    late.resolve();
+    await page.getByRole('checkbox', { name: 'BTC/USD M5 alerts', exact: true }).waitFor();
+    const [top, nav] = await alerts.evaluate((el) => [el.getBoundingClientRect().top, document.querySelector('.nav').getBoundingClientRect().bottom]);
+    assert.ok(top >= nav && top < 450, `the card starts at ${top}, with the menu end at ${nav}`);
+
+    const sent = patchesOf(page);
+    const pushover = alerts.getByRole('checkbox', { name: /^Pushover/ });
+    await ticked(pushover, true);
+    await alerts.getByText('No phone message is sent, because a key is missing. Save both keys below.', { exact: true }).waitFor();
+    await pressed(page, pushover);
+    await says(alerts, 'status', 'Saved.');
+    await ticked(pushover, false);
+    assert.ok(await focused(pushover), 'the box loses the focus when it is switched off');
+    assert.equal((await stack.stored()).settings.PUSHOVER_ENABLED, '0');
+    await pressed(page, pushover);
+    await alerts.getByText('Save both keys below first. Then you can switch this on.', { exact: true }).waitFor();
+    await ticked(pushover, false);
+    assert.equal(sent.length, 1, 'Pushover was switched on without keys');
+  }, { ...GO_SETTINGS, PUSHOVER_ENABLED: '1' });
+}
+
+await scenario('a provider change keeps the old flat model at its provider','', 1280, async ({ stack, open }) => {
   const page = await open();
   const llm = cardNamed(page, 'Chat and model');
   await llm.getByLabel('Provider').selectOption('claude-code');

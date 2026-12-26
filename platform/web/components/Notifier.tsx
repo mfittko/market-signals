@@ -22,7 +22,8 @@ export function Notifier() {
         // a proposal or trade older than 30 minutes is history; the other kinds carry their own age limit
         const fresh = e.notifies ?? Date.now() - timeMs(e.at) < 30 * 60_000;
         if (seen && fresh && prefs[e.kind === 'rule' || e.kind === 'watch' ? 'signal' : e.kind]) {
-          const n = new Notification(e.title, { body: e.detail.slice(0, 180), tag: e.id });
+          // the condition of a rule can name buy or sell, so it stays in the console
+          const n = new Notification(e.title, { body: e.kind === 'rule' ? '' : e.detail.slice(0, 180), tag: e.id });
           n.onclick = () => { window.focus(); if (e.href) window.location.href = e.href; n.close(); };
         }
       }

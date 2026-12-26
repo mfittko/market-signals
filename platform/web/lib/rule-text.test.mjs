@@ -51,6 +51,7 @@ test('the state label follows the state first and then the reason', () => {
   assert.equal(label('active', ''), 'Active');
   assert.equal(label('active', 'waiting for data'), 'Waiting for data');
   assert.equal(label('active', 'news_escalation disabled'), 'Disabled');
+  assert.equal(ruleState({ state: 'active', reason: 'news_escalation disabled' }).note, 'News conditions are not available yet, so this rule never fires.');
   assert.equal(label('active', 'pair not watched'), 'Not watched');
   assert.equal(label('muted', 'pair not watched'), 'Muted');
   assert.equal(label('expired', 'pair not watched'), 'Expired');

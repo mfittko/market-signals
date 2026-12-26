@@ -1,15 +1,19 @@
 'use client';
+import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, type ApiError } from '@/lib/api';
 import { alertRulesSchema, type AlertRule } from '@/lib/contract';
-import { conditionText, DELIVERY, firesWhen, localInput, modeText, ruleBody, ruleState, THRESHOLD_LABEL } from '@/lib/rule-text';
+import { chartLink, pairsOf, useStoredSettings } from '@/lib/alerts';
+import { conditionText, DELIVERY, firesWhen, localInput, modeText, ruleBody, ruleState, THRESHOLD_LABEL, UNWATCHED } from '@/lib/rule-text';
 import { timeMs, when } from '@/lib/time';
+import { PhoneMessages } from '@/components/MoreSettings';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-// The operator's alert rules with their state. There is no create control: a rule comes from a chat draft or the api.
+// The operator's alert rules with their state. A new rule comes from a chat draft or the api, so "Add a rule" opens the chat.
 export function AlertRules() {
+  const settings = useStoredSettings();
   const [rules, setRules] = useState<AlertRule[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleted, setDeleted] = useState('');
@@ -39,6 +43,12 @@ export function AlertRules() {
         A rule records its fires and shows the last one here. {DELIVERY} Rules are checked on completed bars only. When the checks are further apart than
         one bar, a bar that opened more than three bars before the check is never evaluated.
       </p>
+      <PhoneMessages s={settings} />
+      {settings && <details>
+        <summary style={{ cursor: 'pointer', lineHeight: '40px' }}>Add a rule</summary>
+        <p className="small muted" style={{ margin: 0 }}>Choose a watched market. Its chat opens. Describe the alert there, then check the draft and create it.</p>
+        <div className="chips" style={{ columnGap: 16 }}>{pairsOf(settings).map(([i, g]) => <Link key={`${i}|${g}`} style={{ lineHeight: '40px' }} href={`${chartLink(i, g)}#chat`}>{i} {g}</Link>)}</div>
+      </details>}
       <p ref={status} tabIndex={-1} role="status" className={deleted ? 'msg ok' : 'sr-only'}>{deleted}</p>
       {error && <p className="msg err" role="alert">{error}{rules && ' The list shows the last loaded rules.'}</p>}
       {!rules ? !error && <Loading /> : rules.length === 0 ? <div className="empty">No alert rules.</div> : (
@@ -80,6 +90,8 @@ function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Pr
   useEffect(() => setError((e) => (e?.text === NOT_RELOADED ? null : e)), [r]);
   const close = () => { setEditing(false); setError(null); editButton.current?.focus(); };
   const { label, cls, note } = ruleState(r);
+  const ended = r.state === 'fired' || r.state === 'expired';
+  const edit = ended ? 'Use again' : 'Edit';
   const problem = error && <p key={error.text} ref={reveal} className="msg err" role="alert" style={{ gridColumn: '1 / -1', margin: 0 }}>{error.text}</p>;
   return (
     <li className="agent">
@@ -87,11 +99,12 @@ function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Pr
       <div><span className={`pill ${cls}`}>{label}</span></div>
       <div className="small muted" style={{ gridColumn: '1 / -1' }}>
         Rule {r.id} · {modeText(r)} · {r.lastFire ? <>Last fire: bar of {when(r.lastFire.barTime)}, close {r.lastFire.close}, <span className={r.lastFire.delivery === 'failed' ? 'bad-t' : undefined}>message {r.lastFire.delivery || 'not sent'}</span></> : 'No fire yet'} · {r.state === 'fired' ? 'Ended' : r.state === 'expired' ? 'Expired' : 'Expires'} {when(r.expiresAt)}
-        {note && <div>{note}</div>}
+        {note && <div>{note}{note === UNWATCHED && <> <Link href={chartLink(r.instrument, r.timeframe)}>Watch {r.instrument} {r.timeframe}</Link></>}</div>}
       </div>
       <div className="chips" style={{ gridColumn: '1 / -1' }}>
-        <button ref={editButton} type="button" className="ghost" aria-label={`Edit rule ${r.id}`} aria-expanded={editing} onClick={() => { if (refused(false)) return; if (editing) close(); else { setError(null); setEditing(true); } }}>Edit</button>
-        <button type="button" className="ghost" aria-label={`${r.muted ? 'Unmute' : 'Mute'} rule ${r.id}`} onClick={() => void send({ method: 'PATCH', body: JSON.stringify({ muted: !r.muted }) }, false)}>{r.muted ? 'Unmute' : 'Mute'}</button>
+        <button ref={editButton} type="button" className="ghost" aria-label={`${edit} rule ${r.id}`} aria-expanded={editing} onClick={() => { if (refused(false)) return; if (editing) close(); else { setError(null); setEditing(true); } }}>{edit}</button>
+        {/* Unmute of an ended rule removes this button, which held the focus */}
+        {(r.muted || !ended) && <button type="button" className="ghost" aria-label={`${r.muted ? 'Unmute' : 'Mute'} rule ${r.id}`} onClick={() => void send({ method: 'PATCH', body: JSON.stringify({ muted: !r.muted }) }, false, () => { if (ended) editButton.current?.focus(); })}>{r.muted ? 'Unmute' : 'Mute'}</button>}
         <button type="button" className="ghost" aria-label={`Delete rule ${r.id}`} onClick={(e) => { e.currentTarget.focus(); dialog.current?.showModal(); }}>Delete</button>
       </div>
       {!error?.inForm && problem}
@@ -106,7 +119,8 @@ function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Pr
 // The form keeps the rule it opened with, so a refresh of the list changes no field.
 function RuleForm({ current, problem, onSave, onCancel }: { current: AlertRule; problem: ReactNode; onSave: (body: ReturnType<typeof ruleBody>) => void; onCancel: () => void }) {
   const [rule] = useState(current);
-  const [edits, setEdits] = useState<Record<string, string>>({});
+  // a past expiry is always refused, so the form offers a new one
+  const [edits, setEdits] = useState((): Record<string, string> => (timeMs(rule.expiresAt) > Date.now() ? {} : { expires: localInput(Date.now() + 7 * 86400_000) }));
   const field = (key: string, stored: string) => ({ value: edits[key] ?? stored, onChange: (e: { target: { value: string } }) => setEdits({ ...edits, [key]: e.target.value }), required: true });
   const submit = (e: FormEvent) => { e.preventDefault(); onSave(ruleBody(rule, edits)); };
   return (
