@@ -67,7 +67,7 @@ function SettingSwitch({ name, field, unset, hint, reload, children }: { name: s
 
 export const DesignCard = ({ reload }: { reload: Reload }) => <Card title="Console">
   <SettingSwitch name="Console design" field="newDesign" unset={false} reload={reload}
-    hint="When on, the Desk shows the system status and your open paper positions, and it lists markets with a paused bot first. The switch applies to every browser.">New design</SettingSwitch>
+    hint="When on, the Desk shows the system status and your open paper positions, and it lists markets with a paused bot first. The Settings page shows its cards in tabs. The switch applies to every browser.">New design</SettingSwitch>
 </Card>;
 
 type Reload = () => Promise<boolean>;
@@ -201,7 +201,7 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
   };
   return (
     <Card title="Signal filter and news">
-      <form className="form" onSubmit={submit}>
+      <form className="form filter-form" onSubmit={submit}>
         {field('freshBars', 'bars')}
         {field('impulseVolMult', 'at least 1')}
         {field('impulseVolWindow', 'bars')}

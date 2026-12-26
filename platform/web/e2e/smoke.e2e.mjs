@@ -20,7 +20,8 @@
 // link, the names of the verdicts, the signals table on a phone and the bot label of the instrument page. The stream
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks, the order and the height of the tiles, the controls and
-// the market filter on a phone and the messages. The checks of failed reads read what the Desk, the instrument page and the position page keep and say.
+// the market filter on a phone and the messages. One check measures each tab of the new Settings page. The checks of
+// failed reads read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -183,9 +184,9 @@ const layoutFaults = async () => {
   return [...faults];
 };
 // the layout faults of the open page at each width
-const measureLayout = async (page) => {
+const measureLayout = async (page, widths = LAYOUT_WIDTHS) => {
   const faults = [];
-  for (const width of LAYOUT_WIDTHS) {
+  for (const width of widths) {
     await page.setViewportSize({ ...VIEWPORTS.desktop, width });
     let found = await page.evaluate(layoutFaults);
     // on a loaded machine a chart can render its new width after the first measurement
@@ -2082,6 +2083,29 @@ Object.assign(PAGE_CHECKS, {
     ]) {
       const got = await measure(html);
       expect(got.length === want.length && got.every((fault, i) => want[i].test(fault)), `${html} gives ${JSON.stringify(got)}`);
+    }
+  },
+  'each tab of the new Settings page has no layout fault at any width, and the five tabs share one row at 390 px': async (page) => {
+    const bot = (enabled) => ({ enabled, allocationPct: 40, strategyName: 'a-strategy-with-a-very-long-name-of-48-characters' });
+    const state = deskState(true);
+    state['/settings'].settings.bot = { bots: { 'WTICO/USD|M5': bot(true), 'NAS100/USD|M15': bot(true), 'XAG/USD|M15': bot(false) } };
+    state['/health'].bots = [{ combo: 'NAS100/USD|M15', pause: { id: 1, reason: 'closed trades lost 690.00, limit 666.67' } }];
+    await stubDesk(page, state);
+    await page.goto(BASE + '/settings', { waitUntil: 'load' });
+    await page.getByRole('button', { name: 'Resume NAS100/USD M15 paper bot', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const tabs = page.getByRole('tab');
+    const names = await tabs.allTextContents();
+    expect(names.join() === 'Bots,Alerts,Models,Filter,Console', `the tabs are ${names}`);
+    for (const name of names) {
+      await page.getByRole('tab', { name, exact: true }).click();
+      await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      if (name === 'Alerts') await page.getByRole('checkbox', { name: 'EUR/USD H1 alerts', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      // at 561 px, the smallest width with one row for each bot, the row has the least space
+      const faults = await measureLayout(page, name === 'Bots' ? [...LAYOUT_WIDTHS, 561] : undefined);
+      expect(!faults.length, `${name}: ${faults.join('; ')}`);
+      await page.setViewportSize(VIEWPORTS.phone);
+      const boxes = await tabs.evaluateAll((els) => els.map((el) => { const { top, height } = el.getBoundingClientRect(); return { top, height }; }));
+      expect(boxes.every((b) => b.top === boxes[0].top && b.height >= 44), `${name}: the tabs stand at ${JSON.stringify(boxes)}`);
     }
   },
   'the Desk with full data has no layout fault at any width, in both designs': async (page) => {
