@@ -159,7 +159,7 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
             <p className="small muted">They fire while a console tab is open. Each preference applies to this browser only.</p>
           </>}
         </div>
-        <label><span><input type="checkbox" checked={pushover} disabled={busy} aria-disabled={locked} style={{ opacity: locked ? 0.5 : undefined }} aria-describedby={keys ? undefined : 'pushover-keys'} onChange={(e) => { const PUSHOVER_ENABLED = e.target.checked ? '1' : '0'; if (!locked) void run(() => ({ PUSHOVER_ENABLED }), undefined, bl); }} /> Pushover on the phone for signals, alert rules, follow-through watches, the weekly strategy review and a paused paper bot</span></label>
+        <label><span><input type="checkbox" checked={pushover} disabled={busy} aria-disabled={locked} aria-describedby={keys ? undefined : 'pushover-keys'} onChange={(e) => { const PUSHOVER_ENABLED = e.target.checked ? '1' : '0'; if (!locked) void run(() => ({ PUSHOVER_ENABLED }), undefined, bl); }} /> Pushover on the phone for signals, alert rules, follow-through watches, the weekly strategy review and a paused paper bot</span></label>
         {!keys && <span id="pushover-keys" className="small muted">{pushover ? 'No phone message is sent, because a key is missing. Save both keys below.' : 'Save both keys below first. Then you can switch this on.'}</span>}
         <label>Pushover user key {s.PUSHOVER_USER === MASK && <span className="muted small">(stored, leave blank to keep)</span>}
           <input type="password" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" placeholder={s.PUSHOVER_USER === MASK ? MASK : ''} /></label>
