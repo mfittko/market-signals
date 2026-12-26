@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -43,7 +44,7 @@ func env(k, d string) string {
 }
 
 func main() {
-	addr := flag.String("addr", env("MS_API_ADDR", "127.0.0.1:8080"), "listen address (keep it on loopback)")
+	addr := flag.String("addr", env("MS_API_ADDR", "127.0.0.1:8080"), "listen address (an address that is not loopback needs MS_LOGIN)")
 	dbPath := flag.String("db", os.Getenv("MS_DB_PATH"), "SQLite database file (default $MS_DB_PATH)")
 	seed := flag.Bool("seed", false, "create the default demo agents when missing")
 	flag.Parse()
@@ -68,8 +69,25 @@ func main() {
 	}
 }
 
+// consoleLogin parses the value of MS_LOGIN and refuses to serve addr without a login unless it is a loopback address.
+func consoleLogin(value, addr string) (api.Login, error) {
+	login, err := api.ParseLogin(value)
+	if err != nil || login != (api.Login{}) {
+		return login, err
+	}
+	host, _, _ := net.SplitHostPort(addr)
+	if ip, err := netip.ParseAddr(host); host != "localhost" && (err != nil || !ip.IsLoopback()) {
+		return login, fmt.Errorf("the listen address %q is not a loopback address with a port, and no login is configured; set MS_LOGIN=<name>:<password>, or listen on loopback such as 127.0.0.1:8080", addr)
+	}
+	return login, nil
+}
+
 // start prepares the database and the server, then hands both to run.
 func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool, worker, ingest string) error {
+	login, err := consoleLogin(os.Getenv("MS_LOGIN"), addr)
+	if err != nil {
+		return fmt.Errorf("refusing to start: %w", err)
+	}
 	// One control plane per database: a second reaper and monitor would duplicate or reap the first one's runs.
 	// The OS frees the stack lock when the process ends, also on os.Exit and kill -9.
 	store, release, err := db.OpenStack(ctx, dbPath, "ms-api "+addr)
@@ -84,7 +102,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 			return fmt.Errorf("seed: %w", err)
 		}
 	}
-	cfg := api.Config{WorkerToken: worker, IngestToken: ingest, AllowedOrigins: parseOrigins(env("MS_ALLOWED_ORIGINS", "localhost:3000,127.0.0.1:3000")), BackupDir: os.Getenv("MS_BACKUP_DIR"), OperatorToken: os.Getenv("MS_OPERATOR_TOKEN")}
+	cfg := api.Config{WorkerToken: worker, IngestToken: ingest, AllowedOrigins: parseOrigins(env("MS_ALLOWED_ORIGINS", "localhost:3000,127.0.0.1:3000")), BackupDir: os.Getenv("MS_BACKUP_DIR"), OperatorToken: os.Getenv("MS_OPERATOR_TOKEN"), Login: login}
 	cfg.STTBin = os.Getenv("MS_STT_BIN")
 	home, _ := os.UserHomeDir()
 	claude := runtime.FindClaude(home, os.Getenv("PATH"))

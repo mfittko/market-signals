@@ -110,6 +110,50 @@ To open the launchd console over Tailscale and let push links reach it:
 The mock agent schedules a 15 second follow-up when the price comes from a forming candle. Start a mock run through the API without `"source":"demo"` to see
 the run wait, release the worker and resume as a second attempt.
 
+### Login
+
+`MS_LOGIN=<name>:<password>` makes the api ask for a login. One copy has one login. While `MS_LOGIN` is unset or empty,
+the api asks for none and refuses to start on an address that is not loopback (`MS_API_ADDR`, `-addr`).
+
+The console shows no login form yet, so do not set `MS_LOGIN` on a stack whose console you use.
+`scripts/dev.sh` still passes `MS_LOGIN`, password included, to the worker and the console, so do not set it on a stack
+that `dev.sh` starts yet.
+
+- Create a password with `openssl rand -hex 16`. Add the line `MS_LOGIN=<name>:<password>` to the env file of the stack
+  and restart the api. The name has 1 to 40 characters of `a-z`, `0-9`, `.`, `_` and `-`, and `local` is not allowed. The
+  password has at least 16 characters. The shell reads the env file, so put a value with other characters in single
+  quotes. The api refuses to start with an invalid value.
+- Log in with `POST /api/v1/session`. It returns `{"login": true, "user": "<name>"}`, or 404 while no login is configured.
+  The answer sets the cookie `ms_session`, which is valid for 30 days and survives an api restart. This stores it in the
+  file `ms-cookie` and reads the settings with it. curl reads the body from the terminal, so the password does not reach
+  the shell history. Type `{"user": "<name>", "password": "<password>"}`, press Enter and then Ctrl-D:
+
+  ```sh
+  curl -c ms-cookie -d @- http://127.0.0.1:8081/api/v1/session
+  curl -b ms-cookie http://127.0.0.1:8081/api/v1/settings
+  ```
+
+- `GET /api/v1/session` returns the user name and whether a login is configured: `{"login": true, "user": "<name>"}`.
+  Without a login it returns `{"login": false, "user": "local"}`.
+- `DELETE /api/v1/session` logs out one browser by removing its cookie. It returns `{"ok": true}`.
+- To end all sessions, set a new password and restart the api.
+- To remove the login, delete the line and restart the api. The api must then listen on loopback.
+
+A request without a valid session gets 401 with the code `login_required`, also for an unknown path. A wrong name or
+password gets 401 with `login_failed`, and the api logs one warning without the entered values. The routes with a worker,
+ingest or operator token need that token and no session. `GET /api/v1/health` without a session returns only `ok` and
+`build`. A direct call from the same machine without a proxy header gets the full answer, because the watchdog needs it.
+
+Known limits:
+
+- A logout removes the cookie from one browser only. A copied cookie works until its 30 days end or the password changes.
+- An open event stream continues until it reconnects.
+- The browser also sends the cookie to other programs on the same host name with another port. Give a public copy its own
+  host name.
+- When a session ends while you type in the console, the login loses the text. This can happen once in 30 days.
+- The api does not limit login attempts.
+- `scripts/smoke.sh` does not work on a stack with a login.
+
 ## Feed it real engine events
 
 Start the engine with the hook enabled. Use a copy of `data/` so nothing touches the live database.
@@ -152,6 +196,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | Tool allowlist and budget are enforced at execution, every denial audited | `queue_test.go`, `api_test.go` |
 | Instrument scope comes from the snapshot and ignores model arguments | `api_test.go` |
 | Forming candles never reach an agent | `api_test.go` |
+| With a login, every registered route except the login, health and the token routes answers 401 without a session | `api/login_test.go` `TestEveryRouteWithoutASessionNeedsALogin` |
 | Failure, malformed output, exhausted attempts and expiry all end in a recorded hold | `queue_test.go`, `runtime_test.go` |
 | An invalid proposal (wrong-side stop, halted, stale, foreign position) is rejected and stays uncommitted | `domain/decision_test.go`, `queue_test.go` |
 | Timed follow-up releases the worker and resumes with a fresh attempt | `queue_test.go` |
@@ -188,7 +233,7 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 | Awaiting approval state | present in the schema, unused because nothing executes |
 | Pi runtime | not built; see the spike findings |
 | Checkpoint and resume | reported as unsupported; an interrupted attempt is recorded and a bounded replacement starts fresh |
-| Auth | loopback only, bearer tokens for worker and engine endpoints, origin guard on browser writes |
+| Auth | loopback only without a [login](#login), one login per copy, bearer tokens for worker, engine and operator endpoints, origin guard on browser writes |
 | Go port of the portfolio engine | the Go paper ledger is built; see [Paper ledger](#paper-ledger) |
 
 ## Console contract
@@ -383,7 +428,7 @@ also identifies which conditions the existing monitor accepts as tripwires.
 - A write answers `{"ok": true, "id": <id>}`. A refusal answers `{"error": <text>}`: 400 names the invalid field, 404
   means an unknown id, and 409 names the limit.
 
-The routes need no token. The host and origin guards of the console routes cover them. No chat tool or worker
+The routes need no token. The host and origin guards and the [login](#login) of the console routes cover them. No chat tool or worker
 tool reaches them.
 
 The console chat has one rule tool, `draft_alert_rule`. It only drafts a rule and writes nothing. It takes `conditions` and
