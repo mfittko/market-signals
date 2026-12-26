@@ -137,6 +137,11 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
   .nav a[aria-current] img { padding-bottom: 1px; border-bottom: 2px solid var(--accent); } /* at the height of the underline of the other links */
   .nav img + span { position: absolute; inset: 0; clip-path: inset(50%); } /* hides the word only for the eye */
 }
+/* a phone that is held sideways: the menu scrolls away, and the waiting text has the height of the low chart with its legend row */
+@media (max-height: 500px) and (min-width: 560px) {
+  html { scroll-padding-top: 16px; } .nav { position: static; }
+  .chart-wait { min-height: calc(max(180px, 60dvh) + 40px); }
+}
 .inst-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 .inst { display: grid; gap: 8px; color: inherit; } .inst:hover { text-decoration: none; border-color: var(--accent); }
 .fav { background: none; border: 0; padding: 0; min-width: 28px; min-height: 28px; font-size: 16px; line-height: 1; color: var(--muted); cursor: pointer; } .fav:hover, .fav.on { color: var(--warn); }

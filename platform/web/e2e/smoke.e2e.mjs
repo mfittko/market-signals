@@ -1,6 +1,6 @@
 // Route-family smoke of the built console. It drives every page under app/ in WebKit at a
-// desktop and a phone width, in light and dark, and measures the layout of each page at seven widths,
-// against a running console (next start) that proxies /api/v1 to an isolated Go API.
+// desktop and a phone width, in light and dark, and measures the layout of each page at seven widths and two
+// sizes of a phone in landscape, against a running console (next start) that proxies /api/v1 to an isolated Go API.
 // No engine runs, and no page may name one as a live source. The two routes
 // that need the market data provider are answered from fixtures/market-data.json inside the browser. Label checks read the mode chip
 // on / and /runs and the execution text, snapshot source and proposal text on the run page. One more check answers one
@@ -20,7 +20,7 @@
 // link, the names of the verdicts, the signals table on a phone and the bot label of the instrument page. The stream
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks, the order and the height of the tiles, the controls and
-// the market filter on a phone and the messages. The checks of failed reads read what the Desk, the instrument page and the position page keep and say.
+// the market filter on a phone and the messages. The landscape checks measure the charts and the menu. The checks of failed reads read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -39,9 +39,10 @@ const OUT = process.env.E2E_OUT ?? join(tmpdir(), 'console-e2e');
 const QUIET_MS = 500;
 const SETTLE_CAP_MS = 15000;
 const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
+const LANDSCAPE = { 'a landscape phone': { width: 844, height: 340 }, 'a small landscape phone': { width: 667, height: 320 } };
 const THEMES = ['light', 'dark'];
-// each range between two layout limits of globals.css, and the narrowest phone
-const LAYOUT_WIDTHS = [320, 390, 559, 768, 901, 1001, 1440];
+// each range between two layout limits of globals.css, the narrowest phone, and the phones in landscape
+const LAYOUT_SIZES = [...[320, 390, 559, 768, 901, 1001, 1440].map((width) => ({ ...VIEWPORTS.desktop, width })), ...Object.values(LANDSCAPE)];
 // the recovery line of every contract error; an unstubbed page that shows it failed to parse an api response
 const CONTRACT_RECOVERY = 'Rebuild and restart the console and the api from one commit.';
 const fixture = JSON.parse(readFileSync(join(here, 'fixtures/market-data.json'), 'utf8'));
@@ -133,13 +134,18 @@ const tabTo = async (page, locator) => {
   throw new Error(`Tab never reached ${locator}`);
 };
 // Runs in the page and returns one text for each layout fault: a page that scrolls sideways, a control whose text is wider than
-// its box, a control that a parent with hidden overflow cuts off, and two controls that overlap. A box that can scroll, and an
-// ellipsis from left to right, only limit what is visible. One pixel is for the rounding of the positions.
+// its box, a control that a parent with hidden overflow cuts off, two controls that overlap, and a chart that is higher than
+// the screen together with its toolbar, which stands above it in the same box. A box that can scroll, and an ellipsis
+// from left to right, only limit what is visible. One pixel is for the rounding of the positions.
 const layoutFaults = async () => {
   for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); // the charts follow a new width one frame later
   const faults = new Set();
   const { scrollWidth } = document.documentElement;
   if (scrollWidth > innerWidth) faults.add(`the page is ${scrollWidth} px wide`);
+  for (const chart of document.querySelectorAll('svg[role="img"]')) {
+    const high = chart.getBoundingClientRect().bottom - chart.parentElement.getBoundingClientRect().top;
+    if (high > innerHeight) faults.add(`the chart with its toolbar is ${Math.round(high)} px high on a screen of ${innerHeight} px`);
+  }
   const name = (el) => `${el.tagName.toLowerCase()} "${(el.getAttribute('aria-label') ?? el.textContent).replace(/\s+/g, ' ').trim().slice(0, 60)}"`;
   // Limits the box to what the parents from `el` up to `end` show of it. `cut` gets each parent that hides a part for good.
   const visible = ({ left, right, top, bottom }, el, end, cut) => {
@@ -182,18 +188,23 @@ const layoutFaults = async () => {
   }));
   return [...faults];
 };
-// the layout faults of the open page at each width
+// the layout faults of the open page at each size
 const measureLayout = async (page) => {
   const faults = [];
-  for (const width of LAYOUT_WIDTHS) {
-    await page.setViewportSize({ ...VIEWPORTS.desktop, width });
+  for (const size of LAYOUT_SIZES) {
+    await page.setViewportSize(size);
     let found = await page.evaluate(layoutFaults);
     // on a loaded machine a chart can render its new width after the first measurement
     if (found.length) found = await page.evaluate(layoutFaults);
-    faults.push(...found.map((fault) => `layout at ${width} px: ${fault}`));
+    faults.push(...found.map((fault) => `layout at ${size.width} by ${size.height} px: ${fault}`));
   }
   return faults;
 };
+// the texts of a chart that touch another text or a mark of a signal
+const labelOverlaps = (chart) => chart.evaluate((svg) => {
+  const parts = [...svg.querySelectorAll('text, polygon')].map((el) => ({ name: el.textContent || 'mark', text: el.tagName === 'text', box: el.getBoundingClientRect() }));
+  return parts.flatMap((a, i) => parts.slice(i + 1).filter((b) => (a.text || b.text) && Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left) > 1 && Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top) > 1).map((b) => `${a.name} and ${b.name}`));
+});
 const runningAnimations = (page) => page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length);
 
 // Opens /strategies with one unused strategy. Its newest version is 3 and its active version is 2. `archive` answers
@@ -398,13 +409,15 @@ const PAGE_CHECKS = {
     // both ends wrap, and a modified key changes nothing
     for (const [key, at] of [['ArrowRight', 1], ['ArrowRight', 0], ['ArrowLeft', 1], ['ArrowLeft', 0], ['End', 1], ['Home', 0], ['Shift+ArrowRight', 0]]) await expectTab(key, at);
   },
-  'run chart labels with five-digit prices fit at phone width': async (page) => {
+  ...Object.fromEntries(Object.entries({ 'phone width': VIEWPORTS.phone, ...LANDSCAPE }).map(([vp, viewport]) => [`run chart labels with five-digit prices fit at ${vp}`, async (page) => {
     const detail = await getJSON('/api/v1' + runPath);
     detail.run.proposal = { action: 'open', side: 'short', stop: 25120.4, target: 24780.6 };
     detail.run.legacyDecision = { action: 'open', side: 'short', stop: 25190.4, target: 24650.6 };
     detail.snapshot.payload.quote = { last: 25010.5 };
+    // the levels stand close together at the top, and the mark of the flip stands below the lowest bar
+    detail.snapshot.payload.flip = { signal: 'buy', time: detail.snapshot.payload.candles[2].time };
     await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: detail }));
-    await page.setViewportSize(VIEWPORTS.phone);
+    await page.setViewportSize(viewport);
     await page.goto(BASE + runPath, { waitUntil: 'load' });
     const chart = page.locator('.chart-card svg[role="img"]');
     for (const text of ['agent stop 25120.4', 'agent target 24780.6', 'engine stop 25190.4', 'engine target 24650.6', 'price 25010.5']) await chart.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
@@ -415,7 +428,13 @@ const PAGE_CHECKS = {
       return [...svg.querySelectorAll('text')].map((t) => [t.textContent, t.getBoundingClientRect().right - right]).filter(([, over]) => over > 0);
     });
     expect(!cut.length, `labels past the right edge, in px: ${JSON.stringify(cut)}`);
-  },
+    if (viewport === VIEWPORTS.phone) return; // only the low chart moves labels apart
+    expect(await chart.locator('polygon').count() === 1, 'the chart shows no mark of the flip');
+    const overlaps = await labelOverlaps(chart);
+    expect(!overlaps.length, `labels overlap: ${overlaps.join('; ')}`);
+    const order = await chart.getByText(/^(?:agent|engine|price) /).evaluateAll((els) => els.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map((el) => el.textContent.split(' ').pop()));
+    expect(order.join() === '25190.4,25120.4,25010.5,24780.6,24650.6', `from top to bottom the labels read ${order}`);
+  }])),
   'runs page keeps the gap under the pipeline health card': async (page) => {
     // the card stands above the runs only while a fault exists
     await page.route(BASE + '/api/v1/health', (route) => route.fulfill({ json: { ...health, degraded: [{ name: 'feed_age', detail: 'stored candles are behind' }] } }));
@@ -1403,6 +1422,13 @@ const alertMark = (page) => alertChart(page).getByText('alert', { exact: true })
 const barsShown = async (page) => Number(/of (\d+) bars/.exec(await alertChart(page).getAttribute('aria-label'))[1]);
 const localTime = (page, i) => page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), bar(i).replace('000000000', '000'));
 const linkTo = (i) => encodeURIComponent(bar(i).replace('.000000000', ''));
+// each page with a full chart; the chart of the page is the svg image directly in the box of the chart
+const pageChart = (page) => page.locator('.card div > svg[role="img"]');
+const CHART_PAGES = {
+  instrument: (page) => openAlert(page, 'granularity=M5'),
+  run: async (page) => { await openRun(page, {}); await pageChart(page).waitFor({ timeout: SETTLE_CAP_MS }); },
+  portfolio: async (page) => { await stubFeed(page); await page.goto(BASE + '/portfolio', { waitUntil: 'load' }); await pageChart(page).waitFor({ timeout: SETTLE_CAP_MS }); },
+};
 
 Object.assign(PAGE_CHECKS, {
   ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`an impulse link shows the alert, its price, reason and bar in the first view on ${vp}`, async (page) => {
@@ -1485,7 +1511,7 @@ Object.assign(PAGE_CHECKS, {
       if (step === 'the click') await page.reload({ waitUntil: 'load' });
     }
   },
-  ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`a bar with a held back flip and a sent impulse shows the impulse, and the Supertrend stays in the plot on ${vp}`, async (page) => {
+  ...Object.fromEntries(Object.entries({ ...VIEWPORTS, ...LANDSCAPE }).map(([vp, viewport]) => [`a bar with a held back flip and a sent impulse shows the impulse, and the Supertrend stays in the plot on ${vp}`, async (page) => {
     await page.setViewportSize(viewport);
     await openAlert(page, `granularity=M5&t=${linkTo(ALERT_BAR)}`);
     const chart = alertChart(page);
@@ -1498,7 +1524,60 @@ Object.assign(PAGE_CHECKS, {
     const line = await chart.locator('path[stroke="var(--good)"]').first().boundingBox();
     const labels = Math.min(...await chart.getByText(/^(?:\d\d:\d\d|[A-Z][a-z]{2} \d+)$/).evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top)));
     expect(line.y + line.height < labels, `the Supertrend ends at ${line.y + line.height}, and the time labels start at ${labels}`);
+    await page.mouse.move(0, 0); // the price of the pointer covers a label on purpose
+    const overlaps = await labelOverlaps(chart);
+    expect(!overlaps.length, `labels overlap: ${overlaps.join('; ')}`);
   }])),
+  ...Object.fromEntries(Object.entries(LANDSCAPE).map(([vp, viewport]) => [`the candle chart with its toolbar and the equity chart fit on the screen of ${vp}`, async (page) => {
+    await page.setViewportSize(viewport);
+    for (const [name, open] of Object.entries(CHART_PAGES)) {
+      await open(page);
+      const at = await pageChart(page).evaluate((svg) => {
+        svg.parentElement.scrollIntoView({ block: 'start' });
+        const box = svg.getBoundingClientRect();
+        return { height: box.height, top: svg.parentElement.getBoundingClientRect().top, bottom: box.bottom, screen: innerHeight };
+      });
+      expect(Math.abs(at.height - Math.max(180, viewport.height * 0.6)) <= 1 && at.top >= 0 && at.bottom <= at.screen, `the chart of the ${name} page is at ${JSON.stringify(at)}`);
+      await page.unrouteAll();
+    }
+  }])),
+  'a turn of the phone changes the height of an open chart and keeps its zoom': async (page) => {
+    for (const [name, height] of [['instrument', 300], ['portfolio', 220]]) {
+      await page.setViewportSize(VIEWPORTS.phone);
+      await CHART_PAGES[name](page);
+      if (name === 'instrument') await page.getByRole('button', { name: 'Show fewer candles' }).click();
+      const bars = await pageChart(page).getAttribute('aria-label');
+      await page.evaluate(() => { window.sameDocument = true; });
+      for (const [viewport, want] of [[LANDSCAPE['a landscape phone'], 204], [VIEWPORTS.phone, height]]) {
+        await page.setViewportSize(viewport);
+        await page.waitForFunction((px) => Math.abs(document.querySelector('.card div > svg[role="img"]').getBoundingClientRect().height - px) <= 1, want, { timeout: SETTLE_CAP_MS })
+          .catch(async () => { throw new Error(`the ${name} chart is ${(await pageChart(page).boundingBox()).height} px high at ${viewport.width} by ${viewport.height} px, want ${want}`); });
+        expect(await pageChart(page).getAttribute('aria-label') === bars, `the ${name} chart changed from ${bars} to ${await pageChart(page).getAttribute('aria-label')}`);
+      }
+      expect(await page.evaluate(() => window.sameDocument), `the ${name} page loaded again`);
+      await page.unrouteAll();
+    }
+  },
+  'the menu scrolls away on a landscape phone only, and a link to a card shows its title': async (page) => {
+    const title = page.getByRole('heading', { name: 'Alerts and notifications', exact: true });
+    for (const viewport of [...Object.values(LANDSCAPE), VIEWPORTS.phone, { width: 768, height: 900 }, VIEWPORTS.desktop]) {
+      await page.setViewportSize(viewport);
+      const away = viewport.height <= 500, size = `at ${viewport.width} by ${viewport.height} px`;
+      // the menu and the title after a scroll to the end, and after a link to the card
+      for (const hash of ['', '#notifications']) {
+        await page.goto('about:blank'); // a change of the hash alone loads no page
+        await page.goto(`${BASE}/settings${hash}`, { waitUntil: 'load' });
+        await title.waitFor({ timeout: SETTLE_CAP_MS });
+        if (!hash) await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+        await page.waitForFunction(() => scrollY > 100, null, { timeout: SETTLE_CAP_MS });
+        const menu = await page.locator('.nav').boundingBox();
+        expect(away ? menu.y + menu.height <= 0 : menu.y === 0, `${size} the menu is at ${JSON.stringify(menu)}`);
+        if (!hash) continue;
+        const box = await title.boundingBox();
+        expect(box.y >= Math.max(0, menu.y + menu.height) && box.y + box.height <= viewport.height, `${size} the title is at ${JSON.stringify(box)}, the menu at ${JSON.stringify(menu)}`);
+      }
+    }
+  },
   'a flip whose filter failed reads as not judged in the feed and in the table': async (page) => {
     const failed = 'filter error: gateway: timeout after 120 s';
     const rows = [{ ...signal(0, 'alert', 1), reason: failed }, { ...signal(1, 'alert', 1), kind: 'volume-impulse', reason: IMPULSE_REASON }, { ...signal(2, null, 1), reason: null }];
@@ -2035,7 +2114,7 @@ Object.assign(PAGE_CHECKS, {
       await page.unrouteAll();
     }
   },
-  'the layout measurement reports a wide page, a cut name, an overlap and a cut control, and no ellipsis and no box that can scroll': async (page) => {
+  'the layout measurement reports a wide page, a cut name, an overlap, a cut control and a high chart, and no ellipsis and no box that can scroll': async (page) => {
     // each example stands in its own row; the last row has the cases that are no fault
     const measure = async (html) => {
       await page.setContent(`<style>* { box-sizing: border-box; } body { margin: 0; } div { height: 40px; } button { width: 80px; padding: 0; white-space: nowrap; }</style>${html}`);
@@ -2050,6 +2129,9 @@ Object.assign(PAGE_CHECKS, {
       ['<div class="seg" style="width: 100px; overflow: hidden; white-space: nowrap"><button>One</button><button>Two</button></div>', [/^button "Two" is cut off by [\d.]+ px in div\.seg$/]],
       ['<div class="low" style="height: 10px; overflow: hidden"><button style="height: 30px">One</button></div>', [/^button "One" is cut off by 20\.0 px in div\.low$/]],
       ['<div class="low" style="height: 10px; overflow: hidden; text-overflow: ellipsis"><button style="height: 30px">One</button></div>', [/^button "One" is cut off by 20\.0 px in div\.low$/]],
+      // on the desktop screen of 900 px, with a toolbar of 40 px
+      ['<section><div></div><svg role="img" style="display: block; height: 861px"></svg></section>', [/^the chart with its toolbar is 901 px high on a screen of 900 px$/]],
+      ['<section><div></div><svg role="img" style="display: block; height: 860px"></svg></section>', []],
       [`<div><button style="overflow: hidden; text-overflow: ellipsis">${long}</button></div>
         <div><button><span style="display: block; overflow: hidden; text-overflow: ellipsis">${long}</span></button></div>
         <div style="width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"><a href="/">${long}</a></div>
@@ -2434,7 +2516,7 @@ try {
           note(`check aborted: ${e.message}`);
         }
         open = false;
-        const label = `${route} ${vp} ${theme}${measured ? `, layout at ${LAYOUT_WIDTHS.join(', ')} px` : ''}`;
+        const label = `${route} ${vp} ${theme}${measured ? `, layout at ${LAYOUT_SIZES.map((s) => `${s.width} by ${s.height}`).join(', ')} px` : ''}`;
         if (problems.length) {
           failed++;
           const shot = join(OUT, `${route.replace(/[^a-z0-9]+/gi, '_')}-${vp}-${theme}.png`);

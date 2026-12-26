@@ -18,20 +18,25 @@ function niceTicks(lo: number, hi: number, n: number) {
   return out;
 }
 
+// The height of a chart on a landscape phone, the screen of the media query in globals.css. 0 on every other screen.
+export const landscapeHeight = () => matchMedia('(max-height: 500px) and (min-width: 560px)').matches ? Math.max(180, Math.floor(innerHeight * 0.6)) : 0;
+
 export function EquityChart({ points, baseline }: { points: EquityPoint[]; baseline: number }) {
   const box = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(640);
+  const [low, setLow] = useState(0);
   const [hover, setHover] = useState<number | null>(null);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setW(Math.max(280, el.clientWidth)));
+    const measure = () => { setW(Math.max(280, el.clientWidth)); setLow(landscapeHeight()); };
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    setW(Math.max(280, el.clientWidth));
+    measure();
     return () => ro.disconnect();
   }, []);
 
-  const H = w < 480 ? 220 : 280;
+  const H = low || (w < 480 ? 220 : 280);
   const m = { l: w < 480 ? 52 : 64, r: 12, t: 12, b: 26 };
   const g = useMemo(() => {
     const t0 = points[0].t;
