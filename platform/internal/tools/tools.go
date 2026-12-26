@@ -56,7 +56,7 @@ func Definitions() []Def {
 func GoPortfolio(ctx context.Context, d *sql.DB) (map[string]any, error) {
 	pf, err := ledger.PaperPortfolio(ctx, d)
 	if err == nil && pf == nil {
-		err = errors.New("paper account not seeded; run the ledger import of the live switch steps in docs/job-owners.md")
+		err = errors.New("paper account not seeded; see the recovery for this answer under Balance reset in docs/job-owners.md")
 	}
 	return pf, err
 }

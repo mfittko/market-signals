@@ -273,7 +273,7 @@ export default function Desk() {
           <label className="switch"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> {newDesign ? 'Only with a bot or agent' : 'Only instruments with a bot or agent on, or a paused bot'} ({rows.filter(isActive).length} of {rows.length})</label>
         </div>
         {shown.length === 0 ? (
-          <Card><div className="empty">{rows.length === 0 ? <>No instruments yet. Run the importer to bring in the previous engine&apos;s instruments and bots.</> : `No ${favRows.length ? 'other ' : ''}instruments match these filters.`}
+          <Card><div className="empty">{rows.length === 0 ? 'No instruments yet. The api adds them when it starts. Read the api log, then restart the api.' : `No ${favRows.length ? 'other ' : ''}instruments match these filters.`}
             {rows.length > 0 && (active || market !== 'all') && <p><button type="button" className="show-all" onClick={() => {
               setMarket('all'); setActive(false);
               document.querySelector<HTMLButtonElement>('.filters button')?.focus(); // this button goes away
