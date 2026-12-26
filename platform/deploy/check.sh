@@ -21,6 +21,7 @@ export COMMIT MS_LOGIN MS_WORKER_TOKEN MS_INGEST_TOKEN MS_OPERATOR_TOKEN
 cleanup() {
   local code=$? n
   trap - EXIT
+  trap '' INT TERM # a second Ctrl-C must not end the cleanup
   for n in "${names[@]}"; do
     docker container inspect "$run-$n" >/dev/null 2>&1 || continue
     [ "$code" = 0 ] || { echo "--- log of $n"; docker logs --tail 20 "$run-$n"; } >&2 || true

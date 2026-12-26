@@ -23,7 +23,7 @@ the console calls the api at `127.0.0.1:8080`. The other two containers therefor
 and the api container publishes the port of the console.
 
 Put these lines in an env file outside the repository, with your own values. See [Login](../README.md#login) for the
-rules of the name and the password.
+rules of the name and the password. Docker reads the file without a shell, so write each value without quotes.
 
 ```sh
 MS_LOGIN=<name>:<password>
@@ -34,9 +34,11 @@ MS_ALLOWED_ORIGINS=127.0.0.1:3100
 TZ=Europe/Berlin
 ```
 
+Put the line with `MS_WORKER_TOKEN` in a second env file for the worker as well. The worker needs no other secret.
+
 ```sh
 docker run -d --name ms-api -p 127.0.0.1:3100:3000 --env-file <file> -v ms-db:/app/platform/.dev market-signals:local api
-docker run -d --name ms-worker --network container:ms-api -e MS_WORKER_TOKEN=<token> market-signals:local worker
+docker run -d --name ms-worker --network container:ms-api --env-file <worker file> market-signals:local worker
 docker run -d --name ms-console --network container:ms-api market-signals:local console
 ```
 
@@ -50,4 +52,5 @@ Open `http://127.0.0.1:3100` and log in. [Start a new copy](../README.md#start-a
 - One api runs per volume. A second one refuses to start and names the holder. Stop the first one, then start it again.
 - The console logs `fatal: ambiguous argument 'HEAD'` once at its start, because the image holds no commit. This has no
   effect. The console got its commit in the build.
-- When you create the api container again, create the other two again as well, because they use its network.
+- The other two containers use the network of the api container. After a restart of the api container, restart them as
+  well: `docker restart ms-worker ms-console`. When you create the api container again, create them again as well.
