@@ -1,0 +1,3 @@
+# The build sees only the history and takes the committed files from it, so no untracked file can reach the image.
+*
+!.git
