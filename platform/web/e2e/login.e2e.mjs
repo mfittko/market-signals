@@ -81,9 +81,9 @@ async function startStack(login) {
 
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
-async function scenario(name, login, width, run) {
+async function scenario(name, login, width, run, device = {}) {
   const stack = await startStack(login);
-  const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'en-US' });
+  const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'en-US', ...device });
   context.setDefaultTimeout(10_000);
   await context.route('**/api/v1/**', (route) => {
     const { pathname, search } = new URL(route.request().url());
@@ -106,7 +106,7 @@ async function scenario(name, login, width, run) {
   }
 }
 
-const form = (page) => page.getByRole('dialog', { name: 'Log in', exact: true });
+const form = (page) => page.getByRole('form', { name: 'Log in', exact: true });
 const heading = (page, name) => page.getByRole('heading', { name, exact: true, level: 1 });
 const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
 async function logIn(page) {
@@ -114,6 +114,13 @@ async function logIn(page) {
   await form(page).getByLabel('Password').fill(PASSWORD);
   await form(page).getByRole('button', { name: 'Log in', exact: true }).click();
   await form(page).waitFor({ state: 'detached' });
+}
+async function onlyLogin(page) {
+  await form(page).waitFor();
+  assert.equal(await page.getByRole('navigation').count(), 0, 'the menu stands beside the form');
+  assert.deepEqual(await page.getByRole('heading').allTextContents(), ['Log in'], 'a title of the page stands beside the form');
+  assert.equal(await page.getByRole('main').count(), 1);
+  assert.equal(await page.getByText('Cannot reach the control plane').count(), 0, 'the page reports an error of the connection');
 }
 
 for (const width of [1440, 390]) {
@@ -126,11 +133,7 @@ for (const width of [1440, 390]) {
     assert.equal(await user.getAttribute('autocomplete'), 'username');
     assert.equal(await password.getAttribute('autocomplete'), 'current-password');
     assert.equal(await password.getAttribute('type'), 'password');
-    await page.keyboard.press('Escape');
-    await page.keyboard.press('Escape');
-    assert.ok(await form(page).isVisible(), 'Escape closed the form');
 
-    await user.focus();
     await page.keyboard.type(NAME);
     await page.keyboard.press('Tab');
     assert.ok(await focused(password), 'Tab does not reach the password');
@@ -150,9 +153,9 @@ for (const width of [1440, 390]) {
 }
 
 await scenario('every page asks for the login and a failed connection does not', `${NAME}:${PASSWORD}`, 1440, async ({ page, context, base }) => {
-  for (const path of ['/', '/portfolio', '/evaluation', '/strategies', '/runs', '/runs/1', '/positions/1', '/alerts', '/settings']) {
+  for (const path of ['/', INSTRUMENT, '/portfolio', '/evaluation', '/strategies', '/runs', '/runs/1', '/positions/1', '/alerts', '/settings']) {
     await page.goto(base + path);
-    await form(page).waitFor();
+    await onlyLogin(page);
   }
   await context.route('**/api/v1/**', (route) => route.abort());
   await form(page).getByLabel('Name').fill(NAME);
@@ -163,6 +166,23 @@ await scenario('every page asks for the login and a failed connection does not',
   await page.goto(`${base}/settings`);
   await page.getByText(/^The settings could not be read/).waitFor();
   assert.equal(await form(page).count(), 0, 'a failed connection opened the form');
+});
+
+await scenario('the login page reads no data and replaces a page whose session ends', `${NAME}:${PASSWORD}`, 1440, async ({ page, context, base }) => {
+  const sent = [];
+  await page.goto(base + INSTRUMENT);
+  await form(page).waitFor();
+  page.on('request', (request) => { if (request.url().includes('/api/v1/')) sent.push(request.url()); });
+  await delay(5000); // the open page asks for its price every 2 s
+  assert.deepEqual(sent, [], 'the login page asks for data');
+
+  await logIn(page);
+  await heading(page, 'Smoke test').waitFor();
+  await context.clearCookies();
+  await onlyLogin(page);
+  await logIn(page);
+  await heading(page, 'Smoke test').waitFor();
+  assert.equal(page.url(), base + INSTRUMENT);
 });
 
 await scenario('with a session only an answer that asks for a login opens the form', `${NAME}:${PASSWORD}`, 1440, async ({ page, base }) => {
@@ -204,7 +224,6 @@ await scenario('a logout ends the session of this browser', `${NAME}:${PASSWORD}
   await form(page).waitFor();
   await page.reload();
   await form(page).waitFor();
-  await page.getByText(/^The settings could not be read/).waitFor();
   assert.equal(await page.getByRole('group', { name: 'Paper bots', exact: true }).count(), 0, 'the page shows settings after the logout');
   assert.equal(await button.count(), 0);
 });
@@ -234,6 +253,35 @@ await scenario('the form has the chosen colours', `${NAME}:${PASSWORD}`, 390, as
   assert.deepEqual(await shown('light', 'dark'), dark);
   assert.deepEqual(await shown('dark', 'light'), light);
 });
+
+// a touch device, because its fields have a larger font and are higher
+await scenario('the whole form fits on a phone without scrolling', `${NAME}:${PASSWORD}`, 390, async ({ page, base }) => {
+  await page.goto(`${base}/settings`);
+  await form(page).waitFor();
+  assert.equal(await form(page).getByLabel('Name').evaluate((el) => getComputedStyle(el).fontSize), '16px');
+  const fits = async (state) => {
+    for (const [width, height] of [[390, 844], [844, 340], [667, 320]]) {
+      await page.setViewportSize({ width, height });
+      const parts = {
+        logo: page.getByRole('main').locator('img'), name: form(page).getByLabel('Name'), password: form(page).getByLabel('Password'),
+        button: form(page).getByRole('button', { name: 'Log in', exact: true }),
+      };
+      for (const [part, locator] of Object.entries(parts)) {
+        const box = await locator.boundingBox();
+        assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height,
+          `${state}, ${width} by ${height} px: the ${part} is outside the screen: ${JSON.stringify(box)}`);
+      }
+      const content = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight]);
+      assert.deepEqual(content, [width, height], `${state}, ${width} by ${height} px: the page scrolls`);
+    }
+  };
+  await fits('empty form');
+  await form(page).getByLabel('Name').fill(NAME);
+  await form(page).getByLabel('Password').fill('wrong');
+  await form(page).getByRole('button', { name: 'Log in', exact: true }).click();
+  await form(page).getByRole('alert').getByText('Wrong name or password.', { exact: true }).waitFor();
+  await fits('wrong password');
+}, { hasTouch: true, isMobile: true });
 
 await browser.close();
 if (failed) { console.error(`${failed} scenario(s) failed`); process.exitCode = 1; }

@@ -92,6 +92,10 @@ dialog { width: min(440px, calc(100vw - 32px)); background: var(--surface); colo
 dialog::backdrop { background: rgba(0,0,0,.5); }
 dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var(--text); }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.login { min-height: 100dvh; display: grid; place-content: center; place-items: center; gap: 16px 32px; padding: 12px 16px; }
+.login-brand { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 18px; font-weight: 700; }
+.login form { width: min(340px, calc(100vw - 32px)); overflow-wrap: anywhere; }
+@media (max-height: 500px) and (min-width: 560px) { .login { grid-auto-flow: column; } } /* the form alone needs the height of a phone that is held sideways */
 .agent { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .agent:last-child { border-bottom: 0; }
 .tools { display: flex; flex-wrap: wrap; gap: 4px; grid-column: 1 / -1; }

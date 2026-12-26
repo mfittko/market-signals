@@ -140,7 +140,8 @@ You supply the rest:
 
 `MS_LOGIN=<name>:<password>` makes the api ask for a login. One copy has one login. While `MS_LOGIN` is unset or empty,
 the api asks for none and refuses to start on an address that is not loopback (`MS_API_ADDR`, `-addr`).
-The console shows a login form when a session is missing, and its Settings page has a "Log out" button.
+When a session is missing or ends, the console shows only a login page. After the login, the same address opens again.
+The Settings page has a "Log out" button.
 
 `scripts/dev.sh` still passes `MS_LOGIN`, password included, to the worker and the console, so do not set it on a stack
 that `dev.sh` starts yet.
