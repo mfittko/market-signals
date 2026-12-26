@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -38,6 +39,25 @@ func (s *Server) evaluation(w http.ResponseWriter, r *http.Request) {
 		Stale *bool `json:"stale"`
 		evaluation.Report
 	}{true, stale, report})
+}
+
+// shadowComparison returns what cmd/shadow-report prints, for the database of the api.
+func (s *Server) shadowComparison(w http.ResponseWriter, r *http.Request) {
+	tx, err := s.st.DB.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	defer tx.Rollback()
+	shadow, err := evaluation.ReadShadowTx(r.Context(), tx)
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		OK bool `json:"ok"`
+		evaluation.Shadow
+	}{true, shadow})
 }
 
 // strategyReviews returns every stored weekly review, newest first. The entries pass through as stored.
