@@ -17,8 +17,10 @@ export function RuleDraft({ draft: { rule, watched } }: { draft: Draft }) {
   const [created, setCreated] = useState<{ id: number; expiresAt: string } | null>(null);
   const [discarded, setDiscarded] = useState(false);
   const settings = useStoredSettings();
-  // the flag of the draft is as old as the draft, so it counts only without read settings
-  const isWatched = settings ? pairsOf(settings).some(([i, g]) => i === rule.instrument && g === rule.timeframe) : watched;
+  // a failed read keeps the last pairs, so the older flag of the draft counts only before the first good read
+  const [pairs, setPairs] = useState<string[][] | null>(null);
+  useEffect(() => { if (settings) setPairs(pairsOf(settings)); }, [settings]);
+  const isWatched = pairs ? pairs.some(([i, g]) => i === rule.instrument && g === rule.timeframe) : watched;
   const busy = useRef(false); // a guard instead of disabled buttons, because a disabled button loses the focus
   const status = useRef<HTMLParagraphElement>(null);
   // the clicked button is gone

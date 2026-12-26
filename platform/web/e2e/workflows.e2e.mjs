@@ -154,8 +154,8 @@ const NOT_WATCHED = 'This instrument and timeframe are not watched, so the rule 
 scenario('only Create saves the structured rule draft of the chat', async (page) => {
   const before = (await storedRules()).map((r) => r.id);
   const rule = draftRule();
-  let watchers = 'SMOKE/TEST|H1';
-  await page.route('**/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { watchers } } }));
+  let watchers = 'SMOKE/TEST|H1'; // null fails the read
+  await page.route('**/api/v1/settings', (route) => route.fulfill(watchers ? { json: { revision: 1, settings: { watchers } } } : { status: 500, json: { error: 'read failed' } }));
   const card = await draftCard(page, rule, false);
   await cardShows(card, [
     'SMOKE/TEST M5 Fires when the bar closes below 91.69 and volume is at least 1.5 times the average of the 20 bars before.', 'Fires once', NOT_WATCHED,
@@ -171,6 +171,11 @@ scenario('only Create saves the structured rule draft of the chat', async (page)
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await watch.waitFor({ state: 'detached', timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: the card still links to a pair that is watched now`); });
   await cardShows(card, [], [NOT_WATCHED]);
+  // a failed read removes the phone line, but the pair stays watched
+  watchers = null;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await card.getByText(/^Phone messages: /).waitFor({ state: 'detached', timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: a failed read keeps the phone line`); });
+  await cardShows(card, [], [NOT_WATCHED, 'Watch SMOKE/TEST M5']);
   const expiry = card.getByLabel(/^Expiry/);
   await holds(expiry, localInput(Date.parse(rule.expiresAt)), 'console.log');
   const edited = localInput(Date.now() + 3 * DAY);
