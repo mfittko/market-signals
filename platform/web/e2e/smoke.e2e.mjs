@@ -860,6 +860,42 @@ Object.assign(PAGE_CHECKS, {
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Desk', exact: true }).click();
     await page.waitForURL(BASE + '/', { timeout: SETTLE_CAP_MS });
   }])),
+  ...Object.fromEntries([320, 390, 559, 560, 1440].map((width) => [`the menu shows ${width < 560 ? 'the logo in place of the word Desk and marks it on the pages of the Desk' : 'the word Desk and no logo'} at ${width} px`, async (page) => {
+    await stubMarket(page);
+    await page.setViewportSize({ width, height: 844 });
+    const desk = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Desk', exact: true });
+    for (const [route, marked] of [['/', true], ['/instruments/[slug]', true], ['/alerts', false]]) {
+      await page.goto(BASE + targets[route], { waitUntil: 'load' });
+      expect(!/\bimg\b/.test(await page.locator('.nav').ariaSnapshot()), 'a screen reader finds the logo beside the link name');
+      const at = await desk.evaluate((link) => {
+        const img = link.querySelector('img'), word = link.querySelector('span'), style = getComputedStyle(img);
+        const range = document.createRange();
+        range.selectNodeContents(word);
+        const text = range.getBoundingClientRect(), box = link.getBoundingClientRect(), logo = img.getBoundingClientRect();
+        // the bottom of an empty inline block stands on the baseline of the text beside it
+        const other = link.nextElementSibling, base = other.appendChild(document.createElement('i'));
+        base.style.display = 'inline-block';
+        const underline = base.getBoundingClientRect().bottom + parseFloat(getComputedStyle(link.parentElement.querySelector('[aria-current]:not(.brand)')).textUnderlineOffset);
+        base.remove();
+        return {
+          word: document.elementFromPoint((text.left + text.right) / 2, (text.top + text.bottom) / 2) === word,
+          logo: img.checkVisibility(), loaded: img.complete && img.naturalWidth > 0, size: [style.width, style.height].join(),
+          mark: parseFloat(style.borderBottomWidth), sameColor: style.borderBottomColor === getComputedStyle(link).textDecorationColor,
+          offUnderline: logo.bottom - parseFloat(style.borderBottomWidth) - underline, link: { width: box.width, height: box.height },
+        };
+      });
+      const said = `${route}: ${JSON.stringify(at)}`;
+      if (width >= 560) {
+        expect(at.word && !at.logo, said);
+        continue;
+      }
+      expect(!at.word && at.logo && at.loaded && at.size === '28px,28px', said);
+      expect(at.link.width >= 40 && at.link.height >= 44, said);
+      expect(marked ? at.mark === 2 && at.sameColor && Math.abs(at.offUnderline) <= 1 : at.mark === 0, said);
+    }
+    await (width < 560 ? desk.locator('img') : desk).click();
+    await page.waitForURL(BASE + '/', { timeout: SETTLE_CAP_MS });
+  }])),
   'a feed row on a phone shows time and delivery above the full text over the card width': async (page) => {
     await openFeed(page, VIEWPORTS.phone);
     const { rows, scroll, view } = await page.locator('.feed').evaluate((feed) => ({

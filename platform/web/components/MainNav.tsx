@@ -18,7 +18,11 @@ export function MainNav() {
   return (
     <nav className="nav" aria-label="Main">
       <Link href="/" className="brand" aria-current={current(LINKS[0][2])}>Market Signals</Link>
-      {LINKS.map(([href, label, sections]) => <Link key={href} href={href} aria-current={current(sections)}>{label}</Link>)}
+      {LINKS.map(([href, label, sections]) => (
+        <Link key={href} href={href} aria-current={current(sections)}>
+          {href === '/' ? <><img src="/icon.svg" alt="" width={28} height={28} /><span>{label}</span></> : label}
+        </Link>
+      ))}
     </nav>
   );
 }
