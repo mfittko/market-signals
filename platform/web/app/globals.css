@@ -15,7 +15,7 @@
 :root[data-theme=dark] { color-scheme: dark; }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-html { scroll-padding-top: 96px; } /* the sticky menu covers no focused or scrolled-to item; the phone rule of the menu has a lower value */
+html { scroll-padding-top: 96px; } /* the sticky menu covers no focused or scrolled-to item; the phone rule and the landscape rule of the menu have lower values */
 body { background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -137,6 +137,11 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
   .nav img { display: inline; box-sizing: content-box; margin-top: 4px; vertical-align: top; }
   .nav a[aria-current] img { padding-bottom: 1px; border-bottom: 2px solid var(--accent); } /* at the height of the underline of the other links */
   .nav img + span { position: absolute; inset: 0; clip-path: inset(50%); } /* hides the word only for the eye */
+}
+/* a phone that is held sideways: the menu scrolls away, and the waiting text has the height of the low chart with its legend row */
+@media (max-height: 500px) and (min-width: 560px) {
+  html { scroll-padding-top: 16px; } .nav { position: static; }
+  .chart-wait { min-height: calc(max(180px, 60dvh) + 40px); }
 }
 .inst-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 .inst { display: grid; gap: 8px; color: inherit; } .inst:hover { text-decoration: none; border-color: var(--accent); }
