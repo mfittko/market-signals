@@ -129,6 +129,8 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .nav .brand { color: var(--text); font-weight: 700; margin-right: 8px; }
 .nav a[aria-current]:not(.brand) { color: var(--text); text-decoration: underline 2px var(--accent); text-underline-offset: 6px; }
 .nav img { display: none; }
+.nav .brand img { display: inline; margin: 8px 8px 0 0; vertical-align: top; } /* 28 px high in the middle of the 44 px line */
+@media (min-width: 560px) and (max-width: 599px) { .nav a:not(.brand) { padding: 0 5px; } } /* gives the width of the logo back, so that the row does not wrap beside a scrollbar */
 /* on a phone the six links share one row, down to 320 px wide, the brand is hidden, and the logo stands in place of the word "Desk" */
 @media (max-width: 559px) {
   html { scroll-padding-top: 52px; } .nav { padding: 0; } .nav .brand { display: none; } .nav a { flex: 1 0 auto; padding: 0 1px; text-align: center; }
