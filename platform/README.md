@@ -116,15 +116,17 @@ the run wait, release the worker and resume as a second attempt.
 the api asks for none and refuses to start on an address that is not loopback (`MS_API_ADDR`, `-addr`).
 
 The console shows no login form yet, so do not set `MS_LOGIN` on a stack whose console you use.
+`scripts/dev.sh` still passes `MS_LOGIN`, password included, to the worker and the console, so do not set it on a stack
+that `dev.sh` starts yet.
 
 - Create a password with `openssl rand -hex 16`. Add the line `MS_LOGIN=<name>:<password>` to the env file of the stack
   and restart the api. The name has 1 to 40 characters of `a-z`, `0-9`, `.`, `_` and `-`, and `local` is not allowed. The
   password has at least 16 characters. The shell reads the env file, so put a value with other characters in single
   quotes. The api refuses to start with an invalid value.
-- Log in with `POST /api/v1/session`. The answer sets the cookie `ms_session`, which is valid for 30 days and survives an
-  api restart. This stores it in the file `ms-cookie` and reads the settings with it. curl reads the body from the
-  terminal, so the password does not reach the shell history. Type `{"user": "<name>", "password": "<password>"}`, press Enter and then
-  Ctrl-D:
+- Log in with `POST /api/v1/session`. It returns `{"login": true, "user": "<name>"}`, or 404 while no login is configured.
+  The answer sets the cookie `ms_session`, which is valid for 30 days and survives an api restart. This stores it in the
+  file `ms-cookie` and reads the settings with it. curl reads the body from the terminal, so the password does not reach
+  the shell history. Type `{"user": "<name>", "password": "<password>"}`, press Enter and then Ctrl-D:
 
   ```sh
   curl -c ms-cookie -d @- http://127.0.0.1:8081/api/v1/session
@@ -133,7 +135,7 @@ The console shows no login form yet, so do not set `MS_LOGIN` on a stack whose c
 
 - `GET /api/v1/session` returns the user name and whether a login is configured: `{"login": true, "user": "<name>"}`.
   Without a login it returns `{"login": false, "user": "local"}`.
-- `DELETE /api/v1/session` logs out one browser by removing its cookie.
+- `DELETE /api/v1/session` logs out one browser by removing its cookie. It returns `{"ok": true}`.
 - To end all sessions, set a new password and restart the api.
 - To remove the login, delete the line and restart the api. The api must then listen on loopback.
 
