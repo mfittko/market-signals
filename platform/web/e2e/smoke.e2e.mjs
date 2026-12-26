@@ -2414,6 +2414,20 @@ Object.assign(PAGE_CHECKS, {
       await page.unrouteAll();
     }
   },
+  'in each new design a figure of 100,020.00 on the Portfolio page is not wider than its box': async (page) => {
+    await CHART_PAGES.portfolio(page);
+    for (const design of LOOKS.design) for (const width of [320, 360, 390, 667, 844, 960]) {
+      await page.setViewportSize({ ...LANDSCAPE['a landscape phone'], width });
+      const { text, box } = await page.locator('.totals .stat-v').first().evaluate((el, name) => {
+        document.documentElement.dataset.design = name;
+        el.firstChild.data = '100,020.00';
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return { text: range.getBoundingClientRect().width, box: el.getBoundingClientRect().width };
+      }, design);
+      expect(text > 0 && text <= box, `${design}, ${width} px: the figure is ${text} px wide in a box of ${box} px`);
+    }
+  },
   'the links on the Alerts page and on a failed run open their tab of Settings, and the whole page in the old design': async (page) => {
     for (const newDesign of [false, true]) {
       for (const [link, tab, card, other] of [

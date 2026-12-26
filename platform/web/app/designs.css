@@ -29,7 +29,9 @@
 /* the signature: a total closes with the double rule of the bookkeeper */
 :root[data-design=ledger] .stat { text-align: right; }
 :root[data-design=ledger] .stat-v { font-size: 28px; line-height: 38px; font-weight: 700; letter-spacing: 0; }
-:root[data-design=ledger] .totals .stat-v { border-bottom: 3px double var(--rule); margin-bottom: 6px; }
+/* in a narrow box the size follows the width of the box, so that 100,020.00 is not wider than its rule; the same in the other designs */
+:root[data-design=ledger] .totals .stat { container-type: inline-size; }
+:root[data-design=ledger] .totals .stat-v { font-size: min(28px, 19cqi); border-bottom: 3px double var(--rule); margin-bottom: 6px; }
 
 /* ruled sheets: a heavy rule on top */
 :root[data-design=ledger] :is(.card, .stat, dialog) { border-top: 2px solid var(--rule); }
@@ -37,7 +39,7 @@
 
 /* a tile: the price and the result have one size and one weight */
 :root[data-design=ledger] .inst { gap: 5px; }
-:root[data-design=ledger] .inst:hover { background: var(--surface-2); color: var(--text); }
+:root[data-design=ledger] .inst:hover { border-top-color: var(--accent); } /* no fill: the band of a candle has the colour --surface-2 */
 :root[data-design=ledger] .inst h3 { font-size: 18px; line-height: 24px; }
 :root[data-design=ledger] .inst .row.small { border-top: 1px solid var(--border); padding-top: 3px; }
 :root[data-design=ledger] .inst .row .num:not(.muted) { font-size: 18px; line-height: 20px; font-weight: 700; text-align: right; }
@@ -51,7 +53,7 @@
 
 /* states are stamps: an outline in their own ink */
 :root[data-design=ledger] :is(.chip, .pill, .bot-on, .tool, .tools li, .wizard-steps li, .bubble, .grill-msg, .chart-tip, .news-pop) { border-radius: 3px; }
-:root[data-design=ledger] :is(.pill, .bot-on, .chip.mode, .msg) { box-shadow: inset 0 0 0 1px currentColor; }
+:root[data-design=ledger] :is(.pill, .bot-on, .chip.mode, .chip.warn, .msg) { box-shadow: inset 0 0 0 1px currentColor; }
 :root[data-design=ledger] .tool { background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--border); }
 
 /* controls */
@@ -82,6 +84,8 @@
 :root[data-design=grid] :is(.mono, .tool, .timeline .t) { font-family: var(--sans); }
 :root[data-design=grid] :is(table, .kv, .mono, .timeline .t, select, input) { font-variant-numeric: tabular-nums; }
 :root[data-design=grid] .stat-v { font-size: 34px; font-weight: 700; line-height: 1.15; }
+:root[data-design=grid] .totals .stat { container-type: inline-size; }
+:root[data-design=grid] .totals .stat-v { font-size: min(34px, 20.7cqi); }
 :root[data-design=grid] .stat-l { background: none; color: var(--text); font-size: 14px; font-weight: 700; }
 :root[data-design=grid] .stat-h { font-size: 12px; }
 :root[data-design=grid] .inst h3 { font-size: 20px; line-height: 1.2; letter-spacing: -0.025em; }
@@ -120,6 +124,8 @@
 :root[data-design=grid] .chip.mode { background: transparent; border: 1px solid var(--rule); color: var(--text); }
 /* the figures of a tile keep clear of the next tile */
 @media (min-width: 560px) { :root[data-design=grid] :is(.inst, .stat) { padding-right: 16px; } }
+/* without boxes, two columns of cards need more space between them */
+@media (min-width: 1600px) { :root[data-design=grid] :is(.alerts-page, .portfolio-page) { column-gap: 32px; } }
 
 /* Signpost: road signs. White plates by day, blue motorway signs at night. The menu bar is the one loud element. */
 :root[data-design=signpost] {
@@ -149,6 +155,8 @@
 :root[data-design=signpost] .inst h3 { font-size: 19px; line-height: 1.25; }
 :root[data-design=signpost] .md :is(h1, h2, h3) { font-size: 15px; } /* headings in a chat answer stay small */
 :root[data-design=signpost] .stat-v { font-size: 36px; line-height: 1.1; }
+:root[data-design=signpost] .totals .stat { container-type: inline-size; }
+:root[data-design=signpost] .totals .stat-v { font-size: min(36px, 23cqi); }
 :root[data-design=signpost] .price { font-size: 30px; line-height: 1; }
 :root[data-design=signpost] .decision { font-size: 19px; }
 :root[data-design=signpost] .stat-l { background: none; color: var(--text); font-weight: 700; }
@@ -157,8 +165,13 @@
 :root[data-design=signpost] :is(.good-t, .bad-t) .muted { font-weight: 400; } /* the price below a signal */
 /* signature: the line that runs just inside the edge of a road sign */
 :root[data-design=signpost] :is(.card, .stat, dialog) { border-color: transparent; box-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 4px var(--line); }
-:root[data-design=signpost] .inst:hover { --line: var(--accent); }
-:root[data-design=signpost] .attention { border-color: transparent; }
+:root[data-design=signpost] .tile:has(> .inst:hover) { --line: var(--accent); }
+/* a warning stands inside the sign: one line runs around the tile and its warnings */
+:root[data-design=signpost] .tile:has(> .attention) { position: relative; }
+:root[data-design=signpost] .tile:has(> .attention)::after { content: ''; position: absolute; inset: 1px; border-radius: calc(var(--radius-card) - 1px); box-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 4px var(--line); pointer-events: none; }
+:root[data-design=signpost] .inst:has(+ .attention) { border-radius: var(--radius-card) var(--radius-card) 0 0; box-shadow: none; }
+:root[data-design=signpost] .attention { background: var(--surface); border: 0; color: var(--warn); padding: 11px 17px 12px; }
+:root[data-design=signpost] .attention:last-child { border-radius: 0 0 var(--radius-card) var(--radius-card); }
 /* tables */
 :root[data-design=signpost] th { font-size: 13px; font-weight: 700; letter-spacing: 0; text-transform: none; background: none; color: var(--text); border-bottom-color: var(--line); }
 /* status signs have the corners of a plate */
