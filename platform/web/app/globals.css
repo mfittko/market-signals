@@ -1,20 +1,18 @@
 :root {
-  --bg: #f6f7f9; --surface: #ffffff; --surface-2: #f0f2f5; --border: #dfe3e8; --field: #858e9b; --text: #1b1f24; --muted: #5d6673;
-  --accent: #2456d6; --on-accent: #fff; --on-bad: #fff; --good: #147538; --good-bg: #e2f5e9; --warn: #8a5a00; --warn-bg: #fdf0d2;
-  --bad: #b3261e; --bad-bg: #fde5e3; --info: #1f5fbf; --info-bg: #e3edfc; --neutral-bg: #eceff3;
+  --bg: light-dark(#f6f7f9, #0f1216); --surface: light-dark(#ffffff, #171b21); --surface-2: light-dark(#f0f2f5, #1e242c);
+  --border: light-dark(#dfe3e8, #2a313b); --field: light-dark(#858e9b, #6b7686); --text: light-dark(#1b1f24, #e6e9ee); --muted: light-dark(#5d6673, #93a0b0);
+  --accent: light-dark(#2456d6, #6c9bff); --on-accent: light-dark(#fff, #0f1216); --on-bad: light-dark(#fff, #0f1216);
+  --good: light-dark(#147538, #5fd08a); --good-bg: light-dark(#e2f5e9, #123322); --warn: light-dark(#8a5a00, #f0c05a); --warn-bg: light-dark(#fdf0d2, #35290d);
+  --bad: light-dark(#b3261e, #ff8b84); --bad-bg: light-dark(#fde5e3, #3a1614); --info: light-dark(#1f5fbf, #7fb0ff); --info-bg: light-dark(#e3edfc, #14263f);
+  --neutral-bg: light-dark(#eceff3, #232a33);
   --radius: 7px; --radius-card: 10px; --fs-small: 12px; --pad-field: 5px 8px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  color-scheme: light;
+  color-scheme: light dark;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0f1216; --surface: #171b21; --surface-2: #1e242c; --border: #2a313b; --field: #6b7686; --text: #e6e9ee; --muted: #93a0b0;
-    --accent: #6c9bff; --on-accent: #0f1216; --on-bad: #0f1216; --good: #5fd08a; --good-bg: #123322; --warn: #f0c05a; --warn-bg: #35290d;
-    --bad: #ff8b84; --bad-bg: #3a1614; --info: #7fb0ff; --info-bg: #14263f; --neutral-bg: #232a33;
-    color-scheme: dark;
-  }
-}
+/* the choice of this browser; it must stand here, because an inline color-scheme does not change the compiled light-dark() */
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 html { scroll-padding-top: 96px; } /* the sticky menu covers no focused or scrolled-to item; the phone rule and the landscape rule of the menu have lower values */
