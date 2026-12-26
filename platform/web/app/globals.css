@@ -14,8 +14,11 @@
 :root[data-theme=light] { color-scheme: light; }
 :root[data-theme=dark] { color-scheme: dark; }
 * { box-sizing: border-box; }
+/* a phone enlarges no single text block in landscape; the value none can block the zoom. The build drops the -webkit- form,
+   which Safari on a phone needs, from a rule that also holds the plain form. */
+:root { -webkit-text-size-adjust: 100%; }
 html, body { margin: 0; }
-html { scroll-padding-top: 96px; } /* the sticky menu covers no focused or scrolled-to item; the phone rule and the landscape rule of the menu have lower values */
+html { text-size-adjust: 100%; scroll-padding-top: 96px; } /* the sticky menu covers no focused or scrolled-to item; the phone rule and the landscape rule of the menu have lower values */
 body { background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }

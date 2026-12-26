@@ -21,9 +21,10 @@
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks, the order and the height of the tiles, the controls and
 // the market filter on a phone, the colours of the results, the messages and the next step without a bot or agent. The
-// landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content. One check
-// measures the Settings page in both designs, with each tab of the new one, and one follows the links to a tab. The
-// checks of failed reads read what the Desk, the instrument page and the position page keep and say.
+// landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
+// the text size declarations of the served styles. One check measures the Settings page in both designs, with each tab of
+// the new one, and one follows the links to a tab. The checks of failed reads read what the Desk, the instrument page and
+// the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -2210,11 +2211,13 @@ Object.assign(PAGE_CHECKS, {
   'on a landscape phone the strategies stand beside the editor, whose text box is at most 60% of the screen high': async (page) => {
     const name = 'de30-volume-ignition-m5-v2-tight';
     await page.route(/\/api\/v1\/strategies(?:\/|$)/, (route) => route.fulfill({ json: new URL(route.request().url()).pathname.endsWith('/strategies')
-      ? { strategies: [name, 'alpha'].map((n) => ({ name: n, activeVersion: 1, versions: 1, agents: 0, bots: 0, updatedAt: '2026-11-20T11:40:00Z', archived: false })) }
-      : { versions: [{ version: 1, kind: 'prompt-only', prompt: 'Buy.\n'.repeat(60), active: true, createdBy: 'console', createdAt: '2026-11-20T11:40:00Z' }], scopes: [] } }));
+      ? { strategies: [name, 'alpha'].map((n) => ({ name: n, activeVersion: 2, versions: 2, agents: 0, bots: 0, updatedAt: '2026-11-20T11:40:00Z', archived: false })) }
+      : { versions: [2, 1].map((version) => ({ version, kind: 'prompt-only', prompt: 'Buy.\n'.repeat(60), active: version === 2, createdBy: 'console', createdAt: '2026-11-20T11:40:00Z' })), scopes: [] } }));
     await page.goto(BASE + '/strategies', { waitUntil: 'load' });
     const editor = page.getByRole('textbox', { name: 'Strategy prompt' });
     await editor.waitFor({ timeout: SETTLE_CAP_MS });
+    // the row of a version that is not active holds two buttons and is the widest one
+    await page.getByRole('button', { name: 'Activate' }).waitFor({ timeout: SETTLE_CAP_MS });
     for (const viewport of Object.values(LANDSCAPE)) {
       await page.setViewportSize(viewport);
       const [list, details] = await page.locator('.strat > *').evaluateAll((els) => els.map((el) => { const { top, left, right } = el.getBoundingClientRect(); return { top, left, right }; }));
@@ -2225,6 +2228,21 @@ Object.assign(PAGE_CHECKS, {
     }
     const faults = await measureLayout(page, Object.values(LANDSCAPE));
     expect(!faults.length, faults.join('; '));
+  },
+  'the served styles keep the text size of a landscape phone at 100% on the root element, with both declarations': async (page) => {
+    await page.setViewportSize(LANDSCAPE['a landscape phone']);
+    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+    // WebKit on a computer knows neither declaration and drops both, so the check reads the served text. Custom properties
+    // take their place there, and the browser applies its own rules for selectors, media and order to them.
+    const got = await page.evaluate(async () => {
+      const css = await Promise.all([...document.styleSheets].map(async (s) => (s.href ? (await fetch(s.href)).text() : s.ownerNode.textContent)));
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(css.join('\n').replace(/(?<![\w-])(-webkit-)?text-size-adjust(?=\s*:)/g, (_, prefix) => (prefix ? '--seen-webkit' : '--seen-plain')));
+      document.adoptedStyleSheets = [sheet];
+      const root = getComputedStyle(document.documentElement);
+      return ['--seen-webkit', '--seen-plain'].map((name) => root.getPropertyValue(name).trim());
+    });
+    expect(got.every((value) => value === '100%'), `-webkit-text-size-adjust is "${got[0]}" and text-size-adjust is "${got[1]}"`);
   },
   'the first tiles of the Desk start at most 150 px below the top on a landscape phone, in both designs': async (page) => {
     for (const newDesign of [false, true]) {
