@@ -88,7 +88,9 @@ async function scenario(name, login, width, run) {
   await context.route('**/api/v1/**', (route) => {
     const { pathname, search } = new URL(route.request().url());
     if (pathname === '/api/v1/stream') return route.abort(); // the stream never ends, and no scenario needs it
-    return route.fetch({ url: stack.api + pathname + search }).then((response) => route.fulfill({ response })).catch(() => {});
+    // the header of the console proxy: without it the api takes the request as local and gives the full health answer
+    const headers = { ...route.request().headers(), 'x-forwarded-host': new URL(stack.base).host };
+    return route.fetch({ url: stack.api + pathname + search, headers }).then((response) => route.fulfill({ response })).catch(() => {});
   });
   const page = await context.newPage();
   try {
