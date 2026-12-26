@@ -1398,6 +1398,21 @@ func strategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t *testing.T, setu
 	}
 }
 
+func TestBotAcceptsTheStrategyNamesOfTheStrategyRoute(t *testing.T) {
+	hs, st := setup(t)
+	for name, ok := range map[string]bool{
+		"Oil breakout M5": true, "trend-2": true, "a": true, "9.a_B-": true, "a  b": true, strings.Repeat("x", 64): true,
+		strings.Repeat("y", 65): false, " a": false, "a ": false, "-a": false, "a/b": false, "a,b": false, "Öl": false, "a\n": false,
+	} {
+		code, _ := call(t, "POST", hs.URL+"/api/v1/strategies/"+url.PathEscape(name)+"/versions", "", `{"prompt":"rules"}`, nil)
+		_, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{
+			"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"strategyName": name}}}}, nil)
+		if (code == 200) != ok || (err == nil) != ok {
+			t.Errorf("%q: the strategy route answered %d and the settings %v, want accepted %t", name, code, err, ok)
+		}
+	}
+}
+
 func TestStrategyEditIgnoresArchivedActiveVersion(t *testing.T) {
 	hs, st := setup(t)
 	if _, err := st.DB.Exec(`INSERT INTO strategies

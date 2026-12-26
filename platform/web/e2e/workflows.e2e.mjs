@@ -1,7 +1,7 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
 // cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, a rejected proposal without a notification, the follow-through watches with their notification and link,
-// strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, and worker offline. The live and price routes are answered from
+// strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
 // but 127.0.0.1 fails its scenario, so E2E_BASE_URL must use 127.0.0.1.
@@ -2217,6 +2217,108 @@ scenario('the Evaluation page shows the bot decisions of the selected pair', asy
     await see(reason('DEFAULT/PAIR'), 'Reason for DEFAULT/PAIR', 'console.log');
     want(await select.count() === 0, 'the page shows a select without configured bots');
     requested('');
+  }
+});
+
+const agentsCard = (page) => page.getByRole('group', { name: 'Agents', exact: true });
+const addAgent = (page, granularity) => agentsCard(page).getByRole('button', { name: `Add agent for ${granularity}`, exact: true });
+// the requests that could start a run or change a paid switch
+const costsOf = (page) => {
+  const sent = [];
+  page.on('request', (r) => { if (/\/api\/v1\/(?:runs|operator)(?:[/?]|$)/.test(r.url())) sent.push(`${r.method()} ${r.url()}`); });
+  return sent;
+};
+const agentsOf = async (instrument) => (await api('GET', '/agents')).agents.filter((a) => a.instrument === instrument);
+const cardFocused = (page) => page.waitForFunction(() => document.activeElement?.ariaLabel === 'Agents', null, { timeout: WAIT_MS })
+  .catch(() => { throw new Error(`${current}: the focus is not in the Agents card`); });
+
+scenario('an agent is added for the shown timeframe, switched off and with the runtime of the active provider', async (page) => {
+  const costs = costsOf(page);
+  const answer = await api('GET', '/settings');
+  let provider, settingsRead, stored;
+  await page.route(BASE + '/api/v1/settings', async (route) => {
+    await settingsRead.promise;
+    await route.fulfill({ json: { ...answer, settings: { ...answer.settings, provider } } });
+  });
+  await page.route(BASE + '/api/v1/agents', async (route) => { await stored.promise; await route.continue(); });
+  for (const [active, granularity, runtime] of [['claude-code', 'M5', 'claude-code'], ['openai', 'M15', 'llm']]) {
+    [provider, settingsRead, stored] = [active, Promise.withResolvers(), Promise.withResolvers()];
+    await page.goto(`${BASE}/instruments/xag-usd?granularity=${granularity}`, { waitUntil: 'load' });
+    const button = addAgent(page, granularity);
+    await see(button, `Add agent for ${granularity}`, 'console.log');
+    if (await button.isEnabled()) throw new Error(`${current}: the button is enabled before the settings are read`);
+    settingsRead.resolve();
+    await expect(button).toBeEnabled({ timeout: WAIT_MS });
+    await button.focus();
+    await Promise.all([page.waitForRequest((r) => r.method() === 'POST' && r.url() === BASE + '/api/v1/agents'), page.keyboard.press('Enter')]);
+    await expect(button).toBeDisabled({ timeout: WAIT_MS });
+    stored.resolve();
+    const name = `XAG/USD ${granularity}`;
+    await expect(agentsCard(page).getByRole('checkbox', { name: `${name} ${granularity} agent on`, exact: true })).not.toBeChecked({ timeout: WAIT_MS });
+    await cardFocused(page);
+    if (await button.count()) throw new Error(`${current}: the button stays beside the agent of ${granularity}`);
+    const added = (await agentsOf('XAG/USD')).filter((a) => a.granularity === granularity);
+    const got = JSON.stringify(added.map((a) => [a.name, a.runtime, a.enabled, a.strategyName ?? '']));
+    if (got !== JSON.stringify([[name, runtime, false, '']])) throw new Error(`${current}: with ${active} the stored agents are ${got}`);
+  }
+  if (costs.length) throw new Error(`${current}: the page sent ${costs}`);
+});
+
+scenario('a refused agent shows the message of the api, and a second try adds one agent', async (page) => {
+  const costs = costsOf(page);
+  await page.route(BASE + '/api/v1/agents', (route) => route.fulfill({ status: 400, json: { error: 'the agent was refused' } }), { times: 1 });
+  // the page offers a timeframe without candles only while it is shown or watched
+  await page.route(/\/api\/v1\/instruments\/xag-usd\?/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), granularities: ['M1', 'H1'].map((granularity) => ({ granularity, candles: 0, last: null })) } });
+  });
+  await page.goto(BASE + '/instruments/xag-usd?granularity=M1', { waitUntil: 'load' });
+  const button = addAgent(page, 'M1');
+  await expect(button).toBeEnabled({ timeout: WAIT_MS });
+  await button.click();
+  const message = agentsCard(page).getByRole('alert').filter({ hasText: 'the agent was refused' });
+  await see(message, 'the agent was refused', 'console.log');
+  await expect(button).toBeEnabled({ timeout: WAIT_MS });
+  await expect(button).toBeFocused({ timeout: WAIT_MS });
+  if ((await agentsOf('XAG/USD')).some((a) => a.granularity === 'M1')) throw new Error(`${current}: a refused agent is stored`);
+  // the message belongs to its timeframe
+  await page.getByRole('button', { name: 'H1', exact: true }).click();
+  await see(addAgent(page, 'H1'), 'Add agent for H1', 'console.log');
+  if (await message.count()) throw new Error(`${current}: the message shows at another timeframe`);
+  await page.getByRole('button', { name: 'M1', exact: true }).click();
+  await button.click();
+  await see(agentsCard(page).getByRole('checkbox', { name: 'XAG/USD M1 M1 agent on', exact: true }), 'XAG/USD M1 M1 agent on', 'console.log');
+  await cardFocused(page);
+  if (await button.count() || await message.count()) throw new Error(`${current}: the button or the message stays`);
+  if ((await agentsOf('XAG/USD')).filter((a) => a.granularity === 'M1').length !== 1) throw new Error(`${current}: not one agent is stored`);
+  if (costs.length) throw new Error(`${current}: the page sent ${costs}`);
+});
+
+scenario('an agent whose answer is lost shows its row and is stored once', async (page) => {
+  let posts = 0, readsFail = false;
+  await page.route(/\/api\/v1\/instruments\/xag-usd\?/, (route) => (readsFail ? route.abort() : route.continue()));
+  // with H4 the read after the first POST fails too, so the button is used a second time
+  await page.route(BASE + '/api/v1/agents', async (route) => {
+    posts++;
+    readsFail = route.request().postDataJSON().granularity === 'H4' && !readsFail;
+    await route.fetch();
+    await route.abort();
+  });
+  for (const [granularity, tries] of [['H1', 1], ['H4', 2]]) {
+    posts = 0;
+    await page.goto(`${BASE}/instruments/xag-usd?granularity=${granularity}`, { waitUntil: 'load' });
+    const button = addAgent(page, granularity);
+    for (let i = 0; i < tries; i++) {
+      await expect(button).toBeEnabled({ timeout: WAIT_MS });
+      await button.click();
+      if (i + 1 < tries) await see(agentsCard(page).getByRole('alert'), 'the message of the lost answer', 'console.log');
+    }
+    // less than the time between two polls of the page
+    await see(agentsCard(page).getByRole('checkbox', { name: `XAG/USD ${granularity} ${granularity} agent on`, exact: true }), `XAG/USD ${granularity}`, 'console.log', 8000);
+    await cardFocused(page);
+    if (await button.count() || await agentsCard(page).getByRole('alert').count()) throw new Error(`${current}: the button or the message stays`);
+    const stored = (await agentsOf('XAG/USD')).filter((a) => a.granularity === granularity).length;
+    if (posts !== tries || stored !== 1) throw new Error(`${current}: ${posts} requests stored ${stored} agents of ${granularity}`);
   }
 });
 
