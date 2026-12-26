@@ -617,7 +617,7 @@ func TestAnOpenListenAddressNeedsALogin(t *testing.T) {
 			t.Errorf("%s: the message names no recovery: %v", addr, err)
 		}
 		if got, err := consoleLogin(login, addr); err != nil || got == (api.Login{}) {
-			t.Errorf("%s with a login: %v", addr, err)
+			t.Errorf("%s with a login: refused %v, or no login is read", addr, err != nil)
 		}
 	}
 }
@@ -625,7 +625,7 @@ func TestAnOpenListenAddressNeedsALogin(t *testing.T) {
 func TestStartRefusesABadLoginOrAnOpenAddressBeforeItOpensTheDatabase(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel() // a start that is not refused ends at once
-	for _, tc := range []struct{ login, addr, want string }{
+	for i, tc := range []struct{ login, addr, want string }{
 		{"ops:too-short", "127.0.0.1:0", "correct it"},
 		{"no-separator-in-this-value", "127.0.0.1:0", "correct it"},
 		{"", "0.0.0.0:0", "listen on loopback"},
@@ -634,7 +634,7 @@ func TestStartRefusesABadLoginOrAnOpenAddressBeforeItOpensTheDatabase(t *testing
 		path := filepath.Join(t.TempDir(), "ms.db")
 		err := start(ctx, slog.New(slog.DiscardHandler), tc.addr, path, false, "w", "i")
 		if err == nil || !strings.Contains(err.Error(), "refusing to start") || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: %v", tc.addr, err)
+			t.Errorf("case %d on %s: started %v, or the message lacks %q", i, tc.addr, err == nil, tc.want)
 		}
 		if err != nil && (strings.Contains(err.Error(), "too-short") || strings.Contains(err.Error(), "no-separator")) {
 			t.Error("the message holds the value of MS_LOGIN")
@@ -668,7 +668,7 @@ func TestStartAsksForTheLoginOfMSLOGIN(t *testing.T) {
 	}
 	cancel()
 	if err := <-done; err != nil {
-		t.Fatal(err)
+		t.Fatal("the start with a login ends with an error")
 	}
 	if code != http.StatusUnauthorized {
 		t.Fatalf("settings answer %d without a session, want 401", code)

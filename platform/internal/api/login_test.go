@@ -35,7 +35,7 @@ func loginServer(t *testing.T, st *queue.Store, login string, log io.Writer) *Se
 	t.Helper()
 	l, err := ParseLogin(login)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("the login of this test is refused")
 	}
 	s := New(Config{WorkerToken: "w", IngestToken: "i", OperatorToken: "op", Login: l, AllowedOrigins: []string{"console.test"},
 		ChatModel: func(context.Context) (runtime.Chatter, error) { return nil, errors.New("no model in this test") }, ChatTools: &chat.ToolGateway{}},
@@ -161,14 +161,14 @@ func TestASessionReadsWritesAndStreams(t *testing.T) {
 func TestAWrongNameAndAWrongPasswordGetTheSameAnswer(t *testing.T) {
 	s := loginServer(t, queue.NewDB(testutil.DB(t)), testLogin, io.Discard)
 	var first string
-	for _, c := range [][2]string{{"other", testPassword}, {"ops", "another-fake-password"}, {"ops", ""}, {"", testPassword},
+	for i, c := range [][2]string{{"other", testPassword}, {"ops", "another-fake-password"}, {"ops", ""}, {"", testPassword},
 		{"OPS", testPassword}, {"ops", testPassword + "x"}, {"", ""}} {
 		w := send(s, "POST", "/api/v1/session", credentials(c[0], c[1]))
 		if first == "" {
 			first = w.Body.String()
 		}
 		if answer(w) != "401 login_failed" || w.Body.String() != first || len(w.Result().Cookies()) != 0 {
-			t.Errorf("%q: %d %s", c[0], w.Code, w.Body)
+			t.Errorf("case %d: status %d, %d cookies, same answer as the first case: %v", i, w.Code, len(w.Result().Cookies()), w.Body.String() == first)
 		}
 	}
 }
@@ -307,23 +307,23 @@ func TestHealthIsShortWithoutASession(t *testing.T) {
 }
 
 func TestParseLoginRefusesAnInvalidValueWithoutPrintingIt(t *testing.T) {
-	for _, v := range []string{"ops", ":", ":" + testPassword, "ops:", "ops:fifteen-chars-x", "Ops:" + testPassword, "o ps:" + testPassword,
+	for i, v := range []string{"ops", ":", ":" + testPassword, "ops:", "ops:fifteen-chars-x", "Ops:" + testPassword, "o ps:" + testPassword,
 		"local:" + testPassword, strings.Repeat("a", 41) + ":" + testPassword, "ops\n:" + testPassword, " ", testPassword} {
 		_, err := ParseLogin(v)
 		if err == nil || !strings.Contains(err.Error(), "MS_LOGIN is invalid; correct it") {
-			t.Errorf("%q: %v", v, err)
+			t.Errorf("invalid case %d: accepted %v, or the message names no recovery", i, err == nil)
 			continue
 		}
 		for _, secret := range []string{testPassword, "fifteen-chars-x"} {
 			if strings.Contains(err.Error(), secret) {
-				t.Errorf("the error of %q holds the password", v)
+				t.Errorf("the error of invalid case %d holds the password", i)
 			}
 		}
 	}
 	for v, want := range map[string]Login{"": {}, "a.b_c-9:sixteen-chars-xx": {"a.b_c-9", "sixteen-chars-xx"}, "ops:with:colons:inside": {"ops", "with:colons:inside"},
 		strings.Repeat("a", 40) + ":" + testPassword: {strings.Repeat("a", 40), testPassword}} {
 		if got, err := ParseLogin(v); err != nil || got != want {
-			t.Errorf("%q: %v", v, err)
+			t.Errorf("the valid value with the name %q: refused %v, or read wrongly", want.user, err != nil)
 		}
 	}
 }
@@ -337,7 +337,7 @@ func TestNoLogLineAndNoAnswerHoldsThePasswordOrTheCookie(t *testing.T) {
 	var seen strings.Builder
 	seen.WriteString(send(s, "POST", "/api/v1/session", credentials(wrongName, wrongPassword)).Body.String())
 	if n := strings.Count(log.String(), "\n"); n != 1 || !strings.Contains(log.String(), "level=WARN") {
-		t.Fatalf("a failed login writes %d lines: %s", n, log.String())
+		t.Fatalf("a failed login writes %d lines, want one warning", n)
 	}
 	for _, body := range []string{credentials("ops", testPassword), `{"user":"ops","password":"` + testPassword, `{"user":{"` + testPassword + `":1}}`,
 		`{"password":["` + testPassword + `"]}`, testPassword} {
