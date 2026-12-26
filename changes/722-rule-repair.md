@@ -1,0 +1,1 @@
+- Console: Pushover can be switched on only when both keys are stored, and the rules card and each rule draft show whether phone messages are on. A fired or expired rule has "Use again" with a new expiry, a rule that is not watched links to its chart, the feed shows the condition of each fired rule, and "Add a rule" opens the chat of a watched market (#722)

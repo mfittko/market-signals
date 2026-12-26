@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -260,8 +261,13 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// a watched timeframe without candles is chosen only when requested; the default is a stored one, M5 first
+	// a timeframe without candles is chosen only when requested, and then it is listed also when it is not watched, so its
+	// page can switch it on; the default is a stored one, M5 first
 	chosen := r.URL.Query().Get("granularity")
+	if _, err := domain.GranularityDuration(chosen); err == nil && !contains(grans, chosen) {
+		gs = append(gs, gran{Granularity: chosen})
+		grans = append(grans, chosen)
+	}
 	if !contains(grans, chosen) {
 		chosen = "M5" // with no candles yet, name a real timeframe so the page can draw its empty state
 		if nStored > 0 && !contains(grans[:nStored], "M5") {

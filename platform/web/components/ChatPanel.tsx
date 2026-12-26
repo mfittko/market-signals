@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { readChat, type Draft, type Memory } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { useAddressed } from '@/lib/alerts';
 import { api, type ApiError } from '@/lib/api';
 import { Card } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
@@ -37,6 +38,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const q = new URLSearchParams({ instrument: symbol, granularity }).toString();
+  useAddressed('chat', 'center');
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -220,7 +222,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
       </div>
       {error && <div className="msg err" role="alert">{error}</div>}
       {text.length > 4000 && <div className="msg err" role="alert">Shorten the message to 4000 characters before sending.</div>}
-      <form onSubmit={send} className="chat-form">
+      <form id="chat" onSubmit={send} className="chat-form">
         <textarea ref={input} disabled={deleting} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="What is the setup here?"
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send(e); }} />
         {!busy && !deleting && <Microphone key={`${q}:${threadId}`} onError={setError} onText={(words) => {

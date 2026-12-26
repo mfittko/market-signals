@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { api } from '@/lib/api';
 import { LABELS, useGoSave, useSettings } from '@/lib/settings';
@@ -118,6 +119,14 @@ function KeyButton({ blank, busy, onClick, children }: { blank: boolean; busy: b
   return <button type="button" disabled={busy} aria-disabled={blank} className={blank ? 'ghost' : undefined} onClick={() => { if (!blank) onClick(); }}>{children}</button>;
 }
 
+const pushoverKeys = (s: MoreSettingsData) => s.PUSHOVER_USER === MASK && s.PUSHOVER_TOKEN === MASK;
+// Whether the Pushover switch is on and both keys are stored. Without read settings it shows nothing.
+export function PhoneMessages({ s, target }: { s: MoreSettingsData | null; target?: '_blank' }) {
+  if (!s) return null;
+  if (on(s.PUSHOVER_ENABLED) && pushoverKeys(s)) return <div>Phone messages: on</div>;
+  return <div>Phone messages: off <Link href="/settings#notifications" target={target} aria-label="Turn on phone messages">Turn on</Link></div>;
+}
+
 // Channels: desktop notification from this console, and Pushover.
 export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsData; run: Run; busy: boolean; epoch: number; reload: Reload }) {
   const [perm, setPerm] = useState<string>(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
@@ -129,8 +138,10 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
   // Reload resets this card in place, because the no-trade gate in it keeps the focus and its message.
   useEffect(() => { bl.current = baseline(); setUser(''); setToken(''); }, [epoch]);
   const set = (k: keyof NotifyPrefs, v: boolean) => { const p = { ...prefs, [k]: v }; setPrefs(p); savePrefs(p); };
+  const pushover = on(s.PUSHOVER_ENABLED), keys = pushoverKeys(s);
+  const locked = !pushover && !keys; // not disabled, because the box keeps the focus after it is switched off without keys
   return (
-    <Card title="Alerts and notifications">
+    <div id="notifications"><Card title="Alerts and notifications">
       <div className="form">
         <SettingSwitch name="No-trade gate" field="noTradeGateEnabled" unset reload={reload}
           hint="Alert rules are not muted.">Mute alerts and block new paper entries during wide spreads or thin hours</SettingSwitch>
@@ -147,7 +158,8 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
             <p className="small muted">They fire while a console tab is open. Each preference applies to this browser only.</p>
           </>}
         </div>
-        <label><span><input type="checkbox" checked={on(s.PUSHOVER_ENABLED)} disabled={busy} onChange={(e) => { const PUSHOVER_ENABLED = e.target.checked ? '1' : '0'; void run(() => ({ PUSHOVER_ENABLED }), undefined, bl); }} /> Pushover on the phone for signals, alert rules, follow-through watches, the weekly strategy review and a paused paper bot</span></label>
+        <label><span><input type="checkbox" checked={pushover} disabled={busy} aria-disabled={locked} aria-describedby={keys ? undefined : 'pushover-keys'} onChange={(e) => { const PUSHOVER_ENABLED = e.target.checked ? '1' : '0'; if (!locked) void run(() => ({ PUSHOVER_ENABLED }), undefined, bl); }} /> Pushover on the phone for signals, alert rules, follow-through watches, the weekly strategy review and a paused paper bot</span></label>
+        {!keys && <span id="pushover-keys" className="small muted">{pushover ? 'No phone message is sent, because a key is missing. Save both keys below.' : 'Save both keys below first. Then you can switch this on.'}</span>}
         <label>Pushover user key {s.PUSHOVER_USER === MASK && <span className="muted small">(stored, leave blank to keep)</span>}
           <input type="password" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" placeholder={s.PUSHOVER_USER === MASK ? MASK : ''} /></label>
         <label>Pushover app token {s.PUSHOVER_TOKEN === MASK && <span className="muted small">(stored, leave blank to keep)</span>}
@@ -157,7 +169,7 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
           void run(() => patch, undefined, bl).then((ok) => { if (ok) { setUser(unlessEdited(user)); setToken(unlessEdited(token)); } });
         }}>Save Pushover keys</KeyButton></div>
       </div>
-    </Card>
+    </Card></div>
   );
 }
 

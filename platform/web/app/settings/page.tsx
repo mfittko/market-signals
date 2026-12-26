@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useAddressed } from '@/lib/alerts';
 import { api, slugOf, type ApiError, type BotPause } from '@/lib/api';
 import { pairOf, readPauses } from '@/lib/bots';
 import { LABELS, loadSettings, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
@@ -41,7 +42,7 @@ export default function SettingsPage() {
   useEffect(() => { if (recovered) heading.current?.focus({ preventScroll: true }); }, [recovered]);
   // the browser looks for the card of the address before the cards exist
   const shown = loaded && !!data;
-  useEffect(() => { if (shown) document.getElementById(location.hash.slice(1))?.scrollIntoView(); }, [shown]);
+  useAddressed(shown ? location.hash.slice(1) : '', 'start');
 
   if (!loaded) return <main className="wrap"><Loading full /></main>;
   if (!data) return (

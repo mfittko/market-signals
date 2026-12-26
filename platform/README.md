@@ -404,15 +404,18 @@ share the decoder `domain.ParseRule`.
   a rule.
 
 The console shows each draft as a card below the reply. The card builds its text from the structured draft, holds no text
-of the model, and tells the operator when the pair is not watched. The operator can edit the expiry. Create sends the
+of the model, and tells the operator when the pair is not watched, with a link to its chart. It also shows whether phone
+messages are on, which needs the Pushover switch and both stored keys. The operator can edit the expiry. Create sends the
 draft to `POST /api/v1/alert-rules`, which validates it again, and then shows the rule number. A refusal shows the error
 and keeps the card. When the request gets no usable answer, the card warns that the rule may be stored. Discard sends no
 request. The draft exists only in the open page, so a reload, another conversation or another chart view removes it.
 
 The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
 reason, expiry and last fire with its delivery, which reads `not sent` when that fire queued no message. A `fired` rule
-shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. Another instrument,
-timeframe or condition kind needs a new rule from a chat draft or a direct `POST`. The list refreshes every 30 seconds,
+shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. On a `fired` or
+`expired` rule the button reads "Use again", and an expiry in the past is replaced by one 7 days ahead. Another instrument,
+timeframe or condition kind needs a new rule from a chat draft or a direct `POST`. "Add a rule" links to the chat of each
+watched pair. The card also shows whether phone messages are on. The list refreshes every 30 seconds,
 and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
 lost. The API has no revision check, so a save replaces each change made while the form was open, except the muted flag.
 The save also replaces the expiry that a `once` rule gets when it fires, so it starts that rule again unless it is muted.
@@ -420,9 +423,10 @@ One stored rule that the API cannot read fails the whole list with a 500 and a J
 possible cause. The feed then names "Alert rules" as not loaded and keeps its other rows.
 
 The feed of the Alerts page shows the last fire of each rule. The row names the pair, timeframe, rule number and close,
-links to the instrument at the timeframe, and shows the delivery as `pending`, `sent`, `failed` or `not sent`. It holds no
-condition text and no trade side. A deleted rule leaves the feed. While a console tab is open, a new fire also raises one
-browser notification in each browser that has the signal preference in Settings on. This needs no Pushover message and
+links to the instrument at the timeframe, and shows the delivery as `pending`, `sent`, `failed` or `not sent`. Below them it
+shows the current condition of the rule, which can differ from the one that fired after an edit. A deleted rule leaves the
+feed. While a console tab is open, a new fire also raises one browser notification in each browser that has the signal
+preference in Settings on. The notification holds no condition text and no trade side. This needs no Pushover message and
 does not depend on `jobOwner.alerts`. A fire is new for 30 minutes or three bars after its bar opened, whichever is longer.
 When one cycle stores two fires of a rule, the feed and the browser show only the newest one, and Pushover sends both
 messages.

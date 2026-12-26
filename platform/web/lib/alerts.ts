@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, slugOf, type RunRow } from '@/lib/api';
 import { alertRulesSchema, watchesSchema, type WatchEvent } from '@/lib/contract';
+import { conditionsText } from '@/lib/rule-text';
 import { loadSettings, needsPair, useGoSave, useSettings, type GoSettings } from '@/lib/settings';
 import { filterFailed, isAlerted, isMutedImpulse, notifiesSignal, signalId, signalTitle, verdictLabel } from '@/lib/signal-class';
 import { timeMs } from '@/lib/time';
@@ -34,6 +35,45 @@ const goPairs = ({ watchers, instrument = 'BCO/USD', granularity = 'M5' }: GoSet
   const list = watcherEntries(watchers).filter((p) => !p.startsWith('|'));
   return list.length ? list : [`${instrument.trim()}|${granularity.trim()}`];
 };
+// the instrument and the timeframe of each watched pair
+export const pairsOf = (settings: GoSettings['settings']) => [...new Set(goPairs(settings))].map((p) => p.split('|')).filter(([i, g]) => i && g);
+
+// The stored settings for a text that only shows them: null before the first answer and after a failed read. Another tab can
+// change them, so it reads again when this tab is shown. These reads never move the revision that the tab holds.
+export function useStoredSettings() {
+  const [stored, setStored] = useState<GoSettings['settings'] | null>(null);
+  useEffect(() => {
+    let last = 0; // only the newest read counts
+    const read = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const n = ++last;
+      const answer = await api<GoSettings>('/settings').catch(() => null);
+      if (n === last) setStored(answer?.settings ?? null);
+    };
+    void read();
+    const id = setInterval(read, 30_000);
+    document.addEventListener('visibilitychange', read);
+    return () => { last = -1; clearInterval(id); document.removeEventListener('visibilitychange', read); };
+  }, []);
+  return stored;
+}
+
+// Scrolls to the element that the address names. The cards above it load later and move it, so it comes into view again
+// after each change of the page, until the first input of the user or for 10 seconds.
+export function useAddressed(id: string, block: ScrollLogicalPosition) {
+  useEffect(() => {
+    if (location.hash !== `#${id}`) return;
+    const show = () => document.getElementById(id)?.scrollIntoView({ block });
+    const changes = new MutationObserver(show);
+    const stop = () => { changes.disconnect(); clearTimeout(timer); inputs.forEach((type) => removeEventListener(type, stop)); };
+    const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    const timer = setTimeout(stop, 10_000);
+    inputs.forEach((type) => addEventListener(type, stop, { passive: true }));
+    show();
+    changes.observe(document.body, { childList: true, subtree: true });
+    return stop;
+  }, [id, block]);
+}
 
 // What happened to the message of a watch event, with the stored reason of a muted one in plain words.
 export const watchDelivery = ({ delivery, inputs: { muted } }: WatchEvent) =>
@@ -49,7 +89,7 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   // api() gives {} for a body that is not JSON; the spreads and field reads before each catch throw then, so the read counts as failed
   const [pairs, runs, pf, rules, watches] = await Promise.all([
     // This read never moves the revision that the tab holds, so a stale save still conflicts.
-    api<GoSettings>('/settings').then(({ settings }) => [...new Set(goPairs(settings))].map((p) => p.split('|')).filter(([i, g]) => i && g)).catch(fail('signal')),
+    api<GoSettings>('/settings').then(({ settings }) => pairsOf(settings)).catch(fail('signal')),
     api<{ runs: RunRow[] }>('/runs?limit=40').then((r) => [...r.runs]).catch(fail('proposal')),
     api<{ portfolio: { trades: Trade[]; positions: Open[] } }>('/portfolio').then(({ portfolio: p }) => ({ trades: p.trades.slice(0, 15), positions: [...p.positions] })).catch(fail('trade')),
     api('/alert-rules', undefined, alertRulesSchema).then((r) => r.rules).catch(fail('rule')),
@@ -82,13 +122,13 @@ export async function fetchAlerts(): Promise<{ events: AlertEvent[]; failed: Set
   for (const o of pf?.positions ?? []) {
     out.push({ id: `o:${o.id}`, kind: 'trade', at: o.entry_time, title: `Paper ${o.side} opened on ${o.instrument} at ${o.entry_price}`, detail: 'Open position', href: chartLink(o.instrument, o.granularity) });
   }
-  for (const { id, instrument, timeframe, lastFire } of rules ?? []) {
+  for (const { id, instrument, timeframe, conditions, lastFire } of rules ?? []) {
     if (!lastFire) continue;
     out.push({
       id: `rule:${id}:${lastFire.barTime}`, kind: 'rule', at: lastFire.barTime, delivery: lastFire.delivery || 'not sent',
       // a fire notifies whether or not it queued a push
       notifies: notifiesSignal({ notified: 1, granularity: timeframe }, Date.now() - timeMs(lastFire.barTime)),
-      title: `${instrument} ${timeframe} alert rule ${id} fired at close ${lastFire.close}`, detail: '', href: chartLink(instrument, timeframe, lastFire.barTime),
+      title: `${instrument} ${timeframe} alert rule ${id} fired at close ${lastFire.close}`, detail: `Rule: ${conditionsText({ conditions })}`, href: chartLink(instrument, timeframe, lastFire.barTime),
     });
   }
   for (const w of watches ?? []) {

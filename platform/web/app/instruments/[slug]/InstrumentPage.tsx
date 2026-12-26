@@ -132,7 +132,7 @@ function InstrumentView() {
       const r = await api<InstrumentDetail>(`/instruments/${slug}${gran ? `?granularity=${gran}` : ''}`);
       if (latestLoad.current !== key) return; // a later selection already owns the page
       setD(r); setError(null); setReadAt(Date.now());
-      // The server falls back to an imported granularity when the requested one has none; follow it so title, button, filter and live candles agree.
+      // The server answers its default when the address names no valid granularity; follow it so title, button, filter and live candles agree.
       if (r.granularity && r.granularity !== gran) setGran(r.granularity);
     } catch (e) {
       if (latestLoad.current !== key) return;
@@ -219,6 +219,7 @@ function InstrumentView() {
   const pnl = d.trades.reduce((s, t) => s + t.realized, 0);
   const candles = live?.candles.length ? withPrice(live.candles, price, live.granularity, pollRange) : d.candles;
   const signals = (live?.signals.length ? live.signals : d.signals).filter((s) => s.granularity === d.granularity);
+  const unwatched = w.watched && !w.watched.has(`${d.symbol}|${d.granularity}`); // a muted pair is watched
   const lastPrice = price?.mid ?? live?.quote?.last;
   const kind = query.get('kind');
   const alert = t ? alertAt(t, kind, signals, candles) : null;
@@ -246,7 +247,7 @@ function InstrumentView() {
           {connecting ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
             ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>
-            : `live · updated ${liveAt}${price ? ` · spread ${price.spread}` : ''}`) : `imported history through ${d.candles.length ? when(d.candles[d.candles.length - 1].time) : "n/a"}`}
+            : `live · updated ${liveAt}${price ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
         </span>}>
         {t && !connecting && <AlertLine t={t} kind={kind} alert={alert} now={lastPrice} />}
         {connecting ? (
@@ -258,8 +259,8 @@ function InstrumentView() {
             alertTime={t && alert ? t : undefined} signals={signals}
             trades={d.trades.filter((t) => !t.granularity || t.granularity === d.granularity)}
             news={relevantNews.map((n) => ({ time: n.time, title: n.title, source: n.source, escalation: n.escalation, impact: n.tone }))} />
-        ) : <div className="empty">No candles for this granularity.</div>}
-        {liveErr && !live && <p className="small muted" role="status">Live data unavailable: {liveErr}. Showing imported history.</p>}
+        ) : <div className="empty">No candles for this granularity.{unwatched && ` Switch on Signal alerts ${d.granularity} to load them.`}</div>}
+        {liveErr && !live && (candles.length > 0 || !unwatched) && <p className="small muted" role="status">Live data unavailable: {liveErr}.{candles.length > 0 && ' Showing imported history.'}</p>}
       </Card>
 
           <Card>
