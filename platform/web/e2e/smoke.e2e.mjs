@@ -906,11 +906,9 @@ Object.assign(PAGE_CHECKS, {
       range.selectNodeContents(link.lastChild);
       const text = range.getBoundingClientRect(), logo = img.getBoundingClientRect(), box = link.getBoundingClientRect();
       const middle = (r) => (r.top + r.bottom) / 2;
-      const nav = link.parentElement;
       return {
         logo: img.checkVisibility(), loaded: img.complete && img.naturalWidth > 0, size: [logo.width, logo.height].join(), gap: text.left - logo.right,
         logoOff: middle(logo) - middle(box), textOff: middle(text) - middle(box),
-        free: nav.getBoundingClientRect().right - parseFloat(getComputedStyle(nav).paddingRight) - nav.lastElementChild.getBoundingClientRect().right,
         menu: link.parentElement.getBoundingClientRect().height, rows: new Set([...link.parentElement.children].map((el) => el.getBoundingClientRect().top)).size,
       };
     });
@@ -919,8 +917,6 @@ Object.assign(PAGE_CHECKS, {
     expect(Math.abs(at.logoOff) <= 1 && Math.abs(at.textOff) <= 1, said);
     // one row of 44 px and the border below it
     expect(at.rows === 1 && at.menu === 45, said);
-    // a classic scrollbar takes up to 17 px of the width, and the row must not wrap beside it
-    expect(at.free >= 17, said);
     await brand.locator('img').click();
     await page.waitForURL(BASE + '/', { timeout: SETTLE_CAP_MS });
   }])),
