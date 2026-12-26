@@ -343,13 +343,13 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
 }
 /* wide screens; from 1600 px on, half of the page is as wide as the single column of the Settings page */
 @media (min-width: 1600px) {
-  @media (min-height: 501px) { .chart-wait { min-height: calc(clamp(380px, 50vh, 640px) + 55px); } } /* the chart with its toolbar and its legend */
   .wrap :is(p:not(.msg, .empty), .agent > .small) { max-width: 95ch; }
   .strat textarea { max-width: 120ch; }
   .settings-new > * { max-width: 1776px; margin-inline: 0; }
   .settings-area { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   .settings-area > .grid > :has(.bot-table) { grid-column: 1 / -1; }
-  @media (height > 500px) { /* the height from which the two table rows of a bot are one */
+  @media (height > 500px) { /* higher than a landscape phone; from this height the two table rows of a bot are one */
+    .chart-wait { min-height: calc(clamp(380px, 50vh, 640px) + 55px); } /* the chart with its toolbar and its legend */
     .settings-new .scroll:has(> .bot-table) { grid-template-columns: repeat(2, auto minmax(0, 1fr) minmax(0, 2fr)); } /* two bots share a row */
     .settings-new .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: span 2; }
     .settings-new .bot-table tr:not(.bot-head) > td:last-child { padding-right: 24px; }
