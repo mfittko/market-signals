@@ -1,0 +1,152 @@
+# One copy: one pod with the four processes, a volume for the database, a volume for the backups and the service of the
+# console. The secret and the config map are both named market-signals. README.md describes how to create them.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: market-signals
+spec:
+  # one api per database: never raise the number, and stop the old pod before a new one starts
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: market-signals
+  template:
+    metadata:
+      labels:
+        app: market-signals
+    spec:
+      automountServiceAccountToken: false
+      # without this, a service with the name "ms" would set variables such as MS_PORT in the containers
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      # the image is published for amd64 only
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        # makes a new volume writable for the user; OnRootMismatch leaves the files of a volume in use unchanged
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: ghcr.io/mfittko/market-signals
+          args: [api]
+          env:
+            - name: MS_LOGIN
+              valueFrom:
+                secretKeyRef: {name: market-signals, key: MS_LOGIN}
+            - name: MS_WORKER_TOKEN
+              valueFrom:
+                secretKeyRef: {name: market-signals, key: MS_WORKER_TOKEN}
+            - name: MS_INGEST_TOKEN
+              valueFrom:
+                secretKeyRef: {name: market-signals, key: MS_INGEST_TOKEN}
+            - name: MS_OPERATOR_TOKEN
+              valueFrom:
+                secretKeyRef: {name: market-signals, key: MS_OPERATOR_TOKEN}
+            - name: MS_ALLOWED_ORIGINS
+              valueFrom:
+                configMapKeyRef: {name: market-signals, key: MS_ALLOWED_ORIGINS}
+            # the backup names its folders by local time and the api reads their age, so both use the same key
+            - name: TZ
+              valueFrom:
+                configMapKeyRef: {name: market-signals, key: TZ}
+          # the api refuses the address of the pod as a host name, so the probes send another one
+          startupProbe: # 5 minutes for the migrations
+            httpGet: &health
+              path: /api/v1/health
+              port: 8080
+              httpHeaders:
+                - {name: Host, value: localhost}
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe: # a restart after 5 minutes without an answer
+            httpGet: *health
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 10
+          securityContext: &drop
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: db, mountPath: /app/platform/.dev}
+            - {name: backup, mountPath: /backup, readOnly: true}
+        - name: worker
+          image: ghcr.io/mfittko/market-signals
+          args: [worker]
+          env:
+            - name: MS_WORKER_TOKEN
+              valueFrom:
+                secretKeyRef: {name: market-signals, key: MS_WORKER_TOKEN}
+          securityContext: *drop
+        - name: console
+          image: ghcr.io/mfittko/market-signals
+          args: [console]
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            timeoutSeconds: 5
+          securityContext: *drop
+        # ends with an error until the api has created the database, so it can restart a few times in a new copy
+        - name: backup
+          image: ghcr.io/mfittko/market-signals
+          args: [backup]
+          env:
+            - name: TZ
+              valueFrom:
+                configMapKeyRef: {name: market-signals, key: TZ}
+          securityContext: *drop
+          volumeMounts:
+            - {name: db, mountPath: /app/platform/.dev}
+            - {name: backup, mountPath: /backup}
+      volumes:
+        - name: db
+          persistentVolumeClaim:
+            claimName: market-signals-db
+        - name: backup
+          persistentVolumeClaim:
+            claimName: market-signals-backup
+---
+# Block storage for one node. SQLite in WAL mode does not work on a network file system.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: market-signals-db
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: market-signals-backup
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+---
+# The api has no service. Its routes for the model settings with the key and for the spend of the worker answer only over
+# the loopback address of the pod. Its other token routes answer every pod that sends the token.
+apiVersion: v1
+kind: Service
+metadata:
+  name: market-signals
+spec:
+  # a backup that keeps failing makes the whole pod not ready, and this must not take the console offline
+  publishNotReadyAddresses: true
+  selector:
+    app: market-signals
+  ports:
+    - port: 3000
