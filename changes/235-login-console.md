@@ -1,0 +1,1 @@
+- Console: with `MS_LOGIN` on the api, the console shows a login form over the page when a session is missing or has ended. After the login the same address loads again, so a link still opens its target. The Settings page shows the user name and a "Log out" button. Without `MS_LOGIN` the console looks and works as before (#235)

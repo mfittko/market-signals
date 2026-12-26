@@ -79,7 +79,7 @@ jobs:
     # Only a test database file (/tmp/ms-console-e2e.db), test ports (API 18080, console 13000) and test
     # tokens. No provider key or notification token is set: the smoke and workflow tests stub the market data
     # routes in the browser, and the swing and evaluation tests stub only their own routes. The settings test starts its own api
-    # on a free port, with a temporary database.
+    # on a free port, with a temporary database. The login test does the same and also starts its own console.
     runs-on: ubuntu-latest
     # green runs take 3 to 5 min; a WebKit install hang ran for 40+ min and must fail instead
     timeout-minutes: 20
@@ -168,6 +168,11 @@ jobs:
         run: pnpm e2e:evaluation
       - name: Settings and paper bot saves (WebKit)
         run: pnpm e2e:settings
+        env:
+          E2E_API_BIN: ${{ runner.temp }}/ms-api
+          E2E_OUT: ${{ runner.temp }}/console-e2e
+      - name: Login form and logout (WebKit)
+        run: pnpm e2e:login
         env:
           E2E_API_BIN: ${{ runner.temp }}/ms-api
           E2E_OUT: ${{ runner.temp }}/console-e2e
