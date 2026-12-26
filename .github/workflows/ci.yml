@@ -4,7 +4,7 @@ on:
   push:
   pull_request:
 
-# least privilege: every job only reads the repo; caches and artifacts use the runtime token
+# least privilege: every job only reads the repo, except publish-image; caches and artifacts use the runtime token
 permissions:
   contents: read
 
@@ -74,17 +74,63 @@ jobs:
         run: pnpm test
 
   image:
-    # Builds the container image and runs a copy of it. Nothing is published.
+    # Checks the cluster files, builds the container image and runs a copy of it. On main, it hands the image that passed
+    # to publish-image.
     runs-on: ubuntu-latest
     # the build takes a few minutes and check.sh about one; the limit bounds a hang
     timeout-minutes: 20
     env:
       IMAGE: market-signals:ci
+    outputs:
+      id: ${{ steps.passed.outputs.id }}
     steps:
       - uses: actions/checkout@v4
         with:
           # the build reads the .git folder
           persist-credentials: false
+      # -e fails the step when a file does not render, because jq then prints nothing
+      - name: The cluster files describe one safe copy
+        run: |
+          jq -enr --slurpfile copy <(kubectl kustomize platform/deploy/example | yq -o=json) \
+            --slurpfile restore <(yq -o=json platform/deploy/restore.yaml) '
+            # a condition without a result, for example of a missing entry, is wrong as well
+            def need($what; ok): if [ok] == [true] then empty else $what end;
+            def secrets: [.env[]?.valueFrom.secretKeyRef // empty | .key] | sort;
+            def zone: [.env[]? | select(.name == "TZ").valueFrom];
+            def locked: .automountServiceAccountToken == false and .enableServiceLinks == false and
+              (.securityContext | .runAsNonRoot and .runAsUser == 1000 and .fsGroup == 1000) and
+              all(.containers[]; .securityContext == {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}});
+            ($copy[] | select(.kind == "Deployment").spec) as $deploy | $deploy.template.spec as $pod |
+            ($copy[] | select(.kind == "Service").spec) as $service | $restore[0].spec as $r |
+            ($copy[] | select(.kind == "ConfigMap")) as $config |
+            ($pod.containers | map({(.name): .}) | add) as $c |
+            [ need("the kinds"; [$copy[].kind] | sort ==
+                ["ConfigMap", "Deployment", "PersistentVolumeClaim", "PersistentVolumeClaim", "Service"]),
+              need("one replica"; $deploy.replicas == 1),
+              need("no overlap at an update"; $deploy.strategy == {type: "Recreate"}),
+              need("each process once"; $pod.initContainers == null and
+                ([$pod.containers[].args] | sort) == [["api"], ["backup"], ["console"], ["worker"]]),
+              need("only port 3000 of the console"; $service ==
+                {ports: [{port: 3000}], publishNotReadyAddresses: true, selector: {app: "market-signals"}} and
+                $deploy.template.metadata.labels == $service.selector),
+              need("the secrets of each container"; ($c | map_values(secrets)) == {
+                api: ["MS_INGEST_TOKEN", "MS_LOGIN", "MS_OPERATOR_TOKEN", "MS_WORKER_TOKEN"],
+                worker: ["MS_WORKER_TOKEN"], console: [], backup: []}),
+              need("no value in the files"; all($pod.containers[], $r.containers[];
+                .envFrom == null and all(.env[]?; .value == null)) and
+                all($pod.volumes[], $r.volumes[]; keys == ["name", "persistentVolumeClaim"])),
+              need("only example hosts"; $config.data.MS_ALLOWED_ORIGINS ==
+                "market-signals.example.com,127.0.0.1:3100"),
+              need("one time zone"; $config.data.TZ != null and all($c.api, $c.backup;
+                zone == [{configMapKeyRef: {name: $config.metadata.name, key: "TZ"}}])),
+              need("the rights of the pods"; ($pod | locked) and ($r | locked)),
+              need("one image"; [$pod.containers[].image, $r.containers[].image] | unique ==
+                ["ghcr.io/mfittko/market-signals:" + "0" * 40]),
+              need("a restore of the same volumes"; $r.volumes == $pod.volumes and
+                all($r.containers[0], $c.backup; .volumeMounts == [{name: "db", mountPath: "/app/platform/.dev"},
+                  {name: "backup", mountPath: "/backup"}]) and $restore[0].metadata.labels == null)
+            ] | if . == [] then "The cluster files are correct."
+              else error("wrong in the cluster files: " + join(", ")) end'
       - name: The build gets no access token
         run: |
           if grep -qi 'authorization\|extraheader' .git/config; then echo ".git/config holds an access token"; exit 1; fi
@@ -101,6 +147,49 @@ jobs:
           if [ -n "$found$commits" ]; then echo "$found$commits"; exit 1; fi
       - name: Run a copy
         run: platform/deploy/check.sh "$IMAGE"
+      - name: Save the image that passed
+        id: passed
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -o pipefail
+          docker save "$IMAGE" | gzip >"$RUNNER_TEMP/image.tar.gz"
+          echo "id=$(docker image inspect -f '{{.Id}}' "$IMAGE")" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: image
+          path: ${{ runner.temp }}/image.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish-image:
+    # Pushes the image that passed check.sh in this run, without a second build, after all other jobs passed.
+    # The version is the full commit. A new job of this workflow must be added to needs.
+    needs: [verify, platform-go, platform-console, image, console-e2e]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # the only job that can write packages; it runs no code of the repository
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+          path: ${{ runner.temp }}
+      - name: Push the image
+        env:
+          PASSED: ${{ needs.image.outputs.id }}
+          TARGET: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          docker load -i "$RUNNER_TEMP/image.tar.gz"
+          loaded="$(docker image inspect -f '{{.Id}}' market-signals:ci)"
+          if [ "$loaded" != "$PASSED" ]; then echo "the loaded image is $loaded, but $PASSED passed the check"; exit 1; fi
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+          docker tag market-signals:ci "$TARGET"
+          docker push "$TARGET"
 
   console-e2e:
     # Builds the console and drives every route family in WebKit against an isolated Go stack, then checks the
