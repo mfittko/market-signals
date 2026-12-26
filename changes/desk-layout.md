@@ -1,0 +1,1 @@
+- Console: in the new Desk design, all tiles in one row have the same height, and the free space is at the bottom of each card. On a phone, the market filter of the Desk continues on a second line, so each market name can be read and tapped in both designs (#748)
