@@ -650,7 +650,7 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
    If the dry run reports a difference or `"accountCreated": false`, do not commit, and keep Node as the writer.
    Start the api with the `launchctl bootstrap` command of step 3. Leave `owners.bot` at `node`. Enable the Node
    combos in `data/settings.json` again. Open a new issue for the Go store: it already holds a paper account from an
-   earlier import, and these steps do not change an existing account.
+   earlier import or from the first api start of a new copy, and these steps do not change an existing account.
 3. Start the api: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`.
    Read the Go settings as in step 4. If a `bot.bots` entry has `enabled` set to `true`, disable it with the `PATCH` of
    step 4, so no Go combo writes yet. Then `PUT` the body `{"bot": "go"}` to the [job owners](#how-the-flags-work) and
