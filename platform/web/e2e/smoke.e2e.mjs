@@ -20,7 +20,8 @@
 // link, the names of the verdicts, the signals table on a phone and the bot label of the instrument page. The stream
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks, the order and the height of the tiles, the controls and
-// the market filter on a phone and the messages. One check measures each tab of the new Settings page. The checks of failed reads read what the Desk, the instrument page and the position page keep and say.
+// the market filter on a phone and the messages. One check measures each tab of the new Settings page. The checks of
+// failed reads read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -183,9 +184,9 @@ const layoutFaults = async () => {
   return [...faults];
 };
 // the layout faults of the open page at each width
-const measureLayout = async (page) => {
+const measureLayout = async (page, widths = LAYOUT_WIDTHS) => {
   const faults = [];
-  for (const width of LAYOUT_WIDTHS) {
+  for (const width of widths) {
     await page.setViewportSize({ ...VIEWPORTS.desktop, width });
     let found = await page.evaluate(layoutFaults);
     // on a loaded machine a chart can render its new width after the first measurement
@@ -2039,7 +2040,8 @@ Object.assign(PAGE_CHECKS, {
       await page.getByRole('tab', { name, exact: true }).click();
       await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       if (name === 'Alerts') await page.getByRole('checkbox', { name: 'EUR/USD H1 alerts', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-      const faults = await measureLayout(page);
+      // at 561 px, the smallest width with one row for each bot, the row has the least space
+      const faults = await measureLayout(page, name === 'Bots' ? [...LAYOUT_WIDTHS, 561] : undefined);
       expect(!faults.length, `${name}: ${faults.join('; ')}`);
       await page.setViewportSize(VIEWPORTS.phone);
       const boxes = await tabs.evaluateAll((els) => els.map((el) => { const { top, height } = el.getBoundingClientRect(); return { top, height }; }));

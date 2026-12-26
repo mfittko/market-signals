@@ -1869,6 +1869,29 @@ for (const width of [1280, 390]) {
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await showsArea(page, 'Bots');
     assert.equal(await hashOf(page), '');
+
+    // the router does not see a changed hash by itself, so the menu link and the steps of the history come after one
+    const moved = await open('/alerts');
+    const menu = moved.getByRole('link', { name: 'Settings', exact: true });
+    await menu.click();
+    await showsArea(moved, 'Bots');
+    await moved.evaluate(() => { location.hash = '#alerts'; });
+    await showsArea(moved, 'Alerts');
+    await menu.click();
+    await showsArea(moved, 'Bots');
+    assert.equal(await hashOf(moved), '');
+    await moved.goBack();
+    await showsArea(moved, 'Alerts');
+    assert.equal(await hashOf(moved), '#alerts');
+    await moved.goBack();
+    await showsArea(moved, 'Bots');
+    await moved.goForward();
+    await showsArea(moved, 'Alerts');
+    await moved.goBack();
+    await showsArea(moved, 'Bots');
+    await moved.goBack();
+    await moved.waitForURL(`${BASE}/alerts`);
+    await moved.getByRole('heading', { name: 'Alerts', exact: true, level: 1 }).waitFor();
   }, TABS_SETTINGS);
 
   await scenario('a tab sets the address without a step in the history, and a draft and a running save survive the change', 'go', width, async ({ stack, open }) => {
