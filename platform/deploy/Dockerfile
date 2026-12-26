@@ -1,4 +1,4 @@
-# One image for the api, the worker and the console. The container argument selects the process, see entry.sh.
+# One image for the api, the worker, the console and the backup. The container argument selects the process, see entry.sh.
 # Build from a normal clone, because the build restores the committed files from the .git folder:
 #   docker build -f platform/deploy/Dockerfile -t <image> .
 
@@ -31,7 +31,9 @@ COPY --from=console /src/platform/web/package.json /src/platform/web/next.config
 COPY --from=console /src/platform/web/node_modules platform/web/node_modules
 COPY --from=console /src/platform/web/.next platform/web/.next
 # backup.sh finds its root through git, so /app is a repository without a commit. The user of the processes does not
-# own it, so git needs the exception. That user owns only the folder of the database.
-RUN git init -q && git config --system safe.directory /app && install -d -o 1000 -g 1000 platform/.dev
+# own it, so git needs the exception. That user owns only the folders of the database and of the backups.
+RUN git init -q && git config --system safe.directory /app && install -d -o 1000 -g 1000 platform/.dev /backup
+# the backup writes to this folder, and the api reads the age of the newest copy from it
+ENV MS_BACKUP_DIR=/backup
 USER 1000:1000
 ENTRYPOINT ["/app/platform/deploy/entry.sh"]
