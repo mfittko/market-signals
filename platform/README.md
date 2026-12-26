@@ -70,7 +70,6 @@ In the console:
    that, start more mock runs through the API:
    `curl -XPOST http://127.0.0.1:3000/api/v1/runs -d '{"agentId":"smoke-mock","source":"demo"}'`. The `"source":"demo"` field uses
    the bundled fixture and reads neither the candle store nor the engine. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and the Go paper account.
-   A new store has no paper account, so such a run answers 502 with `paper account not seeded` until `go run ./cmd/ledger-import --book <node book SQLite file> --db .dev/dev/ms.db --commit` has created one. Stop the stack for that import.
 2. The control plane and the console send no request to the engine. The agent `get_prediction` tool and the console use
    the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the Go settings
    enable it. Each paid attempt checks the opt-in and the key in the Go settings again, so a change on the Settings page
@@ -109,6 +108,29 @@ To open the launchd console over Tailscale and let push links reach it:
 
 The mock agent schedules a 15 second follow-up when the price comes from a forming candle. Start a mock run through the API without `"source":"demo"` to see
 the run wait, release the worker and resume as a second attempt.
+
+### Start a new copy
+
+The api starts in `platform/` and fills a database without instruments: it creates a paper account of 10,000 if none
+exists, and adds the instruments of `config/candle-symbols.json`. It never changes a database that has an instrument. If
+the list is missing or invalid, the api logs an error, writes nothing and still starts. Repair the file and restart the api.
+
+A copy that takes over a Node paper book runs
+`go run ./cmd/ledger-import --book <node book SQLite file> --db <new database file> --commit` before the first api start.
+After that start, the account exists and keeps its own balance.
+
+You supply the rest:
+
+1. `MS_WORKER_TOKEN`, `MS_INGEST_TOKEN` and `MS_OPERATOR_TOKEN` in the env file. `dev.sh` creates only the first two.
+2. `MS_LOGIN`, when the api listens on an address that is not loopback (see [Login](#login)).
+3. A model provider with its key, on the Settings page. The provider `claude-code` needs no key. Pushover keys are optional.
+4. The watched pairs, in the card "Signal alerts per market" on the Settings page, which has a box for each instrument and
+   timeframe, and a first strategy on the Strategies page.
+   A new copy watches BCO/USD M5. The Desk shows only markets with a bot or agent until you press "Show all instruments".
+5. The first bot and its watched pair through `PATCH /api/v1/settings` (see [Settings store](#settings-store)), and an
+   agent through `POST /api/v1/agents`. The console has no control to add them.
+6. The switch for paid bot decisions, `PUT /api/v1/operator/bot-model-calls`. It is off by default.
+7. `bot` and `alerts` set to `go` through `PUT /api/v1/operator/job-owners`. Without them, bots and alerts do nothing.
 
 ### Login
 

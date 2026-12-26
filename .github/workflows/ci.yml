@@ -78,8 +78,9 @@ jobs:
     # swing trade lines and the scorecards and runs the operator workflow scenarios; the last scenario stops the worker.
     # Only a test database file (/tmp/ms-console-e2e.db), test ports (API 18080, console 13000) and test
     # tokens. No provider key or notification token is set: the smoke and workflow tests stub the market data
-    # routes in the browser, and the swing and evaluation tests stub only their own routes. The settings test starts its own api
-    # on a free port, with a temporary database. The login test does the same and also starts its own console.
+    # routes in the browser, and the swing and evaluation tests stub only their own routes. One case of the swing test
+    # also stubs an empty /desk answer. The settings test starts its own api on a free port, with a temporary database.
+    # The login test does the same and also starts its own console.
     runs-on: ubuntu-latest
     # green runs take 3 to 5 min; a WebKit install hang ran for 40+ min and must fail instead
     timeout-minutes: 20

@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/api"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/evaluation"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/news"
@@ -96,6 +98,9 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	}
 	// covers the returns before run; run calls release itself after its loops stop, and a second call does nothing.
 	defer release()
+	if err := firstContent(ctx, store, candleSymbols, log); err != nil {
+		log.Error("the first content is not complete; repair the cause and restart the api", "err", err)
+	}
 	st := queue.NewDB(store)
 	if seed {
 		if err := seedAgents(ctx, st); err != nil {
@@ -239,6 +244,12 @@ const newsQueries = "../config/news-queries.json"
 // spreadsFile is the instrument spread file of the paper bot, relative to platform/ as pullbackSpec is.
 const spreadsFile = "../config/spreads.json"
 
+// candleSymbols is the instrument list of a new database, relative to platform/ as pullbackSpec is.
+const candleSymbols = "../config/candle-symbols.json"
+
+// firstBalance is the starting balance of the paper account of a new database.
+const firstBalance = 10000
+
 // botDecisionTimeout is the model deadline of one paper bot decision, the Node decision timeout. The cycle deadline
 // caps it.
 const botDecisionTimeout = 3 * time.Minute
@@ -318,6 +329,56 @@ func pullbackLoop(getenv func(string) string, specPath string, d *sql.DB, zone *
 // on every call, so grill, autogrill and news triage are refused at the daily cap too.
 func storeSource(d *sql.DB) runtime.ConfigSource {
 	return func(ctx context.Context) (runtime.ProviderConfig, error) { return api.CapAwareLLM(ctx, d) }
+}
+
+// firstContent gives a database without instruments a paper account, if it has none, and the instruments of the list at
+// path. The instruments come last, so the next start finishes the work after a crash. A database with an instrument gets
+// no write.
+func firstContent(ctx context.Context, d *sql.DB, path string, log *slog.Logger) error {
+	var filled bool
+	if err := d.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM instruments)`).Scan(&filled); err != nil || filled {
+		return err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var list struct {
+		Markets map[string][]struct{ Symbol, Name string }
+	}
+	if err := json.Unmarshal(b, &list); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	rows := map[string][2]string{} // symbol to name and market
+	for market, instruments := range list.Markets {
+		for _, i := range instruments {
+			if strings.TrimSpace(i.Symbol) == "" || strings.TrimSpace(i.Name) == "" {
+				return fmt.Errorf("%s: an entry of %q has no symbol or no name", path, market)
+			}
+			if _, ok := rows[i.Symbol]; ok {
+				return fmt.Errorf("%s: the symbol %q is listed twice", path, i.Symbol)
+			}
+			rows[i.Symbol] = [2]string{i.Name, market}
+		}
+	}
+	if len(rows) == 0 {
+		return fmt.Errorf("%s: the list is empty", path)
+	}
+	if err := ledger.Seed(ctx, d, firstBalance, time.Now()); err != nil {
+		return err
+	}
+	if err := db.Write(ctx, d, func(tx *sql.Tx) error {
+		for symbol, r := range rows {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market) VALUES ($1, $2, $3)`, symbol, r[0], r[1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	log.Info("filled an empty database with instruments and, if it had none, a paper account", "instruments", len(rows))
+	return nil
 }
 
 func seedAgents(ctx context.Context, st *queue.Store) error {
