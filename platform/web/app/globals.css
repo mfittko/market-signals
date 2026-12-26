@@ -255,7 +255,7 @@ input:not([type=checkbox]) { background: var(--surface); color: var(--text); bor
   .settings-new .scroll:has(> .bot-table) { grid-template-columns: auto auto minmax(0, 1fr); grid-auto-flow: dense; }
   .settings-new .bot-table .bot-head :is(td:nth-child(2), .bot-control) { display: contents; }
   .settings-new .bot-head .bot-control > label { border-top: 1px solid var(--border); padding: 35px 8px 9px; }
-  .settings-new .bot-head .bot-control > :not(label) { grid-column: 1 / -1; padding: 0 8px; } .settings-new .bot-head .bot-control > :has(strong, p) { padding-bottom: 9px; }
+  .settings-new .bot-head .bot-control > :not(label) { grid-column: 1 / -1; padding: 0 8px; } .settings-new .bot-head .bot-control > :is(strong, :has(strong, p)) { padding-bottom: 9px; }
 }
 
 /* strategies */
