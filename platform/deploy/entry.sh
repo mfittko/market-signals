@@ -39,7 +39,13 @@ restore() {
     echo "$before" >"$mark"
   fi
   sync -f "$mark" # the text reaches the disk before the first change
-  echo restore | /app/platform/scripts/backup.sh restore "$1" # the answer to its question
+  # The word is the answer to its question. After a refusal without a change, a later change of the file times must not
+  # block the api, so the text goes. The text of an earlier restore that did not finish stays.
+  echo restore | /app/platform/scripts/backup.sh restore "$1" || {
+    code=$?
+    incomplete || : >"$mark"
+    exit "$code"
+  }
   sync -f "$db"
   : >"$mark"
 }

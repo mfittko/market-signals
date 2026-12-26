@@ -97,4 +97,6 @@ docker restart ms-worker ms-console
   restore again with the same folder or with another one.
 - The database from before the restore stays on its volume in `/app/platform/.dev/.pre-restore-<time>.<letters>/`. Each
   restore adds such a folder, and nothing removes them. Remove them by hand when you do not need them any more.
+- After a power loss of the host during a restore, the database that the restore kept can be incomplete. Keep the backup
+  folders until the api runs again.
 - For a new copy from a backup, use the name of a new volume in place of `ms-db`.

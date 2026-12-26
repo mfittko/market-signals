@@ -8,8 +8,9 @@ set -euo pipefail
 image="${1:?usage: $0 <image>}"
 COMMIT="$(git -C "$(dirname "$0")" rev-parse HEAD)"
 run="ms758-check-$$-$RANDOM"
-names=(no-login empty-login news no-db empty-db no-folder api api-2 api-3 api-4 api-5 api-new worker console
-  backup backup-2 backup-3 backup-killed restore restore-new restore-busy restore-unmarked restore-again restore-killed)
+names=(no-login empty-login news no-db empty-db no-folder api api-2 api-3 api-4 api-5 api-6 api-7 api-new worker console
+  backup backup-2 backup-3 backup-4 backup-killed touch
+  restore-new restore-busy restore-unmarked restore-unmarked-2 restore-again restore-killed)
 api=http://127.0.0.1:8080 console=http://127.0.0.1:3000
 
 password="check-only-password-$RANDOM"
@@ -90,7 +91,7 @@ answers() { http "$1" GET "$2" 2>/dev/null | jq -e '.status == 200' >/dev/null; 
 exited() { [ "$(docker inspect -f '{{.State.Status}}' "$run-$1")" = exited ]; }
 exit_code() { docker inspect -f '{{.State.ExitCode}}' "$run-$1"; }
 
-# ended <container> <exit code> <text of its log>
+# ended <container> <exit code> <text of its log>: for a container that ran once, because docker keeps the log of each run
 ended() {
   within 30 "$1 did not end" exited "$1"
   [ "$(exit_code "$1")" = "$2" ] || die "$1 ended with $(exit_code "$1") instead of $2"
@@ -248,6 +249,9 @@ stop api-3
 start_restore restore-unmarked "$unmarked"
 ended restore-unmarked 1 "containing .ms-backup and ms.db"
 echo "ok   a restore refuses the folder of a killed backup"
+# a new file time alone, for example after a change of the owner, must not look like a restore that did not finish
+docker run --rm --pull never --name "$run-touch" --network none -v "$run-db:/app/platform/.dev" --entrypoint touch \
+  "$image" /app/platform/.dev/ms.db
 start_api api-4
 sleep 1 # the folder name has the second in it, and a second backup in the same second fails
 start_backup backup-2
@@ -255,7 +259,8 @@ within 30 "the backup after a killed one did not finish" backup_done backup-2
 echo "ok   the next backup finishes"
 within 60 "the api did not start after a refused restore" answers api-4 "$api/api/v1/health"
 finds_cap "the api starts after a refused restore and finds the setting" api-4 7
-docker kill "$run-api-4" >/dev/null # a killed api leaves changes in the WAL file, which the restore must keep
+save_cap api-4 "$api" 8
+docker kill "$run-api-4" >/dev/null # a killed api leaves this change in the WAL file, which the restore must keep
 
 start_paused restore-killed cp 'case "$3" in */.dev/ms.db) head -c 4096 "$2" >"$3"; touch /tmp/paused; exec sleep 120 ;; esac
   exec /bin/cp "$@"' restore "$folder"
@@ -264,13 +269,14 @@ start_backup backup-3
 for name in api-5 backup-3; do ended "$name" 1 "a restore of this database is running"; done
 echo "ok   no api and no backup starts during a restore"
 docker kill "$run-restore-killed" >/dev/null
-docker start "$run-api-5" "$run-backup-3" >/dev/null
-for name in api-5 backup-3; do ended "$name" 1 "run restore <folder> again"; done
+start_api api-6
+start_backup backup-4
+for name in api-6 backup-4; do ended "$name" 1 "run restore <folder> again"; done
 echo "ok   no api and no backup starts after a killed restore"
-docker start "$run-restore-unmarked" >/dev/null
-ended restore-unmarked 1 "containing .ms-backup and ms.db"
-docker start "$run-api-5" >/dev/null
-ended api-5 1 "run restore <folder> again"
+start_restore restore-unmarked-2 "$unmarked"
+ended restore-unmarked-2 1 "containing .ms-backup and ms.db"
+start_api api-7
+ended api-7 1 "run restore <folder> again"
 echo "ok   a refused restore does not release the database of a killed one"
 start_restore restore-again "$folder"
 ended restore-again 0 "restored."
@@ -279,12 +285,8 @@ within 60 "the api did not start after the second restore" answers api-5 "$api/a
 finds_cap "a restore after a killed one brings back the setting" api-5 5
 old="$(docker exec "$run-api-5" sh -c 'for d in /app/platform/.dev/.pre-restore-*; do
   sqlite3 "$d/ms.db" "select value from settings where key = '\''llmDailyCapUsd'\''" 2>/dev/null; done; true')"
-[ "$old" = 7 ] || die "the database from before the restore is not kept: $old"
-echo "ok   the database from before the restore is kept"
-docker kill "$run-api-5" >/dev/null
-start_restore restore "$folder"
-ended restore 0 "restored."
-echo "ok   a restore finishes after a crash of the api"
+[ "$old" = 8 ] || die "the database from before the restore is not kept: $old"
+echo "ok   the database from before the restore is kept, with the last change before the crash"
 
 within 60 "the api did not start on the new volume" answers api-new "$api/api/v1/health"
 finds_cap "a restore to an empty volume brings back the setting" api-new 5
