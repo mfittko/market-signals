@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import './globals.css';
-import { LoginDialog } from '@/components/LoginDialog';
+import { LoginPage } from '@/components/LoginPage';
 import { MainNav } from '@/components/MainNav';
 import { Notifier } from '@/components/Notifier';
 import { THEME_SCRIPT } from '@/lib/theme';
@@ -17,10 +17,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en" suppressHydrationWarning>
       <head><script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} /></head>
       <body>
-        <MainNav />
-        <LoginDialog />
-        <Notifier />
-        {children}
+        <LoginPage>
+          <MainNav />
+          <Notifier />
+          {children}
+        </LoginPage>
       </body>
     </html>
   );
