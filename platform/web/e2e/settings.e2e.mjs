@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -2051,6 +2051,157 @@ await scenario('the keyboard moves between the tabs and never reaches a hidden a
     await page.evaluate(() => { for (const el of document.querySelectorAll('[role=tabpanel] [hidden] :is(a, button, input, select)')) { el.focus(); if (el === document.activeElement) throw new Error(`a hidden ${el.outerHTML} takes the focus`); } });
   }
 }, TABS_SETTINGS);
+
+const CHOICE = { light: 'Light', dark: 'Dark' };
+const otherOf = (mode) => (mode === 'light' ? 'dark' : 'light');
+const colours = (page) => page.getByRole('group', { name: 'Colours', exact: true });
+const choose = (page, name) => colours(page).getByRole('button', { name, exact: true }).click();
+const chosen = async (page, name) => {
+  await colours(page).waitFor();
+  assert.deepEqual(await colours(page).locator('[aria-pressed=true]').allTextContents(), [name]);
+};
+const storedTheme = (page) => page.evaluate(() => localStorage.getItem('ms-theme'));
+// the colours that the mode decides: the page, a field, a control that the browser draws, a chart line and the open dialog
+const look = (page) => page.evaluate(() => {
+  const field = document.querySelector('main :is(input, select, textarea)');
+  const drawn = field.parentElement.appendChild(document.createElement('i'));
+  drawn.style.backgroundColor = 'Field'; // the browser takes this colour from the mode of its controls
+  const colour = (el, property = 'backgroundColor') => el && getComputedStyle(el)[property];
+  const seen = {
+    page: colour(document.body), text: colour(document.body, 'color'), field: colour(field, 'color'), drawn: colour(drawn),
+    chart: colour(document.querySelector('main svg line[stroke="var(--border)"]'), 'stroke'), dialog: colour(document.querySelector('dialog[open]')),
+  };
+  drawn.remove();
+  return Object.fromEntries(Object.entries(seen).filter(([, value]) => value));
+});
+const differ = (a, b) => assert.ok(Object.keys(a).every((part) => a[part] !== b[part]), `the two modes share a colour: ${JSON.stringify([a, b])}`);
+// the looks of a device in light and in dark on a page without a choice
+const deviceLooks = async (page) => {
+  const looks = {};
+  for (const colorScheme of ['light', 'dark']) { await page.emulateMedia({ colorScheme }); looks[colorScheme] = await look(page); }
+  differ(looks.light, looks.dark);
+  return looks;
+};
+// WebKit also reports each request that a reload stops, which is no error of a script
+const pageErrors = (page) => { const errors = []; page.on('pageerror', (e) => { if (!/^Fetch API cannot load .* due to access control checks/.test(String(e))) errors.push(String(e)); }); return errors; };
+
+for (const [device, width, settings] of [['light', 1280, GO_SETTINGS], ['dark', 390, TABS_SETTINGS]]) {
+  await scenario(`a choice of the colours wins over a device in ${device}`, 'go', width, async ({ open, context }) => {
+    const market = JSON.parse(readFileSync(new URL('fixtures/market-data.json', import.meta.url)));
+    for (const part of ['live', 'price']) await context.route(`**/api/v1/instruments/smoke-test/${part}*`, (route) => route.fulfill({ json: market[`GET /instruments/*/${part}`] }));
+    const other = otherOf(device);
+    const page = await open('/settings#console');
+    const errors = pageErrors(page);
+    await chosen(page, 'As the device');
+    await page.locator('section.card').filter({ has: colours(page) }).getByText('Applies to this browser only.', { exact: true }).waitFor();
+    const looks = await deviceLooks(page);
+    await page.emulateMedia({ colorScheme: device });
+    for (const mode of [other, device]) { // the second choice replaces the first
+      await choose(page, CHOICE[mode]);
+      await chosen(page, CHOICE[mode]);
+      for (const colorScheme of [otherOf(mode), mode]) {
+        await page.emulateMedia({ colorScheme });
+        assert.deepEqual(await look(page), looks[mode], `${mode} on a device in ${colorScheme}`);
+      }
+      await page.reload();
+      await chosen(page, CHOICE[mode]);
+      assert.equal(await storedTheme(page), mode);
+    }
+    await choose(page, 'As the device');
+    await chosen(page, 'As the device');
+    assert.equal(await storedTheme(page), null);
+    assert.deepEqual(await deviceLooks(page), looks, 'the page does not follow the device again');
+
+    await page.emulateMedia({ colorScheme: device });
+    await choose(page, CHOICE[other]);
+    for (const [path, parts, openDialog] of [
+      ['/instruments/smoke-test?granularity=M5', ['chart', 'dialog'], async () => {
+        await page.locator('main svg line[stroke="var(--border)"]').first().waitFor({ state: 'attached' });
+        await page.evaluate(() => dispatchEvent(new Event('ms-login-required')));
+      }],
+      ['/catalogue', ['dialog'], () => page.getByRole('button', { name: 'Open dialog', exact: true }).click()],
+    ]) {
+      await page.goto(BASE + path);
+      await openDialog();
+      await page.locator('dialog[open]').waitFor();
+      const kept = await look(page);
+      for (const part of parts) assert.ok(kept[part], `${path} shows no ${part}`);
+      // the attribute is all that a tap changes, here under the open dialog
+      const change = (mode) => page.evaluate((value) => { if (value) document.documentElement.dataset.theme = value; else delete document.documentElement.dataset.theme; }, mode);
+      await change(device);
+      differ(await look(page), kept);
+      await change();
+      assert.deepEqual((await deviceLooks(page))[other], kept, `${path} does not keep the choice`);
+      await page.emulateMedia({ colorScheme: device });
+    }
+    assert.deepEqual(errors, []);
+  }, settings);
+}
+
+await scenario('no frame of a page load shows the other colours', 'go', 1280, async ({ open, context }) => {
+  let scripts = Promise.resolve(); // React runs only after this
+  await context.route('**/_next/static/**/*.js*', (route) => scripts.then(() => route.continue()).catch(() => {}));
+  await context.addInitScript(() => {
+    window.shown = [];
+    const read = () => { if (document.body) window.shown.push(getComputedStyle(document.body).backgroundColor); requestAnimationFrame(read); };
+    read();
+  });
+  const page = await open('/catalogue');
+  const looks = await deviceLooks(page);
+  for (const [device, choice] of [['light', 'dark'], ['dark', 'light'], ['dark', null]]) {
+    await page.emulateMedia({ colorScheme: device });
+    await page.evaluate((value) => (value ? localStorage.setItem('ms-theme', value) : localStorage.removeItem('ms-theme')), choice);
+    for (const path of ['/catalogue', '/settings', '/instruments/smoke-test']) {
+      const { promise, resolve } = Promise.withResolvers();
+      scripts = promise;
+      await page.goto(BASE + path, { waitUntil: 'commit' });
+      const frames = (n) => page.waitForFunction((want) => window.shown.length >= want, n);
+      await frames(3); // before React
+      resolve();
+      await page.waitForLoadState('load');
+      await frames(await page.evaluate(() => window.shown.length) + 20);
+      assert.deepEqual([...new Set(await page.evaluate(() => window.shown))], [looks[choice ?? device].page], `${path} with the choice ${choice} on a device in ${device}`);
+    }
+  }
+});
+
+await scenario('an unknown stored choice of the colours follows the device and can be replaced', 'go', 390, async ({ open }) => {
+  const page = await open();
+  const errors = pageErrors(page);
+  await chosen(page, 'As the device');
+  const looks = await deviceLooks(page);
+  for (const value of ['Dark', '"dark"', '']) {
+    await page.evaluate((v) => localStorage.setItem('ms-theme', v), value);
+    await page.reload();
+    await chosen(page, 'As the device');
+    assert.deepEqual(await deviceLooks(page), looks, `the stored value ${value}`);
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+  await choose(page, 'Dark');
+  assert.deepEqual(await look(page), looks.dark);
+  assert.equal(await storedTheme(page), 'dark');
+  assert.deepEqual(errors, []);
+});
+
+await scenario('with blocked storage the colours follow the device, and a choice lasts until the next load', 'go', 390, async ({ open, context }) => {
+  await context.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } }));
+  const page = await open();
+  const errors = pageErrors(page);
+  await page.reload(); // with the error listener
+  await chosen(page, 'As the device');
+  const looks = await deviceLooks(page);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await choose(page, 'Dark');
+  await chosen(page, 'Dark');
+  assert.deepEqual(await look(page), looks.dark);
+  await choose(page, 'As the device');
+  assert.deepEqual(await look(page), looks.light);
+  await choose(page, 'Dark');
+  await page.reload();
+  await chosen(page, 'As the device');
+  assert.deepEqual(await look(page), looks.light);
+  assert.deepEqual(errors, []);
+});
 
 await browser.close();
 if (failed) { console.error(`${failed} scenario(s) failed`); process.exitCode = 1; }

@@ -220,5 +220,20 @@ await scenario('without a login no form and no logout appears', '', 1440, async 
   assert.equal(await form(page).count(), 0);
 });
 
+await scenario('the form has the chosen colours', `${NAME}:${PASSWORD}`, 390, async ({ page, base }) => {
+  await page.goto(`${base}/settings`);
+  const shown = async (device, choice) => {
+    await page.emulateMedia({ colorScheme: device });
+    await page.evaluate((value) => (value ? localStorage.setItem('ms-theme', value) : localStorage.removeItem('ms-theme')), choice);
+    await page.reload();
+    await form(page).waitFor();
+    return form(page).evaluate((el) => [el, el.querySelector('input')].flatMap((e) => [getComputedStyle(e).backgroundColor, getComputedStyle(e).color]));
+  };
+  const light = await shown('light'), dark = await shown('dark');
+  assert.ok(light.every((colour, i) => colour !== dark[i]), `the two modes share a colour: ${light} and ${dark}`);
+  assert.deepEqual(await shown('light', 'dark'), dark);
+  assert.deepEqual(await shown('dark', 'light'), light);
+});
+
 await browser.close();
 if (failed) { console.error(`${failed} scenario(s) failed`); process.exitCode = 1; }
