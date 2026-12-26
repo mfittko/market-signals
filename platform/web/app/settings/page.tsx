@@ -198,13 +198,17 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
     } catch (e) { if (n === reads.current) { setHealth(undefined); setUnread(e instanceof Error ? e.message : String(e)); } }
   }, []);
   useEffect(() => { void readAgain(); }, [readAgain]);
-  // Without a state, the answer of the api was lost. An open conflict note keeps its text and its Reload button.
+  // The dialog covers the note. A refusal that is visible when it opens was read, so only a conflict stays for its Reload.
+  const paidOpened = () => saving.setNote((old) => (old && !old.ok && !old.conflict ? null : old));
+  // Without a state, the answer of the api was lost. A refusal found here is unread or an open conflict, so it keeps its
+  // text and its Reload button, and only the newest result of the switch follows it.
   const { reads: settingsReads } = useSettings();
   const paidChanged = (on?: boolean) => {
     if (on !== undefined) {
       setHealth((old) => old && { ...old, botModelCalls: on });
       const text = `Paid decisions are ${on ? 'on' : 'off'}.`;
-      saving.setNote((old) => (old?.conflict && old.stale === settingsReads ? { ...old, text: `${old.text} ${text}` } : { ok: true, text }));
+      saving.setNote((old) => (old && !old.ok && (!old.conflict || old.stale === settingsReads)
+        ? { ...old, text: `${old.text.replace(/ Paid decisions are (on|off)\./, '')} ${text}` } : { ok: true, text }));
     }
     void readAgain();
   };
@@ -230,7 +234,7 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
       }}>
         {unread && <p className="msg err" role="alert">The state of the paper bots could not be read: {unread}. Reload the page to try again.</p>}
         {strategies === null && <p className="msg err" role="alert">The strategies could not be read. Reload the page to try again.</p>}
-        <PaidDecisions health={health} changed={paidChanged} />
+        <PaidDecisions health={health} opened={paidOpened} changed={paidChanged} />
         <SaveNote saving={saving} reload={reload} card={card} />
         <AddBot tabs={tabs} loading={loading} add={(pair) => {
           const name = pair.replace('|', ' ');
@@ -244,7 +248,7 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
 }
 
 // The switch for the paid model calls of all bots. The token leaves its field with each try, and nothing keeps it.
-function PaidDecisions({ health, changed }: { health?: Health; changed: (on?: boolean) => void }) {
+function PaidDecisions({ health, opened, changed }: { health?: Health; opened: () => void; changed: (on?: boolean) => void }) {
   const [ask, setAsk] = useState({ on: false, cap: 0 }); // fixed while the dialog is open, so a late read cannot reverse the change
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState('');
@@ -274,7 +278,7 @@ function PaidDecisions({ health, changed }: { health?: Health; changed: (on?: bo
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, marginTop: 12 }}>
       <span>Paid decisions: {on === undefined ? 'state unknown' : on ? 'on' : 'off'}</span>
       {health && on !== undefined && <button type="button" className="ghost" aria-label={`${label} paid decisions`}
-        onClick={(e) => { setAsk({ on: !on, cap: health.spend.capUsd }); e.currentTarget.focus(); dialog.current?.showModal(); }}>{label}</button>}
+        onClick={(e) => { setAsk({ on: !on, cap: health.spend.capUsd }); e.currentTarget.focus(); dialog.current?.showModal(); opened(); }}>{label}</button>}
     </div>
     <ConfirmDialog ref={dialog} title={`${next} paid decisions?`} confirmLabel={next} busy={busy} onConfirm={() => void send()} onClose={() => { clearToken(); setRefusal(''); }}
       fields={<>

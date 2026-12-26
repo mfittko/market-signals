@@ -2222,9 +2222,11 @@ await scenario('a change of the paid decisions hides no change of another client
   const { settings } = await stack.stored();
   await botBox(page, 'WTICO/USD M5').click();
   await says(card, 'alert', /^Not saved\. Another tab or client changed the settings\./);
-  await paidButton(page, 'off').click();
-  await sendToken(paidDialog(page, 'off'), 'off', 'e2e-o');
-  await says(card, 'alert', /^Not saved\. Another tab or client changed the settings\..* Paid decisions are off\.$/);
+  for (const to of ['off', 'on', 'off']) {
+    await paidButton(page, to).click();
+    await sendToken(paidDialog(page, to), to, 'e2e-o');
+    await says(card, 'alert', new RegExp(`^Not saved\\. Another tab or client changed the settings\\..* then repeat your change\\. Paid decisions are ${to}\\.$`));
+  }
   await card.getByRole('button', { name: 'Reload', exact: true }).waitFor();
   assert.equal(settings.freshBars, 7);
   assert.deepEqual((await stack.stored()).settings, settings);
@@ -2235,6 +2237,26 @@ await scenario('a change of the paid decisions hides no change of another client
   await says(paidDialog(page, 'on'), 'alert', UNCONFIRMED);
   await emptyToken(paidDialog(page, 'on'));
   await shows(card, 'Paid decisions: off');
+}, BOTS_OFF);
+
+await scenario('a refusal that arrives behind the dialog of the paid decisions stays until the next dialog', 'go', 390, async ({ open, context }) => {
+  const page = await open();
+  const card = cardOf(page);
+  await ready(botBox(page, 'BTC/USD M5'));
+  const held = Promise.withResolvers();
+  await context.route('**/api/v1/settings', async (route) => { await held.promise; await route.fallback(); }, { times: 1 });
+  await botBox(page, 'BTC/USD M5').click();
+  await says(card, 'status', 'Saving…');
+  await paidButton(page, 'on').click();
+  held.resolve();
+  await sendToken(paidDialog(page, 'on'), 'on', 'e2e-o'); // waits in the page for the answer of the bot save
+  await says(card, 'alert', /^Not saved\. Each bot that is on needs its watched pair\. Not watched: BTC\/USD M5\..* Paid decisions are on\.$/);
+  await ticked(botBox(page, 'BTC/USD M5'), false);
+
+  await paidButton(page, 'off').click();
+  await sendToken(paidDialog(page, 'off'), 'off', 'e2e-o');
+  await says(card, 'status', /^Paid decisions are off\.$/);
+  await lacks(card, 'Not watched');
 }, BOTS_OFF);
 
 for (const [owner, width] of [['go', 390], ['node', 1280]]) {
