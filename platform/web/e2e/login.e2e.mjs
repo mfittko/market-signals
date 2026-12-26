@@ -32,6 +32,8 @@ async function freePort() {
   return port;
 }
 
+const running = (child) => child.exitCode === null && child.signalCode === null; // a signal leaves exitCode null
+
 async function startStack(login) {
   const dir = mkdtempSync(join(tmpdir(), 'login-e2e-'));
   const [apiPort, webPort] = [await freePort(), await freePort()];
@@ -53,14 +55,14 @@ async function startStack(login) {
   const answers = async (child, url) => {
     for (let i = 0; ; i++) {
       if (await fetch(url).then((r) => r.ok, () => false)) return;
-      if (i === 100 || child.exitCode !== null) throw new Error(`${url} did not answer: ${log}`);
+      if (i === 100 || !running(child)) throw new Error(`${url} did not answer: ${log}`);
       await delay(100);
     }
   };
   const stack = {
     api, base, log: () => log,
     async stop() {
-      for (const child of children) if (child.exitCode === null) { child.kill(); await once(child, 'exit'); }
+      for (const child of children) if (running(child)) { child.kill(); await once(child, 'exit'); }
       rmSync(dir, { recursive: true, force: true });
     },
   };
@@ -195,10 +197,12 @@ await scenario('a logout ends the session of this browser', `${NAME}:${PASSWORD}
   await page.route('**/api/v1/session', (route) => route.abort(), { times: 1 });
   await button.click();
   await page.getByRole('alert').getByText(/^Not logged out\./).waitFor();
+  assert.ok(await focused(button), 'the button has no focus after the failed logout');
   await button.click();
   await form(page).waitFor();
   await page.reload();
   await form(page).waitFor();
+  await page.getByText(/^The settings could not be read/).waitFor();
   assert.equal(await page.getByRole('group', { name: 'Paper bots', exact: true }).count(), 0, 'the page shows settings after the logout');
   assert.equal(await button.count(), 0);
 });
@@ -207,7 +211,9 @@ await scenario('without a login no form and no logout appears', '', 1440, async 
   const session = page.waitForResponse('**/api/v1/session');
   await page.goto(`${base}/settings`);
   assert.deepEqual(await (await session).json(), { user: 'local', login: false });
-  await page.getByRole('group', { name: 'Paper bots', exact: true }).waitFor();
+  const bots = page.getByRole('group', { name: 'Paper bots', exact: true });
+  await bots.waitFor();
+  await bots.getByText('reading state…', { exact: true }).waitFor({ state: 'detached' });
   assert.equal(await page.getByText(/Log out|Logged in/).count(), 0);
   assert.equal(await form(page).count(), 0);
 });

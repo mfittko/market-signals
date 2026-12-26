@@ -79,6 +79,8 @@ function LogOut() {
   const [user, setUser] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => { if (error) button.current?.focus(); }, [error]); // the disabled button lost the focus
   useEffect(() => { api<{ user: string; login: boolean }>('/session').then((s) => { if (s.login) setUser(s.user); }).catch(() => {}); }, []);
   const logOut = async () => {
     setBusy(true); setError('');
@@ -92,7 +94,7 @@ function LogOut() {
     <div className="left">
       {error && <span className="msg err" role="alert">{error}</span>}
       <span className="muted small">Logged in as {user}</span>
-      <button type="button" className="ghost" disabled={busy} onClick={() => void logOut()}>Log out</button>
+      <button ref={button} type="button" className="ghost" disabled={busy} onClick={() => void logOut()}>Log out</button>
     </div>
   );
 }
