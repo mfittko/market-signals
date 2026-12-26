@@ -14,6 +14,8 @@ const listeners = new Set<() => void>();
 const set = (next: Partial<Held>) => { held = { ...held, ...next }; listeners.forEach((f) => f()); };
 const subscribe = (f: () => void) => { listeners.add(f); return () => { listeners.delete(f); }; };
 export const useSettings = () => useSyncExternalStore(subscribe, () => held, () => initial);
+// The count at the time of the call, for code that runs after an answer. The count of a render can be older.
+export const settingsReads = () => held.reads;
 
 // Settings requests of one tab run in turn, so its own saves never conflict with each other.
 let tail: Promise<unknown> = Promise.resolve();
@@ -39,6 +41,18 @@ export function loadSettings(signal?: AbortSignal): Promise<boolean> {
       return true;
     } catch (e) { set({ error: e instanceof Error ? e.message : String(e) }); return false; }
     finally { set({ loading: held.loading - 1 }); }
+  });
+}
+
+// Stores the switch for the paid decisions of the paper bots and returns the stored state. The held revision follows only
+// the change of this call. When another change came first or an answer was lost, it stays, and the next save is refused.
+export function putPaidDecisions(on: boolean, token: string): Promise<boolean> {
+  return inTurn(async () => {
+    const { botModelCalls, revision, changed } = await api<{ botModelCalls?: unknown; revision: number; changed: string[] }>('/operator/bot-model-calls',
+      { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ botModelCalls: on }) });
+    if (typeof botModelCalls !== 'boolean') throw new Error('the answer holds no state');
+    if (changed?.length && held.data && revision === held.data.revision + 1) set({ data: { ...held.data, revision } });
+    return botModelCalls;
   });
 }
 

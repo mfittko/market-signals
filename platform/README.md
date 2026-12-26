@@ -132,7 +132,8 @@ You supply the rest:
 5. The first bot, with "Add bot" in the card "Paper bots" on the Settings page, and an agent, with "Add agent for M5" in
    the card "Agents" on the page of an instrument. Both start switched off. Before you switch the bot on, choose its
    strategy and tick its pair under "Signal alerts per market".
-6. The switch for paid bot decisions, `PUT /api/v1/operator/bot-model-calls`. It is off by default.
+6. The switch for paid bot decisions, "Switch on" beside "Paid decisions" in the card "Paper bots". It is off by default
+   and asks for the operator token.
 7. `bot` and `alerts` set to `go` through `PUT /api/v1/operator/job-owners`. Without them, bots and alerts do nothing.
 
 ### Login
@@ -264,7 +265,7 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 ## Console contract
 
 Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail, cancel,
-evaluation, strategy reviews and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
+evaluation, shadow comparison, strategy reviews and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
 inferred from the schemas. A successful response with another or no contract version, a body that is not JSON, a missing
 required field, or an unknown run status, agent runtime, `validation.committed`, alert rule `state` or alert rule
 `mode` value shows a compatibility error that names the path. The recovery is to rebuild and restart the
@@ -341,7 +342,8 @@ has no effect. The command that copied `data/settings.json` into the store exist
   [docs/job-owners.md](../docs/job-owners.md).
   `PUT /api/v1/operator/bot-model-calls` with the same token sets `botModelCalls` (`{"botModelCalls": true}` or
   `false`) and returns the stored value. This Go-only switch gates the paid model calls of the Go bot and reads
-  as off when unset. The console `PATCH` cannot write it.
+  as off when unset. The console `PATCH` cannot write it. The **Paper bots** card offers it as "Paid decisions", and
+  `GET /api/v1/health` shows it in `botModelCalls` for every value of `jobOwner.bot`.
   `POST /api/v1/operator/paper/reset-halt` with the same token clears a halt of the Go paper account and sets its
   peak equity to the current equity. A healthy account stays unchanged. A success answers 200 with `{"ok": true}`,
   also for a healthy account. Without a seeded account it answers 503.
@@ -1010,10 +1012,22 @@ Open **Portfolio → Evaluation** (`/evaluation`) for a read-only snapshot from 
 The scoreboard counts recorded paper trades across the whole account, one row per strategy name and version.
 It counts from the newest balance reset, so a trade that closed before or in that reset is left out. A
 trade belongs to the version in the snapshot of the bot decision that opened it. A manual, imported or otherwise
-unlinked trade stays unattributed. One select below the scoreboard picks the instrument and timeframe of the other
-cards, and the page address keeps the choice. Even when the scoreboard is empty, `Bot decisions` can show Go
-proposals alongside halts and resets. The other cards are `Baselines`, `Bot against alert filter` and
-`Result by market condition`.
+unlinked trade stays unattributed. The select `Instrument and timeframe` picks the instrument and timeframe of the
+cards below it, and the page address keeps the choice. These cards are `Baselines`, `Bot decisions`,
+`Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
+show Go proposals alongside halts and resets.
+
+The card `Agents against the paper bots` shows how each agent compares with the paper bot and which threshold it does
+not meet. It covers all instruments and compares technical behavior only. `GET /api/v1/evaluation/shadow` computes it on
+each read and stores nothing. For a database file, this command prints the same numbers and verdicts:
+
+```sh
+go run ./cmd/shadow-report --db <file>
+```
+
+The command prints `failed` for a number of days or events that is too low. The card shows `not reached yet` there,
+because more time can still pass it. The [decision record](../docs/decisions/0003-shadow-comparison-thresholds.md) holds
+the definitions and the thresholds.
 
 The Strategies page shows the rows of the selected strategy in its `Paper scorecard` card:
 

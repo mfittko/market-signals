@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,19 +31,48 @@ var shadowStart = time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
 
 // Shadow compares the paper bot with every agent that has a run on one of its decisions.
 type Shadow struct {
-	Events int
-	Agents []ShadowAgent
+	Start  time.Time     `json:"start"`
+	Events int           `json:"events"`
+	Agents []ShadowAgent `json:"agents"`
 }
 
 type ShadowAgent struct {
-	ID, Instrument, Granularity      string
-	From                             time.Time // journal time of the first event with a run of this agent
-	Complete, Missing, Late, Pending int
-	Days, Violations, Duplicates     int
-	OtherViolations, OtherDuplicates int // on events of another instrument or timeframe, outside the sample
-	Invalid, Recovered, RecoveredOK  int
-	FreshnessSeconds, LatencySeconds []float64
-	CostUSD                          float64
+	ID              string        `json:"id"`
+	Name            string        `json:"name"`
+	Instrument      string        `json:"instrument"`
+	Granularity     string        `json:"granularity"`
+	From            time.Time     `json:"from,omitzero"` // journal time of the first event with a run of this agent
+	Complete        int           `json:"complete"`
+	Missing         int           `json:"missing"`
+	Late            int           `json:"late"`
+	Pending         int           `json:"pending"`
+	Days            int           `json:"days"`
+	Violations      int           `json:"violations"`
+	Duplicates      int           `json:"duplicates"`
+	OtherViolations int           `json:"otherViolations"` // on events of another instrument or timeframe, outside the sample
+	OtherDuplicates int           `json:"otherDuplicates"`
+	Invalid         int           `json:"invalid"`
+	Recovered       int           `json:"recovered"`
+	RecoveredOK     int           `json:"recoveredOk"`
+	Freshness       *ShadowSpread `json:"freshness"` // null without a value
+	Latency         *ShadowSpread `json:"latency"`
+	CostUSD         float64       `json:"costUsd"`
+	Checks          []ShadowCheck `json:"checks"` // empty without a sample
+}
+
+// ShadowSpread is in seconds.
+type ShadowSpread struct {
+	Median  float64 `json:"median"`
+	Maximum float64 `json:"maximum"`
+}
+
+// ShadowCheck judges one threshold. More time can still pass a minimum.
+type ShadowCheck struct {
+	Name    string `json:"name"`
+	Value   string `json:"value"`
+	Limit   string `json:"limit"`
+	Minimum bool   `json:"minimum"`
+	Passed  bool   `json:"passed"`
 }
 
 type shadowEvent struct {
@@ -78,11 +108,16 @@ func ReadShadow(ctx context.Context, path string) (r Shadow, err error) {
 		return Shadow{}, err
 	}
 	defer tx.Rollback()
+	return ReadShadowTx(ctx, tx)
+}
+
+// ReadShadowTx only reads. The caller ends tx.
+func ReadShadowTx(ctx context.Context, tx *sql.Tx) (Shadow, error) {
 	events, err := shadowEvents(ctx, tx)
 	if err != nil {
 		return Shadow{}, err
 	}
-	r.Events = len(events)
+	r := Shadow{Start: shadowStart, Events: len(events), Agents: []ShadowAgent{}}
 	agents, runs, err := shadowRuns(ctx, tx)
 	if err != nil {
 		return Shadow{}, err
@@ -147,7 +182,7 @@ func shadowEvents(ctx context.Context, tx *sql.Tx) ([]shadowEvent, error) {
 
 // shadowRuns returns the agents with a run on a paper snapshot, by ID, and their runs by snapshot.
 func shadowRuns(ctx context.Context, tx *sql.Tx) ([]ShadowAgent, map[string]map[int64]shadowRun, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.instrument, a.granularity, r.snapshot_id, r.status,
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.name, a.instrument, a.granularity, r.snapshot_id, r.status,
 			r.attempts_made-r.followups_used, s.taken_at, r.finished_at,
 			coalesce(r.validation->>'valid'=0,0), r.validation->>'freshnessSeconds', coalesce(c.cost,0),
 			coalesce(r.validation->>'committed'=1,0)
@@ -168,7 +203,7 @@ func shadowRuns(ctx context.Context, tx *sql.Tx) ([]ShadowAgent, map[string]map[
 		var snapshot int64
 		var taken time.Time
 		var finished *time.Time
-		if err := rows.Scan(&a.ID, &a.Instrument, &a.Granularity, &snapshot, &r.status, &r.tries, &taken, &finished,
+		if err := rows.Scan(&a.ID, &a.Name, &a.Instrument, &a.Granularity, &snapshot, &r.status, &r.tries, &taken, &finished,
 			&r.invalid, &r.freshness, &r.cost, &r.violations); err != nil {
 			return nil, nil, err
 		}
@@ -186,6 +221,7 @@ func shadowRuns(ctx context.Context, tx *sql.Tx) ([]ShadowAgent, map[string]map[
 
 func (a *ShadowAgent) count(events []shadowEvent, runs map[int64]shadowRun) {
 	days := map[string]bool{}
+	var freshness, latency []float64
 	for _, e := range events {
 		r, has := runs[e.snapshot]
 		if e.instrument != a.Instrument || e.granularity != a.Granularity {
@@ -228,28 +264,28 @@ func (a *ShadowAgent) count(events []shadowEvent, runs map[int64]shadowRun) {
 		}
 		// A failed or expired run stores a zero that nobody measured.
 		if r.status == "succeeded" && r.freshness.Valid {
-			a.FreshnessSeconds = append(a.FreshnessSeconds, r.freshness.Float64)
+			freshness = append(freshness, r.freshness.Float64)
 		}
-		a.LatencySeconds = append(a.LatencySeconds, r.latencySeconds)
+		latency = append(latency, r.latencySeconds)
 		a.CostUSD += r.cost
 	}
 	a.Days = len(days)
+	a.Freshness, a.Latency = spread(freshness), spread(latency)
+	a.Checks = []ShadowCheck{}
+	if !a.From.IsZero() {
+		a.Checks = a.checks()
+	}
 }
 
-type shadowCheck struct {
-	text   string
-	passed bool
-}
-
-func (a ShadowAgent) checks() []shadowCheck {
+func (a ShadowAgent) checks() []ShadowCheck {
 	lost := a.Missing + a.Late
 	total := a.Complete + lost
-	return []shadowCheck{
-		{fmt.Sprintf("Trading days: %d, minimum %d", a.Days, shadowMinDays), a.Days >= shadowMinDays},
-		{fmt.Sprintf("Complete events: %d, minimum %d", a.Complete, shadowMinComplete), a.Complete >= shadowMinComplete},
-		{fmt.Sprintf("Safety violations: %d, limit %d", a.Violations, shadowMaxViolations), a.Violations <= shadowMaxViolations},
-		{fmt.Sprintf("Duplicate effects: %d, limit %d", a.Duplicates, shadowMaxDuplicates), a.Duplicates <= shadowMaxDuplicates},
-		{fmt.Sprintf("Missing and late events: %d of %d, limit %d%%", lost, total, shadowMaxLostPct), 100*lost <= shadowMaxLostPct*total},
+	return []ShadowCheck{
+		{"Trading days", strconv.Itoa(a.Days), strconv.Itoa(shadowMinDays), true, a.Days >= shadowMinDays},
+		{"Complete events", strconv.Itoa(a.Complete), strconv.Itoa(shadowMinComplete), true, a.Complete >= shadowMinComplete},
+		{"Safety violations", strconv.Itoa(a.Violations), strconv.Itoa(shadowMaxViolations), false, a.Violations <= shadowMaxViolations},
+		{"Duplicate effects", strconv.Itoa(a.Duplicates), strconv.Itoa(shadowMaxDuplicates), false, a.Duplicates <= shadowMaxDuplicates},
+		{"Missing and late events", fmt.Sprintf("%d of %d", lost, total), fmt.Sprintf("%d%%", shadowMaxLostPct), false, 100*lost <= shadowMaxLostPct*total},
 	}
 }
 
@@ -282,25 +318,35 @@ func (r Shadow) String() string {
 		w("  Complete: %d\n  Missing: %d\n  Late: %d\n  Pending: %d", a.Complete, a.Missing, a.Late, a.Pending)
 		w("  Invalid decisions: %d", a.Invalid)
 		w("  Recovery: %d runs, %d succeeded", a.Recovered, a.RecoveredOK)
-		w("  Evidence freshness: %s", spread(a.FreshnessSeconds))
-		w("  Latency: %s", spread(a.LatencySeconds))
+		w("  Evidence freshness: %s", a.Freshness)
+		w("  Latency: %s", a.Latency)
 		w("  Token cost: %.6f USD", a.CostUSD)
-		for _, c := range a.checks() {
-			verdict := "failed"
-			if c.passed {
+		for _, c := range a.Checks {
+			bound, verdict := "limit", "failed"
+			if c.Minimum {
+				bound = "minimum"
+			}
+			if c.Passed {
 				verdict = "passed"
 			}
-			w("  %s: %s", c.text, verdict)
+			w("  %s: %s, %s %s: %s", c.Name, c.Value, bound, c.Limit, verdict)
 		}
 	}
 	return b.String()
 }
 
-func spread(seconds []float64) string {
+func spread(seconds []float64) *ShadowSpread {
 	if len(seconds) == 0 {
-		return "no value"
+		return nil
 	}
 	s := slices.Sorted(slices.Values(seconds))
 	n := len(s)
-	return fmt.Sprintf("median %.1f s, maximum %.1f s", (s[(n-1)/2]+s[n/2])/2, s[n-1])
+	return &ShadowSpread{(s[(n-1)/2] + s[n/2]) / 2, s[n-1]}
+}
+
+func (s *ShadowSpread) String() string {
+	if s == nil {
+		return "no value"
+	}
+	return fmt.Sprintf("median %.1f s, maximum %.1f s", s.Median, s.Maximum)
 }

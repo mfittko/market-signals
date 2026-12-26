@@ -80,6 +80,20 @@ export const evaluationSchema = z.object({
 });
 export type Evaluation = z.output<typeof evaluationSchema>;
 
+// The paper bot against each agent. An agent without from has no sample on its pair yet, so its checks are empty. Durations are in seconds.
+const spread = z.object({ median: z.number(), maximum: z.number() }).nullable();
+export const shadowSchema = z.object({
+  ok: z.literal(true), start: z.iso.datetime(), events: count,
+  agents: z.array(z.object({
+    id: z.string(), name: z.string(), instrument: z.string(), granularity: z.string(), from: z.iso.datetime().optional(),
+    missing: count, late: count, pending: count, otherViolations: count, otherDuplicates: count,
+    invalid: count, recovered: count, recoveredOk: count, freshness: spread, latency: spread, costUsd: z.number(),
+    // more time can still pass a minimum
+    checks: z.array(z.object({ name: z.string(), value: z.string(), limit: z.string(), minimum: z.boolean(), passed: z.boolean() })),
+  })),
+});
+export type ShadowComparison = z.output<typeof shadowSchema>;
+
 // The weekly strategy reviews, newest first. decision holds the numbers that gave the verdict, the other numbers are of the review time.
 export const reviewsSchema = z.object({
   ok: z.literal(true),
