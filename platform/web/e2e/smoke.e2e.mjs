@@ -781,8 +781,8 @@ Object.assign(PAGE_CHECKS, {
       expect(underlined === label, `${route} underlines ${underlined}`);
       const current = links.filter((l) => l.current).map((l) => `${l.text} ${l.current} ${l.href}`).join();
       expect(current === (href === '/' ? 'Market Signals page /,Desk page /' : `${label} page ${href}`), `${route} marks ${current} as the current page`);
-      // half a pixel for rounding
-      const wrong = shown.filter((l, i) => l.height < 43.5 || Math.abs(l.top - shown[0].top) > 0.5 || l.left < (shown[i - 1]?.right ?? 0) - 0.5 || l.right > width + 0.5);
+      // the half pixel is for the rounding of the positions
+      const wrong = shown.filter((l, i) => l.height < 44 || Math.abs(l.top - shown[0].top) > 0.5 || l.left < (shown[i - 1]?.right ?? 0) - 0.5 || l.right > width + 0.5);
       expect(!phone || !wrong.length, `menu links that are low, outside the row or the window, or overlap: ${JSON.stringify(wrong)}`);
     }
     await page.goto(BASE + targets['/instruments/[slug]'], { waitUntil: 'load' });
