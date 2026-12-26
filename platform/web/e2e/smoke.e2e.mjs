@@ -18,8 +18,8 @@
 // the chart links of a position, the contrast of the copilot placeholder, the alert line and the bar mark of an alert
 // link, the names of the verdicts, the signals table on a phone and the bot label of the instrument page. The stream
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
-// six markets and read both designs: the status line, the marks and the order of the tiles, the controls on a phone and
-// the messages. The checks of failed reads read what the Desk, the instrument page and the position page keep and say.
+// six markets and read both designs: the status line, the marks, the order and the height of the tiles, the controls and
+// the market filter on a phone and the messages. The checks of failed reads read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -1876,6 +1876,48 @@ Object.assign(PAGE_CHECKS, {
     const first = await tiles.first().boundingBox();
     const above = await visible();
     expect(above.length === 2 && above.every((b) => b.y < first.y), 'the desktop has the controls below the tiles');
+  },
+  'the tiles of one row of the new Desk end at one line and keep their content at the top': async (page) => {
+    const state = deskState(true);
+    // three agents make the Nasdaq tile the highest one, and without paper positions each tile has the same lines above 'Last signal'
+    const agents = ['opening', 'midday', 'closing'].map((part) => deskAgent(part, `Index agent for the ${part} hours`, 'H1'));
+    state['/desk'] = { instruments: DESK_ROWS.map((r) => (r.symbol === 'NAS100/USD' ? { ...r, agents } : r)) };
+    state['/portfolio'].portfolio.positions = [];
+    await openDesk(page, state);
+    await deskTile(page, 'Silver').locator('.attention').waitFor({ timeout: SETTLE_CAP_MS });
+    const row = await page.locator('.tile').evaluateAll((tiles) => tiles.slice(0, 4).map((tile) => {
+      const card = tile.querySelector('.inst'), footer = tile.querySelector('.attention')?.getBoundingClientRect();
+      const { top, bottom } = tile.getBoundingClientRect(), box = card.getBoundingClientRect();
+      const signal = [...card.children].find((el) => el.textContent.startsWith('Last signal')).getBoundingClientRect();
+      return { name: card.querySelector('h3').textContent, top, bottom, cardBottom: box.bottom, signal: signal.top - box.top,
+        free: box.bottom - card.lastElementChild.getBoundingClientRect().bottom, footer: footer && { top: footer.top, bottom: footer.bottom } };
+    }));
+    const near = (a, b) => Math.abs(a - b) <= 1; // subpixels
+    const seen = JSON.stringify(row);
+    const [silver, nasdaq] = row;
+    expect(row.map((t) => t.name).join() === 'Silver,US Nasdaq 100,WTI Crude Oil,Gold', `the first row is ${seen}`);
+    expect(row.every((t) => near(t.top, nasdaq.top) && near(t.bottom, nasdaq.bottom)), `the tiles have different edges: ${seen}`);
+    expect(row.every((t) => near(t.signal, nasdaq.signal)), `the gaps between the lines differ: ${seen}`);
+    expect(row.every((t) => t === nasdaq || t.free > nasdaq.free + 1), `the free space is not at the bottom of the lower cards: ${seen}`);
+    expect(near(silver.footer.top, silver.cardBottom) && near(silver.footer.bottom, nasdaq.bottom), `the attention footer is not between its card and the bottom line: ${seen}`);
+  },
+  'the market filter of the Desk shows each name in full on a phone, in both designs': async (page) => {
+    const markets = ['commodities', 'crypto', 'currencies', 'indices', 'unknown'];
+    for (const newDesign of [false, true]) {
+      const state = deskState(newDesign);
+      state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i % markets.length] })) };
+      await openDesk(page, state, VIEWPORTS.phone);
+      const { group, buttons } = await page.getByRole('group', { name: 'Market', exact: true }).evaluate((el) => {
+        const box = (n) => { const { left, right, top, bottom } = n.getBoundingClientRect(); return { left, right, top, bottom }; };
+        return { group: box(el), buttons: [...el.children].map((b) => ({ name: b.textContent, text: b.scrollWidth, width: b.clientWidth, ...box(b) })) };
+      });
+      const seen = `newDesign ${newDesign}: the group is ${JSON.stringify(group)}, the buttons are ${JSON.stringify(buttons)}`;
+      expect(buttons.map((b) => b.name).join() === ['all', ...markets].join(), `wrong markets, ${seen}`);
+      expect(buttons.every((b) => b.text <= b.width), `a name is wider than its button, ${seen}`);
+      expect(buttons.every((a, i) => buttons.slice(i + 1).every((b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1)), `two buttons overlap, ${seen}`);
+      expect(buttons.every((b) => b.left >= group.left - 1 && b.right <= group.right + 1 && b.top >= group.top - 1 && b.bottom <= group.bottom + 1), `a button stands outside the group, ${seen}`);
+      await page.unrouteAll();
+    }
   },
   'a Desk that opens without the api shows one error and no loading text': async (page) => {
     const state = deskState(true);
