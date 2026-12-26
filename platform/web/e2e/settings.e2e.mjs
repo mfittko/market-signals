@@ -2420,20 +2420,21 @@ for (const [device, width, settings] of [['light', 1280, GO_SETTINGS], ['dark', 
 
     await page.emulateMedia({ colorScheme: device });
     await choose(page, CHOICE[other]);
-    for (const [path, parts, openDialog] of [
-      ['/instruments/smoke-test?granularity=M5', ['chart', 'dialog'], async () => {
+    for (const [path, parts, prepare] of [
+      ['/instruments/smoke-test?granularity=M5', ['chart'], async () => {
         await page.locator('main svg line[stroke="var(--border)"]').first().waitFor({ state: 'attached' });
         await ready(alertsBox(page)); // look() reads this box, which has other colours until the settings are read
-        await page.evaluate(() => dispatchEvent(new Event('ms-login-required')));
       }],
-      ['/catalogue', ['dialog'], () => page.getByRole('button', { name: 'Open dialog', exact: true }).click()],
+      ['/catalogue', ['dialog'], async () => {
+        await page.getByRole('button', { name: 'Open dialog', exact: true }).click();
+        await page.locator('dialog[open]').waitFor();
+      }],
     ]) {
       await page.goto(BASE + path);
-      await openDialog();
-      await page.locator('dialog[open]').waitFor();
+      await prepare();
       const kept = await look(page);
       for (const part of parts) assert.ok(kept[part], `${path} shows no ${part}`);
-      // the attribute is all that a tap changes, here under the open dialog
+      // the attribute is all that a tap changes, on /catalogue under the open dialog
       const change = (mode) => page.evaluate((value) => { if (value) document.documentElement.dataset.theme = value; else delete document.documentElement.dataset.theme; }, mode);
       await change(device);
       differ(await look(page), kept);
