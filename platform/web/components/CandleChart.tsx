@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { landscapeHeight } from '@/components/EquityChart';
 import type { Decision } from '@/lib/api';
 import { fmtPrice as fmt, isAlerted, signalName, verdictLabel } from '@/lib/signal-class';
 import { zoomFactor } from '@/lib/chart-zoom-key';
@@ -53,6 +54,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   // Draw at the real pixel width so text stays 11px on a phone instead of scaling down.
   const box = useRef<HTMLDivElement>(null);
   const [W, setW] = useState(0); // 0 until measured, so the first paint is already at the real width
+  const [low, setLow] = useState(0);
   const [hover, setHover] = useState<{ i: number; py: number } | null>(null);
   const [span, setSpan] = useState<number | null>(null);
   const [showBands, setShowBands] = useState(false);
@@ -68,18 +70,20 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   const bands = useMemo(() => showBands ? bollingerBands(all) : [], [all, showBands]);
   useLayoutEffect(() => {
     const el = box.current;
-    if (el) setW(Math.max(280, Math.round(el.clientWidth)));
     if (!el) return;
-    const ro = new ResizeObserver(([e]) => setW(Math.max(280, Math.round(e.contentRect.width))));
+    const measure = (width: number) => { setW(Math.max(280, Math.round(width))); setLow(landscapeHeight()); };
+    measure(el.clientWidth);
+    const ro = new ResizeObserver(([e]) => measure(e.contentRect.width));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
   const narrow = W < 560;
-  const H = narrow ? 300 : 380;
+  const H = low || (narrow ? 300 : 380);
   // The right margin holds the price labels. Long labels ("engine target 24650.6", "price 91.344") only exist on
   // run pages, so other charts use a narrow margin and give the plot the space.
   const longLabels = price != null || !!agent || !!engine;
-  const PAD = { l: 8, r: longLabels ? 150 : (narrow ? 80 : 88), t: 14, b: 32 };
+  // In a low chart the text of a time mark stands above the plot, clear of a sell mark on the highest bar.
+  const PAD = { l: 8, r: longLabels ? 150 : (narrow ? 80 : 88), t: low ? 22 : 14, b: 32 };
   const fitW = Math.max(10, Math.floor((W - PAD.l - PAD.r) / MIN_BAR));
   // The candles from the alert bar on, with some room before it. Set once, so new candles do not move the view back to it.
   const [alertSpan, setAlertSpan] = useState(0);
@@ -134,7 +138,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   for (const p of stByBar.values()) extra.push(p.value);
   const lo0 = Math.min(...candles.map((c) => c.low), ...extra);
   const hi0 = Math.max(...candles.map((c) => c.high), ...extra);
-  const padY = (hi0 - lo0) * 0.06 || 1;
+  const padY = (hi0 - lo0) * (low ? 0.1 : 0.06) || 1; // room for the mark below the lowest bar, above the time labels
   const lo = lo0 - padY, hi = hi0 + padY;
   const pw = W - PAD.l - PAD.r, ph = H - PAD.t - PAD.b;
   const slotW = pw / candles.length;
@@ -146,9 +150,19 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   const lower = visibleBands.map(b => `${x(b.i)},${y(b.lower)}`);
   const priceAtY = (py: number) => lo + (1 - (py - PAD.t) / ph) * (hi - lo);
   const bw = Math.max(2, slotW * 0.66);
-  const labelled = [...agentLv, ...engineLv].map((l) => l.v).concat(price ? [price] : [], lastPrice ? [lastPrice] : []);
+  let labelled = [...agentLv, ...engineLv].map((l) => l.v).concat(price ? [price] : [], lastPrice ? [lastPrice] : []).map(y);
+  // The baseline of each level label. In a low chart the levels stand closer than their texts, so the texts move apart, inside
+  // the plot and in the order of their prices.
+  const labels = [...agentLv.map((l) => ({ id: `agent-${l.key}`, y: y(l.v) + 4 })), ...engineLv.map((l) => ({ id: `engine-${l.key}`, y: y(l.v) + (low ? 4 : 13) })), ...(price ? [{ id: 'price', y: y(price) + 4 }] : [])];
+  if (low) {
+    labels.sort((a, b) => a.y - b.y);
+    labels.forEach((l, i) => { if (i) l.y = Math.max(l.y, labels[i - 1].y + 14); });
+    labels.forEach((l, i) => { l.y = Math.min(l.y, PAD.t + ph - (labels.length - 1 - i) * 14); });
+    labelled = labels.map((l) => l.y - 4).concat(lastPrice ? [y(lastPrice)] : []);
+  }
+  const labelY = (id: string) => labels.find((l) => l.id === id)?.y;
   // Skip an axis tick when a level label sits within 18px of it, so labels never overprint.
-  const ticks = Array.from({ length: 5 }, (_, i) => lo + ((hi - lo) * i) / 4).filter((t) => !labelled.some((v) => Math.abs(y(v) - y(t)) < 18));
+  const ticks = Array.from({ length: 5 }, (_, i) => lo + ((hi - lo) * i) / 4).filter((t) => !labelled.some((v) => Math.abs(v - y(t)) < 18));
   const flipIdx = barAt(flip?.time);
   const timeMarks = [['snapshot', barAt(asOf)], ['alert', barAt(alertTime)]] as const;
   const labelEvery = Math.max(1, Math.ceil(candles.length / Math.max(2, Math.floor(pw / 64)))); // one label per ~64px
@@ -276,7 +290,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
         {timeMarks.map(([label, i]) => i >= 0 && (
           <g key={label}>
             <line x1={x(i)} x2={x(i)} y1={PAD.t} y2={H - PAD.b} stroke="var(--accent)" strokeWidth={1} strokeDasharray="2 4" />
-            <text x={x(i)} y={PAD.t + 10} fontSize={11} fill="var(--accent)" textAnchor={i > candles.length * 0.8 ? 'end' : 'start'} dx={i > candles.length * 0.8 ? -4 : 4}>{label}</text>
+            <text x={x(i)} y={low ? 11 : PAD.t + 10} fontSize={11} fill="var(--accent)" textAnchor={i > candles.length * 0.8 ? 'end' : 'start'} dx={i > candles.length * 0.8 ? -4 : 4}>{label}</text>
           </g>
         ))}
         {flipIdx >= 0 && flip?.signal && !signals?.length && (() => {
@@ -288,7 +302,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
         {price ? (
           <g>
             <line x1={PAD.l} x2={W - PAD.r} y1={y(price)} y2={y(price)} stroke="var(--text)" strokeWidth={1} strokeDasharray="1 3" opacity={0.7} />
-            <text x={W - PAD.r + 8} y={y(price) + 4} fontSize={11} fill="var(--text)" fontWeight={600}>price {fmt(price)}</text>
+            <text x={W - PAD.r + 8} y={labelY('price')} fontSize={11} fill="var(--text)" fontWeight={600}>price {fmt(price)}</text>
           </g>
         ) : null}
         {lastPrice ? (
@@ -303,7 +317,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
           return (
             <g key={`${l.who}-${l.key}`}>
               <line x1={PAD.l} x2={W - PAD.r} y1={y(l.v)} y2={y(l.v)} stroke={col} strokeWidth={l.who === 'agent' ? 1.6 : 1.2} strokeDasharray={l.who === 'engine' ? '6 4' : undefined} />
-              <text x={W - PAD.r + 8} y={y(l.v) + (l.who === 'engine' ? 13 : 4)} fontSize={11} fill={col} fontWeight={l.who === 'agent' ? 600 : 400}>{l.who} {l.kind} {fmt(l.v)}</text>
+              <text x={W - PAD.r + 8} y={labelY(`${l.who}-${l.key}`)} fontSize={11} fill={col} fontWeight={l.who === 'agent' ? 600 : 400}>{l.who} {l.kind} {fmt(l.v)}</text>
             </g>
           );
         })}
