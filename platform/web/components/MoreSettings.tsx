@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { api } from '@/lib/api';
 import { LABELS, useGoSave, useSettings } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
+import { setTheme, shownTheme, type Theme } from '@/lib/theme';
 import { Card } from '@/components/ui';
 import { DEFAULT_PREFS, loadPrefs, savePrefs, useWatchers, type NotifyPrefs } from '@/lib/alerts';
 
@@ -65,10 +66,23 @@ function SettingSwitch({ name, field, unset, hint, reload, children }: { name: s
   </div>;
 }
 
-export const DesignCard = ({ reload }: { reload: Reload }) => <Card title="Console">
+const THEMES: [string, Theme?][] = [['Light', 'light'], ['Dark', 'dark'], ['As the device']];
+function ThemeChoice() {
+  const [shown, setShown] = useState(shownTheme);
+  return <div className="form">
+    <strong>Colours</strong>
+    <div><div className="seg" role="group" aria-label="Colours">
+      {THEMES.map(([name, theme]) => <button key={name} type="button" aria-pressed={shown === theme} onClick={() => { setTheme(theme); setShown(theme); }}>{name}</button>)}
+    </div></div>
+    <span className="small muted">Applies to this browser only.</span>
+  </div>;
+}
+
+export const DesignCard = ({ reload }: { reload: Reload }) => <Card title="Console"><div className="form">
   <SettingSwitch name="Console design" field="newDesign" unset={false} reload={reload}
     hint="When on, the Desk shows the system status and your open paper positions, and it lists markets with a paused bot first. The Settings page shows its cards in tabs. The switch applies to every browser.">New design</SettingSwitch>
-</Card>;
+  <ThemeChoice />
+</div></Card>;
 
 type Reload = () => Promise<boolean>;
 // The result of a Go save, beside the control that saved. Both regions stay mounted, so a screen reader announces a change.
