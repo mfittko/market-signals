@@ -1906,6 +1906,12 @@ for (const width of [1280, 390]) {
     await page.getByLabel('Max completion tokens').fill('99');
     await tabNamed(page, 'Filter').click();
     assert.equal(await hashOf(page), '#filter');
+    for (const w of [width, 561]) { // at 561 px a label has the least space
+      await page.setViewportSize({ width: w, height: 900 });
+      const units = await filter.locator('label > span.muted').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top - el.parentElement.getBoundingClientRect().top));
+      assert.ok(units.length === 4 && units.every((top) => top < 8), `at ${w} px a unit stands below its label: ${units}`);
+    }
+    await page.setViewportSize({ width, height: 900 });
     await filter.getByLabel('Fresh flip window').fill('4');
     const held = Promise.withResolvers();
     await page.route('**/api/v1/settings', async (route) => { if (route.request().method() === 'PATCH') await held.promise; await route.fallback(); });
@@ -1968,15 +1974,25 @@ for (const width of [1280, 390]) {
     await shows(bot, 'Paused');
     await ready(strategy);
     assert.equal(await card.getByRole('table').getByRole('row').count(), 7, 'the layout removes the table roles');
-    // the parts that share one line, from left to right
-    const line = [strategy, allocation, button];
-    if (width > 560) line.unshift(card.getByRole('link', { name: 'SMOKE/TEST M5', exact: true }), botBox(page, 'SMOKE/TEST M5'), bot.getByText('Paused', { exact: true }));
-    for (const w of width > 560 ? [561, 768, width] : [320, width]) {
+    const state = bot.getByText('Paused', { exact: true });
+    for (const w of width > 560 ? [561, 720, 721, 768, width] : [320, width]) {
       await page.setViewportSize({ width: w, height: 900 });
+      // the parts that share one line, from left to right; up to 720 px the state has a second line
+      const line = [...(w > 560 ? [card.getByRole('link', { name: 'SMOKE/TEST M5', exact: true }), botBox(page, 'SMOKE/TEST M5')] : []), ...(w > 720 ? [state] : []), strategy, allocation, button];
       const boxes = await Promise.all(line.map((part) => part.boundingBox()));
       const middle = boxes[0].y + boxes[0].height / 2;
       assert.ok(boxes.every((b, i) => b.y < middle && b.y + b.height > middle && (!i || b.x >= boxes[i - 1].x + boxes[i - 1].width)), `at ${w} px the parts of a bot stand at ${JSON.stringify(boxes)}`);
+      if (w <= 560) continue;
+      const select = await strategy.boundingBox();
+      assert.ok(select.width >= 110, `at ${w} px the strategy is only ${select.width} px wide`);
+      if (w <= 720) assert.ok((await state.boundingBox()).y >= select.y + select.height, `at ${w} px the state does not stand below the fields`);
     }
+    // a draft fills the button and moves nothing
+    const places = () => Promise.all([strategy, allocation, button].map((part) => part.boundingBox()));
+    const before = await places();
+    await allocation.fill('33');
+    await card.locator('button:not(.ghost)').and(button).waitFor();
+    assert.deepEqual(await places(), before, 'a draft moves the fields');
     await pressed(page, resumeOf(page, 'SMOKE/TEST M5'));
     await says(bot, 'status', 'Resumed. Earlier losses no longer count.');
     assert.ok(await focused(bot), 'the focus is lost with the button');
