@@ -335,7 +335,7 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
   .portfolio-page > .stats + .card { grid-row: span 3; } /* the equity chart stands beside the three lists */
   .alerts-page { grid-template-rows: auto auto 1fr; } .alerts-page > .card:nth-child(3) { grid-area: 2 / 2 / span 2; }
 }
-/* the panels of the instrument page stand in two columns, and the chart keeps the width that it has at 1728 px */
+/* the panels of the instrument page stand in two columns, and the chart is at least as wide as at 1728 px */
 @media (min-width: 2200px) {
   .desk { grid-template-columns: minmax(0, 1fr) 896px; }
   .desk > :last-child { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }

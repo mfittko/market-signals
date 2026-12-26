@@ -1595,15 +1595,17 @@ Object.assign(PAGE_CHECKS, {
     }
   }])),
   'a turn of the phone and a new size of a wide window change the height of an open chart and keep its zoom': async (page) => {
-    const wide = [[1728, 1000, 500], [1728, 1200, 600], [2560, 1300, 640], [1440, 900, 380]].map(([width, height, want]) => [{ width, height }, want]);
+    const wide = [[1728, 1000, 500], [1728, 1200, 600], [1728, 700, 380], [2560, 1300, 640], [1440, 900, 380]].map(([width, height, want]) => [{ width, height }, want]);
     for (const [name, height, more] of [['portfolio', 220, []], ['instrument', 300, wide]]) {
       await page.setViewportSize(VIEWPORTS.phone);
       await CHART_PAGES[name](page);
       if (name === 'instrument') await page.getByRole('button', { name: 'Show fewer candles' }).click();
       const bars = await pageChart(page).getAttribute('aria-label');
       await page.evaluate(() => { window.sameDocument = true; });
-      for (const [viewport, want] of [[LANDSCAPE['a landscape phone'], 204], [VIEWPORTS.phone, height], ...more]) {
+      // at 844 by 390 px only the height changes, as when a browser toolbar hides during a scroll
+      for (const [viewport, want] of [[LANDSCAPE['a landscape phone'], 204], [{ width: 844, height: 390 }, 204], [VIEWPORTS.phone, height], ...more]) {
         await page.setViewportSize(viewport);
+        await page.evaluate(async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); });
         await page.waitForFunction((px) => Math.abs(document.querySelector('.card div > svg[role="img"]').getBoundingClientRect().height - px) <= 1, want, { timeout: SETTLE_CAP_MS })
           .catch(async () => { throw new Error(`the ${name} chart is ${(await pageChart(page).boundingBox()).height} px high at ${viewport.width} by ${viewport.height} px, want ${want}`); });
         expect(await pageChart(page).getAttribute('aria-label') === bars, `the ${name} chart changed from ${bars} to ${await pageChart(page).getAttribute('aria-label')}`);
