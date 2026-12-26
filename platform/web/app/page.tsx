@@ -214,7 +214,7 @@ export default function Desk() {
         ))}
         <div className="row small">
           <span className="muted">{newDesign ? 'Closed trades' : `${r.market} · ${r.granularities.join(' ')}`}</span>
-          <span className={`num ${r.realized >= 0 ? 'good-t' : 'bad-t'}`}>{r.trades ? `${money(r.realized)} · ${r.wins}/${r.trades} won` : 'no trades yet'}</span>
+          <span className={`num ${!r.trades ? 'muted' : r.realized >= 0 ? 'good-t' : 'bad-t'}`}>{r.trades ? `${money(r.realized)} · ${r.wins}/${r.trades} won` : 'no trades yet'}</span>
         </div>
         <div className="small muted">
           {r.lastSignal ? <>Last signal <strong>{r.lastSignal}</strong> <Ago iso={r.lastSignalAt} /></> : 'No signals'}
