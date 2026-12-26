@@ -291,8 +291,10 @@ Each change of a console page meets this standard, phones that are held sideways
 2. A person or an agent looks at images of each changed page from the running console, at 390 by 844, 844 by 340,
    1440 by 900 and 1728 by 1000 px, in light and dark.
 
-A landscape phone is a screen that is at most 500 px high and at least 560 px wide. The media query in
-`web/app/globals.css` and `landscapeHeight` in `web/components/EquityChart.tsx` hold these limits.
+A landscape phone is a screen that is at most 500 px high and at least 560 px wide. Five places hold these
+limits: the media query for landscape phones at the end of `web/app/globals.css`, the query of the login page (`.login`)
+in the same file, the query of the bot table in the same file (only the height), `landscapeHeight` in
+`web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`.
 
 ## Import the legacy history
 

@@ -249,7 +249,7 @@ export default function Desk() {
   const status = systemStatus(lost, health, rows, now, agentsFailed || paperFailed);
 
   return (
-    <main className={`wrap${newDesign ? ' desk-new' : ''}`}>
+    <main className={`wrap low-top${newDesign ? ' desk-new' : ''}`}>
       <div className="top"><div className="left"><h1>Desk</h1><ModeChip mode={mode} />
         {rows && trades > 0 && <Link href="/portfolio" className={`small realized${newDesign ? ' muted' : ''}`} title="Closed paper trades, including the previous bot versions">Realized <span className={total >= 0 ? 'good-t' : 'bad-t'}>{money(total)}</span> · {wins} of {trades} trades won</Link>}</div>
         <div className="left controls">{controls}</div>

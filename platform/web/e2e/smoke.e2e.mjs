@@ -21,7 +21,8 @@
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
 // six markets and read both designs: the status line, the marks, the order and the height of the tiles, the controls and
 // the market filter on a phone, the colours of the results, the messages and the next step without a bot or agent. The
-// landscape checks measure the charts and the menu. One check reads the columns and the line lengths on wide screens. One
+// landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
+// the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
 // check measures the Settings page in both designs, with each tab of the new one, and one follows the links to a tab. The
 // checks of failed reads read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
@@ -2273,10 +2274,88 @@ Object.assign(PAGE_CHECKS, {
       expect(got.length === want.length && got.every((fault, i) => want[i].test(fault)), `${html} gives ${JSON.stringify(got)}`);
     }
   },
-  'the Settings page of the old design has no layout fault on a landscape phone': async (page) => {
+  'on a landscape phone the strategies stand beside the editor, whose text box is at most 60% of the screen high, and a tap shows the details': async (page) => {
+    // the second name has no place for a line break, and the others make the list longer than the screen
+    const names = ['de30-volume-ignition-m5-v2-tight', 'trend_pullback_indices_m15_v2_with_a_long_suffix', ...Array.from({ length: 9 }, (_, i) => `strategy-${i + 1}`)];
+    await page.route(/\/api\/v1\/strategies(?:\/|$)/, (route) => route.fulfill({ json: new URL(route.request().url()).pathname.endsWith('/strategies')
+      ? { strategies: names.map((n) => ({ name: n, activeVersion: 2, versions: 2, agents: 0, bots: 1, updatedAt: '2026-11-20T11:40:00Z', archived: false })) }
+      : { versions: [2, 1].map((version) => ({ version, kind: 'prompt-only', prompt: 'Buy.\n'.repeat(60), active: version === 2, createdBy: 'console', createdAt: '2026-11-20T11:40:00Z' })), scopes: [] } }));
+    await page.goto(BASE + '/strategies', { waitUntil: 'load' });
+    const editor = page.getByRole('textbox', { name: 'Strategy prompt' });
+    await editor.waitFor({ timeout: SETTLE_CAP_MS });
+    // the row of a version that is not active holds two buttons and is the widest one
+    await page.getByRole('button', { name: 'Activate' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByRole('button', { name: names[1] }).waitFor({ timeout: SETTLE_CAP_MS });
+    for (const viewport of Object.values(LANDSCAPE)) {
+      await page.setViewportSize(viewport);
+      const [list, details] = await page.locator('.strat > *').evaluateAll((els) => els.map((el) => { const { top, left, right } = el.getBoundingClientRect(); return { top, left, right }; }));
+      const { height } = await editor.boundingBox();
+      // the small phone can need a scroll inside the table of the versions, because its text is wider on Linux
+      if (viewport.width === 844) expect(await page.locator('.scroll').evaluateAll((els) => els.every((el) => el.scrollWidth <= el.clientWidth)), 'a table scrolls sideways');
+      expect(list.top === details.top && list.right < details.left && height <= viewport.height * 0.6 + 1, `at ${viewport.width} px the list is at ${JSON.stringify(list)}, the details at ${JSON.stringify(details)}, the text box is ${height} px high`);
+    }
+    // this also reports a name that is wider than its button
+    const faults = await measureLayout(page, Object.values(LANDSCAPE));
+    expect(!faults.length, faults.join('; '));
+    // a landscape phone that is wider than 900 px
+    await page.setViewportSize({ width: 915, height: 340 });
+    await page.getByRole('button', { name: names.at(-1) }).click();
+    const title = page.getByRole('heading', { name: `${names.at(-1)} · v2 active`, exact: true });
+    await title.waitFor({ timeout: SETTLE_CAP_MS });
+    const inView = (el) => { const { top, bottom } = el.getBoundingClientRect(); return top >= 0 && bottom <= innerHeight; };
+    await page.waitForFunction(inView, await title.elementHandle(), { timeout: SETTLE_CAP_MS })
+      .catch(async () => { throw new Error(`after the tap the title of the details is at ${JSON.stringify(await title.boundingBox())}`); });
+  },
+  'the served styles keep the text size of a landscape phone at 100% on the root element, with both declarations': async (page) => {
+    await page.setViewportSize(LANDSCAPE['a landscape phone']);
+    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+    // WebKit on a computer knows neither declaration and drops both, so the check reads the served text. Custom properties
+    // take their place there, and the browser applies its own rules for selectors, media and order to them.
+    const got = await page.evaluate(async () => {
+      const css = await Promise.all([...document.styleSheets].map(async (s) => (s.href ? (await fetch(s.href)).text() : s.ownerNode.textContent)));
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(css.join('\n').replace(/(?<![\w-])(-webkit-)?text-size-adjust(?=\s*:)/g, (_, prefix) => (prefix ? '--seen-webkit' : '--seen-plain')));
+      document.adoptedStyleSheets = [sheet];
+      const root = getComputedStyle(document.documentElement);
+      return ['--seen-webkit', '--seen-plain'].map((name) => root.getPropertyValue(name).trim());
+    });
+    expect(got.every((value) => value === '100%'), `-webkit-text-size-adjust is "${got[0]}" and text-size-adjust is "${got[1]}"`);
+  },
+  'the first tiles of the Desk start at most 150 px below the top on a landscape phone, in both designs': async (page) => {
+    for (const newDesign of [false, true]) {
+      const markets = ['commodities', 'crypto', 'currencies', 'indices', 'metals'], state = deskState(newDesign);
+      state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i % markets.length] })) };
+      await openDesk(page, state, LANDSCAPE['a landscape phone']);
+      if (newDesign) await page.getByText('All systems working', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      const { y } = await page.locator('.tile').first().boundingBox();
+      expect(y <= 150, `newDesign ${newDesign}: the first tile starts at ${y} px`);
+      const sizes = await page.locator('main [aria-label="Tile size"]').filter({ visible: true }).all();
+      expect(sizes.length === 1 && ((await sizes[0].boundingBox()).y > y) === newDesign, `newDesign ${newDesign}: the size control is missing or on the wrong side of the tiles`);
+      await page.unrouteAll();
+    }
+  },
+  'the five figures of the Portfolio share one row on a landscape phone, and so do the alerts switch and the timeframes': async (page) => {
+    await page.setViewportSize(LANDSCAPE['a landscape phone']);
+    await CHART_PAGES.portfolio(page);
+    const tops = await page.locator('.stats .stat').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top));
+    expect(tops.length === 5 && tops.every((top) => top === tops[0]), `the figures start at ${tops} px`);
+    await page.unrouteAll();
+    const detail = await getJSON('/api/v1/instruments/smoke-test');
+    await stubMarket(page);
+    await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => route.fulfill({ json: { ...detail, granularity: 'M5', granularities: ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'].map((granularity) => ({ granularity, candles: 3, last: null })) } }));
+    await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
+    const boxOf = async (locator) => { await locator.waitFor({ timeout: SETTLE_CAP_MS }); return locator.boundingBox(); };
+    const alerts = await boxOf(page.getByRole('group', { name: 'Signal alerts' }).locator('.chip')), frames = await boxOf(page.getByRole('group', { name: 'Granularity' }));
+    // 40 px is the height of the switch with its text in one line
+    expect(alerts.height <= 41 && Math.abs(alerts.y + alerts.height / 2 - frames.y - frames.height / 2) <= 1 && alerts.x + alerts.width <= frames.x, `the switch is at ${JSON.stringify(alerts)}, the timeframes are at ${JSON.stringify(frames)}`);
+  },
+  'the Settings page of the old design has no layout fault on a landscape phone and keeps its space above the title': async (page) => {
     await openSettings(page, false);
     const faults = await measureLayout(page, Object.values(LANDSCAPE));
     expect(!faults.length, faults.join('; '));
+    await page.setViewportSize(LANDSCAPE['a landscape phone']);
+    const space = await page.locator('main').evaluate((el) => getComputedStyle(el).paddingTop);
+    expect(space === '20px', `the space above the title is ${space}`);
   },
   'a link to a card of the Settings page shows its title on a landscape phone, in both designs': async (page) => {
     for (const newDesign of [false, true]) for (const viewport of Object.values(LANDSCAPE)) {
