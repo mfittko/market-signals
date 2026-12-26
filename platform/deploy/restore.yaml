@@ -1,0 +1,39 @@
+# Restores one backup of a copy. Create it only after the pod of the copy is gone: README.md, "Restore a copy in a cluster".
+# Set the version of the image and the folder. The pod has no label, so the service and the deployment ignore it.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: market-signals-restore
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  nodeSelector:
+    kubernetes.io/arch: amd64
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: restore
+      image: ghcr.io/mfittko/market-signals:0000000000000000000000000000000000000000
+      args: [restore, /backup/20260101-000000]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - {name: db, mountPath: /app/platform/.dev}
+        # SQLite creates temporary files beside the copy while it checks it, so this mount is writable
+        - {name: backup, mountPath: /backup}
+  volumes:
+    - name: db
+      persistentVolumeClaim:
+        claimName: market-signals-db
+    - name: backup
+      persistentVolumeClaim:
+        claimName: market-signals-backup

@@ -111,6 +111,8 @@ the run wait, release the worker and resume as a second attempt.
 
 ### Start a new copy
 
+[deploy/README.md](deploy/README.md) describes how to run a copy with Docker or in a cluster.
+
 The api starts in `platform/` and fills a database without instruments: it creates a paper account of 10,000 if none
 exists, and adds the instruments of `config/candle-symbols.json`. It never changes a database that has an instrument. If
 the list is missing or invalid, the api logs an error, writes nothing and still starts. Repair the file and restart the api.

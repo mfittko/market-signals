@@ -1,0 +1,17 @@
+# The values of one copy. Keep the file of a real copy outside this repository.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: market-signals-example
+resources:
+  # outside this repository: https://github.com/mfittko/market-signals//platform/deploy/base?ref=<commit>
+  - ../base
+images:
+  - name: ghcr.io/mfittko/market-signals
+    # the full commit of the version, in quotes
+    newTag: "0000000000000000000000000000000000000000"
+configMapGenerator:
+  - name: market-signals
+    literals:
+      # the hosts in the address bar of the browser: the public one, and the one of kubectl port-forward
+      - MS_ALLOWED_ORIGINS=market-signals.example.com,127.0.0.1:3100
+      - TZ=Europe/Berlin
