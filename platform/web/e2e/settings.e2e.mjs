@@ -1813,5 +1813,187 @@ await scenario('the pause of a bot that is off is cleared, and the bot stays off
   await lacks(smoke, /still off/);
 }, PAUSE_SETTINGS);
 
+// The Settings page of the new design: one area of cards at a time below a row of tabs.
+const TABS_SETTINGS = { ...PAUSE_SETTINGS, newDesign: true };
+const AREAS = {
+  Bots: ['Paper bots'], Alerts: ['Signal alerts per market', 'Alerts and notifications'], Models: ['Chat and model', 'Prediction model'],
+  Filter: ['Signal filter and news'], Console: ['Console'],
+};
+const TAB = process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'; // WebKit on macOS skips buttons on a plain Tab
+const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
+const hashOf = (page) => page.evaluate(() => location.hash);
+// the tab is the only selected one and the only one in the tab order, and the page shows exactly its cards
+const showsArea = async (page, name) => {
+  await tabNamed(page, name).and(page.locator('[aria-selected=true]')).waitFor();
+  const seen = await page.evaluate(() => ({
+    tabs: [...document.querySelectorAll('[role=tab]')].filter((el) => el.ariaSelected === 'true' || el.tabIndex === 0).map((el) => el.textContent),
+    cards: [...document.querySelectorAll('main section.card')].filter((el) => el.checkVisibility()).map((el) => el.querySelector('h2').textContent.replace(/ \(.*/, '')),
+  }));
+  assert.deepEqual(seen, { tabs: [name], cards: AREAS[name] });
+  await page.getByRole('tabpanel', { name, exact: true }).waitFor();
+};
+const belowMenu = async (locator) => {
+  const [top, bottom, nav, height] = await locator.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.top, r.bottom, document.querySelector('.nav').getBoundingClientRect().bottom, innerHeight]; });
+  assert.ok(top >= nav && top < height, `the element starts at ${top}, with the menu end at ${nav} and the window end at ${height}`);
+  return { top, bottom, height };
+};
+
+for (const width of [1280, 390]) {
+  await scenario('each address opens its tab, in a new page and in an open one', 'go', width, async ({ open }) => {
+    const page = await open();
+    const addresses = [['', 'Bots'], ...Object.keys(AREAS).map((name) => [`#${name.toLowerCase()}`, name]), ['#notifications', 'Alerts'], ['#nothing', 'Bots']];
+    const settled = async (at, hash, name) => {
+      await showsArea(at, name);
+      if (hash !== '#notifications') return assert.equal(await at.evaluate(() => scrollY), 0, `${hash} does not open the top of the page`);
+      await pairBox(at, 'BTC/USD M5').waitFor(); // the late rows move the card
+      assert.ok((await belowMenu(cardNamed(at, 'Alerts and notifications'))).top < 100, `${hash} does not open its card`);
+    };
+    await showsArea(page, 'Bots');
+    await page.setViewportSize({ width, height: 300 });
+    for (const [hash, name] of addresses) {
+      const direct = await open('/alerts');
+      await direct.setViewportSize({ width, height: 300 });
+      await direct.goto(`${BASE}/settings${hash}`);
+      await settled(direct, hash, name);
+      await direct.close();
+      if (!hash) continue;
+      await page.evaluate(() => scrollTo(0, 100));
+      await page.evaluate((to) => { location.hash = to; }, hash);
+      await settled(page, hash, name);
+    }
+    // from the top of its own tab
+    await tabNamed(page, 'Alerts').click();
+    await page.evaluate(() => { location.hash = '#notifications'; });
+    await settled(page, '#notifications', 'Alerts');
+    // the menu link has no hash
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await showsArea(page, 'Bots');
+    assert.equal(await hashOf(page), '');
+  }, TABS_SETTINGS);
+
+  await scenario('a tab sets the address without a step in the history, and a draft and a running save survive the change', 'go', width, async ({ stack, open }) => {
+    const page = await open('/alerts');
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await showsArea(page, 'Bots');
+    const steps = await page.evaluate(() => history.length);
+    const [allocation, filter] = [allocationOf(page, 'SMOKE/TEST M5'), cardNamed(page, 'Signal filter and news')];
+    await allocation.fill('33');
+    await tabNamed(page, 'Models').click();
+    await showsArea(page, 'Models');
+    await page.getByLabel('Max completion tokens').fill('99');
+    await tabNamed(page, 'Filter').click();
+    assert.equal(await hashOf(page), '#filter');
+    await filter.getByLabel('Fresh flip window').fill('4');
+    const held = Promise.withResolvers();
+    await page.route('**/api/v1/settings', async (route) => { if (route.request().method() === 'PATCH') await held.promise; await route.fallback(); });
+    await saveIn(filter).click();
+    await says(filter, 'status', 'Saving…');
+    await tabNamed(page, 'Bots').click();
+    await showsArea(page, 'Bots');
+    assert.equal(await allocation.inputValue(), '33', 'the change of the tab dropped a draft');
+    const answered = page.waitForResponse((r) => r.request().method() === 'PATCH');
+    held.resolve();
+    await answered;
+    await tabNamed(page, 'Models').click();
+    assert.equal(await page.getByLabel('Max completion tokens').inputValue(), '99', 'the change of the tab dropped a draft');
+    await tabNamed(page, 'Filter').click();
+    await says(filter, 'status', 'Saved. The next cycle');
+    assert.equal((await stack.stored()).settings.freshBars, 4);
+
+    assert.equal(await page.evaluate(() => history.length), steps, 'a tab added a step to the history');
+    await page.reload();
+    await showsArea(page, 'Filter');
+    await page.goBack();
+    await page.waitForURL(`${BASE}/alerts`);
+  }, TABS_SETTINGS);
+
+  await scenario('the switch New design keeps its card, its focus, its message and the drafts', 'go', width, async ({ open }) => {
+    const page = await open('/settings#bots');
+    const card = cardNamed(page, 'Console design');
+    const box = card.getByRole('checkbox', { name: 'New design', exact: true });
+    await page.setViewportSize({ width, height: 400 });
+    await ready(allocationOf(page, 'SMOKE/TEST M5'));
+    await allocationOf(page, 'SMOKE/TEST M5').fill('33');
+    assert.equal(await page.getByRole('tablist').count(), 0, 'the old layout has tabs');
+    for (const on of [true, false, true]) {
+      // the click of a mouse gives the box no focus in WebKit
+      if (on) await box.click(); else await pressed(page, box);
+      await says(card, 'status', 'Saved.');
+      await ticked(box, on);
+      if (on) await showsArea(page, 'Console');
+      else {
+        assert.ok(await focused(box), 'the switch loses the focus');
+        assert.equal(await page.getByRole('tab').count() + await page.getByRole('tabpanel').count(), 0, 'the tabs stay');
+        assert.equal(await page.locator('main section.card').filter({ visible: true }).count(), 7);
+      }
+      for (const part of [box, card.getByRole('status')]) {
+        const { bottom, height } = await belowMenu(part);
+        assert.ok(bottom <= height, `the card ends at ${bottom}, below the window end at ${height}`);
+      }
+      assert.equal(await hashOf(page), '#console', 'a reload would open another tab');
+    }
+    await tabNamed(page, 'Bots').click();
+    assert.equal(await allocationOf(page, 'SMOKE/TEST M5').inputValue(), '33', 'the switch dropped a draft');
+  }, PAUSE_SETTINGS);
+
+  await scenario('a paused bot is resumed and tuned in the new layout', 'go', width, async ({ stack, open }) => {
+    stack.strategies(STRATEGIES);
+    stack.pause('SMOKE/TEST', 'M5');
+    const page = await open('/settings#bots');
+    const [card, bot] = [cardOf(page), pausedBot(page, 'SMOKE/TEST M5')];
+    const [strategy, allocation, button] = [strategyOf, allocationOf, saveAllocation].map((f) => f(page, 'SMOKE/TEST M5'));
+    await shows(bot, 'Paused');
+    await ready(strategy);
+    assert.equal(await card.getByRole('table').getByRole('row').count(), 7, 'the layout removes the table roles');
+    // the parts that share one line, from left to right
+    const line = [strategy, allocation, button];
+    if (width > 560) line.unshift(card.getByRole('link', { name: 'SMOKE/TEST M5', exact: true }), botBox(page, 'SMOKE/TEST M5'), bot.getByText('Paused', { exact: true }));
+    for (const w of width > 560 ? [561, 768, width] : [320, width]) {
+      await page.setViewportSize({ width: w, height: 900 });
+      const boxes = await Promise.all(line.map((part) => part.boundingBox()));
+      const middle = boxes[0].y + boxes[0].height / 2;
+      assert.ok(boxes.every((b, i) => b.y < middle && b.y + b.height > middle && (!i || b.x >= boxes[i - 1].x + boxes[i - 1].width)), `at ${w} px the parts of a bot stand at ${JSON.stringify(boxes)}`);
+    }
+    await pressed(page, resumeOf(page, 'SMOKE/TEST M5'));
+    await says(bot, 'status', 'Resumed. Earlier losses no longer count.');
+    assert.ok(await focused(bot), 'the focus is lost with the button');
+    await strategy.selectOption('swing-2');
+    await says(card, 'status', 'paper bot uses the strategy swing-2.');
+    await allocation.fill('12.5');
+    await pressed(page, button);
+    await says(card, 'status', 'The allocation of the SMOKE/TEST M5 paper bot is 12.5%.');
+    assert.equal((await stack.pauses())['SMOKE/TEST|M5'], null);
+    assert.deepEqual((await stack.stored()).settings.bot.bots['SMOKE/TEST | M5'], { enabled: true, strategyName: 'swing-2', allocationPct: 12.5 });
+    await fits(page);
+  }, TABS_SETTINGS);
+}
+
+await scenario('the keyboard moves between the tabs and never reaches a hidden area', 'go', 1280, async ({ open }) => {
+  const page = await open();
+  await showsArea(page, 'Bots');
+  await ready(allocationOf(page, 'SMOKE/TEST M5'));
+  await tabNamed(page, 'Bots').focus();
+  // both ends wrap, and a modified key changes nothing
+  for (const [key, name] of [['ArrowRight', 'Alerts'], ['ArrowLeft', 'Bots'], ['ArrowLeft', 'Console'], ['ArrowRight', 'Bots'], ['End', 'Console'], ['Home', 'Bots'], ['Shift+ArrowRight', 'Bots']]) {
+    await page.keyboard.press(key);
+    await showsArea(page, name);
+    assert.ok(await focused(tabNamed(page, name)), `${key} does not move the focus to ${name}`);
+  }
+  for (const name of Object.keys(AREAS)) {
+    await tabNamed(page, name).click();
+    await showsArea(page, name);
+    await tabNamed(page, name).focus();
+    // every control that takes the focus is in the open area, and the Tab key leaves the tabs at once
+    const want = await page.evaluate(() => [...document.querySelectorAll('[role=tabpanel] :is(a[href], button, input, select)')].filter((el) => !el.disabled && el.checkVisibility()).length);
+    const reached = [];
+    for (let i = 0; i < want; i++) {
+      await page.keyboard.press(TAB);
+      reached.push(await page.evaluate(() => { const el = document.activeElement; return !!el.closest('[role=tabpanel]') && el.checkVisibility(); }));
+    }
+    assert.ok(want > 0 && reached.every(Boolean), `${name}: the Tab key left the ${want} controls of the area: ${reached}`);
+    await page.evaluate(() => { for (const el of document.querySelectorAll('[role=tabpanel] [hidden] :is(a, button, input, select)')) { el.focus(); if (el === document.activeElement) throw new Error(`a hidden ${el.outerHTML} takes the focus`); } });
+  }
+}, TABS_SETTINGS);
+
 await browser.close();
 if (failed) { console.error(`${failed} scenario(s) failed`); process.exitCode = 1; }

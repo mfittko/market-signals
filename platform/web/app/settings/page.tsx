@@ -8,6 +8,7 @@ import { LABELS, loadSettings, useGoSave, useSettings, type BotEntry, type Bots 
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, Loading } from '@/components/ui';
 import { AlertsCard, CardSave, DesignCard, FilterCard, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Run } from '@/components/MoreSettings';
+import { SettingsTabs } from '@/components/SettingsTabs';
 
 type LlmSettings = {
   provider?: string; model?: string; models?: Record<string, string>;
@@ -42,7 +43,8 @@ export default function SettingsPage() {
   useEffect(() => { if (recovered) heading.current?.focus({ preventScroll: true }); }, [recovered]);
   // the browser looks for the card of the address before the cards exist
   const shown = loaded && !!data;
-  useAddressed(shown ? location.hash.slice(1) : '', 'start');
+  const tabs = data?.settings.newDesign === true; // with the tabs, SettingsTabs reads the address
+  useAddressed(shown && !tabs ? location.hash.slice(1) : '', 'start');
 
   if (!loaded) return <main className="wrap"><Loading full /></main>;
   if (!data) return (
@@ -54,22 +56,20 @@ export default function SettingsPage() {
   const s = data.settings;
 
   return (
-    <main className="wrap">
+    <main className={`wrap${tabs ? ' settings-new' : ''}`}>
       <div className="top"><div className="left"><h1 ref={heading} tabIndex={-1}>Settings</h1></div><LogOut /></div>
-      <div className="grid two side-first">
-        <div className="grid">
-          {/* these cards show the held settings, and a new key would drop their message and focus */}
-          <GoBotsCard bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />
-          <WatchersCard reload={reloadAll} />
-          <DesignCard reload={reloadAll} />
-        </div>
-        <div className="grid">
-          <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>
-          <CardSave name="Alerts and notifications" reload={reloadAll}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>
-          <CardSave name="Signal filter and news" reload={reloadAll}>{(save) => <FilterCard key={epoch} s={s} {...save} />}</CardSave>
-          <CardSave name="Prediction model" reload={reloadAll}>{(save) => <PredictionCard key={epoch} s={s} {...save} />}</CardSave>
-        </div>
-      </div>
+      <SettingsTabs on={tabs} side={[
+        // these cards show the held settings, and a new key would drop their message and focus
+        // without the id, the browser does not scroll the row of tabs away for #bots
+        ['bots', <GoBotsCard id={tabs ? undefined : 'bots'} bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />],
+        ['alerts', <WatchersCard reload={reloadAll} />],
+        ['console', <DesignCard reload={reloadAll} />],
+      ]} main={[
+        ['models', <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>],
+        ['alerts', <CardSave name="Alerts and notifications" reload={reloadAll}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>],
+        ['filter', <CardSave name="Signal filter and news" reload={reloadAll}>{(save) => <FilterCard key={epoch} s={s} {...save} />}</CardSave>],
+        ['models', <CardSave name="Prediction model" reload={reloadAll}>{(save) => <PredictionCard key={epoch} s={s} {...save} />}</CardSave>],
+      ]} />
     </main>
   );
 }
@@ -170,7 +170,7 @@ type StrategySummary = { name: string; activeVersion: number | null; archived: b
 const BOT_STRATEGY = /^[a-z0-9][a-z0-9-]{1,47}$/; // the api refuses another strategyName, perBotSpec in internal/settings/schema.go
 
 // Each patch carries the whole stored bot block, because the api replaces it, and changes one field of one bot.
-function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loading: boolean; reload: () => Promise<boolean>; epoch: number }) {
+function GoBotsCard({ id, bots, loading, reload, epoch }: { id?: string; bots: Bots; loading: boolean; reload: () => Promise<boolean>; epoch: number }) {
   const saving = useGoSave();
   const card = useRef<HTMLDivElement>(null);
   const save = (combo: string, field: BotEntry, done: string) => saving.save(({ bot }) => ({
@@ -204,11 +204,11 @@ function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loading: boo
   const paused = Object.entries(rows).filter(([combo, b]) => !isOff(b) && pauses?.get(pairOf(combo))).length;
   const count = unread ? 'state unknown' : pauses ? `${on} of ${Object.keys(rows).length} on${paused ? `, ${paused} paused` : ''}` : 'reading state…';
   return (
-    <div id="bots" ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
+    <div id={id} ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
       <BotTable bots={rows} count={count} fields={(combo, name, bot) => bot && <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
         save={(field, done) => save(combo, field, done)} />} control={(combo, name, bot) => {
         const pair = pairOf(combo);
-        return <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'start', gap: 8 }}>
+        return <div className="bot-control">
           {bot && <label style={{ display: 'inline-grid', placeItems: 'center', minWidth: 24, minHeight: 24 }}>
             <input type="checkbox" checked={!!bot.enabled} disabled={loading} aria-label={`${name} paper bot`}
               onChange={(e) => void save(combo, { enabled: e.target.checked }, `Saved. The ${name} paper bot is ${e.target.checked ? 'on' : 'off'}.`)} />
@@ -303,18 +303,19 @@ function BotTable({ bots, count, control, fields, children }: { bots: Rows; coun
   return (
     <Card title="Paper bots" aside={<span className="muted small">{count}</span>}>
       {rows.length === 0 ? <div className="empty">No bots configured.</div> : (
-        <div className="scroll"><table>
-          <thead><tr><th>Bot</th><th>On</th></tr></thead>
+        // the new design changes the display of these elements, which removes their built-in table roles
+        <div className="scroll"><table className="bot-table" role="table">
+          <thead><tr role="row"><th role="columnheader">Bot</th><th role="columnheader">On</th></tr></thead>
           <tbody>{rows.map(([combo, b]) => {
             const [inst, gran] = pairOf(combo).split('|');
             const more = fields(combo, `${inst} ${gran}`, b);
             return (
               <Fragment key={combo}>
-                <tr className={more ? 'bot-head' : undefined}>
-                  <td><Link href={`/instruments/${slugOf(inst)}?granularity=${encodeURIComponent(gran)}`}>{inst} {gran}</Link></td>
-                  <td>{control(combo, `${inst} ${gran}`, b)}</td>
+                <tr role="row" className={more ? 'bot-head' : undefined}>
+                  <td role="cell"><Link href={`/instruments/${slugOf(inst)}?granularity=${encodeURIComponent(gran)}`}>{inst} {gran}</Link></td>
+                  <td role="cell">{control(combo, `${inst} ${gran}`, b)}</td>
                 </tr>
-                {more && <tr><td colSpan={2}>{more}</td></tr>}
+                {more && <tr role="row"><td role="cell" colSpan={2}>{more}</td></tr>}
               </Fragment>
             );
           })}</tbody>
