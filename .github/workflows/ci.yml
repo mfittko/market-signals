@@ -170,8 +170,9 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # the only job that can write packages; it runs no code of the repository
+    # the only job that can write packages; it checks nothing out and runs no code of the repository
     permissions:
+      contents: read
       packages: write
     steps:
       - uses: actions/download-artifact@v4
@@ -200,7 +201,7 @@ jobs:
     # also stubs an empty /desk answer. The settings test starts its own api on a free port, with a temporary database.
     # The login test does the same and also starts its own console.
     runs-on: ubuntu-latest
-    # green runs take 3 to 5 min; a WebKit install hang ran for 40+ min and must fail instead
+    # green runs take 7 to 9 min; the limit leaves room for two stopped tries of the WebKit install
     timeout-minutes: 20
     defaults:
       run:
@@ -233,7 +234,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # the smoke step launches WebKit without a fallback, so a missing browser fails the job
       - name: Install WebKit
-        run: pnpm exec playwright install --with-deps webkit
+        # A try takes under a minute; a hang ends after 4 min. timeout runs as root, because a user cannot stop the
+        # apt-get that Playwright starts with sudo, and that apt-get would keep the package lock. A stop can also leave
+        # packages half installed and a dpkg that still runs, so the next try waits until dpkg can finish them.
+        run: |
+          for try in 1 2 3; do
+            sudo timeout 4m sudo -u "$(id -un)" env "PATH=$PATH" pnpm exec playwright install --with-deps webkit && exit 0
+            echo "try $try of 3 failed"
+            sudo timeout 30s sh -c 'until dpkg --configure -a; do sleep 2; done' || true
+          done
+          exit 1
       - name: Build console (next build)
         run: pnpm build
       # the services run in the background for the rest of the job; their logs go to the failure artifact
