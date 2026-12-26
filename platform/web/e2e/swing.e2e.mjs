@@ -49,7 +49,7 @@ for (const width of [1440, 390]) {
       const read = page.waitForResponse('**/api/v1/swing-trades');
       await page.goto('/', { waitUntil: 'load' });
       await read;
-      // the instruments below stay in place in every case
+      // the market filter stays in place in every case
       await page.getByRole('group', { name: 'Market', exact: true }).waitFor({ timeout: 15000 });
       const section = page.getByRole('region', { name: 'Swing trades' });
       if (c.lines.length) await section.waitFor({ timeout: 15000 });
