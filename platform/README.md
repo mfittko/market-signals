@@ -264,7 +264,7 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 ## Console contract
 
 Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail, cancel,
-evaluation, strategy reviews and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
+evaluation, shadow comparison, strategy reviews and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
 inferred from the schemas. A successful response with another or no contract version, a body that is not JSON, a missing
 required field, or an unknown run status, agent runtime, `validation.committed`, alert rule `state` or alert rule
 `mode` value shows a compatibility error that names the path. The recovery is to rebuild and restart the
@@ -1008,10 +1008,22 @@ Open **Portfolio → Evaluation** (`/evaluation`) for a read-only snapshot from 
 The scoreboard counts recorded paper trades across the whole account, one row per strategy name and version.
 It counts from the newest balance reset, so a trade that closed before or in that reset is left out. A
 trade belongs to the version in the snapshot of the bot decision that opened it. A manual, imported or otherwise
-unlinked trade stays unattributed. One select below the scoreboard picks the instrument and timeframe of the other
-cards, and the page address keeps the choice. Even when the scoreboard is empty, `Bot decisions` can show Go
-proposals alongside halts and resets. The other cards are `Baselines`, `Bot against alert filter` and
-`Result by market condition`.
+unlinked trade stays unattributed. The select `Instrument and timeframe` picks the instrument and timeframe of the
+cards below it, and the page address keeps the choice. These cards are `Baselines`, `Bot decisions`,
+`Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
+show Go proposals alongside halts and resets.
+
+The card `Agents against the paper bots` shows how each agent compares with the paper bot and which threshold it does
+not meet. It covers all instruments and compares technical behavior only. `GET /api/v1/evaluation/shadow` computes it on
+each read and stores nothing. For a database file, this command prints the same numbers and verdicts:
+
+```sh
+go run ./cmd/shadow-report --db <file>
+```
+
+The command prints `failed` for a number of days or events that is too low. The card shows `not reached yet` there,
+because more time can still pass it. The [decision record](../docs/decisions/0003-shadow-comparison-thresholds.md) holds
+the definitions and the thresholds.
 
 The Strategies page shows the rows of the selected strategy in its `Paper scorecard` card:
 

@@ -315,7 +315,7 @@ func TestShadowThresholdBoundaries(t *testing.T) {
 	verdicts := func(a ShadowAgent) string {
 		var b strings.Builder
 		for _, c := range a.checks() {
-			fmt.Fprint(&b, map[bool]string{true: "P", false: "F"}[c.passed])
+			fmt.Fprint(&b, map[bool]string{true: "P", false: "F"}[c.Passed])
 		}
 		return b.String()
 	}

@@ -1,7 +1,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { api, describe, engineDecision } from './api.ts';
-import { ContractError, alertRulesSchema, cancelSchema, deskSchema, evaluationSchema, reviewsSchema, runDetailSchema, swingSchema, watchesSchema } from './contract.ts';
+import { ContractError, alertRulesSchema, cancelSchema, deskSchema, evaluationSchema, reviewsSchema, runDetailSchema, shadowSchema, swingSchema, watchesSchema } from './contract.ts';
 import report from '../e2e/fixtures/evaluation.json' with { type: 'json' };
 
 const realFetch = globalThis.fetch;
@@ -63,6 +63,24 @@ test('evaluation preserves unavailable metrics, zero and infinite profit factor'
     stub({ ...report, ...bad });
     await contractError(api('/evaluation', undefined, evaluationSchema));
   }
+});
+
+test('the shadow comparison keeps an agent without a sample, and a malformed field fails closed', async () => {
+  const check = { name: 'Trading days', value: '1', limit: '10', minimum: true, passed: false };
+  const none = {
+    id: 'b', name: 'Moved', instrument: 'XAU/USD', granularity: 'M5', missing: 0, late: 0, pending: 0, otherViolations: 1, otherDuplicates: 0,
+    invalid: 0, recovered: 0, recoveredOk: 0, freshness: null, latency: null, costUsd: 0, checks: [],
+  };
+  const agent = { ...none, from: '2026-12-24T00:05:00Z', freshness: { median: 21, maximum: 40 }, latency: { median: 7.5, maximum: 20 }, costUsd: 0.25, checks: [check] };
+  const read = (body) => { stub({ ok: true, start: '2026-12-24T00:00:00Z', events: 5, agents: [], ...body }); return api('/evaluation/shadow', undefined, shadowSchema); };
+  assert.deepEqual((await read({ agents: [agent, none] })).agents, [agent, none]);
+  for (const [bad, field] of [
+    [{ start: 'soon' }, 'start'], [{ events: null }, 'events'], [{ agents: null }, 'agents'],
+    [{ agents: [{ ...agent, from: null }] }, 'agents.0.from'], [{ agents: [{ ...agent, latency: undefined }] }, 'agents.0.latency'],
+    [{ agents: [{ ...agent, freshness: { median: 1 } }] }, 'agents.0.freshness.maximum'], [{ agents: [{ ...agent, missing: -1 }] }, 'agents.0.missing'],
+    [{ agents: [{ ...agent, checks: null }] }, 'agents.0.checks'], [{ agents: [{ ...agent, checks: [{ ...check, passed: 'false' }] }] }, 'agents.0.checks.0.passed'],
+    [{ agents: [{ ...agent, checks: [{ ...check, minimum: undefined }] }] }, 'agents.0.checks.0.minimum'],
+  ]) assert.equal((await contractError(read(bad))).field, field);
 });
 
 test('strategy reviews keep null numbers and the decision, and a malformed field fails closed', async () => {
