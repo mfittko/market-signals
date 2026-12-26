@@ -2117,6 +2117,7 @@ for (const [device, width, settings] of [['light', 1280, GO_SETTINGS], ['dark', 
     for (const [path, parts, openDialog] of [
       ['/instruments/smoke-test?granularity=M5', ['chart', 'dialog'], async () => {
         await page.locator('main svg line[stroke="var(--border)"]').first().waitFor({ state: 'attached' });
+        await ready(alertsBox(page)); // look() reads this box, which has other colours until the settings are read
         await page.evaluate(() => dispatchEvent(new Event('ms-login-required')));
       }],
       ['/catalogue', ['dialog'], () => page.getByRole('button', { name: 'Open dialog', exact: true }).click()],
