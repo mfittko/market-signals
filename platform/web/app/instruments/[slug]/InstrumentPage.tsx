@@ -226,7 +226,7 @@ function InstrumentView() {
   const liveAt = live && new Date(live.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 
   return (
-    <main className="wrap">
+    <main className="wrap low-top">
       <div className="top inst-top">
         <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><ChartBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}

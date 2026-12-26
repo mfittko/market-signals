@@ -2208,16 +2208,18 @@ Object.assign(PAGE_CHECKS, {
       expect(got.length === want.length && got.every((fault, i) => want[i].test(fault)), `${html} gives ${JSON.stringify(got)}`);
     }
   },
-  'on a landscape phone the strategies stand beside the editor, whose text box is at most 60% of the screen high': async (page) => {
-    const name = 'de30-volume-ignition-m5-v2-tight';
+  'on a landscape phone the strategies stand beside the editor, whose text box is at most 60% of the screen high, and a tap shows the details': async (page) => {
+    // the second name has no place for a line break, and the others make the list longer than the screen
+    const names = ['de30-volume-ignition-m5-v2-tight', 'trend_pullback_indices_m15_v2_with_a_long_suffix', ...Array.from({ length: 9 }, (_, i) => `strategy-${i + 1}`)];
     await page.route(/\/api\/v1\/strategies(?:\/|$)/, (route) => route.fulfill({ json: new URL(route.request().url()).pathname.endsWith('/strategies')
-      ? { strategies: [name, 'alpha'].map((n) => ({ name: n, activeVersion: 2, versions: 2, agents: 0, bots: 0, updatedAt: '2026-11-20T11:40:00Z', archived: false })) }
+      ? { strategies: names.map((n) => ({ name: n, activeVersion: 2, versions: 2, agents: 0, bots: 1, updatedAt: '2026-11-20T11:40:00Z', archived: false })) }
       : { versions: [2, 1].map((version) => ({ version, kind: 'prompt-only', prompt: 'Buy.\n'.repeat(60), active: version === 2, createdBy: 'console', createdAt: '2026-11-20T11:40:00Z' })), scopes: [] } }));
     await page.goto(BASE + '/strategies', { waitUntil: 'load' });
     const editor = page.getByRole('textbox', { name: 'Strategy prompt' });
     await editor.waitFor({ timeout: SETTLE_CAP_MS });
     // the row of a version that is not active holds two buttons and is the widest one
     await page.getByRole('button', { name: 'Activate' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByRole('button', { name: names[1] }).waitFor({ timeout: SETTLE_CAP_MS });
     for (const viewport of Object.values(LANDSCAPE)) {
       await page.setViewportSize(viewport);
       const [list, details] = await page.locator('.strat > *').evaluateAll((els) => els.map((el) => { const { top, left, right } = el.getBoundingClientRect(); return { top, left, right }; }));
@@ -2226,8 +2228,17 @@ Object.assign(PAGE_CHECKS, {
       if (viewport.width === 844) expect(await page.locator('.scroll').evaluateAll((els) => els.every((el) => el.scrollWidth <= el.clientWidth)), 'a table scrolls sideways');
       expect(list.top === details.top && list.right < details.left && height <= viewport.height * 0.6 + 1, `at ${viewport.width} px the list is at ${JSON.stringify(list)}, the details at ${JSON.stringify(details)}, the text box is ${height} px high`);
     }
+    // this also reports a name that is wider than its button
     const faults = await measureLayout(page, Object.values(LANDSCAPE));
     expect(!faults.length, faults.join('; '));
+    // a landscape phone that is wider than 900 px
+    await page.setViewportSize({ width: 915, height: 340 });
+    await page.getByRole('button', { name: names.at(-1) }).click();
+    const title = page.getByRole('heading', { name: `${names.at(-1)} · v2 active`, exact: true });
+    await title.waitFor({ timeout: SETTLE_CAP_MS });
+    const inView = (el) => { const { top, bottom } = el.getBoundingClientRect(); return top >= 0 && bottom <= innerHeight; };
+    await page.waitForFunction(inView, await title.elementHandle(), { timeout: SETTLE_CAP_MS })
+      .catch(async () => { throw new Error(`after the tap the title of the details is at ${JSON.stringify(await title.boundingBox())}`); });
   },
   'the served styles keep the text size of a landscape phone at 100% on the root element, with both declarations': async (page) => {
     await page.setViewportSize(LANDSCAPE['a landscape phone']);
@@ -2272,10 +2283,13 @@ Object.assign(PAGE_CHECKS, {
     // 40 px is the height of the switch with its text in one line
     expect(alerts.height <= 41 && Math.abs(alerts.y + alerts.height / 2 - frames.y - frames.height / 2) <= 1 && alerts.x + alerts.width <= frames.x, `the switch is at ${JSON.stringify(alerts)}, the timeframes are at ${JSON.stringify(frames)}`);
   },
-  'the Settings page of the old design has no layout fault on a landscape phone': async (page) => {
+  'the Settings page of the old design has no layout fault on a landscape phone and keeps its space above the title': async (page) => {
     await openSettings(page, false);
     const faults = await measureLayout(page, Object.values(LANDSCAPE));
     expect(!faults.length, faults.join('; '));
+    await page.setViewportSize(LANDSCAPE['a landscape phone']);
+    const space = await page.locator('main').evaluate((el) => getComputedStyle(el).paddingTop);
+    expect(space === '20px', `the space above the title is ${space}`);
   },
   'a link to a card of the Settings page shows its title on a landscape phone, in both designs': async (page) => {
     for (const newDesign of [false, true]) for (const viewport of Object.values(LANDSCAPE)) {

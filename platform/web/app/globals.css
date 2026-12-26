@@ -320,9 +320,10 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
 @media (max-height: 500px) and (min-width: 560px) {
   html { scroll-padding-top: 16px; } .nav { position: static; }
   .chart-wait { min-height: calc(max(180px, 60dvh) + 40px); }
-  .wrap { padding-top: 8px; } .top { gap: 4px 12px; margin-bottom: 8px; }
+  .low-top { padding-top: 8px; } .low-top .top { gap: 4px 12px; margin-bottom: 8px; } /* the Desk and the instrument page */
   .stats { gap: 8px; } /* five figures share one row at 844 px */
   .strat { grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr); } .strat textarea { max-height: 60dvh; }
+  .strat li button { overflow-wrap: anywhere; } /* a name can be one long word with underscores */
   .versions :is(th, td) { padding-inline: 4px; } .versions button { padding-inline: 8px; } /* both row buttons fit beside the list */
   /* the Desk: the text of the switch wraps beside the markets; in the new design the good status stands beside the title,
      a message keeps its own row, and the controls stand below the tiles */
