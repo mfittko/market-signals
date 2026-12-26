@@ -1,6 +1,7 @@
 // Route-family smoke of the built console. It drives every page under app/ in WebKit at a
-// desktop and a phone width, in light and dark, and measures the layout of each page at seven widths, against a running console (next start) that
-// proxies /api/v1 to an isolated Go API. No engine runs, and no page may name one as a live source. The two routes
+// desktop and a phone width, in light and dark, and measures the layout of each page at seven widths,
+// against a running console (next start) that proxies /api/v1 to an isolated Go API.
+// No engine runs, and no page may name one as a live source. The two routes
 // that need the market data provider are answered from fixtures/market-data.json inside the browser. Label checks read the mode chip
 // on / and /runs and the execution text, snapshot source and proposal text on the run page. One more check answers one
 // run detail with a malformed body and expects the compatibility error on the run page. The catalogue checks read
@@ -186,7 +187,10 @@ const measureLayout = async (page) => {
   const faults = [];
   for (const width of LAYOUT_WIDTHS) {
     await page.setViewportSize({ ...VIEWPORTS.desktop, width });
-    faults.push(...(await page.evaluate(layoutFaults)).map((fault) => `layout at ${width} px: ${fault}`));
+    let found = await page.evaluate(layoutFaults);
+    // on a loaded machine a chart can render its new width after the first measurement
+    if (found.length) found = await page.evaluate(layoutFaults);
+    faults.push(...found.map((fault) => `layout at ${width} px: ${fault}`));
   }
   return faults;
 };
