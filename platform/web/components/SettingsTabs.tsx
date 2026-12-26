@@ -36,6 +36,7 @@ export function SettingsTabs({ on, side, main }: { on: boolean; side: Area[]; ma
     const next = e.key === 'ArrowLeft' ? i - 1 : e.key === 'ArrowRight' ? i + 1 : e.key === 'Home' ? 0 : e.key === 'End' ? -1 : null;
     if (next === null) return;
     e.preventDefault();
+    if (e.repeat) return; // a held key would change the address too often, and WebKit throws after 100 changes in 10 seconds
     const [to] = TABS.at(next % TABS.length)!; // -1 is the last tab, so both ends wrap
     setHash(to);
     document.getElementById(`settings-tab-${to}`)?.focus();

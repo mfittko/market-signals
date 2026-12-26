@@ -2022,6 +2022,20 @@ await scenario('the keyboard moves between the tabs and never reaches a hidden a
     await showsArea(page, name);
     assert.ok(await focused(tabNamed(page, name)), `${key} does not move the focus to ${name}`);
   }
+  // a held key moves one tab: WebKit throws after 100 changes of the address in 10 seconds
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await allocationOf(page, 'SMOKE/TEST M5').fill('33');
+  await tabNamed(page, 'Bots').focus();
+  for (let i = 0; i < 124; i++) await page.keyboard.down('ArrowRight'); // the first is the press; one step for each would end at Console
+  await showsArea(page, 'Alerts');
+  assert.ok(await focused(tabNamed(page, 'Alerts')), 'a held key moves the focus on');
+  assert.equal(await hashOf(page), '#alerts');
+  await page.keyboard.up('ArrowRight');
+  await page.keyboard.press('Home');
+  await showsArea(page, 'Bots');
+  assert.equal(await allocationOf(page, 'SMOKE/TEST M5').inputValue(), '33', 'a held key dropped a draft');
+  assert.deepEqual(errors, []);
   for (const name of Object.keys(AREAS)) {
     await tabNamed(page, name).click();
     await showsArea(page, name);
