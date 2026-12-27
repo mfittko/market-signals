@@ -474,6 +474,7 @@ const PAGE_CHECKS = {
       expect(!cut.length, `labels past the right edge, in px: ${JSON.stringify(cut)}`);
     };
     await expectInside();
+    await checkLevels(chart, '25190.4,25120.4,25010.5,24780.6,24650.6');
     if (upright) {
       // the drawing has the width of its box, so the browser does not scale the 12px text
       const { drawn, shown, times } = await chart.evaluate((svg) => ({
@@ -491,10 +492,7 @@ const PAGE_CHECKS = {
       for (const text of ['agent target 100020.0', 'snapshot']) await chart.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       await expectInside();
       await checkLevels(chart, '100020.0,86460.0,60000.0,45000.0,25010.5');
-      return; // only the low chart moves labels apart
-    }
-    expect(await chart.locator('polygon').count() === 1, 'the chart shows no mark of the flip');
-    await checkLevels(chart, '25190.4,25120.4,25010.5,24780.6,24650.6');
+    } else expect(await chart.locator('polygon').count() === 1, 'the chart shows no mark of the flip');
   }])),
   ...Object.fromEntries(Object.entries(LANDSCAPE).map(([vp, viewport]) => [`run chart labels below the candles and a sell mark on the highest bar near the snapshot fit at ${vp}`, async (page) => {
     const detail = await getJSON('/api/v1' + runPath);

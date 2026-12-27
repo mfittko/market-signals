@@ -159,14 +159,12 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   const lower = visibleBands.map(b => `${x(b.i)},${y(b.lower)}`);
   const priceAtY = (py: number) => lo + (1 - (py - PAD.t) / ph) * (hi - lo);
   const bw = Math.max(2, slotW * 0.66);
-  // The baseline of each level label. In a low chart the levels stand closer than their texts, so the texts move apart, inside
-  // the plot and in the order of their prices.
-  const labels = [...agentLv.map((l) => ({ id: `agent-${l.key}`, y: y(l.v) + 4 })), ...engineLv.map((l) => ({ id: `engine-${l.key}`, y: y(l.v) + (low ? 4 : 13) })), ...(price ? [{ id: 'price', y: y(price) + 4 }] : [])];
-  if (low) {
-    labels.sort((a, b) => a.y - b.y);
-    labels.forEach((l, i) => { if (i) l.y = Math.max(l.y, labels[i - 1].y + 14); });
-    labels.forEach((l, i) => { l.y = Math.min(l.y, PAD.t + ph - (labels.length - 1 - i) * 14); });
-  }
+  // The baseline of each level label. Levels can stand closer than their texts, so the texts move apart, inside the plot and in
+  // the order of their prices.
+  const labels = [...agentLv.map((l) => ({ id: `agent-${l.key}`, y: y(l.v) + 4 })), ...engineLv.map((l) => ({ id: `engine-${l.key}`, y: y(l.v) + 4 })), ...(price ? [{ id: 'price', y: y(price) + 4 }] : [])];
+  labels.sort((a, b) => a.y - b.y);
+  labels.forEach((l, i) => { if (i) l.y = Math.max(l.y, labels[i - 1].y + 14); });
+  labels.forEach((l, i) => { l.y = Math.min(l.y, PAD.t + ph - (labels.length - 1 - i) * 14); });
   const labelY = (id: string) => labels.find((l) => l.id === id)?.y;
   const labelled = labels.map((l) => l.y - 4).concat(lastPrice ? [y(lastPrice)] : []);
   // Skip an axis tick when a level label sits within 18px of it, so labels never overprint.
