@@ -25,8 +25,8 @@
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
 // check measures the Settings page in both designs, with each tab of the new one, one follows the links to a tab, and one
 // measures the Desk and the instrument page in every design. One check compares the headings of number columns with their
-// figures in the design Ledger. The checks of failed reads read what the Desk, the instrument page and the position page
-// keep and say.
+// figures in the design Ledger, and one reads the size of a heading in a Markdown answer. The checks of failed reads
+// read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -2428,6 +2428,20 @@ Object.assign(PAGE_CHECKS, {
         }, design);
         expect(size <= box * shares[design] / 100 + 0.1, `${name}, ${design}, ${width} px: the text size is ${size} px in a box of ${box} px, want at most ${shares[design]} percent`);
       }
+    }
+  },
+  'in each new design a first-level heading inside a Markdown answer stays small': async (page) => {
+    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+    for (const design of LOOKS.design) {
+      const size = await page.evaluate((name) => {
+        document.documentElement.dataset.design = name;
+        const answer = document.body.appendChild(document.createElement('div'));
+        answer.className = 'md';
+        const px = parseFloat(getComputedStyle(answer.appendChild(document.createElement('h1'))).fontSize);
+        answer.remove();
+        return px;
+      }, design);
+      expect(size <= 15, `${design}: the heading has ${size} px, want at most 15 px`);
     }
   },
   'in the design Ledger each heading of a number column stands at the same edge as its figures': async (page) => {
