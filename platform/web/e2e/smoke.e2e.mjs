@@ -207,6 +207,23 @@ const measureLayout = async (page, sizes = LAYOUT_SIZES) => {
   }
   return faults;
 };
+// runs in the page: the start of the markup of each visible control without an accessible name
+const unnamedControls = () => {
+  const t = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
+  // shortcut: a name heuristic (aria-label, labelledby, label, title, text, alt), not the full accname algorithm; switch to an axe run if it misses real cases
+  const named = (el) => {
+    if (t(el.getAttribute('aria-label')) || t(el.getAttribute('title'))) return true;
+    const by = el.getAttribute('aria-labelledby');
+    if (by && by.split(/\s+/).some((id) => t(document.getElementById(id)?.textContent))) return true;
+    if (el.labels && [...el.labels].some((l) => t(l.textContent))) return true;
+    if (el.tagName === 'INPUT') return ['submit', 'button', 'reset'].includes(el.type) ? t(el.value) !== '' : t(el.placeholder) !== '';
+    if (el.tagName === 'SELECT' || el.tagName === 'TEXTAREA') return t(el.placeholder) !== '';
+    return t(el.textContent) !== '' || [...el.querySelectorAll('img[alt]')].some((i) => t(i.alt));
+  };
+  return [...document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link]')]
+    .filter((el) => el.checkVisibility() && !named(el))
+    .map((el) => el.outerHTML.slice(0, 120));
+};
 // the texts of a chart that touch another text or a mark of a signal
 const labelOverlaps = (chart) => chart.evaluate((svg) => {
   const parts = [...svg.querySelectorAll('text, polygon')].map((el) => ({ name: el.textContent || 'mark', text: el.tagName === 'text', box: el.getBoundingClientRect() }));
@@ -2009,14 +2026,14 @@ const stoppedOn = async (page) => {
 const HEALTHY = 'All systems working', POSITIONS_FAILED = 'Positions could not be read';
 
 Object.assign(PAGE_CHECKS, {
-  'the Desksays that all systems work and links to Runs': async (page) => {
+  'the Desk says that all systems work and links to Runs': async (page) => {
     await openDesk(page, deskState());
     const link = page.getByRole('link', { name: HEALTHY, exact: true });
     await link.waitFor({ timeout: SETTLE_CAP_MS });
     expect(await link.getAttribute('href') === '/runs', 'the status does not link to Runs');
     expect(await page.locator('main [role="alert"], main .msg').count() === 0, 'a healthy Desk shows a message');
   },
-  'the Desknames a stopped feed in one sentence with a link to Runs': async (page) => {
+  'the Desk names a stopped feed in one sentence with a link to Runs': async (page) => {
     const state = deskState();
     state['/health'].degraded = [DESK_FAULT('feed_unreachable', 'the candle keeper could not fetch or store XAU/USD|M5')];
     state['/health'].halted = true;
@@ -2031,7 +2048,7 @@ Object.assign(PAGE_CHECKS, {
     expect((await link.boundingBox()).y >= last.y + last.height, 'the link stands beside the sentences');
     expect(await page.getByText(HEALTHY).count() === 0, 'a Desk with faults shows the healthy text');
   },
-  'the Deskshows one message for a lost connection and never flashes it on a page load': async (page) => {
+  'the Desk shows one message for a lost connection and never flashes it on a page load': async (page) => {
     // the page keeps each text that it showed; the stream opens after one second
     await page.addInitScript(() => {
       window.EventSource = class extends EventTarget {
@@ -2109,7 +2126,7 @@ Object.assign(PAGE_CHECKS, {
     await deskTile(page, 'Euro').getByText('Open paper position', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     await filtered(6);
   },
-  'the Deskputs a paused bot first and keeps the favourites above it': async (page) => {
+  'the Desk puts a paused bot first and keeps the favourites above it': async (page) => {
     await openDesk(page, deskState());
     await expectNames(page, ['Silver', 'US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Germany 40']);
     await deskTile(page, 'Germany 40').getByRole('button', { name: 'Add Germany 40 to favourites' }).click();
@@ -2139,7 +2156,7 @@ Object.assign(PAGE_CHECKS, {
     await deskTile(page, 'US Nasdaq 100').waitFor({ timeout: 10_000 });
     expect(await page.getByText('Loading').count() === 0, 'the page still loads');
   },
-  'the Deskkeeps its positions after a failed read and names the failure until the next good one': async (page) => {
+  'the Desk keeps its positions after a failed read and names the failure until the next good one': async (page) => {
     await page.clock.install();
     const state = deskState();
     await openDesk(page, state);
@@ -2188,7 +2205,7 @@ Object.assign(PAGE_CHECKS, {
       await page.unrouteAll();
     }
   },
-  'the Deskon a phone has the size and candle controls below the tiles': async (page) => {
+  'the Desk on a phone has the size and candle controls below the tiles': async (page) => {
     await openDesk(page, deskState(), VIEWPORTS.phone);
     const controls = page.locator('main [aria-label="Tile size"], main [aria-label="Candle resolution"]');
     const tiles = page.locator('.tile');
@@ -2360,7 +2377,7 @@ Object.assign(PAGE_CHECKS, {
       }
     }
   },
-  'each tab of the Settings page has no layout fault at any size and keeps its space above the title, and the five tabs share one row at 390 px': async (page) => {
+  'each tab of the Settings page has no layout fault at any size, keeps its space above the title and names each control, and the five tabs share one row at 390 px': async (page) => {
     await openSettings(page);
     const tabs = page.getByRole('tab');
     const names = await tabs.allTextContents();
@@ -2375,7 +2392,11 @@ Object.assign(PAGE_CHECKS, {
       await page.setViewportSize(LANDSCAPE['a landscape phone']);
       const space = await page.locator('main').evaluate((el) => getComputedStyle(el).paddingTop);
       expect(space === '20px', `${name}: the space above the title is ${space}`);
-      await page.setViewportSize(VIEWPORTS.phone);
+      for (const viewport of [VIEWPORTS.desktop, VIEWPORTS.phone]) {
+        await page.setViewportSize(viewport);
+        const unnamed = await page.evaluate(unnamedControls);
+        expect(!unnamed.length, `${name}, ${viewport.width} px: controls without an accessible name: ${unnamed.join('; ')}`);
+      }
       const boxes = await tabs.evaluateAll((els) => els.map((el) => { const { top, height } = el.getBoundingClientRect(); return { top, height }; }));
       expect(boxes.every((b) => b.top === boxes[0].top && b.height >= 44), `${name}: the tabs stand at ${JSON.stringify(boxes)}`);
     }
@@ -2620,7 +2641,7 @@ const changeAgent = async (page) => {
 };
 
 Object.assign(PAGE_CHECKS, {
-  'the Deskshows no positions message while a first read is pending, and shows it after a failed one': async (page) => {
+  'the Desk shows no positions message while a first read is pending, and shows it after a failed one': async (page) => {
     for (const path of ['/portfolio', '/positions']) {
       await openDesk(page, { ...deskState(), hang: path });
       await page.getByRole('link', { name: HEALTHY, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
@@ -2817,24 +2838,10 @@ try {
             await new Promise((ok) => setTimeout(ok, 50));
           }
           const found = await page.evaluate((recovery) => {
-            const t = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
-            // shortcut: a name heuristic (aria-label, labelledby, label, title, text, alt), not the full accname algorithm; switch to an axe run if it misses real cases
-            const named = (el) => {
-              if (t(el.getAttribute('aria-label')) || t(el.getAttribute('title'))) return true;
-              const by = el.getAttribute('aria-labelledby');
-              if (by && by.split(/\s+/).some((id) => t(document.getElementById(id)?.textContent))) return true;
-              if (el.labels && [...el.labels].some((l) => t(l.textContent))) return true;
-              if (el.tagName === 'INPUT') return ['submit', 'button', 'reset'].includes(el.type) ? t(el.value) !== '' : t(el.placeholder) !== '';
-              if (el.tagName === 'SELECT' || el.tagName === 'TEXTAREA') return t(el.placeholder) !== '';
-              return t(el.textContent) !== '' || [...el.querySelectorAll('img[alt]')].some((i) => t(i.alt));
-            };
-            const unnamed = [...document.querySelectorAll('a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link]')]
-              .filter((el) => el.checkVisibility() && !named(el))
-              .map((el) => el.outerHTML.slice(0, 120));
             // the visible text, the tooltips, the names for a screen reader, and the title and description of the document
             const texts = [document.body.innerText, document.title, document.querySelector('meta[name=description]')?.content ?? '',
               ...[...document.querySelectorAll('[title], [aria-label]')].flatMap((el) => [el.getAttribute('title') ?? '', el.getAttribute('aria-label') ?? ''])].join('\n');
-            return { unnamed, texts, scrollWidth: document.documentElement.scrollWidth, innerWidth, contractError: document.body.innerText.includes(recovery) };
+            return { texts, scrollWidth: document.documentElement.scrollWidth, innerWidth, contractError: document.body.innerText.includes(recovery) };
           }, CONTRACT_RECOVERY);
           for (const line of found.texts.split('\n')) {
             const rest = line.replace(STORED_ENGINE, '');
@@ -2843,7 +2850,7 @@ try {
           if (/nothing is traded/i.test(found.texts)) note('the page says that nothing is traded');
           if (found.contractError) note(`contract error shown: the page did not parse an api response`);
           if (found.scrollWidth > found.innerWidth) note(`horizontal overflow: scrollWidth ${found.scrollWidth} > ${found.innerWidth}`);
-          for (const u of found.unnamed) note(`control without an accessible name: ${u}`);
+          for (const u of await page.evaluate(unnamedControls)) note(`control without an accessible name: ${u}`);
           if (route === '/catalogue' && vp === 'phone') {
             const controls = await page.locator('main').locator('button, select, textarea, input:not([type=checkbox])').filter({ visible: true }).all();
             if (!controls.length) note('no control to measure');
