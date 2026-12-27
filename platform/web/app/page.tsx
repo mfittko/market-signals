@@ -5,7 +5,6 @@ import { api, money, type DeskRow, type Health, type ShadowPosition } from '@/li
 import { ContractError, deskSchema, swingSchema, type Swing, type SwingTrade } from '@/lib/contract';
 import { priceStopped, systemStatus } from '@/lib/health-text';
 import { useLive, useNow } from '@/lib/live';
-import { loadSettings, useSettings } from '@/lib/settings';
 import { BotBadge, useActiveBots } from '@/lib/bots';
 import { Ago, Card, Loading, ModeChip } from '@/components/ui';
 import { MiniCandles } from '@/components/MiniCandles';
@@ -67,11 +66,10 @@ function SwingLine({ t }: { t: SwingTrade }) {
 
 // The positions of a route, read again on each change of refresh. Empty before the first good answer. A failed read keeps
 // the last list, and an answer without a list counts as a failed read.
-function usePositions<T>(path: string, pick: (body: any) => T[] | undefined, refresh: string, on = true) {
+function usePositions<T>(path: string, pick: (body: any) => T[] | undefined, refresh: string) {
   const [list, setList] = useState<T[]>([]);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!on) return;
     let dead = false;
     api(path).then((body) => {
       const read = pick(body);
@@ -80,7 +78,7 @@ function usePositions<T>(path: string, pick: (body: any) => T[] | undefined, ref
       setFailed(!read);
     }).catch(() => { if (!dead) setFailed(true); });
     return () => { dead = true; };
-  }, [path, refresh, on]);
+  }, [path, refresh]);
   return { list, failed, setFailed };
 }
 
@@ -88,16 +86,6 @@ type PaperPosition = { id: number; instrument: string; side: string; unrealized:
 const LOST_AFTER_MS = 5000, READ_LIMIT_MS = 4000; // the limit ends each read before the next one starts
 
 export default function Desk() {
-  // The page waits for the first read of the settings, so the layout never jumps. After a failed read, the held settings count.
-  // The limit also ends the wait while the read still stands behind another settings request.
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    const limit = AbortSignal.timeout(READ_LIMIT_MS), show = () => setReady(true);
-    limit.addEventListener('abort', show);
-    void loadSettings(limit).then(show);
-  }, []);
-  const { data: settings } = useSettings();
-  const newDesign = settings?.settings.newDesign === true;
   const [rows, setRows] = useState<DeskRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [market, setMarket] = useState('all');
@@ -122,21 +110,19 @@ export default function Desk() {
     refocus.current = null;
   }, [favs]);
   const { tick, connected } = useLive();
-  // A page that opened while the api was down holds no settings. Held settings stay, because an edit is based on their revision.
-  useEffect(() => { if (tick > 0 && !settings) void loadSettings(AbortSignal.timeout(READ_LIMIT_MS)); }, [tick, settings]);
   // the server sets the stale label per /desk response, so refetch once a minute too: a stopped feed sends no run event
   const now = useNow(60000);
-  // Only the new design shows a lost connection. A refused event stream opens again only some seconds after the server is
-  // back, so without a stream a read of /health decides, the first one 5 s after the drop or the page load.
+  // A refused event stream opens again only some seconds after the server is back, so without a stream a read of /health
+  // decides, the first one 5 s after the drop or the page load.
   const [lost, setLost] = useState(false);
   useEffect(() => {
-    if (!newDesign || connected) return setLost(false);
+    if (connected) return setLost(false);
     let dead = false;
     const read = () => api('/health', { signal: AbortSignal.timeout(READ_LIMIT_MS) })
       .then(() => { if (!dead) setLost(false); }, () => { if (!dead) setLost(true); });
     const t = setInterval(read, LOST_AFTER_MS);
     return () => { dead = true; clearInterval(t); };
-  }, [newDesign, connected]);
+  }, [connected]);
   const minute = `${now} ${lost}`; // a lost connection reads everything again at once
   // undefined before the first answer, null after a failed read
   const [health, setHealth] = useState<Health | null>();
@@ -173,7 +159,7 @@ export default function Desk() {
     return () => { dead = true; };
   }, [tick, minute]);
   const { list: agentPositions, failed: agentsFailed, setFailed: setAgentsFailed } = usePositions<ShadowPosition>('/positions?status=open', (b) => b.positions, `${tick} ${minute}`);
-  const { list: paperPositions, failed: paperFailed, setFailed: setPaperFailed } = usePositions<PaperPosition>('/portfolio', (b) => b.portfolio?.positions, `${tick} ${minute}`, newDesign);
+  const { list: paperPositions, failed: paperFailed, setFailed: setPaperFailed } = usePositions<PaperPosition>('/portfolio', (b) => b.portfolio?.positions, `${tick} ${minute}`);
   // The failed reads of a lost connection are old when it ends. A layout effect clears them before the page shows them.
   useLayoutEffect(() => {
     if (!lost) { setError(null); setHealth((h) => h ?? undefined); setSwing((s) => (s?.error ? null : s)); setAgentsFailed(false); setPaperFailed(false); }
@@ -188,7 +174,7 @@ export default function Desk() {
   // A favourite missing from /desk is skipped, not deleted: a partial response must not wipe stored favourites.
   const favRows = favs.map((s) => (rows ?? []).find((r) => r.symbol === s)).filter((r): r is DeskRow => !!r);
   const shown = (rows ?? []).filter((r) => !favs.includes(r.symbol) && (market === 'all' || r.market === market) && (!active || isActive(r)));
-  if (newDesign) shown.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));
+  shown.sort((a, b) => Number(!!pausedGran(b.symbol)) - Number(!!pausedGran(a.symbol)));
   const total = (rows ?? []).reduce((s, r) => s + r.realized, 0);
   const trades = (rows ?? []).reduce((s, r) => s + r.trades, 0);
   const wins = (rows ?? []).reduce((s, r) => s + r.wins, 0);
@@ -208,17 +194,16 @@ export default function Desk() {
               onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleFav(r.symbol, e.detail === 0); }}>{fav ? '★' : '☆'}</button></span></div>
         <LiveRow r={r} gran={gran} height={sz.candles} />
         {priceStopped(r, health?.degraded) && <div><span className="pill warn">Price data stopped</span></div>}
-        {newDesign && paperPositions.filter((p) => p.instrument === r.symbol).map((p) => (
+        {paperPositions.filter((p) => p.instrument === r.symbol).map((p) => (
           <div className="row small" key={p.id}><span className="muted">Open paper position</span>
             <strong className="num">{p.side} <span className={p.unrealized >= 0 ? 'good-t' : 'bad-t'}>{money(p.unrealized)}</span></strong></div>
         ))}
         <div className="row small">
-          <span className="muted">{newDesign ? 'Closed trades' : `${r.market} · ${r.granularities.join(' ')}`}</span>
+          <span className="muted">Closed trades</span>
           <span className={`num ${!r.trades ? 'muted' : r.realized >= 0 ? 'good-t' : 'bad-t'}`}>{r.trades ? `${money(r.realized)} · ${r.wins}/${r.trades} won` : 'no trades yet'}</span>
         </div>
         <div className="small muted">
           {r.lastSignal ? <>Last signal <strong>{r.lastSignal}</strong> <Ago iso={r.lastSignalAt} /></> : 'No signals'}
-          {!newDesign && r.dataThrough && <> · {r.live ? "last candle" : "imported data through"} <Ago iso={r.dataThrough} /></>}
         </div>
         <div className="tools">
           {r.agents.length === 0 && <span className="muted small">No agents</span>}
@@ -235,9 +220,7 @@ export default function Desk() {
     </div>;
   };
 
-  if (!ready) return <main className="wrap"><Loading full /></main>;
-
-  // the new design shows them above the tiles or, on a phone, below them; globals.css hides the other copy
+  // they stand above the tiles or, on a phone, below them; globals.css hides the other copy
   const controls = <>
     <span className="small muted">Tiles</span>
     <div className="seg" role="group" aria-label="Tile size">
@@ -249,11 +232,11 @@ export default function Desk() {
   const status = systemStatus(lost, health, rows, now, agentsFailed || paperFailed);
 
   return (
-    <main className={`wrap low-top${newDesign ? ' desk-new' : ''}`}>
+    <main className="wrap low-top desk-page">
       <div className="top"><div className="left"><h1>Desk</h1><ModeChip mode={mode} />
-        {rows && trades > 0 && <Link href="/portfolio" className={`small realized${newDesign ? ' muted' : ''}`} title="Closed paper trades, including the previous bot versions">Realized <span className={total >= 0 ? 'good-t' : 'bad-t'}>{money(total)}</span> · {wins} of {trades} trades won</Link>}</div>
+        {rows && trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={total >= 0 ? 'good-t' : 'bad-t'}>{money(total)}</span> · {wins} of {trades} trades won</Link>}</div>
         <div className="left controls">{controls}</div>
-        {newDesign && (lost || !error) && <div className="system" role="status">
+        {(lost || !error) && <div className="system" role="status">
           {status && (status.ok ? <Link href="/runs" className="good-t"><span className="dot" aria-hidden="true" />{status.lines[0]}</Link>
             : <div className="msg err"><div>{status.lines.map((line) => <div key={line}>{line}</div>)}</div><Link href="/runs">Open Runs</Link></div>)}
         </div>}
@@ -270,7 +253,7 @@ export default function Desk() {
           <div className="seg" role="group" aria-label="Market">
             {markets.map((m) => <button key={m} aria-pressed={market === m} onClick={() => setMarket(m)}>{m}</button>)}
           </div>
-          <label className="switch"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> {newDesign ? 'Only with a bot or agent' : 'Only instruments with a bot or agent on, or a paused bot'} ({rows.filter(isActive).length} of {rows.length})</label>
+          <label className="switch"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Only with a bot or agent ({rows.filter(isActive).length} of {rows.length})</label>
         </div>
         {shown.length === 0 ? (
           <Card><div className="empty">{rows.length === 0 ? 'No instruments yet. The api adds them when it starts. Read the api log, then restart the api.'
@@ -284,7 +267,7 @@ export default function Desk() {
         ) : (
           <div className="inst-grid" style={gridStyle}>{shown.map(tile)}</div>
         )}
-        {newDesign && <div className="controls below">{controls}</div>}
+        <div className="controls below">{controls}</div>
       </>}
     </main>
   );

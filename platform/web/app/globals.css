@@ -38,8 +38,6 @@ h2 { font-size: 13px; margin: 0; text-transform: uppercase; letter-spacing: 0.06
 .two { grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
 .run-grid { grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); align-items: start; }
 @media (max-width: 900px) { .two, .run-grid { grid-template-columns: 1fr; } }
-/* the side column comes first in the markup, so a phone shows it first; beside the main column it must not hold the scroll position */
-@media (min-width: 901px) { .side-first > * { grid-area: 1 / 1; } .side-first > :first-child { grid-area: 1 / 2; overflow-anchor: none; } }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 14px 16px; }
 .card-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; flex-wrap: wrap; }
 .stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 12px 14px; }
@@ -49,7 +47,7 @@ h2 { font-size: 13px; margin: 0; text-transform: uppercase; letter-spacing: 0.06
 .stat.good .stat-v { color: var(--good); } .stat.warn .stat-v { color: var(--warn); } .stat.bad .stat-v { color: var(--bad); }
 .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: var(--fs-small); font-weight: 600; white-space: nowrap; background: var(--neutral-bg); color: var(--muted); }
 .s-running { background: var(--info-bg); color: var(--info); animation: ring 1.6s ease-in-out infinite; }
-.pill.warn, .desk-new .chip.warn, .s-waiting_for_event, .s-awaiting_approval { background: var(--warn-bg); color: var(--warn); }
+.pill.warn, .desk-page .chip.warn, .s-waiting_for_event, .s-awaiting_approval { background: var(--warn-bg); color: var(--warn); }
 .s-succeeded { background: var(--good-bg); color: var(--good); }
 .s-failed, .s-expired { background: var(--bad-bg); color: var(--bad); }
 .c-agree { background: var(--good-bg); color: var(--good); } .c-differ { background: var(--warn-bg); color: var(--warn); }
@@ -152,33 +150,33 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .inst .tool { overflow-wrap: anywhere; min-width: 0; }
 .tile { display: grid; grid-template: 1fr / minmax(0, 1fr); min-width: 0; }
 .attention { color: var(--warn); font-weight: 600; padding: 8px 0; }
-/* the new design of the Desk; the setting newDesign turns it on */
-.desk-new { --fs-small: 13px; }
-.desk-new :is(.chip, .bot-on, .pill, .tool) { font-size: 12px; }
-.desk-new .chip.warn { font-weight: 600; }
-.desk-new .tool { font-family: inherit; padding: 2px 8px; }
-.desk-new .fav { font-size: 22px; }
-.desk-new .inst { align-content: start; } /* a card that is stretched to the height of its row keeps its lines at the top */
-.inst .marks { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; align-items: center; } .inst .bots { display: contents; }
-.desk-new .inst .marks { flex-wrap: nowrap; } .desk-new .inst .bots { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; }
-.desk-new .inst h3 { flex: 1; } /* the name gives way before the chips */
-.desk-new .inst .row:has(h3) { align-items: center; } .desk-new .inst .tools { margin: 0; }
-.desk-new .inst .muted strong { color: var(--text); }
-.desk-new .attention { background: var(--surface); border: 1px solid var(--border); border-top: 0; padding: 11px 16px; } .desk-new .attention:last-child { border-radius: 0 0 var(--radius-card) var(--radius-card); }
-.desk-new .inst:has(+ .attention) { border-radius: var(--radius-card) var(--radius-card) 0 0; }
-.desk-new .seg button { min-width: 44px; min-height: 42px; padding: 4px 9px; } .desk-new .controls select { height: 44px; }
-.desk-new .switch input { width: 18px; height: 18px; }
+/* the Desk; the class keeps its sizes of chips, buttons and small text away from the other pages */
+.desk-page { --fs-small: 13px; }
+.desk-page :is(.chip, .bot-on, .pill, .tool) { font-size: 12px; }
+.desk-page .chip.warn { font-weight: 600; }
+.desk-page .tool { font-family: inherit; padding: 2px 8px; }
+.desk-page .fav { font-size: 22px; }
+.desk-page .inst { align-content: start; } /* a card that is stretched to the height of its row keeps its lines at the top */
+.inst .marks { display: flex; justify-content: end; gap: 6px; align-items: center; }
+.desk-page .inst .bots { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; }
+.desk-page .inst h3 { flex: 1; } /* the name gives way before the chips */
+.desk-page .inst .row:has(h3) { align-items: center; } .desk-page .inst .tools { margin: 0; }
+.desk-page .inst .muted strong { color: var(--text); }
+.desk-page .attention { background: var(--surface); border: 1px solid var(--border); border-top: 0; padding: 11px 16px; } .desk-page .attention:last-child { border-radius: 0 0 var(--radius-card) var(--radius-card); }
+.desk-page .inst:has(+ .attention) { border-radius: var(--radius-card) var(--radius-card) 0 0; }
+.desk-page .seg button { min-width: 44px; min-height: 42px; padding: 4px 9px; } .desk-page .controls select { height: 44px; }
+.desk-page .switch input { width: 18px; height: 18px; }
 .system { flex: 1 0 100%; min-height: 44px; display: grid; align-items: center; } /* the height stays while the first answer is on its way */
 .system > a { justify-self: start; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 600; } .system .dot { width: 8px; height: 8px; }
 .system .msg { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; padding: 8px 12px; font-weight: 600; } .system .msg a { color: inherit; line-height: 44px; }
 .system .msg > div:has(> :nth-child(2)) { flex-basis: 100%; } /* the link stands below several sentences */
 .controls.below { display: none; }
 @media (max-width: 559px) {
-  .desk-new .top { justify-content: flex-start; } .desk-new .top .left { display: contents; }
-  .desk-new .system { order: 1; } .desk-new .realized { order: 2; }
-  .desk-new .top .controls { display: none; }
-  .desk-new .controls.below { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
-  .desk-new .filters { row-gap: 0; margin-bottom: 4px; } .desk-new .switch { min-height: 44px; } /* the tap area takes the place of the gaps */
+  .desk-page .top { justify-content: flex-start; } .desk-page .top .left { display: contents; }
+  .desk-page .system { order: 1; } .desk-page .realized { order: 2; }
+  .desk-page .top .controls { display: none; }
+  .desk-page .controls.below { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+  .desk-page .filters { row-gap: 0; margin-bottom: 4px; } .desk-page .switch { min-height: 44px; } /* the tap area takes the place of the gaps */
   .show-all { min-height: 44px; }
   .tap { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
 }
@@ -240,34 +238,33 @@ input:not([type=checkbox]) { background: var(--surface); color: var(--text); bor
 .tabs button { background: none; color: var(--muted); border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; font-weight: 600; }
 .tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); }
 .tabs button:hover:not(:disabled) { filter: none; color: var(--text); }
-/* the new design of the Settings page: a row of tabs above one column */
-.settings-new > * { max-width: 760px; margin-inline: auto; }
+/* the Settings page: a row of tabs above one column */
+.settings-page > * { max-width: 760px; margin-inline: auto; }
 .settings-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; }
 .settings-tabs button { min-height: 44px; padding: 0 8px; background: transparent; color: var(--text); border: 1px solid var(--border); }
 .settings-tabs button[aria-selected=true] { color: var(--accent); border-color: var(--accent); }
-.settings-area > .grid { display: contents; } /* the cards of both columns follow each other, and an empty column leaves no gap */
-.settings-new .bot-fields button:not(.ghost) { border: 1px solid var(--accent); font-weight: 500; } /* the size of the ghost button, so a draft moves nothing */
+.settings-page .bot-fields button:not(.ghost) { border: 1px solid var(--accent); font-weight: 500; } /* the size of the ghost button, so a draft moves nothing */
 /* a label and its unit share one line above the field */
-.settings-new .filter-form label { display: block; } .settings-new .filter-form label > :is(input, select) { display: block; width: 100%; margin-top: 3px; }
+.settings-page .filter-form label { display: block; } .settings-page .filter-form label > :is(input, select) { display: block; width: 100%; margin-top: 3px; }
 @media (min-width: 561px) {
   .settings-tabs { gap: 6px; } .settings-tabs button { padding: 0 12px; }
-  .settings-new .filter-form { grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: end; }
-  .settings-new .filter-form > * { grid-column: span 3; }
-  .settings-new .filter-form > :is(div, :has([type=checkbox])) { grid-column: 1 / -1; }
+  .settings-page .filter-form { grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: end; }
+  .settings-page .filter-form > * { grid-column: span 3; }
+  .settings-page .filter-form > :is(div, :has([type=checkbox])) { grid-column: 1 / -1; }
 }
 /* the two table rows of a bot become one: the name, the switch with the state, and the fields. On a landscape phone, which has
    larger fields, they stay two, so that the strategy shows its full name. */
 @media (min-width: 721px) and (height > 500px) {
-  .settings-new .bot-table, .settings-new .bot-table :is(thead, tbody, tr) { display: contents; }
-  .settings-new .scroll:has(> .bot-table) { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 2fr); }
-  .settings-new .bot-table th { position: absolute; clip-path: inset(50%); } /* for screen readers only */
-  .settings-new .bot-table td { border: 0; border-top: 1px solid var(--border); padding: 9px 8px; } .settings-new .bot-control { flex-wrap: nowrap; }
-  .settings-new .bot-table .bot-head td { padding-top: 35px; } /* level with the fields, which stand below their labels */
-  .settings-new .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: 2 / -1; } /* a pair without fields */
+  .settings-page .bot-table, .settings-page .bot-table :is(thead, tbody, tr) { display: contents; }
+  .settings-page .scroll:has(> .bot-table) { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 2fr); }
+  .settings-page .bot-table th { position: absolute; clip-path: inset(50%); } /* for screen readers only */
+  .settings-page .bot-table td { border: 0; border-top: 1px solid var(--border); padding: 9px 8px; } .settings-page .bot-control { flex-wrap: nowrap; }
+  .settings-page .bot-table .bot-head td { padding-top: 35px; } /* level with the fields, which stand below their labels */
+  .settings-page .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: 2 / -1; } /* a pair without fields */
 }
 @media (min-width: 721px) {
-  .settings-new .bot-fields { grid-template-columns: minmax(0, 1fr) 76px auto; } .settings-new .bot-fields > :first-child { grid-column: auto; }
-  .settings-new .filter-form > :nth-child(-n+3) { grid-column: span 2; }
+  .settings-page .bot-fields { grid-template-columns: minmax(0, 1fr) 76px auto; } .settings-page .bot-fields > :first-child { grid-column: auto; }
+  .settings-page .filter-form > :nth-child(-n+3) { grid-column: span 2; }
 }
 
 /* strategies */
@@ -329,13 +326,13 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
   .strat { grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr); } .strat textarea { max-height: 60dvh; }
   .strat li button { overflow-wrap: anywhere; } /* a name can be one long word with underscores */
   .strat .versions :is(th, td) { padding-inline: 4px; } .strat .versions button { padding-inline: 8px; } /* both row buttons fit beside the list */
-  /* the Desk: the text of the switch wraps beside the markets; in the new design the good status stands beside the title,
+  /* the Desk: the text of the switch wraps beside the markets; the good status stands beside the title,
      a message keeps its own row, and the controls stand below the tiles */
   .filters:has(> .seg) { flex-wrap: nowrap; margin-bottom: 8px; } .filters > .switch { flex: 1 1 0; min-width: 180px; }
-  .desk-new { padding-top: 0; } .desk-new .top { margin-bottom: 4px; }
-  .desk-new .system:not(:has(.msg)) { flex: none; }
-  .desk-new .top .controls { display: none; }
-  .desk-new .controls.below { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+  .desk-page { padding-top: 0; } .desk-page .top { margin-bottom: 4px; }
+  .desk-page .system:not(:has(.msg)) { flex: none; }
+  .desk-page .top .controls { display: none; }
+  .desk-page .controls.below { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
   /* the instrument page: the title has the first row, the alerts and the timeframes share the second one */
   .inst-top { justify-content: flex-start; } .inst-top > .left { display: contents; }
   .inst-top::before { content: ''; order: 1; flex-basis: 100%; } /* the line break */
@@ -345,15 +342,15 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
 @media (min-width: 1600px) {
   .wrap :is(p:not(.msg, .empty), .agent > .small) { max-width: 95ch; }
   .strat textarea { max-width: 120ch; }
-  .settings-new > * { max-width: 1776px; margin-inline: 0; }
+  .settings-page > * { max-width: 1776px; margin-inline: 0; }
   .settings-area { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-  .settings-area > .grid > :has(.bot-table) { grid-column: 1 / -1; }
+  .settings-area > :has(.bot-table) { grid-column: 1 / -1; }
   @media (height > 500px) { /* higher than a landscape phone; from this height the two table rows of a bot are one */
     .chart-wait { min-height: calc(clamp(380px, 50vh, 640px) + 55px); } /* the chart with its toolbar and its legend */
-    .settings-new .scroll:has(> .bot-table) { grid-template-columns: repeat(2, auto minmax(0, 1fr) minmax(0, 2fr)); } /* two bots share a row */
-    .settings-new .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: span 2; }
-    .settings-new .bot-table tr:not(.bot-head) > td:last-child { padding-right: 24px; }
-    .settings-new .bot-table td:not(:only-child) { padding-top: 35px; } /* a pair without fields, level with the bot beside it */
+    .settings-page .scroll:has(> .bot-table) { grid-template-columns: repeat(2, auto minmax(0, 1fr) minmax(0, 2fr)); } /* two bots share a row */
+    .settings-page .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: span 2; }
+    .settings-page .bot-table tr:not(.bot-head) > td:last-child { padding-right: 24px; }
+    .settings-page .bot-table td:not(:only-child) { padding-top: 35px; } /* a pair without fields, level with the bot beside it */
   }
   .portfolio-page, .alerts-page { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   .portfolio-page > :not(.card), .alerts-page > .top { grid-column: 1 / -1; }

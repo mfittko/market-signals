@@ -1,0 +1,1 @@
+- Console: every copy shows the status line on the Desk and the tabs in Settings from the first start. No switch is needed for them (#807)

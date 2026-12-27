@@ -19,11 +19,11 @@
 // the chart links of a position, the contrast of the copilot placeholder, the alert line and the bar mark of an alert
 // link, the names of the verdicts, the signals table on a phone and the bot label of the instrument page. The stream
 // checks replace EventSource and refuse the event stream of a page. The Desk checks answer the routes of the Desk with
-// six markets and read both designs: the status line, the marks, the order and the height of the tiles, the controls and
+// six markets and read the header, the status line, the marks, the order and the height of the tiles, the controls and
 // the market filter on a phone, the colours of the results, the messages and the next step without a bot or agent. The
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
-// check measures the Settings page in both designs, with each tab of the new one, one follows the links to a tab, and one
+// check measures each tab of the Settings page, one follows the links to a tab, and one
 // measures the Desk and the instrument page in every design. One check compares the headings of number columns with their
 // figures in the design Ledger, and one reads the size of a heading in a Markdown answer. The checks of failed reads
 // read what the Desk, the instrument page and the position page keep and say.
@@ -1049,7 +1049,7 @@ Object.assign(PAGE_CHECKS, {
     // the times that show only under the pointer
     const hover = async (chart) => { await chart.waitFor({ timeout: SETTLE_CAP_MS }); await chart.hover(); };
     const opened = {
-      '/': async () => { await page.getByRole('checkbox', { name: /^Only instruments/ }).uncheck({ timeout: SETTLE_CAP_MS }); await hover(page.getByRole('img', { name: /M5 candles, last/ }).first()); },
+      '/': async () => { await page.getByRole('checkbox', { name: /^Only with/ }).uncheck({ timeout: SETTLE_CAP_MS }); await hover(page.getByRole('img', { name: /M5 candles, last/ }).first()); },
       '/alerts': async () => { await page.locator('.feed').waitFor({ timeout: SETTLE_CAP_MS }); await page.locator('.timeline').waitFor({ timeout: SETTLE_CAP_MS }); await seeRule(page, 1, /Last fire/); },
       '/portfolio': async () => { await page.getByRole('cell', { name: '25 h 15 min' }).waitFor({ timeout: SETTLE_CAP_MS }); await hover(page.getByRole('img', { name: /Equity from/ })); },
       '/evaluation': () => page.getByText(/candles · .*20\d\d.* – .*20\d\d/).waitFor({ timeout: SETTLE_CAP_MS }), // the baseline window keeps its year
@@ -1094,7 +1094,7 @@ Object.assign(PAGE_CHECKS, {
         const small = sizes.filter(([, size]) => size < 16);
         expect(!small.length, `${what} has fields below 16 px: ${JSON.stringify(small)}`);
       };
-      for (const [route, field] of [['/', 'select'], ['/instruments/[slug]', '.chat-form textarea'], ['/catalogue', 'textarea'], ['/settings', 'select'], ['/runs', 'select'], ['/runs/coverage', 'input']]) {
+      for (const [route, field] of [['/', '.controls.below select'], ['/instruments/[slug]', '.chat-form textarea'], ['/catalogue', 'textarea'], ['/settings', 'select'], ['/runs', 'select'], ['/runs/coverage', 'input']]) {
         await page.goto(BASE + targets[route], { waitUntil: 'load' });
         await page.locator('main').locator(field).first().waitFor({ timeout: SETTLE_CAP_MS });
         await measure(route);
@@ -1641,7 +1641,7 @@ Object.assign(PAGE_CHECKS, {
     expect(Math.abs(waiting.height - chart.height) <= 1, `the placeholder is ${waiting.height} px high and the chart ${chart.height} px`);
   },
   'wide screens put the parts of a page side by side and limit the length of a line': async (page) => {
-    const settings = (hash) => () => openSettings(page, true, hash);
+    const settings = (hash) => () => openSettings(page, hash);
     const portfolio = async () => {
       const book = FEED.portfolio.portfolio;
       await page.route(/\/api\/v1\/portfolio$/, (route) => route.fulfill({ json: { portfolio: { ...book, trades: book.trades.slice(0, 1) } } })); // so low that all three lists start beside the chart
@@ -1694,19 +1694,20 @@ Object.assign(PAGE_CHECKS, {
   },
   'the menu scrolls away on a landscape phone only, and a link to a card shows its title': async (page) => {
     const title = page.getByRole('heading', { name: 'Alerts and notifications', exact: true });
-    for (const viewport of [...Object.values(LANDSCAPE), VIEWPORTS.phone, { width: 768, height: 900 }, VIEWPORTS.desktop]) {
+    // 501 px is the lowest screen that keeps the menu, and the tab Alerts is higher than it by more than the scroll below
+    for (const viewport of [...Object.values(LANDSCAPE), ...[VIEWPORTS.phone.width, 768, VIEWPORTS.desktop.width].map((width) => ({ width, height: 501 }))]) {
       await page.setViewportSize(viewport);
       const away = viewport.height <= 500, size = `at ${viewport.width} by ${viewport.height} px`;
       // the menu and the title after a scroll to the end, and after a link to the card
-      for (const hash of ['', '#notifications']) {
+      for (const hash of ['#alerts', '#notifications']) {
         await page.goto('about:blank'); // a change of the hash alone loads no page
         await page.goto(`${BASE}/settings${hash}`, { waitUntil: 'load' });
         await title.waitFor({ timeout: SETTLE_CAP_MS });
-        if (!hash) await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+        if (hash === '#alerts') await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
         await page.waitForFunction(() => scrollY > 100, null, { timeout: SETTLE_CAP_MS });
         const menu = await page.locator('.nav').boundingBox();
         expect(away ? menu.y + menu.height <= 0 : menu.y === 0, `${size} the menu is at ${JSON.stringify(menu)}`);
-        if (!hash) continue;
+        if (hash === '#alerts') continue;
         const box = await title.boundingBox();
         expect(box.y >= Math.max(0, menu.y + menu.height) && box.y + box.height <= viewport.height, `${size} the title is at ${JSON.stringify(box)}, the menu at ${JSON.stringify(menu)}`);
       }
@@ -1880,9 +1881,9 @@ Object.assign(PAGE_CHECKS, {
     await page.clock.fastForward(20_000);
     await expectStreams(page, 3, '20 s after the page with a refused stream was left');
   },
-  'a Desk that opens without the api gets the new design, its status and its bots when a later stream opens, and then reads the settings and a good health no more': async (page) => {
+  'a Desk that opens without the api gets its status and its bots when a later stream opens, and then reads the settings and a good health no more': async (page) => {
     await stubStreams(page);
-    const state = { ...deskState(true), down: true };
+    const state = { ...deskState(), down: true };
     state['/settings'].settings.bot.bots['EUR/USD|M5'] = { enabled: true }; // the Euro tile shows only because of this bot
     await stubDesk(page, state);
     const reads = { settings: 0, health: 0 };
@@ -1893,10 +1894,8 @@ Object.assign(PAGE_CHECKS, {
     await page.getByRole('alert').filter({ hasText: 'Cannot reach the control plane: down' }).waitFor({ timeout: SETTLE_CAP_MS });
     await page.getByText('Mode unknown', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     await refuseStream(page, 1);
-    expect(await page.locator('main.desk-new').count() === 0, 'the page has the new design without the settings');
     state.down = false;
     await setStream(page, 1);
-    await page.locator('main.desk-new').waitFor({ timeout: SETTLE_CAP_MS });
     await deskTile(page, 'Silver').waitFor({ timeout: SETTLE_CAP_MS });
     await deskTile(page, 'Euro').getByText('Bot on · M5').waitFor({ timeout: SETTLE_CAP_MS }); // before the next one-minute refresh
     await healthy.waitFor({ timeout: SETTLE_CAP_MS });
@@ -1955,11 +1954,11 @@ const DESK_ROWS = [
 ];
 const THREE_AGENTS = ['opening', 'midday', 'closing'].map((part) => deskAgent(part, `Index agent for the ${part} hours`, 'H1'));
 const agentPosition = (id, instrument, status, needsAttention) => ({ id, instrument, granularity: 'M15', side: 'long', status, needsAttention });
-const deskState = (newDesign) => ({
+const deskState = () => ({
   down: false, // true: every route of the Desk fails
   hang: false, // true: no route of the Desk answers; a path: only that route does not answer
   '/desk': { instruments: DESK_ROWS },
-  '/settings': { revision: 1, settings: { ...(newDesign === undefined ? {} : { newDesign }), bot: { bots: Object.fromEntries(['NAS100/USD|M5', 'WTICO/USD|M5', 'XAU/USD|M5', 'XAG/USD|M15'].map((pair) => [pair, { enabled: true }])) } } },
+  '/settings': { revision: 1, settings: { bot: { bots: Object.fromEntries(['NAS100/USD|M5', 'WTICO/USD|M5', 'XAU/USD|M5', 'XAG/USD|M15'].map((pair) => [pair, { enabled: true }])) } } },
   '/health': { ok: true, mode: 'shadow', degraded: [], halted: false, bots: [{ combo: 'XAG/USD|M15', pause: { id: 1, reason: 'loss' } }] },
   '/positions': { positions: [agentPosition(7, 'XAG/USD', 'open', true), agentPosition(8, 'XAU/USD', 'open', false), agentPosition(9, 'NAS100/USD', 'closed', true)] },
   '/portfolio': { portfolio: { positions: [{ id: 1, instrument: 'WTICO/USD', side: 'short', unrealized: 49.3 }, { id: 2, instrument: 'XAU/USD', side: 'long', unrealized: -66.63 }] } },
@@ -1987,9 +1986,9 @@ const openDesk = async (page, state, viewport) => {
 };
 // the Settings page with a paused bot, a paused pair without a bot entry and long strategy names, once the late rows of
 // its cards are there
-const openSettings = async (page, newDesign, hash = '') => {
+const openSettings = async (page, hash = '') => {
   const bot = (enabled) => ({ enabled, allocationPct: 40, strategyName: 'a-strategy-with-a-very-long-name-of-48-characters' });
-  const state = deskState(newDesign);
+  const state = deskState();
   state['/settings'].settings.bot = { bots: { 'WTICO/USD|M5': bot(true), 'NAS100/USD|M15': bot(true), 'XAG/USD|M15': bot(false) } };
   state['/health'].bots = ['NAS100/USD|M15', 'EUR/USD|H1'].map((combo, i) => ({ combo, pause: { id: i + 1, reason: 'closed trades lost 690.00, limit 666.67' } }));
   await stubDesk(page, state);
@@ -2010,15 +2009,15 @@ const stoppedOn = async (page) => {
 const HEALTHY = 'All systems working', POSITIONS_FAILED = 'Positions could not be read';
 
 Object.assign(PAGE_CHECKS, {
-  'the new Desk says that all systems work and links to Runs': async (page) => {
-    await openDesk(page, deskState(true));
+  'the Desksays that all systems work and links to Runs': async (page) => {
+    await openDesk(page, deskState());
     const link = page.getByRole('link', { name: HEALTHY, exact: true });
     await link.waitFor({ timeout: SETTLE_CAP_MS });
     expect(await link.getAttribute('href') === '/runs', 'the status does not link to Runs');
     expect(await page.locator('main [role="alert"], main .msg').count() === 0, 'a healthy Desk shows a message');
   },
-  'the new Desk names a stopped feed in one sentence with a link to Runs': async (page) => {
-    const state = deskState(true);
+  'the Desknames a stopped feed in one sentence with a link to Runs': async (page) => {
+    const state = deskState();
     state['/health'].degraded = [DESK_FAULT('feed_unreachable', 'the candle keeper could not fetch or store XAU/USD|M5')];
     state['/health'].halted = true;
     await openDesk(page, state);
@@ -2032,7 +2031,7 @@ Object.assign(PAGE_CHECKS, {
     expect((await link.boundingBox()).y >= last.y + last.height, 'the link stands beside the sentences');
     expect(await page.getByText(HEALTHY).count() === 0, 'a Desk with faults shows the healthy text');
   },
-  'the new Desk shows one message for a lost connection and never flashes it on a page load': async (page) => {
+  'the Deskshows one message for a lost connection and never flashes it on a page load': async (page) => {
     // the page keeps each text that it showed; the stream opens after one second
     await page.addInitScript(() => {
       window.EventSource = class extends EventTarget {
@@ -2045,7 +2044,7 @@ Object.assign(PAGE_CHECKS, {
         if (now !== window.shown.at(-1)) window.shown.push(now);
       }).observe(document, { childList: true, subtree: true, characterData: true });
     });
-    const state = deskState(true);
+    const state = deskState();
     await openDesk(page, state);
     const healthy = page.getByRole('link', { name: HEALTHY, exact: true });
     await healthy.waitFor({ timeout: SETTLE_CAP_MS });
@@ -2083,15 +2082,12 @@ Object.assign(PAGE_CHECKS, {
     const text = 'No connection to the server. The data on this page can be old.\nOpen Runs';
     expect(JSON.stringify(shown.map((s) => s.replace(/\n+/g, '\n'))) === JSON.stringify(['', text, '', text, '']), `the page showed ${JSON.stringify(shown)}`);
   },
-  'the Desk links an open agent position that needs attention, in both designs': async (page) => {
-    for (const newDesign of [false, true]) {
-      await openDesk(page, deskState(newDesign));
-      const links = page.getByRole('link', { name: 'Agent position needs attention: open it', exact: true });
-      await links.first().waitFor({ timeout: SETTLE_CAP_MS });
-      const hrefs = await links.evaluateAll((els) => els.map((el) => `${el.closest('.tile').querySelector('h3').textContent} ${el.getAttribute('href')} ${!!el.parentElement.closest('a')}`));
-      expect(hrefs.join() === 'Silver /positions/7 false', `newDesign ${newDesign}: the links are ${hrefs}`);
-      await page.unrouteAll();
-    }
+  'the Desk links an open agent position that needs attention': async (page) => {
+    await openDesk(page, deskState());
+    const links = page.getByRole('link', { name: 'Agent position needs attention: open it', exact: true });
+    await links.first().waitFor({ timeout: SETTLE_CAP_MS });
+    const hrefs = await links.evaluateAll((els) => els.map((el) => `${el.closest('.tile').querySelector('h3').textContent} ${el.getAttribute('href')} ${!!el.parentElement.closest('a')}`));
+    expect(hrefs.join() === 'Silver /positions/7 false', `the links are ${hrefs}`);
   },
   'the filter of the Desk keeps a market with an open position and no bot or agent': async (page) => {
     const filtered = async (count) => {
@@ -2099,25 +2095,22 @@ Object.assign(PAGE_CHECKS, {
       await filter.waitFor({ timeout: SETTLE_CAP_MS });
       expect(await filter.isChecked(), 'the filter is off, so this check proves nothing');
     };
-    for (const newDesign of [false, true]) {
-      const state = deskState(newDesign);
-      state['/positions'].positions = [agentPosition(10, 'EUR/USD', 'open', true)];
-      await openDesk(page, state);
-      const link = deskTile(page, 'Euro').getByRole('link', { name: 'Agent position needs attention: open it', exact: true });
-      await link.waitFor({ timeout: SETTLE_CAP_MS });
-      expect(await link.getAttribute('href') === '/positions/10', `newDesign ${newDesign}: the link is wrong`);
-      await filtered(6);
-      await page.unrouteAll();
-    }
-    const state = deskState(true);
+    const state = deskState();
+    state['/positions'].positions = [agentPosition(10, 'EUR/USD', 'open', true)];
+    await openDesk(page, state);
+    const link = deskTile(page, 'Euro').getByRole('link', { name: 'Agent position needs attention: open it', exact: true });
+    await link.waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await link.getAttribute('href') === '/positions/10', 'the link is wrong');
+    await filtered(6);
+    await page.unrouteAll();
     state['/positions'].positions = [];
     state['/portfolio'].portfolio.positions = [{ id: 3, instrument: 'EUR/USD', side: 'long', unrealized: 1 }];
     await openDesk(page, state);
     await deskTile(page, 'Euro').getByText('Open paper position', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     await filtered(6);
   },
-  'the new Desk puts a paused bot first and keeps the favourites above it': async (page) => {
-    await openDesk(page, deskState(true));
+  'the Deskputs a paused bot first and keeps the favourites above it': async (page) => {
+    await openDesk(page, deskState());
     await expectNames(page, ['Silver', 'US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Germany 40']);
     await deskTile(page, 'Germany 40').getByRole('button', { name: 'Add Germany 40 to favourites' }).click();
     await page.getByRole('region', { name: 'Favourites' }).waitFor({ timeout: SETTLE_CAP_MS });
@@ -2125,35 +2118,30 @@ Object.assign(PAGE_CHECKS, {
   },
   'a failed health read keeps the place and the link of a paused bot until a read reports no pause': async (page) => {
     await page.clock.install();
-    for (const newDesign of [false, true]) {
-      const state = deskState(newDesign);
-      const health = state['/health'];
-      await openDesk(page, state);
-      const plain = ['US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Silver', 'Germany 40'];
-      const first = newDesign ? ['Silver', ...plain.filter((name) => name !== 'Silver')] : plain;
-      const reads = async (label, names, href) => {
-        await page.clock.fastForward(60_000);
-        await deskTile(page, 'Silver').getByText(label, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-        await expectNames(page, names);
-        const got = await deskTile(page, 'Silver').locator('a.card.inst').getAttribute('href');
-        expect(got === href, `newDesign ${newDesign}, ${label}: the silver tile links to ${got}`);
-      };
-      delete state['/health'];
-      await reads('Bot state unknown · M15', first, '/instruments/xag-usd?granularity=M15');
-      state['/health'] = { ...health, bots: [{ combo: 'XAG/USD|M15', pause: null }] };
-      await reads('Bot on · M15', plain, '/instruments/xag-usd');
-      await page.unrouteAll();
-    }
+    const state = deskState();
+    const health = state['/health'];
+    await openDesk(page, state);
+    const reads = async (label, names, href) => {
+      await page.clock.fastForward(60_000);
+      await deskTile(page, 'Silver').getByText(label, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      await expectNames(page, names);
+      const got = await deskTile(page, 'Silver').locator('a.card.inst').getAttribute('href');
+      expect(got === href, `${label}: the silver tile links to ${got}`);
+    };
+    delete state['/health'];
+    await reads('Bot state unknown · M15', ['Silver', 'US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Germany 40'], '/instruments/xag-usd?granularity=M15');
+    state['/health'] = { ...health, bots: [{ combo: 'XAG/USD|M15', pause: null }] };
+    await reads('Bot on · M15', ['US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Silver', 'Germany 40'], '/instruments/xag-usd');
   },
   'the Desk shows its tiles while the first settings read hangs': async (page) => {
-    await stubDesk(page, { ...deskState(true), hang: '/settings' });
+    await stubDesk(page, { ...deskState(), hang: '/settings' });
     await page.goto(BASE + '/', { waitUntil: 'load' });
     await deskTile(page, 'US Nasdaq 100').waitFor({ timeout: 10_000 });
     expect(await page.getByText('Loading').count() === 0, 'the page still loads');
   },
-  'the new Desk keeps its positions after a failed read and names the failure until the next good one': async (page) => {
+  'the Deskkeeps its positions after a failed read and names the failure until the next good one': async (page) => {
     await page.clock.install();
-    const state = deskState(true);
+    const state = deskState();
     await openDesk(page, state);
     const row = (name) => deskTile(page, name).locator('.row').filter({ hasText: 'Open paper position' });
     await row('Gold').waitFor({ timeout: SETTLE_CAP_MS });
@@ -2184,13 +2172,13 @@ Object.assign(PAGE_CHECKS, {
     }
   },
   'the Desk marks stopped price data only with a feed fault': async (page) => {
-    const state = deskState(false);
+    const state = deskState();
     for (const [name, detail, want] of [
       [null, null, ''], // Silver is stale, as on a closed market
       ['monitor_overdue', 'positions not judged', ''],
       ['feed_age', 'stored candles are more than 3 bars behind for XAU/USD|M5', 'Gold'],
       ['feed_unreachable', 'the candle keeper has not finished a sweep for over 5 minutes', 'Silver'],
-      ['feed_unreachable', 'the candle keeper could not fetch or store WTICO/USD|M5', 'WTI Crude Oil,Silver'],
+      ['feed_unreachable', 'the candle keeper could not fetch or store WTICO/USD|M5', 'Silver,WTI Crude Oil'],
     ]) {
       state['/health'].degraded = name ? [DESK_FAULT(name, detail)] : [];
       await openDesk(page, state);
@@ -2200,8 +2188,8 @@ Object.assign(PAGE_CHECKS, {
       await page.unrouteAll();
     }
   },
-  'the new Desk on a phone has the size and candle controls below the tiles': async (page) => {
-    await openDesk(page, deskState(true), VIEWPORTS.phone);
+  'the Deskon a phone has the size and candle controls below the tiles': async (page) => {
+    await openDesk(page, deskState(), VIEWPORTS.phone);
     const controls = page.locator('main [aria-label="Tile size"], main [aria-label="Candle resolution"]');
     const tiles = page.locator('.tile');
     const visible = async () => (await Promise.all((await controls.all()).map(async (c) => (await c.isVisible() ? c.boundingBox() : null)))).filter(Boolean);
@@ -2220,8 +2208,8 @@ Object.assign(PAGE_CHECKS, {
     const above = await visible();
     expect(above.length === 2 && above.every((b) => b.y < first.y), 'the desktop has the controls below the tiles');
   },
-  'the tiles of one row of the new Desk end at one line and keep their content at the top': async (page) => {
-    const state = deskState(true);
+  'the tiles of one row of the Desk end at one line and keep their content at the top': async (page) => {
+    const state = deskState();
     // three agents make the Nasdaq tile the highest one, and without paper positions each tile has the same lines above 'Last signal'
     state['/desk'] = { instruments: DESK_ROWS.map((r) => (r.symbol === 'NAS100/USD' ? { ...r, agents: THREE_AGENTS } : r)) };
     state['/portfolio'].portfolio.positions = [];
@@ -2243,23 +2231,20 @@ Object.assign(PAGE_CHECKS, {
     expect(row.every((t) => t === nasdaq || t.free > nasdaq.free + 1), `the free space is not at the bottom of the lower cards: ${seen}`);
     expect(near(silver.footer.top, silver.cardBottom) && near(silver.footer.bottom, nasdaq.bottom), `the attention footer is not between its card and the bottom line: ${seen}`);
   },
-  'the market filter of the Desk shows each name in full on a phone, in both designs': async (page) => {
+  'the market filter of the Desk shows each name in full on a phone': async (page) => {
     const markets = ['commodities', 'crypto', 'currencies', 'indices', 'unknown'];
-    for (const newDesign of [false, true]) {
-      const state = deskState(newDesign);
-      state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i % markets.length] })) };
-      await openDesk(page, state, VIEWPORTS.phone);
-      const { group, buttons } = await page.getByRole('group', { name: 'Market', exact: true }).evaluate((el) => {
-        const box = (n) => { const { left, right, top, bottom } = n.getBoundingClientRect(); return { left, right, top, bottom }; };
-        return { group: box(el), buttons: [...el.children].map((b) => ({ name: b.textContent, text: b.scrollWidth, width: b.clientWidth, ...box(b) })) };
-      });
-      const seen = `newDesign ${newDesign}: the group is ${JSON.stringify(group)}, the buttons are ${JSON.stringify(buttons)}`;
-      expect(buttons.map((b) => b.name).join() === ['all', ...markets].join(), `wrong markets, ${seen}`);
-      expect(buttons.every((b) => b.text <= b.width), `a name is wider than its button, ${seen}`);
-      expect(buttons.every((a, i) => buttons.slice(i + 1).every((b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1)), `two buttons overlap, ${seen}`);
-      expect(buttons.every((b) => b.left >= group.left - 1 && b.right <= group.right + 1 && b.top >= group.top - 1 && b.bottom <= group.bottom + 1), `a button stands outside the group, ${seen}`);
-      await page.unrouteAll();
-    }
+    const state = deskState();
+    state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i % markets.length] })) };
+    await openDesk(page, state, VIEWPORTS.phone);
+    const { group, buttons } = await page.getByRole('group', { name: 'Market', exact: true }).evaluate((el) => {
+      const box = (n) => { const { left, right, top, bottom } = n.getBoundingClientRect(); return { left, right, top, bottom }; };
+      return { group: box(el), buttons: [...el.children].map((b) => ({ name: b.textContent, text: b.scrollWidth, width: b.clientWidth, ...box(b) })) };
+    });
+    const seen = `the group is ${JSON.stringify(group)}, the buttons are ${JSON.stringify(buttons)}`;
+    expect(buttons.map((b) => b.name).join() === ['all', ...markets].join(), `wrong markets, ${seen}`);
+    expect(buttons.every((b) => b.text <= b.width), `a name is wider than its button, ${seen}`);
+    expect(buttons.every((a, i) => buttons.slice(i + 1).every((b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1)), `two buttons overlap, ${seen}`);
+    expect(buttons.every((b) => b.left >= group.left - 1 && b.right <= group.right + 1 && b.top >= group.top - 1 && b.bottom <= group.bottom + 1), `a button stands outside the group, ${seen}`);
   },
   'the layout measurement reports a wide page, a cut name, an overlap, a cut control and a high chart, and no ellipsis and no box that can scroll': async (page) => {
     // each example stands in its own row; the last row has the cases that are no fault
@@ -2336,18 +2321,15 @@ Object.assign(PAGE_CHECKS, {
     });
     expect(got.every((value) => value === '100%'), `-webkit-text-size-adjust is "${got[0]}" and text-size-adjust is "${got[1]}"`);
   },
-  'the first tiles of the Desk start at most 150 px below the top on a landscape phone, in both designs': async (page) => {
-    for (const newDesign of [false, true]) {
-      const markets = ['commodities', 'crypto', 'currencies', 'indices', 'metals'], state = deskState(newDesign);
-      state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i % markets.length] })) };
-      await openDesk(page, state, LANDSCAPE['a landscape phone']);
-      if (newDesign) await page.getByText('All systems working', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-      const { y } = await page.locator('.tile').first().boundingBox();
-      expect(y <= 150, `newDesign ${newDesign}: the first tile starts at ${y} px`);
-      const sizes = await page.locator('main [aria-label="Tile size"]').filter({ visible: true }).all();
-      expect(sizes.length === 1 && ((await sizes[0].boundingBox()).y > y) === newDesign, `newDesign ${newDesign}: the size control is missing or on the wrong side of the tiles`);
-      await page.unrouteAll();
-    }
+  'the first tiles of the Desk start at most 150 px below the top on a landscape phone': async (page) => {
+    const markets = ['commodities', 'crypto', 'currencies', 'indices', 'metals'], state = deskState();
+    state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i % markets.length] })) };
+    await openDesk(page, state, LANDSCAPE['a landscape phone']);
+    await page.getByText(HEALTHY, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const { y } = await page.locator('.tile').first().boundingBox();
+    expect(y <= 150, `the first tile starts at ${y} px`);
+    const sizes = await page.locator('main [aria-label="Tile size"]').filter({ visible: true }).all();
+    expect(sizes.length === 1 && (await sizes[0].boundingBox()).y > y, 'the size control is missing or above the tiles');
   },
   'the five figures of the Portfolio share one row on a landscape phone, and so do the alerts switch and the timeframes': async (page) => {
     await page.setViewportSize(LANDSCAPE['a landscape phone']);
@@ -2364,30 +2346,22 @@ Object.assign(PAGE_CHECKS, {
     // 40 px is the height of the switch with its text in one line
     expect(alerts.height <= 41 && Math.abs(alerts.y + alerts.height / 2 - frames.y - frames.height / 2) <= 1 && alerts.x + alerts.width <= frames.x, `the switch is at ${JSON.stringify(alerts)}, the timeframes are at ${JSON.stringify(frames)}`);
   },
-  'the Settings page of the old design has no layout fault on a landscape phone and keeps its space above the title': async (page) => {
-    await openSettings(page, false);
-    const faults = await measureLayout(page, Object.values(LANDSCAPE));
-    expect(!faults.length, faults.join('; '));
-    await page.setViewportSize(LANDSCAPE['a landscape phone']);
-    const space = await page.locator('main').evaluate((el) => getComputedStyle(el).paddingTop);
-    expect(space === '20px', `the space above the title is ${space}`);
-  },
-  'a link to a card of the Settings page shows its title on a landscape phone, in both designs': async (page) => {
-    for (const newDesign of [false, true]) for (const viewport of Object.values(LANDSCAPE)) {
+  'a link to a card of the Settings page shows its title on a landscape phone': async (page) => {
+    for (const viewport of Object.values(LANDSCAPE)) {
       await page.setViewportSize(viewport);
       for (const [hash, name] of [['#bots', 'Paper bots'], ['#notifications', 'Alerts and notifications']]) {
-        await openSettings(page, newDesign, hash);
+        await openSettings(page, hash);
         const { top, bottom, menu, screen } = await page.getByRole('heading', { name, exact: true }).evaluate((el) => {
           const box = el.getBoundingClientRect();
           return { top: box.top, bottom: box.bottom, menu: document.querySelector('.nav').getBoundingClientRect().bottom, screen: innerHeight };
         });
-        expect(top >= Math.max(0, menu) && bottom > top && bottom <= screen, `newDesign ${newDesign}, ${hash}: the title is from ${top} to ${bottom} px, the menu ends at ${menu} px, the screen at ${screen} px`);
+        expect(top >= Math.max(0, menu) && bottom > top && bottom <= screen, `${hash}: the title is from ${top} to ${bottom} px, the menu ends at ${menu} px, the screen at ${screen} px`);
         await page.unrouteAll();
       }
     }
   },
-  'each tab of the new Settings page has no layout fault at any size, and the five tabs share one row at 390 px': async (page) => {
-    await openSettings(page, true);
+  'each tab of the Settings page has no layout fault at any size and keeps its space above the title, and the five tabs share one row at 390 px': async (page) => {
+    await openSettings(page);
     const tabs = page.getByRole('tab');
     const names = await tabs.allTextContents();
     expect(names.join() === 'Bots,Alerts,Models,Filter,Theme', `the tabs are ${names}`);
@@ -2398,13 +2372,16 @@ Object.assign(PAGE_CHECKS, {
       // at 721 px, the smallest width with one row for each bot, the row has the least space
       const faults = await measureLayout(page, name === 'Bots' ? [...LAYOUT_SIZES, ...[561, 720, 721].map((width) => ({ ...VIEWPORTS.desktop, width }))] : undefined);
       expect(!faults.length, `${name}: ${faults.join('; ')}`);
+      await page.setViewportSize(LANDSCAPE['a landscape phone']);
+      const space = await page.locator('main').evaluate((el) => getComputedStyle(el).paddingTop);
+      expect(space === '20px', `${name}: the space above the title is ${space}`);
       await page.setViewportSize(VIEWPORTS.phone);
       const boxes = await tabs.evaluateAll((els) => els.map((el) => { const { top, height } = el.getBoundingClientRect(); return { top, height }; }));
       expect(boxes.every((b) => b.top === boxes[0].top && b.height >= 44), `${name}: the tabs stand at ${JSON.stringify(boxes)}`);
     }
   },
   'in every design the Desk and the instrument page have no layout fault and one row of menu links on a phone, upright and in landscape': async (page) => {
-    for (const [name, open] of [['the Desk', () => openDesk(page, deskState(true))], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
+    for (const [name, open] of [['the Desk', () => openDesk(page, deskState())], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
       await open();
       for (const design of ['standard', ...LOOKS.design]) {
         await page.evaluate((value) => { document.documentElement.dataset.design = value; }, design); // no rule names standard
@@ -2461,93 +2438,75 @@ Object.assign(PAGE_CHECKS, {
       expect(columns.length && columns.every((c) => c.heading === 'right' && c.figures === 'right'), `${path}: the columns are aligned as ${JSON.stringify(columns)}`);
     }
   },
-  'the links on the Alerts page and on a failed run open their tab of Settings, and the whole page in the old design': async (page) => {
-    for (const newDesign of [false, true]) {
-      for (const [link, tab, card, other] of [
-        ['Choose markets and channels in Settings.', 'Alerts', 'Alerts and notifications', 'Chat and model'],
-        ['Open Settings', 'Models', 'Chat and model', 'Alerts and notifications'],
-      ]) {
-        await stubDesk(page, deskState(newDesign));
-        if (tab === 'Models') await openRun(page, FAILED_RUN);
-        else await page.goto(BASE + '/alerts', { waitUntil: 'load' });
-        await page.getByRole('link', { name: link, exact: true }).click();
-        await page.waitForURL(`${BASE}/settings#${tab.toLowerCase()}`);
-        await page.getByRole('heading', { name: card }).waitFor({ timeout: SETTLE_CAP_MS });
-        if (newDesign) await page.getByRole('tabpanel', { name: tab, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-        expect(await page.getByRole('tablist').count() === (newDesign ? 1 : 0), `newDesign ${newDesign}: the link "${link}" opens the other design`);
-        expect(await page.getByRole('heading', { name: other }).isVisible() === !newDesign, `newDesign ${newDesign}: the link "${link}" shows the wrong cards`);
-        await page.unrouteAll();
-      }
+  'the links on the Alerts page and on a failed run open their tab of Settings': async (page) => {
+    for (const [link, tab, card, other] of [
+      ['Choose markets and channels in Settings.', 'Alerts', 'Alerts and notifications', 'Chat and model'],
+      ['Open Settings', 'Models', 'Chat and model', 'Alerts and notifications'],
+    ]) {
+      await stubDesk(page, deskState());
+      if (tab === 'Models') await openRun(page, FAILED_RUN);
+      else await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+      await page.getByRole('link', { name: link, exact: true }).click();
+      await page.waitForURL(`${BASE}/settings#${tab.toLowerCase()}`);
+      await page.getByRole('heading', { name: card }).waitFor({ timeout: SETTLE_CAP_MS });
+      await page.getByRole('tabpanel', { name: tab, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      expect(!await page.getByRole('heading', { name: other }).isVisible(), `the link "${link}" shows the wrong cards`);
+      await page.unrouteAll();
     }
   },
   'a tile without a trade shows its text in the muted colour, and a gain and a loss keep theirs': async (page) => {
-    for (const newDesign of [false, true]) {
-      const state = deskState(newDesign);
-      const results = { 'WTICO/USD': { trades: 0, wins: 0, realized: 0 }, 'XAU/USD': { realized: 10 } };
-      state['/desk'] = { instruments: DESK_ROWS.map((r) => ({ ...r, ...results[r.symbol] })) };
-      await openDesk(page, state);
-      for (const [name, text, token] of [['WTI Crude Oil', 'no trades yet', '--muted'], ['Gold', '+10.00 · 1/4 won', '--good'], ['Silver', '−10.00 · 1/4 won', '--bad']]) {
-        const [colour, want] = await deskTile(page, name).getByText(text, { exact: true }).evaluate((el, variable) => {
-          const probe = el.parentElement.appendChild(document.createElement('span'));
-          probe.style.color = `var(${variable})`;
-          const colours = [getComputedStyle(el).color, getComputedStyle(probe).color];
-          probe.remove();
-          return colours;
-        }, token);
-        expect(colour === want, `newDesign ${newDesign}: "${text}" has the colour ${colour}, want ${want}`);
-      }
-      await page.unrouteAll();
+    const state = deskState();
+    const results = { 'WTICO/USD': { trades: 0, wins: 0, realized: 0 }, 'XAU/USD': { realized: 10 } };
+    state['/desk'] = { instruments: DESK_ROWS.map((r) => ({ ...r, ...results[r.symbol] })) };
+    await openDesk(page, state);
+    for (const [name, text, token] of [['WTI Crude Oil', 'no trades yet', '--muted'], ['Gold', '+10.00 · 1/4 won', '--good'], ['Silver', '−10.00 · 1/4 won', '--bad']]) {
+      const [colour, want] = await deskTile(page, name).getByText(text, { exact: true }).evaluate((el, variable) => {
+        const probe = el.parentElement.appendChild(document.createElement('span'));
+        probe.style.color = `var(${variable})`;
+        const colours = [getComputedStyle(el).color, getComputedStyle(probe).color];
+        probe.remove();
+        return colours;
+      }, token);
+      expect(colour === want, `"${text}" has the colour ${colour}, want ${want}`);
     }
   },
-  'the Desk with full data has no layout fault at any width, in both designs': async (page) => {
+  'the Desk with full data has no layout fault at any width': async (page) => {
     const markets = ['commodities', 'crypto', 'currencies', 'indices', 'metals', 'unknown'];
-    for (const newDesign of [false, true]) {
-      const state = deskState(newDesign);
-      state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i], ...(r.symbol === 'NAS100/USD' ? { name: 'US Nasdaq 100 Technology Index Future', agents: THREE_AGENTS } : {}) })) };
-      await openDesk(page, state);
-      await page.getByRole('checkbox', { name: /^Only / }).uncheck();
-      await deskTile(page, 'Euro').getByTitle('Live mid price').waitFor({ timeout: SETTLE_CAP_MS });
-      if (newDesign) await page.getByText('Open paper position', { exact: true }).nth(1).waitFor({ timeout: SETTLE_CAP_MS });
-      await deskTile(page, 'Silver').getByRole('link', { name: 'Agent position needs attention: open it', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-      expect((await tileNames(page)).length === 6, 'not every market has a tile');
-      const faults = await measureLayout(page);
-      expect(!faults.length, `newDesign ${newDesign}: ${faults.join('; ')}`);
-      await page.unrouteAll();
-    }
+    const state = deskState();
+    state['/desk'] = { instruments: DESK_ROWS.map((r, i) => ({ ...r, market: markets[i], ...(r.symbol === 'NAS100/USD' ? { name: 'US Nasdaq 100 Technology Index Future', agents: THREE_AGENTS } : {}) })) };
+    await openDesk(page, state);
+    await page.getByRole('checkbox', { name: /^Only / }).uncheck();
+    await deskTile(page, 'Euro').getByTitle('Live mid price').waitFor({ timeout: SETTLE_CAP_MS });
+    await page.getByText('Open paper position', { exact: true }).nth(1).waitFor({ timeout: SETTLE_CAP_MS });
+    await deskTile(page, 'Silver').getByRole('link', { name: 'Agent position needs attention: open it', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect((await tileNames(page)).length === 6, 'not every market has a tile');
+    const faults = await measureLayout(page);
+    expect(!faults.length, faults.join('; '));
   },
   'a Desk that opens without the api shows one error and no loading text': async (page) => {
-    const state = deskState(true);
-    // without the settings the page has the old layout; when only the settings answer, it has the new one
-    for (const [answers, newLayout] of [[{ ...state, down: true }, 0], [{ '/settings': state['/settings'] }, 1]]) {
-      await stubDesk(page, answers);
-      await page.goto(BASE + '/', { waitUntil: 'load' });
-      await page.getByRole('alert').filter({ hasText: 'Cannot reach the control plane: down' }).waitFor({ timeout: SETTLE_CAP_MS });
-      await page.waitForTimeout(500); // the loading text waits for 200 ms, and the other reads may still fail
-      expect(await page.locator('main.desk-new').count() === newLayout, `new layout ${newLayout}: the page has the other layout`);
-      const messages = await page.locator('main .msg, main [role="alert"]').allInnerTexts();
-      expect(messages.length === 1, `new layout ${newLayout}: the messages are ${JSON.stringify(messages)}`);
-      expect(await page.getByText('Loading').count() === 0, `new layout ${newLayout}: the page still loads`);
-      await page.unrouteAll();
-    }
+    await stubDesk(page, { ...deskState(), down: true });
+    await page.goto(BASE + '/', { waitUntil: 'load' });
+    await page.getByRole('alert').filter({ hasText: 'Cannot reach the control plane: down' }).waitFor({ timeout: SETTLE_CAP_MS });
+    await page.waitForTimeout(500); // the loading text waits for 200 ms, and the other reads may still fail
+    const messages = await page.locator('main .msg, main [role="alert"]').allInnerTexts();
+    expect(messages.length === 1, `the messages are ${JSON.stringify(messages)}`);
+    expect(await page.getByText('Loading').count() === 0, 'the page still loads');
   },
   'an empty filter offers all instruments and keeps the focus': async (page) => {
-    for (const newDesign of [false, true]) {
-      await openDesk(page, deskState(newDesign), VIEWPORTS.phone);
-      if (newDesign) await deskTile(page, 'Gold').getByRole('button', { name: 'Add Gold to favourites' }).click();
-      await page.getByRole('button', { name: 'forex', exact: true }).click();
-      await page.getByText(`No ${newDesign ? 'other ' : ''}instruments match these filters.`).waitFor({ timeout: SETTLE_CAP_MS });
-      const all = page.getByRole('button', { name: 'Show all instruments', exact: true });
-      const { height } = await all.boundingBox();
-      expect(height >= 44, `newDesign ${newDesign}: the button is ${height} px high`);
-      await all.focus();
-      await page.keyboard.press('Enter');
-      await deskTile(page, 'Euro').getByText('EUR/USD', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-      expect((await tileNames(page)).length === 6, 'not every instrument shows');
-      expect(await focused(page.getByRole('button', { name: 'all', exact: true })), 'the focus is lost with the button');
-      await page.unrouteAll();
-    }
+    await openDesk(page, deskState(), VIEWPORTS.phone);
+    await deskTile(page, 'Gold').getByRole('button', { name: 'Add Gold to favourites' }).click();
+    await page.getByRole('button', { name: 'forex', exact: true }).click();
+    await page.getByText('No other instruments match these filters.').waitFor({ timeout: SETTLE_CAP_MS });
+    const all = page.getByRole('button', { name: 'Show all instruments', exact: true });
+    const { height } = await all.boundingBox();
+    expect(height >= 44, `the button is ${height} px high`);
+    await all.focus();
+    await page.keyboard.press('Enter');
+    await deskTile(page, 'Euro').getByText('EUR/USD', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect((await tileNames(page)).length === 6, 'not every instrument shows');
+    expect(await focused(page.getByRole('button', { name: 'all', exact: true })), 'the focus is lost with the button');
   },
-  'the Desk names the next step only while no bot or agent is on, in both designs': async (page) => {
+  'the Desk names the next step only while no bot or agent is on': async (page) => {
     const step = page.locator('.empty').filter({ hasText: /^No bot or agent is on\. Create a strategy\. Then add a bot, or switch one on, under Paper bots in Settings\. You can also add an agent on the page of an instrument\./ });
     const none = page.locator('.empty').filter({ hasText: /^No instruments match these filters\./ });
     const noStep = async (why) => {
@@ -2555,62 +2514,53 @@ Object.assign(PAGE_CHECKS, {
       await page.waitForTimeout(500); // the other reads end
       expect(await step.count() === 0 && await none.count() === 1, `the next step shows ${why}`);
     };
-    for (const newDesign of [false, true]) {
-      const design = `newDesign ${newDesign}`;
-      await openDesk(page, deskState(newDesign), VIEWPORTS.phone);
-      await page.getByRole('button', { name: 'forex', exact: true }).click();
-      await noStep(`while the market filter hides the instruments, ${design}`);
-      await page.unrouteAll();
+    await openDesk(page, deskState(), VIEWPORTS.phone);
+    await page.getByRole('button', { name: 'forex', exact: true }).click();
+    await noStep('while the market filter hides the instruments');
+    await page.unrouteAll();
 
-      const state = deskState(newDesign);
-      state['/desk'] = { instruments: DESK_ROWS.map((r) => ({ ...r, agents: r.agents.map((a) => ({ ...a, enabled: false })) })) };
-      state['/settings'].settings.bot = { bots: { 'WTICO/USD|M5': { enabled: false } } };
-      state['/health'].bots = [];
-      state['/positions'] = { positions: [] };
-      state['/portfolio'] = { portfolio: { positions: [] } };
-      await stubDesk(page, state);
-      state.hang = '/health'; // the read of the bots needs its answer
-      await page.goto(BASE + '/', { waitUntil: 'load' });
-      await noStep(`before the first read of the bots, ${design}`);
-      state.hang = false;
-      const { '/settings': settings } = state;
-      delete state['/settings'];
-      await page.goto(BASE + '/', { waitUntil: 'load' });
-      await noStep('after a failed first read of the bots');
-      state['/settings'] = settings;
+    const state = deskState();
+    state['/desk'] = { instruments: DESK_ROWS.map((r) => ({ ...r, agents: r.agents.map((a) => ({ ...a, enabled: false })) })) };
+    state['/settings'].settings.bot = { bots: { 'WTICO/USD|M5': { enabled: false } } };
+    state['/health'].bots = [];
+    state['/positions'] = { positions: [] };
+    state['/portfolio'] = { portfolio: { positions: [] } };
+    await stubDesk(page, state);
+    state.hang = '/health'; // the read of the bots needs its answer
+    await page.goto(BASE + '/', { waitUntil: 'load' });
+    await noStep('before the first read of the bots');
+    state.hang = false;
+    const { '/settings': settings } = state;
+    delete state['/settings'];
+    await page.goto(BASE + '/', { waitUntil: 'load' });
+    await noStep('after a failed first read of the bots');
+    state['/settings'] = settings;
 
-      await page.goto(BASE + '/', { waitUntil: 'load' });
-      await step.waitFor({ timeout: SETTLE_CAP_MS });
-      expect(await page.locator('main.desk-new').count() === Number(newDesign), `${design}: the page has the other layout`);
-      expect(await none.count() === 0, `${design}: the text about the filters shows too`);
-      for (const [name, href] of [['Create a strategy', '/strategies'], ['Paper bots in Settings', '/settings#bots']]) {
-        const got = await step.getByRole('link', { name, exact: true }).getAttribute('href');
-        expect(got === href, `${design}: "${name}" links to ${got}`);
-      }
-      await page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
-      await deskTile(page, 'Euro').waitFor({ timeout: SETTLE_CAP_MS });
-      expect(await step.count() === 0 && (await tileNames(page)).length === 6, `${design}: not every instrument shows`);
-      await page.unrouteAll();
+    await page.goto(BASE + '/', { waitUntil: 'load' });
+    await step.waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await none.count() === 0, 'the text about the filters shows too');
+    for (const [name, href] of [['Create a strategy', '/strategies'], ['Paper bots in Settings', '/settings#bots']]) {
+      const got = await step.getByRole('link', { name, exact: true }).getAttribute('href');
+      expect(got === href, `"${name}" links to ${got}`);
     }
+    await page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
+    await deskTile(page, 'Euro').waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await step.count() === 0 && (await tileNames(page)).length === 6, 'not every instrument shows');
   },
-  'without the new design the Desk keeps its order, its controls and its header': async (page) => {
-    for (const newDesign of [undefined, false]) {
-      const state = deskState(newDesign);
-      state['/health'].degraded = [DESK_FAULT('monitor_overdue', 'positions not judged')];
-      await openDesk(page, state, VIEWPORTS.phone);
-      await expectNames(page, ['US Nasdaq 100', 'WTI Crude Oil', 'Gold', 'Silver', 'Germany 40']);
-      const header = (await page.locator('.top').innerText()).replace(/\s+/g, ' ');
-      expect(header.startsWith('Desk Paper trading only Realized −60.00 · 6 of 24 trades won Tiles S M L Candles'), `the header reads ${header}`);
-      expect(await page.locator('[aria-label="Tile size"]').count() === 1 && await page.locator('[aria-label="Candle resolution"]').count() === 1, 'the controls show twice');
-      expect((await page.getByRole('group', { name: 'Tile size' }).boundingBox()).y < (await page.locator('.tile').first().boundingBox()).y, 'the controls stand below the tiles');
-      await page.getByRole('checkbox', { name: 'Only instruments with a bot or agent on, or a paused bot (5 of 6)', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-      const gold = (await deskTile(page, 'Gold').innerText()).replace(/\s+/g, ' ');
-      expect(/metals · M5 M15 −10\.00 · 1\/4 won Last signal sell 1h ago · last candle 1h ago No agents$/.test(gold), `the gold tile reads ${gold}`);
-      expect(await page.locator('.system').count() === 0 && await page.getByText(HEALTHY).count() === 0, 'the old Desk shows a status line');
-      expect(await page.getByText('Open paper position').count() === 0, 'the old Desk shows a paper position');
-      expect(await page.getByRole('region', { name: 'Favourites' }).count() === 0, 'the empty Favourites section shows');
-      await page.unrouteAll();
+  'the Desk on a phone shows the text of its header, its filter and a tile, one pair of controls and no empty Favourites section': async (page) => {
+    await openDesk(page, deskState(), VIEWPORTS.phone);
+    await page.getByRole('link', { name: HEALTHY, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const header = (await page.locator('.top').innerText()).replace(/\s+/g, ' ').trim();
+    expect(header === `Desk Paper trading only Realized −60.00 · 6 of 24 trades won ${HEALTHY}`, `the header reads ${header}`);
+    for (const name of ['Tile size', 'Candle resolution']) {
+      const shown = await page.locator(`[aria-label="${name}"]`).filter({ visible: true }).count();
+      expect(shown === 1, `the control ${name} shows ${shown} times`);
     }
+    await page.getByRole('checkbox', { name: 'Only with a bot or agent (5 of 6)', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await deskTile(page, 'Gold').getByText('Open paper position', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const gold = (await deskTile(page, 'Gold').innerText()).replace(/\s+/g, ' ').trim();
+    expect(/^Gold Bot on · M5 ☆ XAU\/USD .*Open paper position long −66\.63 Closed trades −10\.00 · 1\/4 won Last signal sell 1h ago No agents$/.test(gold), `the gold tile reads ${gold}`);
+    expect(await page.getByRole('region', { name: 'Favourites' }).count() === 0, 'the empty Favourites section shows');
   },
 });
 
@@ -2670,30 +2620,18 @@ const changeAgent = async (page) => {
 };
 
 Object.assign(PAGE_CHECKS, {
-  'the new Desk shows no positions message while a first read is pending, and shows it after a failed one': async (page) => {
+  'the Deskshows no positions message while a first read is pending, and shows it after a failed one': async (page) => {
     for (const path of ['/portfolio', '/positions']) {
-      await openDesk(page, { ...deskState(true), hang: path });
+      await openDesk(page, { ...deskState(), hang: path });
       await page.getByRole('link', { name: HEALTHY, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       expect(await page.getByText(POSITIONS_FAILED).count() === 0, `${path}: a pending read shows as failed`);
       await page.unrouteAll();
-      await openDesk(page, { ...deskState(true), [path]: undefined });
+      await openDesk(page, { ...deskState(), [path]: undefined });
       await page.getByText(POSITIONS_FAILED, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       const shown = await page.getByText(path === '/portfolio' ? 'Open paper position' : 'Agent position needs attention: open it').count();
       expect(shown === 0, `${path}: a failed first read shows a position`);
       await page.unrouteAll();
     }
-  },
-  'the old Desk keeps the attention link after a failed read and shows no message': async (page) => {
-    await page.clock.install();
-    const state = deskState(false);
-    await openDesk(page, state);
-    const link = page.getByRole('link', { name: 'Agent position needs attention: open it', exact: true });
-    await link.waitFor({ timeout: SETTLE_CAP_MS });
-    delete state['/positions'];
-    await Promise.all([page.waitForResponse((r) => r.url().includes('/api/v1/positions') && r.status() === 500), page.clock.fastForward(60_000)]);
-    await page.waitForTimeout(500);
-    expect(await link.count() === 1, 'the link is gone');
-    expect(await page.locator('main .msg').count() === 0 && await page.getByText(POSITIONS_FAILED).count() === 0, 'the old Desk shows a message');
   },
   'a failed read of the instrument page keeps the typed text and shows the time of the last good read': async (page) => {
     await page.clock.install({ time: FIRST_READ });

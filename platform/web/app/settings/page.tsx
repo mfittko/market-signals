@@ -1,7 +1,6 @@
 'use client';
 import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { useAddressed } from '@/lib/alerts';
 import { api, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
 import { pairOf, pausesOf } from '@/lib/bots';
 import { LABELS, loadSettings, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
@@ -41,10 +40,6 @@ export default function SettingsPage() {
   const [recovered, setRecovered] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { if (recovered) heading.current?.focus({ preventScroll: true }); }, [recovered]);
-  // the browser looks for the card of the address before the cards exist
-  const shown = loaded && !!data;
-  const tabs = data?.settings.newDesign === true; // with the tabs, SettingsTabs reads the address
-  useAddressed(shown && !tabs ? location.hash.slice(1) : '', 'start');
 
   if (!loaded) return <main className="wrap"><Loading full /></main>;
   if (!data) return (
@@ -56,14 +51,13 @@ export default function SettingsPage() {
   const s = data.settings;
 
   return (
-    <main className={`wrap${tabs ? ' settings-new' : ''}`}>
+    <main className="wrap settings-page">
       <div className="top"><div className="left"><h1 ref={heading} tabIndex={-1}>Settings</h1></div><LogOut /></div>
-      <SettingsTabs on={tabs} side={[
-        // these cards show the held settings, and a new key would drop their message and focus
-        ['bots', <GoBotsCard tabs={tabs} bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />],
+      <SettingsTabs cards={[
+        // these two cards show the held settings, and a new key would drop their message and focus
+        ['bots', <GoBotsCard bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />],
         ['alerts', <WatchersCard reload={reloadAll} />],
-        ['theme', <DesignCard reload={reloadAll} />],
-      ]} main={[
+        ['theme', <DesignCard />],
         ['models', <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>],
         ['alerts', <CardSave name="Alerts and notifications" reload={reloadAll}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>],
         ['filter', <CardSave name="Signal filter and news" reload={reloadAll}>{(save) => <FilterCard key={epoch} s={s} {...save} />}</CardSave>],
@@ -168,7 +162,7 @@ function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) 
 type StrategySummary = { name: string; activeVersion: number | null; archived: boolean };
 
 // Each patch carries the whole stored bot block, because the api replaces it, and changes one field of one bot.
-function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bots: Bots; loading: boolean; reload: () => Promise<boolean>; epoch: number }) {
+function GoBotsCard({ bots, loading, reload, epoch }: { bots: Bots; loading: boolean; reload: () => Promise<boolean>; epoch: number }) {
   const saving = useGoSave();
   const card = useRef<HTMLDivElement>(null);
   const save = (combo: string, field: BotEntry, done: string) => saving.save(({ bot }) => ({
@@ -217,9 +211,9 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
   const paused = Object.entries(rows).filter(([combo, b]) => !isOff(b) && pauses?.get(pairOf(combo))).length;
   const count = unread ? 'state unknown' : pauses ? `${on} of ${Object.keys(rows).length} on${paused ? `, ${paused} paused` : ''}` : 'reading state…';
   return (
-    // with the tabs, an id would make the browser scroll the row of tabs away for #bots
-    <div id={tabs ? undefined : 'bots'} ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
-      <BotTable bots={rows} count={count} fields={(combo, name, bot) => bot && <BotFields key={epoch} tabs={tabs} name={name} bot={bot} strategies={strategies} loading={loading}
+    // without an id, because the browser would scroll the row of tabs away for #bots
+    <div ref={card} tabIndex={-1} role="group" aria-label="Paper bots">
+      <BotTable bots={rows} count={count} fields={(combo, name, bot) => bot && <BotFields key={epoch} name={name} bot={bot} strategies={strategies} loading={loading}
         save={(field, done) => save(combo, field, done)} />} control={(combo, name, bot) => {
         const pair = pairOf(combo);
         return <div className="bot-control">
@@ -235,7 +229,7 @@ function GoBotsCard({ tabs, bots, loading, reload, epoch }: { tabs: boolean; bot
         {strategies === null && <p className="msg err" role="alert">The strategies could not be read. Reload the page to try again.</p>}
         <PaidDecisions health={health} opened={paidOpened} changed={paidChanged} />
         <SaveNote saving={saving} reload={reload} card={card} />
-        <AddBot tabs={tabs} loading={loading} add={(pair) => {
+        <AddBot loading={loading} add={(pair) => {
           const name = pair.replace('|', ' ');
           if (known.has(pair)) saving.setNote({ ok: false, text: `The ${name} paper bot exists already.` });
           else void save(pair, { enabled: false }, `Added. The ${name} paper bot is off.`);
@@ -291,7 +285,7 @@ function PaidDecisions({ health, opened, changed }: { health?: Health; opened: (
   </>;
 }
 
-function AddBot({ tabs, loading, add }: { tabs: boolean; loading: boolean; add: (pair: string) => void }) {
+function AddBot({ loading, add }: { loading: boolean; add: (pair: string) => void }) {
   const [symbols, setSymbols] = useState<string[] | null>(); // undefined before the answer and null after a failed read
   useEffect(() => { api<{ instruments: { symbol: string }[] }>('/desk').then((d) => setSymbols(d.instruments.map((i) => i.symbol).sort())).catch(() => setSymbols(null)); }, []);
   if (symbols === null) return <p className="msg err" role="alert">The instruments could not be read. Reload the page to try again.</p>;
@@ -300,7 +294,6 @@ function AddBot({ tabs, loading, add }: { tabs: boolean; loading: boolean; add: 
     const fields = new FormData(e.currentTarget);
     add(`${fields.get('instrument')}|${fields.get('timeframe')}`);
   };
-  const alerts = '"Signal alerts per market"';
   return <>
     <form className="form" style={{ gridTemplateColumns: 'minmax(0, 1fr) auto auto', alignItems: 'end', marginTop: 12 }} onSubmit={submit}>
       <label>Instrument
@@ -313,13 +306,13 @@ function AddBot({ tabs, loading, add }: { tabs: boolean; loading: boolean; add: 
       <button type="submit" disabled={loading || !symbols}>Add bot</button>
     </form>
     {/* a plain link, because only a native change of the hash opens another tab; the tab takes the focus, as the link goes out of view */}
-    <p className="small muted">A new bot starts switched off. Before you switch it on, choose its <Link href="/strategies">strategy</Link> and tick its pair under {tabs
-      ? <a href="/settings#alerts" onClick={() => document.getElementById('settings-tab-alerts')?.focus()}>{alerts}</a> : alerts}.</p>
+    <p className="small muted">A new bot starts switched off. Before you switch it on, choose its <Link href="/strategies">strategy</Link> and tick its pair under <a
+      href="/settings#alerts" onClick={() => document.getElementById('settings-tab-alerts')?.focus()}>"Signal alerts per market"</a>.</p>
   </>;
 }
 
 // The strategy saves on selection. The allocation is a draft until Enter or Save, and a refused save keeps it.
-function BotFields({ tabs, name, bot, strategies, loading, save }: { tabs: boolean; name: string; bot: BotEntry; strategies?: string[] | null; loading: boolean; save: (field: BotEntry, done: string) => Promise<boolean> }) {
+function BotFields({ name, bot, strategies, loading, save }: { name: string; bot: BotEntry; strategies?: string[] | null; loading: boolean; save: (field: BotEntry, done: string) => Promise<boolean> }) {
   const stored = String(bot.allocationPct ?? '');
   const [draft, setDraft] = useState<string>(); // undefined shows the stored value
   const names = [...new Set([...(bot.strategyName ? [bot.strategyName] : []), ...(strategies ?? [])])];
@@ -332,7 +325,7 @@ function BotFields({ tabs, name, bot, strategies, loading, save }: { tabs: boole
   return (
     <form className="form bot-fields" onSubmit={submit}>
       <label>Strategy{strategies === null && ' (the list could not be read)'}
-        <select className={strategies === null ? 'unread' : undefined} value={bot.strategyName ?? ''} disabled={loading || !strategies} aria-label={`${name} strategy`} title={(tabs && bot.strategyName) || undefined}
+        <select className={strategies === null ? 'unread' : undefined} value={bot.strategyName ?? ''} disabled={loading || !strategies} aria-label={`${name} strategy`} title={bot.strategyName || undefined}
           onChange={(e) => void save({ strategyName: e.target.value }, `Saved. The ${name} paper bot uses the strategy ${e.target.value}.`)}>
           {!bot.strategyName && <option value="" disabled>Choose a strategy</option>}
           {names.map((n) => <option key={n} value={n}>{n}</option>)}
@@ -395,7 +388,7 @@ function BotTable({ bots, count, control, fields, children }: { bots: Rows; coun
   return (
     <Card title="Paper bots" aside={<span className="muted small">{count}</span>}>
       {rows.length === 0 ? <div className="empty">No bots configured.</div> : (
-        // the new design changes the display of these elements, which removes their built-in table roles
+        // globals.css changes the display of these elements, which removes their built-in table roles
         <div className="scroll"><table className="bot-table" role="table">
           <thead><tr role="row"><th role="columnheader">Bot</th><th role="columnheader">On</th></tr></thead>
           <tbody>{rows.map(([combo, b]) => {
