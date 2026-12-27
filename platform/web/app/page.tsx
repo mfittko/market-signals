@@ -233,7 +233,7 @@ export default function Desk() {
 
   return (
     <main className="wrap low-top desk-page">
-      <div className="top"><div className="left"><h1>Desk</h1><ModeChip mode={mode} />
+      <div className="top"><div className="left"><h1>Desk</h1>{(mode || health !== undefined) && <ModeChip mode={mode} />}
         {rows && trades > 0 && <Link href="/portfolio" className="small realized muted" title="Closed paper trades, including the previous bot versions">Realized <span className={total >= 0 ? 'good-t' : 'bad-t'}>{money(total)}</span> · {wins} of {trades} trades won</Link>}</div>
         <div className="left controls">{controls}</div>
         {(lost || !error) && <div className="system" role="status">

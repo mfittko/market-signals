@@ -2416,7 +2416,7 @@ Object.assign(PAGE_CHECKS, {
       await page.unrouteAll();
     }
   },
-  'in each new design the text size of a figure on the Portfolio page and on the position page keeps to its share of the width of the box': async (page) => {
+  'in each added design the text size of a figure on the Portfolio page and on the position page keeps to its share of the width of the box': async (page) => {
     // not the width of the text: it depends on the installed fonts, and a machine without the fonts of a design takes a wider one
     const shares = { ledger: 19, grid: 20.7, signpost: 23 }; // percent, as in designs.css
     for (const [name, open] of [['the Portfolio page', () => CHART_PAGES.portfolio(page)], ['the position page', () => page.goto(BASE + targets['/positions/[id]'], { waitUntil: 'load' })]]) {
@@ -2431,7 +2431,7 @@ Object.assign(PAGE_CHECKS, {
       }
     }
   },
-  'in each new design a first-level heading inside a Markdown answer stays small': async (page) => {
+  'in each added design a first-level heading inside a Markdown answer stays small': async (page) => {
     await page.goto(BASE + '/alerts', { waitUntil: 'load' });
     for (const design of LOOKS.design) {
       const size = await page.evaluate((name) => {
@@ -2550,6 +2550,8 @@ Object.assign(PAGE_CHECKS, {
     state.hang = '/health'; // the read of the bots needs its answer
     await page.goto(BASE + '/', { waitUntil: 'load' });
     await noStep('before the first read of the bots');
+    await page.getByRole('heading', { name: 'Desk', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await page.getByText('Mode unknown', { exact: true }).count() === 0, 'the header reports an unknown mode before the first health answer');
     state.hang = false;
     const { '/settings': settings } = state;
     delete state['/settings'];
