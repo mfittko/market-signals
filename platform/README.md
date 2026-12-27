@@ -295,7 +295,8 @@ Each change of a console page meets this standard, phones that are held sideways
    - Buttons, tabs, selects, text fields and the title lines of folded sections are at least 40 px high. The market and
      size buttons and the select of the Desk, the tabs of Settings and the links of the menu are at least 44 px high, and
      the title lines of raw data (`.json`) at least 24 px. The smoke test measures them. Text areas, checkboxes, links in
-     the text, buttons that look like a link, the star and the row buttons in the table of versions have no smallest height.
+     the text, buttons that look like a link and the row buttons in the table of versions have no smallest height. The star
+     keeps its own smallest size of 28 by 28 px.
    - Something that can be pressed is never a pill. In Standard, the bot link and the label "Signal alerts" on the
      instrument page have the corner `--radius`. The bot mark inside a Desk tile may be round, because the whole tile is
      the link.

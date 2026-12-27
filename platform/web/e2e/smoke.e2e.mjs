@@ -225,7 +225,8 @@ const unnamedControls = () => {
     .map((el) => el.outerHTML.slice(0, 120));
 };
 // Runs in the page: each visible control that is too low, with its height and the start of its markup. Buttons that look like
-// a link, the star and the row buttons in the table of versions have no smallest height.
+// a link and the row buttons in the table of versions have no smallest height. The star keeps its own smallest size of
+// 28 by 28 px, which this check does not read.
 const lowControls = () => [...document.querySelectorAll('button, select, input:not([type=checkbox]), summary, .seg, .nav a')]
   .filter((el) => el.checkVisibility() && !el.matches('.linkish, .fav, .versions button'))
   .map((el) => ({ el, height: el.getBoundingClientRect().height, want: el.matches('.desk-page :is(.seg, select), .settings-tabs button, .nav a') ? 44 : el.matches('.json summary') ? 24 : 40 }))
@@ -447,7 +448,7 @@ const PAGE_CHECKS = {
     // both ends wrap, and a modified key changes nothing
     for (const [key, at] of [['ArrowRight', 1], ['ArrowRight', 0], ['ArrowLeft', 1], ['ArrowLeft', 0], ['End', 1], ['Home', 0], ['Shift+ArrowRight', 0]]) await expectTab(key, at);
   },
-  ...Object.fromEntries(Object.entries({ 'phone width': VIEWPORTS.phone, ...LANDSCAPE }).map(([vp, viewport]) => [`run chart labels with five-digit prices fit at ${vp}`, async (page) => {
+  ...Object.fromEntries(Object.entries({ 'phone width': VIEWPORTS.phone, ...LANDSCAPE }).map(([vp, viewport]) => [`run chart labels with long prices fit at ${vp}`, async (page) => {
     const detail = await getJSON('/api/v1' + runPath);
     detail.run.proposal = { action: 'open', side: 'short', stop: 25120.4, target: 24780.6 };
     detail.run.legacyDecision = { action: 'open', side: 'short', stop: 25190.4, target: 24650.6 };
@@ -461,12 +462,21 @@ const PAGE_CHECKS = {
     for (const text of ['agent stop 25120.4', 'agent target 24780.6', 'engine stop 25190.4', 'engine target 24650.6', 'price 25010.5']) await chart.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     const card = await page.locator('.chart-card').innerText();
     expect(card.includes('price at the time') && !/entry/i.test(card), `the chart card reads ${card}`);
-    const cut = await chart.evaluate((svg) => {
-      const right = svg.getBoundingClientRect().right;
-      return [...svg.querySelectorAll('text')].map((t) => [t.textContent, t.getBoundingClientRect().right - right]).filter(([, over]) => over > 0);
-    });
-    expect(!cut.length, `labels past the right edge, in px: ${JSON.stringify(cut)}`);
-    if (viewport === VIEWPORTS.phone) return; // only the low chart moves labels apart
+    const expectInside = async () => {
+      const cut = await chart.evaluate((svg) => {
+        const right = svg.getBoundingClientRect().right;
+        return [...svg.querySelectorAll('text')].map((t) => [t.textContent, t.getBoundingClientRect().right - right]).filter(([, over]) => over > 0);
+      });
+      expect(!cut.length, `labels past the right edge, in px: ${JSON.stringify(cut)}`);
+    };
+    await expectInside();
+    if (viewport === VIEWPORTS.phone) {
+      detail.run.proposal = { action: 'open', side: 'long', stop: 25120.4, target: 100020 };
+      await page.reload({ waitUntil: 'load' });
+      await chart.getByText('agent target 100020.0', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      await expectInside();
+      return; // only the low chart moves labels apart
+    }
     expect(await chart.locator('polygon').count() === 1, 'the chart shows no mark of the flip');
     await checkLevels(chart, '25190.4,25120.4,25010.5,24780.6,24650.6');
   }])),

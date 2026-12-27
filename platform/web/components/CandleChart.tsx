@@ -86,11 +86,11 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   }, []);
   const narrow = W < 560;
   const H = low || (narrow ? 300 : tall);
-  // The right margin holds the price labels. Long labels ("engine target 24650.6", "price 91.344") only exist on
+  // The right margin holds the price labels. Long labels ("agent target 100020.0", "price 91.344") only exist on
   // run pages, so other charts use a narrow margin and give the plot the space.
   const longLabels = price != null || !!agent || !!engine;
   // In a low chart the text of a time mark stands above the plot, clear of a sell mark on the highest bar.
-  const PAD = { l: 8, r: longLabels ? 156 : (narrow ? 80 : 88), t: low ? 22 : 14, b: 32 };
+  const PAD = { l: 8, r: longLabels ? 164 : (narrow ? 80 : 88), t: low ? 22 : 14, b: 32 };
   const fitW = Math.max(10, Math.floor((W - PAD.l - PAD.r) / MIN_BAR));
   // The candles from the alert bar on, with some room before it. Set once, so new candles do not move the view back to it.
   const [alertSpan, setAlertSpan] = useState(0);
