@@ -53,14 +53,14 @@ export function WatchersCard({ reload }: { reload: Reload }) {
   );
 }
 
-// One stored switch with its own save. unset is the state of a key that is not stored.
-function SettingSwitch({ name, field, unset, hint, reload, children }: { name: string; field: 'noTradeGateEnabled' | 'newDesign'; unset: boolean; hint: string; reload: Reload; children: ReactNode }) {
+// The switch of the no-trade gate with its own save. The gate is on while its key is not stored.
+function SettingSwitch({ name, hint, reload, children }: { name: string; hint: string; reload: Reload; children: ReactNode }) {
   const { data, loading } = useSettings();
   const saving = useGoSave();
   const card = useRef<HTMLDivElement>(null);
   return <div className="form" ref={card} tabIndex={-1} role="group" aria-label={name}>
-    <label><span><input type="checkbox" disabled={!data || loading > 0} checked={data?.settings[field] ?? unset}
-      onChange={(e) => { const on = e.target.checked; void saving.save(() => ({ [field]: on }), 'Saved.'); }} /> {children}</span></label>
+    <label><span><input type="checkbox" disabled={!data || loading > 0} checked={data?.settings.noTradeGateEnabled ?? true}
+      onChange={(e) => { const noTradeGateEnabled = e.target.checked; void saving.save(() => ({ noTradeGateEnabled }), 'Saved.'); }} /> {children}</span></label>
     <span className="small muted">{hint}</span>
     <SaveNote saving={saving} reload={reload} card={card} />
   </div>;
@@ -78,12 +78,9 @@ function LookChoice({ name, look, choices }: { name: string; look: Look; choices
   </div>;
 }
 
-export const DesignCard = ({ reload }: { reload: Reload }) => <Card title="Theme"><div className="form">
+export const DesignCard = () => <Card title="Theme"><div className="form">
   <LookChoice name="Design" look="design" choices={[['Standard'], ['Ledger', 'ledger'], ['Grid', 'grid'], ['Signpost', 'signpost']]} />
   <LookChoice name="Colours" look="theme" choices={[['Light', 'light'], ['Dark', 'dark'], ['As the device']]} />
-  {/* last in the card: with the tabs the page is short, and a low screen that was scrolled far down then shows its end */}
-  <SettingSwitch name="Console design" field="newDesign" unset={false} reload={reload}
-    hint="When on, the Desk shows the system status and your open paper positions, and it lists markets with a paused bot first. The Settings page shows its cards in tabs. The switch applies to every browser.">New design</SettingSwitch>
 </div></Card>;
 
 type Reload = () => Promise<boolean>;
@@ -159,7 +156,7 @@ export function AlertsCard({ s, run, busy, epoch, reload }: { s: MoreSettingsDat
   return (
     <div id="notifications"><Card title="Alerts and notifications">
       <div className="form">
-        <SettingSwitch name="No-trade gate" field="noTradeGateEnabled" unset reload={reload}
+        <SettingSwitch name="No-trade gate" reload={reload}
           hint="Alert rules are not muted.">Mute alerts and block new paper entries during wide spreads or thin hours</SettingSwitch>
         <div>
           <strong>Desktop notifications from this console</strong>
