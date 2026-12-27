@@ -81,7 +81,7 @@ export function EquityChart({ points, baseline }: { points: EquityPoint[]; basel
           <text key={i} x={g.x(t)} y={H - 6} textAnchor={i === 0 ? 'start' : i === g.xt.length - 1 ? 'end' : 'middle'} fontSize="12" fill="currentColor" opacity=".65">{day(t)}</text>
         ))}
         <line x1={m.l} x2={w - m.r} y1={g.y(baseline)} y2={g.y(baseline)} stroke="currentColor" strokeOpacity=".4" strokeDasharray="4 4" />
-        <text x={w - m.r} y={g.y(baseline) - 5} textAnchor="end" fontSize="11" fill="currentColor" opacity=".65">start {fmt(baseline)}</text>
+        <text x={w - m.r} y={g.y(baseline) - 5} textAnchor="end" fontSize="12" fill="currentColor" opacity=".65">start {fmt(baseline)}</text>
         <path d={area} fill={color} opacity=".12" />
         <path d={line} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" />
         <circle cx={g.x(last.t)} cy={g.y(last.v)} r="4" fill={color} />

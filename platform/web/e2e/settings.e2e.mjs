@@ -1026,7 +1026,7 @@ for (const width of [1280, 390]) {
       const { width: w, height: h } = await area.boundingBox();
       assert.ok(w >= 40 && h >= 40, `the tap area is ${w} x ${h} px`);
       let on = await box.isChecked();
-      // 2 px inside each corner, because the cell has a border line of 1 px and the chip has round ends
+      // 2 px inside each corner, because the cell has a border line of 1 px and the chip has a rounded corner of 7 px
       const inset = await area.evaluate((el) => (el.tagName === 'TD' ? 2 : 14));
       for (const [x, y] of [[inset, 2], [w - inset, 2], [inset, h - 3], [w - inset, h - 3], [w / 2, h / 2]]) {
         await area.click({ position: { x, y } });

@@ -121,12 +121,32 @@ test('no pill rule sets an opacity', () => {
   assert.deepEqual(pills.filter(({ decl }) => 'opacity' in decl).map((r) => r.selector), []);
 });
 
+const web = new URL('../', import.meta.url);
+const sources = Object.fromEntries(['app', 'components'].flatMap((dir) => readdirSync(new URL(dir, web), { recursive: true })
+  .filter((f) => f.endsWith('.tsx')).map((f) => [`${dir}/${f}`, readFileSync(new URL(`${dir}/${f}`, web), 'utf8')])));
+
 test('no inline style of a page or component sets an opacity', () => {
-  const root = new URL('../', import.meta.url);
-  const files = ['app', 'components'].flatMap((dir) => readdirSync(new URL(dir, root), { recursive: true }).filter((f) => f.endsWith('.tsx')).map((f) => `${dir}/${f}`));
-  assert.ok(files.includes('app/page.tsx') && files.includes('components/PredictionPanel.tsx'), 'the scan does not see the pages and components');
+  assert.ok('app/page.tsx' in sources && 'components/PredictionPanel.tsx' in sources, 'the scan does not see the pages and components');
   // an SVG attribute is written opacity=, a style property opacity:
-  assert.deepEqual(files.filter((f) => /\bopacity\s*:/.test(readFileSync(new URL(f, root), 'utf8'))).sort(), []);
+  assert.deepEqual(Object.keys(sources).filter((f) => /\bopacity\s*:/.test(sources[f])).sort(), []);
+});
+
+test('no text is smaller than 12px in a style sheet, a page or a component', () => {
+  // the declarations whose size is not at least 12px, not inherited and not --fs-small; a size in another unit counts as too small
+  const small = (text) => [...text.matchAll(/(?:\bfont(?:-size)?|--fs-small)\s*:\s*([^;}]+)/g)]
+    .filter(([, value]) => !/^(?:inherit$|var\(--fs-small\))/.test(value) && !(/^(?:min\()?([\d.]+)px/.exec(value)?.[1] >= 12)).map(([found]) => found);
+  // the number of an SVG attribute, fontSize="12" or fontSize={12}, and of a style property, fontSize: 12
+  const smallInline = (text) => [...text.matchAll(/\bfontSize(?:=["{]|:\s*)([^,"}]+)/g)].filter(([, value]) => !(value >= 12)).map(([found]) => found);
+  assert.deepEqual(small('th { font-size: 11px; }'), ['font-size: 11px']);
+  assert.deepEqual(smallInline('<text fontSize={11}>'), ['fontSize={11']);
+  assert.deepEqual([css, designCss, read('runs/coverage/coverage.module.css')].flatMap(small), []);
+  assert.deepEqual(Object.values(sources).flatMap(smallInline), []);
+});
+
+test('no design sets the height of a control', () => {
+  const height = /(?<!line-)\bheight\s*:/;
+  assert.match(css, height); // the pattern sees the heights of globals.css
+  assert.doesNotMatch(designCss, height);
 });
 
 test('no pill rule runs an animation that changes the opacity', () => {
