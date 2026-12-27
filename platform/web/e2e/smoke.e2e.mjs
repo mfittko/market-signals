@@ -1,11 +1,11 @@
 // Route-family smoke of the built console. It drives every page under app/ in WebKit at a
-// desktop and a phone width, in light and dark, and measures the layout of each page at nine widths and two
-// sizes of a phone in landscape, against a running console (next start) that proxies /api/v1 to an isolated Go API.
+// desktop and a phone width, in light and dark, reads the height of each control, and measures the layout of each page at
+// nine widths and two sizes of a phone in landscape, against a running console (next start) that proxies /api/v1 to an isolated Go API.
 // No engine runs, and no page may name one as a live source. The two routes
 // that need the market data provider are answered from fixtures/market-data.json inside the browser. Label checks read the mode chip
 // on / and /runs and the execution text, snapshot source and proposal text on the run page. One more check answers one
 // run detail with a malformed body and expects the compatibility error on the run page. The catalogue checks read
-// touch sizes, focus outlines, running animations and api requests; the archive checks drive the confirmation
+// focus outlines, running animations and api requests; the archive checks drive the confirmation
 // dialog of /strategies with the keyboard against stubbed strategy routes. The bot use check reads the filters, the
 // row and the Archive button of a strategy that only a paper bot uses. Two more checks of that page read the results in the
 // list, the verdicts on a phone and the words of the coach. The tab check drives the history tabs of the
@@ -25,7 +25,7 @@
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
 // check measures each tab of the Settings page, one follows the links to a tab, and one
 // measures the Desk and the instrument page in every design. One check compares the headings of number columns with their
-// figures in the design Ledger, and one reads the size of a heading in a Markdown answer. The checks of failed reads
+// figures in the design Ledger, and one reads the sizes of headings and footnote marks in a Markdown answer. The checks of failed reads
 // read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
@@ -224,6 +224,14 @@ const unnamedControls = () => {
     .filter((el) => el.checkVisibility() && !named(el))
     .map((el) => el.outerHTML.slice(0, 120));
 };
+// Runs in the page: each visible control that is too low, with its height and the start of its markup. Buttons that look like
+// a link and the row buttons in the table of versions have no smallest height. The star keeps its own smallest size of
+// 28 by 28 px, which this check does not read.
+const lowControls = () => [...document.querySelectorAll('button, select, input:not([type=checkbox]), summary, .seg, .nav a')]
+  .filter((el) => el.checkVisibility() && !el.matches('.linkish, .fav, .versions button'))
+  .map((el) => ({ el, height: el.getBoundingClientRect().height, want: el.matches('.desk-page :is(.seg, select), .settings-tabs button, .nav a') ? 44 : el.matches('.json summary') ? 24 : 40 }))
+  .filter(({ height, want }) => height < want)
+  .map(({ el, height, want }) => `${height} px, want ${want}: ${el.outerHTML.slice(0, 120)}`);
 // the texts of a chart that touch another text or a mark of a signal
 const labelOverlaps = (chart) => chart.evaluate((svg) => {
   const parts = [...svg.querySelectorAll('text, polygon')].map((el) => ({ name: el.textContent || 'mark', text: el.tagName === 'text', box: el.getBoundingClientRect() }));
@@ -440,7 +448,7 @@ const PAGE_CHECKS = {
     // both ends wrap, and a modified key changes nothing
     for (const [key, at] of [['ArrowRight', 1], ['ArrowRight', 0], ['ArrowLeft', 1], ['ArrowLeft', 0], ['End', 1], ['Home', 0], ['Shift+ArrowRight', 0]]) await expectTab(key, at);
   },
-  ...Object.fromEntries(Object.entries({ 'phone width': VIEWPORTS.phone, ...LANDSCAPE }).map(([vp, viewport]) => [`run chart labels with five-digit prices fit at ${vp}`, async (page) => {
+  ...Object.fromEntries(Object.entries({ 'phone width': VIEWPORTS.phone, 'the narrowest phone': { width: 320, height: 844 }, ...LANDSCAPE }).map(([vp, viewport]) => [`run chart labels with long prices fit at ${vp}`, async (page) => {
     const detail = await getJSON('/api/v1' + runPath);
     detail.run.proposal = { action: 'open', side: 'short', stop: 25120.4, target: 24780.6 };
     detail.run.legacyDecision = { action: 'open', side: 'short', stop: 25190.4, target: 24650.6 };
@@ -448,20 +456,43 @@ const PAGE_CHECKS = {
     // the levels stand close together at the top, and the mark of the flip stands below the lowest bar
     detail.snapshot.payload.flip = { signal: 'buy', time: detail.snapshot.payload.candles[2].time };
     await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: detail }));
+    const upright = viewport.height > viewport.width;
+    // more bars than an upright phone shows, so a plot with room for it has a second time label
+    const candles = Array.from({ length: 40 }, (_, i) => ({ time: new Date(Date.UTC(2026, 10, 20, 11, i)).toISOString(), open: 93.4, high: 93.7, low: 92.9, close: 93.1, volume: 100 }));
+    if (upright) await page.route(BASE + '/api/v1' + runPath + '/chart', (route) => route.fulfill({ json: { candles, source: 'snapshot' } }));
     await page.setViewportSize(viewport);
     await page.goto(BASE + runPath, { waitUntil: 'load' });
     const chart = page.locator('.chart-card svg[role="img"]');
     for (const text of ['agent stop 25120.4', 'agent target 24780.6', 'engine stop 25190.4', 'engine target 24650.6', 'price 25010.5']) await chart.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     const card = await page.locator('.chart-card').innerText();
     expect(card.includes('price at the time') && !/entry/i.test(card), `the chart card reads ${card}`);
-    const cut = await chart.evaluate((svg) => {
-      const right = svg.getBoundingClientRect().right;
-      return [...svg.querySelectorAll('text')].map((t) => [t.textContent, t.getBoundingClientRect().right - right]).filter(([, over]) => over > 0);
-    });
-    expect(!cut.length, `labels past the right edge, in px: ${JSON.stringify(cut)}`);
-    if (viewport === VIEWPORTS.phone) return; // only the low chart moves labels apart
-    expect(await chart.locator('polygon').count() === 1, 'the chart shows no mark of the flip');
+    const expectInside = async () => {
+      const cut = await chart.evaluate((svg) => {
+        const right = svg.getBoundingClientRect().right;
+        return [...svg.querySelectorAll('text')].map((t) => [t.textContent, t.getBoundingClientRect().right - right]).filter(([, over]) => over > 0);
+      });
+      expect(!cut.length, `labels past the right edge, in px: ${JSON.stringify(cut)}`);
+    };
+    await expectInside();
     await checkLevels(chart, '25190.4,25120.4,25010.5,24780.6,24650.6');
+    if (upright) {
+      // the drawing has the width of its box, so the browser does not scale the 12px text
+      const { drawn, shown, times } = await chart.evaluate((svg) => ({
+        drawn: svg.viewBox.baseVal.width, shown: svg.getBoundingClientRect().width,
+        times: [...svg.querySelectorAll('text')].filter((t) => /^(?:\d\d:\d\d|[A-Z][a-z]{2} \d+)$/.test(t.textContent)).map((t) => t.getBoundingClientRect()).map(({ left, right }) => ({ left, right })),
+      }));
+      expect(Math.abs(drawn - shown) <= 1, `the drawing is ${drawn} px wide and shows ${shown} px wide`);
+      expect(times.length === (viewport.width === 320 ? 1 : 2) && times.every((t, i) => !i || t.left > times[i - 1].right), `the time labels are at ${JSON.stringify(times)}`);
+      // the text of the snapshot mark is wider than the bars to its right, beside the label of the highest level, and an axis
+      // value stands just below the label of the engine stop
+      detail.run.proposal = { action: 'open', side: 'long', stop: 60000, target: 100020 };
+      detail.run.legacyDecision = { action: 'open', side: 'long', stop: 86460, target: 45000 };
+      detail.snapshot.payload.asOf = candles[35].time;
+      await page.reload({ waitUntil: 'load' });
+      for (const text of ['agent target 100020.0', 'snapshot']) await chart.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      await expectInside();
+      await checkLevels(chart, '100020.0,86460.0,60000.0,45000.0,25010.5');
+    } else expect(await chart.locator('polygon').count() === 1, 'the chart shows no mark of the flip');
   }])),
   ...Object.fromEntries(Object.entries(LANDSCAPE).map(([vp, viewport]) => [`run chart labels below the candles and a sell mark on the highest bar near the snapshot fit at ${vp}`, async (page) => {
     const detail = await getJSON('/api/v1' + runPath);
@@ -1793,6 +1824,18 @@ Object.assign(PAGE_CHECKS, {
       expect(await page.locator('.top').getByText(/^Bot /).count() === 0, `${account} shows a bot state on M1`);
     }
   },
+  'the bot link and the label Signal alerts of the instrument page have the corner of a button, with a bot that is on and one that is paused': async (page) => {
+    await page.route(BASE + '/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { bot: { bots: { 'SMOKE/TEST|M5': { enabled: true } } } } } }));
+    for (const [state, bots] of [['on', []], ['paused', [{ combo: 'SMOKE/TEST|M5', pause: { id: 1, reason: 'loss' } }]]]) {
+      await page.route(BASE + '/api/v1/health', (route) => route.fulfill({ json: { ...health, bots } }));
+      for (const granularity of ['M1', 'M5']) { // M1 shows the bot of another timeframe, whose mark stands inside its link
+        await openAlert(page, `granularity=${granularity}`);
+        await page.locator('.top').getByRole('link', { name: `Bot ${state} · M5`, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+        const corners = await page.locator('.top :is(.bot-on, .chip)').evaluateAll((els) => els.map((el) => `${el.textContent.trim()} ${getComputedStyle(el).borderRadius}`));
+        expect(corners.join() === `Bot ${state} · M5 7px,Signal alerts ${granularity} 7px`, `${granularity}: the corners are ${corners}`);
+      }
+    }
+  },
   'a paper trade and an open position link to the timeframe of their bot': async (page) => {
     await openFeed(page);
     const hrefs = async (name) => (await page.locator('.feed').getByRole('link', { name, exact: true }).evaluateAll((els) => els.map((el) => el.getAttribute('href')))).sort().reverse();
@@ -2377,7 +2420,7 @@ Object.assign(PAGE_CHECKS, {
       }
     }
   },
-  'each tab of the Settings page has no layout fault at any size, keeps its space above the title and names each control, and the five tabs share one row at 390 px': async (page) => {
+  'each tab of the Settings page has no layout fault at any size, keeps its space above the title, names each control and gives it its height, and the five tabs share one row at 390 px': async (page) => {
     await openSettings(page);
     const tabs = page.getByRole('tab');
     const names = await tabs.allTextContents();
@@ -2396,6 +2439,8 @@ Object.assign(PAGE_CHECKS, {
         await page.setViewportSize(viewport);
         const unnamed = await page.evaluate(unnamedControls);
         expect(!unnamed.length, `${name}, ${viewport.width} px: controls without an accessible name: ${unnamed.join('; ')}`);
+        const low = await page.evaluate(lowControls);
+        expect(!low.length, `${name}, ${viewport.width} px: controls too low: ${low.join('; ')}`);
       }
       const boxes = await tabs.evaluateAll((els) => els.map((el) => { const { top, height } = el.getBoundingClientRect(); return { top, height }; }));
       expect(boxes.every((b) => b.top === boxes[0].top && b.height >= 44), `${name}: the tabs stand at ${JSON.stringify(boxes)}`);
@@ -2416,12 +2461,12 @@ Object.assign(PAGE_CHECKS, {
       await page.unrouteAll();
     }
   },
-  'in each added design the text size of a figure on the Portfolio page and on the position page keeps to its share of the width of the box': async (page) => {
+  'in every design the text size of a figure on the Portfolio page and on the position page keeps to its share of the width of the box': async (page) => {
     // not the width of the text: it depends on the installed fonts, and a machine without the fonts of a design takes a wider one
-    const shares = { ledger: 19, grid: 20.7, signpost: 23 }; // percent, as in designs.css
+    const shares = { standard: 17, ledger: 19, grid: 20.7, signpost: 23 }; // percent, as in globals.css and designs.css
     for (const [name, open] of [['the Portfolio page', () => CHART_PAGES.portfolio(page)], ['the position page', () => page.goto(BASE + targets['/positions/[id]'], { waitUntil: 'load' })]]) {
       await open();
-      for (const design of LOOKS.design) for (const width of [320, 360, 390, 667, 844, 960]) {
+      for (const design of ['standard', ...LOOKS.design]) for (const width of [320, 360, 390, 667, 844, 960]) {
         await page.setViewportSize({ ...LANDSCAPE['a landscape phone'], width });
         const { size, box } = await page.locator('.stats .stat-v').first().evaluate((el, value) => {
           document.documentElement.dataset.design = value;
@@ -2431,18 +2476,18 @@ Object.assign(PAGE_CHECKS, {
       }
     }
   },
-  'in each added design a first-level heading inside a Markdown answer stays small': async (page) => {
+  'in each design the headings and footnote marks inside a Markdown answer have 12 to 15 px': async (page) => {
     await page.goto(BASE + '/alerts', { waitUntil: 'load' });
-    for (const design of LOOKS.design) {
-      const size = await page.evaluate((name) => {
+    for (const design of ['standard', ...LOOKS.design]) {
+      const sizes = await page.evaluate((name) => {
         document.documentElement.dataset.design = name;
         const answer = document.body.appendChild(document.createElement('div'));
-        answer.className = 'md';
-        const px = parseFloat(getComputedStyle(answer.appendChild(document.createElement('h1'))).fontSize);
+        answer.className = 'bubble-t md';
+        const px = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'sup'].map((tag) => [tag, parseFloat(getComputedStyle(answer.appendChild(document.createElement(tag))).fontSize)]);
         answer.remove();
         return px;
       }, design);
-      expect(size <= 15, `${design}: the heading has ${size} px, want at most 15 px`);
+      for (const [tag, size] of sizes) expect(size >= 12 && size <= 15, `${design}: ${tag} has ${size} px, want 12 to 15 px`);
     }
   },
   'in the design Ledger each heading of a number column stands at the same edge as its figures': async (page) => {
@@ -2853,14 +2898,7 @@ try {
           if (found.contractError) note(`contract error shown: the page did not parse an api response`);
           if (found.scrollWidth > found.innerWidth) note(`horizontal overflow: scrollWidth ${found.scrollWidth} > ${found.innerWidth}`);
           for (const u of await page.evaluate(unnamedControls)) note(`control without an accessible name: ${u}`);
-          if (route === '/catalogue' && vp === 'phone') {
-            const controls = await page.locator('main').locator('button, select, textarea, input:not([type=checkbox])').filter({ visible: true }).all();
-            if (!controls.length) note('no control to measure');
-            for (const c of controls) {
-              const box = await c.boundingBox();
-              if (box.width < 24 || box.height < 24) note(`control smaller than 24 by 24: ${box.width} by ${box.height} ${await c.evaluate((el) => el.outerHTML.slice(0, 120))}`);
-            }
-          }
+          for (const low of await page.evaluate(lowControls)) note(`control too low: ${low}`);
           if (measured) for (const fault of await measureLayout(page)) note(fault);
         } catch (e) {
           note(`check aborted: ${e.message}`);

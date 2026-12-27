@@ -129,7 +129,7 @@ function ShadowAgent({ agent }: { agent: ShadowComparison['agents'][number] }) {
           </tr>)}</tbody>
         </table></div>
         <details>
-          <summary style={{ padding: '8px 0' }}>Other metrics</summary>
+          <summary>Other metrics</summary>
           <dl className="kv" style={{ margin: 0 }}>
             <dt>Missing events</dt><dd>{agent.missing}</dd>
             <dt>Late events</dt><dd>{agent.late}</dd>

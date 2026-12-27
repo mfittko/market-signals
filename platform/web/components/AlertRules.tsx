@@ -48,7 +48,7 @@ export function AlertRules() {
       </p>
       <PhoneMessages s={settings} />
       {pairs && <details>
-        <summary style={{ cursor: 'pointer', lineHeight: '40px' }}>Add a rule</summary>
+        <summary style={{ cursor: 'pointer' }}>Add a rule</summary>
         <p className="small muted" style={{ margin: 0 }}>Choose a watched market. Its chat opens. Describe the alert there, then check the draft and create it.</p>
         <div className="chips" style={{ columnGap: 16 }}>{pairs.map(([i, g]) => <Link key={`${i}|${g}`} style={{ lineHeight: '40px' }} href={`${chartLink(i, g)}#chat`}>{i} {g}</Link>)}</div>
       </details>}
