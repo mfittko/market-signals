@@ -290,7 +290,7 @@ function InstrumentView() {
             <p className="small muted" style={{ marginTop: 0 }}>{d.trades.length} closed paper trades, {won} won, realized <span style={{ color: `var(--${pnl >= 0 ? "good" : "bad"})` }}>{money(pnl)}</span>. Older bot versions included.</p>
             {d.trades.length === 0 ? <div className="empty">No trades for this instrument.</div> : (
               <div className="scroll"><table>
-                <thead><tr><th>Closed</th><th>Side</th><th>Entry</th><th>Exit</th><th>P&amp;L</th><th>Why</th></tr></thead>
+                <thead><tr><th>Closed</th><th>Side</th><th className="num">Entry</th><th className="num">Exit</th><th className="num">P&amp;L</th><th>Why</th></tr></thead>
                 <tbody>{(allTr ? d.trades : d.trades.slice(0, LIMIT)).map((t) => (
                   <tr key={`${t.positionId}-${t.closeTime}`}>
                     <td className="num">{when(t.closeTime)}<div className="muted small">{t.granularity ?? ''} · #{t.positionId}</div></td>

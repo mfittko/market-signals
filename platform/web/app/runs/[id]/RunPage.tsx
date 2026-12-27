@@ -118,7 +118,7 @@ export default function RunPage() {
 
           <Card title="Attempts">
             <div className="scroll"><table>
-              <thead><tr><th>#</th><th>Worker</th><th>Status</th><th>Tools</th><th>Tokens</th></tr></thead>
+              <thead><tr><th>#</th><th>Worker</th><th>Status</th><th className="num">Tools</th><th className="num">Tokens</th></tr></thead>
               <tbody>{attempts.map((a) => (
                 <tr key={a.id}><td>{a.attemptNo}</td><td className="mono">{a.workerId}</td>
                   <td>{a.status}{a.error && <div className="small" style={{ color: 'var(--bad)' }}>{a.error}</div>}</td>

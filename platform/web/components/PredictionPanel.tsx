@@ -193,7 +193,7 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
         <details className="small" style={{ marginTop: 8 }}>
           <summary className="muted">History ({runs.length})</summary>
           <div className="scroll"><table>
-            <thead><tr><th>Asked</th><th>Candle</th><th>Prediction</th><th>Price</th></tr></thead>
+            <thead><tr><th>Asked</th><th className="num">Candle</th><th>Prediction</th><th className="num">Price</th></tr></thead>
             <tbody>{runs.map((r) => (
               <tr key={r.id} aria-selected={r.id === p?.id} style={r.id === p?.id ? { background: 'var(--neutral-bg)' } : undefined}>
                 <td className="num"><button className="linkish" onClick={() => setShownId(r.id)} aria-label={`Show the run from ${day(r.askedAt)} ${hm(r.askedAt)}`}>{day(r.askedAt)} {hm(r.askedAt)}</button></td>

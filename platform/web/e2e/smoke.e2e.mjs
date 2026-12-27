@@ -24,8 +24,9 @@
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
 // check measures the Settings page in both designs, with each tab of the new one, one follows the links to a tab, and one
-// measures the Desk and the instrument page in every design. The checks of failed reads read what the Desk, the
-// instrument page and the position page keep and say.
+// measures the Desk and the instrument page in every design. One check compares the headings of number columns with their
+// figures in the design Ledger. The checks of failed reads read what the Desk, the instrument page and the position page
+// keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -2425,6 +2426,20 @@ Object.assign(PAGE_CHECKS, {
         return { size: parseFloat(getComputedStyle(el).fontSize), box: el.getBoundingClientRect().width };
       }, design);
       expect(size <= box * shares[design] / 100 + 0.1, `${design}, ${width} px: the text size is ${size} px in a box of ${box} px, want at most ${shares[design]} percent`);
+    }
+  },
+  'in the design Ledger each heading of a number column stands at the same edge as its figures': async (page) => {
+    for (const path of ['/catalogue', runPath]) {
+      await page.goto(BASE + path, { waitUntil: 'load' });
+      await page.locator('td.num:not(:first-child)').first().waitFor({ timeout: SETTLE_CAP_MS });
+      const columns = await page.locator('tbody tr:first-child td.num:not(:first-child)').evaluateAll((cells) => {
+        document.documentElement.dataset.design = 'ledger';
+        return cells.map((td) => {
+          const th = td.closest('table').tHead.rows[0].cells[td.cellIndex];
+          return { name: th.textContent, heading: getComputedStyle(th).textAlign, figures: getComputedStyle(td).textAlign };
+        });
+      });
+      expect(columns.length && columns.every((c) => c.heading === 'right' && c.figures === 'right'), `${path}: the columns are aligned as ${JSON.stringify(columns)}`);
     }
   },
   'the links on the Alerts page and on a failed run open their tab of Settings, and the whole page in the old design': async (page) => {

@@ -34,7 +34,7 @@ export default function CataloguePage() {
       </Card>
       <Card title="Table">
         <div className="scroll"><table>
-          <thead><tr><th>Instrument</th><th>Side</th><th>Entry</th><th>Result</th></tr></thead>
+          <thead><tr><th>Instrument</th><th>Side</th><th className="num">Entry</th><th className="num">Result</th></tr></thead>
           <tbody>
             <tr><td>EXAMPLE/ONE</td><td>long</td><td className="num">91.340</td><td className="num good-t">+12.50</td></tr>
             <tr><td>EXAMPLE/TWO</td><td>short</td><td className="num">92.100</td><td className="num bad-t">−4.20</td></tr>
