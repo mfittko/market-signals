@@ -89,8 +89,10 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   // The right margin holds the price labels. Long labels ("agent target 100020.0", "price 91.344") only exist on
   // run pages, so other charts use a narrow margin and give the plot the space.
   const longLabels = price != null || !!agent || !!engine;
-  // In a low chart the text of a time mark stands above the plot, clear of a sell mark on the highest bar.
-  const PAD = { l: 8, r: longLabels ? 164 : (narrow ? 80 : 88), t: low ? 22 : 14, b: 32 };
+  // The text of a time mark stands above the plot in a low chart, clear of a sell mark on the highest bar, and in a narrow
+  // chart with long labels, where it can be wider than the bars to its right and reach the label of the highest level.
+  const above = low > 0 || (narrow && longLabels);
+  const PAD = { l: 8, r: longLabels ? 164 : (narrow ? 80 : 88), t: above ? 22 : 14, b: 32 };
   const fitW = Math.max(10, Math.floor((W - PAD.l - PAD.r) / MIN_BAR));
   // The candles from the alert bar on, with some room before it. Set once, so new candles do not move the view back to it.
   const [alertSpan, setAlertSpan] = useState(0);
@@ -157,7 +159,6 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   const lower = visibleBands.map(b => `${x(b.i)},${y(b.lower)}`);
   const priceAtY = (py: number) => lo + (1 - (py - PAD.t) / ph) * (hi - lo);
   const bw = Math.max(2, slotW * 0.66);
-  let labelled = [...agentLv, ...engineLv].map((l) => l.v).concat(price ? [price] : [], lastPrice ? [lastPrice] : []).map(y);
   // The baseline of each level label. In a low chart the levels stand closer than their texts, so the texts move apart, inside
   // the plot and in the order of their prices.
   const labels = [...agentLv.map((l) => ({ id: `agent-${l.key}`, y: y(l.v) + 4 })), ...engineLv.map((l) => ({ id: `engine-${l.key}`, y: y(l.v) + (low ? 4 : 13) })), ...(price ? [{ id: 'price', y: y(price) + 4 }] : [])];
@@ -165,9 +166,9 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
     labels.sort((a, b) => a.y - b.y);
     labels.forEach((l, i) => { if (i) l.y = Math.max(l.y, labels[i - 1].y + 14); });
     labels.forEach((l, i) => { l.y = Math.min(l.y, PAD.t + ph - (labels.length - 1 - i) * 14); });
-    labelled = labels.map((l) => l.y - 4).concat(lastPrice ? [y(lastPrice)] : []);
   }
   const labelY = (id: string) => labels.find((l) => l.id === id)?.y;
+  const labelled = labels.map((l) => l.y - 4).concat(lastPrice ? [y(lastPrice)] : []);
   // Skip an axis tick when a level label sits within 18px of it, so labels never overprint.
   const ticks = Array.from({ length: 5 }, (_, i) => lo + ((hi - lo) * i) / 4).filter((t) => !labelled.some((v) => Math.abs(v - y(t)) < 18));
   const flipIdx = barAt(flip?.time);
@@ -298,7 +299,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
         {timeMarks.map(([label, i]) => i >= 0 && (
           <g key={label}>
             <line x1={x(i)} x2={x(i)} y1={PAD.t} y2={H - PAD.b} stroke="var(--accent)" strokeWidth={1} strokeDasharray="2 4" />
-            <text x={x(i)} y={low ? 12 : PAD.t + 10} fontSize={12} fill="var(--accent)" textAnchor={i > candles.length * 0.8 ? 'end' : 'start'} dx={i > candles.length * 0.8 ? -4 : 4}>{label}</text>
+            <text x={x(i)} y={above ? 12 : PAD.t + 10} fontSize={12} fill="var(--accent)" textAnchor={i > candles.length * 0.8 ? 'end' : 'start'} dx={i > candles.length * 0.8 ? -4 : 4}>{label}</text>
           </g>
         ))}
         {flipIdx >= 0 && flip?.signal && !signals?.length && (() => {

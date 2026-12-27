@@ -482,10 +482,15 @@ const PAGE_CHECKS = {
       }));
       expect(Math.abs(drawn - shown) <= 1, `the drawing is ${drawn} px wide and shows ${shown} px wide`);
       expect(times.length === (viewport.width === 320 ? 1 : 2) && times.every((t, i) => !i || t.left > times[i - 1].right), `the time labels are at ${JSON.stringify(times)}`);
-      detail.run.proposal = { action: 'open', side: 'long', stop: 25120.4, target: 100020 };
+      // the text of the snapshot mark is wider than the bars to its right, beside the label of the highest level, and an axis
+      // value stands just below the label of the engine stop
+      detail.run.proposal = { action: 'open', side: 'long', stop: 60000, target: 100020 };
+      detail.run.legacyDecision = { action: 'open', side: 'long', stop: 86460, target: 45000 };
+      detail.snapshot.payload.asOf = candles[35].time;
       await page.reload({ waitUntil: 'load' });
-      await chart.getByText('agent target 100020.0', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      for (const text of ['agent target 100020.0', 'snapshot']) await chart.getByText(text, { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       await expectInside();
+      await checkLevels(chart, '100020.0,86460.0,60000.0,45000.0,25010.5');
       return; // only the low chart moves labels apart
     }
     expect(await chart.locator('polygon').count() === 1, 'the chart shows no mark of the flip');
