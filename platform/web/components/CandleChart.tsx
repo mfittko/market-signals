@@ -90,7 +90,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   // run pages, so other charts use a narrow margin and give the plot the space.
   const longLabels = price != null || !!agent || !!engine;
   // In a low chart the text of a time mark stands above the plot, clear of a sell mark on the highest bar.
-  const PAD = { l: 8, r: longLabels ? 150 : (narrow ? 80 : 88), t: low ? 22 : 14, b: 32 };
+  const PAD = { l: 8, r: longLabels ? 156 : (narrow ? 80 : 88), t: low ? 22 : 14, b: 32 };
   const fitW = Math.max(10, Math.floor((W - PAD.l - PAD.r) / MIN_BAR));
   // The candles from the alert bar on, with some room before it. Set once, so new candles do not move the view back to it.
   const [alertSpan, setAlertSpan] = useState(0);
