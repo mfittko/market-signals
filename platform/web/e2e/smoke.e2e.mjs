@@ -1165,12 +1165,15 @@ Object.assign(PAGE_CHECKS, {
       expect(at.left >= -0.5 && at.right >= -0.5 && at.page <= VIEWPORTS.phone.width, `at ${x} px the tooltip is at ${JSON.stringify(at)}`);
     }
     for (const design of ['', ...LOOKS.design]) {
-      const [fill, card] = await chart.evaluate((svg, name) => {
-        document.documentElement.dataset.design = name;
+      await page.evaluate((name) => { document.documentElement.dataset.design = name; }, design);
+      await chart.hover({ position: { x: width / 2, y: 100 } }); // a design can move the edge of the chart away from the pointer
+      const tip = page.locator('svg + .tip');
+      await tip.waitFor({ timeout: SETTLE_CAP_MS });
+      const [fill, card] = await tip.evaluate((el) => {
         const surface = Object.assign(document.createElement('i'), { style: 'background: var(--surface)' });
         document.body.append(surface);
-        return [svg.nextElementSibling, surface].map((el) => getComputedStyle(el).backgroundColor);
-      }, design);
+        return [el, surface].map((e) => getComputedStyle(e).backgroundColor);
+      });
       expect(fill === card, `in the design "${design}" the tooltip has the fill ${fill}, want ${card}`);
     }
   },
