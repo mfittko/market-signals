@@ -285,7 +285,7 @@ scenario('failed model run from the console', async (page, problems) => {
   });
   const name = 'E2E failing model agent';
   await page.goto(BASE + '/', { waitUntil: 'load' });
-  await page.getByRole('checkbox', { name: /^Only instruments/ }).uncheck({ timeout: WAIT_MS });
+  await page.getByRole('checkbox', { name: /^Only with/ }).uncheck({ timeout: WAIT_MS });
   await see(page.locator('a.card.inst').getByText(`${name} · M5 · off`, { exact: true }), `${name} · M5 · off`, 'console.log');
   await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
   const row = page.locator('details.agent-row').filter({ has: page.locator('summary strong').getByText(name, { exact: true }) });
@@ -591,7 +591,8 @@ scenario('the rules card and a rule draft show whether phone messages are on', a
   if (!await alertRulesCard(page).getByRole('link', { name: 'SMOKE/TEST M5', exact: true }).isVisible()) throw new Error(`${current}: a failed read closes the list of Add a rule`);
 
   stored = {};
-  await page.setViewportSize({ width: 390, height: 844 });
+  // so low that the page scrolls to the card, and above 500 px, so that it is no landscape phone
+  await page.setViewportSize({ width: 390, height: 501 });
   await page.reload({ waitUntil: 'load' });
   await press(alertRulesCard(page).getByRole('link', { name: 'Turn on phone messages', exact: true }), 'Turn on', 'console.log');
   await page.waitForURL(BASE + '/settings#notifications', { timeout: WAIT_MS });
