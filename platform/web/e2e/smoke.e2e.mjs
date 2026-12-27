@@ -25,7 +25,7 @@
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
 // check measures each tab of the Settings page, one follows the links to a tab, and one
 // measures the Desk and the instrument page in every design. One check compares the headings of number columns with their
-// figures in the design Ledger, and one reads the size of a heading in a Markdown answer. The checks of failed reads
+// figures in the design Ledger, and one reads the sizes of headings and footnote marks in a Markdown answer. The checks of failed reads
 // read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
@@ -2452,18 +2452,18 @@ Object.assign(PAGE_CHECKS, {
       }
     }
   },
-  'in each added design a first-level heading inside a Markdown answer stays small': async (page) => {
+  'in each design the headings and footnote marks inside a Markdown answer have 12 to 15 px': async (page) => {
     await page.goto(BASE + '/alerts', { waitUntil: 'load' });
-    for (const design of LOOKS.design) {
-      const size = await page.evaluate((name) => {
+    for (const design of ['standard', ...LOOKS.design]) {
+      const sizes = await page.evaluate((name) => {
         document.documentElement.dataset.design = name;
         const answer = document.body.appendChild(document.createElement('div'));
-        answer.className = 'md';
-        const px = parseFloat(getComputedStyle(answer.appendChild(document.createElement('h1'))).fontSize);
+        answer.className = 'bubble-t md';
+        const px = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'sup'].map((tag) => [tag, parseFloat(getComputedStyle(answer.appendChild(document.createElement(tag))).fontSize)]);
         answer.remove();
         return px;
       }, design);
-      expect(size <= 15, `${design}: the heading has ${size} px, want at most 15 px`);
+      for (const [tag, size] of sizes) expect(size >= 12 && size <= 15, `${design}: ${tag} has ${size} px, want 12 to 15 px`);
     }
   },
   'in the design Ledger each heading of a number column stands at the same edge as its figures': async (page) => {
