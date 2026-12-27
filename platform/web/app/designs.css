@@ -1,0 +1,187 @@
+/* The designs that a browser can choose in place of the one in globals.css. Each rule names its design. A rule that sets a
+   text colour also states the fill, and the other way round, so that contrast.test.mjs sees both. */
+
+/* Ledger: a bookkeeping sheet with ruled lines, figures at the right edge and a double rule under the totals. */
+:root[data-design=ledger] {
+  --bg: light-dark(#cfdcd7, #0b1412); --surface: light-dark(#f0f6f2, #15201c); --surface-2: light-dark(#e0ebe5, #1f2c27);
+  --border: light-dark(#abc3b9, #35433e); --field: light-dark(#5a7469, #7b9188); --text: light-dark(#14231f, #e4ebe7); --muted: light-dark(#42564e, #a6b7b0);
+  --accent: light-dark(#2b3a78, #aeb9f2); --on-accent: light-dark(#ffffff, #12183a); --on-bad: light-dark(#ffffff, #2b0b09);
+  --good: light-dark(#0b6b34, #55e08c); --good-bg: light-dark(#cde8d3, #123722); --warn: light-dark(#7a4800, #f2c057); --warn-bg: light-dark(#f4e3b8, #3b2f12);
+  --bad: light-dark(#b3191f, #ff8c80); --bad-bg: light-dark(#f6dad7, #45201e); --info: light-dark(#1b526c, #8dc8e2); --info-bg: light-dark(#d0e4eb, #17323d);
+  --neutral-bg: light-dark(#dbe6e0, #26342e);
+  --radius: 3px; --radius-card: 3px; --fs-small: 12px;
+  --mono: ui-monospace, Menlo, monospace;
+  --sans: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --figures: Charter, 'Iowan Old Style', ui-serif, Georgia, serif;
+  --rule: light-dark(#14231f, #a3b8af);
+  accent-color: light-dark(#2b3a78, #6d7dcc);
+}
+/* words in the printed grotesque of the form, titles and figures in Charter */
+:root[data-design=ledger] :is(h1, h2, h3, .brand, .login-brand, .decision) { font-family: var(--figures); letter-spacing: 0; }
+:root[data-design=ledger] h1 { font-size: 25px; line-height: 30px; font-weight: 700; }
+:root[data-design=ledger] h2 { font-size: 16px; line-height: 20px; font-weight: 700; text-transform: none; background: none; color: var(--text); }
+:root[data-design=ledger] .md :is(h1, h2, h3) { font-size: 14px; } /* the headings inside a chat answer stay small */
+:root[data-design=ledger] .nav .brand { font-size: 16px; }
+:root[data-design=ledger] :is(td.num, .inst .num, .stat-v, .realized > span) { font-family: var(--figures); font-variant-numeric: tabular-nums lining-nums; }
+:root[data-design=ledger] td .small { font-family: var(--sans); }
+:root[data-design=ledger] :is(td, th).num:not(:first-child) { text-align: right; }
+
+/* the signature: a total closes with the double rule of the bookkeeper */
+:root[data-design=ledger] .stat { text-align: right; }
+:root[data-design=ledger] .stat-v { font-size: 28px; line-height: 38px; font-weight: 700; letter-spacing: 0; }
+/* in a narrow box the size follows the width of the box, so that 100,020.00 is not wider than its box; the same in the other designs */
+:root[data-design=ledger] .stats .stat { container-type: inline-size; }
+:root[data-design=ledger] .stats .stat-v { font-size: min(28px, 19cqi); }
+:root[data-design=ledger] .totals .stat-v { border-bottom: 3px double var(--rule); margin-bottom: 6px; }
+
+/* ruled sheets: a heavy rule on top */
+:root[data-design=ledger] :is(.card, .stat, dialog) { border-top: 2px solid var(--rule); }
+:root[data-design=ledger] :is(.nav, .tabs) { border-bottom-color: var(--rule); }
+
+/* a tile: the price and the result have one size and one weight */
+:root[data-design=ledger] .inst { gap: 5px; }
+:root[data-design=ledger] .inst:hover { border-top-color: var(--accent); } /* no fill: the band of a candle has the colour --surface-2 */
+:root[data-design=ledger] .tile > :focus-visible { position: relative; z-index: 1; } /* the warning below does not cover the focus outline; also in Signpost */
+:root[data-design=ledger] .inst h3 { font-size: 18px; line-height: 24px; }
+:root[data-design=ledger] .inst .row.small { border-top: 1px solid var(--border); padding-top: 3px; }
+:root[data-design=ledger] .inst .row .num:not(.muted) { font-size: 18px; line-height: 20px; font-weight: 700; text-align: right; }
+
+/* tables: a printed head and column rules */
+:root[data-design=ledger] th { background: none; color: var(--text); text-transform: none; letter-spacing: 0; font-size: 12px; border-bottom-color: var(--rule); }
+@media (min-width: 561px) {
+  :root[data-design=ledger] table:not(.bot-table) th { background: var(--surface-2); color: var(--text); }
+  :root[data-design=ledger] table:not(.bot-table) :is(th, td) + :is(th, td) { border-left: 1px solid var(--border); }
+}
+
+/* states are stamps: an outline in their own ink */
+:root[data-design=ledger] :is(.chip, .pill, .bot-on, .tool, .tools li, .wizard-steps li, .bubble, .grill-msg, .chart-tip, .news-pop) { border-radius: 3px; }
+:root[data-design=ledger] :is(.pill, .bot-on, .chip.mode, .chip.warn, .chip.bad, .msg) { box-shadow: inset 0 0 0 1px currentColor; }
+:root[data-design=ledger] .tool { background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--border); }
+
+/* controls */
+:root[data-design=ledger] :is(button.ghost, .seg, .settings-tabs button) { background: var(--surface); border-color: var(--field); color: var(--text); }
+:root[data-design=ledger] .seg { border-radius: 3px; }
+:root[data-design=ledger] .seg button { border-radius: 0; }
+:root[data-design=ledger] .seg button + button { border-left: 1px solid var(--border); }
+:root[data-design=ledger] .seg button[aria-pressed=true] { font-weight: 600; }
+:root[data-design=ledger] .tabs button[aria-selected=true] { background: var(--surface-2); color: var(--text); }
+:root[data-design=ledger] .settings-tabs button[aria-selected=true] { background: var(--surface-2); border-color: var(--accent); color: var(--accent); }
+
+/* Grid: content hangs from a heavy rule, the choice stands on one. Ink shows structure, ultramarine shows what you can press. */
+:root[data-design=grid] {
+  --bg: light-dark(#f4f4f4, #161616); --surface: light-dark(#ffffff, #202020); --surface-2: light-dark(#e9e9e9, #292929);
+  --border: light-dark(#cbcbcb, #414141); --field: light-dark(#767676, #8c8c8c); --text: light-dark(#0f0f0f, #f2f2f2); --muted: light-dark(#565656, #ababab);
+  --accent: light-dark(#1f2bdc, #7189ff); --on-accent: light-dark(#ffffff, #080d2b); --on-bad: light-dark(#ffffff, #2b0808);
+  --good: light-dark(#00703a, #45cb7c); --good-bg: light-dark(#d5eedf, #14381f); --warn: light-dark(#855200, #f5b838); --warn-bg: light-dark(#ffe9b5, #3d2d08);
+  --bad: light-dark(#c91020, #ff7469); --bad-bg: light-dark(#fcdede, #451916); --info: light-dark(#1f2bdc, #a9b9ff); --info-bg: light-dark(#e2e2fb, #262c5e);
+  --neutral-bg: light-dark(#e6e6e6, #2a2a2a);
+  --rule: light-dark(#0f0f0f, #f2f2f2); --on-rule: light-dark(#ffffff, #161616);
+  --radius: 4px; --radius-card: 4px; --fs-small: 12.5px;
+  --sans: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+}
+
+/* type: one family, figures of equal width */
+:root[data-design=grid] h1:not(.md h1) { font-size: 32px; font-weight: 700; line-height: 1.1; letter-spacing: -0.03em; }
+:root[data-design=grid] h2:not(.md h2) { font-size: 18px; font-weight: 700; line-height: 1.25; letter-spacing: -0.015em; text-transform: none; background: none; color: var(--text); }
+:root[data-design=grid] :is(.mono, .tool, .timeline .t) { font-family: var(--sans); }
+:root[data-design=grid] :is(table, .kv, .mono, .timeline .t, select, input) { font-variant-numeric: tabular-nums; }
+:root[data-design=grid] .stat-v { font-size: 34px; font-weight: 700; line-height: 1.15; }
+:root[data-design=grid] .stats .stat { container-type: inline-size; }
+:root[data-design=grid] .stats .stat-v { font-size: min(34px, 20.7cqi); }
+:root[data-design=grid] .stat-l { background: none; color: var(--text); font-size: 14px; font-weight: 700; }
+:root[data-design=grid] .stat-h { font-size: 12px; }
+:root[data-design=grid] .inst h3 { font-size: 20px; line-height: 1.2; letter-spacing: -0.025em; }
+:root[data-design=grid] .inst .num { font-weight: 700; }
+:root[data-design=grid] .inst .price { font-size: 20px; line-height: 1.1; }
+
+/* cards and figures hang from a square rule; only what floats above the page has a box */
+:root[data-design=grid] :is(.card, .stat) { background: transparent; border: 0; border-top: 4px solid var(--rule); border-radius: 0; color: var(--text); padding: 10px 0 14px; }
+:root[data-design=grid] .card.tip { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); color: var(--text); }
+:root[data-design=grid] .inst:hover { border-top-color: var(--accent); }
+:root[data-design=grid] .attention { background: transparent; border: 0; border-top: 1px solid var(--warn); border-radius: 0; color: var(--warn); padding-inline: 0; }
+:root[data-design=grid] :is(dialog, .chart-tip) { border-color: var(--rule); }
+
+/* tables: a heavy line below the head, the first column flush with the rule of the card */
+:root[data-design=grid] th { font-size: 12px; font-weight: 700; letter-spacing: 0; text-transform: none; background: none; color: var(--text); }
+:root[data-design=grid] thead tr { border-bottom: 2px solid var(--rule); }
+:root[data-design=grid] :is(th, td):first-child:not(.md *) { padding-left: 0; }
+
+/* the signature: a row of words on a rule, the current one is a solid block */
+:root[data-design=grid] .nav { border-bottom: 4px solid var(--rule); }
+:root[data-design=grid] :is(.nav a, .seg button, .tabs button) { background: none; color: var(--text); }
+:root[data-design=grid] .seg { border-color: transparent transparent var(--field); border-radius: 0; }
+:root[data-design=grid] .settings-tabs { border-bottom: 1px solid var(--field); }
+:root[data-design=grid] .settings-tabs button { border-color: transparent; }
+:root[data-design=grid] :is(.nav a, .tabs button, .settings-tabs button) { border-radius: var(--radius) var(--radius) 0 0; }
+:root[data-design=grid] .seg button { border-radius: var(--radius); } /* a row that wraps has no rule below its first line */
+:root[data-design=grid] :is(.nav a[aria-current]:not(.brand), .seg button[aria-pressed=true], [role=tab][aria-selected=true], .wizard-steps li.on) { background: var(--rule); border-color: var(--rule); color: var(--on-rule); text-decoration: none; }
+:root[data-design=grid] [role=tab][aria-selected=true] .muted { background: none; color: inherit; }
+:root[data-design=grid] .nav a[aria-current]:not(.brand):focus-visible { outline-color: currentColor; outline-offset: -4px; }
+@media (max-width: 559px) { :root[data-design=grid] .nav a[aria-current] img { border-bottom-color: transparent; } }
+
+/* controls and marks */
+:root[data-design=grid] button.ghost { border-color: var(--field); }
+:root[data-design=grid] input[type=checkbox] { accent-color: var(--accent); }
+:root[data-design=grid] :is(.chip, .pill, .bot-on, .tool, .tools li, .wizard-steps li, .bubble, .grill-msg, .chart-tip, .news-pop, .md pre) { border-radius: var(--radius); }
+:root[data-design=grid] .chip.mode { background: transparent; border: 1px solid var(--rule); color: var(--text); }
+/* the figures of a tile keep clear of the next tile */
+@media (min-width: 560px) { :root[data-design=grid] :is(.inst, .stat) { padding-right: 16px; } }
+/* without boxes, two columns of cards need more space between them */
+@media (min-width: 1600px) { :root[data-design=grid] :is(.alerts-page, .portfolio-page) { column-gap: 32px; } }
+
+/* Signpost: road signs. White plates by day, blue motorway signs at night. The menu bar is the one loud element. */
+:root[data-design=signpost] {
+  --bg: light-dark(#dfe4e9, #04111b); --surface: light-dark(#ffffff, #012c45); --surface-2: light-dark(#edf1f5, #0a3a56);
+  --border: light-dark(#c3ccd5, #1f4f6c); --field: light-dark(#5f6b79, #7fa5be); --text: light-dark(#0b1016, #f2f6f9); --muted: light-dark(#404b58, #afc4d2);
+  --accent: light-dark(#00558a, #74c4fa); --on-accent: light-dark(#ffffff, #00263c); --on-bad: light-dark(#ffffff, #1a0503);
+  --good: light-dark(#00702f, #56e394); --good-bg: light-dark(#dcf2e3, #06402f); --warn: light-dark(#7d4300, #ffcb2e); --warn-bg: light-dark(#ffe58f, #453400);
+  --bad: light-dark(#c4121a, #ff8a80); --bad-bg: light-dark(#fde0df, #571c22); --info: light-dark(#00558a, #9fd6fc); --info-bg: light-dark(#d5e8f5, #0b4668);
+  --neutral-bg: light-dark(#dae1e8, #0d4160);
+  --sign: light-dark(#00558a, #005c8f); --on-sign: light-dark(#ffffff, #ffffff); --insert: light-dark(#00456f, #00456f); --line: light-dark(#a3bfd1, #2b6283);
+  --radius: 4px; --radius-card: 8px; --fs-small: 13px;
+  --sans: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --plate: 'DIN Alternate', 'Avenir Next', 'Helvetica Neue', sans-serif;
+}
+/* the menu is the overhead sign; the current page is its white insert */
+:root[data-design=signpost] .nav { background: var(--sign); border-bottom-color: var(--sign); color: var(--on-sign); }
+:root[data-design=signpost] .nav a { background: var(--sign); color: var(--on-sign); }
+:root[data-design=signpost] .nav a:hover { background: var(--insert); color: var(--on-sign); }
+:root[data-design=signpost] .nav a:focus-visible { outline-color: currentColor; outline-offset: -4px; }
+:root[data-design=signpost] .nav a[aria-current]:not(.brand) { background: var(--on-sign); color: var(--insert); font-weight: 700; text-decoration: none; }
+:root[data-design=signpost] .nav a[aria-current] img { border-bottom-color: transparent; } /* the insert marks the page on a phone too */
+/* names and figures in the plate face */
+:root[data-design=signpost] :is(h1, h2, h3, .brand, .login-brand, .stat-v, .price, .decision) { font-family: var(--plate); font-weight: 700; letter-spacing: 0; }
+:root[data-design=signpost] .brand { font-size: 17px; }
+:root[data-design=signpost] h1 { font-size: 26px; line-height: 1.2; }
+:root[data-design=signpost] h2 { font-size: 18px; text-transform: none; background: none; color: var(--text); }
+:root[data-design=signpost] .inst h3 { font-size: 19px; line-height: 1.25; }
+:root[data-design=signpost] .md :is(h1, h2, h3) { font-size: 15px; } /* headings in a chat answer stay small */
+:root[data-design=signpost] .stat-v { font-size: 36px; line-height: 1.1; }
+:root[data-design=signpost] .stats .stat { container-type: inline-size; }
+:root[data-design=signpost] .stats .stat-v { font-size: min(36px, 23cqi); }
+:root[data-design=signpost] .price { font-size: 30px; line-height: 1; }
+:root[data-design=signpost] .decision { font-size: 19px; }
+:root[data-design=signpost] .stat-l { background: none; color: var(--text); font-weight: 700; }
+:root[data-design=signpost] .stat-h { font-size: 12px; }
+:root[data-design=signpost] :is(.good-t, .bad-t) { font-weight: 700; font-variant-numeric: tabular-nums; }
+:root[data-design=signpost] :is(.good-t, .bad-t) .muted { font-weight: 400; } /* the price below a signal */
+/* signature: the line that runs just inside the edge of a road sign */
+:root[data-design=signpost] :is(.card, .stat, dialog) { border-color: transparent; box-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 4px var(--line); }
+:root[data-design=signpost] .tile:has(> .inst:hover) { --line: var(--accent); }
+/* a warning stands inside the sign: one line runs around the tile and its warnings */
+:root[data-design=signpost] .tile:has(> .attention) { position: relative; }
+:root[data-design=signpost] .tile:has(> .attention)::after { content: ''; position: absolute; inset: 1px; border-radius: calc(var(--radius-card) - 1px); box-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 4px var(--line); pointer-events: none; }
+:root[data-design=signpost] .inst:has(+ .attention) { border-radius: var(--radius-card) var(--radius-card) 0 0; box-shadow: none; }
+:root[data-design=signpost] .attention { background: var(--surface); border: 0; color: var(--warn); padding: 11px 17px 12px; }
+:root[data-design=signpost] .attention:last-child { border-radius: 0 0 var(--radius-card) var(--radius-card); }
+:root[data-design=signpost] .tile > :focus-visible { position: relative; z-index: 1; }
+/* tables */
+:root[data-design=signpost] th { font-size: 13px; font-weight: 700; letter-spacing: 0; text-transform: none; background: none; color: var(--text); border-bottom-color: var(--line); }
+/* status signs have the corners of a plate */
+:root[data-design=signpost] :is(.chip, .pill, .bot-on, .tool, .tools li, .wizard-steps li) { border-radius: 3px; }
+/* controls: solid when chosen, outlined when not */
+:root[data-design=signpost] :is(button.ghost, .seg, .settings-tabs button, .choice) { background: var(--surface); border-color: var(--field); border-radius: var(--radius); color: var(--text); }
+:root[data-design=signpost] .seg button { background: none; color: var(--text); font-weight: 500; }
+:root[data-design=signpost] :is(.seg button[aria-pressed=true], .settings-tabs button[aria-selected=true]) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+:root[data-design=signpost] .choice[aria-pressed=true] { border-color: var(--accent); }
+:root[data-design=signpost] input[type=checkbox] { accent-color: var(--accent); }

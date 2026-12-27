@@ -1726,7 +1726,7 @@ for (const width of [1440, 390]) {
     const page = await open();
     await cardOf(page).waitFor();
     const cards = await page.locator('main section.card').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { title: el.querySelector('h2').textContent.replace(/ \(.*/, ''), x: r.x, y: r.y }; }));
-    const side = ['Paper bots', 'Signal alerts per market', 'Console'];
+    const side = ['Paper bots', 'Signal alerts per market', 'Theme'];
     const main = ['Chat and model', 'Alerts and notifications', 'Signal filter and news', 'Prediction model'];
     const columns = [...new Set(cards.map((c) => c.x))].sort((a, b) => a - b)
       .map((x) => cards.filter((c) => c.x === x).sort((a, b) => a.y - b.y).map((c) => c.title));
@@ -1819,7 +1819,7 @@ await scenario('the pause of a bot that is off is cleared, and the bot stays off
 const TABS_SETTINGS = { ...PAUSE_SETTINGS, newDesign: true };
 const AREAS = {
   Bots: ['Paper bots'], Alerts: ['Signal alerts per market', 'Alerts and notifications'], Models: ['Chat and model', 'Prediction model'],
-  Filter: ['Signal filter and news'], Console: ['Console'],
+  Filter: ['Signal filter and news'], Theme: ['Theme'],
 };
 const TAB = process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'; // WebKit on macOS skips buttons on a plain Tab
 const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
@@ -1951,7 +1951,7 @@ for (const width of [1280, 390]) {
       if (on) await box.click(); else await pressed(page, box);
       await says(card, 'status', 'Saved.');
       await ticked(box, on);
-      if (on) await showsArea(page, 'Console');
+      if (on) await showsArea(page, 'Theme');
       else {
         assert.ok(await focused(box), 'the switch loses the focus');
         assert.equal(await page.getByRole('tab').count() + await page.getByRole('tabpanel').count(), 0, 'the tabs stay');
@@ -1961,7 +1961,7 @@ for (const width of [1280, 390]) {
         const { bottom, height } = await belowMenu(part);
         assert.ok(bottom <= height, `the card ends at ${bottom}, below the window end at ${height}`);
       }
-      assert.equal(await hashOf(page), '#console', 'a reload would open another tab');
+      assert.equal(await hashOf(page), '#theme', 'a reload would open another tab');
     }
     await tabNamed(page, 'Bots').click();
     assert.equal(await allocationOf(page, 'SMOKE/TEST M5').inputValue(), '33', 'the switch dropped a draft');
@@ -2052,7 +2052,7 @@ await scenario('the keyboard moves between the tabs and never reaches a hidden a
   await ready(allocationOf(page, 'SMOKE/TEST M5'));
   await tabNamed(page, 'Bots').focus();
   // both ends wrap, and a modified key changes nothing
-  for (const [key, name] of [['ArrowRight', 'Alerts'], ['ArrowLeft', 'Bots'], ['ArrowLeft', 'Console'], ['ArrowRight', 'Bots'], ['End', 'Console'], ['Home', 'Bots'], ['Shift+ArrowRight', 'Bots']]) {
+  for (const [key, name] of [['ArrowRight', 'Alerts'], ['ArrowLeft', 'Bots'], ['ArrowLeft', 'Theme'], ['ArrowRight', 'Bots'], ['End', 'Theme'], ['Home', 'Bots'], ['Shift+ArrowRight', 'Bots']]) {
     await page.keyboard.press(key);
     await showsArea(page, name);
     assert.ok(await focused(tabNamed(page, name)), `${key} does not move the focus to ${name}`);
@@ -2062,7 +2062,7 @@ await scenario('the keyboard moves between the tabs and never reaches a hidden a
   page.on('pageerror', (e) => errors.push(String(e)));
   await allocationOf(page, 'SMOKE/TEST M5').fill('33');
   await tabNamed(page, 'Bots').focus();
-  for (let i = 0; i < 124; i++) await page.keyboard.down('ArrowRight'); // the first is the press; one step for each would end at Console
+  for (let i = 0; i < 124; i++) await page.keyboard.down('ArrowRight'); // the first is the press; one step for each would end at Theme
   await showsArea(page, 'Alerts');
   assert.ok(await focused(tabNamed(page, 'Alerts')), 'a held key moves the focus on');
   assert.equal(await hashOf(page), '#alerts');
@@ -2360,13 +2360,15 @@ await scenario('a failed change of the paid decisions names its reason, and an o
 
 const CHOICE = { light: 'Light', dark: 'Dark' };
 const otherOf = (mode) => (mode === 'light' ? 'dark' : 'light');
-const colours = (page) => page.getByRole('group', { name: 'Colours', exact: true });
-const choose = (page, name) => colours(page).getByRole('button', { name, exact: true }).click();
-const chosen = async (page, name) => {
-  await colours(page).waitFor();
-  assert.deepEqual(await colours(page).locator('[aria-pressed=true]').allTextContents(), [name]);
+const DESIGNS = { Standard: null, Ledger: 'ledger', Grid: 'grid', Signpost: 'signpost' }; // each button with its stored value
+const choices = (page, group = 'Colours') => page.getByRole('group', { name: group, exact: true });
+const choose = (page, name, group) => choices(page, group).getByRole('button', { name, exact: true }).click();
+const chosen = async (page, name, group) => {
+  await choices(page, group).waitFor();
+  assert.deepEqual(await choices(page, group).locator('[aria-pressed=true]').allTextContents(), [name]);
 };
 const storedTheme = (page) => page.evaluate(() => localStorage.getItem('ms-theme'));
+const storedDesign = (page) => page.evaluate(() => localStorage.getItem('ms-design'));
 // the colours that the mode decides: the page, a field, a control that the browser draws, a chart line and the open dialog
 const look = (page) => page.evaluate(() => {
   const field = document.querySelector('main :is(input, select, textarea)');
@@ -2396,10 +2398,11 @@ for (const [device, width, settings] of [['light', 1280, GO_SETTINGS], ['dark', 
     const market = JSON.parse(readFileSync(new URL('fixtures/market-data.json', import.meta.url)));
     for (const part of ['live', 'price']) await context.route(`**/api/v1/instruments/smoke-test/${part}*`, (route) => route.fulfill({ json: market[`GET /instruments/*/${part}`] }));
     const other = otherOf(device);
-    const page = await open('/settings#console');
+    const page = await open('/settings#theme');
     const errors = pageErrors(page);
     await chosen(page, 'As the device');
-    await page.locator('section.card').filter({ has: colours(page) }).getByText('Applies to this browser only.', { exact: true }).waitFor();
+    // the text stands below each of the two groups
+    assert.equal(await page.locator('section.card').filter({ has: choices(page) }).getByText('Applies to this browser only.', { exact: true }).count(), 2);
     const looks = await deviceLooks(page);
     await page.emulateMedia({ colorScheme: device });
     for (const mode of [other, device]) { // the second choice replaces the first
@@ -2446,6 +2449,46 @@ for (const [device, width, settings] of [['light', 1280, GO_SETTINGS], ['dark', 
   }, settings);
 }
 
+await scenario('a tap on a design changes the page at once, and each design stays after a reload and works with each choice of the colours', 'go', 390, async ({ open }) => {
+  const page = await open('/settings#theme');
+  const errors = pageErrors(page);
+  const designs = choices(page, 'Design');
+  await chosen(page, 'Standard', 'Design');
+  assert.deepEqual(await designs.getByRole('button').allTextContents(), Object.keys(DESIGNS));
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.evaluate(() => { window.sameLoad = true; });
+  const start = await look(page);
+  const seen = {};
+  for (const name of ['Ledger', 'Grid', 'Signpost', 'Standard']) {
+    await choose(page, name, 'Design');
+    seen[name] = await look(page);
+    await chosen(page, name, 'Design');
+    assert.equal(await storedDesign(page), DESIGNS[name]);
+  }
+  assert.equal(await page.evaluate(() => window.sameLoad), true, 'a tap loads the page again');
+  assert.equal(new Set(Object.values(seen).map((s) => s.page)).size, 4, `two designs share the page colour: ${JSON.stringify(seen)}`);
+  assert.deepEqual(seen.Standard, start);
+
+  for (const name of ['Ledger', 'Grid', 'Signpost']) {
+    await choose(page, name, 'Design');
+    await page.reload();
+    await chosen(page, name, 'Design');
+    await chosen(page, 'As the device');
+    const looks = await deviceLooks(page);
+    assert.deepEqual(looks.light, seen[name], `${name} after a reload`);
+    for (const mode of ['dark', 'light']) {
+      await page.emulateMedia({ colorScheme: otherOf(mode) });
+      await choose(page, CHOICE[mode]);
+      assert.deepEqual(await look(page), looks[mode], `${name} with the choice ${mode}`);
+      await chosen(page, name, 'Design');
+    }
+    await choose(page, 'As the device');
+    assert.deepEqual(await deviceLooks(page), looks, `${name} does not follow the device again`);
+    assert.equal(await storedDesign(page), DESIGNS[name]);
+  }
+  assert.deepEqual(errors, []);
+}, TABS_SETTINGS);
+
 await scenario('no frame of a page load shows the other colours', 'go', 1280, async ({ open, context }) => {
   let scripts = Promise.resolve(); // React runs only after this
   await context.route('**/_next/static/**/*.js*', (route) => scripts.then(() => route.continue()).catch(() => {}));
@@ -2455,10 +2498,13 @@ await scenario('no frame of a page load shows the other colours', 'go', 1280, as
     read();
   });
   const page = await open('/catalogue');
-  const looks = await deviceLooks(page);
-  for (const [device, choice] of [['light', 'dark'], ['dark', 'light'], ['dark', null]]) {
+  const looks = { standard: await deviceLooks(page) };
+  await page.evaluate(() => { document.documentElement.dataset.design = 'ledger'; });
+  looks.ledger = await deviceLooks(page);
+  for (const [device, choice, design = 'standard'] of [['light', 'dark'], ['dark', 'light'], ['dark', null], ['light', 'dark', 'ledger']]) {
     await page.emulateMedia({ colorScheme: device });
     await page.evaluate((value) => (value ? localStorage.setItem('ms-theme', value) : localStorage.removeItem('ms-theme')), choice);
+    if (design !== 'standard') await page.evaluate((value) => localStorage.setItem('ms-design', value), design);
     for (const path of ['/catalogue', '/settings', '/instruments/smoke-test']) {
       const { promise, resolve } = Promise.withResolvers();
       scripts = promise;
@@ -2468,35 +2514,40 @@ await scenario('no frame of a page load shows the other colours', 'go', 1280, as
       resolve();
       await page.waitForLoadState('load');
       await frames(await page.evaluate(() => window.shown.length) + 20);
-      assert.deepEqual([...new Set(await page.evaluate(() => window.shown))], [looks[choice ?? device].page], `${path} with the choice ${choice} on a device in ${device}`);
+      assert.deepEqual([...new Set(await page.evaluate(() => window.shown))], [looks[design][choice ?? device].page], `${path} with the choice ${choice} and the design ${design} on a device in ${device}`);
     }
   }
 });
 
-await scenario('an unknown stored choice of the colours follows the device and can be replaced', 'go', 390, async ({ open }) => {
+await scenario('an unknown stored choice of the colours or the design gives the colours of the device and Standard, and can be replaced', 'go', 390, async ({ open }) => {
   const page = await open();
   const errors = pageErrors(page);
   await chosen(page, 'As the device');
   const looks = await deviceLooks(page);
-  for (const value of ['Dark', '"dark"', '']) {
-    await page.evaluate((v) => localStorage.setItem('ms-theme', v), value);
+  for (const values of [['Dark', 'Grid'], ['"dark"', '"grid"'], ['', ''], ['grid', 'dark']]) {
+    await page.evaluate(([theme, design]) => { localStorage.setItem('ms-theme', theme); localStorage.setItem('ms-design', design); }, values);
     await page.reload();
     await chosen(page, 'As the device');
-    assert.deepEqual(await deviceLooks(page), looks, `the stored value ${value}`);
+    await chosen(page, 'Standard', 'Design');
+    assert.deepEqual(await deviceLooks(page), looks, `the stored values ${values}`);
   }
   await page.emulateMedia({ colorScheme: 'light' });
   await choose(page, 'Dark');
   assert.deepEqual(await look(page), looks.dark);
   assert.equal(await storedTheme(page), 'dark');
+  await choose(page, 'Grid', 'Design');
+  await chosen(page, 'Grid', 'Design');
+  assert.equal(await storedDesign(page), 'grid');
   assert.deepEqual(errors, []);
 });
 
-await scenario('with blocked storage the colours follow the device, and a choice lasts until the next load', 'go', 390, async ({ open, context }) => {
+await scenario('with blocked storage the console shows Standard in the colours of the device, and a choice lasts until the next load','go', 390, async ({ open, context }) => {
   await context.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } }));
   const page = await open();
   const errors = pageErrors(page);
   await page.reload(); // with the error listener
   await chosen(page, 'As the device');
+  await chosen(page, 'Standard', 'Design');
   const looks = await deviceLooks(page);
   await page.emulateMedia({ colorScheme: 'light' });
   await choose(page, 'Dark');
@@ -2505,8 +2556,12 @@ await scenario('with blocked storage the colours follow the device, and a choice
   await choose(page, 'As the device');
   assert.deepEqual(await look(page), looks.light);
   await choose(page, 'Dark');
+  await choose(page, 'Grid', 'Design');
+  await chosen(page, 'Grid', 'Design');
+  assert.notEqual((await look(page)).page, looks.dark.page, 'the choice of the design has no effect');
   await page.reload();
   await chosen(page, 'As the device');
+  await chosen(page, 'Standard', 'Design');
   assert.deepEqual(await look(page), looks.light);
   assert.deepEqual(errors, []);
 });

@@ -23,8 +23,10 @@
 // the market filter on a phone, the colours of the results, the messages and the next step without a bot or agent. The
 // landscape checks measure the charts, the menu, the editor of /strategies and the rows above the content, and read
 // the text size declarations of the served styles. One check reads the columns and the line lengths on wide screens. One
-// check measures the Settings page in both designs, with each tab of the new one, and one follows the links to a tab. The
-// checks of failed reads read what the Desk, the instrument page and the position page keep and say.
+// check measures the Settings page in both designs, with each tab of the new one, one follows the links to a tab, and one
+// measures the Desk and the instrument page in every design. One check compares the headings of number columns with their
+// figures in the design Ledger, and one reads the size of a heading in a Markdown answer. The checks of failed reads
+// read what the Desk, the instrument page and the position page keep and say.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -35,6 +37,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { webkit } from 'playwright';
+import { LOOKS } from '../lib/theme.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000';
@@ -1146,7 +1149,7 @@ Object.assign(PAGE_CHECKS, {
       expect(got === want, `the ${name} has the outline ${got}, want ${want}`);
     }
   },
-  'the equity tooltip stays inside the chart on a phone': async (page) => {
+  'the equity tooltip stays inside the chart on a phone and has the fill of a card in every design':async (page) => {
     await stubFeed(page);
     await page.setViewportSize(VIEWPORTS.phone);
     await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
@@ -1160,6 +1163,18 @@ Object.assign(PAGE_CHECKS, {
         return { left: tip.left - box.left, right: box.right - tip.right, page: document.documentElement.scrollWidth };
       });
       expect(at.left >= -0.5 && at.right >= -0.5 && at.page <= VIEWPORTS.phone.width, `at ${x} px the tooltip is at ${JSON.stringify(at)}`);
+    }
+    for (const design of ['', ...LOOKS.design]) {
+      await page.evaluate((name) => { document.documentElement.dataset.design = name; }, design);
+      await chart.hover({ position: { x: width / 2, y: 100 } }); // a design can move the edge of the chart away from the pointer
+      const tip = page.locator('svg + .tip');
+      await tip.waitFor({ timeout: SETTLE_CAP_MS });
+      const [fill, card] = await tip.evaluate((el) => {
+        const surface = Object.assign(document.createElement('i'), { style: 'background: var(--surface)' });
+        document.body.append(surface);
+        return [el, surface].map((e) => getComputedStyle(e).backgroundColor);
+      });
+      expect(fill === card, `in the design "${design}" the tooltip has the fill ${fill}, want ${card}`);
     }
   },
   ...Object.fromEntries(Object.entries(VIEWPORTS).map(([vp, viewport]) => [`the chart box keeps its width and stays off the focus ring at every bar on ${vp}`, async (page) => {
@@ -2375,7 +2390,7 @@ Object.assign(PAGE_CHECKS, {
     await openSettings(page, true);
     const tabs = page.getByRole('tab');
     const names = await tabs.allTextContents();
-    expect(names.join() === 'Bots,Alerts,Models,Filter,Console', `the tabs are ${names}`);
+    expect(names.join() === 'Bots,Alerts,Models,Filter,Theme', `the tabs are ${names}`);
     for (const name of names) {
       await page.getByRole('tab', { name, exact: true }).click();
       await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
@@ -2386,6 +2401,64 @@ Object.assign(PAGE_CHECKS, {
       await page.setViewportSize(VIEWPORTS.phone);
       const boxes = await tabs.evaluateAll((els) => els.map((el) => { const { top, height } = el.getBoundingClientRect(); return { top, height }; }));
       expect(boxes.every((b) => b.top === boxes[0].top && b.height >= 44), `${name}: the tabs stand at ${JSON.stringify(boxes)}`);
+    }
+  },
+  'in every design the Desk and the instrument page have no layout fault and one row of menu links on a phone, upright and in landscape': async (page) => {
+    for (const [name, open] of [['the Desk', () => openDesk(page, deskState(true))], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
+      await open();
+      for (const design of ['standard', ...LOOKS.design]) {
+        await page.evaluate((value) => { document.documentElement.dataset.design = value; }, design); // no rule names standard
+        for (const size of [VIEWPORTS.phone, LANDSCAPE['a landscape phone']]) {
+          const faults = await measureLayout(page, [size]);
+          expect(!faults.length, `${design}, ${name}: ${faults.join('; ')}`);
+          const tops = await page.locator('.nav a').filter({ visible: true }).evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top));
+          expect(tops.length >= 6 && tops.every((top) => top === tops[0]), `${design}, ${name}, ${size.width} px: the menu links start at ${tops} px`);
+        }
+      }
+      await page.unrouteAll();
+    }
+  },
+  'in each new design the text size of a figure on the Portfolio page and on the position page keeps to its share of the width of the box': async (page) => {
+    // not the width of the text: it depends on the installed fonts, and a machine without the fonts of a design takes a wider one
+    const shares = { ledger: 19, grid: 20.7, signpost: 23 }; // percent, as in designs.css
+    for (const [name, open] of [['the Portfolio page', () => CHART_PAGES.portfolio(page)], ['the position page', () => page.goto(BASE + targets['/positions/[id]'], { waitUntil: 'load' })]]) {
+      await open();
+      for (const design of LOOKS.design) for (const width of [320, 360, 390, 667, 844, 960]) {
+        await page.setViewportSize({ ...LANDSCAPE['a landscape phone'], width });
+        const { size, box } = await page.locator('.stats .stat-v').first().evaluate((el, value) => {
+          document.documentElement.dataset.design = value;
+          return { size: parseFloat(getComputedStyle(el).fontSize), box: el.getBoundingClientRect().width };
+        }, design);
+        expect(size <= box * shares[design] / 100 + 0.1, `${name}, ${design}, ${width} px: the text size is ${size} px in a box of ${box} px, want at most ${shares[design]} percent`);
+      }
+    }
+  },
+  'in each new design a first-level heading inside a Markdown answer stays small': async (page) => {
+    await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+    for (const design of LOOKS.design) {
+      const size = await page.evaluate((name) => {
+        document.documentElement.dataset.design = name;
+        const answer = document.body.appendChild(document.createElement('div'));
+        answer.className = 'md';
+        const px = parseFloat(getComputedStyle(answer.appendChild(document.createElement('h1'))).fontSize);
+        answer.remove();
+        return px;
+      }, design);
+      expect(size <= 15, `${design}: the heading has ${size} px, want at most 15 px`);
+    }
+  },
+  'in the design Ledger each heading of a number column stands at the same edge as its figures': async (page) => {
+    for (const path of ['/catalogue', runPath]) {
+      await page.goto(BASE + path, { waitUntil: 'load' });
+      await page.locator('td.num:not(:first-child)').first().waitFor({ timeout: SETTLE_CAP_MS });
+      const columns = await page.locator('tbody tr:first-child td.num:not(:first-child)').evaluateAll((cells) => {
+        document.documentElement.dataset.design = 'ledger';
+        return cells.map((td) => {
+          const th = td.closest('table').tHead.rows[0].cells[td.cellIndex];
+          return { name: th.textContent, heading: getComputedStyle(th).textAlign, figures: getComputedStyle(td).textAlign };
+        });
+      });
+      expect(columns.length && columns.every((c) => c.heading === 'right' && c.figures === 'right'), `${path}: the columns are aligned as ${JSON.stringify(columns)}`);
     }
   },
   'the links on the Alerts page and on a failed run open their tab of Settings, and the whole page in the old design': async (page) => {

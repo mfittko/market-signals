@@ -1,17 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { LOOKS } from './theme.ts';
 
-const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const read = (file) => readFileSync(new URL(`../app/${file}`, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const css = read('globals.css'), designCss = read('designs.css');
 const chart = readFileSync(new URL('../components/CandleChart.tsx', import.meta.url), 'utf8');
 
-const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({
+const rulesOf = (text) => [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({
   selector: selector.trim(),
   decl: Object.fromEntries(body.split(';').filter((d) => d.includes(':')).map((d) => [d.slice(0, d.indexOf(':')).trim(), d.slice(d.indexOf(':') + 1).trim()])),
 }));
-const root = rules.find((r) => r.selector === ':root').decl;
-const values = (i) => Object.fromEntries(Object.entries(root).map(([name, value]) => [name, value.replace(/^light-dark\(([^,]+), ([^)]+)\)$/, (_, ...both) => both[i])]));
-const THEMES = { light: values(0), dark: values(1) };
+const globalRules = rulesOf(css), designRules = rulesOf(designCss);
+const rules = [...globalRules, ...designRules];
+const root = globalRules.find((r) => r.selector === ':root').decl;
+const themesOf = (tokens) => Object.fromEntries(['light', 'dark'].map((mode, i) => [mode, Object.fromEntries(Object.entries(tokens)
+  .map(([name, value]) => [name, value.replace(/^light-dark\(([^,]+), ([^)]+)\)$/, (_, ...both) => both[i])]))]));
+const THEMES = themesOf(root);
+// each design with its rules, which follow the global ones, and with its tokens in place of the global ones
+const DESIGNS = [{ name: 'standard', rules: globalRules, themes: THEMES }, ...LOOKS.design.map((name) => {
+  const start = `:root[data-design=${name}]`, own = designRules.filter((r) => r.selector.startsWith(start));
+  return { name, rules: [...globalRules, ...own], themes: themesOf({ ...root, ...own.find((r) => r.selector === start).decl }) };
+})];
+
+test('each rule of designs.css, also inside @media, is limited to one design', () => {
+  assert.deepEqual([...new Set(designRules.map((r) => r.selector.match(/^:root\[data-design=(\w+)\]/)?.[1]))], LOOKS.design);
+  // without the parts in brackets, a comma separates two selectors, and the second one can miss the design
+  const plain = (selector) => { const inner = selector.replace(/\([^()]*\)/g, ''); return inner === selector ? inner : plain(inner); };
+  assert.deepEqual(designRules.map((r) => r.selector).filter((s) => plain(s).includes(',')), []);
+});
+
+test('a design rule that sets the text colour or the fill also states the other one', () => {
+  assert.deepEqual(designRules.filter(({ decl }) => ('color' in decl) !== ('background' in decl)).map((r) => r.selector), []);
+  assert.doesNotMatch(designCss, /background-color/); // the scan sees only the short form
+});
 
 const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 test('each colour token has a light and a dark value', () => {
@@ -39,14 +61,14 @@ test('ratio matches the WCAG reference values', () => {
   assert.equal(ratio('#777777', '#ffffff').toFixed(2), '4.48');
 });
 
-test('text on every filled rule has a contrast of at least 4.5 in light and dark', () => {
+for (const { name: design, rules, themes } of DESIGNS) test(`${design}: text on every filled rule has a contrast of at least 4.5 in light and dark`, () => {
   const filled = rules.filter(({ decl }) => decl.color && decl.background && !['none', 'transparent'].includes(decl.background) && decl.color !== 'inherit');
   const selectors = filled.map((r) => r.selector);
   for (const s of ['button', 'button.danger', '.seg button[aria-pressed=true]', '.wizard-steps li.on', '.msg.err', '.msg.ok', '.pill', '.chip']) {
     assert.ok(selectors.includes(s), `no filled rule ${s} in globals.css`);
   }
   const low = [];
-  for (const [name, theme] of Object.entries(THEMES)) {
+  for (const [name, theme] of Object.entries(themes)) {
     for (const { selector, decl } of filled) {
       const r = ratio(resolve(decl.color, theme), resolve(decl.background, theme));
       if (r < 4.5) low.push(`${name} ${selector} ${r.toFixed(2)}`);
@@ -55,11 +77,25 @@ test('text on every filled rule has a contrast of at least 4.5 in light and dark
   assert.deepEqual(low, []);
 });
 
-test('the border of every field has a contrast of at least 3 to its fill and to the page in light and dark', () => {
+// text without an own fill stands on one of these: the page, a card, a hovered row, and the selected row of the predictions
+for (const { name: design, themes } of DESIGNS) test(`${design}: each text token has a contrast of at least 4.5 on each plain surface in light and dark`, () => {
+  const low = [];
+  for (const [name, theme] of Object.entries(themes)) {
+    for (const text of ['--text', '--muted', '--accent', '--good', '--bad', '--warn', '--info']) {
+      for (const surface of ['--bg', '--surface', '--surface-2', '--neutral-bg']) {
+        const r = ratio(resolve(theme[text], theme), resolve(theme[surface], theme));
+        if (r < 4.5) low.push(`${name} ${text} on ${surface} ${r.toFixed(2)}`);
+      }
+    }
+  }
+  assert.deepEqual(low, []);
+});
+
+for (const { name: design, rules, themes } of DESIGNS) test(`${design}: the border of every field has a contrast of at least 3 to its fill and to the page in light and dark`, () => {
   const fields = rules.filter(({ selector, decl }) => /\b(?:input|select|textarea)\b/.test(selector) && decl.border);
   assert.deepEqual(fields.map((r) => r.selector), ['select', '.chat-form textarea', 'input:not([type=checkbox])', 'textarea']);
   const low = [];
-  for (const [name, theme] of Object.entries(THEMES)) {
+  for (const [name, theme] of Object.entries(themes)) {
     for (const { selector, decl } of fields) {
       for (const against of [decl.background, 'var(--bg)']) {
         const r = ratio(resolve(decl.border.replace('1px solid ', ''), theme), resolve(against, theme));

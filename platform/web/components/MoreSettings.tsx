@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { api } from '@/lib/api';
 import { LABELS, useGoSave, useSettings } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
-import { setTheme, shownTheme, type Theme } from '@/lib/theme';
+import { setLook, shownLook, type Look } from '@/lib/theme';
 import { Card } from '@/components/ui';
 import { DEFAULT_PREFS, loadPrefs, savePrefs, useWatchers, type NotifyPrefs } from '@/lib/alerts';
 
@@ -66,22 +66,24 @@ function SettingSwitch({ name, field, unset, hint, reload, children }: { name: s
   </div>;
 }
 
-const THEMES: [string, Theme?][] = [['Light', 'light'], ['Dark', 'dark'], ['As the device']];
-function ThemeChoice() {
-  const [shown, setShown] = useState(shownTheme);
+// The choices of one part of the look, each with its button text and its stored value. The one without a value stores nothing.
+function LookChoice({ name, look, choices }: { name: string; look: Look; choices: [string, string?][] }) {
+  const [shown, setShown] = useState(() => shownLook(look));
   return <div className="form">
-    <strong>Colours</strong>
-    <div><div className="seg" role="group" aria-label="Colours">
-      {THEMES.map(([name, theme]) => <button key={name} type="button" aria-pressed={shown === theme} onClick={() => { setTheme(theme); setShown(theme); }}>{name}</button>)}
+    <strong>{name}</strong>
+    <div><div className="seg" role="group" aria-label={name}>
+      {choices.map(([text, value]) => <button key={text} type="button" aria-pressed={shown === value} onClick={() => { setLook(look, value); setShown(value); }}>{text}</button>)}
     </div></div>
     <span className="small muted">Applies to this browser only.</span>
   </div>;
 }
 
-export const DesignCard = ({ reload }: { reload: Reload }) => <Card title="Console"><div className="form">
+export const DesignCard = ({ reload }: { reload: Reload }) => <Card title="Theme"><div className="form">
+  <LookChoice name="Design" look="design" choices={[['Standard'], ['Ledger', 'ledger'], ['Grid', 'grid'], ['Signpost', 'signpost']]} />
+  <LookChoice name="Colours" look="theme" choices={[['Light', 'light'], ['Dark', 'dark'], ['As the device']]} />
+  {/* last in the card: with the tabs the page is short, and a low screen that was scrolled far down then shows its end */}
   <SettingSwitch name="Console design" field="newDesign" unset={false} reload={reload}
     hint="When on, the Desk shows the system status and your open paper positions, and it lists markets with a paused bot first. The Settings page shows its cards in tabs. The switch applies to every browser.">New design</SettingSwitch>
-  <ThemeChoice />
 </div></Card>;
 
 type Reload = () => Promise<boolean>;

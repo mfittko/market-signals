@@ -115,7 +115,7 @@ export default function PortfolioPage() {
       {heading}
       <p className="muted small" style={{ margin: 0 }}>Paper money. Each result is the position size times the price change in percent. Exchange rates are not included.</p>
       {p.halted && <p className="msg err">Kill switch is on. The bot opens no new positions.</p>}
-      <div className="grid stats">
+      <div className="grid stats totals">
         <Stat label="Equity" value={money(p.equity)} hint={`${money(ret, true)}% since start`} tone={tone(p.equity - p.startingBalance)} />
         <Stat label="Cash" value={money(p.cash)} hint={`${money(p.marginLocked)} margin locked`} />
         <Stat label="Unrealized" value={money(p.unrealized, true)} tone={tone(p.unrealized)} />

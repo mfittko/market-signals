@@ -26,7 +26,7 @@ function Scorecard({ name, board, error }: { name: string; board: Evaluation['sc
   return (
     <>
       <div className="scroll"><table>
-        <thead><tr><th>Version</th><th>Excess R</th><th>Trades</th><th>Days</th><th>Mean R after costs</th><th>Mean R of random entries</th></tr></thead>
+        <thead><tr><th>Version</th><th className="num">Excess R</th><th className="num">Trades</th><th className="num">Days</th><th className="num">Mean R after costs</th><th className="num">Mean R of random entries</th></tr></thead>
         <tbody style={{ whiteSpace: 'nowrap' }}>{rows.map((r) => (
           <tr key={r.strategyDbVersion}>
             <td>v{r.strategyDbVersion}</td>
