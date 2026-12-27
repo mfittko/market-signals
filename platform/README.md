@@ -300,8 +300,9 @@ Each change of a console page meets this standard, phones that are held sideways
    - Something that can be pressed is never a pill. In Standard, the bot link and the label "Signal alerts" on the
      instrument page have the corner `--radius`. The bot mark inside a Desk tile may be round, because the whole tile is
      the link.
-   - A design in `web/app/designs.css` may replace the colours, the type families, `--radius`, `--radius-card` and
-     `--fs-small`. It sets no height of a control.
+   - A design in `web/app/designs.css` may replace these tokens of `web/app/globals.css`: the colours, the type
+     families, `--radius`, `--radius-card` and `--fs-small`. It may also set its own text sizes from 12 px up. It sets no
+     height of a control.
 
 A landscape phone is a screen that is at most 500 px high and at least 560 px wide. Six places hold these
 limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)

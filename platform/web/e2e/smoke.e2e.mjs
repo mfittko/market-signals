@@ -448,7 +448,7 @@ const PAGE_CHECKS = {
     // both ends wrap, and a modified key changes nothing
     for (const [key, at] of [['ArrowRight', 1], ['ArrowRight', 0], ['ArrowLeft', 1], ['ArrowLeft', 0], ['End', 1], ['Home', 0], ['Shift+ArrowRight', 0]]) await expectTab(key, at);
   },
-  ...Object.fromEntries(Object.entries({ 'phone width': VIEWPORTS.phone, ...LANDSCAPE }).map(([vp, viewport]) => [`run chart labels with long prices fit at ${vp}`, async (page) => {
+  ...Object.fromEntries(Object.entries({ 'phone width': VIEWPORTS.phone, 'the narrowest phone': { width: 320, height: 844 }, ...LANDSCAPE }).map(([vp, viewport]) => [`run chart labels with long prices fit at ${vp}`, async (page) => {
     const detail = await getJSON('/api/v1' + runPath);
     detail.run.proposal = { action: 'open', side: 'short', stop: 25120.4, target: 24780.6 };
     detail.run.legacyDecision = { action: 'open', side: 'short', stop: 25190.4, target: 24650.6 };
@@ -456,6 +456,10 @@ const PAGE_CHECKS = {
     // the levels stand close together at the top, and the mark of the flip stands below the lowest bar
     detail.snapshot.payload.flip = { signal: 'buy', time: detail.snapshot.payload.candles[2].time };
     await page.route(BASE + '/api/v1' + runPath, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: detail }));
+    const upright = viewport.height > viewport.width;
+    // more bars than an upright phone shows, so a plot with room for it has a second time label
+    const candles = Array.from({ length: 40 }, (_, i) => ({ time: new Date(Date.UTC(2026, 10, 20, 11, i)).toISOString(), open: 93.4, high: 93.7, low: 92.9, close: 93.1, volume: 100 }));
+    if (upright) await page.route(BASE + '/api/v1' + runPath + '/chart', (route) => route.fulfill({ json: { candles, source: 'snapshot' } }));
     await page.setViewportSize(viewport);
     await page.goto(BASE + runPath, { waitUntil: 'load' });
     const chart = page.locator('.chart-card svg[role="img"]');
@@ -470,7 +474,14 @@ const PAGE_CHECKS = {
       expect(!cut.length, `labels past the right edge, in px: ${JSON.stringify(cut)}`);
     };
     await expectInside();
-    if (viewport === VIEWPORTS.phone) {
+    if (upright) {
+      // the drawing has the width of its box, so the browser does not scale the 12px text
+      const { drawn, shown, times } = await chart.evaluate((svg) => ({
+        drawn: svg.viewBox.baseVal.width, shown: svg.getBoundingClientRect().width,
+        times: [...svg.querySelectorAll('text')].filter((t) => /^(?:\d\d:\d\d|[A-Z][a-z]{2} \d+)$/.test(t.textContent)).map((t) => t.getBoundingClientRect()).map(({ left, right }) => ({ left, right })),
+      }));
+      expect(Math.abs(drawn - shown) <= 1, `the drawing is ${drawn} px wide and shows ${shown} px wide`);
+      expect(times.length === (viewport.width === 320 ? 1 : 2) && times.every((t, i) => !i || t.left > times[i - 1].right), `the time labels are at ${JSON.stringify(times)}`);
       detail.run.proposal = { action: 'open', side: 'long', stop: 25120.4, target: 100020 };
       await page.reload({ waitUntil: 'load' });
       await chart.getByText('agent target 100020.0', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });

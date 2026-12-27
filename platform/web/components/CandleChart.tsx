@@ -73,7 +73,7 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
     const el = box.current;
     if (!el) return;
     const measure = (width: number) => {
-      setW(Math.max(280, Math.round(width))); setLow(landscapeHeight());
+      setW(Math.max(240, Math.round(width))); setLow(landscapeHeight());
       setTall(matchMedia('(min-width: 1600px)').matches ? Math.min(640, Math.max(380, Math.round(innerHeight / 2))) : 380); // .chart-wait has the same limits
     };
     // A change of only the height does not resize the box. On a phone it does not measure again: a browser toolbar that hides during a scroll must not move the chart.
@@ -172,7 +172,8 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   const ticks = Array.from({ length: 5 }, (_, i) => lo + ((hi - lo) * i) / 4).filter((t) => !labelled.some((v) => Math.abs(v - y(t)) < 18));
   const flipIdx = barAt(flip?.time);
   const timeMarks = [['snapshot', barAt(asOf)], ['alert', barAt(alertTime)]] as const;
-  const labelEvery = Math.max(1, Math.ceil(candles.length / Math.max(2, Math.floor(pw / 64)))); // one label per ~64px
+  // one label per ~64px, and only the first label in a plot too narrow for two
+  const labelEvery = pw < 100 ? candles.length : Math.max(1, Math.ceil(candles.length / Math.max(2, Math.floor(pw / 64))));
   const tickStep = barMs * labelEvery;
 
   // Supertrend as line segments, coloured by trend and broken where the trend flips.
