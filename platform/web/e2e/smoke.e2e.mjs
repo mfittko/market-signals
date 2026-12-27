@@ -2414,18 +2414,17 @@ Object.assign(PAGE_CHECKS, {
       await page.unrouteAll();
     }
   },
-  'in each new design a figure of 100,020.00 on the Portfolio page is not wider than its box': async (page) => {
+  'in each new design the text size of a figure on the Portfolio page keeps to its share of the width of the box': async (page) => {
+    // not the width of the text: it depends on the installed fonts, and a machine without the fonts of a design takes a wider one
+    const shares = { ledger: 19, grid: 20.7, signpost: 23 }; // percent, as in designs.css
     await CHART_PAGES.portfolio(page);
     for (const design of LOOKS.design) for (const width of [320, 360, 390, 667, 844, 960]) {
       await page.setViewportSize({ ...LANDSCAPE['a landscape phone'], width });
-      const { text, box } = await page.locator('.totals .stat-v').first().evaluate((el, name) => {
+      const { size, box } = await page.locator('.totals .stat-v').first().evaluate((el, name) => {
         document.documentElement.dataset.design = name;
-        el.firstChild.data = '100,020.00';
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        return { text: range.getBoundingClientRect().width, box: el.getBoundingClientRect().width };
+        return { size: parseFloat(getComputedStyle(el).fontSize), box: el.getBoundingClientRect().width };
       }, design);
-      expect(text > 0 && text <= box, `${design}, ${width} px: the figure is ${text} px wide in a box of ${box} px`);
+      expect(size <= box * shares[design] / 100 + 0.1, `${design}, ${width} px: the text size is ${size} px in a box of ${box} px, want at most ${shares[design]} percent`);
     }
   },
   'the links on the Alerts page and on a failed run open their tab of Settings, and the whole page in the old design': async (page) => {
