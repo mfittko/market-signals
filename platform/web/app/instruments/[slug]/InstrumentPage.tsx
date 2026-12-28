@@ -137,7 +137,8 @@ function InstrumentView() {
       if (latestLoad.current !== key) return;
       setError(e instanceof Error ? e.message : String(e));
       // Go back to the shown timeframe, so that no later read changes the timeframe without a new click.
-      if (shown.current && shown.current !== gran) { pick(shown.current); setGran(shown.current); wentBack.current = true; }
+      // The address of an alert stays, so that the next read tries its timeframe again and marks its bar.
+      if (shown.current && shown.current !== gran && !new URLSearchParams(window.location.search).has('t')) { pick(shown.current); setGran(shown.current); wentBack.current = true; }
     }
   }, [slug, gran]);
   useEffect(() => {
