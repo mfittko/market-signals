@@ -108,7 +108,8 @@ const openCopilot = (page) => expect(async () => {
   await expect(copilot(page)).toBeVisible({ timeout: 500 });
 }).toPass({ timeout: WAIT_MS });
 const openCopilotOn = async (page, path) => { await page.goto(BASE + path, { waitUntil: 'load' }); await openCopilot(page); };
-const ask = async(page, text) => { await messageField(page).fill(text); await sendButton(page).click(); };
+const closeCopilot = async (page) => { await copilot(page).getByRole('button', { name: 'Close', exact: true }).click(); await expect(copilot(page)).toBeHidden(); };
+const ask = async (page, text) => { await messageField(page).fill(text); await sendButton(page).click(); };
 // changes the page without a reload
 const goTo = async (page, path) => {
   await page.evaluate((p) => window.next.router.push(p), path);
@@ -214,8 +215,7 @@ scenario('typed text stays when the page changes, the panel closes and the windo
   const kept = (after) => expect(messageField(page), after).toHaveValue('Half a question', { timeout: WAIT_MS });
   await goTo(page, '/runs');
   await kept('a page change');
-  await copilot(page).getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(copilot(page)).toBeHidden();
+  await closeCopilot(page);
   await openCopilot(page);
   await kept('closing and opening');
   await page.getByRole('link', { name: 'Missed decisions', exact: true }).focus();
@@ -237,13 +237,12 @@ scenario('a voice recording continues over a page change and ends with the panel
   await page.route('**/api/v1/transcribe', (route) => { clips++; return route.fulfill({ json: { text: 'spoken words' } }); });
   await openCopilotOn(page, '/portfolio');
   const mic = (name) => copilot(page).getByRole('button', { name, exact: true });
-  await press(mic('Start recording'), 'Start recording', 'console.log');
-  await see(mic('Stop recording'), 'Stop recording', 'console.log');
+  const record = async () => { await press(mic('Start recording'), 'Start recording', 'console.log'); await see(mic('Stop recording'), 'Stop recording', 'console.log'); };
+  await record();
   await goTo(page, '/runs');
   await press(mic('Stop recording'), 'Stop recording after the page change', 'console.log');
   await holds(messageField(page), 'spoken words', 'console.log');
-  await press(mic('Start recording'), 'Start recording', 'console.log');
-  await see(mic('Stop recording'), 'Stop recording', 'console.log');
+  await record();
   if (await page.evaluate(() => window.released) !== 1) throw new Error(`${current}: the second recording does not hold the microphone`);
   await copilot(page).getByRole('button', { name: 'Close', exact: true }).click();
   await page.waitForFunction(() => window.released === 2, null, { timeout: WAIT_MS });
@@ -304,8 +303,7 @@ scenario('the history lists the conversations with their label, opens them and d
   // a list that is read during the deletion could show the row again
   await expect(history).toBeDisabled();
   const before = reads;
-  await copilot(page).getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(copilot(page)).toBeHidden();
+  await closeCopilot(page);
   await openCopilot(page);
   await expect(list.getByRole('listitem')).toHaveCount(3);
   expect(reads, 'reads of the list during the deletion').toBe(before);
