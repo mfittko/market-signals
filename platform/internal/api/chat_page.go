@@ -206,6 +206,16 @@ func (s *Server) systemPage(ctx context.Context, desk bool) (json.RawMessage, er
 		entry, _ := v.(map[string]any)
 		states[settings.NormPair(pair)] = map[bool]string{true: "on", false: "off"}[entry["enabled"] == true]
 	}
+	for pair := range settings.WatchedPairs(snap.Values) { // flat bot settings have no entry for each pair
+		instrument, granularity, _ := strings.Cut(pair, "|")
+		b, err := strategy.ResolveBotFor(ctx, snap.Values, instrument, granularity, strategy.Store{Q: s.st.DB})
+		if err != nil {
+			return nil, err
+		}
+		if b.Enabled {
+			states[pair] = "on"
+		}
+	}
 	for pair := range pauses {
 		if states[pair] != "off" { // a pause outlives the switch, and a resume does not start a bot that is off
 			states[pair] = "paused"

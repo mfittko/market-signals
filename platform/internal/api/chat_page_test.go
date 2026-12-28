@@ -255,6 +255,33 @@ func TestChatPageData(t *testing.T) {
 	}
 }
 
+func TestChatPageDataListsAFlatBot(t *testing.T) {
+	s, ask := pageServer(t)
+	ctx, d := t.Context(), s.st.DB
+	if _, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{"jobOwner.bot": "go"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5,USD/JPY|M5",
+		"bot": map[string]any{"enabled": true, "watchers": "EUR/USD|M5"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check := func(state string) {
+		t.Helper()
+		for _, page := range []string{"desk", "settings"} {
+			if _, data := ask(`,"page":"` + page + `"`); !strings.Contains(string(data), `"bots":[{"pair":"EUR/USD|M5","state":"`+state+`"}]`) {
+				t.Errorf("%s: the bot is not %s alone in %s", page, state, data)
+			}
+		}
+	}
+	check("on")
+	if err := ledger.Seed(ctx, d, 1000, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, s, `INSERT INTO ledger_journal (at,action,reason,context) VALUES ('2026-01-01T09:00:00.000000Z','pause','closed trades lost',
+		json_object('instrument','EUR/USD','granularity','M5','loss',100,'limit',50,'startingBalance',1000))`)
+	check("paused")
+}
+
 func TestChatPageDataLimit(t *testing.T) {
 	s, ask := pageServer(t)
 	seedPages(t, s, 200, strings.Repeat(` <"ü`, 50))
