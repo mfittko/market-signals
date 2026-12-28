@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { api, describe, engineDecision, type Agent, type Health, type RunRow } from '@/lib/api';
 import { useLive } from '@/lib/live';
@@ -11,6 +12,7 @@ import { buildMatch } from '@/lib/same-build';
 const FILTER_KEY = 'ms-runs-filter';
 
 export default function Home() {
+  const router = useRouter();
   const [runs, setRuns] = useState<RunRow[] | null>(null);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [health, setHealth] = useState<Health | null>(null);
@@ -109,7 +111,7 @@ export default function Home() {
                 <thead><tr><th>Run</th><th>Status</th><th>Agent</th><th>Agent proposal</th><th>Engine decision</th><th>Result</th><th>Started</th></tr></thead>
                 <tbody>
                   {shownRuns.map((r) => (
-                    <tr key={r.id} className="link" onClick={() => (window.location.href = `/runs/${r.id}`)}>
+                    <tr key={r.id} className="link" onClick={() => router.push(`/runs/${r.id}`)}>
                       <td className="num"><Link href={`/runs/${r.id}`} onClick={(e) => e.stopPropagation()}>#{r.id}</Link><div className="muted small">{r.event}</div></td>
                       <td><RunPill run={r} />{r.status === 'waiting_for_event' && <div className="muted small">{r.waitReason}</div>}</td>
                       <td>{r.agentName}<div className="muted small">{r.instrument} {r.granularity} · {r.runtime}</div></td>

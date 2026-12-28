@@ -1,10 +1,12 @@
 'use client';
+import { useRouter } from 'next/navigation';
 import { useEffect } from 'react';
 import { fetchAlerts, loadPrefs, loadSeen, saveSeen, timeMs } from '@/lib/alerts';
 
 // Raises desktop notifications for new alert events while any console tab is open.
 // The first poll only records what already exists, so opening the console never floods.
 export function Notifier() {
+  const router = useRouter();
   useEffect(() => {
     if (typeof Notification === 'undefined') return;
     let alive = true;
@@ -24,7 +26,7 @@ export function Notifier() {
         if (seen && fresh && prefs[e.kind === 'rule' || e.kind === 'watch' ? 'signal' : e.kind]) {
           // the condition of a rule can name buy or sell, so it stays in the console
           const n = new Notification(e.title, { body: e.kind === 'rule' ? '' : e.detail.slice(0, 180), tag: e.id });
-          n.onclick = () => { window.focus(); if (e.href) window.location.href = e.href; n.close(); };
+          n.onclick = () => { window.focus(); if (e.href) router.push(e.href); n.close(); };
         }
       }
       saveSeen(next);
@@ -32,6 +34,6 @@ export function Notifier() {
     void tick();
     const id = setInterval(tick, 30_000);
     return () => { alive = false; clearInterval(id); };
-  }, []);
+  }, [router]); // the router is the same object on every page, so the poll runs on
   return null;
 }

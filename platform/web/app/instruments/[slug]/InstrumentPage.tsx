@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api, money, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
@@ -88,8 +88,8 @@ function InstrumentView() {
   const { slug } = useParams<{ slug: string }>();
   const query = useSearchParams();
   const [gran, setGran] = useState<string>(query.get('granularity') ?? '');
-  const linked = query.get('t');
-  const t = linked && !Number.isNaN(timeMs(linked)) ? linked : null;
+  // the timeframe follows the address, which a timeframe button, a link and the history of the browser change
+  useLayoutEffect(() => setGran(query.get('granularity') ?? ''), [query]);
   const [d, setD] = useState<InstrumentDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [readAt, setReadAt] = useState(0); // the last good read
@@ -117,16 +117,19 @@ function InstrumentView() {
   const shownNews = onlyEscalation ? relevantNews.filter((n) => n.escalation) : relevantNews;
 
   const latestLoad = useRef(0);
+  const alive = useRef(true);
+  // A closed page must not change the address of the next page: its running reads end here, and load starts no new one.
+  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; latestLoad.current++; }; }, []);
   const shown = useRef<string | undefined>(undefined); // the timeframe in the title
   shown.current = d?.granularity;
   const wentBack = useRef(false);
   // The address holds only the new timeframe, so a reload keeps it and the alert of the link is gone.
   const pick = (g: string) => {
     wentBack.current = false;
-    setGran(g);
     window.history.replaceState(null, '', `?granularity=${encodeURIComponent(g)}`);
   };
   const load = useCallback(async () => {
+    if (!alive.current) return; // the agents card calls load when its request ends, also after the page is closed
     const key = ++latestLoad.current;
     try {
       const r = await api<InstrumentDetail>(`/instruments/${slug}${gran ? `?granularity=${gran}` : ''}`);
@@ -138,7 +141,8 @@ function InstrumentView() {
       if (latestLoad.current !== key) return;
       setError(e instanceof Error ? e.message : String(e));
       // Go back to the shown timeframe, so that no later read changes the timeframe without a new click.
-      if (shown.current && shown.current !== gran) { pick(shown.current); wentBack.current = true; }
+      // The address of an alert stays, so that the next read tries its timeframe again and marks its bar.
+      if (shown.current && shown.current !== gran && !new URLSearchParams(window.location.search).has('t')) { pick(shown.current); setGran(shown.current); wentBack.current = true; }
     }
   }, [slug, gran]);
   useEffect(() => {
@@ -214,14 +218,17 @@ function InstrumentView() {
 
   // After a timeframe click, the live candles can arrive before the page of that timeframe. They show only under their own title.
   const live = liveData?.granularity === d.granularity ? liveData : null;
-  const connecting = !live && !liveErr;
+  // After a failed read of another timeframe, no live candles of the shown one can arrive, so the card draws the stored candles.
+  const connecting = !live && !liveErr && (!error || gran === d.granularity);
   const won = d.trades.filter((t) => t.realized > 0).length;
   const pnl = d.trades.reduce((s, t) => s + t.realized, 0);
   const candles = live?.candles.length ? withPrice(live.candles, price, live.granularity, pollRange) : d.candles;
   const signals = (live?.signals.length ? live.signals : d.signals).filter((s) => s.granularity === d.granularity);
   const unwatched = w.watched && !w.watched.has(`${d.symbol}|${d.granularity}`); // a muted pair is watched
   const lastPrice = price?.mid ?? live?.quote?.last;
-  const kind = query.get('kind');
+  const kind = query.get('kind'), linked = query.get('t');
+  // the alert belongs to the timeframe of its link, so it waits until the page shows that timeframe
+  const t = linked && gran === d.granularity && !Number.isNaN(timeMs(linked)) ? linked : null;
   const alert = t ? alertAt(t, kind, signals, candles) : null;
   const liveAt = live && new Date(live.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 
@@ -254,8 +261,8 @@ function InstrumentView() {
           // Draw once, from the source that will stay: imported history first would jump when the live candles arrive.
           <div className="chart-wait" aria-busy="true"><Loading /></div>
         ) : candles.length ? (
-          // the first live data can end later than the history, so the chart of an alert link sets its view to the alert bar again
-          <CandleChart key={t && live ? 'live' : 'history'} candles={candles} supertrend={live?.supertrend} lastPrice={lastPrice}
+          // the first live data can end later than the history, so the chart of an alert link sets its view to the alert bar again, also for the next alert
+          <CandleChart key={`${t && live ? 'live' : 'history'} ${t}`} candles={candles} supertrend={live?.supertrend} lastPrice={lastPrice}
             alertTime={t && alert ? t : undefined} signals={signals}
             trades={d.trades.filter((t) => !t.granularity || t.granularity === d.granularity)}
             news={relevantNews.map((n) => ({ time: n.time, title: n.title, source: n.source, escalation: n.escalation, impact: n.tone }))} />
