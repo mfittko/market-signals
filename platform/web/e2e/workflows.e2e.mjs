@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -722,6 +722,90 @@ scenario('a sent signal raises one browser notification', async (page) => {
   await page.reload({ waitUntil: 'load' });
   const again = await raised();
   if (again) throw new Error(`${current}: raised "${again}" again after a reload`);
+});
+
+// 400 bars of each timeframe from the time of the page on. A bar after that time is always new enough for a notification.
+const LINK_START = '2026-12-22T12:00:00.000Z';
+const linkBar = (timeframe, i) => new Date(Date.parse(LINK_START) + i * { M5: 300e3, H1: 3600e3 }[timeframe]).toISOString();
+// answers one fired rule for each [timeframe, bar] and the chart data of the instrument, and gives the timeframe of each read of the page
+const notificationLinks = async (page, bars) => {
+  await listRules(page, () => bars.map(([timeframe, i], n) => listedRule(n + 1, { timeframe, lastFire: { barTime: linkBar(timeframe, i), close: 90 + i / 100, delivery: 'sent' } })));
+  const reads = [];
+  const { granularities: _, ...detail } = await api('GET', '/instruments/smoke-test');
+  await page.route(/\/api\/v1\/instruments\/smoke-test(?:\/live)?(?:\?|$)/, (route) => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    const granularity = searchParams.get('granularity') ?? 'M5';
+    if (!pathname.endsWith('/live')) {
+      reads.push(granularity);
+      return route.fulfill({ json: { ...detail, granularity, granularities: ['M5', 'H1'].map((g) => ({ granularity: g, candles: 400, last: null })), candles: [], signals: [], trades: [] } });
+    }
+    const candles = Array.from({ length: 400 }, (__, i) => ({ time: linkBar(granularity, i), open: 90 + i / 100, high: 91 + i / 100, low: 89 + i / 100, close: 90 + i / 100, volume: 100, complete: true }));
+    return route.fulfill({ json: { source: 'store', symbol: 'SMOKE/TEST', fetchedAt: LINK_START, candles, supertrend: [], signals: [] } });
+  });
+  await recordNotifications(page);
+  await page.clock.install({ time: LINK_START });
+  return reads;
+};
+// clicks the notification of the bar and waits for its address
+const clickNotification = async (page, timeframe, i) => {
+  const title = `SMOKE/TEST ${timeframe} alert rule `, close = `fired at close ${90 + i / 100}`;
+  await page.waitForFunction(([a, b]) => window.raised.some((n) => n.title.startsWith(a) && n.title.endsWith(b)), [title, close], { timeout: WAIT_MS })
+    .catch(() => { throw new Error(`${current}: no notification "${title}N ${close}"`); });
+  await page.evaluate(([a, b]) => window.raised.find((n) => n.title.startsWith(a) && n.title.endsWith(b)).onclick(), [title, close]);
+  await page.waitForURL(`${BASE}/instruments/smoke-test?granularity=${timeframe}&t=${encodeURIComponent(linkBar(timeframe, i))}`, { timeout: WAIT_MS });
+};
+// a reload of the site removes the mark
+const markWindow = (page) => page.evaluate(() => { window.sameLoad = true; });
+const sameLoad = async (page, step) => {
+  if (!await page.evaluate(() => window.sameLoad)) throw new Error(`${current}: ${step} reloaded the site`);
+};
+
+scenario('three notifications of one instrument each show their timeframe and mark their bar without a reload', async (page) => {
+  // each bar lies outside the view that the bar before leaves
+  const bars = [['H1', 350], ['H1', 100], ['M5', 50]];
+  const reads = await notificationLinks(page, bars);
+  await page.goto(BASE + '/instruments/smoke-test?granularity=M5', { waitUntil: 'load' });
+  await see(page.getByRole('heading', { name: 'Chart · M5', exact: true }), 'Chart · M5', 'console.log');
+  const chart = page.locator('.chart-card svg[role="img"]');
+  await see(chart, 'the chart', 'console.log');
+  await markWindow(page);
+  for (const [timeframe, i] of bars) {
+    const step = `the notification of ${timeframe} bar ${i}`;
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await clickNotification(page, timeframe, i);
+    await see(page.getByRole('heading', { name: `Chart · ${timeframe}`, exact: true }), `Chart · ${timeframe}`, 'console.log');
+    await see(page.getByRole('button', { name: timeframe, exact: true, pressed: true }), `the pressed ${timeframe} button`, 'console.log');
+    await see(page.getByRole('note', { name: 'Alert', exact: true }).getByText(`price then ${(90 + i / 100).toFixed(3)}`), `the price of ${step}`, 'console.log');
+    const mark = chart.getByText('alert', { exact: true });
+    await see(mark, `the mark of ${step}`, 'console.log');
+    const [at, box] = [await mark.boundingBox(), await chart.boundingBox()];
+    if (at.x < box.x || at.x + at.width > box.x + box.width || at.y < 0 || at.y + at.height > 900) throw new Error(`${current}: the mark of ${step} is at ${JSON.stringify(at)} in ${JSON.stringify(box)}`);
+    const shown = Number(/of (\d+) bars/.exec(await chart.getAttribute('aria-label'))[1]);
+    if (shown < 400 - i) throw new Error(`${current}: the chart shows ${shown} bars, so bar ${i} is outside`);
+    await sameLoad(page, step);
+  }
+  // a click on a timeframe button writes the address, which must not bring an earlier timeframe back
+  await page.getByRole('button', { name: 'H1', exact: true }).click();
+  await see(page.getByRole('heading', { name: 'Chart · H1', exact: true }), 'Chart · H1', 'console.log');
+  await page.getByRole('note', { name: 'Alert', exact: true }).waitFor({ state: 'detached', timeout: WAIT_MS });
+  if (new URL(page.url()).search !== '?granularity=H1') throw new Error(`${current}: after the timeframe click the address is ${page.url()}`);
+  const order = reads.filter((g, i) => g !== reads[i - 1]).join();
+  if (order !== 'M5,H1,M5,H1') throw new Error(`${current}: the page read the timeframes ${order}`);
+});
+
+scenario('a row of the Runs page and a notification change the page without a reload', async (page) => {
+  await notificationLinks(page, [['H1', 100]]);
+  const { runs: [{ id }] } = await api('GET', '/runs?limit=1');
+  await page.goto(BASE + '/runs', { waitUntil: 'load' });
+  const row = page.locator('tbody tr', { has: page.getByRole('link', { name: `#${id}`, exact: true }) });
+  await see(row, `#${id}`, 'api.log');
+  await markWindow(page);
+  await row.locator('td').nth(1).click(); // beside the link of the row
+  await see(page.getByRole('heading', { name: `Run #${id}`, exact: true }), `Run #${id}`, 'api.log');
+  await sameLoad(page, 'the row');
+  await clickNotification(page, 'H1', 100);
+  await see(page.getByRole('heading', { name: 'Chart · H1', exact: true }), 'Chart · H1', 'console.log');
+  await sameLoad(page, 'the notification');
 });
 
 scenario('a rejected proposal shows its rejection in the feed and raises no browser notification', async (page) => {
