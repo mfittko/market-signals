@@ -117,6 +117,7 @@ function InstrumentView() {
   const shownNews = onlyEscalation ? relevantNews.filter((n) => n.escalation) : relevantNews;
 
   const latestLoad = useRef(0);
+  useLayoutEffect(() => () => { latestLoad.current++; }, []); // a read of a closed page must not change the address of the next page
   const shown = useRef<string | undefined>(undefined); // the timeframe in the title
   shown.current = d?.granularity;
   const wentBack = useRef(false);
@@ -214,7 +215,8 @@ function InstrumentView() {
 
   // After a timeframe click, the live candles can arrive before the page of that timeframe. They show only under their own title.
   const live = liveData?.granularity === d.granularity ? liveData : null;
-  const connecting = !live && !liveErr;
+  // After a failed read of another timeframe, no live candles of the shown one can arrive, so the card draws the stored candles.
+  const connecting = !live && !liveErr && (!error || gran === d.granularity);
   const won = d.trades.filter((t) => t.realized > 0).length;
   const pnl = d.trades.reduce((s, t) => s + t.realized, 0);
   const candles = live?.candles.length ? withPrice(live.candles, price, live.granularity, pollRange) : d.candles;

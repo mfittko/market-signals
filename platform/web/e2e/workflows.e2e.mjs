@@ -735,11 +735,11 @@ const notificationLinks = async (page, bars) => {
   await page.route(/\/api\/v1\/instruments\/smoke-test(?:\/live)?(?:\?|$)/, (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
     const granularity = searchParams.get('granularity') ?? 'M5';
+    const candles = Array.from({ length: 400 }, (__, i) => ({ time: linkBar(granularity, i), open: 90 + i / 100, high: 91 + i / 100, low: 89 + i / 100, close: 90 + i / 100, volume: 100, complete: true }));
     if (!pathname.endsWith('/live')) {
       reads.push(granularity);
-      return route.fulfill({ json: { ...detail, granularity, granularities: ['M5', 'H1'].map((g) => ({ granularity: g, candles: 400, last: null })), candles: [], signals: [], trades: [] } });
+      return route.fulfill({ json: { ...detail, granularity, granularities: ['M5', 'H1'].map((g) => ({ granularity: g, candles: 400, last: null })), candles, signals: [], trades: [] } });
     }
-    const candles = Array.from({ length: 400 }, (__, i) => ({ time: linkBar(granularity, i), open: 90 + i / 100, high: 91 + i / 100, low: 89 + i / 100, close: 90 + i / 100, volume: 100, complete: true }));
     return route.fulfill({ json: { source: 'store', symbol: 'SMOKE/TEST', fetchedAt: LINK_START, candles, supertrend: [], signals: [] } });
   });
   await recordNotifications(page);
@@ -802,13 +802,30 @@ scenario('a notification whose timeframe cannot be read marks its bar after the 
   await clickNotification(page, 'H1', 100);
   await see(page.getByRole('alert').filter({ hasText: 'H1 read failed' }), 'H1 read failed', 'console.log');
   await see(page.getByRole('heading', { name: 'Chart · M5', exact: true }), 'Chart · M5', 'console.log');
+  const chart = page.locator('.chart-card svg[role="img"]');
+  await see(chart, 'the chart of M5 while H1 cannot be read', 'console.log');
+  await see(page.locator('.chart-aside', { hasText: 'imported history through' }), 'imported history through', 'console.log');
   const want = `?granularity=H1&t=${encodeURIComponent(linkBar('H1', 100))}`;
   if (new URL(page.url()).search !== want) throw new Error(`${current}: after the failed read the address is ${page.url()}`);
   down = false;
   await page.clock.fastForward(16000); // jumps over the 15 s interval
   await see(page.getByRole('heading', { name: 'Chart · H1', exact: true }), 'Chart · H1', 'console.log');
-  await see(page.locator('.chart-card svg[role="img"]').getByText('alert', { exact: true }), 'the mark of H1 bar 100', 'console.log');
+  await see(chart.getByText('alert', { exact: true }), 'the mark of H1 bar 100', 'console.log');
   await page.getByRole('alert').filter({ hasText: 'H1 read failed' }).waitFor({ state: 'detached', timeout: WAIT_MS });
+});
+
+scenario('a timeframe read that fails after a change of the page keeps the address of the new page', async (page) => {
+  await notificationLinks(page, []);
+  await page.goto(BASE + '/instruments/smoke-test?granularity=M5', { waitUntil: 'load' });
+  await see(page.getByRole('heading', { name: 'Chart · M5', exact: true }), 'Chart · M5', 'console.log');
+  const url = BASE + '/api/v1/instruments/smoke-test?granularity=H1';
+  const read = await heldBy(page, url, () => page.getByRole('button', { name: 'H1', exact: true }).click());
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Runs', exact: true }).click();
+  await page.waitForURL(BASE + '/runs', { timeout: WAIT_MS });
+  await page.getByRole('heading', { name: 'Chart · M5', exact: true }).waitFor({ state: 'detached', timeout: WAIT_MS });
+  await Promise.all([page.waitForResponse(url), read.fulfill({ status: 500, json: { error: 'H1 read failed' } })]);
+  await page.waitForTimeout(500); // the closed page would write the address after the answer
+  if (page.url() !== BASE + '/runs') throw new Error(`${current}: after the failed read the address is ${page.url()}`);
 });
 
 scenario('a row of the Runs page and a notification change the page without a reload', async (page) => {
