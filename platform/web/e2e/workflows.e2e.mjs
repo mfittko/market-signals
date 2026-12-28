@@ -266,7 +266,7 @@ scenario('the history lists the conversations with their label, opens them and d
     return route.fulfill({ json: { messages: [{ id: 'm1', role: 'user', content: `Question of ${id}` }, { id: 'm2', role: 'assistant', content: `Answer of ${id}` }] } });
   });
   const deleted = [], answer = Promise.withResolvers();
-  await page.route(BASE + '/api/v1/chat/threads/*', async (route) => { deleted.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`); await answer.promise; return route.fulfill({ json: { ok: true } }); });
+  await page.route(BASE + '/api/v1/chat/threads/*', async (route) => { deleted.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`); if (deleted.length === 1) return route.fulfill({ status: 500, json: { error: 'delete failed' } }); await answer.promise; return route.fulfill({ json: { ok: true } }); });
   await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
   await openCopilot(page);
   const history = copilot(page).getByRole('button', { name: 'History', exact: true }), list = copilot(page).getByRole('list', { name: 'Conversations', exact: true });
@@ -292,6 +292,17 @@ scenario('the history lists the conversations with their label, opens them and d
     await expect(remove).toBeFocused();
     if (deleted.length) throw new Error(`${current}: Escape sent ${deleted}`);
   }
+  // a failed deletion reads the list again, and the keyboard stays in the panel
+  const earlier = reads;
+  await remove.click();
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await see(copilot(page).getByRole('alert').filter({ hasText: 'delete failed' }), 'delete failed', 'console.log');
+  await expect.poll(() => reads, { message: 'one read of the list, after the failed deletion', timeout: WAIT_MS }).toBe(earlier + 1);
+  await expect(list.getByRole('listitem')).toHaveCount(3);
+  await expect(history).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(copilot(page)).toBeHidden();
+  await openCopilot(page);
   await remove.click();
   await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
   // a list that is read during the deletion could show the row again
@@ -307,7 +318,7 @@ scenario('the history lists the conversations with their label, opens them and d
   await expect.poll(() => reads, { message: 'one read of the list, after the deletion', timeout: WAIT_MS }).toBe(before + 1);
   await expect(list.getByRole('listitem')).toHaveCount(2);
   await expect(history).toBeFocused();
-  expect(deleted).toEqual(['DELETE /api/v1/chat/threads/go%3Athread%3A2']);
+  expect(deleted).toEqual(Array(2).fill('DELETE /api/v1/chat/threads/go%3Athread%3A2'));
 });
 
 scenario('the keyboard opens and closes the copilot, and in a small window it stays inside', async (page) => {

@@ -103,11 +103,14 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
       if (result.ok !== true) throw new Error('Deletion was not confirmed. Reload to check the conversation.');
       setThreads(ts => ts && ts.filter(t => t.id !== id));
       if (id === threadId) { setThreadId(null); setMsgs([]); setText(''); setHistory('ready'); }
-      flushSync(() => setDeleting(false)); // a disabled button takes no focus
-      historyButton.current?.focus();
     } catch (e) {
       if (!ctl.signal.aborted) setError(failure(e));
-    } finally { if (!ctl.signal.aborted) setDeleting(false); }
+    } finally {
+      if (!ctl.signal.aborted) {
+        flushSync(() => setDeleting(false)); // a disabled button takes no focus
+        historyButton.current?.focus(); // the new read of the list removes the clicked row, also after a failure
+      }
+    }
   };
 
   // a hidden conversation cannot scroll, so it scrolls again when it shows
