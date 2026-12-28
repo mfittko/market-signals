@@ -569,6 +569,8 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
   that repeats a text of its snapshot is withheld.
 - A question stores its page in `chat_messages.context`. The history for the model names the page or the chart of each
   earlier question. A message without a valid page there, such as an imported one, has no name.
+- `web/lib/copilot-pages.ts` maps a path of the console to the page name, the line "Sees ..." and the three questions above
+  the message field. The line promises only what the table above lists, so change both together.
 
 ## Follow-through watches
 

@@ -99,6 +99,12 @@ export function Json({ value, max = 40 }: { value: unknown; max?: number }) {
   );
 }
 
+// For a focus that moves after a wait, when the operator may use the page beside the panel. It moves only if it is lost, in the
+// panel or on the button that opened the panel: while the message field is disabled, the opening leaves the focus there.
+export const returnFocus = (target: HTMLElement | null) => {
+  if (document.activeElement?.matches('body, #copilot, #copilot *, .copilot-button') ?? true) target?.focus();
+};
+
 // The opener focuses itself, because Safari does not focus a clicked button, and calls ref.current.showModal().
 // The browser then keeps the focus inside, closes on Escape and returns the focus. The dialog closes before onConfirm runs, so an opener that onConfirm disables gets the focus first.
 // With fields the dialog stays open after the confirm, so it can show a refusal, and the caller closes it. While busy, neither Cancel nor Escape closes it.

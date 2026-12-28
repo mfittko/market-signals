@@ -12,7 +12,6 @@ const LINKS: [string, string, string[]][] = [
   ['/alerts', 'Alerts', ['alerts']],
   ['/settings', 'Settings', ['settings']],
 ];
-export const sectionLink = (section: string) => LINKS.find(([, , sections]) => sections.includes(section));
 
 // The style sheet shows the button of the copilot as a word in the menu or, in a small window, as a round bubble.
 export function MainNav({ button, open, covered, onToggle }: { button: Ref<HTMLButtonElement>; open: boolean; covered: boolean; onToggle: () => void }) {
