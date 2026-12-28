@@ -108,8 +108,9 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
     } finally {
       if (!ctl.signal.aborted) {
         flushSync(() => setDeleting(false)); // a disabled button takes no focus
-        // the new read of the list removes the clicked row, also after a failure; a focus in the page beside the panel stays there
-        if (!document.activeElement?.closest('.page')) historyButton.current?.focus();
+        // The new read of the list removes the clicked row, also after a failure. A panel that opened during the deletion left
+        // the focus on its button, because the message field was disabled. Every other element keeps its focus.
+        if (document.activeElement?.matches('body, #copilot, #copilot *, .copilot-button') ?? true) historyButton.current?.focus();
       }
     }
   };

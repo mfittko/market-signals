@@ -262,8 +262,10 @@ scenario('the history lists the conversations with their label, opens them and d
     return route.fulfill({ json: { messages: [{ id: 'm1', role: 'user', content: `Question of ${id}` }, { id: 'm2', role: 'assistant', content: `Answer of ${id}` }] } });
   });
   const deleted = [];
+  const refused = { status: 500, json: { error: 'delete failed' } }, done = { json: { ok: true } };
   let answer = Promise.withResolvers();
-  await page.route(BASE + '/api/v1/chat/threads/*', async (route) => { deleted.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`); if (deleted.length === 1) return route.fulfill({ status: 500, json: { error: 'delete failed' } }); await answer.promise; return route.fulfill({ json: { ok: true } }); });
+  answer.resolve(refused);
+  await page.route(BASE + '/api/v1/chat/threads/*', async (route) => { deleted.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`); return route.fulfill(await answer.promise); });
   await openCopilotOn(page, '/portfolio');
   const history = copilot(page).getByRole('button', { name: 'History', exact: true }), list = copilot(page).getByRole('list', { name: 'Conversations', exact: true });
   await history.click();
@@ -299,6 +301,7 @@ scenario('the history lists the conversations with their label, opens them and d
   await page.keyboard.press('Escape');
   await expect(copilot(page)).toBeHidden();
   await openCopilot(page);
+  answer = Promise.withResolvers();
   await confirm(remove);
   // a list that is read during the deletion could show the row again
   await expect(history).toBeDisabled();
@@ -308,22 +311,24 @@ scenario('the history lists the conversations with their label, opens them and d
   await expect(list.getByRole('listitem')).toHaveCount(3);
   expect(reads, 'reads of the list during the deletion').toBe(before);
   threads = threads.filter(({ id }) => id !== 'go:thread:2');
-  answer.resolve();
+  answer.resolve(done);
   await readOnce('the deletion', before + 1, 2);
   await expect(history).toBeFocused();
-  // the end of a deletion leaves the focus in the page beside the panel
-  answer = Promise.withResolvers();
-  await confirm(list.getByRole('button', { name: 'Delete Without a chart', exact: true }));
-  await expect(history).toBeDisabled();
-  const beside = page.getByRole('button', { name: 'Reset paper balance', exact: true });
-  await beside.focus();
-  await expect(beside).toBeFocused();
-  threads = threads.filter(({ id }) => id !== 'go:thread:3');
-  answer.resolve();
-  await readOnce('the second deletion', before + 2, 1);
-  await expect(history).toBeEnabled();
-  await expect(beside).toBeFocused();
-  expect(deleted).toEqual([2, 2, 3].map((n) => `DELETE /api/v1/chat/threads/go%3Athread%3A${n}`));
+  // the end of a deletion leaves the focus in the menu and in the page beside the panel
+  const link = page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Runs', exact: true });
+  for (const [beside, result, left] of [[link, refused, 2], [page.getByRole('button', { name: 'Reset paper balance', exact: true }), done, 1]]) {
+    answer = Promise.withResolvers();
+    await confirm(list.getByRole('button', { name: 'Delete Without a chart', exact: true }));
+    await expect(history).toBeDisabled();
+    await beside.focus();
+    await expect(beside).toBeFocused();
+    threads = threads.slice(-left);
+    answer.resolve(result);
+    await readOnce(`the deletion that leaves ${left}`, before + 4 - left, left);
+    await expect(history).toBeEnabled();
+    await expect(beside).toBeFocused();
+  }
+  expect(deleted).toEqual([2, 2, 3, 3].map((n) => `DELETE /api/v1/chat/threads/go%3Athread%3A${n}`));
 });
 
 scenario('the keyboard opens and closes the copilot, and in a small window it stays inside', async (page) => {
