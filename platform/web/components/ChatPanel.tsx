@@ -18,6 +18,12 @@ type Msg = {
 
 const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
 
+// For a focus that moves after a wait, when the operator may use the page beside the panel. It moves only if it is lost, in the
+// panel or on the button that opened the panel: while the message field is disabled, the opening leaves the focus there.
+const returnFocus = (target: HTMLElement | null) => {
+  if (document.activeElement?.matches('body, #copilot, #copilot *, .copilot-button') ?? true) target?.focus();
+};
+
 const short = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
 type Props = {
@@ -101,18 +107,13 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
       });
       ctl.signal.throwIfAborted();
       if (result.ok !== true) throw new Error('Deletion was not confirmed. Reload to check the conversation.');
-      setThreads(ts => ts && ts.filter(t => t.id !== id));
       if (id === threadId) { setThreadId(null); setMsgs([]); setText(''); setHistory('ready'); }
     } catch (e) {
-      if (!ctl.signal.aborted) setError(failure(e));
-    } finally {
-      if (!ctl.signal.aborted) {
-        flushSync(() => setDeleting(false)); // a disabled button takes no focus
-        // The new read of the list removes the clicked row, also after a failure. A panel that opened during the deletion left
-        // the focus on its button, because the message field was disabled. Every other element keeps its focus.
-        if (document.activeElement?.matches('body, #copilot, #copilot *, .copilot-button') ?? true) historyButton.current?.focus();
-      }
+      if (ctl.signal.aborted) return;
+      setError(failure(e));
     }
+    flushSync(() => setDeleting(false)); // a disabled button takes no focus
+    returnFocus(historyButton.current); // the new read of the list removes the clicked row, also after a failure
   };
 
   // a hidden conversation cannot scroll, so it scrolls again when it shows
@@ -272,7 +273,7 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
         {/* its removal ends a recording, so no closed panel records */}
         {shown && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => {
           setText((draft) => draft ? `${draft} ${words}` : words);
-          if (document.activeElement?.matches('body, #copilot, #copilot *') ?? true) input.current?.focus(); // never out of a field of the page
+          returnFocus(input.current);
         }} />}
         {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={blocked}>Send</button>}
       </form>

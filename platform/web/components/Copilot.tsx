@@ -12,10 +12,9 @@ const CopilotContext = createContext<{ report: (shown: Shown | null) => void; sh
 export const useCopilot = () => useContext(CopilotContext);
 
 // the panel stands beside the page, by the same limits as in globals.css; in each smaller window it covers the page
-const BESIDE = '(min-width: 1024px) and (height > 500px)';
-const isBeside = () => matchMedia(BESIDE).matches;
+const beside = () => matchMedia('(min-width: 1024px) and (height > 500px)');
 const onBeside = (changed: () => void) => {
-  const query = matchMedia(BESIDE);
+  const query = beside();
   query.addEventListener('change', changed);
   return () => query.removeEventListener('change', changed);
 };
@@ -26,31 +25,28 @@ export function Copilot({ children }: { children: ReactNode }) {
   const [, section, slug] = usePathname().split('/');
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState<Shown | null>(null);
-  const covers = !useSyncExternalStore(onBeside, isBeside, () => true) && open;
+  const covers = !useSyncExternalStore(onBeside, () => beside().matches, () => true) && open;
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
-  const title = () => panel.current!.querySelector('h2')!;
+  // the title of a panel over the page, so that the keyboard of a phone stays closed
+  const inside = () => panel.current!.querySelector<HTMLElement>(beside().matches ? 'textarea' : 'h2')!;
   const toggle = useCallback((next: boolean) => {
     flushSync(() => setOpen(next)); // the target of the focus is neither hidden nor inert after it
-    // the title of a panel over the page, so that the keyboard of a phone stays closed
-    if (next) (isBeside() ? panel.current!.querySelector('textarea')! : title()).focus();
-    else button.current!.focus();
+    (next ? inside() : button.current!).focus();
   }, []);
   const context = useMemo(() => ({ report: setShown, show: () => toggle(true) }), [toggle]);
 
   // a window that became smaller made the focused part of the page inert
-  useEffect(() => { if (covers && !panel.current!.contains(document.activeElement)) title().focus(); }, [covers]);
+  useEffect(() => { if (covers && !panel.current!.contains(document.activeElement)) inside().focus(); }, [covers]);
 
   // the keyboard of a phone makes only the visual viewport lower
   useLayoutEffect(() => {
     const view = window.visualViewport;
     if (!covers || !view) return;
-    const fit = () => {
-      panel.current!.style.setProperty('--view-top', `${view.offsetTop}px`);
-      panel.current!.style.setProperty('--view-height', `${view.height}px`);
-    };
+    const fit = () => { panel.current!.style.cssText = `--view-top: ${view.offsetTop}px; --view-height: ${view.height}px`; };
     fit();
-    view.addEventListener('resize', fit); view.addEventListener('scroll', fit);
+    view.addEventListener('resize', fit);
+    view.addEventListener('scroll', fit);
     return () => { view.removeEventListener('resize', fit); view.removeEventListener('scroll', fit); };
   }, [covers]);
 

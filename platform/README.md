@@ -310,7 +310,7 @@ limits: the media query for landscape phones near the end of `web/app/globals.cs
 in the same file, the query of the bot table in the same file (only the height), the query of `.chart-wait` and the
 bot table in the block for wide screens in the same file (only the height), `landscapeHeight` in
 `web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`. The copilot repeats only the
-height: in `BESIDE` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in `web/app/globals.css`, and in the
+height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in `web/app/globals.css`, and in the
 query for `.copilot-button` in `web/app/designs.css`.
 
 ## Import the legacy history

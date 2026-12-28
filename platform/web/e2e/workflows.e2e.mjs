@@ -234,7 +234,8 @@ scenario('a voice recording continues over a page change and ends with the panel
   let clips = 0, answer = Promise.withResolvers();
   await page.route('**/api/v1/transcribe', async (route) => { clips++; await answer.promise; return route.fulfill({ json: { text: 'spoken words' } }); });
   await openCopilotOn(page, '/portfolio');
-  const mic = (name) => copilot(page).getByRole('button', { name, exact: true }), filter = page.getByRole('combobox', { name: 'Filter by instrument', exact: true });
+  const mic = (name) => copilot(page).getByRole('button', { name, exact: true });
+  const filter = page.getByRole('combobox', { name: 'Filter by instrument', exact: true });
   const record = async () => { await press(mic('Start recording'), 'Start recording', 'console.log'); await see(mic('Stop recording'), 'Stop recording', 'console.log'); };
   await record();
   await goTo(page, '/runs');
@@ -244,8 +245,10 @@ scenario('a voice recording continues over a page change and ends with the panel
   await expect(filter).toBeFocused();
   await record();
   if (await page.evaluate(() => window.released) !== 1) throw new Error(`${current}: the second recording does not hold the microphone`);
-  await reopenCopilot(page);
+  await copilot(page).getByRole('button', { name: 'Close', exact: true }).click();
   await page.waitForFunction(() => window.released === 2, null, { timeout: WAIT_MS });
+  await expect(copilot(page)).toBeHidden();
+  await openCopilot(page);
   await record();
   await press(mic('Stop recording'), 'Stop recording in the opened panel', 'console.log');
   await holds(messageField(page), 'spoken words spoken words', 'console.log');
