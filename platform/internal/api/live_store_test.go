@@ -467,6 +467,24 @@ func TestLiveLoadsTheWindowOfAPairWithoutFreshBars(t *testing.T) {
 	}
 }
 
+func TestLiveChange24hUsesTheNewestProviderBarWithoutAFormingBar(t *testing.T) {
+	e := newStoreEnv(t)
+	now := testNow()
+	stored := e.bars(t, "M5", 5*time.Minute, 30, now.Add(-2*time.Hour))
+	e.upBars = closedBars(90, 5*time.Minute, 20, now.Add(-5*time.Minute))
+
+	a := e.live(t, "M5")
+	var q struct{ Last, Change24hPct float64 }
+	if err := json.Unmarshal(a.Quote, &q); err != nil {
+		t.Fatal(err)
+	}
+	// the oldest stored bar is the nearest to a day ago
+	last, base := e.upBars[len(e.upBars)-1].Close, stored[0].Close
+	if want := indicator.ToFixed((last-base)/base*100, 2); a.Source != "provider" || q.Last != last || q.Change24hPct != want {
+		t.Fatalf("%s: last %v, change %v; want the provider close %v and its change %v", a.Source, q.Last, q.Change24hPct, last, want)
+	}
+}
+
 func TestLiveReadsOneWindowForSeveralPagesAndKeepsNoPair(t *testing.T) {
 	e := newStoreEnv(t)
 	clock := time.Now()

@@ -169,7 +169,11 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, storedO
 		}
 	}
 	q := indicator.Quote(indicatorBars(recent))
-	if c := marketdata.Change24h(ctx, s.st.DB, symbol, forming, time.Now()); c != nil {
+	current := forming
+	if current == nil && source == "provider" {
+		current = &stored[len(stored)-1] // the newest close in the store is too old to be the current price
+	}
+	if c := marketdata.Change24h(ctx, s.st.DB, symbol, current, time.Now()); c != nil {
 		q.Change24hPct = c
 	}
 
