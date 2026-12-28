@@ -84,7 +84,7 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 	defs := []tools.Def{
 		def("fxempire_articles", "Recent FXEmpire news for tracked instruments.",
 			map[string]any{"hours": limit(72, 12), "maxItems": limit(20, 6)}),
-		def("sentinel_news", "Breaking news with escalation flags. Defaults to the current instrument.",
+		def("sentinel_news", "Breaking news with escalation flags. Defaults to the instrument of the current chart. Without a chart, name one.",
 			map[string]any{"instrument": text, "hours": limit(72, 12), "maxItems": limit(30, 15)}),
 		def("truthsocial_posts", "Recent Trump Truth Social posts.", map[string]any{"hours": limit(336, 24)}),
 		def("live_rates", "FXEmpire rates for comma-separated instrument slugs in one market.",
@@ -95,13 +95,13 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 			draftProperties("save_memory"), "content"),
 		def("save_gate_prompt", "Draft inactive gate rules.",
 			draftProperties("save_gate_prompt"), "gate", "prompt"),
-		def("draft_alert_rule", "Draft an alert rule on completed bars. It is not saved. Only the operator's Create click saves it. The instrument and timeframe default to the current view.",
+		def("draft_alert_rule", "Draft an alert rule on completed bars. It is not saved. Only the operator's Create click saves it. The instrument and timeframe default to the current chart. Without a chart, name both.",
 			ruleProperties(), "conditions"),
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	if g.predictionEnabled(ctx) {
-		return slices.Insert(defs, 0, def("market_prediction", "Advisory prediction only. Defaults to the current view.",
+		return slices.Insert(defs, 0, def("market_prediction", "Advisory prediction only. The instrument and granularity default to the current chart. Without a chart, name both.",
 			map[string]any{"instrument": text, "granularity": text}))
 	}
 	return defs

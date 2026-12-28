@@ -152,6 +152,12 @@ scenario('an answer continues over two quick page changes, and each question car
   await page.waitForURL(BASE + '/portfolio', { timeout: WAIT_MS });
   await see(copilot(page).getByText('Portfolio: the copilot sees no data of this page', { exact: true }), 'the name of the last page', 'console.log');
   if (!await chats.running(0)) throw new Error(`${current}: the page change stopped the answer`);
+  // a pick of the shown conversation in the history keeps its answer too
+  await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads: [{ id: 'go:thread:e2e', title: 'First question', instrument: 'SMOKE/TEST', granularity: 'M5', created_at: '2026-12-20T12:00:00Z', messages: 1, deletable: true }] } }));
+  await copilot(page).getByRole('button', { name: 'History', exact: true }).click();
+  await press(copilot(page).getByRole('button', { name: /^First question/ }), 'the shown conversation in the history', 'console.log');
+  await see(conversation(page).getByText('Part one', { exact: true }), 'Part one after the pick', 'console.log');
+  if (!await chats.running(0)) throw new Error(`${current}: the pick of the shown conversation stopped its answer`);
   await chats.send(0, { type: 'done', reply: 'Part one and part two.' });
   await see(conversation(page).getByText('Part one and part two.', { exact: true }), 'the full answer', 'console.log');
 
@@ -253,7 +259,8 @@ scenario('a voice recording continues over a page change and ends with the panel
 scenario('the history lists the conversations with their label, opens them and deletes one after a question', async (page) => {
   const row = (id, title, instrument, granularity, deletable) => ({ id, title, instrument, granularity, created_at: '2026-12-20T12:00:00Z', messages: 2, deletable });
   let threads = [row('go:thread:3', 'Without a chart', null, null, true), row('go:thread:2', 'On a chart', 'WTICO/USD', 'M5', true), row('thread:1', 'Imported', null, null, false)];
-  await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads } }));
+  let reads = 0;
+  await page.route(BASE + '/api/v1/chat/threads', (route) => { reads++; return route.fulfill({ json: { threads } }); });
   await page.route(BASE + '/api/v1/chat/threads/*/messages', (route) => {
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-2));
     return route.fulfill({ json: { messages: [{ id: 'm1', role: 'user', content: `Question of ${id}` }, { id: 'm2', role: 'assistant', content: `Answer of ${id}` }] } });
@@ -287,8 +294,17 @@ scenario('the history lists the conversations with their label, opens them and d
   }
   await remove.click();
   await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
-  await expect(history).toBeDisabled(); // a list that is read during the deletion could show the row again
+  // a list that is read during the deletion could show the row again
+  await expect(history).toBeDisabled();
+  const before = reads;
+  await copilot(page).getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(copilot(page)).toBeHidden();
+  await openCopilot(page);
+  await expect(list.getByRole('listitem')).toHaveCount(3);
+  expect(reads, 'reads of the list during the deletion').toBe(before);
+  threads = threads.filter(({ id }) => id !== 'go:thread:2');
   answer.resolve();
+  await expect.poll(() => reads, { message: 'one read of the list, after the deletion', timeout: WAIT_MS }).toBe(before + 1);
   await expect(list.getByRole('listitem')).toHaveCount(2);
   await expect(history).toBeFocused();
   expect(deleted).toEqual(['DELETE /api/v1/chat/threads/go%3Athread%3A2']);

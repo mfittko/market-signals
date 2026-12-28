@@ -49,9 +49,9 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
   const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => () => abort.current?.abort(), []);
-  // each opening of the list reads it again
+  // each opening of the list reads it again, but a read during a deletion could bring the deleted row back
   useEffect(() => {
-    if (!shown || !listed) return;
+    if (!shown || !listed || deleting) return;
     const ctl = new AbortController();
     setThreads(null); setListError(null);
     api<{ threads: Thread[] }>('/chat/threads', { signal: ctl.signal }).then(({ threads }) => {
@@ -60,7 +60,7 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
       setThreads(threads);
     }).catch(e => { if (!ctl.signal.aborted) setListError(failure(e)); });
     return () => ctl.abort();
-  }, [shown, listed]);
+  }, [shown, listed, deleting]);
 
   const open = async (id: string | null) => {
     abort.current?.abort();
@@ -89,6 +89,7 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
   };
 
   const occupied = busy || saving || deleting || history === 'loading'; // a request of the shown conversation runs
+  const blocked = occupied || waiting || history !== 'ready' || !text.trim() || text.length > 4000; // no question can leave
   const remove = async ({ id }: Thread) => {
     if (occupied) return;
     const ctl = new AbortController();
@@ -124,8 +125,8 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (blocked) return;
     const message = text.trim();
-    if (!message || waiting || history !== 'ready' || busy || saving || deleting || text.length > 4000) return;
     setText(''); setError(null); setBusy(true); setListed(false);
     const ctl = new AbortController();
     abort.current = ctl;
@@ -268,7 +269,7 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
           setText((draft) => draft ? `${draft} ${words}` : words);
           input.current?.focus();
         }} />}
-        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={waiting || history !== 'ready' || saving || deleting || !text.trim() || text.length > 4000}>Send</button>}
+        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={blocked}>Send</button>}
       </form>
     </>
   );
