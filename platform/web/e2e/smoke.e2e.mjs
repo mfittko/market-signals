@@ -26,7 +26,8 @@
 // check measures each tab of the Settings page, one follows the links to a tab, and one
 // measures the Desk and the instrument page in every design. One check compares the headings of number columns with their
 // figures in the design Ledger, and one reads the sizes of headings and footnote marks in a Markdown answer. The checks of failed reads
-// read what the Desk, the instrument page and the position page keep and say.
+// read what the Desk, the instrument page and the position page keep and say. The copilot checks measure its panel and its button
+// at twelve sizes on eight pages, and compare the layout of a page beside it with the one of a narrower window.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -50,6 +51,8 @@ const LANDSCAPE = { 'a landscape phone': { width: 844, height: 340 }, 'a small l
 const THEMES = ['light', 'dark'];
 // each range between two layout limits of globals.css, the narrowest phone, and the phones in landscape
 const LAYOUT_SIZES = [...[320, 390, 559, 768, 901, 1001, 1440, 1600, 2200].map((width) => ({ ...VIEWPORTS.desktop, width })), ...Object.values(LANDSCAPE)];
+// phones, tablets and a portrait screen, laptops and wide screens
+const COPILOT_SIZES = [[320, 568], [390, 844], [844, 340], [667, 320], [768, 1024], [1024, 768], [1080, 1920], [1280, 800], [1440, 900], [1728, 1000], [2560, 1300], [3440, 1440]].map(([width, height]) => ({ width, height }));
 // the recovery line of every contract error; an unstubbed page that shows it failed to parse an api response
 const CONTRACT_RECOVERY = 'Rebuild and restart the console and the api from one commit.';
 const fixture = JSON.parse(readFileSync(join(here, 'fixtures/market-data.json'), 'utf8'));
@@ -143,7 +146,8 @@ const tabTo = async (page, locator) => {
 // Runs in the page and returns one text for each layout fault: a page that scrolls sideways, a control whose text is wider than
 // its box, a control that a parent with hidden overflow cuts off, two controls that overlap, and a chart that is higher than
 // the screen together with its toolbar, which stands above it in the same box. A box that can scroll, and an ellipsis
-// from left to right, only limit what is visible. One pixel is for the rounding of the positions.
+// from left to right, only limit what is visible. One pixel is for the rounding of the positions. The bubble of the copilot
+// stands over the page on purpose. A copilot that covers the page leaves only its own controls, and it never scrolls sideways.
 const layoutFaults = async () => {
   for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); // the charts follow a new width one frame later
   const faults = new Set();
@@ -170,8 +174,10 @@ const layoutFaults = async () => {
     return box;
   };
   const parts = (node) => [...node.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
-  const controls = [...document.querySelectorAll('button, a[href], summary, input, select, textarea, .chip, .pill, .tool, .bot-on')]
-    .filter((el) => el.checkVisibility({ visibilityProperty: true }) && !el.closest('.sr-only'));
+  const copilot = document.querySelector('.copilot:not([hidden])');
+  for (const el of copilot ? [copilot, ...copilot.querySelectorAll('.chat-log')] : []) if (el.scrollWidth > el.clientWidth) faults.add(`${el.className} is ${el.scrollWidth - el.clientWidth} px wider than its box`);
+  const controls = [...(document.querySelector('.page[inert]') ? copilot : document).querySelectorAll('button, a[href], summary, input, select, textarea, .chip, .pill, .tool, .bot-on')]
+    .filter((el) => el.checkVisibility({ visibilityProperty: true }) && !el.closest('.sr-only') && !(el.matches('.copilot-button') && getComputedStyle(el).position === 'fixed'));
   const boxes = controls.map((el) => {
     const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), own = el.getBoundingClientRect();
     while (texts.nextNode()) {
@@ -908,6 +914,16 @@ const openFeed = async (page, viewport) => {
   await page.locator('.timeline').waitFor({ timeout: SETTLE_CAP_MS });
 };
 const feedRow = (page, title) => page.locator('.feed tbody tr').filter({ has: page.getByRole('link', { name: title, exact: true }) });
+const copilotButton = (page) => page.getByRole('button', { name: 'Copilot', exact: true });
+// The button works only after hydration, so the click repeats until it shows the panel.
+const openCopilot = async (page) => {
+  const field = page.getByLabel('Message', { exact: true });
+  for (const end = Date.now() + SETTLE_CAP_MS; ;) {
+    if (await copilotButton(page).getAttribute('aria-expanded') === 'false') await copilotButton(page).click();
+    if (await field.waitFor({ timeout: 1000 }).then(() => true, () => false)) return field;
+    expect(Date.now() < end, 'the button does not open the copilot');
+  }
+};
 const colorOf = (locator) => locator.evaluate((el) => getComputedStyle(el).color);
 // the colours that the variables of globals.css give on this page
 const colorVars = (page) => page.evaluate(() => Object.fromEntries(['good', 'bad', 'warn', 'accent', 'text', 'muted'].map((name) => {
@@ -1008,7 +1024,7 @@ Object.assign(PAGE_CHECKS, {
       return {
         logo: img.checkVisibility(), loaded: img.complete && img.naturalWidth > 0, size: [logo.width, logo.height].join(), gap: text.left - logo.right,
         logoOff: middle(logo) - middle(box), textOff: middle(text) - middle(box),
-        menu: link.parentElement.getBoundingClientRect().height, rows: new Set([...link.parentElement.children].map((el) => el.getBoundingClientRect().top)).size,
+        menu: link.parentElement.getBoundingClientRect().height, rows: new Set([...link.parentElement.querySelectorAll('a')].map((el) => el.getBoundingClientRect().top)).size,
       };
     });
     const said = JSON.stringify(at);
@@ -1142,9 +1158,10 @@ Object.assign(PAGE_CHECKS, {
         const small = sizes.filter(([, size]) => size < 16);
         expect(!small.length, `${what} has fields below 16 px: ${JSON.stringify(small)}`);
       };
-      for (const [route, field] of [['/', '.controls.below select'], ['/instruments/[slug]', '.chat-form textarea'], ['/catalogue', 'textarea'], ['/settings', 'select'], ['/runs', 'select'], ['/runs/coverage', 'input']]) {
+      for (const [route, field] of [['/', '.controls.below select'], ['/instruments/[slug]', '.copilot textarea'], ['/catalogue', 'main textarea'], ['/settings', 'select'], ['/runs', 'select'], ['/runs/coverage', 'input']]) {
         await page.goto(BASE + targets[route], { waitUntil: 'load' });
-        await page.locator('main').locator(field).first().waitFor({ timeout: SETTLE_CAP_MS });
+        if (field.startsWith('.copilot')) await openCopilot(page);
+        await page.locator(field).first().waitFor({ timeout: SETTLE_CAP_MS });
         await measure(route);
       }
       const { dialog } = await openStrategies(page, { status: 200, json: {} });
@@ -1481,7 +1498,7 @@ Object.assign(PAGE_CHECKS, {
       await page.emulateMedia({ colorScheme });
       await page.goto(BASE + '/instruments/smoke-test', { waitUntil: 'load' });
       const field = page.getByLabel('Message', { exact: true });
-      await field.waitFor({ timeout: SETTLE_CAP_MS });
+      await openCopilot(page);
       const at = await field.evaluate((el) => {
         const { color, opacity } = getComputedStyle(el, '::placeholder'), { backgroundColor } = getComputedStyle(el);
         const luminance = (rgb) => {
@@ -1707,7 +1724,7 @@ Object.assign(PAGE_CHECKS, {
       [laptop, settings('#models'), card, [['Chat and model', 'Prediction model']]],
       [laptop, portfolio, card, [['Equity', 'Open positions (1)'], ['Equity', 'Closed trades (1)'], ['Equity', /^Agent positions/]]],
       [laptop, () => openFeed(page), card, [['Alert rules', 'Recent'], ['Follow-through watches', 'Recent']]],
-      [desktop, instrument, card, [['Prediction', 'Agents'], ['Ask the copilot', 'News']]],
+      [desktop, instrument, card, [['Prediction', 'Agents']]],
     ]) {
       await page.setViewportSize(viewport);
       await open();
@@ -2677,7 +2694,7 @@ const openTimeframes = async (page) => {
     await alertChart(page).and(page.locator(`[aria-label*="of ${bars} bars"]`)).waitFor({ timeout: SETTLE_CAP_MS });
   };
   await shows('M5', 80);
-  const message = page.getByLabel('Message', { exact: true });
+  const message = await openCopilot(page);
   await message.fill('Half a question');
   return { held, shows, message, m1: page.getByRole('button', { name: 'M1', exact: true }) };
 };
@@ -2711,7 +2728,7 @@ Object.assign(PAGE_CHECKS, {
     await page.clock.install({ time: FIRST_READ });
     await openAlert(page, 'granularity=M5');
     const reads = await failReads(page, '/instruments/smoke-test');
-    const message = page.getByLabel('Message', { exact: true });
+    const message = await openCopilot(page);
     await message.fill('Half a question');
     reads.fails = true;
     for (let i = 0; i < 2; i++) {
@@ -2816,6 +2833,99 @@ Object.assign(PAGE_CHECKS, {
     const texts = (await page.evaluate(() => window.shownTexts)).join('\n');
     expect(texts.includes('15.5'), 'the texts of the page were not recorded');
     expect(!texts.includes('7777.5') && !texts.includes(READ_ERROR), 'an older read replaced the result of a newer one');
+  },
+  'at every size the copilot stands beside the page or covers it, with the message field and Send in the window, and its bubble covers no control at the end of a page': async (page) => {
+    const reply = `The setup:\n\n- a_word_without_a_place_for_a_break_${'x'.repeat(80)}\n\n| ${'A wide column | '.repeat(8)}\n|${'---|'.repeat(8)}\n| ${'value | '.repeat(8)}\n\n${'A sentence of the answer. '.repeat(40)}`;
+    const answer = [{ type: 'turn', id: 'go:message:e2e' }, { type: 'tool', name: 'sentinel_news', state: 'done' }, { type: 'delta', text: reply }, { type: 'done', reply }];
+    const measure = async (what, open, sizes) => {
+      for (const size of sizes) {
+        const at = `${what} at ${size.width} by ${size.height} px, copilot ${open ? 'open' : 'closed'}`;
+        const faults = await measureLayout(page, [size]);
+        expect(!faults.length, `${at}: ${faults.join('; ')}`);
+        const beside = size.width >= 1024 && size.height > 500;
+        if (!open) {
+          if (beside) continue;
+          const under = await page.evaluate(() => {
+            scrollTo(0, document.documentElement.scrollHeight);
+            const bubble = document.querySelector('.copilot-button').getBoundingClientRect();
+            const found = [...document.querySelectorAll('.page :is(button, a[href], summary, input, select, textarea)')].filter((el) => [...el.getClientRects()]
+              .some((r) => r.right > bubble.left && r.left < bubble.right && r.bottom > bubble.top && r.top < bubble.bottom)).map((el) => el.outerHTML.slice(0, 100));
+            scrollTo(0, 0);
+            return { found, bubble: [bubble.width, bubble.height, innerWidth - bubble.right, innerHeight - bubble.bottom].join() };
+          });
+          expect(!under.found.length && under.bubble === '48,48,12,12', `${at}: the bubble is at ${under.bubble} and covers ${under.found}`);
+          continue;
+        }
+        const now = await page.evaluate(() => {
+          const box = (selector) => { const { left, right, top, bottom } = document.querySelector(selector).getBoundingClientRect(); return { left, right, top, bottom }; };
+          return { panel: box('.copilot'), page: box('.page'), menu: box('.nav').bottom, parts: [box('.copilot textarea'), box('.copilot [type=submit]')], chart: document.querySelector('.chart-card')?.getBoundingClientRect().width };
+        });
+        const said = `${at}: ${JSON.stringify(now)}`, { panel } = now;
+        expect(now.parts.every((b) => b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height && b.bottom - b.top >= 40), said);
+        expect(panel.right === size.width && panel.bottom === size.height, said);
+        if (beside) expect(now.page.right <= panel.left && Math.abs(panel.top - now.menu) <= 0.5 && (now.chart ?? 560) >= 560, said);
+        else expect(panel.left === 0 && panel.top === 0, said);
+      }
+    };
+    const goto = (path) => async () => { await stubFeed(page); await page.goto(BASE + path, { waitUntil: 'load' }); };
+    const strategies = async () => { const { dialog } = await openStrategies(page, {}); await dialog.getByRole('button', { name: 'Cancel' }).click(); };
+    for (const [what, load] of [['the Desk', () => openDesk(page, deskState())], ['Portfolio', () => CHART_PAGES.portfolio(page)], ['Strategies', strategies], ['Runs', goto('/runs')],
+      ['Alerts', () => openFeed(page)], ['Settings', () => openSettings(page)], ['Missed decisions', goto('/runs/coverage')], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
+      await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: answer.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
+      await load();
+      await measure(what, false, COPILOT_SIZES);
+      const field = await openCopilot(page);
+      await field.fill('What is the setup here?');
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+      await page.getByRole('log', { name: 'Conversation', exact: true }).getByText('The setup:').waitFor({ timeout: SETTLE_CAP_MS });
+      await measure(what, true, COPILOT_SIZES);
+      const unnamed = await page.evaluate(unnamedControls), low = await page.evaluate(lowControls);
+      expect(!unnamed.length && !low.length, `${what}: controls without a name or too low: ${[...unnamed, ...low].join('; ')}`);
+      if (what !== 'the instrument page') await page.unrouteAll();
+    }
+    // the instrument page stays open for the other designs
+    for (const design of LOOKS.design) {
+      await page.evaluate((value) => { document.documentElement.dataset.design = value; }, design);
+      const sizes = [VIEWPORTS.phone, { width: 1280, height: 800 }, { width: 1728, height: 1000 }];
+      await measure(design, true, sizes);
+      await copilotButton(page).click();
+      await measure(design, false, sizes);
+      await copilotButton(page).click();
+    }
+  },
+  'beside the copilot a page has the layout of a window that is as wide as the page': async (page) => {
+    await CHART_PAGES.instrument(page);
+    const layout = () => page.evaluate(async () => {
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+      return { page: document.querySelector('.page').getBoundingClientRect().width, layout: [getComputedStyle(document.querySelector('.desk')).gridTemplateColumns, getComputedStyle(document.querySelector('main')).padding, document.querySelector('.chart-card svg[role="img"]').getBoundingClientRect().height].join(' | ') };
+    });
+    for (const [width, columns] of [[1728, 2], [1440, 1]]) {
+      const height = 1000;
+      await page.setViewportSize({ width, height });
+      const alone = await layout();
+      await openCopilot(page);
+      const beside = await layout();
+      await copilotButton(page).click();
+      await page.setViewportSize({ width: beside.page, height });
+      const narrow = await layout();
+      expect(beside.page === width - 440 && beside.layout === narrow.layout && beside.layout !== alone.layout, `${width} px: ${JSON.stringify({ alone, beside, narrow })}`);
+      expect(beside.layout.split(' | ')[0].split(' ').length === columns, `${width} px: the columns are ${beside.layout}`);
+    }
+    await page.unrouteAll();
+    const day = '2026-01-02T03:0';
+    await page.route(/\/api\/v1\/decision-coverage\?/, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: { expected: 1, successful: 1, failed: 0, missing: 0, unknown: 0, late: 0, rows: [{ asOf: `${day}0:00Z`, outcome: 'successful', deadline: `${day}5:00Z`, journalAt: `${day}4:00Z`, delay: '-1m0s', late: false, expiredRuns: 0 }] } }));
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.goto(BASE + '/runs/coverage', { waitUntil: 'load' });
+    for (const [name, value] of [['instrument', 'WTICO/USD'], ['granularity', 'M5'], ['first', `${day}0`], ['through', `${day}5`], ['cadence', '60'], ['afterClose', '0']]) await page.locator(`input[name="${name}"]`).fill(value);
+    await page.getByRole('button', { name: 'Check', exact: true }).click();
+    await page.locator('tbody td').first().waitFor({ timeout: SETTLE_CAP_MS });
+    const form = () => page.evaluate(() => `${getComputedStyle(document.querySelector('.stat').parentElement).gridTemplateColumns.split(' ').length} columns, row ${getComputedStyle(document.querySelector('tbody tr')).display}`);
+    const wide = await form();
+    await openCopilot(page);
+    const narrow = await form();
+    expect(wide === '6 columns, row table-row' && narrow === '3 columns, row block', `Missed decisions has ${wide} alone and ${narrow} beside the copilot`);
+    const faults = await measureLayout(page, [{ width: 1024, height: 768 }]);
+    expect(!faults.length, faults.join('; '));
   },
   'a failed first read of the instrument page and of the position page shows the error page': async (page) => {
     for (const path of ['/instruments/smoke-test', targets['/positions/[id]']]) {

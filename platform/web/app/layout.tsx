@@ -2,8 +2,8 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import './globals.css';
 import './designs.css';
+import { Copilot } from '@/components/Copilot';
 import { LoginPage } from '@/components/LoginPage';
-import { MainNav } from '@/components/MainNav';
 import { Notifier } from '@/components/Notifier';
 import { THEME_SCRIPT } from '@/lib/theme';
 
@@ -19,9 +19,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <head><script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} /></head>
       <body>
         <LoginPage>
-          <MainNav />
           <Notifier />
-          {children}
+          <Copilot>{children}</Copilot>
         </LoginPage>
       </body>
     </html>

@@ -1,15 +1,14 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { readChat, type Draft, type Memory } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { useAddressed } from '@/lib/alerts';
 import { api, askLogin, type ApiError } from '@/lib/api';
-import { Card } from '@/components/ui';
+import { ConfirmDialog, Loading } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
 import { RuleDraft } from '@/components/RuleDraft';
 
-type Thread = { id: string; title: string; created_at: string; deletable: boolean };
+type Thread = { id: string; title: string; instrument: string | null; granularity: string | null; created_at: string; deletable: boolean };
 type Tool = { name: string; state: 'running' | 'done' };
 type Msg = {
   id: string; role: 'user' | 'assistant'; content: string; unconfirmed?: boolean;
@@ -20,16 +19,24 @@ const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 const short = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
-// InstrumentPage remounts this panel on each instrument or timeframe change.
-export function ChatPanel({ symbol, granularity }: { symbol: string; granularity: string }) {
-  const [threads, setThreads] = useState<Thread[]>([]);
+type Props = {
+  open: boolean; // a closed panel stays mounted
+  chart: { instrument: string; granularity: string } | null; // of the page, sent with each question
+  waiting: boolean; // the page has not reported its chart yet
+  onClose: () => void;
+  children: ReactNode; // what the copilot sees of the page
+};
+
+// The content of the panel: the title with its buttons, one conversation or the list of all, and the message field.
+export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Props) {
+  const [listed, setListed] = useState(false); // the list stands in place of the conversation
+  const [threads, setThreads] = useState<Thread[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const [doomed, setDoomed] = useState<Thread | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [history, setHistory] = useState<'ready' | 'loading' | 'failed'>('ready');
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const selected = threads.find(t => t.id === threadId);
-  const deleted = useRef(new Set<string>());
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -37,20 +44,22 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   const abort = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const q = new URLSearchParams({ instrument: symbol, granularity }).toString();
-  useAddressed('chat', 'center');
+  const historyButton = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
 
+  useEffect(() => () => abort.current?.abort(), []);
+  // each opening of the list reads it again
   useEffect(() => {
+    if (!shown || !listed) return;
     const ctl = new AbortController();
-    api<{ threads: Thread[] }>(`/chat/threads?${q}`, { signal: ctl.signal }).then(({ threads }) => {
+    setThreads(null); setListError(null);
+    api<{ threads: Thread[] }>('/chat/threads', { signal: ctl.signal }).then(({ threads }) => {
       ctl.signal.throwIfAborted();
       if (!Array.isArray(threads)) throw new Error('Invalid conversation list.');
-      // The initial list can arrive after a new conversation was created and deleted.
-      const live = threads.filter(t => !deleted.current.has(t.id));
-      setThreads(current => [...current, ...live.filter(t => !current.some(c => c.id === t.id))]);
+      setThreads(threads);
     }).catch(e => { if (!ctl.signal.aborted) setListError(failure(e)); });
-    return () => { ctl.abort(); abort.current?.abort(); };
-  }, [q]);
+    return () => ctl.abort();
+  }, [shown, listed]);
 
   const open = async (id: string | null) => {
     abort.current?.abort();
@@ -61,7 +70,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     const ctl = new AbortController();
     abort.current = ctl;
     try {
-      const r = await api<{ messages: Msg[] }>(`/chat/threads/${encodeURIComponent(id)}/messages?${q}`, { signal: ctl.signal });
+      const r = await api<{ messages: Msg[] }>(`/chat/threads/${encodeURIComponent(id)}/messages`, { signal: ctl.signal });
       ctl.signal.throwIfAborted();
       setMsgs(r.messages.filter(m => m.role === 'user' || m.role === 'assistant')
         .map(({ id, role, content }) => ({ id, role, content })));
@@ -71,27 +80,35 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     }
   };
 
-  const remove = async () => {
-    if (!selected?.deletable || busy || saving || deleting || history !== 'ready') return;
-    if (!confirm(`Delete “${selected.title}” for ${symbol} · ${granularity}?\n\nThis removes the conversation and its messages. Importing the legacy source again can restore imported history.`)) return;
+  // The clicked button goes away, and History shows again what it hid.
+  const pick = (id: string) => {
+    setListed(false);
+    if (id !== threadId || history === 'failed') void open(id); // the shown one keeps its running answer and its drafts
+    historyButton.current?.focus();
+  };
+
+  const occupied = busy || saving || deleting || history === 'loading'; // a request of the shown conversation runs
+  const remove = async ({ id }: Thread) => {
+    if (occupied) return;
     const ctl = new AbortController();
     abort.current = ctl;
     setDeleting(true); setError(null);
     try {
-      const result = await api<{ ok: boolean }>(`/chat/threads/${encodeURIComponent(selected.id)}?${q}`, {
+      const result = await api<{ ok: boolean }>(`/chat/threads/${encodeURIComponent(id)}`, {
         method: 'DELETE', signal: ctl.signal,
       });
       ctl.signal.throwIfAborted();
       if (result.ok !== true) throw new Error('Deletion was not confirmed. Reload to check the conversation.');
-      deleted.current.add(selected.id);
-      setThreads(ts => ts.filter(t => t.id !== selected.id));
-      setThreadId(null); setMsgs([]); setText('');
+      setThreads(ts => ts && ts.filter(t => t.id !== id));
+      if (id === threadId) { setThreadId(null); setMsgs([]); setText(''); setHistory('ready'); }
+      historyButton.current?.focus();
     } catch (e) {
       if (!ctl.signal.aborted) setError(failure(e));
     } finally { if (!ctl.signal.aborted) setDeleting(false); }
   };
 
-  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [msgs]);
+  // a hidden conversation cannot scroll, so it scrolls again when it shows
+  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [msgs, shown, listed]);
 
   // Seconds since the question was sent, so a slow reply reads as slow, not stuck.
   const [elapsed, setElapsed] = useState(0);
@@ -106,8 +123,8 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     const message = text.trim();
-    if (!message || history !== 'ready' || busy || saving || deleting || text.length > 4000) return;
-    setText(''); setError(null); setBusy(true);
+    if (!message || waiting || history !== 'ready' || busy || saving || deleting || text.length > 4000) return;
+    setText(''); setError(null); setBusy(true); setListed(false);
     const ctl = new AbortController();
     abort.current = ctl;
     const draftId = `draft:${msgs.length}`, questionId = `question:${msgs.length}`;
@@ -116,7 +133,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     try {
       const res = await fetch('/api/v1/chat', {
         method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ message, instrument: symbol, granularity, threadId, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+        body: JSON.stringify({ message, ...chart, threadId, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
       });
       if (!res.ok || !res.body) {
         const b = await res.json().catch(() => ({}));
@@ -126,11 +143,8 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
       let content = '';
       const tools: Tool[] = [];
       const { reply, memories, drafts } = await readChat(res.body, ctl.signal, ev => {
-        if (ev.type === 'thread') {
-          setThreadId(ev.id);
-          const thread = { id: ev.id, title: ev.title, created_at: new Date().toISOString(), deletable: true };
-          setThreads(ts => [thread, ...ts.filter(t => t.id !== ev.id)]);
-        } else if (ev.type === 'turn') {
+        if (ev.type === 'thread') setThreadId(ev.id);
+        else if (ev.type === 'turn') {
           setMsgs(ms => ms.map(m => m.id === questionId ? { ...m, id: ev.id, unconfirmed: false } : m));
         } else if (ev.type === 'tool') {
           if (ev.state === 'running') tools.push(ev);
@@ -168,7 +182,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     try {
       await api('/chat/confirm', {
         method: 'POST', signal: ctl.signal,
-        body: JSON.stringify({ id, threadId, instrument: symbol, granularity }),
+        body: JSON.stringify({ id, threadId }),
       });
       ctl.signal.throwIfAborted();
       finish('Memory saved');
@@ -180,19 +194,40 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   };
 
   return (
-    <Card title="Ask the copilot" aside={<span className="muted small">{symbol} · {granularity}</span>}>
-      <div className="chat-bar">
-        <select aria-label="Conversation" disabled={deleting} value={threadId ?? ''} onChange={(e) => void open(e.target.value || null)}>
-          <option value="">New conversation</option>
-          {threads.map((t) => <option key={t.id} value={t.id}>{short(t.created_at)} · {t.title}</option>)}
-        </select>
-        {selected?.deletable && <button className="ghost" onClick={remove} disabled={busy || saving || deleting || history !== 'ready'}>Delete</button>}
-      </div>
-      {listError && <div className="msg err" role="alert">Could not load conversations. {listError}</div>}
-      <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
+    <>
+      <header className="copilot-h">
+        <h2 id="copilot-title" tabIndex={-1}>Copilot</h2>
+        <button type="button" className="ghost" aria-label="New conversation" disabled={deleting} onClick={() => { setListed(false); void open(null); }}>New</button>
+        <button type="button" className="ghost" ref={historyButton} aria-expanded={listed} onClick={() => setListed(!listed)}>History</button>
+        <button type="button" className="ghost" aria-label="Close" onClick={onClose}>✕</button>
+      </header>
+      <p className="copilot-sees">{children}</p>
+      {listed && (
+        <div className="chat-log">
+          {listError ? <div className="msg err" role="alert">Could not load conversations. {listError}</div>
+            : !threads ? <Loading /> : threads.length === 0 ? <p className="muted small">No conversations yet.</p> : (
+              <ul className="copilot-list" aria-label="Conversations">
+                {threads.map((t) => (
+                  <li key={t.id}>
+                    <button type="button" className="choice" aria-current={t.id === threadId || undefined} disabled={deleting} onClick={() => pick(t.id)}>
+                      <strong>{t.title}</strong><span className="small muted">{[t.instrument, t.granularity].filter(Boolean).join(' ') || 'No instrument'} · {short(t.created_at)}</span>
+                    </button>
+                    {t.deletable && <button type="button" className="ghost" aria-label={`Delete ${t.title}`} disabled={occupied}
+                      onClick={(e) => { e.currentTarget.focus(); setDoomed(t); dialog.current?.showModal(); }}>Delete</button>}
+                  </li>
+                ))}
+              </ul>
+            )}
+        </div>
+      )}
+      <ConfirmDialog ref={dialog} title="Delete this conversation?" confirmLabel="Delete" onConfirm={() => { if (doomed) void remove(doomed); }}>
+        This removes “{doomed?.title}” and its messages. Importing the legacy source again can restore imported history.
+      </ConfirmDialog>
+      {/* only hidden behind the list, because a rule draft keeps its state in its card */}
+      <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation" hidden={listed}>
         {history === 'loading' && <p role="status">Loading conversation…</p>}
-        {history === 'failed' && <button onClick={() => void open(threadId)}>Retry conversation</button>}
-        {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask about this chart. The copilot sees recent candles, signals and your standing rules. It cannot place trades.</p>}
+        {history === 'failed' && <button onClick={() => pick(threadId!)}>Retry conversation</button>}
+        {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask a question. The copilot cannot place trades.</p>}
         {msgs.map((m, i) => (
           <div key={m.id} className={`bubble ${m.role}`}>
             <div className="small muted">{m.role === 'user' ? 'You' : 'Copilot'}{m.unconfirmed && ' · Delivery unconfirmed'}</div>
@@ -223,15 +258,16 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
       </div>
       {error && <div className="msg err" role="alert">{error}</div>}
       {text.length > 4000 && <div className="msg err" role="alert">Shorten the message to 4000 characters before sending.</div>}
-      <form id="chat" onSubmit={send} className="chat-form">
-        <textarea ref={input} disabled={deleting} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="What is the setup here?"
+      <form onSubmit={send} className="chat-form">
+        <textarea ref={input} disabled={deleting} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="Ask the copilot"
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send(e); }} />
-        {!busy && !deleting && <Microphone key={`${q}:${threadId}`} onError={setError} onText={(words) => {
+        {/* its removal ends a recording, so no closed panel records */}
+        {shown && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => {
           setText((draft) => draft ? `${draft} ${words}` : words);
           input.current?.focus();
         }} />}
-        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={history !== 'ready' || saving || deleting || !text.trim() || text.length > 4000}>Send</button>}
+        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={waiting || history !== 'ready' || saving || deleting || !text.trim() || text.length > 4000}>Send</button>}
       </form>
-    </Card>
+    </>
   );
 }

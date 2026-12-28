@@ -6,6 +6,7 @@
   --bad: light-dark(#b3261e, #ff8b84); --bad-bg: light-dark(#fde5e3, #3a1614); --info: light-dark(#1f5fbf, #7fb0ff); --info-bg: light-dark(#e3edfc, #14263f);
   --neutral-bg: light-dark(#eceff3, #232a33);
   --radius: 7px; --radius-card: 7px; --fs-small: 12px; --pad-field: 5px 8px;
+  --menu: 45px; --panel: clamp(360px, 34vw, 440px); /* the height of the menu in one row, and the width of the copilot beside the page */
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   color-scheme: light dark;
@@ -24,7 +25,9 @@ a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
 h2 { font-size: 13px; margin: 0; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
-.wrap { max-width: none; margin: 0 auto; padding: 20px clamp(16px, 2.5vw, 40px) 64px; }
+/* The page without the menu. The rules for more than 664 px ask for its width, because the copilot can stand beside it. */
+.page { container: page / inline-size; }
+.wrap { max-width: none; margin: 0 auto; padding: 20px clamp(16px, 2.5cqi, 40px) calc(64px + env(safe-area-inset-bottom, 0px)); } /* the end is free for the bubble of the copilot */
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; margin-bottom: 16px; }
 .top .left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .top .msg { margin: 0; } .top [role=alert] + button { margin-top: 12px; }
@@ -37,7 +40,7 @@ h2 { font-size: 13px; margin: 0; text-transform: uppercase; letter-spacing: 0.06
 .stats { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 16px; }
 .two { grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
 .run-grid { grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); align-items: start; }
-@media (max-width: 900px) { .two, .run-grid { grid-template-columns: 1fr; } }
+@container page (max-width: 900px) { .two, .run-grid { grid-template-columns: 1fr; } }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 14px 16px; }
 .card-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; flex-wrap: wrap; }
 .stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 12px 14px; }
@@ -209,8 +212,25 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .tip-sec { border-top: 1px solid var(--border); padding-top: 4px; }
 .news { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .news li { overflow-wrap: anywhere; }
-.chat-bar { display: flex; gap: 8px; margin-bottom: 8px; } .chat-bar select { flex: 1; }
-.chat-log { max-height: 380px; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 2px 0 8px; }
+/* The copilot covers the window, and its button is a bubble at the lower right. From 1024 px of width and more than 500 px of
+   height on, it stands beside the page and the button is in the menu. Copilot.tsx asks for the same limits. */
+.copilot { position: fixed; z-index: 9; top: var(--view-top, 0px); right: 0; width: 100%; height: var(--view-height, 100dvh); display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; background: var(--surface); color: var(--text); outline: none; }
+.copilot[hidden], .chat-log[hidden] { display: none; }
+.copilot-h { display: flex; align-items: center; gap: 8px; } .copilot-h h2 { flex: 1; } .copilot-h button { min-width: 40px; padding: 0 10px; }
+.copilot-sees { margin: 0; border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 10px; font-size: 13px; overflow-wrap: anywhere; }
+.copilot-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.copilot-list li { display: flex; align-items: center; gap: 8px; } .copilot-list .choice { flex: 1; } .copilot-list [aria-current] { border-color: var(--accent); }
+.copilot .chat-form { margin: 0; } .copilot textarea { max-height: 30dvh; } /* a field that is dragged higher leaves Send in the window */
+.copilot-button { position: fixed; z-index: 6; right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; display: grid; place-items: center; padding: 0; border-radius: 50%; box-shadow: 0 2px 10px rgba(0,0,0,.45); }
+.copilot-button span { display: none; }
+@media (max-height: 500px) { .copilot { gap: 8px; padding-block: 8px; } }
+@media (min-width: 1024px) and (height > 500px) {
+  .page.beside { margin-right: var(--panel); }
+  .copilot { top: var(--menu); bottom: 0; width: var(--panel); height: auto; border-left: 1px solid var(--line, var(--border)); }
+  .copilot-button { position: static; width: auto; height: auto; margin: 2px 8px 2px auto; padding: 0 14px; border-radius: var(--radius); box-shadow: none; }
+  .copilot-button span { display: inline; } .copilot-button svg { display: none; }
+}
+.chat-log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px; }
 .bubble { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
 .bubble.user { background: var(--surface-2, transparent); margin-left: 24px; }
 .bubble-t { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.45; }
@@ -228,8 +248,8 @@ input:not([type=checkbox]) { background: var(--surface); color: var(--text); bor
 .md table { border-collapse: collapse; display: block; overflow-x: auto; } .md th, .md td { border: 1px solid var(--border); padding: 3px 8px; }
 .md blockquote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--border); color: var(--muted); }
 /* instrument page: chart and detail tables on the left, the working column beside them */
-.desk { grid-template-columns: minmax(0, 1fr) clamp(340px, 30vw, 460px); align-items: start; }
-@media (max-width: 1000px) { .desk { grid-template-columns: 1fr; } }
+.desk { grid-template-columns: minmax(0, 1fr) clamp(340px, 30cqi, 460px); align-items: start; }
+@container page (max-width: 1000px) { .desk { grid-template-columns: 1fr; } }
 .tools { list-style: none; margin: 4px 0 6px; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 6px; }
 .tools li { max-width: 100%; overflow-wrap: anywhere; font-size: var(--fs-small); border: 1px solid var(--border); border-radius: 10px; padding: 1px 8px; }
 .tools li .dot { margin-right: 5px; vertical-align: 1px; }
@@ -262,22 +282,22 @@ a:is(.bot-on, .chip), a.chips > *, label.chip { border-radius: var(--radius); } 
 }
 /* the two table rows of a bot become one: the name, the switch with the state, and the fields. On a landscape phone, which has
    larger fields, they stay two, so that the strategy shows its full name. */
-@media (min-width: 721px) and (height > 500px) {
-  .settings-page .bot-table, .settings-page .bot-table :is(thead, tbody, tr) { display: contents; }
+@media (height > 500px) { @container page (min-width: 721px) {
+  .settings-page .bot-table,.settings-page .bot-table :is(thead, tbody, tr) { display: contents; }
   .settings-page .scroll:has(> .bot-table) { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 2fr); }
   .settings-page .bot-table th { position: absolute; clip-path: inset(50%); } /* for screen readers only */
   .settings-page .bot-table td { border: 0; border-top: 1px solid var(--border); padding: 9px 8px; } .settings-page .bot-control { flex-wrap: nowrap; }
   .settings-page .bot-table .bot-head td { padding-top: 39px; } /* level with the fields, which stand below their labels */
   .settings-page .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: 2 / -1; } /* a pair without fields */
-}
-@media (min-width: 721px) {
+} }
+@container page (min-width: 721px) {
   .settings-page .bot-fields { grid-template-columns: minmax(0, 1fr) 76px auto; } .settings-page .bot-fields > :first-child { grid-column: auto; }
   .settings-page .filter-form > :nth-child(-n+3) { grid-column: span 2; }
 }
 
 /* strategies */
 .strat { grid-template-columns: 300px minmax(0, 1fr); align-items: start; }
-@media (max-width: 900px) { .strat { grid-template-columns: 1fr; } }
+@container page (max-width: 900px) { .strat { grid-template-columns: 1fr; } }
 /* all columns and both row buttons fit a phone without scrolling */
 @media (max-width: 560px) { .versions :is(th, td) { padding-inline: 4px; } .versions td { font-size: var(--fs-small); } .versions .pill { padding-inline: 6px; } .versions button { display: block; margin: 0 0 4px auto; padding-inline: 8px; } }
 /* on a phone each alert row shows the time and the delivery on one line and the text over the full width below */
@@ -346,8 +366,8 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
   .inst-top::before { content: ''; order: 1; flex-basis: 100%; } /* the line break */
   .inst-top [aria-label="Signal alerts"] { order: 1; flex: 1 1 0; } .inst-top .chip { white-space: nowrap; } .inst-top > .seg { order: 1; }
 }
-/* wide screens; from 1600 px on, half of the page is as wide as the single column of the Settings page */
-@media (min-width: 1600px) {
+/* wide pages; from 1600 px on, half of the page is as wide as the single column of the Settings page */
+@container page (min-width: 1600px) {
   .wrap :is(p:not(.msg, .empty), .agent > .small) { max-width: 95ch; }
   .strat textarea { max-width: 120ch; }
   .settings-page > * { max-width: 1776px; margin-inline: 0; }
@@ -366,7 +386,7 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
   .alerts-page { grid-template-rows: auto auto 1fr; } .alerts-page > .card:nth-child(3) { grid-area: 2 / 2 / span 2; }
 }
 /* the panels of the instrument page stand in two columns, and the chart is at least as wide as at 1728 px */
-@media (min-width: 2200px) {
+@container page (min-width: 2200px) {
   .desk { grid-template-columns: minmax(0, 1fr) 896px; }
   .desk > :last-child { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 }

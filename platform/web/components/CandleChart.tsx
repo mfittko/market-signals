@@ -72,12 +72,13 @@ export function CandleChart({ candles: all, asOf, alertTime, price, lastPrice, f
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
+    const wide = () => el.closest('.page')!.clientWidth >= 1600; // the page is narrower than the window beside the copilot
     const measure = (width: number) => {
       setW(Math.max(240, Math.round(width))); setLow(landscapeHeight());
-      setTall(matchMedia('(min-width: 1600px)').matches ? Math.min(640, Math.max(380, Math.round(innerHeight / 2))) : 380); // .chart-wait has the same limits
+      setTall(wide() ? Math.min(640, Math.max(380, Math.round(innerHeight / 2))) : 380); // .chart-wait has the same limits
     };
     // A change of only the height does not resize the box. On a phone it does not measure again: a browser toolbar that hides during a scroll must not move the chart.
-    const resized = () => { if (matchMedia('(min-width: 1600px)').matches) measure(el.clientWidth); };
+    const resized = () => { if (wide()) measure(el.clientWidth); };
     measure(el.clientWidth);
     const ro = new ResizeObserver(([e]) => measure(e.contentRect.width));
     ro.observe(el);

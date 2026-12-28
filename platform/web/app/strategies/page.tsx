@@ -234,7 +234,7 @@ export default function StrategiesPage() {
   }
   const tap = (name: string) => {
     // the list stands above the details, and beside them on a landscape phone of any width, where a long list has scrolled them away
-    const phone = window.matchMedia('(max-width: 900px), (max-height: 500px) and (min-width: 560px)').matches;
+    const phone = document.querySelector('.page')!.clientWidth <= 900 || window.matchMedia('(max-height: 500px) and (min-width: 560px)').matches;
     // the Discard dialog can keep the tap of an old render, so the refs hold the strategy and the text that are open now
     const text = activeText.current;
     if (latest.current?.name === name && text != null) {

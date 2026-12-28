@@ -193,6 +193,9 @@ func (g *ToolGateway) call(ctx context.Context, name string, args json.RawMessag
 
 var errUnavailable = errors.New("unknown or unavailable chat tool")
 
+// A question from a page without a chart gives the tools no default.
+var errNoChart = refusal{errors.New("name an instrument and a granularity")}
+
 func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (string, error) {
 	instrument, _ := a["instrument"].(string)
 	var result any
@@ -207,6 +210,9 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 		}
 		if a["granularity"] == nil && g.View.Granularity != nil {
 			granularity = *g.View.Granularity
+		}
+		if instrument == "" || granularity == "" {
+			return "", errNoChart
 		}
 		run, err := g.Prediction.Current(ctx, g.DB, instrument, granularity, true)
 		if err != nil {
@@ -228,7 +234,7 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 			instrument = *g.View.Instrument
 		}
 		if !domain.InstrumentShape.MatchString(instrument) {
-			instrument = "WTICO/USD"
+			return "", refusal{errors.New("name an instrument")}
 		}
 		data, err := g.Sentinel(ctx, instrument, articleLimit(a["hours"], 72, 12), articleLimit(a["maxItems"], 30, 15))
 		if err != nil {

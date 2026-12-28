@@ -225,9 +225,9 @@ func (a strategyDraft) save(ctx context.Context, d *sql.DB, view Thread) (int64,
 			a.Granularity = view.Granularity
 		}
 	}
-	if a.Instrument != nil || a.Granularity != nil {
+	if a.Dedicated || a.Instrument != nil || a.Granularity != nil {
 		if a.Instrument == nil || a.Granularity == nil {
-			return 0, 0, errors.New("scope requires both instrument and granularity")
+			return 0, 0, errNoChart
 		}
 		a.Instrument = new(strings.TrimFunc(*a.Instrument, jsSpace))
 		a.Granularity = new(strings.TrimFunc(*a.Granularity, jsSpace))
