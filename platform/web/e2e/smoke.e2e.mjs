@@ -1716,6 +1716,12 @@ Object.assign(PAGE_CHECKS, {
         const [left, right] = await Promise.all(names.map((name) => part(name).boundingBox()));
         expect(left.x + left.width <= right.x && left.y < right.y + right.height && right.y < left.y + left.height, `${names.join(' and ')} stand at ${JSON.stringify([left, right])}`);
         if (viewport === desktop) expect(Math.max(left.y, right.y) < viewport.height, `${names.join(' or ')} starts below the first screen`);
+        if (part !== bot) continue;
+        const gap = await page.locator('.bot-table td').evaluateAll((cells, name) => { // the cell before the right bot is the last one of the left bot
+          const first = cells.findIndex((cell) => cell.textContent === name);
+          return cells[first].getBoundingClientRect().left - cells[first - 1].getBoundingClientRect().right;
+        }, names[1]);
+        expect(gap >= 40, `${names.join(' and ')} are ${gap} px apart`);
       }
       await page.unrouteAll();
     }

@@ -357,7 +357,7 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
     .chart-wait { min-height: calc(clamp(380px, 50vh, 640px) + 66px); } /* the chart with its toolbar and its legend */
     .settings-page .scroll:has(> .bot-table) { grid-template-columns: repeat(2, auto minmax(0, 1fr) minmax(0, 2fr)); } /* two bots share a row */
     .settings-page .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: span 2; }
-    .settings-page .bot-table tr:not(.bot-head) > td:last-child { padding-right: 24px; }
+    .settings-page .bot-table tr:not(.bot-head) > td:last-child { margin-right: 48px; }
     .settings-page .bot-table td:not(:only-child) { padding-top: 39px; } /* a pair without fields, level with the bot beside it */
   }
   .portfolio-page, .alerts-page { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
