@@ -727,8 +727,8 @@ scenario('a sent signal raises one browser notification', async (page) => {
 // 400 bars of each timeframe from the time of the page on. A bar after that time is always new enough for a notification.
 const LINK_START = '2026-12-22T12:00:00.000Z';
 const linkBar = (timeframe, i) => new Date(Date.parse(LINK_START) + i * { M5: 300e3, H1: 3600e3 }[timeframe]).toISOString();
-// answers one fired rule for each [timeframe, bar] and the chart data of the instrument, and gives the timeframe of each read of the page
-const notificationLinks = async (page, bars) => {
+// answers one fired rule for each [timeframe, bar] and the chart data and the agents of the instrument, and gives the timeframe of each read of the page
+const notificationLinks = async (page, bars, agents = []) => {
   await listRules(page, () => bars.map(([timeframe, i], n) => listedRule(n + 1, { timeframe, lastFire: { barTime: linkBar(timeframe, i), close: 90 + i / 100, delivery: 'sent' } })));
   const reads = [];
   const { granularities: _, ...detail } = await api('GET', '/instruments/smoke-test');
@@ -738,7 +738,7 @@ const notificationLinks = async (page, bars) => {
     const candles = Array.from({ length: 400 }, (__, i) => ({ time: linkBar(granularity, i), open: 90 + i / 100, high: 91 + i / 100, low: 89 + i / 100, close: 90 + i / 100, volume: 100, complete: true }));
     if (!pathname.endsWith('/live')) {
       reads.push(granularity);
-      return route.fulfill({ json: { ...detail, granularity, granularities: ['M5', 'H1'].map((g) => ({ granularity: g, candles: 400, last: null })), candles, signals: [], trades: [] } });
+      return route.fulfill({ json: { ...detail, agents, granularity, granularities: ['M5', 'H1'].map((g) => ({ granularity: g, candles: 400, last: null })), candles, signals: [], trades: [] } });
     }
     return route.fulfill({ json: { source: 'store', symbol: 'SMOKE/TEST', fetchedAt: LINK_START, candles, supertrend: [], signals: [] } });
   });
@@ -826,6 +826,26 @@ scenario('a timeframe read that fails after a change of the page keeps the addre
   await Promise.all([page.waitForResponse(url), read.fulfill({ status: 500, json: { error: 'H1 read failed' } })]);
   await page.waitForTimeout(500); // the closed page would write the address after the answer
   if (page.url() !== BASE + '/runs') throw new Error(`${current}: after the failed read the address is ${page.url()}`);
+});
+
+scenario('an agent request that ends after a change of the page starts no read and keeps the address of the new page', async (page) => {
+  await notificationLinks(page, [], [{ id: 'closed-page', name: 'One', granularity: 'M5', runtime: 'llm', enabled: false }]);
+  await page.goto(BASE + '/instruments/smoke-test?granularity=M5', { waitUntil: 'load' });
+  const toggle = agentsCard(page).getByRole('checkbox', { name: 'One M5 agent on', exact: true });
+  await see(toggle, 'the switch of the agent', 'console.log');
+  const agentUrl = BASE + '/api/v1/agents/closed-page', url = BASE + '/api/v1/instruments/smoke-test?granularity=H1';
+  const change = await heldBy(page, agentUrl, () => toggle.click());
+  await page.route(url, (route) => route.fulfill({ status: 500, json: { error: 'H1 read failed' } }));
+  await heldBy(page, url, () => page.getByRole('button', { name: 'H1', exact: true }).click()); // this read gets no answer
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Runs', exact: true }).click();
+  await page.waitForURL(BASE + '/runs', { timeout: WAIT_MS });
+  await page.getByRole('heading', { name: 'Chart · M5', exact: true }).waitFor({ state: 'detached', timeout: WAIT_MS });
+  let reads = 0;
+  page.on('request', (r) => { if (r.url() === url) reads++; });
+  await Promise.all([page.waitForResponse(agentUrl), change.fulfill({ json: { ok: true } })]);
+  await page.waitForTimeout(500); // the closed page would read the instrument and write the address after the answer
+  if (reads) throw new Error(`${current}: the closed page read the instrument ${reads} times`);
+  if (page.url() !== BASE + '/runs') throw new Error(`${current}: after the agent request the address is ${page.url()}`);
 });
 
 scenario('a row of the Runs page and a notification change the page without a reload', async (page) => {

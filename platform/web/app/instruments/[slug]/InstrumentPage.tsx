@@ -117,7 +117,9 @@ function InstrumentView() {
   const shownNews = onlyEscalation ? relevantNews.filter((n) => n.escalation) : relevantNews;
 
   const latestLoad = useRef(0);
-  useLayoutEffect(() => () => { latestLoad.current++; }, []); // a read of a closed page must not change the address of the next page
+  const alive = useRef(true);
+  // A closed page must not change the address of the next page: its running reads end here, and load starts no new one.
+  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; latestLoad.current++; }; }, []);
   const shown = useRef<string | undefined>(undefined); // the timeframe in the title
   shown.current = d?.granularity;
   const wentBack = useRef(false);
@@ -127,6 +129,7 @@ function InstrumentView() {
     window.history.replaceState(null, '', `?granularity=${encodeURIComponent(g)}`);
   };
   const load = useCallback(async () => {
+    if (!alive.current) return; // the agents card calls load when its request ends, also after the page is closed
     const key = ++latestLoad.current;
     try {
       const r = await api<InstrumentDetail>(`/instruments/${slug}${gran ? `?granularity=${gran}` : ''}`);
