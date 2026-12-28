@@ -108,7 +108,7 @@ const openCopilot = (page) => expect(async () => {
   await expect(copilot(page)).toBeVisible({ timeout: 500 });
 }).toPass({ timeout: WAIT_MS });
 const openCopilotOn = async (page, path) => { await page.goto(BASE + path, { waitUntil: 'load' }); await openCopilot(page); };
-const closeCopilot = async (page) => { await copilot(page).getByRole('button', { name: 'Close', exact: true }).click(); await expect(copilot(page)).toBeHidden(); };
+const reopenCopilot = async (page) => { await copilot(page).getByRole('button', { name: 'Close', exact: true }).click(); await expect(copilot(page)).toBeHidden(); await openCopilot(page); };
 const ask = async (page, text) => { await messageField(page).fill(text); await sendButton(page).click(); };
 // changes the page without a reload
 const goTo = async (page, path) => {
@@ -161,7 +161,6 @@ scenario('an answer continues over two quick page changes, and each question car
   if (!await chats.running(0)) throw new Error(`${current}: the pick of the shown conversation stopped its answer`);
   await chats.send(0, { type: 'done', reply: 'Part one and part two.' });
   await see(conversation(page).getByText('Part one and part two.', { exact: true }), 'the full answer', 'console.log');
-
   const done = [{ type: 'turn', id: 'go:message:2' }, { type: 'done', reply: 'Next.' }];
   await ask(page, 'On the Portfolio');
   await chats.send(1, ...done);
@@ -215,8 +214,7 @@ scenario('typed text stays when the page changes, the panel closes and the windo
   const kept = (after) => expect(messageField(page), after).toHaveValue('Half a question', { timeout: WAIT_MS });
   await goTo(page, '/runs');
   await kept('a page change');
-  await closeCopilot(page);
-  await openCopilot(page);
+  await reopenCopilot(page);
   await kept('closing and opening');
   await page.getByRole('link', { name: 'Missed decisions', exact: true }).focus();
   await page.setViewportSize({ width: 1000, height: 900 });
@@ -233,23 +231,26 @@ scenario('a voice recording continues over a page change and ends with the panel
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => ({ getTracks: () => [{ stop() { window.released++; } }] }) } });
     window.MediaRecorder = class { mimeType = 'audio/webm'; start() {} stop() { this.ondataavailable({ data: new Blob(['x']) }); void this.onstop(); } };
   });
-  let clips = 0;
-  await page.route('**/api/v1/transcribe', (route) => { clips++; return route.fulfill({ json: { text: 'spoken words' } }); });
+  let clips = 0, answer = Promise.withResolvers();
+  await page.route('**/api/v1/transcribe', async (route) => { clips++; await answer.promise; return route.fulfill({ json: { text: 'spoken words' } }); });
   await openCopilotOn(page, '/portfolio');
-  const mic = (name) => copilot(page).getByRole('button', { name, exact: true });
+  const mic = (name) => copilot(page).getByRole('button', { name, exact: true }), filter = page.getByRole('combobox', { name: 'Filter by instrument', exact: true });
   const record = async () => { await press(mic('Start recording'), 'Start recording', 'console.log'); await see(mic('Stop recording'), 'Stop recording', 'console.log'); };
   await record();
   await goTo(page, '/runs');
   await press(mic('Stop recording'), 'Stop recording after the page change', 'console.log');
+  await filter.focus().then(answer.resolve); // the text arrives while the operator uses the page
   await holds(messageField(page), 'spoken words', 'console.log');
+  await expect(filter).toBeFocused();
   await record();
   if (await page.evaluate(() => window.released) !== 1) throw new Error(`${current}: the second recording does not hold the microphone`);
-  await copilot(page).getByRole('button', { name: 'Close', exact: true }).click();
+  await reopenCopilot(page);
   await page.waitForFunction(() => window.released === 2, null, { timeout: WAIT_MS });
-  await openCopilot(page);
-  await see(mic('Start recording'), 'Start recording in the opened panel', 'console.log');
-  await holds(messageField(page), 'spoken words', 'console.log');
-  if (clips !== 1) throw new Error(`${current}: ${clips} clips were sent, want one`);
+  await record();
+  await press(mic('Stop recording'), 'Stop recording in the opened panel', 'console.log');
+  await holds(messageField(page), 'spoken words spoken words', 'console.log');
+  await expect(messageField(page)).toBeFocused();
+  if (clips !== 2) throw new Error(`${current}: ${clips} clips were sent, want two`);
 });
 
 scenario('the history lists the conversations with their label, opens them and deletes one after a question', async (page) => {
@@ -306,8 +307,7 @@ scenario('the history lists the conversations with their label, opens them and d
   // a list that is read during the deletion could show the row again
   await expect(history).toBeDisabled();
   const before = reads;
-  await closeCopilot(page);
-  await openCopilot(page);
+  await reopenCopilot(page);
   await expect(list.getByRole('listitem')).toHaveCount(3);
   expect(reads, 'reads of the list during the deletion').toBe(before);
   threads = threads.filter(({ id }) => id !== 'go:thread:2');

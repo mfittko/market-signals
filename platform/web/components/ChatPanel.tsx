@@ -272,7 +272,7 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
         {/* its removal ends a recording, so no closed panel records */}
         {shown && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => {
           setText((draft) => draft ? `${draft} ${words}` : words);
-          input.current?.focus();
+          if (document.activeElement?.matches('body, #copilot, #copilot *') ?? true) input.current?.focus(); // never out of a field of the page
         }} />}
         {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={blocked}>Send</button>}
       </form>

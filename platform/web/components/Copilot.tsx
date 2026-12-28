@@ -30,7 +30,6 @@ export function Copilot({ children }: { children: ReactNode }) {
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
   const title = () => panel.current!.querySelector('h2')!;
-
   const toggle = useCallback((next: boolean) => {
     flushSync(() => setOpen(next)); // the target of the focus is neither hidden nor inert after it
     // the title of a panel over the page, so that the keyboard of a phone stays closed
@@ -51,8 +50,7 @@ export function Copilot({ children }: { children: ReactNode }) {
       panel.current!.style.setProperty('--view-height', `${view.height}px`);
     };
     fit();
-    view.addEventListener('resize', fit);
-    view.addEventListener('scroll', fit);
+    view.addEventListener('resize', fit); view.addEventListener('scroll', fit);
     return () => { view.removeEventListener('resize', fit); view.removeEventListener('scroll', fit); };
   }, [covers]);
 
