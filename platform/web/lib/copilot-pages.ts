@@ -6,7 +6,7 @@ export type CopilotPage = { page: string; id?: string; title: string; sees?: str
 const PAGES: Record<string, CopilotPage> = {
   '/': { page: 'desk', title: 'Desk', sees: 'system state, bots and instrument names', questions: ['Is anything wrong right now?', 'Which bots are on?', 'What did the models cost today?'] },
   '/instruments': { page: 'instrument', title: 'Instrument', sees: 'candles, signals and your standing rules', questions: ['What is the setup here?', 'Explain the last signal', 'What would change this view?'] },
-  '/portfolio': { page: 'portfolio', title: 'Portfolio', sees: 'balance, positions and closed trades', questions: ['How did my bots do this week?', 'Worst bot in the last trades?', 'Explain the last trade'] },
+  '/portfolio': { page: 'portfolio', title: 'Portfolio', sees: 'balance, positions and closed trades', questions: ['How did the last trades go?', 'Worst bot in the last trades?', 'Explain the last trade'] },
   '/evaluation': { page: 'evaluation', title: 'Evaluation', sees: 'paper account, positions and closed trades', questions: ['How many trades won?', 'Best pair in the last trades?', 'Are these enough trades to judge?'] },
   '/positions': { page: 'position', title: 'Position', sees: 'paper account, all open positions and closed trades', questions: ['Which positions are open?', 'Which stop is the closest?', 'How did the last trades end?'] },
   '/strategies': { page: 'strategies', title: 'Strategies', sees: 'active versions and their use', questions: ['Which strategies are in use?', 'Which strategies are unused?', 'What changed last?'] },
