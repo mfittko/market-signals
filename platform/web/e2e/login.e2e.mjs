@@ -72,7 +72,9 @@ async function startStack(login) {
     store.exec(`PRAGMA busy_timeout = 5000;
       INSERT INTO instruments (symbol, name, market) VALUES ('SMOKE/TEST', 'Smoke test', 'test') ON CONFLICT DO NOTHING;
       INSERT INTO ledger_account (id, starting_balance, cash, halted, created_at, peak_equity)
-        VALUES (1, 10000, 10000, 0, '2026-01-02T12:00:00.000000Z', 10000)`);
+        VALUES (1, 10000, 10000, 0, '2026-01-02T12:00:00.000000Z', 10000);
+      INSERT INTO chat_threads (source_key, title, created_at) VALUES ('go:thread:e2e', 'Earlier question', '2026-01-02T12:00:00.000000Z');
+      INSERT INTO chat_messages (source_key, thread_key, role, content, created_at) VALUES ('go:message:e2e', 'go:thread:e2e', 'user', 'What did I ask?', '2026-01-02T12:00:00.000000Z')`);
     store.close();
     await answers(start(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(webPort), '-H', '127.0.0.1']), base);
   } catch (e) { await stack.stop(); throw e; }
@@ -185,6 +187,30 @@ await scenario('the login page reads no data and replaces a page whose session e
   assert.equal(page.url(), base + INSTRUMENT);
 });
 
+for (const width of [1440, 390]) {
+  await scenario('an ended session replaces the copilot, which is closed after the login and keeps its history', `${NAME}:${PASSWORD}`, width, async ({ page, context, base }) => {
+    const copilot = page.getByRole('complementary', { name: 'Copilot', exact: true });
+    const openEarlier = async () => {
+      await page.getByRole('button', { name: 'Copilot', exact: true }).click();
+      await copilot.getByRole('button', { name: 'History', exact: true }).click();
+      await copilot.getByRole('button', { name: /^Earlier question/ }).click();
+      await copilot.getByRole('log').getByText('What did I ask?', { exact: true }).waitFor();
+    };
+    await page.goto(base + INSTRUMENT);
+    await logIn(page);
+    await heading(page, 'Smoke test').waitFor();
+    await openEarlier();
+    await context.clearCookies();
+    await onlyLogin(page);
+    assert.equal(await page.locator('.copilot').count(), 0, 'the panel stands beside the form');
+    await logIn(page);
+    await heading(page, 'Smoke test').waitFor();
+    assert.equal(page.url(), base + INSTRUMENT);
+    assert.equal(await copilot.count(), 0, 'the panel is open after the login');
+    await openEarlier();
+  });
+}
+
 await scenario('with a session only an answer that asks for a login opens the form', `${NAME}:${PASSWORD}`, 1440, async ({ page, base }) => {
   await page.goto(`${base}/runs/999999`);
   await form(page).waitFor();
@@ -204,6 +230,8 @@ await scenario('with a session only an answer that asks for a login opens the fo
   // only the chat request answers that the session has ended
   await page.goto(base + INSTRUMENT);
   await page.route('**/api/v1/chat', (route) => route.fulfill({ status: 401, json: { error: 'login required', code: 'login_required' } }));
+  await heading(page, 'Smoke test').waitFor(); // the page is ready for a click
+  await page.getByRole('button', { name: 'Copilot', exact: true }).click();
   await page.getByLabel('Message', { exact: true }).fill('Hello');
   assert.equal(await form(page).count(), 0);
   await page.getByRole('button', { name: 'Send', exact: true }).click();

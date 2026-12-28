@@ -7,7 +7,7 @@ import { useLive } from '@/lib/live';
 import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
 import { AgentsPanel } from '@/components/AgentsPanel';
-import { ChatPanel } from '@/components/ChatPanel';
+import { useCopilot } from '@/components/Copilot';
 import { PredictionPanel } from '@/components/PredictionPanel';
 import { Card, Loading } from '@/components/ui';
 import { SaveNote } from '@/components/MoreSettings';
@@ -27,7 +27,7 @@ type Live ={ candles: Candle[]; supertrend: STPoint[]; signals: InstrumentDetail
 type NewsItem = { title: string; titleOriginal?: string; relevant?: boolean; pending?: boolean; summary?: string; source: string; time: string; url: string | null; tone: string | null; escalation: boolean };
 
 // Keyed by slug: switching instruments unmounts the old view completely (data, timeframe,
-// tab, chat, pollers), so nothing from the previous instrument shows under the new URL.
+// tab, pollers), so nothing from the previous instrument shows under the new URL.
 export default function InstrumentPage() {
   const { slug } = useParams<{ slug: string }>();
   return <InstrumentView key={slug} />;
@@ -93,6 +93,13 @@ function InstrumentView() {
   const [d, setD] = useState<InstrumentDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [readAt, setReadAt] = useState(0); // the last good read
+  // the copilot follows the title of the page, and a closed page has no chart
+  const { report } = useCopilot();
+  const { symbol, name, granularity } = d ?? {}, unreadable = !d && !!error;
+  useLayoutEffect(() => {
+    report(symbol || unreadable ? { slug, symbol, name, granularity } : null);
+    return () => report(null);
+  }, [report, slug, symbol, name, granularity, unreadable]);
   const { tick, newsTick } = useLive(undefined, slug);
   const [tab, setTab] = useState<(typeof TABS)[number]>('signals');
   const w = useWatchers(true);
@@ -322,8 +329,6 @@ function InstrumentView() {
         <div className="grid">
           <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.candles.at(-1)?.time} />
           <AgentsPanel symbol={d.symbol} granularity={d.granularity} agents={d.agents} onChange={load} />
-          {/* follows the title, so a failed read after a timeframe click keeps the typed text */}
-          <ChatPanel key={d.granularity} symbol={d.symbol} granularity={d.granularity} />
           <Card title="News" aside={<span className="muted small">last 72h{!newsErr && ` · ${relevantNews.length}`}{escalations > 0 && ` · ${escalations} escalation${escalations === 1 ? "" : "s"}`}</span>}>
             {newsErr ? <p className="msg err" role="alert">Headlines cannot be loaded: {newsErr}</p> : shownNews.length === 0 ? <div className="empty">{pendingNews > 0 ? `Translating and sorting ${pendingNews} headlines…` : news.length > 0 ? 'No headlines on this market.' : 'No cached headlines.'}</div> : (
               <ul className="news">

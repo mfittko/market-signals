@@ -7,7 +7,7 @@ import type { Draft } from '@/lib/chat-stream';
 import { DELIVERY, firesWhen, localInput, modeText, ruleBody, UNWATCHED } from '@/lib/rule-text';
 import { when } from '@/lib/time';
 
-// a new tab, because leaving the page removes the card
+// a new tab, because this link loads the console again, which removes the card
 const alertsPage = <a href="/alerts" target="_blank" rel="noopener">Alerts page</a>;
 
 // A rule that chat drafted. Every word comes from the structured draft, and only Create sends it to the api.

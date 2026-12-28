@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its text, recording, history, focus and keyboard, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -97,9 +97,293 @@ let failed = 0;
 const scenarios = [];
 const scenario = (name, fn) => scenarios.push([name, fn]);
 
+const copilotButton = (page) => page.getByRole('button', { name: 'Copilot', exact: true });
+const copilot = (page) => page.getByRole('complementary', { name: 'Copilot', exact: true });
+const messageField = (page) => copilot(page).getByRole('textbox', { name: 'Message', exact: true });
+const conversation = (page) => copilot(page).getByRole('log', { name: 'Conversation', exact: true });
+const sendButton = (page) => copilot(page).getByRole('button', { name: 'Send', exact: true });
+// the button works only after hydration, so the click repeats until it shows the panel
+const openCopilot = (page) => expect(async () => {
+  if (!await copilot(page).isVisible()) await copilotButton(page).click();
+  await expect(copilot(page)).toBeVisible({ timeout: 500 });
+}).toPass({ timeout: WAIT_MS });
+const openCopilotOn = async (page, path) => { await page.goto(BASE + path, { waitUntil: 'load' }); await openCopilot(page); };
+const reopenCopilot = async (page) => { await copilot(page).getByRole('button', { name: 'Close', exact: true }).click(); await expect(copilot(page)).toBeHidden(); await openCopilot(page); };
+const ask = async (page, text) => { await messageField(page).fill(text); await sendButton(page).click(); };
+// changes the page without a reload
+const goTo = async (page, path) => {
+  await page.evaluate((p) => window.next.router.push(p), path);
+  await page.waitForURL(BASE + path, { timeout: WAIT_MS });
+};
+// Answers the chat requests inside the page, one event after the other. `requests` gives their bodies, `running` tells whether one still
+// waits, `send` adds events to one of them, and `fail` breaks its connection.
+const holdChats = async (page) => {
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.chats = [];
+    window.fetch = (url, init) => {
+      if (url !== '/api/v1/chat') return real(url, init);
+      const chat = { request: JSON.parse(init.body), running: true };
+      const body = new ReadableStream({ start: (stream) => { chat.stream = stream; } });
+      init.signal.addEventListener('abort', () => { chat.running = false; });
+      window.chats.push(chat);
+      return Promise.resolve(new Response(body));
+    };
+  });
+  return {
+    requests: () => page.evaluate(() => window.chats.map((c) => c.request)),
+    running: (n) => page.evaluate((i) => window.chats[i].running, n),
+    send: (n, ...events) => page.evaluate(([i, list]) => list.forEach((e) => window.chats[i].stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`))), [n, events]),
+    fail: (n) => page.evaluate((i) => window.chats[i].stream.error(new TypeError('Load failed')), n),
+  };
+};
+const FIRST_ANSWER = [{ type: 'thread', id: 'go:thread:e2e', title: 'First question' }, { type: 'turn', id: 'go:message:1' }, { type: 'delta', text: 'Part one' }];
+
+scenario('an answer continues over two quick page changes, and each question carries only the chart of its own page', async (page) => {
+  const chats = await holdChats(page);
+  const url = BASE + '/api/v1/instruments/smoke-test?granularity=M5', chart = '/instruments/smoke-test?granularity=M5';
+  await openCopilotOn(page, chart);
+  await see(copilot(page).getByText('Smoke test, M5', { exact: true }), 'Smoke test, M5', 'console.log');
+  await ask(page, 'First question');
+  await chats.send(0, ...FIRST_ANSWER);
+  await see(conversation(page).getByText('Part one', { exact: true }), 'Part one', 'console.log');
+  const menu = page.getByRole('navigation', { name: 'Main' });
+  await menu.getByRole('link', { name: 'Runs', exact: true }).click({ noWaitAfter: true });
+  await menu.getByRole('link', { name: 'Portfolio', exact: true }).click();
+  await page.waitForURL(BASE + '/portfolio', { timeout: WAIT_MS });
+  await see(copilot(page).getByText('Portfolio: the copilot sees no data of this page', { exact: true }), 'the name of the last page', 'console.log');
+  if (!await chats.running(0)) throw new Error(`${current}: the page change stopped the answer`);
+  // a pick of the shown conversation in the history keeps its answer too
+  await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads: [{ id: 'go:thread:e2e', title: 'First question', instrument: 'SMOKE/TEST', granularity: 'M5', created_at: '2026-12-20T12:00:00Z', messages: 1, deletable: true }] } }));
+  await copilot(page).getByRole('button', { name: 'History', exact: true }).click();
+  await press(copilot(page).getByRole('button', { name: /^First question/ }), 'the shown conversation in the history', 'console.log');
+  await see(conversation(page).getByText('Part one', { exact: true }), 'Part one after the pick', 'console.log');
+  if (!await chats.running(0)) throw new Error(`${current}: the pick of the shown conversation stopped its answer`);
+  await chats.send(0, { type: 'done', reply: 'Part one and part two.' });
+  await see(conversation(page).getByText('Part one and part two.', { exact: true }), 'the full answer', 'console.log');
+  const done = [{ type: 'turn', id: 'go:message:2' }, { type: 'done', reply: 'Next.' }];
+  await ask(page, 'On the Portfolio');
+  await chats.send(1, ...done);
+  // the next chart has not answered yet, and the panel does not take the earlier one
+  let read = await heldBy(page, url, () => goTo(page, chart));
+  await messageField(page).fill('On the chart');
+  await see(copilot(page).getByText('Reading the chart of this page…', { exact: true }), 'Reading the chart', 'console.log');
+  await messageField(page).press('Control+Enter');
+  if (!await sendButton(page).isDisabled() || (await chats.requests()).length !== 2) throw new Error(`${current}: a question leaves before the page has its chart`);
+  await read.fallback();
+  await expect(sendButton(page)).toBeEnabled({ timeout: WAIT_MS });
+  await sendButton(page).click();
+  await chats.send(2, ...done);
+  await goTo(page, '/instruments/wtico-usd?granularity=H1');
+  await see(copilot(page).getByText(/, H1$/), 'the chart of WTICO/USD H1', 'api.log');
+  await ask(page, 'On another chart');
+  await chats.send(3, ...done);
+  read = await heldBy(page, url, () => goTo(page, chart));
+  await messageField(page).fill('After a failed read');
+  if (!await sendButton(page).isDisabled()) throw new Error(`${current}: Send works before the failed read`);
+  await read.fulfill({ status: 500, json: { error: 'read failed' } });
+  await expect(sendButton(page)).toBeEnabled({ timeout: WAIT_MS });
+  await sendButton(page).click();
+  const sent = (await chats.requests()).map(({ tz, ...rest }) => rest);
+  const on = (message, instrument, granularity, threadId = 'go:thread:e2e') => ({ message, ...(instrument && { instrument, granularity }), threadId });
+  const want = [on('First question', 'SMOKE/TEST', 'M5', null), on('On the Portfolio'), on('On the chart', 'SMOKE/TEST', 'M5'), on('On another chart', 'WTICO/USD', 'H1'), on('After a failed read')];
+  expect(sent).toEqual(want);
+});
+
+scenario('after a broken connection the question and the typed text stay, and the next question joins the same conversation', async (page) => {
+  const chats = await holdChats(page);
+  await openCopilotOn(page, '/portfolio');
+  await ask(page, 'First question');
+  await chats.send(0, ...FIRST_ANSWER);
+  await see(conversation(page).getByText('Part one', { exact: true }), 'Part one', 'console.log');
+  await messageField(page).fill('Next question');
+  await chats.fail(0);
+  await see(copilot(page).getByRole('alert').filter({ hasText: 'Load failed' }), 'Load failed', 'console.log');
+  await see(conversation(page).getByText('First question', { exact: true }), 'First question', 'console.log');
+  await holds(messageField(page), 'Next question', 'console.log');
+  await sendButton(page).click();
+  await chats.send(1, { type: 'turn', id: 'go:message:2' }, { type: 'done', reply: 'It works again.' });
+  await see(conversation(page).getByText('It works again.', { exact: true }), 'It works again.', 'console.log');
+  if ((await chats.requests())[1].threadId !== 'go:thread:e2e') throw new Error(`${current}: the next question starts another conversation`);
+  if (await copilot(page).getByRole('alert').count()) throw new Error(`${current}: the error stays after the next answer`);
+});
+
+scenario('typed text stays when the page changes, the panel closes and the window passes 1024 px', async (page) => {
+  await openCopilotOn(page, '/portfolio');
+  await messageField(page).fill('Half a question');
+  const kept = (after) => expect(messageField(page), after).toHaveValue('Half a question', { timeout: WAIT_MS });
+  await goTo(page, '/runs');
+  await kept('a page change');
+  await reopenCopilot(page);
+  await kept('closing and opening');
+  await page.getByRole('link', { name: 'Missed decisions', exact: true }).focus();
+  await page.setViewportSize({ width: 1000, height: 900 });
+  // the focused link is behind the panel now
+  await expect(copilot(page).getByRole('heading', { name: 'Copilot', exact: true })).toBeFocused();
+  await kept('1000 px');
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await kept('1100 px');
+});
+
+scenario('a voice recording continues over a page change and ends with the panel', async (page) => {
+  await page.addInitScript(() => {
+    window.released = 0;
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => ({ getTracks: () => [{ stop() { window.released++; } }] }) } });
+    window.MediaRecorder = class { mimeType = 'audio/webm'; start() {} stop() { this.ondataavailable({ data: new Blob(['x']) }); void this.onstop(); } };
+  });
+  let clips = 0, answer = Promise.withResolvers();
+  await page.route('**/api/v1/transcribe', async (route) => { clips++; await answer.promise; return route.fulfill({ json: { text: 'spoken words' } }); });
+  await openCopilotOn(page, '/portfolio');
+  const mic = (name) => copilot(page).getByRole('button', { name, exact: true });
+  const filter = page.getByRole('combobox', { name: 'Filter by instrument', exact: true });
+  const record = async () => { await press(mic('Start recording'), 'Start recording', 'console.log'); await see(mic('Stop recording'), 'Stop recording', 'console.log'); };
+  await record();
+  await goTo(page, '/runs');
+  await press(mic('Stop recording'), 'Stop recording after the page change', 'console.log');
+  await filter.focus().then(answer.resolve); // the text arrives while the operator uses the page
+  await holds(messageField(page), 'spoken words', 'console.log');
+  await expect(filter).toBeFocused();
+  await record();
+  if (await page.evaluate(() => window.released) !== 1) throw new Error(`${current}: the second recording does not hold the microphone`);
+  await copilot(page).getByRole('button', { name: 'Close', exact: true }).click();
+  await page.waitForFunction(() => window.released === 2, null, { timeout: WAIT_MS });
+  await expect(copilot(page)).toBeHidden();
+  await openCopilot(page);
+  await record();
+  await press(mic('Stop recording'), 'Stop recording in the opened panel', 'console.log');
+  await holds(messageField(page), 'spoken words spoken words', 'console.log');
+  await expect(messageField(page)).toBeFocused();
+  if (clips !== 2) throw new Error(`${current}: ${clips} clips were sent, want two`);
+});
+
+scenario('the history lists the conversations with their label, opens them and deletes one after a question', async (page) => {
+  const row = (id, title, instrument, granularity, deletable) => ({ id, title, instrument, granularity, created_at: '2026-12-20T12:00:00Z', messages: 2, deletable });
+  let threads = [row('go:thread:3', 'Without a chart', null, null, true), row('go:thread:2', 'On a chart', 'WTICO/USD', 'M5', true), row('thread:1', 'Imported', null, null, false)], reads = 0;
+  await page.route(BASE + '/api/v1/chat/threads', (route) => { reads++; return route.fulfill({ json: { threads } }); });
+  await page.route(BASE + '/api/v1/chat/threads/*/messages', (route) => {
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-2));
+    return route.fulfill({ json: { messages: [{ id: 'm1', role: 'user', content: `Question of ${id}` }, { id: 'm2', role: 'assistant', content: `Answer of ${id}` }] } });
+  });
+  await page.route(BASE + '/api/v1/chat/threads/go%3Athread%3A2/messages', (route) => route.fulfill({ status: 500, json: { error: 'read failed' } }), { times: 1 });
+  const deleted = [], refused = { status: 500, json: { error: 'delete failed' } }, done = { json: { ok: true } };
+  let answer = Promise.withResolvers();
+  answer.resolve(refused);
+  await page.route(BASE + '/api/v1/chat/threads/*', async (route) => { deleted.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`); return route.fulfill(await answer.promise); });
+  await openCopilotOn(page, '/portfolio');
+  const history = copilot(page).getByRole('button', { name: 'History', exact: true }), list = copilot(page).getByRole('list', { name: 'Conversations', exact: true });
+  await history.click();
+  await see(list, 'the list of conversations', 'console.log');
+  const rows = (await list.getByRole('listitem').allInnerTexts()).map((text) => text.replace(/\s+/g, ' '));
+  expect(rows).toEqual(['Without a chart No instrument · Dec 20 Delete', 'On a chart WTICO/USD M5 · Dec 20 Delete', 'Imported No instrument · Dec 20']);
+  for (const { id, title } of threads) {
+    await list.getByRole('button', { name: new RegExp(`^${title}`) }).click();
+    if (id === 'go:thread:2') await press(copilot(page).getByRole('button', { name: 'Retry conversation', exact: true }), 'Retry conversation', 'console.log');
+    await see(conversation(page).getByText(`Answer of ${id}`, { exact: true }), `Answer of ${id}`, 'console.log');
+    await expect(history).toBeFocused();
+    await history.click();
+  }
+  // Escape closes only the dialog above the panel
+  const remove = list.getByRole('button', { name: 'Delete On a chart', exact: true }), dialog = page.getByRole('dialog', { name: 'Delete this conversation?', exact: true });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await remove.click();
+    await see(dialog.getByText('“On a chart”'), 'the question of the dialog', 'console.log');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(copilot(page)).toBeVisible();
+    await expect(remove).toBeFocused();
+    if (deleted.length) throw new Error(`${current}: Escape sent ${deleted}`);
+  }
+  const confirm = async (button) => { await button.click(); await dialog.getByRole('button', { name: 'Delete', exact: true }).click(); };
+  const readOnce = async (after, total, left) => { await expect.poll(() => reads, { message: `one read of the list, after ${after}`, timeout: WAIT_MS }).toBe(total); await expect(list.getByRole('listitem')).toHaveCount(left); };
+  // a failed deletion reads the list again, and the keyboard stays in the panel
+  const earlier = reads;
+  await confirm(remove);
+  await see(copilot(page).getByRole('alert').filter({ hasText: 'delete failed' }), 'delete failed', 'console.log');
+  await readOnce('the failed deletion', earlier + 1, 3);
+  await expect(history).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(copilot(page)).toBeHidden();
+  await openCopilot(page);
+  answer = Promise.withResolvers();
+  await confirm(remove);
+  // a list that is read during the deletion could show the row again
+  await expect(history).toBeDisabled();
+  const before = reads;
+  await reopenCopilot(page);
+  await expect(list.getByRole('listitem')).toHaveCount(3);
+  expect(reads, 'reads of the list during the deletion').toBe(before);
+  threads = threads.filter(({ id }) => id !== 'go:thread:2');
+  answer.resolve(done);
+  await readOnce('the deletion', before + 1, 2);
+  await expect(history).toBeFocused();
+  // the end of a deletion leaves the focus in the menu and in the page beside the panel
+  const link = page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Runs', exact: true });
+  for (const [beside, result, left] of [[link, refused, 2], [page.getByRole('button', { name: 'Reset paper balance', exact: true }), done, 1]]) {
+    answer = Promise.withResolvers();
+    await confirm(list.getByRole('button', { name: 'Delete Without a chart', exact: true }));
+    await expect(history).toBeDisabled();
+    await beside.focus();
+    await expect(beside).toBeFocused();
+    threads = threads.slice(-left);
+    answer.resolve(result);
+    await readOnce(`the deletion that leaves ${left}`, before + 4 - left, left);
+    await expect(history).toBeEnabled();
+    await expect(beside).toBeFocused();
+  }
+  expect(deleted).toEqual([2, 2, 3, 3].map((n) => `DELETE /api/v1/chat/threads/go%3Athread%3A${n}`));
+});
+
+scenario('the keyboard opens and closes the copilot, and in a small window it stays inside', async (page) => {
+  const outside = () => page.evaluate(() => { const el = document.activeElement; return el.closest('.nav, .page') ? el.outerHTML.slice(0, 100) : ''; });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    const button = copilotButton(page), log = conversation(page);
+    await openCopilotOn(page, '/portfolio'); // the page is ready for the keyboard after it
+    await copilot(page).getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(button).toBeFocused();
+    await expect(button).toHaveAttribute('aria-expanded', 'false');
+    await page.keyboard.press('Enter');
+    await expect(width === 390 ? copilot(page).getByRole('heading', { name: 'Copilot', exact: true }) : messageField(page)).toBeFocused();
+    await expect(page.locator('.copilot-button')).toHaveAttribute('aria-expanded', 'true');
+    for (const name of ['New conversation', 'History', 'Close']) await expect(copilot(page).getByRole('button', { name, exact: true })).toBeVisible();
+    await expect(log).toHaveAttribute('aria-live', 'polite');
+    for (let i = 0; width === 390 && i < 12; i++) {
+      await page.keyboard.press(process.platform === 'darwin' ? 'Alt+Tab' : 'Tab');
+      if (i === 2) await expect(copilot(page).getByRole('button', { name: 'Close', exact: true })).toBeFocused(); // after New and History
+      const at = await outside();
+      if (at) throw new Error(`${current}: Tab ${i + 1} reaches ${at} behind the panel`);
+    }
+    await messageField(page).focus();
+    await page.keyboard.press('Escape');
+    await expect(copilot(page)).toBeHidden();
+    await expect(button).toBeFocused();
+  }
+  // Escape in the page beside the panel does not close it
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Reset paper balance', exact: true }).focus();
+  await page.keyboard.press('Escape');
+  await expect(copilot(page)).toBeVisible();
+});
+
+scenario('the message field and Send stay above the keyboard of a phone', async (page) => {
+  await page.addInitScript(() => {
+    const view = Object.assign(new EventTarget(), { width: 390, height: 844, offsetTop: 0, offsetLeft: 0, scale: 1 });
+    Object.defineProperty(window, 'visualViewport', { value: view });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openCopilotOn(page, '/portfolio');
+  const parts = async () => [await messageField(page).boundingBox(), await sendButton(page).boundingBox()];
+  const before = await parts();
+  await page.evaluate(() => { Object.assign(window.visualViewport, { height: 420, offsetTop: 60 }); window.visualViewport.dispatchEvent(new Event('resize')); });
+  const after = await parts(), said = JSON.stringify({ before, after });
+  if (!before.every((b) => b.y > 480)) throw new Error(`${current}: without the keyboard the parts are not at the lower edge, so this proves nothing: ${said}`);
+  if (!after.every((b) => b.y >= 60 && b.y + b.height <= 480 && b.height >= 40)) throw new Error(`${current}: ${said}`);
+});
+
 scenario('stop keeps the chat draft and late list errors preserve recovery guidance', async (page) => {
   const list = Promise.withResolvers();
-  await page.route('**/chat/threads?*', async route => {
+  await page.route('**/chat/threads', async route => {
     await list.promise;
     await route.fulfill({ status: 500, json: { error: 'List unavailable' } });
   });
@@ -108,9 +392,8 @@ scenario('stop keeps the chat draft and late list errors preserve recovery guida
     if (++posts === 1) return; // Hold the first reply until Stop aborts it.
     return route.fulfill({ status: 503, json: { error: 'Provider unavailable.' } });
   });
-  await page.goto(BASE + '/instruments/smoke-test');
-  const draft = page.getByLabel('Message', { exact: true });
-  const send = page.getByRole('button', { name: 'Send', exact: true });
+  await openCopilotOn(page, '/instruments/smoke-test');
+  const draft = messageField(page), send = sendButton(page);
   await draft.fill('First turn');
   await Promise.all([page.waitForRequest(BASE + '/api/v1/chat'), send.click()]);
   await draft.fill('Follow-up');
@@ -120,6 +403,7 @@ scenario('stop keeps the chat draft and late list errors preserve recovery guida
   await send.click();
   const guidance = page.getByRole('alert').filter({ hasText: 'Provider unavailable. Check Settings' });
   await see(guidance, 'Check Settings', 'console.log');
+  await copilot(page).getByRole('button', { name: 'History', exact: true }).click();
   list.resolve();
   await see(page.getByRole('alert').filter({ hasText: 'List unavailable' }), 'List unavailable', 'console.log');
   if (!await guidance.isVisible()) throw new Error('List error hid provider guidance');
@@ -130,14 +414,11 @@ const DAY = 24 * 3600e3;
 const storedRules = async () => (await api('GET', '/alert-rules')).rules;
 // answers one chat turn with this draft and a reply that contradicts it, and returns the card
 const draftCard = async (page, rule, watched) => {
-  await page.route('**/api/v1/chat/threads?*', (route) => route.fulfill({ json: { threads: [] } }));
   const reply = 'I saved a rule that repeats when gold rises above 10.';
   const frames = [{ type: 'turn', id: 'go:message:e2e' }, { type: 'delta', text: reply }, { type: 'rule', rule, watched }, { type: 'done', reply }];
   await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
-  // the panel requests its list only after hydration, and text before that is lost
-  await Promise.all([page.waitForRequest('**/api/v1/chat/threads?*'), page.goto(BASE + '/instruments/smoke-test')]);
-  await page.getByLabel('Message', { exact: true }).fill('Tell me when it closes below 91.69');
-  await press(page.getByRole('button', { name: 'Send', exact: true }), 'Send', 'console.log');
+  await openCopilotOn(page, '/instruments/smoke-test');
+  await ask(page, 'Tell me when it closes below 91.69');
   await see(page.getByText(reply, { exact: true }), reply, 'console.log');
   const card = page.getByRole('form', { name: 'Alert rule draft', exact: true });
   await see(card.getByText('Alert rule draft, not saved', { exact: true }), 'Alert rule draft, not saved', 'console.log');
@@ -682,41 +963,28 @@ scenario('a rule that is not watched links to its instrument and timeframe', asy
   await see(page.getByRole('checkbox', { name: 'Signal alerts H1', exact: true }), 'Signal alerts H1', 'console.log');
   await see(page.getByText('No candles for this granularity.', { exact: true }), 'the text of the empty chart', 'console.log');
   await see(page.getByText('Live data unavailable: the candles of SMOKE/TEST H1 could not be loaded.', { exact: true }), 'the failed load', 'console.log');
-  if (await page.getByText(/imported history/).count()) throw new Error(`${current}: the page without candles names a history`);
+  if (await page.locator('main').getByText(/imported history/).count()) throw new Error(`${current}: the page without candles names a history`);
   hint = 'check the keeper in health'; // the api adds it when the keeper reports the pair
   await page.reload({ waitUntil: 'load' });
   await see(page.getByText('Live data unavailable: the candles of SMOKE/TEST H1 could not be loaded: check the keeper in health.', { exact: true }), 'the hint to health', 'console.log');
 });
 
-scenario('Add a rule opens the chat of the chosen pair with the message field in view', async (page) => {
+scenario('Add a rule opens the chart of the chosen pair and the copilot with the message field in view', async (page) => {
   await listRules(page, () => []);
   await page.route('**/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { watchers: 'SMOKE/TEST|M5, SMOKE/TEST|H1' } } }));
-  let late; // the watches card stands above the chat on a phone
-  await page.route(WATCHES, async (route) => { await late?.promise; await route.fulfill(watchList([watchOf(1, 'open', '', [])])); });
-  const field = page.getByLabel('Message', { exact: true });
-  const inView = () => field.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= document.querySelector('.nav').getBoundingClientRect().bottom && r.bottom <= innerHeight; });
   for (const width of [390, 1440]) {
-    late = undefined;
     await page.setViewportSize({ width, height: 844 });
     await page.goto(BASE + '/alerts', { waitUntil: 'load' });
     const card = alertRulesCard(page);
     await press(card.getByText('Add a rule', { exact: true }), 'Add a rule', 'console.log');
     const links = (await card.locator('details a').allTextContents()).join();
     if (links !== 'SMOKE/TEST M5,SMOKE/TEST H1') throw new Error(`${current}: the links are ${links}`);
-    late = Promise.withResolvers();
     await card.getByRole('link', { name: 'SMOKE/TEST H1', exact: true }).click();
-    await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1#chat', { timeout: WAIT_MS });
-    await see(page.locator('section.card', { has: field }).getByText('SMOKE/TEST · H1', { exact: true }), 'the chat of SMOKE/TEST H1', 'console.log');
-    late.resolve();
-    await see(watchesCard(page), 'Follow-through watches', 'console.log');
-    if (!await inView()) throw new Error(`${current}: the message field is out of view at ${width} px`);
+    await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1', { timeout: WAIT_MS });
+    await see(copilot(page).getByText('Smoke test, H1', { exact: true }), 'the copilot with Smoke test, H1', 'console.log');
+    await expect(messageField(page)).toBeInViewport({ ratio: 1 });
+    if (await page.getByText('Ask the copilot', { exact: true }).count()) throw new Error(`${current}: the page still has the card of the chat`);
   }
-  // after an input of the user, a change of the page scrolls nowhere
-  await page.mouse.move(700, 400);
-  await page.mouse.wheel(0, -5000);
-  await page.waitForFunction(() => scrollY === 0, null, { timeout: WAIT_MS });
-  await page.evaluate(() => new Promise((done) => { document.body.append(document.createElement('i')); requestAnimationFrame(() => requestAnimationFrame(done)); }));
-  if (await page.evaluate(() => scrollY)) throw new Error(`${current}: the page scrolls back to the chat after the user left it`);
 });
 
 scenario('a sent signal raises one browser notification', async (page) => {
@@ -798,6 +1066,7 @@ scenario('three notifications of one instrument each show their timeframe and ma
   await see(page.getByRole('heading', { name: 'Chart · M5', exact: true }), 'Chart · M5', 'console.log');
   const chart = page.locator('.chart-card svg[role="img"]');
   await see(chart, 'the chart', 'console.log');
+  await openCopilot(page);
   await markWindow(page);
   for (const [timeframe, i] of bars) {
     const step = `the notification of ${timeframe} bar ${i}`;
@@ -813,6 +1082,7 @@ scenario('three notifications of one instrument each show their timeframe and ma
     const shown = Number(/of (\d+) bars/.exec(await chart.getAttribute('aria-label'))[1]);
     if (shown < 400 - i) throw new Error(`${current}: the chart shows ${shown} bars, so bar ${i} is outside`);
     await sameLoad(page, step);
+    await expect(copilot(page), step).toBeVisible();
   }
   // a click on a timeframe button writes the address, which must not bring an earlier timeframe back
   await page.getByRole('button', { name: 'H1', exact: true }).click();
@@ -884,13 +1154,16 @@ scenario('a row of the Runs page and a notification change the page without a re
   await page.goto(BASE + '/runs', { waitUntil: 'load' });
   const row = page.locator('tbody tr', { has: page.getByRole('link', { name: `#${id}`, exact: true }) });
   await see(row, `#${id}`, 'api.log');
+  await openCopilot(page);
   await markWindow(page);
   await row.locator('td').nth(1).click(); // beside the link of the row
   await see(page.getByRole('heading', { name: `Run #${id}`, exact: true }), `Run #${id}`, 'api.log');
   await sameLoad(page, 'the row');
+  await expect(copilot(page), 'after the row').toBeVisible();
   await clickNotification(page, 'H1', 100);
   await see(page.getByRole('heading', { name: 'Chart · H1', exact: true }), 'Chart · H1', 'console.log');
   await sameLoad(page, 'the notification');
+  await expect(copilot(page), 'after the notification').toBeVisible();
 });
 
 scenario('a rejected proposal shows its rejection in the feed and raises no browser notification', async (page) => {

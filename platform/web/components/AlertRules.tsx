@@ -6,13 +6,15 @@ import { alertRulesSchema, type AlertRule } from '@/lib/contract';
 import { chartLink, pairsOf, useStoredSettings } from '@/lib/alerts';
 import { conditionText, DELIVERY, firesWhen, localInput, modeText, ruleBody, ruleState, THRESHOLD_LABEL, UNWATCHED } from '@/lib/rule-text';
 import { timeMs, when } from '@/lib/time';
+import { useCopilot } from '@/components/Copilot';
 import { PhoneMessages } from '@/components/MoreSettings';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-// The operator's alert rules with their state. A new rule comes from a chat draft or the api, so "Add a rule" opens the chat.
+// The operator's alert rules with their state. A new rule comes from a chat draft or the api, so "Add a rule" opens the copilot.
 export function AlertRules() {
+  const { show } = useCopilot();
   const settings = useStoredSettings();
   // a failed read keeps the last pairs, so an open list stays open
   const [pairs, setPairs] = useState<string[][] | null>(null);
@@ -49,8 +51,8 @@ export function AlertRules() {
       <PhoneMessages s={settings} />
       {pairs && <details>
         <summary style={{ cursor: 'pointer' }}>Add a rule</summary>
-        <p className="small muted" style={{ margin: 0 }}>Choose a watched market. Its chat opens. Describe the alert there, then check the draft and create it.</p>
-        <div className="chips" style={{ columnGap: 16 }}>{pairs.map(([i, g]) => <Link key={`${i}|${g}`} style={{ lineHeight: '40px' }} href={`${chartLink(i, g)}#chat`}>{i} {g}</Link>)}</div>
+        <p className="small muted" style={{ margin: 0 }}>Choose a watched market. Its chart opens with the copilot. Describe the alert there, then check the draft and create it.</p>
+        <div className="chips" style={{ columnGap: 16 }}>{pairs.map(([i, g]) => <Link key={`${i}|${g}`} style={{ lineHeight: '40px' }} href={chartLink(i, g)} onNavigate={show}>{i} {g}</Link>)}</div>
       </details>}
       <p ref={status} tabIndex={-1} role="status" className={deleted ? 'msg ok' : 'sr-only'}>{deleted}</p>
       {error && <p className="msg err" role="alert">{error}{rules && ' The list shows the last loaded rules.'}</p>}

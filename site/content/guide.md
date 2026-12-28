@@ -38,7 +38,7 @@ The desk lists every watched market. Each card shows the live price, a strip of 
 
 ## Open a market
 
-The instrument page shows the live chart with the supertrend line, each flip, volume and news markers. The table below it lists every signal with the filter's verdict and reason. The right column holds the advisory prediction, the agents, the copilot chat and the latest headlines. You can zoom the chart along its time axis.
+The instrument page shows the live chart with the supertrend line, each flip, volume and news markers. The table below it lists every signal with the filter's verdict and reason. The right column holds the advisory prediction, the agents and the latest headlines. You can zoom the chart along its time axis.
 
 ![The WTI M5 instrument page.](screen:instrument "Live candles, signals with their verdicts, agents and news on one page.")
 
@@ -66,11 +66,13 @@ Prediction is off by default. Enter the provider key and switch it on in the "Pr
 
 ## Ask the copilot
 
-The copilot chat sits on every instrument page. It is the console's trading copilot on your configured model provider. It runs on OpenAI, on an OpenAI-compatible endpoint or on your Claude Code login. It has no backend for the Anthropic API or for pi. Each question carries the current view: the quote, the latest candles, the latest signals, the indicator summary, your trader memory and the last messages of the conversation. With OpenAI or an OpenAI-compatible endpoint, the copilot can widen that context with tools: FXEmpire articles, the breaking-news feed (with NewsAPI.ai when it is configured), Truth Social posts, live rates and, when predictions are on, the market prediction. Claude Code answers without tools.
+The copilot is available on every page of the console. In a wide window, the button "Copilot" in the menu opens a panel beside the page. On a phone or in another small window, a round button at the lower right opens it over the whole window. The panel stays open when you change the page, and a running answer continues.
+
+The copilot runs on your configured model provider: on OpenAI, on an OpenAI-compatible endpoint or on your Claude Code login. It has no backend for the Anthropic API or for pi. Each question carries your trader memory and the last messages of the conversation. On an instrument page it also carries the chart: the quote, the latest candles, the latest signals and the indicator summary. On every other page the copilot sees no data of the page yet, so name the instrument in your question. With OpenAI or an OpenAI-compatible endpoint, the copilot can widen that context with tools: FXEmpire articles, the breaking-news feed (with NewsAPI.ai when it is configured), Truth Social posts, live rates and, when predictions are on, the market prediction. Claude Code answers without tools.
 
 ![The copilot chat on the WTI page, answering with linked headlines.](screen:chat "The copilot ties fresh headlines to the chart and the last signal, with links to each article.")
 
-Conversations are saved per market and timeframe, so you can reopen one later. With tools, the copilot can save an inactive draft of a strategy or gate prompt, which you activate yourself. It can also propose a memory or draft an alert rule. A memory is saved only after you press "Confirm memory", and a rule only after you press "Create".
+A conversation is not tied to a chart, so you can continue it on another page. "History" lists all saved conversations, the newest first, and you can reopen one there. With tools, the copilot can save an inactive draft of a strategy or gate prompt, which you activate yourself. It can also propose a memory or draft an alert rule. A memory is saved only after you press "Confirm memory", and a rule only after you press "Create".
 
 ## Ask an agent
 

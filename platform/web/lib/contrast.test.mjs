@@ -64,7 +64,7 @@ test('ratio matches the WCAG reference values', () => {
 for (const { name: design, rules, themes } of DESIGNS) test(`${design}: text on every filled rule has a contrast of at least 4.5 in light and dark`, () => {
   const filled = rules.filter(({ decl }) => decl.color && decl.background && !['none', 'transparent'].includes(decl.background) && decl.color !== 'inherit');
   const selectors = filled.map((r) => r.selector);
-  for (const s of ['button', 'button.danger', '.seg button[aria-pressed=true]', '.wizard-steps li.on', '.msg.err', '.msg.ok', '.pill', '.chip']) {
+  for (const s of ['button', 'button.danger', '.seg button[aria-pressed=true]', '.wizard-steps li.on', '.msg.err', '.msg.ok', '.pill', '.chip', '.copilot']) {
     assert.ok(selectors.includes(s), `no filled rule ${s} in globals.css`);
   }
   const low = [];
