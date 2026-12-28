@@ -301,14 +301,17 @@ Each change of a console page meets this standard, phones that are held sideways
      instrument page have the corner `--radius`. The bot mark inside a Desk tile may be round, because the whole tile is
      the link.
    - A design in `web/app/designs.css` may replace these tokens of `web/app/globals.css`: the colours, the type
-     families, `--radius`, `--radius-card` and `--fs-small`. It may also set its own text sizes from 12 px up. It sets no
-     height of a control.
+     families, `--radius`, `--radius-card`, `--fs-small` and `--menu`. `--menu` always equals the height of the menu in
+     one row, because the copilot beside the page starts there. A design may also set its own text sizes from 12 px up. It
+     sets no height of a control.
 
-A landscape phone is a screen that is at most 500 px high and at least 560 px wide. Six places hold these
+A landscape phone is a screen that is at most 500 px high and at least 560 px wide. These places hold the
 limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)
 in the same file, the query of the bot table in the same file (only the height), the query of `.chart-wait` and the
 bot table in the block for wide screens in the same file (only the height), `landscapeHeight` in
-`web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`.
+`web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`. The copilot repeats only the
+height: in `BESIDE` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in `web/app/globals.css`, and in the
+query for `.copilot-button` in `web/app/designs.css`.
 
 ## Import the legacy history
 

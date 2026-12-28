@@ -254,15 +254,14 @@ scenario('a voice recording continues over a page change and ends with the panel
 
 scenario('the history lists the conversations with their label, opens them and deletes one after a question', async (page) => {
   const row = (id, title, instrument, granularity, deletable) => ({ id, title, instrument, granularity, created_at: '2026-12-20T12:00:00Z', messages: 2, deletable });
-  let threads = [row('go:thread:3', 'Without a chart', null, null, true), row('go:thread:2', 'On a chart', 'WTICO/USD', 'M5', true), row('thread:1', 'Imported', null, null, false)];
-  let reads = 0;
+  let threads = [row('go:thread:3', 'Without a chart', null, null, true), row('go:thread:2', 'On a chart', 'WTICO/USD', 'M5', true), row('thread:1', 'Imported', null, null, false)], reads = 0;
   await page.route(BASE + '/api/v1/chat/threads', (route) => { reads++; return route.fulfill({ json: { threads } }); });
   await page.route(BASE + '/api/v1/chat/threads/*/messages', (route) => {
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-2));
     return route.fulfill({ json: { messages: [{ id: 'm1', role: 'user', content: `Question of ${id}` }, { id: 'm2', role: 'assistant', content: `Answer of ${id}` }] } });
   });
-  const deleted = [];
-  const refused = { status: 500, json: { error: 'delete failed' } }, done = { json: { ok: true } };
+  await page.route(BASE + '/api/v1/chat/threads/go%3Athread%3A2/messages', (route) => route.fulfill({ status: 500, json: { error: 'read failed' } }), { times: 1 });
+  const deleted = [], refused = { status: 500, json: { error: 'delete failed' } }, done = { json: { ok: true } };
   let answer = Promise.withResolvers();
   answer.resolve(refused);
   await page.route(BASE + '/api/v1/chat/threads/*', async (route) => { deleted.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`); return route.fulfill(await answer.promise); });
@@ -274,6 +273,7 @@ scenario('the history lists the conversations with their label, opens them and d
   expect(rows).toEqual(['Without a chart No instrument · Dec 20 Delete', 'On a chart WTICO/USD M5 · Dec 20 Delete', 'Imported No instrument · Dec 20']);
   for (const { id, title } of threads) {
     await list.getByRole('button', { name: new RegExp(`^${title}`) }).click();
+    if (id === 'go:thread:2') await press(copilot(page).getByRole('button', { name: 'Retry conversation', exact: true }), 'Retry conversation', 'console.log');
     await see(conversation(page).getByText(`Answer of ${id}`, { exact: true }), `Answer of ${id}`, 'console.log');
     await expect(history).toBeFocused();
     await history.click();
