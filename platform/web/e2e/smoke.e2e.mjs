@@ -768,7 +768,7 @@ Object.assign(PAGE_CHECKS, {
   }])),
   'an alert rule is edited, muted, unmuted and deleted through the api': async (page) => {
     const { id } = await callRules('POST', '', {
-      version: 1, instrument: 'SMOKE/TEST', timeframe: 'M5', mode: 'repeat', cooldownBars: 3, expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
+      version: 1, instrument: 'SMOKE/TEST', timeframe: 'H1', mode: 'repeat', cooldownBars: 3, expiresAt: new Date(Date.now() + 7 * 86400_000).toISOString(), // the seed watches only M5
       conditions: [
         { kind: 'close_beyond', dir: 'below', level: 91.69 }, { kind: 'atr_distance', reference: 'level', level: 90, comparator: '>=', threshold: -1.5 },
         { kind: 'fresh_flip', filter: 'sell' }, { kind: 'extreme_distance', reference: 'high', threshold: 0.5 },
