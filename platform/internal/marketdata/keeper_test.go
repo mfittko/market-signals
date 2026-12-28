@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -646,16 +650,57 @@ func TestKeeperCombosComeFromSettingsAndTheStore(t *testing.T) {
 }
 
 func TestWatchedPairsAreTheWatchersAndTheNormalisedBotKeys(t *testing.T) {
-	got := WatchedPairs(map[string]any{
-		"watchers": " WTICO/USD|M5, BCO/USD ,XAU/USD|H1",
-		"bot":      map[string]any{"bots": map[string]any{"NAS100/USD| M15": map[string]any{}, "SPX500/USD": map[string]any{}}},
-	})
-	want := map[string]bool{"WTICO/USD|M5": true, "BCO/USD|M5": true, "XAU/USD|H1": true, "NAS100/USD|M15": true, "SPX500/USD|M5": true}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("watched %v, want %v", got, want)
+	bot := map[string]any{"bots": map[string]any{"NAS100/USD| M15": map[string]any{}, "SPX500/USD": map[string]any{}}}
+	for _, c := range []struct {
+		name string
+		vals map[string]any
+		want []string
+	}{
+		{"watchers and bots", map[string]any{"watchers": " WTICO/USD|M5, BCO/USD ,XAU/USD|H1,WTICO/USD|", "bot": bot},
+			[]string{"BCO/USD|M5", "NAS100/USD|M15", "SPX500/USD|M5", "WTICO/USD|", "WTICO/USD|M5", "XAU/USD|H1"}},
+		{"only bots", map[string]any{"bot": bot}, []string{"BCO/USD|M5", "NAS100/USD|M15", "SPX500/USD|M5"}},
+		{"no entry with an instrument", map[string]any{"watchers": "|H1", "bot": bot}, []string{"BCO/USD|M5", "NAS100/USD|M15", "SPX500/USD|M5"}},
+	} {
+		if got := slices.Sorted(maps.Keys(WatchedPairs(c.vals))); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: watched %v, want %v", c.name, got, c.want)
+		}
 	}
-	if got := WatchedPairs(map[string]any{}); len(got) != 0 {
-		t.Errorf("no settings watch nothing: %v", got)
+}
+
+// The console test web/lib/alerts.test.mjs reads the same cases.
+func TestTheKeeperAndTheSchedulerWatchTheSamePairs(t *testing.T) {
+	raw, err := os.ReadFile("testdata/watched-pairs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name     string
+		Settings map[string]any
+		Pairs    []string
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
+		t.Fatalf("%d cases: %v", len(cases), err)
+	}
+	for _, c := range cases {
+		for who, got := range map[string]map[string]bool{"keeper": WatchedPairs(c.Settings), "scheduler": settings.WatchedPairs(c.Settings)} {
+			if pairs := slices.Sorted(maps.Keys(got)); !reflect.DeepEqual(pairs, c.Pairs) {
+				t.Errorf("%s: the %s watches %v, want %v", c.Name, who, pairs, c.Pairs)
+			}
+		}
+	}
+}
+
+func TestKeeperSeedsTheDefaultPairWithoutSettings(t *testing.T) {
+	st := newStore(map[string]any{})
+	clock := now
+	k, p, _ := newKeeper(t, st, &clock, func(url.Values) (int, string) { return http.StatusOK, payload(bars(-9, -1), now) })
+	tick(t, k)
+	q := p.queries()
+	if len(q) != 1 || q[0].Get("instrument") != "BCO/USD" || q[0].Get("granularity") != "M5" || q[0].Get("count") != "500" {
+		t.Fatalf("requests %v, want one seed of BCO/USD M5", q)
+	}
+	if got := st.bars["BCO/USD|M5"]; len(got) != 9 {
+		t.Errorf("%d stored bars, want 9", len(got))
 	}
 }
 

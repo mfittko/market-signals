@@ -252,7 +252,8 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/ms-api" ./cmd/api
           go build -o "$RUNNER_TEMP/ms-worker" ./cmd/worker
-          "$RUNNER_TEMP/ms-api" -seed > "$RUNNER_TEMP/api.log" 2>&1 &
+          # a closed port as the proxy, so the api calls no price or model provider
+          HTTPS_PROXY=http://127.0.0.1:9 "$RUNNER_TEMP/ms-api" -seed > "$RUNNER_TEMP/api.log" 2>&1 &
           curl -fsS -o /dev/null --retry 30 --retry-connrefused --retry-delay 1 "$MS_API_URL/api/v1/health"
           "$RUNNER_TEMP/ms-worker" -id e2e-worker > "$RUNNER_TEMP/worker.log" 2>&1 &
           # the workflow checks stop the worker through this file in their last scenario

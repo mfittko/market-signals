@@ -14,7 +14,7 @@ import { SaveNote } from '@/components/MoreSettings';
 import { Watches } from '@/components/Watches';
 import Markdown from 'react-markdown';
 import { useWatchers } from '@/lib/alerts';
-import { withPrice, type PollRange } from '@/lib/forming-bar';
+import { barMs, withPrice, type PollRange } from '@/lib/forming-bar';
 import { alertAt, fmtPrice, signalName, verdictLabel } from '@/lib/signal-class';
 import { timeMs, when } from '@/lib/time';
 
@@ -231,13 +231,15 @@ function InstrumentView() {
   const pnl = d.trades.reduce((s, t) => s + t.realized, 0);
   const candles = live?.candles.length ? withPrice(live.candles, price, live.granularity, pollRange) : d.candles;
   const signals = (live?.signals.length ? live.signals : d.signals).filter((s) => s.granularity === d.granularity);
-  const unwatched = w.watched && !w.watched.has(`${d.symbol}|${d.granularity}`); // a muted pair is watched
   const lastPrice = price?.mid ?? live?.quote?.last;
   const kind = query.get('kind'), linked = query.get('t');
   // the alert belongs to the timeframe of its link, so it waits until the page shows that timeframe
   const t = linked && gran === d.granularity && !Number.isNaN(timeMs(linked)) ? linked : null;
   const alert = t ? alertAt(t, kind, signals, candles) : null;
   const liveAt = live && new Date(live.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  // the market is closed or the provider lags: compared with the time of the answer, because the clock of the browser can be wrong
+  const newest = live?.candles.at(-1);
+  const old = live && newest && timeMs(live.fetchedAt) - timeMs(newest.time) > 3 * (barMs(live.granularity) ?? Infinity);
 
   return (
     <main className="wrap low-top">
@@ -261,7 +263,7 @@ function InstrumentView() {
           {connecting ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
             ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>
-            : `live · updated ${liveAt}${price ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
+            : `${old ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
         </span>}>
         {t && !connecting && <AlertLine t={t} kind={kind} alert={alert} now={lastPrice} />}
         {connecting ? (
@@ -273,8 +275,8 @@ function InstrumentView() {
             alertTime={t && alert ? t : undefined} signals={signals}
             trades={d.trades.filter((t) => !t.granularity || t.granularity === d.granularity)}
             news={relevantNews.map((n) => ({ time: n.time, title: n.title, source: n.source, escalation: n.escalation, impact: n.tone }))} />
-        ) : <div className="empty">No candles for this granularity.{unwatched && ` Switch on Signal alerts ${d.granularity} to load them.`}</div>}
-        {liveErr && !live && (candles.length > 0 || !unwatched) && <p className="small muted" role="status">Live data unavailable: {liveErr}.{candles.length > 0 && ' Showing imported history.'}</p>}
+        ) : <div className="empty">No candles for this granularity.</div>}
+        {liveErr && !live && <p className="small muted" role="status">Live data unavailable: {liveErr}.{candles.length > 0 && ' Showing imported history.'}</p>}
       </Card>
 
           <Card>

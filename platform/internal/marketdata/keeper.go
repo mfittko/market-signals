@@ -132,12 +132,10 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	return nil
 }
 
-// WatchedPairs is the set of watcher pairs and bot.bots keys as "instrument|granularity"; a bare symbol is M5.
+// WatchedPairs is the pairs of settings.WatchedPairs, the default pair included, and the bot.bots keys as
+// "instrument|granularity"; a bare symbol is M5.
 func WatchedPairs(vals map[string]any) map[string]bool {
-	set := map[string]bool{}
-	if w, ok := vals["watchers"].(string); ok {
-		maps.Copy(set, settings.PairSet(w))
-	}
+	set := settings.WatchedPairs(vals)
 	if b, ok := vals["bot"].(map[string]any); ok {
 		if bots, ok := b["bots"].(map[string]any); ok {
 			for key := range bots {
