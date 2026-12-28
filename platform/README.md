@@ -506,7 +506,7 @@ share the decoder `domain.ParseRule`.
 - After the reply is stored, the chat stream sends one event per draft before `done`:
   `{"type": "rule", "rule": {...}, "watched": true}`. `watched` tells whether the settings watch the pair. A failed or
   stopped turn sends no draft.
-- The conversation stores only the question and the reply. The tool itself makes no model call.
+- The conversation stores the question with the name of its page and the reply. The tool itself makes no model call.
 - Only an OpenAI or OpenAI-compatible model gets the tool. The Claude Code runtime has no chat tools, so it cannot draft
   a rule.
 
@@ -538,6 +538,37 @@ preference in Settings on. The notification holds no condition text and no trade
 does not depend on `jobOwner.alerts`. A fire is new for 30 minutes or three bars after its bar opened, whichever is longer.
 When one cycle stores two fires of a rule, the feed and the browser show only the newest one, and Pushover sends both
 messages.
+
+## Page data of the copilot
+
+`POST /api/v1/chat` takes the name of the page in `page`, which is required. The names are `desk`, `settings`, `instrument`,
+`portfolio`, `evaluation`, `position`, `strategies`, `runs`, `run`, `coverage`, `alerts` and `catalogue`. `id` is the
+number of the run as text on `run`, and optionally the name of the open strategy on `strategies`. `instrument` and
+`granularity` belong to `instrument`, both or neither. Every other name, id, chart or field answers 400 before a
+conversation or a model call starts.
+
+The browser sends no data of the page. `internal/api/chat_page.go` reads it and puts it as `pageData` beside the question:
+
+| Page | Data |
+|---|---|
+| `desk`, `settings` | faults, number of online workers, queued runs, model spend and cap of today, kill switch, state of each bot; on `desk` also the instruments |
+| `portfolio`, `evaluation`, `position` | figures of the paper account, its open positions and newest closed trades, open positions of the agents |
+| `strategies` | each strategy with its active version and its use, and the active text of the open one |
+| `runs`, `coverage` | newest runs with agent, status, proposal and check result |
+| `run` | the same for one run, with at most 1,000 bytes of its proposal text |
+| `alerts` | alert rules with their state and last fire, and the follow-through watches |
+| `instrument` | no `pageData`: the message holds the chart data. Without a chart, a note says that it could not be read |
+| `catalogue` | a note that the page has no data |
+
+- The data of a page is at most 8,000 bytes of JSON. The newest entries stay, and `omitted` counts the others. The end of a
+  long text is cut and marked with `[cut]`.
+- An unknown run or strategy gets the note `not found`, and the copilot still answers.
+- Each function copies named fields. A key, a token, a login, a worker id, a host name, a path, a raw error, a headline, the
+  reason of a signal and every other setting stay out. A new field needs the same check: when its source can hold one of
+  these, leave it out or send a closed code. So a fault of the feed or the cycles has only its name, and a proposal text
+  that repeats a text of its snapshot is withheld.
+- A question stores its page in `chat_messages.context`. The history for the model names the page or the chart of each
+  earlier question. A message without a valid page there, such as an imported one, has no name.
 
 ## Follow-through watches
 
