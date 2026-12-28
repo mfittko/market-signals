@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"slices"
@@ -18,13 +20,16 @@ import (
 const tailTTL = 8 * time.Second
 
 // tailCache keeps the newest provider bars per instrument and timeframe in memory only, so a restarted or
-// replaced server starts empty and its first poll reads the provider. The zero value is ready to use.
+// replaced server starts empty and its first poll reads the provider.
 type tailCache struct {
-	url string           // "" means marketdata.Endpoint
-	now func() time.Time // nil means time.Now; tests inject a clock
+	url   string           // "" means marketdata.Endpoint
+	count int              // the bars of one read
+	now   func() time.Time // nil means time.Now; tests inject a clock
 
 	mu sync.Mutex
-	m  map[string]*tailEntry
+	// shortcut: entries are never removed, about 4 MB for the windows of 18 markets in 6 timeframes; evict when the api
+	// serves many more markets
+	m map[string]*tailEntry
 }
 
 type tailEntry struct {
@@ -40,7 +45,7 @@ func (c *tailCache) clock() time.Time {
 	return time.Now()
 }
 
-// get returns the newest 3 provider bars, oldest first, read at most once per tailTTL. A failed read is kept as
+// get returns the newest count provider bars, oldest first, read at most once per tailTTL. A failed read is kept as
 // no bars for the same time, so an outage does not make every poll wait for the timeout.
 func (c *tailCache) get(ctx context.Context, instrument, granularity string) []marketdata.Candle {
 	key := instrument + "|" + granularity
@@ -66,7 +71,7 @@ func (c *tailCache) get(ctx context.Context, instrument, granularity string) []m
 	// a caller that gives up must not cache its cancellation as an outage
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	bars, err := marketdata.Fetch(fctx, http.DefaultClient, url, instrument, granularity, 3, time.Time{})
+	bars, err := marketdata.Fetch(fctx, http.DefaultClient, url, instrument, granularity, c.count, time.Time{})
 	if err != nil {
 		bars = nil
 	}
@@ -74,10 +79,10 @@ func (c *tailCache) get(ctx context.Context, instrument, granularity string) []m
 	return bars
 }
 
-// newerBars returns closed bars missing from the store and the current forming bar, in memory only.
-func (s *Server) newerBars(ctx context.Context, symbol, gran string, last time.Time) ([]marketdata.Candle, *marketdata.Candle) {
+// newerBars returns the closed provider bars of the cache after last and the current forming bar, in memory only.
+func newerBars(ctx context.Context, c *tailCache, symbol, gran string, last time.Time) ([]marketdata.Candle, *marketdata.Candle) {
 	// the merge needs the tail oldest first; sort a copy, since concurrent viewers share the cached slice
-	tail := slices.Clone(s.tails.get(ctx, symbol, gran))
+	tail := slices.Clone(c.get(ctx, symbol, gran))
 	// a null, blank or zero provider price parses as 0, and the quote divides by prices: drop such a bar
 	tail = slices.DeleteFunc(tail, func(c marketdata.Candle) bool {
 		return !(c.Open > 0 && c.High > 0 && c.Low > 0 && c.Close > 0)
@@ -106,12 +111,28 @@ func (s *Server) newerBars(ctx context.Context, symbol, gran string, last time.T
 	return merged, forming
 }
 
-func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[string]any, error) {
+// errNotLoaded marks a pair for which neither the store nor the provider gives a complete bar.
+var errNotLoaded = errors.New("could not be loaded")
+
+// liveFromStore answers the live window from the store. For a pair without fresh stored bars it reads the window from
+// the provider and stores nothing, because the keeper refreshes every stored pair. storedOnly answers such a pair stale.
+func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, storedOnly bool) (map[string]any, error) {
+	dur, granErr := domain.GranularityDuration(gran)
 	stored := marketdata.Owned(ctx, s.st.DB, symbol, gran, liveWindow, 3)
-	if stored == nil {
+	source := "store"
+	var merged []marketdata.Candle
+	var forming *marketdata.Candle
+	switch {
+	case stored != nil:
+		merged, forming = newerBars(ctx, &s.tails, symbol, gran, stored[len(stored)-1].Time)
+	case storedOnly || granErr != nil:
 		return nil, marketdata.Stale(symbol, gran)
+	default:
+		source = "provider"
+		if stored, forming = newerBars(ctx, &s.windows, symbol, gran, time.Time{}); stored == nil {
+			return nil, fmt.Errorf("the candles of %s %s %w", symbol, gran, errNotLoaded)
+		}
 	}
-	merged, forming := s.newerBars(ctx, symbol, gran, stored[len(stored)-1].Time)
 	done := append(slices.Clip(stored), merged...)
 	if len(done) > liveWindow {
 		done = done[len(done)-liveWindow:]
@@ -131,10 +152,9 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 	st := indicator.SupertrendSeries(indicatorBars(done))
 
 	// the quote covers the newest day of stored bars, which for M1 is more than the window holds
-	dur, _ := domain.GranularityDuration(gran) // Owned has accepted the granularity
 	day := int(math.Ceil(float64(24*time.Hour) / float64(dur)))
 	recent := slices.Clip(stored[max(0, len(stored)-day):])
-	if day > liveWindow {
+	if day > liveWindow && source == "store" {
 		if more, err := marketdata.Recent(ctx, s.st.DB, symbol, gran, day); err == nil && len(more) > 0 {
 			recent = more
 		}
@@ -158,7 +178,7 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string) (map[st
 		return nil, err
 	}
 	return map[string]any{
-		"source": "store", "symbol": symbol, "granularity": gran, "fetchedAt": time.Now().UTC().Format(time.RFC3339),
+		"source": source, "symbol": symbol, "granularity": gran, "fetchedAt": time.Now().UTC().Format(time.RFC3339),
 		"candles": candles, "supertrend": st, "signals": sigs, "quote": q,
 	}, nil
 }

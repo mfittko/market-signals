@@ -680,11 +680,13 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
 `internal/marketdata` keeps the SQLite `candles` table fresh with the Node keep-fresh rules. The api runs it
 every minute, 5 s after the whole minute, so a completed bar is stored within its first minute. It fetches
 whatever the job owner flag `jobOwner.candles` says; no Go code reads that key. Every candle read in the api, the
-agent tools and the position monitor comes from the store. A read the store cannot answer (the pair is not kept,
-the granularity is unknown, the newest bar is too old, or the store read fails) gets the stale-store error
+agent tools and the position monitor comes from the store, except the live route of a market page.
+A read the store cannot answer (the pair is not kept, the granularity is unknown, the newest bar is too old, or the
+store read fails) gets the stale-store error
 `the candle store is stale for <instrument> <granularity>` (`marketdata.ErrStale`).
 
-- Combos are the `watchers` pairs, the `bot.bots` keys, every stored pair, and the M1 and own pair of every open
+- Combos are the `watchers` pairs (or `instrument` and `granularity`, by default BCO/USD M5, when no entry has an
+  instrument), the `bot.bots` keys, every stored pair, and the M1 and own pair of every open
   shadow position. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
   `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers` and `bot.bots` from the Go settings
   store on each sweep, so a console change reaches it at the next sweep.
@@ -782,8 +784,16 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   stored bar opened less than 3 bars ago. The live route adds the closed bars the
   keeper has not stored yet and the forming bar from one provider read of the newest 3 bars, kept in memory for 8 s
   per instrument and timeframe and never stored. The run chart prefers the snapshot's own candles (5 or more), else
-  it answers the newest 60 stored complete bars and reads no provider. Otherwise both answer 503 with the
+  it answers the newest 60 stored complete bars and reads no provider. Otherwise the run chart answers 503 with the
   stale-store error and the hint `check the keeper in health`.
+- For a pair without fresh stored bars the live route answers with `source` `provider`: one provider read brings 480
+  closed bars and the forming one. The api keeps them in memory for 8 s and never stores them, so the keeper does not
+  sweep a pair because somebody opened its page. A failed read is kept for the same 8 s. Without a closed bar the route
+  answers 503 with `the candles of <instrument> <granularity> could not be loaded`, and with the hint only when the
+  last sweep reports the pair. With `stored=1`, which a Desk tile sends, and for a granularity that is not `M<n>` or
+  `H<n>`, the route reads no window and answers the stale-store error.
+- The page of a market shows `last candle` with its time when the newest bar opened more than 3 bars before the
+  answer, for example on a weekend.
 
 ## News poll
 
@@ -791,7 +801,7 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
 api ticks it one minute after the previous tick returned.
 
 - Instruments are the instruments of the `watchers` pairs and the `bot.bots` keys that have a query in
-  `config/news-queries.json`, in sorted order. Nothing is polled when nothing is watched.
+  `config/news-queries.json`, in sorted order. Without a `watchers` entry the default pair counts, as for the keeper.
 - An instrument is due when its newest row, poll marker included, was fetched more than 8 minutes ago, or it has no
   row. A tick fetches the first 4 due instruments with one GDELT throttle and a 15 s timeout per source, stores the
   items and upserts the instrument's poll marker (`source` `poll-marker`, no `time`). The marker advances also when
