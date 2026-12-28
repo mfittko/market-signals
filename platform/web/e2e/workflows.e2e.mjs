@@ -107,7 +107,8 @@ const openCopilot = (page) => expect(async () => {
   if (!await copilot(page).isVisible()) await copilotButton(page).click();
   await expect(copilot(page)).toBeVisible({ timeout: 500 });
 }).toPass({ timeout: WAIT_MS });
-const ask = async (page, text) => { await messageField(page).fill(text); await sendButton(page).click(); };
+const openCopilotOn = async (page, path) => { await page.goto(BASE + path, { waitUntil: 'load' }); await openCopilot(page); };
+const ask = async(page, text) => { await messageField(page).fill(text); await sendButton(page).click(); };
 // changes the page without a reload
 const goTo = async (page, path) => {
   await page.evaluate((p) => window.next.router.push(p), path);
@@ -140,8 +141,7 @@ const FIRST_ANSWER = [{ type: 'thread', id: 'go:thread:e2e', title: 'First quest
 scenario('an answer continues over two quick page changes, and each question carries only the chart of its own page', async (page) => {
   const chats = await holdChats(page);
   const url = BASE + '/api/v1/instruments/smoke-test?granularity=M5', chart = '/instruments/smoke-test?granularity=M5';
-  await page.goto(BASE + chart, { waitUntil: 'load' });
-  await openCopilot(page);
+  await openCopilotOn(page, chart);
   await see(copilot(page).getByText('Smoke test, M5', { exact: true }), 'Smoke test, M5', 'console.log');
   await ask(page, 'First question');
   await chats.send(0, ...FIRST_ANSWER);
@@ -192,8 +192,7 @@ scenario('an answer continues over two quick page changes, and each question car
 
 scenario('after a broken connection the question and the typed text stay, and the next question joins the same conversation', async (page) => {
   const chats = await holdChats(page);
-  await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
-  await openCopilot(page);
+  await openCopilotOn(page, '/portfolio');
   await ask(page, 'First question');
   await chats.send(0, ...FIRST_ANSWER);
   await see(conversation(page).getByText('Part one', { exact: true }), 'Part one', 'console.log');
@@ -210,8 +209,7 @@ scenario('after a broken connection the question and the typed text stay, and th
 });
 
 scenario('typed text stays when the page changes, the panel closes and the window passes 1024 px', async (page) => {
-  await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
-  await openCopilot(page);
+  await openCopilotOn(page, '/portfolio');
   await messageField(page).fill('Half a question');
   const kept = (after) => expect(messageField(page), after).toHaveValue('Half a question', { timeout: WAIT_MS });
   await goTo(page, '/runs');
@@ -237,8 +235,7 @@ scenario('a voice recording continues over a page change and ends with the panel
   });
   let clips = 0;
   await page.route('**/api/v1/transcribe', (route) => { clips++; return route.fulfill({ json: { text: 'spoken words' } }); });
-  await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
-  await openCopilot(page);
+  await openCopilotOn(page, '/portfolio');
   const mic = (name) => copilot(page).getByRole('button', { name, exact: true });
   await press(mic('Start recording'), 'Start recording', 'console.log');
   await see(mic('Stop recording'), 'Stop recording', 'console.log');
@@ -268,8 +265,7 @@ scenario('the history lists the conversations with their label, opens them and d
   const deleted = [];
   let answer = Promise.withResolvers();
   await page.route(BASE + '/api/v1/chat/threads/*', async (route) => { deleted.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`); if (deleted.length === 1) return route.fulfill({ status: 500, json: { error: 'delete failed' } }); await answer.promise; return route.fulfill({ json: { ok: true } }); });
-  await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
-  await openCopilot(page);
+  await openCopilotOn(page, '/portfolio');
   const history = copilot(page).getByRole('button', { name: 'History', exact: true }), list = copilot(page).getByRole('list', { name: 'Conversations', exact: true });
   await history.click();
   await see(list, 'the list of conversations', 'console.log');
@@ -293,19 +289,18 @@ scenario('the history lists the conversations with their label, opens them and d
     await expect(remove).toBeFocused();
     if (deleted.length) throw new Error(`${current}: Escape sent ${deleted}`);
   }
+  const confirm = async (button) => { await button.click(); await dialog.getByRole('button', { name: 'Delete', exact: true }).click(); };
+  const readOnce = async (after, total, left) => { await expect.poll(() => reads, { message: `one read of the list, after ${after}`, timeout: WAIT_MS }).toBe(total); await expect(list.getByRole('listitem')).toHaveCount(left); };
   // a failed deletion reads the list again, and the keyboard stays in the panel
   const earlier = reads;
-  await remove.click();
-  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await confirm(remove);
   await see(copilot(page).getByRole('alert').filter({ hasText: 'delete failed' }), 'delete failed', 'console.log');
-  await expect.poll(() => reads, { message: 'one read of the list, after the failed deletion', timeout: WAIT_MS }).toBe(earlier + 1);
-  await expect(list.getByRole('listitem')).toHaveCount(3);
+  await readOnce('the failed deletion', earlier + 1, 3);
   await expect(history).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(copilot(page)).toBeHidden();
   await openCopilot(page);
-  await remove.click();
-  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await confirm(remove);
   // a list that is read during the deletion could show the row again
   await expect(history).toBeDisabled();
   const before = reads;
@@ -316,21 +311,18 @@ scenario('the history lists the conversations with their label, opens them and d
   expect(reads, 'reads of the list during the deletion').toBe(before);
   threads = threads.filter(({ id }) => id !== 'go:thread:2');
   answer.resolve();
-  await expect.poll(() => reads, { message: 'one read of the list, after the deletion', timeout: WAIT_MS }).toBe(before + 1);
-  await expect(list.getByRole('listitem')).toHaveCount(2);
+  await readOnce('the deletion', before + 1, 2);
   await expect(history).toBeFocused();
   // the end of a deletion leaves the focus in the page beside the panel
   answer = Promise.withResolvers();
-  await list.getByRole('button', { name: 'Delete Without a chart', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await confirm(list.getByRole('button', { name: 'Delete Without a chart', exact: true }));
   await expect(history).toBeDisabled();
   const beside = page.getByRole('button', { name: 'Reset paper balance', exact: true });
   await beside.focus();
   await expect(beside).toBeFocused();
   threads = threads.filter(({ id }) => id !== 'go:thread:3');
   answer.resolve();
-  await expect.poll(() => reads, { message: 'one read of the list, after the second deletion', timeout: WAIT_MS }).toBe(before + 2);
-  await expect(list.getByRole('listitem')).toHaveCount(1);
+  await readOnce('the second deletion', before + 2, 1);
   await expect(history).toBeEnabled();
   await expect(beside).toBeFocused();
   expect(deleted).toEqual([2, 2, 3].map((n) => `DELETE /api/v1/chat/threads/go%3Athread%3A${n}`));
@@ -340,9 +332,8 @@ scenario('the keyboard opens and closes the copilot, and in a small window it st
   const outside = () => page.evaluate(() => { const el = document.activeElement; return el.closest('.nav, .page') ? el.outerHTML.slice(0, 100) : ''; });
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 844 });
-    await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
     const button = copilotButton(page), log = conversation(page);
-    await openCopilot(page); // the page is ready for the keyboard after it
+    await openCopilotOn(page, '/portfolio'); // the page is ready for the keyboard after it
     await copilot(page).getByRole('button', { name: 'Close', exact: true }).click();
     await expect(button).toBeFocused();
     await expect(button).toHaveAttribute('aria-expanded', 'false');
@@ -375,8 +366,7 @@ scenario('the message field and Send stay above the keyboard of a phone', async 
     Object.defineProperty(window, 'visualViewport', { value: view });
   });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
-  await openCopilot(page);
+  await openCopilotOn(page, '/portfolio');
   const parts = async () => [await messageField(page).boundingBox(), await sendButton(page).boundingBox()];
   const before = await parts();
   await page.evaluate(() => { Object.assign(window.visualViewport, { height: 420, offsetTop: 60 }); window.visualViewport.dispatchEvent(new Event('resize')); });
@@ -396,8 +386,7 @@ scenario('stop keeps the chat draft and late list errors preserve recovery guida
     if (++posts === 1) return; // Hold the first reply until Stop aborts it.
     return route.fulfill({ status: 503, json: { error: 'Provider unavailable.' } });
   });
-  await page.goto(BASE + '/instruments/smoke-test');
-  await openCopilot(page);
+  await openCopilotOn(page, '/instruments/smoke-test');
   const draft = messageField(page), send = sendButton(page);
   await draft.fill('First turn');
   await Promise.all([page.waitForRequest(BASE + '/api/v1/chat'), send.click()]);
@@ -422,8 +411,7 @@ const draftCard = async (page, rule, watched) => {
   const reply = 'I saved a rule that repeats when gold rises above 10.';
   const frames = [{ type: 'turn', id: 'go:message:e2e' }, { type: 'delta', text: reply }, { type: 'rule', rule, watched }, { type: 'done', reply }];
   await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
-  await page.goto(BASE + '/instruments/smoke-test');
-  await openCopilot(page);
+  await openCopilotOn(page, '/instruments/smoke-test');
   await ask(page, 'Tell me when it closes below 91.69');
   await see(page.getByText(reply, { exact: true }), reply, 'console.log');
   const card = page.getByRole('form', { name: 'Alert rule draft', exact: true });
