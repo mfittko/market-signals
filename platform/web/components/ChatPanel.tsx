@@ -108,7 +108,8 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
     } finally {
       if (!ctl.signal.aborted) {
         flushSync(() => setDeleting(false)); // a disabled button takes no focus
-        historyButton.current?.focus(); // the new read of the list removes the clicked row, also after a failure
+        // the new read of the list removes the clicked row, also after a failure; a focus in the page beside the panel stays there
+        if (!document.activeElement?.closest('.page')) historyButton.current?.focus();
       }
     }
   };

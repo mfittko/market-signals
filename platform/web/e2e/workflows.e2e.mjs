@@ -265,7 +265,8 @@ scenario('the history lists the conversations with their label, opens them and d
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-2));
     return route.fulfill({ json: { messages: [{ id: 'm1', role: 'user', content: `Question of ${id}` }, { id: 'm2', role: 'assistant', content: `Answer of ${id}` }] } });
   });
-  const deleted = [], answer = Promise.withResolvers();
+  const deleted = [];
+  let answer = Promise.withResolvers();
   await page.route(BASE + '/api/v1/chat/threads/*', async (route) => { deleted.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`); if (deleted.length === 1) return route.fulfill({ status: 500, json: { error: 'delete failed' } }); await answer.promise; return route.fulfill({ json: { ok: true } }); });
   await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
   await openCopilot(page);
@@ -318,7 +319,21 @@ scenario('the history lists the conversations with their label, opens them and d
   await expect.poll(() => reads, { message: 'one read of the list, after the deletion', timeout: WAIT_MS }).toBe(before + 1);
   await expect(list.getByRole('listitem')).toHaveCount(2);
   await expect(history).toBeFocused();
-  expect(deleted).toEqual(Array(2).fill('DELETE /api/v1/chat/threads/go%3Athread%3A2'));
+  // the end of a deletion leaves the focus in the page beside the panel
+  answer = Promise.withResolvers();
+  await list.getByRole('button', { name: 'Delete Without a chart', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(history).toBeDisabled();
+  const beside = page.getByRole('button', { name: 'Reset paper balance', exact: true });
+  await beside.focus();
+  await expect(beside).toBeFocused();
+  threads = threads.filter(({ id }) => id !== 'go:thread:3');
+  answer.resolve();
+  await expect.poll(() => reads, { message: 'one read of the list, after the second deletion', timeout: WAIT_MS }).toBe(before + 2);
+  await expect(list.getByRole('listitem')).toHaveCount(1);
+  await expect(history).toBeEnabled();
+  await expect(beside).toBeFocused();
+  expect(deleted).toEqual([2, 2, 3].map((n) => `DELETE /api/v1/chat/threads/go%3Athread%3A${n}`));
 });
 
 scenario('the keyboard opens and closes the copilot, and in a small window it stays inside', async (page) => {
