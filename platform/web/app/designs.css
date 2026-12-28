@@ -181,5 +181,5 @@
 :root[data-design=signpost] :is(button.ghost, .seg, .settings-tabs button, .choice) { background: var(--surface); border-color: var(--field); border-radius: var(--radius); color: var(--text); }
 :root[data-design=signpost] .seg button { background: none; color: var(--text); font-weight: 500; }
 :root[data-design=signpost] :is(.seg button[aria-pressed=true], .settings-tabs button[aria-selected=true]) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-:root[data-design=signpost] .choice[aria-pressed=true] { border-color: var(--accent); }
+:root[data-design=signpost] .choice:is([aria-pressed=true], [aria-current]) { border-color: var(--accent); }
 :root[data-design=signpost] input[type=checkbox] { accent-color: var(--accent); }

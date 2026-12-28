@@ -258,8 +258,8 @@ scenario('the history lists the conversations with their label, opens them and d
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-2));
     return route.fulfill({ json: { messages: [{ id: 'm1', role: 'user', content: `Question of ${id}` }, { id: 'm2', role: 'assistant', content: `Answer of ${id}` }] } });
   });
-  const deleted = [];
-  await page.route(BASE + '/api/v1/chat/threads/*', (route) => { deleted.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`); return route.fulfill({ json: { ok: true } }); });
+  const deleted = [], answer = Promise.withResolvers();
+  await page.route(BASE + '/api/v1/chat/threads/*', async (route) => { deleted.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`); await answer.promise; return route.fulfill({ json: { ok: true } }); });
   await page.goto(BASE + '/portfolio', { waitUntil: 'load' });
   await openCopilot(page);
   const history = copilot(page).getByRole('button', { name: 'History', exact: true }), list = copilot(page).getByRole('list', { name: 'Conversations', exact: true });
@@ -275,15 +275,20 @@ scenario('the history lists the conversations with their label, opens them and d
   }
   // Escape closes only the dialog above the panel
   const remove = list.getByRole('button', { name: 'Delete On a chart', exact: true }), dialog = page.getByRole('dialog', { name: 'Delete this conversation?', exact: true });
-  await remove.click();
-  await see(dialog.getByText('“On a chart”'), 'the question of the dialog', 'console.log');
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect(copilot(page)).toBeVisible();
-  await expect(remove).toBeFocused();
-  if (deleted.length) throw new Error(`${current}: Escape sent ${deleted}`);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await remove.click();
+    await see(dialog.getByText('“On a chart”'), 'the question of the dialog', 'console.log');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(copilot(page)).toBeVisible();
+    await expect(remove).toBeFocused();
+    if (deleted.length) throw new Error(`${current}: Escape sent ${deleted}`);
+  }
   await remove.click();
   await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(history).toBeDisabled(); // a list that is read during the deletion could show the row again
+  answer.resolve();
   await expect(list.getByRole('listitem')).toHaveCount(2);
   await expect(history).toBeFocused();
   expect(deleted).toEqual(['DELETE /api/v1/chat/threads/go%3Athread%3A2']);
@@ -306,6 +311,7 @@ scenario('the keyboard opens and closes the copilot, and in a small window it st
     await expect(log).toHaveAttribute('aria-live', 'polite');
     for (let i = 0; width === 390 && i < 12; i++) {
       await page.keyboard.press(process.platform === 'darwin' ? 'Alt+Tab' : 'Tab');
+      if (i === 2) await expect(copilot(page).getByRole('button', { name: 'Close', exact: true })).toBeFocused(); // after New and History
       const at = await outside();
       if (at) throw new Error(`${current}: Tab ${i + 1} reaches ${at} behind the panel`);
     }

@@ -490,8 +490,9 @@ The routes need no token. The host and origin guards and the [login](#login) of 
 tool reaches them.
 
 The console chat has one rule tool, `draft_alert_rule`. It only drafts a rule and writes nothing. It takes `conditions` and
-optionally `instrument`, `timeframe`, `mode` and `cooldownBars`. The instrument and timeframe default to the chat view, and
-the mode and cooldown have the defaults above. The tool sets the expiry to seven days after the call. The API and the tool
+optionally `instrument`, `timeframe`, `mode` and `cooldownBars`. The instrument and timeframe default to the chart
+of the page that sends the question. Another page gives no default, so the tool refuses a call without an instrument. The
+mode and cooldown have the defaults above. The tool sets the expiry to seven days after the call. The API and the tool
 share the decoder `domain.ParseRule`.
 
 - A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
@@ -511,14 +512,15 @@ of the model, and tells the operator when the pair is not watched, with a link t
 messages are on, which needs the Pushover switch and both stored keys. The operator can edit the expiry. Create sends the
 draft to `POST /api/v1/alert-rules`, which validates it again, and then shows the rule number. A refusal shows the error
 and keeps the card. When the request gets no usable answer, the card warns that the rule may be stored. Discard sends no
-request. The draft exists only in the open page, so a reload, another conversation or another chart view removes it.
+request. The draft exists only in the open conversation, so a reload or another conversation removes it. A change of the page
+keeps it.
 
 The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
 reason, expiry and last fire with its delivery, which reads `not sent` when that fire queued no message. A `fired` rule
 shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. On a `fired` or
 `expired` rule the button reads "Use again", and an expiry in the past is replaced by one 7 days ahead. Another instrument,
-timeframe or condition kind needs a new rule from a chat draft or a direct `POST`. "Add a rule" links to the chat of each
-watched pair. The card also shows whether phone messages are on. The list refreshes every 30 seconds,
+timeframe or condition kind needs a new rule from a chat draft or a direct `POST`. "Add a rule" opens the chart of a
+watched pair together with the copilot. The card also shows whether phone messages are on. The list refreshes every 30 seconds,
 and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
 lost. The API has no revision check, so a save replaces each change made while the form was open, except the muted flag.
 The save also replaces the expiry that a `once` rule gets when it fires, so it starts that rule again unless it is muted.

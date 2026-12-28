@@ -2858,7 +2858,7 @@ Object.assign(PAGE_CHECKS, {
         }
         const now = await page.evaluate(() => {
           const box = (selector) => { const { left, right, top, bottom } = document.querySelector(selector).getBoundingClientRect(); return { left, right, top, bottom }; };
-          return { panel: box('.copilot'), page: box('.page'), menu: box('.nav').bottom, parts: [box('.copilot textarea'), box('.copilot [type=submit]')], chart: document.querySelector('.chart-card')?.getBoundingClientRect().width };
+          return { panel: box('.copilot'), page: box('.page'), menu: box('.nav').bottom, parts: [box('.copilot textarea'), box('.copilot [type=submit]')], chart: document.querySelector('.chart-card')?.getBoundingClientRect().width ?? (location.pathname.startsWith('/instruments/') ? 0 : null) };
         });
         const said = `${at}: ${JSON.stringify(now)}`, { panel } = now;
         expect(now.parts.every((b) => b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height && b.bottom - b.top >= 40), said);

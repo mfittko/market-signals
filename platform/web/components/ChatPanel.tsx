@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { readChat, type Draft, type Memory } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -101,6 +102,7 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
       if (result.ok !== true) throw new Error('Deletion was not confirmed. Reload to check the conversation.');
       setThreads(ts => ts && ts.filter(t => t.id !== id));
       if (id === threadId) { setThreadId(null); setMsgs([]); setText(''); setHistory('ready'); }
+      flushSync(() => setDeleting(false)); // a disabled button takes no focus
       historyButton.current?.focus();
     } catch (e) {
       if (!ctl.signal.aborted) setError(failure(e));
@@ -198,7 +200,7 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
       <header className="copilot-h">
         <h2 id="copilot-title" tabIndex={-1}>Copilot</h2>
         <button type="button" className="ghost" aria-label="New conversation" disabled={deleting} onClick={() => { setListed(false); void open(null); }}>New</button>
-        <button type="button" className="ghost" ref={historyButton} aria-expanded={listed} onClick={() => setListed(!listed)}>History</button>
+        <button type="button" className="ghost" ref={historyButton} aria-expanded={listed} disabled={deleting} onClick={() => setListed(!listed)}>History</button>
         <button type="button" className="ghost" aria-label="Close" onClick={onClose}>✕</button>
       </header>
       <p className="copilot-sees">{children}</p>
