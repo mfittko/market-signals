@@ -28,8 +28,8 @@ wait_status() { # run_id status seconds
 # the api fills an empty database at its start; only the test instrument is inserted here
 [ "$(sqlite3 -cmd '.timeout 10000' "$MS_DB_PATH" "SELECT (SELECT count(*) FROM ledger_account) || (SELECT count(*) FROM instruments WHERE symbol='WTICO/USD')")" = 11 ] \
   || fail "the api created no paper account or no WTICO/USD; read the api log"
-# a watched pair of the fixture: from here on the api does not load the default pair from the real provider. The api
-# starts before this seed, so a sweep in between can still load it
+# a watched pair of the fixture, so that the api does not use the default pair. The api starts before this seed, and a
+# sweep in between requests the default pair; the CI job gives the api a closed proxy, so no request reaches the provider
 REVISION="$(curl -fsS "$API/settings" | jq .revision)"
 curl -fsS -XPATCH "$API/settings" -d "{\"watchers\":\"SMOKE/TEST|M5\",\"baseRevision\":$REVISION}" >/dev/null
 sqlite3 -cmd '.timeout 10000' "$MS_DB_PATH" "INSERT INTO instruments (symbol,name,market) VALUES ('SMOKE/TEST','Smoke test','test') ON CONFLICT DO NOTHING"

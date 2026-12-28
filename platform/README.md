@@ -694,8 +694,8 @@ store read fails) gets the stale-store error
 - Combos are the `watchers` pairs (or `instrument` and `granularity`, by default BCO/USD M5, when no entry has an
   instrument), the `bot.bots` keys, every stored pair, and the M1 and own pair of every open
   shadow position. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
-  `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers` and `bot.bots` from the Go settings
-  store on each sweep, so a console change reaches it at the next sweep.
+  `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers`, `instrument`, `granularity`
+  and `bot.bots` from the Go settings store on each sweep, so a console change reaches it at the next sweep.
 - A combo with no stored bar seeds 500 bars. A combo whose newest bar opened more than 2 bars ago fetches the
   missing bars plus 2, at most 2500, then repairs up to 3 gaps wider than 3 bars in the fetched window. A seed or
   tail fetch with no complete bar backs the combo off for 30 min; a probe or a gap repair sets no backoff.
