@@ -566,7 +566,11 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
 - Each function copies named fields. A key, a token, a login, a worker id, a host name, a path, a raw error, a headline, the
   reason of a signal and every other setting stay out. A new field needs the same check: when its source can hold one of
   these, leave it out or send a closed code. So a fault of the feed or the cycles has only its name, and a proposal text
-  that repeats a text of its snapshot is withheld.
+  that repeats a text of its snapshot or a stored signal reason of its instrument and timeframe is withheld.
+- That check compares whole texts of at least 16 bytes with a space. It cannot find a paraphrase, a part of a text or a
+  shorter text. It also does not search the agent's notes of earlier runs or the results of its other tools. Of the present
+  tools, only `get_snapshot` and `get_recent_signals` return a headline or a signal reason, and the check reads both sources.
+  A new tool with such a text needs its source here.
 - A question stores its page in `chat_messages.context`. The history for the model names the page or the chart of each
   earlier question. A message without a valid page there, such as an imported one, has no name.
 - `web/lib/copilot-pages.ts` maps a path of the console to the page name, the line "Sees ..." and the three questions above

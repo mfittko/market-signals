@@ -221,7 +221,7 @@ export default function StrategiesPage() {
   const archived = !!cur?.archived;
   const active = versions.find((v) => v.active) ?? versions[0];
   const activeText = useRef<string | undefined>(undefined); activeText.current = active?.prompt;
-  const copilot = useCopilot(), opened = !wizard && active && sel; // the strategy that the page shows
+  const copilot = useCopilot(), opened = !wizard && active?.active && sel; // the shown strategy, when the api has an active text of it
   useLayoutEffect(() => {
     copilot.report(opened ? { strategy: opened } : null);
     return () => copilot.report(null);

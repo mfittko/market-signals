@@ -216,7 +216,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
    height on, it stands beside the page and the button is in the menu. Copilot.tsx asks for the same limits. */
 .copilot { container: copilot / size; position: fixed; z-index: 9; top: var(--view-top, 0px); right: 0; width: 100%; height: var(--view-height, 100dvh); display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; background: var(--surface); color: var(--text); outline: none; }
 .copilot[hidden], .copilot-body[hidden] { display: none; }
-.copilot-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; margin: -4px; padding: 4px; } /* the padding shows the focus outlines */
+.copilot-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; margin: -4px; padding: 4px; } /* the padding shows the focus outlines */
 .copilot-body > .chips { gap: 6px; } .copilot-body > .chips button { padding: 0 12px; font-size: 13px; }
 /* A panel lower than 560 px together with its padding: the questions scroll with the conversation. */
 @container copilot (height < 532px) { .copilot-body .chat-log { flex: none; overflow: visible; } }

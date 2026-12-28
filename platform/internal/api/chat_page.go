@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/queue"
@@ -206,7 +207,9 @@ func (s *Server) systemPage(ctx context.Context, desk bool) (json.RawMessage, er
 		states[settings.NormPair(pair)] = map[bool]string{true: "on", false: "off"}[entry["enabled"] == true]
 	}
 	for pair := range pauses {
-		states[pair] = "paused"
+		if states[pair] != "off" { // a pause outlives the switch, and a resume does not start a bot that is off
+			states[pair] = "paused"
+		}
 	}
 	botList := []map[string]any{}
 	for _, pair := range slices.Sorted(maps.Keys(states)) {
@@ -355,18 +358,29 @@ func (s *Server) runPage(ctx context.Context, id string) (json.RawMessage, error
 	if err := json.Unmarshal(d.Snapshot.Payload, &frozen); err != nil {
 		return nil, err
 	}
-	if quotes(reasoning, frozen) {
-		reasoning = "withheld, because it quotes a text of the snapshot"
+	// get_recent_signals gives the agent stored reasons. -1 reads all, because an old run saw signals that are not recent now.
+	signals, err := alert.RecentSignals(ctx, s.st.DB, d.Snapshot.Instrument, d.Snapshot.Granularity, -1)
+	if err != nil {
+		return nil, err
+	}
+	read := []any{frozen}
+	for _, x := range signals {
+		if x.Reason != nil {
+			read = append(read, *x.Reason)
+		}
+	}
+	if quotes(reasoning, read) {
+		reasoning = "withheld, because it quotes a text of the snapshot or of a signal"
 	}
 	entry["proposalText"] = cutText(reasoning, 1000)
 	return fitPage(map[string]any{"run": entry}, nil)
 }
 
-// quotes reports whether text repeats a sentence of the snapshot, such as a headline or a signal reason. A string without
+// quotes reports whether text repeats a sentence of source, such as a headline or a signal reason. A string without
 // a space or under 16 bytes is a name, a code or a time.
-func quotes(text string, snapshot any) bool {
+func quotes(text string, source any) bool {
 	inside := func(v any) bool { return quotes(text, v) }
-	switch v := snapshot.(type) {
+	switch v := source.(type) {
 	case string:
 		return len(v) >= 16 && strings.Contains(v, " ") && strings.Contains(text, v)
 	case []any:

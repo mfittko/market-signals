@@ -167,8 +167,8 @@ func seedPages(t *testing.T, s *Server, n int, suffix string) {
 	if _, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{"jobOwner.bot": "go"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5",
-		"bot": map[string]any{"bots": map[string]any{"EUR/USD|M5": pair(true), "GBP/USD|M5": pair(false), "USD/JPY|M5": pair(false)}}}, nil); err != nil {
+	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5,USD/JPY|M5",
+		"bot": map[string]any{"bots": map[string]any{"EUR/USD|M5": pair(true), "GBP/USD|M5": pair(false), "USD/JPY|M5": pair(true)}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.Seed(ctx, d, 1000, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
@@ -201,8 +201,10 @@ func seedPages(t *testing.T, s *Server, n int, suffix string) {
 		VALUES (1000,'GBP/USD','short',100,1,1.25,'2026-01-01T09:00:00.000000Z',20,5,1.5,1.125,'2026-01-01T09:00:00.000000Z','M5')`)
 	seedExec(t, s, `INSERT INTO shadow_positions (agent_id,run_id,instrument,granularity,side,notional,entry_price,entry_time,initial_stop,stop,needs_attention)
 		VALUES ('a',1,'EUR/USD','M5','long',100,1.5,'2026-01-01T09:00:00.000000Z',1,1,1)`)
-	seedExec(t, s, `INSERT INTO ledger_journal (at,action,reason,context) VALUES ('2026-01-01T09:00:00.000000Z','pause','closed trades lost',
-		'{"instrument":"USD/JPY","granularity":"M5","loss":100,"limit":50,"startingBalance":1000}')`)
+	for _, instrument := range []string{"USD/JPY", "GBP/USD"} { // the bot of GBP/USD is off, and it stays off with a pause
+		seedExec(t, s, `INSERT INTO ledger_journal (at,action,reason,context) VALUES ('2026-01-01T09:00:00.000000Z','pause','closed trades lost',
+			json_object('instrument',?,'granularity','M5','loss',100,'limit',50,'startingBalance',1000))`, instrument)
+	}
 	seedExec(t, s, `INSERT INTO workers (id,runtimes) VALUES ('w','["llm"]')`)
 }
 
@@ -342,8 +344,9 @@ func TestChatPageDataHoldsNoExcludedValue(t *testing.T) {
 	worker := mark("worker")
 	seedExec(t, s, `UPDATE workers SET id=?`, worker)
 
-	// runs 3 to 7 have an own snapshot each, because a snapshot cannot change
+	// runs 3 to 8 have an own snapshot each, because a snapshot cannot change. No snapshot holds the old reason.
 	headline, reason, runError := mark("headline")+" oil rises", mark("signal-reason")+" of the filter", mark("run-error")
+	oldReason := mark("old-signal-reason") + " of the filter"
 	hold := func(text string) domain.Decision { return domain.Decision{Action: "hold", Reasoning: text} }
 	for i, r := range []struct {
 		status, wait, stop string
@@ -355,6 +358,7 @@ func TestChatPageDataHoldsNoExcludedValue(t *testing.T) {
 		{"failed", "", runError, hold("fail-safe hold: " + runError), domain.Validation{Valid: true}},
 		{"cancelled", "", "cancelled; attempt failed: " + runError, hold("none"), domain.Validation{Valid: true}},
 		{"waiting_for_event", mark("wait-reason"), "", domain.Decision{Action: mark("action"), Side: mark("side")}, domain.Validation{Reasons: []string{mark("check-reason")}}},
+		{"succeeded", "", "completed", hold("Wait: " + oldReason), domain.Validation{Valid: true}},
 	} {
 		payload, _ := json.Marshal(map[string]any{"sentinel": map[string]any{"items": []any{map[string]any{"title": headline}}}, "signals": []any{map[string]any{"reason": reason}}})
 		proposal, _ := json.Marshal(r.proposal)
@@ -373,6 +377,9 @@ func TestChatPageDataHoldsNoExcludedValue(t *testing.T) {
 	seedExec(t, s, `UPDATE alert_rules SET reason=? WHERE id=2`, mark("rule-error"))
 	seedExec(t, s, `UPDATE strategies SET prompt=? WHERE name='Strategy 2'`, mark("closed-strategy"))
 	seedExec(t, s, `INSERT INTO signals (instrument,granularity,time,kind,signal,price,reason) VALUES ('EUR/USD','M5','2026-01-01T00:00:00.000000Z','supertrend-flip','sell',1,?)`, reason)
+	// the oldest of 30 more signals, so it is not one of the 20 that an agent can read now
+	seedExec(t, s, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30) INSERT INTO signals (instrument,granularity,time,kind,signal,price,reason)
+		SELECT 'EUR/USD','M5',strftime('%Y-%m-%dT%H:%M:%f000Z','2025-01-01','+'||i||' minutes'),'supertrend-flip','buy',1,CASE i WHEN 1 THEN ? END FROM n`, oldReason)
 
 	// Each page also shows a value from the row or the source that holds the marked text, so the page did read it.
 	for _, tc := range []struct{ fields, beside string }{
@@ -386,8 +393,9 @@ func TestChatPageDataHoldsNoExcludedValue(t *testing.T) {
 		{`,"page":"strategies","id":"Strategy 1"`, `"text":"text 1"`},
 		{`,"page":"runs"`, `"id":7,"instrument":"EUR/USD","proposal":{"action":"unknown"},"status":"waiting_for_event"`},
 		{`,"page":"coverage"`, `"id":5,"instrument":"EUR/USD","proposal":null,"status":"failed"`},
-		{`,"page":"run","id":"3"`, `"proposalText":"withheld, because it quotes a text of the snapshot"`},
-		{`,"page":"run","id":"4"`, `"proposalText":"withheld, because it quotes a text of the snapshot"`},
+		{`,"page":"run","id":"3"`, `"proposalText":"withheld, because it quotes a text of the snapshot or of a signal"`},
+		{`,"page":"run","id":"4"`, `"proposalText":"withheld, because it quotes a text of the snapshot or of a signal"`},
+		{`,"page":"run","id":"8"`, `"proposalText":"withheld, because it quotes a text of the snapshot or of a signal"`},
 		{`,"page":"run","id":"5"`, `"proposal":null,"proposalText":"","status":"failed"`},
 		{`,"page":"run","id":"6"`, `"proposalText":"none","status":"cancelled"`},
 		{`,"page":"run","id":"7"`, `"check":"rejected"`},

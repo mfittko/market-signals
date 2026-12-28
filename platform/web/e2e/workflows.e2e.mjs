@@ -200,7 +200,7 @@ scenario('the copilot names the data of each page, and its questions only fill t
   for (const [path, line, view, question] of [
     ['/', 'Sees Desk: system state, bots and instrument names', { page: 'desk' }, 'Which bots are on?'],
     ['/instruments/smoke-test?granularity=M5', 'Sees Smoke test, M5: candles, signals and your standing rules', { page: 'instrument', instrument: 'SMOKE/TEST', granularity: 'M5' }, 'Explain the last signal'],
-    ['/portfolio', 'Sees Portfolio: balance, positions and closed trades', { page: 'portfolio' }, 'Which bot loses the most?'],
+    ['/portfolio', 'Sees Portfolio: balance, positions and closed trades', { page: 'portfolio' }, 'Worst bot in the last trades?'],
     [`/strategies?name=${name}`, `Sees Strategies, ${name}: its active version and the list of all`, { page: 'strategies', id: name }, 'What are its weak points?'],
     ['/runs', 'Sees Runs: newest runs with proposal and check result', { page: 'runs' }, 'Which runs were rejected?'],
     ['/runs/1', 'Sees Run 1: its proposal, status and check result', { page: 'run', id: '1' }, 'Did it pass the check?'],
@@ -227,6 +227,11 @@ scenario('the copilot names the data of each page, and its questions only fill t
   await goTo(page, `/strategies?name=${name}`);
   await expect(sees).toContainText(`Strategies, ${name}`, { timeout: WAIT_MS });
   await press(page.getByRole('button', { name: 'New strategy', exact: true }), 'New strategy', 'console.log');
+  await expect(sees).toHaveText('Sees Strategies: active versions and their use');
+  // an archived strategy has no active version, so the api would send no text of it
+  await api('POST', `/strategies/${name}/archive`, { archived: true, baseVersion: 1 });
+  await openCopilotOn(page, `/strategies?name=${name}`);
+  await see(page.getByRole('heading', { name: `${name} · archived`, exact: true }), 'the archived strategy', 'api.log');
   await expect(sees).toHaveText('Sees Strategies: active versions and their use');
 });
 
