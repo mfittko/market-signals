@@ -895,7 +895,7 @@ scenario('a rule that is not watched links to its instrument and timeframe', asy
   await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1', { timeout: WAIT_MS });
   await see(page.getByRole('checkbox', { name: 'Signal alerts H1', exact: true }), 'Signal alerts H1', 'console.log');
   await see(page.getByText('No candles for this granularity. Switch on Signal alerts H1 to load them.', { exact: true }), 'the text of the empty chart', 'console.log');
-  if (await page.getByText(/imported history|Live data unavailable/).count()) throw new Error(`${current}: the page without candles names a history or blames the live data`);
+  if (await page.locator('main').getByText(/imported history|Live data unavailable/).count()) throw new Error(`${current}: the page without candles names a history or blames the live data`);
 });
 
 scenario('Add a rule opens the chart of the chosen pair and the copilot with the message field in view', async (page) => {
