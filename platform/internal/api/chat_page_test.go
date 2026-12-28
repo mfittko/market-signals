@@ -113,15 +113,6 @@ func TestRunEntryCopiesOnlyCodesAndNumbers(t *testing.T) {
 	}
 }
 
-func TestQuotes(t *testing.T) {
-	snapshot := map[string]any{"asOf": "2026-01-01T00:00:00Z", "name": "Euro", "sentinel": map[string]any{"items": []any{map[string]any{"title": "Oil rises sharply"}, 1.5, nil}}}
-	for text, want := range map[string]bool{"Buy: Oil rises sharply today": true, "Oil rises": false, "Euro at 2026-01-01T00:00:00Z": false, "": false} {
-		if got := quotes(text, snapshot); got != want {
-			t.Errorf("%q: got %t", text, got)
-		}
-	}
-}
-
 // pageServer returns a server and a function that asks one question from a page. It returns the whole model request and
 // the page data in it.
 func pageServer(t *testing.T) (*Server, func(fields string) (request string, data json.RawMessage)) {
@@ -344,23 +335,21 @@ func TestChatPageDataHoldsNoExcludedValue(t *testing.T) {
 	worker := mark("worker")
 	seedExec(t, s, `UPDATE workers SET id=?`, worker)
 
-	// runs 3 to 8 have an own snapshot each, because a snapshot cannot change. No snapshot holds the old reason.
-	headline, reason, runError := mark("headline")+" oil rises", mark("signal-reason")+" of the filter", mark("run-error")
-	oldReason := mark("old-signal-reason") + " of the filter"
+	// runs 3 to 6 have an own snapshot each, because a snapshot cannot change
+	headline, reason, runError := mark("headline"), mark("signal-reason"), mark("run-error")
+	const quoted = "Oil rises sharply" // a headline without a mark, because a proposal text can repeat it
 	hold := func(text string) domain.Decision { return domain.Decision{Action: "hold", Reasoning: text} }
 	for i, r := range []struct {
 		status, wait, stop string
 		proposal           domain.Decision
 		validation         domain.Validation
 	}{
-		{"succeeded", "", "completed", hold("Wait, because " + headline + "."), domain.Validation{Valid: true}},
-		{"succeeded", "", "completed", hold("Wait: " + reason), domain.Validation{Valid: true}},
+		{"succeeded", "", "completed", hold("Wait: " + quoted), domain.Validation{Valid: true}},
 		{"failed", "", runError, hold("fail-safe hold: " + runError), domain.Validation{Valid: true}},
 		{"cancelled", "", "cancelled; attempt failed: " + runError, hold("none"), domain.Validation{Valid: true}},
 		{"waiting_for_event", mark("wait-reason"), "", domain.Decision{Action: mark("action"), Side: mark("side")}, domain.Validation{Reasons: []string{mark("check-reason")}}},
-		{"succeeded", "", "completed", hold("Wait: " + oldReason), domain.Validation{Valid: true}},
 	} {
-		payload, _ := json.Marshal(map[string]any{"sentinel": map[string]any{"items": []any{map[string]any{"title": headline}}}, "signals": []any{map[string]any{"reason": reason}}})
+		payload, _ := json.Marshal(map[string]any{"sentinel": map[string]any{"items": []any{map[string]any{"title": headline}, map[string]any{"title": quoted}}}, "signals": []any{map[string]any{"reason": reason}}})
 		proposal, _ := json.Marshal(r.proposal)
 		validation, _ := json.Marshal(r.validation)
 		seedExec(t, s, `INSERT INTO snapshots (id,idem_key,instrument,granularity,event,source,payload,digest) VALUES (?1,'m'||?1,'EUR/USD','M5','flip','engine',?2,'d')`, 3+i, string(payload))
@@ -377,9 +366,6 @@ func TestChatPageDataHoldsNoExcludedValue(t *testing.T) {
 	seedExec(t, s, `UPDATE alert_rules SET reason=? WHERE id=2`, mark("rule-error"))
 	seedExec(t, s, `UPDATE strategies SET prompt=? WHERE name='Strategy 2'`, mark("closed-strategy"))
 	seedExec(t, s, `INSERT INTO signals (instrument,granularity,time,kind,signal,price,reason) VALUES ('EUR/USD','M5','2026-01-01T00:00:00.000000Z','supertrend-flip','sell',1,?)`, reason)
-	// the oldest of 30 more signals, so it is not one of the 20 that an agent can read now
-	seedExec(t, s, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30) INSERT INTO signals (instrument,granularity,time,kind,signal,price,reason)
-		SELECT 'EUR/USD','M5',strftime('%Y-%m-%dT%H:%M:%f000Z','2025-01-01','+'||i||' minutes'),'supertrend-flip','buy',1,CASE i WHEN 1 THEN ? END FROM n`, oldReason)
 
 	// Each page also shows a value from the row or the source that holds the marked text, so the page did read it.
 	for _, tc := range []struct{ fields, beside string }{
@@ -391,14 +377,12 @@ func TestChatPageDataHoldsNoExcludedValue(t *testing.T) {
 		{`,"page":"position"`, `"instrument":"GBP/USD"`},
 		{`,"page":"strategies"`, `"name":"Strategy 2"`},
 		{`,"page":"strategies","id":"Strategy 1"`, `"text":"text 1"`},
-		{`,"page":"runs"`, `"id":7,"instrument":"EUR/USD","proposal":{"action":"unknown"},"status":"waiting_for_event"`},
-		{`,"page":"coverage"`, `"id":5,"instrument":"EUR/USD","proposal":null,"status":"failed"`},
-		{`,"page":"run","id":"3"`, `"proposalText":"withheld, because it quotes a text of the snapshot or of a signal"`},
-		{`,"page":"run","id":"4"`, `"proposalText":"withheld, because it quotes a text of the snapshot or of a signal"`},
-		{`,"page":"run","id":"8"`, `"proposalText":"withheld, because it quotes a text of the snapshot or of a signal"`},
-		{`,"page":"run","id":"5"`, `"proposal":null,"proposalText":"","status":"failed"`},
-		{`,"page":"run","id":"6"`, `"proposalText":"none","status":"cancelled"`},
-		{`,"page":"run","id":"7"`, `"check":"rejected"`},
+		{`,"page":"runs"`, `"id":6,"instrument":"EUR/USD","proposal":{"action":"unknown"},"status":"waiting_for_event"`},
+		{`,"page":"coverage"`, `"id":4,"instrument":"EUR/USD","proposal":null,"status":"failed"`},
+		{`,"page":"run","id":"3"`, `"proposalText":"Wait: Oil rises sharply"`},
+		{`,"page":"run","id":"4"`, `"proposal":null,"proposalText":"","status":"failed"`},
+		{`,"page":"run","id":"5"`, `"proposalText":"none","status":"cancelled"`},
+		{`,"page":"run","id":"6"`, `"check":"rejected"`},
 		{`,"page":"alerts"`, `"id":2,"instrument":"EUR/USD","lastFire":{"barTime":"2026-01-01T00:02:00Z","close":2,"delivery":""},"mode":"repeat","reason":""`},
 		{`,"page":"catalogue"`, `This page has no data.`},
 	} {
