@@ -77,7 +77,8 @@ In the console:
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
-   keeper), and the paper book comes from the Go paper account. The console reads the book at `GET /api/v1/portfolio` and the signal
+   keeper). When the store has no fresh bars, the live route of a market page reads them from the price provider.
+   The paper book comes from the Go paper account. The console reads the book at `GET /api/v1/portfolio` and the signal
    feed at `GET /api/v1/signals`. Every signal read uses the Go store for each value of `jobOwner.alerts`. Each path
    below `/api/v1/engine/` answers 404. `test/engine-inventory.test.mjs` fails when the console or the Go code gets an
    engine call.
@@ -783,7 +784,7 @@ store read fails) gets the stale-store error
   sentinel block (optional) comes from the Go store.
   Otherwise the run answers 503 with the stale-store error
   and the hint `check the keeper in health`.
-- The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar.
+- The Desk freshness of each watched pair (watchers or the default pair, bot keys, a bare symbol as M5) is the newest stored bar.
   A watched pair with no stored bar keeps its imported time.
 - `/api/v1/instruments/{slug}/live` and the run chart answer from the store with `source` `store` while the newest
   stored bar opened less than 3 bars ago. The live route adds the closed bars the

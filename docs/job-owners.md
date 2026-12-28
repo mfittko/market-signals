@@ -42,7 +42,8 @@ changes Node code.
 ## candles
 
 Go reader: none. Go owns candles in every stack: the candle keeper always runs, and every Go candle, chart,
-indicator and quote read uses the Go store, with the stale-store error when the store cannot answer. The
+indicator and quote read uses the Go store, with the stale-store error when the store cannot answer. One read
+differs: the live route of a market page reads the price provider when the store has no fresh bars. The
 `jobOwner.candles` key stays in the schema until the flag plumbing goes with the Node retirement in
 https://github.com/mfittko/market-signals/issues/366.
 
