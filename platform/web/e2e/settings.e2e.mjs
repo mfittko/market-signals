@@ -332,7 +332,10 @@ for (const width of [1280, 390]) {
     await tabNamed(loser, 'Bots').click();
     // the page is shorter without the conflict messages, and its end must not limit the position
     await loser.addStyleTag({ content: 'body { padding-bottom: 100vh; }' });
+    // WebKit scrolls to a focused control one frame after focus(), so the button comes into view first and the page must stand still for two frames
+    await again.evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
     await again.focus();
+    await loser.waitForFunction(() => { const before = window.lastScroll; window.lastScroll = scrollY; return before === scrollY; });
     const scroll = await loser.evaluate(() => scrollY);
     await loser.keyboard.press('Enter');
     await says(cardOf(loser), 'status', 'Settings reloaded.');
