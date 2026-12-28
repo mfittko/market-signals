@@ -73,7 +73,7 @@
   --bad: light-dark(#c91020, #ff7469); --bad-bg: light-dark(#fcdede, #451916); --info: light-dark(#1f2bdc, #a9b9ff); --info-bg: light-dark(#e2e2fb, #262c5e);
   --neutral-bg: light-dark(#e6e6e6, #2a2a2a);
   --rule: light-dark(#0f0f0f, #f2f2f2); --on-rule: light-dark(#ffffff, #161616);
-  --radius: 4px; --radius-card: 4px; --fs-small: 12.5px;
+  --radius: 4px; --radius-card: 4px; --fs-small: 12.5px; --menu: 48px;
   --sans: 'Helvetica Neue', Helvetica, Arial, sans-serif;
 }
 
@@ -123,7 +123,7 @@
 /* the figures of a tile keep clear of the next tile */
 @media (min-width: 560px) { :root[data-design=grid] :is(.inst, .stat) { padding-right: 16px; } }
 /* without boxes, two columns of cards need more space between them */
-@media (min-width: 1600px) { :root[data-design=grid] :is(.alerts-page, .portfolio-page) { column-gap: 32px; } }
+@container page (min-width: 1600px) { :root[data-design=grid] :is(.alerts-page, .portfolio-page) { column-gap: 32px; } }
 
 /* Signpost: road signs. White plates by day, blue motorway signs at night. The menu bar is the one loud element. */
 :root[data-design=signpost] {
@@ -145,6 +145,10 @@
 :root[data-design=signpost] .nav a:focus-visible { outline-color: currentColor; outline-offset: -4px; }
 :root[data-design=signpost] .nav a[aria-current]:not(.brand) { background: var(--on-sign); color: var(--insert); font-weight: 700; text-decoration: none; }
 :root[data-design=signpost] .nav a[aria-current] img { border-bottom-color: transparent; } /* the insert marks the page on a phone too */
+@media (min-width: 1024px) and (height > 500px) {
+  :root[data-design=signpost] .copilot-button { background: var(--on-sign); color: var(--insert); }
+  :root[data-design=signpost] .copilot-button:focus-visible { outline-color: currentColor; outline-offset: -4px; }
+}
 /* names and figures in the plate face */
 :root[data-design=signpost] :is(h1, h2, h3, .brand, .login-brand, .stat-v, .price, .decision) { font-family: var(--plate); font-weight: 700; letter-spacing: 0; }
 :root[data-design=signpost] .brand { font-size: 17px; }
@@ -177,5 +181,5 @@
 :root[data-design=signpost] :is(button.ghost, .seg, .settings-tabs button, .choice) { background: var(--surface); border-color: var(--field); border-radius: var(--radius); color: var(--text); }
 :root[data-design=signpost] .seg button { background: none; color: var(--text); font-weight: 500; }
 :root[data-design=signpost] :is(.seg button[aria-pressed=true], .settings-tabs button[aria-selected=true]) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-:root[data-design=signpost] .choice[aria-pressed=true] { border-color: var(--accent); }
+:root[data-design=signpost] .choice:is([aria-pressed=true], [aria-current]) { border-color: var(--accent); }
 :root[data-design=signpost] input[type=checkbox] { accent-color: var(--accent); }

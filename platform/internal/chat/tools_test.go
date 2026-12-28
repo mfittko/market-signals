@@ -75,11 +75,38 @@ func TestToolPredictionAndDrafts(t *testing.T) {
 	}
 }
 
+func TestToolsWithoutChartNameTheMissingInstrument(t *testing.T) {
+	g := predictionGateway(t)
+	g.View = Thread{}
+	g.Sentinel = func(context.Context, string, int, int) ([]byte, error) { t.Error("read the news"); return nil, nil }
+	const chart = "name an instrument and a granularity"
+	for _, tc := range [][3]string{
+		{"sentinel_news", "{}", "name an instrument"},
+		{"sentinel_news", `{"instrument":"-"}`, "name an instrument"},
+		{"market_prediction", "{}", chart},
+		{"market_prediction", `{"instrument":"WTICO/USD"}`, chart},
+		{"save_strategy", `{"name":"trend","prompt":"Wait for a confirmed breakout","dedicated":true}`, chart},
+		{"save_strategy", `{"name":"trend","prompt":"Wait for a confirmed breakout","instrument":"WTICO/USD"}`, chart},
+	} {
+		if out, failed, err := g.Call(t.Context(), tc[0], []byte(tc[1])); err != nil || !failed || out != toolOutput(tc[2]) {
+			t.Errorf("%s %s: %s %v", tc[0], tc[1], out, err)
+		}
+	}
+	if out, failed, err := g.Call(t.Context(), "draft_alert_rule", []byte(`{"conditions":[{"kind":"volume_ratio","threshold":2}]}`)); err != nil || !failed || !strings.Contains(out, "instrument: ") {
+		t.Errorf("draft_alert_rule: %s %v", out, err)
+	}
+	var n int
+	if err := g.DB.QueryRow("SELECT count(*) FROM strategies").Scan(&n); err != nil || n != 0 {
+		t.Errorf("stored %d strategies, %v", n, err)
+	}
+}
+
 func TestToolNewsAndRates(t *testing.T) {
 	const articles = `{"articles":[{"title":"Test","fullUrl":"https://example.test/a"}],"meta":{"degraded":false}}`
 	const sentinel = `{"items":[{"source":"gdelt","title":"Alert","timeIso":null,"summary":null,"url":null,"tone":-6,"themes":null,"escalation":true,"provider":"gdelt"}],"escalation":true,"asOf":"2026-01-01T00:00:00.000Z","meta":{"instrument":"WTICO/USD","hours":12,"yahooSymbol":null}}`
 	const url = "https://www.fxempire.com/api/v1/en/commodities/rates?instruments=gold%2Csilver&includeFullData=true&includeSparkLines=false"
 	g := &ToolGateway{
+		View: Thread{Instrument: new("WTICO/USD")},
 		Articles: func(ctx context.Context, hours, maxItems int) (string, error) {
 			if hours != 72 || maxItems != 20 {
 				t.Fatalf("articles: %d %d", hours, maxItems)
@@ -263,7 +290,7 @@ func TestToolSentinelNestedDiagnostics(t *testing.T) {
 	const want = `{"items":[{"title":"Public","source":"Example","provider":"gnews","providerItemId":"123","sourceUri":null,"timeIso":null,
 		"summary":null,"url":null,"eventUri":null,"sentiment":null,"concepts":null,"isDuplicate":false,"tone":null,"themes":null,"escalation":false}],
 		"escalation":false,"asOf":"2026-01-01T00:00:00.000Z",` + diagnostics + `,"meta":{"yahooSymbol":null,"primaryProvider":"newsapi-ai",` + diagnostics + `}}`
-	g := &ToolGateway{Sentinel: func(context.Context, string, int, int) ([]byte, error) {
+	g := &ToolGateway{View: Thread{Instrument: new("WTICO/USD")}, Sentinel: func(context.Context, string, int, int) ([]byte, error) {
 		return []byte(strings.NewReplacer(`"title":`, `"shadowItems":["private"],"title":`, `"mode":`, `"gnewsShadowItems":["private"],"mode":`,
 			`"primaryProvider":`, `"observed":["private"],"primaryProvider":`).Replace(want)), nil
 	}}

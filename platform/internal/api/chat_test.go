@@ -175,8 +175,8 @@ func TestChatGuards(t *testing.T) {
 		strings.Replace(chatBody, "EUR/USD", "!", 1):                            400,
 		strings.Replace(chatBody, "M5", "bad", 1):                               400,
 		strings.Replace(chatBody, "Europe/Berlin", "bad zone", 1):               400,
-		strings.Replace(resume, "EUR/USD", "GBP/USD", 1):                        409,
-		strings.Replace(resume, "M5", "H1", 1):                                  409,
+		strings.Replace(chatBody, "EUR/USD", "", 1):                             400,
+		strings.Replace(chatBody, "M5", "", 1):                                  400,
 	} {
 		w := chatPost(s, body)
 		var out map[string]string
@@ -293,8 +293,55 @@ func TestChatTurn(t *testing.T) {
 	}
 }
 
+func TestChatWithoutInstrument(t *testing.T) {
+	var calls [][]chatMsg
+	s := chatServer(t, func(r *http.Request) string {
+		var req struct{ Messages []chatMsg }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		if calls = append(calls, req.Messages); len(calls) == 1 {
+			return strings.Replace(chatTool, "fxempire_articles", "sentinel_news", 1)
+		}
+		return chatAnswer
+	})
+	s.cfg.ChatTools.Sentinel = func(context.Context, string, int, int) ([]byte, error) { t.Error("read the news"); return nil, nil }
+	if _, err := memory.Save(t.Context(), s.st.DB, "Wait for close", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	id := chatFrames(t, chatPost(s, `{"message":"x","tz":"Europe/Berlin"}`))[0]["id"]
+	var nulls bool
+	if err := s.st.DB.QueryRow("SELECT instrument IS NULL AND granularity IS NULL FROM chat_threads WHERE source_key=?", id).Scan(&nulls); err != nil || !nulls {
+		t.Fatal("the conversation has an instrument", err)
+	}
+	var input map[string]any
+	if err := json.Unmarshal([]byte(calls[0][1].Content), &input); err != nil {
+		t.Fatal(err)
+	}
+	now, _ := input["now"].(string)
+	if _, err := time.Parse(time.RFC3339, now); err != nil {
+		t.Error(err)
+	}
+	delete(input, "now")
+	if want := map[string]any{"view": map[string]any{"traderTimezone": "Europe/Berlin"}, "traderMemories": "- [w3] Wait for close", "history": nil, "question": "x"}; !reflect.DeepEqual(input, want) {
+		t.Errorf("got %v, want %v", input, want)
+	}
+	if len(calls) != 2 || !strings.Contains(calls[1][3].Content, "name an instrument") {
+		t.Errorf("the model did not get the refusal: %v", calls)
+	}
+}
+
 func TestChatThreads(t *testing.T) {
-	s := chatServer(t, func(*http.Request) string { return chatAnswer })
+	var views []map[string]string
+	s := chatServer(t, func(r *http.Request) string {
+		var req struct{ Messages []chatMsg }
+		var in struct{ View map[string]string }
+		if json.NewDecoder(r.Body).Decode(&req) != nil || json.Unmarshal([]byte(req.Messages[1].Content), &in) != nil {
+			t.Fatal("invalid model request")
+		}
+		views = append(views, in.View)
+		return chatAnswer
+	})
 	get := func(path string, want int) string {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -304,62 +351,53 @@ func TestChatThreads(t *testing.T) {
 		}
 		return w.Body.String()
 	}
-	const view = "?instrument=EUR%2FUSD&granularity=M5"
-	get("", 400)
-	get("/missing/messages"+view, 404)
-	if _, err := s.st.DB.Exec(`INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at) VALUES
-		('thread:1','partial','EUR/USD',NULL,'2020-01-01T00:00:00.000000Z'),
-		('thread:2','partial',NULL,'M5','2020-01-01T00:00:00.000000Z')`); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"thread:1", "thread:2"} {
-		get("/"+id+"/messages"+view, 409)
-		if w := chatPost(s, `{"threadId":"`+id+`",`+chatBody[1:]); w.Code != 409 {
-			t.Fatal(id, w.Code, w.Body)
-		}
-	}
-	if got := get(view, 200); !strings.Contains(got, `"threads":[]`) {
+	get("/missing/messages", 404)
+	if got := get("", 200); !strings.Contains(got, `"threads":[]`) {
 		t.Fatal(got)
 	}
+	const noChart = `{"message":"x","tz":"Europe/Berlin"}`
 	first := chatFrames(t, chatPost(s, chatBody))
 	id := first[0]["id"]
-	next := chatFrames(t, chatPost(s, `{"threadId":"`+id+`",`+chatBody[1:]))
-	for _, other := range []string{"?instrument=GBP/USD&granularity=M5", "?instrument=EUR/USD&granularity=H1"} {
-		get("/"+id+"/messages"+other, 409)
-		if got := get(other, 200); !strings.Contains(got, `"threads":[]`) {
-			t.Fatal(got)
-		}
+	next := chatFrames(t, chatPost(s, `{"threadId":"`+id+`",`+strings.NewReplacer("EUR/USD", "GBP/USD", "M5", "H1").Replace(chatBody[1:])))
+	chatFrames(t, chatPost(s, `{"threadId":"`+id+`",`+noChart[1:]))
+	plain := chatFrames(t, chatPost(s, noChart))[0]["id"]
+	if got, want := fmt.Sprint(views), "[map[granularity:M5 instrument:EUR/USD traderTimezone:Europe/Berlin] map[granularity:H1 instrument:GBP/USD traderTimezone:Europe/Berlin] map[traderTimezone:Europe/Berlin] map[traderTimezone:Europe/Berlin]]"; got != want {
+		t.Fatalf("got the views %s, want %s", got, want)
 	}
-	_, err := s.st.DB.Exec(`INSERT INTO chat_threads (source_key,title,created_at) VALUES ('thread:9','old','2020-01-01T00:00:00.000000Z');
+	_, err := s.st.DB.Exec(`INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at) VALUES
+		('thread:7','full','EUR/USD','M5','2018-01-01T00:00:00.000000Z'), ('thread:8','partial','EUR/USD',NULL,'2019-01-01T00:00:00.000000Z'),
+		('thread:9','old',NULL,NULL,'2020-01-01T00:00:00.000000Z');
 		INSERT INTO chat_messages (source_key,thread_key,role,content,context,created_at) VALUES
 		('message:10','thread:9','assistant','answer','"private"','2020-01-01T00:00:00.000000Z'),
 		('message:2','thread:9','user','ask',NULL,'2020-01-01T00:00:00.000000Z')`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var list struct {
-		Threads []struct {
-			ID, Title string
-			Messages  int
-			Deletable bool
-		}
+	var list struct{ Threads []map[string]any }
+	if err := json.Unmarshal([]byte(get("", 200)), &list); err != nil {
+		t.Fatal(err)
 	}
-	if json.Unmarshal([]byte(get(view, 200)), &list) != nil || len(list.Threads) != 2 ||
-		list.Threads[0].ID != id || list.Threads[0].Title != "x" || list.Threads[0].Messages != 4 ||
-		list.Threads[1].ID != "thread:9" || list.Threads[1].Messages != 2 ||
-		!list.Threads[0].Deletable || list.Threads[1].Deletable {
-		t.Fatal(list)
+	for _, thread := range list.Threads {
+		delete(thread, "created_at")
+	}
+	// the newest first, each with the instrument and timeframe of its first question
+	row := func(id, title string, instrument, granularity any, messages float64, deletable bool) map[string]any {
+		return map[string]any{"id": id, "title": title, "instrument": instrument, "granularity": granularity, "messages": messages, "deletable": deletable}
+	}
+	if want := []map[string]any{row(plain, "x", nil, nil, 2, true), row(id, "x", "EUR/USD", "M5", 6, true), row("thread:9", "old", nil, nil, 2, false),
+		row("thread:8", "partial", "EUR/USD", nil, 0, false), row("thread:7", "full", "EUR/USD", "M5", 0, true)}; !reflect.DeepEqual(list.Threads, want) {
+		t.Fatalf("got %v, want %v", list.Threads, want)
 	}
 	var history struct {
 		Messages []struct{ ID, Role, Content string }
 	}
-	got := get("/"+id+"/messages"+view, 200)
-	if json.Unmarshal([]byte(got), &history) != nil || len(history.Messages) != 4 ||
+	got := get("/"+id+"/messages", 200)
+	if json.Unmarshal([]byte(got), &history) != nil || len(history.Messages) != 6 ||
 		history.Messages[0].ID != first[1]["id"] || history.Messages[2].ID != next[0]["id"] ||
 		history.Messages[3].Content != "ok" || history.Messages[3].Role != "assistant" {
 		t.Fatal(got)
 	}
-	got = get("/thread:9/messages"+view, 200)
+	got = get("/thread:9/messages", 200)
 	if json.Unmarshal([]byte(got), &history) != nil || len(history.Messages) != 2 || strings.Contains(got, "private") ||
 		history.Messages[0].ID != "message:2" || history.Messages[1].ID != "message:10" {
 		t.Fatal(got)
@@ -368,8 +406,8 @@ func TestChatThreads(t *testing.T) {
 		if _, err := s.st.DB.Exec(stmt); err != nil {
 			t.Fatal(err)
 		}
-		get(view, 500)
-		get("/"+id+"/messages"+view, 500)
+		get("", 500)
+		get("/"+id+"/messages", 500)
 	}
 }
 
@@ -395,7 +433,7 @@ func TestChatDelete(t *testing.T) {
 		t.Fatal(frames)
 	}
 	other := chatFrames(t, chatPost(s, chatBody))[0]["id"]
-	const view = "?instrument=EUR%2FUSD&granularity=M5"
+	plain := chatFrames(t, chatPost(s, `{"message":"x","tz":"Europe/Berlin"}`))[0]["id"]
 	remove := func(path, origin string, want int) {
 		t.Helper()
 		r := httptest.NewRequest("DELETE", "http://localhost/api/v1/chat/threads/"+path, nil)
@@ -406,26 +444,23 @@ func TestChatDelete(t *testing.T) {
 			t.Fatal(path, w.Code, w.Body)
 		}
 	}
-	remove("thread:1"+view, "https://other.invalid", 403)
-	remove("thread:1", "", 400)
-	remove("thread:1?instrument=EUR/USD&granularity=bad", "", 400)
-	remove("thread:1"+view+"&granularity=H1", "", 400)
-	remove("missing"+view, "", 404)
-	remove("thread:2"+view, "", 404)
-	remove("thread:1?instrument=GBP/USD&granularity=M5", "", 404)
-	remove("thread:1?instrument=EUR/USD&granularity=H1", "", 404)
+	remove("thread:1", "https://other.invalid", 403)
+	remove("missing", "", 404)
+	remove("thread:2", "", 404) // imported without an instrument
+	remove(plain, "", 200)
+	remove(plain, "", 404)
 	if _, err := d.Exec("CREATE TRIGGER refuse BEFORE DELETE ON chat_messages BEGIN SELECT RAISE(ABORT, 'fail'); END"); err != nil {
 		t.Fatal(err)
 	}
-	remove("thread:1"+view, "", 500)
+	remove("thread:1", "", 500)
 	if _, err := d.Exec("DROP TRIGGER refuse"); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err := chat.Messages(t.Context(), d, "thread:1"); err != nil || len(rows) != 2 {
 		t.Fatal(rows, err)
 	}
-	remove("thread%3A1"+view, "", 200)
-	remove("thread:1"+view, "", 404)
+	remove("thread%3A1", "", 200)
+	remove("thread:1", "", 404)
 	if rows, err := chat.Messages(t.Context(), d, "thread:1"); err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
@@ -440,7 +475,7 @@ func TestChatDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	chatFrames(t, chatPost(s, `{"threadId":"thread:1",`+chatBody[1:]))
-	body := fmt.Sprintf(`{"id":%q,"threadId":"thread:1","instrument":"EUR/USD","granularity":"M5"}`, frames[4]["id"])
+	body := fmt.Sprintf(`{"id":%q,"threadId":"thread:1"}`, frames[4]["id"])
 	for range 2 {
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/api/v1/chat/confirm", strings.NewReader(body)))
@@ -571,7 +606,7 @@ func testChatConfirmation(t *testing.T, at time.Duration, want int) {
 			t.Fatal(w.Code, w.Body)
 		}
 	}
-	body := fmt.Sprintf(`{"id":%q,"threadId":%q,"instrument":"EUR/USD","granularity":"M5"}`, frames[5]["id"], frames[0]["id"])
+	body := fmt.Sprintf(`{"id":%q,"threadId":%q}`, frames[5]["id"], frames[0]["id"])
 	r := httptest.NewRequest("POST", "http://localhost/api/v1/chat/confirm", strings.NewReader(body))
 	r.Header.Set("Origin", "https://other.invalid")
 	w := httptest.NewRecorder()
@@ -584,7 +619,6 @@ func testChatConfirmation(t *testing.T, at time.Duration, want int) {
 	confirm(body, 404)
 	s = original
 	confirm(`{"content":"other",`+body[1:], 400)
-	confirm(strings.Replace(body, "M5", "H1", 1), 404)
 	confirm(strings.Replace(body, frames[0]["id"], "other", 1), 404)
 	var n int
 	if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 {
@@ -643,7 +677,7 @@ func TestChatConfirmationDuringFailedFlush(t *testing.T) {
 		t.Fatal("missing final flush")
 	}
 	frames := chatFrames(t, w.ResponseRecorder)
-	body := fmt.Sprintf(`{"id":%q,"threadId":%q,"instrument":"EUR/USD","granularity":"M5"}`, frames[5]["id"], frames[0]["id"])
+	body := fmt.Sprintf(`{"id":%q,"threadId":%q}`, frames[5]["id"], frames[0]["id"])
 	res := httptest.NewRecorder()
 	s.Handler().ServeHTTP(res, httptest.NewRequest("POST", "http://localhost/api/v1/chat/confirm", strings.NewReader(body)))
 	var n int
