@@ -565,7 +565,8 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
 - An unknown run or strategy gets the note `not found`, and the copilot still answers.
 - Each function copies named fields. A key, a token, a login, a worker id, a host name, a path, a raw error, a headline, the
   reason of a signal and every other setting stay out. A new field needs the same check: when its source can hold one of
-  these, leave it out or send a closed code. So a fault of the feed or the cycles has only its name.
+  these, leave it out or send a closed code. So a fault of the feed or the cycles has only its name. The `reason` of an
+  alert rule is `pair not watched`, `waiting for data`, empty, or `cannot fire` for every other stored reason.
 - The proposal text of an open run is the exception. It goes in as untrusted data and can mention a headline or a signal
   reason, because the operator reads the same text on the page. A fail-safe hold holds a raw error, so its text stays out.
 - A question stores its page in `chat_messages.context`. The history for the model names the page or the chart of each

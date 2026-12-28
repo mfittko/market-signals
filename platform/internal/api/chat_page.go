@@ -383,9 +383,13 @@ func (s *Server) alertsPage(ctx context.Context) (json.RawMessage, error) {
 	}
 	ruleList, watchList := []map[string]any{}, []map[string]any{}
 	for _, r := range slices.Backward(list) {
+		reason := known(r.Reason, "pair not watched", "waiting for data")
+		if reason == "" && r.Reason != "" {
+			reason = "cannot fire" // the stored text can hold an error, so only a code leaves
+		}
 		// the store checks each condition, so its texts are codes
 		entry := map[string]any{"id": r.ID, "instrument": r.Instrument, "timeframe": r.Timeframe, "conditions": r.Conditions, "mode": r.Mode,
-			"state": r.State, "reason": known(r.Reason, "pair not watched", "waiting for data"), "expiresAt": r.ExpiresAt, "lastFire": nil}
+			"state": r.State, "reason": reason, "expiresAt": r.ExpiresAt, "lastFire": nil}
 		if f := r.LastFire; f != nil {
 			entry["lastFire"] = map[string]any{"barTime": f.BarTime, "close": f.Close, "delivery": f.Delivery}
 		}

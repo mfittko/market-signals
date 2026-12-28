@@ -229,7 +229,7 @@ func TestChatPageData(t *testing.T) {
 		{`,"page":"coverage"`, runs, "proposalText"},
 		{`,"page":"run","id":"1"`, []string{`"id":1`, `"proposalText":"buy 1"`, `"check":"passed"`}, "omitted"},
 		{`,"page":"run","id":"999"`, []string{`{"run":{"id":999,"note":"not found"}}`}, "omitted"},
-		{`,"page":"alerts"`, []string{`"rules":[{"conditions":[{"kind":"price_cross","dir":"up","level":2,"threshold":0}]`, `"state":"active"`,
+		{`,"page":"alerts"`, []string{`"rules":[{"conditions":[{"kind":"price_cross","dir":"up","level":2,"threshold":0}]`, `"reason":"","state":"active"`,
 			`"lastFire":{"barTime":"2026-01-01T00:02:00Z","close":2,"delivery":""}`, `"watches":[{"deadline":"2026-01-01T00:02:00.000000Z","id":2`,
 			`"outcome":"lifetime"`, `"signal":"sell"`}, "omitted"},
 		{`,"page":"catalogue"`, []string{`{"note":"This page has no data."}`}, "omitted"},
@@ -410,7 +410,7 @@ func TestChatPageDataHoldsNoExcludedValue(t *testing.T) {
 		{`,"page":"run","id":"4"`, `"proposal":null,"proposalText":"","status":"failed"`},
 		{`,"page":"run","id":"5"`, `"proposalText":"none","status":"cancelled"`},
 		{`,"page":"run","id":"6"`, `"check":"rejected"`},
-		{`,"page":"alerts"`, `"id":2,"instrument":"EUR/USD","lastFire":{"barTime":"2026-01-01T00:02:00Z","close":2,"delivery":""},"mode":"repeat","reason":""`},
+		{`,"page":"alerts"`, `"id":2,"instrument":"EUR/USD","lastFire":{"barTime":"2026-01-01T00:02:00Z","close":2,"delivery":""},"mode":"repeat","reason":"cannot fire"`},
 		{`,"page":"catalogue"`, `This page has no data.`},
 	} {
 		request, _ := ask(tc.fields)
