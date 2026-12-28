@@ -15,6 +15,7 @@ const cache = new Map<string, { at: number; cs: C[] }>();
 
 // Last BARS candles of one instrument at one resolution, refreshed every 30 s while the tab is visible.
 // `price` is the card's latest tick; it moves the forming (last) candle between refreshes.
+// `stored=1` asks for stored candles only, so a Desk of unwatched markets loads no windows from the provider.
 // shortcut: one /live call per card (the api caches its provider read 8 s per instrument+granularity); add a batch endpoint if the grid grows large.
 export function MiniCandles({ slug, gran, height: H = 44, price = null }: { slug: string; gran: string; height?: number; price?: Price | null }) {
   const key = `${slug}|${gran}`;
@@ -30,7 +31,7 @@ export function MiniCandles({ slug, gran, height: H = 44, price = null }: { slug
       if (hit && Date.now() - hit.at < REFRESH - 1000) return; // another mount fetched it moments ago
       const started = Date.now();
       try {
-        const r = await api<{ candles: C[] }>(`/instruments/${slug}/live?granularity=${gran}`);
+        const r = await api<{ candles: C[] }>(`/instruments/${slug}/live?granularity=${gran}&stored=1`);
         // `at` is the request start: a slower response from an older request (an unmounted effect or another card)
         // never overwrites candles from a request that started later.
         if ((cache.get(key)?.at ?? -1) <= started) cache.set(key, { at: started, cs: r.candles.slice(-BARS) });

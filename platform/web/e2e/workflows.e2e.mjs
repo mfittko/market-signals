@@ -835,6 +835,30 @@ scenario('failed live poll', async (page) => {
   await see(label.filter({ hasText: 'live · updated' }), 'live · updated', 'console.log');
 });
 
+// the seed watches only SMOKE/TEST
+scenario('an unwatched market shows its chart, and candles older than 3 bars show the last candle', async (page) => {
+  const live = fixture['GET /instruments/*/live'], last = Date.parse('2026-11-20T12:10:00Z');
+  const asked = [];
+  page.on('request', (r) => { if (LIVE.test(r.url())) asked.push(new URL(r.url()).search); });
+  const label = page.locator('.chart-aside');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const [age, text] of [[15 * 60e3, 'live · updated '], [15 * 60e3 + 1000, `last candle ${await page.evaluate((t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), last)}`]]) {
+      await page.route(LIVE, (route) => route.fulfill({ json: { ...live, source: 'provider', fetchedAt: new Date(last + age).toISOString() } }));
+      await page.goto(BASE + '/instruments/xag-usd', { waitUntil: 'load' });
+      await see(page.locator('.chart-card svg[role="img"]'), 'the chart', 'console.log');
+      const aside = await label.innerText();
+      if (!aside.startsWith(text)) throw new Error(`${current}: ${age / 1000} s after the last candle the header at ${width} px reads "${aside}", want "${text}"`);
+    }
+  }
+  if (!asked.length || asked.some((q) => q !== '?granularity=M5')) throw new Error(`${current}: the page asked for ${asked}`);
+  // a tile asks for stored candles only
+  asked.length = 0;
+  await page.goto(BASE + '/', { waitUntil: 'load' });
+  await see(page.getByRole('img', { name: /^M\d+ candles, last / }), 'the candles of a tile', 'console.log');
+  if (!asked.length || asked.some((q) => !q.endsWith('&stored=1'))) throw new Error(`${current}: the tiles asked for ${asked}`);
+});
+
 // Replaces the browser notifications of the page. The returned function waits for the first poll after a load and gives
 // the titles raised since that load.
 const recordNotifications = async (page) => {
@@ -983,7 +1007,8 @@ scenario('a fired or expired rule is used again with a new expiry and the same c
 
 // the seed stores no H1 candles, so the page of the link opens on a timeframe without any
 scenario('a rule that is not watched links to its instrument and timeframe', async (page) => {
-  await page.route(LIVE, (route) => route.fulfill({ status: 503, json: { error: 'stored candles are stale' } }));
+  let hint;
+  await page.route(LIVE, (route) => route.fulfill({ status: 503, json: { error: 'the candles of SMOKE/TEST H1 could not be loaded', hint } }));
   await listRules(page, () => [listedRule(1), listedRule(2, { timeframe: 'H1', reason: 'pair not watched' }),
     listedRule(3, { reason: 'pair not watched', conditions: [{ kind: 'news_escalation', threshold: 0 }] })]);
   await page.goto(BASE + '/alerts', { waitUntil: 'load' });
@@ -994,8 +1019,12 @@ scenario('a rule that is not watched links to its instrument and timeframe', asy
   await link.click();
   await page.waitForURL(BASE + '/instruments/smoke-test?granularity=H1', { timeout: WAIT_MS });
   await see(page.getByRole('checkbox', { name: 'Signal alerts H1', exact: true }), 'Signal alerts H1', 'console.log');
-  await see(page.getByText('No candles for this granularity. Switch on Signal alerts H1 to load them.', { exact: true }), 'the text of the empty chart', 'console.log');
-  if (await page.locator('main').getByText(/imported history|Live data unavailable/).count()) throw new Error(`${current}: the page without candles names a history or blames the live data`);
+  await see(page.getByText('No candles for this granularity.', { exact: true }), 'the text of the empty chart', 'console.log');
+  await see(page.getByText('Live data unavailable: the candles of SMOKE/TEST H1 could not be loaded.', { exact: true }), 'the failed load', 'console.log');
+  if (await page.locator('main').getByText(/imported history/).count()) throw new Error(`${current}: the page without candles names a history`);
+  hint = 'check the keeper in health'; // the api adds it when the keeper reports the pair
+  await page.reload({ waitUntil: 'load' });
+  await see(page.getByText('Live data unavailable: the candles of SMOKE/TEST H1 could not be loaded: check the keeper in health.', { exact: true }), 'the hint to health', 'console.log');
 });
 
 scenario('Add a rule opens the chart of the chosen pair and the copilot with the message field in view', async (page) => {
@@ -1090,6 +1119,7 @@ scenario('three notifications of one instrument each show their timeframe and ma
   // each bar lies outside the view that the bar before leaves
   const bars = [['H1', 350], ['H1', 100], ['M5', 50]];
   const reads = await notificationLinks(page, bars);
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: {} } })); // a watched pair changes the name of its button
   await page.goto(BASE + '/instruments/smoke-test?granularity=M5', { waitUntil: 'load' });
   await see(page.getByRole('heading', { name: 'Chart · M5', exact: true }), 'Chart · M5', 'console.log');
   const chart = page.locator('.chart-card svg[role="img"]');
