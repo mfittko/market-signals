@@ -178,7 +178,7 @@ func saveDraft(ctx context.Context, d *sql.DB, view Thread, name string, args []
 		result = struct {
 			prompt.Saved
 			Note string `json:"note"`
-		}{saved, "draft saved — NOT active; the trader activates gate prompts in settings"}
+		}{saved, "draft saved — NOT active; no page of the console shows or activates it"}
 	case "save_strategy":
 		var a strategyDraft
 		if err := json.Unmarshal(args, &a); err != nil {

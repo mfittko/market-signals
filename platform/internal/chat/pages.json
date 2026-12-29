@@ -64,7 +64,7 @@
   {
     "name": "settings",
     "title": "Settings",
-    "shows": "The paper bots, the watched markets with their notifications, the models, the signal filter and the theme, in the tabs Bots, Alerts, Models, Filter and Theme.",
+    "shows": "The paper bots, the watched markets with their notifications, the models, the signal filter and the theme, in the tabs Bots, Alerts, Models, Filter and Theme. No page of the console shows or activates the drafts of save_gate_prompt.",
     "filters": ["Tab"],
     "forms": [
       {
