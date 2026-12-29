@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { api, type ApiError } from '@/lib/api';
 import { chartLink, pairsOf, timeMs, useStoredSettings } from '@/lib/alerts';
 import { PhoneMessages } from '@/components/MoreSettings';
+import { returnFocus } from '@/components/ui';
 import type { Draft } from '@/lib/chat-stream';
 import { DELIVERY, firesWhen, localInput, modeText, ruleBody, UNWATCHED } from '@/lib/rule-text';
 import { when } from '@/lib/time';
@@ -24,7 +25,7 @@ export function RuleDraft({ draft: { rule, watched } }: { draft: Draft }) {
   const busy = useRef(false); // a guard instead of disabled buttons, because a disabled button loses the focus
   const status = useRef<HTMLParagraphElement>(null);
   // the clicked button is gone
-  useEffect(() => { if (created || discarded) status.current?.focus(); }, [created, discarded]);
+  useEffect(() => { if (created || discarded) returnFocus(status.current); }, [created, discarded]);
   const buttons = useRef<HTMLDivElement>(null);
   // The message pushes the buttons out of the conversation box. Their scroll margin holds the end of the card.
   useEffect(() => { if (problem) buttons.current?.scrollIntoView({ block: 'nearest' }); }, [problem]);

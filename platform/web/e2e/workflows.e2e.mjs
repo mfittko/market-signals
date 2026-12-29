@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its text, recording, history, focus and keyboard, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -151,7 +151,7 @@ scenario('an answer continues over two quick page changes, and each question car
   await menu.getByRole('link', { name: 'Runs', exact: true }).click({ noWaitAfter: true });
   await menu.getByRole('link', { name: 'Portfolio', exact: true }).click();
   await page.waitForURL(BASE + '/portfolio', { timeout: WAIT_MS });
-  await see(copilot(page).getByText('Portfolio: the copilot sees no data of this page', { exact: true }), 'the name of the last page', 'console.log');
+  await see(copilot(page).getByText('Sees Portfolio: balance, positions and closed trades', { exact: true }), 'the name of the last page', 'console.log');
   if (!await chats.running(0)) throw new Error(`${current}: the page change stopped the answer`);
   // a pick of the shown conversation in the history keeps its answer too
   await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads: [{ id: 'go:thread:e2e', title: 'First question', instrument: 'SMOKE/TEST', granularity: 'M5', created_at: '2026-12-20T12:00:00Z', messages: 1, deletable: true }] } }));
@@ -185,9 +185,54 @@ scenario('an answer continues over two quick page changes, and each question car
   await expect(sendButton(page)).toBeEnabled({ timeout: WAIT_MS });
   await sendButton(page).click();
   const sent = (await chats.requests()).map(({ tz, ...rest }) => rest);
-  const on = (message, instrument, granularity, threadId = 'go:thread:e2e') => ({ message, ...(instrument && { instrument, granularity }), threadId });
-  const want = [on('First question', 'SMOKE/TEST', 'M5', null), on('On the Portfolio'), on('On the chart', 'SMOKE/TEST', 'M5'), on('On another chart', 'WTICO/USD', 'H1'), on('After a failed read')];
+  const on = (message, view, threadId = 'go:thread:e2e') => ({ message, ...view, threadId });
+  const smoke = { page: 'instrument', instrument: 'SMOKE/TEST', granularity: 'M5' };
+  const want = [on('First question', smoke, null), on('On the Portfolio', { page: 'portfolio' }), on('On the chart', smoke), on('On another chart', { page: 'instrument', instrument: 'WTICO/USD', granularity: 'H1' }), on('After a failed read', { page: 'instrument' })];
   expect(sent).toEqual(want);
+});
+
+scenario('the copilot names the data of each page, and its questions only fill the message field', async (page) => {
+  const name = 'e2e-copilot';
+  await createStrategy(name, 'Text of the copilot check.');
+  const chats = await holdChats(page), sees = copilot(page).locator('.copilot-sees'), want = [];
+  const questions = copilot(page).getByRole('group', { name: 'Questions about this page', exact: true }).getByRole('button');
+  await openCopilotOn(page, '/');
+  for (const [path, line, view, question] of [
+    ['/', 'Sees Desk: system state, bots and instrument names', { page: 'desk' }, 'Which bots are on?'],
+    ['/instruments/smoke-test?granularity=M5', 'Sees Smoke test, M5: candles, signals and your standing rules', { page: 'instrument', instrument: 'SMOKE/TEST', granularity: 'M5' }, 'Explain the last signal'],
+    ['/portfolio', 'Sees Portfolio: balance, positions and closed trades', { page: 'portfolio' }, 'Worst bot in the last trades?'],
+    [`/strategies?name=${name}`, `Sees Strategies, ${name}: its active version and the list of all`, { page: 'strategies', id: name }, 'What are its weak points?'],
+    ['/runs', 'Sees Runs: newest runs with proposal and check result', { page: 'runs' }, 'Which runs were rejected?'],
+    ['/runs/1', 'Sees Run 1: its proposal, status and check result', { page: 'run', id: '1' }, 'Did it pass the check?'],
+    ['/runs/coverage', 'Sees Missed decisions: newest runs with proposal and check result', { page: 'coverage' }, 'When did each agent run last?'],
+    ['/alerts', 'Sees Alerts: alert rules and follow-through watches', { page: 'alerts' }, 'Which rule fired last?'],
+    ['/settings', 'Sees Settings: system state, model spend and bots, no other setting', { page: 'settings' }, 'How much of the daily cap is used?'],
+    ['/catalogue', 'Catalogue: the copilot sees no data of this page', { page: 'catalogue' }, 'What does a supertrend flip mean?'],
+  ]) {
+    await goTo(page, path);
+    await expect(sees).toHaveText(line, { timeout: WAIT_MS });
+    await expect(questions).toHaveCount(3);
+    // a tap keeps the typed text and sends nothing, also while the answer of the page before is held
+    await messageField(page).fill('Typed.');
+    await questions.nth(1).click();
+    await expect(messageField(page)).toHaveValue(`Typed. ${question}`);
+    await expect(messageField(page)).toBeFocused();
+    expect(await chats.requests(), `requests after the tap on ${path}`).toHaveLength(want.length);
+    if (want.length) await chats.send(want.length - 1, { type: 'turn', id: `go:message:${want.length}` }, { type: 'done', reply: `Answer ${want.length}` });
+    await sendButton(page).click();
+    want.push({ message: `Typed. ${question}`, ...view, threadId: null });
+  }
+  expect((await chats.requests()).map(({ tz, ...rest }) => rest)).toEqual(want);
+  // a new strategy has no text to see
+  await goTo(page, `/strategies?name=${name}`);
+  await expect(sees).toContainText(`Strategies, ${name}`, { timeout: WAIT_MS });
+  await press(page.getByRole('button', { name: 'New strategy', exact: true }), 'New strategy', 'console.log');
+  await expect(sees).toHaveText('Sees Strategies: active versions and their use');
+  // an archived strategy has no active version, so the api would send no text of it
+  await api('POST', `/strategies/${name}/archive`, { archived: true, baseVersion: 1 });
+  await openCopilotOn(page, `/strategies?name=${name}`);
+  await see(page.getByRole('heading', { name: `${name} · archived`, exact: true }), 'the archived strategy', 'api.log');
+  await expect(sees).toHaveText('Sees Strategies: active versions and their use');
 });
 
 scenario('after a broken connection the question and the typed text stay, and the next question joins the same conversation', async (page) => {
@@ -548,6 +593,19 @@ scenario('a refused, unanswered or discarded rule draft stores nothing', async (
   await focused(page, 'Draft discarded');
   if (await card.count() || posts !== 3) throw new Error(`${current}: ${posts} requests, want 3, or the card stays after Discard`);
   if (JSON.stringify(await storedRules()) !== before) throw new Error(`${current}: the stored rules changed`);
+});
+
+scenario('the late answer to Create leaves the focus in the page beside the copilot', async (page) => {
+  const card = await draftCard(page, draftRule(), true), held = Promise.withResolvers();
+  await page.route(RULES, async (route) => { await held.promise; return route.fulfill({ json: { id: 7 } }); });
+  await Promise.all([page.waitForRequest(RULES), card.getByRole('button', { name: 'Create', exact: true }).click()]);
+  const beside = page.locator('main button:enabled').first();
+  await beside.focus();
+  await expect(beside).toBeFocused();
+  held.resolve();
+  await see(card.getByText(/^Rule 7 is created/), 'Rule 7 is created', 'console.log');
+  await page.evaluate(() => new Promise(requestAnimationFrame)); // the focus would move in an effect after the text
+  await expect(beside).toBeFocused();
 });
 
 scenario('failed model run from the console', async (page, problems) => {

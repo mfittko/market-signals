@@ -3,10 +3,11 @@ import { usePathname } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { ChatPanel } from '@/components/ChatPanel';
-import { MainNav, sectionLink } from '@/components/MainNav';
+import { MainNav } from '@/components/MainNav';
+import { copilotPage } from '@/lib/copilot-pages';
 
-// what an instrument page shows; without a symbol its first read failed
-type Shown = { slug: string; symbol?: string; name?: string; granularity?: string };
+// what an instrument page shows; without a symbol its first read failed. The Strategies page reports its open strategy.
+type Shown = { slug?: string; symbol?: string; name?: string; granularity?: string; strategy?: string };
 
 const CopilotContext = createContext<{ report: (shown: Shown | null) => void; show: () => void }>({ report() {}, show() {} });
 export const useCopilot = () => useContext(CopilotContext);
@@ -22,7 +23,7 @@ const onBeside = (changed: () => void) => {
 // The menu, the page and the panel of the copilot. It stays mounted while the pages change, so the conversation, a running
 // answer and the typed text stay too, also in a closed panel.
 export function Copilot({ children }: { children: ReactNode }) {
-  const [, section, slug] = usePathname().split('/');
+  const path = usePathname(), [, section, slug] = path.split('/');
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState<Shown | null>(null);
   const covers = !useSyncExternalStore(onBeside, () => beside().matches, () => true) && open;
@@ -54,17 +55,18 @@ export function Copilot({ children }: { children: ReactNode }) {
   const reported = section === 'instruments' && shown?.slug === slug ? shown : null;
   const waiting = section === 'instruments' && !reported;
   const chart = reported?.symbol && reported.granularity ? { instrument: reported.symbol, granularity: reported.granularity } : null;
+  const { page, id, title, sees, questions } = copilotPage(path, shown?.strategy);
   return (
     <CopilotContext value={context}>
       <MainNav button={button} open={open} covered={covers} onToggle={() => toggle(!open)} />
       <div className={open ? 'page beside' : 'page'} inert={covers}>{children}</div>
       <aside ref={panel} id="copilot" className="copilot" aria-labelledby="copilot-title" hidden={!open} tabIndex={-1}
         onKeyDown={(e) => { if (e.key === 'Escape' && !(e.target as Element).closest('dialog')) toggle(false); }}>
-        <ChatPanel open={open} chart={chart} waiting={waiting} onClose={() => toggle(false)}>
+        <ChatPanel open={open} view={{ page, id, ...chart }} questions={questions} waiting={waiting} onClose={() => toggle(false)}>
           {waiting ? 'Reading the chart of this page…'
-            : chart ? <>Sees <strong>{reported!.name}, {chart.granularity}</strong>: candles, signals and your standing rules</>
-              : reported ? 'The chart could not be read. The copilot sees no data of this page.'
-                : <><strong>{sectionLink(section)?.[1] ?? 'This page'}</strong>: the copilot sees no data of this page</>}
+            : reported && !chart ? 'The chart could not be read. The copilot sees no data of this page.'
+              : sees ? <>Sees <strong>{chart ? `${reported!.name}, ${chart.granularity}` : title}</strong>: {sees}</>
+                : <><strong>{title}</strong>: the copilot sees no data of this page</>}
         </ChatPanel>
       </aside>
     </CopilotContext>

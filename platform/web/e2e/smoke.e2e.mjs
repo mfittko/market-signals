@@ -175,7 +175,7 @@ const layoutFaults = async () => {
   };
   const parts = (node) => [...node.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
   const copilot = document.querySelector('.copilot:not([hidden])');
-  for (const el of copilot ? [copilot, ...copilot.querySelectorAll('.chat-log')] : []) if (el.scrollWidth > el.clientWidth) faults.add(`${el.className} is ${el.scrollWidth - el.clientWidth} px wider than its box`);
+  for (const el of copilot ? [copilot, ...copilot.querySelectorAll('.copilot-body, .chat-log')] : []) if (el.scrollWidth > el.clientWidth) faults.add(`${el.className} is ${el.scrollWidth - el.clientWidth} px wider than its box`);
   const controls = [...(document.querySelector('.page[inert]') ? copilot : document).querySelectorAll('button, a[href], summary, input, select, textarea, .chip, .pill, .tool, .bot-on')]
     .filter((el) => el.checkVisibility({ visibilityProperty: true }) && !el.closest('.sr-only') && !(el.matches('.copilot-button') && getComputedStyle(el).position === 'fixed'));
   const boxes = controls.map((el) => {
@@ -2858,11 +2858,16 @@ Object.assign(PAGE_CHECKS, {
         }
         const now = await page.evaluate(() => {
           const box = (selector) => { const { left, right, top, bottom } = document.querySelector(selector).getBoundingClientRect(); return { left, right, top, bottom }; };
-          return { panel: box('.copilot'), page: box('.page'), menu: box('.nav').bottom, parts: [box('.copilot textarea'), box('.copilot [type=submit]')], chart: document.querySelector('.chart-card')?.getBoundingClientRect().width ?? (location.pathname.startsWith('/instruments/') ? 0 : null) };
+          // the top of the questions with the conversation at its start and at its end
+          const boxes = document.querySelectorAll('.copilot-body, .copilot-body .chat-log');
+          const asks = [0, 1e6].map((y) => { boxes.forEach((el) => el.scrollTo(0, y)); return box('.copilot-body > .chips').top; });
+          return { asks, panel: box('.copilot'), page: box('.page'), menu: box('.nav').bottom, parts: [box('.copilot textarea'), box('.copilot [type=submit]')], chart: document.querySelector('.chart-card')?.getBoundingClientRect().width ?? (location.pathname.startsWith('/instruments/') ? 0 : null) };
         });
         const said = `${at}: ${JSON.stringify(now)}`, { panel } = now;
         expect(now.parts.every((b) => b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height && b.bottom - b.top >= 40), said);
         expect(panel.right === size.width && panel.bottom === size.height, said);
+        // a panel of at least 560 px keeps the questions above the field, and in a lower one they scroll with the conversation
+        expect(panel.bottom - panel.top >= 560 ? now.asks[0] === now.asks[1] && now.asks[1] < now.parts[0].top : now.asks[0] > now.asks[1], said);
         if (beside) expect(now.page.right <= panel.left && Math.abs(panel.top - now.menu) <= 0.5 && (now.chart ?? 560) >= 560, said);
         else expect(panel.left === 0 && panel.top === 0, said);
       }

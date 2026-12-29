@@ -401,22 +401,33 @@ func (s *Server) swingTrades(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	out, err := s.systemState(r.Context())
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	// the watchdog has no session and calls the api directly
+	if requestUser(r) == "" && !directLocal(r) {
+		out = map[string]any{"ok": true, "build": s.bld}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// systemState is the full answer of the health route. The copilot copies single values of it.
+func (s *Server) systemState(ctx context.Context) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	stats, err := s.st.Stats(ctx)
 	if err != nil {
-		s.fail500(w, err)
-		return
+		return nil, err
 	}
 	agents, err := s.st.ListAgents(ctx)
 	if err != nil {
-		s.fail500(w, err)
-		return
+		return nil, err
 	}
 	spent, capUSD, err := spend.Today(ctx, s.st.DB, time.Now())
 	if err != nil {
-		s.fail500(w, err)
-		return
+		return nil, err
 	}
 	feed := s.cfg.FeedHealth.Load()
 	var feedAge time.Duration
@@ -452,15 +463,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"ok": true, "uptimeSeconds": int(time.Since(s.boot).Seconds()), "stats": stats, "mode": "shadow", "backup": backupStatus(s.cfg.BackupDir, time.Now()), "build": s.bld, "degraded": degraded,
 		"monitor": map[string]any{"intervalSeconds": monitor.Interval.Seconds(), "lastPassAgeSeconds": pass},
 		"spend":   map[string]any{"todayUsd": spent, "capUsd": capUSD}}
-	if err := s.botHealth(ctx, out); err != nil {
-		s.fail500(w, err)
-		return
-	}
-	// the watchdog has no session and calls the api directly
-	if requestUser(r) == "" && !directLocal(r) {
-		out = map[string]any{"ok": true, "build": s.bld}
-	}
-	writeJSON(w, http.StatusOK, out)
+	return out, s.botHealth(ctx, out)
 }
 
 // degradedCondition is one active pipeline problem. The watchdog pushes detail to the owner's phone, so it holds

@@ -25,7 +25,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-const question = `{"message":"price?","instrument":"EUR/USD","granularity":"M5","tz":"Europe/Berlin"}`
+const question = `{"message":"price?","page":"instrument","instrument":"EUR/USD","granularity":"M5","tz":"Europe/Berlin"}`
 const answer = `{"choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":50,"completion_tokens":10}}`
 const follow = `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"save_memory","arguments":"{\\"content\\":\\"wait\\"}"}}]}}]}`
 

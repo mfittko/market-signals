@@ -5,7 +5,7 @@ import { readChat, type Draft, type Memory } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, askLogin, type ApiError } from '@/lib/api';
-import { ConfirmDialog, Loading } from '@/components/ui';
+import { ConfirmDialog, Loading, returnFocus } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
 import { RuleDraft } from '@/components/RuleDraft';
 
@@ -18,24 +18,19 @@ type Msg = {
 
 const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
 
-// For a focus that moves after a wait, when the operator may use the page beside the panel. It moves only if it is lost, in the
-// panel or on the button that opened the panel: while the message field is disabled, the opening leaves the focus there.
-const returnFocus = (target: HTMLElement | null) => {
-  if (document.activeElement?.matches('body, #copilot, #copilot *, .copilot-button') ?? true) target?.focus();
-};
-
 const short = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
 type Props = {
   open: boolean; // a closed panel stays mounted
-  chart: { instrument: string; granularity: string } | null; // of the page, sent with each question
+  view: { page: string; id?: string; instrument?: string; granularity?: string }; // of the page, sent with each question
+  questions: string[]; // a tap puts one into the message field
   waiting: boolean; // the page has not reported its chart yet
   onClose: () => void;
   children: ReactNode; // what the copilot sees of the page
 };
 
 // The content of the panel: the title with its buttons, one conversation or the list of all, and the message field.
-export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Props) {
+export function ChatPanel({ open: shown, view, questions, waiting, onClose, children }: Props) {
   const [listed, setListed] = useState(false); // the list stands in place of the conversation
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -116,8 +111,15 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
     returnFocus(historyButton.current); // the new read of the list removes the clicked row, also after a failure
   };
 
-  // a hidden conversation cannot scroll, so it scrolls again when it shows
-  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [msgs, shown, listed]);
+  // A hidden conversation cannot scroll, so it scrolls again when it shows. In a low panel its parent scrolls, up to the end of
+  // the last answer, and the questions follow below it.
+  useEffect(() => {
+    const el = log.current!, body = el.parentElement!;
+    el.scrollTo({ top: el.scrollHeight });
+    body.scrollTo({ top: el.offsetHeight + 8 - body.clientHeight }); // with the padding
+  }, [msgs, shown, listed]);
+
+  const add = (words: string) => setText((draft) => draft ? `${draft} ${words}` : words); // behind the typed text
 
   // Seconds since the question was sent, so a slow reply reads as slow, not stuck.
   const [elapsed, setElapsed] = useState(0);
@@ -142,7 +144,7 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
     try {
       const res = await fetch('/api/v1/chat', {
         method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ message, ...chart, threadId, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+        body: JSON.stringify({ message, ...view, threadId, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
       });
       if (!res.ok || !res.body) {
         const b = await res.json().catch(() => ({}));
@@ -233,37 +235,42 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
         This removes “{doomed?.title}” and its messages. Importing the legacy source again can restore imported history.
       </ConfirmDialog>
       {/* only hidden behind the list, because a rule draft keeps its state in its card */}
-      <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation" hidden={listed}>
-        {history === 'loading' && <p role="status">Loading conversation…</p>}
-        {history === 'failed' && <button onClick={() => pick(threadId!)}>Retry conversation</button>}
-        {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask a question. The copilot cannot place trades.</p>}
-        {msgs.map((m, i) => (
-          <div key={m.id} className={`bubble ${m.role}`}>
-            <div className="small muted">{m.role === 'user' ? 'You' : 'Copilot'}{m.unconfirmed && ' · Delivery unconfirmed'}</div>
-            {m.tools && m.tools.length > 0 && (
-              <ul className="tools" aria-label="Tools used">
-                {m.tools.map((t, index) => (
-                  <li key={index} className={t.state}><span className="dot" aria-hidden="true" />{t.name}<span className="sr-only"> {t.state}</span></li>
-                ))}
-              </ul>
-            )}
-            {busy && i === msgs.length - 1 && !m.content && (
-              <div className="small muted think"><span className="dot pulse" aria-hidden="true" />{m.tools?.some((t) => t.state === 'running') ? 'Fetching data' : m.tools?.length ? 'Reading the results' : 'Thinking'}… {elapsed}s</div>
-            )}
-            {m.role === 'assistant' && m.content
-              ? <div className="bubble-t md"><Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']} components={{ a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" /> }}>{m.content}</Markdown></div>
-              : m.content ? <div className="bubble-t">{m.content}</div> : null}
-            {m.memories?.map(p => (
-              <div key={p.id} className="bubble-t">
-                <p>Proposed memory (weight {p.weight})</p>
-                <p>{p.content}</p>
-                {p.outcome ? <span role="status">{p.outcome}</span> :
-                  <button disabled={saving || busy || deleting} onClick={() => void confirmMemory(p.id)}>Confirm memory</button>}
-              </div>
-            ))}
-            {m.drafts?.map((d, index) => <RuleDraft key={index} draft={d} />)}
-          </div>
-        ))}
+      <div className="copilot-body" hidden={listed}>
+        <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
+          {history === 'loading' && <p role="status">Loading conversation…</p>}
+          {history === 'failed' && <button onClick={() => pick(threadId!)}>Retry conversation</button>}
+          {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask a question. The copilot cannot place trades.</p>}
+          {msgs.map((m, i) => (
+            <div key={m.id} className={`bubble ${m.role}`}>
+              <div className="small muted">{m.role === 'user' ? 'You' : 'Copilot'}{m.unconfirmed && ' · Delivery unconfirmed'}</div>
+              {m.tools && m.tools.length > 0 && (
+                <ul className="tools" aria-label="Tools used">
+                  {m.tools.map((t, index) => (
+                    <li key={index} className={t.state}><span className="dot" aria-hidden="true" />{t.name}<span className="sr-only"> {t.state}</span></li>
+                  ))}
+                </ul>
+              )}
+              {busy && i === msgs.length - 1 && !m.content && (
+                <div className="small muted think"><span className="dot pulse" aria-hidden="true" />{m.tools?.some((t) => t.state === 'running') ? 'Fetching data' : m.tools?.length ? 'Reading the results' : 'Thinking'}… {elapsed}s</div>
+              )}
+              {m.role === 'assistant' && m.content
+                ? <div className="bubble-t md"><Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']} components={{ a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" /> }}>{m.content}</Markdown></div>
+                : m.content ? <div className="bubble-t">{m.content}</div> : null}
+              {m.memories?.map(p => (
+                <div key={p.id} className="bubble-t">
+                  <p>Proposed memory (weight {p.weight})</p>
+                  <p>{p.content}</p>
+                  {p.outcome ? <span role="status">{p.outcome}</span> :
+                    <button disabled={saving || busy || deleting} onClick={() => void confirmMemory(p.id)}>Confirm memory</button>}
+                </div>
+              ))}
+              {m.drafts?.map((d, index) => <RuleDraft key={index} draft={d} />)}
+            </div>
+          ))}
+        </div>
+        <div className="chips" role="group" aria-label="Questions about this page">
+          {questions.map((q) => <button key={q} type="button" className="ghost" disabled={deleting} onClick={() => { add(q); input.current?.focus(); }}>{q}</button>)}
+        </div>
       </div>
       {error && <div className="msg err" role="alert">{error}</div>}
       {text.length > 4000 && <div className="msg err" role="alert">Shorten the message to 4000 characters before sending.</div>}
@@ -271,10 +278,7 @@ export function ChatPanel({ open: shown, chart, waiting, onClose, children }: Pr
         <textarea ref={input} disabled={deleting} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="Ask the copilot"
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send(e); }} />
         {/* its removal ends a recording, so no closed panel records */}
-        {shown && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => {
-          setText((draft) => draft ? `${draft} ${words}` : words);
-          returnFocus(input.current);
-        }} />}
+        {shown && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => { add(words); returnFocus(input.current); }} />}
         {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={blocked}>Send</button>}
       </form>
     </>

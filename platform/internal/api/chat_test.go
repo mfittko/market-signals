@@ -26,7 +26,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-const chatBody = `{"message":" x ","instrument":"EUR/USD","granularity":"M5","tz":"Europe/Berlin"}`
+const chatBody = `{"message":" x ","page":"instrument","instrument":"EUR/USD","granularity":"M5","tz":"Europe/Berlin"}`
 const chatAnswer = `{"role":"assistant","content":"ok"}`
 const chatTool = `{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"fxempire_articles","arguments":"{}"}}]}`
 
@@ -41,6 +41,9 @@ func chatServer(t *testing.T, reply func(*http.Request) string) *Server {
 	})
 	return New(Config{ChatModel: func(context.Context) (runtime.Chatter, error) { return model, nil }, ChatTools: &chat.ToolGateway{}}, queue.NewDB(testutil.DB(t)), slog.Default())
 }
+
+// pageBody is a question from a page without a chart, with the fields of the page.
+func pageBody(fields string) string { return `{"message":"x","tz":"Europe/Berlin"` + fields + `}` }
 
 func chatPost(s *Server, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
@@ -177,6 +180,21 @@ func TestChatGuards(t *testing.T) {
 		strings.Replace(chatBody, "Europe/Berlin", "bad zone", 1):               400,
 		strings.Replace(chatBody, "EUR/USD", "", 1):                             400,
 		strings.Replace(chatBody, "M5", "", 1):                                  400,
+		strings.Replace(chatBody, `"instrument"`, `"portfolio"`, 1):             400, // a chart on another page
+		pageBody(``):                                   400,
+		pageBody(`,"page":""`):                         400,
+		pageBody(`,"page":"unknown"`):                  400,
+		pageBody(`,"page":"/runs"`):                    400,
+		pageBody(`,"page":"desk","id":"1"`):            400,
+		pageBody(`,"page":"instrument","id":"1"`):      400,
+		pageBody(`,"page":"run"`):                      400,
+		pageBody(`,"page":"run","id":7`):               400,
+		pageBody(`,"page":"run","id":"0"`):             400,
+		pageBody(`,"page":"run","id":"-1"`):            400,
+		pageBody(`,"page":"run","id":"07"`):            400,
+		pageBody(`,"page":"run","id":"1 OR 1"`):        400,
+		pageBody(`,"page":"strategies","id":"../run"`): 400,
+		pageBody(`,"page":"runs","pageData":"text"`):   400,
 	} {
 		w := chatPost(s, body)
 		var out map[string]string
@@ -309,7 +327,7 @@ func TestChatWithoutInstrument(t *testing.T) {
 	if _, err := memory.Save(t.Context(), s.st.DB, "Wait for close", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	id := chatFrames(t, chatPost(s, `{"message":"x","tz":"Europe/Berlin"}`))[0]["id"]
+	id := chatFrames(t, chatPost(s, pageBody(`,"page":"catalogue"`)))[0]["id"]
 	var nulls bool
 	if err := s.st.DB.QueryRow("SELECT instrument IS NULL AND granularity IS NULL FROM chat_threads WHERE source_key=?", id).Scan(&nulls); err != nil || !nulls {
 		t.Fatal("the conversation has an instrument", err)
@@ -323,7 +341,8 @@ func TestChatWithoutInstrument(t *testing.T) {
 		t.Error(err)
 	}
 	delete(input, "now")
-	if want := map[string]any{"view": map[string]any{"traderTimezone": "Europe/Berlin"}, "traderMemories": "- [w3] Wait for close", "history": nil, "question": "x"}; !reflect.DeepEqual(input, want) {
+	if want := map[string]any{"view": map[string]any{"page": "catalogue", "traderTimezone": "Europe/Berlin"},
+		"pageData": map[string]any{"note": "This page has no data."}, "traderMemories": "- [w3] Wait for close", "history": nil, "question": "x"}; !reflect.DeepEqual(input, want) {
 		t.Errorf("got %v, want %v", input, want)
 	}
 	if len(calls) != 2 || !strings.Contains(calls[1][3].Content, "name an instrument") {
@@ -355,13 +374,13 @@ func TestChatThreads(t *testing.T) {
 	if got := get("", 200); !strings.Contains(got, `"threads":[]`) {
 		t.Fatal(got)
 	}
-	const noChart = `{"message":"x","tz":"Europe/Berlin"}`
+	noChart := pageBody(`,"page":"portfolio"`)
 	first := chatFrames(t, chatPost(s, chatBody))
 	id := first[0]["id"]
 	next := chatFrames(t, chatPost(s, `{"threadId":"`+id+`",`+strings.NewReplacer("EUR/USD", "GBP/USD", "M5", "H1").Replace(chatBody[1:])))
 	chatFrames(t, chatPost(s, `{"threadId":"`+id+`",`+noChart[1:]))
 	plain := chatFrames(t, chatPost(s, noChart))[0]["id"]
-	if got, want := fmt.Sprint(views), "[map[granularity:M5 instrument:EUR/USD traderTimezone:Europe/Berlin] map[granularity:H1 instrument:GBP/USD traderTimezone:Europe/Berlin] map[traderTimezone:Europe/Berlin] map[traderTimezone:Europe/Berlin]]"; got != want {
+	if got, want := fmt.Sprint(views), "[map[granularity:M5 instrument:EUR/USD page:instrument traderTimezone:Europe/Berlin] map[granularity:H1 instrument:GBP/USD page:instrument traderTimezone:Europe/Berlin] map[page:portfolio traderTimezone:Europe/Berlin] map[page:portfolio traderTimezone:Europe/Berlin]]"; got != want {
 		t.Fatalf("got the views %s, want %s", got, want)
 	}
 	_, err := s.st.DB.Exec(`INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at) VALUES
@@ -433,7 +452,7 @@ func TestChatDelete(t *testing.T) {
 		t.Fatal(frames)
 	}
 	other := chatFrames(t, chatPost(s, chatBody))[0]["id"]
-	plain := chatFrames(t, chatPost(s, `{"message":"x","tz":"Europe/Berlin"}`))[0]["id"]
+	plain := chatFrames(t, chatPost(s, pageBody(`,"page":"catalogue"`)))[0]["id"]
 	remove := func(path, origin string, want int) {
 		t.Helper()
 		r := httptest.NewRequest("DELETE", "http://localhost/api/v1/chat/threads/"+path, nil)
@@ -557,7 +576,7 @@ func TestChatRuleDraft(t *testing.T) {
 				}
 			}
 			var stored string
-			if err := s.st.DB.QueryRow("SELECT group_concat(role || ':' || content || ':' || COALESCE(context, ''), '|' ORDER BY rowid) FROM chat_messages").Scan(&stored); err != nil || stored != "user:Create it now:|assistant:ok:" {
+			if err := s.st.DB.QueryRow("SELECT group_concat(role || ':' || content || ':' || COALESCE(context, ''), '|' ORDER BY rowid) FROM chat_messages").Scan(&stored); err != nil || stored != `user:Create it now:{"page":"instrument","instrument":"EUR/USD","granularity":"M5"}|assistant:ok:` {
 				t.Fatal(stored, err)
 			}
 		})

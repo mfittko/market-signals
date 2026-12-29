@@ -1,5 +1,5 @@
 'use client';
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { api, type ApiError } from '@/lib/api';
@@ -7,6 +7,7 @@ import { ContractError, evaluationSchema, reviewsSchema, type Evaluation, type R
 import { strategyConflict } from '@/lib/strategy-conflict';
 import { day } from '@/lib/time';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
+import { useCopilot } from '@/components/Copilot';
 import { Sharpen, type Scope } from '@/components/AutoGrill';
 import { StrategyWizard } from '@/components/StrategyWizard';
 
@@ -220,6 +221,11 @@ export default function StrategiesPage() {
   const archived = !!cur?.archived;
   const active = versions.find((v) => v.active) ?? versions[0];
   const activeText = useRef<string | undefined>(undefined); activeText.current = active?.prompt;
+  const copilot = useCopilot(), opened = !wizard && active?.active && sel; // the shown strategy, when the api has an active text of it
+  useLayoutEffect(() => {
+    copilot.report(opened ? { strategy: opened } : null);
+    return () => copilot.report(null);
+  }, [copilot, opened]);
   const dirty = active != null && draft.trim() !== active.prompt.trim();
   const unsaved = versions.length > 0 && versions.every((v) => v.prompt.trim() !== draft.trim());
   const diff = useMemo(() => (active ? diffLines(active.prompt, draft) : []), [active, draft]);
