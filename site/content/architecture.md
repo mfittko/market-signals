@@ -35,7 +35,7 @@ A model call takes seconds, costs money and sometimes fails. The monitor checks 
 
 ## One run, from flip to position
 
-1. A trend flips on WTI M5. The engine records the signal and sends a snapshot with candles, indicators, news, the bot state and the active strategy.
+1. A trend flips on WTI M5. The control plane records the signal. When the paper bot of this market decides, it freezes a snapshot with candles, indicators, news, the paper account and the active strategy.
 2. The control plane stores the snapshot and queues one run for each agent that watches the market.
 3. A worker leases a run. A model agent reads the snapshot through the tool gateway and may request more context within one budget for the whole run. A Claude Code agent gets a summary of the snapshot and decides in one round, without tools.
 4. The agent proposes to hold, or to open with an exit plan. Deterministic checks validate the proposal, and an invalid one becomes a hold.
@@ -51,7 +51,7 @@ A model call takes seconds, costs money and sometimes fails. The monitor checks 
 | Live updates | Server-sent events from a durable event log | A reconnect resumes from the last event |
 | Agents | A bounded tool loop with any OpenAI-compatible model, or the local Claude Code CLI without tools | Each call has a deadline and a circuit breaker, and paid calls stop at a daily spend cap |
 | Console | Next.js with plain CSS | One set of design tokens for light and dark |
-| Storage | One SQLite file for the platform, the engine's own SQLite files until cutover | Each domain has one writer during every step of the move |
+| Storage | One SQLite file | Each kind of state has one writer, and a backup is one file |
 
 Serial SQLite write transactions and leases run the queue, so the system needs no Redis and no message broker at this scale.
 

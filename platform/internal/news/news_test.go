@@ -22,8 +22,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-// nodeItem is one item as the Node engine normalizes it, read from testdata/node.json, which
-// scripts/record-news-golden.mjs records.
+// nodeItem is one item of testdata/node.json, frozen data that was recorded from the Node engine.
 type nodeItem struct {
 	Source     string   `json:"source"`
 	Title      string   `json:"title"`

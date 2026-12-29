@@ -6,7 +6,7 @@ Project site: https://market-signals.io (vision, architecture and a usage guide)
 
 Version 0.1.0. No release is tagged yet. Stage: advisory prototype. Agents propose and the trader decides. Version numbers stay below 1.0 until the system is stable. The [Roadmap](#roadmap) lists the milestones.
 
-The Node engine is end of life since 2026-11-20. It gets no new features and no architectural fixes; those are built in Go. The Go control plane on SQLite takes over its work domain by domain, and milestone v0.12.0 removes Node (https://github.com/mfittko/market-signals/issues/345).
+The Go control plane on SQLite does all the work of the earlier Node engine, and the engine code is removed. [docs/engine.md](docs/engine.md) names its last commit and the Node scripts that stay.
 
 ## Architecture
 
@@ -25,27 +25,18 @@ Read more:
 
 - [docs/decisions/0001-one-database-and-shared-agent-surfaces.md](docs/decisions/0001-one-database-and-shared-agent-surfaces.md): one database, no Redis, shared agent surfaces, and the ownership table during migration.
 - [platform/README.md](platform/README.md): the control plane, its guarantees and where they are tested.
-- [docs/engine.md](docs/engine.md): the engine reference.
+- [docs/engine.md](docs/engine.md): the removed Node engine, the `data/` files, the Node scripts that stay and the agent skills.
 - The architecture page on the site: https://market-signals.io/architecture.html
 
 ## Quickstart
 
-You need Node 22.18 or later and a language model key or a Claude Code login. The launchd install and the desktop notifications need macOS. The console stack also needs go, pnpm, jq, openssl and sqlite3.
+You need go, Node 22.18 or later, pnpm, jq, openssl and sqlite3, and a language model key or a Claude Code login. The launchd install and the desktop notifications need macOS.
 
-### 1. Run the engine
+### 1. Run the development stack
 
 ```sh
 git clone https://github.com/mfittko/market-signals
-cd market-signals
-node scripts/signal-server.mjs        # dashboard on http://127.0.0.1:8787
-```
-
-Open http://127.0.0.1:8787. The dashboard shows the settings and does not save them. Set the LLM provider and the `watchers` (the combos you want alerts for, such as `"WTICO/USD|M5"`) by hand in `data/settings.json`, which is gitignored. The console has its own settings and does not read this file. See [docs/engine.md](docs/engine.md) for the full engine reference.
-
-### 2. Run the console dev stack
-
-```sh
-cd platform
+cd market-signals/platform
 scripts/dev.sh up        # development stack on .dev/dev/ms.db, control plane :8081, worker, console :3000
 scripts/smoke.sh         # end-to-end check with the mock agent, about 10 seconds
 # open http://127.0.0.1:3000 in a browser
@@ -54,9 +45,9 @@ scripts/dev.sh down      # stops the development stack
 
 `scripts/dev.sh status` shows what runs, and `scripts/dev.sh logs` tails the logs. Do not pipe the launcher into another command. `dev.sh up` writes its own tokens into `platform/.dev/dev/env` (mode 600, gitignored). Each checkout has its own development SQLite file. One development stack runs at a time: a second concurrent `dev.sh up` fails with a clear message that names this checkout's `.dev/dev/up.lock` or the port 8081 or 3000 another checkout's stack holds. The launchd jobs run the live stack from `platform/.dev/env` on `platform/.dev/ms.db`, API 8080 and console 3737, so both stacks run at once. The LLM agent reads its endpoint, model and key from the platform settings store on every model call. Enter them on the console Settings page ([Settings store](platform/README.md#settings-store)). Without a key the `llm` agent's runs fail with `model gateway: not_configured`. The mock agent always runs, and the `claude-code` agent runs when the local `claude` CLI is installed and logged in. Details are in [platform/README.md](platform/README.md).
 
-### 3. Install under launchd
+### 2. Install under launchd
 
-Run `platform/scripts/switch-launchd.sh` from the main checkout. `up` installs the console stack as three KeepAlive jobs (`com.market-signals.platform-api`, `-worker` and `-web`). It installs no Node engine. `up` refuses in a git worktree of the main checkout, because the launchd jobs run `dev.sh run`, which serves the live file `platform/.dev/ms.db` of the main checkout only. A separate clone counts as its own main checkout. `up` reads `backupDir` from `data/settings.json` and writes nothing to that file. A missing file, or one that holds no JSON object, stops `up` before any change, so a new clone needs the file first, for example `{"backupDir": "/Volumes/Backup/ms"}`. The alert links of Go open the `consoleUrl` of the Go settings, or `http://127.0.0.1:3737` when it is unset. Change it with `PATCH /api/v1/settings`.
+Run `platform/scripts/switch-launchd.sh` from the main checkout. `up` installs the console stack as three KeepAlive jobs (`com.market-signals.platform-api`, `-worker` and `-web`). `up` refuses in a git worktree of the main checkout, because the launchd jobs run `dev.sh run`, which serves the live file `platform/.dev/ms.db` of the main checkout only. A separate clone counts as its own main checkout. `up` reads `backupDir` from `data/settings.json` and writes nothing to that file. A missing file, or one that holds no JSON object, stops `up` before any change, so a new clone needs the file first, for example `{"backupDir": "/Volumes/Backup/ms"}`. The alert links of Go open the `consoleUrl` of the Go settings, or `http://127.0.0.1:3737` when it is unset. Change it with `PATCH /api/v1/settings`.
 
 ```sh
 platform/scripts/switch-launchd.sh status                          # read-only
@@ -95,7 +86,7 @@ No command restores the files of the Node engine. If `data/settings.json` is los
 
 ## Testing
 
-Engine unit tests. They use a fixture database and fake provider binaries, assert the served page, and make no network calls. They include the golden-fixture replay and the engine side of the control-plane hook.
+Node unit tests of the skills, the platform shell scripts and the console helpers. They make no network calls.
 
 ```sh
 npm test
@@ -104,14 +95,7 @@ npm run verify            # packaging check + unit tests (+ console typecheck an
 
 Node and npm are the toolchain. The `packageManager: bun` pin in package.json exists only so the dev-loops gate validation runner can pick a runtime for these same scripts.
 
-The golden fixtures in [test/golden/](test/golden/README.md) record what the engine computes for fixed synthetic inputs: indicators, fills, sizing, halts and attribution. A port or refactor replays them. `node scripts/golden-fixtures.mjs` verifies the committed indicators, portfolio and strategies fixtures, and `--write` regenerates them. Go replays the portfolio fills (`platform/internal/fill`), the strategy resolution (`platform/internal/strategy`) and the ATR, RSI, EMA, MACD, Bollinger, VWAP, volume ratio, Supertrend, flip, ADX, resampling and higher-timeframe Supertrend indicators and the indicator summary (`platform/internal/indicator`). The monitor fixtures (`monitor.json`) are recorded and verified in Go: run `go test ./internal/monitor -run TestGoldenReplay` in `platform/`, with `-update` to re-record them.
-
-Browser walkthrough of the engine dashboard: the settings modal with its tabs, the portfolio modal and the bot modal, at six viewports (four orientations and both sides of the 900 px breakpoint). This is dev-only. CI runs it as an opt-in matrix job when the served page changes.
-
-```sh
-npm i && npx playwright install webkit
-npm run test:e2e
-```
+The golden fixtures in [test/golden/](test/golden/README.md) record what the removed Node engine computed for fixed synthetic inputs: indicators, fills, sizing, halts and attribution. They are frozen data. Go replays the portfolio fills (`platform/internal/fill`), the strategy resolution (`platform/internal/strategy`) and the ATR, RSI, EMA, MACD, Bollinger, VWAP, volume ratio, Supertrend, flip, ADX, resampling and higher-timeframe Supertrend indicators and the indicator summary (`platform/internal/indicator`). The monitor fixtures (`monitor.json`) are recorded and verified in Go: run `go test ./internal/monitor -run TestGoldenReplay` in `platform/`, with `-update` to re-record them.
 
 Go suite. Every test opens its own SQLite file under a temporary directory, so the suite needs no database service and no env file. CI runs the same command:
 
@@ -133,21 +117,6 @@ Site build. It renders `site/content/*.md` into `_site/` (gitignored).
 npm i --no-save --no-package-lock marked@18.0.14
 node scripts/build-site.mjs
 ```
-
-## Engine reference
-
-The engine reference lives in [docs/engine.md](docs/engine.md). The engine is end of life and gets no new features (https://github.com/mfittko/market-signals/issues/345). The reference covers:
-
-- the decision cycle and the two signal kinds (supertrend flips and volume impulses),
-- the dashboard on port 8787,
-- per-combo bots, versioned strategies and the virtual CFD portfolio,
-- trader memory,
-- the four gates and their prompts,
-- market-sentinel news and the NewsAPI.ai and GNews providers,
-- provider configuration in `data/settings.json`, the verdict budget, the fallback provider and Pushover,
-- opt-in live prediction (`TYPESAFE_API_KEY`, `predictionEnabled`, `/api/predict` and `/api/predictions`),
-- the `data/` layout,
-- the agent skills, backtesting and packaging.
 
 ## Roadmap
 
@@ -176,6 +145,6 @@ The milestones and their issues are public at https://github.com/mfittko/market-
 | [v0.19.0](https://github.com/mfittko/market-signals/milestone/19) | News and market-data extensions |
 | [v0.20.0](https://github.com/mfittko/market-signals/milestone/20) | Operator console, admin CLI and research campaigns |
 
-The Node engine is end of life. Most milestones from v0.4.0 to v0.12.0 move its work to Go, and v0.12.0 removes Node. The plan and the parity inventory are in https://github.com/mfittko/market-signals/issues/345.
+Most milestones from v0.4.0 to v0.12.0 moved the work of the Node engine to Go, and v0.12.0 removes the engine. The plan and the parity inventory are in https://github.com/mfittko/market-signals/issues/345.
 
 The agent platform arrived in https://github.com/mfittko/market-signals/pull/232. The umbrella epic is https://github.com/mfittko/market-signals/issues/229.

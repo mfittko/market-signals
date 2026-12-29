@@ -1,6 +1,6 @@
 # Fill spec
 
-This spec fixes how one completed bar closes a position at its stop or its target, and at which price. The Node engine is the reference: `simulateFills` in [`scripts/bot.mjs`](../scripts/bot.mjs) and the `fills-stop-target-gap` case in [`test/golden/portfolio.json`](../test/golden/portfolio.json). The Go function is `fill.Check` in [`platform/internal/fill`](../platform/internal/fill/fill.go). The position monitor (`monitor.Step`) and the Go backtest (`backtest.Run`) both call it.
+This spec fixes how one completed bar closes a position at its stop or its target, and at which price. The [removed Node engine](engine.md) is the reference: `simulateFills` in `scripts/bot.mjs` and the `fills-stop-target-gap` case in [`test/golden/portfolio.json`](../test/golden/portfolio.json). The Go function is `fill.Check` in [`platform/internal/fill`](../platform/internal/fill/fill.go). The position monitor (`monitor.Step`) and the Go backtest (`backtest.Run`) both call it.
 
 ## Rules
 

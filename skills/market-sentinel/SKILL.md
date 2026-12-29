@@ -56,13 +56,11 @@ node skills/market-sentinel/scripts/sentinel_briefing.mjs --output-file /tmp/sen
 # offline/test path (no network): --fixture <path-to-json-array>
 ```
 
-## Background cache + context injection (issue #86)
+## Who runs this skill
 
-`scripts/news.mjs`'s `refreshNewsCache` polls this skill in-process on every watcher tick, staleness-gated
-per instrument (~8 min), bounded, and cache-only (no signals/notifications/bot decisions). The alert filter
-and bot deliberation contexts (`scripts/supertrend.mjs`) read a compact `sentinel: {escalation, headlines,
-asOf}` block from that cache, only when it has recent rows for the instrument — advisory context, never a
-reason to bypass the stop/risk clamps.
+The chat tool `sentinel_news` of the console runs `sentinel_news.mjs --json` (`platform/cmd/api/chat_tools.go`).
+The control plane polls the free sources with its own Go code (`platform/internal/news`) for the alert filter,
+the bots and the agents. News is advisory context, never a reason to bypass the stop/risk clamps.
 
 ## NewsAPI.ai preferred provider (issue #104)
 
@@ -70,49 +68,21 @@ When `NEWSAPI_AI_KEY` is set, NewsAPI.ai (Event Registry) is the **preferred, ef
 **NewsAPI.ai-first, union (#115 revisited, #149):** in-window NewsAPI.ai and free-stack items are **merged**,
 not either/or — completeness beats speed. NewsAPI.ai items go first, so on a canonical (url/fuzzy-title)
 collision the richer NewsAPI.ai item wins the dedup. `out.newsApiAi.authoritative` is now diagnostic only: it
-flags that the paid provider returned in-window items and is not in shadow mode. The free sources are also
-recorded in the provenance log (`observed`) for the trial benchmark. Without a key, behavior is
+flags that the paid provider returned in-window items and is not in shadow mode. Without a key, behavior is
 byte-for-byte the free stack. Never a single point of failure: any error/timeout/quota falls back to the free
 sources, and news stays advisory — it never bypasses the deterministic risk clamps or opens a trade.
 
-**Primary path is on-demand at decision points.** A fresh flip being filtered, or a bot deliberation, triggers
-a live NewsAPI.ai pull (`getArticles`, query-filtered) at that moment via `sentinelDecisionContext`. A
-`sentinel_news` tool call also fetches live. So a trial token is spent when a decision is weighed or the tool is
-called. The filter + bot judging the same flip share one pull (a ~5-min throttle). The persisted budget caps only
-the engine's own pulls. When it is used up, these pulls stop, and decisions use the other providers and the
-articles already stored. `sentinel_news` requests are not counted against the budget and continue after it is
-used up.
+Each run with a key and a mode other than `off` makes one paid request (`getArticles`, query-filtered). No budget
+stops these requests.
 
-Config lives in **`data/settings.json`** (like `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`) — the running watcher/bot resolve it from settings first, then the process env as a fallback (the LaunchAgent never loads `.env`). Edit the file by hand; in `auto` mode adding the key is the only opt-in needed:
+The script reads its config from the environment. The chat tool passes the values of the console's settings store:
 
-```jsonc
-// data/settings.json
-{
-  "NEWSAPI_AI_KEY": "<trial key>",       // enables NewsAPI.ai
-  "NEWSAPI_AI_MODE": "auto",             // auto | shadow | off
-  "NEWSAPI_AI_INSTRUMENTS": "WTICO/USD", // allowlist; empty ⇒ all sentinel instruments
-  "NEWSAPI_AI_REQUEST_BUDGET": "1800",   // persisted global cap on the engine's own pulls; sentinel_news is not counted
-  "NEWSAPI_AI_BACKGROUND": "1"           // OPT-IN: also poll every tick (off by default; latency benchmark)
-}
-```
+- `NEWSAPI_AI_KEY` enables NewsAPI.ai.
+- `NEWSAPI_AI_MODE` is `auto` (default), `shadow` (fetch, but keep the articles out of the output) or `off`.
+- `NEWSAPI_AI_INSTRUMENTS` is an allowlist such as `WTICO/USD`. Empty means all instruments.
 
-**Source footnotes (issue #116).** Off by default. **Settings-only** (unlike the
-`NEWSAPI_AI_*` keys above, this toggle is not read from the process env). Set
-`sentinelSourceFootnotes: "1"` in `data/settings.json` and the copilot will add a footnote to each headline naming the
-feed it was fetched from — `newsapi-ai` vs `google-news`/`gdelt` — separately from
-the publisher's markdown link. The fetch provider is persisted on the `news` cache
-(nullable `provider` column) so filter/bot decision blocks can surface it too;
-`newsContextFor(..., { sourceFootnotes: true })` opts a caller in.
-
-(The same names also work as process env vars for the CLI / local dev.)
-
-The background poller (`refreshNewsCache`) is **off by default** — set `NEWSAPI_AI_BACKGROUND=1` only to run
-continuous sampling for the latency benchmark. Provenance is logged to `news_provider_observations`; the trial
-report reads it (read-only, spends no tokens):
-
-```bash
-node scripts/news-provider-report.mjs --instrument WTICO/USD --since 2026-07-24 [--json]
-```
+GNews, a second provider, reads `GNEWS_KEY`, `GNEWS_MODE` and `GNEWS_INSTRUMENTS` the same way. Its mode is `off` by
+default. The articles of a free GNews key are 12 hours old.
 
 ## Options
 

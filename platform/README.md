@@ -5,10 +5,10 @@ The Go control plane takes over from the end-of-life Node engine one job kind at
 to the [Go paper ledger](#paper-ledger) only when `jobOwner.bot` is `go`. Until then the Node engine decides and books.
 
 ```
-Node engine ──snapshot──▶ Go control plane ──claim (lease + fence)──▶ Go worker ──▶ runtime (mock | llm | claude-code)
-     │  ▲                      │  ▲  SQLite                                │
-     │  └──engine decision─────┘  └── run events, tool audit ◀── tool gateway (allowlist, budget, scope)
-     └── deterministic exits, fills, kill switch (unchanged)         │
+cycles, monitor, operator ──snapshot──▶ run queue ──claim (lease + fence)──▶ Go worker ──▶ runtime (mock | llm | claude-code)
+                                            ▲  SQLite                                │
+                                            └── run events, tool audit ◀── tool gateway (allowlist, budget, scope)
+                                                                     │
                                                                      ▼
                                      Next.js console ◀── SSE ── durable event log
 ```
@@ -189,18 +189,11 @@ Known limits:
 - The api does not limit login attempts.
 - `scripts/smoke.sh` does not work on a stack with a login.
 
-## Feed it real engine events
+## Engine events
 
-Start the engine with the hook enabled. Use a copy of `data/` so nothing touches the live database.
-
-```sh
-MS_NO_NOTIFY=1 MS_CONTROL_PLANE_URL=http://127.0.0.1:8081 MS_INGEST_TOKEN=$(grep INGEST platform/.dev/dev/env | cut -d= -f2) \
-  node scripts/signal-server.mjs --port 4123 --db <copy>/candles.db --settings <copy>/settings.json
-```
-
-Each bot deliberation sends one immutable snapshot before the decision and the engine's own decision after it.
-The console then shows whether the agent agreed. Delivery failures are swallowed, so an absent control plane never
-changes or delays a bot decision.
+`POST /api/v1/events` takes an engine event, one immutable snapshot, and `POST /api/v1/events/{key}/legacy` takes the
+decision that belongs to it. The Node engine sent both until its removal. Now only `scripts/smoke.sh` and
+`web/e2e/seed.sh` send them, to create runs. The console shows whether the agent agreed with the decision.
 
 An engine event is late when Go receives it more than 2 bars after its bar closed: `asOf` names the newest complete
 bar by its open time, so the event is late once the receive time is past `asOf` + 3 bar durations. The rule is the
@@ -235,7 +228,6 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | Failure, malformed output, exhausted attempts and expiry all end in a recorded hold | `queue_test.go`, `runtime_test.go` |
 | An invalid proposal (wrong-side stop, halted, stale, foreign position) is rejected and stays uncommitted | `domain/decision_test.go`, `queue_test.go` |
 | Timed follow-up releases the worker and resumes with a fresh attempt | `queue_test.go` |
-| The engine keeps deciding when the control plane is down | `test/control-plane.test.mjs` |
 | A settings write with an unknown key, a wrong type or a path is refused and stores nothing; secrets read masked | `settings/store_test.go`, `api/settings_test.go` |
 | An api start and the history import keep the Go settings, strategies and memories | `cmd/api/main_test.go` `TestStartIgnoresALegacySettingsFile`, `legacy/import_test.go` `TestImportKeepsGoStrategiesAndMemories` |
 | An enabled `bot.bots` entry without its watcher pair, and the removal of a watched pair of an enabled flat bot, are refused in the write transaction; job owner flags and `botModelCalls` change only through the operator routes | `settings/store_test.go`, `api/settings_test.go` |
@@ -251,7 +243,6 @@ Run everything:
 
 ```sh
 (cd platform && go test -p 1 -race -count=1 ./...)   # every test opens its own SQLite file
-node --test test/control-plane.test.mjs              # from the repo root
 ```
 
 The Go tests need no database service and no env file. Each test opens a migrated SQLite file under its own

@@ -3,100 +3,76 @@ version: 1
 # CI is set up (.github/workflows/ci.yml), so the dev-loop CI gate is back in
 # force with shipped defaults (both gates require green CI). No overrides needed.
 
-# UI-review recipe (signal-server web app). The signal-server has no auth, so no
-# login recipe; flows are the explicit allowlist for /loop-review-ui.
-# Worktrees get tracked files only: no worktree.entries copy or link of data/
-# (about 42 GB of live market data). The server below creates an empty
-# data/candles.db in the worktree on first db access; a missing
-# data/settings.json reads as {}. The server refuses every settings, strategy
-# and memory save, so a flow that saves ends on the refusal beside the control.
+# UI-review recipe for the console (platform/web). It builds the api and the
+# console of the checkout and starts both on one new SQLite file below tmp/ of
+# the worktree. The api listens on 127.0.0.1:4124 and the console on
+# 127.0.0.1:4123. The recipe reads no env file, uses no data/ file and starts no
+# worker. The api gets a clean environment without provider keys, and its new
+# store names no model provider, so it makes no paid call and sends no message.
+# It reads public prices and headlines, so the charts have candles. The recipe
+# needs go, pnpm and curl. The drive needs WebKit and @playwright/test in the
+# worktree.
 uiReview:
   run:
-    command: "MS_NO_NOTIFY=1 node scripts/signal-server.mjs --port 4123"
-    readyUrl: "http://127.0.0.1:4123/"
-    readyTimeoutMs: 60000
+    command: |
+      set -eu
+      if curl -s -o /dev/null http://127.0.0.1:4124/; then echo "port 4124 is in use" >&2; exit 1; fi
+      run="$PWD/tmp/ui-review-stack"
+      command rm -rf "$run"
+      mkdir -p "$run"
+      cd platform
+      go build -o "$run/api" ./cmd/api
+      cd web
+      export MS_API_URL=http://127.0.0.1:4124
+      CI=true pnpm install --frozen-lockfile
+      pnpm build
+      (cd .. && exec env -i PATH=/usr/bin:/bin HOME="$run" MS_DB_PATH="$run/ms.db" MS_API_ADDR=127.0.0.1:4124 \
+        MS_ALLOWED_ORIGINS=127.0.0.1:4123 MS_WORKER_TOKEN=ui-review MS_INGEST_TOKEN=ui-review "$run/api" -seed) &
+      exec pnpm exec next start -p 4123 -H 127.0.0.1
+    # the console forwards this path to the api, so an answer proves that both run
+    readyUrl: "http://127.0.0.1:4123/api/v1/health"
+    readyTimeoutMs: 420000
+    rowTeardown:
+      withWorktree: true
+  # Every page at a desktop size, on a phone and on a phone held sideways. A flow
+  # without pathPatterns runs for each pull request.
   flows:
-    - name: chart-latest
-      pathPatterns: ["scripts/signal-server.mjs", "scripts/lib/chart-maths.mjs"]
+    - name: desktop
       steps:
-        - { action: goto, path: "/", name: latest-signal-chart }
-    - name: chart-deep-link
-      pathPatterns: ["scripts/signal-server.mjs", "scripts/supertrend.mjs", "scripts/lib/chart-maths.mjs"]
+        - { action: goto, path: "/", name: desk, viewport: { width: 1440, height: 900 } }
+        - { action: goto, path: "/instruments/bco-usd", name: instrument }
+        - { action: goto, path: "/portfolio", name: portfolio }
+        - { action: goto, path: "/evaluation", name: evaluation }
+        - { action: goto, path: "/strategies", name: strategies }
+        - { action: goto, path: "/alerts", name: alerts }
+        - { action: goto, path: "/runs", name: runs }
+        - { action: goto, path: "/runs/coverage", name: coverage }
+        - { action: goto, path: "/settings", name: settings }
+        - { action: goto, path: "/catalogue", name: catalogue }
+    - name: phone
       steps:
-        - { action: goto, path: "/?instrument=WTICO%2FUSD&granularity=M5&t=2026-07-22T10%3A15%3A00.000000000Z", name: deep-linked-signal }
-    - name: chat-threads-view-scope
-      pathPatterns: ["scripts/signal-server.mjs"]
+        - { action: goto, path: "/", name: desk, viewport: { width: 390, height: 844 } }
+        - { action: goto, path: "/instruments/bco-usd", name: instrument }
+        - { action: goto, path: "/portfolio", name: portfolio }
+        - { action: goto, path: "/evaluation", name: evaluation }
+        - { action: goto, path: "/strategies", name: strategies }
+        - { action: goto, path: "/alerts", name: alerts }
+        - { action: goto, path: "/runs", name: runs }
+        - { action: goto, path: "/runs/coverage", name: coverage }
+        - { action: goto, path: "/settings", name: settings }
+        - { action: goto, path: "/catalogue", name: catalogue }
+    - name: phone-sideways
       steps:
-        - { action: goto, path: "/?instrument=WTICO%2FUSD&granularity=M5", name: threads-wti-m5 }
-        - { action: goto, path: "/?instrument=WTICO%2FUSD&granularity=M1", name: threads-wti-m1 }
-    # portfolio modal needs a seeded portfolio; the declarative flow only loads
-    # the page (section hidden on a fresh db is valid) — the modal drive runs in
-    # the manual seeded UI-review pass documented on the PR.
-    - name: portfolio-view
-      pathPatterns: ["scripts/signal-server.mjs", "scripts/portfolio.mjs"]
-      steps:
-        - { action: goto, path: "/", name: portfolio-section }
-    - name: chart-indicators
-      pathPatterns: ["scripts/signal-server.mjs", "scripts/indicators.mjs", "scripts/axis-snapshot.mjs"]
-      steps:
-        - { action: goto, path: "/?ind=ema%2Cbb%2Cvwap%2Crsi", name: indicators-on }
-        - { action: goto, path: "/", name: indicators-off }
-    - name: settings-save-refused
-      pathPatterns: ["scripts/signal-server.mjs", "vendor/app.html"]
-      steps:
-        - { action: goto, path: "/", name: open-config }
-        - { action: click, selector: "#cfgbtn", name: open-settings-modal }
-        # the modal reopens on the LAST-USED tab (persisted in localStorage), so a
-        # sibling flow that visited another tab would leave the model field absent.
-        # Every settings flow names its own tab. The model input renders only for
-        # a provider that takes a model, and empty settings select provider none,
-        # so the flow selects openai first.
-        - { action: click, selector: "#cfgTabs button[data-tab=llm]", name: llm-provider-tab }
-        - { action: select, selector: "#f-provider", value: "openai", name: select-openai-provider }
-        - { action: fill, selector: "#f-__model", value: "ui-review-model", name: fill-model }
-        - { action: click, selector: "#cfg button", name: save-refused }
-    # the GNews fields (second opt-in news provider, alongside NEWSAPI_AI_*) live
-    # on the News provider tab — drive them so the review loop actually renders
-    # the masked key input and the off/shadow/auto mode select, not just the
-    # LLM-tab fields the settings-save-refused flow above already covers.
-    - name: settings-news-gnews
-      pathPatterns: ["scripts/signal-server.mjs", "vendor/app.html"]
-      steps:
-        - { action: goto, path: "/", name: open-config }
-        - { action: click, selector: "#cfgbtn", name: open-settings-modal }
-        - { action: click, selector: "#cfgTabs button[data-tab=news]", name: news-provider-tab }
-        - { action: fill, selector: "#f-GNEWS_KEY", value: "ui-review-gnews-key", name: fill-gnews-key }
-        - { action: select, selector: "#f-GNEWS_MODE", value: "shadow", name: select-gnews-mode }
-        - { action: click, selector: "#cfg button", name: save-refused }
-    # the gates/standing-notes panel is global config: it lives in the ⚙ modal,
-    # lazy-mounted on first open of its tab.
-    - name: settings-gates-notes
-      pathPatterns: ["scripts/signal-server.mjs", "vendor/app.html", "scripts/gate-prompts.mjs", "scripts/memories.mjs"]
-      steps:
-        - { action: goto, path: "/", name: open-config }
-        - { action: click, selector: "#cfgbtn", name: open-settings-modal }
-        - { action: click, selector: "#cfgTabs button[data-tab=global]", name: gates-notes-tab }
-        - { action: click, selector: "#gatesTabs button[data-tab=recheck]", name: recheck-gate-panel }
-    # Pushover fields (opt-in push target) live in the Advanced tab,
-    # next to notifierBin — never a real Pushover request, just the fields render.
-    - name: settings-advanced-pushover
-      pathPatterns: ["scripts/signal-server.mjs", "vendor/app.html", "scripts/lib/pushover.mjs"]
-      steps:
-        - { action: goto, path: "/", name: open-config }
-        - { action: click, selector: "#cfgbtn", name: open-settings-modal }
-        - { action: click, selector: "#cfgTabs button[data-tab=adv]", name: advanced-tab }
-        - { action: fill, selector: "input[name=PUSHOVER_TOKEN]", value: "ui-review-token", name: fill-pushover-token }
-        - { action: fill, selector: "input[name=PUSHOVER_USER]", value: "ui-review-user", name: fill-pushover-user }
-    # verdict-budget + fallback-provider fields: NOT contextual on the
-    # provider select, so they render regardless of which provider is active.
-    - name: settings-llm-fallback
-      pathPatterns: ["scripts/signal-server.mjs", "vendor/app.html", "scripts/supertrend.mjs"]
-      steps:
-        - { action: goto, path: "/", name: open-config }
-        - { action: click, selector: "#cfgbtn", name: open-settings-modal }
-        - { action: fill, selector: "#f-filterMaxCompletionTokens", value: "20000", name: fill-verdict-budget }
-        - { action: select, selector: "#f-llmFallbackProvider", value: "anthropic", name: select-fallback-provider }
-        - { action: click, selector: "#cfg button", name: save-refused }
+        - { action: goto, path: "/", name: desk, viewport: { width: 844, height: 340 } }
+        - { action: goto, path: "/instruments/bco-usd", name: instrument }
+        - { action: goto, path: "/portfolio", name: portfolio }
+        - { action: goto, path: "/evaluation", name: evaluation }
+        - { action: goto, path: "/strategies", name: strategies }
+        - { action: goto, path: "/alerts", name: alerts }
+        - { action: goto, path: "/runs", name: runs }
+        - { action: goto, path: "/runs/coverage", name: coverage }
+        - { action: goto, path: "/settings", name: settings }
+        - { action: goto, path: "/catalogue", name: catalogue }
 
 # Dev-loop tracker board (operator, 2026-07-22): user project 5 is the queue.
 # Lives under tracker.board; the installed CLI rejects the old queue.board key.

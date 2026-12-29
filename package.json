@@ -7,13 +7,9 @@
   "engines": {
     "node": ">=22.18"
   },
-  "description": "Local, self-hosted trading-signals dashboard + LLM copilot: supertrend flip alerts filtered by an LLM gate, paper-trading bots, and agent skills. Plain Node, zero runtime deps.",
+  "description": "Local, self-hosted signal desk for one trader: a Go control plane with a Next.js console in platform/, and agent skills in plain Node with zero runtime deps.",
   "scripts": {
     "verify": "node scripts/verify.mjs",
-    "test": "env -u MS_CONTROL_PLANE_URL -u MS_INGEST_TOKEN MS_NO_NOTIFY=1 node --test test/*.test.mjs",
-    "test:e2e": "env -u MS_CONTROL_PLANE_URL -u MS_INGEST_TOKEN MS_NO_NOTIFY=1 node --test test/e2e/*.e2e.mjs"
-  },
-  "devDependencies": {
-    "playwright": "^1.60.0"
+    "test": "env -u MS_CONTROL_PLANE_URL -u MS_INGEST_TOKEN MS_NO_NOTIFY=1 node --test test/*.test.mjs"
   }
 }

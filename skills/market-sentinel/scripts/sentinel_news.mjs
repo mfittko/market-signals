@@ -8,7 +8,7 @@
  * failure-isolated: a dead feed yields [] + a log line, never a throw.
  *
  * Mirrors skills/fxempire-analysis/scripts/fxempire_articles.mjs's shape:
- * emits JSON via --json, wired as a CHAT_TOOL by scripts/signal-server.mjs.
+ * emits JSON via --json, run as a chat tool by platform/cmd/api/chat_tools.go.
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -613,8 +613,7 @@ export async function fetchSentinelNews({
   // NewsAPI.ai (issue #104): failure-isolated like every other source. Fetched
   // via the on-demand getArticles path; a failure yields [] + a log line and
   // the free stack carries the tick. shadow mode records but never merges.
-  // The outcome (ok/status) is captured — not swallowed — so the persistence
-  // layer (scripts/news.mjs) can drive the request budget + circuit breaker.
+  // The outcome (ok/status) is captured — not swallowed — and reported in the result.
   let newsApiItems = [];
   let shadowItems = [];
   let newsApiOutcome = null;

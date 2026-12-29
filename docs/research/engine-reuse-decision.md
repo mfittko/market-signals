@@ -16,7 +16,7 @@ https://github.com/mfittko/market-signals/issues/343 moved the paper ledger and 
 
 The research evaluator in [`registry/evaluator/engine/fills.py`](registry/evaluator/engine/fills.py) resolves fills on bid and ask bars for research campaigns. It is a separate research tool.
 
-The Go ledger is the authority by decision. Its runtime cutover is still open: the live paper trades are still booked by the Node ledger in [`scripts/portfolio.mjs`](../../scripts/portfolio.mjs), and the switch belongs to the cutover epic https://github.com/mfittko/market-signals/issues/345.
+The Go ledger is the authority by decision. Its runtime cutover is still open: the live paper trades are still booked by the Node ledger in [`scripts/portfolio.mjs`](https://github.com/mfittko/market-signals/blob/1b6155d917335aaaa3a85b4bff0b9010d20c1f2a/scripts/portfolio.mjs), and the switch belongs to the cutover epic https://github.com/mfittko/market-signals/issues/345.
 
 ## Decision
 

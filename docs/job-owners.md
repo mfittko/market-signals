@@ -616,8 +616,9 @@ An edit of the engine files does not reach Go. Make each edit here:
 - Gate prompts: `POST /api/v1/gate-prompts`. The body `{"action": "save", "gate": "<gate>", "prompt": "<text>"}` stores
   a new draft. The body `{"action": "activate", "id": <id>}` or `{"action": "deactivate", "id": <id>}` changes the
   activation. Take the id from `GET /api/v1/gate-prompts`.
-- Memories: the console chat or `POST /api/v1/memories`, as
-  [engine.md](engine.md#read-only-settings-strategies-and-memories) shows.
+- Memories: the console chat adds one. `POST /api/v1/memories` changes one with the body
+  `{"action": "edit", "id": <id>, "content": "<text>"}`, `{"action": "reweight", "id": <id>, "weight": <1 to 5>}` or
+  `{"action": "archive", "id": <id>}`. Take the id from `GET /api/v1/memories`.
 
 Do not revert the handoff change, and do not deploy a commit from before it. The api of such a commit imports
 `data/settings.json` at each start and overwrites Go settings with the old values of that file.
