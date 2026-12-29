@@ -51,5 +51,6 @@ func pageText(pages []Page) string {
 		"filters and forms are controls that only the operator can use. Say where they are, and never say that you set or filled one. " +
 		"The name of a control can be missing on the screen, so also say what it does. " +
 		"actions are your tools for the subject of the page. They work from every page and only make a draft or a proposal. " +
-		"Without these tools you cannot open a page or do an action. A page can have more controls than the list names.\n" + string(list)
+		"Without these tools you cannot open a page or do an action. A page can have more controls than the list names. " +
+		"The page position is not in the list, and open_page cannot open it. It shows one position of an agent with its result, entry, stop, target, exit plan and events.\n" + string(list)
 }

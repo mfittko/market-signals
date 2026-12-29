@@ -90,8 +90,12 @@ func TestPageMapIsComplete(t *testing.T) {
 			t.Errorf("incomplete page %+v", p)
 		}
 	}
+	text := pageText(Pages)
+	if !strings.Contains(text, "The page position is not in the list, and open_page cannot open it.") || slices.Contains(names, "position") {
+		t.Errorf("the page position must be in the text and not in the list: %s", text)
+	}
 	// four characters are about one token, and each model call pays for the text
-	if n := len(pageText(Pages)); n > 4500 {
+	if n := len(text); n > 4500 {
 		t.Errorf("the text of the map has %d bytes", n)
 	}
 }

@@ -578,11 +578,12 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
 
 ### Map of the pages
 
-`internal/chat/pages.json` is the only list of the pages that the copilot knows. For each page it holds the name, the title,
-what the page shows, the form of its id, its filters, its forms with their fields and its actions. An action is the name of a
-chat tool that makes a draft or a proposal. The name of a filter, a form or a field is a visible label or the accessible name
-of the control or of its group. `Tab` and `Strategy text` are plain descriptions. So a name can be missing on the screen, and
-the system text says so. The file holds no live value and no secret.
+`internal/chat/pages.json` is the only list of the pages that the copilot can open. The copilot also knows the page
+`position`, which it cannot open. One sentence in `internal/chat/pages.go` describes that page. For each page of the list, the
+file holds the name, the title, what the page shows, the form of its id, its filters, its forms with their fields and its
+actions. An action is the name of a chat tool that makes a draft or a proposal. The name of a filter, a form or a field is a
+visible label or the accessible name of the control or of its group. `Tab` and `Strategy text` are plain descriptions. So a
+name can be missing on the screen, and the system text says so. The file holds no live value and no secret.
 
 - Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,000 tokens, also for a model
   without tools. The text says that only the operator uses the filters and forms.
