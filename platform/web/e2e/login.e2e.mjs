@@ -170,6 +170,22 @@ await scenario('every page asks for the login and a failed connection does not',
   assert.equal(await form(page).count(), 0, 'a failed connection opened the form');
 });
 
+await scenario('the settings page has no page error without a session or with the short health answer', `${NAME}:${PASSWORD}`, 1440, async ({ page, base }) => {
+  const errors = [];
+  // WebKit reports a request that a reload cancels as a page error
+  page.on('pageerror', (e) => { if (!/^Fetch API cannot load .* due to access control checks/.test(String(e))) errors.push(String(e)); });
+  await page.goto(`${base}/settings`);
+  await onlyLogin(page);
+  assert.deepEqual(errors, []);
+
+  // the session ends after the settings answer and before the health answer
+  await page.route('**/api/v1/health', (route) => route.fulfill({ json: { ok: true, build: { commit: 'e2e', dirty: false, builtAt: null } } }));
+  await logIn(page);
+  const bots = page.getByRole('group', { name: 'Paper bots', exact: true });
+  await bots.getByText('0 of 0 on', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
 await scenario('the login page reads no data and replaces a page whose session ends', `${NAME}:${PASSWORD}`, 1440, async ({ page, context, base }) => {
   const sent = [];
   await page.goto(base + INSTRUMENT);

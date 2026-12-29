@@ -160,9 +160,6 @@ func seedPages(t *testing.T, s *Server, n int, suffix string) {
 	t.Helper()
 	ctx, d := t.Context(), s.st.DB
 	pair := func(enabled bool) map[string]any { return map[string]any{"enabled": enabled} }
-	if _, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{"jobOwner.bot": "go"}, nil); err != nil {
-		t.Fatal(err)
-	}
 	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5,USD/JPY|M5",
 		"bot": map[string]any{"bots": map[string]any{"EUR/USD|M5": pair(true), "GBP/USD|M5": pair(false), "USD/JPY|M5": pair(true)}}}, nil); err != nil {
 		t.Fatal(err)
@@ -266,9 +263,6 @@ func TestChatPageData(t *testing.T) {
 func TestChatPageDataListsAFlatBot(t *testing.T) {
 	s, ask := pageServer(t)
 	ctx, d := t.Context(), s.st.DB
-	if _, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{"jobOwner.bot": "go"}, nil); err != nil {
-		t.Fatal(err)
-	}
 	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5,USD/JPY|M5",
 		"bot": map[string]any{"enabled": true, "watchers": "EUR/USD|M5"}}, nil); err != nil {
 		t.Fatal(err)

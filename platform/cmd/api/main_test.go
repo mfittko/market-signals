@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/api"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
@@ -66,6 +68,7 @@ type flipRig struct {
 	reply string
 	mu    sync.Mutex
 	hosts []string
+	log   bytes.Buffer // the log of the hooks
 }
 
 func newFlipRig(t *testing.T, values map[string]any) *flipRig {
@@ -97,7 +100,7 @@ func newFlipRig(t *testing.T, values map[string]any) *flipRig {
 	if _, err := marketdata.Upsert(t.Context(), r.d, "A/USD", "M5", cs); err != nil {
 		t.Fatal(err)
 	}
-	log := slog.New(slog.DiscardHandler)
+	log := slog.New(slog.NewTextHandler(&r.log, nil))
 	gw := runtime.NewGateway(storeSource(r.d), log)
 	gw.Record = api.RecordSpend(r.d)
 	gw.HTTP = &http.Client{Transport: toServer(strings.TrimPrefix(srv.URL, "http://"))}
@@ -119,10 +122,6 @@ func (r *flipRig) set(t *testing.T, o settings.Origin, patch map[string]any) {
 	if _, _, err := settings.Write(t.Context(), r.d, o, patch, nil); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func (r *flipRig) owner(t *testing.T, v string) {
-	r.set(t, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): v})
 }
 
 // cycle runs every hook for the M5 cycle that starts when bar i closes, and returns their joined errors.
@@ -153,26 +152,75 @@ func (r *flipRig) state(t *testing.T) string {
 	return fmt.Sprintf("requests=%d %s", len(r.hosts), s)
 }
 
-func TestCycleHooksJudgeAFlipOnlyWhileGoOwnsAlerts(t *testing.T) {
-	const idle = "requests=0 signals=0 snapshots=0 pending=0 deliveries=0 spend=0/0"
-	for _, tc := range []struct{ reply, want string }{
-		{`{"alert": true, "reason": "volume"}`, "requests=1 signals=1 snapshots=1 pending=1 deliveries=1 spend=1/1 alert volume 1"},
-		{`{"alert": false, "reason": "chop"}`, "requests=1 signals=1 snapshots=1 pending=0 deliveries=0 spend=1/1 suppress chop 0"},
+// A new store has no model key and no botModelCalls. The flip, which is also a bot event, reaches no model and no phone,
+// also when Pushover is on without its keys.
+func TestCycleHooksOfANewStoreSendNothingAndMakeNoPaidCall(t *testing.T) {
+	t.Chdir("../..") // the api runs in platform/, where the bot finds its spreads file
+	for _, tc := range []struct {
+		pushover       any
+		want, delivery string
+	}{
+		{nil, "requests=0 signals=1 snapshots=1 pending=0 deliveries=0 spend=0/0 unfiltered - 1", ""},
+		{true, "requests=0 signals=1 snapshots=1 pending=1 deliveries=1 spend=0/0 unfiltered - 1",
+			"1 pushover: PUSHOVER_TOKEN or PUSHOVER_USER is not set"},
+	} {
+		r := newFlipRig(t, map[string]any{"OPENAI_API_KEY": nil, "PUSHOVER_ENABLED": tc.pushover,
+			"bot": map[string]any{"bots": map[string]any{"A/USD|M5": map[string]any{"enabled": true, "strategyName": "trend"}}}})
+		if err := ledger.Seed(t.Context(), r.d, firstBalance, flipStart); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.d.Exec(`INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated)
+			VALUES ('trend',1,'rules','test',?,true,false,false)`, db.TS(flipStart)); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.cycle(t, 499); err != nil || r.state(t) != tc.want {
+			t.Fatalf("pushover %v: got %s %v\nwant %s", tc.pushover, r.state(t), err, tc.want)
+		}
+		// The bot settled the bar and stopped before the snapshot of a decision.
+		var marks, decisions int
+		if err := r.d.QueryRow(`SELECT (SELECT count(*) FROM ledger_requests WHERE op = 'mark'), (SELECT count(*) FROM snapshots)`).
+			Scan(&marks, &decisions); err != nil || marks != 1 || decisions != 0 {
+			t.Fatalf("pushover %v: %d marks, %d decisions %v", tc.pushover, marks, decisions, err)
+		}
+		if !strings.Contains(r.log.String(), `reason="paid model calls are off"`) {
+			t.Fatalf("pushover %v: the bot stopped for another reason: %s", tc.pushover, r.log.String())
+		}
+		var sent atomic.Int32
+		phone := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent.Add(1) }))
+		defer phone.Close()
+		push, at := alert.NewPushover(r.d), flipStart.Add(500*5*time.Minute)
+		push.URL = phone.URL
+		// a queued row is due at the wall clock, which is past the bars of the rig
+		if _, err := r.d.Exec(`UPDATE alert_deliveries SET next_attempt_at = ?`, db.TS(at)); err != nil {
+			t.Fatal(err)
+		}
+		d := alert.Dispatcher{DB: r.d, Adapters: []alert.Adapter{push}, Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return at }}
+		if err := d.Tick(t.Context()); err != nil || sent.Load() != 0 {
+			t.Fatalf("pushover %v: %d messages sent %v", tc.pushover, sent.Load(), err)
+		}
+		var delivery string // the attempts and the last error of the queued message
+		if err := r.d.QueryRow(`SELECT coalesce((SELECT attempts || ' ' || coalesce(last_error, '-') FROM alert_deliveries), '')`).
+			Scan(&delivery); err != nil || delivery != tc.delivery {
+			t.Fatalf("pushover %v: delivery %q %v, want %q", tc.pushover, delivery, err, tc.delivery)
+		}
+	}
+}
+
+// The flags that an older store can still hold change nothing.
+func TestCycleHooksJudgeAFlipWhateverTheOldOwnerFlags(t *testing.T) {
+	for _, tc := range []struct{ owner, reply, want string }{
+		{"", `{"alert": true, "reason": "volume"}`, "requests=1 signals=1 snapshots=1 pending=1 deliveries=1 spend=1/1 alert volume 1"},
+		{"node", `{"alert": true, "reason": "volume"}`, "requests=1 signals=1 snapshots=1 pending=1 deliveries=1 spend=1/1 alert volume 1"},
+		{"go", `{"alert": false, "reason": "chop"}`, "requests=1 signals=1 snapshots=1 pending=0 deliveries=0 spend=1/1 suppress chop 0"},
 	} {
 		r := newFlipRig(t, map[string]any{"provider": "openai"})
 		r.reply = tc.reply
-		for _, owner := range []string{"", "node"} { // "" leaves the flag unset
-			if owner != "" {
-				r.owner(t, owner)
-			}
-			if err := r.cycle(t, 499); err != nil || r.state(t) != idle {
-				t.Fatalf("owner %q: %s %v", owner, r.state(t), err)
-			}
+		if tc.owner != "" {
+			testutil.StoreOldOwnerFlags(t, r.d, tc.owner)
 		}
-		r.owner(t, "go")
 		for run := range 2 { // the second run repeats the cycle
 			if err := r.cycle(t, 499); err != nil || r.state(t) != tc.want {
-				t.Fatalf("run %d: got %s %v\nwant %s", run, r.state(t), err, tc.want)
+				t.Fatalf("owner %q, run %d: got %s %v\nwant %s", tc.owner, run, r.state(t), err, tc.want)
 			}
 		}
 		if r.hosts[0] != "api.openai.com" {
@@ -183,7 +231,6 @@ func TestCycleHooksJudgeAFlipOnlyWhileGoOwnsAlerts(t *testing.T) {
 
 func TestCycleHooksSendFlipsUnfilteredWithoutAProvider(t *testing.T) {
 	r := newFlipRig(t, map[string]any{"provider": "none"})
-	r.owner(t, "go")
 	if err := r.cycle(t, 499); err != nil || r.state(t) != "requests=0 signals=1 snapshots=1 pending=1 deliveries=1 spend=0/0 unfiltered - 1" {
 		t.Fatalf("%s %v", r.state(t), err)
 	}
@@ -192,7 +239,6 @@ func TestCycleHooksSendFlipsUnfilteredWithoutAProvider(t *testing.T) {
 func TestCycleHooksKeepTheAlertAtTheDailyCap(t *testing.T) {
 	r := newFlipRig(t, map[string]any{"provider": "openai-compatible", "OPENAI_BASE_URL": "https://compat.example", "model": "m",
 		"llmFallbackProvider": "openai", "llmDailyCapUsd": 1.0})
-	r.owner(t, "go")
 	if _, err := r.d.Exec(`INSERT INTO model_spend (call_site, provider, model, priced_as, prompt_tokens, completion_tokens, cost_usd)
 		VALUES ('chat', 'p', 'm', 'm', 1, 1, 1)`); err != nil {
 		t.Fatal(err)
@@ -212,7 +258,6 @@ func TestCycleHooksKeepTheAlertAtTheDailyCap(t *testing.T) {
 
 func TestCycleHooksJudgeAFlipAfterAFailedPromptRead(t *testing.T) {
 	r := newFlipRig(t, map[string]any{"provider": "openai"})
-	r.owner(t, "go")
 	if _, err := r.d.Exec(`ALTER TABLE prompt_versions RENAME TO hidden`); err != nil {
 		t.Fatal(err)
 	}
@@ -249,28 +294,24 @@ func (r *flipRig) fires(t *testing.T) string {
 	return s
 }
 
-func TestCycleHooksFireARuleUnderBothAlertOwnersAndQueueItsMessageOnlyUnderGo(t *testing.T) {
-	for owner, queued := range map[string]int{"node": 0, "go": 1} {
-		r := newFlipRig(t, map[string]any{"provider": "openai"})
-		r.owner(t, owner)
-		r.rule(t, "A/USD", domain.Condition{Kind: "close_beyond", Dir: "below", Level: 875.5})
-		if err := r.cycle(t, 498); err != nil || r.fires(t) != "A/USD 498" { // the lowest close, without a flip or an impulse
-			t.Fatalf("owner %s: fires %q %v", owner, r.fires(t), err)
-		}
-		if got := r.state(t); got != fmt.Sprintf("requests=0 signals=0 snapshots=0 pending=%d deliveries=%[1]d spend=0/0", queued) {
-			t.Fatalf("owner %s: %s", owner, got)
-		}
-		var journal int
-		if err := r.d.QueryRow(`SELECT count(*) FROM ledger_journal`).Scan(&journal); err != nil || journal != 0 {
-			t.Fatalf("owner %s: %d journal rows %v", owner, journal, err)
-		}
+func TestCycleHooksFireARuleAndQueueItsMessage(t *testing.T) {
+	r := newFlipRig(t, map[string]any{"provider": "openai"})
+	r.rule(t, "A/USD", domain.Condition{Kind: "close_beyond", Dir: "below", Level: 875.5})
+	if err := r.cycle(t, 498); err != nil || r.fires(t) != "A/USD 498" { // the lowest close, without a flip or an impulse
+		t.Fatalf("fires %q %v", r.fires(t), err)
+	}
+	if got := r.state(t); got != "requests=0 signals=0 snapshots=0 pending=1 deliveries=1 spend=0/0" {
+		t.Fatal(got)
+	}
+	var journal int
+	if err := r.d.QueryRow(`SELECT count(*) FROM ledger_journal`).Scan(&journal); err != nil || journal != 0 {
+		t.Fatalf("%d journal rows %v", journal, err)
 	}
 }
 
 func TestCycleHooksFireARuleOnAFlipThatTheFilterSuppresses(t *testing.T) {
 	r := newFlipRig(t, map[string]any{"provider": "openai"})
 	r.reply = `{"alert": false, "reason": "chop"}`
-	r.owner(t, "go")
 	r.rule(t, "A/USD", domain.Condition{Kind: "fresh_flip", Filter: "buy"})
 	if err := r.cycle(t, 499); err != nil || r.fires(t) != "A/USD 499" ||
 		r.state(t) != "requests=1 signals=1 snapshots=1 pending=1 deliveries=1 spend=1/1 suppress chop 0" {
@@ -284,7 +325,6 @@ func TestCycleHooksFireARuleOnAFlipThatTheFilterSuppresses(t *testing.T) {
 
 func TestCycleHooksRunTheFlipsAfterAFailedRuleInstrument(t *testing.T) {
 	r := newFlipRig(t, map[string]any{"provider": "none", "watchers": "A/USD|M5,B/USD|M5"})
-	r.owner(t, "go")
 	if _, err := r.d.Exec(`INSERT INTO candles SELECT 'B/USD', granularity, time, open, high, low, close, volume FROM candles;
 		CREATE TRIGGER boom BEFORE UPDATE ON alert_rules WHEN NEW.instrument = 'A/USD' BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
 		t.Fatal(err)
@@ -467,11 +507,8 @@ func TestStartRunsTheMonitorAndTheReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = settings.Write(t.Context(), d, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): "go"}, nil)
-	release() // start takes the lock
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.StoreOldOwnerFlags(t, d, "node") // an older store can hold them, and the start ignores them
+	release()                                 // start takes the lock
 	if d, err = db.Open(t.Context(), path); err != nil {
 		t.Fatal(err)
 	}

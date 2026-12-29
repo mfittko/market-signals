@@ -123,16 +123,9 @@ func TestResetBalanceRefusals(t *testing.T) {
 			check(os.WriteFile(filepath.Join(folder, ".ms-backup"), nil, 0o600))
 		}
 	}
-	owner := func(o string) {
-		t.Helper()
-		_, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{"jobOwner.bot": o}, nil)
-		check(err)
-	}
 
 	post("", 401, "unauthorized")
 	post("wrong", 401, "unauthorized")
-	post("op", 409, "live switch") // an unset owner reads as Node
-	owner("go")
 	post("op", 409, "platform/scripts/backup.sh") // no backup at all
 	backup(27*time.Hour, true)
 	backup(2*time.Hour, false)
@@ -145,9 +138,6 @@ func TestResetBalanceRefusals(t *testing.T) {
 	_, err := ledger.Open(ctx, d, "open", in, at)
 	check(err)
 	post("", 401, "unauthorized")
-	owner("node")
-	post("op", 409, "live switch")
-	owner("go")
 	check(os.RemoveAll(dir))
 	post("op", 409, "platform/scripts/backup.sh")
 	check(os.Mkdir(dir, 0o700))
@@ -169,7 +159,7 @@ func TestResetBalanceRefusals(t *testing.T) {
 
 func TestBotPauseRoutes(t *testing.T) {
 	ctx, at := t.Context(), time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
-	st, s := goOwned(t)
+	st, s := offlineServer(t)
 	hs := httptest.NewServer(s.Handler())
 	defer hs.Close()
 	defer s.StopStreams()
@@ -289,35 +279,22 @@ func TestBotPauseRoutes(t *testing.T) {
 	}
 }
 
-// eachBotOwner runs do with jobOwner.bot unset, node and go.
-func eachBotOwner(t *testing.T, st *queue.Store, do func(owner any)) {
-	t.Helper()
-	for _, owner := range []any{nil, "node", "go"} {
-		if _, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": owner}, nil); err != nil {
-			t.Fatal(err)
-		}
-		do(owner)
-	}
-}
-
-// For every bot owner the portfolio route serves the Go book or its error, and the old engine path is gone.
+// The portfolio route serves the Go book or its error, and the old engine path is gone.
 func TestPortfolioServesTheGoBook(t *testing.T) {
-	st, s := goOwned(t)
+	st, s := offlineServer(t)
 	hs := httptest.NewServer(s.Handler())
 	defer hs.Close()
 	defer s.StopStreams()
 	want := func(status int, cash any) {
 		t.Helper()
-		eachBotOwner(t, st, func(owner any) {
-			code, out := call(t, "GET", hs.URL+"/api/v1/portfolio", "", "", nil)
-			book, _ := out["portfolio"].(map[string]any)
-			if code != status || book["cash"] != cash {
-				t.Fatalf("owner %v: %d %v, want %d and cash %v", owner, code, out, status, cash)
-			}
-			if code, out := call(t, "GET", hs.URL+"/api/v1/engine/portfolio", "", "", nil); code != 404 {
-				t.Fatalf("owner %v: the old path answers %d %v", owner, code, out)
-			}
-		})
+		code, out := call(t, "GET", hs.URL+"/api/v1/portfolio", "", "", nil)
+		book, _ := out["portfolio"].(map[string]any)
+		if code != status || book["cash"] != cash {
+			t.Fatalf("%d %v, want %d and cash %v", code, out, status, cash)
+		}
+		if code, out := call(t, "GET", hs.URL+"/api/v1/engine/portfolio", "", "", nil); code != 404 {
+			t.Fatalf("the old path answers %d %v", code, out)
+		}
 	}
 	want(503, nil)
 	if err := ledger.Seed(t.Context(), st.DB, 1000, time.Now()); err != nil {
@@ -330,22 +307,19 @@ func TestPortfolioServesTheGoBook(t *testing.T) {
 	want(500, nil)
 }
 
-// goOwned returns a store on which Go owns the bot and the alerts, and a server on it.
-func goOwned(t *testing.T) (*queue.Store, *Server) {
+// offlineServer returns a new store and a server on it that reaches no price provider.
+func offlineServer(t *testing.T) (*queue.Store, *Server) {
 	t.Helper()
 	down := noProvider(t)
 	st := queue.NewDB(testutil.DB(t))
-	if _, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": "go", "jobOwner.alerts": "go"}, nil); err != nil {
-		t.Fatal(err)
-	}
 	return st, New(Config{PricingURL: down, CandlesURL: down}, st, slog.New(slog.DiscardHandler))
 }
 
-// For every bot owner an operator run stores the Go paper account and the Go rules. It fails without a run while the
+// An operator run stores the Go paper account and the Go rules. It fails without a run while the
 // account or the settings cannot be read, and a failed rules read omits only the rules.
 func TestOperatorRunReadsTheGoBook(t *testing.T) {
 	ctx := t.Context()
-	st, s := goOwned(t)
+	st, s := offlineServer(t)
 	hs := httptest.NewServer(s.Handler())
 	defer hs.Close()
 	defer s.StopStreams()
@@ -387,7 +361,7 @@ func TestOperatorRunReadsTheGoBook(t *testing.T) {
 		return p
 	}
 
-	eachBotOwner(t, st, func(any) { fails("paper account not seeded") })
+	fails("paper account not seeded")
 	at := time.Now().UTC()
 	check(ledger.Seed(ctx, st.DB, 1000, at))
 	if p := run(); p["traderMemories"] != nil || !sameValue(p["portfolio"], map[string]any{"cash": 1000, "equity": 1000, "halted": false, "positions": []any{}}) {
@@ -410,12 +384,10 @@ func TestOperatorRunReadsTheGoBook(t *testing.T) {
 			t.Fatalf("snapshot book %v rules %v, want %v %v", pf, p["traderMemories"], book, rules)
 		}
 	}
-	eachBotOwner(t, st, func(any) {
-		matches("- [w3] keep stops wide")
-		exec("ALTER TABLE ledger_account RENAME TO away")
-		fails("ledger_account")
-		exec("ALTER TABLE away RENAME TO ledger_account")
-	})
+	matches("- [w3] keep stops wide")
+	exec("ALTER TABLE ledger_account RENAME TO away")
+	fails("ledger_account")
+	exec("ALTER TABLE away RENAME TO ledger_account")
 	exec("ALTER TABLE settings RENAME TO away")
 	fails("settings")
 	exec("ALTER TABLE away RENAME TO settings")
@@ -425,11 +397,10 @@ func TestOperatorRunReadsTheGoBook(t *testing.T) {
 	exec("ALTER TABLE away RENAME TO standing_rules")
 }
 
-// For every bot owner, also when the settings cannot be read, a wake or an engine event that the store cannot serve is
-// labelled missing.
+// A wake or an engine event that the store cannot serve is labelled missing, also when the settings cannot be read.
 func TestIndicatorsWithoutStoreBarsAreMissing(t *testing.T) {
-	st, s := goOwned(t)
-	missing := func(any) {
+	st, s := offlineServer(t)
+	missing := func() {
 		t.Helper()
 		wake, err := s.WakeEnricher()(t.Context(), queue.Agent{Instrument: "WTICO/USD", Granularity: "M5"}, json.RawMessage(`{"event":"tripwire","close":1}`))
 		if err != nil {
@@ -442,28 +413,28 @@ func TestIndicatorsWithoutStoreBarsAreMissing(t *testing.T) {
 			}
 		}
 	}
-	eachBotOwner(t, st, missing)
+	missing()
 	if _, err := st.DB.Exec("ALTER TABLE settings RENAME TO away"); err != nil {
 		t.Fatal(err)
 	}
-	missing(nil)
+	missing()
 }
 
-func TestHealthHoldsThePaidSwitchForEachBotOwner(t *testing.T) {
-	st, s := goOwned(t)
+func TestHealthHoldsThePaidSwitch(t *testing.T) {
+	st, s := offlineServer(t)
 	hs := httptest.NewServer(s.Handler())
 	defer hs.Close()
 	defer s.StopStreams()
-	eachBotOwner(t, st, func(owner any) {
-		for _, on := range []any{nil, false, true} {
-			if _, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{settings.BotModelCalls: on}, nil); err != nil {
-				t.Fatal(err)
-			}
-			if code, h := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil); code != 200 || h["botModelCalls"] != (on == true) {
-				t.Errorf("owner %v, stored %v: %d %v", owner, on, code, h["botModelCalls"])
-			}
+	for _, on := range []any{nil, false, true} {
+		if _, _, err := settings.Write(t.Context(), st.DB, settings.FromOperator, map[string]any{settings.BotModelCalls: on}, nil); err != nil {
+			t.Fatal(err)
 		}
-	})
+		if code, h := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil); code != 200 || h["botModelCalls"] != (on == true) {
+			t.Errorf("stored %v: %d %v", on, code, h["botModelCalls"])
+		} else if bots, ok := h["bots"].([]any); !ok || len(bots) != 0 {
+			t.Errorf("without an account and a bot the list must be empty and not null: %v", h["bots"])
+		}
+	}
 }
 
 func TestSwitchedBotReads(t *testing.T) {
@@ -479,10 +450,6 @@ func TestSwitchedBotReads(t *testing.T) {
 	check(err)
 	rig := ruleRig{t: t, ctx: ctx, st: st}
 	rig.activateTrend(1, "private rules")
-	_, _, err = settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{
-		"jobOwner.bot": "go",
-	}, nil)
-	check(err)
 	_, _, err = settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{
 		"watchers": "WTICO/USD|M5,WTICO/USD|M1",
 		"bot": map[string]any{"bots": map[string]any{
@@ -509,6 +476,12 @@ func TestSwitchedBotReads(t *testing.T) {
 	const chart = "instruments/wtico-usd"
 	if get(chart, 200)["botState"].(map[string]any)["halted"] != nil || get("health", 200)["halted"] != nil {
 		t.Fatal("unseeded account reported a halt state")
+	}
+	if bots, ok := get("health", 200)["bots"].([]any); !ok || len(bots) != 2 {
+		t.Fatal("an unseeded account must list both bots:", bots)
+	}
+	if decisions, ok := get(chart, 200)["botDecisions"].(map[string]any); !ok || len(decisions) != 0 {
+		t.Fatal("an unseeded account must have an empty decision map:", decisions)
 	}
 	check(ledger.Seed(ctx, st.DB, 1000, e.ResolvedAt))
 	in := ledger.OpenInput{Instrument: e.Instrument, Granularity: &e.Granularity, Side: "long", Notional: 200, Price: 100, Leverage: 2, Stop: 95}
@@ -565,10 +538,7 @@ func TestSwitchedBotReads(t *testing.T) {
 	if failed["llm"].(map[string]any)["lastOkAt"] != nil || latest["lastDecisionAt"] != last || latest["ageMin"] == nil {
 		t.Fatal("failed hold must count for the bot only", failed)
 	}
-	_, _, err = settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{"jobOwner.bot": "node"}, nil)
+	_, err = st.DB.Exec("ALTER TABLE ledger_journal RENAME TO away")
 	check(err)
-	get("portfolio", 200)
-	if get(chart, 200)["botState"] != nil || get("health", 200)["bots"] != nil {
-		t.Fatal("Go paper fields survived rollback")
-	}
+	get(chart, 500) // a failed read of the decisions is an error, never a page without them
 }

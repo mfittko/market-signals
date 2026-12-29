@@ -11,7 +11,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -52,7 +51,7 @@ func mirror(bars []marketdata.Candle) []marketdata.Candle {
 // the one enqueued event. The judge must get no call.
 func notifyImpulse(t *testing.T, d *sql.DB, inst, gran string, bars []marketdata.Candle) Event {
 	t.Helper()
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": inst + "|" + gran, "impulseVolWindow": 1.0})
+	setFlipSettings(t, d, map[string]any{"watchers": inst + "|" + gran, "impulseVolWindow": 1.0})
 	enablePushover(t, d, true)
 	if _, err := marketdata.Upsert(t.Context(), d, inst, gran, bars); err != nil {
 		t.Fatal(err)

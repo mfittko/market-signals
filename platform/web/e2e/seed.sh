@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Seeds the isolated console-e2e stack with one test instrument, one demo run and one shadow position, and makes Go the
-# owner of the paper bot and the alerts. The paper account and the other instruments come from the api.
+# Seeds the isolated console-e2e stack with one test instrument, one demo run and one shadow position.
+# The paper account and the other instruments come from the api.
 # It uses the same API calls as platform/scripts/smoke.sh and the deterministic mock agent, so it
 # needs no model, no provider key and no network. Before its first write it refuses any API but the
 # lane's 18080 and any database file but the lane's /tmp/ms-console-e2e.db, compared exactly.
 set -euo pipefail
-: "${MS_INGEST_TOKEN:?set MS_INGEST_TOKEN}" "${MS_OPERATOR_TOKEN:?set MS_OPERATOR_TOKEN}"
+: "${MS_INGEST_TOKEN:?set MS_INGEST_TOKEN}"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 case "${MS_API_URL:-}" in
   "" | http://127.0.0.1:18080) ;;
@@ -33,7 +33,6 @@ wait_status() { # run_id status seconds
 REVISION="$(curl -fsS "$API/settings" | jq .revision)"
 curl -fsS -XPATCH "$API/settings" -d "{\"watchers\":\"SMOKE/TEST|M5\",\"baseRevision\":$REVISION}" >/dev/null
 sqlite3 -cmd '.timeout 10000' "$MS_DB_PATH" "INSERT INTO instruments (symbol,name,market) VALUES ('SMOKE/TEST','Smoke test','test') ON CONFLICT DO NOTHING"
-curl -fsS -XPUT "$API/operator/job-owners" -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -d '{"bot":"go","alerts":"go"}' >/dev/null
 
 curl -fsS -XPOST "$API/agents" -d '{"id":"smoke-mock","name":"Smoke test (deterministic mock)","instrument":"SMOKE/TEST","granularity":"M5","runtime":"mock",
   "allowedTools":["get_snapshot","get_portfolio","get_recent_candles","get_recent_signals","schedule_followup"],"enabled":true}' >/dev/null

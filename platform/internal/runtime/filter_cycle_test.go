@@ -19,16 +19,8 @@ import (
 // and one delivery, because the commit ignores the deadline.
 func TestFlipHookCommitsAFailOpenVerdictAfterTheDeadline(t *testing.T) {
 	d := testutil.DB(t)
-	for _, w := range []struct {
-		origin settings.Origin
-		patch  map[string]any
-	}{
-		{settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): "go"}},
-		{settings.FromAPI, map[string]any{"watchers": "A/USD|M5", "PUSHOVER_ENABLED": true}},
-	} {
-		if _, _, err := settings.Write(t.Context(), d, w.origin, w.patch, nil); err != nil {
-			t.Fatal(err)
-		}
+	if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{"watchers": "A/USD|M5", "PUSHOVER_ENABLED": true}, nil); err != nil {
+		t.Fatal(err)
 	}
 	// 500 M5 bars that fall 0.25 a bar, then jump 5 up on the last: a fresh buy flip.
 	t0 := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
@@ -80,16 +72,8 @@ func TestFlipHookCommitsAFailOpenVerdictAfterTheDeadline(t *testing.T) {
 // rolls back, and the retry still commits the fail-open verdict, its delivery and the folded impulse of the last bar.
 func TestFlipHookRetriesAMovedFlipAfterTheDeadline(t *testing.T) {
 	d := testutil.DB(t)
-	for _, w := range []struct {
-		origin settings.Origin
-		patch  map[string]any
-	}{
-		{settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): "go"}},
-		{settings.FromAPI, map[string]any{"watchers": "A/USD|M5", "PUSHOVER_ENABLED": true}},
-	} {
-		if _, _, err := settings.Write(t.Context(), d, w.origin, w.patch, nil); err != nil {
-			t.Fatal(err)
-		}
+	if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, map[string]any{"watchers": "A/USD|M5", "PUSHOVER_ENABLED": true}, nil); err != nil {
+		t.Fatal(err)
 	}
 	// 500 M5 bars that fall 0.25 a bar, then jump 5 up on the last: a fresh buy flip. The last two bars carry ten
 	// times the volume: a buy impulse that closes at the last bar.

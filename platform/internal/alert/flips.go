@@ -42,7 +42,7 @@ type Notify struct {
 	Location *time.Location
 }
 
-// FlipHook records fresh flips and volume impulses of watched pairs. It idles unless Go owns alerts. It reads
+// FlipHook records fresh flips and volume impulses of watched pairs. It reads
 // candles from the store only, so a pair whose last closed bar is not stored yet waits for a later cycle. Skips
 // are logged and return nil. After a store or judge error of one pair the later pairs still run, and the hook returns
 // the joined errors with their pair names. An ended context starts no further pair.
@@ -58,9 +58,6 @@ func FlipHook(d *sql.DB, log *slog.Logger, n *Notify) scheduler.Hook {
 		snap, err := settings.Load(ctx, d)
 		if err != nil {
 			return err
-		}
-		if snap.Values[settings.JobOwnerKey("alerts")] != "go" {
-			return nil
 		}
 		bar, err := domain.GranularityDuration(c.Granularity)
 		if err != nil {
@@ -223,11 +220,11 @@ func judgeFlip(ctx context.Context, d *sql.DB, log *slog.Logger, n *Notify, inst
 }
 
 // closedWindow loads the settings and the pair's closed bars through the cycle's last bar. It returns no bars while
-// Go does not own alerts or the last closed bar is not stored yet.
+// the last closed bar is not stored yet.
 func closedWindow(ctx context.Context, tx *sql.Tx, log *slog.Logger, inst, gran string, bar time.Duration, start time.Time) (map[string]any, []marketdata.Candle, error) {
-	// Ownership can change between pairs and during a judge. Check again in each transaction.
+	// The settings can change between pairs and during a judge. Read them again in each transaction.
 	snap, err := settings.Load(ctx, tx)
-	if err != nil || snap.Values[settings.JobOwnerKey("alerts")] != "go" {
+	if err != nil {
 		return nil, nil, err
 	}
 	// Keep repairs from changing an earlier flip bar between detection and its spread check.

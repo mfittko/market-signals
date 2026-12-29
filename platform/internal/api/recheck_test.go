@@ -67,13 +67,6 @@ func recheckServer(t *testing.T, providers []runtime.FilterProvider) (*httptest.
 	return hs, st.DB
 }
 
-func setAlertsOwner(t *testing.T, d *sql.DB, owner string) {
-	t.Helper()
-	if _, _, err := settings.Write(t.Context(), d, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): owner}, nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func mustExec(t *testing.T, d *sql.DB, q string, args ...any) {
 	t.Helper()
 	if _, err := d.Exec(q, args...); err != nil {
@@ -182,7 +175,6 @@ func TestRecheckMatchesNode(t *testing.T) {
 			}
 			hs, d := recheckServer(t, providers)
 			ctx := t.Context()
-			setAlertsOwner(t, d, "go")
 			if _, _, err := settings.Write(ctx, d, settings.FromImport, map[string]any{"filterMaxCompletionTokens": 4096.0}, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -304,10 +296,6 @@ func TestRecheckRoute(t *testing.T) {
 		}
 	}
 
-	// Owner unset, then node: the route refuses before it reads a signal or asks a model.
-	code, got := post("", body, nil)
-	expect("owner unset", code, got, http.StatusConflict, "the engine owns rechecks until jobOwner.alerts is go")
-	setAlertsOwner(t, d, "node")
 	mustExec(t, d, `INSERT INTO signals (instrument, granularity, time, kind, signal, price) VALUES
 		('WTICO/USD','M5','2026-10-06T07:00:00.000000Z','supertrend-flip','sell',80),
 		('WTICO/USD','M5','2026-10-06T08:00:00.000000Z','supertrend-flip','buy',79),
@@ -315,13 +303,9 @@ func TestRecheckRoute(t *testing.T) {
 		('OTHER/USD','M5','2026-10-06T09:00:00.000000Z','supertrend-flip','sell',10)`)
 	mustExec(t, d, `INSERT INTO candles VALUES ('WTICO/USD','M5','2026-10-06T07:55:00.000000Z',79,79,79,79,1),
 		('WTICO/USD','M5','2026-10-06T08:00:00.000000Z',79,79.2,78.9,79,NULL), ('WTICO/USD','M5','2026-10-06T08:05:00.000000Z',79,79.8,79,79.79,3)`)
-	code, got = post("", body, nil)
-	expect("owner node", code, got, http.StatusConflict, "the engine owns rechecks until jobOwner.alerts is go")
-	if n := len(rechecks(t, d)); n != 0 || len(asked) != 0 {
-		t.Fatalf("a refused recheck stored %d rows and asked %d times", n, len(asked))
-	}
-	setAlertsOwner(t, d, "go")
 
+	var code int
+	var got map[string]any
 	for _, bad := range []string{`{"granularity":"M5","tz":"Europe/Berlin"}`, `{"instrument":"WTICO/USD","granularity":"X5","tz":"Europe/Berlin"}`,
 		`{"instrument":"WTICO/USD","granularity":"M5"}`, `{"instrument":"WTICO/USD","granularity":"M5","tz":"Mars/Base"}`,
 		`{"instrument":"WTICO/USD","granularity":"M5","tz":"Local"}`} {
@@ -387,7 +371,6 @@ func TestRecheckWithoutProviders(t *testing.T) {
 			st := queue.NewDB(testutil.DB(t))
 			hs := httptest.NewServer(New(Config{RecheckProviders: src}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
 			t.Cleanup(hs.Close)
-			setAlertsOwner(t, st.DB, "go")
 			mustExec(t, st.DB, `INSERT INTO signals (instrument, granularity, time, kind, signal, price) VALUES ('WTICO/USD','M5','2026-10-06T08:00:00.000000Z','supertrend-flip','buy',79)`)
 			code, got := call(t, "POST", hs.URL+recheckURL, "", `{"instrument":"WTICO/USD","granularity":"M5","tz":"UTC"}`, nil)
 			// A provider lookup failure is an internal read failure; no provider is the model's 502.
@@ -399,22 +382,6 @@ func TestRecheckWithoutProviders(t *testing.T) {
 				t.Fatalf("got %d %v", code, got)
 			}
 		})
-	}
-}
-
-// An owner rollback to node during the model call stores no recheck row.
-func TestRecheckOwnerRollbackDuringModelCall(t *testing.T) {
-	var d *sql.DB
-	reply := runtime.FilterProvider{Name: "openai", Chat: chatReply(func(string) string {
-		setAlertsOwner(t, d, "node")
-		return `{"verdict":"valid","reason":"holds"}`
-	})}
-	hs, d := recheckServer(t, []runtime.FilterProvider{reply})
-	setAlertsOwner(t, d, "go")
-	mustExec(t, d, `INSERT INTO signals (instrument, granularity, time, kind, signal, price) VALUES ('WTICO/USD','M5','2026-10-06T08:00:00.000000Z','supertrend-flip','buy',79)`)
-	code, got := call(t, "POST", hs.URL+recheckURL, "", `{"instrument":"WTICO/USD","granularity":"M5","tz":"UTC"}`, nil)
-	if code != http.StatusConflict || got["error"] != "the engine owns rechecks until jobOwner.alerts is go" || len(rechecks(t, d)) != 0 {
-		t.Fatalf("got %d %v, stored %v", code, got, rechecks(t, d))
 	}
 }
 

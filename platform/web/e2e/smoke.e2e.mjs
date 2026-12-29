@@ -105,7 +105,7 @@ const home = await fetch(BASE + '/');
 if (home.status !== 200) throw new Error(`console ${BASE}/ answered ${home.status}`);
 const health = await getJSON('/api/v1/health');
 if (!health.stats?.workers?.some((w) => w.online)) throw new Error('no online worker via the console proxy');
-if (!health.bots || health.halted !== false) throw new Error('Go does not own the paper bot or the paper account is not seeded; run e2e/seed.sh first');
+if (health.halted !== false) throw new Error('the paper account is missing or halted; start the api on a new database and run e2e/seed.sh first');
 console.log(`console ${BASE} answered 200; /api/v1/health reports an online worker and a seeded paper account`);
 
 const targets = Object.fromEntries(await Promise.all(Object.entries(ROUTES).map(async ([k, f]) => [k, await f()])));
@@ -536,13 +536,12 @@ const PAGE_CHECKS = {
     const overdue = [{ name: 'monitor_overdue', detail: 'the position monitor has not judged every open position for over 2 minutes; stops and targets may be missed' }];
     const unseeded = { bots: [], halted: null };
     const seeded = { bots: [], halted: false };
-    const noBots = { bots: undefined, halted: undefined };
     for (const [state, degraded, lastPassAgeSeconds, want] of [
       [unseeded, overdue, 300, 'stat bad|5 min ago|paper account not seeded|monitor overdue'],
-      [noBots, overdue, null, 'stat bad|none yet|open positions not judged|monitor overdue'],
+      [seeded, overdue, null, 'stat bad|none yet|open positions not judged|monitor overdue'],
       [seeded, overdue, 300, 'stat bad|5 min ago|open positions not judged|monitor overdue'],
       [unseeded, [], 5, 'stat|5 s ago|runs every 15 s|All working'],
-      [noBots, [], 45, 'stat|45 s ago|runs every 15 s|All working'],
+      [seeded, [], 45, 'stat|45 s ago|runs every 15 s|All working'],
     ]) {
       answer = { ...state, degraded, monitor: { intervalSeconds: 15, lastPassAgeSeconds } };
       await page.goto(BASE + '/runs', { waitUntil: 'load' });

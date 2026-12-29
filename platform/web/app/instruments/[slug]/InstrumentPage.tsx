@@ -42,11 +42,8 @@ function ActiveBot({ detail }: { detail: InstrumentDetail }) {
   return grans && <Link href={BOT_SETTINGS} className="chips"><BotBadge grans={grans} /></Link>;
 }
 
-function ChartBot({ detail }: { detail: InstrumentDetail }) {
-  return detail.botState ? <GoBot detail={detail} bot={detail.botState} /> : <ActiveBot detail={detail} />;
-}
-
-function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<InstrumentDetail['botState']> }) {
+function GoBot({ detail }: { detail: InstrumentDetail }) {
+  const bot = detail.botState;
   const pauses = usePauses(detail); // each poll of the page reads the pauses again
   const pair = `${detail.symbol}|${detail.granularity}`;
   const paused = pauses?.active?.has(pair);
@@ -56,7 +53,7 @@ function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<Ins
   if (!pauses) return null;
   // ActiveBot knows neither a halted account nor a missing one (halted is null), so both would read as on.
   if (!bot.configured && !position && !pauses.last?.has(pair)) return bot.halted === false ? <ActiveBot detail={detail} /> : null;
-  const decisions = detail.botDecisions ?? {};
+  const decisions = detail.botDecisions;
   const bar = Object.keys(decisions).sort().at(-1);
   const label = bot.halted === null ? 'unavailable' : bot.halted ? (paused ? 'halted and paused' : 'halted')
     : paused ? 'paused' : !pauses.active ?'state unknown' : bot.enabled ? 'on' : 'off';
@@ -246,7 +243,7 @@ function InstrumentView() {
   return (
     <main className="wrap low-top">
       <div className="top inst-top">
-        <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><ChartBot detail={d} />
+        <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><GoBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
           <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
             <label className="chip" style={{ minHeight: 40 }} title="This market is checked for flips, and you get an alert when the filter passes one. Clear the box to stop the flip and volume impulse alerts. A paper bot that is on or holds a position here keeps working."><input type="checkbox" checked={w.alerting?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
