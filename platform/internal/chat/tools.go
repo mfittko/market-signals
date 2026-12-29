@@ -111,7 +111,9 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 			draftProperties(saveMemory), "content"),
 		def("save_gate_prompt", "Draft inactive gate rules.",
 			draftProperties("save_gate_prompt"), "gate", "prompt"),
-		def(draftRule, "Draft a new alert rule on completed bars. It is not saved. Only the operator's click on the card saves it. It cannot change a stored rule: the operator edits that on the Alerts page. The instrument and timeframe default to the current chart. Without a chart, name both.",
+		def(draftRule, "Draft a new alert rule on completed bars, or the change of a stored one with its number as rule. It is not saved. Only the operator's click on the card saves it. The instrument and timeframe of a new rule default to the current chart. Without a chart, name both. "+
+			"For a change, conditions replaces all stored conditions, so repeat each one that stays. Every other missing value stays as it is, except an expiry in the past, which becomes 7 days ahead. The instrument and timeframe cannot change. "+
+			"An unknown number, such as 0, changes nothing and returns the known rules with their conditions. If the list omits the rule, ask the operator for its conditions.",
 			ruleProperties(), "conditions"),
 	}
 	if g.Run != nil {
@@ -308,7 +310,7 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 			if known := RunActions(g.Pages); !slices.Contains(known, action) {
 				return "", Refuse("action: unknown, expected one of: %s", strings.Join(known, ", "))
 			}
-		} else if name == draftRule {
+		} else if name == draftRule && a["rule"] == nil { // a stored rule has its own chart
 			if a["instrument"] == nil && g.View.Instrument != nil {
 				a["instrument"] = *g.View.Instrument
 			}

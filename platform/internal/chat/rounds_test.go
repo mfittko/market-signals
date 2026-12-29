@@ -158,7 +158,7 @@ func TestModelStepsRejectBeforeDispatch(t *testing.T) {
 		"rule conditions":    toolRequest("2", "draft_alert_rule", `{"conditions":{"kind":"impulse"}}`),
 		"missing conditions": toolRequest("2", "draft_alert_rule", `{"mode":"once"}`),
 		"rule version":       toolRequest("2", "draft_alert_rule", `{"conditions":[{"kind":"impulse"}],"version":2}`),
-		"rule number":        toolRequest("2", "draft_alert_rule", `{"conditions":[{"kind":"impulse"}],"rule":3}`),
+		"rule number":        toolRequest("2", "draft_alert_rule", `{"conditions":[{"kind":"impulse"}],"rule":"3"}`),
 		"rule creation":      toolRequest("2", "create_alert_rule", `{"conditions":[{"kind":"impulse"}]}`),
 	} {
 		t.Run(name, func(t *testing.T) {

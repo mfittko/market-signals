@@ -502,13 +502,14 @@ Pushover is on, each new fire also queues one message for the
 The routes need no token. The host and origin guards and the [login](#login) of the console routes cover them. No worker tool reaches
 them. The copilot changes a rule only through [its own actions](#changes-by-the-copilot).
 
-The chat tool `draft_alert_rule` drafts a new rule and shows it on a [card](#cards-that-wait-for-a-click). It cannot change a
-stored rule. It takes `conditions` and optionally `instrument`, `timeframe`, `mode`, `cooldownBars` and
-`expiresAt`. The instrument and timeframe default to the chart
+The chat tool `draft_alert_rule` drafts a new rule, or the change of the stored rule with the number `rule`, and shows it on a
+[card](#cards-that-wait-for-a-click). It takes `conditions` and optionally `instrument`, `timeframe`, `mode`, `cooldownBars` and
+`expiresAt`. For a new rule, the instrument and timeframe default to the chart
 of the page that sends the question. Another page gives no default, so the tool refuses a call without an instrument. A
 page that `open_page` opens in the same answer replaces this default: an opened chart becomes the default, and another
-opened page leaves none. The mode and cooldown have the defaults above, and the expiry is seven days after the call. The
-API and the tool share the decoder `domain.ParseRule` and the write of `rules.Store`.
+opened page leaves none. The mode and cooldown have the defaults above, and the expiry is seven days after the call. For a
+change, `conditions` replaces all stored conditions. Each other missing value stays as it is, and only an expiry in the past
+becomes seven days ahead. The API and the tool share the decoder `domain.ParseRule` and the writes of `rules.Store`.
 
 - A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
   that is not in the `instruments` table and names the known ones. It refuses `news_escalation`, because a rule with that
@@ -525,8 +526,9 @@ messages are on, which needs the Pushover switch and both stored keys. The opera
 The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
 reason, expiry and last fire with its delivery, which reads `not sent` when that fire queued no message. A `fired` rule
 shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. On a `fired` or
-`expired` rule the button reads "Use again", and an expiry in the past is replaced by one 7 days ahead. Another instrument,
-timeframe or condition kind needs a new rule from a chat draft or a direct `POST`. "Add a rule" opens the chart of a
+`expired` rule the button reads "Use again", and an expiry in the past is replaced by one 7 days ahead. Another
+condition kind needs the copilot or a direct `PUT`. Another instrument or timeframe needs a new rule from a chat draft or a
+direct `POST`. "Add a rule" opens the chart of a
 watched pair together with the copilot. The card also shows whether phone messages are on. A rule that the
 copilot switched off also shows "Muted by the copilot" until it is switched on again. The list refreshes every 30 seconds
 and after each change by the copilot and its Undo, and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
@@ -648,15 +650,15 @@ chat tool `run_action` takes the name of every other action from the map and its
 `delete_alert_rule`, both with `rule`, the number of the rule.
 
 - The change and its row in the table `copilot_actions` are one transaction. A row holds the time, the source `copilot`, the
-  action, the number of the rule or of the memory, the old and the new value. The new value of a created rule and the old
-  value of a deleted rule are the whole rule as JSON, so the row stays readable when the rule is deleted. The new value of a
+  action, the number of the rule or of the memory, the old and the new value. The new value of a created or changed rule and
+  the old value of a changed or deleted rule are the whole rule as JSON, so the row stays readable when the rule is deleted. The new value of a
   deletion is `deleted`. A switch and its Undo store `on` and `off`. No page shows the table.
 - One answer makes at most one change, draft or card. A refused call and `fill_form` do not count.
 - A refusal changes nothing and shows no card, and the model can call again. An unknown number returns the known rules.
 
 ### Cards that wait for a click
 
-A new alert rule, the deletion of a rule and a new memory need the click of the operator on a card. A written "yes" confirms
+A new or an edited alert rule, the deletion of a rule and a new memory need the click of the operator on a card. A written "yes" confirms
 nothing.
 
 - The tool call runs the change in a transaction that is always rolled back. A change that the console would refuse gives no
@@ -666,7 +668,8 @@ nothing.
   rule draft also has `watched`, which tells whether the settings watch the pair. The card holds nothing from the reply of the
   model. The text of a memory is the checked argument of the tool call. A failed or stopped turn sends no card.
 - The click sends `{"id":...,"threadId":...}` to `POST /api/v1/chat/confirm`, for a rule draft also with `expiresAt`. The
-  transaction of the change builds the card again and compares it with the shown one. It leaves out the new expiry and `watched`.
+  transaction of the change builds the card again and compares it with the shown one. For a rule draft it leaves out the
+  new expiry, `watched` and `notes`.
 - The answer is `{"ok":true,"id":<number of the rule or memory>}`, or one of these errors:
 
 | Status | Meaning | The card |

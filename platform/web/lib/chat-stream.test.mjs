@@ -10,6 +10,7 @@ const stored = { ...rule, muted: false, lastFire: null };
 const memory = { type: 'card', id: 'm', action: 'save_memory', object: 'Memory, weight 2', old: null, new: 'Keep £', notes: [] };
 const deletion = { type: 'card', id: 'x', action: 'delete_alert_rule', object: 'Alert rule 3, WTICO/USD M5', old: stored, new: 'deleted', notes: ['You cannot undo it.'] };
 const draft = { type: 'card', id: 'd', action: 'draft_alert_rule', object: 'WTICO/USD M5', old: null, new: rule, notes: [], watched: false };
+const edit = { ...draft, object: 'Alert rule 3, WTICO/USD M5', old: stored };
 const change = { type: 'change', id: '5', label: 'Alert rule 3, WTICO/USD M5', state: 'off' };
 const frame = event => `data: ${JSON.stringify(event)}\n\n`;
 
@@ -23,7 +24,7 @@ test('reports progress in order and releases the card only with a committed repl
     change,
     { type: 'delta', text: '£' },
   ];
-  for (const card of [memory, deletion, { ...deletion, old: { ...stored, lastFire: '2026-12-28T09:55:00Z' } }, draft]) {
+  for (const card of [memory, deletion, { ...deletion, old: { ...stored, lastFire: '2026-12-28T09:55:00Z' } }, draft, edit]) {
     const data = Buffer.from([...events, card, { type: 'done', reply: 'Saved draft' }].map(frame).join(''));
     const split = data.indexOf('£') + 1;
     const stream = new ReadableStream({ start(c) { c.enqueue(data.subarray(0, split)); c.enqueue(data.subarray(split)); c.close(); } });
@@ -36,11 +37,11 @@ test('reports progress in order and releases the card only with a committed repl
 
 test('a card with an unknown, a missing or a wrong field is refused', async () => {
   const wrong = [];
-  for (const card of [memory, deletion, draft]) {
+  for (const card of [memory, deletion, draft, edit]) {
     wrong.push({ ...card, level: 10 }, { ...card, action: 'reset_balance' }, { ...card, notes: [5] });
     for (const key of Object.keys(card)) wrong.push({ ...card, [key]: undefined });
   }
-  wrong.push({ ...memory, watched: true }, { ...deletion, new: rule }, { ...deletion, old: rule }, { ...draft, new: stored }, { ...draft, new: { ...rule, side: 'buy' } }, { ...draft, old: stored }, ...[{ state: 'active' }, { lastFire: undefined }, { lastFire: '' }, { lastFire: { barTime: '2026-12-28T09:55:00Z' } }].map((part) => ({ ...deletion, old: { ...stored, ...part } })));
+  wrong.push({ ...memory, watched: true }, { ...deletion, new: rule }, { ...deletion, old: rule }, { ...draft, new: stored }, { ...draft, new: { ...rule, side: 'buy' } }, { ...edit, old: 'off' }, { ...edit, old: rule }, ...[{ state: 'active' }, { lastFire: undefined }, { lastFire: '' }, { lastFire: { barTime: '2026-12-28T09:55:00Z' } }].flatMap((part) => [deletion, edit].map((card) => ({ ...card, old: { ...stored, ...part } }))));
   for (const card of wrong) {
     const body = new Response(frame(card) + frame({ type: 'done', reply: 'ok' })).body;
     await assert.rejects(readChat(body, new AbortController().signal, assert.fail), /invalid/i, JSON.stringify(card));
