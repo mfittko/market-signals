@@ -1,6 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copilotPage } from './copilot-pages.ts';
+import { copilotPage, pageAddress } from './copilot-pages.ts';
+
+test('an opened page gets an address only for a known name and an id of its form', () => {
+  for (const [page, id, address] of [
+    ['desk', '', '/'],
+    ['coverage', '', '/runs/coverage'],
+    ['instrument', 'XAG/USD M5', '/instruments/xag-usd?granularity=M5'],
+    ['run', '12', '/runs/12'],
+    ['strategies', '', '/strategies'],
+    ['strategies', 'Trend v2.1', '/strategies?name=Trend%20v2.1'],
+    ...['orders', 'position', 'constructor', '', '/runs', 'https://example.com'].map((name) => [name, '']),
+    ...['', 'XAG/USD', 'XAG/USD M05', '//example.com M5', '../runs M5', 'XAG/USD M5&t=1', 'XAG/USD/X M5'].map((id) => ['instrument', id]),
+    ...['', '0', '012', '1/..', '9223372036854775808'].map((id) => ['run', id]),
+    ...['../runs', 'a?b', 'x'.repeat(65)].map((id) => ['strategies', id]),
+    ['runs', '1'],
+  ]) assert.equal(pageAddress(page, id), address, `${page} ${id}`);
+});
 
 test('each path gives the page name and the id that the api accepts', () => {
   for (const [path, strategy, page, id, title] of [

@@ -199,15 +199,19 @@ export default function StrategiesPage() {
     setScopes(r.scopes ?? []);
     setDraft((r.versions.find((v) => v.active) ?? r.versions[0]).prompt);
   }, []);
-  useEffect(() => {
+  // Opens the strategy that the address names. The copilot calls it again for a new address, also while the wizard is open.
+  const visit = useCallback((want: string | null) => {
+    const before = latest.current;
+    setWizard(false);
     loadList().then((l) => {
-      const want = new URLSearchParams(window.location.search).get('name');
+      if (latest.current !== before) return; // the operator opened another strategy meanwhile
       const target = l.find((s) => s.name === want);
-      if (target && !matches(target, "inuse")) setFilter(target.archived ? "archived" : "unused");
+      if (target) setFilter(target.archived ? "archived" : inUse(target) ? "inuse" : "unused");
       const first = target?.name ?? l.find((s) => matches(s, "inuse"))?.name ?? l[0]?.name;
       if (first) return open(first);
     }).catch((e) => setMsg({ ok: false, text: errorText(e) }));
   }, [loadList, open]);
+  useEffect(() => visit(new URLSearchParams(window.location.search).get('name')), [visit]);
   // Each response holds the rows of all strategies, so the page loads it once. It may take seconds and land inside a key press.
   // An urgent render would then put the old text back into the prompt before its onChange runs, so these renders are transitions.
   useEffect(() => {
@@ -223,9 +227,9 @@ export default function StrategiesPage() {
   const activeText = useRef<string | undefined>(undefined); activeText.current = active?.prompt;
   const copilot = useCopilot(), opened = !wizard && active?.active && sel; // the shown strategy, when the api has an active text of it
   useLayoutEffect(() => {
-    copilot.report(opened ? { strategy: opened } : null);
+    copilot.report({ strategy: opened || undefined, visit });
     return () => copilot.report(null);
-  }, [copilot, opened]);
+  }, [copilot, opened, visit]);
   const dirty = active != null && draft.trim() !== active.prompt.trim();
   const unsaved = versions.length > 0 && versions.every((v) => v.prompt.trim() !== draft.trim());
   const diff = useMemo(() => (active ? diffLines(active.prompt, draft) : []), [active, draft]);

@@ -575,6 +575,26 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
 - `web/lib/copilot-pages.ts` maps a path of the console to the page name, the line "Sees ..." and the three questions above
   the message field. The line promises only what the table above lists, so change both together.
 
+### Pages that the copilot opens
+
+The chat tool `open_page` takes the name of a page and an optional id, both as text. `chat.Pages` in `internal/chat/tools.go`
+is the only list of these pages. The description of the tool, its check and its recovery use it, and so does the check of
+`page` in `POST /api/v1/chat`, which also accepts `position`. A Go test compares the list with
+`web/e2e/fixtures/copilot-pages.json`, and a browser check opens each page of that file.
+
+- The id is an instrument with an optional timeframe (`XAG/USD` or `XAG/USD M5`), the number of a run, or the name of a
+  strategy. Without a timeframe the server takes the default of the instrument page. A number counts as text and `null` as no id.
+- The server checks the name and the id and reads the page data. Then it sends the event
+  `{"type":"open","page":...,"id":...,"label":...}` in the chat stream. An event holds no address. `pageAddress` in
+  `web/lib/copilot-pages.ts` builds it, and an event without a valid one ends the answer with an error.
+- The tool result is the page data. For an instrument it is the chart data without the memories, also at most 8,000 bytes,
+  and the oldest candles go first. The later tools of the answer take the opened chart as their default, or none after
+  another page.
+- A wrong name or id opens nothing. The result names the valid ones, and the model can call again. After one opened page,
+  every further call of the answer is refused.
+- The event acts on the page that is open when it arrives. When the operator typed there, the console asks first. Typing in
+  a field of the page sets one flag, and a change of the path clears it.
+
 ## Follow-through watches
 
 A watch follows a move after a volume impulse and tells how it continued. While

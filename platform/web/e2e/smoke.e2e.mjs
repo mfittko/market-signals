@@ -2876,17 +2876,26 @@ Object.assign(PAGE_CHECKS, {
     const strategies = async () => { const { dialog } = await openStrategies(page, {}); await dialog.getByRole('button', { name: 'Cancel' }).click(); };
     for (const [what, load] of [['the Desk', () => openDesk(page, deskState())], ['Portfolio', () => CHART_PAGES.portfolio(page)], ['Strategies', strategies], ['Runs', goto('/runs')],
       ['Alerts', () => openFeed(page)], ['Settings', () => openSettings(page)], ['Missed decisions', goto('/runs/coverage')], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
-      await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: answer.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
+      // the answer on the instrument page also opens a page with the longest name, and the way back keeps the line "Opened"
+      const id = 'x'.repeat(64), last = what === 'the instrument page';
+      const events = last ? [...answer.slice(0, 2), { type: 'open', page: 'strategies', id, label: `Strategies, ${id}` }, ...answer.slice(2)] : answer;
+      await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: events.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
       await load();
       await measure(what, false, COPILOT_SIZES);
       const field = await openCopilot(page);
       await field.fill('What is the setup here?');
       await page.getByRole('button', { name: 'Send', exact: true }).click();
       await page.getByRole('log', { name: 'Conversation', exact: true }).getByText('The setup:').waitFor({ timeout: SETTLE_CAP_MS });
+      if (last) {
+        await page.waitForURL(`${BASE}/strategies?name=${id}`, { timeout: SETTLE_CAP_MS });
+        await page.getByRole('button', { name: /^Back to / }).click();
+        await alertChart(page).waitFor({ timeout: SETTLE_CAP_MS });
+        expect((await page.locator('.opened').innerText()).startsWith(`Opened Strategies, ${id}`), 'the line "Opened" is missing');
+      }
       await measure(what, true, COPILOT_SIZES);
       const unnamed = await page.evaluate(unnamedControls), low = await page.evaluate(lowControls);
       expect(!unnamed.length && !low.length, `${what}: controls without a name or too low: ${[...unnamed, ...low].join('; ')}`);
-      if (what !== 'the instrument page') await page.unrouteAll();
+      if (!last) await page.unrouteAll();
     }
     // the instrument page stays open for the other designs
     for (const design of LOOKS.design) {
@@ -2931,6 +2940,12 @@ Object.assign(PAGE_CHECKS, {
     expect(wide === '6 columns, row table-row' && narrow === '3 columns, row block', `Missed decisions has ${wide} alone and ${narrow} beside the copilot`);
     const faults = await measureLayout(page, [{ width: 1024, height: 768 }]);
     expect(!faults.length, faults.join('; '));
+    await page.setViewportSize(VIEWPORTS.desktop);
+    await page.goto(BASE + '/runs', { waitUntil: 'load' });
+    await openCopilot(page);
+    await page.locator('.two tbody tr').first().waitFor({ timeout: SETTLE_CAP_MS });
+    const [all, seen] = await page.locator('.two .scroll').first().evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    expect(all <= seen, `the table of the runs is ${all} px wide and shows ${seen} px`);
   },
   'a failed first read of the instrument page and of the position page shows the error page': async (page) => {
     for (const path of ['/instruments/smoke-test', targets['/positions/[id]']]) {

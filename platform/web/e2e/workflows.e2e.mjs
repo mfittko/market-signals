@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -424,6 +424,185 @@ scenario('the message field and Send stay above the keyboard of a phone', async 
   const after = await parts(), said = JSON.stringify({ before, after });
   if (!before.every((b) => b.y > 480)) throw new Error(`${current}: without the keyboard the parts are not at the lower edge, so this proves nothing: ${said}`);
   if (!after.every((b) => b.y >= 60 && b.y + b.height <= 480 && b.height >= 40)) throw new Error(`${current}: ${said}`);
+});
+
+const opening = (page, id = '', label = page) => ({ type: 'open', page, id, label });
+const SMOKE = opening('instrument', 'SMOKE/TEST M5', 'Smoke test, M5');
+const isOn = (page, path) => page.waitForURL(BASE + path, { timeout: WAIT_MS });
+const line = (page) => conversation(page).locator('.opened').last();
+const backTo = (page, name) => line(page).getByRole('button', { name: `Back to ${name}`, exact: true });
+const leaves = (page) => page.getByRole('dialog', { name: 'Leave this page?', exact: true });
+// asks question n, whose answer opens a page and stays unfinished
+const askOpen = async (page, chats, n, event) => {
+  await ask(page, `Question ${n}`);
+  await chats.send(n, { type: 'turn', id: `go:message:${n}` }, event);
+};
+const finish = async (page, chats, n) => {
+  await chats.send(n, { type: 'done', reply: `Answer ${n}.` });
+  await see(conversation(page).getByText(`Answer ${n}.`, { exact: true }), `Answer ${n}.`, 'console.log');
+};
+// a wrong page change would follow within this time
+const staysOn = async (page, path) => { await page.waitForTimeout(500); expect(page.url()).toBe(BASE + path); };
+
+scenario('the copilot opens a chart before the answer ends, and the way back leads to the page where the operator was then', async (page) => {
+  const chats = await holdChats(page), before = '/instruments/wtico-usd?granularity=H1';
+  await openCopilotOn(page, '/portfolio');
+  await ask(page, 'Show me the silver chart');
+  await goTo(page, before); // the question came from the Portfolio
+  await see(copilot(page).locator('.copilot-sees', { hasText: ', H1:' }), 'the chart of WTICO/USD H1', 'api.log');
+  const name = (await copilot(page).locator('.copilot-sees strong').textContent());
+  await markWindow(page);
+  await chats.send(0, ...FIRST_ANSWER, SMOKE);
+  await isOn(page, '/instruments/smoke-test?granularity=M5');
+  await expect(line(page)).toHaveText(`Opened Smoke test, M5Back to ${name}`);
+  await expect(copilot(page).locator('.copilot-sees')).toContainText('Sees Smoke test, M5', { timeout: WAIT_MS });
+  expect(await chats.running(0), 'the answer runs').toBe(true);
+  await finish(page, chats, 0);
+  await backTo(page, name).click();
+  await isOn(page, before);
+  await sameLoad(page, 'the copilot');
+  await expect(copilot(page)).toBeVisible();
+  // the shown chart needs no change of the page
+  await askOpen(page, chats, 1, opening('instrument', 'WTICO/USD H1', name));
+  await expect(line(page)).toHaveText(`Opened ${name}`);
+  // a broken connection keeps the way back
+  await chats.fail(1);
+  await askOpen(page, chats, 2, opening('runs', '', 'Runs'));
+  await isOn(page, '/runs');
+  await chats.fail(2);
+  await see(copilot(page).getByRole('alert').filter({ hasText: 'Load failed' }), 'Load failed', 'console.log');
+  await backTo(page, name).click();
+  await isOn(page, before);
+});
+
+scenario('the copilot opens each page of the fixture, another timeframe and another strategy, and refuses other events', async (page) => {
+  const [one, two] = ['e2e-open-one', 'e2e-open-two'];
+  for (const name of [one, two]) await createStrategy(name, `Text of ${name}.`);
+  const titles = JSON.parse(readFileSync(join(here, 'fixtures/copilot-pages.json'), 'utf8'));
+  const { runs: [{ id: run }] } = await api('GET', '/runs?limit=1');
+  const ids = { instrument: 'SMOKE/TEST M5', run: String(run) };
+  const paths = { desk: '/', instrument: '/instruments/smoke-test?granularity=M5', run: `/runs/${run}`, coverage: '/runs/coverage' };
+  const chats = await holdChats(page), sees = copilot(page).locator('.copilot-sees');
+  const visits = Object.entries(titles).map(([name, title]) => [opening(name, ids[name], title), paths[name] ?? `/${name}`]);
+  visits.push([SMOKE, paths.instrument], [opening('instrument', 'SMOKE/TEST H1', 'Smoke test, H1'), '/instruments/smoke-test?granularity=H1', 'Smoke test, H1'],
+    [opening('strategies', one, `Strategies, ${one}`), `/strategies?name=${one}`, `Strategies, ${one}`], [opening('strategies', two, `Strategies, ${two}`), `/strategies?name=${two}`, `Strategies, ${two}`]);
+  await openCopilotOn(page, '/catalogue');
+  await markWindow(page);
+  let n = 0;
+  for (const [event, path, seen = event.page === 'run' ? `Run ${run}` : event.page === 'instrument' ? 'Smoke test, M5' : event.label] of visits) {
+    await askOpen(page, chats, n, event);
+    await isOn(page, path);
+    await expect(line(page)).toContainText(`Opened ${event.label}`);
+    await expect(sees).toContainText(seen, { timeout: WAIT_MS });
+    await finish(page, chats, n++);
+  }
+  await holds(promptBox(page), `Text of ${two}.`, 'api.log');
+  // a tap in the list leaves the address, and the way back still names and opens the strategy that was open
+  await listRow(page, one).click();
+  await expect(sees).toContainText(`Strategies, ${one}`, { timeout: WAIT_MS });
+  await askOpen(page, chats, n, opening('strategies', two, `Strategies, ${two}`));
+  await holds(promptBox(page), `Text of ${two}.`, 'api.log');
+  await finish(page, chats, n++);
+  await backTo(page, `Strategies, ${one}`).click();
+  await holds(promptBox(page), `Text of ${one}.`, 'api.log');
+  await sameLoad(page, 'the copilot');
+  for (const event of [opening('orders'), opening('https://example.com/'), opening('run', '../settings'), opening('instrument', 'SMOKE/TEST')]) {
+    await askOpen(page, chats, n++, event);
+    await see(copilot(page).getByRole('alert').filter({ hasText: 'Invalid chat event.' }), 'Invalid chat event.', 'console.log');
+    await staysOn(page, `/strategies?name=${one}`);
+  }
+});
+
+scenario('after Stop, a new or another conversation and the end of the session, a late event opens nothing', async (page) => {
+  const chats = await holdChats(page);
+  await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads: [{ id: 'go:thread:other', title: 'Other', instrument: null, granularity: null, created_at: '2026-12-20T12:00:00Z', messages: 0, deletable: true }] } }));
+  await page.route(BASE + '/api/v1/chat/threads/*/messages', (route) => route.fulfill({ json: { messages: [] } }));
+  await openCopilotOn(page, '/portfolio');
+  const button = (name) => copilot(page).getByRole('button', { name, exact: true }).click();
+  const ends = [() => button('Stop'), () => button('New conversation'), async () => { await button('History'); await copilot(page).getByRole('button', { name: /^Other/ }).click(); },
+    () => page.evaluate(() => dispatchEvent(new Event('ms-login-required')))];
+  for (const [n, end] of ends.entries()) {
+    await ask(page, `Question ${n}`);
+    await chats.send(n, { type: 'turn', id: `go:message:${n}` });
+    await end();
+    await expect.poll(() => chats.running(n), { timeout: WAIT_MS }).toBe(false);
+    await chats.send(n, SMOKE);
+    await staysOn(page, '/portfolio');
+  }
+  await see(page.getByRole('heading', { name: 'Log in', exact: true }), 'Log in', 'console.log');
+});
+
+scenario('with typed text on the page, the copilot asks before it leaves, and so does the way back', async (page) => {
+  const name = 'e2e-leave';
+  await createStrategy(name, 'Stored text.');
+  await listRules(page, () => [listedRule(1, { conditions: [{ kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0 }] })]);
+  const chats = await holdChats(page);
+  const entry = page.locator('main textarea').first(), tokens = page.locator('main input[inputmode="numeric"]');
+  const level = page.getByRole('form', { name: 'Edit rule 1', exact: true }).locator('input[type="number"]').first();
+  const editor = async () => { await openStrategy(page, name, 'Stored text.'); return promptBox(page); };
+  const fields = [
+    ['the strategy editor', editor, 'Text that nobody saved.'],
+    ['the wizard', async () => { await wizardStep(page, 'E2E leave', 'Style'); return null; }],
+    ['a settings field', async () => { await page.goto(BASE + '/settings#models', { waitUntil: 'load' }); await see(tokens, 'the token field', 'api.log'); return tokens; }, '4321'],
+    ['an alert rule', async () => { await page.goto(BASE + '/alerts', { waitUntil: 'load' }); await press(page.getByRole('button', { name: 'Edit rule 1', exact: true }), 'Edit rule 1', 'console.log'); return level; }, '88.5'],
+  ];
+  for (const [what, open, text] of fields) {
+    const field = await open(), at = new URL(page.url());
+    await field?.fill(text);
+    await openCopilot(page);
+    await askOpen(page, chats, 0, SMOKE);
+    await see(leaves(page).getByText('“Smoke test, M5”'), `the question after ${what}`, 'console.log');
+    await answer(leaves(page), 'Cancel');
+    await expect(line(page), what).toHaveText('Not opened: Smoke test, M5');
+    await staysOn(page, at.pathname + at.search + at.hash);
+    if (field) await expect(field, what).toHaveValue(text);
+    else await see(page.locator('[aria-current="step"]', { hasText: 'Style' }), 'the open wizard', 'console.log');
+    await finish(page, chats, 0);
+    await askOpen(page, chats, 1, SMOKE);
+    await answer(leaves(page), 'Leave');
+    await isOn(page, '/instruments/smoke-test?granularity=M5');
+    await finish(page, chats, 1);
+  }
+  // the page that the copilot opened holds no typed text, so the way back does not ask
+  await backTo(page, 'Alerts').click();
+  await isOn(page, '/alerts');
+  await expect(leaves(page)).toBeHidden();
+  // now the operator types, and the way back from there asks
+  await askOpen(page, chats, 2, opening('strategies', name, `Strategies, ${name}`));
+  await finish(page, chats, 2);
+  await holds(promptBox(page), 'Stored text.', 'api.log');
+  await promptBox(page).fill('Typed after the change.');
+  await backTo(page, 'Alerts').click();
+  await see(leaves(page).getByText('“Alerts”'), 'the question of the way back', 'console.log');
+  await answer(leaves(page), 'Cancel');
+  await staysOn(page, `/strategies?name=${name}`);
+  await holds(promptBox(page), 'Typed after the change.', 'console.log');
+  // a question about a page that the operator left meanwhile goes away and opens nothing
+  await askOpen(page, chats, 3, SMOKE);
+  await see(leaves(page), 'the question', 'console.log');
+  await goTo(page, '/runs');
+  await expect(leaves(page)).toBeHidden();
+  await staysOn(page, '/runs');
+  await expect(line(page)).toHaveText('Not opened: Smoke test, M5');
+});
+
+scenario('on a phone the copilot closes when it opens a page, and its answer continues', async (page) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const chats = await holdChats(page);
+  await openCopilotOn(page, '/portfolio');
+  await askOpen(page, chats, 0, SMOKE);
+  await isOn(page, '/instruments/smoke-test?granularity=M5');
+  await expect(copilot(page)).toBeHidden();
+  await expect(copilotButton(page)).toBeFocused();
+  await expect(page.getByRole('status').filter({ hasText: 'Opened Smoke test, M5' })).toHaveCount(1);
+  expect(await chats.running(0), 'the answer runs').toBe(true);
+  await chats.send(0, { type: 'done', reply: 'The end of the answer.' });
+  await openCopilot(page);
+  await see(conversation(page).getByText('The end of the answer.', { exact: true }), 'the end of the answer', 'console.log');
+  await backTo(page, 'Portfolio').click();
+  await isOn(page, '/portfolio');
+  await expect(copilot(page)).toBeHidden();
+  await expect(copilotButton(page)).toBeFocused();
 });
 
 scenario('stop keeps the chat draft and late list errors preserve recovery guidance', async (page) => {
@@ -1184,6 +1363,21 @@ scenario('a timeframe read that fails after a change of the page keeps the addre
   await Promise.all([page.waitForResponse(url), read.fulfill({ status: 500, json: { error: 'H1 read failed' } })]);
   await page.waitForTimeout(500); // the closed page would write the address after the answer
   if (page.url() !== BASE + '/runs') throw new Error(`${current}: after the failed read the address is ${page.url()}`);
+});
+
+scenario('a timeframe read that fails while another page still loads does not cancel the change of the page', async (page) => {
+  await notificationLinks(page, []);
+  const { runs: [{ id }] } = await api('GET', '/runs?limit=1');
+  await page.goto(BASE + '/instruments/smoke-test?granularity=M5', { waitUntil: 'load' });
+  await see(page.getByRole('heading', { name: 'Chart · M5', exact: true }), 'Chart · M5', 'console.log');
+  const url = BASE + '/api/v1/instruments/smoke-test?granularity=H1';
+  const read = await heldBy(page, url, () => page.getByRole('button', { name: 'H1', exact: true }).click());
+  const load = await heldBy(page, new RegExp(`/runs/${id}\\?.*_rsc=`), () => page.evaluate((path) => window.next.router.push(path), `/runs/${id}`));
+  await Promise.all([page.waitForResponse(url), read.fulfill({ status: 500, json: { error: 'H1 read failed' } })]);
+  await page.waitForTimeout(500); // the old page would write its address after the answer
+  await load.continue();
+  await see(page.getByRole('heading', { name: `Run #${id}`, exact: true }), `Run #${id}`, 'console.log');
+  expect(page.url()).toBe(`${BASE}/runs/${id}`);
 });
 
 scenario('an agent request that ends after a change of the page starts no read and keeps the address of the new page', async (page) => {
