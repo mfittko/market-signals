@@ -59,7 +59,7 @@ export function Copilot({ children }: { children: ReactNode }) {
       const at = selected ? pageAddress('strategies', selected) : loading && pageAddress('instrument', from.id);
       opened?.(same ? undefined : { ...from, href: at || location.href.slice(location.origin.length) });
       if (to.page === from.page && visit && (!same || to.id)) {
-        replace(href); // the page reads its address only once, so it would not follow the history of the browser
+        replace(href, { scroll: !same }); // the page reads its address only once, so it would not follow the history of the browser
         if (!same) typed.current = false;
         visit(new URL(href, location.origin).searchParams.get('name'), same);
       } else if (!same || leaving() || loading) {

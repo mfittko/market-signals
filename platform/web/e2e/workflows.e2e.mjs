@@ -595,6 +595,20 @@ scenario('a strategy that the copilot opens last is the one that opens, also whi
     await expect(copilot(page).locator('.copilot-sees strong')).toHaveText(`Strategies, ${one}`);
     await finish(page, chats, 2 * i + 1);
   }
+  // the address gets the name of a tapped strategy, and the page keeps its scroll position
+  await page.setViewportSize({ width: 1440, height: 600 }); // the panel stands beside the page
+  await openCopilotOn(page, '/strategies');
+  await press(page.getByRole('button', { name: /^Unused \([1-9]/ }), 'Unused', 'api.log');
+  await press(listRow(page, one), one, 'api.log');
+  await holds(promptBox(page), `Text of ${one}.`, 'api.log');
+  await ask(page, 'Question 0');
+  await promptBox(page).evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  const at = await page.evaluate(() => scrollY);
+  expect(await page.evaluate(() => document.querySelector('main').getBoundingClientRect().top), 'the top of the page is out of view').toBeLessThan(0);
+  await chats.send(0, { type: 'turn', id: 'go:message:0' }, event(one));
+  await isOn(page, `/strategies?name=${one}`);
+  await staysOn(page, `/strategies?name=${one}`);
+  expect(await page.evaluate(() => scrollY)).toBe(at);
 });
 
 scenario('after Stop, a new or another conversation and the end of the session, a late event opens nothing', async (page) => {
