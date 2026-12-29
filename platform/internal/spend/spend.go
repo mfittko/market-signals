@@ -36,7 +36,7 @@ const Speech = "speech"
 // speechPrice covers every speech model. It is an estimate and not a setting.
 var speechPrice = map[string]Price{Speech: {InputPerMTok: 6, OutputPerMTok: 10}}
 
-// Cost prices one call.The lookup is an exact, case-sensitive match on the model. An unknown model is priced at
+// Cost prices one call. The lookup is an exact, case-sensitive match on the model. An unknown model is priced at
 // the highest input rate and the highest output rate in the table, taken separately, so it never passes as free.
 func Cost(prices map[string]Price, model string, prompt, completion int64) (usd float64, pricedAs string) {
 	p, ok := prices[model]
