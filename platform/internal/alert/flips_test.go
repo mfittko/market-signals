@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -199,6 +200,48 @@ func TestFlipHookLogsOnlyCommittedInserts(t *testing.T) {
 	}
 }
 
+func TestFlipHookRunsTheNextPairAfterAnError(t *testing.T) {
+	d := testutil.DB(t)
+	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5,B/USD|M5"})
+	storeSeries(t, d, "A/USD", 0, 499, 499)
+	storeSeries(t, d, "B/USD", 0, 499, 499)
+	if _, err := d.Exec(`CREATE TRIGGER fail_a BEFORE INSERT ON signals WHEN NEW.instrument='A/USD'
+		BEGIN SELECT RAISE(ABORT, 'insert failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	err := FlipHook(d, slog.New(slog.NewTextHandler(io.Discard, nil)), nil).Run(t.Context(), scheduler.Cycle{Granularity: "M5", Start: m5(500)})
+	if err == nil || !strings.Contains(err.Error(), "A/USD|M5: ") || !strings.Contains(err.Error(), "insert failed") || strings.Contains(err.Error(), "B/USD") {
+		t.Fatalf("err %v, want the failure of A/USD|M5 only", err)
+	}
+	wantRows(t, flipRows(t, d, "A/USD"))
+	wantRows(t, flipRows(t, d, "B/USD"), "01-06T17:35 supertrend-flip buy 880.25 100 null null 0")
+}
+
+// The context ends while the first pair is judged.
+func TestFlipHookStartsNoPairAfterTheContextEnds(t *testing.T) {
+	d := testutil.DB(t)
+	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5,B/USD|M5,C/USD|M5"})
+	for _, inst := range []string{"A/USD", "B/USD", "C/USD"} {
+		storeSeries(t, d, inst, 0, 499, 499)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var judged []string
+	judge := func(_ context.Context, inst, _ string, _ []marketdata.Candle) (FlipDecision, error) {
+		judged = append(judged, inst)
+		cancel()
+		return FlipDecision{}, nil
+	}
+	err := FlipHook(d, slog.New(slog.NewTextHandler(io.Discard, nil)), &Notify{Judge: judge, Location: time.UTC}).
+		Run(ctx, scheduler.Cycle{Granularity: "M5", Start: m5(500)})
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "B/USD|M5: ") || strings.Contains(err.Error(), "C/USD") {
+		t.Fatalf("err %v, want a cancel that stops at B/USD|M5", err)
+	}
+	if fmt.Sprint(judged) != "[A/USD]" {
+		t.Fatalf("judged %v, want A/USD only", judged)
+	}
+}
+
 func TestFlipHookReturnsSettingsReadErrors(t *testing.T) {
 	d := testutil.DB(t)
 	if err := d.Close(); err != nil {
@@ -360,4 +403,55 @@ func TestFlipHookRerunKeepsALaterVerdict(t *testing.T) {
 	}
 	runFlips(t, d, 499)
 	wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:35 supertrend-flip buy 880.25 100 pass filter 1")
+}
+
+func TestMutedPairStoresItsFlipWithoutAMessage(t *testing.T) {
+	const unsentFlip = "01-06T17:35 supertrend-flip buy 880.25 100 alert looks good 0"
+	for _, c := range []struct {
+		name  string
+		value string // the stored JSON of mutedPairs, "" when it is absent
+		muted bool
+	}{
+		{"the pair", `"B/USD|H1, A/USD | M5"`, true},
+		{"the pair without a timeframe", `"A/USD"`, true},
+		{"absent", "", false},
+		{"empty", `""`, false},
+		{"only separators", `" , |"`, false},
+		{"a number", `5`, false},
+		{"a list", `["A/USD|M5"]`, false},
+		{"another timeframe and another instrument", `"A/USD|M1,B/USD|M5"`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := notifyStore(t)
+			spike(t, d, 499)
+			if c.value != "" {
+				mustExec(t, d, `INSERT INTO settings (key, value, revision) SELECT 'mutedPairs', ?, max(revision) FROM settings_revisions`, c.value)
+			}
+			if err := runNotify(t.Context(), d, discard, &notifyJudge{}, 499); err != nil {
+				t.Fatal(err)
+			}
+			wantRows(t, snapshots(t, d), flipSnapshot)
+			if c.muted {
+				wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:35 volume-impulse buy 880.25 null null recorded (notify off) 0", unsentFlip)
+				wantRows(t, outbox(t, d))
+				return
+			}
+			wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:35 volume-impulse buy 880.25 null null flip alert already sent 0", sentFlip)
+			wantRows(t, outbox(t, d), flipID+" pushover pending 0")
+		})
+	}
+}
+
+// The judge can take seconds. The settings of the commit decide, so a mute during that time stops the message.
+func TestMuteDuringTheJudgeStopsTheFlipMessage(t *testing.T) {
+	d := notifyStore(t)
+	j := &notifyJudge{before: func(ctx context.Context, _ int) error {
+		_, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"mutedPairs": "A/USD|M5"}, nil)
+		return err
+	}}
+	if err := runNotify(t.Context(), d, discard, j, 499); err != nil {
+		t.Fatal(err)
+	}
+	wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:35 supertrend-flip buy 880.25 100 alert looks good 0")
+	wantRows(t, outbox(t, d))
 }

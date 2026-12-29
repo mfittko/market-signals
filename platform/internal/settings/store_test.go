@@ -188,6 +188,26 @@ func TestRefusedWriteChangesNothing(t *testing.T) {
 	}
 }
 
+func TestAStoredKeyWithoutASchemaSurvivesALoadAndAWrite(t *testing.T) {
+	pool := testutil.DB(t)
+	ctx := context.Background()
+	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"port": float64(8787)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(ctx, `INSERT INTO settings (key, value, revision) SELECT 'goneKey', 'true', max(revision) FROM settings_revisions`); err != nil {
+		t.Fatal(err)
+	}
+	if snap := load(t, pool); snap.Values["goneKey"] != true {
+		t.Fatalf("the load drops the key: %+v", snap)
+	}
+	if _, changed, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"port": float64(9000)}, nil); err != nil || !slices.Equal(changed, []string{"port"}) {
+		t.Fatalf("changed %v, %v", changed, err)
+	}
+	if snap := load(t, pool); snap.Revision != 2 || !reflect.DeepEqual(snap.Values, map[string]any{"port": float64(9000), "goneKey": true}) {
+		t.Fatalf("after the write: %+v", snap)
+	}
+}
+
 func TestTheValueColumnRefusesANonJSONValue(t *testing.T) {
 	pool := testutil.DB(t)
 	ctx := context.Background()
@@ -361,6 +381,8 @@ func TestThePairOfAnOpenPositionStaysWatched(t *testing.T) {
 			map[string]any{"watchers": "WTICO/USD|M5"}, []string{"XAU/USD|H1"}},
 		"an entry of three parts": {map[string]any{"watchers": "WTICO/USD|M5|x,XAU/USD|H1"}, "WTICO/USD", "M5",
 			map[string]any{"watchers": "XAU/USD|H1"}, []string{"WTICO/USD|M5"}},
+		"a muted pair": {map[string]any{"watchers": "WTICO/USD|M5,XAU/USD|H1", "mutedPairs": "WTICO/USD|M5"}, "WTICO/USD", "M5",
+			map[string]any{"watchers": "XAU/USD|H1", "mutedPairs": nil}, []string{"WTICO/USD|M5"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, d := t.Context(), testutil.DB(t)

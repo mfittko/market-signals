@@ -16,22 +16,19 @@ func TestDegradedConditions(t *testing.T) {
 	agent := func(rt string, enabled bool) queue.Agent { return queue.Agent{Runtime: rt, Enabled: enabled} }
 	missing := func(d string) []degradedCondition { return []degradedCondition{{"worker_missing", d}} }
 	cases := []struct {
-		name                  string
-		configured, reachable bool
-		workers               []queue.WorkerInfo
-		agents                []queue.Agent
-		want                  []degradedCondition
+		name    string
+		workers []queue.WorkerInfo
+		agents  []queue.Agent
+		want    []degradedCondition
 	}{
-		{"clear", true, true, []queue.WorkerInfo{online("rules", "llm")}, []queue.Agent{agent("llm", true), agent("rules", true)}, []degradedCondition{}},
-		{"engine unreachable", true, false, nil, nil, []degradedCondition{{"engine_unreachable", "the control plane cannot reach the engine"}}},
-		{"engine not configured", false, false, nil, nil, []degradedCondition{}},
-		{"disabled agent", true, true, nil, []queue.Agent{agent("llm", false)}, []degradedCondition{}},
-		{"offline worker", true, true, []queue.WorkerInfo{{Runtimes: []string{"llm"}}}, []queue.Agent{agent("llm", true)}, missing("no online worker offers runtime llm")},
-		{"sorted deduplicated runtimes", true, true, []queue.WorkerInfo{online("rules")},
+		{"clear", []queue.WorkerInfo{online("rules", "llm")}, []queue.Agent{agent("llm", true), agent("rules", true)}, []degradedCondition{}},
+		{"disabled agent", nil, []queue.Agent{agent("llm", false)}, []degradedCondition{}},
+		{"offline worker", []queue.WorkerInfo{{Runtimes: []string{"llm"}}}, []queue.Agent{agent("llm", true)}, missing("no online worker offers runtime llm")},
+		{"sorted deduplicated runtimes", []queue.WorkerInfo{online("rules")},
 			[]queue.Agent{agent("zeta", true), agent("llm", true), agent("zeta", true), agent("rules", true)}, missing("no online worker offers runtime llm, zeta")},
 	}
 	for _, c := range cases {
-		if got := degradedConditions(c.configured, c.reachable, c.workers, c.agents, 0, 5, nil, 0, 0, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
+		if got := degradedConditions(c.workers, c.agents, 0, 5, nil, 0, 0, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -46,7 +43,7 @@ func TestDegradedModelCapReached(t *testing.T) {
 		{5, 5, []degradedCondition{{"model_cap_reached", "model spend $5.00 of the $5.00 daily cap; model calls are refused until 00:00 UTC"}}},
 		{7.5, 5, []degradedCondition{{"model_cap_reached", "model spend $7.50 of the $5.00 daily cap; model calls are refused until 00:00 UTC"}}},
 	} {
-		if got := degradedConditions(false, false, nil, nil, c.spent, c.capUSD, nil, 0, 0, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
+		if got := degradedConditions(nil, nil, c.spent, c.capUSD, nil, 0, 0, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("spent %v of %v: got %v, want %v", c.spent, c.capUSD, got, c.want)
 		}
 	}
@@ -72,7 +69,7 @@ func TestDegradedFeed(t *testing.T) {
 		{"clean", clean, time.Minute, []degradedCondition{}},
 		{"snapshot exactly 5 minutes old", clean, 5 * time.Minute, []degradedCondition{}},
 	} {
-		if got := degradedConditions(false, false, nil, nil, 0, 5, c.feed, c.age, 0, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
+		if got := degradedConditions(nil, nil, 0, 5, c.feed, c.age, 0, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -88,7 +85,7 @@ func TestDegradedMonitorOverdue(t *testing.T) {
 		{2 * time.Minute, []degradedCondition{}},
 		{2*time.Minute + time.Millisecond, overdue},
 	} {
-		if got := degradedConditions(false, false, nil, nil, 0, 5, nil, 0, c.age, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
+		if got := degradedConditions(nil, nil, 0, 5, nil, 0, c.age, nil, time.Time{}); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("age %s: got %v, want %v", c.age, got, c.want)
 		}
 	}
@@ -146,7 +143,7 @@ func TestDegradedCycles(t *testing.T) {
 			{"cycle_overdue", "M1, M5: no cycle started or finished on time"},
 		}},
 	} {
-		if got := degradedConditions(false, false, nil, nil, 0, 5, nil, 0, 0, c.rows, now); !reflect.DeepEqual(got, c.want) {
+		if got := degradedConditions(nil, nil, 0, 5, nil, 0, 0, c.rows, now); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}

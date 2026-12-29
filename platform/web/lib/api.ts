@@ -18,12 +18,11 @@ export type RunRow = Run & {
 export const isModelAgent = (a: { runtime: string }) => a.runtime === 'llm' || a.runtime === 'claude-code';
 
 // Only a mode the console knows gets a label; anything else must not read as a safe or positive state.
-export const modeLabel = (mode?: string) => (mode === 'shadow' ? 'Shadow · agents advise, nothing is traded' : 'Mode unknown');
+export const modeLabel = (mode?: string) => (mode === 'shadow' ? 'Paper trading only' : 'Mode unknown');
 
 export type Health = {
   ok: boolean;
   mode: string;
-  engine: { configured: boolean; reachable: boolean; error?: string };
   build?: { commit: string; dirty: boolean; builtAt: string | null };
   stats: {
     byStatus: Record<string, number>;
@@ -38,6 +37,7 @@ export type Health = {
   monitor: { intervalSeconds: number; lastPassAgeSeconds: number | null };
   spend: { todayUsd: number; capUsd: number };
   degraded: { name: string; detail: string }[];
+  botModelCalls: boolean; // the switch for the paid decisions of the paper bots
   // Present only while Go owns the paper bot. Null halt means an unseeded account.
   bots?: { combo: string; lastDecisionAt: string | null; ageMin: number | null; pause: BotPause | null }[];
   halted?: boolean | null;
@@ -45,6 +45,10 @@ export type Health = {
 };
 // The active pause of one paper bot. The id is the one that the resume route takes.
 export type BotPause = { id: number; at: string; reason: string; loss: number; limit: number; startingBalance: number };
+
+// LoginPage replaces the console on this event. Every request whose answer can ask for a login passes the code of a failure here.
+export const LOGIN_REQUIRED = 'ms-login-required';
+export const askLogin = (code: unknown) => { if (code === 'login_required') dispatchEvent(new Event(LOGIN_REQUIRED)); };
 
 // With a schema, a successful response must carry the supported contract version and parse, or the call
 // throws a ContractError. Without one, the body is returned unchecked.
@@ -54,10 +58,10 @@ export async function api(path: string, init?: RequestInit, schema?: z.ZodType):
   const res = await fetch(`/api/v1${path}`, { ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) }, cache: 'no-store' });
   let body: any = {}, isJson = true;
   try { body = await res.json(); } catch { isJson = false; }
-  if (!res.ok) throw Object.assign(new Error(body.error ? `${body.error}${body.hint ? `: ${body.hint}` : ''}` : `request failed (${res.status})`), { status: res.status, code: body.code, body });
-  // the api imported an engine settings save; lib/settings.ts moves the revision that this tab holds
-  const imported = res.headers.get('X-MS-Settings-Revision');
-  if (imported) window.dispatchEvent(new CustomEvent('ms-settings-imported', { detail: imported }));
+  if (!res.ok) {
+    askLogin(body.code);
+    throw Object.assign(new Error(body.error ? `${body.error}${body.hint ? `: ${body.hint}` : ''}` : `request failed (${res.status})`), { status: res.status, code: body.code, body });
+  }
   return schema ? checkContract(schema, path, res.headers.get('X-MS-Contract'), body, isJson) : body;
 }
 

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,6 +255,35 @@ func TestExpiryRequiresFinalTick(t *testing.T) {
 		check(t, err)
 		if len(ws) != 2 || ws[0].State != "discarded" || ws[0].Outcome != "lifetime" || ws[1].OpenedAt != db.TS(now) || len(rows) != 2 || rows[1].Candle != bar(now) {
 			t.Fatalf("final tick: %+v, %+v", ws, rows)
+		}
+	}
+}
+
+// The replay has a sent M1 sell flip at 06:01 that the 06:08 bar judges. A muted pair stores the same flips unsent.
+func TestMutedFlipChangesTheWatchLikeASentOne(t *testing.T) {
+	run := func(verdict string, notified int, mutedPairs string) ([]Watch, [][]Entry, map[string]alert.Event) {
+		t.Helper()
+		d := testutil.DB(t)
+		liveWTI(t, d, "go")
+		configure(t, d, "go", map[string]any{"mutedPairs": mutedPairs})
+		_, err := d.Exec(`UPDATE signals SET verdict=?, notified=? WHERE granularity='M1' AND kind='supertrend-flip' AND notified=1`, verdict, notified)
+		check(t, err)
+		runHooks(t, d, windowStart, windowEnd)
+		ws, audits := stored(t, d)
+		return ws, audits, queued(t, d)
+	}
+	ws, audits, events := run("alert", 1, "")
+	if ev := events[reversalID]; !strings.Contains(ev.Message, "M1 sell flip of 06:01 UTC invalidated") {
+		t.Fatalf("the sent flip changes no decision, so this test proves nothing: %+v", events)
+	}
+	for _, verdict := range []string{"alert", "unfiltered"} {
+		if w, a, e := run(verdict, 0, wti+"|M1"); !reflect.DeepEqual(w, ws) || !reflect.DeepEqual(a, audits) || !reflect.DeepEqual(e, events) {
+			t.Errorf("muted, %s:\n%+v\n%+v\n%+v\nwant:\n%+v\n%+v\n%+v", verdict, w, a, e, ws, audits, events)
+		}
+	}
+	for _, verdict := range []string{"suppress", "muted", "duplicate"} {
+		if _, a, _ := run(verdict, 0, ""); reflect.DeepEqual(a, audits) {
+			t.Errorf("an unsent flip with the verdict %s counts", verdict)
 		}
 	}
 }

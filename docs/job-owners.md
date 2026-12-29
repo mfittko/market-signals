@@ -1,8 +1,12 @@
 # Job owners
 
 Each job kind (`candles`, `alerts`, `bot`, `news`) has one owner, `node` or `go`. This runbook lists, per kind, how to
-switch the owner, what runs twice while both stacks run, how to verify the switch and how to revert it. No step
-changes Node code.
+switch the owner, what runs twice while both stacks run and how to verify the switch. No step changes Node code.
+
+On the live setup, Go owns every kind since 2026-12-23 and the Node engine is stopped. The switch steps of the job kinds
+stay as the record and for another store that holds a Node history. The [settings handoff](#settings-handoff) is a record
+only, because its import commands are removed. There is no rollback to Node. [Way back](#way-back) says how to undo a
+faulty change.
 
 ## How the flags work
 
@@ -42,7 +46,8 @@ changes Node code.
 ## candles
 
 Go reader: none. Go owns candles in every stack: the candle keeper always runs, and every Go candle, chart,
-indicator and quote read uses the Go store, with the stale-store error when the store cannot answer. The
+indicator and quote read uses the Go store, with the stale-store error when the store cannot answer. One read
+differs: the live route of a market page reads the price provider when the store has no fresh bars. The
 `jobOwner.candles` key stays in the schema until the flag plumbing goes with the Node retirement in
 https://github.com/mfittko/market-signals/issues/366.
 
@@ -56,8 +61,6 @@ https://github.com/mfittko/market-signals/issues/366.
    The `degraded` list shows `feed_unreachable` when the keeper cannot fetch or store a combo, or when it has not
    finished a sweep for over 5 minutes. It shows `feed_age` when stored candles are more than 3 bars behind. A list
    without these two entries, read after that wait, means the keeper keeps the store fresh.
-5. Revert: none in Go. Setting `keepFresh` back to `true` in the Node settings restarts the Node sweep for the Node
-   bot, watcher and alert filter.
 
 ## alerts
 
@@ -65,14 +68,16 @@ Go reader: the Go signal reads. For every value of the flag, `/live`, the Desk r
 (`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream, the agent tool
 `get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table and never ask
 the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
-use this feed. The old path `GET /api/v1/engine/signals` answers 404, or 502 when the api has no engine URL, so reload a
+use this feed. The old path `GET /api/v1/engine/signals` answers 404, so reload a
 console tab that still uses it. The feed takes the watched pairs from the Go settings.
 
 Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each
 fresh supertrend flip of the watched pairs from the Go candle store and judges it with the LLM filter
 (`platform/internal/api/flip_judge.go`). One transaction then commits the flip with its verdict, its snapshot, the
 impulse and their delivery rows. The Go Pushover dispatcher delivers these rows. `PUSHOVER_ENABLED` decides at enqueue
-time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`).
+time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`). The flip and the impulse of a
+pair in the setting `mutedPairs` get no delivery row. When one pair fails, the other pairs of the timeframe still run,
+and the cycle reports the error with the name of the pair.
 
 The flag `go` also enables Pushover messages for new fires of the [alert rules](../platform/README.md#alert-rules)
 (`platform/internal/rules/evaluate.go`). These messages need no model call. A fire that was stored while the flag was
@@ -118,9 +123,6 @@ so the route answers `no LLM provider configured`.
 3. Shadow overlap: none while the flag is `node`, because the flip hook idles. With the flag `go`, a running engine
    sends every alert a second time. Stop the engine before you set the flag.
 4. Verify: `GET` the job owners and check that `owners.alerts` is `go`.
-5. Revert: first revert the change that removed the engine signal reads on `main` and deploy it, as
-   [Alert rollback](#alert-rollback) says. Then `PUT` the body `{"alerts": "node"}`. After a handover, follow all steps
-   of that section.
 
 ### Alert handover
 
@@ -249,23 +251,16 @@ recorded, and its delivery ends `failed` with `stale`.
    answer, so the `PUT` alone proves nothing. If it is not `go`, follow the failure steps below.
 
 Keep the engine stopped while the flag is `go`. The next login loads its LaunchAgent again, which adds a second sender.
-`launchctl disable gui/$(id -u)/com.market-signals.signal-server` blocks that until you run `launchctl enable` with the
-same target.
-
-About 10 to 15 minutes after the api start in step 4, the watchdog sends `Pipeline degraded: engine_unreachable`. This
-notice is expected, because the engine is stopped. It is no reason to start the engine.
+`launchctl disable gui/$(id -u)/com.market-signals.signal-server` blocks that. Then
+[remove the LaunchAgent](launch-agents.md#remove-the-old-launchagents).
 
 Health can also list `filter_failing` right after step 5, because failed flips that Node stored and the import copied
 count too. While only such flips count, the condition says nothing about the filter calls of Go. Check the filter
 provider with the two provider queries of the preparation list above. The condition clears when Go gets a verdict for a
 new flip; the [alert delivery section](../platform/README.md#alert-delivery) lists the other cases.
 
-`switch-launchd.sh up` and `switch-launchd.sh rollback` read the flag from `.dev/ms.db` before they change anything.
-While the flag is `go`, `up` deploys the api, the worker and the console, updates the engine plist and leaves the engine
-stopped. `rollback` refuses while the flag is `go`, because it would start the engine without the bar wait of
-[Alert rollback](#alert-rollback). That runbook sets the flag to `node`, after which `rollback` runs. When `.dev/ms.db`
-exists and sqlite3 cannot read it, both commands stop with the sqlite3 error. Repair the store or the sqlite3 install,
-then run the command again.
+`switch-launchd.sh up` deploys the api, the worker and the console for each value of the flag. It never starts, stops or
+changes the engine job.
 
 A failed check in the dry run prints `FAIL`. The import exits with code 3, but `go run` prints `exit status 3` and gives
 the shell code 1. These failures are expected, and the commit keeps the Go row:
@@ -350,86 +345,16 @@ the commit does not repeat the comparison and would go through. The commit itsel
 `cash reconciles with realized profit`, `candles per instrument and granularity`, `content:news_provider_state` or
 `every trade has a journal open entry`. An import creates each agent as disabled.
 
-If a step before step 5 fails, or `GET` still shows `node` after step 5, start the engine again:
-`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`. Go has sent nothing
-at that point, so Node continues as the one sender. The engine start also starts the Node paper bot for each combo that
-is enabled in Node. The paper bot stays with Go, so keep the Node combos disabled. Keep the api running with the flag
-`node`, or start it again. Check that `curl -fsS http://127.0.0.1:8787/api/health` answers. Until it does, no stack
-sends.
+These rules apply if a step before step 5 fails, or if `GET` still shows `node` after step 5. Until step 2 has stopped
+the engine, Node still sends alerts. After that, no stack sends until `GET` shows `go`, so correct the cause without
+delay and keep the engine stopped.
+
+If the api is stopped, start it again with the `launchctl bootstrap` command of step 4 while you correct the cause. Then
+stop it as in step 1. Repeat step 2 if it failed. Then run steps 3 to 6 in order, also when a later step than 3 failed.
+Do not skip the import of step 3.
 
 If `GET` gives no owners, read the flag from the store: `sqlite3 .dev/ms.db "SELECT value FROM settings WHERE key =
-'jobOwner.alerts'"`. No row and `"node"` both mean `node`. Once the flag is `go`, Go may have sent an alert. Keep the
-engine stopped then and follow [Alert rollback](#alert-rollback).
-
-### Alert rollback
-
-The rollback needs a running api. The candle keeper inside the api writes the bars that step 1 below counts, and the api
-serves the owner routes. Check that `curl -fsS http://<api-host>/api/v1/health` answers. If the api is down, no stack
-sends. Start it with the `launchctl bootstrap` command of step 4 of the handover. If that fails, or the api still does
-not answer, find the cause in `.dev/api.launchd.log` and repair it. Do not start the engine before step 5 below. The
-stored flag is still `go`, so the next api start would add a second sender.
-
-Then check `GET http://<api-host>/api/v1/engine/signals`. If it already answers 200, the revert is live, for example
-after a bot rollback. Skip the revert and continue with the bar wait below.
-
-Otherwise, before the flag returns to `node`, revert the change that removed the engine signal reads on `main` and
-deploy it. Without the revert, the Desk, the instrument page, the signal feed, the event stream, operator runs and
-`get_recent_signals` show only the signals in the Go store and miss each new Node signal. Do this while `owners.alerts`
-is still `go`. Run this command from the repository root. The newest commit that it lists is the change:
-
-```sh
-git log --oneline -S'GET /api/v1/engine/signals' -- platform/internal/api/server.go
-```
-
-Revert that commit in a pull request, merge it and run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from
-`platform/` of the main checkout. The revert is live when `GET http://<api-host>/api/v1/engine/signals` answers 200.
-
-Node has no row for an alert that Go sent. If Node returns while that flip is still fresh, it sends the flip a second
-time. Wait until the newest Go-sent flip is older than `freshBars`+1 bars, and apply the same check to the newest
-Go-sent impulse. Go keeps ownership during the wait.
-
-1. Count the complete bars after the newest sent alert of each watched pair and kind:
-
-   ```sh
-   sqlite3 -readonly .dev/ms.db "SELECT s.instrument, s.granularity, s.kind, s.newest, count(c.time) AS bars_after
-     FROM (SELECT instrument, granularity, kind, max(time) AS newest FROM signals WHERE notified = 1 GROUP BY 1, 2, 3) s
-     LEFT JOIN candles c ON c.instrument = s.instrument AND c.granularity = s.granularity AND c.time > s.newest
-     GROUP BY 1, 2, 3, 4"
-   ```
-
-   Continue when `bars_after` is greater than `freshBars`+1 in every row of a watched pair. With the default
-   `freshBars` of 1 that is 3 or more. A new alert during the wait restarts the count. Use the bar count and ignore the
-   clock: `time` is the open of the bar, so a clock age ends the wait one bar early, and it keeps running while the
-   market is closed.
-2. `PUT` the body `{"alerts": "node"}`.
-3. `GET` the job owners and check that `owners.alerts` is `node`. If it is not, keep the engine stopped and repeat
-   step 2. An engine start at this point adds a second sender.
-4. Run the query of step 1 again, because Go can send an alert between steps 1 and 2. If a count is too low now, wait
-   until it is high enough. Neither stack sends during that wait. To avoid the gap, `PUT` the body `{"alerts": "go"}`
-   and start again at step 1.
-5. If the Go settings changed since the [settings handoff](#settings-handoff), do steps 1 to 3 of
-   [Export to Node](#export-to-node) first. Without the export, Node uses the old watched pairs and Pushover values of
-   `data/settings.json`. Neither stack sends during the export.
-
-   Start the engine with the `launchctl bootstrap` command of the handover's failure steps. If you disabled its
-   LaunchAgent, run `launchctl enable` first. This also starts the Node paper bot for each combo that is enabled in
-   Node. The alert rollback leaves the paper bot with Go, so keep the Node combos disabled.
-6. Check that `curl -fsS http://127.0.0.1:8787/api/health` answers within 30 seconds. If it does not, neither stack
-   sends. Stop the engine job as in step 2 of the handover and check that it is gone. The engine may have sent an alert
-   before it failed. Go does not know that alert and could repeat it. List the newest Node-sent alerts:
-
-   ```sh
-   sqlite3 -readonly ../data/candles.db "SELECT instrument, granularity, kind, max(time) FROM signals
-     WHERE notified = 1 GROUP BY 1, 2, 3"
-   ```
-
-   Compare each time with `newest` of the same row in the last result of the step 1 query. Both times are UTC. Node
-   stores nine decimals and Go stores six, so compare only the first 19 characters, through the seconds. If a Node time
-   is newer, or step 1 has no such row, run the full [Alert handover](#alert-handover). Otherwise `PUT` the body
-   `{"alerts": "go"}` and check it with `GET`, so Go sends again. Then repair the engine and start again at step 1.
-
-After a rollback Node does not know the impulse cooldown of Go (`impulseCooldownBars`, default 10). A new impulse soon
-after a Go-sent one can alert again.
+'jobOwner.alerts'"`. No row and `"node"` both mean `node`.
 
 ### Alert delays
 
@@ -465,8 +390,8 @@ With the flag `go`, two more reads use the Go store (`platform/internal/api/bot.
 `bots`, `halted` and `llm`. Without a seeded account they show an empty book. Keep the flag `node` until the Node book
 is imported into the Go ledger.
 
-Before you set the flag back to `node`, follow the rollback of the [live switch](#live-switch). It exports the Go edits
-and deploys a revert of three changes. The flag alone does not bring the Node book back to these reads.
+After the [live switch](#live-switch), do not set the flag back to `node`. The Go bot then settles no open position and
+makes no decision, and no other stack does it.
 
 Go job: the `bot` hook of the api's cycle runner, which runs after the flip hook (`platform/internal/api/paper.go`,
 `platform/cmd/api/main.go`). Node stays the writer of its own book until the owner runs the [live switch](#live-switch).
@@ -492,8 +417,10 @@ stay watched.
 
 Each skipped bar logs `bot skips the bar` with a `reason`: `disabled`, `not watched`, `no stored bar`, `halted`,
 `paused`, `no event`, `no strategy assigned to this bot`, `combo not in active strategy scope` or `paid model calls are off`.
-For the two strategy reasons, assign a strategy whose scope includes the combo; the next event decides. A failed pair
-logs `bot pair failed`, and the health route then lists `cycle_hook_error` with the hook name `bot`.
+For the two strategy reasons, assign a strategy whose scope includes the combo; the next event decides. An enabled bot
+whose strategy is archived or missing also logs `no strategy assigned to this bot`, with the name in `strategy`. Its
+open position keeps its stop and target. A failed pair logs `bot pair failed`, and the health route
+then lists `cycle_hook_error` with the hook name `bot`.
 
 Two switches control the Go bot:
 
@@ -513,6 +440,12 @@ curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: a
 ```
 
 The response carries the stored value in `botModelCalls`.
+
+Two stops halt the Go account when the bot marks a bar. The drawdown stop acts above `killSwitchDrawdownPct` and leaves
+the positions open. This limit must be above 0 and below 100. At equity 0 or lower, the second stop closes all
+positions, also after a drawdown stop. With `PUSHOVER_ENABLED` on, each stop sends one message with a link to the
+Portfolio page. Equity 0 or lower sends no second message when the last open position already closed after a drawdown
+stop, for example through its stop or a margin close.
 
 A halted Go account skips every bar of an enabled combo with the reason `halted`. To clear the halt, call the halt reset
 route. It sets the peak equity to the current equity, as the Node halt reset does. A healthy account stays unchanged:
@@ -542,7 +475,8 @@ pause sends one message. A pause does not end when you change a setting or a str
 reset a halt.
 
 The **Paper bots** card on the console Settings page shows each paused bot with its reason, also while it is switched
-off. Press `Resume` there to resume the bot. The Desk and the chart header show the pause too.
+off. Press `Resume` there to resume the bot. For a bot that is off the button is `Clear pause`, and the bot stays off.
+The Desk and the chart header show the pause too.
 
 `GET /api/v1/health` shows `pause` for each entry of `bots`. It is null, or it holds the `id`, the time, the reason and
 the numbers. The same resume as a command uses that `id`:
@@ -562,9 +496,10 @@ ends every pause and restarts the sum of each bot.
 A balance reset starts the Go paper account afresh. In one transaction it closes every open position with the reason
 `reset`, sets cash and peak equity to the starting balance, clears a halt and ends every [bot pause](#bot-pause). A
 position closes at the newest stored bar close of its instrument and granularity, or at its last mark when no such bar
-is stored. Realized profit, trade statistics, the equity curve and the scoreboard then count from the reset. Older
-trades stay in the closed-trades table with the label `before reset`. The bots keep running on the new balance. A reset
-has no undo, and each call is a new reset.
+is stored. The realized profit, trade statistics and equity curve on the Portfolio page and the scoreboard then count
+from the reset. Older trades stay in the closed-trades table of that page with the label `before reset`. The Desk, the
+instrument page and the strategy coach keep the trades from before the reset. The bots keep running on the new balance.
+A reset has no undo, and each call is a new reset.
 
 On the Portfolio page, press `Reset paper balance`. The dialog shows the number of open positions and the starting
 balance and asks for the operator token. The console sends the token once and does not keep it. The button shows
@@ -582,7 +517,7 @@ A success answers 200 with `{"ok": true}`. A refusal changes nothing:
 | 401 `unauthorized` | The token is wrong, or the api has none. | Send the `MS_OPERATOR_TOKEN` of the api. If the api has no token, add the line `MS_OPERATOR_TOKEN=<token>` to `platform/.dev/env` of the main checkout and restart the api. |
 | 409 that names the live switch | `jobOwner.bot` is not `go`. | Complete the [live switch](#live-switch). |
 | 409 that names `platform/scripts/backup.sh` | `MS_BACKUP_DIR` holds no marked backup of the last 26 hours. | Run `platform/scripts/backup.sh scheduled` in the main checkout, then repeat the reset. |
-| 503 `paper account not seeded` | The Go store has no paper account. | Import the Node book with step 2 of the [live switch](#live-switch). |
+| 503 `paper account not seeded` | The Go store has no paper account. | For a new copy without instruments, read the api log, repair `config/candle-symbols.json` and restart the api. For a copy that takes over a Node book, import that book with step 2 of the [live switch](#live-switch). |
 
 `switch-launchd.sh up` sets `MS_BACKUP_DIR` from `backupDir` in `data/settings.json`. If `backupDir` was unset or has
 changed since then, set it and run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from `platform/` first. A
@@ -612,10 +547,11 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
    The report must show `"accountCreated": true` and an empty `differences` list. Then run the same command with
    `--commit`. The import carries the Node cash and the Node peak equity into the new Go account.
 
-   If the dry run reports a difference or `"accountCreated": false`, do not commit, and keep Node as the writer.
-   Start the api with the `launchctl bootstrap` command of step 3. Leave `owners.bot` at `node`. Enable the Node
-   combos in `data/settings.json` again. Open a new issue for the Go store: it already holds a paper account from an
-   earlier import, and these steps do not change an existing account.
+   If the dry run reports a difference or `"accountCreated": false`, do not commit.
+   Start the api with the `launchctl bootstrap` command of step 3. Leave `owners.bot` at `node`. With a difference,
+   correct the cause and repeat step 2. No paper bot runs until then, because step 1 disabled the Node combos. With
+   `"accountCreated": false`, open a new issue for the Go store: it already holds a paper account from an
+   earlier import or from the first api start of a new copy, and these steps do not change an existing account.
 3. Start the api: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`.
    Read the Go settings as in step 4. If a `bot.bots` entry has `enabled` set to `true`, disable it with the `PATCH` of
    step 4, so no Go combo writes yet. Then `PUT` the body `{"bot": "go"}` to the [job owners](#how-the-flags-work) and
@@ -645,55 +581,6 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
    `llm.lastOkAt` stays empty, the model call failed. Turn paid calls off with `{"botModelCalls": false}` and read
    `.dev/api.launchd.log`.
 
-Rollback:
-
-Before the flag returns to `node`, deploy a revert of the change that removed the engine reads. Without the revert, the
-Portfolio page, the alert feed, the position monitor, operator runs and `get_portfolio` keep the Go book while Node
-trades its own. Two later changes edit the same lines: the change that removed the engine signal reads and the
-[settings handoff](#settings-handoff) change. Revert them first. Find the three commits from the repository root. The
-newest commit that the first command lists removed the engine signal reads. The second command prints the handoff change,
-and the third one prints the change that removed the engine reads:
-
-```sh
-git log --oneline -S'GET /api/v1/engine/signals' -- platform/internal/api/server.go
-git log --oneline --diff-filter=D -- platform/cmd/settings-import/main.go
-git log --oneline -S'GET /api/v1/portfolio' -- platform/internal/api/server.go
-```
-
-Revert the three in one pull request, the newest first. If an [Alert rollback](#alert-rollback) has already reverted the
-change that removed the engine signal reads, leave out the first revert. These reverts do not change the owner of the
-alerts. Work in a separate worktree on a new branch from `main`, so the main checkout stays on its commit:
-
-```sh
-git revert <engine signal reads commit>
-git revert <handoff commit>
-git revert <engine reads commit>
-```
-
-If a revert conflicts, a later change edits the same lines. Run `git revert --abort`, revert that later change first and
-try again.
-
-The deployed revert imports `data/settings.json` at each api start and overwrites the Go settings with it. The Go edits
-must be in that file before the deploy. Therefore start with [Export to Node](#export-to-node). It says when to merge the
-pull request and when to deploy it. The revert also restores the older text of this runbook, so keep a copy of this file
-before you pull.
-
-Deploy the revert while `owners.bot` is still `go` and every Node combo is disabled. Pull `main` and run
-`MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from `platform/` of the main checkout. The revert is live when
-`GET http://<api-host>/api/v1/portfolio` answers 404. Reload each open console tab. Then:
-
-1. Turn off paid calls: `PUT` the body `{"botModelCalls": false}`.
-2. Disable the Go combos with `PATCH /api/v1/settings` as in step 4, with `enabled` set to `false`.
-3. `PUT` the body `{"bot": "node"}` to the job owners and `GET` them. `owners.bot` must be `node`.
-4. Enable the Node combos in `data/settings.json`.
-
-While `owners.bot` is `node`, the console does not show the state of the Node bots. The Desk and the instrument page show
-no bot badge, and the **Paper bots** card shows the Go entries. Read the state of the Node bots from `bot.bots` in
-`data/settings.json`.
-
-Node resumes its book as it was at the switch. The Go-era paper trades stay in the Go ledger only. A Go position that
-is open at the rollback stays open in the Go ledger, and no hook settles it while the flag is `node`.
-
 ## news
 
 Go reader: none. Go owns news in every stack: the news poller always runs, and the instrument news route, the news
@@ -707,7 +594,6 @@ Node news into a new store first, as the platform README describes under "News p
    still poll each cycle, and the decision-point refresh stays on. Node news stops with the engine stop.
 3. Shadow overlap: both stacks poll the free sources until the engine stops. The stores are separate.
 4. Verify: read `GET http://<api-host>/api/v1/instruments/<slug>/news` and check that it lists recent headlines.
-5. Revert: none in Go. The Node bot and alert filter keep reading the Node news store.
 
 ## Settings, strategies and memories
 
@@ -717,192 +603,104 @@ backup, the watchdog and `switch-launchd.sh up` still read `backupDir` from `dat
 
 ### Settings handoff
 
-These are owner steps. They need the completed [live switch](#live-switch) and [Alert handover](#alert-handover): both
-`owners.bot` and `owners.alerts` are `go`, and the engine is stopped. The import commands exist only up to the commit
-before the handoff change. Run the commands from `platform/` of the main checkout.
+The final import ended on 2026-12-24 at 08:25. It changed no setting, no memory and no active strategy. It stored the
+missing engine id of one gate prompt and changed no activation. Go kept its own rows of 20 strategy versions, whose
+text equals the engine text. The handoff change (commit `62ce36d`) is deployed. The commands `settings-import`,
+`strategies-import` and `memories-import` no longer exist on `main`.
 
-1. Pause every edit of settings, strategies, memories and gate prompts in the console, through the api and in the engine
-   files. The commands of step 2 overwrite some Go edits. While the api still runs, note these edits:
+An edit of the engine files does not reach Go. Make each edit here:
 
-   - `GET /api/v1/settings` shows the Go settings. Compare them with `data/settings.json`, except for `backupDir`,
-     which Go does not store, and the kept values that this section names below. Note the Go value of each key that
-     differs, also when only one side holds the key. The response masks the secrets. The `changed` list of the first
-     `settings-import` in step 2 names every overwritten key, a secret included.
-   - `GET /api/v1/strategies` shows `activeVersion` and `archived` of each strategy.
-   - `GET /api/v1/gate-prompts` shows the draft with `active` 1 of each gate. Without one, the gate uses its built-in
-     prompt.
-   - This command compares the imported memories. A line with `<` is the Go row, a line with `>` is the engine row:
+- Settings: the console Settings page or `PATCH /api/v1/settings`, as in step 4 of the [live switch](#live-switch). The
+  value `null` removes a key.
+- Strategies: the console Strategies page.
+- Gate prompts: `POST /api/v1/gate-prompts`. The body `{"action": "save", "gate": "<gate>", "prompt": "<text>"}` stores
+  a new draft. The body `{"action": "activate", "id": <id>}` or `{"action": "deactivate", "id": <id>}` changes the
+  activation. Take the id from `GET /api/v1/gate-prompts`.
+- Memories: the console chat or `POST /api/v1/memories`, as
+  [engine.md](engine.md#read-only-settings-strategies-and-memories) shows.
 
-     ```sh
-     diff <(sqlite3 -cmd 'PRAGMA query_only=1' .dev/ms.db "SELECT source_key, source, weight, archived, content
-         FROM standing_rules WHERE source_key LIKE 'memory:%' ORDER BY 1") \
-       <(sqlite3 -cmd 'PRAGMA query_only=1' ../data/candles.db "SELECT 'memory:' || id, source, weight, archived, content
-         FROM memories ORDER BY 1")
-     ```
-
-   Keep these first notes until step 5, also when you repeat a step. Then stop the api:
-   `launchctl bootout gui/$(id -u)/com.market-signals.platform-api`. Keep the engine stopped. Back up both stores with
-   `scripts/backup.sh`.
-2. Keep the checkout on the commit before the handoff change. Run each command and read its report before the next one:
-
-   ```sh
-   go run ./cmd/settings-import --settings ../data/settings.json --db .dev/ms.db
-   go run ./cmd/strategies-import --sqlite ../data/candles.db --db .dev/ms.db
-   go run ./cmd/memories-import --sqlite ../data/candles.db --db .dev/ms.db
-   go run ./cmd/memories-import -prompts --sqlite ../data/candles.db --db .dev/ms.db
-   go run ./cmd/settings-import --settings ../data/settings.json --db .dev/ms.db
-   ```
-
-   Add the `changed` list of the first `settings-import` to your notes. Read the reason of each skipped key.
-   The entry `backupDir: unknown settings key` is expected. `strategies-import` must exit with 0. For a clash, keep the
-   api stopped, follow [Strategy store](../platform/README.md#strategy-store) and run the command again. If that recovery
-   tells you to stop, the check failed. The last `settings-import` must print an empty `changed` list.
-
-   If one of these checks fails, do not continue with step 3. While the api is stopped, no stack sends alerts or settles
-   the stops and targets of open paper positions. Leave the checkout on the commit before the handoff change and start the
-   api again: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`. Keep the
-   edits paused and correct the cause. Then stop the api as in step 1 and repeat step 2 from its first command.
-
-   `memories-import -prompts` exits with 0 also when its `clashes` list has entries, so read that list. The command left
-   each gate in the list unchanged: Go keeps its own versions and its active prompt. This does not stop the handoff. If
-   you want the engine prompt of such a gate, note its text from the table `gate_prompts` for step 5.
-3. Merge the handoff change, pull `main` and deploy it with `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up`.
-   While Go owns the alerts, `up` leaves the engine stopped.
-4. Before the first edit, compare the Go side with `data/settings.json` and the tables of `data/candles.db`:
-
-   - `GET /api/v1/settings` shows the settings and masks the secrets. The empty `changed` list of step 2 proves that the
-     secrets match, except for a key that step 2 skipped.
-   - `GET /api/v1/strategies` lists the names. `GET /api/v1/strategies/{name}` shows the versions of one name with their
-     prompts and the active version. Compare them with the table `strategies`.
-   - `GET /api/v1/gate-prompts` shows the prompt versions of each gate. Compare them with the table `gate_prompts`.
-   - `GET /api/v1/memories` shows the active memories and only counts the archived ones. The `diff` command of step 1
-     compares both kinds. It must print nothing now.
-
-   These differences are allowed:
-
-   - the kept values below and the keys that step 2 skipped
-   - memories that were created in Go
-   - strategy versions that exist only in Go, and released rows of versions that the engine deleted
-   - prompt drafts that exist only in Go, and each gate in the `clashes` list of step 2
-
-   If another value differs, keep the edits paused, deploy the previous commit and correct the source. Then stop
-   the api and do steps 2 to 4 one more time. If a value still differs after that, do not repeat the steps. Keep the
-   handoff change deployed and the edits paused, and open an issue that names the differing keys or rows without any
-   secret value.
-5. Make the edits that you noted in step 1 again. Until then the Go bot and the alert filter use the active versions of
-   the engine. Set the noted settings in the console or with `PATCH /api/v1/settings`, as in step 4 of the
-   [live switch](#live-switch). The value `null` removes a key. Enter a secret again if the noted `changed` list names it
-   and the engine file does not hold the value that you want. Activate or archive strategies in the console. Use
-   `POST /api/v1/gate-prompts` for a gate prompt: the body `{"action": "activate", "id": <id>}` or
-   `{"action": "deactivate", "id": <id>}` changes the activation, and
-   `{"action": "save", "gate": "<gate>", "prompt": "<text>"}` stores a new draft. Use `POST /api/v1/memories` for a
-   memory, as [engine.md](engine.md) shows. Take each id from the Go `GET` routes. Then end the pause. Edit settings in
-   the console or with `PATCH /api/v1/settings`, and strategies in the console. An edit of the engine files does not
-   reach Go. Memories change through the console chat and `POST /api/v1/memories`.
-
-The import keeps these Go values: the `bot` block while `jobOwner.bot` is `go`, the job owner flags, `botModelCalls` and
-`noTradeGateEnabled`. The commands of step 2 overwrite these Go values with the values of the engine: every other
-setting, the active and archived states of imported strategies, the activation of gate prompts, and edits of imported
-memories, their archive state included.
-
-Rollback rule: before you deploy a commit from before the handoff change, put the Go edits into the engine file and
-tables with steps 1 to 3 of [Export to Node](#export-to-node). The restore leaves a stopped engine stopped. That commit
-imports `data/settings.json` at each api start and overwrites the Go settings with the values of the file. Its
-`strategies-import` and `memories-import` overwrite Go strategies and memories in the same way.
+Do not revert the handoff change, and do not deploy a commit from before it. The api of such a commit imports
+`data/settings.json` at each start and overwrites Go settings with the old values of that file.
 
 ### Settings limits
 
 - `notesFile`, `piBin`, `claudeBin`, `notifierBin` and `sttBin` keep their stored values. No route changes them, because
   `PATCH /api/v1/settings` refuses file and executable paths.
-- The **Paper bots** card changes only the enabled state of a bot. Change its allocation, risk, leverage and strategy
-  with `PATCH /api/v1/settings`, as in step 4 of the [live switch](#live-switch). Send the whole `bot` block.
+- The **Paper bots** card changes the enabled state, the strategy and the allocation of a bot, and its button **Add bot**
+  adds a bot that is off. Change the risk and leverage of a bot with `PATCH /api/v1/settings`, as in step 4 of the
+  [live switch](#live-switch). Send the whole `bot` block.
 - No console field changes `consoleUrl`. Change it with `PATCH /api/v1/settings`. `switch-launchd.sh up` does not set it.
-- The mirror cannot detect every restored engine database before step 2. See the known limit in
-  [Strategy store](../platform/README.md#strategy-store).
 
-## Export to Node
+## Way back
 
-Use the export when Node returns and must keep the settings, strategies, memories and gate prompts that were edited in
-Go. The command writes a new folder and changes neither store. Run the commands from `platform/` of the main checkout.
-The api can run or be stopped. Do not deploy a commit from before the [settings handoff](#settings-handoff) until step 3 is
-done. Its api start replaces the Go settings with the values of `data/settings.json`, and the export would then miss
-the Go edits.
+Go keeps every job kind. For `alerts` and `bot`, the flag value `node` stops the Go job, and no other stack takes the job
+over. Candles and news ignore the flag.
 
-If Go owns the bot, prepare the revert before step 1. In one pull request, revert these changes in this order: the one
-that removed the engine signal reads, the settings handoff change, and the one that removed the engine reads. The rollback
-in [Live switch](#live-switch) shows how to find the three commits and when to leave out the first revert. Merge
-the pull request on `main`. Do not pull or deploy the merged revert before step 4. While Node owns the alerts, no stack
-sends alerts from step 1 until the engine runs again, so the review and the merge must be done before that time.
+To undo a faulty change, revert its commit on `main` in a pull request and merge it. Pull `main` in the main checkout.
+Then run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from `platform/`. The api, the worker and the console
+then run the reverted code.
 
-1. Stop the engine: `launchctl bootout gui/$(id -u)/com.market-signals.signal-server`. Wait until
-   `launchctl print gui/$(id -u)/com.market-signals.signal-server` reports that it finds no such service. Until
-   step 5 is done, make only the edits that these steps name, because the export does not hold a later edit.
-2. Export into a new folder. Its parent folder must exist:
+When several changes are merged, revert the newest change first, down to the faulty one, in one pull request.
 
-   ```sh
-   go run ./cmd/engine-export --db .dev/ms.db --sqlite ../data/candles.db --settings ../data/settings.json \
-     --out ../tmp/engine-export-1
-   ```
+If the change added a migration file in `platform/migrations/sqlite/`, keep that file in the revert. The live store has
+already applied it, and the api applies only files with a higher number (`platform/internal/db/sqlite.go`). Undo the
+schema change with a new migration file that has the next number.
 
-   The report lists the row counts, the settings keys that were set, removed or kept, and the data that stays in Go:
-   the paper book, signals, candles, news, chat, predictions and rechecks. If the command fails or stops early, run it
-   again with another new folder. `restore-sqlite` refuses an incomplete folder. Each folder holds the API keys in
-   `settings.json`, so delete the folders that you no longer need.
-3. Restore: `scripts/backup.sh restore-sqlite ../tmp/engine-export-1`. This replaces the whole `candles.db` and
-   `settings.json`. A Node row that was written after the export is lost. The script keeps the old files in
-   `data/.pre-restore-<timestamp>/`.
-4. If you disabled the LaunchAgent of the engine, the alert owner decides when you run
-   `launchctl enable gui/$(id -u)/com.market-signals.signal-server`. If Node owns the alerts, run it now, because the
-   deploy below cannot start a disabled job. If Go owns the alerts, keep the job disabled for now, because a login
-   would start a second alert sender. If Go owns the bot, pull `main` with the merged revert, then deploy
-   and check it as the rollback in [Live switch](#live-switch) says. While Go owns the alerts, that deploy leaves the
-   engine stopped. Otherwise it starts the engine, which opens no trade, because the export disabled every Node bot.
-   Next, if Go owns the alerts, follow [Alert rollback](#alert-rollback) through step 4. If Go owns the bot, follow
-   steps 1 to 3 of the rollback in [Live switch](#live-switch). Both flags must now read `node`, else two stacks write.
-   If the job is still disabled, run the `launchctl enable` command now. If the engine is not running, start it directly
-   after that:
-   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.signal-server.plist`.
-   If Go owned the alerts, do step 6 of [Alert rollback](#alert-rollback) now. If Go did not own the alerts, check only
-   that `curl -fsS http://127.0.0.1:8787/api/health` answers.
-5. Enable the Node combos in `data/settings.json`. The export disables every bot, so the engine start opens no trade.
-   The console does not show the state of the Node bots, as the rollback in [Live switch](#live-switch) says.
+Never go back past the handoff change. [Settings handoff](#settings-handoff) gives the reason.
 
-The active versions follow Go. A strategy version or gate prompt that only Node holds stays in the file and is not
-active. A memory that only Node holds stays in use.
+After the [old LaunchAgents are removed](launch-agents.md#remove-the-old-launchagents), do not revert the change that made
+`up` independent of the engine plist, and do not deploy a commit from before it. The older `up` refuses to run without
+that plist.
 
-The Go store does not learn the Node ids of the exported rows. The commands of the
-[settings handoff](#settings-handoff) would then repeat them. After a return to Node, `memories-import` would add each
-exported Go memory a second time. Go chat drafts would clash in `strategies-import` and in `memories-import -prompts`.
-A second switch to Go after such a rollback therefore starts with a backup of the Go store (`scripts/backup.sh`) and
-needs a review of these rows before any import runs.
+## History
 
-### Rollback drill
+These two records are history only. There is no way back to Node. Do not run the commands of the drill.
 
-The drill passed on 2026-12-24, from 08:58 to 09:02. It ran on copies of a fresh backup. It changed no live store and
-used no live job or port. `engine-export` was built from `62ce36d`. The engine ran from a clone at `ce1e98b`, the last
-commit whose engine accepts settings writes.
+### Rollback drill of 2026-12-24
 
-The owner made the backup with `platform/scripts/backup.sh <folder>` and then ran a script on it. The script did these
-steps. `<work>` is a temporary folder that the script deleted at the end:
+The drill passed on 2026-12-24, from 08:58 to 09:02. It ran on copies of a fresh backup, changed no live store and used
+no live job or port. `engine-export` was built from `62ce36d`. The engine ran from a clone at `ce1e98b`, the last commit
+whose engine accepted settings writes.
 
-1. Copy `ms.db`, `candles.db` and `settings.json` from the backup to `<work>`.
-2. Add one Go-only edit of each kind to the copy of `ms.db`: a setting, an active strategy, a memory and an active
-   `filter` prompt.
-3. Export: `engine-export --db <work>/ms.db --sqlite <work>/candles.db --settings <work>/settings.json --out <work>/export`.
-4. Remove the API keys, the notification settings, the provider URLs, the fallback provider, the notes file and the
-   background settings from the exported `settings.json`. Set `provider` to `none`, `predictionEnabled` to `false` and
-   each cycle to one minute. Point `piBin` and `claudeBin` to `/usr/bin/false`.
-5. Start the engine as a temporary LaunchAgent with `MS_NO_NOTIFY=1`:
+The owner made the backup with `platform/scripts/backup.sh <folder>` and ran a script on it. The script worked in a
+temporary folder `<work>` and deleted it at the end:
+
+1. It copied `ms.db`, `candles.db` and `settings.json` from the backup to `<work>`.
+2. It added four Go-only edits to the copy of `ms.db`: a setting, an active strategy, a memory and an active `filter`
+   prompt.
+3. It exported the Go data with
+   `engine-export --db <work>/ms.db --sqlite <work>/candles.db --settings <work>/settings.json --out <work>/export`.
+4. It removed the API keys, the notification settings and the provider URLs from the exported `settings.json`, set
+   `provider` to `none` and set each cycle to one minute.
+5. It started the engine as a temporary LaunchAgent with `MS_NO_NOTIFY=1` and the command
    `node scripts/signal-server.mjs --port 18787 --db <work>/export/candles.db --settings <work>/export/settings.json`.
 
 | Check | Result |
 |---|---|
-| Go strategies, active versions, memories and gate prompts against the export | No row missing or different |
-| Go settings against the export, without the keys that only Go reads and the `bot` block | No key differs |
+| Go strategies, active versions, memories and gate prompts against the export | No row was missing or different |
+| Go settings against the export, without the keys that only Go reads and the `bot` block | No key differed |
 | Enabled Node bots in the export | 0 |
-| The four Go-only edits, read from the running engine | All present, the strategy and the prompt active |
-| Strategy versions that the engine serves | 34, the number of unarchived versions in the export |
+| The four Go-only edits, read from the running engine | All were present, the strategy and the prompt were active |
+| Strategy versions that the engine served | 34, the number of unarchived versions in the export |
 | API keys in the running engine | None |
-| Paper cash that the engine serves | Equal to the export |
-| Signal cycle | One complete cycle without an error |
+| Paper cash that the engine served | Equal to the export |
+| Signal cycle | One complete cycle ran without an error |
 | Paper trades after the cycle | 125, the same number as before the engine start |
+
+### Days without the engine, 2026-12-27 to 2026-12-29
+
+The api ran without a restart from 2026-12-27 02:35:28 on commit `d4a142b`. The owner's check passed on 2026-12-29 at
+09:33:34. The files and tables of Node were unchanged, and no request went to Node.
+
+The owner made five kinds of saves in this window, and Go stored them:
+
+- chart footnotes off and on
+- the NATGAS M5 alerts off and on
+- the silver paper bot off
+- one strategy draft through the chat
+- one memory through the chat
+
+The revision of the Go settings went from 14 to 23.
+
+The owner then [confirmed](https://github.com/mfittko/market-signals/issues/366#issuecomment-8179733442) that no job kind
+returns to Node.

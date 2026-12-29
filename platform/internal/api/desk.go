@@ -1,12 +1,17 @@
 package api
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -14,17 +19,32 @@ import (
 // slug turns a symbol into a URL-safe id: WTICO/USD becomes wtico-usd.
 func slug(symbol string) string { return strings.ToLower(strings.ReplaceAll(symbol, "/", "-")) }
 
+// lastRun is the newest run of an agent. An agent without runs and a run without a proposal omit the fields, because the
+// console refuses null there.
+type lastRun struct {
+	LastRunID      *int64          `json:"lastRunId,omitempty"`
+	LastStatus     *string         `json:"lastStatus,omitempty"`
+	LastAt         *time.Time      `json:"lastAt,omitempty"`
+	LastProposal   json.RawMessage `json:"lastProposal,omitempty"`
+	LastValidation json.RawMessage `json:"lastValidation,omitempty"`
+}
+
+// lastRunCols are the columns of lastRun, in the order of dest.
+const lastRunCols = `lr.id, lr.status, lr.created_at, lr.proposal, lr.validation`
+
+func (l *lastRun) dest() []any {
+	return []any{&l.LastRunID, &l.LastStatus, &l.LastAt, (*[]byte)(&l.LastProposal), (*[]byte)(&l.LastValidation)}
+}
+
 type deskAgent struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	Granularity string     `json:"granularity"`
-	Runtime     string     `json:"runtime"`
-	Strategy    string     `json:"strategy,omitempty"`
-	Enabled     bool       `json:"enabled"`
-	Legacy      bool       `json:"legacy"`
-	LastRunID   *int64     `json:"lastRunId,omitempty"`
-	LastStatus  *string    `json:"lastStatus,omitempty"`
-	LastAt      *time.Time `json:"lastAt,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Granularity string `json:"granularity"`
+	Runtime     string `json:"runtime"`
+	Strategy    string `json:"strategy,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Legacy      bool   `json:"legacy"`
+	lastRun
 }
 
 type deskRow struct {
@@ -48,7 +68,7 @@ type deskRow struct {
 func (s *Server) agentsByInstrument(r *http.Request) (map[string][]deskAgent, error) {
 	rows, err := s.st.DB.QueryContext(r.Context(), `
 		SELECT a.instrument, a.id, a.name, a.granularity, a.runtime, COALESCE(a.strategy_name,''), a.enabled, a.legacy_bot,
-		       lr.id, lr.status, lr.created_at
+		       `+lastRunCols+`
 		FROM agents a
 		LEFT JOIN runs lr ON lr.id = (SELECT max(id) FROM runs WHERE agent_id=a.id)
 		WHERE a.runtime <> 'mock'
@@ -61,7 +81,7 @@ func (s *Server) agentsByInstrument(r *http.Request) (map[string][]deskAgent, er
 	for rows.Next() {
 		var inst string
 		var a deskAgent
-		if err := rows.Scan(&inst, &a.ID, &a.Name, &a.Granularity, &a.Runtime, &a.Strategy, &a.Enabled, &a.Legacy, &a.LastRunID, &a.LastStatus, &a.LastAt); err != nil {
+		if err := rows.Scan(append([]any{&inst, &a.ID, &a.Name, &a.Granularity, &a.Runtime, &a.Strategy, &a.Enabled, &a.Legacy}, a.dest()...)...); err != nil {
 			return nil, err
 		}
 		out[inst] = append(out[inst], a)
@@ -88,6 +108,7 @@ func addGranularity(d *deskRow, gran *string, last *time.Time) {
 // ins computes the per-instrument values once per instrument instead of once per granularity row. MATERIALIZED
 // keeps SQLite from inlining them back into the per-row subqueries. ins holds each instrument's newest signal time,
 // so no step sorts the whole signal table; among signals at that time the lowest granularity and kind win.
+// paper counts the imported engine trades and the trades of the Go ledger. No trade is in both tables.
 const deskQuery = `
 		WITH RECURSIVE g(instrument, gran) AS (
 		  SELECT i.symbol, (SELECT min(granularity) FROM candles c WHERE c.instrument=i.symbol) FROM instruments i
@@ -95,15 +116,18 @@ const deskQuery = `
 		  SELECT g.instrument, (SELECT min(granularity) FROM candles c WHERE c.instrument=g.instrument AND c.granularity > g.gran)
 		  FROM g WHERE g.gran IS NOT NULL
 		),
+		paper AS (
+		  SELECT instrument, count(*) AS trades, count(*) FILTER (WHERE realized>0) AS wins, sum(realized) AS realized
+		  FROM (SELECT instrument, realized FROM trades UNION ALL SELECT instrument, realized FROM ledger_trades)
+		  GROUP BY instrument
+		),
 		ins AS MATERIALIZED (
 		  SELECT i.symbol AS instrument,
 		    (SELECT max(time) FROM signals s WHERE s.instrument=i.symbol) AS last_signal,
 		    (SELECT count(*) FROM signals s WHERE s.instrument=i.symbol) AS signals,
-		    (SELECT count(*) FROM trades t WHERE t.instrument=i.symbol) AS trades,
-		    (SELECT count(*) FROM trades t WHERE t.instrument=i.symbol AND t.realized>0) AS wins,
-		    COALESCE((SELECT sum(realized) FROM trades t WHERE t.instrument=i.symbol),0) AS realized,
+		    COALESCE(paper.trades,0) AS trades, COALESCE(paper.wins,0) AS wins, COALESCE(paper.realized,0) AS realized,
 		    (SELECT count(*) FROM agents a WHERE a.instrument=i.symbol AND a.enabled) AS agents
-		  FROM instruments i
+		  FROM instruments i LEFT JOIN paper ON paper.instrument=i.symbol
 		)
 		SELECT i.symbol, i.name, i.market, g.gran, c.time, ins.signals, ls.signal, ls.time, ins.trades, ins.wins, ins.realized
 		FROM instruments i
@@ -185,6 +209,18 @@ type histCandle struct {
 	Volume float64   `json:"volume"`
 }
 
+// defaultGranularity is the timeframe of a chart that names none: a stored one, M5 first and then the one with the most
+// candles. With no candles yet it is M5, so the page can draw its empty state.
+func (s *Server) defaultGranularity(ctx context.Context, symbol string) (string, error) {
+	gran := "M5"
+	err := s.st.DB.QueryRowContext(ctx, `SELECT granularity FROM candles WHERE instrument=$1 GROUP BY granularity
+		ORDER BY granularity='M5' DESC, count(*) DESC, granularity LIMIT 1`, symbol).Scan(&gran)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return gran, err
+}
+
 // instrument returns one instrument's chart window, signals and trades.
 func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -232,7 +268,6 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	}
 	// a watched timeframe without candles is listed after the stored ones, so it shows before its first bar;
 	// a watcher with an empty timeframe names no tab
-	nStored := len(grans)
 	for _, p := range slices.Sorted(maps.Keys(marketdata.WatchedPairs(snap.Values))) {
 		if inst, g, _ := strings.Cut(p, "|"); inst == symbol && g != "" && !contains(grans, g) {
 			gs = append(gs, gran{Granularity: g})
@@ -240,12 +275,17 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// a watched timeframe without candles is chosen only when requested; the default is a stored one, M5 first
+	// a timeframe without candles is chosen only when requested, and then it is listed also when it is not watched, so its
+	// page can switch it on
 	chosen := r.URL.Query().Get("granularity")
+	if _, err := domain.GranularityDuration(chosen); err == nil && !contains(grans, chosen) {
+		gs = append(gs, gran{Granularity: chosen})
+		grans = append(grans, chosen)
+	}
 	if !contains(grans, chosen) {
-		chosen = "M5" // with no candles yet, name a real timeframe so the page can draw its empty state
-		if nStored > 0 && !contains(grans[:nStored], "M5") {
-			chosen = grans[0]
+		if chosen, err = s.defaultGranularity(ctx, symbol); err != nil {
+			s.fail500(w, err)
+			return
 		}
 	}
 	candles := []histCandle{}
@@ -318,7 +358,13 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 		StrategyHash *string   `json:"strategyHash"`
 	}
 	trades := []trade{}
-	trow, err := s.st.DB.QueryContext(ctx, `SELECT position_id, granularity, side, entry_price, entry_time, close_price, close_time, realized, close_reason, strategy_hash FROM trades WHERE instrument=$1 ORDER BY close_time DESC, source_key LIMIT 40`, symbol)
+	// a ledger trade has no strategy hash, and its position id can equal the one of an imported trade
+	trow, err := s.st.DB.QueryContext(ctx, `SELECT position_id, granularity, side, entry_price, entry_time, close_price, close_time, realized, close_reason, strategy_hash
+		FROM trades WHERE instrument=$1
+		UNION ALL
+		SELECT position_id, granularity, side, entry_price, entry_time, close_price, close_time, realized, close_reason, NULL
+		FROM ledger_trades WHERE instrument=$1
+		ORDER BY close_time DESC, position_id DESC LIMIT 40`, symbol)
 	if err != nil {
 		s.fail500(w, err)
 		return

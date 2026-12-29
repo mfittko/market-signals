@@ -1,0 +1,1 @@
+- Platform: a container copy has a backup. The argument `backup` of the image copies the database at the start and every 24 hours, and `restore <folder>` puts one copy back while no api runs. After a restore that did not finish, the api refuses to start until a restore completes. `platform/deploy/README.md` lists the steps (#758)

@@ -11,7 +11,7 @@ try {
     await page.goto('http://127.0.0.1:13059/runs/coverage');
     assert.equal(await page.locator('main .chip').textContent(), 'Read only');
     const fill = (field, value) => page.locator(`input[name="${field}"]`).fill(value);
-    const submit = () => page.getByRole('button', { name: 'Show coverage' }).click();
+    const submit = () => page.getByRole('button', { name: 'Check', exact: true }).click();
     await fill('instrument', 'WTICO/USD');
     await fill('granularity', 'M5');
     await fill('first', '9999-01-02T03:05');

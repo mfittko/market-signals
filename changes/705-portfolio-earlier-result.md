@@ -1,0 +1,1 @@
+- Console: the Portfolio page names the earlier result that the paper account carried over, starts the equity curve from it and says how a result is computed (#705)

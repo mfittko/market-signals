@@ -1,0 +1,1 @@
+- Console: on a phone that is held sideways, the candle chart and the equity chart fit on the screen and the menu scrolls away with the page. The browser test measures each page at two landscape sizes and reports a chart that is too high (#772)

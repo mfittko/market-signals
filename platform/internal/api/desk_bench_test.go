@@ -12,7 +12,7 @@ import (
 )
 
 // seedDeskAtLiveSize fills the desk tables at about the size of the live store: 20 instruments, 3 granularities,
-// 10,000 signals, 1,000 candles per instrument and granularity and 10 trades per instrument.
+// 10,000 signals, 1,000 candles per instrument and granularity, and 10 imported and 100 ledger trades per instrument.
 func seedDeskAtLiveSize(tb testing.TB, db *sql.DB) {
 	tb.Helper()
 	const instruments, signals, candles, trades = 20, 10000, 1000, 10
@@ -57,6 +57,16 @@ func seedDeskAtLiveSize(tb testing.TB, db *sql.DB) {
 		}
 	}
 	insert("trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason)")
+	const ledgerTrades = 100
+	for id := range instruments * ledgerTrades {
+		at := ts(base.Add(time.Duration(id) * time.Minute))
+		rows = append(rows, fmt.Sprintf("(%d,'%s','long',100,1,1,'%s',20,5,0.5,1,'%s','%s')", id+1, sym(id%instruments), at, at, at))
+	}
+	insert("ledger_positions (id,instrument,side,notional,units,entry_price,entry_time,leverage,margin,stop,last_mark,last_mark_at,closed_at)")
+	if _, err := db.ExecContext(context.Background(), `INSERT INTO ledger_trades (position_id,instrument,side,notional,units,entry_price,entry_time,
+		close_price,close_time,leverage,realized,close_reason) SELECT id,instrument,side,notional,units,entry_price,entry_time,2,closed_at,leverage,id%3-1,'target' FROM ledger_positions`); err != nil {
+		tb.Fatal(err)
+	}
 }
 
 // BenchmarkDeskQuery times the desk query on SQLite with the live-size seed.

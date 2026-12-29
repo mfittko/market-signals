@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { isModelAgent, modeLabel } from './api.ts';
 
 test('modeLabel names shadow mode', () => {
-  assert.equal(modeLabel('shadow'), 'Shadow · agents advise, nothing is traded');
+  assert.equal(modeLabel('shadow'), 'Paper trading only');
 });
 
 test('modeLabel never falls back to a positive label', () => {

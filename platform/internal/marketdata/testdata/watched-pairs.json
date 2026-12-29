@@ -1,0 +1,12 @@
+[
+  { "name": "no settings", "settings": {}, "pairs": ["BCO/USD|M5"] },
+  { "name": "an empty list", "settings": { "watchers": " , " }, "pairs": ["BCO/USD|M5"] },
+  { "name": "only an instrument", "settings": { "instrument": "XAU/USD" }, "pairs": ["XAU/USD|M5"] },
+  { "name": "only a timeframe", "settings": { "granularity": "H1" }, "pairs": ["BCO/USD|H1"] },
+  { "name": "entries without an instrument", "settings": { "watchers": "|H1, |", "instrument": " XAU/USD ", "granularity": " H1 " }, "pairs": ["XAU/USD|H1"] },
+  {
+    "name": "all settings, with spaces, a bare instrument and a repeated pair",
+    "settings": { "watchers": " WTICO/USD|M5, XAU/USD | H1 ,WTICO/USD| M5|x, SPX500/USD, |M5", "instrument": "BTC/USD", "granularity": "M15" },
+    "pairs": ["SPX500/USD|M5", "WTICO/USD|M5", "XAU/USD|H1"]
+  }
+]

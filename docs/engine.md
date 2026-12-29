@@ -3,7 +3,7 @@
 The engine is the Node part of Market Signals. It runs as one process, `scripts/signal-server.mjs`. It uses the Node standard library only and has no npm runtime dependencies. The one chart library is vendored under `vendor/`. This file is the reference for the engine. The [README](../README.md) gives the overview and the quickstart.
 
 ```
-┌─ LaunchAgent (KeepAlive) ────────────────────────────────────────────────┐
+┌─ node scripts/signal-server.mjs ─────────────────────────────────────────┐
 │ scripts/signal-server.mjs, single process                                │
 │  http://127.0.0.1:8787: chart, quote strip, signals, settings, bot,      │
 │  chat copilot                                                            │
@@ -16,7 +16,7 @@ The engine is the Node part of Market Signals. It runs as one process, `scripts/
                             └── data/candles.db
 ```
 
-The LaunchAgent only keeps the process alive (`KeepAlive`). The server's own heartbeat owns candle fetching, decisions and alerts. See [launch-agents.md](launch-agents.md).
+The server's own heartbeat owns candle fetching, decisions and alerts. The engine is retired: on the live setup it is stopped, and `platform/scripts/switch-launchd.sh` does not install it. [launch-agents.md](launch-agents.md#remove-the-old-launchagents) says how to remove its old LaunchAgent.
 
 ## The decision cycle
 
@@ -64,7 +64,7 @@ The running engine does not write `data/settings.json` or the `strategies` and `
 {"action":"archive","id":1}
 ```
 
-These strategy and memory changes reach the Go stores only. The engine keeps using the rows in its own tables. The console saves settings and watched pairs to the Go store, and the engine does not see them either. Go does not read `data/settings.json`, so an edit of that file changes only the engine. No command copies engine settings, strategies or memories into Go. The [settings handoff](job-owners.md#settings-handoff) describes the last import, and [Export to Node](job-owners.md#export-to-node) describes the way back.
+These strategy and memory changes reach the Go stores only. The engine keeps using the rows in its own tables. The console saves settings and watched pairs to the Go store, and the engine does not see them either. Go does not read `data/settings.json`, so an edit of that file changes only the engine. No command copies engine settings, strategies or memories into Go. The [settings handoff](job-owners.md#settings-handoff) describes the last import. There is no rollback to the engine.
 
 - `POST` requests to `/api/settings`, `/api/strategies`, `/api/strategies/activate` and `/api/memories` answer 409 with the reason. The halt reset is a settings save, so it is refused too.
 - The dashboard still shows the controls. A refused save shows the reason beside the control and restores the stored value. The settings form keeps its fields as you typed them.
@@ -72,7 +72,7 @@ These strategy and memory changes reach the Go stores only. The engine keeps usi
 - An empty `strategies` table stays empty. The engine adds no default strategy.
 - Gate prompts are a separate store. The dashboard still saves them.
 
-The refusal is the `storesReadOnly` option of `buildServer`. The command line sets it on every start, so the LaunchAgent gets it too.
+The refusal is the `storesReadOnly` option of `buildServer`. The command line sets it on every start.
 
 ### Parts of the page
 
@@ -181,7 +181,7 @@ The model binds per provider through the `models` map (`models[provider]`). So s
 
 Optional keys: `model`, `models`, `notesFile`, `piBin`, `claudeBin`, `notifierBin`, `port`, `instrument`, `instruments` (dropdown CSV), `granularity`, `freshBars`, `watchers`, `bot` (per-combo bot config) and `info` (overlays toggle).
 
-The platform key `consoleUrl` makes the alert links of the engine open the console. You set it by hand in `settings.json`. `platform/scripts/switch-launchd.sh up` does not write it, and `rollback` removes it. Go reads its own `consoleUrl` from the Go store.
+The platform key `consoleUrl` makes the alert links of the engine open the console. You set it by hand in `settings.json`. `platform/scripts/switch-launchd.sh up` does not write it. Go reads its own `consoleUrl` from the Go store.
 
 The platform key `backupDir` names the root folder of the daily backups. `platform/scripts/backup.sh scheduled` and `platform/scripts/switch-launchd.sh up` read it. The README backup section has the details.
 
@@ -235,8 +235,8 @@ Everything under `data/` is gitignored: the database, settings with keys, notes 
 ## Engine setup
 
 1. Optional: run `brew install terminal-notifier` for clickable notifications.
-2. Install the LaunchAgent as described in [launch-agents.md](launch-agents.md). It keeps the server alive, and the server heartbeat runs the candle-aligned decision cycle.
-3. Set the provider and the `watchers` in `data/settings.json`. Then open `http://127.0.0.1:8787`.
+2. Set the provider and the `watchers` in `data/settings.json`.
+3. Run `node scripts/signal-server.mjs` and open `http://127.0.0.1:8787`. Do not run it beside a live Go stack, because both would send alerts.
 4. Optional: keep trading notes in `data/notes.md`.
 
 ## Agent skills

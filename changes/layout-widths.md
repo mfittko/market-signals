@@ -1,0 +1,1 @@
+- Console tests: the browser test measures every page at seven widths from 320 to 1440 px and the Desk also with full data, so a cut name, two overlapping controls or a page that scrolls sideways fails before a deploy (#749)

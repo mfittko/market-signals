@@ -22,6 +22,9 @@ func TestCheck(t *testing.T) {
 		{FromAPI, "GNEWS_REQUEST_BUDGET", float64(1e16), "must be an integer from 0 to 1000000000000000"},
 		{FromAPI, "nope", "x", "unknown settings key"},
 		{FromAPI, "provider", "gpt", "must be one of"},
+		{FromAPI, "mutedPairs", "WTICO/USD|M5, XAU/USD|H1", ""},
+		{FromAPI, "mutedPairs", "", ""},
+		{FromAPI, "mutedPairs", true, "must be a string"},
 		{FromAPI, "keepFresh", "1", ""},
 		{FromAPI, "keepFresh", "yes", "must be true"},
 		{FromAPI, "NEWSAPI_AI_REQUEST_BUDGET", "500", ""},
@@ -33,6 +36,9 @@ func TestCheck(t *testing.T) {
 		{FromAPI, "consoleUrl", "ftp://console.example", "http(s) URL"},
 		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": true, "riskPct": float64(1)}}}, ""},
 		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": "yes"}}}, "enabled must be true"},
+		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"strategyName": "Oil breakout M5"}}}, ""},
+		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"strategyName": "Oil breakout "}}}, "strategyName must match"},
+		{FromAPI, "bot", map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"strategyName": ""}}}, "strategyName must match"},
 		{FromAPI, "bot", map[string]any{"resetHalt": true}, "unknown key bot.resetHalt"},
 		// paths: refused over HTTP, by key or by value, and accepted from the import
 		{FromAPI, "piBin", "/opt/homebrew/bin/pi", "path is not accepted"},
@@ -122,6 +128,21 @@ func TestFindPathInputForms(t *testing.T) {
 		}
 		if p := findPath(map[string]any{s: float64(1)}); p != s {
 			t.Errorf("key %q: got %q", s, p)
+		}
+	}
+}
+
+func TestCheckBoundsTheDrawdownLimit(t *testing.T) {
+	for _, c := range []struct {
+		limit any
+		ok    bool
+	}{{99.0, true}, {0.5, true}, {0.0, false}, {-1.0, false}, {100.0, false}, {"20", false}} {
+		entry := map[string]any{"killSwitchDrawdownPct": c.limit}
+		for name, v := range map[string]map[string]any{"bot block": entry, "per bot": {"bots": map[string]any{"A/USD|M5": entry}}} {
+			err := Check(FromAPI, "bot", v)
+			if c.ok && err != nil || !c.ok && (err == nil || !strings.Contains(err.Error(), "killSwitchDrawdownPct must be a number above 0 and below 100")) {
+				t.Errorf("%s %v: got %v, want accepted %v", name, c.limit, err, c.ok)
+			}
 		}
 	}
 }

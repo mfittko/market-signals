@@ -1,0 +1,1 @@
+- Console: from 1600 px of width, a gap separates the two columns of the paper bots in Settings, and the line above a bot ends at its column (#813)

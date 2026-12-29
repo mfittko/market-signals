@@ -1,0 +1,1 @@
+- Console: the Paper bots card gets the button **Add bot**, and the Agents card of an instrument gets **Add agent for M5** for the shown timeframe. A new bot and a new agent start switched off. A bot now accepts each strategy name that the Strategies page accepts. While no bot or agent is on, the Desk names the next step (#757)

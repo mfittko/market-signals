@@ -38,7 +38,7 @@ The desk lists every watched market. Each card shows the live price, a strip of 
 
 ## Open a market
 
-The instrument page shows the live chart with the supertrend line, each flip, volume and news markers. The table below it lists every signal with the filter's verdict and reason. The right column holds the advisory prediction, the agents, the copilot chat and the latest headlines. You can zoom the chart along its time axis.
+The instrument page shows the live chart with the supertrend line, each flip, volume and news markers. The table below it lists every signal with the filter's verdict and reason. The right column holds the advisory prediction, the agents and the latest headlines. You can zoom the chart along its time axis.
 
 ![The WTI M5 instrument page.](screen:instrument "Live candles, signals with their verdicts, agents and news on one page.")
 
@@ -66,25 +66,27 @@ Prediction is off by default. Enter the provider key and switch it on in the "Pr
 
 ## Ask the copilot
 
-The copilot chat sits on every instrument page. It is the console's trading copilot on your configured model provider. It runs on OpenAI, on an OpenAI-compatible endpoint or on your Claude Code login. It has no backend for the Anthropic API or for pi. Each question carries the current view: the quote, the latest candles, the latest signals, the indicator summary, your trader memory and the last messages of the conversation. With OpenAI or an OpenAI-compatible endpoint, the copilot can widen that context with tools: FXEmpire articles, the breaking-news feed (with NewsAPI.ai when it is configured), Truth Social posts, live rates and, when predictions are on, the market prediction. Claude Code answers without tools.
+The copilot is available on every page of the console. In a wide window, the button "Copilot" in the menu opens a panel beside the page. On a phone or in another small window, a round button at the lower right opens it over the whole window. The panel stays open when you change the page, and a running answer continues. A line at the top names what the copilot sees of the page. A tap on one of the three questions puts it into the message field, and you send it yourself.
+
+The copilot runs on your configured model provider: on OpenAI, on an OpenAI-compatible endpoint or on your Claude Code login. It has no backend for the Anthropic API or for pi. Each question carries your trader memory and the last messages of the conversation. On an instrument page it also carries the chart: the quote, the latest candles, the latest signals and the indicator summary. On every other page except the catalogue it carries the data of that page: the system state on the Desk and in Settings, the paper account on the Portfolio, and the strategies, runs or alert rules on their pages. This data goes to your model provider. Keys, logins, error texts and headlines stay out of it. The proposal text of an open run goes in as untrusted data, and it can mention a headline or a signal reason. For news, a prediction or an alert rule on such a page, name the instrument in your question. With OpenAI or an OpenAI-compatible endpoint, the copilot can widen that context with tools: FXEmpire articles, the breaking-news feed (with NewsAPI.ai when it is configured), Truth Social posts, live rates and, when predictions are on, the market prediction. Claude Code answers without tools.
 
 ![The copilot chat on the WTI page, answering with linked headlines.](screen:chat "The copilot ties fresh headlines to the chart and the last signal, with links to each article.")
 
-Conversations are saved per market and timeframe, so you can reopen one later. With tools, the copilot can save an inactive draft of a strategy or gate prompt, which you activate yourself. It can also propose a memory or draft an alert rule. A memory is saved only after you press "Confirm memory", and a rule only after you press "Create".
+A conversation is not tied to a chart, so you can continue it on another page. "History" lists all saved conversations, the newest first, and you can reopen one there. With tools, the copilot can open a page for you, for example when you ask "Show me the silver chart", and a button in the conversation leads back to the page before. When you typed on a page, it asks before it leaves that page. On your Claude Code login it cannot open pages. With tools, it can also save an inactive draft of a strategy or gate prompt, which you activate yourself. It can also propose a memory or draft an alert rule. A memory is saved only after you press "Confirm memory", and a rule only after you press "Create". With tools, the copilot also switches a stored alert rule on or off at once when you ask for it. The line in the conversation has the button "Undo", and the Alerts page shows "Muted by the copilot" beside a rule that it switched off. One answer makes at most one change, draft or proposal, so ask for the next one in a new message.
 
 ## Ask an agent
 
-Press "Check this one now" on an agent, or "Check all now" to ask every model agent of the market. The console freezes the current state and asks the agent whether its strategy's entry conditions hold, and the answer arrives within seconds. The run page shows every tool call, every model round and the result of the deterministic checks.
+Press "Check this one now" on an agent, or "Check all now" to ask every model agent of the market. The console freezes the current state and asks the agent whether its strategy's entry conditions hold, and the answer arrives within seconds. The run page shows every tool call, every model round and the result of the safety checks.
 
 ![A finished run.](screen:run "The run page shows whether the agent chose hold or open, and why.")
 
-The Runs page lists every run. Above the list it shows how many workers are online and a pipeline health card with the queue, the leases, the last monitor pass and the model spend of the day. The Portfolio page shows the paper account, its open positions and its closed trades.
+The Runs page lists the newest 50 runs. The top of the page shows how many workers are online, and the summary line of the list includes the model spend of the day. The pipeline health card shows the queue, "Runs in progress", the cancel requests and "Last position check". It stands below the runs while all is well and above them when there is a fault. The Portfolio page shows the paper account, its open positions and its closed trades.
 
-![The Runs page with the pipeline health card.](screen:runs "Queue age, leases, cancel requests, the last monitor pass and the model spend of the day, above the list of runs.")
+![The Runs page with the list of runs and the agents beside it.](screen:runs "The list of runs with the status, the agent proposal and the engine decision of each run, and the agents beside it.")
 
 ## Refine a strategy
 
-A strategy is a versioned prompt. You can edit it, compare it with an earlier version or refine it with the grill. The guided grill asks one question at a time and marks a recommended answer. The automatic grill replays past signals and reports which settings held up on data it did not tune on.
+A strategy is a versioned prompt. You can edit it, compare it with an earlier version or refine it with the coach. The guided coach asks one question at a time and marks a recommended answer. The automatic test replays past signals and reports which settings held up on data it did not tune on.
 
 ![The strategy editor.](screen:strategies "Each save creates a new version, and nothing changes until you press save.")
 

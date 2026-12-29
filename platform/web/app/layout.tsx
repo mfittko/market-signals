@@ -1,27 +1,27 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
 import type { ReactNode } from 'react';
 import './globals.css';
+import './designs.css';
+import { Copilot } from '@/components/Copilot';
+import { LoginPage } from '@/components/LoginPage';
 import { Notifier } from '@/components/Notifier';
+import { THEME_SCRIPT } from '@/lib/theme';
 
 export const metadata: Metadata = {
   title: 'Market Signals',
-  description: 'Trading agents per instrument, advising beside the deterministic engine, paper only',
+  description: 'Trading agents per instrument, paper only',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    // the script sets data-theme and data-design before React runs
+    <html lang="en" suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} /></head>
       <body>
-        <nav className="nav" aria-label="Main">
-          <Link href="/" className="brand">Market Signals</Link>
-          <Link href="/">Desk</Link>
-          <Link href="/portfolio">Portfolio</Link>          <Link href="/strategies">Strategies</Link>          <Link href="/runs">Runs</Link>
-          <Link href="/alerts">Alerts</Link>
-          <Link href="/settings">Settings</Link>
-        </nav>
-        <Notifier />
-        {children}
+        <LoginPage>
+          <Notifier />
+          <Copilot>{children}</Copilot>
+        </LoginPage>
       </body>
     </html>
   );

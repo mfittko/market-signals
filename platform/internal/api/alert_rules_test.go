@@ -311,7 +311,7 @@ func TestConcurrentRuleCreatesTakeOnePlace(t *testing.T) {
 	}
 }
 
-func TestRuleRoutesRefuseForeignPagesAndTheEngineProxy(t *testing.T) {
+func TestRuleRoutesRefuseForeignPages(t *testing.T) {
 	a := newRuleAPI(t)
 	id := a.create(a.body("WTICO/USD", ruleDay, ""))
 	before := a.rows()
@@ -335,12 +335,6 @@ func TestRuleRoutesRefuseForeignPagesAndTheEngineProxy(t *testing.T) {
 		}
 		if code, _ := call(t, w[0], a.url+w[1], "", w[2], map[string]string{"Origin": "https://evil.example"}); code != 403 {
 			t.Errorf("%s with a foreign Origin: %d", w[0], code)
-		}
-	}
-	proxy := strings.Replace(a.url, "/api/v1/", "/api/v1/engine/", 1)
-	for method, want := range map[string]int{"GET": 404, "POST": 404, "DELETE": 405, "PUT": 405, "PATCH": 405} {
-		if code, _ := call(t, method, proxy, "", a.body("WTICO/USD", ruleDay, ""), nil); code != want {
-			t.Errorf("%s through the engine proxy: %d, want %d", method, code, want)
 		}
 	}
 	if got := a.rows(); got != before {

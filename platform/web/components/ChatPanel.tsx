@@ -1,34 +1,79 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
-import { readChat, type Draft, type Memory } from '@/lib/chat-stream';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
+import { RULES_CHANGED } from '@/lib/alerts';
+import { readChat, type Change, type Draft, type Memory, type Target } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { api, type ApiError } from '@/lib/api';
-import { Card } from '@/components/ui';
+import { api, askLogin, type ApiError } from '@/lib/api';
+import { ConfirmDialog, Loading, returnFocus } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
 import { RuleDraft } from '@/components/RuleDraft';
 
-type Thread = { id: string; title: string; created_at: string; deletable: boolean };
+type Thread = { id: string; title: string; instrument: string | null; granularity: string | null; created_at: string; deletable: boolean };
 type Tool = { name: string; state: 'running' | 'done' };
+export type Place = Target & { href: string }; // a page with its full address
+export type Leave = (to: Target & { href?: string }, opened?: (back?: Place) => void) => void;
 type Msg = {
   id: string; role: 'user' | 'assistant'; content: string; unconfirmed?: boolean;
   tools?: Tool[]; memories?: (Memory & { outcome?: string })[]; drafts?: Draft[];
+  opened?: { label: string; done?: boolean; back?: Place }; // the page that the answer opened, or did not open
+  change?: Change; // the one stored change that the answer made
 };
 
 const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 const short = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
-// InstrumentPage remounts this panel on each instrument or timeframe change.
-export function ChatPanel({ symbol, granularity }: { symbol: string; granularity: string }) {
-  const [threads, setThreads] = useState<Thread[]>([]);
+// A change that the copilot made, with its Undo. The line keeps its result until the conversation is loaded again.
+function ChangeLine({ change: { id, label, state } }: { change: Change }) {
+  const [result, setResult] = useState(''); // it takes the place of the button
+  const [problem, setProblem] = useState('');
+  const busy = useRef(false); // a guard instead of a disabled button, because a disabled button loses the focus
+  const said = useRef<HTMLSpanElement>(null);
+  useEffect(() => { if (result) returnFocus(said.current); }, [result]); // the clicked button is gone
+  const undo = async () => {
+    if (busy.current) return;
+    busy.current = true; setProblem('');
+    try {
+      await api('/chat/undo', { method: 'POST', body: JSON.stringify({ id }) });
+      setResult(`Undone. The rule is ${state === 'on' ? 'off' : 'on'} again.`);
+    } catch (e) {
+      const { status, message } = e as ApiError;
+      // only a 4xx proves that nothing is stored
+      if (status && status >= 400 && status < 500) setResult(`Nothing changed. ${message}`);
+      else setProblem('No usable answer arrived, so the change may be undone. Check the Alerts page or press Undo again.');
+    } finally { busy.current = false; dispatchEvent(new Event(RULES_CHANGED)); }
+  };
+  return (
+    <div className="opened small">
+      <span><strong>{label}</strong> was switched {state}.</span>
+      {result ? <span ref={said} tabIndex={-1} role="status">{result}</span> : <button type="button" className="ghost" onClick={() => void undo()}>Undo</button>}
+      {problem && <span role="alert">{problem}</span>}
+    </div>
+  );
+}
+
+type Props = {
+  open: boolean; // a closed panel stays mounted
+  view: { page: string; id?: string; instrument?: string; granularity?: string }; // of the page, sent with each question
+  questions: string[]; // a tap puts one into the message field
+  waiting: boolean; // the page has not reported its chart yet
+  onClose: () => void;
+  onLeave: Leave;
+  children: ReactNode; // what the copilot sees of the page
+};
+
+// The content of the panel: the title with its buttons, one conversation or the list of all, and the message field.
+export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLeave, children }: Props) {
+  const [listed, setListed] = useState(false); // the list stands in place of the conversation
+  const [threads, setThreads] = useState<Thread[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const [doomed, setDoomed] = useState<Thread | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [history, setHistory] = useState<'ready' | 'loading' | 'failed'>('ready');
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const selected = threads.find(t => t.id === threadId);
-  const deleted = useRef(new Set<string>());
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -36,19 +81,22 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   const abort = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const q = new URLSearchParams({ instrument: symbol, granularity }).toString();
+  const historyButton = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
 
+  useEffect(() => () => abort.current?.abort(), []);
+  // each opening of the list reads it again, but a read during a deletion could bring the deleted row back
   useEffect(() => {
+    if (!shown || !listed || deleting) return;
     const ctl = new AbortController();
-    api<{ threads: Thread[] }>(`/chat/threads?${q}`, { signal: ctl.signal }).then(({ threads }) => {
+    setThreads(null); setListError(null);
+    api<{ threads: Thread[] }>('/chat/threads', { signal: ctl.signal }).then(({ threads }) => {
       ctl.signal.throwIfAborted();
       if (!Array.isArray(threads)) throw new Error('Invalid conversation list.');
-      // The initial list can arrive after a new conversation was created and deleted.
-      const live = threads.filter(t => !deleted.current.has(t.id));
-      setThreads(current => [...current, ...live.filter(t => !current.some(c => c.id === t.id))]);
+      setThreads(threads);
     }).catch(e => { if (!ctl.signal.aborted) setListError(failure(e)); });
-    return () => { ctl.abort(); abort.current?.abort(); };
-  }, [q]);
+    return () => ctl.abort();
+  }, [shown, listed, deleting]);
 
   const open = async (id: string | null) => {
     abort.current?.abort();
@@ -59,7 +107,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     const ctl = new AbortController();
     abort.current = ctl;
     try {
-      const r = await api<{ messages: Msg[] }>(`/chat/threads/${encodeURIComponent(id)}/messages?${q}`, { signal: ctl.signal });
+      const r = await api<{ messages: Msg[] }>(`/chat/threads/${encodeURIComponent(id)}/messages`, { signal: ctl.signal });
       ctl.signal.throwIfAborted();
       setMsgs(r.messages.filter(m => m.role === 'user' || m.role === 'assistant')
         .map(({ id, role, content }) => ({ id, role, content })));
@@ -69,27 +117,44 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     }
   };
 
-  const remove = async () => {
-    if (!selected?.deletable || busy || saving || deleting || history !== 'ready') return;
-    if (!confirm(`Delete “${selected.title}” from Go history for ${symbol} · ${granularity}?\n\nThis removes the conversation and its messages. Importing the legacy source again can restore imported history.`)) return;
+  // The clicked button goes away, and History shows again what it hid.
+  const pick = (id: string) => {
+    setListed(false);
+    if (id !== threadId || history === 'failed') void open(id); // the shown one keeps its running answer and its drafts
+    historyButton.current?.focus();
+  };
+
+  const occupied = busy || saving || deleting || history === 'loading'; // a request of the shown conversation runs
+  const blocked = occupied || waiting || history !== 'ready' || !text.trim() || text.length > 4000; // no question can leave
+  const remove = async ({ id }: Thread) => {
+    if (occupied) return;
     const ctl = new AbortController();
     abort.current = ctl;
     setDeleting(true); setError(null);
     try {
-      const result = await api<{ ok: boolean }>(`/chat/threads/${encodeURIComponent(selected.id)}?${q}`, {
+      const result = await api<{ ok: boolean }>(`/chat/threads/${encodeURIComponent(id)}`, {
         method: 'DELETE', signal: ctl.signal,
       });
       ctl.signal.throwIfAborted();
       if (result.ok !== true) throw new Error('Deletion was not confirmed. Reload to check the conversation.');
-      deleted.current.add(selected.id);
-      setThreads(ts => ts.filter(t => t.id !== selected.id));
-      setThreadId(null); setMsgs([]); setText('');
+      if (id === threadId) { setThreadId(null); setMsgs([]); setText(''); setHistory('ready'); }
     } catch (e) {
-      if (!ctl.signal.aborted) setError(failure(e));
-    } finally { if (!ctl.signal.aborted) setDeleting(false); }
+      if (ctl.signal.aborted) return;
+      setError(failure(e));
+    }
+    flushSync(() => setDeleting(false)); // a disabled button takes no focus
+    returnFocus(historyButton.current); // the new read of the list removes the clicked row, also after a failure
   };
 
-  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [msgs]);
+  // A hidden conversation cannot scroll, so it scrolls again when it shows. In a low panel its parent scrolls, up to the end of
+  // the last answer, and the questions follow below it.
+  useEffect(() => {
+    const el = log.current!, body = el.parentElement!;
+    el.scrollTo({ top: el.scrollHeight });
+    body.scrollTo({ top: el.offsetHeight + 8 - body.clientHeight }); // with the padding
+  }, [msgs, shown, listed]);
+
+  const add = (words: string) => setText((draft) => draft ? `${draft} ${words}` : words); // behind the typed text
 
   // Seconds since the question was sent, so a slow reply reads as slow, not stuck.
   const [elapsed, setElapsed] = useState(0);
@@ -103,9 +168,9 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (blocked) return;
     const message = text.trim();
-    if (!message || history !== 'ready' || busy || saving || deleting || text.length > 4000) return;
-    setText(''); setError(null); setBusy(true);
+    setText(''); setError(null); setBusy(true); setListed(false);
     const ctl = new AbortController();
     abort.current = ctl;
     const draftId = `draft:${msgs.length}`, questionId = `question:${msgs.length}`;
@@ -114,20 +179,18 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     try {
       const res = await fetch('/api/v1/chat', {
         method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ message, instrument: symbol, granularity, threadId, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+        body: JSON.stringify({ message, ...view, threadId, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
       });
       if (!res.ok || !res.body) {
         const b = await res.json().catch(() => ({}));
+        askLogin(b.code);
         throw new Error(b.error || `chat failed (${res.status})`);
       }
       let content = '';
       const tools: Tool[] = [];
       const { reply, memories, drafts } = await readChat(res.body, ctl.signal, ev => {
-        if (ev.type === 'thread') {
-          setThreadId(ev.id);
-          const thread = { id: ev.id, title: ev.title, created_at: new Date().toISOString(), deletable: true };
-          setThreads(ts => [thread, ...ts.filter(t => t.id !== ev.id)]);
-        } else if (ev.type === 'turn') {
+        if (ev.type === 'thread') setThreadId(ev.id);
+        else if (ev.type === 'turn') {
           setMsgs(ms => ms.map(m => m.id === questionId ? { ...m, id: ev.id, unconfirmed: false } : m));
         } else if (ev.type === 'tool') {
           if (ev.state === 'running') tools.push(ev);
@@ -136,6 +199,12 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
         } else if (ev.type === 'delta') {
           content += ev.text;
           update({ content });
+        } else if (ev.type === 'change') {
+          update({ change: ev });
+          dispatchEvent(new Event(RULES_CHANGED));
+        } else {
+          update({ opened: { label: ev.label } }); // until the operator agrees to leave the page
+          onLeave(ev, (back) => update({ opened: { label: ev.label, done: true, back } }));
         }
       });
       ctl.signal.throwIfAborted();
@@ -144,7 +213,8 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
       if (ctl.signal.aborted) return;
       ctl.abort();
       setError(`${failure(err)} Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.`);
-      setMsgs(ms => ms.filter(m => m.id !== draftId));
+      // the way back from an opened page and the Undo of a change stay
+      setMsgs(ms => ms.filter(m => m.id !== draftId || m.opened || m.change).map(m => m.id === draftId ? { ...m, content: '', tools: [] } : m));
     } finally { if (abort.current === ctl) setBusy(false); }
   };
 
@@ -165,7 +235,7 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
     try {
       await api('/chat/confirm', {
         method: 'POST', signal: ctl.signal,
-        body: JSON.stringify({ id, threadId, instrument: symbol, granularity }),
+        body: JSON.stringify({ id, threadId }),
       });
       ctl.signal.throwIfAborted();
       finish('Memory saved');
@@ -177,58 +247,89 @@ export function ChatPanel({ symbol, granularity }: { symbol: string; granularity
   };
 
   return (
-    <Card title="Ask the copilot" aside={<span className="muted small">{symbol} · {granularity}</span>}>
-      <div className="chat-bar">
-        <select aria-label="Conversation" disabled={deleting} value={threadId ?? ''} onChange={(e) => void open(e.target.value || null)}>
-          <option value="">New conversation</option>
-          {threads.map((t) => <option key={t.id} value={t.id}>{short(t.created_at)} · {t.title}</option>)}
-        </select>
-        {selected?.deletable && <button className="ghost" onClick={remove} disabled={busy || saving || deleting || history !== 'ready'}>Delete</button>}
-      </div>
-      {listError && <div className="msg err" role="alert">Could not load conversations. {listError}</div>}
-      <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
-        {history === 'loading' && <p role="status">Loading conversation…</p>}
-        {history === 'failed' && <button onClick={() => void open(threadId)}>Retry conversation</button>}
-        {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask about this chart. The copilot sees recent candles, signals and your standing rules. It cannot place trades.</p>}
-        {msgs.map((m, i) => (
-          <div key={m.id} className={`bubble ${m.role}`}>
-            <div className="small muted">{m.role === 'user' ? 'You' : 'Copilot'}{m.unconfirmed && ' · Delivery unconfirmed'}</div>
-            {m.tools && m.tools.length > 0 && (
-              <ul className="tools" aria-label="Tools used">
-                {m.tools.map((t, index) => (
-                  <li key={index} className={t.state}><span className="dot" aria-hidden="true" />{t.name}<span className="sr-only"> {t.state}</span></li>
+    <>
+      <header className="copilot-h">
+        <h2 id="copilot-title" tabIndex={-1}>Copilot</h2>
+        <button type="button" className="ghost" aria-label="New conversation" disabled={deleting} onClick={() => { setListed(false); void open(null); }}>New</button>
+        <button type="button" className="ghost" ref={historyButton} aria-expanded={listed} disabled={deleting} onClick={() => setListed(!listed)}>History</button>
+        <button type="button" className="ghost" aria-label="Close" onClick={onClose}>✕</button>
+      </header>
+      <p className="copilot-sees">{children}</p>
+      {listed && (
+        <div className="chat-log">
+          {listError ? <div className="msg err" role="alert">Could not load conversations. {listError}</div>
+            : !threads ? <Loading /> : threads.length === 0 ? <p className="muted small">No conversations yet.</p> : (
+              <ul className="copilot-list" aria-label="Conversations">
+                {threads.map((t) => (
+                  <li key={t.id}>
+                    <button type="button" className="choice" aria-current={t.id === threadId || undefined} disabled={deleting} onClick={() => pick(t.id)}>
+                      <strong>{t.title}</strong><span className="small muted">{[t.instrument, t.granularity].filter(Boolean).join(' ') || 'No instrument'} · {short(t.created_at)}</span>
+                    </button>
+                    {t.deletable && <button type="button" className="ghost" aria-label={`Delete ${t.title}`} disabled={occupied}
+                      onClick={(e) => { e.currentTarget.focus(); setDoomed(t); dialog.current?.showModal(); }}>Delete</button>}
+                  </li>
                 ))}
               </ul>
             )}
-            {busy && i === msgs.length - 1 && !m.content && (
-              <div className="small muted think"><span className="dot pulse" aria-hidden="true" />{m.tools?.some((t) => t.state === 'running') ? 'Fetching data' : m.tools?.length ? 'Reading the results' : 'Thinking'}… {elapsed}s</div>
-            )}
-            {m.role === 'assistant' && m.content
-              ? <div className="bubble-t md"><Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']} components={{ a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" /> }}>{m.content}</Markdown></div>
-              : m.content ? <div className="bubble-t">{m.content}</div> : null}
-            {m.memories?.map(p => (
-              <div key={p.id} className="bubble-t">
-                <p>Proposed memory (weight {p.weight})</p>
-                <p>{p.content}</p>
-                {p.outcome ? <span role="status">{p.outcome}</span> :
-                  <button disabled={saving || busy || deleting} onClick={() => void confirmMemory(p.id)}>Confirm memory</button>}
-              </div>
-            ))}
-            {m.drafts?.map((d, index) => <RuleDraft key={index} draft={d} />)}
-          </div>
-        ))}
+        </div>
+      )}
+      <ConfirmDialog ref={dialog} title="Delete this conversation?" confirmLabel="Delete" onConfirm={() => { if (doomed) void remove(doomed); }}>
+        This removes “{doomed?.title}” and its messages. Importing the legacy source again can restore imported history.
+      </ConfirmDialog>
+      {/* only hidden behind the list, because a rule draft keeps its state in its card */}
+      <div className="copilot-body" hidden={listed}>
+        <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
+          {history === 'loading' && <p role="status">Loading conversation…</p>}
+          {history === 'failed' && <button onClick={() => pick(threadId!)}>Retry conversation</button>}
+          {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask a question. The copilot cannot place trades.</p>}
+          {msgs.map((m, i) => (
+            <div key={m.id} className={`bubble ${m.role}`}>
+              <div className="small muted">{m.role === 'user' ? 'You' : 'Copilot'}{m.unconfirmed && ' · Delivery unconfirmed'}</div>
+              {m.tools && m.tools.length > 0 && (
+                <ul className="tools" aria-label="Tools used">
+                  {m.tools.map((t, index) => (
+                    <li key={index} className={t.state}><span className="dot" aria-hidden="true" />{t.name}<span className="sr-only"> {t.state}</span></li>
+                  ))}
+                </ul>
+              )}
+              {m.opened && (
+                <div className="opened small">
+                  <span>{m.opened.done ? 'Opened' : 'Not opened:'} <strong>{m.opened.label}</strong></span>
+                  {m.opened.back && <button type="button" className="ghost" onClick={() => onLeave(m.opened!.back!)}>Back to {m.opened.back.label}</button>}
+                </div>
+              )}
+              {m.change && <ChangeLine change={m.change} />}
+              {busy && i === msgs.length - 1 && !m.content && (
+                <div className="small muted think"><span className="dot pulse" aria-hidden="true" />{m.tools?.some((t) => t.state === 'running') ? 'Fetching data' : m.tools?.length ? 'Reading the results' : 'Thinking'}… {elapsed}s</div>
+              )}
+              {m.role === 'assistant' && m.content
+                ? <div className="bubble-t md"><Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']} components={{ a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" /> }}>{m.content}</Markdown></div>
+                : m.content ? <div className="bubble-t">{m.content}</div> : null}
+              {m.memories?.map(p => (
+                <div key={p.id} className="bubble-t">
+                  <p>Proposed memory (weight {p.weight})</p>
+                  <p>{p.content}</p>
+                  {p.outcome ? <span role="status">{p.outcome}</span> :
+                    <button disabled={saving || busy || deleting} onClick={() => void confirmMemory(p.id)}>Confirm memory</button>}
+                </div>
+              ))}
+              {m.drafts?.map((d, index) => <RuleDraft key={index} draft={d} />)}
+            </div>
+          ))}
+        </div>
+        <div className="chips" role="group" aria-label="Questions about this page">
+          {questions.map((q) => <button key={q} type="button" className="ghost" disabled={deleting} onClick={() => { add(q); input.current?.focus(); }}>{q}</button>)}
+        </div>
       </div>
       {error && <div className="msg err" role="alert">{error}</div>}
       {text.length > 4000 && <div className="msg err" role="alert">Shorten the message to 4000 characters before sending.</div>}
       <form onSubmit={send} className="chat-form">
-        <textarea ref={input} disabled={deleting} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="What is the setup here?"
+        <textarea ref={input} disabled={deleting} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="Ask the copilot"
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send(e); }} />
-        {!busy && !deleting && <Microphone key={`${q}:${threadId}`} onError={setError} onText={(words) => {
-          setText((draft) => draft ? `${draft} ${words}` : words);
-          input.current?.focus();
-        }} />}
-        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={history !== 'ready' || saving || deleting || !text.trim() || text.length > 4000}>Send</button>}
+        {/* its removal ends a recording, so no closed panel records */}
+        {shown && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => { add(words); returnFocus(input.current); }} />}
+        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={blocked}>Send</button>}
       </form>
-    </Card>
+    </>
   );
 }

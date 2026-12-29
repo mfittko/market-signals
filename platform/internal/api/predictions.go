@@ -21,7 +21,7 @@ func (s *Server) predictionCandles(ctx context.Context, symbol, gran string) ([]
 	if stored == nil {
 		return nil, prediction.ErrNoCandles
 	}
-	extra, forming := s.newerBars(ctx, symbol, gran, stored[len(stored)-1].Time)
+	extra, forming := newerBars(ctx, &s.tails, symbol, gran, stored[len(stored)-1].Time)
 	window := append(stored, extra...)
 	if forming != nil {
 		window = append(window, *forming)
