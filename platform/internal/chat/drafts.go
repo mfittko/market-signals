@@ -47,7 +47,7 @@ func (p MemoryProposal) Confirm(ctx context.Context, d *sql.DB, thread, user str
 	return saved, err
 }
 
-// RuleDraft is for operator review only. Chat never writes a rule.
+// RuleDraft is for operator review only. Chat never creates a rule.
 type RuleDraft struct {
 	Rule    domain.Rule `json:"rule"`
 	Watched bool        `json:"watched"`

@@ -76,11 +76,14 @@ var schemaColumns = map[string][]string{
 
 	// SQLite migration 012
 	"strategy_reviews": {"due_at", "reviewed_at", "balance_reset_at", "entries"},
+
+	// SQLite migration 013
+	"copilot_actions": {"id", "at", "source", "action", "object", "old_value", "new_value", "reverses"},
 }
 
 // wantTimeColumns is the 51 timestamptz columns of the Postgres migrations 001 to 015 plus the 2 of SQLite migration 002,
-// the 7 of SQLite migration 003, the 3 of SQLite migration 010 and the 3 of SQLite migration 012.
-const wantTimeColumns = 66
+// the 7 of SQLite migration 003, the 3 of SQLite migration 010, the 3 of SQLite migration 012 and the one of SQLite migration 013.
+const wantTimeColumns = 67
 
 func TestSQLiteConnectionsCarryThePragmas(t *testing.T) {
 	ctx := context.Background()
@@ -220,8 +223,8 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if err := d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 12 {
-		t.Fatalf("user_version = %d, want 12", version)
+	if version != 13 {
+		t.Fatalf("user_version = %d, want 13", version)
 	}
 }
 
@@ -323,7 +326,7 @@ func TestSQLiteStrategyReviewsApplyToADatabaseAtEleven(t *testing.T) {
 	}
 	var version, instruments int
 	if err := d.QueryRowContext(ctx, `SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM instruments)`).
-		Scan(&version, &instruments); err != nil || version != 12 || instruments != 1 {
+		Scan(&version, &instruments); err != nil || version != 13 || instruments != 1 {
 		t.Fatalf("version %d, %d instruments (%v)", version, instruments, err)
 	}
 	const due, next = "2026-01-10T06:00:00.000000Z", "2026-01-17T06:00:00.000000Z"

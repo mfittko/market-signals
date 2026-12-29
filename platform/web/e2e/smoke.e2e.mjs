@@ -2877,15 +2877,22 @@ Object.assign(PAGE_CHECKS, {
     for (const [what, load] of [['the Desk', () => openDesk(page, deskState())], ['Portfolio', () => CHART_PAGES.portfolio(page)], ['Strategies', strategies], ['Runs', goto('/runs')],
       ['Alerts', () => openFeed(page)], ['Settings', () => openSettings(page)], ['Missed decisions', goto('/runs/coverage')], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
       // the answer on the instrument page also opens a page with the longest name, and the way back keeps the line "Opened"
-      const id = 'x'.repeat(64), last = what === 'the instrument page';
-      const events = last ? [...answer.slice(0, 2), { type: 'open', page: 'strategies', id, label: `Strategies, ${id}` }, ...answer.slice(2)] : answer;
+      // the answer on the Alerts page switches a rule off, so the page reads its rules again and shows the mark
+      const id = 'x'.repeat(64), last = what === 'the instrument page', alerts = what === 'Alerts';
+      const extra = last ? [{ type: 'open', page: 'strategies', id, label: `Strategies, ${id}` }] : alerts ? [{ type: 'change', id: '1', label: 'Alert rule 1, SMOKE/TEST M5', state: 'off' }] : [];
+      const events = [...answer.slice(0, 2), ...extra, ...answer.slice(2)];
       await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: events.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
       await load();
       await measure(what, false, COPILOT_SIZES);
+      if (alerts) await page.route(RULES, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: { ok: true, rules: [{ ...feedRule(1, 'muted', 'sent'), muted: true, mutedByCopilot: true, reason: 'pair not watched' }] } }));
       const field = await openCopilot(page);
       await field.fill('What is the setup here?');
       await page.getByRole('button', { name: 'Send', exact: true }).click();
       await page.getByRole('log', { name: 'Conversation', exact: true }).getByText('The setup:').waitFor({ timeout: SETTLE_CAP_MS });
+      if (alerts) {
+        await rulesCard(page).getByText('Muted by the copilot', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+        expect((await page.locator('.opened').innerText()).startsWith('Alert rule 1, SMOKE/TEST M5 was switched off.') && await page.getByRole('button', { name: 'Undo', exact: true }).count() === 1, 'the line with Undo is missing');
+      }
       if (last) {
         await page.waitForURL(`${BASE}/strategies?name=${id}`, { timeout: SETTLE_CAP_MS });
         await page.getByRole('button', { name: /^Back to / }).click();

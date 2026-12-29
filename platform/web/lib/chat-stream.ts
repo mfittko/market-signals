@@ -10,12 +10,13 @@ const draft = z.object({
 });
 const open = z.object({ type: z.literal('open'), page: z.string(), id: z.string(), label: z.string().min(1) })
   .refine((e) => pageAddress(e.page, e.id)); // an unknown page or a malformed id is an invalid event
+const change = z.strictObject({ type: z.literal('change'), id, label: z.string().min(1), state: z.enum(['on', 'off']) });
 const progress = z.discriminatedUnion('type', [
   z.object({ type: z.literal('thread'), id, title: z.string() }),
   z.object({ type: z.literal('turn'), id }),
   z.object({ type: z.literal('tool'), name: z.string(), state: z.enum(['running', 'done']) }),
   z.object({ type: z.literal('delta'), text: z.string() }),
-  open,
+  open, change,
 ]);
 const frame = z.union([
   progress, memory, draft,
@@ -25,6 +26,7 @@ const frame = z.union([
 
 export type Memory = z.infer<typeof memory>;
 export type Draft = z.infer<typeof draft>;
+export type Change = z.infer<typeof change>;
 export type Target = Omit<z.infer<typeof open>, 'type'>;
 
 // Go flushes one JSON data line per event. Proposals and drafts become usable only after done.

@@ -58,6 +58,8 @@ export function useStoredSettings() {
   return stored;
 }
 
+export const RULES_CHANGED = 'ms-rules-changed'; // the copilot changed an alert rule, so an open list reads again
+
 // Scrolls to the element that the address names. The cards above it load later and move it, so it comes into view again
 // after each change of the page, until the first input of the user or for 10 seconds.
 export function useAddressed(id: string, block: ScrollLogicalPosition) {

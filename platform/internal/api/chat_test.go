@@ -521,7 +521,7 @@ func TestChatRuleDraft(t *testing.T) {
 	}{
 		{"watched", "EUR/USD|M5", []string{refused, draft, chatAnswer}, []float64{1.5}},
 		{"unwatched", "EUR/USD|H1", []string{refused, draft, chatAnswer}, []float64{1.5}},
-		{"two drafts", "EUR/USD|M5", []string{refused, draft, second, chatAnswer}, []float64{1.5, 2}},
+		{"second draft refused", "EUR/USD|M5", []string{refused, draft, second, chatAnswer}, []float64{1.5}},
 		{"failed turn", "EUR/USD|M5", []string{draft, `{"role":"assistant","refusal":"no"}`}, nil},
 		{"create call", "EUR/USD|M5", []string{call("create_alert_rule", closeBelow)}, nil},
 	} {

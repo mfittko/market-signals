@@ -17,6 +17,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/queue"
+	"github.com/mfittko/market-signals/platform/internal/rules"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 	"github.com/mfittko/market-signals/platform/internal/watch"
@@ -476,7 +477,7 @@ func (s *Server) alertsPage(ctx context.Context) (json.RawMessage, error) {
 	}
 	ruleList, watchList := []map[string]any{}, []map[string]any{}
 	for _, r := range slices.Backward(list) {
-		reason := known(r.Reason, "pair not watched", "waiting for data")
+		reason := known(r.Reason, "pair not watched", "waiting for data", rules.MutedByCopilot)
 		if reason == "" && r.Reason != "" {
 			reason = "cannot fire" // the stored text can hold an error, so only a code leaves
 		}

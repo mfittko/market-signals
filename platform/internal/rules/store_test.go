@@ -13,6 +13,7 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 	"github.com/mfittko/market-signals/platform/migrations"
 )
@@ -117,6 +118,50 @@ func TestUnmuteMovesEvaluatedToAndARepeatDoesNot(t *testing.T) {
 	if at := evaluatedTo(t, s); !at.Equal(now) || only(t, s).State != "active" {
 		t.Fatalf("evaluated_to after unmute: %v", at)
 	}
+}
+
+func TestTheMarkOfTheCopilotEndsWithTheNextSwitch(t *testing.T) {
+	ctx := t.Context()
+	s := Store{DB: testutil.DB(t), Now: func() time.Time { return start }}
+	watch := func(pairs string) {
+		t.Helper()
+		_, _, err := settings.Write(ctx, s.DB, settings.FromAPI, map[string]any{"watchers": pairs}, nil)
+		check(t, err)
+	}
+	watch("WTICO/USD|M5")
+	id, err := s.Create(ctx, sample())
+	check(t, err)
+	byCopilot := func() {
+		t.Helper()
+		check(t, db.Write(ctx, s.DB, func(tx *sql.Tx) error { return s.SetMutedTx(ctx, tx, id, true, MutedByCopilot) }))
+	}
+	see := func(step string, marked bool, state, reason string) {
+		t.Helper()
+		if r := only(t, s); r.MutedByCopilot != marked || r.State != state || r.Reason != reason {
+			t.Fatalf("%s: marked %v, %s, reason %q", step, r.MutedByCopilot, r.State, r.Reason)
+		}
+	}
+	byCopilot()
+	see("muted by the copilot", true, "muted", MutedByCopilot)
+	check(t, s.SetMuted(ctx, id, true))
+	see("a repeated mute", true, "muted", MutedByCopilot)
+	check(t, s.Replace(ctx, id, sample()))
+	see("an edit", true, "muted", MutedByCopilot)
+	watch("EUR/USD|M5")
+	see("a pair that is not watched", true, "muted", "pair not watched")
+	watch("WTICO/USD|M5")
+	check(t, s.SetMuted(ctx, id, false))
+	see("unmute", false, "active", "")
+	check(t, s.SetMuted(ctx, id, true))
+	see("mute by the operator", false, "muted", "")
+	byCopilot() // the rule is already muted
+	see("a mute that changes nothing", false, "muted", "")
+
+	// an edit starts a fired rule again
+	_, err = s.DB.Exec(`UPDATE alert_rules SET reason = ?`, fired)
+	check(t, err)
+	check(t, s.Replace(ctx, id, sample()))
+	see("an edit of a fired rule", false, "muted", "")
 }
 
 // A write that waits for the lock must not date itself before a bar that closed during the wait.

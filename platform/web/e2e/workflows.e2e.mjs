@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -734,6 +734,89 @@ scenario('on a phone the copilot closes when it opens a page, and its answer con
   await expect(copilotButton(page)).toBeFocused();
   await expect(status).toHaveCount(1);
   await staysOn(page, '/portfolio');
+});
+
+const switched = (rule, state) => ({ type: 'change', id: String(rule + 4), label: `Alert rule ${rule}, SMOKE/TEST M5`, state });
+const byCopilot = { state: 'muted', muted: true, mutedByCopilot: true, reason: 'muted by the copilot' };
+const mark = (page) => page.locator('main').getByText('Muted by the copilot', { exact: true });
+const undoButton = (page) => line(page).getByRole('button', { name: 'Undo', exact: true });
+
+scenario('the copilot switches an alert rule off, the open Alerts page follows, and Undo works while the answer runs', async (page) => {
+  const chats = await holdChats(page);
+  let rules, sent;
+  await listRules(page, () => rules);
+  await page.route(BASE + '/api/v1/chat/undo', (route) => {
+    sent.push(route.request().postDataJSON());
+    rules = [listedRule(1)];
+    return route.fulfill({ json: { ok: true } });
+  });
+  for (const [width, height] of [[1440, 900], [390, 844], [844, 340]]) {
+    [rules, sent] = [[listedRule(1)], []];
+    await page.setViewportSize({ width, height });
+    await openCopilotOn(page, '/alerts');
+    await markWindow(page);
+    await expect(page.locator('main').getByText(/^Rule 1 · /)).toHaveCount(1, { timeout: WAIT_MS });
+    await expect(mark(page)).toHaveCount(0);
+    await ask(page, 'Switch the alert off');
+    rules = [listedRule(1, byCopilot)];
+    await chats.send(0, { type: 'turn', id: 'go:message:0' }, switched(1, 'off'));
+    await expect(mark(page), `the mark at ${width} px`).toHaveCount(1);
+    await expect(line(page)).toHaveText('Alert rule 1, SMOKE/TEST M5 was switched off.Undo');
+    await expect(undoButton(page), `Undo at ${width} px`).toBeInViewport({ ratio: 1 });
+    await undoButton(page).click();
+    await focused(page, 'Undone. The rule is on again.');
+    await expect(mark(page), `the mark after Undo at ${width} px`).toHaveCount(0);
+    expect(sent).toEqual([{ id: '5' }]);
+    expect(await chats.running(0), 'the answer runs').toBe(true);
+    await finish(page, chats, 0);
+    await expect(line(page)).toHaveText('Alert rule 1, SMOKE/TEST M5 was switched off.Undone. The rule is on again.');
+    await sameLoad(page, 'the copilot');
+  }
+});
+
+scenario('the line with Undo stays after a failed, a broken and a stopped answer, and Undo says why nothing changed', async (page) => {
+  const chats = await holdChats(page);
+  const answers = [{ status: 409, json: { error: 'The rule was deleted.' } }, { status: 500, json: { error: 'internal error' } }, { json: { ok: true } }, { json: { ok: true } }];
+  await page.route(BASE + '/api/v1/chat/undo', (route) => route.fulfill(answers.shift()));
+  await openCopilotOn(page, '/portfolio');
+  const alert = (text) => see(copilot(page).getByRole('alert').filter({ hasText: text }), text, 'console.log');
+  const ends = [
+    [async () => { await chats.send(0, { type: 'error', error: 'chat failed' }); await alert('chat failed'); }, 'Nothing changed. The rule was deleted.'],
+    [async () => { await chats.fail(1); await alert('Load failed'); }, 'Undone. The rule is off again.'],
+    [async () => { await copilot(page).getByRole('button', { name: 'Stop', exact: true }).click(); await see(conversation(page).getByText('(stopped)'), '(stopped)', 'console.log'); }, 'Undone. The rule is off again.'],
+  ];
+  for (const [n, [end, said]] of ends.entries()) {
+    await askOpen(page, chats, n, switched(n, 'on'));
+    await see(undoButton(page), 'Undo', 'console.log');
+    await end();
+    await expect(line(page)).toHaveText(`Alert rule ${n}, SMOKE/TEST M5 was switched on.Undo`);
+    await undoButton(page).click();
+    if (n === 1) { // the lost answer keeps the button
+      await alert('No usable answer arrived, so the change may be undone.');
+      await undoButton(page).click();
+    }
+    await focused(page, said);
+    await expect(undoButton(page)).toHaveCount(0);
+  }
+  await expect(conversation(page).locator('.opened')).toHaveCount(3);
+});
+
+scenario('the mark of the copilot stands beside the note of an unwatched pair and ends with Unmute', async (page) => {
+  let rules = [listedRule(1, { ...byCopilot, reason: 'pair not watched' })];
+  await listRules(page, () => rules);
+  await page.route(RULES + '/1', (route) => {
+    const { muted } = route.request().postDataJSON();
+    rules = [listedRule(1, { muted, state: muted ? 'muted' : 'active' })];
+    return route.fulfill({ json: { ok: true, id: 1 } });
+  });
+  await page.goto(BASE + '/alerts', { waitUntil: 'load' });
+  await see(mark(page), 'Muted by the copilot', 'console.log');
+  await see(alertRulesCard(page).getByText(NOT_WATCHED), NOT_WATCHED, 'console.log');
+  for (const [name, next] of [['Unmute', 'Mute'], ['Mute', 'Unmute']]) {
+    await alertRulesCard(page).getByRole('button', { name: `${name} rule 1`, exact: true }).click();
+    await see(alertRulesCard(page).getByRole('button', { name: `${next} rule 1`, exact: true }), next, 'console.log');
+    await expect(mark(page), `after ${name}`).toHaveCount(0);
+  }
 });
 
 scenario('stop keeps the chat draft and late list errors preserve recovery guidance', async (page) => {
