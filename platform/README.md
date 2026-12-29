@@ -607,6 +607,8 @@ filters of the page. The tool stores nothing, and no code presses Save (`interna
   `.save-filled` around that button.
 - The fields belong to the page that the copilot saw at the question, or to the page that it opened later in the answer. When
   this page and all the fields are not there within 5 seconds, nothing is filled in, and the conversation shows "Not filled in".
+  A question sees no open strategy while the wizard is open, while the strategy loads and when it has no active version. Its
+  answer can fill in a strategy text only after it opened that strategy by name.
 - A filled field of a form has a dashed frame and the text "Filled in by the copilot, not saved", which also stands beside
   Save. An edit of the field, a press of Save and a new text of the page end the mark. A filter has no mark.
 - When the operator typed on the page and a field of the form has no mark, the console asks first. Text of the copilot alone

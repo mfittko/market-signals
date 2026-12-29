@@ -1,10 +1,9 @@
 'use client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { readChat, type Draft, type Memory, type Target } from '@/lib/chat-stream';
+import { readChat, type Draft, type Fill, type Memory, type Target } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { Fill } from '@/lib/chat-stream';
 import { api, askLogin, type ApiError } from '@/lib/api';
 import { ConfirmDialog, Loading, returnFocus } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
@@ -33,13 +32,12 @@ type Props = {
   waiting: boolean; // the page has not reported its chart yet
   onClose: () => void;
   onLeave: Leave;
-  where: () => Omit<Target, 'label'>; // the page of now
   onFill: FillIn;
   children: ReactNode; // what the copilot sees of the page
 };
 
 // The content of the panel: the title with its buttons, one conversation or the list of all, and the message field.
-export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLeave, where, onFill, children }: Props) {
+export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLeave, onFill, children }: Props) {
   const [listed, setListed] = useState(false); // the list stands in place of the conversation
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -147,8 +145,8 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
     setText(''); setError(null); setBusy(true); setListed(false);
     const ctl = new AbortController();
     abort.current = ctl;
-    let at = where(); // the page that the copilot sees
-    const draftId =`draft:${msgs.length}`, questionId = `question:${msgs.length}`;
+    let at: Omit<Target, 'label'> = { page: view.page, id: view.id ?? '' }; // the page that the copilot sees
+    const draftId = `draft:${msgs.length}`, questionId = `question:${msgs.length}`;
     const update = (patch: Partial<Msg>) => setMsgs(ms => ms.map(m => m.id === draftId ? { ...m, ...patch } : m));
     setMsgs(m => [...m, { id: questionId, role: 'user', content: message, unconfirmed: true }, { id: draftId, role: 'assistant', content: '' }]);
     try {
@@ -170,6 +168,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
           setMsgs(ms => ms.map(m => m.id === questionId ? { ...m, id: ev.id, unconfirmed: false } : m));
         } else if (ev.type === 'fill') {
           const line = { label: ev.label }, n = fills.push(line) - 1;
+          update({ fills: [...fills] }); // so that a broken connection keeps the message
           onFill(ev, at, ctl.signal, (done) => { fills[n] = { ...line, done }; update({ fills: [...fills] }); });
         } else if (ev.type === 'tool') {
           if (ev.state === 'running') tools.push(ev);

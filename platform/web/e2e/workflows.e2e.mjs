@@ -735,6 +735,9 @@ scenario('on a phone the copilot closes when it opens a page, and its answer con
   await expect(copilotButton(page)).toBeFocused();
   await expect(status).toHaveCount(1);
   await staysOn(page, '/portfolio');
+  // the line about a filled field stands in the closed panel, so the status announces it
+  await chats.send(1, opening('settings', '', 'Settings'), filling('Tab: Theme', { Tab: 'Theme' }));
+  await expect(page.getByRole('status').filter({ hasText: 'Filled in Tab: Theme' })).toHaveCount(1, { timeout: WAIT_MS });
 });
 
 scenario('stop keeps the chat draft and late list errors preserve recovery guidance', async (page) => {
@@ -3245,24 +3248,22 @@ scenario('one answer opens a strategy and fills in its text, and a page or a fie
   const late = async (n, event) => {
     await chats.send(n, event);
     await page.clock.runFor(4000);
-    await expect(line(page)).not.toContainText('illed in');
+    await expect(conversation(page).locator('.bubble').last()).not.toContainText('illed in');
     await page.clock.runFor(2000);
     await expect(line(page)).toHaveText(`Not filled in: ${event.label}`);
     await finish(page, chats, n);
   };
-  // the operator opened another strategy during the answer, and later another page
-  await openCopilotOn(page, `/strategies?name=${one}`);
-  await holds(promptBox(page), `Text of ${one}.`, 'api.log');
-  await askOpen(page, chats, 0, { type: 'tool', name: 'fill_form', state: 'running' });
-  await listRow(page, two).click();
-  await holds(promptBox(page), `Text of ${two}.`, 'api.log');
-  await chats.send(0, writing('For the first strategy.'));
-  await page.clock.runFor(4000);
-  await expect(conversation(page).locator('.opened')).toHaveCount(0);
-  await page.clock.runFor(2000);
-  await expect(line(page)).toHaveText('Not filled in: Strategy text');
-  await finish(page, chats, 0);
-  await holds(promptBox(page), `Text of ${two}.`, 'console.log');
+  // the operator opened another strategy during the answer, also after a question in the wizard, and later another page
+  for (const wizard of [false, true]) {
+    await openCopilotOn(page, `/strategies?name=${one}`);
+    await holds(promptBox(page), `Text of ${one}.`, 'api.log');
+    if (wizard) await button(page, 'New strategy').click();
+    await askOpen(page, chats, 0, { type: 'tool', name: 'fill_form', state: 'running' });
+    await listRow(page, two).click();
+    await holds(promptBox(page), `Text of ${two}.`, 'api.log');
+    await late(0, writing('For the first strategy.'));
+    await holds(promptBox(page), `Text of ${two}.`, 'console.log');
+  }
   await askOpen(page, chats, 1, opening('strategies', two, `Strategies, ${two}`));
   await expect(line(page)).toContainText(`Opened Strategies, ${two}`);
   await goTo(page, '/runs');
@@ -3273,8 +3274,10 @@ scenario('one answer opens a strategy and fills in its text, and a page or a fie
   await askOpen(page, chats, 0, opening('settings', '', 'Settings'));
   await late(0, filling('Key', { Key: 'x' }));
   expect(await control(page, 'Key').evaluate((el) => [el.type, el.value])).toEqual(['password', '']);
-  await askOpen(page, chats, 1, opening('settings', '', 'Settings'));
-  await late(1, filling('Tab: https://example.com/', { Tab: 'https://example.com/' }));
+  // a connection that breaks while the fields are awaited keeps the line too
+  await askOpen(page, chats, 1, filling('Tab: https://example.com/', { Tab: 'https://example.com/' }));
+  await chats.fail(1);
+  await expect(line(page)).toHaveText('Not filled in: Tab: https://example.com/');
   await staysOn(page, '/settings#models');
 });
 

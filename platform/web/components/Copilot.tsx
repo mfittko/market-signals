@@ -87,7 +87,8 @@ export function Copilot({ children }: { children: ReactNode }) {
   // Fills in fields for the copilot on the page `at`. It asks first when the operator typed on the page and a field of the form
   // has no mark. `done` gets false when nothing is filled in, and true when the operator agrees later.
   const fill = useCallback<FillIn>(({ label, fields }, at, signal, done) => {
-    const ready = () => (shows(at) ? controlsOf(fields) : undefined);
+    // a question without an id saw no open strategy, so its answer fills in no form of one, only filters
+    const ready = () => { const found = controlsOf(fields); return shows(at) && (at.id === where().id || !found?.some((el) => el.form)) ? found : undefined; };
     const write = () => {
       const controls = ready();
       if (!controls) return done(false);
@@ -95,6 +96,7 @@ export function Copilot({ children }: { children: ReactNode }) {
       controls.forEach((el, i) => fillControl(el, fields[i].value));
       typed.current = before || (controls.some((el) => el.form) ? 'copilot' : '');
       reveal(controls[0]);
+      if (panel.current!.hidden) setStatus(`Filled in ${label}`);
       done(true);
     };
     fills.current = fills.current.then(async () => {
@@ -150,7 +152,7 @@ export function Copilot({ children }: { children: ReactNode }) {
       <div className={open ? 'page beside' : 'page'} inert={covers} onInput={onInput} onClick={onClick}>{children}</div>
       <aside ref={panel} id="copilot" className="copilot" aria-labelledby="copilot-title" hidden={!open} tabIndex={-1}
         onKeyDown={(e) => { if (e.key === 'Escape' && !(e.target as Element).closest('dialog')) toggle(false); }}>
-        <ChatPanel open={open} view={{ page, id, ...chart }} questions={questions} waiting={waiting} onClose={() => toggle(false)} onLeave={leave} where={where} onFill={fill}>
+        <ChatPanel open={open} view={{ page, id, ...chart }} questions={questions} waiting={waiting} onClose={() => toggle(false)} onLeave={leave} onFill={fill}>
           {waiting ? 'Reading the chart of this page…'
             : reported && !chart ? 'The chart could not be read. The copilot sees no data of this page.'
               : sees ? <>Sees <strong>{label}</strong>: {sees}</>
