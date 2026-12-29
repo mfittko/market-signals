@@ -1,0 +1,1 @@
+- Console: the Desk keeps your last choice of "Only with a bot or agent" in this browser, like the timeframe and the tile size. "Show all instruments" and the copilot change the same choice. Without a saved choice, the filter is on (#837)
