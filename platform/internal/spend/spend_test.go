@@ -111,6 +111,48 @@ func TestRecordPricesAndStoresOneRow(t *testing.T) {
 	}
 }
 
+func TestTheStoredTableChangesEveryPriceButSpeech(t *testing.T) {
+	pool := testutil.DB(t)
+	ctx := context.Background()
+	stored := map[string]any{"inputPerMTok": float64(100), "outputPerMTok": float64(100)}
+	for _, c := range []struct {
+		name  string
+		table map[string]any
+		agent float64
+	}{
+		{"without a stored table", nil, 5.25},
+		{"with a stored table", map[string]any{"gpt-5.4-mini": stored, "gpt-4o-mini-transcribe": stored, spend.Speech: stored}, 200},
+	} {
+		if c.table != nil {
+			if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"llmModelPrices": c.table}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, call := range []struct {
+			site, model, as string
+			want            float64
+		}{
+			{spend.Speech, "gpt-4o-mini-transcribe", spend.Speech, 16},
+			{"agent", "gpt-5.4-mini", "gpt-5.4-mini", c.agent},
+		} {
+			if err := spend.Record(ctx, pool, spend.Call{CallSite: call.site, Provider: "p", Model: call.model, PromptTokens: 1_000_000, CompletionTokens: 1_000_000}); err != nil {
+				t.Fatal(err)
+			}
+			var as string
+			var cost float64
+			if err := pool.QueryRowContext(ctx, `SELECT priced_as, cost_usd FROM model_spend ORDER BY id DESC LIMIT 1`).Scan(&as, &cost); err != nil {
+				t.Fatal(err)
+			}
+			if as != call.as || math.Abs(cost-call.want) > 1e-9 {
+				t.Errorf("%s, %s: got %v %q, want %v %q", c.name, call.site, cost, as, call.want, call.as)
+			}
+		}
+	}
+	if spent, _, err := spend.Today(ctx, pool, time.Now()); err != nil || math.Abs(spent-237.25) > 1e-9 {
+		t.Fatalf("speech must count in the spend of the day: %v %v", spent, err)
+	}
+}
+
 func TestClaudeCodeRowsCostNothingAndStayOutsideTheCap(t *testing.T) {
 	pool := testutil.DB(t)
 	ctx := context.Background()
