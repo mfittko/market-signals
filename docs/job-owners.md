@@ -46,7 +46,8 @@ faulty change.
 ## candles
 
 Go reader: none. Go owns candles in every stack: the candle keeper always runs, and every Go candle, chart,
-indicator and quote read uses the Go store, with the stale-store error when the store cannot answer. The
+indicator and quote read uses the Go store, with the stale-store error when the store cannot answer. One read
+differs: the live route of a market page reads the price provider when the store has no fresh bars. The
 `jobOwner.candles` key stays in the schema until the flag plumbing goes with the Node retirement in
 https://github.com/mfittko/market-signals/issues/366.
 
@@ -67,14 +68,16 @@ Go reader: the Go signal reads. For every value of the flag, `/live`, the Desk r
 (`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream, the agent tool
 `get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table and never ask
 the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
-use this feed. The old path `GET /api/v1/engine/signals` answers 404, or 502 when the api has no engine URL, so reload a
+use this feed. The old path `GET /api/v1/engine/signals` answers 404, so reload a
 console tab that still uses it. The feed takes the watched pairs from the Go settings.
 
 Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each
 fresh supertrend flip of the watched pairs from the Go candle store and judges it with the LLM filter
 (`platform/internal/api/flip_judge.go`). One transaction then commits the flip with its verdict, its snapshot, the
 impulse and their delivery rows. The Go Pushover dispatcher delivers these rows. `PUSHOVER_ENABLED` decides at enqueue
-time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`).
+time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:37-49`). The flip and the impulse of a
+pair in the setting `mutedPairs` get no delivery row. When one pair fails, the other pairs of the timeframe still run,
+and the cycle reports the error with the name of the pair.
 
 The flag `go` also enables Pushover messages for new fires of the [alert rules](../platform/README.md#alert-rules)
 (`platform/internal/rules/evaluate.go`). These messages need no model call. A fire that was stored while the flag was
@@ -259,9 +262,6 @@ Keep the engine stopped while the flag is `go`. The next login loads its LaunchA
 `launchctl disable gui/$(id -u)/com.market-signals.signal-server` blocks that. Then
 [remove the LaunchAgent](launch-agents.md#remove-the-old-launchagents).
 
-About 10 to 15 minutes after the api start in step 4, the watchdog sends `Pipeline degraded: engine_unreachable`. This
-notice is expected, because the engine is stopped. It is no reason to start the engine.
-
 Health can also list `filter_failing` right after step 5, because failed flips that Node stored and the import copied
 count too. While only such flips count, the condition says nothing about the filter calls of Go. Check the filter
 provider with the two provider queries of the preparation list above. The condition clears when Go gets a verdict for a
@@ -425,8 +425,10 @@ stay watched.
 
 Each skipped bar logs `bot skips the bar` with a `reason`: `disabled`, `not watched`, `no stored bar`, `halted`,
 `paused`, `no event`, `no strategy assigned to this bot`, `combo not in active strategy scope` or `paid model calls are off`.
-For the two strategy reasons, assign a strategy whose scope includes the combo; the next event decides. A failed pair
-logs `bot pair failed`, and the health route then lists `cycle_hook_error` with the hook name `bot`.
+For the two strategy reasons, assign a strategy whose scope includes the combo; the next event decides. An enabled bot
+whose strategy is archived or missing also logs `no strategy assigned to this bot`, with the name in `strategy`. Its
+open position keeps its stop and target. A failed pair logs `bot pair failed`, and the health route
+then lists `cycle_hook_error` with the hook name `bot`.
 
 Two switches control the Go bot:
 
@@ -446,6 +448,12 @@ curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: a
 ```
 
 The response carries the stored value in `botModelCalls`.
+
+Two stops halt the Go account when the bot marks a bar. The drawdown stop acts above `killSwitchDrawdownPct` and leaves
+the positions open. This limit must be above 0 and below 100. At equity 0 or lower, the second stop closes all
+positions, also after a drawdown stop. With `PUSHOVER_ENABLED` on, each stop sends one message with a link to the
+Portfolio page. Equity 0 or lower sends no second message when the last open position already closed after a drawdown
+stop, for example through its stop or a margin close.
 
 A halted Go account skips every bar of an enabled combo with the reason `halted`. To clear the halt, call the halt reset
 route. It sets the peak equity to the current equity, as the Node halt reset does. A healthy account stays unchanged:
@@ -475,7 +483,8 @@ pause sends one message. A pause does not end when you change a setting or a str
 reset a halt.
 
 The **Paper bots** card on the console Settings page shows each paused bot with its reason, also while it is switched
-off. Press `Resume` there to resume the bot. The Desk and the chart header show the pause too.
+off. Press `Resume` there to resume the bot. For a bot that is off the button is `Clear pause`, and the bot stays off.
+The Desk and the chart header show the pause too.
 
 `GET /api/v1/health` shows `pause` for each entry of `bots`. It is null, or it holds the `id`, the time, the reason and
 the numbers. The same resume as a command uses that `id`:
@@ -495,9 +504,10 @@ ends every pause and restarts the sum of each bot.
 A balance reset starts the Go paper account afresh. In one transaction it closes every open position with the reason
 `reset`, sets cash and peak equity to the starting balance, clears a halt and ends every [bot pause](#bot-pause). A
 position closes at the newest stored bar close of its instrument and granularity, or at its last mark when no such bar
-is stored. Realized profit, trade statistics, the equity curve and the scoreboard then count from the reset. Older
-trades stay in the closed-trades table with the label `before reset`. The bots keep running on the new balance. A reset
-has no undo, and each call is a new reset.
+is stored. The realized profit, trade statistics and equity curve on the Portfolio page and the scoreboard then count
+from the reset. Older trades stay in the closed-trades table of that page with the label `before reset`. The Desk, the
+instrument page and the strategy coach keep the trades from before the reset. The bots keep running on the new balance.
+A reset has no undo, and each call is a new reset.
 
 On the Portfolio page, press `Reset paper balance`. The dialog shows the number of open positions and the starting
 balance and asks for the operator token. The console sends the token once and does not keep it. The button shows
@@ -515,7 +525,7 @@ A success answers 200 with `{"ok": true}`. A refusal changes nothing:
 | 401 `unauthorized` | The token is wrong, or the api has none. | Send the `MS_OPERATOR_TOKEN` of the api. If the api has no token, add the line `MS_OPERATOR_TOKEN=<token>` to `platform/.dev/env` of the main checkout and restart the api. |
 | 409 that names the live switch | `jobOwner.bot` is not `go`. | Complete the [live switch](#live-switch). |
 | 409 that names `platform/scripts/backup.sh` | `MS_BACKUP_DIR` holds no marked backup of the last 26 hours. | Run `platform/scripts/backup.sh scheduled` in the main checkout, then repeat the reset. |
-| 503 `paper account not seeded` | The Go store has no paper account. | Import the Node book with step 2 of the [live switch](#live-switch). |
+| 503 `paper account not seeded` | The Go store has no paper account. | For a new copy without instruments, read the api log, repair `config/candle-symbols.json` and restart the api. For a copy that takes over a Node book, import that book with step 2 of the [live switch](#live-switch). |
 
 `switch-launchd.sh up` sets `MS_BACKUP_DIR` from `backupDir` in `data/settings.json`. If `backupDir` was unset or has
 changed since then, set it and run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from `platform/` first. A
@@ -549,7 +559,7 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
    Start the api with the `launchctl bootstrap` command of step 3. Leave `owners.bot` at `node`. With a difference,
    correct the cause and repeat step 2. No paper bot runs until then, because step 1 disabled the Node combos. With
    `"accountCreated": false`, open a new issue for the Go store: it already holds a paper account from an
-   earlier import, and these steps do not change an existing account.
+   earlier import or from the first api start of a new copy, and these steps do not change an existing account.
 3. Start the api: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`.
    Read the Go settings as in step 4. If a `bot.bots` entry has `enabled` set to `true`, disable it with the `PATCH` of
    step 4, so no Go combo writes yet. Then `PUT` the body `{"bot": "go"}` to the [job owners](#how-the-flags-work) and
@@ -624,8 +634,9 @@ Do not revert the handoff change, and do not deploy a commit from before it. The
 
 - `notesFile`, `piBin`, `claudeBin`, `notifierBin` and `sttBin` keep their stored values. No route changes them, because
   `PATCH /api/v1/settings` refuses file and executable paths.
-- The **Paper bots** card changes only the enabled state of a bot. Change its allocation, risk, leverage and strategy
-  with `PATCH /api/v1/settings`, as in step 4 of the [live switch](#live-switch). Send the whole `bot` block.
+- The **Paper bots** card changes the enabled state, the strategy and the allocation of a bot, and its button **Add bot**
+  adds a bot that is off. Change the risk and leverage of a bot with `PATCH /api/v1/settings`, as in step 4 of the
+  [live switch](#live-switch). Send the whole `bot` block.
 - No console field changes `consoleUrl`. Change it with `PATCH /api/v1/settings`. `switch-launchd.sh up` does not set it.
 
 ## Way back

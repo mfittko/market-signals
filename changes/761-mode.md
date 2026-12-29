@@ -1,0 +1,1 @@
+- Console: Settings has the group **Colours** in the card Theme, with the choices Light, Dark and As the device. A tap changes the whole page at once, with its charts, dialogs and fields, and every other page follows at its next load. The browser keeps the choice, so a phone and a desktop can differ. Without a choice, the console follows the device as before (#761)

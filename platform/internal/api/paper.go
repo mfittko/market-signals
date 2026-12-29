@@ -265,6 +265,9 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 		case err != nil:
 			return err
 		case !ok:
+			if bot.StrategyName != nil { // the strategy is archived, missing or has no active version
+				b.log = b.log.With("strategy", *bot.StrategyName)
+			}
 			return b.skip("no strategy assigned to this bot")
 		case !act.InScope(b.instrument, b.granularity):
 			return b.skip("combo not in active strategy scope")

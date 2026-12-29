@@ -1,0 +1,2 @@
+- CI: the job that publishes the container image can also read the repository contents, as the GitHub example for such a job does. The registry refused the first image without this right (#777)
+- CI: the WebKit install of the browser tests stops a try after 4 minutes and starts again, with at most 3 tries. One slow download no longer uses up the time limit of the job (#777)

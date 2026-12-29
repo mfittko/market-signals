@@ -387,7 +387,7 @@ func (s *Service) wake(ctx context.Context, q queue.Position, tw domain.Tripwire
 		// The snapshot is stored under this wake's key, so a retry would also enqueue nothing. This happens when the
 		// agent was re-posted with another instrument or timeframe while it holds an open position. Say so, and ask
 		// the operator to look. The stop and target still apply.
-		if err := s.Store.RaiseAttention(ctx, q.ID, "wake_skipped", map[string]any{"tripwire": tw.Kind, "bar": barTime,
+		if err := s.Store.RaiseAttention(ctx, q.ID, "attention", map[string]any{"tripwire": tw.Kind, "bar": barTime,
 			"why": "the agent's instrument or timeframe no longer matches this position, so no run was queued; the exit plan still applies"}); err != nil {
 			s.Log.Error("raise attention", "position", q.ID, "err", err)
 		}

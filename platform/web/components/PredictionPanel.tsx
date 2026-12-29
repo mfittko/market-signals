@@ -20,7 +20,7 @@ const newestFirst = (a: Prediction, b: Prediction) => timeMs(b.askedAt) - timeMs
 const LABEL: Record<Action, string> = { long: 'Long', short: 'Short', no_trade: 'No trade' };
 const TONE: Record<Action, string> = { long: 'var(--good)', short: 'var(--bad)', no_trade: 'var(--muted)' };
 const pct = (v: number | null | undefined) => (v == null ? '–' : `${Math.round(v * 100)}%`);
-const hm = (iso: string) => new Date(timeMs(iso)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+const hm = (iso: string) => new Date(timeMs(iso)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const day = (iso: string) => new Date(timeMs(iso)).toLocaleDateString([], { month: 'short', day: 'numeric' });
 const age = (iso: string, now: number) => {
   const s = Math.max(0, Math.round((now - timeMs(iso)) / 1000));
@@ -84,9 +84,8 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
   useEffect(() => {
     let live = true;
     // this read never moves the revision that the tab holds, so a stale save still conflicts
-    api<GoSettings>('/settings').catch(() => null)
-      .then((go) => (go?.engineFile === false ? go.settings : api<GoSettings['settings']>('/engine/settings')))
-      .then((s) => { if (live) setEnabled(s.TYPESAFE_API_KEY === MASK && (s.predictionEnabled === '1' || s.predictionEnabled === true)); })
+    api<GoSettings>('/settings')
+      .then(({ settings: s }) => { if (live) setEnabled(s.TYPESAFE_API_KEY === MASK && (s.predictionEnabled === '1' || s.predictionEnabled === true)); })
       .catch(() => {}); // a failed read never hides a visible panel
     return () => { live = false; };
   }, [symbol, held]);
@@ -194,7 +193,7 @@ export function PredictionPanel({ symbol, granularity, liveCandleTime }: { symbo
         <details className="small" style={{ marginTop: 8 }}>
           <summary className="muted">History ({runs.length})</summary>
           <div className="scroll"><table>
-            <thead><tr><th>Asked</th><th>Candle</th><th>Prediction</th><th>Price</th></tr></thead>
+            <thead><tr><th>Asked</th><th className="num">Candle</th><th>Prediction</th><th className="num">Price</th></tr></thead>
             <tbody>{runs.map((r) => (
               <tr key={r.id} aria-selected={r.id === p?.id} style={r.id === p?.id ? { background: 'var(--neutral-bg)' } : undefined}>
                 <td className="num"><button className="linkish" onClick={() => setShownId(r.id)} aria-label={`Show the run from ${day(r.askedAt)} ${hm(r.askedAt)}`}>{day(r.askedAt)} {hm(r.askedAt)}</button></td>

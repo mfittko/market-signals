@@ -1,0 +1,1 @@
+- Console: the Paper bots card shows whether paid bot decisions are on, and switches them on or off with the operator token. The full health answer holds this state in `botModelCalls` (#757)

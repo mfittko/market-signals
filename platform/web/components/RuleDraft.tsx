@@ -1,12 +1,14 @@
 'use client';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, type ApiError } from '@/lib/api';
-import { timeMs } from '@/lib/alerts';
+import { chartLink, pairsOf, timeMs, useStoredSettings } from '@/lib/alerts';
+import { PhoneMessages } from '@/components/MoreSettings';
+import { returnFocus } from '@/components/ui';
 import type { Draft } from '@/lib/chat-stream';
 import { DELIVERY, firesWhen, localInput, modeText, ruleBody, UNWATCHED } from '@/lib/rule-text';
-import { when } from '@/components/AlertRules';
+import { when } from '@/lib/time';
 
-// a new tab, because leaving the page removes the card
+// a new tab, because this link loads the console again, which removes the card
 const alertsPage = <a href="/alerts" target="_blank" rel="noopener">Alerts page</a>;
 
 // A rule that chat drafted. Every word comes from the structured draft, and only Create sends it to the api.
@@ -15,10 +17,15 @@ export function RuleDraft({ draft: { rule, watched } }: { draft: Draft }) {
   const [problem, setProblem] = useState<ReactNode>(null);
   const [created, setCreated] = useState<{ id: number; expiresAt: string } | null>(null);
   const [discarded, setDiscarded] = useState(false);
+  const settings = useStoredSettings();
+  // a failed read keeps the last pairs, so the older flag of the draft counts only before the first good read
+  const [pairs, setPairs] = useState<string[][] | null>(null);
+  useEffect(() => { if (settings) setPairs(pairsOf(settings)); }, [settings]);
+  const isWatched = pairs ? pairs.some(([i, g]) => i === rule.instrument && g === rule.timeframe) : watched;
   const busy = useRef(false); // a guard instead of disabled buttons, because a disabled button loses the focus
   const status = useRef<HTMLParagraphElement>(null);
   // the clicked button is gone
-  useEffect(() => { if (created || discarded) status.current?.focus(); }, [created, discarded]);
+  useEffect(() => { if (created || discarded) returnFocus(status.current); }, [created, discarded]);
   const buttons = useRef<HTMLDivElement>(null);
   // The message pushes the buttons out of the conversation box. Their scroll margin holds the end of the card.
   useEffect(() => { if (problem) buttons.current?.scrollIntoView({ block: 'nearest' }); }, [problem]);
@@ -48,7 +55,9 @@ export function RuleDraft({ draft: { rule, watched } }: { draft: Draft }) {
         : <strong>Alert rule draft, not saved</strong>}
       <div><strong>{rule.instrument} {rule.timeframe}</strong> {firesWhen(rule)}</div>
       <div>{modeText(rule)}</div>
-      {!watched && <div>{UNWATCHED}</div>}
+      {!isWatched && <div>{UNWATCHED} <a href={chartLink(rule.instrument, rule.timeframe)} target="_blank" rel="noopener">Watch {rule.instrument} {rule.timeframe}</a></div>}
+      {/* the line keeps its height, because it arrives after the conversation scrolled to the buttons */}
+      <div style={{ minHeight: '1.5em' }}><PhoneMessages s={settings} target="_blank" /></div>
       <div className="muted">{DELIVERY}</div>
       {!created && <>
         {/* a new expiry answers a refusal, which is a string, but the warning that the rule may be stored stays */}

@@ -27,18 +27,22 @@ type Message struct {
 }
 
 type Summary struct {
-	Key       string    `json:"id"`
-	Title     string    `json:"title"`
-	CreatedAt time.Time `json:"created_at"`
-	Messages  int       `json:"messages"`
-	Deletable bool      `json:"deletable"`
+	Key         string    `json:"id"`
+	Title       string    `json:"title"`
+	Instrument  *string   `json:"instrument"`
+	Granularity *string   `json:"granularity"`
+	CreatedAt   time.Time `json:"created_at"`
+	Messages    int       `json:"messages"`
+	Deletable   bool      `json:"deletable"`
 }
 
-func Threads(ctx context.Context, d *sql.DB, instrument, granularity string) ([]Summary, error) {
-	rows, err := d.QueryContext(ctx, `SELECT t.source_key,t.title,t.created_at,count(m.source_key),t.instrument IS NOT NULL
-		FROM chat_threads t LEFT JOIN chat_messages m ON m.thread_key=t.source_key
-		WHERE (t.instrument IS NULL AND t.granularity IS NULL) OR (t.instrument=? AND t.granularity=?)
-		GROUP BY t.source_key ORDER BY t.created_at DESC,t.rowid DESC`, instrument, granularity)
+// Every native conversation, and an imported one only with its full chart.
+const deletable = `(source_key LIKE 'go:thread:%' OR (instrument IS NOT NULL AND granularity IS NOT NULL))`
+
+func Threads(ctx context.Context, d *sql.DB) ([]Summary, error) {
+	rows, err := d.QueryContext(ctx, `SELECT source_key,title,instrument,granularity,created_at,
+		(SELECT count(*) FROM chat_messages WHERE thread_key=t.source_key),`+deletable+`
+		FROM chat_threads t ORDER BY created_at DESC,rowid DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +50,7 @@ func Threads(ctx context.Context, d *sql.DB, instrument, granularity string) ([]
 	list := []Summary{}
 	for rows.Next() {
 		var item Summary
-		if err := rows.Scan(&item.Key, &item.Title, &item.CreatedAt, &item.Messages, &item.Deletable); err != nil {
+		if err := rows.Scan(&item.Key, &item.Title, &item.Instrument, &item.Granularity, &item.CreatedAt, &item.Messages, &item.Deletable); err != nil {
 			return nil, err
 		}
 		list = append(list, item)
@@ -54,12 +58,10 @@ func Threads(ctx context.Context, d *sql.DB, instrument, granularity string) ([]
 	return list, rows.Err()
 }
 
-// Only an exact scope qualifies. The foreign key cascades to this thread's messages.
-func DeleteThread(ctx context.Context, d *sql.DB, key, instrument, granularity string) error {
+// The foreign key cascades to this thread's messages.
+func DeleteThread(ctx context.Context, d *sql.DB, key string) error {
 	return db.Write(ctx, d, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `DELETE FROM chat_threads
-			WHERE source_key=? AND instrument=? AND granularity=? RETURNING source_key`,
-			key, instrument, granularity).Scan(&key)
+		return tx.QueryRowContext(ctx, `DELETE FROM chat_threads WHERE source_key=? AND `+deletable+` RETURNING source_key`, key).Scan(&key)
 	})
 }
 
@@ -75,10 +77,11 @@ type querier interface {
 }
 
 // Native keys stay disjoint from the importer's thread:<id> and message:<id>.
+// An empty instrument and granularity are stored as NULL.
 func CreateThread(ctx context.Context, d querier, title, instrument, granularity string) (string, error) {
 	var key string
 	err := d.QueryRowContext(ctx, `INSERT INTO chat_threads (source_key,title,instrument,granularity,created_at)
-		VALUES (?,?,?,?,?) RETURNING source_key`,
+		VALUES (?,?,NULLIF(?,''),NULLIF(?,''),?) RETURNING source_key`,
 		"go:thread:"+rand.Text(), title, instrument, granularity, db.TS(time.Now())).Scan(&key)
 	return key, err
 }

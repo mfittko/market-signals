@@ -1,0 +1,1 @@
+- Platform: `platform/deploy/Dockerfile` builds one image for the api, the worker and the console, from the committed files only. `platform/deploy/check.sh` starts a copy from it on an empty volume and checks it, and CI runs both (#758)

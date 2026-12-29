@@ -1,0 +1,1 @@
+- Console: a click on a row of the Runs page or on a desktop notification opens the page without a reload of the console. When the instrument is already open, a notification switches the chart to its timeframe and marks its bar in the visible part (#814)

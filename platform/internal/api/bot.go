@@ -148,8 +148,12 @@ func (s *Server) chartBot(ctx context.Context, values map[string]any, symbol, gr
 
 func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
 	snap, err := settings.Load(ctx, s.st.DB)
-	if err != nil || snap.Values[settings.JobOwnerKey("bot")] != "go" {
+	if err != nil {
 		return err
+	}
+	out["botModelCalls"] = snap.Values[settings.BotModelCalls] == true
+	if snap.Values[settings.JobOwnerKey("bot")] != "go" {
+		return nil
 	}
 	var halted *bool
 	if err := s.st.DB.QueryRowContext(ctx, "SELECT (SELECT halted FROM ledger_account WHERE id=1)").Scan(&halted); err != nil {

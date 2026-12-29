@@ -30,14 +30,18 @@ var (
 	ErrLimit    = errors.New("rule limit reached")
 )
 
+// MutedByCopilot is the stored reason of a rule that the copilot muted. The next real switch clears it.
+const MutedByCopilot = "muted by the copilot"
+
 // Rule is a stored rule as the operator reads it. State is active, muted, expired or fired.
 type Rule struct {
 	ID int64 `json:"id"`
 	domain.Rule
-	Muted    bool   `json:"muted"`
-	State    string `json:"state"`
-	Reason   string `json:"reason"`
-	LastFire *Fire  `json:"lastFire"`
+	Muted          bool   `json:"muted"`
+	MutedByCopilot bool   `json:"mutedByCopilot,omitempty"`
+	State          string `json:"state"`
+	Reason         string `json:"reason"`
+	LastFire       *Fire  `json:"lastFire"`
 }
 
 // Fire is one stored fire. Delivery is the status of its delivery row, "" without one.
@@ -56,11 +60,34 @@ type Store struct {
 
 // List returns every rule in id order.
 func (s Store) List(ctx context.Context) ([]Rule, error) {
-	cfg, err := settings.Load(ctx, s.DB)
+	out, err := s.Read(ctx, s.DB)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT r.id, r.version, r.instrument, r.timeframe, r.conditions, r.cooldown_bars,
+	for _, r := range out { // after the rows, so one List call holds one connection at a time
+		if r.LastFire == nil {
+			continue
+		}
+		ds, err := alert.Deliveries(ctx, s.DB, fireEvent(r.ID, r.Rule, r.LastFire.BarTime).ID())
+		if err != nil {
+			return nil, err
+		}
+		if len(ds) > 0 { // Pushover is the only adapter
+			r.LastFire.Delivery = ds[0].Status
+		}
+	}
+	return out, nil
+}
+
+// Read is List without the deliveries. q is the database or the transaction of the caller.
+func (s Store) Read(ctx context.Context, q interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}) ([]Rule, error) {
+	cfg, err := settings.Load(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT r.id, r.version, r.instrument, r.timeframe, r.conditions, r.cooldown_bars,
 		r.mode, r.expires_at, r.muted, r.reason, f.bar_time, f.close
 		FROM alert_rules r LEFT JOIN alert_rule_fires f ON f.rule_id = r.id
 			AND f.bar_time = (SELECT max(bar_time) FROM alert_rule_fires WHERE rule_id = r.id)
@@ -93,6 +120,7 @@ func (s Store) List(ctx context.Context) ([]Rule, error) {
 		default:
 			r.State = "active"
 		}
+		r.MutedByCopilot = r.Reason == MutedByCopilot // before the next lines replace the reason
 		if !slices.Contains(scheduler.Watched(cfg.Values, r.Timeframe), r.Instrument) {
 			r.Reason = "pair not watched"
 		}
@@ -101,22 +129,7 @@ func (s Store) List(ctx context.Context) ([]Rule, error) {
 		}
 		out = append(out, r)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for _, r := range out { // after the rows, so one List call holds one connection at a time
-		if r.LastFire == nil {
-			continue
-		}
-		ds, err := alert.Deliveries(ctx, s.DB, fireEvent(r.ID, r.Rule, r.LastFire.BarTime).ID())
-		if err != nil {
-			return nil, err
-		}
-		if len(ds) > 0 { // Pushover is the only adapter
-			r.LastFire.Delivery = ds[0].Status
-		}
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // Create stores r and returns its id.
@@ -139,7 +152,7 @@ func (s Store) Create(ctx context.Context, r domain.Rule) (int64, error) {
 	return id, err
 }
 
-// Replace stores the conditions, cooldown, mode and expiry of r in rule id. The muted flag stays.
+// Replace stores the conditions, cooldown, mode and expiry of r in rule id. The muted flag and the mark of the copilot stay.
 func (s Store) Replace(ctx context.Context, id int64, r domain.Rule) error {
 	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
 		var instrument, timeframe string
@@ -162,8 +175,8 @@ func (s Store) Replace(ctx context.Context, id int64, r domain.Rule) error {
 			return fmt.Errorf("%w: timeframe: is %s and cannot change, create a new rule", ErrInvalid, timeframe)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET version = ?, conditions = ?, cooldown_bars = ?, mode = ?,
-			expires_at = ?, evaluated_to = ?, reason = '' WHERE id = ?`, r.Version, conditions, r.CooldownBars, r.Mode,
-			db.TS(r.ExpiresAt), db.TS(now), id); err != nil {
+			expires_at = ?, evaluated_to = ?, reason = CASE reason WHEN ? THEN reason ELSE '' END WHERE id = ?`, r.Version, conditions,
+			r.CooldownBars, r.Mode, db.TS(r.ExpiresAt), db.TS(now), MutedByCopilot, id); err != nil {
 			return err
 		}
 		return checkLimits(ctx, tx, now, instrument)
@@ -173,26 +186,29 @@ func (s Store) Replace(ctx context.Context, id int64, r domain.Rule) error {
 // SetMuted mutes or unmutes rule id. Repeating the stored value changes nothing, so it skips no bar. A fired rule stays
 // fired.
 func (s Store) SetMuted(ctx context.Context, id int64, muted bool) error {
-	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
-		var instrument string
-		var was bool
-		err := tx.QueryRowContext(ctx, `SELECT instrument, muted FROM alert_rules WHERE id = ?`, id).Scan(&instrument, &was)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil || was == muted {
-			return err
-		}
-		now := s.Now()
-		if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET muted = ?, evaluated_to = ?,
-			reason = CASE reason WHEN ? THEN reason ELSE '' END WHERE id = ?`, muted, db.TS(now), fired, id); err != nil {
-			return err
-		}
-		if muted {
-			return nil
-		}
-		return checkLimits(ctx, tx, now, instrument)
-	})
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error { return s.SetMutedTx(ctx, tx, id, muted, "") })
+}
+
+// SetMutedTx is SetMuted in the transaction of the caller. reason is "" or, for a mute by the copilot, MutedByCopilot.
+func (s Store) SetMutedTx(ctx context.Context, tx *sql.Tx, id int64, muted bool, reason string) error {
+	var instrument string
+	var was bool
+	err := tx.QueryRowContext(ctx, `SELECT instrument, muted FROM alert_rules WHERE id = ?`, id).Scan(&instrument, &was)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil || was == muted {
+		return err
+	}
+	now := s.Now()
+	if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET muted = ?, evaluated_to = ?,
+		reason = CASE reason WHEN ? THEN reason ELSE ? END WHERE id = ?`, muted, db.TS(now), fired, reason, id); err != nil {
+		return err
+	}
+	if muted {
+		return nil
+	}
+	return checkLimits(ctx, tx, now, instrument)
 }
 
 // Delete removes rule id and its fires.

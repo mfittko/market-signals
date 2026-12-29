@@ -4,9 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,17 +12,14 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
-	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
 // A live row is stale when its newest candle is more than three bars old; an unwatched row is neither live nor stale.
 func TestOverlayLiveStale(t *testing.T) {
 	now := time.Now()
-	fake := httptest.NewServer(http.NotFoundHandler())
-	defer fake.Close()
 	feed := map[string]time.Time{"OLD|M5": now.Add(-16 * time.Minute), "NEW|M5": now.Add(-14 * time.Minute), "DAILY|D": now.Add(-30 * 24 * time.Hour)}
 
-	s := &Server{st: queue.NewDB(testutil.DB(t)), eng: tools.NewEngine(fake.URL)}
+	s := &Server{st: queue.NewDB(testutil.DB(t))}
 	rows := []deskRow{
 		{Symbol: "OLD", Granularity: []string{"M5"}},
 		{Symbol: "NEW", Granularity: []string{"M5"}},
@@ -42,20 +37,11 @@ func TestOverlayLiveStale(t *testing.T) {
 	}
 }
 
-// The Desk freshness is the newest stored bar of each watched pair, whatever the candle owner flag, and the engine
-// health call is not made.
+// The Desk freshness is the newest stored bar of each watched pair, whatever the candle owner flag.
 func TestDeskFreshnessReadsTheStore(t *testing.T) {
 	ctx := context.Background()
-	var health atomic.Int32
-	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/health" {
-			health.Add(1)
-		}
-		http.NotFound(w, r)
-	}))
-	defer eng.Close()
 	st := queue.NewDB(testutil.DB(t))
-	hs := httptest.NewServer(New(Config{EngineURL: eng.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	hs := httptest.NewServer(New(Config{}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
 	defer hs.Close()
 	if _, err := st.DB.ExecContext(ctx, `INSERT INTO instruments (symbol,name,market) VALUES
 		('WTICO/USD','WTI','commodities'), ('BCO/USD','Brent','commodities'), ('XAU/USD','Gold','commodities'),
@@ -105,8 +91,5 @@ func TestDeskFreshnessReadsTheStore(t *testing.T) {
 				t.Errorf("owner %q %s: %v, want through %s live %v stale %v", owner, sym, r, w.through.Format(time.RFC3339), w.live, w.stale)
 			}
 		}
-	}
-	if health.Load() != 0 {
-		t.Fatalf("the Desk needs no engine health call: %d calls", health.Load())
 	}
 }

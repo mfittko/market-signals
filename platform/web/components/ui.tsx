@@ -1,23 +1,37 @@
 'use client';
 import { useEffect, useId, useState, type ReactNode, type Ref } from 'react';
-import { modeLabel, type Status } from '@/lib/api';
+import { modeLabel, type Decision, type Run, type Status } from '@/lib/api';
 import { useNow } from '@/lib/live';
+import { when } from '@/lib/time';
 
 const STATUS_LABEL: Record<Status, string> = {
   queued: 'Queued', running: 'Running', waiting_for_event: 'Waiting', awaiting_approval: 'Needs approval',
   succeeded: 'Done', failed: 'Failed', cancelled: 'Cancelled', expired: 'Expired',
 };
 
-export function StatusPill({ status, cancelRequested }: { status: Status; cancelRequested?: boolean }) {
-  const label = cancelRequested && status === 'running' ? 'Cancelling' : STATUS_LABEL[status] ?? status;
-  return <span className={`pill s-${status}`}>{label}</span>;
+export function StatusPill({ status, cancelRequested, label }: { status: Status; cancelRequested?: boolean; label?: string }) {
+  const text = label ?? (cancelRequested && status === 'running' ? 'Cancelling' : STATUS_LABEL[status] ?? status);
+  return <span className={`pill s-${status}`}>{text}</span>;
+}
+
+type Outcome = Pick<Run, 'status' | 'proposal' | 'validation'>;
+// the platform records this hold when the agent gave no usable answer; a model can write the same text into another action
+export const isFailSafe = (d?: Decision) => d?.action === 'hold' && !!d.reasoning?.startsWith('fail-safe hold:');
+export const noDecision = (r: Outcome) => r.status === 'failed' || r.status === 'expired' || (r.status === 'succeeded' && isFailSafe(r.proposal));
+export const isRejected = (r: Outcome) => r.status === 'succeeded' && !isFailSafe(r.proposal) && r.validation?.valid === false;
+
+// The status of a run, but a succeeded run without a usable decision is red instead of a green "Done".
+export function RunPill({ run }: { run: Outcome & Partial<Pick<Run, 'cancelRequested'>> }) {
+  if (isRejected(run)) return <StatusPill status="failed" label="Rejected" />;
+  if (run.status === 'succeeded' && noDecision(run)) return <StatusPill status="failed" label="No decision" />;
+  return <StatusPill status={run.status} cancelRequested={run.cancelRequested} />;
 }
 
 // comparison is display data: an unknown value shows as a neutral pill
 const CMP: Record<string, [string, string]> = {
   agree: ['Agrees with engine', 'c-agree'],
-  differ: ['Differs from engine', 'c-differ'],
-  pending: ['Awaiting comparison', 'c-pending'],
+  differ: ['Differs from engine', 'c-pending'],
+  pending: ['Not compared', 'c-pending'],
   no_legacy: ['No engine decision', 'c-pending'],
 };
 
@@ -29,7 +43,7 @@ export function ComparisonPill({ value, status }: { value: string; status?: Stat
 
 export function ModeChip({ mode }: { mode?: string }) {
   const title = mode === 'shadow'
-    ? 'Shadow mode: agents record what they would do, next to the old bot. They never place orders on your paper portfolio.'
+    ? 'Shadow mode: agents record what they would do, next to the paper bot. They never place orders on your paper portfolio.'
     : 'The console cannot read the api mode. Check that the control plane is reachable on the Runs page, then reload.';
   return <span className="chip mode" title={title}>{modeLabel(mode)}</span>;
 }
@@ -71,7 +85,7 @@ export function ago(iso: string | undefined, now: number): string {
 export function Ago({ iso }: { iso?: string }) {
   const now = useNow();
   if (!iso) return null;
-  return <time dateTime={iso} title={new Date(iso).toLocaleString()}>{ago(iso, now)}</time>;
+  return <time dateTime={iso} title={when(iso)}>{ago(iso, now)}</time>;
 }
 
 export function Json({ value, max = 40 }: { value: unknown; max?: number }) {
@@ -84,6 +98,12 @@ export function Json({ value, max = 40 }: { value: unknown; max?: number }) {
     </details>
   );
 }
+
+// For a focus that moves after a wait, when the operator may use the page beside the panel. It moves only if it is lost, in the
+// panel or on the button that opened the panel: while the message field is disabled, the opening leaves the focus there.
+export const returnFocus = (target: HTMLElement | null) => {
+  if (document.activeElement?.matches('body, #copilot, #copilot *, .copilot-button') ?? true) target?.focus();
+};
 
 // The opener focuses itself, because Safari does not focus a clicked button, and calls ref.current.showModal().
 // The browser then keeps the focus inside, closes on Escape and returns the focus. The dialog closes before onConfirm runs, so an opener that onConfirm disables gets the focus first.

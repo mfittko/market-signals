@@ -1,0 +1,5 @@
+# One copy without its values. ../example shows the values that a copy adds.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - copy.yaml
