@@ -51,7 +51,7 @@ func ruleProperties() map[string]any {
 		"expiresAt":  map[string]string{"type": "string", "description": "RFC 3339 time, at most 30 days ahead. Default: 7 days ahead, or the stored expiry for a change if it is still in the future."},
 		"instrument": text, "timeframe": text, "mode": enum("once", "repeat"),
 		"cooldownBars": map[string]any{"type": "integer", "minimum": 0, "maximum": domain.MaxCooldownBars,
-			"description": fmt.Sprintf("Default: %d, or the stored cooldown for a change.", domain.DefaultCooldownBars)},
+			"description": fmt.Sprintf("Only the mode repeat uses it. Default: %d, or the stored cooldown for a change.", domain.DefaultCooldownBars)},
 		"conditions": map[string]any{"type": "array", "minItems": 1, "maxItems": 4,
 			"description": `All conditions must match on the same completed bar. Fields per kind:
 close_beyond: dir above or below, level as a price.
