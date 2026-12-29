@@ -63,7 +63,7 @@ func TestModelGetsThePageMap(t *testing.T) {
 
 // The other actions of the map are the closed list of run_action, which a test of the api compares with its actions.
 func TestPageActionsAreTheDraftTools(t *testing.T) {
-	reads := []string{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", openPage}
+	reads := []string{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", priceDistance, openPage}
 	var want, got []string
 	for _, def := range (&ToolGateway{Pages: Pages, Open: func(context.Context, Page, string) (json.RawMessage, Thread, error) { return nil, Thread{}, nil }}).Defs() {
 		if !slices.Contains(reads, def.Name) {
