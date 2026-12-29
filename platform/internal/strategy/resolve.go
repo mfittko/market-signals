@@ -198,7 +198,7 @@ func (s Store) NameByEngineID(ctx context.Context, id int64) (string, bool, erro
 	return found(n, err)
 }
 
-// ActiveByName returns the one active version of a name: the engine, the console and Mirror each keep
+// ActiveByName returns the one active version of a name: the engine and the console each keep
 // one active version per name. It differs from the engine's read in two cases. In a tie, a state no writer
 // produces, ORDER BY takes the highest version, and the engine's unordered read takes the first row in id
 // order. An archived version can keep its active flag, and no bot may trade it, so it is not found here; the

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/evaluation"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -22,7 +23,7 @@ import (
 // it active; older versions stay readable, so a change is always reversible.
 // These rows live in the console database only. The live engine keeps its own.
 
-const maxPrompt = 32 << 10
+const maxPrompt = chat.MaxStrategyText
 
 // maxPromptBody caps a request that carries one prompt. JSON escaping grows a byte to
 // at most six (\u00XX), so a prompt at maxPrompt always fits and the decoded length
@@ -363,8 +364,7 @@ func (s *Server) activateVersion(w http.ResponseWriter, r *http.Request) {
 
 // archived retires a strategy: every version is archived, so no snapshot uses it and
 // the console hides it by default. The console refuses it while an agent or an enabled Go bot
-// still uses it; the strategy mirror can still archive an engine version that is in use. Restore clears archived on every version,
-// including a version that was archived before the strategy was.
+// still uses it. Restore clears archived on every version, including a version that was archived before the strategy was.
 func (s *Server) setArchived(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var b struct {

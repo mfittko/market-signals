@@ -30,10 +30,10 @@ export default function AlertsPage() {
       <AlertRules />
       <Card title="Recent" aside={
         <span className="small chips" style={{ alignItems: 'center' }}>
-          <select value={kind} onChange={(e) => setKind(e.target.value as AlertKind | 'all')} aria-label="Kind">
+          <select value={kind} onChange={(e) => setKind(e.target.value as AlertKind | 'all')} aria-label="Kind" data-copilot="Kind">
             <option value="all">All</option>{KINDS.map((k) => <option key={k} value={k}>{LABEL[k]}</option>)}
           </select>
-          <label><input type="checkbox" checked={passedOnly} onChange={(e) => setPassedOnly(e.target.checked)} /> hide filtered-out signals</label>
+          <label><input type="checkbox" data-copilot="hide filtered-out signals" checked={passedOnly} onChange={(e) => setPassedOnly(e.target.checked)} /> hide filtered-out signals</label>
         </span>}>
         {failed && <p className="msg err" role="alert">These alerts cannot be loaded: {failed}.</p>}
         {!feed ? <Loading /> : shown.length === 0 ? !failed && <p className="muted">Nothing to show.</p> : (

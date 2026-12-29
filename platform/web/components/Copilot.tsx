@@ -1,10 +1,11 @@
 'use client';
 import { usePathname, useRouter } from 'next/navigation';
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { ChatPanel, type Leave, type Place } from '@/components/ChatPanel';
+import { ChatPanel, type FillIn, type Leave, type Place } from '@/components/ChatPanel';
 import { MainNav } from '@/components/MainNav';
 import { ConfirmDialog } from '@/components/ui';
+import { controlsOf, fillControl, isMarked, reveal, unmark } from '@/lib/copilot-fill';
 import { copilotPage, pageAddress } from '@/lib/copilot-pages';
 import { leaving } from '@/lib/page-change';
 
@@ -30,13 +31,14 @@ export function Copilot({ children }: { children: ReactNode }) {
   const path = usePathname(), [, section, slug] = path.split('/'), { push, replace } = useRouter();
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState<Shown | null>(null);
-  const [asked, setAsked] = useState<{ label: string; go: () => void } | null>(null);
+  const [asked, setAsked] = useState<{ label: string; go: () => void; fills?: boolean } | null>(null);
   const [status, setStatus] = useState('');
   const covers = !useSyncExternalStore(onBeside, () => beside().matches, () => true) && open;
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const typed = useRef(false); // the operator typed on this page
+  const typed = useRef<'' | 'operator' | 'copilot'>(''); // who first wrote text on this page
+  const fills = useRef(Promise.resolve()); // the fields of one event wait until those of the event before are done
   const here = useRef<Omit<Place, 'href'> & Pick<Shown, 'selected' | 'visit'>>(null!); // the page of now, for an event that arrives later
   // the title of a panel over the page, so that the keyboard of a phone stays closed
   const inside = () => panel.current!.querySelector<HTMLElement>(beside().matches ? 'textarea' : 'h2')!;
@@ -46,6 +48,15 @@ export function Copilot({ children }: { children: ReactNode }) {
     (next ? inside() : button.current!).focus();
   }, []);
   const context = useMemo(() => ({ report: setShown, show: () => toggle(true) }), [toggle]);
+
+  // the page of now, with the open strategy also when it has no active version
+  const where = () => ({ page: here.current.page, id: here.current.selected ?? here.current.id });
+  const shows = ({ page, id }: { page: string; id: string }) => page === where().page && (!id || id === where().id);
+  const ask = (question: NonNullable<typeof asked>) => {
+    setAsked(question);
+    dialog.current!.close(); // the newest question replaces an open one
+    dialog.current!.showModal();
+  };
 
   // Opens a page for the copilot, and asks first when typed text could be lost. `opened` gets the page that it left, if any.
   const leave = useCallback<Leave>((to, opened) => {
@@ -60,7 +71,7 @@ export function Copilot({ children }: { children: ReactNode }) {
       opened?.(same ? undefined : { ...from, href: at || location.href.slice(location.origin.length) });
       if (to.page === from.page && visit && (!same || to.id)) {
         replace(href, { scroll: !same }); // the page reads its address only once, so it would not follow the history of the browser
-        if (!same) typed.current = false;
+        if (!same) typed.current = '';
         visit(new URL(href, location.origin).searchParams.get('name'), same);
       } else if (!same || leaving() || loading) {
         push(href, { scroll: !same }); // for the shown page it cancels a change to another page or timeframe that still loads
@@ -68,17 +79,51 @@ export function Copilot({ children }: { children: ReactNode }) {
       if (!beside().matches && !panel.current!.hidden) toggle(false);
       if (panel.current!.hidden) setStatus(`Opened ${to.label}`);
     };
-    // a strategy without an active version has no id, only `selected`
-    const isShown = ({ page, id, href }: typeof to) => !href && page === here.current.page && (!id || id === (here.current.selected ?? here.current.id));
+    const isShown = (at: typeof to) => !at.href && shows(at);
     if (!typed.current || isShown(to)) return go();
-    setAsked({ label: to.label, go });
-    dialog.current!.showModal();
+    ask({ label: to.label, go });
   }, [push, replace, toggle]);
-  const onInput = (e: FormEvent) => {
-    if ((e.target as Element).matches('textarea, input:not([type=checkbox], [type=radio], [type=range])')) typed.current = true;
+
+  // Fills in fields for the copilot on the page `at`. It asks first when the operator typed on the page and a field of the form
+  // has no mark. `done` gets false when nothing is filled in, and true when the operator agrees later.
+  const fill = useCallback<FillIn>(({ label, fields }, at, signal, done) => {
+    // a question without an id saw no open strategy, so its answer fills in no form of one, only filters
+    const ready = () => { const found = controlsOf(fields); return shows(at) && (at.id === where().id || !found?.some((el) => el.form)) ? found : undefined; };
+    const write = () => {
+      const controls = ready();
+      if (!controls) return done(false);
+      const before = typed.current;
+      controls.forEach((el, i) => fillControl(el, fields[i].value));
+      typed.current = before || (controls.some((el) => el.form) ? 'copilot' : '');
+      reveal(controls[0]);
+      if (panel.current!.hidden) setStatus(`Filled in ${label}`);
+      done(true);
+    };
+    fills.current = fills.current.then(async () => {
+      // the page and its fields have 5 seconds to appear, without the time of an open question
+      for (let left = 50; left >= 0 && !signal.aborted;) {
+        const controls = !dialog.current!.open && ready();
+        if (controls) {
+          if (typed.current !== 'operator' || !controls.some((el) => el.form && !isMarked(el))) return write();
+          ask({ label, go: write, fills: true });
+          break;
+        }
+        if (!dialog.current!.open) left--;
+        await new Promise((next) => setTimeout(next, 100));
+      }
+      done(false);
+    });
+  }, []);
+  const onInput = ({ target }: FormEvent) => {
+    unmark(target as Element);
+    if ((target as Element).matches('textarea, input:not([type=checkbox], [type=radio], [type=range])')) typed.current = 'operator';
+  };
+  // a press of Save ends the marks of its form, also when the save is refused
+  const onClick = ({ target }: MouseEvent) => {
+    (target as Element).closest<HTMLButtonElement>('button[type=submit]')?.form?.querySelectorAll('[data-filled]').forEach(unmark);
   };
   // the operator left the page with the text, so an open question about it has no subject
-  useLayoutEffect(() => { typed.current = false; dialog.current!.close(); }, [path]);
+  useLayoutEffect(() => { typed.current = ''; dialog.current!.close(); }, [path]);
 
   // a window that became smaller made the focused part of the page inert
   useEffect(() => { if (covers && !panel.current!.contains(document.activeElement)) inside().focus(); }, [covers]);
@@ -104,10 +149,10 @@ export function Copilot({ children }: { children: ReactNode }) {
   return (
     <CopilotContext value={context}>
       <MainNav button={button} open={open} covered={covers} onToggle={() => toggle(!open)} />
-      <div className={open ? 'page beside' : 'page'} inert={covers} onInput={onInput}>{children}</div>
+      <div className={open ? 'page beside' : 'page'} inert={covers} onInput={onInput} onClick={onClick}>{children}</div>
       <aside ref={panel} id="copilot" className="copilot" aria-labelledby="copilot-title" hidden={!open} tabIndex={-1}
         onKeyDown={(e) => { if (e.key === 'Escape' && !(e.target as Element).closest('dialog')) toggle(false); }}>
-        <ChatPanel open={open} view={{ page, id, ...chart }} questions={questions} waiting={waiting} onClose={() => toggle(false)} onLeave={leave}>
+        <ChatPanel open={open} view={{ page, id, ...chart }} questions={questions} waiting={waiting} onClose={() => toggle(false)} onLeave={leave} onFill={fill}>
           {waiting ? 'Reading the chart of this page…'
             : reported && !chart ? 'The chart could not be read. The copilot sees no data of this page.'
               : sees ? <>Sees <strong>{label}</strong>: {sees}</>
@@ -115,8 +160,9 @@ export function Copilot({ children }: { children: ReactNode }) {
         </ChatPanel>
       </aside>
       <p role="status" className="sr-only">{status}</p>
-      <ConfirmDialog ref={dialog} title="Leave this page?" confirmLabel="Leave" onConfirm={() => asked?.go()}>
-        You typed on this page. If the copilot opens “{asked?.label}”, text that you did not save is lost.
+      <ConfirmDialog ref={dialog} title={asked?.fills ? 'Replace your text?' : 'Leave this page?'} confirmLabel={asked?.fills ? 'Replace' : 'Leave'} onConfirm={() => asked?.go()}>
+        {asked?.fills ? <>You typed on this page. If the copilot fills in “{asked.label}”, the present text of its fields is lost.</>
+          : <>This page has text that is perhaps not saved. If the copilot opens “{asked?.label}”, that text is lost.</>}
       </ConfirmDialog>
     </CopilotContext>
   );

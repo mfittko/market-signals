@@ -65,7 +65,7 @@ export default function EvaluationPage() {
       {report && <Scoreboard rows={report.scoreboard} />}
       <ShadowCard />
       {pair && <label className="field" style={{ margin: 0, justifyItems: 'start' }}><span>Instrument and timeframe</span>
-        <select value={pair} onChange={(e) => choose(e.target.value)}>{pairs.map((p) => <option key={p} value={p}>{p.replace('|', ' ')}</option>)}</select></label>}
+        <select data-copilot="Instrument and timeframe" value={pair} onChange={(e) => choose(e.target.value)}>{pairs.map((p) => <option key={p} value={p}>{p.replace('|', ' ')}</option>)}</select></label>}
       {/* the figures of one pair never stand under the name of another */}
       {pair == null || answered !== pair ? <Loading full /> : error ? <p role="alert" className="msg err">{error}</p>
         : report && <PairCards report={report} pair={pair.replace('|', ' ')} />}

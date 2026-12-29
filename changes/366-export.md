@@ -1,1 +1,0 @@
-- Platform: `cmd/engine-export` writes the Go settings, strategies, memories and gate prompts into a copy of the Node files, in a new folder. Every bot in the export is disabled, and an incomplete export has no marker. No command restores the export into the engine (#667)

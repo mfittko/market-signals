@@ -595,11 +595,35 @@ actions. An action is the name of a chat tool that makes a draft or a proposal, 
 visible label or the accessible name of the control or of its group. `Tab` and `Strategy text` are plain descriptions. So a
 name can be missing on the screen, and the system text says so. The file holds no live value and no secret.
 
-- Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,000 tokens, also for a model
-  without tools. The text says that only the operator uses the filters and forms.
+- Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,200 tokens, also for a model
+  without tools. The text says that only the operator saves a form.
 - The running console does not read the file. `pnpm test` compares it with the menu and with `web/lib/copilot-pages.ts`, and
   two Go tests compare its actions with the chat tools and with the actions of `run_action`. Change the file together with a
   page, its filters or its forms.
+
+### Filters and forms that the copilot fills in
+
+The chat tool `fill_form` takes the name of a form and a list of fields with their values. The form `filters` stands for the
+filters of the page. The tool stores nothing, and no code presses Save (`internal/chat/fill.go`, `web/lib/copilot-fill.ts`).
+
+- `values` in the map holds the closed lists that never change. The markets, the instruments of the Runs page and the pairs
+  of the Evaluation page come from the database. A number passes the check of its setting. The strategy text has at most
+  32,768 bytes. `filterMaxCompletionTokens`, `NEWSAPI_AI_MODE` and `GNEWS_MODE` stay out of the map, because they change paid calls.
+- The server checks all fields before it sends one event, `{"type":"fill","label":...,"fields":[{"field":...,"value":...}]}`.
+  A refusal names the valid names or values, or the page to open first, and the model can call again. The tool result does
+  not tell whether the console filled in the fields.
+- The console finds each control by its attribute `data-copilot`, which holds the name of the map. It sets the value and sends
+  the event of a user, so the page keeps the only state. It refuses a password field, a locked field and a value that the
+  control does not offer. A field of a new form needs the attribute, a `<form>` with a submit button and the box
+  `.save-filled` around that button.
+- The fields belong to the page that the copilot saw at the question, or to the page that it opened later in the answer. When
+  this page and all the fields are not there within 5 seconds, nothing is filled in, and the conversation shows "Not filled in".
+  A question sees no open strategy while the wizard is open, while the strategy loads and when it has no active version. Its
+  answer can fill in a strategy text only after it opened that strategy by name.
+- A filled field of a form has a dashed frame and the text "Filled in by the copilot, not saved", which also stands beside
+  Save. An edit of the field, a press of Save and a new text of the page end the mark. A filter has no mark.
+- When the operator typed on the page and a field of the form has no mark, the console asks first. Text of the copilot alone
+  asks nothing here, but it counts as typed text when the copilot leaves the page.
 
 ### Pages that the copilot opens
 
@@ -634,7 +658,7 @@ The chat tool `run_action` takes the name of an action from the map and its argu
 - A refusal changes nothing, and the model can call again: a rule that already has the wanted state, a fired or expired rule,
   the limit of active rules, a wrong argument, or an unknown number, which also returns the known rules. An argument that the
   tool does not have ends the answer.
-- One answer makes at most one change, draft or proposal. The drafts and `save_memory` count too, and a refused call does not.
+- One answer makes at most one change, draft or proposal. The drafts and `save_memory` count too. A refused call and `fill_form` do not.
 - `POST /api/v1/chat/undo` with `{"id": "<id of the event>"}` reverses the change and adds a row that names the reversed one in
   `reverses`. That column is unique, so an Undo works once, also after a restart of the api. It answers 409 with the reason
   when the change is already undone, the rule was switched again, fired, expired or was deleted, or the limit of active rules
@@ -1015,85 +1039,10 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
 
 ## Strategy store
 
-`internal/strategy` holds the Go strategy rules. Go is the only writer of strategies. `strategies-import` exists only up
-to the commit before the [settings handoff](../docs/job-owners.md#settings-handoff). The next points describe that
-command, up to and including the recovery steps for a clash.
+`internal/strategy` holds the Go strategy rules. Go is the only writer of strategies.
 
-- `go run ./cmd/strategies-import --sqlite ../data/candles.db` mirrors the engine strategy versions. It inserts
-  versions the Go store does not hold, with the engine flags and row id (`engine_id`), and fills a missing `engine_id`.
-  It reads `MS_DB_PATH` or `-db` and takes
-  the control-plane stack lock first, so it refuses with exit 1 while an api runs on that database; console saves
-  run serially through db.Write inside the api.
-- On each run the mirror copies `active` and `archived` for every engine version, also when the console created the
-  stored row with the same prompt. An active engine version clears `active` on every other version of that name, a
-  console version included. The engine wins until the ownership switch, so a run can undo a console activation,
-  archive or restore. A version that exists only in the console keeps its state while the engine has no active version
-  of that name.
-- When the engine deleted a version, the mirror releases the stored row: it negates `engine_id` and clears `active`. The
-  row and its text stay. No legacy `strategyId` resolves to a released row. When the engine saves the same name and
-  version again under a new id, the engine's row replaces the stored one.
-- An engine database without strategies counts as a wrong file, because a mirror of it would release every stored engine
-  version. `strategies-import` then prints an error, changes nothing and exits with 1.
-- A clashed name is never touched. The mirror finds every clashed name before its first write, then inserts nothing and
-  changes no flag or `engine_id` for that name. A name clashes when one of its engine versions is stored with another
-  prompt, when its `engine_id` is stored on another version, or when it differs only in case
-  from a console name. A version that the engine recreated with another prompt clashes only when the console created the
-  stored row. A matching name and version also clash with a local chat draft (`created_by='chat'` and no
-  `engine_id`), even when the prompts match. Imported chat versions already have an `engine_id` and still sync.
-  The JSON report counts inserted and skipped versions and lists two other kinds of version:
-  - `clashes`: every engine version of a clashed name.
-  - `recreated`: a version the engine deleted and holds again, under a new id or its original one. This run replaced
-    the stored row.
-- While a clash remains, `strategies-import` prints the report and exits with 1. This exit has already stored every other
-  name. An exit 1 without a report stored nothing. An `engine_id` stored on another version, the same `engine_id` stored
-  with another prompt, or a `UNIQUE` failure means a replaced or restored engine database: stop, ask the owner and delete
-  nothing. Step 4 finds both `engine_id` cases. To correct any other clash, delete the clashing engine version. Run these
-  commands from the repository root of the checkout that owns the engine database:
-  1. Find the clashing version. The report lists every engine version of the name. Print them with their full prompts.
-     Replace `<name>` with the name from the report:
-
-     ```sh
-     sqlite3 -readonly -line data/candles.db "SELECT id, version, active, archived, prompt FROM strategies WHERE name='<name>' ORDER BY version"
-     ```
-
-     Compare the prompts with the versions of that name on the console strategies page. A local console draft (creator
-     `chat`) clashes also with an equal prompt. For a case clash, select every engine version of that name. If no single
-     version is clearly the cause of another clash, stop and ask the owner.
-  2. If `active` is 1 for a selected version, stop and ask the owner.
-  3. Before the first delete, count the engine journal rows of every selected version. Replace both `<id>` with its `id`:
-
-     ```sh
-     sqlite3 -readonly data/candles.db "SELECT count(*) FROM bot_journal WHERE context LIKE '%\"strategyId\":<id>,%' OR context LIKE '%\"strategyId\":<id>}%'"
-     ```
-
-     If a count is above 0 or the command fails, stop and ask the owner.
-  4. Before the first delete, find the Go row that stores the `id` of every engine version in the `clashes` list, also
-     of the versions you did not select. Step 1 prints these ids when you run its query once for each reported name. Run
-     this command once for each `id`. Replace `<id>` with the `id` and `<go-db>` with the absolute path of the file that
-     `MS_DB_PATH` or `-db` names. The command only reads. It does not use `-readonly`, because that option cannot open
-     the file while the api is stopped:
-
-     ```sh
-     sqlite3 -cmd 'PRAGMA query_only=1' -line <go-db> "SELECT name, version, engine_id, prompt FROM strategies WHERE abs(engine_id)=<id>"
-     ```
-
-     If any returned row has another name, version or prompt than the engine version with that `id`, or if a command
-     fails, stop, ask the owner and delete nothing. No output means that no Go row stores that `id`. Continue only when
-     no lookup requires a stop.
-  5. Delete each selected version. Replace `<id>` with its `id`:
-
-     ```sh
-     node --input-type=module -e "import { deleteStrategy } from './scripts/strategies.mjs'; console.log(deleteStrategy('data/candles.db', Number(process.argv[1])))" <id>
-     ```
-
-     If the command fails with `strategy has journal references`, the engine journal uses the version. Stop and ask the
-     owner.
-  6. Do not save the version in the engine again. Run `strategies-import` again. It exits with 0 when no clash remains.
-     If the recovery deleted the engine's only strategy, the rerun changes nothing and exits with 1. Then stop and ask
-     the owner.
-
-  Known limit: a restored engine database cannot be detected when the engine deletes the version that reused the id before
-  the import runs, because the mirror reads only the versions that the engine still holds.
+- A strategy version from the engine keeps the engine row id in `engine_id`. A negative `engine_id` marks a version that
+  the engine deleted. No legacy `strategyId` resolves to such a version.
 - Run ingest freezes only the highest active, unarchived version of the strategy name of an agent. Without such a version
   the active bot strategy governs, so an inactive draft never reaches a run.
 - A console save may carry a `spec`. An invalid spec, an unknown field or a NUL character included, answers `400` with
