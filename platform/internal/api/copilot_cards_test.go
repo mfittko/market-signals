@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/memory"
@@ -729,8 +730,10 @@ func TestARefusedProposalGivesNoCardAndTheModelReadsTheReason(t *testing.T) {
 	}
 	a.unchanged("a stopped request", before)
 	seedExec(t, a.Server, `DROP TABLE instruments`)
-	if events, _ := a.cards(cardCalls["create"]); len(events) != 0 || !strings.Contains(a.results[0], "tool unavailable or invalid arguments") {
-		t.Errorf("without the instruments: %v, the model got %q", events, a.results)
+	// a question already fails without the table, so the draft runs without one
+	create := map[string]any{"instrument": "EUR/USD", "timeframe": "M5", "conditions": []any{json.RawMessage(closeBelow)}}
+	if _, err := a.runAction(t.Context(), "draft_alert_rule", create, nil, func(*pendingProposal) { t.Error("a card without the instruments") }); err == nil || chat.IsRefusal(err) || !strings.Contains(err.Error(), "instruments") {
+		t.Errorf("without the instruments: %v", err)
 	}
 }
 
