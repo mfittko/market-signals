@@ -16,15 +16,26 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
 
-// tailTTL is how long one provider read of the newest bars serves every poll, as the engine's live-tail gate.
+// tailTTL is how long one provider read serves every poll, except for the whole windows that a Desk tile reads through
+// getTile.
 const tailTTL = 8 * time.Second
+
+const (
+	tileStep    = 5 * time.Minute  // the longest time between two reads for the tiles of one market and timeframe
+	tileDelay   = 5 * time.Second  // the time the provider gets to close a bar, as the keeper's delay
+	tileFailTTL = 2 * time.Minute  // how long a failed read serves the tiles
+	tileReads   = 4                // the provider reads for tiles at the same time
+	tileWait    = 10 * time.Second // the longest wait of a tile for one of these reads
+)
 
 // tailCache keeps the newest provider bars per instrument and timeframe in memory only, so a restarted or
 // replaced server starts empty and its first poll reads the provider.
 type tailCache struct {
-	url   string           // "" means marketdata.Endpoint
-	count int              // the bars of one read
-	now   func() time.Time // nil means time.Now; tests inject a clock
+	url    string           // "" means marketdata.Endpoint
+	count  int              // the bars of one read
+	now    func() time.Time // nil means time.Now; tests inject a clock
+	places chan struct{}    // one element per running read for a tile; its capacity is the limit
+	wait   time.Duration    // the longest wait of a tile for a place
 
 	mu sync.Mutex
 	// shortcut: entries are never removed, about 4 MB for the windows of 18 markets in 6 timeframes; evict when the api
@@ -35,6 +46,7 @@ type tailCache struct {
 type tailEntry struct {
 	mu   sync.Mutex // one read per key at a time; other keys do not wait on it
 	at   time.Time  // when the last read ended; zero before the first
+	tile time.Time  // until when the last read serves the tiles; zero before the first
 	bars []marketdata.Candle
 }
 
@@ -48,8 +60,47 @@ func (c *tailCache) clock() time.Time {
 // get returns the newest count provider bars, oldest first, read at most once per tailTTL. A failed read is kept as
 // no bars for the same time, so an outage does not make every poll wait for the timeout.
 func (c *tailCache) get(ctx context.Context, instrument, granularity string) []marketdata.Candle {
+	e := c.entry(instrument, granularity)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.at.IsZero() && c.clock().Sub(e.at) <= tailTTL {
+		return e.bars
+	}
+	return c.read(ctx, e, instrument, granularity)
+}
+
+// getTile is get for a Desk tile. It shares the entry with get and reads the provider once per bar, at least once per
+// tileStep, or tileFailTTL after a failed read. It returns no bars and stores nothing when it gets no place in time.
+func (c *tailCache) getTile(ctx context.Context, instrument, granularity string) []marketdata.Candle {
+	e := c.entry(instrument, granularity)
+	e.mu.Lock()
+	bars, valid := e.bars, c.clock().Before(e.tile)
+	e.mu.Unlock()
+	if valid {
+		return bars
+	}
+	// no lock is held here, so a market page can read the same entry while the tile waits
+	ctx, cancel := context.WithTimeout(ctx, c.wait)
+	defer cancel()
+	select {
+	case c.places <- struct{}{}:
+		defer func() { <-c.places }()
+	case <-ctx.Done():
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c.clock().Before(e.tile) { // another request read it during the wait
+		return e.bars
+	}
+	return c.read(ctx, e, instrument, granularity)
+}
+
+// entry returns the entry of one instrument and timeframe, which it makes on the first call.
+func (c *tailCache) entry(instrument, granularity string) *tailEntry {
 	key := instrument + "|" + granularity
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.m == nil {
 		c.m = map[string]*tailEntry{}
 	}
@@ -58,12 +109,12 @@ func (c *tailCache) get(ctx context.Context, instrument, granularity string) []m
 		e = &tailEntry{}
 		c.m[key] = e
 	}
-	c.mu.Unlock()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if !e.at.IsZero() && c.clock().Sub(e.at) <= tailTTL {
-		return e.bars
-	}
+	return e
+}
+
+// read fills e from the provider. The caller holds e.mu.
+func (c *tailCache) read(ctx context.Context, e *tailEntry, instrument, granularity string) []marketdata.Candle {
+	start := c.clock()
 	url := c.url
 	if url == "" {
 		url = marketdata.Endpoint
@@ -72,17 +123,28 @@ func (c *tailCache) get(ctx context.Context, instrument, granularity string) []m
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	bars, err := marketdata.Fetch(fctx, http.DefaultClient, url, instrument, granularity, c.count, time.Time{})
+	e.at = c.clock()
 	if err != nil {
-		bars = nil
+		bars, e.tile = nil, e.at.Add(tileFailTTL)
+	} else {
+		// from the start of the read, because a bar that closes during the read can be missing in the answer
+		dur, _ := domain.GranularityDuration(granularity) // the callers ask only for a timeframe with a bar length
+		step := min(dur, tileStep)
+		e.tile = start.Add(-tileDelay).Truncate(step).Add(step + tileDelay)
 	}
-	e.at, e.bars = c.clock(), bars
+	e.bars = bars
 	return bars
 }
 
 // newerBars returns the closed provider bars of the cache after last and the current forming bar, in memory only.
 func newerBars(ctx context.Context, c *tailCache, symbol, gran string, last time.Time) ([]marketdata.Candle, *marketdata.Candle) {
+	return splitBars(c.get(ctx, symbol, gran), last)
+}
+
+// splitBars returns the usable closed bars of a provider answer after last and its current forming bar.
+func splitBars(bars []marketdata.Candle, last time.Time) ([]marketdata.Candle, *marketdata.Candle) {
 	// the merge needs the tail oldest first; sort a copy, since concurrent viewers share the cached slice
-	tail := slices.Clone(c.get(ctx, symbol, gran))
+	tail := slices.Clone(bars)
 	// a null, blank or zero provider price parses as 0, and the quote divides by prices: drop such a bar
 	tail = slices.DeleteFunc(tail, func(c marketdata.Candle) bool {
 		return !(c.Open > 0 && c.High > 0 && c.Low > 0 && c.Close > 0)
@@ -115,8 +177,9 @@ func newerBars(ctx context.Context, c *tailCache, symbol, gran string, last time
 var errNotLoaded = errors.New("could not be loaded")
 
 // liveFromStore answers the live window from the store. For a pair without fresh stored bars it reads the window from
-// the provider and stores nothing, because the keeper refreshes every stored pair. storedOnly answers such a pair stale.
-func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, storedOnly bool) (map[string]any, error) {
+// the provider and stores nothing, because the keeper refreshes every stored pair. tile applies the read rule and the
+// limit of the Desk tiles to that window.
+func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, tile bool) (map[string]any, error) {
 	dur, granErr := domain.GranularityDuration(gran)
 	stored := marketdata.Owned(ctx, s.st.DB, symbol, gran, liveWindow, 3)
 	source := "store"
@@ -125,11 +188,15 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, storedO
 	switch {
 	case stored != nil:
 		merged, forming = newerBars(ctx, &s.tails, symbol, gran, stored[len(stored)-1].Time)
-	case storedOnly || granErr != nil:
+	case granErr != nil:
 		return nil, marketdata.Stale(symbol, gran)
 	default:
 		source = "provider"
-		if stored, forming = newerBars(ctx, &s.windows, symbol, gran, time.Time{}); stored == nil {
+		get := s.windows.get
+		if tile {
+			get = s.windows.getTile
+		}
+		if stored, forming = splitBars(get(ctx, symbol, gran), time.Time{}); stored == nil {
 			return nil, fmt.Errorf("the candles of %s %s %w", symbol, gran, errNotLoaded)
 		}
 	}

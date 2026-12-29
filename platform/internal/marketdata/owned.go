@@ -24,8 +24,8 @@ func Stale(instrument, granularity string) error {
 
 // Owned returns the newest n stored bars, oldest first, when the newest stored bar opened less than window bar
 // durations ago. Otherwise it returns nil: for a nil db, an empty or older store, an unknown granularity and a
-// failed read; the read paths then answer Stale, except the live route of a market page, which reads the window from the
-// price provider.
+// failed read; the read paths then answer Stale, except the live route of a market page or a Desk tile, which reads the
+// window from the price provider.
 func Owned(ctx context.Context, d *sql.DB, instrument, granularity string, n, window int) []Candle {
 	if d == nil {
 		return nil

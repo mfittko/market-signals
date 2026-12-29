@@ -949,11 +949,18 @@ store read fails) gets the stale-store error
   it answers the newest 60 stored complete bars and reads no provider. Otherwise the run chart answers 503 with the
   stale-store error and the hint `check the keeper in health`.
 - For a pair without fresh stored bars the live route answers with `source` `provider`: one provider read brings 480
-  closed bars and the forming one. The api keeps them in memory for 8 s and never stores them, so the keeper does not
-  sweep a pair because somebody opened its page. A failed read is kept for the same 8 s. Without a closed bar the route
-  answers 503 with `the candles of <instrument> <granularity> could not be loaded`, and with the hint only when the
-  last sweep reports the pair. With `stored=1`, which a Desk tile sends, and for a granularity that is not `M<n>` or
-  `H<n>`, the route reads no window and answers the stale-store error.
+  closed bars and the forming one. The api keeps them in memory, for a market page for 8 s, and never stores them, so the
+  keeper does not sweep a pair because somebody opened its page or the Desk. A failed read is kept for the same 8 s.
+  Without a closed bar the route answers 503 with `the candles of <instrument> <granularity> could not be loaded`, and
+  with the hint only when the last sweep reports the pair. For a granularity that is not `M<n>` or `H<n>`, the route
+  reads no window and answers the stale-store error.
+- A Desk tile sends `tile=1` and uses the same bars in memory by its own rule. After a successful read, also an empty
+  one, the bars serve the tiles until 5 s after the next bar starts, and for a bar longer than 5 minutes until 5 s after
+  the next full 5 minutes. So 18 visible unwatched markets cost 18 reads per minute in M1 and 18 reads per 5 minutes in
+  M5 to H4, for all open Desks together. A failed read serves the tiles for 2 minutes.
+- At most 4 provider reads for tiles run at the same time. A tile waits at most 10 s for one of these 4 places.
+  Without a place it gets the `could not be loaded` answer, nothing is kept, and its next poll tries again. The market
+  pages and the keeper do not count in this limit.
 - The page of a market shows `last candle` with its time when the newest bar opened more than 3 bars before the
   answer, for example on a weekend.
 

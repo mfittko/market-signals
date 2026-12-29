@@ -10,10 +10,11 @@ version: 1
 # worker. The api gets a clean environment without provider keys, and its new
 # store names no model provider, so it makes no paid call and sends no message.
 # It reads public prices and headlines, so the instrument chart has candles. The
-# api starts without -seed: a seeded agent puts a Desk tile on a pair without
-# stored candles, and its 503 fails the drive. The recipe runs only in a git
-# worktree, because a build in the main checkout replaces the live console. It
-# needs git, go, pnpm and curl. The drive needs WebKit and @playwright/test in
+# api starts without -seed, because a seeded agent adds a Desk tile. A Desk tile
+# without fresh stored candles reads the provider. It answers 503 only when these
+# candles cannot be loaded, and a 503 fails the drive. The recipe runs only in a
+# git worktree, because a build in the main checkout replaces the live console.
+# It needs git, go, pnpm and curl. The drive needs WebKit and @playwright/test in
 # the worktree.
 uiReview:
   run:

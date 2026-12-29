@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -35,17 +36,21 @@ type storeEnv struct {
 	windows atomic.Int32 // the requests among them that ask for a whole window
 	upFail  atomic.Bool  // the provider answers 500 while set
 	upBars  []marketdata.Candle
-	upRaw   string // when set, the provider sends this body instead of upBars
+	upRaw   string                  // when set, the provider sends this body instead of upBars
+	upHold  func(instrument string) // when set, the provider runs it before each answer
 }
 
-func newStoreEnv(t *testing.T) *storeEnv {
+// provider starts the fake candle provider and returns its address.
+func (e *storeEnv) provider(t *testing.T) string {
 	t.Helper()
-	e := &storeEnv{st: queue.NewDB(testutil.DB(t))}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.upCalls.Add(1)
 		count := r.URL.Query().Get("count")
 		if count == "481" { // 480 complete bars and the forming one
 			e.windows.Add(1)
+		}
+		if e.upHold != nil {
+			e.upHold(r.URL.Query().Get("instrument"))
 		}
 		if e.upFail.Load() || count != "3" && count != "481" {
 			http.Error(w, "down", 500)
@@ -63,10 +68,17 @@ func newStoreEnv(t *testing.T) *storeEnv {
 		json.NewEncoder(w).Encode(map[string]any{"candles": rows})
 	}))
 	t.Cleanup(up.Close)
+	return up.URL
+}
+
+func newStoreEnv(t *testing.T) *storeEnv {
+	t.Helper()
+	e := &storeEnv{st: queue.NewDB(testutil.DB(t))}
+	url := e.provider(t)
 	if _, err := e.st.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
 	}
-	e.srv = New(Config{WorkerToken: "w", IngestToken: "i", CandlesURL: up.URL}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.srv = New(Config{WorkerToken: "w", IngestToken: "i", CandlesURL: url}, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.hs = httptest.NewServer(e.srv.Handler())
 	t.Cleanup(e.hs.Close)
 	return e
@@ -408,20 +420,313 @@ func wantStale(t *testing.T, what string, code int, out map[string]any, gran str
 	}
 }
 
-func TestLiveAsksNoProviderForATileOrAnUnknownTimeframe(t *testing.T) {
+func TestLiveAsksNoProviderForAnUnknownTimeframe(t *testing.T) {
 	e := newStoreEnv(t)
-	e.bars(t, "M5", 5*time.Minute, 30, testNow().Add(-20*time.Minute)) // the newest bar opened 4 bars ago
-	// a tile of an old store and of a pair the keeper does not keep, and timeframes without a bar length
-	for _, q := range []struct{ gran, tile string }{{"M5", "&stored=1"}, {"M15", "&stored=1"}, {"D", ""}, {"W", ""}, {"X7", ""}} {
-		code, out := call(t, "GET", e.hs.URL+"/api/v1/instruments/wtico-usd/live?granularity="+q.gran+q.tile, "", "", nil)
-		wantStale(t, "live "+q.gran, code, out, q.gran)
+	for _, gran := range []string{"D", "W", "X7"} { // timeframes without a bar length
+		for _, tile := range []string{"", "&tile=1"} {
+			code, out := call(t, "GET", e.hs.URL+"/api/v1/instruments/wtico-usd/live?granularity="+gran+tile, "", "", nil)
+			wantStale(t, "live "+gran+tile, code, out, gran)
+		}
 	}
 	if e.upCalls.Load() != 0 {
 		t.Fatalf("the provider got %d requests", e.upCalls.Load())
 	}
+}
+
+func TestLiveReadsNoWindowForAKeptPair(t *testing.T) {
+	e := newStoreEnv(t)
+	clock := time.Now()
+	e.srv.tails.now = func() time.Time { return clock }
 	e.bars(t, "H1", time.Hour, 30, testNow().Add(-time.Hour))
-	if a := e.live(t, "H1&stored=1"); a.Source != "store" || len(a.Candles) != 30 {
-		t.Fatalf("a tile of a kept pair answers from the store: %s, %d candles", a.Source, len(a.Candles))
+	for i, q := range []string{"H1", "H1&tile=1", "H1&tile=1", "H1"} {
+		if a := e.live(t, q); a.Source != "store" || len(a.Candles) != 30 {
+			t.Fatalf("%s of a kept pair answers from the store: %s, %d candles", q, a.Source, len(a.Candles))
+		}
+		// the page and the tile share the tail for 8 s, and the jump after the second request ends that time
+		if want := int32(i/2 + 1); e.upCalls.Load() != want || e.windows.Load() != 0 {
+			t.Fatalf("request %d: %d provider requests, want %d; %d windows, want 0", i, e.upCalls.Load(), want, e.windows.Load())
+		}
+		if i == 1 {
+			clock = clock.Add(9 * time.Second)
+		}
+	}
+}
+
+// tileStart is a fixed time at the start of a bar of each timeframe.
+var tileStart = time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+// newTileEnv is the window cache of a server without a store. The returned clock starts at tileStart plus offset.
+func newTileEnv(t *testing.T, offset time.Duration) (*storeEnv, *tailCache, *time.Time) {
+	t.Helper()
+	e, clock := &storeEnv{}, tileStart.Add(offset)
+	e.srv = New(Config{CandlesURL: e.provider(t)}, queue.NewDB(nil), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e.srv.windows.now = func() time.Time { return clock }
+	e.upBars = closedBars(90, time.Minute, 20, tileStart.Add(-time.Hour))
+	return e, &e.srv.windows, &clock
+}
+
+func TestTileReadsTheProviderOncePerBarAndAtLeastEveryFiveMinutes(t *testing.T) {
+	const second = time.Second
+	five := map[time.Duration]int32{3 * second: 1, 4 * second: 1, 5 * second: 2, 65 * second: 2, 299 * second: 2, 304 * second: 2, 305 * second: 3, 604 * second: 3, 605 * second: 4}
+	for _, tc := range []struct {
+		name, gran string
+		reads      map[time.Duration]int32 // the provider reads after a request at this time past 12:00
+	}{
+		{"M1", "M1", map[time.Duration]int32{3 * second: 1, 4 * second: 1, 5 * second: 2, 64 * second: 2, 65 * second: 3, 124 * second: 3, 125 * second: 4}},
+		{"M5", "M5", five},
+		{"H4", "H4", five},
+		{"M5 from the end of a bar", "M5", map[time.Duration]int32{299 * second: 1, 304 * second: 1, 305 * second: 2}},
+		{"H4 from the end of five minutes", "H4", map[time.Duration]int32{299 * second: 1, 304 * second: 1, 305 * second: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, c, clock := newTileEnv(t, 0)
+			var times []time.Duration
+			for at := range tc.reads {
+				times = append(times, at)
+			}
+			slices.Sort(times)
+			for _, at := range times {
+				*clock = tileStart.Add(at)
+				if bars := c.getTile(t.Context(), "WTICO/USD", tc.gran); len(bars) != 20 || e.windows.Load() != tc.reads[at] {
+					t.Fatalf("%s past 12:00: %d bars, %d reads, want %d", at, len(bars), e.windows.Load(), tc.reads[at])
+				}
+			}
+		})
+	}
+}
+
+func TestTileReadsAgainAfterAReadThatABarEndCrosses(t *testing.T) {
+	for _, gran := range []string{"M1", "M5", "H4"} {
+		e, c, clock := newTileEnv(t, 303*time.Second)
+		e.upHold = func(string) { *clock = clock.Add(3 * time.Second) } // the first read runs from 12:05:03 to 12:05:06
+		c.getTile(t.Context(), "WTICO/USD", gran)
+		e.upHold = nil
+		for i := range 2 {
+			if c.getTile(t.Context(), "WTICO/USD", gran); e.windows.Load() != 2 {
+				t.Fatalf("%s request %d after the read: %d reads, want 2", gran, i, e.windows.Load())
+			}
+		}
+	}
+}
+
+func TestTileShowsALateBarAfterTheNextStep(t *testing.T) {
+	for gran, step := range map[string]time.Duration{"M1": time.Minute, "H4": 5 * time.Minute} {
+		e, c, clock := newTileEnv(t, step+5*time.Second)
+		bars := e.upBars
+		c.getTile(t.Context(), "WTICO/USD", gran) // the provider does not have the bar yet
+		e.upBars = append(slices.Clone(bars), closedBars(91, time.Minute, 1, tileStart)...)
+		*clock = tileStart.Add(2*step + 4*time.Second)
+		if got := c.getTile(t.Context(), "WTICO/USD", gran); len(got) != 20 {
+			t.Fatalf("%s before the next step: %d bars, want 20", gran, len(got))
+		}
+		*clock = clock.Add(time.Second)
+		if got := c.getTile(t.Context(), "WTICO/USD", gran); len(got) != 21 || e.windows.Load() != 2 {
+			t.Fatalf("%s after the next step: %d bars, %d reads, want 21 and 2", gran, len(got), e.windows.Load())
+		}
+	}
+}
+
+func TestTileOfAClosedMarketCostsOneReadPerStep(t *testing.T) {
+	for _, tc := range []struct {
+		gran  string
+		bars  int // 0 is an empty answer of the provider
+		reads int32
+	}{{"M1", 20, 20}, {"M1", 0, 20}, {"H4", 20, 4}, {"H4", 0, 4}} {
+		e, c, clock := newTileEnv(t, 5*time.Second)
+		e.upBars = e.upBars[:tc.bars]
+		for range 40 { // 20 minutes of polls
+			if got := c.getTile(t.Context(), "WTICO/USD", tc.gran); len(got) != tc.bars {
+				t.Fatalf("%s: %d bars, want %d", tc.gran, len(got), tc.bars)
+			}
+			*clock = clock.Add(30 * time.Second)
+		}
+		if e.windows.Load() != tc.reads {
+			t.Fatalf("%s with %d bars: %d reads in 20 minutes, want %d", tc.gran, tc.bars, e.windows.Load(), tc.reads)
+		}
+	}
+}
+
+func TestTileReadsOncePerTwoMinutesInAnOutage(t *testing.T) {
+	for _, gran := range []string{"M1", "M5", "H4"} {
+		e, c, clock := newTileEnv(t, 0)
+		e.upFail.Store(true)
+		for i := range 8 { // 4 minutes of polls
+			if got := c.getTile(t.Context(), "WTICO/USD", gran); got != nil || e.windows.Load() != int32(i/4+1) {
+				t.Fatalf("%s poll %d: %d bars, %d reads, want none and %d", gran, i, len(got), e.windows.Load(), i/4+1)
+			}
+			*clock = clock.Add(30 * time.Second)
+		}
+		e.upFail.Store(false)
+		if got := c.getTile(t.Context(), "WTICO/USD", gran); len(got) != 20 || e.windows.Load() != 3 {
+			t.Fatalf("%s after the outage: %d bars, %d reads, want 20 and 3", gran, len(got), e.windows.Load())
+		}
+	}
+}
+
+func TestTilesReadAtMostFourWindowsAtTheSameTime(t *testing.T) {
+	e, c, _ := newTileEnv(t, 0)
+	var open, most atomic.Int32
+	arrived, release := make(chan struct{}, 18), make(chan struct{})
+	e.upHold = func(string) {
+		n := open.Add(1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		arrived <- struct{}{}
+		<-release
+		open.Add(-1)
+	}
+	var loaded atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 18 {
+		wg.Go(func() {
+			if len(c.getTile(t.Context(), fmt.Sprintf("T%d/USD", i), "M5")) == 20 {
+				loaded.Add(1)
+			}
+		})
+	}
+	for range 4 {
+		<-arrived
+	}
+	select {
+	case <-arrived:
+		t.Error("a fifth read started while four were open")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	wg.Wait()
+	if most.Load() != 4 || loaded.Load() != 18 || e.windows.Load() != 18 {
+		t.Fatalf("%d open reads at most, %d tiles loaded, %d reads; want 4, 18 and 18", most.Load(), loaded.Load(), e.windows.Load())
+	}
+}
+
+func TestMarketPageReadsWhileTheTilesWait(t *testing.T) {
+	e, c, _ := newTileEnv(t, 0)
+	arrived, release := make(chan struct{}, 4), make(chan struct{})
+	e.upHold = func(instrument string) {
+		if strings.HasPrefix(instrument, "T") {
+			arrived <- struct{}{}
+			<-release
+		}
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	free := sync.OnceFunc(func() { close(release) })
+	defer free() // before the Wait, also after a failure
+	for i := range 4 {
+		wg.Go(func() { c.getTile(t.Context(), fmt.Sprintf("T%d/USD", i), "M5") })
+	}
+	for range 4 {
+		<-arrived
+	}
+	waiting := make(chan int, 2)
+	for _, instrument := range []string{"XAU/USD", "XAG/USD"} {
+		wg.Go(func() { waiting <- len(c.getTile(t.Context(), instrument, "M5")) })
+	}
+	time.Sleep(50 * time.Millisecond)                           // lets both tiles reach their wait; a slower start weakens the check and fails nothing
+	for _, instrument := range []string{"XAU/USD", "BCO/USD"} { // with and without a waiting tile
+		page := make(chan int, 1)
+		go func() { page <- len(c.get(t.Context(), instrument, "M5")) }()
+		select {
+		case n := <-page:
+			if n != 20 {
+				t.Fatalf("the page of %s has %d bars, want 20", instrument, n)
+			}
+		case <-time.After(3 * time.Second): // below the 5 s after which a held tile read ends
+			t.Fatalf("the page of %s waits for the tiles", instrument)
+		}
+	}
+	free()
+	// the tile of XAU/USD uses the bars of the page, so only the tile of XAG/USD reads
+	if a, b := <-waiting, <-waiting; a != 20 || b != 20 || e.windows.Load() != 7 {
+		t.Fatalf("the waiting tiles have %d and %d bars after %d reads, want 20, 20 and 7", a, b, e.windows.Load())
+	}
+}
+
+func TestTileWithoutAPlaceStoresNothing(t *testing.T) {
+	e := newStoreEnv(t)
+	e.upBars = closedBars(90, 5*time.Minute, 20, testNow().Add(-5*time.Minute))
+	c := &e.srv.windows
+	c.wait = time.Millisecond
+	for range cap(c.places) {
+		c.places <- struct{}{}
+	}
+	code, out := call(t, "GET", e.hs.URL+"/api/v1/instruments/wtico-usd/live?granularity=M5&tile=1", "", "", nil)
+	if code != http.StatusServiceUnavailable || out["error"] != "the candles of WTICO/USD M5 could not be loaded" || e.upCalls.Load() != 0 {
+		t.Fatalf("a tile without a place: %d %v, %d requests", code, out, e.upCalls.Load())
+	}
+	<-c.places
+	c.wait = tileWait
+	if a := e.live(t, "M5&tile=1"); a.Source != "provider" || len(a.Candles) != 20 || e.windows.Load() != 1 {
+		t.Fatalf("the next tile request reads the provider: %s, %d candles, %d reads", a.Source, len(a.Candles), e.windows.Load())
+	}
+	if len(c.places) != cap(c.places)-1 {
+		t.Fatalf("the tile keeps its place: %d taken", len(c.places))
+	}
+}
+
+func TestTileAndMarketPageShareTheWindow(t *testing.T) {
+	e := newStoreEnv(t)
+	clock := tileStart.Add(5 * time.Second)
+	e.srv.windows.now = func() time.Time { return clock }
+	e.upBars = closedBars(90, 5*time.Minute, 20, testNow().Add(-5*time.Minute))
+	for _, q := range []struct {
+		what, query    string
+		wait           time.Duration
+		reads, candles int
+	}{
+		{"the first tile", "M5&tile=1", 0, 1, 20},
+		{"a page within 8 s", "M5", 8 * time.Second, 1, 20},
+		{"a tile after 8 s", "M5&tile=1", time.Second, 1, 20},
+		{"a page after 8 s", "M5", 0, 2, 21},
+		{"a tile after the page", "M5&tile=1", 30 * time.Second, 2, 21},
+	} {
+		clock = clock.Add(q.wait)
+		if a := e.live(t, q.query); a.Source != "provider" || len(a.Candles) != q.candles || int(e.windows.Load()) != q.reads {
+			t.Fatalf("%s: %s, %d candles, %d reads; want %d and %d", q.what, a.Source, len(a.Candles), e.windows.Load(), q.candles, q.reads)
+		}
+		e.upBars = closedBars(90, 5*time.Minute, 21, testNow().Add(-5*time.Minute))
+	}
+}
+
+func TestTileOfEachMarketShowsCandlesAndAddsNoPair(t *testing.T) {
+	e := newStoreEnv(t)
+	b, err := os.ReadFile("../../../config/candle-symbols.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Markets map[string][]struct{ Symbol, Name string }
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	store := marketdata.PGStore{DB: e.st.DB}
+	pairs, err := store.Pairs(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := rows(t, e.st.DB, "candles")
+	e.upBars = closedBars(90, 5*time.Minute, 20, testNow().Add(-5*time.Minute))
+	asked := 0
+	for market, list := range f.Markets {
+		for _, m := range list {
+			if _, err := e.st.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, m.Symbol, m.Name, market); err != nil {
+				t.Fatal(err)
+			}
+			slug := strings.ReplaceAll(strings.ToLower(m.Symbol), "/", "-")
+			code, out := call(t, "GET", e.hs.URL+"/api/v1/instruments/"+slug+"/live?granularity=M5&tile=1", "", "", nil)
+			if candles, _ := out["candles"].([]any); code != 200 || out["source"] != "provider" || len(candles) != 20 {
+				t.Errorf("the tile of %s: %d %v with %d candles", m.Symbol, code, out["source"], len(candles))
+			}
+			asked++
+		}
+	}
+	if asked == 0 {
+		t.Fatal("the instrument list is empty")
+	}
+	after, err := store.Pairs(t.Context())
+	if err != nil || !reflect.DeepEqual(after, pairs) || !reflect.DeepEqual(rows(t, e.st.DB, "candles"), before) {
+		t.Fatalf("a tile changes what the keeper sweeps: %v, before %v (%v)", after, pairs, err)
 	}
 }
 
