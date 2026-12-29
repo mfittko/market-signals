@@ -201,8 +201,10 @@ export default function StrategiesPage() {
     setDraft((r.versions.find((v) => v.active) ?? r.versions[0]).prompt);
   }, []);
   // Opens the strategy that the address names. The copilot calls it again for a new address, also while the wizard is open.
-  const visit = useCallback((want: string | null) => {
+  // For the shown strategy it only ends an earlier visit that still loads, so the typed text stays.
+  const visit = useCallback((want: string | null, shown = false) => {
     const own = ++intent.current;
+    if (shown) return;
     setWizard(false);
     loadList().then((l) => {
       if (intent.current !== own) return;

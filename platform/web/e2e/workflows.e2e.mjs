@@ -574,6 +574,29 @@ scenario('the copilot opens each page of the fixture, another timeframe and anot
   await see(heading, 'the archived strategy after the way back', 'api.log');
 });
 
+scenario('a strategy that the copilot opens last is the one that opens, also while an earlier one still loads', async (page) => {
+  const [one, two] = ['e2e-last-one', 'e2e-last-two'], typed = 'Typed while the other strategy loads.';
+  for (const name of [one, two]) await createStrategy(name, `Text of ${name}.`);
+  const event = (name) => opening('strategies', name, `Strategies, ${name}`);
+  const chats = await holdChats(page);
+  await openCopilotOn(page, `/strategies?name=${one}`);
+  await holds(promptBox(page), `Text of ${one}.`, 'api.log');
+  // the page reads the list first, and then the strategy
+  for (const [i, url] of [detailOf(two), STRATEGIES].entries()) {
+    const read = await heldBy(page, url, () => askOpen(page, chats, 2 * i, event(two)));
+    await finish(page, chats, 2 * i);
+    // while the list loads, the first strategy is still shown and takes text
+    if (url === STRATEGIES) await promptBox(page).fill(typed);
+    await askOpen(page, chats, 2 * i + 1, event(one));
+    await expect(line(page)).toContainText(`Opened Strategies, ${one}`);
+    await read.continue();
+    await staysOn(page, `/strategies?name=${one}`);
+    await holds(promptBox(page), url === STRATEGIES ? typed : `Text of ${one}.`, 'api.log');
+    await expect(copilot(page).locator('.copilot-sees strong')).toHaveText(`Strategies, ${one}`);
+    await finish(page, chats, 2 * i + 1);
+  }
+});
+
 scenario('after Stop, a new or another conversation and the end of the session, a late event opens nothing', async (page) => {
   const chats = await holdChats(page);
   await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads: [{ id: 'go:thread:other', title: 'Other', instrument: null, granularity: null, created_at: '2026-12-20T12:00:00Z', messages: 0, deletable: true }] } }));

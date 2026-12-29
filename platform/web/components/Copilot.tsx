@@ -11,7 +11,7 @@ import { leaving } from '@/lib/page-change';
 // what an instrument page shows; without a symbol its first read failed. The Strategies page reports its open strategy as
 // `selected`, and also as `strategy` when the api has an active text of it. `visit` opens the one that a new address names,
 // because that page reads its address only once.
-type Shown = { slug?: string; symbol?: string; name?: string; granularity?: string; strategy?: string; selected?: string | null; visit?: (name: string | null) => void };
+type Shown = { slug?: string; symbol?: string; name?: string; granularity?: string; strategy?: string; selected?: string | null; visit?: (name: string | null, shown: boolean) => void };
 
 const CopilotContext = createContext<{ report: (shown: Shown | null) => void; show: () => void }>({ report() {}, show() {} });
 export const useCopilot = () => useContext(CopilotContext);
@@ -58,10 +58,10 @@ export function Copilot({ children }: { children: ReactNode }) {
       // a tap on the Strategies page opens another strategy without a change of the address
       const at = selected ? pageAddress('strategies', selected) : loading && pageAddress('instrument', from.id);
       opened?.(same ? undefined : { ...from, href: at || location.href.slice(location.origin.length) });
-      if (!same && to.page === from.page && visit) {
+      if (to.page === from.page && visit && (!same || to.id)) {
         replace(href); // the page reads its address only once, so it would not follow the history of the browser
-        typed.current = false;
-        visit(new URL(href, location.origin).searchParams.get('name'));
+        if (!same) typed.current = false;
+        visit(new URL(href, location.origin).searchParams.get('name'), same);
       } else if (!same || leaving() || loading) {
         push(href); // for the shown page it cancels a change to another page or timeframe that still loads
       }
