@@ -12,7 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -31,6 +33,10 @@ type chatPage struct {
 
 func (p chatPage) valid() bool {
 	charted := p.Instrument != "" || p.Granularity != ""
+	// a question can also come from a position, which open_page does not open
+	if p.Page != "position" && !slices.ContainsFunc(chat.Pages, func(known chat.Page) bool { return known.Name == p.Page }) {
+		return false
+	}
 	switch p.Page {
 	case "instrument":
 		return p.ID == "" && (!charted || checkScope(p.Instrument, p.Granularity) == nil)
@@ -39,10 +45,8 @@ func (p chatPage) valid() bool {
 		return !charted && err == nil && n > 0 && strconv.FormatInt(n, 10) == p.ID
 	case "strategies":
 		return !charted && (p.ID == "" || settings.StrategyName.MatchString(p.ID))
-	case "desk", "settings", "portfolio", "evaluation", "position", "runs", "coverage", "alerts", "catalogue":
-		return !charted && p.ID == ""
 	}
-	return false
+	return !charted && p.ID == ""
 }
 
 // pastMsg is an earlier message for the model. Page names the page or the chart of a question, "" when it is not stored.
@@ -144,6 +148,95 @@ func (s *Server) pageData(ctx context.Context, p chatPage) (json.RawMessage, err
 		return fitPage(map[string]any{"note": "The chart of this page could not be read."}, nil)
 	}
 	return fitPage(map[string]any{"note": "This page has no data."}, nil)
+}
+
+// openPage checks the id of a page that the model opens and reads its data. The event then names the page, the checked id and a
+// label, and the browser builds the address from its own list. A refusal names the valid ids, and nothing opens.
+func (s *Server) openPage(ctx context.Context, page chat.Page, id string, zone *time.Location, send func(any) error) (data json.RawMessage, view chat.Thread, err error) {
+	p, label := chatPage{Page: page.Name, ID: id}, page.Title
+	switch {
+	case page.Name == "instrument":
+		symbol, granularity, _ := strings.Cut(id, " ")
+		symbols, err := chat.Symbols(ctx, s.st.DB)
+		if err != nil {
+			return nil, view, err
+		}
+		if !slices.Contains(strings.Split(symbols, ", "), symbol) {
+			return nil, view, chat.Refuse("id: unknown instrument, expected one of: %s", symbols)
+		}
+		if granularity == "" {
+			if granularity, err = s.defaultGranularity(ctx, symbol); err != nil {
+				return nil, view, err
+			}
+		}
+		if checkScope(symbol, granularity) != nil {
+			return nil, view, chat.Refuse("id: unknown timeframe, write M or H and the number of minutes or hours behind the instrument, as in %s M5", symbol)
+		}
+		if err := s.st.DB.QueryRowContext(ctx, "SELECT name FROM instruments WHERE symbol=?", symbol).Scan(&label); err != nil {
+			return nil, view, err
+		}
+		id, label = symbol+" "+granularity, label+", "+granularity
+		view = chat.Thread{Instrument: &symbol, Granularity: &granularity}
+		market, err := s.chatMarket(ctx, symbol, granularity, zone)
+		if err != nil {
+			return nil, view, err
+		}
+		delete(market, "traderMemories") // the message of the question holds them
+		market["instrument"], market["granularity"] = symbol, granularity
+		if data, err = fitChart(market); err != nil {
+			return nil, view, err
+		}
+	case page.Name == "run":
+		var found bool
+		var newest string
+		if err := s.st.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM runs WHERE id=?),
+			COALESCE((SELECT group_concat(id, ', ' ORDER BY id DESC) FROM (SELECT id FROM runs ORDER BY id DESC LIMIT 10)), '')`, id).Scan(&found, &newest); err != nil {
+			return nil, view, err
+		}
+		if !p.valid() || !found {
+			return nil, view, chat.Refuse("id: unknown run, expected its number. The newest runs are: %s", newest)
+		}
+		label += " " + id
+	case page.Name == "strategies" && id != "":
+		list, err := s.strategyList(ctx)
+		if err != nil {
+			return nil, view, err
+		}
+		var names []string
+		for _, x := range list {
+			if settings.StrategyName.MatchString(x.Name) {
+				names = append(names, x.Name)
+			}
+		}
+		if !slices.Contains(names, id) {
+			return nil, view, chat.Refuse("id: unknown strategy, expected one of: %s", cutText(strings.Join(names, ", "), pageLimit/2))
+		}
+		label += ", " + id
+	case !p.valid():
+		return nil, view, chat.Refuse("id: the page %s takes none", page.Name)
+	}
+	if data == nil {
+		if data, err = s.pageData(ctx, p); err != nil {
+			return nil, view, err
+		}
+	}
+	return data, view, send(map[string]string{"type": "open", "page": page.Name, "id": id, "label": label})
+}
+
+// fitChart encodes the chart data of an opened instrument in at most pageLimit bytes. The oldest candles go first.
+func fitChart(market map[string]any) (json.RawMessage, error) {
+	candles, _ := market["candles"].([]indicator.Candle)
+	for omitted := 1; ; omitted++ {
+		raw, err := json.Marshal(market)
+		if err != nil || len(raw) <= pageLimit {
+			return raw, err
+		}
+		if len(candles) == 0 {
+			return nil, errors.New("chart data is over the limit")
+		}
+		candles = candles[1:]
+		market["candles"], market["omitted"] = candles, map[string]int{"candles": omitted}
+	}
 }
 
 // known returns text when it is one of the codes, else "".

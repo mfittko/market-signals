@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { alertRulesSchema } from './contract.ts';
+import { pageAddress } from './copilot-pages.ts';
 
 const id = z.string().min(1);
 const memory = z.object({ type: z.literal('memory'), id, content: z.string(), weight: z.string() });
@@ -7,11 +8,14 @@ const draft = z.object({
   type: z.literal('rule'), watched: z.boolean(),
   rule: alertRulesSchema.shape.rules.element.pick({ version: true, instrument: true, timeframe: true, conditions: true, cooldownBars: true, expiresAt: true, mode: true }),
 });
+const open = z.object({ type: z.literal('open'), page: z.string(), id: z.string(), label: z.string().min(1) })
+  .refine((e) => pageAddress(e.page, e.id)); // an unknown page or a malformed id is an invalid event
 const progress = z.discriminatedUnion('type', [
   z.object({ type: z.literal('thread'), id, title: z.string() }),
   z.object({ type: z.literal('turn'), id }),
   z.object({ type: z.literal('tool'), name: z.string(), state: z.enum(['running', 'done']) }),
   z.object({ type: z.literal('delta'), text: z.string() }),
+  open,
 ]);
 const frame = z.union([
   progress, memory, draft,
@@ -21,6 +25,7 @@ const frame = z.union([
 
 export type Memory = z.infer<typeof memory>;
 export type Draft = z.infer<typeof draft>;
+export type Target = Omit<z.infer<typeof open>, 'type'>;
 
 // Go flushes one JSON data line per event. Proposals and drafts become usable only after done.
 export async function readChat(body: ReadableStream<Uint8Array>, signal: AbortSignal, update: (event: z.infer<typeof progress>) => void) {

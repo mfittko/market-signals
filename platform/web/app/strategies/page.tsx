@@ -152,6 +152,7 @@ export default function StrategiesPage() {
   const [reviews, setReviews] = useState<Reviews | null>(null);
   const [reviewsError, setReviewsError] = useState<string | null>(null);
   const latest = useRef<{ name: string } | null>(null); // one object per request, so an earlier answer for the same strategy is stale too
+  const intent = useRef(0); // counts visits, taps and runs, so the list read of an earlier visit opens nothing
   const msgEl = useRef<HTMLParagraphElement>(null);
   const archiveDialog = useRef<HTMLDialogElement>(null);
   const archiveToggle = useRef<HTMLButtonElement>(null);
@@ -199,15 +200,22 @@ export default function StrategiesPage() {
     setScopes(r.scopes ?? []);
     setDraft((r.versions.find((v) => v.active) ?? r.versions[0]).prompt);
   }, []);
-  useEffect(() => {
+  // Opens the strategy that the address names. The copilot calls it again for a new address, also while the wizard is open.
+  // For the shown strategy it only ends an earlier visit that still loads, so the typed text stays.
+  // It loads a shown strategy again when its text is missing, for example after a failed read.
+  const visit = useCallback((want: string | null, shown = false) => {
+    const own = ++intent.current;
+    if (shown && activeText.current != null) return;
+    setWizard(false);
     loadList().then((l) => {
-      const want = new URLSearchParams(window.location.search).get('name');
+      if (intent.current !== own) return;
       const target = l.find((s) => s.name === want);
-      if (target && !matches(target, "inuse")) setFilter(target.archived ? "archived" : "unused");
+      if (target) setFilter(target.archived ? "archived" : inUse(target) ? "inuse" : "unused");
       const first = target?.name ?? l.find((s) => matches(s, "inuse"))?.name ?? l[0]?.name;
       if (first) return open(first);
     }).catch((e) => setMsg({ ok: false, text: errorText(e) }));
   }, [loadList, open]);
+  useEffect(() => visit(new URLSearchParams(window.location.search).get('name')), [visit]);
   // Each response holds the rows of all strategies, so the page loads it once. It may take seconds and land inside a key press.
   // An urgent render would then put the old text back into the prompt before its onChange runs, so these renders are transitions.
   useEffect(() => {
@@ -223,9 +231,9 @@ export default function StrategiesPage() {
   const activeText = useRef<string | undefined>(undefined); activeText.current = active?.prompt;
   const copilot = useCopilot(), opened = !wizard && active?.active && sel; // the shown strategy, when the api has an active text of it
   useLayoutEffect(() => {
-    copilot.report(opened ? { strategy: opened } : null);
+    copilot.report({ strategy: opened || undefined, selected: wizard ? null : sel, visit });
     return () => copilot.report(null);
-  }, [copilot, opened]);
+  }, [copilot, opened, wizard, sel, visit]);
   const dirty = active != null && draft.trim() !== active.prompt.trim();
   const unsaved = versions.length > 0 && versions.every((v) => v.prompt.trim() !== draft.trim());
   const diff = useMemo(() => (active ? diffLines(active.prompt, draft) : []), [active, draft]);
@@ -239,6 +247,7 @@ export default function StrategiesPage() {
     discardDialog.current?.showModal();
   }
   const tap = (name: string) => {
+    intent.current++;
     // the list stands above the details, and beside them on a landscape phone of any width, where a long list has scrolled them away
     const phone = document.querySelector('.page')!.clientWidth <= 900 || window.matchMedia('(max-height: 500px) and (min-width: 560px)').matches;
     // the Discard dialog can keep the tap of an old render, so the refs hold the strategy and the text that are open now
@@ -263,6 +272,7 @@ export default function StrategiesPage() {
     if (running.current) return;
     const before = latest.current?.name;
     const moved = () => latest.current?.name !== before;
+    intent.current++;
     running.current = true; setBusy(true); setMsg(null);
     try {
       await fn(); await loadList();

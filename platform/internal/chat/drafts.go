@@ -58,6 +58,15 @@ const ruleDraftExpiry = 7 * 24 * time.Hour
 // refusal is a field error that the model reads and can correct in the same turn.
 type refusal struct{ error }
 
+// Refuse makes a refusal for the functions of a ToolGateway.
+func Refuse(format string, args ...any) error { return refusal{fmt.Errorf(format, args...)} }
+
+// Symbols returns the known instruments, separated by ", ".
+func Symbols(ctx context.Context, d *sql.DB) (symbols string, err error) {
+	err = d.QueryRowContext(ctx, `SELECT COALESCE(group_concat(symbol, ', ' ORDER BY symbol), '') FROM instruments`).Scan(&symbols)
+	return symbols, err
+}
+
 func ruleProperties() map[string]any {
 	text, number := map[string]string{"type": "string"}, map[string]string{"type": "number"}
 	enum := func(values ...string) map[string]any { return map[string]any{"type": "string", "enum": values} }
@@ -103,8 +112,8 @@ func draftRule(ctx context.Context, d *sql.DB, view Thread, a map[string]any) (s
 		return "", nil, refusal{err}
 	}
 	// before Check, so a malformed symbol also gets the known ones
-	var symbols string
-	if err := d.QueryRowContext(ctx, `SELECT COALESCE(group_concat(symbol, ', ' ORDER BY symbol), '') FROM instruments`).Scan(&symbols); err != nil {
+	symbols, err := Symbols(ctx, d)
+	if err != nil {
 		return "", nil, err
 	}
 	if !slices.Contains(strings.Split(symbols, ", "), rule.Instrument) {

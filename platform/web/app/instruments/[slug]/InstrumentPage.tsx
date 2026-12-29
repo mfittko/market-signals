@@ -15,6 +15,7 @@ import { Watches } from '@/components/Watches';
 import Markdown from 'react-markdown';
 import { useWatchers } from '@/lib/alerts';
 import { barMs, withPrice, type PollRange } from '@/lib/forming-bar';
+import { leaving, pageChange } from '@/lib/page-change';
 import { alertAt, fmtPrice, signalName, verdictLabel } from '@/lib/signal-class';
 import { timeMs, when } from '@/lib/time';
 
@@ -133,6 +134,7 @@ function InstrumentView() {
   // The address holds only the new timeframe, so a reload keeps it and the alert of the link is gone.
   const pick = (g: string) => {
     wentBack.current = false;
+    pageChange.href = ''; // this write cancels a page change that still loads
     window.history.replaceState(null, '', `?granularity=${encodeURIComponent(g)}`);
   };
   const load = useCallback(async () => {
@@ -145,7 +147,7 @@ function InstrumentView() {
       // The server answers its default when the address names no valid granularity; follow it so title, button, filter and live candles agree.
       if (r.granularity && r.granularity !== gran) setGran(r.granularity);
     } catch (e) {
-      if (latestLoad.current !== key) return;
+      if (latestLoad.current !== key || leaving()) return;
       setError(e instanceof Error ? e.message : String(e));
       // Go back to the shown timeframe, so that no later read changes the timeframe without a new click.
       // The address of an alert stays, so that the next read tries its timeframe again and marks its bar.

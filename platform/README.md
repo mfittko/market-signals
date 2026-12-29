@@ -495,9 +495,10 @@ tool reaches them.
 
 The console chat has one rule tool, `draft_alert_rule`. It only drafts a rule and writes nothing. It takes `conditions` and
 optionally `instrument`, `timeframe`, `mode` and `cooldownBars`. The instrument and timeframe default to the chart
-of the page that sends the question. Another page gives no default, so the tool refuses a call without an instrument. The
-mode and cooldown have the defaults above. The tool sets the expiry to seven days after the call. The API and the tool
-share the decoder `domain.ParseRule`.
+of the page that sends the question. Another page gives no default, so the tool refuses a call without an instrument. A
+page that `open_page` opens in the same answer replaces this default: an opened chart becomes the default, and another
+opened page leaves none. The mode and cooldown have the defaults above. The tool sets the expiry to seven days after the
+call. The API and the tool share the decoder `domain.ParseRule`.
 
 - A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
   that is not in the `instruments` table and names the known ones. It refuses `news_escalation`, because a rule with that
@@ -574,6 +575,27 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
   earlier question. A message without a valid page there, such as an imported one, has no name.
 - `web/lib/copilot-pages.ts` maps a path of the console to the page name, the line "Sees ..." and the three questions above
   the message field. The line promises only what the table above lists, so change both together.
+
+### Pages that the copilot opens
+
+The chat tool `open_page` takes the name of a page and an optional id, both as text. `chat.Pages` in `internal/chat/tools.go`
+is the only list of these pages. The description of the tool, its check and its recovery use it, and so does the check of
+`page` in `POST /api/v1/chat`, which also accepts `position`. A Go test compares the list with
+`web/e2e/fixtures/copilot-pages.json`, and a browser check opens each page of that file.
+
+- The id is an instrument with an optional timeframe (`XAG/USD` or `XAG/USD M5`), the number of a run, or the name of a
+  strategy. Without a timeframe the server takes the default of the instrument page. A number counts as text and `null` as no id.
+- The server checks the name and the id and reads the page data. Then it sends the event
+  `{"type":"open","page":...,"id":...,"label":...}` in the chat stream. An event holds no address. `pageAddress` in
+  `web/lib/copilot-pages.ts` builds it, and an event without a valid one ends the answer with an error.
+- The tool result is the page data. For an instrument it is the chart data without the memories, also at most 8,000 bytes,
+  and the oldest candles go first. The later tools of the answer take the opened chart as their default, or none after
+  another page.
+- A wrong name or id opens nothing. The result names the valid ones, and the model can call again. After one opened page,
+  every further call of the answer is refused.
+- The event acts on the page that is open when it arrives. When the operator typed there, the console asks first. Typing in
+  a field of the page sets one flag. A change of the path clears it, and so does the copilot when it opens another strategy
+  on the Strategies page.
 
 ## Follow-through watches
 

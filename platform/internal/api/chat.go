@@ -269,6 +269,9 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 		return send(map[string]string{"type": "tool", "name": name, "state": state})
 	}
 	tools.View = scope
+	tools.Open = func(ctx context.Context, page chat.Page, id string) (json.RawMessage, chat.Thread, error) {
+		return s.openPage(ctx, page, id, zone, send)
+	}
 	steps := chat.ModelSteps(model, &tools, turnSystem, string(input))
 	err = chat.StreamReply(ctx, d, key, user, steps, func(e chat.Event) error {
 		if e.Type == "delta" {

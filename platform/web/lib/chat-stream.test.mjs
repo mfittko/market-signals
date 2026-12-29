@@ -15,6 +15,7 @@ test('reports progress in order and releases memory and rule drafts only with a 
     { type: 'turn', id: 'message:1' },
     { type: 'tool', name: 'save_memory', state: 'running' },
     { type: 'tool', name: 'save_memory', state: 'done' },
+    { type: 'open', page: 'instrument', id: 'XAG/USD M5', label: 'Silver, M5' },
     { type: 'delta', text: '£' },
   ];
   const data = Buffer.from([...events, memory, draft, { type: 'done', reply: 'Saved draft' }].map(frame).join(''));
@@ -32,6 +33,13 @@ test('missing done, server errors and malformed frames never expose pending prop
     [frame({ ...draft, watched: undefined }) + frame({ type: 'done', reply: 'ok' }), /invalid/i],
     [frame({ ...draft, rule: { ...draft.rule, conditions: [{ kind: 'rsi' }] } }) + frame({ type: 'done', reply: 'ok' }), /invalid/i]]) {
     await assert.rejects(readChat(new Response(frame(memory) + frame(draft) + end).body, new AbortController().signal, assert.fail), reason);
+  }
+});
+
+test('an open event with an unknown page or a malformed id is refused', async () => {
+  for (const event of [{ page: 'orders' }, { page: 'https://example.com' }, { page: 'run', id: '../settings' }, { page: 'instrument', id: 'XAG/USD' }, { page: 'runs', label: '' }]) {
+    const body = new Response(frame({ type: 'open', id: '', label: 'Page', ...event }) + frame({ type: 'done', reply: 'ok' })).body;
+    await assert.rejects(readChat(body, new AbortController().signal, assert.fail), /invalid/i, JSON.stringify(event));
   }
 });
 

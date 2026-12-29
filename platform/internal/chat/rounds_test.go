@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -165,6 +166,111 @@ func TestModelStepsRejectBeforeDispatch(t *testing.T) {
 		"legacy":      {"role": "assistant", "content": "bad", "function_call": draft},
 	} {
 		t.Run(name, func(t *testing.T) { checkStopped(t, msg, nil) })
+	}
+}
+
+func TestPagesMatchTheConsoleFixture(t *testing.T) {
+	data, err := os.ReadFile("../../web/e2e/fixtures/copilot-pages.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want map[string]string
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, p := range Pages {
+		got[p.Name] = p.Title
+	}
+	if !maps.Equal(got, want) || len(got) != len(Pages) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// Each script holds the arguments of the open_page calls of one answer, one call for each model step.
+func TestModelStepsOpenPage(t *testing.T) {
+	const names = "page: unknown, expected one of: desk, instrument, portfolio, evaluation, strategies, runs, run, coverage, alerts, catalogue, settings"
+	const second = "this answer already opened a page"
+	for name, tc := range map[string]struct {
+		script []string
+		want   []string // the start of each tool result
+		opened string
+		ended  bool // the call ends the answer
+	}{
+		"text":            {[]string{`{"page":"run","id":"12"}`}, []string{`{"id":"12"}`}, "run 12", false},
+		"number":          {[]string{`{"page":"run","id":12}`}, []string{`{"id":"12"}`}, "run 12", false},
+		"large number":    {[]string{`{"page":"run","id":12345678}`}, []string{`{"id":"12345678"}`}, "run 12345678", false},
+		"null id":         {[]string{`{"page":"runs","id":null}`}, []string{`{"id":""}`}, "runs ", false},
+		"no id":           {[]string{`{"page":"runs"}`}, []string{`{"id":""}`}, "runs ", false},
+		"list as id":      {[]string{`{"page":"run","id":["12"]}`, `{"page":"run","id":"12"}`}, []string{"id: expected text", `{"id":"12"}`}, "run 12", false},
+		"unknown page":    {[]string{`{"page":"orders"}`, `{"page":"runs"}`}, []string{names, `{"id":""}`}, "runs ", false},
+		"position":        {[]string{`{"page":"position"}`}, []string{names}, "", false},
+		"address":         {[]string{`{"page":"https://example.com/"}`}, []string{names}, "", false},
+		"path":            {[]string{`{"page":"/settings"}`}, []string{names}, "", false},
+		"number as page":  {[]string{`{"page":7}`}, []string{names}, "", false},
+		"null page":       {[]string{`{"page":null}`}, []string{names}, "", false},
+		"no page":         {[]string{`{}`}, []string{names}, "", false},
+		"refused id":      {[]string{`{"page":"run","id":"0"}`, `{"page":"runs"}`}, []string{"id: unknown", `{"id":""}`}, "runs ", false},
+		"second page":     {[]string{`{"page":"runs"}`, `{"page":"alerts"}`}, []string{`{"id":""}`, second}, "runs ", false},
+		"unknown field":   {[]string{`{"page":"runs","address":"/settings"}`}, nil, "", true},
+		"no JSON object":  {[]string{`["runs"]`}, nil, "", true},
+		"instrument view": {[]string{`{"page":"instrument","id":"XAG/USD H1"}`}, []string{`{"id":"XAG/USD H1"}`}, "instrument XAG/USD H1", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var opened string
+			var results []string
+			g := &ToolGateway{View: Thread{Instrument: new("WTICO/USD"), Granularity: new("M5")}}
+			g.Open = func(_ context.Context, page Page, id string) (json.RawMessage, Thread, error) {
+				if id == "0" {
+					return nil, Thread{}, Refuse("id: %s", "unknown")
+				}
+				opened += page.Name + " " + id
+				data, _ := json.Marshal(map[string]string{"id": id})
+				if symbol, granularity, ok := strings.Cut(id, " "); ok {
+					return data, Thread{Instrument: &symbol, Granularity: &granularity}, nil
+				}
+				return data, Thread{}, nil
+			}
+			calls := 0
+			model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, any) {
+				if last := req.Messages[len(req.Messages)-1]; last["role"] == "tool" {
+					results = append(results, last["content"].(string))
+				}
+				if calls++; calls > len(tc.script) {
+					return map[string]any{"role": "assistant", "content": "Done"}, "stop"
+				}
+				return map[string]any{"role": "assistant", "tool_calls": []any{toolRequest("1", openPage, tc.script[calls-1])}}, "tool_calls"
+			})
+			var answer string
+			var err error
+			for step := range ModelSteps(model, g, "", "") {
+				for text, e := range step(t.Context()) {
+					answer, err = answer+text, errors.Join(err, e)
+				}
+				if err != nil {
+					break
+				}
+			}
+			if (err != nil) != tc.ended || (answer == "Done") == tc.ended || opened != tc.opened || len(results) != len(tc.want) {
+				t.Fatalf("answer %q, opened %q, results %q, err %v", answer, opened, results, err)
+			}
+			for i, want := range tc.want {
+				if !strings.HasPrefix(results[i], strings.TrimSuffix(toolOutput(want), "\n"+runtime.UntrustedClose)) {
+					t.Errorf("result %d is %s, want %s", i, results[i], want)
+				}
+			}
+			view := "WTICO/USD M5" // a refused call keeps the chart of the question
+			if tc.opened != "" {
+				view = strings.TrimPrefix(tc.opened, "instrument ")
+			}
+			if g.View.Instrument != nil {
+				if got := *g.View.Instrument + " " + *g.View.Granularity; got != view {
+					t.Errorf("the later tools take %s, want %s", got, view)
+				}
+			} else if tc.opened == "" || name == "instrument view" {
+				t.Error("the later tools have no chart")
+			}
+		})
 	}
 }
 

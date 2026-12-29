@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { readChat, type Draft, type Memory } from '@/lib/chat-stream';
+import { readChat, type Draft, type Memory, type Target } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, askLogin, type ApiError } from '@/lib/api';
@@ -11,9 +11,12 @@ import { RuleDraft } from '@/components/RuleDraft';
 
 type Thread = { id: string; title: string; instrument: string | null; granularity: string | null; created_at: string; deletable: boolean };
 type Tool = { name: string; state: 'running' | 'done' };
+export type Place = Target & { href: string }; // a page with its full address
+export type Leave = (to: Target & { href?: string }, opened?: (back?: Place) => void) => void;
 type Msg = {
   id: string; role: 'user' | 'assistant'; content: string; unconfirmed?: boolean;
   tools?: Tool[]; memories?: (Memory & { outcome?: string })[]; drafts?: Draft[];
+  opened?: { label: string; done?: boolean; back?: Place }; // the page that the answer opened, or did not open
 };
 
 const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -26,11 +29,12 @@ type Props = {
   questions: string[]; // a tap puts one into the message field
   waiting: boolean; // the page has not reported its chart yet
   onClose: () => void;
+  onLeave: Leave;
   children: ReactNode; // what the copilot sees of the page
 };
 
 // The content of the panel: the title with its buttons, one conversation or the list of all, and the message field.
-export function ChatPanel({ open: shown, view, questions, waiting, onClose, children }: Props) {
+export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLeave, children }: Props) {
   const [listed, setListed] = useState(false); // the list stands in place of the conversation
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -164,6 +168,9 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, chil
         } else if (ev.type === 'delta') {
           content += ev.text;
           update({ content });
+        } else {
+          update({ opened: { label: ev.label } }); // until the operator agrees to leave the page
+          onLeave(ev, (back) => update({ opened: { label: ev.label, done: true, back } }));
         }
       });
       ctl.signal.throwIfAborted();
@@ -172,7 +179,8 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, chil
       if (ctl.signal.aborted) return;
       ctl.abort();
       setError(`${failure(err)} Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.`);
-      setMsgs(ms => ms.filter(m => m.id !== draftId));
+      // the way back from an opened page stays
+      setMsgs(ms => ms.filter(m => m.id !== draftId || m.opened).map(m => m.id === draftId ? { ...m, content: '', tools: [] } : m));
     } finally { if (abort.current === ctl) setBusy(false); }
   };
 
@@ -249,6 +257,12 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, chil
                     <li key={index} className={t.state}><span className="dot" aria-hidden="true" />{t.name}<span className="sr-only"> {t.state}</span></li>
                   ))}
                 </ul>
+              )}
+              {m.opened && (
+                <div className="opened small">
+                  <span>{m.opened.done ? 'Opened' : 'Not opened:'} <strong>{m.opened.label}</strong></span>
+                  {m.opened.back && <button type="button" className="ghost" onClick={() => onLeave(m.opened!.back!)}>Back to {m.opened.back.label}</button>}
+                </div>
               )}
               {busy && i === msgs.length - 1 && !m.content && (
                 <div className="small muted think"><span className="dot pulse" aria-hidden="true" />{m.tools?.some((t) => t.state === 'running') ? 'Fetching data' : m.tools?.length ? 'Reading the results' : 'Thinking'}… {elapsed}s</div>

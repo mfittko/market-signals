@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -206,6 +209,18 @@ type histCandle struct {
 	Volume float64   `json:"volume"`
 }
 
+// defaultGranularity is the timeframe of a chart that names none: a stored one, M5 first and then the one with the most
+// candles. With no candles yet it is M5, so the page can draw its empty state.
+func (s *Server) defaultGranularity(ctx context.Context, symbol string) (string, error) {
+	gran := "M5"
+	err := s.st.DB.QueryRowContext(ctx, `SELECT granularity FROM candles WHERE instrument=$1 GROUP BY granularity
+		ORDER BY granularity='M5' DESC, count(*) DESC, granularity LIMIT 1`, symbol).Scan(&gran)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return gran, err
+}
+
 // instrument returns one instrument's chart window, signals and trades.
 func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -253,7 +268,6 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	}
 	// a watched timeframe without candles is listed after the stored ones, so it shows before its first bar;
 	// a watcher with an empty timeframe names no tab
-	nStored := len(grans)
 	for _, p := range slices.Sorted(maps.Keys(marketdata.WatchedPairs(snap.Values))) {
 		if inst, g, _ := strings.Cut(p, "|"); inst == symbol && g != "" && !contains(grans, g) {
 			gs = append(gs, gran{Granularity: g})
@@ -262,16 +276,16 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// a timeframe without candles is chosen only when requested, and then it is listed also when it is not watched, so its
-	// page can switch it on; the default is a stored one, M5 first
+	// page can switch it on
 	chosen := r.URL.Query().Get("granularity")
 	if _, err := domain.GranularityDuration(chosen); err == nil && !contains(grans, chosen) {
 		gs = append(gs, gran{Granularity: chosen})
 		grans = append(grans, chosen)
 	}
 	if !contains(grans, chosen) {
-		chosen = "M5" // with no candles yet, name a real timeframe so the page can draw its empty state
-		if nStored > 0 && !contains(grans[:nStored], "M5") {
-			chosen = grans[0]
+		if chosen, err = s.defaultGranularity(ctx, symbol); err != nil {
+			s.fail500(w, err)
+			return
 		}
 	}
 	candles := []histCandle{}

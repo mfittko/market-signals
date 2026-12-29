@@ -1,3 +1,5 @@
+import { slugOf } from './api.ts';
+
 // What the panel of the copilot says and asks on a page. `page` and `id` go to the api, which reads the data itself, so
 // `sees` promises only what internal/api/chat_page.go sends. Without `sees`, the page has no data.
 export type CopilotPage = { page: string; id?: string; title: string; sees?: string; questions: [string, string, string] };
@@ -17,13 +19,28 @@ const PAGES: Record<string, CopilotPage> = {
   '/catalogue': { page: 'catalogue', title: 'Catalogue', questions: ['What is a volume impulse?', 'What does a supertrend flip mean?', 'How do I size a position?'] },
 };
 
+const RUN = /^[1-9]\d{0,17}$/;
+const STRATEGY = /^[A-Za-z0-9]([A-Za-z0-9 _.-]{0,62}[A-Za-z0-9_.-])?$/;
+
+// The address of a page that the copilot opens, by the names of open_page in internal/chat/tools.go. An unknown page and an id
+// of another form have none.
+export function pageAddress(page: string, id = ''): string | undefined {
+  if (page === 'instrument') {
+    const [, symbol, granularity] = /^([A-Za-z0-9]+(?:\/[A-Za-z0-9]+)?) ([MH][1-9]\d?)$/.exec(id) ?? [];
+    return symbol && `/instruments/${slugOf(symbol)}?granularity=${granularity}`;
+  }
+  if (page === 'run') return RUN.test(id) ? `/runs/${id}` : undefined;
+  if (page === 'strategies' && id) return STRATEGY.test(id) ? `/strategies?name=${encodeURIComponent(id)}` : undefined;
+  return id || page === 'position' ? undefined : Object.keys(PAGES).find((path) => PAGES[path].page === page);
+}
+
 // `strategy` is the open one of the Strategies page. The api refuses a name or a number of another form, so none is sent.
 export function copilotPage(path: string, strategy?: string): CopilotPage {
   const [, section, id] = path.split('/');
-  if (section === 'runs' && /^[1-9]\d{0,17}$/.test(id)) {
+  if (section === 'runs' && RUN.test(id)) {
     return { page: 'run', id, title: `Run ${id}`, sees: 'its proposal, status and check result', questions: ['Explain this proposal', 'Did it pass the check?', 'How long did it take?'] };
   }
-  if (section === 'strategies' && strategy && /^[A-Za-z0-9]([A-Za-z0-9 _.-]{0,62}[A-Za-z0-9_.-])?$/.test(strategy)) {
+  if (section === 'strategies' && strategy && STRATEGY.test(strategy)) {
     return { ...PAGES['/strategies'], id: strategy, title: `Strategies, ${strategy}`, sees: 'its active version and the list of all', questions: ['Explain this strategy', 'What are its weak points?', 'Which strategies are unused?'] };
   }
   const known = PAGES[path] ?? (['instruments', 'positions'].includes(section) ? PAGES[`/${section}`] : undefined);
