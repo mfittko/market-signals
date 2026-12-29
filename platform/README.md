@@ -671,7 +671,7 @@ nothing.
 
 - The api keeps the cards in its memory and runs each at most once. Discard sends no request. A reload or another conversation
   removes the card, and a change of the page keeps it.
-- An open Alerts page reads its rules again after each click (`web/components/ActionCard.tsx`, `web/components/RuleDraft.tsx`).
+- An open Alerts page reads its rules again after each click (`web/components/ActionCard.tsx`).
 
 ### Alert rules that the copilot switches
 

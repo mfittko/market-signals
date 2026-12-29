@@ -190,11 +190,12 @@ func (s *Server) chatConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// shownRule is a stored rule on a card, with the state that a mute or a fire changes.
+// shownRule is a stored rule on a card, with the values that a mute and a fire change. The state of the rule is left out,
+// because it also changes when the expiry passes.
 type shownRule struct {
 	domain.Rule
-	Muted bool   `json:"muted"`
-	State string `json:"state"`
+	Muted    bool       `json:"muted"`
+	LastFire *time.Time `json:"lastFire"` // the bar of the last stored fire, nil without one
 }
 
 func ruleObject(r rules.Rule) string {
@@ -250,8 +251,12 @@ func (s *Server) deleteAlertRule(ctx context.Context, tx *sql.Tx, args map[strin
 	if err != nil {
 		return c, err
 	}
+	shown := shownRule{Rule: r.Rule, Muted: r.Muted}
+	if r.LastFire != nil {
+		shown.LastFire = &r.LastFire.BarTime
+	}
 	return copilotChange{
-		card: copilotCard{Action: "delete_alert_rule", Object: ruleObject(r), Old: shownRule{r.Rule, r.Muted, r.State}, New: "deleted",
+		card: copilotCard{Action: "delete_alert_rule", Object: ruleObject(r), Old: shown, New: "deleted",
 			Notes: []string{"You cannot undo it. Its recorded fires are deleted too."}},
 		old: ruleValue(r.Rule), new: "deleted",
 		run: func() (int64, error) { return r.ID, s.rules().DeleteTx(ctx, tx, r.ID) },

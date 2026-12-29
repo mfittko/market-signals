@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -39,6 +40,13 @@ func (a *actionServer) watch(pairs string) {
 	if _, _, err := settings.Write(a.t.Context(), a.st.DB, settings.FromAPI, map[string]any{"watchers": pairs}, nil); err != nil {
 		a.t.Fatal(err)
 	}
+}
+
+// fire stores a fire of rule 1 on the bar that opened at bar, as the evaluation does for a repeat rule.
+func (a *actionServer) fire(bar time.Time) {
+	a.t.Helper()
+	seedExec(a.t, a.Server, `INSERT INTO alert_rule_fires (rule_id, bar_time, close) VALUES (1, ?, 91.5)`, db.TS(bar))
+	seedExec(a.t, a.Server, `UPDATE alert_rules SET evaluated_to=? WHERE id=1`, db.TS(bar.Add(5*time.Minute)))
 }
 
 // cards sends one question and returns the event of each card with the body of its click.
@@ -113,8 +121,9 @@ func TestACardShowsWhatTheServerReadAndStoresNothing(t *testing.T) {
 	for name, call := range cardCalls {
 		t.Run(name, func(t *testing.T) {
 			a := newCardServer(t)
+			a.fire(time.Date(2026, 12, 20, 10, 5, 0, 0, time.UTC))
 			old := jsonMap(a.state(1).Rule)
-			old["muted"], old["state"] = false, "active"
+			old["muted"], old["lastFire"] = false, "2026-12-20T10:05:00Z"
 			want := map[string]map[string]any{
 				"create": {"action": "draft_alert_rule", "object": "EUR/USD M5", "old": nil, "watched": false, "notes": []any{}, "new": map[string]any{
 					"version": 1.0, "instrument": "EUR/USD", "timeframe": "M5", "cooldownBars": 5.0, "mode": "once",
@@ -223,11 +232,22 @@ func TestACardOfAChangedRuleDoesNothing(t *testing.T) {
 			a.t.Fatal(err)
 		}
 	}
+	bar := time.Now().Truncate(5 * time.Minute).Add(-5 * time.Minute)
+	const once = "fired" // the case of a once rule
 	for what, change := range map[string]func(*actionServer){
 		"edited":     func(a *actionServer) { replace(a, 80, 0) },
 		"new expiry": func(a *actionServer) { replace(a, 91.69, time.Hour) },
 		"muted":      func(a *actionServer) { a.mute(1, true) },
-		"fired":      func(a *actionServer) { seedExec(a.t, a.Server, `UPDATE alert_rules SET reason='fired' WHERE id=1`) },
+		once: func(a *actionServer) {
+			a.fire(bar)
+			seedExec(a.t, a.Server, `UPDATE alert_rules SET reason='fired', expires_at=? WHERE id=1`, db.TS(time.Now()))
+		},
+		"fired again": func(a *actionServer) {
+			a.fire(bar)
+			if r := a.state(1); r.Mode != "repeat" || r.State != "active" {
+				a.t.Fatalf("after the fire: %+v", r)
+			}
+		},
 		"deleted": func(a *actionServer) {
 			if err := a.rules().Delete(a.t.Context(), 1); err != nil {
 				a.t.Fatal(err)
@@ -236,6 +256,10 @@ func TestACardOfAChangedRuleDoesNothing(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			a := newCardServer(t)
+			a.fire(bar.Add(-time.Hour)) // the card already shows a fire
+			if what == once {
+				seedExec(t, a.Server, `UPDATE alert_rules SET mode='once' WHERE id=1`)
+			}
 			_, click := a.card(cardCalls["delete"])
 			change(a)
 			before := a.tables()
@@ -247,6 +271,23 @@ func TestACardOfAChangedRuleDoesNothing(t *testing.T) {
 			}
 			a.unchanged(what, before)
 		})
+	}
+}
+
+func TestARuleThatExpiresAfterTheCardIsStillDeleted(t *testing.T) {
+	a := newCardServer(t)
+	_, click := a.card(cardCalls["delete"])
+	now := ruleNow
+	t.Cleanup(func() { ruleNow = now })
+	ruleNow = func() time.Time { return time.Now().Add(48 * time.Hour) }
+	if state := a.state(1).State; state != "expired" {
+		t.Fatalf("state %s, want expired", state)
+	}
+	if code, body := confirm(a.Server, click); code != 200 {
+		t.Errorf("got %d %s", code, body)
+	}
+	if list, err := a.rules().List(t.Context()); err != nil || len(list) != 0 {
+		t.Errorf("rules %v, %v", list, err)
 	}
 }
 

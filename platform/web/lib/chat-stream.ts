@@ -4,7 +4,7 @@ import { pageAddress } from './copilot-pages.ts';
 
 const id = z.string().min(1), listed = alertRulesSchema.shape.rules.element;
 const rule = listed.pick({ version: true, instrument: true, timeframe: true, conditions: true, cooldownBars: true, expiresAt: true, mode: true }).strict();
-const stored = rule.extend({ muted: listed.shape.muted, state: listed.shape.state });
+const stored = rule.extend({ muted: listed.shape.muted, lastFire: z.string().min(1).nullable() }); // the bar time of the last fire
 // a card shows one change as the server read it, and an unknown action has no button
 const card = { type: z.literal('card'), id, object: z.string().min(1), notes: z.array(z.string()) };
 const draft = z.strictObject({ ...card, action: z.literal('draft_alert_rule'), old: z.null(), new: rule, watched: z.boolean() });

@@ -10,7 +10,8 @@ import { when } from '@/lib/time';
 // a new tab, because this link loads the console again, which removes the card
 export const alertsPage = <a href="/alerts" target="_blank" rel="noopener">Alerts page</a>;
 
-const ruleText = (r: Exclude<Action['old'], string | null>) => `${firesWhen(r)} ${modeText(r)}. Expires ${when(r.expiresAt)}.`;
+const ruleText = (r: Exclude<Action['old'], string | null>) =>
+  `${firesWhen(r)} ${modeText(r)}. ${r.lastFire ? `Last fire: bar of ${when(r.lastFire)}. ` : ''}Expires ${when(r.expiresAt)}.`;
 
 type Frame = {
   id: string; threadId: string | null;
@@ -23,7 +24,7 @@ type Frame = {
   fields?: ReactNode; // until the card has a result
 };
 
-// A change that waits for the operator. Every word comes from the card of the server, and only the click on its button runs it.
+// A change that waits for the operator. The object, the values and the notes come from the server, and only the click on its button runs it.
 export function CardFrame({ id, threadId, name, title, button, expiresAt, done, unknown, children, fields }: Frame) {
   const [problem, setProblem] = useState(''); // nothing is stored, and the card works again
   const [result, setResult] = useState<{ ok: boolean; text: ReactNode } | null>(null); // it ends the card
