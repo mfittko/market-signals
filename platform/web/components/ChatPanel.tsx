@@ -1,7 +1,8 @@
 'use client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { readChat, type Draft, type Memory, type Target } from '@/lib/chat-stream';
+import { RULES_CHANGED } from '@/lib/alerts';
+import { readChat, type Change, type Draft, type Memory, type Target } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, askLogin, type ApiError } from '@/lib/api';
@@ -17,11 +18,41 @@ type Msg = {
   id: string; role: 'user' | 'assistant'; content: string; unconfirmed?: boolean;
   tools?: Tool[]; memories?: (Memory & { outcome?: string })[]; drafts?: Draft[];
   opened?: { label: string; done?: boolean; back?: Place }; // the page that the answer opened, or did not open
+  change?: Change; // the one stored change that the answer made
 };
 
 const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 const short = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
+
+// A change that the copilot made, with its Undo. The line keeps its result until the conversation is loaded again.
+function ChangeLine({ change: { id, label, state } }: { change: Change }) {
+  const [result, setResult] = useState(''); // it takes the place of the button
+  const [problem, setProblem] = useState('');
+  const busy = useRef(false); // a guard instead of a disabled button, because a disabled button loses the focus
+  const said = useRef<HTMLSpanElement>(null);
+  useEffect(() => { if (result) returnFocus(said.current); }, [result]); // the clicked button is gone
+  const undo = async () => {
+    if (busy.current) return;
+    busy.current = true; setProblem('');
+    try {
+      await api('/chat/undo', { method: 'POST', body: JSON.stringify({ id }) });
+      setResult(`Undone. The rule is ${state === 'on' ? 'off' : 'on'} again.`);
+    } catch (e) {
+      const { status, message } = e as ApiError;
+      // only a 4xx proves that nothing is stored
+      if (status && status >= 400 && status < 500) setResult(`Nothing changed. ${message}`);
+      else setProblem('No usable answer arrived, so the change may be undone. Check the Alerts page or press Undo again.');
+    } finally { busy.current = false; dispatchEvent(new Event(RULES_CHANGED)); }
+  };
+  return (
+    <div className="opened small">
+      <span><strong>{label}</strong> was switched {state}.</span>
+      {result ? <span ref={said} tabIndex={-1} role="status">{result}</span> : <button type="button" className="ghost" onClick={() => void undo()}>Undo</button>}
+      {problem && <span role="alert">{problem}</span>}
+    </div>
+  );
+}
 
 type Props = {
   open: boolean; // a closed panel stays mounted
@@ -168,6 +199,9 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
         } else if (ev.type === 'delta') {
           content += ev.text;
           update({ content });
+        } else if (ev.type === 'change') {
+          update({ change: ev });
+          dispatchEvent(new Event(RULES_CHANGED));
         } else {
           update({ opened: { label: ev.label } }); // until the operator agrees to leave the page
           onLeave(ev, (back) => update({ opened: { label: ev.label, done: true, back } }));
@@ -179,8 +213,8 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
       if (ctl.signal.aborted) return;
       ctl.abort();
       setError(`${failure(err)} Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.`);
-      // the way back from an opened page stays
-      setMsgs(ms => ms.filter(m => m.id !== draftId || m.opened).map(m => m.id === draftId ? { ...m, content: '', tools: [] } : m));
+      // the way back from an opened page and the Undo of a change stay
+      setMsgs(ms => ms.filter(m => m.id !== draftId || m.opened || m.change).map(m => m.id === draftId ? { ...m, content: '', tools: [] } : m));
     } finally { if (abort.current === ctl) setBusy(false); }
   };
 
@@ -264,6 +298,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
                   {m.opened.back && <button type="button" className="ghost" onClick={() => onLeave(m.opened!.back!)}>Back to {m.opened.back.label}</button>}
                 </div>
               )}
+              {m.change && <ChangeLine change={m.change} />}
               {busy && i === msgs.length - 1 && !m.content && (
                 <div className="small muted think"><span className="dot pulse" aria-hidden="true" />{m.tools?.some((t) => t.state === 'running') ? 'Fetching data' : m.tools?.length ? 'Reading the results' : 'Thinking'}… {elapsed}s</div>
               )}

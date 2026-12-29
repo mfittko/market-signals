@@ -54,7 +54,7 @@
     "title": "Alerts",
     "shows": "The alert rules, which the operator can edit, mute and delete, the recent alerts with their delivery, and the follow-through watches.",
     "filters": ["Kind", "hide filtered-out signals"],
-    "actions": ["draft_alert_rule"]
+    "actions": ["draft_alert_rule", "switch_alert_rule"]
   },
   {
     "name": "catalogue",

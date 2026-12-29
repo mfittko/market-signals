@@ -207,6 +207,7 @@ func seedPages(t *testing.T, s *Server, n int, suffix string) {
 func TestChatPageData(t *testing.T) {
 	s, ask := pageServer(t)
 	seedPages(t, s, 2, "")
+	seedExec(t, s, `UPDATE alert_rules SET muted=1, reason='muted by the copilot' WHERE id=1`)
 	seedExec(t, s, `INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES ('Draft',1,'inactive','chat','2025-01-01T00:00:00.000000Z',0,0,0)`)
 	system := []string{`"bots":[{"pair":"EUR/USD|M5","state":"on"},{"pair":"GBP/USD|M5","state":"off"},{"pair":"USD/JPY|M5","state":"paused"}]`,
 		`"faults":[{"detail":"no online worker offers runtime claude-code","name":"worker_missing"}]`,
@@ -234,7 +235,7 @@ func TestChatPageData(t *testing.T) {
 		{`,"page":"coverage"`, runs, "proposalText"},
 		{`,"page":"run","id":"1"`, []string{`"id":1`, `"proposalText":"buy 1"`, `"check":"passed"`}, "omitted"},
 		{`,"page":"run","id":"999"`, []string{`{"run":{"id":999,"note":"not found"}}`}, "omitted"},
-		{`,"page":"alerts"`, []string{`"rules":[{"conditions":[{"kind":"price_cross","dir":"up","level":2,"threshold":0}]`, `"reason":"","state":"active"`,
+		{`,"page":"alerts"`, []string{`"rules":[{"conditions":[{"kind":"price_cross","dir":"up","level":2,"threshold":0}]`, `"reason":"","state":"active"`, `"reason":"muted by the copilot","state":"muted"`,
 			`"lastFire":{"barTime":"2026-01-01T00:02:00Z","close":2,"delivery":""}`, `"watches":[{"deadline":"2026-01-01T00:02:00.000000Z","id":2`,
 			`"outcome":"lifetime"`, `"signal":"sell"`}, "omitted"},
 		{`,"page":"catalogue"`, []string{`{"note":"This page has no data."}`}, "omitted"},

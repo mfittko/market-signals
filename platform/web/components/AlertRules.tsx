@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, type ApiError } from '@/lib/api';
 import { alertRulesSchema, type AlertRule } from '@/lib/contract';
-import { chartLink, pairsOf, useStoredSettings } from '@/lib/alerts';
+import { chartLink, pairsOf, RULES_CHANGED, useStoredSettings } from '@/lib/alerts';
 import { conditionText, DELIVERY, firesWhen, localInput, modeText, ruleBody, ruleState, THRESHOLD_LABEL, UNWATCHED } from '@/lib/rule-text';
 import { timeMs, when } from '@/lib/time';
 import { useCopilot } from '@/components/Copilot';
@@ -38,7 +38,8 @@ export function AlertRules() {
   useEffect(() => {
     void load();
     const id = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 30000);
-    return () => clearInterval(id);
+    addEventListener(RULES_CHANGED, load);
+    return () => { clearInterval(id); removeEventListener(RULES_CHANGED, load); };
   }, [load]);
   // the deleted row held the focus
   useEffect(() => { if (deleted) status.current?.focus(); }, [deleted]);
@@ -104,6 +105,7 @@ function RuleRow({ rule: r, load, onDeleted }: { rule: AlertRule; load: () => Pr
       <div><span className={`pill ${cls}`}>{label}</span></div>
       <div className="small muted" style={{ gridColumn: '1 / -1' }}>
         Rule {r.id} · {modeText(r)} · {r.lastFire ? <>Last fire: bar of {when(r.lastFire.barTime)}, close {r.lastFire.close}, <span className={r.lastFire.delivery === 'failed' ? 'bad-t' : undefined}>message {r.lastFire.delivery || 'not sent'}</span></> : 'No fire yet'} · {r.state === 'fired' ? 'Ended' : r.state === 'expired' ? 'Expired' : 'Expires'} {when(r.expiresAt)}
+        {r.mutedByCopilot && <div>Muted by the copilot</div>}
         {note && <div>{note}{note === UNWATCHED && <> <Link href={chartLink(r.instrument, r.timeframe)}>Watch {r.instrument} {r.timeframe}</Link></>}</div>}
       </div>
       <div className="chips" style={{ gridColumn: '1 / -1' }}>

@@ -61,8 +61,15 @@ func TestToolPredictionAndDrafts(t *testing.T) {
 	checkTool(t, g, "market_prediction", `{"instrument":"WTICO/USD","granularity":"M5"}`, want)
 	checkTool(t, g, "save_strategy", `{"name":"trend","prompt":"Wait for a confirmed breakout","active":true}`,
 		`{"id":1,"name":"trend","version":1,"note":"draft saved — NOT active; the operator activates it in the card Versions of the Strategies page and assigns the strategy to a bot in the tab Bots of Settings"}`)
+	for _, name := range []string{"save_strategy", "save_gate_prompt", "save_memory", "draft_alert_rule"} { // before any check of the arguments
+		if out, failed, err := g.Call(t.Context(), name, []byte("{}")); err != nil || !failed || !strings.Contains(out, "ask for the next change in a new message") {
+			t.Fatalf("a second draft with %s: %s %v", name, out, err)
+		}
+	}
+	g.changed = false // the next answer
 	checkTool(t, g, "save_gate_prompt", `{"gate":"filter","prompt":"Wait","active":true}`,
 		`{"id":1,"gate":"filter","version":1,"note":"draft saved — NOT active; no page of the console shows or activates it"}`)
+	g.changed = false
 	out, failed, err := g.Call(t.Context(), "save_memory", []byte(`{"content":"Wait","confirmed":true}`))
 	if err != nil || failed || out != toolOutput("memory proposed — NOT saved; requires operator confirmation") ||
 		!reflect.DeepEqual(g.Proposals, []MemoryProposal{{"Wait", 3}}) {
@@ -182,6 +189,7 @@ func TestToolRuleDraft(t *testing.T) {
 		if err != nil || failed || len(g.Rules) != i+1 {
 			t.Fatalf("%s: %s %v %v", tc.args, out, g.Rules, err)
 		}
+		g.changed = false // the next answer
 		got := g.Rules[i]
 		if at := got.Rule.ExpiresAt.Add(-7 * 24 * time.Hour); at.Before(before) || at.After(time.Now()) {
 			t.Errorf("%s: expiry %v", tc.args, got.Rule.ExpiresAt)
