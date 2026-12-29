@@ -180,7 +180,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
       ctl.abort();
       setError(`${failure(err)} Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.`);
       // the way back from an opened page stays
-      setMsgs(ms => ms.filter(m => m.id !== draftId || m.opened).map(m => m.id === draftId ? { ...m, content: '' } : m));
+      setMsgs(ms => ms.filter(m => m.id !== draftId || m.opened).map(m => m.id === draftId ? { ...m, content: '', tools: [] } : m));
     } finally { if (abort.current === ctl) setBusy(false); }
   };
 

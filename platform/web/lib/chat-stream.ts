@@ -10,7 +10,7 @@ const draft = z.object({
 });
 const open = z.object({ type: z.literal('open'), page: z.string(), id: z.string(), label: z.string().min(1) })
   .refine((e) => pageAddress(e.page, e.id)); // an unknown page or a malformed id is an invalid event
-const progress =z.discriminatedUnion('type', [
+const progress = z.discriminatedUnion('type', [
   z.object({ type: z.literal('thread'), id, title: z.string() }),
   z.object({ type: z.literal('turn'), id }),
   z.object({ type: z.literal('tool'), name: z.string(), state: z.enum(['running', 'done']) }),

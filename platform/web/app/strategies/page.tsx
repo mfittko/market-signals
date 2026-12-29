@@ -152,6 +152,7 @@ export default function StrategiesPage() {
   const [reviews, setReviews] = useState<Reviews | null>(null);
   const [reviewsError, setReviewsError] = useState<string | null>(null);
   const latest = useRef<{ name: string } | null>(null); // one object per request, so an earlier answer for the same strategy is stale too
+  const intent = useRef(0); // counts visits, taps and runs, so the list read of an earlier visit opens nothing
   const msgEl = useRef<HTMLParagraphElement>(null);
   const archiveDialog = useRef<HTMLDialogElement>(null);
   const archiveToggle = useRef<HTMLButtonElement>(null);
@@ -201,10 +202,10 @@ export default function StrategiesPage() {
   }, []);
   // Opens the strategy that the address names. The copilot calls it again for a new address, also while the wizard is open.
   const visit = useCallback((want: string | null) => {
-    const before = latest.current;
+    const own = ++intent.current;
     setWizard(false);
     loadList().then((l) => {
-      if (latest.current !== before) return; // the operator opened another strategy meanwhile
+      if (intent.current !== own) return;
       const target = l.find((s) => s.name === want);
       if (target) setFilter(target.archived ? "archived" : inUse(target) ? "inuse" : "unused");
       const first = target?.name ?? l.find((s) => matches(s, "inuse"))?.name ?? l[0]?.name;
@@ -227,9 +228,9 @@ export default function StrategiesPage() {
   const activeText = useRef<string | undefined>(undefined); activeText.current = active?.prompt;
   const copilot = useCopilot(), opened = !wizard && active?.active && sel; // the shown strategy, when the api has an active text of it
   useLayoutEffect(() => {
-    copilot.report({ strategy: opened || undefined, visit });
+    copilot.report({ strategy: opened || undefined, selected: wizard ? null : sel, visit });
     return () => copilot.report(null);
-  }, [copilot, opened, visit]);
+  }, [copilot, opened, wizard, sel, visit]);
   const dirty = active != null && draft.trim() !== active.prompt.trim();
   const unsaved = versions.length > 0 && versions.every((v) => v.prompt.trim() !== draft.trim());
   const diff = useMemo(() => (active ? diffLines(active.prompt, draft) : []), [active, draft]);
@@ -243,6 +244,7 @@ export default function StrategiesPage() {
     discardDialog.current?.showModal();
   }
   const tap = (name: string) => {
+    intent.current++;
     // the list stands above the details, and beside them on a landscape phone of any width, where a long list has scrolled them away
     const phone = document.querySelector('.page')!.clientWidth <= 900 || window.matchMedia('(max-height: 500px) and (min-width: 560px)').matches;
     // the Discard dialog can keep the tap of an old render, so the refs hold the strategy and the text that are open now
@@ -267,6 +269,7 @@ export default function StrategiesPage() {
     if (running.current) return;
     const before = latest.current?.name;
     const moved = () => latest.current?.name !== before;
+    intent.current++;
     running.current = true; setBusy(true); setMsg(null);
     try {
       await fn(); await loadList();

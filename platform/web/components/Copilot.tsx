@@ -6,10 +6,12 @@ import { ChatPanel, type Leave, type Place } from '@/components/ChatPanel';
 import { MainNav } from '@/components/MainNav';
 import { ConfirmDialog } from '@/components/ui';
 import { copilotPage, pageAddress } from '@/lib/copilot-pages';
+import { leaving } from '@/lib/page-change';
 
-// what an instrument page shows; without a symbol its first read failed. The Strategies page reports its open strategy, and
-// `visit` opens the one that a new address names, because that page reads its address only once.
-type Shown = { slug?: string; symbol?: string; name?: string; granularity?: string; strategy?: string; visit?: (name: string | null) => void };
+// what an instrument page shows; without a symbol its first read failed. The Strategies page reports its open strategy as
+// `selected`, and also as `strategy` when the api has an active text of it. `visit` opens the one that a new address names,
+// because that page reads its address only once.
+type Shown = { slug?: string; symbol?: string; name?: string; granularity?: string; strategy?: string; selected?: string | null; visit?: (name: string | null) => void };
 
 const CopilotContext = createContext<{ report: (shown: Shown | null) => void; show: () => void }>({ report() {}, show() {} });
 export const useCopilot = () => useContext(CopilotContext);
@@ -35,10 +37,11 @@ export function Copilot({ children }: { children: ReactNode }) {
   const panel = useRef<HTMLElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const typed = useRef(false); // the operator typed on this page
-  const here = useRef<Omit<Place, 'href'> & Pick<Shown, 'visit'>>(null!); // the page of now, for an event that arrives later
+  const here = useRef<Omit<Place, 'href'> & Pick<Shown, 'selected' | 'visit'>>(null!); // the page of now, for an event that arrives later
   // the title of a panel over the page, so that the keyboard of a phone stays closed
   const inside = () => panel.current!.querySelector<HTMLElement>(beside().matches ? 'textarea' : 'h2')!;
   const toggle = useCallback((next: boolean) => {
+    if (next) setStatus(''); // so that a second opening of the same page is a new text
     flushSync(() => setOpen(next)); // the target of the focus is neither hidden nor inert after it
     (next ? inside() : button.current!).focus();
   }, []);
@@ -47,13 +50,15 @@ export function Copilot({ children }: { children: ReactNode }) {
   // Opens a page for the copilot, and asks first when typed text could be lost. `opened` gets the page that it left, if any.
   const leave = useCallback<Leave>((to, opened) => {
     const go = () => {
-      const { visit, ...from } = here.current;
-      if (isShown(to)) return opened?.();
+      const { selected, visit, ...from } = here.current, same = isShown(to);
       const href = to.href ?? pageAddress(to.page, to.id)!;
       // a tap on the Strategies page opens another strategy without a change of the address
-      opened?.({ ...from, href: from.page === 'strategies' && from.id ? pageAddress(from.page, from.id)! : location.href.slice(location.origin.length) });
+      opened?.(same ? undefined : { ...from, href: (selected && pageAddress('strategies', selected)) || location.href.slice(location.origin.length) });
+      // a change to another page or timeframe that still loads would replace the shown page, and the push cancels it
+      const timeframe = new URLSearchParams(location.search).get('granularity');
+      if (same && !leaving() && (to.page !== 'instrument' || !timeframe || from.id.endsWith(` ${timeframe}`))) return;
       push(href);
-      if (to.page === from.page && visit) {
+      if (!same && to.page === from.page && visit) {
         typed.current = false;
         visit(new URL(href, location.origin).searchParams.get('name'));
       }
@@ -91,7 +96,7 @@ export function Copilot({ children }: { children: ReactNode }) {
   const chart = reported?.symbol && reported.granularity ? { instrument: reported.symbol, granularity: reported.granularity } : null;
   const { page, id, title, sees, questions } = copilotPage(path, shown?.strategy);
   const label = chart ? `${reported!.name}, ${chart.granularity}` : title;
-  useLayoutEffect(() => { here.current = { page, id: chart ? `${chart.instrument} ${chart.granularity}` : id ?? '', label, visit: shown?.visit }; });
+  useLayoutEffect(() => { here.current = { page, id: chart ? `${chart.instrument} ${chart.granularity}` : id ?? '', label, selected: shown?.selected, visit: shown?.visit }; });
   return (
     <CopilotContext value={context}>
       <MainNav button={button} open={open} covered={covers} onToggle={() => toggle(!open)} />

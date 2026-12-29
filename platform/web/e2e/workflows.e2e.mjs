@@ -465,14 +465,34 @@ scenario('the copilot opens a chart before the answer ends, and the way back lea
   // the shown chart needs no change of the page
   await askOpen(page, chats, 1, opening('instrument', 'WTICO/USD H1', name));
   await expect(line(page)).toHaveText(`Opened ${name}`);
-  // a broken connection keeps the way back
-  await chats.fail(1);
-  await askOpen(page, chats, 2, opening('runs', '', 'Runs'));
+  await finish(page, chats, 1);
+  // it also stays when another timeframe or another page still loads
+  const { runs: [{ id }] } = await api('GET', '/runs?limit=1');
+  const chart = '/instruments/smoke-test?granularity=H1', title = 'Smoke test, H1';
+  await goTo(page, chart);
+  await expect(copilot(page).locator('.copilot-sees strong')).toHaveText(title, { timeout: WAIT_MS });
+  const changes = [[BASE + '/api/v1/instruments/smoke-test?granularity=M5', () => page.getByRole('button', { name: /^M5/ }).click()],
+    [new RegExp(`/runs/${id}\\?.*_rsc=`), () => page.evaluate((path) => window.next.router.push(path), `/runs/${id}`)]];
+  for (const [i, [url, act]] of changes.entries()) {
+    const read = await heldBy(page, url, act);
+    await askOpen(page, chats, 2 + i, opening('instrument', 'SMOKE/TEST H1', title));
+    await expect(line(page)).toHaveText(`Opened ${title}`);
+    await read.continue();
+    await staysOn(page, chart);
+    await expect(copilot(page).locator('.copilot-sees strong')).toHaveText(title);
+    await finish(page, chats, 2 + i);
+  }
+  // a broken connection keeps the way back, and no tool seems to run
+  await askOpen(page, chats, 4, opening('runs', '', 'Runs'));
   await isOn(page, '/runs');
-  await chats.fail(2);
+  await chats.send(4, { type: 'tool', name: 'sentinel_news', state: 'running' });
+  const tools = conversation(page).getByRole('list', { name: 'Tools used', exact: true });
+  await see(tools, 'the running tool', 'console.log');
+  await chats.fail(4);
   await see(copilot(page).getByRole('alert').filter({ hasText: 'Load failed' }), 'Load failed', 'console.log');
-  await backTo(page, name).click();
-  await isOn(page, before);
+  await expect(tools).toHaveCount(0);
+  await backTo(page, title).click();
+  await isOn(page, chart);
 });
 
 scenario('the copilot opens each page of the fixture, another timeframe and another strategy, and refuses other events', async (page) => {
@@ -511,6 +531,34 @@ scenario('the copilot opens each page of the fixture, another timeframe and anot
     await see(copilot(page).getByRole('alert').filter({ hasText: 'Invalid chat event.' }), 'Invalid chat event.', 'console.log');
     await staysOn(page, `/strategies?name=${one}`);
   }
+  // the list read of the page itself ends first, and the strategy of the copilot still opens
+  const list = BASE + '/api/v1/strategies', reads = [];
+  await goTo(page, '/catalogue');
+  await page.route(list, (route) => { reads.push(route); });
+  await goTo(page, '/strategies');
+  await expect.poll(() => reads.length, { timeout: WAIT_MS }).toBe(1);
+  await askOpen(page, chats, n, opening('strategies', two, `Strategies, ${two}`));
+  await expect.poll(() => reads.length, { timeout: WAIT_MS }).toBe(2);
+  await reads[0].continue();
+  await see(page.getByRole('button', { name: /^Unused \([1-9]/ }), 'the list of the first read', 'api.log');
+  await reads[1].continue();
+  await holds(promptBox(page), `Text of ${two}.`, 'api.log');
+  await page.unroute(list);
+  await finish(page, chats, n++);
+  // the way back opens a tapped strategy without an active version, which the address does not name
+  await api('POST', `/strategies/${two}/archive`, { archived: true, baseVersion: 1 });
+  await goTo(page, '/catalogue');
+  await goTo(page, '/strategies');
+  await press(page.getByRole('button', { name: /^Archived \([1-9]/ }), 'Archived', 'api.log');
+  await press(listRow(page, two), two, 'api.log');
+  const heading = page.getByRole('heading', { name: `${two} · archived`, exact: true });
+  await see(heading, 'the archived strategy', 'api.log');
+  await askOpen(page, chats, n, opening('runs', '', 'Runs'));
+  await isOn(page, '/runs');
+  await finish(page, chats, n++);
+  await backTo(page, 'Strategies').click();
+  await isOn(page, `/strategies?name=${two}`);
+  await see(heading, 'the archived strategy after the way back', 'api.log');
 });
 
 scenario('after Stop, a new or another conversation and the end of the session, a late event opens nothing', async (page) => {
@@ -603,6 +651,11 @@ scenario('on a phone the copilot closes when it opens a page, and its answer con
   await isOn(page, '/portfolio');
   await expect(copilot(page)).toBeHidden();
   await expect(copilotButton(page)).toBeFocused();
+  // the status is empty again, so a second opening of the Portfolio is announced too
+  const status = page.getByRole('status').filter({ hasText: 'Opened Portfolio' });
+  await expect(status).toHaveCount(1);
+  await openCopilot(page);
+  await expect(status).toHaveCount(0);
 });
 
 scenario('stop keeps the chat draft and late list errors preserve recovery guidance', async (page) => {
