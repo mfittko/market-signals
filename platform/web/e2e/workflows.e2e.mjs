@@ -3216,7 +3216,9 @@ scenario('with typed text the copilot asks before it fills in a form, and it ask
       await expect(field).toHaveAttribute('data-filled', '');
       if (form === SETTINGS_FORM) { // one press of Replace fills in several fields
         const two = { 'Fresh flip window': '3', 'Impulse volume multiple': '2.5' };
+        await copilot(page).getByRole('button', { name: 'Close', exact: true }).click(); // on a phone the open panel covers the page
         await field.fill(typed);
+        await openCopilot(page);
         await chats.send(0, filling(form, two));
         await answer(replaces(page), 'Replace');
         for (const [other, value] of Object.entries(two)) await expect(control(page, other), other).toHaveValue(value);
