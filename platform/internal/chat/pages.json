@@ -8,7 +8,7 @@
   {
     "name": "instrument",
     "title": "Instrument",
-    "shows": "The chart of one instrument in one timeframe with its signals, paper trades, news, prediction and agents. The operator starts agent checks here.",
+    "shows": "The chart of one instrument in one timeframe with its signals, paper trades, follow-through watches, news, prediction and agents. The operator starts agent checks here.",
     "id": "the instrument with an optional timeframe, as XAG/USD or XAG/USD M5",
     "actions": ["draft_alert_rule", "save_memory"]
   },
@@ -26,7 +26,7 @@
   {
     "name": "strategies",
     "title": "Strategies",
-    "shows": "All strategies, and the text, the versions, the weekly review and the paper scorecard of the open one.",
+    "shows": "All strategies, and the text, the versions, the weekly review and the paper scorecard of the open one. The operator creates a strategy and sharpens its text with the coach here.",
     "id": "the name of one strategy, or none",
     "filters": ["Filter strategies"],
     "forms": [{ "name": "Strategy text", "fields": ["Strategy prompt"] }],
@@ -41,7 +41,7 @@
   {
     "name": "run",
     "title": "Run",
-    "shows": "One agent run with its proposal, tool calls, model rounds and check result.",
+    "shows": "One agent run with its chart, its steps such as tool calls and model rounds, the agent proposal with its check result, the engine decision, the attempts and the market data at the time.",
     "id": "the number of the run, as 12"
   },
   {
@@ -64,7 +64,7 @@
   {
     "name": "settings",
     "title": "Settings",
-    "shows": "The paper bots, the watched markets with their notifications, the models, the signal filter and the theme, in the tabs Bots, Alerts, Models, Filter and Theme. No page of the console shows or activates the drafts of save_gate_prompt.",
+    "shows": "Tab Bots: the paper bots. Tab Alerts: the signal alerts per market and the notifications. Tab Models: the model for the chat, the signal filter and the bots, and the prediction model. Tab Filter: the settings of the signal filter and the news. Tab Theme: the design and the colours. No page of the console shows or activates the drafts of save_gate_prompt.",
     "filters": ["Tab"],
     "forms": [
       {
