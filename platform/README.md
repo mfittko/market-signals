@@ -669,6 +669,13 @@ a watched pair, the activation of a strategy version and the start of an agent c
   "old":...,"new":...,"notes":[...]}`. `old` and `new` are a text or a rule, and `old` is `null` for a new object. The card of a
   rule draft also has `watched`, which tells whether the settings watch the pair. The card holds nothing from the reply of the
   model. The text of a memory is the checked argument of the tool call. A failed or stopped turn sends no card.
+- The system text asks the model for at most three short sentences about a card. The tool result that the model reads is a copy of
+  the card with a `note` that nothing is done yet. For an alert rule, the copy differs from the card in two more points:
+  - It leaves out `cooldownBars` of an old or a new rule with the mode `once`, because only the mode `repeat` uses it.
+  - For a rule draft with a price level, it adds `"lastBar":"2026-12-29T18:55:00Z","levels":[{"level":82,"atrAboveClose":11.7}]`.
+    `atrAboveClose` is the level minus the close of the last stored bar, in units of the Wilder ATR of 14 bars, and it is negative
+    for a level below the close. The bars are those of the instrument and the timeframe of the rule. Both fields are absent when
+    fewer than 15 bars are stored, when the ATR is 0 or when the read of the bars fails. The card appears in each case.
 - The click sends `{"id":...,"threadId":...}` to `POST /api/v1/chat/confirm`, for a rule draft also with `expiresAt`. The
   transaction of the change builds the card again and compares it with the shown one. For a rule draft it leaves out the
   new expiry, `watched` and `notes`. For a bot it also compares what the notes depend on: the entry of the bot, its active strategy
