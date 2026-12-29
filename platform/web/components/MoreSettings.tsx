@@ -203,7 +203,7 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
   });
   // numeric fields refuse non-numbers natively: Number("abc") would send NaN, which JSON turns into a silent reset
   const field = (k: keyof typeof f, hint?: string) => (
-    <label>{LABELS[k]}{hint && <span className="muted small"> ({hint})</span>}<input data-copilot={k === 'filterMaxCompletionTokens' ? undefined : LABELS[k]} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} inputMode="decimal" pattern="\s*\d*(\.\d+)?\s*" title="a number, or blank for the default" /></label>
+    <label>{LABELS[k]}{hint && <span className="muted small"> ({hint})</span>}<input data-copilot={k === 'filterMaxCompletionTokens' ? undefined : LABELS[k]} value={f[k]} onChange={(e) => { const { value } = e.target; setF((old) => ({ ...old, [k]: value })); }} inputMode="decimal" pattern="\s*\d*(\.\d+)?\s*" title="a number, or blank for the default" /></label>
   );
   const submit = (e: React.FormEvent) => {
     e.preventDefault();

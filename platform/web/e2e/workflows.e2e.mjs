@@ -3214,6 +3214,15 @@ scenario('with typed text the copilot asks before it fills in a form, and it ask
       await expect(line(page)).toHaveText(`Filled in ${form}`);
       await expect(field).toHaveValue(text);
       await expect(field).toHaveAttribute('data-filled', '');
+      if (form === SETTINGS_FORM) { // one press of Replace fills in several fields
+        const two = { 'Fresh flip window': '3', 'Impulse volume multiple': '2.5' };
+        await field.fill(typed);
+        await chats.send(0, filling(form, two));
+        await answer(replaces(page), 'Replace');
+        for (const [other, value] of Object.entries(two)) await expect(control(page, other), other).toHaveValue(value);
+        await isFilled(page, form, Object.keys(two));
+        await expect(field).toHaveValue(typed);
+      }
       // text of the copilot alone counts as text of the page too
       await page.reload({ waitUntil: 'load' });
       await openCopilot(page);

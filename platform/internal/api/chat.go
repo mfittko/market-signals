@@ -269,7 +269,7 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 		return send(map[string]string{"type": "tool", "name": name, "state": state})
 	}
 	tools.View, tools.Pages = scope, chat.Pages
-	tools.At = b.Page
+	tools.At, tools.ID = b.Page, b.ID
 	tools.Fill = func(_ context.Context, label string, fields []chat.FieldValue) error {
 		return send(map[string]any{"type": "fill", "label": label, "fields": fields})
 	}

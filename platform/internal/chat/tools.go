@@ -34,6 +34,7 @@ type ToolGateway struct {
 	Progress   func(name, state string) error
 	Pages      []Page // the system text, the closed list of open_page, its check and its recovery come from here
 	At         string // the name of the page that the copilot sees
+	ID         string // the id of that page, empty when it has none or nothing is open there
 	// Fill sends checked fields to the console, which fills them in on the page At. It stores nothing.
 	Fill func(ctx context.Context, label string, fields []FieldValue) error
 	// Open checks the id, opens the page in the console and returns its data and the chart of the later tools.
@@ -333,7 +334,7 @@ func (g *ToolGateway) openPage(ctx context.Context, a map[string]any) (string, e
 		return "", err
 	}
 	g.opened, g.View = true, view
-	g.At = name
+	g.At, g.ID = name, id
 	return string(data), nil
 }
 

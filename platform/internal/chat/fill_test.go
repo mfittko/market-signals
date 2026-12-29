@@ -44,6 +44,28 @@ func TestFillFormFieldsOfTheMap(t *testing.T) {
 	}
 }
 
+const noStrategy = "form: Strategy text belongs to one item of the page strategies, and you saw none open. Open the item by its name first with open_page"
+
+func TestFillFormAfterOpenPageWithoutAnID(t *testing.T) {
+	var fills []string
+	g := &ToolGateway{Pages: Pages, At: "strategies", ID: "Trend", Fill: func(_ context.Context, label string, _ []FieldValue) error {
+		fills = append(fills, label)
+		return nil
+	}, Open: func(context.Context, Page, string) (json.RawMessage, Thread, error) { return nil, Thread{}, nil }}
+	if _, err := g.openPage(t.Context(), map[string]any{"page": "strategies"}); err != nil {
+		t.Fatal(err)
+	}
+	args := func(form, field, value string) map[string]any {
+		return map[string]any{"form": form, "fields": []any{map[string]any{"field": field, "value": value}}}
+	}
+	if _, err := g.fillForm(t.Context(), args("Strategy text", "Strategy prompt", "Buy.")); err == nil || !strings.HasPrefix(err.Error(), noStrategy) || fills != nil {
+		t.Errorf("filled in %q, err %v", fills, err)
+	}
+	if _, err := g.fillForm(t.Context(), args(filtersForm, "Filter strategies", "All")); err != nil || len(fills) != 1 {
+		t.Errorf("filled in %q, err %v", fills, err)
+	}
+}
+
 // Each script holds the arguments of the fill_form calls of one answer, one call for each model step.
 func TestModelStepsFillForm(t *testing.T) {
 	const good, sent = `{"form":"Strategy text","fields":[{"field":"Strategy prompt","value":"Buy."}]}`, `Strategy text [{"field":"Strategy prompt","value":"Buy."}]`
@@ -54,16 +76,18 @@ func TestModelStepsFillForm(t *testing.T) {
 		return `{"form":"Strategy text","fields":[{"field":"Strategy prompt","value":` + value + `}]}`
 	}
 	for name, tc := range map[string]struct {
-		at    string
+		at    string // the page that the copilot sees and its id
 		args  string
 		fills string // the sent label and fields, empty for a refusal
 		want  string // the start of a refusal
 	}{
-		"strategy text":            {"strategies", good, sent, ""},
-		"longest text":             {"strategies", text(`"` + long + `"`), `Strategy text [{"field":"Strategy prompt","value":"` + long + `"}]`, ""},
-		"text above the limit":     {"strategies", text(`"` + long + `x"`), "", "Strategy prompt: expected a text of 1 to 32768 bytes"},
-		"blank text":               {"strategies", text(`" "`), "", "Strategy prompt: expected a text"},
-		"list as text":             {"strategies", text(`["Buy."]`), "", "Strategy prompt: expected a text"},
+		"strategy text":            {"strategies Trend", good, sent, ""},
+		"no open strategy":         {"strategies", good, "", noStrategy},
+		"filter, no open strategy": {"strategies", `{"form":"filters","fields":[{"field":"Filter strategies","value":"All"}]}`, `Filter strategies: All [{"field":"Filter strategies","value":"All"}]`, ""},
+		"longest text":             {"strategies Trend", text(`"` + long + `"`), `Strategy text [{"field":"Strategy prompt","value":"` + long + `"}]`, ""},
+		"text above the limit":     {"strategies Trend", text(`"` + long + `x"`), "", "Strategy prompt: expected a text of 1 to 32768 bytes"},
+		"blank text":               {"strategies Trend", text(`" "`), "", "Strategy prompt: expected a text"},
+		"list as text":             {"strategies Trend", text(`["Buy."]`), "", "Strategy prompt: expected a text"},
 		"numbers and a tick box":   {"settings", settingsForm + `{"field":"Fresh flip window","value":3},{"field":"Impulse volume multiple","value":" 2.50 "},{"field":"Impulse cooldown","value":""},{"field":"Show source footnotes on breaking news","value":false}]}`, `Signal filter and news [{"field":"Fresh flip window","value":"3"},{"field":"Impulse volume multiple","value":"2.5"},{"field":"Impulse cooldown","value":""},{"field":"Show source footnotes on breaking news","value":"off"}]`, ""},
 		"number that is refused":   {"settings", settingsForm + `{"field":"Impulse volume multiple","value":"0.5"}]}`, "", "Impulse volume multiple: impulseVolMult: must be a number >= 1"},
 		"part of a bar":            {"settings", settingsForm + `{"field":"Fresh flip window","value":1.5}]}`, "", "Fresh flip window: freshBars: must be an integer from 0"},
@@ -86,15 +110,16 @@ func TestModelStepsFillForm(t *testing.T) {
 		"address as form":          {"strategies", `{"form":"/strategies","fields":[]}`, "", forms},
 		"number as form":           {"strategies", `{"form":7}`, "", forms},
 		"no arguments":             {"strategies", `{}`, "", forms},
-		"no fields":                {"strategies", `{"form":"Strategy text"}`, "", "fields: expected a list of objects with field and value, field is one of: Strategy prompt"},
-		"text as fields":           {"strategies", `{"form":"Strategy text","fields":"Buy."}`, "", "fields: expected a list"},
-		"text as field":            {"strategies", `{"form":"Strategy text","fields":["Buy."]}`, "", "field: unknown, expected one of: Strategy prompt"},
+		"no fields":                {"strategies Trend", `{"form":"Strategy text"}`, "", "fields: expected a list of objects with field and value, field is one of: Strategy prompt"},
+		"text as fields":           {"strategies Trend", `{"form":"Strategy text","fields":"Buy."}`, "", "fields: expected a list"},
+		"text as field":            {"strategies Trend", `{"form":"Strategy text","fields":["Buy."]}`, "", "field: unknown, expected one of: Strategy prompt"},
 		"unknown argument":         {"strategies", `{"form":"Strategy text","fields":[],"address":"/settings"}`, "", "unknown argument, expected form and fields"},
 		"filter from the database": {"desk", `{"form":"filters","fields":[{"field":"Market","value":"all"}]}`, "", "tool unavailable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var fills, results []string
-			g := &ToolGateway{Pages: Pages, At: tc.at, Fill: func(_ context.Context, label string, fields []FieldValue) error {
+			at, id, _ := strings.Cut(tc.at, " ")
+			g := &ToolGateway{Pages: Pages, At: at, ID: id, Fill: func(_ context.Context, label string, fields []FieldValue) error {
 				raw, _ := json.Marshal(fields)
 				fills = append(fills, label+" "+string(raw))
 				return nil
@@ -102,7 +127,7 @@ func TestModelStepsFillForm(t *testing.T) {
 				return json.RawMessage(`{}`), Thread{}, nil
 			}}
 			// after the tested call, the same answer opens the form and fills it in
-			script := []toolCall{{name: fillForm, args: json.RawMessage(tc.args)}, {name: openPage, args: json.RawMessage(`{"page":"strategies"}`)}, {name: fillForm, args: json.RawMessage(good)}}
+			script := []toolCall{{name: fillForm, args: json.RawMessage(tc.args)}, {name: openPage, args: json.RawMessage(`{"page":"strategies","id":"Trend"}`)}, {name: fillForm, args: json.RawMessage(good)}}
 			calls := 0
 			model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, any) {
 				if last := req.Messages[len(req.Messages)-1]; last["role"] == "tool" {

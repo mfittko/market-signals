@@ -96,7 +96,8 @@ func (g *ToolGateway) fillForm(ctx context.Context, a map[string]any) (string, e
 		"because the operator can keep typed text or leave the page. A filter acts at once, and only the operator can save a form.", g.Fill(ctx, label, fields)
 }
 
-// formOf returns the page of a form and its fields. The page must be the one that the copilot sees.
+// formOf returns the page of a form and its fields. The page must be the one that the copilot sees. The console refuses a form
+// of a page that takes an id when the copilot saw none, so formOf refuses it too.
 func (g *ToolGateway) formOf(form string) (Page, []string, error) {
 	for _, p := range g.Pages {
 		if form == filtersForm && p.Name == g.At && len(p.Filters) > 0 {
@@ -104,6 +105,9 @@ func (g *ToolGateway) formOf(form string) (Page, []string, error) {
 		}
 		for _, f := range p.Forms {
 			if f.Name == form && p.Name == g.At {
+				if p.ID != "" && g.ID == "" {
+					return p, nil, Refuse("form: %s belongs to one item of the page %s, and you saw none open. Open the item by its name first with open_page", form, p.Name)
+				}
 				return p, f.Fields, nil
 			}
 			if f.Name == form {
