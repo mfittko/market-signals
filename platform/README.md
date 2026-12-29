@@ -674,7 +674,8 @@ a watched pair, the activation of a strategy version and the start of an agent c
   transaction of the change builds the card again and compares it with the shown one. For a rule draft it leaves out the
   new expiry, `watched` and `notes`. For a bot it also compares what the notes depend on: the entry of the bot, its active strategy
   version with the scope, the pause, the halt, the switch for paid decisions and the open positions. For a strategy it also compares the
-  highest version, and for a check the whole configuration of the agent.
+  highest version, all agents that have the strategy, and all watched pairs whose bot is on and has the strategy, also when no
+  active version covers the pair. For a check it also compares the whole configuration of the agent.
 - The answer is `{"ok":true,"id":<number of the rule, memory or run>}`, for a pair or a strategy without `id`, or one of these errors:
 
 | Status | Meaning | The card |

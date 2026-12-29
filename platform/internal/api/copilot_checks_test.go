@@ -257,7 +257,7 @@ func TestTheCardOfAVersionNamesWhoUsesTheStrategy(t *testing.T) {
 	}
 	event, click := a.card(activateCall("trend", 1), `{"role":"assistant","content":"I activated v9 of silver."}`)
 	want := map[string]any{"type": "card", "id": event["id"], "action": "activate_strategy", "object": "trend", "old": "v2", "new": "v1",
-		"notes": []any{"Agents that use it now: WTI agent, Agent 0, Agent 1, Agent 2, Agent 3 and 2 more.", "Bots that are on and use it now: WTICO/USD M5."}}
+		"notes": []any{"Agents that use it now: WTI agent, Agent 0, Agent 1, Agent 2, Agent 3 and 2 more.", "Bots that are on and have this strategy: WTICO/USD M5."}}
 	if !reflect.DeepEqual(event, want) {
 		t.Errorf("card %v, want %v", event, want)
 	}
@@ -268,7 +268,7 @@ func TestTheCardOfAVersionNamesWhoUsesTheStrategy(t *testing.T) {
 	seedExec(t, a.Server, `UPDATE strategies SET active=0`)
 	seedExec(t, a.Server, `UPDATE agents SET strategy_name=NULL`)
 	event, click = a.card(activateCall("trend", 3))
-	if event["old"] != nil || event["new"] != "v3" || !reflect.DeepEqual(event["notes"], any([]any{"No agent and no bot that is on uses it now."})) {
+	if event["old"] != nil || event["new"] != "v3" || !reflect.DeepEqual(event["notes"], any([]any{"Bots that are on and have this strategy: WTICO/USD M5."})) {
 		t.Errorf("card %v", event)
 	}
 	if code, body := confirm(a.Server, click); code != 200 {
@@ -276,6 +276,62 @@ func TestTheCardOfAVersionNamesWhoUsesTheStrategy(t *testing.T) {
 	}
 	if _, log := a.stored(); log != "1 copilot activate_strategy trend v2 v1|2 copilot activate_strategy trend  v3" {
 		t.Errorf("log %s", log)
+	}
+}
+
+// trendBots watches the pairs and switches on a bot with the strategy trend for each of them.
+func (a *actionServer) trendBots(pairs ...string) {
+	a.t.Helper()
+	bots := map[string]any{}
+	for _, pair := range pairs {
+		bots[pair] = map[string]any{"enabled": true, "strategyName": "trend"}
+	}
+	a.save(map[string]any{"watchers": strings.Join(pairs, ","), "bot": map[string]any{"bots": bots}})
+}
+
+func TestTheCardOfAVersionNamesTheBotsThatItStartsAndStops(t *testing.T) {
+	const both = "Bots that are on and have this strategy: EUR/USD M5, WTICO/USD M5."
+	for name, tc := range map[string]struct {
+		change string
+		pairs  []string
+		notes  []any
+	}{
+		"no bot":            {change: `UPDATE strategies SET active=0`, notes: []any{"No agent and no bot that is on uses it now."}},
+		"no active version": {`UPDATE strategies SET active=0`, []string{"WTICO/USD|M5", "EUR/USD|M5"}, []any{both}},
+		"a wider scope":     {`UPDATE strategies SET instruments='EUR/USD|M5' WHERE version=2`, []string{"WTICO/USD|M5", "EUR/USD|M5"}, []any{both}},
+		"a narrower scope": {`UPDATE strategies SET instruments='EUR/USD | M5' WHERE version=3`, []string{"WTICO/USD|M5", "EUR/USD|M5"},
+			[]any{both, "v3 does not cover WTICO/USD M5, so a bot there opens nothing."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newCardServer(t)
+			seedExec(t, a.Server, `UPDATE agents SET strategy_name=NULL`)
+			seedExec(t, a.Server, tc.change)
+			if len(tc.pairs) > 0 {
+				a.trendBots(tc.pairs...)
+			}
+			if event, _ := a.card(activateCall("trend", 3)); !reflect.DeepEqual(event["notes"], any(tc.notes)) {
+				t.Errorf("notes %v, want %v", event["notes"], tc.notes)
+			}
+		})
+	}
+}
+
+func TestABotSwitchedOnAfterTheCardStopsTheActivation(t *testing.T) {
+	for name, change := range map[string]string{
+		"no active version":                   `UPDATE strategies SET active=0`,
+		"an active version without this pair": `UPDATE strategies SET instruments='EUR/USD|M5' WHERE version=2`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newCardServer(t)
+			seedExec(t, a.Server, change)
+			_, click := a.card(activateCall("trend", 3))
+			a.trendBots("WTICO/USD|M5")
+			before := a.tables()
+			if code, body := confirm(a.Server, click); code != 412 || !strings.Contains(body, "Not done. The state changed. Ask again.") {
+				t.Errorf("got %d %s", code, body)
+			}
+			a.unchanged(name, before)
+		})
 	}
 }
 

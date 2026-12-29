@@ -2361,7 +2361,7 @@ scenario('an open Strategies page shows the version that a card activated, and t
     const card = conversation(page).getByRole('form').last();
     await expect(card).toHaveAccessibleName('Activate a strategy version');
     await cardShows(card, ['Activate this version?', name, `Now: v${from}`, `New: v${to}`, 'No agent and no bot that is on uses it now.'], []);
-    const link = card.getByRole('link', { name: 'Read the text on the Strategies page', exact: true });
+    const link = card.getByRole('link', { name: `Read v${to} on the Strategies page: press Load in Versions`, exact: true });
     await expect(link).toHaveAttribute('href', `/strategies?name=${encodeURIComponent(name)}`);
     await expect(link).toHaveAttribute('target', '_blank');
     await card.getByRole('button', { name: 'Activate', exact: true }).press('Enter');

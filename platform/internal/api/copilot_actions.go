@@ -604,9 +604,11 @@ func (s *Server) activateStrategy(ctx context.Context, tx *sql.Tx, args map[stri
 	var highest int
 	var found bool
 	var versions string
+	var next strategy.Active
 	if err := tx.QueryRowContext(ctx, `SELECT max(version), count(*) FILTER (WHERE version=$2 AND NOT archived) > 0,
-			group_concat(version, ', ' ORDER BY version DESC) FILTER (WHERE NOT archived)
-		FROM strategies WHERE name=$1`, name, number).Scan(&highest, &found, &versions); err != nil {
+			group_concat(version, ', ' ORDER BY version DESC) FILTER (WHERE NOT archived),
+			coalesce(max(instruments) FILTER (WHERE version=$2), '')
+		FROM strategies WHERE name=$1`, name, number).Scan(&highest, &found, &versions, &next.Instruments); err != nil {
 		return c, err
 	}
 	version, active := int(number), list[i].ActiveVersion
@@ -620,24 +622,39 @@ func (s *Server) activateStrategy(ctx context.Context, tx *sql.Tx, args map[stri
 	if err != nil {
 		return c, err
 	}
-	bots, err := botPairs(ctx, tx)
+	cfg, err := settings.Load(ctx, tx)
 	if err != nil {
 		return c, err
 	}
-	var users, pairs, notes []string
+	var users, pairs, outside, notes []string
 	for _, a := range agents {
 		if a.StrategyName == name {
 			users = append(users, a.Name)
 		}
 	}
-	for _, pair := range bots[name] {
+	// botPairs leaves out a bot that the active version does not cover, but the new version can start it
+	for _, pair := range slices.Sorted(maps.Keys(settings.WatchedPairs(cfg.Values))) {
+		instrument, granularity, _ := strings.Cut(pair, "|")
+		bot, err := strategy.ResolveBotFor(ctx, cfg.Values, instrument, granularity, strategy.Store{Q: tx})
+		if err != nil {
+			return c, err
+		}
+		if !bot.Enabled || bot.StrategyName == nil || *bot.StrategyName != name {
+			continue
+		}
 		pairs = append(pairs, shownPair(pair))
+		if !next.InScope(instrument, granularity) {
+			outside = append(outside, shownPair(pair))
+		}
 	}
 	if len(users) > 0 {
 		notes = append(notes, "Agents that use it now: "+firstNames(users)+".")
 	}
 	if len(pairs) > 0 {
-		notes = append(notes, "Bots that are on and use it now: "+firstNames(pairs)+".")
+		notes = append(notes, "Bots that are on and have this strategy: "+firstNames(pairs)+".")
+	}
+	if len(outside) > 0 {
+		notes = append(notes, fmt.Sprintf("v%d does not cover %s, so a bot there opens nothing.", version, firstNames(outside)))
 	}
 	if len(notes) == 0 {
 		notes = []string{"No agent and no bot that is on uses it now."}

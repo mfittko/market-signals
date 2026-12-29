@@ -88,7 +88,7 @@ const ACTIONS: Record<Action['action'], (next: string, object: string) => Pick<F
   }),
   activate_strategy: (next, name) => ({
     name: 'Activate a strategy version', title: 'Activate this version?', button: 'Activate', done: () => `${next} is the active version now.`,
-    link: inNewTab(strategyPage(name), 'Read the text on the Strategies page'),
+    link: inNewTab(strategyPage(name), `Read ${next} on the Strategies page: press Load in Versions`),
     unknown: <>Check the {inNewTab(strategyPage(name), 'Strategies page')}.</>, reread: () => dispatchEvent(new Event(STRATEGIES_CHANGED)),
   }),
   start_check: () => ({
