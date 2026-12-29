@@ -74,6 +74,8 @@ The copilot runs on your configured model provider: on OpenAI, on an OpenAI-comp
 
 A conversation is not tied to a chart, so you can continue it on another page. "History" lists all saved conversations, the newest first, and you can reopen one there. With tools, the copilot can open a page for you, for example when you ask "Show me the silver chart", and a button in the conversation leads back to the page before. When you typed on a page, it asks before it leaves that page. On your Claude Code login it cannot open pages. With tools, it can also save an inactive draft of a strategy or gate prompt, which you activate yourself. It can also propose a memory or draft an alert rule. A memory is saved only after you press "Confirm memory", and a rule only after you press "Create".
 
+With tools, the copilot can also set the filters of a page, change the tab of the Settings page and fill in two forms: the text of a strategy and "Signal filter and news" in Settings. Ask for example "Open the strategy silver-trend and add a time stop". A filled field has a dashed frame and the text "Filled in by the copilot, not saved". The copilot never presses Save. Read the text first, because Save makes a strategy text the active version. When you typed on the page, the copilot asks before it replaces text in a form.
+
 ## Ask an agent
 
 Press "Check this one now" on an agent, or "Check all now" to ask every model agent of the market. The console freezes the current state and asks the agent whether its strategy's entry conditions hold, and the answer arrives within seconds. The run page shows every tool call, every model round and the result of the safety checks.

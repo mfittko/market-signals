@@ -106,6 +106,19 @@ for (const { name: design, rules, themes } of DESIGNS) test(`${design}: the bord
   assert.deepEqual(low, []);
 });
 
+for (const { name: design, rules, themes } of DESIGNS) test(`${design}: the mark of a field that the copilot filled in has a contrast of at least 3 to the field, its card and the page in light and dark`, () => {
+  const marks = rules.filter(({ selector, decl }) => selector.includes('[data-filled]') && decl.border);
+  assert.deepEqual(marks.map((r) => r.selector), ['.page [data-filled]', '.form label:has([type=checkbox][data-filled])']);
+  for (const [name, theme] of Object.entries(themes)) {
+    for (const { selector, decl } of marks) {
+      for (const against of ['--surface', '--bg', ...rules.filter((r) => ['textarea', 'input:not([type=checkbox])'].includes(r.selector)).map((r) => r.decl.background)]) {
+        const r = ratio(resolve(decl.border.replace('2px dashed ', ''), theme), resolve(against.replace(/^(--.+)/, 'var($1)'), theme));
+        assert.ok(r >= 3, `${name} ${selector} on ${against} ${r.toFixed(2)}`);
+      }
+    }
+  }
+});
+
 test('button, wizard, tab and chart price label text uses no literal white', () => {
   const white = /#fff(?:fff)?\b|\bwhite\b/i;
   const literal = rules.filter(({ selector, decl }) => /button|wizard|tabs|seg/.test(selector) && white.test(decl.color ?? '')).map((r) => r.selector);

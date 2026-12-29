@@ -16,6 +16,9 @@ type Page struct {
 	Filters []string `json:"filters,omitempty"`
 	Forms   []Form   `json:"forms,omitempty"`
 	Actions []string `json:"actions,omitempty"` // the names of chat tools
+
+	// Values holds the values of a filter or a field whose closed list never changes. A tick box has "on" and "off".
+	Values map[string][]string `json:"values,omitempty"`
 }
 
 type Form struct {
@@ -48,7 +51,8 @@ func pageNames(pages []Page) (names []string) {
 func pageText(pages []Page) string {
 	list, _ := json.Marshal(pages)
 	return "\nThe pages of the console follow as JSON. id is the form of the id that open_page takes, and a page without it takes none. " +
-		"filters and forms are controls that only the operator can use. Say where they are, and never say that you set or filled one. " +
+		"filters and forms are controls of the page, and values lists what some of them take. With the tool fill_form you can set a filter and fill in a form on the page that the operator sees. " +
+		"You can never save a form: only the operator presses Save, so say that a filled form is not saved. Without the tool, say where the controls are. Never say that you set or filled one when no tool result says so. " +
 		"The name of a control can be missing on the screen, so also say what it does. " +
 		"actions are your tools for the subject of the page. They work from every page and only make a draft or a proposal. " +
 		"Without these tools you cannot open a page or do an action. A page can have more controls than the list names. " +

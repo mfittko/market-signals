@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 import { readChat, type Draft, type Memory, type Target } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import type { Fill } from '@/lib/chat-stream';
 import { api, askLogin, type ApiError } from '@/lib/api';
 import { ConfirmDialog, Loading, returnFocus } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
@@ -13,7 +14,9 @@ type Thread = { id: string; title: string; instrument: string | null; granularit
 type Tool = { name: string; state: 'running' | 'done' };
 export type Place = Target & { href: string }; // a page with its full address
 export type Leave = (to: Target & { href?: string }, opened?: (back?: Place) => void) => void;
+export type FillIn = (event: Fill, at: Omit<Target, 'label'>, signal: AbortSignal, done: (filled: boolean) => void) => void;
 type Msg = {
+  fills?: { label: string; done?: boolean }[]; // the forms and filters that the answer filled in, or did not
   id: string; role: 'user' | 'assistant'; content: string; unconfirmed?: boolean;
   tools?: Tool[]; memories?: (Memory & { outcome?: string })[]; drafts?: Draft[];
   opened?: { label: string; done?: boolean; back?: Place }; // the page that the answer opened, or did not open
@@ -30,11 +33,13 @@ type Props = {
   waiting: boolean; // the page has not reported its chart yet
   onClose: () => void;
   onLeave: Leave;
+  where: () => Omit<Target, 'label'>; // the page of now
+  onFill: FillIn;
   children: ReactNode; // what the copilot sees of the page
 };
 
 // The content of the panel: the title with its buttons, one conversation or the list of all, and the message field.
-export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLeave, children }: Props) {
+export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLeave, where, onFill, children }: Props) {
   const [listed, setListed] = useState(false); // the list stands in place of the conversation
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -142,7 +147,8 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
     setText(''); setError(null); setBusy(true); setListed(false);
     const ctl = new AbortController();
     abort.current = ctl;
-    const draftId = `draft:${msgs.length}`, questionId = `question:${msgs.length}`;
+    let at = where(); // the page that the copilot sees
+    const draftId =`draft:${msgs.length}`, questionId = `question:${msgs.length}`;
     const update = (patch: Partial<Msg>) => setMsgs(ms => ms.map(m => m.id === draftId ? { ...m, ...patch } : m));
     setMsgs(m => [...m, { id: questionId, role: 'user', content: message, unconfirmed: true }, { id: draftId, role: 'assistant', content: '' }]);
     try {
@@ -157,10 +163,14 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
       }
       let content = '';
       const tools: Tool[] = [];
+      const fills: NonNullable<Msg['fills']> = [];
       const { reply, memories, drafts } = await readChat(res.body, ctl.signal, ev => {
         if (ev.type === 'thread') setThreadId(ev.id);
         else if (ev.type === 'turn') {
           setMsgs(ms => ms.map(m => m.id === questionId ? { ...m, id: ev.id, unconfirmed: false } : m));
+        } else if (ev.type === 'fill') {
+          const line = { label: ev.label }, n = fills.push(line) - 1;
+          onFill(ev, at, ctl.signal, (done) => { fills[n] = { ...line, done }; update({ fills: [...fills] }); });
         } else if (ev.type === 'tool') {
           if (ev.state === 'running') tools.push(ev);
           else tools[tools.length - 1] = ev;
@@ -169,6 +179,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
           content += ev.text;
           update({ content });
         } else {
+          at = ev; // the later fields of the answer belong to the opened page
           update({ opened: { label: ev.label } }); // until the operator agrees to leave the page
           onLeave(ev, (back) => update({ opened: { label: ev.label, done: true, back } }));
         }
@@ -179,8 +190,8 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
       if (ctl.signal.aborted) return;
       ctl.abort();
       setError(`${failure(err)} Check Settings for an enabled OpenAI, OpenAI-compatible or Claude Code model.`);
-      // the way back from an opened page stays
-      setMsgs(ms => ms.filter(m => m.id !== draftId || m.opened).map(m => m.id === draftId ? { ...m, content: '', tools: [] } : m));
+      // the way back from an opened page and the lines about fields stay
+      setMsgs(ms => ms.filter(m => m.id !== draftId || m.opened || m.fills).map(m => m.id === draftId ? { ...m, content: '', tools: [] } : m));
     } finally { if (abort.current === ctl) setBusy(false); }
   };
 
@@ -264,6 +275,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
                   {m.opened.back && <button type="button" className="ghost" onClick={() => onLeave(m.opened!.back!)}>Back to {m.opened.back.label}</button>}
                 </div>
               )}
+              {m.fills?.map((f, index) => f.done !== undefined && <div key={index} className="opened small"><span>{f.done ? 'Filled in' : 'Not filled in:'} <strong>{f.label}</strong></span></div>)}
               {busy && i === msgs.length - 1 && !m.content && (
                 <div className="small muted think"><span className="dot pulse" aria-hidden="true" />{m.tools?.some((t) => t.state === 'running') ? 'Fetching data' : m.tools?.length ? 'Reading the results' : 'Thinking'}… {elapsed}s</div>
               )}

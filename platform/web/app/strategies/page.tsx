@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { api, type ApiError } from '@/lib/api';
 import { ContractError, evaluationSchema, reviewsSchema, type Evaluation, type Reviews } from '@/lib/contract';
+import { FILLED, unmarkReplaced } from '@/lib/copilot-fill';
 import { strategyConflict } from '@/lib/strategy-conflict';
 import { day } from '@/lib/time';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
@@ -234,6 +235,7 @@ export default function StrategiesPage() {
     copilot.report({ strategy: opened || undefined, selected: wizard ? null : sel, visit });
     return () => copilot.report(null);
   }, [copilot, opened, wizard, sel, visit]);
+  useEffect(() => unmarkReplaced(editor.current), [draft]); // Discard, Load and the coach replace the text of the copilot
   const dirty = active != null && draft.trim() !== active.prompt.trim();
   const unsaved = versions.length > 0 && versions.every((v) => v.prompt.trim() !== draft.trim());
   const diff = useMemo(() => (active ? diffLines(active.prompt, draft) : []), [active, draft]);
@@ -302,9 +304,9 @@ export default function StrategiesPage() {
       {msg && <p ref={msgEl} tabIndex={-1} className={`msg ${msg.ok ? 'ok' : 'err'}`} role={msg.ok ? 'status' : 'alert'}>{msg.text}{(msg.reload || !list) && <> <button className="ghost" disabled={busy} onClick={(e) => (list ? void run(sel!, async () => {}) : askFirst(e, () => window.location.reload()))}>Reload</button></>}</p>}
       <div className="grid strat">
         <Card title="All strategies">
-          <div role="group" aria-label="Filter strategies" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+          <div role="group" aria-label="Filter strategies" data-copilot="Filter strategies" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
             {FILTERS.map(([k, label]) => (
-              <button key={k} className={filter === k ? "" : "ghost"} aria-pressed={filter === k} onClick={() => setFilter(k)}>
+              <button key={k} value={label} className={filter === k ? "" : "ghost"} aria-pressed={filter === k} onClick={() => setFilter(k)}>
                 {label} ({(list ?? []).filter((s) => matches(s, k)).length})
               </button>
             ))}
@@ -348,15 +350,18 @@ export default function StrategiesPage() {
                   onClick={(e) => { e.currentTarget.focus(); archiveDialog.current?.showModal(); }}>Archive</button>}>
               {archived && <p className="msg" style={{ marginTop: 0 }}>This strategy is archived. It is read-only and no agent can use it.</p>}
               {!archived && cur && inUse(cur) && <p className="muted small" style={{ marginTop: 0 }}>Used by {[cur.agents > 0 && count(cur.agents, 'agent'), cur.bots > 0 && count(cur.bots, 'bot')].filter(Boolean).join(' and ')}. Archive unlocks when none use it.{cur.bots > 0 && <> Switch each bot off or change its strategy under <Link href="/settings#bots">Paper bots in Settings</Link>.</>}</p>}
-              <textarea ref={editor} value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} aria-label="Strategy prompt" readOnly={archived || busy}
-                style={{ width: '100%', fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5, boxSizing: 'border-box' }} />
-              <div ref={saveRow} style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
-                <button disabled={busy || !dirty || !draft.trim()} onClick={() => void run(sel, () => save(sel, draft), `${sel}: Saved as a new version. It is active now.`)}>
-                  Save as v{(versions[0]?.version ?? 0) + 1}
-                </button>
-                <button className="ghost" disabled={!dirty} onClick={() => setDraft(active.prompt)}>Discard changes</button>
-                <span className="muted small">{draft.length.toLocaleString()} / 32,768 characters</span>
-              </div>
+              <form onSubmit={(e) => { e.preventDefault(); void run(sel, () => save(sel, draft), `${sel}: Saved as a new version. It is active now.`); }}>
+                <textarea ref={editor} value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} aria-label="Strategy prompt" data-copilot="Strategy prompt" readOnly={archived || busy}
+                  style={{ width: '100%', fontFamily: 'ui-monospace, monospace', fontSize: 13, lineHeight: 1.5, boxSizing: 'border-box' }} />
+                <div ref={saveRow} style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
+                  <div className="save-filled">
+                    <button type="submit" disabled={busy || !dirty || !draft.trim()}>Save as v{(versions[0]?.version ?? 0) + 1}</button>
+                    <span>{FILLED}</span>
+                  </div>
+                  <button type="button" className="ghost" disabled={!dirty} onClick={() => setDraft(active.prompt)}>Discard changes</button>
+                  <span className="muted small">{draft.length.toLocaleString()} / 32,768 characters</span>
+                </div>
+              </form>
               {dirty && (
                 <details open style={{ marginTop: 12 }}>
                   <summary>Changes against v{active.version}</summary>

@@ -135,6 +135,9 @@ func validToolArgs(name string, schema map[string]any, args string) bool {
 	if schema == nil || json.Unmarshal([]byte(args), &object) != nil || object == nil {
 		return false
 	}
+	if name == fillForm { // it checks all its arguments itself, in the same way
+		return true
+	}
 	required, _ := schema["required"].([]string)
 	for _, key := range required {
 		if object[key] == nil && name != openPage {

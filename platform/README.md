@@ -586,9 +586,31 @@ visible label or the accessible name of the control or of its group. `Tab` and `
 name can be missing on the screen, and the system text says so. The file holds no live value and no secret.
 
 - Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,000 tokens, also for a model
-  without tools. The text says that only the operator uses the filters and forms.
+  without tools. The text says that only the operator saves a form.
 - The running console does not read the file. `pnpm test` compares it with the menu and with `web/lib/copilot-pages.ts`, and a
   Go test compares its actions with the chat tools. Change the file together with a page, its filters or its forms.
+
+### Filters and forms that the copilot fills in
+
+The chat tool `fill_form` takes the name of a form and a list of fields with their values. The form `filters` stands for the
+filters of the page. The tool stores nothing, and no code presses Save (`internal/chat/fill.go`, `web/lib/copilot-fill.ts`).
+
+- `values` in the map holds the closed lists that never change. The markets, the instruments of the Runs page and the pairs
+  of the Evaluation page come from the database. A number passes the check of its setting. The strategy text has at most
+  32,768 bytes. `filterMaxCompletionTokens`, `NEWSAPI_AI_MODE` and `GNEWS_MODE` stay out of the map, because they change paid calls.
+- The server checks all fields before it sends one event, `{"type":"fill","label":...,"fields":[{"field":...,"value":...}]}`.
+  A refusal names the valid names or values, or the page to open first, and the model can call again. The tool result does
+  not tell whether the console filled in the fields.
+- The console finds each control by its attribute `data-copilot`, which holds the name of the map. It sets the value and sends
+  the event of a user, so the page keeps the only state. It refuses a password field, a locked field and a value that the
+  control does not offer. A field of a new form needs the attribute, a `<form>` with a submit button and the box
+  `.save-filled` around that button.
+- The fields belong to the page that the copilot saw at the question, or to the page that it opened later in the answer. When
+  this page and all the fields are not there within 5 seconds, nothing is filled in, and the conversation shows "Not filled in".
+- A filled field of a form has a dashed frame and the text "Filled in by the copilot, not saved", which also stands beside
+  Save. An edit of the field, a press of Save and a new text of the page end the mark. A filter has no mark.
+- When the operator typed on the page and a field of the form has no mark, the console asks first. Text of the copilot alone
+  asks nothing here, but it counts as typed text when the copilot leaves the page.
 
 ### Pages that the copilot opens
 

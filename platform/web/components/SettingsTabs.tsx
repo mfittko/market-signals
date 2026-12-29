@@ -43,12 +43,12 @@ export function SettingsTabs({ cards }: { cards: Area[] }) {
 
   return (
     <>
-      <div className="settings-tabs" role="tablist" aria-label="Settings" onKeyDown={onKey}>
-        {TABS.map(([tab, name]) => <button key={tab} type="button" role="tab" id={`settings-tab-${tab}`} aria-controls="settings-area"
+      <div className="settings-tabs" role="tablist" aria-label="Settings" data-copilot="Tab" onKeyDown={onKey}>
+        {TABS.map(([tab, name]) => <button key={tab} type="button" value={name} role="tab" id={`settings-tab-${tab}`} aria-controls="settings-area"
           aria-selected={tab === selected} tabIndex={tab === selected ? 0 : -1} onClick={() => setHash(tab)}>{name}</button>)}
       </div>
       <div className="grid settings-area" id="settings-area" role="tabpanel" aria-labelledby={`settings-tab-${selected}`}>
-        {cards.map(([tab, card], i) => <div key={i} hidden={tab !== selected}>{card}</div>)}
+        {cards.map(([tab, card], i) => <div key={i} data-tab={tab} hidden={tab !== selected}>{card}</div>)}
       </div>
     </>
   );

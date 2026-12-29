@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/evaluation"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -22,7 +23,7 @@ import (
 // it active; older versions stay readable, so a change is always reversible.
 // These rows live in the console database only. The live engine keeps its own.
 
-const maxPrompt = 32 << 10
+const maxPrompt = chat.MaxStrategyText
 
 // maxPromptBody caps a request that carries one prompt. JSON escaping grows a byte to
 // at most six (\u00XX), so a prompt at maxPrompt always fits and the decoded length
