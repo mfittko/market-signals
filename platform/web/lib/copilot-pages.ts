@@ -5,7 +5,7 @@ import { slugOf } from './api.ts';
 export type CopilotPage = { page: string; id?: string; title: string; sees?: string; questions: [string, string, string] };
 
 // by the path without an id
-const PAGES: Record<string, CopilotPage> = {
+export const PAGES: Record<string, CopilotPage> = {
   '/': { page: 'desk', title: 'Desk', sees: 'system state, bots and instrument names', questions: ['Is anything wrong right now?', 'Which bots are on?', 'What did the models cost today?'] },
   '/instruments': { page: 'instrument', title: 'Instrument', sees: 'candles, signals and your standing rules', questions: ['What is the setup here?', 'Explain the last signal', 'What would change this view?'] },
   '/portfolio': { page: 'portfolio', title: 'Portfolio', sees: 'balance, positions and closed trades', questions: ['How did the last trades go?', 'Worst bot in the last trades?', 'Explain the last trade'] },
@@ -22,8 +22,8 @@ const PAGES: Record<string, CopilotPage> = {
 const RUN = /^[1-9]\d{0,17}$/;
 const STRATEGY = /^[A-Za-z0-9]([A-Za-z0-9 _.-]{0,62}[A-Za-z0-9_.-])?$/;
 
-// The address of a page that the copilot opens, by the names of open_page in internal/chat/tools.go. An unknown page and an id
-// of another form have none.
+// The address of a page that the copilot opens, by the names in internal/chat/pages.json. An unknown page and an id of
+// another form have none.
 export function pageAddress(page: string, id = ''): string | undefined {
   if (page === 'instrument') {
     const [, symbol, granularity] = /^([A-Za-z0-9]+(?:\/[A-Za-z0-9]+)?) ([MH][1-9]\d?)$/.exec(id) ?? [];

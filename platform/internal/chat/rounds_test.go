@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,8 +21,15 @@ type modelTransport func(*http.Request) (*http.Response, error)
 func (f modelTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 type chatRequest struct {
-	Messages  []map[string]any
-	Tools     []struct{ Function struct{ Name string } }
+	Messages []map[string]any
+	Tools    []struct {
+		Function struct {
+			Name       string
+			Parameters struct {
+				Properties struct{ Page struct{ Enum []string } }
+			}
+		}
+	}
 	Model     string
 	MaxTokens int `json:"max_completion_tokens"`
 }
@@ -169,24 +175,6 @@ func TestModelStepsRejectBeforeDispatch(t *testing.T) {
 	}
 }
 
-func TestPagesMatchTheConsoleFixture(t *testing.T) {
-	data, err := os.ReadFile("../../web/e2e/fixtures/copilot-pages.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want map[string]string
-	if err := json.Unmarshal(data, &want); err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]string{}
-	for _, p := range Pages {
-		got[p.Name] = p.Title
-	}
-	if !maps.Equal(got, want) || len(got) != len(Pages) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
-}
-
 // Each script holds the arguments of the open_page calls of one answer, one call for each model step.
 func TestModelStepsOpenPage(t *testing.T) {
 	const names = "page: unknown, expected one of: desk, instrument, portfolio, evaluation, strategies, runs, run, coverage, alerts, catalogue, settings"
@@ -219,7 +207,7 @@ func TestModelStepsOpenPage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var opened string
 			var results []string
-			g := &ToolGateway{View: Thread{Instrument: new("WTICO/USD"), Granularity: new("M5")}}
+			g := &ToolGateway{Pages: Pages, View: Thread{Instrument: new("WTICO/USD"), Granularity: new("M5")}}
 			g.Open = func(_ context.Context, page Page, id string) (json.RawMessage, Thread, error) {
 				if id == "0" {
 					return nil, Thread{}, Refuse("id: %s", "unknown")

@@ -60,9 +60,9 @@ func TestToolPredictionAndDrafts(t *testing.T) {
 	g.View = Thread{}
 	checkTool(t, g, "market_prediction", `{"instrument":"WTICO/USD","granularity":"M5"}`, want)
 	checkTool(t, g, "save_strategy", `{"name":"trend","prompt":"Wait for a confirmed breakout","active":true}`,
-		`{"id":1,"name":"trend","version":1,"note":"draft saved — NOT active; activate + assign it in the bot modal for its combo (or settings)"}`)
+		`{"id":1,"name":"trend","version":1,"note":"draft saved — NOT active; the operator activates it in the card Versions of the Strategies page and assigns the strategy to a bot in the tab Bots of Settings"}`)
 	checkTool(t, g, "save_gate_prompt", `{"gate":"filter","prompt":"Wait","active":true}`,
-		`{"id":1,"gate":"filter","version":1,"note":"draft saved — NOT active; the trader activates gate prompts in settings"}`)
+		`{"id":1,"gate":"filter","version":1,"note":"draft saved — NOT active; no page of the console shows or activates it"}`)
 	out, failed, err := g.Call(t.Context(), "save_memory", []byte(`{"content":"Wait","confirmed":true}`))
 	if err != nil || failed || out != toolOutput("memory proposed — NOT saved; requires operator confirmation") ||
 		!reflect.DeepEqual(g.Proposals, []MemoryProposal{{"Wait", 3}}) {

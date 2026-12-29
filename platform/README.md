@@ -576,12 +576,25 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
 - `web/lib/copilot-pages.ts` maps a path of the console to the page name, the line "Sees ..." and the three questions above
   the message field. The line promises only what the table above lists, so change both together.
 
+### Map of the pages
+
+`internal/chat/pages.json` is the only list of the pages that the copilot can open. The copilot also knows the page
+`position`, which it cannot open. One sentence in `internal/chat/pages.go` describes that page. For each page of the list, the
+file holds the name, the title, what the page shows, the form of its id, its filters, its forms with their fields and its
+actions. An action is the name of a chat tool that makes a draft or a proposal. The name of a filter, a form or a field is a
+visible label or the accessible name of the control or of its group. `Tab` and `Strategy text` are plain descriptions. So a
+name can be missing on the screen, and the system text says so. The file holds no live value and no secret.
+
+- Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,000 tokens, also for a model
+  without tools. The text says that only the operator uses the filters and forms.
+- The running console does not read the file. `pnpm test` compares it with the menu and with `web/lib/copilot-pages.ts`, and a
+  Go test compares its actions with the chat tools. Change the file together with a page, its filters or its forms.
+
 ### Pages that the copilot opens
 
-The chat tool `open_page` takes the name of a page and an optional id, both as text. `chat.Pages` in `internal/chat/tools.go`
-is the only list of these pages. The description of the tool, its check and its recovery use it, and so does the check of
-`page` in `POST /api/v1/chat`, which also accepts `position`. A Go test compares the list with
-`web/e2e/fixtures/copilot-pages.json`, and a browser check opens each page of that file.
+The chat tool `open_page` takes the name of a page and an optional id, both as text. Its closed list, its check and its
+recovery come from the map above, and so does the check of `page` in `POST /api/v1/chat`, which also accepts `position`. A
+browser check opens each page of the map.
 
 - The id is an instrument with an optional timeframe (`XAG/USD` or `XAG/USD M5`), the number of a run, or the name of a
   strategy. Without a timeframe the server takes the default of the instrument page. A number counts as text and `null` as no id.

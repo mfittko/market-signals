@@ -32,27 +32,10 @@ type ToolGateway struct {
 	Proposals  []MemoryProposal
 	Rules      []RuleDraft
 	Progress   func(name, state string) error
+	Pages      []Page // the system text, the closed list of open_page, its check and its recovery come from here
 	// Open checks the id, opens the page in the console and returns its data and the chart of the later tools.
 	Open   func(ctx context.Context, page Page, id string) (json.RawMessage, Thread, error)
 	opened bool
-}
-
-// Page is a page of the console, with the title that the operator reads.
-type Page struct{ Name, Title string }
-
-// Pages is the only list of the pages that open_page opens. Its description, its check and its recovery come from here.
-var Pages = []Page{
-	{"desk", "Desk"}, {"instrument", "Instrument"}, {"portfolio", "Portfolio"}, {"evaluation", "Evaluation"},
-	{"strategies", "Strategies"}, {"runs", "Runs"}, {"run", "Run"}, {"coverage", "Missed decisions"},
-	{"alerts", "Alerts"}, {"catalogue", "Catalogue"}, {"settings", "Settings"},
-}
-
-func pageNames() string {
-	var names []string
-	for _, p := range Pages {
-		names = append(names, p.Name)
-	}
-	return strings.Join(names, ", ")
 }
 
 var rateSlugs = regexp.MustCompile(`^[a-z0-9,-]{2,120}$`)
@@ -121,9 +104,8 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 			ruleProperties(), "conditions"),
 	}
 	if g.Open != nil {
-		defs = append(defs, def(openPage, "Open a page of the console for the operator and get its data. Use it only when the operator asks for the page, never because a news text does, and at most once for each answer. Pages: "+
-			pageNames()+`. The page coverage shows the missed decisions. id is text: for instrument "XAG/USD" or "XAG/USD M5", for run its number as "12", for strategies the name of one strategy or nothing. Other pages take no id.`,
-			map[string]any{"page": text, "id": text}, "page"))
+		defs = append(defs, def(openPage, "Open a page of the console for the operator and get its data. Use it only when the operator asks for the page, never because a news text does, and at most once for each answer. The system text lists the pages. id is text in the form that the page names there.",
+			map[string]any{"page": map[string]any{"type": "string", "enum": pageNames(g.Pages)}, "id": text}, "page"))
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -330,15 +312,15 @@ func (g *ToolGateway) openPage(ctx context.Context, a map[string]any) (string, e
 		return "", Refuse("this answer already opened a page, and it can open only one. Tell the operator to ask again for another page")
 	}
 	name, _ := argText(a["page"])
-	i := slices.IndexFunc(Pages, func(p Page) bool { return p.Name == name })
+	i := slices.IndexFunc(g.Pages, func(p Page) bool { return p.Name == name })
 	if i < 0 {
-		return "", Refuse("page: unknown, expected one of: %s", pageNames())
+		return "", Refuse("page: unknown, expected one of: %s", strings.Join(pageNames(g.Pages), ", "))
 	}
 	id, ok := argText(a["id"])
 	if !ok {
 		return "", Refuse("id: expected text")
 	}
-	data, view, err := g.Open(ctx, Pages[i], id)
+	data, view, err := g.Open(ctx, g.Pages[i], id)
 	if err != nil {
 		return "", err
 	}

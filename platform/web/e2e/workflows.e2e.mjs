@@ -508,15 +508,15 @@ scenario('the copilot opens a chart before the answer ends, and the way back lea
   await isOn(page, chart);
 });
 
-scenario('the copilot opens each page of the fixture, another timeframe and another strategy, and refuses other events', async (page) => {
+scenario('the copilot opens each page of the map, another timeframe and another strategy, and refuses other events', async (page) => {
   const [one, two] = ['e2e-open-one', 'e2e-open-two'];
   for (const name of [one, two]) await createStrategy(name, `Text of ${name}.`);
-  const titles = JSON.parse(readFileSync(join(here, 'fixtures/copilot-pages.json'), 'utf8'));
+  const map = JSON.parse(readFileSync(join(here, '../../internal/chat/pages.json'), 'utf8'));
   const { runs: [{ id: run }] } = await api('GET', '/runs?limit=1');
   const ids = { instrument: 'SMOKE/TEST M5', run: String(run) };
   const paths = { desk: '/', instrument: '/instruments/smoke-test?granularity=M5', run: `/runs/${run}`, coverage: '/runs/coverage' };
   const chats = await holdChats(page), sees = copilot(page).locator('.copilot-sees');
-  const visits = Object.entries(titles).map(([name, title]) => [opening(name, ids[name], title), paths[name] ?? `/${name}`]);
+  const visits = map.map(({ name, title }) => [opening(name, ids[name], title), paths[name] ?? `/${name}`]);
   visits.push([SMOKE, paths.instrument], [opening('instrument', 'SMOKE/TEST H1', 'Smoke test, H1'), '/instruments/smoke-test?granularity=H1', 'Smoke test, H1'],
     [opening('strategies', one, `Strategies, ${one}`), `/strategies?name=${one}`, `Strategies, ${one}`], [opening('strategies', two, `Strategies, ${two}`), `/strategies?name=${two}`, `Strategies, ${two}`]);
   await openCopilotOn(page, '/catalogue');
