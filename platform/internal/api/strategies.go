@@ -99,11 +99,14 @@ type strategySummary struct {
 	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
-// botPairs returns the pairs whose enabled Go bot uses each strategy, by strategy name.
-func botPairs(ctx context.Context, q interface {
+// reader is the database or a transaction.
+type reader interface {
 	strategy.Querier
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}) (map[string][]string, error) {
+}
+
+// botPairs returns the pairs whose enabled Go bot uses each strategy, by strategy name.
+func botPairs(ctx context.Context, q reader) (map[string][]string, error) {
 	snap, err := settings.Load(ctx, q)
 	if err != nil {
 		return nil, err
@@ -113,7 +116,7 @@ func botPairs(ctx context.Context, q interface {
 }
 
 func (s *Server) listStrategies(w http.ResponseWriter, r *http.Request) {
-	list, err := s.strategyList(r.Context())
+	list, err := strategyList(r.Context(), s.st.DB)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -121,14 +124,14 @@ func (s *Server) listStrategies(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"strategies": list})
 }
 
-func (s *Server) strategyList(ctx context.Context) ([]strategySummary, error) {
-	bots, err := botPairs(ctx, s.st.DB)
+func strategyList(ctx context.Context, q reader) ([]strategySummary, error) {
+	bots, err := botPairs(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	// the newest created_at comes from the joined row, a plain column, so SQLite reads it as a time;
 	// a strategy is archived when every version is
-	rows, err := s.st.DB.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		SELECT g.name, g.active_version, g.n,
 		  (SELECT count(*) FROM agents a WHERE a.strategy_name = g.name),
 		  l.created_at, g.archived
@@ -315,6 +318,29 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "version": version})
 }
 
+var errNoVersion = errors.New("no such version")
+
+// activateTx makes a version that is not archived the active one and returns the highest version. It refuses with
+// errNoVersion or with an error of checkBase. The route and the card of the copilot share it.
+func activateTx(ctx context.Context, tx *sql.Tx, name string, version int, base *int) (int, error) {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM strategies WHERE name=$1 AND version=$2 AND NOT archived`, name, version).Scan(&n); err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, errNoVersion
+	}
+	cur, err := checkBase(ctx, tx, name, base)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE strategies SET active=false WHERE name=$1`, name); err != nil {
+		return 0, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE strategies SET active=true WHERE name=$1 AND version=$2`, name, version)
+	return cur, err
+}
+
 // activateVersion makes an existing version the active one again (rollback).
 func (s *Server) activateVersion(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
@@ -333,30 +359,20 @@ func (s *Server) activateVersion(w http.ResponseWriter, r *http.Request) {
 		writePrecondition(w, errBaseRequired)
 		return
 	}
-	var n, cur int
-	err := db.Write(r.Context(), s.st.DB, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FROM strategies WHERE name=$1 AND version=$2 AND NOT archived`, name, ver).Scan(&n); err != nil || n == 0 {
-			return err
-		}
-		var err error
-		if cur, err = checkBase(r.Context(), tx, name, b.BaseVersion); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(r.Context(), `UPDATE strategies SET active=false WHERE name=$1`, name); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(r.Context(), `UPDATE strategies SET active=true WHERE name=$1 AND version=$2`, name, ver)
+	var cur int
+	err := db.Write(r.Context(), s.st.DB, func(tx *sql.Tx) (err error) {
+		cur, err = activateTx(r.Context(), tx, name, ver, b.BaseVersion)
 		return err
 	})
 	if writePrecondition(w, err) {
 		return
 	}
-	if err != nil {
-		s.fail500(w, err)
+	if errors.Is(err, errNoVersion) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
-	if n == 0 {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no such version"})
+	if err != nil {
+		s.fail500(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": cur})

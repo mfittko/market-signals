@@ -191,6 +191,8 @@ func TestCardToolsPassTheirArgumentsToTheServer(t *testing.T) {
 		{chart, saveMemory, `{"content":"Wait","weight":4}`, `save_memory {"content":"Wait","weight":4}`},
 		{chart, runAction, `{"action":"delete_alert_rule","rule":3}`, `delete_alert_rule {"action":"delete_alert_rule","rule":3}`},
 		{chart, runAction, `{"action":"switch_bot","pair":"XAG/USD M5","on":false}`, `switch_bot {"action":"switch_bot","on":false,"pair":"XAG/USD M5"}`},
+		{chart, runAction, `{"action":"activate_strategy","strategy":"trend","version":5}`, `activate_strategy {"action":"activate_strategy","strategy":"trend","version":5}`},
+		{chart, runAction, `{"action":"start_check","agent":"a1"}`, `start_check {"action":"start_check","agent":"a1"}`},
 	} {
 		g.View = tc.view
 		if out, failed := call(tc.name, tc.args); failed || out != toolOutput("shown") || got != tc.want {

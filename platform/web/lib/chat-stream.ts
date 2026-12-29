@@ -11,6 +11,9 @@ const draft = z.strictObject({ ...card, action: z.literal('draft_alert_rule'), o
 const action = z.strictObject({ ...card, action: z.enum(['delete_alert_rule', 'save_memory']), old: z.union([z.string(), stored]).nullable(), new: z.string().min(1) });
 const state = z.enum(['on', 'off']);
 const toggle = z.strictObject({ ...card, action: z.enum(['switch_bot', 'switch_pair_messages']), old: state, new: state });
+const version = z.string().regex(/^v\d+$/);
+const activation = z.strictObject({ ...card, action: z.literal('activate_strategy'), old: version.nullable(), new: version });
+const check = z.strictObject({ ...card, action: z.literal('start_check'), old: z.null(), new: z.literal('one run') });
 // the label names the form or the filter, and a wrong value finds no control on the page
 const fill = z.strictObject({ type: z.literal('fill'), label: z.string().min(1), fields: z.array(z.strictObject({ field: z.string().min(1), value: z.string() })).min(1) });
 const open = z.object({ type: z.literal('open'), page: z.string(), id: z.string(), label: z.string().min(1) })
@@ -25,14 +28,14 @@ const progress = z.discriminatedUnion('type', [
   open, change,
 ]);
 const frame = z.union([
-  progress, draft, action, toggle,
+  progress, draft, action, toggle, activation, check,
   z.object({ type: z.literal('done'), reply: z.string().min(1) }),
   z.object({ type: z.literal('error'), error: z.string() }),
 ]);
 
 export type Fill = z.infer<typeof fill>;
 export type Draft = z.infer<typeof draft>;
-export type Action = z.infer<typeof action> | z.infer<typeof toggle>;
+export type Action = z.infer<typeof action> | z.infer<typeof toggle> | z.infer<typeof activation> | z.infer<typeof check>;
 export type Change = z.infer<typeof change>;
 export type Target = Omit<z.infer<typeof open>, 'type'>;
 

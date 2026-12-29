@@ -71,20 +71,32 @@ func (s *Store) emit(ctx context.Context, tx *sql.Tx, runID int64, attemptID *in
 // The same idempotency key returns the original snapshot and runs and enqueues nothing new,
 // even for an agent that starts matching after the first delivery.
 func (s *Store) Ingest(ctx context.Context, in IngestInput) (IngestResult, error) {
-	if err := in.prepare(); err != nil {
-		return IngestResult{}, err
-	}
-	if sizeErr := checkSnapshotSize(in.Payload); sizeErr != nil {
+	if checkErr := in.check(); checkErr != nil {
 		// Receiver enrichment can grow on retry. Only the original snapshot needs to fit.
-		if in.Source == "engine" && in.Digest != "" {
+		if errors.Is(checkErr, ErrSnapshotTooLarge) && in.Source == "engine" && in.Digest != "" {
 			res, err := replayIngest(ctx, s.DB, in)
 			if !errors.Is(err, sql.ErrNoRows) {
 				return res, err
 			}
 		}
-		return IngestResult{}, sizeErr
+		return IngestResult{}, checkErr
 	}
 	return inWrite(ctx, s.DB, func(tx *sql.Tx) (IngestResult, error) { return s.ingestTx(ctx, tx, in) })
+}
+
+// IngestTx is Ingest in the transaction of the caller. It refuses each snapshot over the limit, also a known one of the engine.
+func (s *Store) IngestTx(ctx context.Context, tx *sql.Tx, in IngestInput) (IngestResult, error) {
+	if err := in.check(); err != nil {
+		return IngestResult{}, err
+	}
+	return s.ingestTx(ctx, tx, in)
+}
+
+func (in *IngestInput) check() error {
+	if err := in.prepare(); err != nil {
+		return err
+	}
+	return checkSnapshotSize(in.Payload)
 }
 
 func (in *IngestInput) prepare() error {

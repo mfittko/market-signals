@@ -13,6 +13,8 @@ const draft = { type: 'card', id: 'd', action: 'draft_alert_rule', object: 'WTIC
 const edit = { ...draft, object: 'Alert rule 3, WTICO/USD M5', old: stored };
 const bot = { type: 'card', id: 'b', action: 'switch_bot', object: 'WTICO/USD M5', old: 'on', new: 'off', notes: ['The bot has no open position.'] };
 const messages = { ...bot, action: 'switch_pair_messages', old: 'off', new: 'on', notes: ['The pair stays watched.'] };
+const activation = { type: 'card', id: 'a', action: 'activate_strategy', object: 'oil-trend', old: 'v3', new: 'v5', notes: ['No agent and no bot that is on uses it now.'] };
+const check = { type: 'card', id: 'c', action: 'start_check', object: 'WTI agent, WTICO/USD M5', old: null, new: 'one run', notes: ['The check makes no paid model call. Nothing is executed.'] };
 const change = { type: 'change', id: '5', label: 'Alert rule 3, WTICO/USD M5', state: 'off' };
 const frame = event => `data: ${JSON.stringify(event)}\n\n`;
 
@@ -26,7 +28,7 @@ test('reports progress in order and releases the card only with a committed repl
     change,
     { type: 'delta', text: '£' },
   ];
-  for (const card of [memory, deletion, { ...deletion, old: { ...stored, lastFire: '2026-12-28T09:55:00Z' } }, draft, edit, bot, messages]) {
+  for (const card of [memory, deletion, { ...deletion, old: { ...stored, lastFire: '2026-12-28T09:55:00Z' } }, draft, edit, bot, messages, activation, { ...activation, old: null }, check]) {
     const data = Buffer.from([...events, card, { type: 'done', reply: 'Saved draft' }].map(frame).join(''));
     const split = data.indexOf('£') + 1;
     const stream = new ReadableStream({ start(c) { c.enqueue(data.subarray(0, split)); c.enqueue(data.subarray(split)); c.close(); } });
@@ -39,7 +41,8 @@ test('reports progress in order and releases the card only with a committed repl
 
 test('a card with an unknown, a missing or a wrong field is refused', async () => {
   const wrong = [];
-  for (const card of [memory, deletion, draft, edit, bot, messages]) {
+  for (const card of [activation, check]) wrong.push({ ...card, old: stored }, { ...card, old: 'on' }, { ...card, new: 'all agents' }, { ...card, state: 'halted' });
+  for (const card of [memory, deletion, draft, edit, bot, messages, activation, check]) {
     wrong.push({ ...card, level: 10 }, { ...card, action: 'reset_balance' }, { ...card, notes: [5] });
     for (const key of Object.keys(card)) wrong.push({ ...card, [key]: undefined });
   }

@@ -646,23 +646,26 @@ browser check opens each page of the map.
 reads the state in the given transaction and returns the card, the values of the log row and the change to run. The server
 decides whether an action runs at once or needs a click. `draft_alert_rule` and `save_memory` are chat tools of their own. The
 chat tool `run_action` takes the name of every other action from the map and its arguments: `switch_alert_rule` and
-`delete_alert_rule`, both with `rule`, the number of the rule, and `switch_bot` and `switch_pair_messages`, both with `pair`, such as `XAG/USD M5`, and `on`.
+`delete_alert_rule`, both with `rule`, the number of the rule, `switch_bot` and `switch_pair_messages`, both with `pair`, such as `XAG/USD M5`, and `on`,
+`activate_strategy` with `strategy`, the name, and `version`, the number, and `start_check` with `agent`, the id of the agent.
 
 - The change and its row in the table `copilot_actions` are one transaction. A row holds the time, the source `copilot`, the
-  action, the number of the rule or of the memory or else the pair, the old and the new value. The new value of a created or changed rule and
+  action, the object, the old and the new value. The object is the number of the rule, of the memory or of the run, the pair, or the name of the
+  strategy. An activation stores both versions, such as `v3` and `v5`, and a check stores the id of the agent as its new value. The new value of a created or changed rule and
   the old value of a changed or deleted rule are the whole rule as JSON, so the row stays readable when the rule is deleted. The new value of a
   deletion is `deleted`. A switch and its Undo store `on` and `off`. No page shows the table.
 - One answer makes at most one change, draft or card. A refused call and `fill_form` do not count.
 - A refusal changes nothing and shows no card, and the model can call again. An unknown number returns the known rules,
-  and an unknown pair the bots or the watched pairs, each with its state.
+  and an unknown pair the bots or the watched pairs, each with its state. An unknown strategy, version or agent returns the
+  strategies that are not archived, the versions of the strategy, or the agents with id, name and pair.
 
 ### Cards that wait for a click
 
-A new or an edited alert rule, the deletion of a rule, a new memory and the switch of a paper bot or of the flip and impulse messages of
-a watched pair need the click of the operator on a card. A written "yes" confirms nothing.
+A new or an edited alert rule, the deletion of a rule, a new memory, the switch of a paper bot or of the flip and impulse messages of
+a watched pair, the activation of a strategy version and the start of an agent check need the click of the operator on a card. A written "yes" confirms nothing.
 
 - The tool call runs the change in a transaction that is always rolled back. A change that the console would refuse gives no
-  card, and the model reads the reason.
+  card, and the model reads the reason. A check has no such trial: its card needs only a known agent.
 - After the reply is stored, the chat stream sends the card before `done`: `{"type":"card","id":...,"action":...,"object":...,
   "old":...,"new":...,"notes":[...]}`. `old` and `new` are a text or a rule, and `old` is `null` for a new object. The card of a
   rule draft also has `watched`, which tells whether the settings watch the pair. The card holds nothing from the reply of the
@@ -670,13 +673,14 @@ a watched pair need the click of the operator on a card. A written "yes" confirm
 - The click sends `{"id":...,"threadId":...}` to `POST /api/v1/chat/confirm`, for a rule draft also with `expiresAt`. The
   transaction of the change builds the card again and compares it with the shown one. For a rule draft it leaves out the
   new expiry, `watched` and `notes`. For a bot it also compares what the notes depend on: the entry of the bot, its active strategy
-  version with the scope, the pause, the halt, the switch for paid decisions and the open positions.
-- The answer is `{"ok":true,"id":<number of the rule or memory>}`, for a pair without `id`, or one of these errors:
+  version with the scope, the pause, the halt, the switch for paid decisions and the open positions. For a strategy it also compares the
+  highest version, and for a check the whole configuration of the agent.
+- The answer is `{"ok":true,"id":<number of the rule, memory or run>}`, for a pair or a strategy without `id`, or one of these errors:
 
 | Status | Meaning | The card |
 |---|---|---|
 | 400 | the body is malformed, has an unknown field, or an expiry for an action without one | works again |
-| 409 | a refusal that stored nothing, such as the limit of rules or a past expiry | works again after the correction |
+| 409 | a refusal that stored nothing, such as the limit of rules, a past expiry or market data that is too old | works again after the correction |
 | 404 | the card is older than 15 minutes, the api was restarted, or the conversation was deleted | ends: ask again |
 | 412 | the state changed after the card appeared, and nothing was done | ends: ask again |
 | 410 | the card was already used | ends: the result is unknown |
@@ -685,7 +689,11 @@ a watched pair need the click of the operator on a card. A written "yes" confirm
 - The api keeps the cards in its memory and runs each at most once. Discard sends no request. A reload or another conversation
   removes the card, and a change of the page keeps it.
 - An open Alerts page reads its rules again after a click for a rule or a memory, and after a click for a pair the tab reads
-  its settings again (`web/components/ActionCard.tsx`).
+  its settings again (`web/components/ActionCard.tsx`). After a click for a strategy, an open Strategies page reads the list again,
+  and also the open strategy when no text is typed there.
+- `activate_strategy` follows the rules of the activate route and uses the same function.
+- `start_check` makes one run for one agent, also for one that is switched off. After the click and before its transaction, the api reads the
+  market data as `POST /api/v1/runs` does. The card names the cost by the runtime of the agent and starts nothing by itself.
 - `switch_bot` changes only `enabled` of one entry of `bot.bots`. Its card names each open position of the bot, or each reason why a bot
   that is switched on opens nothing. The reasons come from the functions that the bot itself uses. `switch_pair_messages` changes
   only `mutedPairs`.

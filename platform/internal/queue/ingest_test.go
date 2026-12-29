@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -95,6 +96,48 @@ func TestIngestLateReplayOutgrowsSnapshotLimit(t *testing.T) {
 	var stored string
 	if err := s.DB.QueryRowContext(ctx, `SELECT payload FROM snapshots WHERE id=? AND (SELECT count(*) FROM snapshots)=1`, original.SnapshotID).Scan(&stored); err != nil || stored != first {
 		t.Fatalf("original snapshot changed: %v", err)
+	}
+}
+
+func TestIngestTxKeepsTheChecksAndBelongsToItsTransaction(t *testing.T) {
+	s, ctx := lite(t)
+	must(t, s.UpsertAgent(ctx, agent("a1")))
+	must(t, s.UpsertAgent(ctx, agent("a2")))
+	ingest := func(change func(*IngestInput), end error) (IngestResult, error) {
+		in := IngestInput{IdemKey: "operator-1", Instrument: "WTICO/USD", Granularity: "M5", Event: "operator", Source: "operator", Payload: payload(), AgentID: "a1"}
+		change(&in)
+		return inWrite(ctx, s.DB, func(tx *sql.Tx) (IngestResult, error) {
+			res, err := s.IngestTx(ctx, tx, in)
+			return res, errors.Join(err, end)
+		})
+	}
+	stored := func() (n string) {
+		t.Helper()
+		must(t, s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM snapshots) || ' ' || (SELECT COALESCE(group_concat(agent_id || ' ' || trigger), '') FROM runs)`).Scan(&n))
+		return n
+	}
+	big := json.RawMessage(`{"pad":"` + strings.Repeat("x", MaxSnapshotBytes) + `"}`)
+	aborted := errors.New("aborted")
+	for name, tc := range map[string]struct {
+		change func(*IngestInput)
+		end    error
+		want   string
+	}{
+		"no key":            {func(in *IngestInput) { in.IdemKey = "" }, nil, "idemKey, instrument, granularity and payload are required"},
+		"no payload":        {func(in *IngestInput) { in.Payload = nil }, nil, "idemKey, instrument, granularity and payload are required"},
+		"too large":         {func(in *IngestInput) { in.Payload = big }, nil, ErrSnapshotTooLarge.Error()},
+		"a rolled back one": {func(*IngestInput) {}, aborted, aborted.Error()},
+	} {
+		if _, err := ingest(tc.change, tc.end); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %s", name, err, tc.want)
+		}
+		if got := stored(); got != "0 " {
+			t.Errorf("%s stored %s", name, got)
+		}
+	}
+	// the trigger is the event when none is given, as for Ingest
+	if res, err := ingest(func(*IngestInput) {}, nil); err != nil || len(res.Runs) != 1 || !res.Runs[0].Created || stored() != "1 a1 operator" {
+		t.Errorf("got %+v, %v, stored %s", res, err, stored())
 	}
 }
 
