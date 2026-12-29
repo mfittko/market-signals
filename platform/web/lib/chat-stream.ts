@@ -2,12 +2,13 @@ import { z } from 'zod';
 import { alertRulesSchema } from './contract.ts';
 import { pageAddress } from './copilot-pages.ts';
 
-const id = z.string().min(1);
-const memory = z.object({ type: z.literal('memory'), id, content: z.string(), weight: z.string() });
-const draft = z.object({
-  type: z.literal('rule'), watched: z.boolean(),
-  rule: alertRulesSchema.shape.rules.element.pick({ version: true, instrument: true, timeframe: true, conditions: true, cooldownBars: true, expiresAt: true, mode: true }),
-});
+const id = z.string().min(1), listed = alertRulesSchema.shape.rules.element;
+const rule = listed.pick({ version: true, instrument: true, timeframe: true, conditions: true, cooldownBars: true, expiresAt: true, mode: true }).strict();
+const stored = rule.extend({ muted: listed.shape.muted, lastFire: z.string().min(1).nullable() }); // the bar time of the last fire
+// a card shows one change as the server read it, and an unknown action has no button
+const card = { type: z.literal('card'), id, object: z.string().min(1), notes: z.array(z.string()) };
+const draft = z.strictObject({ ...card, action: z.literal('draft_alert_rule'), old: z.null(), new: rule, watched: z.boolean() });
+const action = z.strictObject({ ...card, action: z.enum(['delete_alert_rule', 'save_memory']), old: z.union([z.string(), stored]).nullable(), new: z.string().min(1) });
 // the label names the form or the filter, and a wrong value finds no control on the page
 const fill = z.strictObject({ type: z.literal('fill'), label: z.string().min(1), fields: z.array(z.strictObject({ field: z.string().min(1), value: z.string() })).min(1) });
 const open = z.object({ type: z.literal('open'), page: z.string(), id: z.string(), label: z.string().min(1) })
@@ -22,22 +23,21 @@ const progress = z.discriminatedUnion('type', [
   open, change,
 ]);
 const frame = z.union([
-  progress, memory, draft,
+  progress, draft, action,
   z.object({ type: z.literal('done'), reply: z.string().min(1) }),
   z.object({ type: z.literal('error'), error: z.string() }),
 ]);
 
 export type Fill = z.infer<typeof fill>;
-export type Memory = z.infer<typeof memory>;
 export type Draft = z.infer<typeof draft>;
+export type Action = z.infer<typeof action>;
 export type Change = z.infer<typeof change>;
 export type Target = Omit<z.infer<typeof open>, 'type'>;
 
-// Go flushes one JSON data line per event. Proposals and drafts become usable only after done.
+// Go flushes one JSON data line per event. A card becomes usable only after done, and an answer has at most one.
 export async function readChat(body: ReadableStream<Uint8Array>, signal: AbortSignal, update: (event: z.infer<typeof progress>) => void) {
   const reader = body.getReader(), decoder = new TextDecoder();
-  const memories: Memory[] = [], drafts: Draft[] = [];
-  let buffer = '';
+  let buffer = '', card: Draft | Action | undefined;
   for (;;) {
     const { done, value } = await reader.read();
     signal.throwIfAborted();
@@ -49,9 +49,8 @@ export async function readChat(body: ReadableStream<Uint8Array>, signal: AbortSi
       try { event = frame.parse(JSON.parse(line.replace(/^data: /, ''))); }
       catch { throw new Error('Invalid chat event.'); }
       if (event.type === 'error') throw new Error(event.error);
-      if (event.type === 'done') return { reply: event.reply, memories, drafts };
-      if (event.type === 'memory') memories.push(event);
-      else if (event.type === 'rule') drafts.push(event);
+      if (event.type === 'done') return { reply: event.reply, card };
+      if (event.type === 'card') card = event;
       else update(event);
     }
   }

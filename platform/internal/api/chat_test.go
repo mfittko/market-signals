@@ -231,11 +231,17 @@ func chatFrames(t *testing.T, w *httptest.ResponseRecorder) []map[string]string 
 	}
 	var frames []map[string]string
 	for _, line := range strings.Split(strings.TrimSuffix(w.Body.String(), "\n\n"), "\n\n") {
-		var event map[string]string
+		var event map[string]any
 		if !strings.HasPrefix(line, "data: ") || json.Unmarshal([]byte(line[6:]), &event) != nil {
 			t.Fatal(line)
 		}
-		frames = append(frames, event)
+		texts := map[string]string{}
+		for key, value := range event {
+			if text, ok := value.(string); ok { // a card also has other values
+				texts[key] = text
+			}
+		}
+		frames = append(frames, texts)
 	}
 	return frames
 }
@@ -448,7 +454,7 @@ func TestChatDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames := chatFrames(t, chatPost(s, `{"threadId":"thread:1",`+chatBody[1:]))
-	if len(frames) != 6 || frames[4]["type"] != "memory" || frames[4]["id"] == "" || frames[5]["type"] != "done" {
+	if len(frames) != 6 || frames[4]["type"] != "card" || frames[4]["id"] == "" || frames[5]["type"] != "done" {
 		t.Fatal(frames)
 	}
 	other := chatFrames(t, chatPost(s, chatBody))[0]["id"]
@@ -513,22 +519,20 @@ func TestChatRuleDraft(t *testing.T) {
 		return `{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"` + name + `","arguments":` + string(args) + `}}]}`
 	}
 	refused, draft := call("draft_alert_rule", `{"kind":"volume_ratio"}`), call("draft_alert_rule", `{"kind":"volume_ratio","threshold":1.5}`)
-	second := call("draft_alert_rule", `{"kind":"volume_ratio","threshold":2}`)
 	for _, tc := range []struct {
 		name, watchers string
 		replies        []string
-		thresholds     []float64 // one per rule event, in order
+		card           bool
 	}{
-		{"watched", "EUR/USD|M5", []string{refused, draft, chatAnswer}, []float64{1.5}},
-		{"unwatched", "EUR/USD|H1", []string{refused, draft, chatAnswer}, []float64{1.5}},
-		{"second draft refused", "EUR/USD|M5", []string{refused, draft, second, chatAnswer}, []float64{1.5}},
-		{"failed turn", "EUR/USD|M5", []string{draft, `{"role":"assistant","refusal":"no"}`}, nil},
-		{"create call", "EUR/USD|M5", []string{call("create_alert_rule", closeBelow)}, nil},
+		{"watched", "EUR/USD|M5", []string{refused, draft, chatAnswer}, true},
+		{"unwatched", "EUR/USD|H1", []string{refused, draft, chatAnswer}, true},
+		{"failed turn", "EUR/USD|M5", []string{draft, `{"role":"assistant","refusal":"no"}`}, false},
+		{"create call", "EUR/USD|M5", []string{call("create_alert_rule", closeBelow)}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			s := chatServer(t, func(r *http.Request) string {
-				if body, _ := io.ReadAll(r.Body); calls == 1 && tc.thresholds != nil && !strings.Contains(string(body), "conditions[0].threshold: required") {
+				if body, _ := io.ReadAll(r.Body); calls == 1 && tc.card && !strings.Contains(string(body), "conditions[0].threshold: required") {
 					t.Errorf("the model did not get the field error: %s", body)
 				}
 				calls++
@@ -546,34 +550,34 @@ func TestChatRuleDraft(t *testing.T) {
 			if err := s.st.DB.QueryRow("SELECT count(*) FROM alert_rules").Scan(&rules); err != nil || rules != 0 || calls != len(tc.replies) {
 				t.Fatal(rules, calls, err)
 			}
-			if tc.thresholds == nil {
-				if strings.Contains(w.Body.String(), `"type":"rule"`) || !strings.Contains(frames[len(frames)-1], "chat failed") {
+			if !tc.card {
+				if strings.Contains(w.Body.String(), `"type":"card"`) || !strings.Contains(frames[len(frames)-1], "chat failed") {
 					t.Fatal(w.Body)
 				}
 				return
 			}
-			if strings.Count(w.Body.String(), `"type":"rule"`) != len(tc.thresholds) || !strings.Contains(frames[len(frames)-1], `"type":"done"`) {
+			if strings.Count(w.Body.String(), `"type":"card"`) != 1 || !strings.Contains(frames[len(frames)-1], `"type":"done"`) {
 				t.Fatal(w.Body)
 			}
-			for i, frame := range frames[len(frames)-1-len(tc.thresholds) : len(frames)-1] {
-				var event struct {
-					Type    string
-					Rule    map[string]any
-					Watched *bool
-				}
-				if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, "data: ")), &event); err != nil {
-					t.Fatal(err, w.Body)
-				}
-				expiry, _ := event.Rule["expiresAt"].(string)
-				if _, err := time.Parse(time.RFC3339, expiry); err != nil {
-					t.Error(err)
-				}
-				delete(event.Rule, "expiresAt")
-				if event.Type != "rule" || event.Watched == nil || *event.Watched != (tc.watchers == "EUR/USD|M5") ||
-					!reflect.DeepEqual(event.Rule, map[string]any{"version": 1.0, "instrument": "EUR/USD", "timeframe": "M5", "mode": "once", "cooldownBars": 5.0,
-						"conditions": []any{map[string]any{"kind": "volume_ratio", "threshold": tc.thresholds[i]}}}) {
-					t.Fatal(w.Body)
-				}
+			var event struct {
+				ID, Action, Object string
+				Old                any
+				New                map[string]any
+				Watched            *bool
+			}
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(frames[len(frames)-2], "data: ")), &event); err != nil {
+				t.Fatal(err, w.Body)
+			}
+			expiry, _ := event.New["expiresAt"].(string)
+			if at, err := time.Parse(time.RFC3339, expiry); err != nil || time.Until(at) > 7*24*time.Hour || time.Until(at) < 7*24*time.Hour-time.Minute {
+				t.Error(expiry, err)
+			}
+			delete(event.New, "expiresAt")
+			if event.ID == "" || event.Action != "draft_alert_rule" || event.Object != "EUR/USD M5" || event.Old != nil ||
+				event.Watched == nil || *event.Watched != (tc.watchers == "EUR/USD|M5") ||
+				!reflect.DeepEqual(event.New, map[string]any{"version": 1.0, "instrument": "EUR/USD", "timeframe": "M5", "mode": "once", "cooldownBars": 5.0,
+					"conditions": []any{map[string]any{"kind": "volume_ratio", "threshold": 1.5}}}) {
+				t.Fatal(w.Body)
 			}
 			var stored string
 			if err := s.st.DB.QueryRow("SELECT group_concat(role || ':' || content || ':' || COALESCE(context, ''), '|' ORDER BY rowid) FROM chat_messages").Scan(&stored); err != nil || stored != `user:Create it now:{"page":"instrument","instrument":"EUR/USD","granularity":"M5"}|assistant:ok:` {
@@ -613,8 +617,8 @@ func testChatConfirmation(t *testing.T, at time.Duration, want int) {
 	s.proposalNow = func() time.Time { return now }
 	frames := chatFrames(t, chatPost(s, chatBody))
 	now = now.Add(at)
-	if len(frames) != 7 || frames[4]["type"] != "delta" || frames[5]["type"] != "memory" ||
-		frames[5]["id"] == "" || frames[5]["content"] != "wait" || frames[5]["weight"] != "4" || frames[6]["type"] != "done" {
+	if len(frames) != 7 || frames[4]["type"] != "delta" || frames[5]["type"] != "card" ||
+		frames[5]["id"] == "" || frames[5]["new"] != "wait" || frames[5]["object"] != "Memory, weight 4" || frames[6]["type"] != "done" {
 		t.Fatal(frames)
 	}
 	confirm := func(body string, code int) {
@@ -654,7 +658,11 @@ func testChatConfirmation(t *testing.T, at time.Duration, want int) {
 			t.Fatal(err)
 		}
 	}
-	confirm(body, 404)
+	if want == 404 {
+		confirm(body, 404)
+	} else {
+		confirm(body, 410)
+	}
 	if want != 200 {
 		if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 {
 			t.Fatal(n, err)
@@ -733,7 +741,7 @@ func TestChatCannotConfirm(t *testing.T) {
 		}
 		var n int
 		if err := s.st.DB.QueryRow("SELECT count(*) FROM standing_rules").Scan(&n); err != nil || n != 0 ||
-			calls != 1 || strings.Contains(w.Body.String(), `"type":"memory"`) || at != 0 && w.flushes != at ||
+			calls != 1 || strings.Contains(w.Body.String(), `"type":"card"`) || at != 0 && w.flushes != at ||
 			failure == "confirm_memory" && !strings.Contains(w.Body.String(), "chat failed") {
 			t.Fatal(w.Body, n, calls, err)
 		}

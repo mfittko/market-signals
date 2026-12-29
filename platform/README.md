@@ -500,34 +500,27 @@ Pushover is on, each new fire also queues one message for the
   means an unknown id, and 409 names the limit.
 
 The routes need no token. The host and origin guards and the [login](#login) of the console routes cover them. No worker tool reaches
-them. The copilot changes a rule only through [its own action](#alert-rules-that-the-copilot-switches).
+them. The copilot changes a rule only through [its own actions](#changes-by-the-copilot).
 
-The chat tool `draft_alert_rule` only drafts a rule and writes nothing. It takes `conditions` and
-optionally `instrument`, `timeframe`, `mode` and `cooldownBars`. The instrument and timeframe default to the chart
+The chat tool `draft_alert_rule` drafts a new rule and shows it on a [card](#cards-that-wait-for-a-click). It cannot change a
+stored rule. It takes `conditions` and optionally `instrument`, `timeframe`, `mode`, `cooldownBars` and
+`expiresAt`. The instrument and timeframe default to the chart
 of the page that sends the question. Another page gives no default, so the tool refuses a call without an instrument. A
 page that `open_page` opens in the same answer replaces this default: an opened chart becomes the default, and another
-opened page leaves none. The mode and cooldown have the defaults above. The tool sets the expiry to seven days after the
-call. The API and the tool share the decoder `domain.ParseRule`.
+opened page leaves none. The mode and cooldown have the defaults above, and the expiry is seven days after the call. The
+API and the tool share the decoder `domain.ParseRule` and the write of `rules.Store`.
 
 - A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
   that is not in the `instruments` table and names the known ones. It refuses `news_escalation`, because a rule with that
   kind never fires.
 - A call that breaks the top level of the tool schema ends the turn without a draft. Examples are another `mode`, a
   cooldown out of range, missing `conditions` and an extra argument.
-- After the reply is stored, the chat stream sends one event per draft before `done`:
-  `{"type": "rule", "rule": {...}, "watched": true}`. `watched` tells whether the settings watch the pair. A failed or
-  stopped turn sends no draft.
 - The conversation stores the question with the name of its page and the reply. The tool itself makes no model call.
 - Only an OpenAI or OpenAI-compatible model gets the tool. The Claude Code runtime has no chat tools, so it cannot draft
   a rule.
 
-The console shows each draft as a card below the reply. The card builds its text from the structured draft, holds no text
-of the model, and tells the operator when the pair is not watched, with a link to its chart. It also shows whether phone
-messages are on, which needs the Pushover switch and both stored keys. The operator can edit the expiry. Create sends the
-draft to `POST /api/v1/alert-rules`, which validates it again, and then shows the rule number. A refusal shows the error
-and keeps the card. When the request gets no usable answer, the card warns that the rule may be stored. Discard sends no
-request. The draft exists only in the open conversation, so a reload or another conversation removes it. A change of the page
-keeps it.
+The card of a rule tells the operator when the pair is not watched, with a link to its chart. It also shows whether phone
+messages are on, which needs the Pushover switch and both stored keys. The operator can edit the expiry.
 
 The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
 reason, expiry and last fire with its delivery, which reads `not sent` when that fire queued no message. A `fired` rule
@@ -592,14 +585,14 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
 `internal/chat/pages.json` is the only list of the pages that the copilot can open. The copilot also knows the page
 `position`, which it cannot open. One sentence in `internal/chat/pages.go` describes that page. For each page of the list, the
 file holds the name, the title, what the page shows, the form of its id, its filters, its forms with their fields and its
-actions. An action is the name of a chat tool that makes a draft or a proposal, or an action of the tool `run_action`. The name of a filter, a form or a field is a
+actions. An action is the name of a chat tool that makes a draft or a card, or an action of the tool `run_action`. The name of a filter, a form or a field is a
 visible label or the accessible name of the control or of its group. `Tab` and `Strategy text` are plain descriptions. So a
 name can be missing on the screen, and the system text says so. The file holds no live value and no secret.
 
-- Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,200 tokens, also for a model
+- Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,300 tokens, also for a model
   without tools. The text says that only the operator saves a form.
 - The running console does not read the file. `pnpm test` compares it with the menu and with `web/lib/copilot-pages.ts`, and
-  two Go tests compare its actions with the chat tools and with the actions of `run_action`. Change the file together with a
+  two Go tests compare its actions with the chat tools and with the actions of the server. Change the file together with a
   page, its filters or its forms.
 
 ### Filters and forms that the copilot fills in
@@ -646,20 +639,57 @@ browser check opens each page of the map.
   a field of the page sets one flag. A change of the path clears it, and so does the copilot when it opens another strategy
   on the Strategies page.
 
-### Alert rules that the copilot switches
+### Changes by the copilot
 
-The chat tool `run_action` takes the name of an action from the map and its arguments. Its one action is
-`switch_alert_rule` with the arguments `rule`, the number of the rule, and `on`. It runs during the answer and needs no click
-(`internal/api/copilot_actions.go`).
+`copilotActions` in `internal/api/copilot_actions.go` holds each change that the copilot can make. One builder for each action
+reads the state in the given transaction and returns the card, the values of the log row and the change to run. The server
+decides whether an action runs at once or needs a click. `draft_alert_rule` and `save_memory` are chat tools of their own. The
+chat tool `run_action` takes the name of every other action from the map and its arguments: `switch_alert_rule` and
+`delete_alert_rule`, both with `rule`, the number of the rule.
 
 - The change and its row in the table `copilot_actions` are one transaction. A row holds the time, the source `copilot`, the
-  action, the number of the rule, the old and the new value. It stays when the rule is deleted. No page shows the table.
+  action, the number of the rule or of the memory, the old and the new value. The new value of a created rule and the old
+  value of a deleted rule are the whole rule as JSON, so the row stays readable when the rule is deleted. The new value of a
+  deletion is `deleted`. A switch and its Undo store `on` and `off`. No page shows the table.
+- One answer makes at most one change, draft or card. A refused call and `fill_form` do not count.
+- A refusal changes nothing and shows no card, and the model can call again. An unknown number returns the known rules.
+
+### Cards that wait for a click
+
+A new alert rule, the deletion of a rule and a new memory need the click of the operator on a card. A written "yes" confirms
+nothing.
+
+- The tool call runs the change in a transaction that is always rolled back. A change that the console would refuse gives no
+  card, and the model reads the reason.
+- After the reply is stored, the chat stream sends the card before `done`: `{"type":"card","id":...,"action":...,"object":...,
+  "old":...,"new":...,"notes":[...]}`. `old` and `new` are a text or a rule, and `old` is `null` for a new object. The card of a
+  rule draft also has `watched`, which tells whether the settings watch the pair. The card holds nothing from the reply of the
+  model. The text of a memory is the checked argument of the tool call. A failed or stopped turn sends no card.
+- The click sends `{"id":...,"threadId":...}` to `POST /api/v1/chat/confirm`, for a rule draft also with `expiresAt`. The
+  transaction of the change builds the card again and compares it with the shown one. It leaves out the new expiry and `watched`.
+- The answer is `{"ok":true,"id":<number of the rule or memory>}`, or one of these errors:
+
+| Status | Meaning | The card |
+|---|---|---|
+| 400 | the body is malformed, has an unknown field, or an expiry for an action without one | works again |
+| 409 | a refusal that stored nothing, such as the limit of rules or a past expiry | works again after the correction |
+| 404 | the card is older than 15 minutes, the api was restarted, or the conversation was deleted | ends: ask again |
+| 412 | the state changed after the card appeared, and nothing was done | ends: ask again |
+| 410 | the card was already used | ends: the result is unknown |
+| 500 | the write failed | ends: the result is unknown |
+
+- The api keeps the cards in its memory and runs each at most once. Discard sends no request. A reload or another conversation
+  removes the card, and a change of the page keeps it.
+- An open Alerts page reads its rules again after each click (`web/components/ActionCard.tsx`).
+
+### Alert rules that the copilot switches
+
+`switch_alert_rule` also takes `on`. It runs during the answer and needs no click.
+
 - After the commit the chat stream sends `{"type":"change","id":...,"label":...,"state":"on" or "off"}`. When the event is
   lost, the change stays, and the Alerts page shows it.
-- A refusal changes nothing, and the model can call again: a rule that already has the wanted state, a fired or expired rule,
-  the limit of active rules, a wrong argument, or an unknown number, which also returns the known rules. An argument that the
-  tool does not have ends the answer.
-- One answer makes at most one change, draft or proposal. The drafts and `save_memory` count too. A refused call and `fill_form` do not.
+- It refuses a rule that already has the wanted state, a fired or expired rule, a change above the limit of active rules and a
+  wrong argument. An argument that the tool does not have ends the answer.
 - `POST /api/v1/chat/undo` with `{"id": "<id of the event>"}` reverses the change and adds a row that names the reversed one in
   `reverses`. That column is unique, so an Undo works once, also after a restart of the api. It answers 409 with the reason
   when the change is already undone, the rule was switched again, fired, expired or was deleted, or the limit of active rules
