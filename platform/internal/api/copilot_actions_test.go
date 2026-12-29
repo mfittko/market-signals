@@ -201,7 +201,7 @@ func TestTheCopilotSwitchesARuleAndUndoWorksDuringTheAnswer(t *testing.T) {
 	a.mute(id, true)
 	if changes := a.ask(switchCall(id, true)); len(changes) != 1 || changes[0]["state"] != "on" || a.state(id).State != "active" {
 		t.Fatalf("switched on: %v", changes)
-	} else if code, body := undo(a.Server, changes[0]["id"]); code != 200 {
+	} else if code, body := undo(a.secondServer(), changes[0]["id"]); code != 200 {
 		t.Fatal(code, body)
 	}
 	if r := a.state(id); r.State != "muted" || r.MutedByCopilot {
@@ -277,7 +277,7 @@ func TestUndoWorksOnceAndOnlyOnTheStateThatTheCopilotSet(t *testing.T) {
 			}
 			tc.then(a, id)
 			before, log := a.stored()
-			if code, body := undo(a.Server, "1"); code != 409 || !strings.Contains(body, tc.want) {
+			if code, body := undo(a.secondServer(), "1"); code != 409 || !strings.Contains(body, tc.want) {
 				t.Errorf("got %d %s, want %s", code, body, tc.want)
 			}
 			if rules, now := a.stored(); rules != before || now != log {
