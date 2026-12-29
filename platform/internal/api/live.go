@@ -41,7 +41,7 @@ type liveSignal struct {
 
 // live returns the current chart window for one instrument from the Go candle store, or from the provider when the store
 // has no fresh bars: candles with the forming one flagged, the Supertrend line, signals and the quote. The console polls
-// it, and a Desk tile sends stored=1, which asks the provider for no window. It is read-only here.
+// it, and a Desk tile sends tile=1, which asks the provider for a window less often. It is read-only here.
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	symbol, ok := s.lookupSymbol(r)
 	if !ok {
@@ -52,7 +52,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	if gran == "" {
 		gran = "M5"
 	}
-	out, err := s.liveFromStore(r.Context(), symbol, gran, r.URL.Query().Get("stored") == "1")
+	out, err := s.liveFromStore(r.Context(), symbol, gran, r.URL.Query().Get("tile") == "1")
 	if errors.Is(err, errNotLoaded) {
 		body := map[string]any{"error": err.Error()}
 		pair := symbol + "|" + gran

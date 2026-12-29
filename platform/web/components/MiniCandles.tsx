@@ -15,8 +15,8 @@ const cache = new Map<string, { at: number; cs: C[] }>();
 
 // Last BARS candles of one instrument at one resolution, refreshed every 30 s while the tab is visible.
 // `price` is the card's latest tick; it moves the forming (last) candle between refreshes.
-// `stored=1` asks for stored candles only, so a Desk of unwatched markets loads no windows from the provider.
-// shortcut: one /live call per card (the api caches its provider read 8 s per instrument+granularity); add a batch endpoint if the grid grows large.
+// `tile=1` lets the api read the provider for an unwatched market once per bar, at least every 5 minutes, and for four cards at a time.
+// shortcut: one /live call per card; add a batch endpoint if the grid grows large.
 export function MiniCandles({ slug, gran, height: H = 44, price = null }: { slug: string; gran: string; height?: number; price?: Price | null }) {
   const key = `${slug}|${gran}`;
   const [raw, setCs] = useState<C[] | null>(() => cache.get(key)?.cs ?? null);
@@ -31,7 +31,7 @@ export function MiniCandles({ slug, gran, height: H = 44, price = null }: { slug
       if (hit && Date.now() - hit.at < REFRESH - 1000) return; // another mount fetched it moments ago
       const started = Date.now();
       try {
-        const r = await api<{ candles: C[] }>(`/instruments/${slug}/live?granularity=${gran}&stored=1`);
+        const r = await api<{ candles: C[] }>(`/instruments/${slug}/live?granularity=${gran}&tile=1`);
         // `at` is the request start: a slower response from an older request (an unmounted effect or another card)
         // never overwrites candles from a request that started later.
         if ((cache.get(key)?.at ?? -1) <= started) cache.set(key, { at: started, cs: r.candles.slice(-BARS) });
@@ -45,7 +45,7 @@ export function MiniCandles({ slug, gran, height: H = 44, price = null }: { slug
 
   const cs = raw && withPrice(raw, price, gran, range);
   if (!cs) return <div className="mini-spin" style={{ height: H }} role="status" aria-label={`Loading ${gran} candles`}><span /></div>;
-  if (cs.length === 0) return <div className="small muted" style={{ height: H }}>No {gran} candles</div>;
+  if (cs.length === 0) return <div className="small muted" style={{ height: H }}>{gran} candles could not be loaded</div>;
   const lo = Math.min(...cs.map((c) => c.low)), hi = Math.max(...cs.map((c) => c.high));
   const y = (v: number) => (hi === lo ? H / 2 : 1 + (H - 2) * (hi - v) / (hi - lo));
   const slot = W / cs.length, bw = Math.max(1, slot * 0.6);
