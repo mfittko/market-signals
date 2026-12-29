@@ -2,6 +2,7 @@ package settings
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -73,12 +74,11 @@ func TestCheck(t *testing.T) {
 		{FromAPI, "bot", map[string]any{"bots": map[string]any{"XAU/USD|H1": nil}}, "[XAU/USD|H1] must be an object"},
 		// a secret is an opaque token: a leading slash is not a path
 		{FromAPI, "TYPESAFE_API_KEY", "/aB3-fake-token", ""},
-		// job owner flags: operator route only
-		{FromAPI, "jobOwner.bot", "go", "operator route"},
-		{FromImport, "jobOwner.bot", "go", "operator route"},
-		{FromOperator, "jobOwner.bot", "go", ""},
-		{FromOperator, "jobOwner.bot", "rust", "must be one of"},
-		{FromOperator, "port", float64(1), "only job owner flags"},
+		// an older store can still hold these flags, but nothing writes them
+		{FromAPI, "jobOwner.bot", "go", "unknown settings key"},
+		{FromImport, "jobOwner.bot", "go", "unknown settings key"},
+		{FromOperator, "jobOwner.bot", "go", "unknown settings key"},
+		{FromOperator, "port", float64(1), "operator route writes only botModelCalls"},
 		// the paid-call switch of the Go bot: operator route only, a boolean
 		{FromAPI, "botModelCalls", true, "operator route"},
 		{FromImport, "botModelCalls", true, "operator route"},
@@ -175,15 +175,11 @@ func TestCheckAllListsEveryRefusal(t *testing.T) {
 	}
 }
 
-func TestMaskedHidesSecretsAndJobOwners(t *testing.T) {
-	out := Masked(map[string]any{"OPENAI_API_KEY": "sk-fake", "PUSHOVER_USER": "u-fake", "port": float64(1), "jobOwner.bot": "go", "botModelCalls": true})
-	if out["OPENAI_API_KEY"] != Mask || out["PUSHOVER_USER"] != Mask || out["port"] != float64(1) {
-		t.Fatal(out)
-	}
-	for _, k := range []string{"jobOwner.bot", "botModelCalls"} {
-		if _, ok := out[k]; ok {
-			t.Fatalf("operator key %s leaked into the console view", k)
-		}
+func TestMaskedHidesSecretsAndLeavesOutOperatorAndUnknownKeys(t *testing.T) {
+	out := Masked(map[string]any{"OPENAI_API_KEY": "sk-fake", "PUSHOVER_USER": "u-fake", "port": float64(1), "botModelCalls": true,
+		"jobOwner.candles": "go", "jobOwner.alerts": "go", "jobOwner.bot": "node", "jobOwner.news": "node"})
+	if want := map[string]any{"OPENAI_API_KEY": Mask, "PUSHOVER_USER": Mask, "port": float64(1)}; !maps.Equal(out, want) {
+		t.Fatalf("got %v, want %v", out, want)
 	}
 }
 

@@ -49,7 +49,7 @@ func (l *lockedBuffer) String() string {
 }
 
 // botRig is an eventStore with a 1000 paper book, the active strategy trend, an enabled WTICO/USD|M5 bot,
-// jobOwner.bot go, botModelCalls on and a counting fake model that answers reply.
+// botModelCalls on and a counting fake model that answers reply.
 type botRig struct {
 	t       *testing.T
 	st      *queue.Store
@@ -70,7 +70,7 @@ func newBotRig(t *testing.T, reply string) *botRig {
 	r.strategy("")
 	r.write(settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5", "bot": map[string]any{"bots": map[string]any{
 		"WTICO/USD|M5": map[string]any{"enabled": true, "strategyName": "trend"}}}})
-	r.write(settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): "go", settings.BotModelCalls: true})
+	r.write(settings.FromOperator, map[string]any{settings.BotModelCalls: true})
 	r.spreads = filepath.Join(t.TempDir(), "spreads.json")
 	if err := os.WriteFile(r.spreads, []byte(`{"WTICO/USD":0.04}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -176,24 +176,6 @@ func (r *botRig) rows() map[string]int {
 		out[table] = r.count("SELECT count(*) FROM " + table)
 	}
 	return out
-}
-
-func TestBotHookIdlesUnlessGo(t *testing.T) {
-	for _, owner := range []any{nil, "node"} {
-		t.Run(fmt.Sprint(owner), func(t *testing.T) {
-			r := newBotRig(t, botOpen)
-			r.openPosition(510, 90)
-			r.write(settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): owner})
-			before := r.rows()
-			r.tick()
-			if after := r.rows(); fmt.Sprint(after) != fmt.Sprint(before) || r.calls.Load() != 0 {
-				t.Fatalf("an idle hook wrote %v (before %v) or called the model %d times", after, before, r.calls.Load())
-			}
-			if r.count("SELECT count(*) FROM cycle_cursor WHERE outcome='ok'") != 1 {
-				t.Fatal("the cycle did not run")
-			}
-		})
-	}
 }
 
 func TestBotHookSkips(t *testing.T) {

@@ -1,16 +1,16 @@
 # Agent control plane
 
-The Go control plane takes over from the end-of-life Node engine one job kind at a time.
-[docs/job-owners.md](../docs/job-owners.md) describes the switches. Agent runs only propose. The Go paper bot books
-to the [Go paper ledger](#paper-ledger) only when `jobOwner.bot` is `go`. Until then the Node engine decides and books.
+The Go control plane runs every job that the end-of-life Node engine had.
+[docs/job-owners.md](../docs/job-owners.md) describes the jobs. Agent runs only propose. The Go paper bot books
+to the [Go paper ledger](#paper-ledger).
 
 ```
-Node engine ──snapshot──▶ Go control plane ──claim (lease + fence)──▶ Go worker ──▶ runtime (mock | llm | claude-code)
-     │  ▲                      │  ▲  SQLite                                │
-     │  └──engine decision─────┘  └── run events, tool audit ◀── tool gateway (allowlist, budget, scope)
-     └── deterministic exits, fills, kill switch (unchanged)         │
-                                                                     ▼
-                                     Next.js console ◀── SSE ── durable event log
+Go candle store ──snapshot──▶ Go control plane ──claim (lease + fence)──▶ Go worker ──▶ runtime (mock | llm | claude-code)
+     │                                ▲  SQLite                                │
+     │                                └── run events, tool audit ◀── tool gateway (allowlist, budget, scope)
+     └──bars──▶ Go paper bot ──▶ Go paper ledger                         │
+                deterministic exits, fills, kill switch                  ▼
+                                         Next.js console ◀── SSE ── durable event log
 ```
 
 ## Run it
@@ -86,7 +86,7 @@ In the console:
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
    keeper). When the store has no fresh bars, the live route of a market page reads them from the price provider.
    The paper book comes from the Go paper account. The console reads the book at `GET /api/v1/portfolio` and the signal
-   feed at `GET /api/v1/signals`. Every signal read uses the Go store for each value of `jobOwner.alerts`. Each path
+   feed at `GET /api/v1/signals`. Every signal read uses the Go store. Each path
    below `/api/v1/engine/` answers 404. `test/engine-inventory.test.mjs` fails when the console or the Go code gets an
    engine call.
 3. Open a run to see the audit trail: tool calls, model rounds, the proposal, the safety checks and the market data at the time.
@@ -134,6 +134,7 @@ You supply the rest:
 1. `MS_WORKER_TOKEN`, `MS_INGEST_TOKEN` and `MS_OPERATOR_TOKEN` in the env file. `dev.sh` creates only the first two.
 2. `MS_LOGIN`, when the api listens on an address that is not loopback (see [Login](#login)).
 3. A model provider with its key, on the Settings page. The provider `claude-code` needs no key. Pushover keys are optional.
+   From then on, the alert filter makes paid calls for the watched pairs ([provider table](../docs/job-owners.md#alerts)).
 4. The watched pairs, in the card "Signal alerts per market" on the Settings page, which has a box for each instrument and
    timeframe, and a first strategy on the Strategies page.
    A new copy watches BCO/USD M5. The Desk shows only markets with a bot or agent until you press "Show all instruments".
@@ -142,7 +143,9 @@ You supply the rest:
    strategy and tick its pair under "Signal alerts per market".
 6. The switch for paid bot decisions, "Switch on" beside "Paid decisions" in the card "Paper bots". It is off by default
    and asks for the operator token.
-7. `bot` and `alerts` set to `go` through `PUT /api/v1/operator/job-owners`. Without them, bots and alerts do nothing.
+
+No further switch starts the jobs. With a restored store, read
+[A restored or copied store](../docs/job-owners.md#a-restored-or-copied-store) before the first start.
 
 ### Login
 
@@ -238,7 +241,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | The engine keeps deciding when the control plane is down | `test/control-plane.test.mjs` |
 | A settings write with an unknown key, a wrong type or a path is refused and stores nothing; secrets read masked | `settings/store_test.go`, `api/settings_test.go` |
 | An api start and the history import keep the Go settings, strategies and memories | `cmd/api/main_test.go` `TestStartIgnoresALegacySettingsFile`, `legacy/import_test.go` `TestImportKeepsGoStrategiesAndMemories` |
-| An enabled `bot.bots` entry without its watcher pair, and the removal of a watched pair of an enabled flat bot, are refused in the write transaction; job owner flags and `botModelCalls` change only through the operator routes | `settings/store_test.go`, `api/settings_test.go` |
+| An enabled `bot.bots` entry without its watcher pair, and the removal of a watched pair of an enabled flat bot, are refused in the write transaction; `botModelCalls` changes only through its operator route | `settings/store_test.go`, `api/settings_test.go` |
 | A failed ledger operation writes nothing | `ledger/ledger_test.go` `TestInjectedErrorLeavesLedgerUnchanged` |
 | A repeated ledger idempotency key books nothing twice; a key reused for another position is refused | `ledger/ledger_test.go` `TestSameKeyBooksOnce`, `TestKeyBoundToTarget` |
 | A second close of a position is refused by the UNIQUE key and leaves one trade | `ledger/ledger_test.go` `TestSecondCloseRefusedByUniqueKey` |
@@ -362,14 +365,11 @@ has no effect. The command that copied `data/settings.json` into the store exist
 - The checkbox under **Settings → Alerts and notifications** saves `noTradeGateEnabled` through this Go
   `PATCH` with `baseRevision`. It defaults to on. If you disable the gate, check the box again to restore suppression
   for Go alerts and new paper entries.
-- Job owner flags (`candles`, `alerts`, `bot`, `news`, each `node` or `go`, default `node`) exist only in the Go settings store.
-  `GET` and `PUT /api/v1/operator/job-owners` read and set them with `Authorization: Bearer $MS_OPERATOR_TOKEN`.
-  Without `MS_OPERATOR_TOKEN` the operator routes answer 401. The steps to switch each job kind are in
-  [docs/job-owners.md](../docs/job-owners.md).
-  `PUT /api/v1/operator/bot-model-calls` with the same token sets `botModelCalls` (`{"botModelCalls": true}` or
+- The operator routes need `Authorization: Bearer $MS_OPERATOR_TOKEN`. Without `MS_OPERATOR_TOKEN` they answer 401.
+  `PUT /api/v1/operator/bot-model-calls` sets `botModelCalls` (`{"botModelCalls": true}` or
   `false`) and returns the stored value. This Go-only switch gates the paid model calls of the Go bot and reads
   as off when unset. The console `PATCH` cannot write it. The **Paper bots** card offers it as "Paid decisions", and
-  `GET /api/v1/health` shows it in `botModelCalls` for every value of `jobOwner.bot`.
+  `GET /api/v1/health` shows it in `botModelCalls`.
   `POST /api/v1/operator/paper/reset-halt` with the same token clears a halt of the Go paper account and sets its
   peak equity to the current equity. A healthy account stays unchanged. A success answers 200 with `{"ok": true}`,
   also for a healthy account. Without a seeded account it answers 503.
@@ -378,7 +378,8 @@ has no effect. The command that copied `data/settings.json` into the store exist
   [Balance reset](../docs/job-owners.md#balance-reset).
 - `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the Settings page always switches
   each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
-  button "Add bot" stores a new bot that is off. A bot trades only while `jobOwner.bot` is `go`.
+  button "Add bot" stores a new bot that is off. A stored key without a schema entry, such as a `jobOwner.*` flag of an
+  older store, is not returned and changes nothing.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
   rule), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but
@@ -458,7 +459,7 @@ also identifies which conditions the existing monitor accepts as tripwires.
 
 `internal/rules` stores the operator's rules in `alert_rules` and is their only writer. The `rules` hook of the
 [cycle runner](#cycle-runner) evaluates them and stores each fire in `alert_rule_fires`. While
-`jobOwner.alerts` is `go` and Pushover is on, each new fire also queues one message for the
+Pushover is on, each new fire also queues one message for the
 [alert delivery](#alert-delivery).
 
 | Route | Effect |
@@ -538,8 +539,8 @@ The feed of the Alerts page shows the last fire of each rule. The row names the 
 links to the instrument at the timeframe, and shows the delivery as `pending`, `sent`, `failed` or `not sent`. Below them it
 shows the current condition of the rule, which can differ from the one that fired after an edit. A deleted rule leaves the
 feed. While a console tab is open, a new fire also raises one browser notification in each browser that has the signal
-preference in Settings on. The notification holds no condition text and no trade side. This needs no Pushover message and
-does not depend on `jobOwner.alerts`. A fire is new for 30 minutes or three bars after its bar opened, whichever is longer.
+preference in Settings on. The notification holds no condition text and no trade side. This needs no Pushover message.
+A fire is new for 30 minutes or three bars after its bar opened, whichever is longer.
 When one cycle stores two fires of a rule, the feed and the browser show only the newest one, and Pushover sends both
 messages.
 
@@ -698,8 +699,8 @@ nothing.
 
 ## Follow-through watches
 
-A watch follows a move after a volume impulse and tells how it continued. While
-`jobOwner.alerts` is `go`, the `watch` hook of the [cycle runner](#cycle-runner)
+A watch follows a move after a volume impulse and tells how it continued. The
+`watch` hook of the [cycle runner](#cycle-runner)
 feeds it in each M1 cycle. A caller of the rules, such as a replay, passes
 completed `alert.Signal` rows to `watch.Impulse` in arrival order. An impulse
 needs the signal `buy` or `sell`. The caller passes the instrument's M1
@@ -734,8 +735,7 @@ Each audit row stores the bar, the decision and its inputs. `watch.Message`
 renders the text of an update or a conclusion from the stored watch and row.
 
 `watch.Tick` queues one message for the [alert delivery](#alert-delivery) in the
-transaction that stores a decision with a text, while `jobOwner.alerts` is `go`
-and Pushover is on. The kind of the event is `watch-<watch id>`, and its link
+transaction that stores a decision with a text, while Pushover is on. The kind of the event is `watch-<watch id>`, and its link
 opens the instrument on M1. The no-trade gate (`noTradeGateEnabled`) keeps the
 message of a bar with a wide spread or a close in a thin hour back. The decision
 stays the same, and its inputs name the reason in the optional field `muted`. A
@@ -788,17 +788,14 @@ Known limits:
 
 `internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice, the notice of the
 stop at equity 0 or lower and the bot pause notice. The pullback recorder, when it is on, enqueues its
-[setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages)
-whatever `jobOwner.alerts` says. The [weekly strategy review](#weekly-strategy-review) enqueues its message while
-`jobOwner.bot` is `go`. The `rules` hook enqueues the new fires of the [alert rules](#alert-rules) while
-`jobOwner.alerts` is `go`, without a model call. The `watch` hook does the same for the updates and conclusions of the
-[follow-through watches](#follow-through-watches). While `jobOwner.alerts` is `go`,
-the flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter judges the
-flip outside the write lock (`internal/api/flip_judge.go`). Otherwise the flip hook makes no model call and writes
-no row, and the Node engine sends the alerts. Setting `jobOwner.alerts` to `go` therefore also starts the paid filter
+[setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages).
+The [weekly strategy review](#weekly-strategy-review) enqueues its message. The `rules` hook enqueues the new fires of
+the [alert rules](#alert-rules) without a model call. The `watch` hook does the same for the updates and conclusions of
+the [follow-through watches](#follow-through-watches).
+The flip hook enqueues flip and impulse alerts in the transaction that records them, after the LLM filter judges the
+flip outside the write lock (`internal/api/flip_judge.go`). The flips of the watched pairs therefore make paid filter
 calls, unless the provider settings turn the filter off; `botModelCalls` does not cover them. When the filter is
-off, flips go out unfiltered. [Job owners](../docs/job-owners.md#alerts) lists the provider settings and the check
-before the handover. A pair in the setting `mutedPairs` still gets its verdict and its stored signals, but the flip hook
+off, flips go out unfiltered. [Job owners](../docs/job-owners.md#alerts) lists the provider settings. A pair in the setting `mutedPairs` still gets its verdict and its stored signals, but the flip hook
 enqueues no flip or impulse alert for it. The other producers do not read `mutedPairs`.
 
 - `alert.Enqueue` writes one `pending` row in `alert_deliveries` per enabled adapter, inside the producer's
@@ -813,26 +810,24 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
   `alert` parameter. The id is `<instrument>|<timeframe>|<bar time RFC 3339 UTC>|<kind>`, URL-encoded.
 - A rule fire has the kind `rule-<rule id>`, so two rules on one bar give two messages. The text is
   `WTICO/USD M5 alert rule 3 fired at close 91.5`, and the link opens the instrument at the timeframe. The fire and its
-  row commit in one transaction, which also reads the owner and the Pushover flag. A fire that was stored without a row
-  never gets one later. A queued message is still sent after a mute, an edit or a delete of the rule and after the owner
-  returns to `node`. A failed send changes no fire and no later evaluation.
+  row commit in one transaction, which also reads the Pushover flag. A fire that was stored without a row
+  never gets one later. A queued message is still sent after a mute, an edit or a delete of the rule. A failed send changes no fire and no later evaluation.
 - `POST /api/v1/recheck` takes `{"instrument", "granularity", "tz"}`, all required, with `tz` an IANA zone name.
   It asks the recheck gate about the newest supertrend flip of the view, or the flip at `?signal=<time>`. It
   writes one `rechecks` row and never changes the `signals` or `signal_snapshots` rows. It returns `{"ok": true,
   "verdict", "reason", "at", "promptVersion"}`. It answers 400 for a missing field, a `tz` of `Local` or an
-  unknown zone, and an impulse signal; 404 when the view has no flip or `?signal=` names none; 409 while
-  `jobOwner.alerts` is not `go`; and 502 when the model call fails.
+  unknown zone, and an impulse signal; 404 when the view has no flip or `?signal=` names none; and 502 when the model call fails.
 - Links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
   loopback link, as the Node engine does. The bot pause notice links to `/settings#bots`. The drawdown halt notice
   and the notice of the stop at equity 0 or lower link to `/portfolio`. When `consoleUrl` cannot be read, all three use
   the default address, so the pause and each halt still take effect.
-- While `jobOwner.alerts` is `go`, `/api/v1/health` lists `filter_failing` in `degraded` when the LLM filter failed for
+- `/api/v1/health` lists `filter_failing` in `degraded` when the LLM filter failed for
   every judged flip at the newest three bar close times of all pairs. Flips that close together count once, so one
   short outage does not raise it. Failed flips that the Node engine stored count too, so the condition can appear right
   after a handover. Muted, duplicate and backfilled flips, impulses and failures whose stored reason names the daily
   model cap do not count; `model_cap_reached` reports the cap. An answer of the fallback provider is a verdict. The
   condition clears when a flip that closed at or after the oldest of those three close times gets a verdict or is
-  sent with the filter off, when `jobOwner.alerts` leaves `go`, and 24 hours after the newest failed flip closed.
+  sent with the filter off, and 24 hours after the newest failed flip closed.
   The watchdog pushes and clears it like its other conditions. After 24 hours, `Pipeline recovered` only means that no
   counted flip closed for a day; the filter can still be broken. A failed read of the signals is logged and raises
   nothing.
@@ -840,8 +835,7 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
 ## Candle keeper
 
 `internal/marketdata` keeps the SQLite `candles` table fresh with the Node keep-fresh rules. The api runs it
-every minute, 5 s after the whole minute, so a completed bar is stored within its first minute. It fetches
-whatever the job owner flag `jobOwner.candles` says; no Go code reads that key. Every candle read in the api, the
+every minute, 5 s after the whole minute, so a completed bar is stored within its first minute. Every candle read in the api, the
 agent tools and the position monitor comes from the store, except the live route of a market page.
 A read the store cannot answer (the pair is not kept, the granularity is unknown, the newest bar is too old, or the
 store read fails) gets the stale-store error
@@ -870,7 +864,7 @@ store read fails) gets the stale-store error
   stored or fetched, that opened more than 3 bars before the tick. A failed gap repair counts for neither. After a
   restart, health reports neither until the first sweep finishes. The watchdog pushes and clears both like its
   other conditions.
-- Both stacks fetch: Node does not read the flag. Turn Node's `keepFresh` setting off when only Go should fetch.
+- A running Node engine fetches too. Turn its `keepFresh` setting off when only Go should fetch.
 - The position monitor reads its market data from the store while the newest
   stored M1 bar opened within the last 3 minutes (2 for an M1 position), the newest stored bar of the position
   timeframe opened less than 2 bars ago, the store holds at least 120 bars of that timeframe, and the newest M1 bar
@@ -881,7 +875,7 @@ store read fails) gets the stale-store error
   never recorded still wakes the agent. The impulse knobs `impulseVolMult`, `impulseVolWindow` and
   `impulseCooldownBars` come from the settings store; a knob that is absent, not a number or out of Node's range
   falls back to 2, 20 or 10. The monitor then makes no engine chart or indicators call. The kill switch comes
-  from the Go paper account for every value of `jobOwner.bot`. A failed read skips the tick, and so does an account
+  from the Go paper account. A failed read skips the tick, and so does an account
   that is not seeded (`paper account not seeded`). The monitor never asks the engine.
 - The keeper stores a closed bar a few seconds after the minute, one combo after the other. While the M1 or the
   timeframe store lacks only the bar that closed less than 60 s ago, the monitor skips the tick, and a later tick
@@ -935,7 +929,7 @@ store read fails) gets the stale-store error
   The reference omits the prompt. Any console strategy frozen on the run takes precedence. If no bot strategy
   resolves, Go omits `engineStrategy`.
   The snapshot makes no engine chart or indicators call. The portfolio (required) and the trader memories (optional)
-  come from the Go paper account and the Go standing rules for every value of `jobOwner.bot`. The `get_portfolio`
+  come from the Go paper account and the Go standing rules. The `get_portfolio`
   agent tool reads the same account. An account that is not seeded or cannot be read fails the run and the tool. The
   sentinel block (optional) comes from the Go store.
   Otherwise the run answers 503 with the stale-store error
@@ -959,7 +953,7 @@ store read fails) gets the stale-store error
 
 ## News poll
 
-`internal/news` polls the free news sources into the `news` table whatever the value of the job owner flag `jobOwner.news`. The
+`internal/news` polls the free news sources into the `news` table. The
 api ticks it one minute after the previous tick returned.
 
 - Instruments are the instruments of the `watchers` pairs and the `bot.bots` keys that have a query in
@@ -974,7 +968,7 @@ api ticks it one minute after the previous tick returned.
 - The operator run builds its `sentinel` block from the store: the newest 5 dated rows of the last 24 hours, in the
   shape of the engine's `newsContextFor`, and no `sentinel` key without rows. `traderMemories` come from the
   Go standing rules. Each failure omits only its own field.
-- Node does not read the flag, so both stacks poll the free sources until the engine stops.
+- A running Node engine polls the free sources too.
 
 To import the Node news into a new store: stop the api, run `go run ./cmd/import -news` as a dry run, then again
 with `-commit`, start the api, and check that the api log has no `news poll off` line.
@@ -996,7 +990,7 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
   After a restart, a finished bucket stays finished, even after a hook error or deadline. If the stored
   cursor shows an unfinished bucket within that window, the runner retries it before later buckets.
   Hooks may run more than once for an unfinished bucket.
-- The `rules` hook evaluates the active [alert rules](#alert-rules) of the watched pairs, whoever owns the alerts. It
+- The `rules` hook evaluates the active [alert rules](#alert-rules) of the watched pairs. It
   reads the store only and makes no network call. One write transaction per instrument stores the fires, their
   [delivery rows](#alert-delivery), `evaluated_to` and `reason` together.
   - It takes each stored bar that closed after `evaluated_to` and by the cycle start, and that opened at most three
@@ -1014,8 +1008,8 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
     deadline. When another process holds the database, an abandoned evaluation can keep the write lock of this process
     up to the SQLite busy timeout of 10 seconds. A failed instrument or an unreadable rule does not stop the others.
     The hook still reports the error.
-- The `flips` hook idles unless `jobOwner.alerts` is `go`. Then, for each watched pair of the cycle's granularity,
-  it reads the newest 500 stored bars up to the bar that closed in the last bar length before the cycle start, with
+- For each watched pair of the cycle's granularity, the `flips` hook
+  reads the newest 500 stored bars up to the bar that closed in the last bar length before the cycle start, with
   supertrend period 10 and multiplier 3. A fresh last flip (at most `freshBars` bars back, default 1) is recorded in
   `signals` once, with the win rate; a flip of the same signal within 3 bars of one of the pair's newest 10 stored
   flips gets the verdict `duplicate`. A pair without that bar or without 500 bars is skipped until a later cycle. The
@@ -1023,8 +1017,8 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
   [provider settings](../docs/job-owners.md#alerts) turn the filter off. For a pair that is not in
   `mutedPairs`, it enqueues the flip alerts that the filter does not suppress, and the impulse alerts.
   [Alert delivery](#alert-delivery) describes the paid filter calls.
-- The `watch` hook feeds the [follow-through watches](#follow-through-watches). It works only in the M1 cycle and idles
-  unless `jobOwner.alerts` is `go`. It reads the store only and makes no network call. It runs after `flips`, because a
+- The `watch` hook feeds the [follow-through watches](#follow-through-watches). It works only in the M1 cycle.
+  It reads the store only and makes no network call. It runs after `flips`, because a
   watch judges the flips of the bar, and before `bot`, whose slow reply can use up the cycle deadline. Its clock is
   the cycle start.
   - First it ticks each active watch with the newest 740 stored M1 bars that closed by the cycle start and by the hard
@@ -1035,10 +1029,9 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
     cycle. Folded and muted impulses count too.
   - The hook ends after 5 seconds like the `rules` hook, also while it waits for the write lock. A failed instrument
     does not stop the others, and the hook still reports the error. The next cycle decides the missing bars.
-  - After a return of `jobOwner.alerts` to `node`, an active watch stays unchanged and a queued message is still sent.
-    After the next change to `go`, the hook decides the missing bars. If no bar ends the watch and its hard deadline has
+  - After a stop of the api, the hook decides the missing bars. If no bar ends the watch and its hard deadline has
     passed, the watch ends as `lifetime`.
-- The `bot` hook idles unless `jobOwner.bot` is `go`. It also returns at once for a catch-up bucket, whose end is not
+- The `bot` hook returns at once for a catch-up bucket, whose end is not
   after the run time. For each watched pair of the cycle's granularity whose Go `bot.bots` entry is enabled, it takes
   the bar that closed before the cycle start. It settles that bar (replay of the open positions, combo mark, drawdown
   kill switch, bot loss limit) and stops on a halted account or a [paused bot](../docs/job-owners.md#bot-pause). A
@@ -1098,8 +1091,7 @@ restart neither skips nor re-judges a bar. A bar that opened before the entry is
 open, so the gap rules cannot fire on it, and a fill on it is dated at the entry time. A bar that opens exactly at the
 entry time is judged with its own open, so a gap fill can fire on it. The caller replays only once every bar
 up to that bar is stored, and before any partial close of that position, and its idempotency key names the position
-and that bar. The Node ledger stays the writer until the owner runs the
-[live switch](../docs/job-owners.md#live-switch).
+and that bar.
 
 `go run ./cmd/ledger-import --book <node book SQLite file>` copies the Node paper book (account and open positions)
 into the ledger and prints a JSON reconciliation report: Node and Go cash, equity and open positions, and one line
@@ -1190,7 +1182,7 @@ three bars old and to `null` when there is no candle or the bar duration is unkn
 
 ### Weekly strategy review
 
-The api reviews the paper strategies once a week while `jobOwner.bot` is `go` (`internal/evaluation/review_job.go`). A
+The api reviews the paper strategies once a week (`internal/evaluation/review_job.go`). A
 review calls no model, books no trade and changes no strategy, bot or setting.
 
 - A review is due every Saturday at 06:00 UTC. The api checks at its start and then every hour, and it stores one review

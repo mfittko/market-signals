@@ -28,8 +28,8 @@ const (
 	fired       = "fired" // the stored reason of a once rule that ended by its fire; List returns it as the state
 )
 
-// Hook evaluates the active rules of watched pairs on completed stored bars, whoever owns the alerts. It stores their
-// fires, and queues a message for each new one while Go owns the alerts. It ends after hookLimit, so the later hooks
+// Hook evaluates the active rules of watched pairs on completed stored bars. It stores their
+// fires, and queues a message for each new one while Pushover is on. It ends after hookLimit, so the later hooks
 // keep most of the cycle deadline.
 func Hook(d *sql.DB) scheduler.Hook { return hook(d, hookLimit) }
 
@@ -95,7 +95,7 @@ type activeRule struct {
 }
 
 // evaluate runs the active rules of inst in one write transaction, so an edit, a mute or a delete is either complete
-// before it or starts after it. It reads the settings in that transaction too, so a fire follows the owner and the
+// before it or starts after it. It reads the settings in that transaction too, so a fire follows the
 // Pushover flag at its commit.
 func evaluate(ctx context.Context, d *sql.DB, inst string, c scheduler.Cycle, bar time.Duration) error {
 	var unreadable error // joined after the commit, so it does not roll back the other rules
@@ -210,7 +210,7 @@ func (r *activeRule) apply(ctx context.Context, tx *sql.Tx, values map[string]an
 	if err != nil {
 		return err
 	}
-	if n, err := stored.RowsAffected(); err != nil || n == 0 || values[settings.JobOwnerKey("alerts")] != "go" {
+	if n, err := stored.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
 	// The text holds no condition, because a condition can name buy or sell.

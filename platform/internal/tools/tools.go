@@ -52,7 +52,7 @@ func Definitions() []Def {
 	}
 }
 
-// GoPortfolio is ledger.PaperPortfolio, for every value of jobOwner.bot. An account that is not seeded is an error.
+// GoPortfolio is ledger.PaperPortfolio. An account that is not seeded is an error.
 func GoPortfolio(ctx context.Context, d *sql.DB) (map[string]any, error) {
 	pf, err := ledger.PaperPortfolio(ctx, d)
 	if err == nil && pf == nil {

@@ -222,7 +222,7 @@ func counterFlips(ctx context.Context, tx *sql.Tx, instrument string, p progress
 	return flips, rows.Err()
 }
 
-// record stores the decision of the bar at and queues its text while Go owns the alerts. A no-trade reason of the bar
+// record stores the decision of the bar at and queues its text. A no-trade reason of the bar
 // keeps the message back and is stored with the inputs.
 func record(ctx context.Context, tx *sql.Tx, w Watch, at time.Time, e Entry) error {
 	text := Message(w, e)
@@ -241,7 +241,7 @@ func record(ctx context.Context, tx *sql.Tx, w Watch, at time.Time, e Entry) err
 	if err := store(ctx, tx, w.ID, at, e); err != nil {
 		return err
 	}
-	if e.Inputs.Muted != "" || cfg.Values[settings.JobOwnerKey("alerts")] != "go" {
+	if e.Inputs.Muted != "" {
 		return nil
 	}
 	base, _ := cfg.Values["consoleUrl"].(string)

@@ -37,7 +37,7 @@ func TestOverlayLiveStale(t *testing.T) {
 	}
 }
 
-// The Desk freshness is the newest stored bar of each watched pair, whatever the candle owner flag.
+// The Desk freshness is the newest stored bar of each watched pair.
 func TestDeskFreshnessReadsTheStore(t *testing.T) {
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
@@ -63,33 +63,26 @@ func TestDeskFreshnessReadsTheStore(t *testing.T) {
 	if _, _, err := settings.Write(ctx, st.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5,BCO/USD,XAG/USD|M5"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, owner := range []string{"", "node"} {
-		if owner != "" {
-			if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("candles"): owner}, nil); err != nil {
-				t.Fatal(err)
-			}
-		}
-		code, body := call(t, "GET", hs.URL+"/api/v1/desk", "", "", nil)
-		if code != 200 {
-			t.Fatalf("desk: %d %v", code, body)
-		}
-		rows := map[string]map[string]any{}
-		for _, r := range body["instruments"].([]any) {
-			rows[r.(map[string]any)["symbol"].(string)] = r.(map[string]any)
-		}
-		for sym, w := range map[string]struct {
-			through     time.Time
-			live, stale bool
-		}{
-			"WTICO/USD": {newest.Add(-5 * time.Minute), true, false},
-			"BCO/USD":   {newest.Add(-20 * time.Minute), true, true}, // a bare watcher is M5; 4 bars old is stale
-			"XAU/USD":   {newest, false, false},                      // stored but unwatched: the imported time, not live
-			"XAG/USD":   {silverH1, false, false},                    // watched M5 with no stored M5 bar: the imported time, not live
-		} {
-			r := rows[sym]
-			if r["live"] != w.live || r["stale"] != w.stale || !sameTime(r["dataThrough"], w.through.Format(time.RFC3339)) {
-				t.Errorf("owner %q %s: %v, want through %s live %v stale %v", owner, sym, r, w.through.Format(time.RFC3339), w.live, w.stale)
-			}
+	code, body := call(t, "GET", hs.URL+"/api/v1/desk", "", "", nil)
+	if code != 200 {
+		t.Fatalf("desk: %d %v", code, body)
+	}
+	rows := map[string]map[string]any{}
+	for _, r := range body["instruments"].([]any) {
+		rows[r.(map[string]any)["symbol"].(string)] = r.(map[string]any)
+	}
+	for sym, w := range map[string]struct {
+		through     time.Time
+		live, stale bool
+	}{
+		"WTICO/USD": {newest.Add(-5 * time.Minute), true, false},
+		"BCO/USD":   {newest.Add(-20 * time.Minute), true, true}, // a bare watcher is M5; 4 bars old is stale
+		"XAU/USD":   {newest, false, false},                      // stored but unwatched: the imported time, not live
+		"XAG/USD":   {silverH1, false, false},                    // watched M5 with no stored M5 bar: the imported time, not live
+	} {
+		r := rows[sym]
+		if r["live"] != w.live || r["stale"] != w.stale || !sameTime(r["dataThrough"], w.through.Format(time.RFC3339)) {
+			t.Errorf("%s: %v, want through %s live %v stale %v", sym, r, w.through.Format(time.RFC3339), w.live, w.stale)
 		}
 	}
 }

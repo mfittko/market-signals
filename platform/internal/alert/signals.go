@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 // Signal is one stored signal row. The outcome fields are set only by WithOutcomes.
@@ -22,13 +21,6 @@ type Signal struct {
 
 	OutcomePct, AdverseOutcomePct *float64
 	AdverseOpen                   bool
-}
-
-// GoOwnsAlerts reports whether jobOwner.alerts is go. A settings read error counts as node. Signal reads do not
-// depend on the owner.
-func GoOwnsAlerts(ctx context.Context, d *sql.DB) bool {
-	snap, err := settings.Load(ctx, d)
-	return err == nil && snap.Values[settings.JobOwnerKey("alerts")] == "go"
 }
 
 // FilterFailing reports whether every flip that the filter judged at the newest three bar close times of all pairs

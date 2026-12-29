@@ -165,27 +165,6 @@ func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request, o setting
 	return snap, changed, false
 }
 
-// jobOwners reports each job kind's owner. An unset flag reads as "node", because Go jobs ship disabled.
-func jobOwners(vals map[string]any) map[string]any {
-	out := map[string]any{}
-	for _, k := range settings.JobKinds {
-		out[k] = "node"
-		if v, ok := vals[settings.JobOwnerKey(k)]; ok {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-func (s *Server) getJobOwners(w http.ResponseWriter, r *http.Request) {
-	snap, err := settings.Load(r.Context(), s.st.DB)
-	if err != nil {
-		s.fail500(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"revision": snap.Revision, "owners": jobOwners(snap.Values)})
-}
-
 // putBotModelCalls sets the paid-call switch of the Go bot from {"botModelCalls": true|false} and answers the stored value.
 func (s *Server) putBotModelCalls(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
@@ -200,21 +179,5 @@ func (s *Server) putBotModelCalls(w http.ResponseWriter, r *http.Request) {
 	snap, changed, ok := s.writeSettings(w, r, settings.FromOperator, map[string]any{settings.BotModelCalls: on}, nil, false)
 	if ok {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revision": snap.Revision, "changed": changed, settings.BotModelCalls: snap.Values[settings.BotModelCalls] == true})
-	}
-}
-
-// putJobOwners sets owner flags by job kind, e.g. {"bot": "go"}. An unknown kind is refused.
-func (s *Server) putJobOwners(w http.ResponseWriter, r *http.Request) {
-	var body map[string]any
-	if !decode(w, r, &body, 4<<10) {
-		return
-	}
-	patch := map[string]any{}
-	for kind, v := range body {
-		patch[settings.JobOwnerKey(kind)] = v
-	}
-	snap, changed, ok := s.writeSettings(w, r, settings.FromOperator, patch, nil, false)
-	if ok {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revision": snap.Revision, "changed": changed, "owners": jobOwners(snap.Values)})
 	}
 }

@@ -20,7 +20,7 @@ import (
 
 var pollNow = time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
 
-// fakePoll is a poller on a fresh database with watchers stored and no jobOwner.news setting. Every google-news
+// fakePoll is a poller on a fresh database with watchers stored. Every google-news
 // request is recorded by its query, and answers one item per query; the other sources fail unless fail is false.
 type fakePoll struct {
 	p    *Poller

@@ -11,7 +11,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/indicator"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -96,35 +95,6 @@ func TestRecentSignalsWithOutcomesMatchTheEngine(t *testing.T) {
 	limited, err := RecentSignals(ctx, d, "WTICO/USD", "M5", 3)
 	if err != nil || len(limited) != 3 || !limited[2].Time.Equal(bar(8)) || limited[0].OutcomePct != nil {
 		t.Fatalf("the newest 3, without outcomes: %v %+v", err, limited)
-	}
-}
-
-func TestGoOwnsAlertsReadsTheFlag(t *testing.T) {
-	ctx := context.Background()
-	d := testutil.DB(t)
-	if GoOwnsAlerts(ctx, d) {
-		t.Fatal("unset is node")
-	}
-	for owner, want := range map[string]bool{"node": false, "go": true} {
-		if _, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): owner}, nil); err != nil {
-			t.Fatal(err)
-		}
-		if GoOwnsAlerts(ctx, d) != want {
-			t.Fatalf("%s: want %v", owner, want)
-		}
-	}
-	// with the flag go, a settings read error counts as node
-	if _, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): "go"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !GoOwnsAlerts(ctx, d) {
-		t.Fatal("go: want true")
-	}
-	if _, err := d.ExecContext(ctx, `DROP TABLE settings`); err != nil {
-		t.Fatal(err)
-	}
-	if GoOwnsAlerts(ctx, d) {
-		t.Fatal("a settings read error is node")
 	}
 }
 

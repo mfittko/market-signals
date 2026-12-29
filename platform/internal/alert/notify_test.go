@@ -16,7 +16,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 	"github.com/mfittko/market-signals/platform/migrations"
 )
@@ -94,11 +93,11 @@ func runNotify(ctx context.Context, d *sql.DB, log *slog.Logger, j *notifyJudge,
 		Start: start, End: start.Add(5 * time.Minute)})
 }
 
-// notifyStore holds the buy flip series of A/USD through bar 499, with Go owning alerts and Pushover on.
+// notifyStore holds the buy flip series of A/USD through bar 499, with Pushover on.
 func notifyStore(t *testing.T) *sql.DB {
 	t.Helper()
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5"})
+	setFlipSettings(t, d, map[string]any{"watchers": "A/USD|M5"})
 	enablePushover(t, d, true)
 	storeSeries(t, d, "A/USD", 0, 499, 499)
 	return d
@@ -378,7 +377,7 @@ func TestNotifyStoresNotifiedFromTheEvent(t *testing.T) {
 // back, and the second pass judges the flip and commits it with the folded impulse of its bar: one push.
 func TestNotifyJudgesAgainAFlipThatAppearsAfterTheReadPass(t *testing.T) {
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5"})
+	setFlipSettings(t, d, map[string]any{"watchers": "A/USD|M5"})
 	enablePushover(t, d, true)
 	storeSeries(t, d, "A/USD", 0, 498, 499)
 	var logs strings.Builder
@@ -439,22 +438,6 @@ func TestFlipHookRefusesANotifyWithoutJudgeOrLocation(t *testing.T) {
 	if n := j.count(); n != 0 {
 		t.Fatalf("judge calls %d, want 0", n)
 	}
-}
-
-// The new owner sends the flip while it is fresh, so a decision judged before the switch writes nothing.
-func TestNotifyDropsTheDecisionWhenOwnershipChangesDuringTheJudge(t *testing.T) {
-	d := notifyStore(t)
-	spike(t, d, 499)
-	j := &notifyJudge{before: func(context.Context, int) error {
-		_, err := d.Exec(`UPDATE settings SET value = '"node"' WHERE key = 'jobOwner.alerts'`)
-		return err
-	}}
-	if err := runNotify(t.Context(), d, discard, j, 499); err != nil {
-		t.Fatal(err)
-	}
-	wantRows(t, flipRows(t, d, "A/USD"))
-	wantRows(t, snapshots(t, d))
-	wantRows(t, outbox(t, d))
 }
 
 func TestNotifyReturnsAJudgeErrorAndRetriesTheFlip(t *testing.T) {

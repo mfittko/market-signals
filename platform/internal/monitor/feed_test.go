@@ -401,7 +401,7 @@ func TestFeedNeedsTheCandleStore(t *testing.T) {
 	}
 }
 
-// The kill switch comes from the Go paper account for every bot owner. Each failed read is an error, so no bar is
+// The kill switch comes from the Go paper account. Each failed read is an error, so no bar is
 // judged without the kill switch, and the next attempt succeeds once it is repaired.
 func TestFeedReadsTheKillSwitchFromTheGoAccount(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
@@ -427,31 +427,20 @@ func TestFeedReadsTheKillSwitchFromTheGoAccount(t *testing.T) {
 			t.Fatalf("error %v, want %q", err, want)
 		}
 	}
-	eachOwner := func(check func()) {
-		t.Helper()
-		for _, v := range []any{nil, "node", "go"} { // nil leaves the flag unset
-			if _, _, err := settings.Write(t.Context(), f.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): v}, nil); err != nil {
-				t.Fatal(err)
-			}
-			check()
-		}
-	}
 
-	eachOwner(func() { fails("paper account not seeded") })
+	fails("paper account not seeded")
 	if err := ledger.Seed(t.Context(), f.DB, 1000, now); err != nil {
 		t.Fatal(err)
 	}
-	eachOwner(func() { halted(false) })
+	halted(false)
 	if err := ledger.Halt(t.Context(), f.DB, "stop", "test", now); err != nil {
 		t.Fatal(err)
 	}
-	eachOwner(func() {
-		halted(true)
-		exec("ALTER TABLE ledger_account RENAME TO away")
-		fails("ledger_account")
-		exec("ALTER TABLE away RENAME TO ledger_account")
-		halted(true)
-	})
+	halted(true)
+	exec("ALTER TABLE ledger_account RENAME TO away")
+	fails("ledger_account")
+	exec("ALTER TABLE away RENAME TO ledger_account")
+	halted(true)
 	exec("ALTER TABLE settings RENAME TO away")
 	fails("settings")
 	exec("ALTER TABLE away RENAME TO settings")

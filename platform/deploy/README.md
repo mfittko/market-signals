@@ -172,7 +172,8 @@ kubectl -n <space> port-forward service/market-signals 3100:3000
 ```
 
 Open `http://127.0.0.1:3100` and log in. [Start a new copy](../README.md#start-a-new-copy) lists what to set next. Bots
-and alerts stay off until you switch them on. The port forward ends with the pod, so start it again after an update.
+and Pushover messages stay off until you switch them on. The alert filter makes paid calls for the watched pairs as soon
+as a model provider is set. The port forward ends with the pod, so start it again after an update.
 
 This repository has no ingress file. An ingress must provide:
 

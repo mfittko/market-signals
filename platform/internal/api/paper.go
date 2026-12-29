@@ -120,7 +120,7 @@ const botWriteTime = 10 * time.Second
 // botModelFloor is the shortest model deadline botModelTimeout gives.
 const botModelFloor = time.Second
 
-// BotHook is the Go paper bot on the cycle runner. It returns at once unless jobOwner.bot is go, and for a catch-up
+// BotHook is the Go paper bot on the cycle runner. It returns at once for a catch-up
 // bucket, whose end is not after the tick time of the cycle: the replay of the current bucket judges every missed bar.
 // Per watched instrument of the cycle granularity, in instrument order, it handles the last completed bar in this
 // order: an enabled bot entry, the stored bar, the settle (replay, combo mark, kill switch, bot loss limit), no halt and
@@ -139,9 +139,6 @@ func BotHook(st *queue.Store, llm *runtime.LLM, log *slog.Logger, spreadsPath st
 		snap, err := settings.Load(ctx, st.DB)
 		if err != nil {
 			return err
-		}
-		if snap.Values[settings.JobOwnerKey("bot")] != "go" {
-			return nil
 		}
 		if !c.End.After(c.At) {
 			log.Info("bot skips a catch-up bucket", "granularity", c.Granularity, "bucket", c.Bucket)
