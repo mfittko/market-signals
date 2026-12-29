@@ -1,3 +1,5 @@
+export const STRATEGIES_CHANGED = 'ms-strategies-changed'; // the copilot activated a version, so an open Strategies page reads again
+
 // Maps a failed strategy write to the conflict the page shows. A stale base version
 // (platform/docs/write-preconditions.md) gets the server text, the current version and a Reload action.
 // Any other failure returns null and the page shows the plain error.

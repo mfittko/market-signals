@@ -199,7 +199,7 @@ func (s *Server) openPage(ctx context.Context, page chat.Page, id string, zone *
 		}
 		label += " " + id
 	case page.Name == "strategies" && id != "":
-		list, err := s.strategyList(ctx)
+		list, err := strategyList(ctx, s.st.DB)
 		if err != nil {
 			return nil, view, err
 		}
@@ -381,7 +381,7 @@ func (s *Server) paperPage(ctx context.Context) (json.RawMessage, error) {
 }
 
 func (s *Server) strategiesPage(ctx context.Context, name string) (json.RawMessage, error) {
-	list, err := s.strategyList(ctx)
+	list, err := strategyList(ctx, s.st.DB)
 	if err != nil {
 		return nil, err
 	}

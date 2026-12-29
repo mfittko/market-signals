@@ -765,6 +765,14 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+// operatorRun is the queue input for one run of one agent, from the run button or from the click on a card of the copilot.
+func operatorRun(src string, a queue.Agent, payload json.RawMessage) queue.IngestInput {
+	return queue.IngestInput{
+		IdemKey: fmt.Sprintf("%s-%s-%d", src, a.ID, time.Now().UnixNano()), Instrument: a.Instrument, Granularity: a.Granularity,
+		Event: "operator", Source: src, Trigger: "operator:" + src, Payload: payload, AgentID: a.ID,
+	}
+}
+
 // triggerRun is the explicit operator research trigger. source=engine freezes the
 // stored candles and the Go paper book; source=demo uses the bundled fixture.
 func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
@@ -802,10 +810,7 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	res, err := s.st.Ingest(r.Context(), queue.IngestInput{
-		IdemKey: fmt.Sprintf("%s-%s-%d", src, agent.ID, time.Now().UnixNano()), Instrument: agent.Instrument, Granularity: agent.Granularity,
-		Event: "operator", Source: src, Trigger: "operator:" + src, Payload: payload, AgentID: agent.ID,
-	})
+	res, err := s.st.Ingest(r.Context(), operatorRun(src, agent, payload))
 	if errors.Is(err, queue.ErrSnapshotTooLarge) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": err.Error(), "hint": snapshotTooLargeHint})
 		return

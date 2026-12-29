@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot and for the messages of a pair, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -1165,6 +1165,48 @@ scenario('failed model run from the console', async (page, problems) => {
   await see(page.getByRole('cell', { name: new RegExp(`^${name}`) }), name, 'console.log');
 });
 
+scenario('the card of a check sends one request for two quick clicks, and its link opens the run', async (page) => {
+  const [{ id: run }] = (await api('GET', '/runs')).runs; // of the scenario before
+  const chats = await holdChats(page), sent = [], stale = 'The market data of SMOKE/TEST M5 is too old or incomplete, so nothing started.';
+  let answer;
+  await page.route(CONFIRM, async (route) => { sent.push(route.request().postDataJSON()); return route.fulfill(await answer); });
+  await openCopilotOn(page, '/portfolio');
+  const notes = ['The check makes paid model calls. They stop at the daily limit of $5. Nothing is executed.', 'It can also ask for a prediction. The daily limit does not count that call.'];
+  const shown = async (n) => {
+    await askOpen(page, chats, n, { type: 'card', id: `card:${n}`, action: 'start_check', object: 'Smoke agent, SMOKE/TEST M5', old: null, new: 'one run', notes });
+    await finish(page, chats, n);
+    const card = conversation(page).getByRole('form').last();
+    await expect(card).toHaveAccessibleName('Start a check');
+    await cardShows(card, ['Start this check?', 'Smoke agent, SMOKE/TEST M5', 'Now: none', 'New: one run', ...notes], []);
+    return [card, card.getByRole('button', { name: 'Start check', exact: true })];
+  };
+  const [card, start] = await shown(0), body = { id: 'card:0', threadId: null };
+  expect(sent).toEqual([]);
+  answer = { status: 409, json: { error: stale } };
+  await start.click();
+  await expect(card.getByRole('alert')).toHaveText(stale, { timeout: WAIT_MS });
+  // the same card works, and the second click falls into the running request
+  const held = Promise.withResolvers();
+  answer = held.promise;
+  await Promise.all([page.waitForRequest(CONFIRM), start.dblclick()]);
+  held.resolve({ json: { ok: true, id: run } });
+  await focused(page, `The check started. Open run #${run}.`);
+  expect(sent.splice(0)).toEqual([body, body]);
+  const [tab] = await Promise.all([page.waitForEvent('popup'), card.getByRole('link', { name: `Open run #${run}`, exact: true }).click()]);
+  await tab.waitForURL(`${BASE}/runs/${run}`, { timeout: WAIT_MS });
+  await see(tab.getByRole('heading', { name: `Run #${run}`, exact: true }), `Run #${run}`, 'api.log');
+  await tab.close();
+  await expect(card.getByRole('status')).toHaveText(`The check started. Open run #${run}.`); // the card stays in the panel
+
+  const [lost, again] = await shown(1);
+  answer = { status: 502, body: 'Bad Gateway' };
+  await again.press('Enter');
+  await focused(page, 'The result is unknown. Check the Runs page.');
+  await expect(lost.getByRole('link', { name: 'Runs page', exact: true })).toHaveAttribute('href', '/runs');
+  await expect(lost.getByRole('button')).toHaveCount(0);
+  expect(sent).toHaveLength(1);
+});
+
 const trade = (id, realized, more) => ({ id, instrument: 'SMOKE/TEST', side: 'long', notional: 100, entry_price: 100, entry_time: '2026-01-05T10:00:00Z', close_price: 100 + realized, close_time: `2026-01-05T1${id}:00:00Z`, leverage: 2, realized, close_reason: 'decision', granularity: 'M5', ...more });
 
 scenario('reset the paper balance from the Portfolio page', async (page) => {
@@ -2302,6 +2344,114 @@ const staysOpen = async (page, name, text) => {
   await holds(promptBox(page), 'Typed in the strategy that stayed open.', 'console.log');
   if (await listRow(page, name).getAttribute('aria-current') !== 'true') throw new Error(`${current}: ${name} is not the open strategy`);
 };
+
+scenario('an open Strategies page shows the version that a card activated, and typed text there stays', async (page) => {
+  const name = 'E2E copilot version', texts = [1, 2, 3].map((n) => `Stored version ${n}.`), chats = await holdChats(page), sent = [];
+  for (const [n, text] of texts.entries()) await createStrategy(name, text, n || undefined);
+  let version, reply;
+  // the click or another tab activates a version before the answer arrives
+  await page.route(CONFIRM, async (route) => {
+    sent.push(route.request().postDataJSON());
+    await api('POST', `/strategies/${encodeURIComponent(name)}/versions/${version}/activate`, { baseVersion: 3 });
+    return route.fulfill(reply);
+  });
+  await page.setViewportSize(SIZES[0]);
+  const editor = await openStrategy(page, name, texts[2]);
+  await openCopilot(page);
+  const listed = (v) => expect(listRow(page, name)).toContainText(`v${v} active`, { timeout: WAIT_MS });
+  const opened = async (v, text) => {
+    await expect(page.getByRole('heading', { name: `${name} · v${v} active`, exact: true })).toBeVisible({ timeout: WAIT_MS });
+    await expect(page.locator('table.versions tbody tr').filter({ has: page.getByText('Active', { exact: true }) })).toHaveText(new RegExp(`^v${v}Active`));
+    await holds(editor, text, 'console.log');
+  };
+  const done = { json: { ok: true } };
+  let n = 0;
+  const click = async (from, to, answer, said) => {
+    [version, reply] = [to, answer];
+    await askOpen(page, chats, n, { type: 'card', id: `card:${n}`, action: 'activate_strategy', object: name, old: `v${from}`, new: `v${to}`, notes: ['No agent and no bot that is on uses it now.'] });
+    await finish(page, chats, n);
+    const card = conversation(page).getByRole('form').last();
+    await expect(card).toHaveAccessibleName('Activate a strategy version');
+    await cardShows(card, ['Activate this version?', name, `Now: v${from}`, `New: v${to}`, 'No agent and no bot that is on uses it now.'], []);
+    const link = card.getByRole('link', { name: `Read v${to} on the Strategies page: press Load in Versions`, exact: true });
+    await expect(link).toHaveAttribute('href', `/strategies?name=${encodeURIComponent(name)}`);
+    await expect(link).toHaveAttribute('target', '_blank');
+    await card.getByRole('button', { name: 'Activate', exact: true }).press('Enter');
+    await focused(page, said);
+    expect(sent.splice(0)).toEqual([{ id: `card:${n++}`, threadId: null }]);
+    await listed(to);
+    return card;
+  };
+  await opened(3, texts[2]);
+  await click(3, 1, done, 'v1 is the active version now.');
+  await opened(1, texts[0]);
+  // the page also reads again when the click did nothing and when its result is unknown
+  await click(1, 2, { status: 412, json: { error: 'Not done. The state changed. Ask again.' } }, 'Not done. The state changed. Ask again.');
+  await opened(2, texts[1]);
+  const unknown = await click(2, 3, { status: 502, body: 'Bad Gateway' }, 'The result is unknown. Check the Strategies page.');
+  await expect(unknown.getByRole('link', { name: 'Strategies page', exact: true })).toHaveAttribute('href', `/strategies?name=${encodeURIComponent(name)}`);
+  await opened(3, texts[2]);
+
+  // typed text stays with its versions, and so do the search and the filter
+  const search = page.getByRole('textbox', { name: 'Search strategies', exact: true }), all = page.getByRole('button', { name: /^All \(/ });
+  await all.click();
+  await search.fill('copilot v');
+  await editor.fill('Typed by the operator.');
+  await click(3, 1, done, 'v1 is the active version now.');
+  await opened(3, 'Typed by the operator.');
+  await expect(search).toHaveValue('copilot v');
+  await expect(all).toHaveAttribute('aria-pressed', 'true');
+  await button(page, 'Save as v4').click();
+  await see(page.getByRole('alert').filter({ hasText: 'Your draft is kept until you reload.' }), 'Your draft is kept until you reload.', 'api.log');
+  await opened(3, 'Typed by the operator.');
+  if ((await readStrategy(name)).versions.length !== 3) throw new Error(`${current}: the refused save stored a version`);
+  await button(page, 'Reload').click();
+  await opened(1, texts[0]);
+
+  // a loaded older version is no typed text: the page shows the new state, and the text stays in the editor
+  await versionRow(page, 3).getByRole('button', { name: 'Load', exact: true }).click();
+  await click(1, 2, done, 'v2 is the active version now.');
+  await opened(2, texts[2]);
+  await button(page, 'Discard changes').click();
+
+  // text that is typed while the read runs
+  const detail = await heldBy(page, detailOf(name), () => click(2, 3, done, 'v3 is the active version now.'));
+  await editor.fill('Typed while the page reads.');
+  const late = page.waitForResponse(detailOf(name));
+  await detail.continue();
+  await (await late).finished();
+  await page.evaluate(() => new Promise((ok) => setTimeout(ok, 100)));
+  await opened(2, 'Typed while the page reads.');
+  await button(page, 'Discard changes').click();
+
+  // the list answers both the copilot that opens another strategy and the page that reads again, before the page renders the new strategy
+  const other = 'E2E copilot neighbor';
+  await createStrategy(other, 'Stored text of the neighbor.');
+  await page.evaluate(() => {
+    const load = window.fetch;
+    window.lists = [];
+    window.fetch = (url, init) => (url === '/api/v1/strategies' ? new Promise((ok) => window.lists.push(ok)) : load(url, init));
+    window.answerLists = async () => {
+      window.fetch = load;
+      const body = await (await load('/api/v1/strategies')).json();
+      for (const ok of window.lists) ok({ ok: true, status: 200, headers: new Headers(), json: async () => body });
+    };
+  });
+  await askOpen(page, chats, n, opening('strategies', other));
+  await answer(leaves(page), 'Leave');
+  await finish(page, chats, n++);
+  await page.waitForFunction(() => window.lists.length === 1, null, { timeout: WAIT_MS });
+  await page.evaluate(() => { dispatchEvent(new Event('ms-strategies-changed')); return window.answerLists(); });
+  await holds(editor, 'Stored text of the neighbor.', 'console.log');
+  await switchTo(page, name, texts[2]);
+
+  // an open wizard keeps its answers
+  await button(page, 'New strategy').click();
+  const wizard = page.getByRole('textbox', { name: 'Name', exact: true });
+  await wizard.fill('E2E half a wizard');
+  await click(3, 1, done, 'v1 is the active version now.');
+  await holds(wizard, 'E2E half a wizard', 'console.log');
+});
 
 scenario('text typed while the coach works stays, and Undo restores the text from before the reply', async (page) => {
   const name = 'E2E typed for the coach', first = 'Stored version 1.';

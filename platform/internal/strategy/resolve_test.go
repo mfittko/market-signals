@@ -182,6 +182,26 @@ func TestActiveNameSortsAReleasedVersionLikeOneWithoutEngineID(t *testing.T) {
 	}
 }
 
+func TestActivatedNamesTheStrategyThatIsFirstAfterTheActivation(t *testing.T) {
+	d := testutil.DB(t)
+	if _, err := d.Exec(`INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
+		(3,'trend',1,'engine','manual',$1,true,false,false),
+		(NULL,'trend',2,'console','console',$1,false,false,false),
+		(7,'zeta',1,'engine','manual',$1,true,false,false),
+		(1,'off',1,'engine','manual',$1,false,false,false)`, created); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name    string
+		version int
+		want    string
+	}{{"trend", 1, "trend"}, {"trend", 2, "zeta"}, {"off", 1, "off"}} {
+		if n, ok, err := (Activated{Store{d}, c.name, c.version}).ActiveName(t.Context()); err != nil || !ok || n != c.want {
+			t.Errorf("after v%d of %s: active name %q %v %v, want %q", c.version, c.name, n, ok, err, c.want)
+		}
+	}
+}
+
 func TestNameByEngineIDSkipsAReleasedVersion(t *testing.T) {
 	d := testutil.DB(t)
 	if _, err := d.Exec(`INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES
