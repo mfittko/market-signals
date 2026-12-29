@@ -322,7 +322,11 @@ func (a *actionServer) flatBot() {
 	a.save(map[string]any{"bot": map[string]any{"enabled": true}})
 }
 
-func TestTheCardOfAVersionNamesAFlatBotThatGetsTheStrategy(t *testing.T) {
+// zetaIsNext gives the active version of trend the first engine id. Its version 3 has none, so zeta is first after the activation of it.
+const zetaIsNext = `UPDATE strategies SET engine_id=3 WHERE name='trend' AND version=2;
+	INSERT INTO strategies (engine_id,name,version,prompt,created_by,created_at,active,archived,dedicated) VALUES (7,'zeta',1,'x','test','2026-01-01T00:00:00.000000Z',1,0,0)`
+
+func TestTheCardOfAVersionNamesAFlatBotThatGetsOrLosesTheStrategy(t *testing.T) {
 	const other = `UPDATE strategies SET active=0; INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated)
 		VALUES ('%s',1,'x','test','2026-01-01T00:00:00.000000Z',1,0,0)`
 	const named = "Bots that are on and have this strategy: WTICO/USD M5."
@@ -330,6 +334,7 @@ func TestTheCardOfAVersionNamesAFlatBotThatGetsTheStrategy(t *testing.T) {
 		"no active strategy":                 {`UPDATE strategies SET active=0`, named},
 		"another active strategy comes last": {fmt.Sprintf(other, "zebra"), named},
 		"another active strategy is first":   {fmt.Sprintf(other, "alpha"), "No agent and no bot that is on uses it now."},
+		"another strategy becomes the first": {zetaIsNext, "Bots that change from trend to zeta with the activation: WTICO/USD M5."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newCardServer(t)
@@ -352,6 +357,7 @@ func TestABotSwitchedOnAfterTheCardStopsTheActivation(t *testing.T) {
 		"no active version":                   {`UPDATE strategies SET active=0`, trendBot},
 		"an active version without this pair": {`UPDATE strategies SET instruments='EUR/USD|M5' WHERE version=2`, trendBot},
 		"a flat bot":                          {`UPDATE strategies SET active=0`, (*actionServer).flatBot},
+		"a flat bot that loses the strategy":  {zetaIsNext, (*actionServer).flatBot},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newCardServer(t)

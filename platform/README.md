@@ -675,6 +675,7 @@ a watched pair, the activation of a strategy version and the start of an agent c
   version with the scope, the pause, the halt, the switch for paid decisions and the open positions. For a strategy it also compares the
   highest version, all agents that have the strategy, and all watched pairs whose bot is on and has the strategy, also when no
   active version covers the pair. A flat bot, which names no strategy, counts with the strategy that it has after the activation.
+  The pairs of the flat bots that the activation moves from the strategy to another one are compared as a list of their own, and a note names them.
   For a check it also compares the whole configuration of the agent.
 - The answer is `{"ok":true,"id":<number of the rule, memory or run>}`, for a pair or a strategy without `id`, or one of these errors:
 

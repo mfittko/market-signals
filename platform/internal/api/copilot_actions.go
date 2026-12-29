@@ -626,22 +626,31 @@ func (s *Server) activateStrategy(ctx context.Context, tx *sql.Tx, args map[stri
 	if err != nil {
 		return c, err
 	}
-	var users, pairs, outside, notes []string
+	var users, pairs, outside, leaving, notes []string
+	var other string
 	for _, a := range agents {
 		if a.StrategyName == name {
 			users = append(users, a.Name)
 		}
 	}
 	// botPairs leaves out a bot that the active version does not cover, but the new version can start it.
-	// A flat bot has no strategy of its own, so the activation can give it this one.
+	// A flat bot has no strategy of its own, so the activation can give it this one or move it to another one.
 	after := strategy.Activated{Store: strategy.Store{Q: tx}, Name: name, Version: version}
+	has := func(b strategy.BotFor) bool { return b.Enabled && b.StrategyName != nil && *b.StrategyName == name }
 	for _, pair := range slices.Sorted(maps.Keys(settings.WatchedPairs(cfg.Values))) {
 		instrument, granularity, _ := strings.Cut(pair, "|")
 		bot, err := strategy.ResolveBotFor(ctx, cfg.Values, instrument, granularity, after)
 		if err != nil {
 			return c, err
 		}
-		if !bot.Enabled || bot.StrategyName == nil || *bot.StrategyName != name {
+		now, err := strategy.ResolveBotFor(ctx, cfg.Values, instrument, granularity, after.Store)
+		if err != nil {
+			return c, err
+		}
+		if has(now) && !has(bot) { // only flat bots, so all of them get the same strategy, and after an activation there is one
+			leaving, other = append(leaving, shownPair(pair)), *bot.StrategyName
+		}
+		if !has(bot) {
 			continue
 		}
 		pairs = append(pairs, shownPair(pair))
@@ -658,10 +667,13 @@ func (s *Server) activateStrategy(ctx context.Context, tx *sql.Tx, args map[stri
 	if len(outside) > 0 {
 		notes = append(notes, fmt.Sprintf("v%d does not cover %s, so a bot there opens nothing.", version, firstNames(outside)))
 	}
+	if len(leaving) > 0 {
+		notes = append(notes, fmt.Sprintf("Bots that change from %s to %s with the activation: %s.", name, other, firstNames(leaving)))
+	}
 	if len(notes) == 0 {
 		notes = []string{"No agent and no bot that is on uses it now."}
 	}
-	state, err := json.Marshal([]any{highest, users, pairs})
+	state, err := json.Marshal([]any{highest, users, pairs, leaving})
 	c = copilotChange{card: copilotCard{Object: name, New: fmt.Sprintf("v%d", version), Notes: notes, state: string(state)}, new: fmt.Sprintf("v%d", version),
 		run: func() (int64, error) {
 			_, err := activateTx(ctx, tx, name, version, &highest)
