@@ -5,7 +5,7 @@
 // Python 3 on Unix for the advisory output lock.
 //
 // Record only: this file and analyze.mjs last run at commit
-// 1b6155d917335aaaa3a85b4bff0b9010d20c1f2a, because they need the removed Node
+// b5cbd5547b155e22cced9f5a227c911bc30ab5bf, because they need the removed Node
 // engine. There, this file also has the hash that prereg.json names.
 //
 //   node docs/research/registry/campaigns/jevgate/backfill.mjs [--pilot] [--db P] [--settings P] [--out P]

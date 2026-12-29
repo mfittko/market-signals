@@ -10,16 +10,15 @@ The Go control plane on SQLite does all the work of the earlier Node engine, and
 
 ## Architecture
 
-The system has four layers. Each kind of state has exactly one component that may change it.
+The system has three layers. Each kind of state has exactly one component that may change it.
 
 | Layer | Stack | Owns |
 |---|---|---|
-| Engine (end of life) | Node, SQLite (`scripts/`) | Its own copy of candles, signals and alerts, the paper ledger and the paper bots, chat, provider budgets for its own calls. It is stopped on the live setup, because Go runs all these jobs. It reads its own `data/settings.json` and strategy table and does not write them. |
 | Control plane and worker | Go, SQLite (`platform/`) | Candles, signals and alerts, the paper bots, the console chat, agent runs with leases and fencing, agents and their runtimes (`llm`, `claude-code`, mock), advisory positions, news triage, the run audit trail, the model gateway with its breaker and daily spend cap, and pipeline health. It is the only writer of settings, strategies and memories. Console saves, activations, archives and restores write to the Go strategy store, and agent runs freeze their strategy from it. It also holds the Go paper ledger, which takes the Node book only through an import. |
 | Position monitor | Go, rules only (`platform/`) | Stops, targets, trailing stops, time stops and the kill switch for advisory positions, on completed bars. |
 | Console | Next.js (`platform/web/`) | The desk, instrument charts, runs, positions, the portfolio, strategies, alerts and settings, updated live over server-sent events. |
 
-The Go bot writes the live paper book in the Go paper ledger. That ledger took the Node book at the [live switch](docs/job-owners.md#live-switch) through `cmd/ledger-import`, with a reconciliation report. No setting gives a job back to the engine. All jobs stop when the control plane is down.
+The Go bot writes the live paper book in the Go paper ledger. That ledger took the Node book at the [live switch](docs/job-owners.md#live-switch) through `cmd/ledger-import`, with a reconciliation report. All jobs stop when the control plane is down.
 
 Read more:
 
@@ -68,7 +67,7 @@ A restore leaves two things as they are. The console runs with the packages of t
 
 `up` also installs `com.market-signals.platform-rotate-logs`, which runs `platform/scripts/rotate-logs.sh` every day at 04:00. It gzips each `platform/.dev/*.launchd.log` over 10 MB, truncates the live file and keeps 7 copies per log.
 
-`platform/scripts/backup.sh` copies the console's SQLite file `platform/.dev/ms.db` and the engine's SQLite files, settings and notes, and checks the integrity of each SQLite copy. Its header lists the restore and prune commands. Each SQLite copy waits up to 60 seconds in total for locks that other processes hold. When that time runs out, the backup fails, names the database file and leaves no backup folder.
+`platform/scripts/backup.sh` copies the console's SQLite file `platform/.dev/ms.db` and the [files in `data/`](docs/engine.md#the-files-in-data) that the removed Node engine left (its SQLite files, settings and notes), and checks the integrity of each SQLite copy. Its header lists the restore and prune commands. Each SQLite copy waits up to 60 seconds in total for locks that other processes hold. When that time runs out, the backup fails, names the database file and leaves no backup folder.
 
 After a successful manual or scheduled backup, the script prunes that destination. Run `platform/scripts/backup.sh prune <dest-dir>` to prune it separately. It keeps every verified backup up to seven days old (604,800 seconds inclusive), using the local time in the folder name. If all copies are older, it keeps the newest verified copy. It ignores future and invalid timestamps, symlinks and folders without a regular `.ms-backup` marker. If the clock fails, it deletes nothing.
 

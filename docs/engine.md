@@ -2,7 +2,7 @@
 
 The Node engine was the first version of Market Signals. It fetched candles, sent the alerts, ran the paper bots and served a dashboard. The Go control plane does all of this now, and the engine code is removed. The [platform README](../platform/README.md) describes the running system.
 
-The last commit on `main` with the engine is [`1b6155d9`](https://github.com/mfittko/market-signals/tree/1b6155d917335aaaa3a85b4bff0b9010d20c1f2a). Its [engine reference](https://github.com/mfittko/market-signals/blob/1b6155d917335aaaa3a85b4bff0b9010d20c1f2a/docs/engine.md) describes the dashboard, the settings and the decision cycle. Code comments, recorded test data and research records that name a removed file, such as `scripts/bot.mjs`, `scripts/supertrend.mjs` or `scripts/signal-server.mjs`, mean the file at that commit. The [job owners record](job-owners.md) describes how each job moved to Go. There is no way back to the engine.
+The last commit on `main` with the engine is [`b5cbd554`](https://github.com/mfittko/market-signals/tree/b5cbd5547b155e22cced9f5a227c911bc30ab5bf). Its [engine reference](https://github.com/mfittko/market-signals/blob/b5cbd5547b155e22cced9f5a227c911bc30ab5bf/docs/engine.md) describes the dashboard, the settings and the decision cycle. Code comments, recorded test data and research records that name a removed file, such as `scripts/bot.mjs`, `scripts/supertrend.mjs` or `scripts/signal-server.mjs`, mean the file at that commit. The [job owners record](job-owners.md) describes how each job moved to Go. There is no way back to the engine.
 
 ## The files in data/
 

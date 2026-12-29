@@ -38,6 +38,12 @@ uiReview:
       pnpm build
       (cd .. && exec env -i PATH=/usr/bin:/bin HOME="$run" MS_DB_PATH="$run/ms.db" MS_API_ADDR=127.0.0.1:4124 \
         MS_ALLOWED_ORIGINS=127.0.0.1:4123 MS_WORKER_TOKEN=ui-review MS_INGEST_TOKEN=ui-review "$run/api") &
+      api=$!
+      # an api that exits at start ends the recipe at once, below its own error
+      until curl -s -o /dev/null --max-time 5 "$MS_API_URL/api/v1/health"; do
+        kill -0 "$api" 2>/dev/null || { echo "the api stopped at start, its error is above" >&2; exit 1; }
+        sleep 1
+      done
       exec pnpm exec next start -p 4123 -H 127.0.0.1
     # the console forwards this path to the api, so an answer proves that both run
     readyUrl: "http://127.0.0.1:4123/api/v1/health"
@@ -94,6 +100,10 @@ tracker:
 # reviewers, but the pre-merge check does not require fan-out evidence.
 gates:
   requireFanoutEvidence: false
+  # Vendored libraries stay out of the diff that reviewers must read (owner
+  # decision, 2026-12-29). The entry stays for later PRs.
+  reviewDiff:
+    excludeGlobs: ["vendor/**"]
   size:
     tiers:
       default:

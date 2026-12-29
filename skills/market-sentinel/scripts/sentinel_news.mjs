@@ -837,8 +837,9 @@ async function main() {
   if (args.json) {
     const meta = { instrument, query, yahooSymbol, hours: args.hours };
     // Always surface the RESOLVED provider config (from process.env) so callers
-    // can confirm the key/mode reached the CLI — e.g. the server injects it from
-    // settings.json into the spawn env (issue #114); observable even offline.
+    // can confirm the key/mode reached the CLI, for example from the chat tool
+    // sentinel_news of the Go api, which passes its stored settings in the
+    // environment of this process; observable even offline.
     meta.newsApiAiMode = newsApiAi.mode;
     meta.newsApiAiEnabled = newsApiAi.enabled;
     meta.gnewsMode = gnews.mode;

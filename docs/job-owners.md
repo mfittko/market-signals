@@ -3,7 +3,7 @@
 Go runs every job kind: `candles`, `alerts`, `bot` and `news`. No setting and no route gives a job to another owner. This
 runbook lists, per kind, what the job does and how to verify it.
 
-On the live setup, Go owns every kind since 2026-12-23 and the Node engine is stopped. The [Alert handover](#alert-handover)
+On the live setup, Go owns every kind since 2026-12-23. The [Node engine](engine.md) is removed. The [Alert handover](#alert-handover)
 and the [live switch](#live-switch) stay as the record. Their steps name the [old flags](#old-job-owner-flags), which are
 removed. The [settings handoff](#settings-handoff) is a record too, because its import commands are removed. There is no
 rollback to Node. [Way back](#way-back) says how to undo a faulty change.
@@ -47,12 +47,9 @@ api ignores them, and no settings route returns or writes them.
 
 ## One api per store
 
-- One Go api runs per database file. At start the api takes a file lock next to the database, and a second api on
-  the same file refuses to start (`platform/cmd/api/main.go`, `platform/internal/db/stacklock.go`). This
-  lock is the single-instance guarantee for every Go job. No job kind needs its own lease.
-- The Node and Go stores are separate SQLite files. Two stacks that run the same job write no shared row.
-- Stopping the engine LaunchAgent stops every Node job at once. Alerts and news have no Node off switch, so their Node
-  jobs stop only with the engine.
+One Go api runs per database file. At start the api takes a file lock next to the database, and a second api on
+the same file refuses to start (`platform/cmd/api/main.go`, `platform/internal/db/stacklock.go`). This
+lock is the single-instance guarantee for every Go job. No job kind needs its own lease.
 
 ## candles
 
@@ -60,22 +57,18 @@ Go reader: none. Go owns candles in every stack: the candle keeper always runs, 
 indicator and quote read uses the Go store, with the stale-store error when the store cannot answer. One read
 differs: the live route of a market page reads the price provider when the store has no fresh bars.
 
-1. Node switch: set `keepFresh` to `false` in the Node settings. This stops the Node keep-fresh sweep
-   (`scripts/keep-fresh.mjs:279`).
-2. Shadow overlap: the Node HTF refresh and the Node watcher cycle's own candle fetches still run. Both stacks may
-   fetch the same candles upstream. The stores are separate, so the duplicate reads are accepted.
-3. Verify: wait two minutes after the api start, so the keeper finishes one sweep. It ticks 5 s after each whole
-   minute. Before that sweep the health route ignores the keeper. Then read `GET http://<api-host>/api/v1/health`.
-   The `degraded` list shows `feed_unreachable` when the keeper cannot fetch or store a combo, or when it has not
-   finished a sweep for over 5 minutes. It shows `feed_age` when stored candles are more than 3 bars behind. A list
-   without these two entries, read after that wait, means the keeper keeps the store fresh.
+Verify: wait two minutes after the api start, so the keeper finishes one sweep. It ticks 5 s after each whole
+minute. Before that sweep the health route ignores the keeper. Then read `GET http://<api-host>/api/v1/health`.
+The `degraded` list shows `feed_unreachable` when the keeper cannot fetch or store a combo, or when it has not
+finished a sweep for over 5 minutes. It shows `feed_age` when stored candles are more than 3 bars behind. A list
+without these two entries, read after that wait, means the keeper keeps the store fresh.
 
 ## alerts
 
 Go reader: the Go signal reads. `/live`, the Desk row, the instrument page
 (`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream, the agent tool
-`get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table and never ask
-the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
+`get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table
+(`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
 use this feed. The old path `GET /api/v1/engine/signals` answers 404, so reload a
 console tab that still uses it. The feed takes the watched pairs from the Go settings.
 
@@ -106,7 +99,7 @@ decides the alert and can suppress it. Otherwise the alert goes out with a `filt
 |---|---|
 | `openai`, `openai-compatible` | The OpenAI-shaped endpoint of the settings. `openai` as `llmFallbackProvider` always uses the official OpenAI endpoint, also when `OPENAI_BASE_URL` is set. |
 | `claude-code` | The local `claude` binary that the api found at its start. Another path in `claudeBin` fails the call. |
-| `none` | Off. Go sends every flip unfiltered, as Node does. |
+| `none` | Off. Go sends every flip unfiltered. |
 | `pi`, `anthropic` | No Go backend. The call fails, and the fallback is tried. |
 | `provider` unset | With `ANTHROPIC_API_KEY`, Go selects `anthropic`, which has no Go backend. Otherwise, with `OPENAI_API_KEY`, Go selects `openai`, or `openai-compatible` when `OPENAI_BASE_URL` is set. With neither key, the filter is off and Go sends every flip unfiltered. |
 
@@ -117,9 +110,6 @@ name the api logs a warning and uses UTC.
 
 The Go recheck route `POST /api/v1/recheck` (`platform/internal/api/recheck.go`) stores a new `rechecks` row. No console page calls the Go route yet, and the api start wires no recheck model,
 so the route answers `no LLM provider configured`.
-
-A running engine sends every alert a second time, so keep it stopped. Do not empty the Node watcher list to stop Node
-alerts, because an empty list falls back to the default combo.
 
 ### Alert handover
 
@@ -379,7 +369,7 @@ bar and the pair records no flip.
 
 ## bot
 
-Go reader: the Go paper ledger. These reads use the Go paper account and never ask Node:
+Go reader: the Go paper ledger. These reads use the Go paper account:
 the Portfolio page and the alert feed (`GET /api/v1/portfolio`), the halt state of the position monitor, operator runs
 and the agent tool `get_portfolio`. The indicators of monitor wakes and engine events come from the Go candle store
 only. When the Go paper account is not seeded, the portfolio route returns 503 with `paper account not seeded`, and the
@@ -390,8 +380,7 @@ Two more reads use the Go store (`platform/internal/api/bot.go`). The instrument
 `bots`, `halted` and `llm`. Without a seeded account they show an empty book.
 
 Go job: the `bot` hook of the api's cycle runner, which runs after the flip hook (`platform/internal/api/paper.go`,
-`platform/cmd/api/main.go`). Removing the Node bot code belongs to
-https://github.com/mfittko/market-signals/issues/366.
+`platform/cmd/api/main.go`).
 
 The hook returns at once for a catch-up bucket after an outage; the replay of the current bucket then judges every missed bar. Per watched pair of
 the cycle granularity, it handles the last completed bar in this order:
@@ -404,7 +393,7 @@ the cycle granularity, it handles the last completed bar in this order:
 5. Detect the event: a fresh flip, else a volume impulse, else a review of an adverse open position.
 6. Require an active strategy whose scope includes the combo.
 7. Require `botModelCalls`.
-8. Capture the decision snapshot, decide with one model call and book the decision with the Node sizing rule.
+8. Capture the decision snapshot, decide with one model call and book the decision with the sizing rule of the removed Node engine.
 
 A disabled Go combo settles its open position and decides nothing: the position keeps its stop and target and counts
 for the kill switch. This also holds after the `bot.bots` entry is removed or its strategy is archived. The pair must
@@ -442,7 +431,7 @@ Portfolio page. Equity 0 or lower sends no second message when the last open pos
 stop, for example through its stop or a margin close.
 
 A halted Go account skips every bar of an enabled combo with the reason `halted`. To clear the halt, call the halt reset
-route. It sets the peak equity to the current equity, as the Node halt reset does. A healthy account stays unchanged:
+route. It sets the peak equity to the current equity. A healthy account stays unchanged:
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/paper/reset-halt
@@ -586,14 +575,10 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
 ## news
 
 Go reader: none. Go owns news in every stack: the news poller always runs, and the instrument news route, the news
-notice and the operator run's `sentinel` block read the Go store. Import the
-Node news into a new store first, as the platform README describes under "News poll".
+notice and the operator run's `sentinel` block read the Go store. To take over the archived Node news, import it into a
+new store first, as the platform README describes under "News poll".
 
-1. Node switch: none for the whole job. `NEWSAPI_AI_BACKGROUND` and `GNEWS_BACKGROUND`, both off by default, gate
-   only the background polls of the two metered providers (`scripts/news.mjs:299`, `:308-318`). The free sources
-   still poll each cycle, and the decision-point refresh stays on. Node news stops with the engine stop.
-2. Shadow overlap: both stacks poll the free sources until the engine stops. The stores are separate.
-3. Verify: read `GET http://<api-host>/api/v1/instruments/<slug>/news` and check that it lists recent headlines.
+Verify: read `GET http://<api-host>/api/v1/instruments/<slug>/news` and check that it lists recent headlines.
 
 ## Settings, strategies and memories
 
