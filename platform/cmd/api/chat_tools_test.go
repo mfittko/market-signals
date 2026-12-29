@@ -96,7 +96,7 @@ esac`)
 	args := []string{"{}", "{}", "{}", `{"market":"commodities","slugs":"gold"}`, "{}", `{"content":"wait"}`,
 		`{"name":"trend","prompt":"Wait for a confirmed breakout"}`, `{"gate":"filter","prompt":"Wait"}`}
 	const second = "ask for the next change in a new message" // one answer makes one draft or proposal
-	want := []string{"FX story", "Breaking story", "Archive story", "3456", "Advisory prediction", "operator confirmation", second, second}
+	want := []string{"FX story", "Breaking story", "Archive story", "3456", "Advisory prediction", "NOT done", second, second}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages []struct{ Role, Content string }

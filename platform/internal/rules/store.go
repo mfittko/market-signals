@@ -133,54 +133,62 @@ func (s Store) Read(ctx context.Context, q interface {
 }
 
 // Create stores r and returns its id.
-func (s Store) Create(ctx context.Context, r domain.Rule) (int64, error) {
-	var id int64
-	err := db.Write(ctx, s.DB, func(tx *sql.Tx) error {
-		now := s.Now()
-		conditions, err := encode(r, now)
-		if err != nil {
-			return err
-		}
-		if err := tx.QueryRowContext(ctx, `INSERT INTO alert_rules
-			(version, instrument, timeframe, conditions, cooldown_bars, mode, expires_at, evaluated_to)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, r.Version, r.Instrument, r.Timeframe, conditions,
-			r.CooldownBars, r.Mode, db.TS(r.ExpiresAt), db.TS(now)).Scan(&id); err != nil {
-			return err
-		}
-		return checkLimits(ctx, tx, now, r.Instrument)
+func (s Store) Create(ctx context.Context, r domain.Rule) (id int64, err error) {
+	err = db.Write(ctx, s.DB, func(tx *sql.Tx) error {
+		id, err = s.CreateTx(ctx, tx, r)
+		return err
 	})
 	return id, err
 }
 
+// CreateTx is Create in the transaction of the caller.
+func (s Store) CreateTx(ctx context.Context, tx *sql.Tx, r domain.Rule) (id int64, err error) {
+	now := s.Now()
+	conditions, err := encode(r, now)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.QueryRowContext(ctx, `INSERT INTO alert_rules
+		(version, instrument, timeframe, conditions, cooldown_bars, mode, expires_at, evaluated_to)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, r.Version, r.Instrument, r.Timeframe, conditions,
+		r.CooldownBars, r.Mode, db.TS(r.ExpiresAt), db.TS(now)).Scan(&id); err != nil {
+		return 0, err
+	}
+	return id, checkLimits(ctx, tx, now, r.Instrument)
+}
+
 // Replace stores the conditions, cooldown, mode and expiry of r in rule id. The muted flag and the mark of the copilot stay.
 func (s Store) Replace(ctx context.Context, id int64, r domain.Rule) error {
-	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
-		var instrument, timeframe string
-		err := tx.QueryRowContext(ctx, `SELECT instrument, timeframe FROM alert_rules WHERE id = ?`, id).Scan(&instrument, &timeframe)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		now := s.Now()
-		conditions, err := encode(r, now)
-		if err != nil {
-			return err
-		}
-		if r.Instrument != instrument {
-			return fmt.Errorf("%w: instrument: is %s and cannot change, create a new rule", ErrInvalid, instrument)
-		}
-		if r.Timeframe != timeframe {
-			return fmt.Errorf("%w: timeframe: is %s and cannot change, create a new rule", ErrInvalid, timeframe)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET version = ?, conditions = ?, cooldown_bars = ?, mode = ?,
-			expires_at = ?, evaluated_to = ?, reason = CASE reason WHEN ? THEN reason ELSE '' END WHERE id = ?`, r.Version, conditions,
-			r.CooldownBars, r.Mode, db.TS(r.ExpiresAt), db.TS(now), MutedByCopilot, id); err != nil {
-			return err
-		}
-		return checkLimits(ctx, tx, now, instrument)
-	})
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error { return s.ReplaceTx(ctx, tx, id, r) })
+}
+
+// ReplaceTx is Replace in the transaction of the caller.
+func (s Store) ReplaceTx(ctx context.Context, tx *sql.Tx, id int64, r domain.Rule) error {
+	var instrument, timeframe string
+	err := tx.QueryRowContext(ctx, `SELECT instrument, timeframe FROM alert_rules WHERE id = ?`, id).Scan(&instrument, &timeframe)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	now := s.Now()
+	conditions, err := encode(r, now)
+	if err != nil {
+		return err
+	}
+	if r.Instrument != instrument {
+		return fmt.Errorf("%w: instrument: is %s and cannot change, create a new rule", ErrInvalid, instrument)
+	}
+	if r.Timeframe != timeframe {
+		return fmt.Errorf("%w: timeframe: is %s and cannot change, create a new rule", ErrInvalid, timeframe)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET version = ?, conditions = ?, cooldown_bars = ?, mode = ?,
+		expires_at = ?, evaluated_to = ?, reason = CASE reason WHEN ? THEN reason ELSE '' END WHERE id = ?`, r.Version, conditions,
+		r.CooldownBars, r.Mode, db.TS(r.ExpiresAt), db.TS(now), MutedByCopilot, id); err != nil {
+		return err
+	}
+	return checkLimits(ctx, tx, now, instrument)
 }
 
 // SetMuted mutes or unmutes rule id. Repeating the stored value changes nothing, so it skips no bar. A fired rule stays
@@ -213,17 +221,20 @@ func (s Store) SetMutedTx(ctx context.Context, tx *sql.Tx, id int64, muted bool,
 
 // Delete removes rule id and its fires.
 func (s Store) Delete(ctx context.Context, id int64) error {
-	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM alert_rules WHERE id = ?`, id)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err == nil && n == 0 {
-			return ErrNotFound
-		}
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error { return s.DeleteTx(ctx, tx, id) })
+}
+
+// DeleteTx is Delete in the transaction of the caller.
+func (s Store) DeleteTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	res, err := tx.ExecContext(ctx, `DELETE FROM alert_rules WHERE id = ?`, id)
+	if err != nil {
 		return err
-	})
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
 }
 
 // encode validates r at now and returns its conditions as JSON text.

@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -69,15 +70,9 @@ func TestToolPredictionAndDrafts(t *testing.T) {
 	g.changed = false // the next answer
 	checkTool(t, g, "save_gate_prompt", `{"gate":"filter","prompt":"Wait","active":true}`,
 		`{"id":1,"gate":"filter","version":1,"note":"draft saved — NOT active; no page of the console shows or activates it"}`)
-	g.changed = false
-	out, failed, err := g.Call(t.Context(), "save_memory", []byte(`{"content":"Wait","confirmed":true}`))
-	if err != nil || failed || out != toolOutput("memory proposed — NOT saved; requires operator confirmation") ||
-		!reflect.DeepEqual(g.Proposals, []MemoryProposal{{"Wait", 3}}) {
-		t.Fatalf("proposal: %s %+v %v", out, g.Proposals, err)
-	}
 	var n int
 	if err := d.QueryRow(`SELECT (SELECT count(*) FROM strategies WHERE active) +
-		(SELECT count(*) FROM prompt_versions WHERE active) + (SELECT count(*) FROM standing_rules)`).Scan(&n); err != nil || n != 0 {
+		(SELECT count(*) FROM prompt_versions WHERE active)`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("activated drafts: %d %v", n, err)
 	}
 }
@@ -98,9 +93,6 @@ func TestToolsWithoutChartNameTheMissingInstrument(t *testing.T) {
 		if out, failed, err := g.Call(t.Context(), tc[0], []byte(tc[1])); err != nil || !failed || out != toolOutput(tc[2]) {
 			t.Errorf("%s %s: %s %v", tc[0], tc[1], out, err)
 		}
-	}
-	if out, failed, err := g.Call(t.Context(), "draft_alert_rule", []byte(`{"conditions":[{"kind":"volume_ratio","threshold":2}]}`)); err != nil || !failed || !strings.Contains(out, "instrument: ") {
-		t.Errorf("draft_alert_rule: %s %v", out, err)
 	}
 	var n int
 	if err := g.DB.QueryRow("SELECT count(*) FROM strategies").Scan(&n); err != nil || n != 0 {
@@ -166,76 +158,54 @@ func TestToolAllowlist(t *testing.T) {
 	}
 }
 
-func TestToolRuleDraft(t *testing.T) {
-	g := &ToolGateway{DB: testutil.DB(t), View: Thread{Instrument: new("WTICO/USD"), Granularity: new("M5")}}
-	if _, err := g.DB.Exec(`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI','commodities'), ('EUR/USD','Euro','currencies')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := settings.Write(t.Context(), g.DB, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	const below = `{"kind":"close_beyond","dir":"below","level":91.69}`
-	conditions := []domain.Condition{{Kind: "close_beyond", Dir: "below", Level: 91.69}, {Kind: "volume_ratio", Threshold: 1.5}}
-	for i, tc := range []struct {
-		args string
-		want RuleDraft
-	}{
-		{"", RuleDraft{domain.Rule{Instrument: "WTICO/USD", Timeframe: "M5", CooldownBars: 5, Mode: "once"}, true}},
-		{`,"timeframe":"H1"`, RuleDraft{domain.Rule{Instrument: "WTICO/USD", Timeframe: "H1", CooldownBars: 5, Mode: "once"}, false}},
-		{`,"instrument":"EUR/USD","mode":"repeat","cooldownBars":0`, RuleDraft{domain.Rule{Instrument: "EUR/USD", Timeframe: "M5", Mode: "repeat"}, false}},
-	} {
-		before := time.Now()
-		out, failed, err := g.Call(t.Context(), "draft_alert_rule", []byte(`{"conditions":[`+below+`,{"kind":"volume_ratio","threshold":1.5}]`+tc.args+`}`))
-		if err != nil || failed || len(g.Rules) != i+1 {
-			t.Fatalf("%s: %s %v %v", tc.args, out, g.Rules, err)
-		}
-		g.changed = false // the next answer
-		got := g.Rules[i]
-		if at := got.Rule.ExpiresAt.Add(-7 * 24 * time.Hour); at.Before(before) || at.After(time.Now()) {
-			t.Errorf("%s: expiry %v", tc.args, got.Rule.ExpiresAt)
-		}
-		tc.want.Rule.Version, tc.want.Rule.Conditions, tc.want.Rule.ExpiresAt = 1, conditions, got.Rule.ExpiresAt
-		draft, _ := json.Marshal(got)
-		if !reflect.DeepEqual(got, tc.want) || !strings.Contains(out, strings.TrimSuffix(string(draft), "}")) || !strings.Contains(out, "NOT saved") {
-			t.Errorf("%s: draft %+v, output %s", tc.args, got, out)
-		}
-	}
-
-	call := func(args string) string {
+func TestCardToolsPassTheirArgumentsToTheServer(t *testing.T) {
+	const conditions = `"conditions":[{"kind":"volume_ratio","threshold":1.5}]`
+	var got string
+	g := &ToolGateway{DB: new(sql.DB), Pages: Pages} // only a server with a database makes cards, and Run reads it
+	call := func(name, args string) (string, bool) {
 		t.Helper()
-		out, failed, err := g.Call(t.Context(), "draft_alert_rule", []byte(args))
-		if err != nil || !failed || len(g.Rules) != 3 {
-			t.Fatalf("%s: %s %v %v", args, out, g.Rules, err)
-		}
-		return out
-	}
-	for args, want := range map[string]string{
-		`{"instrument":"GBP/USD","conditions":[` + below + `]}`:                             "instrument: unknown GBP/USD, expected one of: EUR/USD, WTICO/USD",
-		`{"instrument":"WTICO_USD","conditions":[` + below + `]}`:                           "instrument: unknown WTICO_USD, expected one of: EUR/USD, WTICO/USD",
-		`{"timeframe":"M05","conditions":[` + below + `]}`:                                  "timeframe: ",
-		`{"conditions":[` + below + `,{"kind":"rsi","comparator":">="}]}`:                   "conditions[1].threshold: required",
-		`{"conditions":[{"kind":"close_beyond","dir":"below","level":91.69,"side":"buy"}]}`: `conditions: json: unknown field "side"`,
-		`{"conditions":["close"]}`:                                                          "conditions: ",
-		`{"conditions":[]}`:                                                                 "conditions: expected 1 to 4",
-		`{"conditions":[` + strings.Repeat(below+",", 4) + below + `]}`:                     "conditions: expected 1 to 4",
-		`{"conditions":[` + below + `,{"kind":"news_escalation"}]}`:                         "conditions[1].kind: news_escalation is disabled",
-		`{"conditions":[{"kind":"opposite_flip"}]}`:                                         "conditions[0].kind: ",
-	} {
-		if out := call(args); !strings.Contains(out, want) || !strings.Contains(out, runtime.UntrustedOpen) {
-			t.Errorf("%s: %s, want %s", args, out, want)
-		}
-	}
-	for _, table := range []string{"settings", "instruments"} {
-		if _, err := g.DB.Exec("DROP TABLE " + table); err != nil {
+		got, g.changed = "", false
+		out, failed, err := g.Call(t.Context(), name, []byte(args))
+		if err != nil {
 			t.Fatal(err)
 		}
-		if out := call(`{"conditions":[` + below + `]}`); out != toolOutput("tool unavailable or invalid arguments") {
-			t.Errorf("without %s: %s", table, out)
+		return out, failed
+	}
+	if out, failed := call(saveMemory, `{"content":"Wait"}`); !failed || out != toolOutput("tool unavailable or invalid arguments") {
+		t.Errorf("without a server: %s", out)
+	}
+	g.Run = func(_ context.Context, action string, args map[string]any) (json.RawMessage, error) {
+		raw, err := json.Marshal(args)
+		got = action + " " + string(raw)
+		return json.RawMessage("shown"), err
+	}
+	chart := Thread{Instrument: new("WTICO/USD"), Granularity: new("M5")}
+	for _, tc := range []struct {
+		view             Thread
+		name, args, want string
+	}{
+		{chart, draftRule, `{` + conditions + `}`, `draft_alert_rule {` + conditions + `,"instrument":"WTICO/USD","timeframe":"M5"}`},
+		{chart, draftRule, `{` + conditions + `,"instrument":"EUR/USD","timeframe":"H1"}`, `draft_alert_rule {` + conditions + `,"instrument":"EUR/USD","timeframe":"H1"}`},
+		{chart, draftRule, `{` + conditions + `,"rule":3}`, `draft_alert_rule {` + conditions + `,"rule":3}`}, // the rule has its own chart
+		{Thread{}, draftRule, `{` + conditions + `}`, `draft_alert_rule {` + conditions + `}`},
+		{chart, saveMemory, `{"content":"Wait","weight":4}`, `save_memory {"content":"Wait","weight":4}`},
+		{chart, runAction, `{"action":"delete_alert_rule","rule":3}`, `delete_alert_rule {"action":"delete_alert_rule","rule":3}`},
+	} {
+		g.View = tc.view
+		if out, failed := call(tc.name, tc.args); failed || out != toolOutput("shown") || got != tc.want {
+			t.Errorf("%s %s: passed %s, want %s, result %s", tc.name, tc.args, got, tc.want, out)
 		}
 	}
 	g.DB = nil
-	if out := call(`{"conditions":[` + below + `]}`); out != toolOutput("draft storage unavailable") {
-		t.Errorf("without a database: %s", out)
+	for _, name := range []string{draftRule, saveMemory} {
+		if out, failed := call(name, `{`+conditions+`}`); !failed || out != toolOutput("draft storage unavailable") || got != "" {
+			t.Errorf("%s without a database: %s", name, out)
+		}
+	}
+	for _, def := range g.Defs() {
+		if len(def.Description) > 1024 { // the limit of some providers
+			t.Errorf("the description of %s has %d bytes", def.Name, len(def.Description))
+		}
 	}
 }
 
