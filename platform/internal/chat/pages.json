@@ -15,7 +15,7 @@
   {
     "name": "portfolio",
     "title": "Portfolio",
-    "shows": "The equity, the open positions and the closed trades of the paper account."
+    "shows": "The equity, the open positions and the closed trades of the paper account, and the advisory positions of the agents, which are not in the paper balance."
   },
   {
     "name": "evaluation",
