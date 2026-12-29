@@ -38,9 +38,9 @@ export type Health = {
   spend: { todayUsd: number; capUsd: number };
   degraded: { name: string; detail: string }[];
   botModelCalls: boolean; // the switch for the paid decisions of the paper bots
-  // A null halt means an unseeded account.
-  bots: { combo: string; lastDecisionAt: string | null; ageMin: number | null; pause: BotPause | null }[];
-  halted: boolean | null;
+  // With a login configured, a request without a session gets a short answer without the bots.
+  bots?: { combo: string; lastDecisionAt: string | null; ageMin: number | null; pause: BotPause | null }[];
+  halted: boolean | null; // null means an unseeded account
   llm: { lastOkAt: string | null };
 };
 // The active pause of one paper bot. The id is the one that the resume route takes.
