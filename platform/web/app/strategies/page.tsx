@@ -208,6 +208,9 @@ export default function StrategiesPage() {
     const own = ++intent.current;
     if (shown && activeText.current != null) return;
     setWizard(false);
+    // the strategy behind the wizard shows no editor before its read ends, because the read would replace a text of the copilot;
+    // the message goes too, because its Reload needs the open strategy
+    if (latest.current?.name === want) { setSel(null); setMsg(null); latest.current = null; }
     loadList().then((l) => {
       if (intent.current !== own) return;
       const target = l.find((s) => s.name === want);

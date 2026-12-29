@@ -79,7 +79,7 @@ func (g *ToolGateway) fillForm(ctx context.Context, a map[string]any) (string, e
 			}
 			return "", Refuse("field: unknown, expected one of: %s", strings.Join(known, ", "))
 		}
-		if len(entry) != 2 || slices.ContainsFunc(fields, func(f FieldValue) bool { return f.Field == name }) {
+		if len(entry) != 2 || entry["value"] == nil || slices.ContainsFunc(fields, func(f FieldValue) bool { return f.Field == name }) {
 			return "", Refuse("fields: expected each field once, with field and value only")
 		}
 		value, err := g.fieldValue(ctx, page, name, entry["value"])

@@ -137,6 +137,8 @@ func TestModelStepsFillForm(t *testing.T) {
 		"one wrong field of two":   {"settings", settingsForm + `{"field":"Fresh flip window","value":3},{"field":"Impulse cooldown","value":-1}]}`, "", "Impulse cooldown: expected a number"},
 		"field twice":              {"settings", settingsForm + `{"field":"Fresh flip window","value":3},{"field":"Fresh flip window","value":4}]}`, "", "fields: expected each field once"},
 		"part more in a field":     {"settings", settingsForm + `{"field":"Fresh flip window","value":3,"save":true}]}`, "", "fields: expected each field once"},
+		"wrong value key":          {"settings", settingsForm + `{"field":"Fresh flip window","val":5}]}`, "", "fields: expected each field once"},
+		"null as value":            {"settings", settingsForm + `{"field":"Fresh flip window","value":null}]}`, "", "fields: expected each field once"},
 		"paid field":               {"settings", settingsForm + `{"field":"filterMaxCompletionTokens","value":9}]}`, "", numbers},
 		"key field":                {"settings", settingsForm + `{"field":"Pushover user key","value":"x"}]}`, "", numbers},
 		"filters":                  {"alerts", `{"form":"filters","fields":[{"field":"Kind","value":"Alert rules"},{"field":"hide filtered-out signals","value":"off"}]}`, `Kind: Alert rules, hide filtered-out signals: off [{"field":"Kind","value":"Alert rules"},{"field":"hide filtered-out signals","value":"off"}]`, ""},

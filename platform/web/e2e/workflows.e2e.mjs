@@ -3339,6 +3339,21 @@ scenario('one answer opens a strategy and fills in its text, and a page or a fie
   await see(copilot(page).getByRole('alert').filter({ hasText: 'Load failed' }), 'Load failed', 'console.log');
   await expect(line(page)).toHaveText('Filled in Strategy text');
   await isFilled(page, TEXT_FORM, ['Strategy prompt']);
+  // the strategy behind the open wizard takes the text only after its read ends
+  await openCopilotOn(page, `/strategies?name=${one}`);
+  await holds(promptBox(page), `Text of ${one}.`, 'api.log');
+  await button(page, 'New strategy').click();
+  const again = await heldBy(page, detailOf(one), () => askOpen(page, chats, 0, opening('strategies', one, `Strategies, ${one}`)));
+  await chats.send(0, writing('With a time stop.'));
+  await expect(line(page)).toContainText(`Opened Strategies, ${one}`);
+  await page.waitForTimeout(500); // a wrong fill would follow within this time
+  await expect(promptBox(page)).toHaveCount(0);
+  await expect(line(page)).toContainText(`Opened Strategies, ${one}`);
+  await again.continue();
+  await holds(promptBox(page), 'With a time stop.', 'api.log');
+  await isFilled(page, TEXT_FORM, ['Strategy prompt']);
+  await expect(line(page)).toHaveText('Filled in Strategy text');
+  await finish(page, chats, 0);
   const late = async (n, event) => {
     await chats.send(n, event);
     await page.clock.runFor(4000);
