@@ -61,6 +61,7 @@ func TestModelGetsThePageMap(t *testing.T) {
 	}
 }
 
+// The other actions of the map are the closed list of run_action, which a test of the api compares with its actions.
 func TestPageActionsAreTheDraftTools(t *testing.T) {
 	reads := []string{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", openPage}
 	var want, got []string
@@ -72,6 +73,7 @@ func TestPageActionsAreTheDraftTools(t *testing.T) {
 	for _, p := range Pages {
 		got = append(got, p.Actions...)
 	}
+	want = append(want, RunActions(Pages)...)
 	slices.Sort(want)
 	slices.Sort(got)
 	if got = slices.Compact(got); !slices.Equal(got, want) {
@@ -95,7 +97,7 @@ func TestPageMapIsComplete(t *testing.T) {
 		t.Errorf("the page position must be in the text and not in the list: %s", text)
 	}
 	// four characters are about one token, and each model call pays for the text
-	if n := len(text); n > 4500 {
+	if n := len(text); n > 4950 {
 		t.Errorf("the text of the map has %d bytes", n)
 	}
 }

@@ -213,6 +213,7 @@ export const alertRulesSchema = z.object({
       comparator: z.string().optional(), threshold: z.number(), filter: z.string().optional(),
     })),
     cooldownBars: z.number(), expiresAt: z.string(), mode: z.enum(['once', 'repeat']), muted: z.boolean(),
+    mutedByCopilot: z.boolean().optional(), // the api sends it only when it is true
     state: z.enum(['active', 'muted', 'expired', 'fired']), reason: z.string(),
     lastFire: z.object({ barTime: z.string(), close: z.number(), delivery: z.string() }).nullable(),
   })),

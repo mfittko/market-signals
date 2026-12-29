@@ -279,7 +279,8 @@ test('an alert rule keeps unknown condition fields, and an unknown state or a mi
     conditions: [{ kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0, later: 'x' }], muted: false, state: 'active', reason: '', lastFire: null,
   };
   const read = (r) => { stub({ ok: true, rules: [r] }); return api('/alert-rules', undefined, alertRulesSchema); };
-  assert.deepEqual((await read(rule)).rules, [rule]);
+  for (const r of [rule, { ...rule, mutedByCopilot: true }]) assert.deepEqual((await read(r)).rules, [r]);
+  assert.equal((await contractError(read({ ...rule, mutedByCopilot: 'yes' }))).field, 'rules.0.mutedByCopilot');
   assert.equal((await contractError(read({ ...rule, state: 'paused' }))).field, 'rules.0.state');
   assert.equal((await contractError(read({ ...rule, conditions: [{ kind: 'rsi' }] }))).field, 'rules.0.conditions.0.threshold');
 });

@@ -66,6 +66,46 @@ func TestFillFormAfterOpenPageWithoutAnID(t *testing.T) {
 	}
 }
 
+// A fill is no change, so one answer can fill in fields before and after its one change.
+func TestModelStepsSwitchAndFill(t *testing.T) {
+	const args, done = `{"action":"switch_alert_rule","rule":3,"on":false}`, `{"changed":"rule 3"}`
+	var events, results []string
+	g := &ToolGateway{Pages: Pages, At: "alerts", Run: func(context.Context, string, map[string]any) (json.RawMessage, error) {
+		events = append(events, "switch")
+		return json.RawMessage(done), nil
+	}, Fill: func(_ context.Context, label string, _ []FieldValue) error {
+		events = append(events, label)
+		return nil
+	}}
+	kind := func(value string) string {
+		return `{"form":"filters","fields":[{"field":"Kind","value":"` + value + `"}]}`
+	}
+	model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, any) {
+		for _, m := range req.Messages {
+			if m["role"] == "tool" {
+				results = append(results, m["content"].(string))
+			}
+		}
+		if results != nil {
+			return map[string]any{"role": "assistant", "content": "Done"}, "stop"
+		}
+		return map[string]any{"role": "assistant", "tool_calls": []any{toolRequest("a", fillForm, kind("Signals")), toolRequest("b", runAction, args), toolRequest("c", fillForm, kind("Alert rules"))}}, "tool_calls"
+	})
+	for step := range ModelSteps(model, g, "", "") {
+		for _, err := range step(t.Context()) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if want := []string{"Kind: Signals", "switch", "Kind: Alert rules"}; !slices.Equal(events, want) {
+		t.Errorf("events %q, want %q", events, want)
+	}
+	if len(results) != 3 || !strings.Contains(results[0], "Sent to the console") || results[1] != toolOutput(done) || !strings.Contains(results[2], "Sent to the console") {
+		t.Errorf("results %q", results)
+	}
+}
+
 // Each script holds the arguments of the fill_form calls of one answer, one call for each model step.
 func TestModelStepsFillForm(t *testing.T) {
 	const good, sent = `{"form":"Strategy text","fields":[{"field":"Strategy prompt","value":"Buy."}]}`, `Strategy text [{"field":"Strategy prompt","value":"Buy."}]`

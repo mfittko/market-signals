@@ -61,7 +61,7 @@
       "hide filtered-out signals": ["on", "off"]
     },
     "filters": ["Kind", "hide filtered-out signals"],
-    "actions": ["draft_alert_rule"]
+    "actions": ["draft_alert_rule", "switch_alert_rule"]
   },
   {
     "name": "catalogue",

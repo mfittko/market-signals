@@ -262,6 +262,70 @@ func TestModelStepsOpenPage(t *testing.T) {
 	}
 }
 
+// Each script holds the arguments of the run_action calls of one answer, one list for each model message.
+func TestModelStepsRunAction(t *testing.T) {
+	const good, done = `{"action":"switch_alert_rule","rule":3,"on":false}`, `{"changed":"rule 3"}`
+	const second, unknown = "this answer already made one change", "action: unknown, expected one of: switch_alert_rule"
+	for name, tc := range map[string]struct {
+		script [][]string
+		want   []string // the start of each tool result
+		ended  bool     // the call ends the answer
+	}{
+		"two calls in one message":  {[][]string{{good, good}}, []string{done, second}, false},
+		"two calls in two messages": {[][]string{{good}, {good}}, []string{done, second}, false},
+		"a refused call is free":    {[][]string{{`{"action":"switch_alert_rule","rule":9,"on":false}`, good}, {good}}, []string{"rule: unknown", done, second}, false},
+		"wrong types":               {[][]string{{`{"action":"switch_alert_rule","rule":["3"],"on":null}`}, {good}}, []string{"rule: unknown", done}, false},
+		"unknown action":            {[][]string{{`{"action":"delete_alert_rule","rule":3,"on":false}`}, {good}}, []string{unknown, done}, false},
+		"a draft is no action":      {[][]string{{`{"action":"save_strategy","rule":3,"on":false}`}}, []string{unknown}, false},
+		"number as action":          {[][]string{{`{"action":7}`}, {`{}`}}, []string{unknown, unknown}, false},
+		"unknown field":             {[][]string{{`{"action":"switch_alert_rule","rule":3,"on":false,"all":true}`}}, nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := &ToolGateway{Pages: Pages, Run: func(_ context.Context, action string, args map[string]any) (json.RawMessage, error) {
+				if action != "switch_alert_rule" || args["rule"] != 3.0 {
+					return nil, Refuse("rule: unknown")
+				}
+				return json.RawMessage(done), nil
+			}}
+			var results []string
+			calls := 0
+			model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, any) {
+				results = nil
+				for _, m := range req.Messages {
+					if m["role"] == "tool" {
+						results = append(results, m["content"].(string))
+					}
+				}
+				if calls++; calls > len(tc.script) {
+					return map[string]any{"role": "assistant", "content": "Done"}, "stop"
+				}
+				var list []any
+				for i, args := range tc.script[calls-1] {
+					list = append(list, toolRequest(string(rune('a'+i)), runAction, args))
+				}
+				return map[string]any{"role": "assistant", "tool_calls": list}, "tool_calls"
+			})
+			var err error
+			for step := range ModelSteps(model, g, "", "") {
+				for _, e := range step(t.Context()) {
+					err = errors.Join(err, e)
+				}
+				if err != nil {
+					break
+				}
+			}
+			if (err != nil) != tc.ended || len(results) != len(tc.want) {
+				t.Fatalf("results %q, err %v", results, err)
+			}
+			for i, want := range tc.want {
+				if !strings.HasPrefix(results[i], strings.TrimSuffix(toolOutput(want), "\n"+runtime.UntrustedClose)) {
+					t.Errorf("result %d is %s, want %s", i, results[i], want)
+				}
+			}
+		})
+	}
+}
+
 func TestModelStepsTruncated(t *testing.T) {
 	checkStopped(t, map[string]any{"role": "assistant", "content": "The price is"}, "length")
 	draft := toolRequest("1", "save_memory", `{"content":"avoid chasing"}`)

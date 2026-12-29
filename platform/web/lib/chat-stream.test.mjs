@@ -7,6 +7,7 @@ const draft = { type: 'rule', watched: false, rule: {
   version: 1, instrument: 'WTICO/USD', timeframe: 'M5', cooldownBars: 5, mode: 'once', expiresAt: '2026-12-29T10:00:00Z',
   conditions: [{ kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0 }],
 } };
+const change = { type: 'change', id: '5', label: 'Alert rule 3, WTICO/USD M5', state: 'off' };
 const frame = event => `data: ${JSON.stringify(event)}\n\n`;
 
 test('reports progress in order and releases memory and rule drafts only with a committed reply', async () => {
@@ -16,6 +17,7 @@ test('reports progress in order and releases memory and rule drafts only with a 
     { type: 'tool', name: 'save_memory', state: 'running' },
     { type: 'tool', name: 'save_memory', state: 'done' },
     { type: 'open', page: 'instrument', id: 'XAG/USD M5', label: 'Silver, M5' },
+    change,
     { type: 'delta', text: '£' },
   ];
   const data = Buffer.from([...events, memory, draft, { type: 'done', reply: 'Saved draft' }].map(frame).join(''));
@@ -50,6 +52,13 @@ test('an open event with an unknown page or a malformed id is refused', async ()
   for (const event of [{ page: 'orders' }, { page: 'https://example.com' }, { page: 'run', id: '../settings' }, { page: 'instrument', id: 'XAG/USD' }, { page: 'runs', label: '' }]) {
     const body = new Response(frame({ type: 'open', id: '', label: 'Page', ...event }) + frame({ type: 'done', reply: 'ok' })).body;
     await assert.rejects(readChat(body, new AbortController().signal, assert.fail), /invalid/i, JSON.stringify(event));
+  }
+});
+
+test('a change event with a missing, wrong or unknown field is refused', async () => {
+  for (const wrong of [{ id: undefined }, { id: 5 }, { id: '' }, { label: undefined }, { label: '' }, { state: undefined }, { state: 'deleted' }, { undo: '/api/v1/alert-rules/3' }]) {
+    const body = new Response(frame({ ...change, ...wrong }) + frame({ type: 'done', reply: 'ok' })).body;
+    await assert.rejects(readChat(body, new AbortController().signal, assert.fail), /invalid/i, JSON.stringify(wrong));
   }
 });
 

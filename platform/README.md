@@ -456,7 +456,7 @@ also identifies which conditions the existing monitor accepts as tripwires.
 
 | Route | Effect |
 |---|---|
-| `GET /api/v1/alert-rules` | `{"ok": true, "rules": [...]}` in id order. Each rule has `id`, the fields below, `muted`, `state`, `reason` and `lastFire`, which is `null` or `{"barTime", "close", "delivery"}`. |
+| `GET /api/v1/alert-rules` | `{"ok": true, "rules": [...]}` in id order. Each rule has `id`, the fields below, `muted`, `state`, `reason` and `lastFire`, which is `null` or `{"barTime", "close", "delivery"}`. `mutedByCopilot` is `true` for a rule that the [copilot](#alert-rules-that-the-copilot-switches) muted, else it is absent. |
 | `POST /api/v1/alert-rules` | Create a rule. |
 | `PUT /api/v1/alert-rules/{id}` | Replace the conditions, mode, cooldown and expiry. The body is a complete rule with the stored instrument and timeframe. The muted flag stays. |
 | `PATCH /api/v1/alert-rules/{id}` | Set the muted flag with `{"muted": true}` or `{"muted": false}`. |
@@ -482,7 +482,8 @@ also identifies which conditions the existing monitor accepts as tripwires.
 - `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
   Otherwise the `rules` hook sets it: `waiting for data`, a disabled condition, an invalid stored field, an impulse
   volume window that is longer than the stored history, or empty.
-  Create, replace, mute and unmute clear it. An empty value means that the rule was evaluated, or that no bar has been
+  Create, replace, mute and unmute clear it, but a mute by the copilot sets `muted by the copilot`. Replace keeps this
+  text, and the next mute or unmute that changes the flag clears it. An empty value means that the rule was evaluated, or that no bar has been
   evaluated since that write and the hook found no missing bar.
 - At most 10 active rules per instrument and 50 in total are allowed. Muted, fired and expired rules do not count.
 - Create, replace, mute and unmute set `evaluated_to` to the current time. A rule then applies only to bars that close
@@ -490,10 +491,10 @@ also identifies which conditions the existing monitor accepts as tripwires.
 - A write answers `{"ok": true, "id": <id>}`. A refusal answers `{"error": <text>}`: 400 names the invalid field, 404
   means an unknown id, and 409 names the limit.
 
-The routes need no token. The host and origin guards and the [login](#login) of the console routes cover them. No chat tool or worker
-tool reaches them.
+The routes need no token. The host and origin guards and the [login](#login) of the console routes cover them. No worker tool reaches
+them. The copilot changes a rule only through [its own action](#alert-rules-that-the-copilot-switches).
 
-The console chat has one rule tool, `draft_alert_rule`. It only drafts a rule and writes nothing. It takes `conditions` and
+The chat tool `draft_alert_rule` only drafts a rule and writes nothing. It takes `conditions` and
 optionally `instrument`, `timeframe`, `mode` and `cooldownBars`. The instrument and timeframe default to the chart
 of the page that sends the question. Another page gives no default, so the tool refuses a call without an instrument. A
 page that `open_page` opens in the same answer replaces this default: an opened chart becomes the default, and another
@@ -525,8 +526,9 @@ reason, expiry and last fire with its delivery, which reads `not sent` when that
 shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. On a `fired` or
 `expired` rule the button reads "Use again", and an expiry in the past is replaced by one 7 days ahead. Another instrument,
 timeframe or condition kind needs a new rule from a chat draft or a direct `POST`. "Add a rule" opens the chart of a
-watched pair together with the copilot. The card also shows whether phone messages are on. The list refreshes every 30 seconds,
-and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
+watched pair together with the copilot. The card also shows whether phone messages are on. A rule that the
+copilot switched off also shows "Muted by the copilot" until it is switched on again. The list refreshes every 30 seconds
+and after each change by the copilot and its Undo, and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
 lost. The API has no revision check, so a save replaces each change made while the form was open, except the muted flag.
 The save also replaces the expiry that a `once` rule gets when it fires, so it starts that rule again unless it is muted.
 One stored rule that the API cannot read fails the whole list with a 500 and a JSON error. The page then names this
@@ -568,7 +570,8 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
 - Each function copies named fields. A key, a token, a login, a worker id, a host name, a path, a raw error, a headline, the
   reason of a signal and every other setting stay out. A new field needs the same check: when its source can hold one of
   these, leave it out or send a closed code. So a fault of the feed or the cycles has only its name. The `reason` of an
-  alert rule is `pair not watched`, `waiting for data`, empty, or `cannot fire` for every other stored reason.
+  alert rule is `pair not watched`, `waiting for data`, `muted by the copilot`, empty, or `cannot fire` for every other
+  stored reason.
 - The proposal text of an open run is the exception. It goes in as untrusted data and can mention a headline or a signal
   reason, because the operator reads the same text on the page. A fail-safe hold holds a raw error, so its text stays out.
 - A question stores its page in `chat_messages.context`. The history for the model names the page or the chart of each
@@ -581,14 +584,15 @@ The browser sends no data of the page. `internal/api/chat_page.go` reads it and 
 `internal/chat/pages.json` is the only list of the pages that the copilot can open. The copilot also knows the page
 `position`, which it cannot open. One sentence in `internal/chat/pages.go` describes that page. For each page of the list, the
 file holds the name, the title, what the page shows, the form of its id, its filters, its forms with their fields and its
-actions. An action is the name of a chat tool that makes a draft or a proposal. The name of a filter, a form or a field is a
+actions. An action is the name of a chat tool that makes a draft or a proposal, or an action of the tool `run_action`. The name of a filter, a form or a field is a
 visible label or the accessible name of the control or of its group. `Tab` and `Strategy text` are plain descriptions. So a
 name can be missing on the screen, and the system text says so. The file holds no live value and no secret.
 
-- Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,000 tokens, also for a model
+- Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,200 tokens, also for a model
   without tools. The text says that only the operator saves a form.
-- The running console does not read the file. `pnpm test` compares it with the menu and with `web/lib/copilot-pages.ts`, and a
-  Go test compares its actions with the chat tools. Change the file together with a page, its filters or its forms.
+- The running console does not read the file. `pnpm test` compares it with the menu and with `web/lib/copilot-pages.ts`, and
+  two Go tests compare its actions with the chat tools and with the actions of `run_action`. Change the file together with a
+  page, its filters or its forms.
 
 ### Filters and forms that the copilot fills in
 
@@ -633,6 +637,27 @@ browser check opens each page of the map.
 - The event acts on the page that is open when it arrives. When the operator typed there, the console asks first. Typing in
   a field of the page sets one flag. A change of the path clears it, and so does the copilot when it opens another strategy
   on the Strategies page.
+
+### Alert rules that the copilot switches
+
+The chat tool `run_action` takes the name of an action from the map and its arguments. Its one action is
+`switch_alert_rule` with the arguments `rule`, the number of the rule, and `on`. It runs during the answer and needs no click
+(`internal/api/copilot_actions.go`).
+
+- The change and its row in the table `copilot_actions` are one transaction. A row holds the time, the source `copilot`, the
+  action, the number of the rule, the old and the new value. It stays when the rule is deleted. No page shows the table.
+- After the commit the chat stream sends `{"type":"change","id":...,"label":...,"state":"on" or "off"}`. When the event is
+  lost, the change stays, and the Alerts page shows it.
+- A refusal changes nothing, and the model can call again: a rule that already has the wanted state, a fired or expired rule,
+  the limit of active rules, a wrong argument, or an unknown number, which also returns the known rules. An argument that the
+  tool does not have ends the answer.
+- One answer makes at most one change, draft or proposal. The drafts and `save_memory` count too. A refused call and `fill_form` do not.
+- `POST /api/v1/chat/undo` with `{"id": "<id of the event>"}` reverses the change and adds a row that names the reversed one in
+  `reverses`. That column is unique, so an Undo works once, also after a restart of the api. It answers 409 with the reason
+  when the change is already undone, the rule was switched again, fired, expired or was deleted, or the limit of active rules
+  is reached. An unknown id answers 404.
+- Undo of a switch-on mutes the rule without the mark `muted by the copilot`, because the operator clicked. When the operator
+  mutes such a rule and unmutes it again, Undo still mutes it, because the rule has the state that the copilot set.
 
 ## Follow-through watches
 

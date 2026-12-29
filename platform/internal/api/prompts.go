@@ -35,7 +35,7 @@ func (s *Server) gatePrompts(w http.ResponseWriter, r *http.Request) {
 	if prediction.Active(key, cfg.Values["predictionEnabled"]) {
 		chatTools = append(chatTools, "market_prediction")
 	}
-	// Without a database the gateway lists every tool except market_prediction.
+	// Without a database and a chat turn the gateway lists every tool except market_prediction, open_page, run_action and fill_form.
 	for _, def := range (&chat.ToolGateway{}).Defs() {
 		chatTools = append(chatTools, def.Name)
 	}
