@@ -17,6 +17,9 @@ type Page struct {
 	Filters []string `json:"filters,omitempty"`
 	Forms   []Form   `json:"forms,omitempty"`
 	Actions []string `json:"actions,omitempty"` // the names of draft tools and of actions of run_action
+
+	// Values holds the values of a filter or a field whose closed list never changes. A tick box has "on" and "off".
+	Values map[string][]string `json:"values,omitempty"`
 }
 
 type Form struct {
@@ -61,10 +64,11 @@ func RunActions(pages []Page) (names []string) {
 func pageText(pages []Page) string {
 	list, _ := json.Marshal(pages)
 	return "\nThe pages of the console follow as JSON. id is the form of the id that open_page takes, and a page without it takes none. " +
-		"filters and forms are controls that only the operator can use. Say where they are, and never say that you set or filled one. " +
+		"filters and forms are controls of the page, and values lists what some of them take. With the tool fill_form you can set a filter and fill in a form on the page that the operator sees. " +
+		"You can never save a form: only the operator presses Save, so say that a filled form is not saved. Without the tool, say where the controls are. Never say that you set or filled one when no tool result says so. " +
 		"The name of a control can be missing on the screen, so also say what it does. " +
 		"actions are what you can do for the subject of the page, from every page. Each is a tool that only makes a draft or a proposal, or else an action of run_action, " +
-		"which changes the platform at once and shows the operator a button Undo. One answer can make one change, draft or proposal. " +
+		"which changes the platform at once and shows the operator a button Undo. One answer can make one change, draft or proposal. fill_form stores nothing, so it does not count. " +
 		"When a request can mean several alert rules, or a rule and the flip and impulse messages of a pair, ask which one before you act. " +
 		"Never say that something changed when no tool result says so. " +
 		"Without these tools you cannot open a page or do an action. A page can have more controls than the list names. " +
