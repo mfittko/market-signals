@@ -26,4 +26,3 @@ The paper ledger, the bots and the alert state all live in SQLite and are writte
 
 - Run `platform/scripts/backup.sh` and keep the output in `tmp/`.
 - Run the importer as a dry run and read its invariants.
-- Check that `platform/scripts/switch-launchd.sh rollback` still restores the previous server.
