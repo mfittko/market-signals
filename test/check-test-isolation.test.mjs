@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { compareSnapshots, main, snapshot, symlinkEscapes, withoutGitEnv } from '../scripts/check-test-isolation.mjs';
 
 test('withoutGitEnv: drops every GIT_* key and keeps the rest', () => {
-  const env = { GIT_DIR: '/decoy/.git', GIT_WORK_TREE: '/decoy', GIT_INDEX_FILE: '/decoy/index', PATH: '/bin', MS_NO_NOTIFY: '1' };
-  assert.deepEqual(withoutGitEnv(env), { PATH: '/bin', MS_NO_NOTIFY: '1' });
+  const env = { GIT_DIR: '/decoy/.git', GIT_WORK_TREE: '/decoy', GIT_INDEX_FILE: '/decoy/index', PATH: '/bin', OTHER: '1' };
+  assert.deepEqual(withoutGitEnv(env), { PATH: '/bin', OTHER: '1' });
 });
 
 test('main: refuses a tracked symlink that points outside the checkout', () => {

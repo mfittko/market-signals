@@ -19,7 +19,7 @@ Everything under `data/` is gitignored. The engine used these files, and `platfo
 | `scripts/verify.mjs`, `scripts/verify-packaging.mjs`, `scripts/check-test-isolation.mjs` | `npm run verify` and the CI job `verify` |
 | `scripts/smoke-skills.mjs`, `scripts/detect-instruments.mjs` | the daily workflow `.github/workflows/smoke.yml` |
 | `scripts/build-site.mjs` | the workflow `.github/workflows/pages.yml` |
-| `scripts/lib/cli.mjs` | `scripts/check-test-isolation.mjs` |
+| `scripts/lib/cli.mjs` | `scripts/check-test-isolation.mjs`, `test/cli.test.mjs` and the research records `analyze.mjs` and `backfill.mjs` of the campaign `jevgate` |
 
 ## Agent skills
 

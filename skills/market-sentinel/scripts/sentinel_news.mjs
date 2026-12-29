@@ -144,6 +144,8 @@ export function normalizeGdeltArticle(article) {
 export const NEWSAPI_AI_HOST = 'https://eventregistry.org';
 export const NEWSAPI_AI_GET_ARTICLES_URL = `${NEWSAPI_AI_HOST}/api/v1/article/getArticles`;
 export const NEWSAPI_AI_MAX_KEYWORDS = 15;         // trial limit
+// Default for NEWSAPI_AI_REQUEST_BUDGET. The value is parsed and returned as
+// requestBudget. No code limits the number of requests with it.
 export const DEFAULT_NEWSAPI_AI_BUDGET = 1800;
 // Initial API filters — named so they can be tuned from trial evidence.
 export const NEWSAPI_AI_FILTERS = {
@@ -312,9 +314,8 @@ export const GNEWS_MAX_QUERY_LEN = 200; // GNews's documented query cap
 // are real-time; widening the window by this costs a few older items there and is
 // what makes the free tier usable for measurement at all.
 export const GNEWS_PUBLICATION_DELAY_HOURS = 12;
-// A lifetime cap, not a per-day one (requests_used is never reset), chosen as a
-// month of the free key's 100/day so an unattended shadow run cannot quietly
-// spend forever. Operators set their own via GNEWS_REQUEST_BUDGET.
+// Default for GNEWS_REQUEST_BUDGET. The value is parsed and returned as
+// requestBudget. No code limits the number of requests with it.
 const DEFAULT_GNEWS_BUDGET = 2500;
 
 // GNews takes a boolean query nearly verbatim (AND/OR/NOT, parens, quoted

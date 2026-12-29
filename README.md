@@ -94,7 +94,7 @@ npm run verify            # packaging check + unit tests (+ console typecheck an
 
 Node and npm are the toolchain. The `packageManager: bun` pin in package.json exists only so the dev-loops gate validation runner can pick a runtime for these same scripts.
 
-The golden fixtures in [test/golden/](test/golden/README.md) record what the removed Node engine computed for fixed synthetic inputs: indicators, fills, sizing, halts and attribution. They are frozen data. Go replays the portfolio fills (`platform/internal/fill`), the strategy resolution (`platform/internal/strategy`) and the ATR, RSI, EMA, MACD, Bollinger, VWAP, volume ratio, Supertrend, flip, ADX, resampling and higher-timeframe Supertrend indicators and the indicator summary (`platform/internal/indicator`). The monitor fixtures (`monitor.json`) are recorded and verified in Go: run `go test ./internal/monitor -run TestGoldenReplay` in `platform/`, with `-update` to re-record them.
+The golden fixtures in [test/golden/](test/golden/README.md) record what the removed Node engine computed for fixed synthetic inputs: indicators, fills, sizing, halts and attribution. They are frozen data. The [golden fixtures README](test/golden/README.md) describes how Go replays each file. The monitor fixtures (`monitor.json`) are recorded and verified in Go: run `go test ./internal/monitor -run TestGoldenReplay` in `platform/`, with `-update` to re-record them.
 
 Go suite. Every test opens its own SQLite file under a temporary directory, so the suite needs no database service and no env file. CI runs the same command:
 

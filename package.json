@@ -10,6 +10,6 @@
   "description": "Local, self-hosted signal desk for one trader: a Go control plane with a Next.js console in platform/, and agent skills in plain Node with zero runtime deps.",
   "scripts": {
     "verify": "node scripts/verify.mjs",
-    "test": "env -u MS_CONTROL_PLANE_URL -u MS_INGEST_TOKEN MS_NO_NOTIFY=1 node --test test/*.test.mjs"
+    "test": "env -u MS_INGEST_TOKEN node --test test/*.test.mjs"
   }
 }

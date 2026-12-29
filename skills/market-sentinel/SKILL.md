@@ -60,7 +60,7 @@ node skills/market-sentinel/scripts/sentinel_briefing.mjs --output-file /tmp/sen
 
 The chat tool `sentinel_news` of the console runs `sentinel_news.mjs --json` (`platform/cmd/api/chat_tools.go`).
 The control plane polls the free sources with its own Go code (`platform/internal/news`) for the alert filter,
-the bots and the agents. News is advisory context, never a reason to bypass the stop/risk clamps.
+the bots and the agents. News is advisory context.
 
 ## NewsAPI.ai preferred provider (issue #104)
 
