@@ -268,7 +268,8 @@ func TestModelStepsOpenPage(t *testing.T) {
 // Each script holds the arguments of the run_action calls of one answer, one list for each model message.
 func TestModelStepsRunAction(t *testing.T) {
 	const good, done = `{"action":"switch_alert_rule","rule":3,"on":false}`, `{"changed":"rule 3"}`
-	const second, unknown = "this answer already made one change", "action: unknown, expected one of: switch_alert_rule"
+	const second = "this answer already made one change"
+	const unknown = "action: unknown, expected one of: start_check, activate_strategy, switch_alert_rule, delete_alert_rule, switch_bot, switch_pair_messages"
 	for name, tc := range map[string]struct {
 		script [][]string
 		want   []string // the start of each tool result

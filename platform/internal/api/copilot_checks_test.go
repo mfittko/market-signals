@@ -147,12 +147,12 @@ func TestACheckOfAChangedAgentStartsNothing(t *testing.T) {
 	}
 }
 
-// The agent can change while the market data is read, so the data can belong to another pair. The model has no way to send data.
+// The agent can change while the market data is read, so the data can belong to another pair. A model cannot send data, because the tool has no such argument.
 func TestACheckNeedsTheMarketDataOfItsAgent(t *testing.T) {
 	a := newCardServer(t)
 	before := a.tables()
 	for name, market := range map[string]any{
-		"none": nil, "a text of the model": `{"instrument":"WTICO/USD","granularity":"M5"}`,
+		"none": nil, "a text": `{"instrument":"WTICO/USD","granularity":"M5"}`,
 		"another instrument": json.RawMessage(`{"instrument":"EUR/USD","granularity":"M5"}`), "another timeframe": json.RawMessage(`{"instrument":"WTICO/USD","granularity":"H1"}`),
 	} {
 		tx, err := a.st.DB.BeginTx(t.Context(), nil)
@@ -172,8 +172,18 @@ func TestACheckNeedsTheMarketDataOfItsAgent(t *testing.T) {
 		}
 		a.unchanged(name, before)
 	}
-	// a model that sends the field gets the same card, and the click uses the data of the server
-	_, click := a.card(toolCalls("run_action", `{"action":"start_check","agent":"a1","market":{"instrument":"WTICO/USD","granularity":"M5","close":1}}`))
+	// a model that sends market data ends its answer, without a card
+	a.script = []string{toolCalls("run_action", `{"action":"start_check","agent":"a1","market":{"instrument":"WTICO/USD","granularity":"M5","close":1}}`)}
+	if body := chatPost(a.Server, chatBody).Body.String(); !strings.Contains(body, `"error":"chat failed"`) || strings.Contains(body, `"type":"card"`) || len(a.script) != 0 {
+		t.Errorf("a model with market data: %s", body)
+	}
+	if got := a.runs(); got != "0: " {
+		t.Errorf("a model with market data started %s", got)
+	}
+	a.unchanged("a model with market data", before)
+
+	// the click uses the data of the server
+	_, click := a.card(checkCall("a1"))
 	if code, body := confirm(a.Server, click); code != 200 || a.runs() != oneRun {
 		t.Fatalf("got %d %s, runs %s", code, body, a.runs())
 	}
