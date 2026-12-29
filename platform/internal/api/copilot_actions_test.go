@@ -132,6 +132,22 @@ func (a *actionServer) stored() (rules, log string) {
 	return rules, log
 }
 
+// secondServer is another server with its own connection to the same database, as after a restart of the api.
+func (a *actionServer) secondServer() *Server {
+	a.t.Helper()
+	var seq int
+	var schema, path string
+	if err := a.st.DB.QueryRow(`PRAGMA database_list`).Scan(&seq, &schema, &path); err != nil {
+		a.t.Fatal(err)
+	}
+	d, err := db.Open(a.t.Context(), path)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	a.t.Cleanup(func() { d.Close() })
+	return New(a.cfg, queue.NewDB(d), slog.Default())
+}
+
 func undo(s *Server, id string) (int, string) {
 	w := send(s, "POST", "/api/v1/chat/undo", fmt.Sprintf(`{"id":%q}`, id))
 	return w.Code, w.Body.String()
@@ -216,18 +232,9 @@ func TestAChangeWithoutItsLogRowIsNotStored(t *testing.T) {
 	if code, body := undo(a.Server, "1"); code != 500 || strings.Contains(body, "fail") {
 		t.Errorf("undo: %d %s", code, body)
 	}
-	var seq int
-	var schema, path string
-	if err := a.st.DB.QueryRow(`PRAGMA database_list`).Scan(&seq, &schema, &path); err != nil {
-		t.Fatal(err)
-	}
+	second := a.secondServer()
 	a.st.DB.Close()
-	d, err := db.Open(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	a.Server = New(a.cfg, queue.NewDB(d), slog.Default())
+	a.Server = second
 	if rules, now := a.stored(); rules != before || now != log {
 		t.Errorf("stored %s and %s, want %s and %s", rules, now, before, log)
 	}
@@ -279,21 +286,11 @@ func TestUndoWorksOnceAndOnlyOnTheStateThatTheCopilotSet(t *testing.T) {
 		})
 	}
 
-	// two servers with their own connections, as after a restart of the api, get two clicks at the same time
+	// two servers get two clicks at the same time
 	a := newActionServer(t)
 	id := a.rule("WTICO/USD")
 	a.ask(switchCall(id, false))
-	var seq int
-	var schema, path string
-	if err := a.st.DB.QueryRow(`PRAGMA database_list`).Scan(&seq, &schema, &path); err != nil {
-		t.Fatal(err)
-	}
-	d, err := db.Open(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
-	servers := []*Server{a.Server, New(a.cfg, queue.NewDB(d), slog.Default())}
+	servers := []*Server{a.Server, a.secondServer()}
 	codes, bodies := make([]int, 2), make([]string, 2)
 	var wg sync.WaitGroup
 	for i, s := range servers {
