@@ -80,6 +80,7 @@ func TestSettingsRouteRefusesNULAndStoresNothing(t *testing.T) {
 		`"model":"a\u0000b"`,
 		`"models":{"openai":"a\u0000"}`,
 		`"llmModelPrices":{"a\u0000":{"inputPerMTok":1,"outputPerMTok":2}}`,
+		`"jobOwner.bot":"go"`, // an old owner flag refuses the whole patch too
 	} {
 		code, out := call(t, "PATCH", api+"/settings", "", `{"baseRevision":1,"port":9000,`+field+`}`, nil)
 		if code != http.StatusBadRequest || out["code"] != "invalid_setting" {

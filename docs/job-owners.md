@@ -11,15 +11,31 @@ rollback to Node. [Way back](#way-back) says how to undo a faulty change.
 ## A restored or copied store
 
 A restored store with Pushover keys, watched pairs and a model provider sends messages and pays for the alert filter as
-soon as the api starts. Its enabled bots also trade, and they pay for decisions while `botModelCalls` is on. To prevent
-this, run this command on the store file before the api starts. It switches off Pushover, the paid bot decisions and the
-model provider:
+soon as the api starts. Its enabled bots also trade, and they pay for decisions while `botModelCalls` is on. The stored
+keys also pay for these calls:
+
+- News triage and news summaries, when the news of an instrument is read.
+- Runs of enabled `llm` agents, while a worker runs.
+- The strategy coach, autogrill, the console chat, speech input and price predictions, when they are used.
+
+To prevent this, run this command on the store file before the api and the worker start:
 
 ```sh
 sqlite3 <store file> "UPDATE settings SET value = 'false' WHERE key IN ('PUSHOVER_ENABLED', 'botModelCalls');
+  DELETE FROM settings WHERE key IN ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'TYPESAFE_API_KEY', 'sttOpenaiKey',
+    'PUSHOVER_TOKEN', 'PUSHOVER_USER');
   INSERT INTO settings (key, value, revision) SELECT 'provider', '\"none\"', max(revision) FROM settings_revisions WHERE true
     ON CONFLICT (key) DO UPDATE SET value = excluded.value"
 ```
+
+The command switches off new Pushover messages and the paid bot decisions. The provider `none` stops the alert filter and
+the console chat, also when they used `claude-code`, which needs no key. The other callers also run with the provider
+`none`. They stop because their keys are deleted. `PUSHOVER_ENABLED` is read only when a message is queued, so a message
+that was already queued stops only because the Pushover keys are deleted.
+
+To use these services in that copy later, enter the keys again, select the provider and switch Pushover and the paid
+decisions on. The command does not stop agents with the runtime `claude-code`. They use the `claude` login of the
+computer and run only while a worker runs. The enabled bots still settle their open positions.
 
 A new store has no Pushover keys, no model provider and no `botModelCalls`, so it sends nothing and pays for nothing.
 

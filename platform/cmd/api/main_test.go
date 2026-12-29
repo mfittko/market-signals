@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -67,6 +68,7 @@ type flipRig struct {
 	reply string
 	mu    sync.Mutex
 	hosts []string
+	log   bytes.Buffer // the log of the hooks
 }
 
 func newFlipRig(t *testing.T, values map[string]any) *flipRig {
@@ -98,7 +100,7 @@ func newFlipRig(t *testing.T, values map[string]any) *flipRig {
 	if _, err := marketdata.Upsert(t.Context(), r.d, "A/USD", "M5", cs); err != nil {
 		t.Fatal(err)
 	}
-	log := slog.New(slog.DiscardHandler)
+	log := slog.New(slog.NewTextHandler(&r.log, nil))
 	gw := runtime.NewGateway(storeSource(r.d), log)
 	gw.Record = api.RecordSpend(r.d)
 	gw.HTTP = &http.Client{Transport: toServer(strings.TrimPrefix(srv.URL, "http://"))}
@@ -155,11 +157,12 @@ func (r *flipRig) state(t *testing.T) string {
 func TestCycleHooksOfANewStoreSendNothingAndMakeNoPaidCall(t *testing.T) {
 	t.Chdir("../..") // the api runs in platform/, where the bot finds its spreads file
 	for _, tc := range []struct {
-		pushover any
-		want     string
+		pushover       any
+		want, delivery string
 	}{
-		{nil, "requests=0 signals=1 snapshots=1 pending=0 deliveries=0 spend=0/0 unfiltered - 1"},
-		{true, "requests=0 signals=1 snapshots=1 pending=1 deliveries=1 spend=0/0 unfiltered - 1"},
+		{nil, "requests=0 signals=1 snapshots=1 pending=0 deliveries=0 spend=0/0 unfiltered - 1", ""},
+		{true, "requests=0 signals=1 snapshots=1 pending=1 deliveries=1 spend=0/0 unfiltered - 1",
+			"1 pushover: PUSHOVER_TOKEN or PUSHOVER_USER is not set"},
 	} {
 		r := newFlipRig(t, map[string]any{"OPENAI_API_KEY": nil, "PUSHOVER_ENABLED": tc.pushover,
 			"bot": map[string]any{"bots": map[string]any{"A/USD|M5": map[string]any{"enabled": true, "strategyName": "trend"}}}})
@@ -179,6 +182,9 @@ func TestCycleHooksOfANewStoreSendNothingAndMakeNoPaidCall(t *testing.T) {
 			Scan(&marks, &decisions); err != nil || marks != 1 || decisions != 0 {
 			t.Fatalf("pushover %v: %d marks, %d decisions %v", tc.pushover, marks, decisions, err)
 		}
+		if !strings.Contains(r.log.String(), `reason="paid model calls are off"`) {
+			t.Fatalf("pushover %v: the bot stopped for another reason: %s", tc.pushover, r.log.String())
+		}
 		var sent atomic.Int32
 		phone := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent.Add(1) }))
 		defer phone.Close()
@@ -191,6 +197,11 @@ func TestCycleHooksOfANewStoreSendNothingAndMakeNoPaidCall(t *testing.T) {
 		d := alert.Dispatcher{DB: r.d, Adapters: []alert.Adapter{push}, Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return at }}
 		if err := d.Tick(t.Context()); err != nil || sent.Load() != 0 {
 			t.Fatalf("pushover %v: %d messages sent %v", tc.pushover, sent.Load(), err)
+		}
+		var delivery string // the attempts and the last error of the queued message
+		if err := r.d.QueryRow(`SELECT coalesce((SELECT attempts || ' ' || coalesce(last_error, '-') FROM alert_deliveries), '')`).
+			Scan(&delivery); err != nil || delivery != tc.delivery {
+			t.Fatalf("pushover %v: delivery %q %v, want %q", tc.pushover, delivery, err, tc.delivery)
 		}
 	}
 }
