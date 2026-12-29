@@ -79,15 +79,17 @@ func TestChatMarketContext(t *testing.T) {
 	if _, err := memory.Save(t.Context(), d, "Wait for close", nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	seedExec(t, s, `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI','commodities'), ('EUR/USD','Euro','currencies')`)
 	chatPost(s, chatBody)
 	var m struct {
+		Instruments    string
 		Quote          struct{ Last float64 }
 		Candles        []liveCandle
 		Signals        []liveSignal
 		AxisGate       struct{ Instrument, At string }
 		TraderMemories string
 	}
-	if json.Unmarshal([]byte(input), &m) != nil || len(m.Candles) != 24 || m.Quote.Last != 49 ||
+	if json.Unmarshal([]byte(input), &m) != nil || m.Instruments != "EUR/USD, WTICO/USD" || len(m.Candles) != 24 || m.Quote.Last != 49 ||
 		len(m.Signals) != 10 || m.Signals[0].Signal != "sell" || m.AxisGate.Instrument != "EUR/USD" ||
 		m.AxisGate.At != "2026-10-25T04:15:00+01:00" || m.Signals[0].Time != m.AxisGate.At ||
 		!strings.Contains(m.TraderMemories, "Wait for close") || strings.Contains(input, "private") || strings.Contains(input, "9999") {
@@ -333,6 +335,7 @@ func TestChatWithoutInstrument(t *testing.T) {
 	if _, err := memory.Save(t.Context(), s.st.DB, "Wait for close", nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	seedExec(t, s, `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI','commodities'), ('EUR/USD','Euro','currencies')`)
 	id := chatFrames(t, chatPost(s, pageBody(`,"page":"catalogue"`)))[0]["id"]
 	var nulls bool
 	if err := s.st.DB.QueryRow("SELECT instrument IS NULL AND granularity IS NULL FROM chat_threads WHERE source_key=?", id).Scan(&nulls); err != nil || !nulls {
@@ -348,11 +351,24 @@ func TestChatWithoutInstrument(t *testing.T) {
 	}
 	delete(input, "now")
 	if want := map[string]any{"view": map[string]any{"page": "catalogue", "traderTimezone": "Europe/Berlin"},
-		"pageData": map[string]any{"note": "This page has no data."}, "traderMemories": "- [w3] Wait for close", "history": nil, "question": "x"}; !reflect.DeepEqual(input, want) {
+		"instruments": "EUR/USD, WTICO/USD", "pageData": map[string]any{"note": "This page has no data."}, "traderMemories": "- [w3] Wait for close", "history": nil, "question": "x"}; !reflect.DeepEqual(input, want) {
 		t.Errorf("got %v, want %v", input, want)
 	}
 	if len(calls) != 2 || !strings.Contains(calls[1][3].Content, "name an instrument") {
 		t.Errorf("the model did not get the refusal: %v", calls)
+	}
+	const rule = "instruments lists every instrument of the console. Match a common name such as WTI or gold with it, and ask which one is meant only when several fit or none fits."
+	if system := calls[0][0].Content; !strings.Contains(system, rule) {
+		t.Errorf("the system text is %q", system)
+	}
+}
+
+func TestChatInstrumentsReadFails(t *testing.T) {
+	s := chatServer(t, func(*http.Request) string { t.Error("unexpected model call"); return chatAnswer })
+	seedExec(t, s, "DROP TABLE instruments")
+	frames := chatFrames(t, chatPost(s, chatBody))
+	if !reflect.DeepEqual(frames[len(frames)-1], map[string]string{"type": "error", "error": "chat failed"}) {
+		t.Fatal(frames)
 	}
 }
 
