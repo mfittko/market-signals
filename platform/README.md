@@ -382,6 +382,12 @@ has no effect. The command that copied `data/settings.json` into the store exist
   proxied request, sends `Cache-Control: no-store` and returns only `configured`, `baseUrl`, `apiKey`, `model`
   and `capReached`. The console proxy does not forward `/api/v1/runtime/`. `MS_LLM_MAX_TOKENS` stays an environment
   variable of both processes.
+- Speech input: the microphone of the console chat reads `sttMode`, `sttOpenaiKey` and `sttModel` from the store on each
+  recording. `sttMode` is `openai` or `local`. Without it, the api uses OpenAI when `sttOpenaiKey` is set and the local
+  command otherwise. `sttOpenaiKey` is a dedicated OpenAI key, separate from `OPENAI_API_KEY`. `sttModel` is the OpenAI
+  model and defaults to `gpt-4o-mini-transcribe`. `MS_STT_BIN` is an environment variable of the api: the absolute path
+  of a local command that gets the audio file as its only argument and prints the transcript. The Settings page has no
+  field for the three keys; `PATCH /api/v1/settings` sets them.
 - Deadline and breaker: each call has a 120 s deadline; an earlier caller deadline wins. Each provider endpoint
   has an in-memory circuit breaker. It opens after 5 consecutive counted failures (transport error, deadline
   expiry, HTTP 429, HTTP 5xx; other 4xx answers, an unparsable reply and caller cancellation do not count). An
