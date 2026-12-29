@@ -156,7 +156,7 @@ the api asks for none and refuses to start on an address that is not loopback (`
 When a session is missing or ends, the console shows only a login page. After the login, the same address opens again.
 The Settings page has a "Log out" button.
 
-`scripts/dev.sh` passes `MS_LOGIN` only to the api, not to the worker or the console.
+`scripts/dev.sh` passes `MS_LOGIN` to the api, but not to the worker or the console.
 
 - Create a password with `openssl rand -hex 16`. Add the line `MS_LOGIN=<name>:<password>` to the env file of the stack
   and restart the api. The name has 1 to 40 characters of `a-z`, `0-9`, `.`, `_` and `-`, and `local` is not allowed. The
