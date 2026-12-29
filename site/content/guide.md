@@ -5,30 +5,22 @@ description: How to run Market Signals on your own machine, and what a trading d
 
 # Using Market Signals
 
-<p class="lede">You run Market Signals on your own machine. It needs macOS or Linux, Node 22.18 or later, and a language model key or a Claude Code login. Market data needs no key. The agent console also needs Go, pnpm, jq, openssl and sqlite3.</p>
+<p class="lede">You run Market Signals on your own machine. It needs macOS or Linux, Go, Node 22.18 or later, pnpm, jq, openssl and sqlite3, and a language model key or a Claude Code login. Market data needs no key.</p>
 
-## Start the engine and the console
+## Start the console
 
-The engine serves its own dashboard on http://127.0.0.1:8787 and runs the decision cycle on every candle. The engine is end of life. You still need it until the Go control plane takes over all of its jobs in v0.12.0.
+One command starts the control plane, the worker and the console. They keep their data in one SQLite file, `platform/.dev/dev/ms.db`, which the first `up` creates.
 
 ```sh
 git clone https://github.com/mfittko/market-signals
-cd market-signals
-node scripts/signal-server.mjs
-```
-
-The agent console runs next to it. It keeps its data in one SQLite file, `platform/.dev/dev/ms.db`, which the first `up` creates.
-
-```sh
-cd platform
-# control plane, worker, console
+cd market-signals/platform
 scripts/dev.sh up
 open http://127.0.0.1:3000
 ```
 
 In the console's Settings, choose a model provider and enter its endpoint and key. This provider drives the copilot chat and the alert filter of the Go control plane. The console's `llm` agents need an OpenAI-compatible endpoint and key. Only agents with the `claude-code` runtime use your local Claude Code login. Then tick the markets and timeframes you want to watch.
 
-The console saves these settings in the Go database. The engine keeps its own settings in `data/settings.json`, and neither side reads the settings of the other.
+The console saves these settings in the same database.
 
 ## Check the desk
 
@@ -52,9 +44,9 @@ The news card on the instrument page shows headlines in English and only those t
 
 ![The news card for WTI.](screen:news "Each headline names its source and shows whether it was translated, summarized or flagged as an escalation.")
 
-The free news stack needs no key: Google News, GDELT, Al Jazeera, OilPrice.com and Yahoo Finance. For fresher articles, get a [NewsAPI.ai](https://newsapi.ai) key. The copilot chat uses it when you ask for news. It reads `NEWSAPI_AI_KEY` from the Go settings. The Settings page has no field for this key, so send it with `PATCH /api/v1/settings`. Choose the NewsAPI.ai mode, `auto`, `shadow` or `off`, on the Settings page. These chat requests are not counted against a budget.
+The free news stack needs no key: Google News, GDELT, Al Jazeera, OilPrice.com and Yahoo Finance. For fresher articles, get a [NewsAPI.ai](https://newsapi.ai) key. The copilot chat uses it when you ask for news. It reads `NEWSAPI_AI_KEY` from the settings. The Settings page has no field for this key, so send it with `PATCH /api/v1/settings`. Choose the NewsAPI.ai mode, `auto`, `shadow` or `off`, on the Settings page. These chat requests are not counted against a budget.
 
-The engine reads its own key, mode and request budget (`NEWSAPI_AI_KEY`, `NEWSAPI_AI_MODE` and `NEWSAPI_AI_REQUEST_BUDGET`) from `data/settings.json`, which you edit by hand. It fetches NewsAPI.ai when it filters a fresh signal and when a bot deliberates. When the budget is used up, these pulls stop, and decisions use the other providers and the articles already stored. In `shadow` the engine records the articles but keeps them out of prompts. GNews is a second provider and stays off until you enable it.
+The alert filter, the bots and the agents read the free sources only. In `shadow` the chat fetches the NewsAPI.ai articles but does not show them to the model. GNews is a second provider for the chat and stays off until you enable it.
 
 ## Ask for a prediction
 

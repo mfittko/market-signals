@@ -28,7 +28,6 @@ const SENTINEL_NEWS = S('skills/market-sentinel/scripts/sentinel_news.mjs');
 const SENTINEL_BRIEFING = S('skills/market-sentinel/scripts/sentinel_briefing.mjs');
 const SENTINEL_BRIEFING_FIXTURE = S('test/fixtures/sentinel_briefing_digest.json');
 const PUBLISH_BRIEFING = S('skills/briefing-publisher/scripts/publish_briefing.mjs');
-const FETCH_POSTS = S('scripts/fetch-trump-posts.mjs');
 
 const failures = [];
 
@@ -131,16 +130,6 @@ async function main() {
     // Assert the core pipeline rendered: the snapshot table + the focus commodity's rate.
     assert.ok(res.stdout.includes('## Market Snapshot'), 'enrich missing market snapshot');
     assert.ok(/Brent Oil/.test(res.stdout), 'enrich missing focus commodity rate');
-  });
-
-  // 4b. CNN Trump archive ingestion (issue #7 component 1) pulls a real window.
-  await check('fetch-trump-posts CNN archive', () => {
-    const res = run(FETCH_POSTS, ['--since', '2026-06-01T00:00:00Z', '--until', '2026-07-01T00:00:00Z'], { timeout: 90000 });
-    const out = parseJson(res, 'fetch-trump-posts');
-    assert.ok(Array.isArray(out) && out.length > 0, 'archive returned zero posts in window');
-    const p = out[0];
-    for (const k of ['id', 'createdAtISO', 'text']) assert.ok(p[k], `post missing ${k}`);
-    assert.ok(!/[<>]/.test(p.text), 'text still contains HTML tags');
   });
 
   // 5. truthsocial FAIL-LOUD (A1) — dead CDP endpoint, no creds needed.

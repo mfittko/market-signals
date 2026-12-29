@@ -1,6 +1,6 @@
 # Golden fixtures
 
-Recorded inputs and expected outputs of the Node engine and, for the monitor area, of the Go platform. A port or refactor replays the inputs and compares with the expected values.
+Recorded inputs and expected outputs of the [removed Node engine](../../docs/engine.md) and, for the monitor area, of the Go platform. The Go tests replay the inputs and compare with the expected values. The files of the engine are frozen data, because its recorder is removed with it. The function and file names of the engine below belong to the commit that `docs/engine.md` names.
 
 ## Files
 
@@ -32,7 +32,7 @@ Every file is plain JSON:
 
 ## Monitor area (`monitor.json`)
 
-The position monitor rules are Go code (`platform/internal/monitor`, function `Step`), so this file is recorded and replayed in Go. The Node replay skips it.
+The position monitor rules are Go code (`platform/internal/monitor`, function `Step`), so this file is recorded and replayed in Go.
 
 - A case is a multi-bar scenario. `input` is `{ "kind": "step", "position", "bars": [ { "bar", "env" } ] }`.
 - `position` is `{ side, entry, stop, target?, plan?, barsHeld?, best?, lastClose?, lastFired? }`. `plan` holds `invalidation`, `trail` (`{ kind: "atr" | "supertrend", mult }`), `maxBars` and `tripwires`. A missing `target` means no target, so no target exit fires. A missing `plan.invalidation` means no invalidation, so no invalidation exit fires. Every other missing number means 0.
@@ -45,16 +45,11 @@ The position monitor rules are Go code (`platform/internal/monitor`, function `S
 
 ## Comparing numbers
 
-The Node replay compares exactly. A consumer in another language, such as the Go reader `platform/internal/golden`, compares numbers with a relative tolerance of 1e-9 (absolute 1e-12 near zero). `NaN` and `Infinity` are written as `null`.
+The Go reader `platform/internal/golden` compares numbers with a relative tolerance of 1e-9 (absolute 1e-12 near zero). `NaN` and `Infinity` are written as `null`.
 
-## Regenerating
+## Replays
 
-```
-node scripts/golden-fixtures.mjs           # verify: exit 1 when the engine output differs from the files
-node scripts/golden-fixtures.mjs --write   # re-record after an intended engine change
-```
-
-Review the fixture diff like any other change: it is the behaviour change. `npm test` runs `test/golden.test.mjs`, which replays every cadence, indicators, portfolio, strategies and decisions case. The monitor cases replay in Go through `TestGoldenReplay`, the strategies cases also through `TestGoldenResolve`. The `indicators` cases also replay in Go through `TestGoldenIndicators` (`platform/internal/indicator`) for the keys `atr14`, `rsi14`, `ema20`, `macd`, `bollinger`, `vwap`, `volumeRatio20`, `supertrend`, `flips`, `winRatePct`, `adx14`, `resampleM15` and `htfM15`. `winRatePct` is the `backtestFlips` win rate of the flips (`WinRate`), `null` without a closed trade. The `summary` cases replay in Go through `TestGoldenSummary` (function `Summary`), which sets `Forming` from `complete: false` and fails unless the `summary` cases replay exactly the series `walk240`, `walk100`, `flat40`, `short5` and `cross20`. The same loader feeds `TestGoldenAxisSnapshot` (`AxisSnapshot`), `TestGoldenImpulses` (`Impulses`), `TestGoldenQuote` (`Quote`) and `TestGoldenSupertrendSeries` (`SupertrendSeries`); each fails when it replays fewer or more cases of its kind than it pins.
+The monitor cases replay through `TestGoldenReplay`, the strategies cases through `TestGoldenResolve`. Of `portfolio.json`, Go replays the `fills` steps (`TestPortfolioGoldenFills`). The `indicators` cases replay through `TestGoldenIndicators` (`platform/internal/indicator`) for the keys `atr14`, `rsi14`, `ema20`, `macd`, `bollinger`, `vwap`, `volumeRatio20`, `supertrend`, `flips`, `winRatePct`, `adx14`, `resampleM15` and `htfM15`. `winRatePct` is the `backtestFlips` win rate of the flips (`WinRate`), `null` without a closed trade. The `summary` cases replay in Go through `TestGoldenSummary` (function `Summary`), which sets `Forming` from `complete: false` and fails unless the `summary` cases replay exactly the series `walk240`, `walk100`, `flat40`, `short5` and `cross20`. The same loader feeds `TestGoldenAxisSnapshot` (`AxisSnapshot`), `TestGoldenImpulses` (`Impulses`), `TestGoldenQuote` (`Quote`) and `TestGoldenSupertrendSeries` (`SupertrendSeries`); each fails when it replays fewer or more cases of its kind than it pins.
 
 The monitor fixtures are recorded from Go:
 

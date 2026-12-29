@@ -8,7 +8,7 @@
  * failure-isolated: a dead feed yields [] + a log line, never a throw.
  *
  * Mirrors skills/fxempire-analysis/scripts/fxempire_articles.mjs's shape:
- * emits JSON via --json, wired as a CHAT_TOOL by scripts/signal-server.mjs.
+ * emits JSON via --json, run as a chat tool by platform/cmd/api/chat_tools.go.
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -144,6 +144,8 @@ export function normalizeGdeltArticle(article) {
 export const NEWSAPI_AI_HOST = 'https://eventregistry.org';
 export const NEWSAPI_AI_GET_ARTICLES_URL = `${NEWSAPI_AI_HOST}/api/v1/article/getArticles`;
 export const NEWSAPI_AI_MAX_KEYWORDS = 15;         // trial limit
+// Default for NEWSAPI_AI_REQUEST_BUDGET. The value is parsed and returned as
+// requestBudget. No code limits the number of requests with it.
 export const DEFAULT_NEWSAPI_AI_BUDGET = 1800;
 // Initial API filters — named so they can be tuned from trial evidence.
 export const NEWSAPI_AI_FILTERS = {
@@ -312,9 +314,8 @@ export const GNEWS_MAX_QUERY_LEN = 200; // GNews's documented query cap
 // are real-time; widening the window by this costs a few older items there and is
 // what makes the free tier usable for measurement at all.
 export const GNEWS_PUBLICATION_DELAY_HOURS = 12;
-// A lifetime cap, not a per-day one (requests_used is never reset), chosen as a
-// month of the free key's 100/day so an unattended shadow run cannot quietly
-// spend forever. Operators set their own via GNEWS_REQUEST_BUDGET.
+// Default for GNEWS_REQUEST_BUDGET. The value is parsed and returned as
+// requestBudget. No code limits the number of requests with it.
 const DEFAULT_GNEWS_BUDGET = 2500;
 
 // GNews takes a boolean query nearly verbatim (AND/OR/NOT, parens, quoted
@@ -613,8 +614,7 @@ export async function fetchSentinelNews({
   // NewsAPI.ai (issue #104): failure-isolated like every other source. Fetched
   // via the on-demand getArticles path; a failure yields [] + a log line and
   // the free stack carries the tick. shadow mode records but never merges.
-  // The outcome (ok/status) is captured — not swallowed — so the persistence
-  // layer (scripts/news.mjs) can drive the request budget + circuit breaker.
+  // The outcome (ok/status) is captured — not swallowed — and reported in the result.
   let newsApiItems = [];
   let shadowItems = [];
   let newsApiOutcome = null;
@@ -623,8 +623,8 @@ export async function fetchSentinelNews({
     providersAttempted.unshift('newsapi-ai');
     // Validate the query -> keywords locally FIRST. A parse/keyword-limit failure
     // is NOT chargeable (no network, no token) — log a sanitized warning, fall
-    // back to the free stack, and report requestMade:false so the persistence
-    // layer never charges the budget or trips the circuit for a bad query.
+    // back to the free stack, and report requestMade:false so the reader sees
+    // that the bad query cost nothing.
     let keywords = null;
     try {
       keywords = parseSentinelQueryToKeywords(query);
@@ -838,8 +838,9 @@ async function main() {
   if (args.json) {
     const meta = { instrument, query, yahooSymbol, hours: args.hours };
     // Always surface the RESOLVED provider config (from process.env) so callers
-    // can confirm the key/mode reached the CLI — e.g. the server injects it from
-    // settings.json into the spawn env (issue #114); observable even offline.
+    // can confirm the key/mode reached the CLI, for example from the chat tool
+    // sentinel_news of the Go api, which passes its stored settings in the
+    // environment of this process; observable even offline.
     meta.newsApiAiMode = newsApiAi.mode;
     meta.newsApiAiEnabled = newsApiAi.enabled;
     meta.gnewsMode = gnews.mode;
@@ -847,9 +848,9 @@ async function main() {
     if (result.newsApiAi) { meta.primaryProvider = result.newsApiAi.requestMade ? 'newsapi-ai' : null; meta.newsApiAi = result.newsApiAi; }
     if (result.gnews) meta.gnews = result.gnews;
     if (result.providersAttempted) meta.providersAttempted = result.providersAttempted;
-    // Shadow items and the raw provenance list exist for the persistence layer,
-    // NOT for a reader. This payload is returned verbatim by the sentinel_news
-    // chat tool, so leaving them in would put a shadow provider's articles in
+    // Shadow items and the raw provenance list are for callers of
+    // fetchSentinelNews, NOT for a reader of this output. This payload is
+    // returned verbatim by the sentinel_news chat tool, so leaving them in would put a shadow provider's articles in
     // front of a model — the one thing shadow mode promises not to do. Counts stay
     // in `meta` (via result.gnews/newsApiAi) so the mode is still observable.
     const { shadowItems, gnewsShadowItems, observed, ...emitted } = result;

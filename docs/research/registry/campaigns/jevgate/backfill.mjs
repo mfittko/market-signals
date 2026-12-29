@@ -4,6 +4,10 @@
 // to its output file, so a stopped run resumes where it stopped. Requires
 // Python 3 on Unix for the advisory output lock.
 //
+// Record only: this file and analyze.mjs last run at commit
+// b5cbd5547b155e22cced9f5a227c911bc30ab5bf, because they need the removed Node
+// engine. There, this file also has the hash that prereg.json names.
+//
 //   node docs/research/registry/campaigns/jevgate/backfill.mjs [--pilot] [--db P] [--settings P] [--out P]
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';

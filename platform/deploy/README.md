@@ -309,6 +309,6 @@ system.
   `rollout status` does not end or ends with an error. Read the reason with
   `kubectl -n <space> logs deployment/market-signals -c backup`.
 - Other pods of the cluster can reach the api at the address of the pod. The api asks them for the login, or for the
-  token on the routes of the worker, the engine and the operator. It refuses them the model settings with the key.
+  token on the routes of the worker, the engine events and the operator. It refuses them the model settings with the key.
 - The pod has no limits for memory and CPU.
 - Nothing sends a message when a backup fails or when a copy is offline.

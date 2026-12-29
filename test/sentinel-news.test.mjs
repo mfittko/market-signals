@@ -479,6 +479,18 @@ test('sentinel_news CLI: no key in env => provider disabled (free stack only)', 
   assert.equal(JSON.parse(res.stdout).meta.newsApiAiEnabled, false);
 });
 
+test('sentinel_news CLI reports meta.gnewsMode and meta.gnewsEnabled from GNEWS_KEY and GNEWS_MODE', () => {
+  for (const [key, mode, enabled] of [['test-key', 'shadow', true], ['test-key', 'off', false], ['', 'shadow', false]]) {
+    const res = spawnSync('node', [SCRIPT, '--instrument', 'WTICO/USD', '--json'], {
+      encoding: 'utf8', timeout: 20000,
+      env: { ...process.env, SENTINEL_NEWS_OFFLINE: '1', GNEWS_KEY: key, GNEWS_MODE: mode, GNEWS_INSTRUMENTS: '' },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const { meta } = JSON.parse(res.stdout);
+    assert.deepEqual([meta.gnewsMode, meta.gnewsEnabled], [mode, enabled], `key "${key}", mode ${mode}`);
+  }
+});
+
 // --- union (#115 revisited): paid + free merged for COMPLETE results ---------
 test('fetchSentinelNews: NewsAPI.ai + free are unioned — paid items lead, free items are kept too', async () => {
   const gnews = '<rss><channel><item><title>Free-only oil story</title><link>https://g/free1</link><pubDate>Fri, 24 Jul 2026 18:00:00 GMT</pubDate><description>d</description></item></channel></rss>';

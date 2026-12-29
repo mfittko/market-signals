@@ -1,16 +1,19 @@
 # Agent control plane
 
-The Go control plane runs every job that the end-of-life Node engine had.
+The Go control plane runs every job that the [removed Node engine](../docs/engine.md) had.
 [docs/job-owners.md](../docs/job-owners.md) describes the jobs. Agent runs only propose. The Go paper bot books
 to the [Go paper ledger](#paper-ledger).
 
 ```
-Go candle store ──snapshot──▶ Go control plane ──claim (lease + fence)──▶ Go worker ──▶ runtime (mock | llm | claude-code)
-     │                                ▲  SQLite                                │
-     │                                └── run events, tool audit ◀── tool gateway (allowlist, budget, scope)
-     └──bars──▶ Go paper bot ──▶ Go paper ledger                         │
-                deterministic exits, fills, kill switch                  ▼
-                                         Next.js console ◀── SSE ── durable event log
+Go candle store ──bars──▶ Go paper bot ──▶ Go paper ledger
+     │                    deterministic exits, fills, kill switch
+     ▼
+cycles, monitor, operator ──snapshot──▶ run queue ──claim (lease + fence)──▶ Go worker ──▶ runtime (mock | llm | claude-code)
+                                            ▲  SQLite                                │
+                                            └── run events, tool audit ◀── tool gateway (allowlist, budget, scope)
+                                                                     │
+                                                                     ▼
+                                     Next.js console ◀── SSE ── durable event log
 ```
 
 ## Run it
@@ -76,9 +79,8 @@ In the console:
    on a stack without an LLM key. `scripts/smoke.sh` registers the private mock agent `smoke-mock` (instrument `SMOKE/TEST`, so no real agent is touched) and runs it. After
    that, start more mock runs through the API:
    `curl -XPOST http://127.0.0.1:3000/api/v1/runs -d '{"agentId":"smoke-mock","source":"demo"}'`. The `"source":"demo"` field uses
-   the bundled fixture and reads neither the candle store nor the engine. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and the Go paper account.
-2. The control plane and the console send no request to the engine. The agent `get_prediction` tool and the console use
-   the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the Go settings
+   the bundled fixture and does not read the candle store. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and the Go paper account.
+2. The agent `get_prediction` tool and the console use the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the Go settings
    enable it. Each paid attempt checks the opt-in and the key in the Go settings again, so a change on the Settings page
    also stops the retries of a running request.
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
@@ -192,18 +194,11 @@ Known limits:
 - The api does not limit login attempts.
 - `scripts/smoke.sh` does not work on a stack with a login.
 
-## Feed it real engine events
+## Engine events
 
-Start the engine with the hook enabled. Use a copy of `data/` so nothing touches the live database.
-
-```sh
-MS_NO_NOTIFY=1 MS_CONTROL_PLANE_URL=http://127.0.0.1:8081 MS_INGEST_TOKEN=$(grep INGEST platform/.dev/dev/env | cut -d= -f2) \
-  node scripts/signal-server.mjs --port 4123 --db <copy>/candles.db --settings <copy>/settings.json
-```
-
-Each bot deliberation sends one immutable snapshot before the decision and the engine's own decision after it.
-The console then shows whether the agent agreed. Delivery failures are swallowed, so an absent control plane never
-changes or delays a bot decision.
+`POST /api/v1/events` takes an engine event, one immutable snapshot, and `POST /api/v1/events/{key}/legacy` takes the
+decision that belongs to it. The Node engine sent both until its removal. Now only `scripts/smoke.sh` and
+`web/e2e/seed.sh` send them, to create runs. The console shows whether the agent agreed with the decision.
 
 An engine event is late when Go receives it more than 2 bars after its bar closed: `asOf` names the newest complete
 bar by its open time, so the event is late once the receive time is past `asOf` + 3 bar durations. The rule is the
@@ -238,7 +233,6 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | Failure, malformed output, exhausted attempts and expiry all end in a recorded hold | `queue_test.go`, `runtime_test.go` |
 | An invalid proposal (wrong-side stop, halted, stale, foreign position) is rejected and stays uncommitted | `domain/decision_test.go`, `queue_test.go` |
 | Timed follow-up releases the worker and resumes with a fresh attempt | `queue_test.go` |
-| The engine keeps deciding when the control plane is down | `test/control-plane.test.mjs` |
 | A settings write with an unknown key, a wrong type or a path is refused and stores nothing; secrets read masked | `settings/store_test.go`, `api/settings_test.go` |
 | An api start and the history import keep the Go settings, strategies and memories | `cmd/api/main_test.go` `TestStartIgnoresALegacySettingsFile`, `legacy/import_test.go` `TestImportKeepsGoStrategiesAndMemories` |
 | An enabled `bot.bots` entry without its watcher pair, and the removal of a watched pair of an enabled flat bot, are refused in the write transaction; `botModelCalls` changes only through its operator route | `settings/store_test.go`, `api/settings_test.go` |
@@ -254,7 +248,6 @@ Run everything:
 
 ```sh
 (cd platform && go test -p 1 -race -count=1 ./...)   # every test opens its own SQLite file
-node --test test/control-plane.test.mjs              # from the repo root
 ```
 
 The Go tests need no database service and no env file. Each test opens a migrated SQLite file under its own
@@ -271,7 +264,7 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 | Awaiting approval state | present in the schema, unused because nothing executes |
 | Pi runtime | not built; see the spike findings |
 | Checkpoint and resume | reported as unsupported; an interrupted attempt is recorded and a bounded replacement starts fresh |
-| Auth | loopback only without a [login](#login), one login per copy, bearer tokens for worker, engine and operator endpoints, origin guard on browser writes |
+| Auth | loopback only without a [login](#login), one login per copy, bearer tokens for worker, engine event and operator endpoints, origin guard on browser writes |
 | Go port of the portfolio engine | the Go paper ledger is built; see [Paper ledger](#paper-ledger) |
 
 ## Console contract
@@ -381,14 +374,20 @@ has no effect. The command that copied `data/settings.json` into the store exist
   button "Add bot" stores a new bot that is off. A stored key without a schema entry, such as a `jobOwner.*` flag of an
   older store, is not returned and changes nothing.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
-  provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
-  rule), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but
+  provider from the store on each call (`settings.LLM`, from the keys `OPENAI_*`, `provider`, `models` and
+  `model`), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but
   the filter selects its own primary and fallback from `provider` and `llmFallbackProvider`
   ([provider table](../docs/job-owners.md#alerts)). The control plane reads the store directly. The worker
   reads `GET /api/v1/runtime/llm-config`, which needs the worker token, answers 404 to a non-loopback peer or a
   proxied request, sends `Cache-Control: no-store` and returns only `configured`, `baseUrl`, `apiKey`, `model`
   and `capReached`. The console proxy does not forward `/api/v1/runtime/`. `MS_LLM_MAX_TOKENS` stays an environment
   variable of both processes.
+- Speech input: the microphone of the console chat reads `sttMode`, `sttOpenaiKey` and `sttModel` from the store on each
+  recording. `sttMode` is `openai` or `local`. Without it, the api uses OpenAI when `sttOpenaiKey` is set and the local
+  command otherwise. `sttOpenaiKey` is a dedicated OpenAI key, separate from `OPENAI_API_KEY`. `sttModel` is the OpenAI
+  model and defaults to `gpt-4o-mini-transcribe`. `MS_STT_BIN` is an environment variable of the api: the absolute path
+  of a local command that gets the audio file as its only argument and prints the transcript. The Settings page has no
+  field for the three keys; `PATCH /api/v1/settings` sets them.
 - Deadline and breaker: each call has a 120 s deadline; an earlier caller deadline wins. Each provider endpoint
   has an in-memory circuit breaker. It opens after 5 consecutive counted failures (transport error, deadline
   expiry, HTTP 429, HTTP 5xx; other 4xx answers, an unparsable reply and caller cancellation do not count). An
@@ -820,14 +819,14 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
   writes one `rechecks` row and never changes the `signals` or `signal_snapshots` rows. It returns `{"ok": true,
   "verdict", "reason", "at", "promptVersion"}`. It answers 400 for a missing field, a `tz` of `Local` or an
   unknown zone, and an impulse signal; 404 when the view has no flip or `?signal=` names none; and 502 when the model call fails.
-- Links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
-  loopback link, as the Node engine does. The bot pause notice links to `/settings#bots`. The drawdown halt notice
+- Links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. A Pushover message
+  leaves out a loopback link. The bot pause notice links to `/settings#bots`. The drawdown halt notice
   and the notice of the stop at equity 0 or lower link to `/portfolio`. When `consoleUrl` cannot be read, all three use
   the default address, so the pause and each halt still take effect.
 - `/api/v1/health` lists `filter_failing` in `degraded` when the LLM filter failed for
   every judged flip at the newest three bar close times of all pairs. Flips that close together count once, so one
-  short outage does not raise it. Failed flips that the Node engine stored count too, so the condition can appear right
-  after a handover. Muted, duplicate and backfilled flips, impulses and failures whose stored reason names the daily
+  short outage does not raise it. Failed flips from an import of a Node database count too, so the condition can
+  appear right after the import. Muted, duplicate and backfilled flips, impulses and failures whose stored reason names the daily
   model cap do not count; `model_cap_reached` reports the cap. An answer of the fallback provider is a verdict. The
   condition clears when a flip that closed at or after the oldest of those three close times gets a verdict or is
   sent with the filter off, and 24 hours after the newest failed flip closed.
@@ -837,7 +836,7 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
 
 ## Candle keeper
 
-`internal/marketdata` keeps the SQLite `candles` table fresh with the Node keep-fresh rules. The api runs it
+`internal/marketdata` keeps the SQLite `candles` table fresh with the rules below. The api runs it
 every minute, 5 s after the whole minute, so a completed bar is stored within its first minute. Every candle read in the api, the
 agent tools and the position monitor comes from the store, except the live route of a market page.
 A read the store cannot answer (the pair is not kept, the granularity is unknown, the newest bar is too old, or the
@@ -867,19 +866,18 @@ store read fails) gets the stale-store error
   stored or fetched, that opened more than 3 bars before the tick. A failed gap repair counts for neither. After a
   restart, health reports neither until the first sweep finishes. The watchdog pushes and clears both like its
   other conditions.
-- A running Node engine fetches too. Turn its `keepFresh` setting off when only Go should fetch.
 - The position monitor reads its market data from the store while the newest
   stored M1 bar opened within the last 3 minutes (2 for an M1 position), the newest stored bar of the position
   timeframe opened less than 2 bars ago, the store holds at least 120 bars of that timeframe, and the newest M1 bar
   ends no earlier than the newest timeframe bar. The bars are the stored M1 bars and the price is the newest M1
   close. The Supertrend line is the last point of `indicator.SupertrendSeries` over the newest 120 timeframe bars
-  and ATR is the `indicator.Summary` `atr14` over the newest 300, the engine chart and indicator windows. Flips
-  (Supertrend 10, 3) and volume impulses scan every stored timeframe bar, up to 500, so a fresh flip that the engine
-  never recorded still wakes the agent. The impulse knobs `impulseVolMult`, `impulseVolWindow` and
-  `impulseCooldownBars` come from the settings store; a knob that is absent, not a number or out of Node's range
-  falls back to 2, 20 or 10. The monitor then makes no engine chart or indicators call. The kill switch comes
+  and ATR is the `indicator.Summary` `atr14` over the newest 300. Flips
+  (Supertrend 10, 3) and volume impulses scan every stored timeframe bar, up to 500, so a fresh flip without a stored
+  signal still wakes the agent. The impulse knobs `impulseVolMult`, `impulseVolWindow` and
+  `impulseCooldownBars` come from the settings store; a knob that is absent, not a number or out of range
+  falls back to 2, 20 or 10. The kill switch comes
   from the Go paper account. A failed read skips the tick, and so does an account
-  that is not seeded (`paper account not seeded`). The monitor never asks the engine.
+  that is not seeded (`paper account not seeded`).
 - The keeper stores a closed bar a few seconds after the minute, one combo after the other. While the M1 or the
   timeframe store lacks only the bar that closed less than 60 s ago, the monitor skips the tick, and a later tick
   reads both stores with that bar. After a session gap the newest stored M1 bar marks the first timeframe close, so
@@ -919,9 +917,9 @@ store read fails) gets the stale-store error
   JSON-object snapshot also carries `envelopeVersion` and `contextStatus`, described in
   [docs/snapshot-envelope.md](docs/snapshot-envelope.md).
 - An operator run snapshot reads the store while the newest stored bar of the agent's timeframe opened less than
-  2 bars ago and the store holds at least 120 bars of it, the engine chart window. The candles are
+  2 bars ago and the store holds at least 120 bars of it. The candles are
   the newest 30 bars; `asOf` and `close` come from the newest. The Supertrend line and the axis gate are over the
-  newest 120 bars, so the axis gate has no regime or H1 vote, as on the engine. The indicators are
+  newest 120 bars, so the axis gate has no regime or H1 vote. The indicators are
   `indicator.Summary` over up to 300 newest bars, labelled `store` with `indicatorsAsOf`. The flip is the newest
   stored Supertrend flip row of the timeframe at or before the newest stored bar's open time, with its verdict and its
   age in bars over the newest 120 bars; outcome fields are not carried. The quote is the live mid with
@@ -931,7 +929,7 @@ store read fails) gets the stale-store error
   prompt's SHA-256 hash) and `resolvedAt` (resolution time in UTC RFC3339).
   The reference omits the prompt. Any console strategy frozen on the run takes precedence. If no bot strategy
   resolves, Go omits `engineStrategy`.
-  The snapshot makes no engine chart or indicators call. The portfolio (required) and the trader memories (optional)
+  The portfolio (required) and the trader memories (optional)
   come from the Go paper account and the Go standing rules. The `get_portfolio`
   agent tool reads the same account. An account that is not seeded or cannot be read fails the run and the tool. The
   sentinel block (optional) comes from the Go store.
@@ -966,19 +964,18 @@ api ticks it one minute after the previous tick returned.
   items and upserts the instrument's poll marker (`source` `poll-marker`, no `time`). The marker advances also when
   every source fails. A store error is logged and the tick goes on with the next instrument.
 - `/api/v1/instruments/{slug}/news` and the news notice of the event stream read the dated rows from the store, in
-  the engine's item shape with a millisecond `time`. An empty store answers 200 with no items; a failed store read
+  the item shape of the removed Node engine with a millisecond `time`. An empty store answers 200 with no items; a failed store read
   answers 500.
 - The operator run builds its `sentinel` block from the store: the newest 5 dated rows of the last 24 hours, in the
-  shape of the engine's `newsContextFor`, and no `sentinel` key without rows. `traderMemories` come from the
+  shape that `newsContextFor` of the removed Node engine returned, and no `sentinel` key without rows. `traderMemories` come from the
   Go standing rules. Each failure omits only its own field.
-- A running Node engine polls the free sources too.
 
-To import the Node news into a new store: stop the api, run `go run ./cmd/import -news` as a dry run, then again
+To import the archived Node news into a new store: stop the api, run `go run ./cmd/import -news` as a dry run, then again
 with `-commit`, start the api, and check that the api log has no `news poll off` line.
 
 ## Cycle runner
 
-`internal/scheduler` runs the decision cycle per granularity with the Node keep-fresh cadence and keeps one
+`internal/scheduler` runs the decision cycle per granularity with the cadence of the removed Node engine and keeps one
 row per granularity in the table that migration 002 adds, as its cursor and health record. The api starts it with
 four hooks in this order: `rules` (`internal/rules/evaluate.go`), `flips` (`internal/alert/flips.go`), `watch`
 (`internal/watch/hook.go`) and `bot` (`BotHook` in `internal/api/paper.go`). The runner ticks 50 seconds past the
@@ -1043,7 +1040,7 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
   For an enabled combo, a bar that already has a decision is booked again, which repeats nothing. Else the hook needs a
   flip, impulse or review event, an active strategy whose `instruments` scope holds the combo, and `botModelCalls` on.
   It then captures the paper snapshot, makes one model call and books the decision with the
-  Node sizing rule. A decision needs no queue agent; an enabled agent of the combo still gets one run. Each skip is
+  sizing rule of the removed Node engine. A decision needs no queue agent; an enabled agent of the combo still gets one run. Each skip is
   logged with its reason (`bot skips the bar`). An enabled combo of the cycle's granularity whose pair is not watched
   logs the reason `not watched`. The spreads come from `config/spreads.json`; the hook fails when the
   file does not load.
@@ -1060,8 +1057,7 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
 - `cycle_deadline` and `cycle_hook_error` last until the next cycle finishes with another outcome. `cycle_overdue`
   clears when a cycle starts and finishes on time. A watched granularity with no row raises nothing. A failed
   read is logged and raises nothing. The watchdog pushes and clears these conditions like its other conditions.
-- The higher-timeframe ladder refresh of the Node watcher has no Go hook. Go computes higher timeframes from the
-  base bars.
+- No hook refreshes the higher timeframes. Go computes them from the base bars.
 
 ## Strategy store
 

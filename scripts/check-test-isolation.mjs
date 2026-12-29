@@ -16,8 +16,7 @@ import { isMain } from './lib/cli.mjs';
 
 // The environment `npm test` gives the suite (see package.json).
 export function npmTestEnv(env = process.env) {
-  const out = { ...env, MS_NO_NOTIFY: '1' };
-  delete out.MS_CONTROL_PLANE_URL;
+  const out = { ...env };
   delete out.MS_INGEST_TOKEN;
   return out;
 }
