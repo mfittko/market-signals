@@ -968,6 +968,7 @@ scenario('each card shows the change as the server read it, runs with the keyboa
   const remove = ['Delete an alert rule', 'Delete rule', { ...card, action: 'delete_alert_rule', new: 'deleted', notes: ['You cannot undo it. Its recorded fires are deleted too.'] },
     [object, 'Now: Fires when the bar closes below 91.69 and volume', 'Fires once. Expires', 'New: deleted', 'You cannot undo it. Its recorded fires are deleted too.']];
   const fired = [...remove.slice(0, 2), { ...remove[2], old: { ...old, lastFire: '2026-12-20T12:00:00Z' } }, ['Fires once. Last fire: bar of Dec 20', '. Expires']];
+  const muted = [...remove.slice(0, 2), { ...remove[2], old: { ...old, muted: true } }, ['Fires once. Muted. Expires']];
   const memory = ['Save a memory', 'Save memory', { ...card, action: 'save_memory', object: 'Memory, weight 4', old: null, new: 'Wait for the close.' }, ['Memory, weight 4', 'Now: none', 'New: Wait for the close.']];
   const done = { reply: { json: { ok: true, id: 1 } } }, failed = { reply: { status: 500, json: { error: 'internal error' } } }, lost = { reply: { status: 502, body: 'Bad Gateway' } };
   const refused = (status, error) => ({ reply: { status, json: { error } } });
@@ -978,7 +979,7 @@ scenario('each card shows the change as the server read it, runs with the keyboa
     await openCopilotOn(page, '/alerts');
     const row = page.locator('main').getByText(/^Rule 1 · /);
     await expect(row).toHaveCount(1, { timeout: WAIT_MS });
-    const cases = [[create, null, 'Discarded. Nothing changed.'], [create, done, 'Rule 1 is created and expires'], [fired, refused(412, changed), changed], [remove, null, 'Discarded. Nothing changed.'], [remove, refused(404, expired), expired],
+    const cases = [[create, null, 'Discarded. Nothing changed.'], [create, done, 'Rule 1 is created and expires'], [fired, refused(412, changed), changed], [muted, null, 'Discarded. Nothing changed.'], [remove, refused(404, expired), expired],
       [remove, failed, 'The result is unknown. Check the Alerts page.'], [memory, null, 'Discarded. Nothing changed.'], [memory, lost, 'The result is unknown. No page lists the memories.'], [memory, done, 'The memory is saved.'], [remove, { ...done, deletes: true }, 'The rule is deleted.']];
     for (const [n, [[name, button, event, texts], reply, said]] of cases.entries()) {
       [rules, answer] = [[listedRule(1)], reply];
@@ -986,7 +987,7 @@ scenario('each card shows the change as the server read it, runs with the keyboa
       await chats.send(n, ...(n ? [] : [{ type: 'thread', id: 'go:thread:e2e', title: 'Do it' }]), { type: 'turn', id: `go:message:${n}` }, event, { type: 'done', reply: `Answer ${n}: I set the level to 10.` });
       const shown = conversation(page).getByRole('form').last();
       await expect(shown).toHaveAccessibleName(name, { timeout: WAIT_MS });
-      await cardShows(shown, texts, ['level to 10']);
+      await cardShows(shown, texts, ['level to 10', ...(event.old?.muted ? [] : ['Muted.'])]);
       await shown.getByRole('button', { name: reply ? button : 'Discard', exact: true }).press('Enter');
       await focused(page, said);
       await expect(shown.locator('button, input')).toHaveCount(0);

@@ -86,6 +86,7 @@ var (
 // act makes the change of an action and its log row in tx. seen is the card of the click, nil before a card exists.
 func (s *Server) act(ctx context.Context, tx *sql.Tx, action string, args map[string]any, seen *copilotCard) (c copilotChange, object, row int64, err error) {
 	c, err = copilotActions[action](s, ctx, tx, args)
+	c.card.Action = action
 	if seen != nil && (chat.IsRefusal(err) || err == nil && c.card.fixed() != seen.fixed()) {
 		err = errChanged
 	}
@@ -240,7 +241,7 @@ func (s *Server) draftAlertRule(ctx context.Context, tx *sql.Tx, args map[string
 		return c, err
 	}
 	return copilotChange{
-		card: copilotCard{Action: draftRule, Object: rule.Instrument + " " + rule.Timeframe, New: rule, Notes: []string{},
+		card: copilotCard{Object: rule.Instrument + " " + rule.Timeframe, New: rule, Notes: []string{},
 			Watched: new(slices.Contains(scheduler.Watched(cfg.Values, rule.Timeframe), rule.Instrument))},
 		new: ruleValue(rule),
 		run: func() (int64, error) { return s.rules().CreateTx(ctx, tx, rule) },
@@ -257,7 +258,7 @@ func (s *Server) deleteAlertRule(ctx context.Context, tx *sql.Tx, args map[strin
 		shown.LastFire = &r.LastFire.BarTime
 	}
 	return copilotChange{
-		card: copilotCard{Action: "delete_alert_rule", Object: ruleObject(r), Old: shown, New: "deleted",
+		card: copilotCard{Object: ruleObject(r), Old: shown, New: "deleted",
 			Notes: []string{"You cannot undo it. Its recorded fires are deleted too."}},
 		old: ruleValue(r.Rule), new: "deleted",
 		run: func() (int64, error) { return r.ID, s.rules().DeleteTx(ctx, tx, r.ID) },
@@ -276,7 +277,7 @@ func (s *Server) saveMemory(ctx context.Context, tx *sql.Tx, args map[string]any
 	}
 	raw, err := json.Marshal(map[string]any{"content": m.Content, "weight": m.Weight})
 	return copilotChange{
-		card: copilotCard{Action: "save_memory", Object: fmt.Sprintf("Memory, weight %d", m.Weight), New: m.Content, Notes: []string{}},
+		card: copilotCard{Object: fmt.Sprintf("Memory, weight %d", m.Weight), New: m.Content, Notes: []string{}},
 		new:  string(raw),
 		run: func() (int64, error) {
 			saved, err := memory.SaveTx(ctx, tx, m.Content, &m.Weight, nil)

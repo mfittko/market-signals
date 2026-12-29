@@ -11,7 +11,7 @@ import { when } from '@/lib/time';
 export const alertsPage = <a href="/alerts" target="_blank" rel="noopener">Alerts page</a>;
 
 const ruleText = (r: Exclude<Action['old'], string | null>) =>
-  `${firesWhen(r)} ${modeText(r)}. ${r.lastFire ? `Last fire: bar of ${when(r.lastFire)}. ` : ''}Expires ${when(r.expiresAt)}.`;
+  `${firesWhen(r)} ${modeText(r)}. ${r.muted ? 'Muted. ' : ''}${r.lastFire ? `Last fire: bar of ${when(r.lastFire)}. ` : ''}Expires ${when(r.expiresAt)}.`;
 
 type Frame = {
   id: string; threadId: string | null;

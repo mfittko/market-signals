@@ -647,8 +647,9 @@ chat tool `run_action` takes the name of every other action from the map and its
 `delete_alert_rule`, both with `rule`, the number of the rule.
 
 - The change and its row in the table `copilot_actions` are one transaction. A row holds the time, the source `copilot`, the
-  action, the number of the rule or of the memory, the old and the new value. The value of a rule is the whole rule as JSON, so
-  the row stays readable when the rule is deleted. No page shows the table.
+  action, the number of the rule or of the memory, the old and the new value. The new value of a created rule and the old
+  value of a deleted rule are the whole rule as JSON, so the row stays readable when the rule is deleted. The new value of a
+  deletion is `deleted`. A switch and its Undo store `on` and `off`. No page shows the table.
 - One answer makes at most one change, draft or card. A refused call and `fill_form` do not count.
 - A refusal changes nothing and shows no card, and the model can call again. An unknown number returns the known rules.
 
@@ -661,8 +662,8 @@ nothing.
   card, and the model reads the reason.
 - After the reply is stored, the chat stream sends the card before `done`: `{"type":"card","id":...,"action":...,"object":...,
   "old":...,"new":...,"notes":[...]}`. `old` and `new` are a text or a rule, and `old` is `null` for a new object. The card of a
-  rule draft also has `watched`, which tells whether the settings watch the pair. The card holds no text of the model. A failed
-  or stopped turn sends none.
+  rule draft also has `watched`, which tells whether the settings watch the pair. The card holds nothing from the reply of the
+  model. The text of a memory is the checked argument of the tool call. A failed or stopped turn sends no card.
 - The click sends `{"id":...,"threadId":...}` to `POST /api/v1/chat/confirm`, for a rule draft also with `expiresAt`. The
   transaction of the change builds the card again and compares it with the shown one. It leaves out the new expiry and `watched`.
 - The answer is `{"ok":true,"id":<number of the rule or memory>}`, or one of these errors:
