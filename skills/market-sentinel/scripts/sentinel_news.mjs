@@ -13,7 +13,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { sentinelConfigForInstrument } from '../../../scripts/lib/instruments.mjs';
+import { sentinelConfigForInstrument } from './lib/instruments.mjs';
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
@@ -240,8 +240,8 @@ export async function fetchNewsApiAiArticles({
 // The settings-first NEWSAPI_AI_* resolver lives in a tiny standalone lib so
 // consumers (signal-server) don't take a hard startup dependency on this skill
 // module (issue #114 review); re-exported here for existing importers.
-export { NEWSAPI_AI_SETTING_KEYS, resolveNewsApiAiSource, NEWSAPI_AI_MODES } from '../../../scripts/lib/newsapi-ai-source.mjs';
-import { NEWSAPI_AI_MODES } from '../../../scripts/lib/newsapi-ai-source.mjs';
+export { NEWSAPI_AI_SETTING_KEYS, resolveNewsApiAiSource, NEWSAPI_AI_MODES } from './lib/newsapi-ai-source.mjs';
+import { NEWSAPI_AI_MODES } from './lib/newsapi-ai-source.mjs';
 
 // Resolve provider config from env (mode/key/budget/instrument allowlist) into a
 // single `enabled/shadow` verdict. `off` and a missing key both disable it;
@@ -480,8 +480,8 @@ export async function fetchGnewsArticles({
 // The settings-first GNEWS_* resolver lives in a tiny standalone lib so
 // consumers (signal-server) don't take a hard startup dependency on this skill
 // module (same #114 boundary as NewsAPI.ai); re-exported here for existing importers.
-export { GNEWS_SETTING_KEYS, resolveGnewsSource, GNEWS_MODES } from '../../../scripts/lib/gnews-source.mjs';
-import { GNEWS_MODES } from '../../../scripts/lib/gnews-source.mjs';
+export { GNEWS_SETTING_KEYS, resolveGnewsSource, GNEWS_MODES } from './lib/gnews-source.mjs';
+import { GNEWS_MODES } from './lib/gnews-source.mjs';
 
 // Resolve GNews config from env into a single enabled/shadow verdict. Default
 // mode 'off'. Deliberately fails CLOSED on an unknown mode string (unlike

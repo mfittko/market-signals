@@ -65,6 +65,18 @@ func TS(t time.Time) string {
 	return t.UTC().Format(tsLayout)
 }
 
+// SchemaNewer reports whether a newer version of the program migrated d: its user_version is above the number of files.
+// MigrateSQLite accepts such a database, because the files are numbered without gaps.
+func SchemaNewer(ctx context.Context, d *sql.DB, files fs.FS) (bool, error) {
+	names, err := fs.Glob(files, "*.sql")
+	if err != nil {
+		return false, err
+	}
+	var version int
+	err = d.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version)
+	return version > len(names), err
+}
+
 // MigrateSQLite applies each NNN_*.sql file of files whose number is above PRAGMA user_version, in name order.
 // Each file runs in one write transaction that reads and sets user_version, so concurrent starters apply it once.
 func MigrateSQLite(ctx context.Context, d *sql.DB, files fs.FS) error {

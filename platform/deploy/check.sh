@@ -144,12 +144,9 @@ start empty-db --network none --entrypoint sh "$image" -c \
   ': >/app/platform/.dev/ms.db && exec /app/platform/deploy/entry.sh backup'
 start no-login --network none -e MS_WORKER_TOKEN -e MS_INGEST_TOKEN "$image" api
 start empty-login --network none -e MS_LOGIN= -e MS_WORKER_TOKEN -e MS_INGEST_TOKEN "$image" api
-start news --network none --entrypoint node "$image" --input-type=module -e '
-  await import("./skills/fxempire-analysis/scripts/fxempire_articles.mjs");
-  await import("./skills/market-sentinel/scripts/sentinel_news.mjs");
-  const { sentinelConfigForInstrument } = await import("./scripts/lib/instruments.mjs");
-  if (!sentinelConfigForInstrument("WTICO/USD")) throw new Error("config/instruments.yaml has no news query");
-  console.log("news scripts loaded");'
+start news --network none -e SENTINEL_NEWS_OFFLINE=1 --entrypoint sh "$image" -c '
+  node --input-type=module -e "await import(\"./skills/fxempire-analysis/scripts/fxempire_articles.mjs\")" &&
+    exec node skills/market-sentinel/scripts/sentinel_news.mjs --instrument WTICO/USD --json'
 
 start_api api
 within 60 "the api did not answer" answers api "$api/api/v1/health"
@@ -204,8 +201,8 @@ for name in no-login empty-login; do
   ended "$name" 1 "set MS_LOGIN=<name>:<password>"
   echo "ok   the api refuses to start: $name"
 done
-ended news 0 "news scripts loaded"
-echo "ok   the news scripts load"
+ended news 0 '"instrument": "WTICO/USD"'
+echo "ok   the news tool runs"
 
 start_api api-2
 ended api-2 1 "is held by another stack: pid 1, address ms-api 0.0.0.0:8080"

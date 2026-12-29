@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   loadInstrumentsConfig, rateSlugsByMarket, findInstrumentBySlug, sentinelConfigForInstrument, SYMBOL_TO_SLUG,
-} from '../scripts/lib/instruments.mjs';
+} from '../skills/market-sentinel/scripts/lib/instruments.mjs';
 
 test('loadInstrumentsConfig: parses the committed config/instruments.yaml, including the hand-added sentinel/yahooSymbol fields', () => {
   const cfg = loadInstrumentsConfig();

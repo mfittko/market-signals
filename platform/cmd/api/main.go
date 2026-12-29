@@ -36,6 +36,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/watch"
+	"github.com/mfittko/market-signals/platform/migrations"
 )
 
 func env(k, d string) string {
@@ -98,6 +99,13 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	}
 	// covers the returns before run; run calls release itself after its loops stop, and a second call does nothing.
 	defer release()
+	newer, err := db.SchemaNewer(ctx, store, migrations.SQLite)
+	if err != nil {
+		return fmt.Errorf("read the schema version: %w", err)
+	}
+	if newer {
+		log.Warn("a newer version of the program changed the database; run the newer version again or restore a backup")
+	}
 	if err := firstContent(ctx, store, candleSymbols, log); err != nil {
 		log.Error("the first content is not complete; repair the cause and restart the api", "err", err)
 	}
@@ -120,6 +128,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	cfg.MonitorLastPass = &monitor.LastPass{}
 	cfg.FeedHealth = &marketdata.FeedHealth{}
 	cfg.Cycles = true // health reports the cycle runner below
+	cfg.SchemaNewer = newer
 	cfg.Swing = &research.OpenTrades{}
 	srv := api.New(cfg, st, log)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, close: release}

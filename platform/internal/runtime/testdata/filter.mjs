@@ -16,7 +16,7 @@ const { backtestFlips, chartDeepLink, computeSupertrend, detectFlips, processSig
 const { saveMemory, memoriesContext } = await import('../../../../scripts/memories.mjs');
 const { saveGatePrompt, activateGatePrompt } = await import('../../../../scripts/gate-prompts.mjs');
 const { upsertNews, sentinelDecisionContext } = await import('../../../../scripts/news.mjs');
-const { isSentinelFootnotesOn } = await import('../../../../scripts/lib/newsapi-ai-source.mjs');
+const { isSentinelFootnotesOn } = await import('../../../../skills/market-sentinel/scripts/lib/newsapi-ai-source.mjs');
 const { resolveNewsProviderEnv } = await import('../../../../scripts/lib/news-provider-env.mjs');
 
 const instrument = 'WTICO/USD';

@@ -63,6 +63,13 @@ second control plane on the same file exits with code 1 before it binds a port, 
 the holder. The OS releases the lock when the holder exits, also after `kill -9`. The lock is per file, so the two
 stacks do not block each other.
 
+At its start the control plane also compares `PRAGMA user_version` of the file with the number of its own migrations. A
+failed deploy restores the old programs and leaves the database as it is, so the file can be newer than the program. The
+control plane then starts, logs one warning and lists `schema_newer` in `degraded` of `/api/v1/health`. The console
+shows its text, the watchdog pushes it after 10 minutes, and the copilot gets it with the data of the page. The condition
+is gone after a control plane with the same or a newer schema version starts. Deploy the newer version again, or restore a
+backup from before the deploy.
+
 In the console:
 
 1. Start a run. The "New research run" picker lists only LLM agents that have a strategy, so it stays empty
