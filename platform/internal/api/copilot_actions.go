@@ -200,6 +200,14 @@ type shownRule struct {
 	LastFire *time.Time `json:"lastFire"` // the bar of the last stored fire, nil without one
 }
 
+func shown(r rules.Rule) shownRule {
+	s := shownRule{Rule: r.Rule, Muted: r.Muted}
+	if r.LastFire != nil {
+		s.LastFire = &r.LastFire.BarTime
+	}
+	return s
+}
+
 func ruleObject(r rules.Rule) string {
 	return fmt.Sprintf("Alert rule %d, %s %s", r.ID, r.Instrument, r.Timeframe)
 }
@@ -210,13 +218,33 @@ func ruleValue(r domain.Rule) string {
 	return string(raw)
 }
 
-// draftAlertRule creates a rule. It keeps the default expiry in args, so that the click builds the same rule.
+// draftAlertRule creates a rule, or changes the rule with the number in args. It keeps each value that it adds in args, so
+// that the click builds the same rule.
 func (s *Server) draftAlertRule(ctx context.Context, tx *sql.Tx, args map[string]any) (c copilotChange, err error) {
-	if args["expiresAt"] == nil {
-		args["expiresAt"] = ruleNow().UTC().Add(ruleDraftExpiry).Truncate(time.Second)
+	add := func(key string, value any) {
+		if args[key] == nil {
+			args[key] = value
+		}
 	}
-	args["version"] = domain.RuleVersion
-	raw, err := json.Marshal(args)
+	var old rules.Rule
+	if args["rule"] != nil {
+		if old, err = s.findRule(ctx, tx, args["rule"]); err != nil {
+			return c, err
+		}
+		add("instrument", old.Instrument)
+		add("timeframe", old.Timeframe)
+		add("mode", old.Mode)
+		add("cooldownBars", old.CooldownBars)
+		if old.ExpiresAt.After(ruleNow()) {
+			add("expiresAt", old.ExpiresAt)
+		}
+		c.card.Object, c.card.Old, c.old = ruleObject(old), shown(old), ruleValue(old.Rule)
+	}
+	add("expiresAt", ruleNow().UTC().Add(ruleDraftExpiry).Truncate(time.Second))
+	body := maps.Clone(args)
+	delete(body, "rule")
+	body["version"] = domain.RuleVersion
+	raw, err := json.Marshal(body)
 	if err != nil {
 		return c, err
 	}
@@ -224,12 +252,15 @@ func (s *Server) draftAlertRule(ctx context.Context, tx *sql.Tx, args map[string
 	if err != nil {
 		return c, chat.Refuse("%w", err)
 	}
-	symbols, err := chat.Symbols(ctx, tx)
-	if err != nil {
-		return c, err
-	}
-	if !slices.Contains(strings.Split(symbols, ", "), rule.Instrument) {
-		return c, chat.Refuse("instrument: unknown %s, expected one of: %s", rule.Instrument, symbols)
+	if old.ID == 0 {
+		symbols, err := chat.Symbols(ctx, tx)
+		if err != nil {
+			return c, err
+		}
+		if !slices.Contains(strings.Split(symbols, ", "), rule.Instrument) {
+			return c, chat.Refuse("instrument: unknown %s, expected one of: %s", rule.Instrument, symbols)
+		}
+		c.card.Object = rule.Instrument + " " + rule.Timeframe
 	}
 	for i, condition := range rule.Conditions {
 		if domain.ConditionKind(condition.Kind).Disabled {
@@ -240,12 +271,15 @@ func (s *Server) draftAlertRule(ctx context.Context, tx *sql.Tx, args map[string
 	if err != nil {
 		return c, err
 	}
-	return copilotChange{
-		card: copilotCard{Object: rule.Instrument + " " + rule.Timeframe, New: rule, Notes: []string{},
-			Watched: new(slices.Contains(scheduler.Watched(cfg.Values, rule.Timeframe), rule.Instrument))},
-		new: ruleValue(rule),
-		run: func() (int64, error) { return s.rules().CreateTx(ctx, tx, rule) },
-	}, nil
+	c.card.New, c.card.Notes, c.new = rule, []string{}, ruleValue(rule)
+	c.card.Watched = new(slices.Contains(scheduler.Watched(cfg.Values, rule.Timeframe), rule.Instrument))
+	c.run = func() (int64, error) {
+		if old.ID == 0 {
+			return s.rules().CreateTx(ctx, tx, rule)
+		}
+		return old.ID, s.rules().ReplaceTx(ctx, tx, old.ID, rule)
+	}
+	return c, nil
 }
 
 func (s *Server) deleteAlertRule(ctx context.Context, tx *sql.Tx, args map[string]any) (c copilotChange, err error) {
@@ -253,12 +287,8 @@ func (s *Server) deleteAlertRule(ctx context.Context, tx *sql.Tx, args map[strin
 	if err != nil {
 		return c, err
 	}
-	shown := shownRule{Rule: r.Rule, Muted: r.Muted}
-	if r.LastFire != nil {
-		shown.LastFire = &r.LastFire.BarTime
-	}
 	return copilotChange{
-		card: copilotCard{Object: ruleObject(r), Old: shown, New: "deleted",
+		card: copilotCard{Object: ruleObject(r), Old: shown(r), New: "deleted",
 			Notes: []string{"You cannot undo it. Its recorded fires are deleted too."}},
 		old: ruleValue(r.Rule), new: "deleted",
 		run: func() (int64, error) { return r.ID, s.rules().DeleteTx(ctx, tx, r.ID) },

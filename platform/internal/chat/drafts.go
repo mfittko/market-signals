@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -46,7 +47,8 @@ func ruleProperties() map[string]any {
 	text, number := map[string]string{"type": "string"}, map[string]string{"type": "number"}
 	enum := func(values ...string) map[string]any { return map[string]any{"type": "string", "enum": values} }
 	return map[string]any{
-		"expiresAt":  map[string]string{"type": "string", "description": "RFC 3339 time, at most 30 days ahead. Default: 7 days ahead."},
+		"rule":       map[string]any{"type": "integer", "minimum": 0, "maximum": math.MaxInt32, "description": "Only for a change: the number of the stored rule."},
+		"expiresAt":  map[string]string{"type": "string", "description": "RFC 3339 time, at most 30 days ahead. Default: 7 days ahead, or the stored expiry for a change."},
 		"instrument": text, "timeframe": text, "mode": enum("once", "repeat"),
 		"cooldownBars": map[string]any{"type": "integer", "minimum": 0, "maximum": domain.MaxCooldownBars, "default": domain.DefaultCooldownBars},
 		"conditions": map[string]any{"type": "array", "minItems": 1, "maxItems": 4,

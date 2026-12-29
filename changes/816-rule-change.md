@@ -1,0 +1,3 @@
+- Console: the copilot can propose the change of a stored alert rule. Ask "Move the WTI alert to 60.50". The card shows the conditions, the mode, the cooldown and the expiry in a table with the columns "Now" and "New", and each new value that differs is bold. You can edit the new expiry on the card. Nothing is stored before you press "Change rule" (#816)
+- Console: a value that you do not name stays as it is, and only an expiry in the past becomes seven days ahead. A muted rule stays muted. Another instrument or timeframe needs a new rule. The card does nothing when the rule was edited, muted, fired or deleted after the card appeared (#816)
+- Platform: `copilot_actions` also logs each rule that a card changed, with the whole old and the whole new rule (#816)

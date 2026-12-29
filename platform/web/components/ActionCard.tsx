@@ -10,8 +10,9 @@ import { when } from '@/lib/time';
 // a new tab, because this link loads the console again, which removes the card
 export const alertsPage = <a href="/alerts" target="_blank" rel="noopener">Alerts page</a>;
 
-const ruleText = (r: Exclude<Action['old'], string | null>) =>
-  `${firesWhen(r)} ${modeText(r)}. ${r.muted ? 'Muted. ' : ''}${r.lastFire ? `Last fire: bar of ${when(r.lastFire)}. ` : ''}Expires ${when(r.expiresAt)}.`;
+type StoredRule = Exclude<Action['old'], string | null>;
+export const ruleHistory = (r: StoredRule) => `${r.muted ? 'Muted. ' : ''}${r.lastFire ? `Last fire: bar of ${when(r.lastFire)}. ` : ''}`;
+const ruleText = (r: StoredRule) => `${firesWhen(r)} ${modeText(r)}. ${ruleHistory(r)}Expires ${when(r.expiresAt)}.`;
 
 type Frame = {
   id: string; threadId: string | null;

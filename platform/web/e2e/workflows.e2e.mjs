@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new and a deleted alert rule and for a memory, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule and for a memory, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -965,6 +965,8 @@ scenario('each card shows the change as the server read it, runs with the keyboa
   const old = { ...draftRule(), muted: false, lastFire: null }, object = 'Alert rule 1, SMOKE/TEST M5';
   const card = { type: 'card', id: 'card:e2e', object, old, notes: [] };
   const create = ['Alert rule draft', 'Create', ruleCard(draftRule()), ['SMOKE/TEST M5 Fires when the bar closes below 91.69 and volume', 'Fires once']];
+  const later = (days) => new Date(Date.now() + days * DAY).toISOString(), below = (level) => ({ conditions: [{ kind: 'close_beyond', dir: 'below', level, threshold: 0 }] });
+  const change = ['Alert rule change', 'Change rule', ruleCard(draftRule({ ...below(90), cooldownBars: 1 }), { object, old: { ...old, ...below(95), lastFire: '2026-12-20T12:00:00Z', expiresAt: later(5) } }), [object, 'Last fire: bar of Dec 20']];
   const remove = ['Delete an alert rule', 'Delete rule', { ...card, action: 'delete_alert_rule', new: 'deleted', notes: ['You cannot undo it. Its recorded fires are deleted too.'] },
     [object, 'Now: Fires when the bar closes below 91.69 and volume', 'Fires once. Expires', 'New: deleted', 'You cannot undo it. Its recorded fires are deleted too.']];
   const fired = [...remove.slice(0, 2), { ...remove[2], old: { ...old, lastFire: '2026-12-20T12:00:00Z' } }, ['Fires once. Last fire: bar of Dec 20', '. Expires']];
@@ -979,7 +981,7 @@ scenario('each card shows the change as the server read it, runs with the keyboa
     await openCopilotOn(page, '/alerts');
     const row = page.locator('main').getByText(/^Rule 1 · /);
     await expect(row).toHaveCount(1, { timeout: WAIT_MS });
-    const cases = [[create, null, 'Discarded. Nothing changed.'], [create, done, 'Rule 1 is created and expires'], [fired, refused(412, changed), changed], [muted, null, 'Discarded. Nothing changed.'], [remove, refused(404, expired), expired],
+    const cases = [[create, null, 'Discarded. Nothing changed.'], [create, done, 'Rule 1 is created and expires'], [change, refused(412, changed), changed], [change, done, 'Rule 1 is changed and expires'], [fired, refused(412, changed), changed], [muted, null, 'Discarded. Nothing changed.'], [remove, refused(404, expired), expired],
       [remove, failed, 'The result is unknown. Check the Alerts page.'], [memory, null, 'Discarded. Nothing changed.'], [memory, lost, 'The result is unknown. No page lists the memories.'], [memory, done, 'The memory is saved.'], [remove, { ...done, deletes: true }, 'The rule is deleted.']];
     for (const [n, [[name, button, event, texts], reply, said]] of cases.entries()) {
       [rules, answer] = [[listedRule(1)], reply];
@@ -988,12 +990,25 @@ scenario('each card shows the change as the server read it, runs with the keyboa
       const shown = conversation(page).getByRole('form').last();
       await expect(shown).toHaveAccessibleName(name, { timeout: WAIT_MS });
       await cardShows(shown, texts, ['level to 10', ...(event.old?.muted ? [] : ['Muted.'])]);
+      let { expiresAt } = event.new;
+      if (name === 'Alert rule change') {
+        const at = (t) => page.evaluate((ms) => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), Date.parse(t));
+        expect(await shown.locator('tr').evaluateAll((rows) => rows.map((r) => [...r.cells].map((c) => c.textContent)))).toEqual([['', 'Now', 'New'], ['Conditions', 'the bar closes below 95', 'the bar closes below 90'],
+          ['Mode', 'Fires once', 'Fires once'], ['Cooldown', '5 bars', '1 bar'], ['Expiry', await at(event.old.expiresAt), await at(expiresAt)]]);
+        await expect(shown.getByRole('columnheader')).toHaveText(['Now', 'New']);
+        await expect(shown.getByRole('rowheader')).toHaveText(['Conditions', 'Mode', 'Cooldown', 'Expiry']);
+        await expect(shown.locator('td strong'), 'only the new values that differ stand out').toHaveText(['the bar closes below 90', '1 bar', await at(expiresAt)]);
+        const edited = localInput(Date.now() + 3 * DAY);
+        await shown.getByLabel(/^Expiry/).fill(edited);
+        expiresAt = new Date(edited).toISOString();
+        await expect(shown.locator('td').last(), 'the new expiry follows the field').toHaveText(await at(expiresAt));
+      }
       await shown.getByRole('button', { name: reply ? button : 'Discard', exact: true }).press('Enter');
       await focused(page, said);
       await expect(shown.locator('button, input')).toHaveCount(0);
       await expect(shown.getByRole('link', { name: 'Alerts page', exact: true }), said).toHaveCount(/unknown. Check|expires/.test(said) ? 1 : 0);
       const body = { id: 'card:e2e', threadId: 'go:thread:e2e' };
-      expect(sent.splice(0), said).toEqual(!reply ? [] : [event.action === 'draft_alert_rule' ? { ...body, expiresAt: event.new.expiresAt } : body]);
+      expect(sent.splice(0), said).toEqual(!reply ? [] : [event.action === 'draft_alert_rule' ? { ...body, expiresAt } : body]);
     }
     await expect(row, 'the deleted rule on the open page').toHaveCount(0);
     // each card keeps its result behind the list and in a closed panel, and a conversation that is loaded again has no card
