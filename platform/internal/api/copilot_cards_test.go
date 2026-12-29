@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -188,6 +190,175 @@ func TestACardShowsWhatTheServerReadAndStoresNothing(t *testing.T) {
 				t.Error(code, body)
 			}
 		})
+	}
+}
+
+// bars replaces the stored bars of the pair with n bars with the same close, the last one at 2026-12-29T18:55:00Z.
+// The range of the second bar is 3 units and of the others 0.2 units, so 16 bars have a Wilder ATR of 0.3857 units and a plain mean of the last 14 ranges of 0.2 units.
+func (a *actionServer) bars(instrument, timeframe string, n int, last, unit float64) {
+	a.t.Helper()
+	seedExec(a.t, a.Server, `DELETE FROM candles WHERE instrument=? AND granularity=?`, instrument, timeframe)
+	bar, err := domain.GranularityDuration(timeframe)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	end := time.Date(2026, 12, 29, 18, 55, 0, 0, time.UTC)
+	for i := range n {
+		half := 0.1 * unit
+		if i == 1 {
+			half = 1.5 * unit
+		}
+		seedExec(a.t, a.Server, `INSERT INTO candles VALUES (?,?,?,?,?,?,?,1)`, instrument, timeframe, db.TS(end.Add(-time.Duration(n-1-i)*bar)), last, last+half, last-half, last)
+	}
+}
+
+// result is the first tool result of the last answer.
+func (a *actionServer) result() (m map[string]any) {
+	a.t.Helper()
+	if len(a.results) == 0 {
+		a.t.Fatal("the model got no tool result")
+	}
+	text := a.results[0]
+	if err := json.Unmarshal([]byte(text[strings.Index(text, "{"):strings.LastIndex(text, "}")+1]), &m); err != nil {
+		a.t.Fatal(err, text)
+	}
+	return m
+}
+
+func draftAt(timeframe, instrument string, levels ...float64) string {
+	var conditions []string
+	for _, level := range levels {
+		conditions = append(conditions, fmt.Sprintf(`{"kind":"close_beyond","dir":"above","level":%v}`, level))
+	}
+	return toolCalls("draft_alert_rule", fmt.Sprintf(`{"instrument":%q,"timeframe":%q,"conditions":[%s]}`, instrument, timeframe, strings.Join(conditions, ",")))
+}
+
+func TestTheModelReadsTheDistanceOfEachLevelAndTheCardDoesNotShowIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		instrument, timeframe string
+		last, unit            float64
+	}{
+		"WTI":                            {"WTICO/USD", "M5", 80, 1},
+		"a pair on another chart, in M1": {"EUR/USD", "M1", 1.1, 0.0002}, // its ATR is 0.000077
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newCardServer(t)
+			a.bars("EUR/USD", "M5", 20, 1.3, 0.01) // the open chart
+			a.bars(tc.instrument, tc.timeframe, 16, tc.last, tc.unit)
+			above, below := tc.last+2*tc.unit, tc.last-0.5*tc.unit
+			event, click := a.card(draftAt(tc.timeframe, tc.instrument, above, below))
+			got := a.result()
+			want := []any{map[string]any{"level": above, "atrAboveClose": 5.2}, map[string]any{"level": below, "atrAboveClose": -1.3}}
+			if !reflect.DeepEqual(got["levels"], any(want)) || got["lastBar"] != "2026-12-29T18:55:00Z" {
+				t.Errorf("the model got %v, want the levels %v", got, want)
+			}
+			for _, key := range []string{"levels", "lastBar"} {
+				if _, ok := event[key]; ok {
+					t.Errorf("the card has %s: %v", key, event)
+				}
+			}
+			// a new bar changes the distance, but it does not end the card
+			seedExec(t, a.Server, `INSERT INTO candles VALUES (?,?,'2026-12-29T19:00:00.000000Z',1,2,1,2,1)`, tc.instrument, tc.timeframe)
+			if code, body := confirm(a.Server, click); code != 200 {
+				t.Error(code, body)
+			}
+		})
+	}
+}
+
+func TestADraftWithoutADistanceStillGivesACard(t *testing.T) {
+	const wti = "WTICO/USD"
+	for name, tc := range map[string]struct {
+		call string
+		bars int
+		unit float64
+	}{
+		"no price level":          {toolCalls("draft_alert_rule", `{"instrument":"WTICO/USD","timeframe":"M5","conditions":[{"kind":"rsi","comparator":">=","threshold":70}]}`), 16, 1},
+		"14 bars":                 {draftAt("M5", wti, 82), 14, 1},
+		"flat bars":               {draftAt("M5", wti, 82), 16, 0},
+		"no bars":                 {draftAt("M5", wti, 82), 0, 1},
+		"a distance without size": {draftAt("M5", wti, 1.7e308), 16, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newCardServer(t)
+			a.bars(wti, "M5", tc.bars, 80, tc.unit)
+			a.card(tc.call)
+			noDistance(t, a.result())
+		})
+	}
+
+	t.Run("a failed read", func(t *testing.T) {
+		a := newCardServer(t)
+		seedExec(t, a.Server, `DROP TABLE candles`)
+		var p *pendingProposal
+		raw, err := a.runAction(t.Context(), draftRule, map[string]any{"instrument": wti, "timeframe": "M5",
+			"conditions": []any{map[string]any{"kind": "close_beyond", "dir": "above", "level": 82.0}}}, nil, func(card *pendingProposal) { p = card })
+		if err != nil || p == nil || p.card.Object != "WTICO/USD M5" {
+			t.Fatalf("card %+v, %v", p, err)
+		}
+		noDistance(t, jsonMap(raw))
+	})
+}
+
+func noDistance(t *testing.T, result map[string]any) {
+	t.Helper()
+	_, levels := result["levels"]
+	if _, lastBar := result["lastBar"]; levels || lastBar || !strings.Contains(fmt.Sprint(result["note"]), "NOT done") {
+		t.Errorf("the model got %v, want the card without a distance", result)
+	}
+}
+
+func TestTheModelReadsNoCooldownOfARuleThatFiresOnce(t *testing.T) {
+	const once = `,"mode":"once"}`
+	change := func(end string) string {
+		return toolCalls("draft_alert_rule", `{"rule":1,"conditions":[`+closeBelow+`]`+end)
+	}
+	for name, tc := range map[string]struct {
+		stored, call string
+		old, new     bool // whether the model reads the cooldown
+	}{
+		"new once":       {"repeat", cardCalls["create"], false, false},
+		"new repeat":     {"repeat", toolCalls("draft_alert_rule", `{"conditions":[`+closeBelow+`],"mode":"repeat"}`), false, true},
+		"once to once":   {"once", change("}"), false, false},
+		"repeat to once": {"repeat", change(once), true, false},
+		"once to repeat": {"once", change(`,"mode":"repeat"}`), false, true},
+		"delete once":    {"once", cardCalls["delete"], false, false},
+		"delete repeat":  {"repeat", cardCalls["delete"], true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newCardServer(t)
+			seedExec(t, a.Server, `UPDATE alert_rules SET mode=? WHERE id=1`, tc.stored)
+			event, _ := a.card(tc.call)
+			got := a.result()
+			for key, want := range map[string]bool{"old": tc.old, "new": tc.new} {
+				rule, _ := got[key].(map[string]any)
+				if _, ok := rule["cooldownBars"]; ok != want {
+					t.Errorf("%s: the model got %v, want the cooldown: %t", key, got[key], want)
+				}
+				if shown, ok := event[key].(map[string]any); ok && shown["cooldownBars"] != 5.0 {
+					t.Errorf("%s: the card shows %v", key, shown)
+				}
+			}
+		})
+	}
+}
+
+func TestTheSystemTextLimitsOnlyTheTextBesideACard(t *testing.T) {
+	var system string
+	s := chatServer(t, func(r *http.Request) string {
+		var req struct{ Messages []chatMsg }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		system = req.Messages[0].Content
+		return chatAnswer
+	})
+	chatPost(s, chatBody)
+	const rule = "When an answer shows a card, write at most three short sentences about the card: what it does, and one risk or doubt if there is one. " +
+		"Do not repeat the values of the card. This limit does not cover the answer to another question in the same message. " +
+		"Name a distance in ATR only when the supplied data or a tool result holds it. Never calculate it."
+	if !strings.Contains(system, rule) || strings.Count(system, "sentences") != 1 {
+		t.Errorf("the system text is %q", system)
 	}
 }
 

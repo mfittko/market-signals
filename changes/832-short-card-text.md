@@ -1,0 +1,2 @@
+- Console: the text of the copilot beside a card is short. The copilot is asked for at most three short sentences: what the card does, and one risk or doubt if there is one. The values stand on the card. An answer without a card keeps its length, and so does the answer to another question in the same message (#832)
+- Console: for an alert rule with a price level, the copilot gets the distance from the last stored close to the level in ATR from the server, so it does not have to estimate it. It gets no cooldown for a rule that fires once (#832)

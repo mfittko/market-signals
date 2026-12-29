@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/indicator"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/memory"
@@ -140,10 +142,7 @@ func (s *Server) runAction(ctx context.Context, action string, args map[string]a
 	})
 	if err == errTrial {
 		propose(&pendingProposal{args: args, card: c.card})
-		return json.Marshal(struct {
-			copilotCard
-			Note string `json:"note"`
-		}{c.card, "NOT done; the operator sees this card, and only the click on its button does it"})
+		return s.modelCard(ctx, c.card)
 	}
 	if err != nil {
 		return nil, err
@@ -151,6 +150,61 @@ func (s *Server) runAction(ctx context.Context, action string, args map[string]a
 	// The change is stored, so a failed event is no failed call. The next event ends an answer without a reader.
 	_ = send(map[string]string{"type": "change", "id": strconv.FormatInt(id, 10), "label": c.card.Object, "state": c.new})
 	return json.Marshal(map[string]string{"changed": c.card.Object, "old": c.old, "new": c.new, "note": "done; the operator sees the change with a button Undo"})
+}
+
+// modelCard is the copy of a card for the model. It leaves out the cooldown of a rule that fires once, because only a repeat
+// rule uses it, and it adds the distance of each price level of a rule draft. The card stays without the distance, because each
+// new bar changes it and the click compares the card. A failed read of the bars is no error, because the card exists already.
+func (s *Server) modelCard(ctx context.Context, card copilotCard) (json.RawMessage, error) {
+	raw, err := json.Marshal(card)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	out["note"] = "NOT done; the operator sees this card, and only the click on its button does it"
+	for _, key := range []string{"old", "new"} {
+		if rule, ok := out[key].(map[string]any); ok && rule["mode"] == "once" {
+			delete(rule, "cooldownBars")
+		}
+	}
+	if rule, ok := card.New.(domain.Rule); ok && slices.ContainsFunc(rule.Conditions, func(c domain.Condition) bool { return c.Level != 0 }) {
+		cs, err := marketdata.Recent(ctx, s.st.DB, rule.Instrument, rule.Timeframe, 400)
+		if err != nil {
+			s.log.Warn("bars for the levels of a rule draft", "err", err)
+		} else if levels := levelDistances(rule.Conditions, indicatorBars(cs)); len(levels) > 0 {
+			out["levels"], out["lastBar"] = levels, cs[len(cs)-1].Time
+		}
+	}
+	return json.Marshal(out)
+}
+
+type levelDistance struct {
+	Level         float64 `json:"level"`
+	ATRAboveClose float64 `json:"atrAboveClose"` // negative for a level below the close
+}
+
+// levelDistances is the distance of each price level from the close of the last bar in ATR, with one decimal. It is empty
+// when the bars give no ATR above 0.
+func levelDistances(conditions []domain.Condition, bars []indicator.Candle) (out []levelDistance) {
+	const period = 14
+	if len(bars) <= period {
+		return nil
+	}
+	last := len(bars) - 1
+	atr := indicator.ATR(bars, period)[last]
+	if atr <= 0 {
+		return nil
+	}
+	for _, c := range conditions {
+		// JSON has no infinite number, which a very high level would give
+		if d := math.Round((c.Level-bars[last].Close)/atr*10) / 10; c.Level != 0 && !math.IsInf(d, 0) {
+			out = append(out, levelDistance{c.Level, d})
+		}
+	}
+	return out
 }
 
 // chatConfirm runs the change of a card after the click of the operator. A refusal that stores nothing keeps the card usable.
