@@ -11,13 +11,22 @@ version: 1
 # store names no model provider, so it makes no paid call and sends no message.
 # It reads public prices and headlines, so the instrument chart has candles. The
 # api starts without -seed: a seeded agent puts a Desk tile on a pair without
-# stored candles, and its 503 fails the drive. The recipe needs go, pnpm and
-# curl. The drive needs WebKit and @playwright/test in the worktree.
+# stored candles, and its 503 fails the drive. The recipe runs only in a git
+# worktree, because a build in the main checkout replaces the live console. It
+# needs git, go, pnpm and curl. The drive needs WebKit and @playwright/test in
+# the worktree.
 uiReview:
   run:
     command: |
       set -eu
-      if curl -s -o /dev/null http://127.0.0.1:4124/; then echo "port 4124 is in use" >&2; exit 1; fi
+      if [ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then
+        echo "this is a main checkout, and a build here replaces the live console: run the UI review in a git worktree" >&2; exit 1
+      fi
+      for port in 4123 4124; do
+        # curl exits with 7 when nothing listens on the port
+        rc=0; curl -s -o /dev/null --max-time 5 "http://127.0.0.1:$port/" || rc=$?
+        if [ "$rc" -ne 7 ]; then echo "port $port is in use (curl exit $rc)" >&2; exit 1; fi
+      done
       run="$PWD/tmp/ui-review-stack"
       command rm -rf "$run"
       mkdir -p "$run"

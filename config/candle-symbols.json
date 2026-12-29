@@ -1,5 +1,5 @@
 {
-  "note": "Validated candle symbols per market (issue #7 F3, extended in #18/PR #19). DISTINCT from the rates slugs in config/instruments.yaml. Coverage notes: the fxempire chart-candles endpoint is patchy (crypto 404s, FX empty), but the Oanda proxy (p.fxempire.com/oanda/candles/latest) \u2014 which supertrend.mjs and signal-server.mjs use \u2014 serves every symbol listed here (probed 2026-07-22).",
+  "note": "Validated candle symbols per market (issue #7 F3, extended in #18/PR #19). DISTINCT from the rates slugs in config/instruments.yaml. Coverage notes: the fxempire chart-candles endpoint is patchy (crypto 404s, FX empty), but the Oanda proxy (p.fxempire.com/oanda/candles/latest) \u2014 which platform/internal/marketdata/fetch.go uses \u2014 serves every symbol listed here (probed 2026-07-22).",
   "markets": {
     "indices": [
       {

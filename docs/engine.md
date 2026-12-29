@@ -6,11 +6,11 @@ The last commit on `main` with the engine is [`1b6155d9`](https://github.com/mfi
 
 ## The files in data/
 
-Everything under `data/` is gitignored. The engine files stay as an archive, and `platform/scripts/backup.sh` still copies them.
+Everything under `data/` is gitignored. The engine used these files, and `platform/scripts/backup.sh` still copies them.
 
-- `candles.db` holds the candles, signals, chats, strategies, memories and the paper book of the engine. `platform/cmd/import` and `platform/cmd/ledger-import` read such a file.
+- `candles.db` is an archive. It holds the candles, signals, chats, strategies, memories and the paper book of the engine. `platform/cmd/import` and `platform/cmd/ledger-import` read such a file. A manual run of `skills/fxempire-analysis/scripts/fxempire_articles.mjs` still writes the fetched articles to it, unless you pass `--db ""`.
 - `settings.json` holds the old engine settings. Its key `backupDir` is still in use: the daily backup, the watchdog and `switch-launchd.sh up` read it. The [README](../README.md#2-install-under-launchd) has the details.
-- `notes.md` holds trader notes.
+- `notes.md` holds trader notes and is still in use. The Go alert filter reads the end of this file (`platform/internal/api/flip_judge.go`), unless the setting `notesFile` names another file.
 
 ## Node scripts that stay
 
