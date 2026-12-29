@@ -95,7 +95,8 @@ esac`)
 	names := []string{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", "market_prediction", "save_memory", "save_strategy", "save_gate_prompt"}
 	args := []string{"{}", "{}", "{}", `{"market":"commodities","slugs":"gold"}`, "{}", `{"content":"wait"}`,
 		`{"name":"trend","prompt":"Wait for a confirmed breakout"}`, `{"gate":"filter","prompt":"Wait"}`}
-	want := []string{"FX story", "Breaking story", "Archive story", "3456", "Advisory prediction", "operator confirmation", "NOT active", "NOT active"}
+	const second = "ask for the next change in a new message" // one answer makes one draft or proposal
+	want := []string{"FX story", "Breaking story", "Archive story", "3456", "Advisory prediction", "operator confirmation", second, second}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages []struct{ Role, Content string }
@@ -144,7 +145,7 @@ esac`)
 	}
 	var strategies, prompts, rules int
 	if err := st.DB.QueryRow(`SELECT (SELECT count(*) FROM strategies WHERE NOT active),
-		(SELECT count(*) FROM prompt_versions WHERE NOT active), (SELECT count(*) FROM standing_rules)`).Scan(&strategies, &prompts, &rules); err != nil || strategies != 1 || prompts != 1 || rules != 0 {
+		(SELECT count(*) FROM prompt_versions WHERE NOT active), (SELECT count(*) FROM standing_rules)`).Scan(&strategies, &prompts, &rules); err != nil || strategies != 0 || prompts != 0 || rules != 0 {
 		t.Fatal(strategies, prompts, rules, err)
 	}
 	t.Setenv("GNEWS_BACKGROUND", "invalid")
