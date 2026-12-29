@@ -1024,7 +1024,8 @@ test('every line dev.sh prints for a launchd job carries a time and a level', ()
   }
 });
 
-const TOKENS = ['MS_INGEST_TOKEN', 'MS_OPERATOR_TOKEN', 'MS_WORKER_TOKEN'];
+// the tokens and the login, which only the api checks
+const TOKENS = ['MS_INGEST_TOKEN', 'MS_LOGIN', 'MS_OPERATOR_TOKEN', 'MS_WORKER_TOKEN'];
 const SECRETS = ['MS_DB_PASSWORD', 'MS_DEV_DB_PASSWORD', 'MS_DATABASE_URL', 'MS_TEST_DATABASE_URL', ...TOKENS];
 // shell text for a stand-in program: the sorted names, out of `names`, that its environment holds
 const inherited = (names) => `$(env | grep -E '^(${names.join('|')})=' | cut -d= -f1 | sort | paste -sd ' ' -)`;
@@ -1066,7 +1067,7 @@ const devUpFixture = (dir, { api, web, curl, path = process.env.PATH } = {}) => 
 // The env file still holds the database lines of the old stack. The PATH is one scratch directory that links every
 // command of the real PATH except docker. The scratch path contains `=`, which env would read as an assignment if the
 // worker's path were its operand.
-test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API 8081 and console 3000, the console inherits no database line or token from an old env file, the worker inherits only its own token, and a rerun does not refuse and dev.sh status then reports the worker as running', () => {
+test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API 8081 and console 3000, the console inherits no database line, token or login from an old env file, the worker inherits only its own token, and a rerun does not refuse and dev.sh status then reports the worker as running', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ms-devstack=-'));
   const path = join(dir, 'path'), linked = new Set(['docker']);
   mkdirSync(path);
@@ -1079,7 +1080,7 @@ test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API
   try {
     const run = join(plat, '.dev', 'dev');
     mkdirSync(run, { recursive: true });
-    writeFileSync(join(run, 'env'), 'MS_WORKER_TOKEN=w\nMS_INGEST_TOKEN=i\nMS_OPERATOR_TOKEN=o\nMS_DEV_DB_PASSWORD=pw\nMS_DATABASE_URL=postgres://ms_dev:pw@127.0.0.1:5544/ms_dev\nMS_TEST_DATABASE_URL=postgres://ms_dev:pw@127.0.0.1:5544/ms_dev_test\n', { mode: 0o600 });
+    writeFileSync(join(run, 'env'), 'MS_WORKER_TOKEN=w\nMS_INGEST_TOKEN=i\nMS_OPERATOR_TOKEN=o\nMS_LOGIN=me:made-up-password\nMS_DEV_DB_PASSWORD=pw\nMS_DATABASE_URL=postgres://ms_dev:pw@127.0.0.1:5544/ms_dev\nMS_TEST_DATABASE_URL=postgres://ms_dev:pw@127.0.0.1:5544/ms_dev_test\n', { mode: 0o600 });
     // the old live password reaches up from the caller's environment
     const r = spawnSync('bash', [join(plat, 'scripts', 'dev.sh'), 'up'], { env: { ...process.env, ...env, MS_DB_PASSWORD: 'live' }, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
@@ -1089,7 +1090,7 @@ test('dev.sh up runs the development stack on .dev/dev/ms.db with no docker, API
     // the services start detached; give them a moment to write their line
     for (let i = 0; i < 50 && !(existsSync(out) && readFileSync(out, 'utf8').trim().split('\n').length >= 3); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     assert.deepEqual(readFileSync(out, 'utf8').trim().split('\n').sort(), [
-      'api|127.0.0.1:8081|http://127.0.0.1:8081|MS_INGEST_TOKEN MS_OPERATOR_TOKEN MS_WORKER_TOKEN',
+      'api|127.0.0.1:8081|http://127.0.0.1:8081|MS_INGEST_TOKEN MS_LOGIN MS_OPERATOR_TOKEN MS_WORKER_TOKEN',
       'web|127.0.0.1:8081|http://127.0.0.1:8081|',
       'worker|127.0.0.1:8081|http://127.0.0.1:8081|MS_WORKER_TOKEN',
     ]);
@@ -1327,13 +1328,13 @@ test('dev.sh run api in the main checkout passes the live SQLite path as MS_DB_P
   }
 });
 
-test('dev.sh run web starts the console without any token, and dev.sh run worker starts the worker with only its own token', () => {
+test('dev.sh run web starts the console without any token or login, dev.sh run worker starts the worker with only its own token, and dev.sh run api keeps them all', () => {
   const { dir, main, run } = liveCheckouts();
   try {
     const plat = join(main, 'platform');
     for (const d of [join(plat, '.dev', 'bin'), join(plat, 'web')]) mkdirSync(d, { recursive: true });
-    writeFileSync(join(plat, '.dev', 'env'), 'MS_WORKER_TOKEN=w\nMS_INGEST_TOKEN=i\nMS_OPERATOR_TOKEN=o\n', { mode: 0o600 });
-    for (const [service, program, tokens] of [['web', join(dir, 'bin', 'pnpm'), ''], ['worker', join(plat, '.dev', 'bin', 'worker'), 'MS_WORKER_TOKEN']]) {
+    writeFileSync(join(plat, '.dev', 'env'), 'MS_WORKER_TOKEN=w\nMS_INGEST_TOKEN=i\nMS_OPERATOR_TOKEN=o\nMS_LOGIN=me:made-up-password\n', { mode: 0o600 });
+    for (const [service, program, tokens] of [['web', join(dir, 'bin', 'pnpm'), ''], ['worker', join(plat, '.dev', 'bin', 'worker'), 'MS_WORKER_TOKEN'], ['api', join(plat, '.dev', 'bin', 'api'), TOKENS.join(' ')]]) {
       writeFileSync(program, `#!/bin/sh\necho "tokens:${inherited(TOKENS)}"\n`, { mode: 0o755 });
       const r = run(main, 'dev.sh', 'run', service);
       assert.equal(r.status, 0, r.stderr);

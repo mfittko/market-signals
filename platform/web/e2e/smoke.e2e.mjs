@@ -2594,6 +2594,35 @@ Object.assign(PAGE_CHECKS, {
     expect((await tileNames(page)).length === 6, 'not every instrument shows');
     expect(await focused(page.getByRole('button', { name: 'all', exact: true })), 'the focus is lost with the button');
   },
+  'the Desk keeps the choice of its bot filter': async (page) => {
+    const box = page.getByRole('checkbox', { name: 'Only with a bot or agent (5 of 6)', exact: true });
+    const expectFilter = async (on, when) => {
+      await box.waitFor({ timeout: SETTLE_CAP_MS }); // the count is complete after the read of the bots
+      const checked = await box.isChecked(), names = await tileNames(page);
+      expect(checked === on && names.length === (on ? 5 : 6) && names.includes('Euro') === !on, `${when}: the checkbox is ${checked ? 'on' : 'off'}, the tiles are ${names.join()}`);
+    };
+    const reload = async (on, when) => { await page.reload({ waitUntil: 'load' }); await expectFilter(on, `${when} and a reload`); };
+    const state = deskState();
+    state['/health'].stats = health.stats; // the Runs page needs them
+    await openDesk(page, state);
+    await expectFilter(true, 'first load');
+    for (const on of [false, true]) {
+      const when = `switched ${on ? 'on' : 'off'}`;
+      await box.setChecked(on);
+      await expectFilter(on, when);
+      await reload(on, when);
+      await page.getByRole('link', { name: 'Runs', exact: true }).click();
+      await page.getByRole('heading', { name: 'Runs', exact: true, level: 1 }).waitFor({ timeout: SETTLE_CAP_MS });
+      await page.getByRole('link', { name: 'Desk', exact: true }).click();
+      await expectFilter(on, `${when} and a visit to Runs`);
+    }
+    await page.getByRole('button', { name: 'forex', exact: true }).click();
+    await page.getByRole('button', { name: 'Show all instruments', exact: true }).click();
+    await expectFilter(false, 'Show all instruments');
+    await reload(false, 'Show all instruments');
+    await page.evaluate(() => localStorage.setItem('ms-desk-active', 'unknown'));
+    await reload(true, 'an unknown stored value');
+  },
   'the Desk names the next step only while no bot or agent is on': async (page) => {
     const step = page.locator('.empty').filter({ hasText: /^No bot or agent is on\. Create a strategy\. Then add a bot, or switch one on, under Paper bots in Settings\. You can also add an agent on the page of an instrument\./ });
     const none = page.locator('.empty').filter({ hasText: /^No instruments match these filters\./ });
