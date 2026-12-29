@@ -193,10 +193,11 @@ func TestACardShowsWhatTheServerReadAndStoresNothing(t *testing.T) {
 	}
 }
 
-// bars stores n bars with the same close, the last one at 2026-12-29T18:55:00Z. The range of the second bar is 3 units and of
-// the others 0.2 units, so 16 bars have a Wilder ATR of 0.3857 units and a plain mean of the last 14 ranges of 0.2 units.
+// bars replaces the stored bars of the pair with n bars with the same close, the last one at 2026-12-29T18:55:00Z.
+// The range of the second bar is 3 units and of the others 0.2 units, so 16 bars have a Wilder ATR of 0.3857 units and a plain mean of the last 14 ranges of 0.2 units.
 func (a *actionServer) bars(instrument, timeframe string, n int, last, unit float64) {
 	a.t.Helper()
+	seedExec(a.t, a.Server, `DELETE FROM candles WHERE instrument=? AND granularity=?`, instrument, timeframe)
 	bar, err := domain.GranularityDuration(timeframe)
 	if err != nil {
 		a.t.Fatal(err)
