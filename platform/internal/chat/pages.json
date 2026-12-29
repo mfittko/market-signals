@@ -3,6 +3,7 @@
     "name": "desk",
     "title": "Desk",
     "shows": "The state of the system and a tile for each instrument with its live price, last signal, bots, agents and open paper positions.",
+    "values": { "Only with a bot or agent": ["on", "off"] },
     "filters": ["Market", "Only with a bot or agent"]
   },
   {
@@ -28,6 +29,7 @@
     "title": "Strategies",
     "shows": "All strategies, and the text, the versions, the weekly review and the paper scorecard of the open one. The operator creates a strategy and sharpens its text with the coach here.",
     "id": "the name of one strategy, or none",
+    "values": { "Filter strategies": ["In use", "Unused", "Archived", "All"] },
     "filters": ["Filter strategies"],
     "forms": [{ "name": "Strategy text", "fields": ["Strategy prompt"] }],
     "actions": ["save_strategy"]
@@ -36,6 +38,7 @@
     "name": "runs",
     "title": "Runs",
     "shows": "The newest agent runs with status, proposal and result, the agents and the pipeline health. The operator starts a research run here.",
+    "values": { "Only failed or rejected": ["on", "off"] },
     "filters": ["Instrument", "Only failed or rejected"]
   },
   {
@@ -53,6 +56,10 @@
     "name": "alerts",
     "title": "Alerts",
     "shows": "The alert rules, which the operator can edit, mute and delete, the recent alerts with their delivery, and the follow-through watches.",
+    "values": {
+      "Kind": ["All", "Signals", "Agent proposals", "Paper trades", "Alert rules", "Follow-through watches"],
+      "hide filtered-out signals": ["on", "off"]
+    },
     "filters": ["Kind", "hide filtered-out signals"],
     "actions": ["draft_alert_rule", "switch_alert_rule"]
   },
@@ -65,6 +72,7 @@
     "name": "settings",
     "title": "Settings",
     "shows": "Tab Bots: the paper bots. Tab Alerts: the signal alerts per market and the notifications. Tab Models: the model for the chat, the signal filter and the bots, and the prediction model. Tab Filter: the settings of the signal filter and the news. Tab Theme: the design and the colours. No page of the console shows or activates the drafts of save_gate_prompt.",
+    "values": { "Tab": ["Bots", "Alerts", "Models", "Filter", "Theme"], "Show source footnotes on breaking news": ["on", "off"] },
     "filters": ["Tab"],
     "forms": [
       {

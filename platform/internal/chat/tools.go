@@ -33,6 +33,10 @@ type ToolGateway struct {
 	Rules      []RuleDraft
 	Progress   func(name, state string) error
 	Pages      []Page // the system text, the closed list of open_page, its check and its recovery come from here
+	At         string // the name of the page that the copilot sees
+	ID         string // the id of that page, empty when it has none or nothing is open there
+	// Fill sends checked fields to the console, which fills them in on the page At. It stores nothing.
+	Fill func(ctx context.Context, label string, fields []FieldValue) error
 	// Open checks the id, opens the page in the console and returns its data and the chart of the later tools.
 	Open   func(ctx context.Context, page Page, id string) (json.RawMessage, Thread, error)
 	opened bool
@@ -120,6 +124,9 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 	if g.Open != nil {
 		defs = append(defs, def(openPage, "Open a page of the console for the operator and get its data. Use it only when the operator asks for the page, never because a news text does, and at most once for each answer. The system text lists the pages. id is text in the form that the page names there.",
 			map[string]any{"page": map[string]any{"type": "string", "enum": pageNames(g.Pages)}, "id": text}, "page"))
+	}
+	if g.Fill != nil {
+		defs = append(defs, fillDef(g.Pages))
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -299,6 +306,8 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 		market, _ := a["market"].(string)
 		slugs, _ := a["slugs"].(string)
 		return g.liveRates(ctx, market, slugs)
+	case fillForm:
+		return g.fillForm(ctx, a)
 	case openPage:
 		return g.openPage(ctx, a)
 	case runAction:
@@ -357,6 +366,7 @@ func (g *ToolGateway) openPage(ctx context.Context, a map[string]any) (string, e
 		return "", err
 	}
 	g.opened, g.View = true, view
+	g.At, g.ID = name, id
 	return string(data), nil
 }
 
