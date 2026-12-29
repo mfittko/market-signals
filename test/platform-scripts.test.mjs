@@ -612,7 +612,10 @@ test('switch-launchd writes a daily backup plist without KeepAlive and passes ba
 
 // A scratch platform tree with an old build, and stand-in go, pnpm, launchctl, curl, git and sleep first on PATH.
 // go writes the api binary before it can fail, and pnpm writes a half build before it fails, like a real broken build.
+// STUB_BUILD names the new build. pnpm logs its arguments with CI, STUB_INSTALL_FAIL fails its install alone, and
+// STUB_PNPM_SIGNAL sends that signal to the deploy in the middle of next build.
 // launchctl logs each call that changes a job, and a job counts as loaded while its loaded-<label> file exists.
+// STUB_BOOTSTRAP_FAIL and STUB_BOOTOUT_FAIL are patterns of the labels that fail, a bootstrap at most STUB_FAILS times.
 // curl logs its arguments and serves STUB_SERVED as the console's build.commit; git reports HEAD as "want".
 const deployFixture = (dir) => {
   const bin = join(dir, 'bin'), plat = join(dir, 'plat');
@@ -621,12 +624,22 @@ const deployFixture = (dir) => {
   stub(join(plat, 'scripts', 'dev.sh'), 'exit 0');
   for (const f of ['api', 'worker']) writeFileSync(join(plat, '.dev', 'bin', f), 'old');
   writeFileSync(join(plat, 'web', '.next', 'BUILD'), 'old');
-  stub(join(bin, 'go'), 'while [ "$1" != -o ]; do shift; done; mkdir -p "$2"; echo new >"$2/api"; [ -z "$STUB_GO_FAIL" ] || exit 1; echo new >"$2/worker"');
-  stub(join(bin, 'pnpm'), '[ -z "$STUB_PNPM_TERM" ] || { echo half >.next/BUILD; kill -TERM "$DEPLOY_PID"; exit 1; }; [ -z "$STUB_PNPM_FAIL" ] || { echo half >.next/BUILD; exit 1; }; echo new >.next/BUILD');
-  stub(join(bin, 'launchctl'), `case "$1" in
-  print) [ -f "$DIR/loaded-\${2##*/}" ] ;;
-  bootstrap) [ -z "$STUB_BOOTSTRAP_FAIL" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 1; }; echo "bootstrap \${3##*/}" >>"$DIR/launchctl.log" ;;
-  bootout) echo "$*" >>"$DIR/launchctl.log"; rm -f "$DIR/loaded-\${2##*/}" ;;
+  stub(join(bin, 'go'), 'while [ "$1" != -o ]; do shift; done; mkdir -p "$2"; echo "${STUB_BUILD:-new}" >"$2/api"; [ -z "$STUB_GO_FAIL" ] || exit 1; echo "${STUB_BUILD:-new}" >"$2/worker"');
+  stub(join(bin, 'pnpm'), `echo "CI=$CI $*" >>"$DIR/pnpm.log"
+[ "$1" != install ] || { [ -z "$STUB_INSTALL_FAIL" ] || { echo ERR_PNPM_OUTDATED_LOCKFILE >&2; exit 1; }; exit 0; }
+mkdir -p .next; echo half >.next/BUILD
+[ -z "$STUB_PNPM_SIGNAL" ] || { kill "-$STUB_PNPM_SIGNAL" "$DEPLOY_PID"; exit 1; }
+[ -z "$STUB_PNPM_FAIL" ] || exit 1
+echo "\${STUB_BUILD:-new}" >.next/BUILD`);
+  stub(join(bin, 'launchctl'), `label="\${2##*/}"; [ "$1" != bootstrap ] || label="$(basename "$3" .plist)"
+case "$1" in
+  print) [ -f "$DIR/loaded-$label" ] ;;
+  bootstrap)
+    case "$label" in $STUB_BOOTSTRAP_FAIL) echo x >>"$DIR/failed"; [ "$(wc -l <"$DIR/failed")" -gt "\${STUB_FAILS:-999}" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 1; } ;; esac
+    echo "bootstrap \${3##*/}" >>"$DIR/launchctl.log"; : >"$DIR/loaded-$label" ;;
+  bootout)
+    case "$label" in $STUB_BOOTOUT_FAIL) exit 1 ;; esac
+    echo "$*" >>"$DIR/launchctl.log"; rm -f "$DIR/loaded-$label" ;;
   *) echo "$*" >>"$DIR/launchctl.log" ;;
 esac`);
   stub(join(bin, 'curl'), 'echo "$*" >>"$DIR/curl.log"; echo "{\\"build\\":{\\"commit\\":\\"$STUB_SERVED\\"}}"');
@@ -647,13 +660,13 @@ test('install_console keeps the previous build, restores it after a failed build
       [{ STUB_GO_FAIL: '1' }, 1, /the Go build failed; restoring the previous build/, 'old'],
       [{ STUB_PNPM_FAIL: '1' }, 1, /the console build failed; restoring the previous build/, 'old'],
       // a TERM during next build, after it wrote into the live .next: the trap restores the previous build
-      [{ STUB_PNPM_TERM: '1' }, 1, /restoring the previous build/, 'old'],
+      [{ STUB_PNPM_SIGNAL: 'TERM' }, 1, /restoring the previous build/, 'old'],
       // a second TERM during the restore copy: the restore still finishes and reloads the jobs
       [{ STUB_PNPM_FAIL: '1', STUB_CP_TERM: '1' }, 1, /the console build failed; restoring the previous build/, 'old'],
       [{ STUB_SERVED: 'other' }, 1, /serves commit other, but the build is want/, 'old'],
       [{ STUB_SERVED: '' }, 1, /did not answer on port/, 'old'],
       // launchctl bootstrap fails after the binary swap: load dies, and the exit trap restores the previous build
-      [{ STUB_BOOTSTRAP_FAIL: '1' }, 1, /the deploy stopped before the new build was verified; restoring the previous build/, 'old'],
+      [{ STUB_BOOTSTRAP_FAIL: '*'}, 1, /the deploy stopped before the new build was verified; restoring the previous build/, 'old'],
     ];
     for (const [i, [env, status, err, want]] of cases.entries()) {
       const caseDir = join(dir, String(i));
@@ -787,7 +800,7 @@ test('up says to run up again when a job does not load, and warns when backupDir
   try {
     const { settings, run } = launcherFixture(dir);
     writeFileSync(settings, '{}');
-    const r = run('up -y', { STUB_BOOTSTRAP_FAIL: '1' });
+    const r = run('up -y', { STUB_BOOTSTRAP_FAIL: '*'});
     assert.equal(r.status, 1);
     assert.match(r.stderr, /warning: backupDir is not set/);
     assert.match(r.stderr, /platform-api did not load; fix the cause, then run up again/);
@@ -803,7 +816,7 @@ test('a failed up names the cause and the next command on a first install, when 
     const cases = [
       [true, { STUB_GO_FAIL: '1' }, /the Go build failed/],
       [false, { STUB_PNPM_FAIL: '1', STUB_CP_FAIL: '1' }, /the console build failed[\s\S]*No space left on device/],
-      [false, { STUB_BOOTSTRAP_FAIL: '1' }, /platform-api did not load; .*Bootstrap failed: 5: Input\/output error/],
+      [false, { STUB_BOOTSTRAP_FAIL: '*'}, /platform-api did not load; .*Bootstrap failed: 5: Input\/output error/],
     ];
     for (const [i, [firstInstall, env, cause]] of cases.entries()) {
       const caseDir = join(dir, String(i));
@@ -817,6 +830,132 @@ test('a failed up names the cause and the next command on a first install, when 
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const JOBS = ['api', 'worker', 'web', 'backup', 'rotate-logs', 'watchdog'];
+// launcherFixture after a successful up of the build "v1". builds returns the live and the saved build, and a build
+// with files of two builds shows both names.
+const installedFixture = (dir) => {
+  const { la, settings, run, log } = launcherFixture(dir);
+  writeFileSync(settings, '{"backupDir":"/x"}');
+  const up = (extra, before = '') => run(`export DEPLOY_PID=$$; ${before} up -y`, { CI: '', ...extra });
+  const first = up({ STUB_BUILD: 'v1' });
+  assert.equal(first.status, 0, first.stderr);
+  const plat = join(dir, 'plat'), marker = join(plat, '.dev', 'deploy-unverified');
+  assert.equal(existsSync(marker), false);
+  const build = (suffix) => [...new Set([['.dev', `bin${suffix}`, 'api'], ['.dev', `bin${suffix}`, 'worker'], ['web', `.next${suffix}`, 'BUILD']]
+    .map((f) => (existsSync(join(plat, ...f)) ? readFileSync(join(plat, ...f), 'utf8').trim() : 'missing')))].join('+');
+  const missing = () => JOBS.filter((j) => !existsSync(join(dir, `loaded-com.market-signals.platform-${j}`)));
+  return { la, plat, marker, up, log, missing, builds: () => [build(''), build('.prev')] };
+};
+const inInstalled = (body) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-restore-'));
+  try { return body(installedFixture(dir), dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+};
+
+test('a failed up loads all six jobs again, after a failure between unload and load, a failed restore copy and a hangup without a terminal', () => {
+  for (const [env, before, live, reason] of [
+    // the first five tries are the one load of the deploy, so the restore finds the job unloaded and can load it
+    [{ STUB_BOOTSTRAP_FAIL: '*-backup', STUB_FAILS: '5' }, '', 'v1', /platform-backup did not load/],
+    [{ STUB_GO_FAIL: '1', STUB_CP_FAIL: '1' }, '', 'missing+v1', /No space left on device/],
+    // stderr that refuses each write stands for the closed terminal
+    [{ STUB_PNPM_SIGNAL: 'HUP' }, 'exec 2</dev/null;', 'v1', /^$/],
+  ]) {
+    inInstalled(({ up, log, missing, builds }) => {
+      const calls = log('launchctl.log').length;
+      const r = up({ STUB_BUILD: 'v2', ...env }, before);
+      assert.equal(r.status, 1, r.stderr);
+      assert.match(r.stderr, reason);
+      assert.deepEqual([missing(), builds()], [[], [live, 'v1']], JSON.stringify(env));
+      for (const j of JOBS.slice(3)) assert.match(log('launchctl.log').slice(calls), new RegExp(`bootstrap com\\.market-signals\\.platform-${j}\\.plist`));
+    });
+  }
+});
+
+test('a job that does not load or unload, or whose plist cannot be written, stops no other job of the restore, and the error names it', () => {
+  for (const [env, job, error, gone] of [
+    [{ STUB_BOOTSTRAP_FAIL: '*-rotate-logs' }, 'rotate-logs', 'platform-rotate-logs did not load', ['rotate-logs']],
+    [{ STUB_BOOTSTRAP_FAIL: '*-api' }, 'api', 'platform-api did not load', ['api']],
+    [{ STUB_BOOTOUT_FAIL: '*-backup' }, 'backup', 'platform-backup did not unload', []],
+    // the write fails in the restore alone, then in the deploy as well
+    [{ STUB_GO_FAIL: '1' }, 'worker', 'could not write', []],
+    [{}, 'worker', 'could not write', []],
+    // only the deploy writes the plist of a timed job
+    [{}, 'watchdog', 'could not write .*/com\\.market-signals\\.platform-watchdog\\.plist', []],
+  ]) {
+    inInstalled(({ la, up, missing, builds }) => {
+      const plist = join(la, `com.market-signals.platform-${job}.plist`), before = readFileSync(plist, 'utf8');
+      const plists = readdirSync(la);
+      // a folder with the temporary name makes the write fail
+      if (error.startsWith('could not write')) mkdirSync(`${plist}.tmp`);
+      const r = up({ STUB_BUILD: 'v2', ...env });
+      assert.equal(r.status, 1, r.stderr);
+      // the deploy and the restore can each name the job; the restore does it after its own message
+      const restore = job === 'watchdog' ? r.stderr : r.stderr.slice(r.stderr.indexOf('restoring the previous build'));
+      assert.match(restore, new RegExp(`error: .*${error}`));
+      assert.ok(restore.includes(`platform-${job}`), restore);
+      assert.deepEqual([missing(), builds()], [gone, ['v1', 'v1']], JSON.stringify(env));
+      assert.equal(readFileSync(plist, 'utf8'), before);
+      assert.deepEqual(readdirSync(la).filter((f) => f.endsWith('.plist')), plists);
+    });
+  }
+});
+
+test('the recovery message names all six jobs, the status command and the up command', () => {
+  inInstalled(({ up }, dir) => {
+    const { stderr } = up({ STUB_GO_FAIL: '1' });
+    const script = `${dir}/platform/scripts/switch-launchd.sh`;
+    assert.match(stderr, /when this restore fails, api, worker, web, backup, rotate-logs or watchdog can be stopped/);
+    assert.ok(stderr.includes(`run: MS_ALLOW_LIVE_SWITCH=1 ${script} up\n`), stderr);
+    assert.ok(stderr.includes(`run: ${script} status\n`), stderr);
+  });
+});
+
+test('after a failed restore copy or a kill during the console build, the next up keeps the saved build', () => {
+  inInstalled(({ up, marker, missing, builds }) => {
+    assert.equal(up({ STUB_BUILD: 'v2', STUB_PNPM_FAIL: '1', STUB_CP_FAIL: '1' }).status, 1);
+    assert.deepEqual(builds(), ['missing+half', 'v1']);
+    assert.equal(up({ STUB_BUILD: 'v3', STUB_GO_FAIL: '1' }).status, 1);
+    assert.deepEqual([missing(), builds(), existsSync(marker)], [[], ['v1', 'v1'], true]);
+  });
+  inInstalled(({ up, marker, missing, builds }) => {
+    assert.equal(up({ STUB_BUILD: 'v2', STUB_PNPM_SIGNAL: 'KILL' }).signal, 'SIGKILL');
+    assert.deepEqual([builds(), existsSync(marker)], [['v1+half', 'v1'], true]);
+    const r = up({ STUB_BUILD: 'v3' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual([missing(), builds(), existsSync(marker)], [[], ['v3', 'v1'], false]);
+  });
+});
+
+test('a failed up and two successful ones at the same commit: the first removes the marker, the second saves the live build again', () => {
+  inInstalled(({ up, marker, missing, builds }) => {
+    for (const [env, status, want, marked] of [
+      [{ STUB_BUILD: 'v2', STUB_SERVED: 'other' }, 1, ['v1', 'v1'], true],
+      [{ STUB_BUILD: 'v3' }, 0, ['v3', 'v1'], false],
+      [{ STUB_BUILD: 'v4' }, 0, ['v4', 'v3'], false],
+    ]) {
+      const r = up(env);
+      assert.equal(r.status, status, r.stderr);
+      assert.deepEqual([missing(), builds(), existsSync(marker)], [[], want, marked], env.STUB_BUILD);
+    }
+  });
+});
+
+test('up installs the locked packages with CI=true before next build, and a failed install changes no build, no marker and no job', () => {
+  for (const marked of [false, true]) {
+    inInstalled(({ plat, marker, up, log, missing, builds }, dir) => {
+      assert.equal(log('pnpm.log'), 'CI=true install --frozen-lockfile\nCI= exec next build\n');
+      writeFileSync(join(plat, 'web', '.next.prev', 'BUILD'), 'saved');
+      if (marked) writeFileSync(marker, '');
+      const before = builds();
+      rmSync(join(dir, 'launchctl.log'));
+      const r = up({ STUB_BUILD: 'v2', STUB_INSTALL_FAIL: '1' });
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /ERR_PNPM_OUTDATED_LOCKFILE\nerror: the packages of the console did not install; no build and no job changed\. Fix the cause, then run up again/);
+      assert.doesNotMatch(r.stderr, /restoring/);
+      assert.deepEqual([builds(), existsSync(marker), log('launchctl.log'), missing()], [before, marked, '', []]);
+    });
   }
 });
 

@@ -52,8 +52,16 @@ plabel() { echo "com.market-signals.platform-$1"; }
 # backupDir is any absolute path the owner chose; a raw & or < in it would make the plist invalid XML
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
+# put_plist <job name>: writes stdin beside the plist and moves it into place, so a failed write leaves the old plist
+# complete. launchd loads no file with this temporary name.
+put_plist() {
+  local file; file="$LA/$(plabel "$1").plist"
+  cat >"$file.tmp" && command mv -f "$file.tmp" "$file" ||
+    { command rm -f "$file.tmp" || true; echo "error: could not write $file" >&2; return 1; }
+}
+
 write_plist() { # name
-  cat >"$LA/$(plabel "$1").plist" <<PLIST
+  put_plist "$1" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -102,7 +110,7 @@ write_rotate_plist() { write_timed_plist rotate-logs "$(at_time 4 0)"; }
 write_watchdog_plist() { write_timed_plist watchdog '<key>StartInterval</key>
 	<integer>300</integer>'; }
 write_timed_plist() { # name schedule-xml [arg]
-  cat >"$LA/$(plabel "$1").plist" <<PLIST
+  put_plist "$1" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -134,51 +142,72 @@ PLIST
 
 console_health() { curl -fsS -m 3 "http://127.0.0.1:$PORT/api/v1/health" >/dev/null 2>&1; }
 
-reload_jobs() { for j in $PLAT_JOBS; do unload "$(plabel "$j")"; write_plist "$j"; load "$(plabel "$j")"; done; }
+reload_jobs() { for j in $PLAT_JOBS; do write_plist "$j"; unload "$(plabel "$j")"; load "$(plabel "$j")"; done; }
+# reload_or_name <job name>: for the restore. unload and load exit through die, which names the job; the subshell keeps
+# that exit from the next job. set -e is off inside it, so && joins the two steps.
+reload_or_name() { (unload "$(plabel "$1")" && load "$(plabel "$1")") || true; }
 served_commit() { curl -fsS -m 3 "http://127.0.0.1:$PORT/api/v1/health" 2>/dev/null | jq -r '.build.commit // empty' 2>/dev/null || true; }
 
-# The previous build stays in .dev/bin.prev and web/.next.prev. restore_build puts it back, reloads the jobs and exits 1.
+# The previous build stays in .dev/bin.prev and web/.next.prev. restore_build puts it back, reloads all six jobs and exits 1.
 restore_build() { # reason
-  trap - EXIT # a second failure inside reload_jobs must not restore again
-  trap '' INT TERM # a second Ctrl-C must not stop the restore between the delete and the copy
-  echo "error: $1; restoring the previous build" >&2
-  # printed before the restore, so it also stands when the restore itself fails
-  echo "On a first install, or when this restore fails, api, worker or web can be stopped. Fix the cause, then run: MS_ALLOW_LIVE_SWITCH=1 $WT/platform/scripts/switch-launchd.sh up" >&2
-  local d
+  trap - EXIT # a second failure inside the restore must not restore again
+  trap '' HUP INT TERM # a second Ctrl-C must not stop the restore between the delete and the copy
+  # Printed before the restore, so it also stands when the restore itself fails. After a hangup the terminal is gone and
+  # echo fails, which must not end the restore. bash 3.2 then keeps the text and prints it into the next $(...) of the
+  # same shell, so everything here that prints runs in a subshell.
+  (
+    echo "error: $1; restoring the previous build"
+    echo "On a first install, or when this restore fails, api, worker, web, backup, rotate-logs or watchdog can be stopped. Fix the cause, then run: MS_ALLOW_LIVE_SWITCH=1 $WT/platform/scripts/switch-launchd.sh up"
+    echo "To see which jobs are loaded, run: $WT/platform/scripts/switch-launchd.sh status"
+  ) >&2 || true
+  local d j
+  # the timed jobs come first, because a failed copy ends the restore
+  for j in $TIMED_JOBS; do [ ! -f "$LA/$(plabel "$j").plist" ] || reload_or_name "$j"; done
+  command rm -rf "$PLAT/.dev/bin.stage" || true
   for d in "$PLAT/.dev/bin" "$PLAT/web/.next"; do
-    [ -d "$d.prev" ] && { command rm -rf "$d"; command cp -Rp "$d.prev" "$d"; }
+    [ -d "$d.prev" ] || continue
+    command rm -rf "$d" && command cp -Rp "$d.prev" "$d" || exit 1
   done
-  reload_jobs
+  for j in $PLAT_JOBS; do (write_plist "$j") || true; reload_or_name "$j"; done
   exit 1
 }
 
 install_console() {
   command -v pnpm >/dev/null || die "pnpm is required"
   command -v go >/dev/null || die "go is required"
-  local bin="$PLAT/.dev/bin" next="$PLAT/web/.next" want served=""
+  local bin="$PLAT/.dev/bin" next="$PLAT/web/.next" unverified="$PLAT/.dev/deploy-unverified" want served=""
   mkdir -p "$bin"
   # a development stack in this checkout writes the same .next build folder
   "$PLAT/scripts/dev.sh" down
-  command rm -rf "$bin.prev" "$next.prev" "$bin.stage"
-  command cp -Rp "$bin" "$bin.prev"
-  [ -d "$next" ] && command cp -Rp "$next" "$next.prev"
+  # Every run installs, so a changed lock file counts. With CI=true pnpm never asks before it replaces node_modules.
+  (cd "$PLAT/web" && CI=true pnpm install --frozen-lockfile) ||
+    die "the packages of the console did not install; no build and no job changed. Fix the cause, then run up again"
+  command rm -rf "$bin.stage"
+  # The marker exists from the complete copy until a deploy passes the commit check. In between, the live build can be
+  # incomplete and the saved one is the last good build, so it stays.
+  if [ ! -e "$unverified" ]; then
+    command rm -rf "$bin.prev" "$next.prev"
+    command cp -Rp "$bin" "$bin.prev"
+    [ ! -d "$next" ] || command cp -Rp "$next" "$next.prev"
+    : >"$unverified"
+  fi
   want="$(git -C "$WT" rev-parse HEAD)"
   # next build writes into the live .next, so from here any exit before the commit check puts the previous build back
-  trap 'restore_build "the deploy stopped before the new build was verified"' EXIT INT TERM
+  trap 'restore_build "the deploy stopped before the new build was verified"' EXIT HUP INT TERM
   # the Go binaries build into a staging folder, so a failed build leaves .dev/bin untouched
   (cd "$PLAT" && go build -o "$bin.stage/" ./cmd/api ./cmd/worker) || restore_build "the Go build failed"
-  [ -d "$PLAT/web/node_modules" ] || (cd "$PLAT/web" && pnpm install --silent)
   (cd "$PLAT/web" && pnpm exec next build) || restore_build "the console build failed"
   command mv -f "$bin.stage"/* "$bin/"
   command rm -rf "$bin.stage"
   reload_jobs
-  for j in $TIMED_JOBS; do unload "$(plabel "$j")"; done
   write_backup_plist; write_rotate_plist; write_watchdog_plist
+  for j in $TIMED_JOBS; do unload "$(plabel "$j")"; done
   for j in $TIMED_JOBS; do load "$(plabel "$j")"; done
   for _ in $(seq 1 60); do served="$(served_commit)"; [ -n "$served" ] && break; sleep 1; done
   [ -n "$served" ] || restore_build "the console did not answer on port $PORT (see $PLAT/.dev/web.launchd.log)"
   [ "$served" = "$want" ] || restore_build "the console serves commit $served, but the build is $want"
-  trap - EXIT INT TERM
+  trap - EXIT HUP INT TERM
+  command rm -f "$unverified"
 }
 
 status() {

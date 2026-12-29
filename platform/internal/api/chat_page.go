@@ -282,7 +282,7 @@ func (s *Server) systemPage(ctx context.Context, desk bool) (json.RawMessage, er
 	for _, c := range state["degraded"].([]degradedCondition) {
 		fault := map[string]any{"name": c.Name}
 		// the detail of the feed and cycle faults names watched pairs, which are settings, or hooks
-		if known(c.Name, "worker_missing", "model_cap_reached", "monitor_overdue", "filter_failing") != "" {
+		if known(c.Name, "worker_missing", "model_cap_reached", "monitor_overdue", "filter_failing", "schema_newer") != "" {
 			fault["detail"] = c.Detail
 		}
 		faults = append(faults, fault)
