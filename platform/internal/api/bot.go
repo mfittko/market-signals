@@ -148,7 +148,7 @@ func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
 	if err != nil {
 		return err
 	}
-	out["botModelCalls"] = snap.Values[settings.BotModelCalls] == true
+	out["botModelCalls"] = paidDecisions(snap.Values)
 	halted, err := storedHalt(ctx, s.st.DB)
 	if err != nil {
 		return err
