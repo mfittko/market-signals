@@ -685,8 +685,8 @@ a watched pair need the click of the operator on a card. A written "yes" confirm
 
 - The api keeps the cards in its memory and runs each at most once. Discard sends no request. A reload or another conversation
   removes the card, and a change of the page keeps it.
-- An open Alerts page reads its rules again after each click, and after a click for a pair the tab reads its settings again
-  (`web/components/ActionCard.tsx`).
+- An open Alerts page reads its rules again after a click for a rule or a memory, and after a click for a pair the tab reads
+  its settings again (`web/components/ActionCard.tsx`).
 - `switch_bot` changes only `enabled` of one entry of `bot.bots`. Its card names each open position of the bot, or each reason why a bot
   that is switched on opens nothing. The reasons come from the functions that the bot itself uses. `switch_pair_messages` changes
   only `mutedPairs`.
