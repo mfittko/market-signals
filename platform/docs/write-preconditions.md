@@ -50,6 +50,8 @@ The console sends the version it opened as `editedVersion`. The save transaction
 
 Activate and archive do not raise the highest version. Two tabs that both activate or archive without a save in between do not conflict, and the last one wins.
 
+The click on a copilot card for a strategy version sends no `baseVersion`. The api keeps the highest version that it read for the card and uses it as the base. The click is refused with `412` when a newer version exists, the strategy is archived or another version is active since then.
+
 ## Settings route
 
 Settings are one resource with one revision counter, so the settings route uses the same rules with revision names. `GET /api/v1/settings` returns `revision`, the highest settings revision (`0` when nothing is stored). `PATCH /api/v1/settings` takes `baseRevision` next to the setting keys in the same JSON object, for example `{"port": 8787, "baseRevision": 4}`.

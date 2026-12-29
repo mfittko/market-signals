@@ -26,15 +26,18 @@ var cardCalls = map[string]string{
 	"memory":   toolCalls("save_memory", `{"content":" wait   longer ","weight":4}`),
 	"bot":      switchPair("switch_bot", "WTICO/USD M5", true),
 	"messages": switchPair("switch_pair_messages", "WTICO/USD M5", false),
+	"activate": activateCall("trend", 3),
+	"check":    checkCall("a1"),
 }
 
-// newCardServer stores rule 1 for WTICO/USD and watches only its pair, whose bot is off.
+// newCardServer stores rule 1 for WTICO/USD and the rows of seedChecks. It watches only the pair of the rule, whose bot is off.
 func newCardServer(t *testing.T) *actionServer {
 	t.Helper()
 	a := newActionServer(t)
 	seedExec(t, a.Server, `INSERT INTO instruments (symbol,name,market) VALUES ('EUR/USD','Euro','currencies'), ('WTICO/USD','WTI','commodities')`)
 	a.save(map[string]any{"watchers": "WTICO/USD|M5", "bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": false}}}})
 	a.rule("WTICO/USD")
+	a.seedChecks()
 	return a
 }
 
@@ -107,7 +110,9 @@ func (a *actionServer) tables() (all string) {
 		(SELECT json_group_array(json_array(id, action, object, old_value, new_value)) FROM copilot_actions),
 		(SELECT json_group_array(json_array(id, content, weight)) FROM standing_rules),
 		(SELECT json_group_array(json_array(key, value, revision)) FROM settings),
-		(SELECT json_group_array(json_array(name, seq)) FROM sqlite_sequence WHERE name IN ('alert_rules', 'copilot_actions', 'settings_revisions')))`).Scan(&all); err != nil {
+		(SELECT json_group_array(json_array(name, version, active, archived)) FROM strategies),
+		(SELECT json_group_array(json_array(id, agent_id, snapshot_id)) FROM runs),
+		(SELECT json_group_array(json_array(name, seq)) FROM sqlite_sequence WHERE name IN ('alert_rules', 'copilot_actions', 'settings_revisions', 'snapshots', 'runs', 'run_events')))`).Scan(&all); err != nil {
 		a.t.Fatal(err)
 	}
 	return all
@@ -148,6 +153,9 @@ func TestACardShowsWhatTheServerReadAndStoresNothing(t *testing.T) {
 					"The bot will be on, but it opens nothing: the bot has no strategy with an active version; paid decisions are off, and only you can switch them on in Settings."}},
 				"messages": {"action": "switch_pair_messages", "object": "WTICO/USD M5", "old": "on", "new": "off",
 					"notes": []any{"The pair stays watched. Its bot and its alert rules do not change."}},
+				"activate": {"action": "activate_strategy", "object": "trend", "old": "v2", "new": "v3", "notes": []any{"Agents that use it now: WTI agent."}},
+				"check": {"action": "start_check", "object": "WTI agent, WTICO/USD M5", "old": nil, "new": "one run",
+					"notes": []any{"The check makes paid model calls. They stop at the daily limit of $5. Nothing is executed."}},
 			}[name]
 			before := a.tables()
 			event, click := a.card(call, `{"role":"assistant","content":"Done. I set the level to 10 on XAG/USD and saved it."}`)
@@ -220,6 +228,17 @@ func TestTwoClicksRunACardOnceWithOneLogRow(t *testing.T) {
 				want = "1 copilot switch_bot WTICO/USD M5 off on"
 			case "messages":
 				want = "1 copilot switch_pair_messages WTICO/USD M5 on off"
+			case "activate":
+				want = "1 copilot activate_strategy trend v2 v3"
+				var active string
+				if err := a.st.DB.QueryRow(`SELECT group_concat(version) FROM strategies WHERE active`).Scan(&active); err != nil || active != "3" {
+					t.Errorf("active versions %s, %v", active, err)
+				}
+			case "check": // one run for the one agent, although the pair has another enabled agent
+				want = "1 copilot start_check 1  a1"
+				if got := a.runs(); got != oneRun || !strings.Contains(bodies[0]+bodies[1], `{"id":1,"ok":true}`) {
+					t.Errorf("runs %s, answers %q", got, bodies)
+				}
 			}
 			if _, log := a.stored(); log != want {
 				t.Errorf("log %s, want %s", log, want)

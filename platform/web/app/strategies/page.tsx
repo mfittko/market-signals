@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { api, type ApiError } from '@/lib/api';
 import { ContractError, evaluationSchema, reviewsSchema, type Evaluation, type Reviews } from '@/lib/contract';
 import { FILLED, unmarkReplaced } from '@/lib/copilot-fill';
-import { strategyConflict } from '@/lib/strategy-conflict';
+import { STRATEGIES_CHANGED, strategyConflict } from '@/lib/strategy-conflict';
 import { day } from '@/lib/time';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { useCopilot } from '@/components/Copilot';
@@ -19,6 +19,8 @@ const inUse = (s?: Summary) => !!s && (s.agents > 0 || s.bots > 0);
 const matches = (s: Summary, f: Filter) => f === "all" || (f === "archived" ? s.archived : !s.archived && inUse(s) === (f === "inuse"));
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 type Version = { version: number; prompt: string; kind: 'spec' | 'prompt-only'; active: boolean; createdBy: string; createdAt: string };
+const readStrategy = (name: string) => api<{ versions: Version[]; scopes: Scope[] }>(`/strategies/${encodeURIComponent(name)}`);
+const activeOf = (versions: Version[]) => versions.find((v) => v.active) ?? versions[0];
 
 function Scorecard({ name, board, error }: { name: string; board: Evaluation['scoreboard'] | null; error: string | null }) {
   if (error) return <p role="alert" className="msg err">{error}</p>;
@@ -194,13 +196,40 @@ export default function StrategiesPage() {
     // another strategy's versions must not supply this one's baseVersion: no write panel until it loads
     if (latest.current?.name !== name) { setVersions([]); setDraft(''); }
     const request = latest.current = { name };
-    const r = await api<{ versions: Version[]; scopes: Scope[] }>(`/strategies/${encodeURIComponent(name)}`)
-      .catch((e) => { if (latest.current === request) throw e; return null; });
+    const r = await readStrategy(name).catch((e) => { if (latest.current === request) throw e; return null; });
     if (!r || latest.current !== request) return; // a later click already owns the panel
     setVersions(r.versions);
     setScopes(r.scopes ?? []);
-    setDraft((r.versions.find((v) => v.active) ?? r.versions[0]).prompt);
+    setDraft(activeOf(r.versions).prompt);
   }, []);
+  // After a click on a card of the copilot, the list shows the stored state again, and so does the open strategy while its text is
+  // a stored one. Typed text stays with the versions that it was based on, so its save meets the conflict.
+  const reread = useCallback(async () => {
+    const typed = () => {
+      const { versions, draft } = held.current, field = editor.current;
+      if (!versions.length) return false; // another strategy that open still loads
+      // a key press can stand in the field before its onChange runs
+      return versions.every((v) => v.prompt !== draft) || (field != null && field.value !== draft.replace(/\r\n?/g, '\n'));
+    };
+    try {
+      await loadList();
+      const name = latest.current?.name;
+      if (!name) return;
+      if (activeText.current == null) return await open(name);
+      if (typed()) return;
+      const request = latest.current = { name };
+      const r = await readStrategy(name);
+      if (latest.current !== request || typed()) return;
+      // rendered at once, so no key press comes between the check and the new text; a loaded older version stays in the editor
+      const replace = activeText.current == null || held.current.draft === activeText.current;
+      flushSync(() => { setVersions(r.versions); setScopes(r.scopes ?? []); if (replace) setDraft(activeOf(r.versions).prompt); });
+    } catch (e) { setMsg((m) => m ?? { ok: false, text: errorText(e) }); }
+  }, [loadList, open]);
+  useEffect(() => {
+    const onChanged = () => void reread();
+    addEventListener(STRATEGIES_CHANGED, onChanged);
+    return () => removeEventListener(STRATEGIES_CHANGED, onChanged);
+  }, [reread]);
   // Opens the strategy that the address names. The copilot calls it again for a new address, also while the wizard is open.
   // For the shown strategy it only ends an earlier visit that still loads, so the typed text stays.
   // It loads a shown strategy again when its text is missing, for example after a failed read.
@@ -231,8 +260,9 @@ export default function StrategiesPage() {
   const shown = (list ?? []).filter((s) => matches(s, filter) && s.name.toLowerCase().includes(q.trim().toLowerCase()));
   const cur = list?.find((s) => s.name === sel);
   const archived = !!cur?.archived;
-  const active = versions.find((v) => v.active) ?? versions[0];
+  const active = activeOf(versions);
   const activeText = useRef<string | undefined>(undefined); activeText.current = active?.prompt;
+  const held = useRef({ versions, draft }); held.current = { versions, draft }; // for an answer that arrives later
   const copilot = useCopilot(), opened = !wizard && active?.active && sel; // the shown strategy, when the api has an active text of it
   useLayoutEffect(() => {
     copilot.report({ strategy: opened || undefined, selected: wizard ? null : sel, visit });

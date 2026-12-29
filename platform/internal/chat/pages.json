@@ -11,7 +11,7 @@
     "title": "Instrument",
     "shows": "The chart of one instrument in one timeframe with its signals, paper trades, follow-through watches, news, prediction and agents. The operator starts agent checks here.",
     "id": "the instrument with an optional timeframe, as XAG/USD or XAG/USD M5",
-    "actions": ["draft_alert_rule", "save_memory"]
+    "actions": ["draft_alert_rule", "save_memory", "start_check"]
   },
   {
     "name": "portfolio",
@@ -32,14 +32,15 @@
     "values": { "Filter strategies": ["In use", "Unused", "Archived", "All"] },
     "filters": ["Filter strategies"],
     "forms": [{ "name": "Strategy text", "fields": ["Strategy prompt"] }],
-    "actions": ["save_strategy"]
+    "actions": ["save_strategy", "activate_strategy"]
   },
   {
     "name": "runs",
     "title": "Runs",
     "shows": "The newest agent runs with status, proposal and result, the agents and the pipeline health. The operator starts a research run here.",
     "values": { "Only failed or rejected": ["on", "off"] },
-    "filters": ["Instrument", "Only failed or rejected"]
+    "filters": ["Instrument", "Only failed or rejected"],
+    "actions": ["start_check"]
   },
   {
     "name": "run",

@@ -70,7 +70,12 @@ func scanAgent(r scanner) (Agent, error) {
 }
 
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+agentCols+` FROM agents ORDER BY id`)
+	return ReadAgents(ctx, s.DB)
+}
+
+// ReadAgents lists the agents through the database or the transaction of the caller.
+func ReadAgents(ctx context.Context, q rowQuerier) ([]Agent, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+agentCols+` FROM agents ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

@@ -18,7 +18,10 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
+	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/memory"
+	"github.com/mfittko/market-signals/platform/internal/prediction"
+	"github.com/mfittko/market-signals/platform/internal/queue"
 	"github.com/mfittko/market-signals/platform/internal/rules"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
@@ -35,7 +38,7 @@ type copilotCard struct {
 	New     any      `json:"new"`
 	Notes   []string `json:"notes"`
 	Watched *bool    `json:"watched,omitempty"` // only for a rule draft
-	state   string   // what the text of a bot card depends on. Only fixed reads it, so neither the browser nor the model gets it.
+	state   string   // what a change depends on and the card does not show. Only fixed reads it, so neither the browser nor the model gets it.
 }
 
 // fixed is the part of the card that must be the same at the click. The operator can edit the new expiry of a rule draft,
@@ -54,8 +57,9 @@ func (c copilotCard) fixed() string {
 type copilotChange struct {
 	card     copilotCard
 	atOnce   bool // without a click, but with an Undo
+	untried  bool // no trial before the card, because run needs the market data that the server reads after the click
 	old, new string
-	run      func() (object int64, err error) // object is 0 for a pair, which has no number
+	run      func() (object int64, err error) // object is 0 for a pair or a strategy, which has no number
 }
 
 // copilotActions builds the change of each action. A builder reads the state in the given transaction and writes nothing.
@@ -66,9 +70,12 @@ var copilotActions = map[string]func(*Server, context.Context, *sql.Tx, map[stri
 	"save_memory":          (*Server).saveMemory,
 	"switch_bot":           (*Server).switchBot,
 	"switch_pair_messages": (*Server).switchPairMessages,
+	"activate_strategy":    (*Server).activateStrategy,
+	startCheck:             (*Server).startCheck,
 }
 
 const (
+	startCheck      = "start_check"      // the only action whose click reads market data
 	draftRule       = "draft_alert_rule" // the only action whose click carries an expiry
 	ruleDraftExpiry = 7 * 24 * time.Hour
 )
@@ -96,7 +103,7 @@ func (s *Server) act(ctx context.Context, tx *sql.Tx, action string, args map[st
 	if seen != nil && (chat.IsRefusal(err) || err == nil && c.card.fixed() != seen.fixed()) {
 		err = errChanged
 	}
-	if err != nil {
+	if err != nil || seen == nil && c.untried {
 		return c, 0, 0, err
 	}
 	if object, err = c.run(); refusedWrite(err) {
@@ -117,7 +124,7 @@ func (s *Server) act(ctx context.Context, tx *sql.Tx, action string, args map[st
 // refusedWrite tells a refusal of the stores, which the operator can correct, from a failure.
 func refusedWrite(err error) bool {
 	_, unwatched := errors.AsType[settings.PairError](err)
-	return unwatched || errors.Is(err, settings.ErrInvalid) || errors.Is(err, rules.ErrInvalid) || errors.Is(err, rules.ErrLimit)
+	return unwatched || errors.Is(err, settings.ErrInvalid) || errors.Is(err, rules.ErrInvalid) || errors.Is(err, rules.ErrLimit) || errors.Is(err, queue.ErrSnapshotTooLarge)
 }
 
 // runAction makes a change at once and shows it to the operator. A change that needs a click runs only as a trial, which is
@@ -177,6 +184,11 @@ func (s *Server) chatConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	case b.ExpiresAt != nil:
 		args["expiresAt"] = *b.ExpiresAt
+	case p.card.Action == startCheck:
+		if err := s.readMarket(r.Context(), args, p.card.Object); err != nil {
+			fail(http.StatusConflict, err.Error())
+			return
+		}
 	}
 	p.used = true
 	var id int64
@@ -517,9 +529,13 @@ func botNotes(ctx context.Context, tx *sql.Tx, values map[string]any, pair strin
 	if len(reasons) > 0 {
 		return []string{"The bot will be on, but it opens nothing: " + strings.Join(reasons, "; ") + "."}, state, nil
 	}
-	_, limit := spend.Config(values)
 	return []string{fmt.Sprintf("The bot can open paper positions from the next completed bar. Strategy: %s v%d. Each event of the pair makes at most one paid model call. "+
-		"Calls stop at the daily limit of $%s.", active.Name, active.Version, strconv.FormatFloat(limit, 'f', -1, 64))}, state, nil
+		"Calls stop at the daily limit of $%s.", active.Name, active.Version, dailyLimit(values))}, state, nil
+}
+
+func dailyLimit(values map[string]any) string {
+	_, limit := spend.Config(values)
+	return strconv.FormatFloat(limit, 'f', -1, 64)
 }
 
 // switchPairMessages changes only the entry of one watched pair in mutedPairs.
@@ -553,6 +569,214 @@ func (s *Server) switchPairMessages(ctx context.Context, tx *sql.Tx, args map[st
 	}
 	return pairSwitch(ctx, tx, pair, on, map[string]any{"mutedPairs": strings.Join(entries, ",")},
 		"The pair stays watched. Its bot and its alert rules do not change."), nil
+}
+
+// firstNames keeps a long list readable on a phone.
+func firstNames(names []string) string {
+	const most = 5
+	if len(names) > most {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:most], ", "), len(names)-most)
+	}
+	return strings.Join(names, ", ")
+}
+
+// activateStrategy makes an existing version of a strategy the active one, by the rules of the route.
+func (s *Server) activateStrategy(ctx context.Context, tx *sql.Tx, args map[string]any) (c copilotChange, err error) {
+	list, err := strategyList(ctx, tx)
+	if err != nil {
+		return c, err
+	}
+	name, _ := args["strategy"].(string)
+	i := slices.IndexFunc(list, func(x strategySummary) bool { return x.Name == name })
+	if i < 0 {
+		var known []string
+		for _, x := range list {
+			if !x.Archived {
+				known = append(known, x.Name)
+			}
+		}
+		return c, chat.Refuse("strategy: unknown, expected one of: %s", cutText(strings.Join(known, ", "), pageLimit/2))
+	}
+	if list[i].Archived {
+		return c, chat.Refuse("strategy: %s is archived, so none of its versions can be activated. The operator can restore it on the Strategies page", name)
+	}
+	number, _ := args["version"].(float64) // a missing or wrong one is 0, which no strategy has
+	var highest int
+	var found bool
+	var versions string
+	var next strategy.Active
+	if err := tx.QueryRowContext(ctx, `SELECT max(version), count(*) FILTER (WHERE version=$2 AND NOT archived) > 0,
+			group_concat(version, ', ' ORDER BY version DESC) FILTER (WHERE NOT archived),
+			coalesce(max(instruments) FILTER (WHERE version=$2), '')
+		FROM strategies WHERE name=$1`, name, number).Scan(&highest, &found, &versions, &next.Instruments); err != nil {
+		return c, err
+	}
+	version, active := int(number), list[i].ActiveVersion
+	if !found {
+		return c, chat.Refuse("version: %s has no such version, expected one of: %s", name, cutText(versions, pageLimit/2))
+	}
+	if active != nil && *active == version {
+		return c, chat.Refuse("v%d of %s is already the active version, so nothing changed", version, name)
+	}
+	agents, err := queue.ReadAgents(ctx, tx)
+	if err != nil {
+		return c, err
+	}
+	cfg, err := settings.Load(ctx, tx)
+	if err != nil {
+		return c, err
+	}
+	var users, pairs, outside, leaving, notes []string
+	var other string
+	for _, a := range agents {
+		if a.StrategyName == name {
+			users = append(users, a.Name)
+		}
+	}
+	// botPairs leaves out a bot that the active version does not cover, but the new version can start it.
+	// A flat bot has no strategy of its own, so the activation can give it this one or move it to another one.
+	after := strategy.Activated{Store: strategy.Store{Q: tx}, Name: name, Version: version}
+	has := func(b strategy.BotFor) bool { return b.Enabled && b.StrategyName != nil && *b.StrategyName == name }
+	for _, pair := range slices.Sorted(maps.Keys(settings.WatchedPairs(cfg.Values))) {
+		instrument, granularity, _ := strings.Cut(pair, "|")
+		bot, err := strategy.ResolveBotFor(ctx, cfg.Values, instrument, granularity, after)
+		if err != nil {
+			return c, err
+		}
+		now, err := strategy.ResolveBotFor(ctx, cfg.Values, instrument, granularity, after.Store)
+		if err != nil {
+			return c, err
+		}
+		if has(now) && !has(bot) { // only flat bots, so all of them get the same strategy, and after an activation there is one
+			leaving, other = append(leaving, shownPair(pair)), *bot.StrategyName
+		}
+		if !has(bot) {
+			continue
+		}
+		pairs = append(pairs, shownPair(pair))
+		if !next.InScope(instrument, granularity) {
+			outside = append(outside, shownPair(pair))
+		}
+	}
+	if len(users) > 0 {
+		notes = append(notes, "Agents that use it now: "+firstNames(users)+".")
+	}
+	if len(pairs) > 0 {
+		notes = append(notes, "Bots that are on and have this strategy: "+firstNames(pairs)+".")
+	}
+	if len(outside) > 0 {
+		notes = append(notes, fmt.Sprintf("v%d does not cover %s, so a bot there opens nothing.", version, firstNames(outside)))
+	}
+	if len(leaving) > 0 {
+		notes = append(notes, fmt.Sprintf("Bots that change from %s to %s with the activation: %s.", name, other, firstNames(leaving)))
+	}
+	if len(notes) == 0 {
+		notes = []string{"No agent and no bot that is on uses it now."}
+	}
+	state, err := json.Marshal([]any{highest, users, pairs, leaving})
+	c = copilotChange{card: copilotCard{Object: name, New: fmt.Sprintf("v%d", version), Notes: notes, state: string(state)}, new: fmt.Sprintf("v%d", version),
+		run: func() (int64, error) {
+			_, err := activateTx(ctx, tx, name, version, &highest)
+			return 0, err
+		}}
+	if active != nil {
+		c.old = fmt.Sprintf("v%d", *active)
+		c.card.Old = c.old
+	}
+	return c, err
+}
+
+// findAgent reads the agent with the id of a tool call. The refusal of an unknown id lists the known agents.
+func findAgent(ctx context.Context, q reader, id any) (queue.Agent, error) {
+	list, err := queue.ReadAgents(ctx, q)
+	if err != nil {
+		return queue.Agent{}, err
+	}
+	var known []map[string]any
+	for _, a := range list {
+		if a.ID == id {
+			return a, nil
+		}
+		known = append(known, map[string]any{"agent": a.ID, "name": a.Name, "pair": a.Instrument + " " + a.Granularity})
+	}
+	data, err := fitPage(map[string]any{}, map[string]pageList{"agents": {known, len(known)}})
+	if err != nil {
+		return queue.Agent{}, err
+	}
+	return queue.Agent{}, chat.Refuse("agent: unknown id, expected one of: %s", data)
+}
+
+func agentObject(a queue.Agent) string {
+	return fmt.Sprintf("%s, %s %s", a.Name, a.Instrument, a.Granularity)
+}
+
+// readMarket reads the market data of a check into args, after the click and before its transaction, because the read can use
+// the network. object is the object of the card. A failed read is a refusal, because nothing is stored.
+func (s *Server) readMarket(ctx context.Context, args map[string]any, object string) error {
+	a, err := findAgent(ctx, s.st.DB, args["agent"])
+	if chat.IsRefusal(err) || err == nil && agentObject(a) != object {
+		return nil // the transaction finds the change and refuses the click
+	}
+	if err == nil {
+		args["market"], err = s.operatorSnapshot(ctx, a)
+	}
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, marketdata.ErrStale):
+		return chat.Refuse("The market data of %s %s is too old or incomplete, so nothing started. The Desk shows the state of the system. Try again when new bars have arrived.", a.Instrument, a.Granularity)
+	}
+	s.log.Error("market data for a check", "err", err)
+	return chat.Refuse("The market data could not be read, so nothing started. Try again.")
+}
+
+// startCheck makes one run for one agent.
+func (s *Server) startCheck(ctx context.Context, tx *sql.Tx, args map[string]any) (c copilotChange, err error) {
+	a, err := findAgent(ctx, tx, args["agent"])
+	if err != nil {
+		return c, err
+	}
+	cfg, err := settings.Load(ctx, tx)
+	if err != nil {
+		return c, err
+	}
+	state, err := json.Marshal(a)
+	return copilotChange{
+		card:    copilotCard{Object: agentObject(a), New: "one run", Notes: checkNotes(a, cfg.Values), state: string(state)},
+		untried: true, new: a.ID,
+		run: func() (int64, error) {
+			market, _ := args["market"].(json.RawMessage) // from readMarket only, because no argument of a model has this type
+			var of struct{ Instrument, Granularity string }
+			if json.Unmarshal(market, &of) != nil || of.Instrument != a.Instrument || of.Granularity != a.Granularity {
+				return 0, errChanged // the agent had another pair during the read
+			}
+			res, err := s.st.IngestTx(ctx, tx, operatorRun("operator", a, market))
+			if err != nil {
+				return 0, err
+			}
+			if len(res.Runs) != 1 || !res.Runs[0].Created {
+				return 0, fmt.Errorf("a check of agent %s made the runs %v, want one new run", a.ID, res.Runs)
+			}
+			return res.Runs[0].RunID, nil
+		},
+	}, err
+}
+
+// checkNotes says what a check of an agent costs. Any runtime that is not known to be free counts as paid.
+func checkNotes(a queue.Agent, values map[string]any) []string {
+	switch a.Runtime {
+	case "mock":
+		return []string{"The check makes no paid model call. Nothing is executed."}
+	case spend.ClaudeCode:
+		return []string{"The check uses your Claude Code subscription. The daily limit does not apply. Nothing is executed."}
+	}
+	notes := []string{fmt.Sprintf("The check makes paid model calls. They stop at the daily limit of $%s. Nothing is executed.", dailyLimit(values))}
+	key, _ := values["TYPESAFE_API_KEY"].(string)
+	// the worker offers the tool by the first two, and the server answers it only with the last one
+	if slices.Contains(a.AllowedTools, "get_prediction") && domain.PredictionGranularity(a.Granularity) && prediction.Active(key, values["predictionEnabled"]) {
+		notes = append(notes, "It can also ask for a prediction. The daily limit does not count that call.")
+	}
+	return notes
 }
 
 func (s *Server) switchAlertRule(ctx context.Context, tx *sql.Tx, args map[string]any) (c copilotChange, err error) {
