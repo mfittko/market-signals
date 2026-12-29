@@ -482,13 +482,22 @@ scenario('the copilot opens a chart before the answer ends, and the way back lea
     await expect(copilot(page).locator('.copilot-sees strong')).toHaveText(title);
     await finish(page, chats, 2 + i);
   }
-  // a broken connection keeps the way back, and no tool seems to run
+  // while another timeframe loads, the way back names and opens the shown one
+  const read = await heldBy(page, ...changes[0]);
   await askOpen(page, chats, 4, opening('runs', '', 'Runs'));
   await isOn(page, '/runs');
-  await chats.send(4, { type: 'tool', name: 'sentinel_news', state: 'running' });
+  await read.continue();
+  await finish(page, chats, 4);
+  await backTo(page, title).click();
+  await isOn(page, chart);
+  await expect(copilot(page).locator('.copilot-sees strong')).toHaveText(title, { timeout: WAIT_MS });
+  // a broken connection keeps the way back, and no tool seems to run
+  await askOpen(page, chats, 5, opening('runs', '', 'Runs'));
+  await isOn(page, '/runs');
+  await chats.send(5, { type: 'tool', name: 'sentinel_news', state: 'running' });
   const tools = conversation(page).getByRole('list', { name: 'Tools used', exact: true });
   await see(tools, 'the running tool', 'console.log');
-  await chats.fail(4);
+  await chats.fail(5);
   await see(copilot(page).getByRole('alert').filter({ hasText: 'Load failed' }), 'Load failed', 'console.log');
   await expect(tools).toHaveCount(0);
   await backTo(page, title).click();
@@ -531,6 +540,10 @@ scenario('the copilot opens each page of the fixture, another timeframe and anot
     await see(copilot(page).getByRole('alert').filter({ hasText: 'Invalid chat event.' }), 'Invalid chat event.', 'console.log');
     await staysOn(page, `/strategies?name=${one}`);
   }
+  // the strategies that the copilot opened on the page are no steps of the browser history
+  await page.goBack();
+  await isOn(page, '/instruments/smoke-test?granularity=H1');
+  await expect(sees).toContainText('Smoke test, H1', { timeout: WAIT_MS });
   // the list read of the page itself ends first, and the strategy of the copilot still opens
   const list = BASE + '/api/v1/strategies', reads = [];
   await goTo(page, '/catalogue');
@@ -656,6 +669,12 @@ scenario('on a phone the copilot closes when it opens a page, and its answer con
   await expect(status).toHaveCount(1);
   await openCopilot(page);
   await expect(status).toHaveCount(0);
+  // the panel also uncovers the page that is already shown
+  await askOpen(page, chats, 1, opening('portfolio', '', 'Portfolio'));
+  await expect(copilot(page)).toBeHidden();
+  await expect(copilotButton(page)).toBeFocused();
+  await expect(status).toHaveCount(1);
+  await staysOn(page, '/portfolio');
 });
 
 scenario('stop keeps the chat draft and late list errors preserve recovery guidance', async (page) => {

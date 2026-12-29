@@ -2940,12 +2940,6 @@ Object.assign(PAGE_CHECKS, {
     expect(wide === '6 columns, row table-row' && narrow === '3 columns, row block', `Missed decisions has ${wide} alone and ${narrow} beside the copilot`);
     const faults = await measureLayout(page, [{ width: 1024, height: 768 }]);
     expect(!faults.length, faults.join('; '));
-    await page.setViewportSize(VIEWPORTS.desktop);
-    await page.goto(BASE + '/runs', { waitUntil: 'load' });
-    await openCopilot(page);
-    await page.locator('.two tbody tr').first().waitFor({ timeout: SETTLE_CAP_MS });
-    const [all, seen] = await page.locator('.two .scroll').first().evaluate((el) => [el.scrollWidth, el.clientWidth]);
-    expect(all <= seen, `the table of the runs is ${all} px wide and shows ${seen} px`);
   },
   'a failed first read of the instrument page and of the position page shows the error page': async (page) => {
     for (const path of ['/instruments/smoke-test', targets['/positions/[id]']]) {

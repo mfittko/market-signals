@@ -593,7 +593,8 @@ is the only list of these pages. The description of the tool, its check and its 
 - A wrong name or id opens nothing. The result names the valid ones, and the model can call again. After one opened page,
   every further call of the answer is refused.
 - The event acts on the page that is open when it arrives. When the operator typed there, the console asks first. Typing in
-  a field of the page sets one flag, and a change of the path clears it.
+  a field of the page sets one flag. A change of the path clears it, and so does the copilot when it opens another strategy
+  on the Strategies page.
 
 ## Follow-through watches
 

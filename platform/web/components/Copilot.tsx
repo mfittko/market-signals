@@ -27,7 +27,7 @@ const onBeside = (changed: () => void) => {
 // The menu, the page and the panel of the copilot. It stays mounted while the pages change, so the conversation, a running
 // answer and the typed text stay too, also in a closed panel.
 export function Copilot({ children }: { children: ReactNode }) {
-  const path = usePathname(), [, section, slug] = path.split('/'), { push } = useRouter();
+  const path = usePathname(), [, section, slug] = path.split('/'), { push, replace } = useRouter();
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState<Shown | null>(null);
   const [asked, setAsked] = useState<{ label: string; go: () => void } | null>(null);
@@ -52,15 +52,18 @@ export function Copilot({ children }: { children: ReactNode }) {
     const go = () => {
       const { selected, visit, ...from } = here.current, same = isShown(to);
       const href = to.href ?? pageAddress(to.page, to.id)!;
-      // a tap on the Strategies page opens another strategy without a change of the address
-      opened?.(same ? undefined : { ...from, href: (selected && pageAddress('strategies', selected)) || location.href.slice(location.origin.length) });
-      // a change to another page or timeframe that still loads would replace the shown page, and the push cancels it
+      // a click on a timeframe changes the address before the chart
       const timeframe = new URLSearchParams(location.search).get('granularity');
-      if (same && !leaving() && (to.page !== 'instrument' || !timeframe || from.id.endsWith(` ${timeframe}`))) return;
-      push(href);
+      const loading = from.page === 'instrument' && from.id && timeframe && !from.id.endsWith(` ${timeframe}`);
+      // a tap on the Strategies page opens another strategy without a change of the address
+      const at = selected ? pageAddress('strategies', selected) : loading && pageAddress('instrument', from.id);
+      opened?.(same ? undefined : { ...from, href: at || location.href.slice(location.origin.length) });
       if (!same && to.page === from.page && visit) {
+        replace(href); // the page reads its address only once, so it would not follow the history of the browser
         typed.current = false;
         visit(new URL(href, location.origin).searchParams.get('name'));
+      } else if (!same || leaving() || loading) {
+        push(href); // for the shown page it cancels a change to another page or timeframe that still loads
       }
       if (!beside().matches && !panel.current!.hidden) toggle(false);
       if (panel.current!.hidden) setStatus(`Opened ${to.label}`);
@@ -69,7 +72,7 @@ export function Copilot({ children }: { children: ReactNode }) {
     if (!typed.current || isShown(to)) return go();
     setAsked({ label: to.label, go });
     dialog.current!.showModal();
-  }, [push, toggle]);
+  }, [push, replace, toggle]);
   const onInput = (e: FormEvent) => {
     if ((e.target as Element).matches('textarea, input:not([type=checkbox], [type=radio], [type=range])')) typed.current = true;
   };
