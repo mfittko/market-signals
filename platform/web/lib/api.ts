@@ -39,9 +39,9 @@ export type Health = {
   degraded: { name: string; detail: string }[];
   botModelCalls: boolean; // the switch for the paid decisions of the paper bots
   // A null halt means an unseeded account.
-  bots?: { combo: string; lastDecisionAt: string | null; ageMin: number | null; pause: BotPause | null }[];
-  halted?: boolean | null;
-  llm?: { lastOkAt: string | null };
+  bots: { combo: string; lastDecisionAt: string | null; ageMin: number | null; pause: BotPause | null }[];
+  halted: boolean | null;
+  llm: { lastOkAt: string | null };
 };
 // The active pause of one paper bot. The id is the one that the resume route takes.
 export type BotPause = { id: number; at: string; reason: string; loss: number; limit: number; startingBalance: number };
@@ -88,11 +88,11 @@ export function engineDecision(r: Pick<Run, 'legacyDecision'>): Decision | undef
 }
 
 export type InstrumentDetail = {
-  botState?: {
+  botState: {
     configured: boolean; enabled: boolean; halted: boolean | null; strategyName: string | null; strategyRef: string | null;
     openPosition: { side: 'long' | 'short'; unrealized: number } | null;
   };
-  botDecisions?: Record<string, { action: string; outcome: 'successful' | 'failed' | null }>;
+  botDecisions: Record<string, { action: string; outcome: 'successful' | 'failed' | null }>;
   symbol: string; slug: string; name: string; market: string; granularity: string;
   granularities: { granularity: string; candles: number; last: string | null }[];
   candles: { time: string; open: number; high: number; low: number; close: number; volume: number }[];

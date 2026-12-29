@@ -139,7 +139,7 @@ export default function Desk() {
     api<Health>('/health').then((h) => {
       if (dead) return;
       healthFailed.current = false;
-      setHealth(h); setMode(h.mode); setPausedPairs((h.bots ?? []).filter((b) => b.pause).map((b) => b.combo));
+      setHealth(h); setMode(h.mode); setPausedPairs(h.bots.filter((b) => b.pause).map((b) => b.combo));
     }).catch(() => { if (!dead) { healthFailed.current = true; setHealth(null); } });
     return () => { dead = true; };
   }, [minute, healthRetry]);

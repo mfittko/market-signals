@@ -212,7 +212,7 @@ func TestHookWritesNoModelOrLedgerRow(t *testing.T) {
 	}
 }
 
-func TestHookEndsAWatchAfterAReturnPastItsHardDeadline(t *testing.T) {
+func TestHookEndsAWatchAfterAStopPastItsHardDeadline(t *testing.T) {
 	for name, tc := range map[string]struct {
 		bars      int // M1 bars from 11 hours before the opening on
 		outcome   string

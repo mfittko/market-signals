@@ -149,7 +149,7 @@ function PipelineHealth({ h }: { h: Health }) {
   const { leases } = h.stats;
   const pass = h.monitor.lastPassAgeSeconds;
   const overdue = h.degraded.some((d) => d.name === 'monitor_overdue');
-  const cause = h.bots && h.halted == null && 'paper account not seeded';
+  const cause = h.halted === null && 'paper account not seeded';
   return (
     <Card title="Pipeline health" className="chart-card" aside={
       <span className="chips">

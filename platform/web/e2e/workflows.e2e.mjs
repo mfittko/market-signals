@@ -2799,7 +2799,8 @@ scenario('a new watch message raises one browser notification and its link opens
   await page.route(WATCHES, (route) => route.fulfill(answer));
   await page.route('**/api/v1/runs?limit=40', (route) => route.fulfill({ json: { runs: [{ id: 7, status: 'succeeded', agentName: 'E2E agent', finishedAt: '2026-12-22T09:00:00Z', proposal: { action: 'open', side: 'long' } }] } }));
   const granularities = ['M1', 'M5'].map((granularity) => ({ granularity, candles: 0, last: null }));
-  await page.route('**/api/v1/instruments/smoke-test?granularity=M1', (route) => route.fulfill({ json: { symbol: 'SMOKE/TEST', slug: 'smoke-test', name: 'Smoke test', market: 'test', granularity: 'M1', granularities, candles: [], signals: [], trades: [], agents: [] } }));
+  const botState = { configured: false, enabled: false, halted: false, strategyName: null, strategyRef: null, openPosition: null };
+  await page.route('**/api/v1/instruments/smoke-test?granularity=M1', (route) => route.fulfill({ json: { botState, botDecisions: {}, symbol: 'SMOKE/TEST', slug: 'smoke-test', name: 'Smoke test', market: 'test', granularity: 'M1', granularities, candles: [], signals: [], trades: [], agents: [] } }));
   const raised = await recordNotifications(page);
   await page.clock.install({ time: '2026-12-22T12:05:00Z' });
   // loads the page with this event and checks the raised titles and the feed row of the event

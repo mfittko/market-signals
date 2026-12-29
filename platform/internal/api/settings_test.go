@@ -70,7 +70,7 @@ func TestSettingsRouteKeepsThePairOfAnOpenPosition(t *testing.T) {
 	}
 }
 
-func TestSettingsRouteRefusesNULAndStoresNothing(t *testing.T) {
+func TestSettingsRouteRefusesAnInvalidFieldAndStoresNothing(t *testing.T) {
 	api := settingsServer(t)
 	if code, out := call(t, "PATCH", api+"/settings", "", `{"port":8787,"model":"m1"}`, nil); code != http.StatusOK {
 		t.Fatal(code, out)

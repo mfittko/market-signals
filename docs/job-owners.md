@@ -526,8 +526,14 @@ backup in the default folder of a manual `backup.sh` run does not count.
 ### Live switch
 
 This section is the record of the switch on 2026-12-23. For another copy that takes over a Node book, steps 1, 2, 4, 5
-and 6 still apply. In step 3, leave out the `PUT` and the `GET` of the removed flag. Before step 2, set `enabled` to
-`false` in each `bot.bots` entry with the `PATCH` of step 4, because the Go bot trades as soon as the api starts.
+and 6 still apply. Leave out the `owners.bot` sentence of step 2, and the `PUT` and the `GET` of the removed flag in
+step 3. What comes before step 2 depends on the Go store:
+
+- [A new copy](../platform/README.md#start-a-new-copy) runs step 2 before its first api start, because that start creates
+  a paper account and the import then cannot create one. Keep the api stopped until the import is committed, also after a
+  failed dry run. A new store holds no `bot.bots` entry, so it needs no `PATCH`.
+- If the store already holds `bot.bots` entries, set `enabled` to `false` in each one with the `PATCH` of step 4 before
+  step 2, because the Go bot trades as soon as the api starts.
 
 These are owner steps. No writer runs during the transfer, and only the selected Go combos write after it. The
 switch starts from a flat Node book: a disabled Node combo never closes its positions, and the
