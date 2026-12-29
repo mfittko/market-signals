@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -89,10 +88,6 @@ func writePrecondition(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// A name starts with a letter or digit and does not end with a space, so "Trend" and
-// "Trend " cannot become two strategies. Case is checked in saveVersion.
-var strategyName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9 _.\-]{0,62}[A-Za-z0-9_.\-])?$`)
-
 type strategySummary struct {
 	Name          string    `json:"name"`
 	ActiveVersion *int      `json:"activeVersion"`
@@ -117,14 +112,22 @@ func botPairs(ctx context.Context, q interface {
 }
 
 func (s *Server) listStrategies(w http.ResponseWriter, r *http.Request) {
-	bots, err := botPairs(r.Context(), s.st.DB)
+	list, err := s.strategyList(r.Context())
 	if err != nil {
 		s.fail500(w, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"strategies": list})
+}
+
+func (s *Server) strategyList(ctx context.Context) ([]strategySummary, error) {
+	bots, err := botPairs(ctx, s.st.DB)
+	if err != nil {
+		return nil, err
+	}
 	// the newest created_at comes from the joined row, a plain column, so SQLite reads it as a time;
 	// a strategy is archived when every version is
-	rows, err := s.st.DB.QueryContext(r.Context(), `
+	rows, err := s.st.DB.QueryContext(ctx, `
 		SELECT g.name, g.active_version, g.n,
 		  (SELECT count(*) FROM agents a WHERE a.strategy_name = g.name),
 		  l.created_at, g.archived
@@ -137,25 +140,19 @@ func (s *Server) listStrategies(w http.ResponseWriter, r *http.Request) {
 		  AND l.version = (SELECT version FROM strategies v WHERE v.name = g.name ORDER BY created_at DESC, version DESC LIMIT 1)
 		ORDER BY g.name`)
 	if err != nil {
-		s.fail500(w, err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	out := []strategySummary{}
 	for rows.Next() {
 		var x strategySummary
 		if err := rows.Scan(&x.Name, &x.ActiveVersion, &x.Versions, &x.Agents, &x.UpdatedAt, &x.Archived); err != nil {
-			s.fail500(w, err)
-			return
+			return nil, err
 		}
 		x.Bots = len(bots[x.Name])
 		out = append(out, x)
 	}
-	if err := rows.Err(); err != nil {
-		s.fail500(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"strategies": out})
+	return out, rows.Err()
 }
 
 type strategyVersion struct {
@@ -244,7 +241,7 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 		spec = string(norm)
 	}
 	switch {
-	case !strategyName.MatchString(name):
+	case !settings.StrategyName.MatchString(name): // the write below also checks the case
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name: letters, digits, space, dot, dash or underscore, up to 64, no leading or trailing space"})
 		return
 	case b.Prompt == "":

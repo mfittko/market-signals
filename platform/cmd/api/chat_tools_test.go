@@ -95,7 +95,8 @@ esac`)
 	names := []string{"fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", "market_prediction", "save_memory", "save_strategy", "save_gate_prompt"}
 	args := []string{"{}", "{}", "{}", `{"market":"commodities","slugs":"gold"}`, "{}", `{"content":"wait"}`,
 		`{"name":"trend","prompt":"Wait for a confirmed breakout"}`, `{"gate":"filter","prompt":"Wait"}`}
-	want := []string{"FX story", "Breaking story", "Archive story", "3456", "Advisory prediction", "operator confirmation", "NOT active", "NOT active"}
+	const second = "ask for the next change in a new message" // one answer makes one draft or proposal
+	want := []string{"FX story", "Breaking story", "Archive story", "3456", "Advisory prediction", "operator confirmation", second, second}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages []struct{ Role, Content string }
@@ -136,10 +137,7 @@ esac`)
 		?,'typesafe-jev',NULL,'short','{"short":1,"long":0,"no_trade":0}',0.5,3,1,1,'{}')`, time.Now().UTC().Format("2006-01-02T15:04:05.000Z")); err != nil {
 		t.Fatal(err)
 	}
-	// a running engine must not take part in a turn, not even in the two save tools
-	engine := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { t.Error("engine request", r.Method, r.URL) }))
-	defer engine.Close()
-	cfg := api.Config{EngineURL: engine.URL}
+	cfg := api.Config{}
 	configureChat(&cfg, st.DB, "", slog.Default())
 	cfg.ChatTools = chatTools(st.DB, client)
 	if out := sendChat(t.Context(), api.New(cfg, st, slog.Default()).Handler()); !strings.Contains(out, `"type":"done"`) {
@@ -147,7 +145,7 @@ esac`)
 	}
 	var strategies, prompts, rules int
 	if err := st.DB.QueryRow(`SELECT (SELECT count(*) FROM strategies WHERE NOT active),
-		(SELECT count(*) FROM prompt_versions WHERE NOT active), (SELECT count(*) FROM standing_rules)`).Scan(&strategies, &prompts, &rules); err != nil || strategies != 1 || prompts != 1 || rules != 0 {
+		(SELECT count(*) FROM prompt_versions WHERE NOT active), (SELECT count(*) FROM standing_rules)`).Scan(&strategies, &prompts, &rules); err != nil || strategies != 0 || prompts != 0 || rules != 0 {
 		t.Fatal(strategies, prompts, rules, err)
 	}
 	t.Setenv("GNEWS_BACKGROUND", "invalid")

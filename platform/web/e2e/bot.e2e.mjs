@@ -17,7 +17,7 @@ try {
   for (const width of [1440, 390]) {
     const page = await browser.newPage({ baseURL, locale: 'en-US', viewport: { width, height: 900 } });
     const health = await (await page.request.get('/api/v1/health')).json();
-    assert.equal(health.engine.configured, false);
+    assert.equal(health.engine, undefined);
     assert.equal(health.halted, false);
     assert.ok(health.llm.lastOkAt);
     assert.equal(health.bots.find(b => b.combo === 'WTICO/USD|M5').lastDecisionAt, health.llm.lastOkAt);
@@ -50,6 +50,7 @@ try {
           const response = await route.fetch();
           const json = await response.json();
           json.portfolio.realizedTotal = total;
+          json.portfolio.cash = 900 + (total ?? 10);
           json.portfolio.equity = 1006 + (total ?? 10);
           await route.fulfill({ response, json });
         });
@@ -67,6 +68,8 @@ try {
           const [trade] = json.portfolio.trades;
           trade.entry_time = new Date(+new Date(trade.close_time) - 2 * 86400e3).toISOString();
           json.portfolio.realizedTotal = trade.realized + carry;
+          json.portfolio.cash += carry;
+          json.portfolio.equity += carry;
           await route.fulfill({ response, json });
         });
         await page.goto('/portfolio');
@@ -74,7 +77,7 @@ try {
         const tip = page.locator('div.card').filter({ hasText: 'window start' });
         await tip.waitFor({ timeout: 5000 });
         const close = (await (await page.request.get('/api/v1/portfolio')).json()).portfolio.trades[0].close_time;
-        const when = await page.evaluate(t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), +new Date(close) - early);
+        const when = await page.evaluate(t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), +new Date(close) - early);
         assert.match(await tip.innerText(), new RegExp(`${expected.replace('.', '\\.')} · ${when}`));
       }
       // An older poll that settles after a newer one must neither restore nor clear the newer book.

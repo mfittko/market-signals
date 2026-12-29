@@ -4,12 +4,14 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -24,6 +26,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/api"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/evaluation"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/monitor"
 	"github.com/mfittko/market-signals/platform/internal/news"
@@ -43,9 +46,8 @@ func env(k, d string) string {
 }
 
 func main() {
-	addr := flag.String("addr", env("MS_API_ADDR", "127.0.0.1:8080"), "listen address (keep it on loopback)")
+	addr := flag.String("addr", env("MS_API_ADDR", "127.0.0.1:8080"), "listen address (an address that is not loopback needs MS_LOGIN)")
 	dbPath := flag.String("db", os.Getenv("MS_DB_PATH"), "SQLite database file (default $MS_DB_PATH)")
-	engine := flag.String("engine", env("MS_ENGINE_URL", ""), "engine base URL for the health probe, e.g. http://127.0.0.1:4123")
 	seed := flag.Bool("seed", false, "create the default demo agents when missing")
 	flag.Parse()
 
@@ -60,7 +62,7 @@ func main() {
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := start(ctx, log, *addr, *dbPath, *engine, *seed, worker, ingest)
+	err := start(ctx, log, *addr, *dbPath, *seed, worker, ingest)
 	stop()
 	// start has returned, so its deferred cleanup (database close, lock release) already ran.
 	if err != nil {
@@ -69,8 +71,25 @@ func main() {
 	}
 }
 
+// consoleLogin parses the value of MS_LOGIN and refuses to serve addr without a login unless it is a loopback address.
+func consoleLogin(value, addr string) (api.Login, error) {
+	login, err := api.ParseLogin(value)
+	if err != nil || login != (api.Login{}) {
+		return login, err
+	}
+	host, _, _ := net.SplitHostPort(addr)
+	if ip, err := netip.ParseAddr(host); host != "localhost" && (err != nil || !ip.IsLoopback()) {
+		return login, fmt.Errorf("the listen address %q is not a loopback address with a port, and no login is configured; set MS_LOGIN=<name>:<password>, or listen on loopback such as 127.0.0.1:8080", addr)
+	}
+	return login, nil
+}
+
 // start prepares the database and the server, then hands both to run.
-func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, seed bool, worker, ingest string) error {
+func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool, worker, ingest string) error {
+	login, err := consoleLogin(os.Getenv("MS_LOGIN"), addr)
+	if err != nil {
+		return fmt.Errorf("refusing to start: %w", err)
+	}
 	// One control plane per database: a second reaper and monitor would duplicate or reap the first one's runs.
 	// The OS frees the stack lock when the process ends, also on os.Exit and kill -9.
 	store, release, err := db.OpenStack(ctx, dbPath, "ms-api "+addr)
@@ -79,13 +98,16 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	}
 	// covers the returns before run; run calls release itself after its loops stop, and a second call does nothing.
 	defer release()
+	if err := firstContent(ctx, store, candleSymbols, log); err != nil {
+		log.Error("the first content is not complete; repair the cause and restart the api", "err", err)
+	}
 	st := queue.NewDB(store)
 	if seed {
 		if err := seedAgents(ctx, st); err != nil {
 			return fmt.Errorf("seed: %w", err)
 		}
 	}
-	cfg := api.Config{WorkerToken: worker, IngestToken: ingest, EngineURL: engine, AllowedOrigins: parseOrigins(env("MS_ALLOWED_ORIGINS", "localhost:3000,127.0.0.1:3000")), BackupDir: os.Getenv("MS_BACKUP_DIR"), OperatorToken: os.Getenv("MS_OPERATOR_TOKEN")}
+	cfg := api.Config{WorkerToken: worker, IngestToken: ingest, AllowedOrigins: parseOrigins(env("MS_ALLOWED_ORIGINS", "localhost:3000,127.0.0.1:3000")), BackupDir: os.Getenv("MS_BACKUP_DIR"), OperatorToken: os.Getenv("MS_OPERATOR_TOKEN"), Login: login}
 	cfg.STTBin = os.Getenv("MS_STT_BIN")
 	home, _ := os.UserHomeDir()
 	claude := runtime.FindClaude(home, os.Getenv("PATH"))
@@ -121,7 +143,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath, engine string, s
 	// after the stack lock, so one api writes the journal
 	p.pullback = pullbackLoop(os.Getenv, pullbackSpec, st.DB, zone, cfg.Swing, log)
 	p.reviews = func(ctx context.Context) { evaluation.RunReviews(ctx, st.DB, log, time.Hour) }
-	log.Info("control plane starting", "addr", addr, "engine", engine)
+	log.Info("control plane starting", "addr", addr)
 	return run(ctx, p)
 }
 
@@ -222,6 +244,12 @@ const newsQueries = "../config/news-queries.json"
 // spreadsFile is the instrument spread file of the paper bot, relative to platform/ as pullbackSpec is.
 const spreadsFile = "../config/spreads.json"
 
+// candleSymbols is the instrument list of a new database, relative to platform/ as pullbackSpec is.
+const candleSymbols = "../config/candle-symbols.json"
+
+// firstBalance is the starting balance of the paper account of a new database.
+const firstBalance = 10000
+
 // botDecisionTimeout is the model deadline of one paper bot decision, the Node decision timeout. The cycle deadline
 // caps it.
 const botDecisionTimeout = 3 * time.Minute
@@ -231,7 +259,7 @@ const notesRoot = ".."
 
 // cycleHooks are the steps of each cycle in order. The rules run first, because a slow filter or bot reply can use up
 // the cycle deadline and the runner then skips the later hooks; the rules and watch hooks have their own short limit. The
-// watch runs after the flips, because it judges the sent flips of the bar, and before the slow bot. The bot runs after
+// watch runs after the flips, because it judges the flips of the bar, and before the slow bot. The bot runs after
 // the flips, as the Node cycle runs the bot of a combo after its alerts. While jobOwner.alerts is go, the flip hook makes
 // the paid filter calls through gw or the claude binary; botModelCalls covers only the bot.
 func cycleHooks(st *queue.Store, gw *runtime.Gateway, llm *runtime.LLM, claude string, zone *time.Location, log *slog.Logger) []scheduler.Hook {
@@ -301,6 +329,56 @@ func pullbackLoop(getenv func(string) string, specPath string, d *sql.DB, zone *
 // on every call, so grill, autogrill and news triage are refused at the daily cap too.
 func storeSource(d *sql.DB) runtime.ConfigSource {
 	return func(ctx context.Context) (runtime.ProviderConfig, error) { return api.CapAwareLLM(ctx, d) }
+}
+
+// firstContent gives a database without instruments a paper account, if it has none, and the instruments of the list at
+// path. The instruments come last, so the next start finishes the work after a crash. A database with an instrument gets
+// no write.
+func firstContent(ctx context.Context, d *sql.DB, path string, log *slog.Logger) error {
+	var filled bool
+	if err := d.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM instruments)`).Scan(&filled); err != nil || filled {
+		return err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var list struct {
+		Markets map[string][]struct{ Symbol, Name string }
+	}
+	if err := json.Unmarshal(b, &list); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	rows := map[string][2]string{} // symbol to name and market
+	for market, instruments := range list.Markets {
+		for _, i := range instruments {
+			if strings.TrimSpace(i.Symbol) == "" || strings.TrimSpace(i.Name) == "" {
+				return fmt.Errorf("%s: an entry of %q has no symbol or no name", path, market)
+			}
+			if _, ok := rows[i.Symbol]; ok {
+				return fmt.Errorf("%s: the symbol %q is listed twice", path, i.Symbol)
+			}
+			rows[i.Symbol] = [2]string{i.Name, market}
+		}
+	}
+	if len(rows) == 0 {
+		return fmt.Errorf("%s: the list is empty", path)
+	}
+	if err := ledger.Seed(ctx, d, firstBalance, time.Now()); err != nil {
+		return err
+	}
+	if err := db.Write(ctx, d, func(tx *sql.Tx) error {
+		for symbol, r := range rows {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO instruments (symbol, name, market) VALUES ($1, $2, $3)`, symbol, r[0], r[1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	log.Info("filled an empty database with instruments and, if it had none, a paper account", "instruments", len(rows))
+	return nil
 }
 
 func seedAgents(ctx context.Context, st *queue.Store) error {

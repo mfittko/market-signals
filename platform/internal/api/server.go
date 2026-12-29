@@ -47,11 +47,12 @@ type Config struct {
 	IngestToken string
 	// OperatorToken guards the operator routes (job owner flags, bot model calls, paper halt and balance resets). Empty disables them.
 	OperatorToken  string
-	EngineURL      string
 	STTBin         string // absolute path to the local transcription wrapper, set only at startup
 	PricingURL     string // the live price provider; "" means marketdata.PricingEndpoint, tests point it at a fake
 	CandlesURL     string // the candle provider for the live forming bar; "" means marketdata.Endpoint, tests point it at a fake
 	AllowedOrigins []string
+	// Login is the console login. The zero value asks for none.
+	Login Login
 	// BackupDir is the root of the daily backups; health reports the newest one. Empty when unset.
 	BackupDir string
 	// Native chat requires both a model and a template of tool providers.
@@ -82,7 +83,6 @@ type Server struct {
 	cfg  Config
 	st   *queue.Store
 	gw   *tools.Gateway
-	eng  *tools.Engine
 	log  *slog.Logger
 	mux  *http.ServeMux
 	boot time.Time
@@ -94,18 +94,22 @@ type Server struct {
 	sttTransport http.RoundTripper
 	// tails holds the live route's forming bars; one cache per server, shared by every viewer.
 	tails tailCache
+	// windows holds the live route's whole windows of pairs without fresh stored bars.
+	windows tailCache
 	// streamsDone closes once at shutdown and ends every open event stream; other requests keep their context.
 	streamsDone chan struct{}
 	stopOnce    sync.Once
 	proposals   sync.Map // confirmation key -> pendingProposal
 	proposalNow func() time.Time
+	sessionNow  func() time.Time
 }
 
 func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
-	s := &Server{cfg: cfg, st: st, eng: tools.NewEngine(cfg.EngineURL), gw: &tools.Gateway{Store: st}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
+	s := &Server{cfg: cfg, st: st, gw: &tools.Gateway{Store: st}, log: log, mux: http.NewServeMux(), boot: time.Now(), hub: newSigHub(), tri: newNewsTriage(), streamsDone: make(chan struct{})}
 	s.prices = &marketdata.PriceSource{URL: cfg.PricingURL}
-	s.proposalNow = time.Now
-	s.tails.url = cfg.CandlesURL
+	s.proposalNow, s.sessionNow = time.Now, time.Now
+	s.tails.url, s.tails.count = cfg.CandlesURL, 3
+	s.windows.url, s.windows.count = cfg.CandlesURL, liveWindow+1 // the complete bars and the forming one
 	s.gw.Predictions.LoadCandles = s.predictionCandles
 	bi, _ := debug.ReadBuildInfo()
 	s.bld = buildFields(bi, executableTime())
@@ -151,7 +155,7 @@ func executableTime() *time.Time {
 const contractVersion = "1"
 
 func (s *Server) Handler() http.Handler {
-	h := s.hostGuard(s.originGuard(s.mux))
+	h := s.hostGuard(s.originGuard(s.loginGuard(s.mux)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-MS-Contract", contractVersion)
 		h.ServeHTTP(w, r)
@@ -222,7 +226,10 @@ func (s *Server) RunReaper(ctx context.Context, every time.Duration) {
 
 func (s *Server) routes() {
 	m := s.mux
-	// operator console (loopback only; origin-guarded)
+	// operator console (origin-guarded; every route needs a session while a login is configured, see loginGuard)
+	m.HandleFunc("GET /api/v1/session", s.getSession)
+	m.HandleFunc("POST /api/v1/session", s.logIn)
+	m.HandleFunc("DELETE /api/v1/session", s.logOut)
 	m.HandleFunc("GET /api/v1/health", s.health)
 	m.HandleFunc("POST /api/v1/transcribe", s.transcribe)
 	if s.cfg.ChatModel != nil && s.cfg.ChatTools != nil && s.st != nil && s.st.DB != nil {
@@ -231,6 +238,7 @@ func (s *Server) routes() {
 		m.HandleFunc("GET /api/v1/chat/threads/{thread}/messages", s.chatHistory)
 		m.HandleFunc("DELETE /api/v1/chat/threads/{thread}", s.chatDelete)
 		m.HandleFunc("POST /api/v1/chat/confirm", s.chatConfirm)
+		m.HandleFunc("POST /api/v1/chat/undo", s.chatUndo)
 	}
 	m.HandleFunc("GET /api/v1/agents", s.listAgents)
 	m.HandleFunc("GET /api/v1/desk", s.desk)
@@ -239,12 +247,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/instruments/{slug}/live", s.live)
 	m.HandleFunc("GET /api/v1/instruments/{slug}/news", s.news)
 	m.HandleFunc("GET /api/v1/instruments/{slug}/price", s.price)
-	ep := s.engineProxy()
 	m.HandleFunc("GET /api/v1/portfolio", s.portfolio)
 	m.HandleFunc("GET /api/v1/signals", s.signalFeed)
-	for _, method := range []string{"GET", "POST"} {
-		m.Handle(method+" /api/v1/engine/{path...}", ep)
-	}
 	m.HandleFunc("POST /api/v1/agents", s.upsertAgent)
 	m.HandleFunc("PATCH /api/v1/agents/{id}", s.patchAgent)
 	m.HandleFunc("GET /api/v1/memories", s.listMemories)
@@ -254,6 +258,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/predict", s.predict)
 	m.HandleFunc("GET /api/v1/predictions", s.predictions)
 	m.HandleFunc("GET /api/v1/evaluation", s.evaluation)
+	m.HandleFunc("GET /api/v1/evaluation/shadow", s.shadowComparison)
 	m.HandleFunc("GET /api/v1/strategy-reviews", s.strategyReviews)
 	m.HandleFunc("GET /api/v1/watches", s.watches)
 	m.HandleFunc("GET /api/v1/watches/{id}/audit", s.watchAudit)
@@ -309,14 +314,14 @@ func (s *Server) routes() {
 // --- plumbing ---------------------------------------------------------------
 
 func (s *Server) bearer(token string, next http.HandlerFunc) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return tokenRoute{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if token == "" || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 			return
 		}
 		next(w, r)
-	})
+	})}
 }
 
 // originGuard rejects browser requests from origins other than the console.
@@ -397,37 +402,33 @@ func (s *Server) swingTrades(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	out, err := s.systemState(r.Context())
+	if err != nil {
+		s.fail500(w, err)
+		return
+	}
+	// the watchdog has no session and calls the api directly
+	if requestUser(r) == "" && !directLocal(r) {
+		out = map[string]any{"ok": true, "build": s.bld}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// systemState is the full answer of the health route. The copilot copies single values of it.
+func (s *Server) systemState(ctx context.Context) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	stats, err := s.st.Stats(ctx)
 	if err != nil {
-		s.fail500(w, err)
-		return
+		return nil, err
 	}
 	agents, err := s.st.ListAgents(ctx)
 	if err != nil {
-		s.fail500(w, err)
-		return
+		return nil, err
 	}
-	reachable := false
-	engine := map[string]any{"configured": s.cfg.EngineURL != "", "reachable": false}
-	if s.cfg.EngineURL != "" {
-		var h map[string]any
-		// Reserve time for local health reads when the engine stops responding.
-		probe, stop := context.WithTimeout(ctx, 2*time.Second)
-		defer stop()
-		if err := s.eng.Get(probe, "/api/health", nil, &h); err == nil {
-			reachable = true
-			engine["reachable"] = true
-		} else {
-			engine["error"] = err.Error()
-		}
-	}
-	engine["requests"] = tools.RequestCounts()
 	spent, capUSD, err := spend.Today(ctx, s.st.DB, time.Now())
 	if err != nil {
-		s.fail500(w, err)
-		return
+		return nil, err
 	}
 	feed := s.cfg.FeedHealth.Load()
 	var feedAge time.Duration
@@ -448,7 +449,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	} else if s.cfg.MonitorLastPass != nil {
 		monitorAge = time.Since(s.boot)
 	}
-	degraded := degradedConditions(s.cfg.EngineURL != "", reachable, stats.Workers, agents, spent, capUSD, feed, feedAge, monitorAge, cycles, time.Now())
+	degraded := degradedConditions(stats.Workers, agents, spent, capUSD, feed, feedAge, monitorAge, cycles, time.Now())
 	if alert.GoOwnsAlerts(ctx, s.st.DB) {
 		// a failed read reports no filter condition instead of failing the whole health answer
 		failing, err := alert.FilterFailing(ctx, s.st.DB, time.Now())
@@ -460,14 +461,10 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 				"the alert filter got no usable model answer for the newest flips; alerts go out unfiltered"})
 		}
 	}
-	out := map[string]any{"ok": true, "uptimeSeconds": int(time.Since(s.boot).Seconds()), "engine": engine, "stats": stats, "mode": "shadow", "backup": backupStatus(s.cfg.BackupDir, time.Now()), "build": s.bld, "degraded": degraded,
+	out := map[string]any{"ok": true, "uptimeSeconds": int(time.Since(s.boot).Seconds()), "stats": stats, "mode": "shadow", "backup": backupStatus(s.cfg.BackupDir, time.Now()), "build": s.bld, "degraded": degraded,
 		"monitor": map[string]any{"intervalSeconds": monitor.Interval.Seconds(), "lastPassAgeSeconds": pass},
 		"spend":   map[string]any{"todayUsd": spent, "capUsd": capUSD}}
-	if err := s.botHealth(ctx, out); err != nil {
-		s.fail500(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+	return out, s.botHealth(ctx, out)
 }
 
 // degradedCondition is one active pipeline problem. The watchdog pushes detail to the owner's phone, so it holds
@@ -482,12 +479,9 @@ type degradedCondition struct {
 // snapshot, nil before the first one, and feedAge its age; they count whenever a snapshot exists.
 // monitorAge is the time since the monitor's last clean pass, or since the api start before the first one; 0 without a monitor.
 // cycles are the cycle runner's cursor rows, nil when this process runs no cycles, and now is the time to age them at.
-func degradedConditions(engineConfigured, engineReachable bool, workers []queue.WorkerInfo, agents []queue.Agent, spentUSD, capUSD float64,
+func degradedConditions(workers []queue.WorkerInfo, agents []queue.Agent, spentUSD, capUSD float64,
 	feed *marketdata.FeedSnapshot, feedAge, monitorAge time.Duration, cycles []scheduler.CycleState, now time.Time) []degradedCondition {
 	out := []degradedCondition{}
-	if engineConfigured && !engineReachable {
-		out = append(out, degradedCondition{"engine_unreachable", "the control plane cannot reach the engine"})
-	}
 	offered := map[string]bool{}
 	for _, w := range workers {
 		if w.Online {
@@ -611,9 +605,7 @@ func backupStatus(dir string, now time.Time) map[string]any {
 // agentWithLastRun is an agent plus its newest run, which the Runs page shows on each agent row.
 type agentWithLastRun struct {
 	queue.Agent
-	LastRunID  *int64     `json:"lastRunId,omitempty"`
-	LastStatus *string    `json:"lastStatus,omitempty"`
-	LastAt     *time.Time `json:"lastAt,omitempty"`
+	lastRun
 }
 
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
@@ -622,7 +614,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		s.fail500(w, err)
 		return
 	}
-	rows, err := s.st.DB.QueryContext(r.Context(), `SELECT agent_id, id, status, created_at FROM runs WHERE id IN (SELECT max(id) FROM runs GROUP BY agent_id)`)
+	rows, err := s.st.DB.QueryContext(r.Context(), `SELECT lr.agent_id, `+lastRunCols+` FROM runs lr WHERE lr.id IN (SELECT max(id) FROM runs GROUP BY agent_id)`)
 	if err != nil {
 		s.fail500(w, err)
 		return
@@ -632,7 +624,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var id string
 		var l agentWithLastRun
-		if err := rows.Scan(&id, &l.LastRunID, &l.LastStatus, &l.LastAt); err != nil {
+		if err := rows.Scan(append([]any{&id}, l.dest()...)...); err != nil {
 			s.fail500(w, err)
 			return
 		}
@@ -780,7 +772,7 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b, 4<<10) {
 		return
 	}
-	// a misspelled source must not start a live engine run
+	// a misspelled source must not start a run on the stored candles
 	if b.Source != "" && b.Source != "engine" && b.Source != "demo" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "source must be engine or demo"})
 		return

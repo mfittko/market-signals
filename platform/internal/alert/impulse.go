@@ -253,10 +253,10 @@ func recordMutedImpulse(ctx context.Context, tx *sql.Tx, inst, gran string, valu
 	return err
 }
 
-// sendImpulse records the pair's impulse with notify on and enqueues its event in tx. flipSent marks a flip
+// sendImpulse records the pair's impulse and enqueues its event in tx, unless the pair is muted. flipSent marks a flip
 // event enqueued in the same transaction, which takes the cycle's one notification.
 func sendImpulse(ctx context.Context, tx *sql.Tx, n *Notify, inst, gran string, values map[string]any, cs []marketdata.Candle, flipSent bool) error {
-	in := impulseInput{Instrument: inst, Granularity: gran, Settings: values, Notify: true, FlipSent: flipSent, Location: n.Location}
+	in := impulseInput{Instrument: inst, Granularity: gran, Settings: values, Notify: !pairMuted(values, inst, gran), FlipSent: flipSent, Location: n.Location}
 	ok, err := impulseMean(ctx, tx, &in, cs)
 	if err != nil || !ok {
 		return err

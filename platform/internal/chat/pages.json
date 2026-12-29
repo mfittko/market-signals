@@ -1,0 +1,77 @@
+[
+  {
+    "name": "desk",
+    "title": "Desk",
+    "shows": "The state of the system and a tile for each instrument with its live price, last signal, bots, agents and open paper positions.",
+    "filters": ["Market", "Only with a bot or agent"]
+  },
+  {
+    "name": "instrument",
+    "title": "Instrument",
+    "shows": "The chart of one instrument in one timeframe with its signals, paper trades, follow-through watches, news, prediction and agents. The operator starts agent checks here.",
+    "id": "the instrument with an optional timeframe, as XAG/USD or XAG/USD M5",
+    "actions": ["draft_alert_rule", "save_memory"]
+  },
+  {
+    "name": "portfolio",
+    "title": "Portfolio",
+    "shows": "The equity, the open positions and the closed trades of the paper account, and the advisory positions of the agents, which are not in the paper balance."
+  },
+  {
+    "name": "evaluation",
+    "title": "Evaluation",
+    "shows": "A scoreboard of the strategies, the agents against the paper bots, and for one pair the baselines, the bot decisions, the bot against the alert filter and the result by market condition.",
+    "filters": ["Instrument and timeframe"]
+  },
+  {
+    "name": "strategies",
+    "title": "Strategies",
+    "shows": "All strategies, and the text, the versions, the weekly review and the paper scorecard of the open one. The operator creates a strategy and sharpens its text with the coach here.",
+    "id": "the name of one strategy, or none",
+    "filters": ["Filter strategies"],
+    "forms": [{ "name": "Strategy text", "fields": ["Strategy prompt"] }],
+    "actions": ["save_strategy"]
+  },
+  {
+    "name": "runs",
+    "title": "Runs",
+    "shows": "The newest agent runs with status, proposal and result, the agents and the pipeline health. The operator starts a research run here.",
+    "filters": ["Instrument", "Only failed or rejected"]
+  },
+  {
+    "name": "run",
+    "title": "Run",
+    "shows": "One agent run with its chart, its steps such as tool calls and model rounds, the agent proposal with its check result, the engine decision, the attempts and the market data at the time.",
+    "id": "the number of the run, as 12"
+  },
+  {
+    "name": "coverage",
+    "title": "Missed decisions",
+    "shows": "The bars of a cycle schedule that have a decision and the bars that missed it."
+  },
+  {
+    "name": "alerts",
+    "title": "Alerts",
+    "shows": "The alert rules, which the operator can edit, mute and delete, the recent alerts with their delivery, and the follow-through watches.",
+    "filters": ["Kind", "hide filtered-out signals"],
+    "actions": ["draft_alert_rule", "switch_alert_rule"]
+  },
+  {
+    "name": "catalogue",
+    "title": "Catalogue",
+    "shows": "Examples of the buttons, fields, tables and messages of the console."
+  },
+  {
+    "name": "settings",
+    "title": "Settings",
+    "shows": "Tab Bots: the paper bots. Tab Alerts: the signal alerts per market and the notifications. Tab Models: the model for the chat, the signal filter and the bots, and the prediction model. Tab Filter: the settings of the signal filter and the news. Tab Theme: the design and the colours. No page of the console shows or activates the drafts of save_gate_prompt.",
+    "filters": ["Tab"],
+    "forms": [
+      {
+        "name": "Signal filter and news",
+        "fields": ["Fresh flip window", "Impulse volume multiple", "Impulse volume window", "Impulse cooldown", "Show source footnotes on breaking news"]
+      }
+    ],
+    "actions": ["save_gate_prompt"]
+  }
+]

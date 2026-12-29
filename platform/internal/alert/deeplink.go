@@ -15,15 +15,20 @@ const DefaultConsole = "http://127.0.0.1:3737"
 // url.QueryEscape differs from encodeURIComponent on spaces and on ! ' ( ) *, which QueryEscape escapes. The
 // current instruments, timeframes, RFC 3339 times and kinds contain none of those characters.
 func DeepLink(base, instrument, timeframe string, barTime time.Time, kind string) string {
-	base = strings.TrimRight(strings.TrimSpace(base), "/")
-	if base == "" {
-		base = DefaultConsole
-	}
 	slug := strings.ReplaceAll(strings.ToLower(instrument), "/", "-")
-	link := base + "/instruments/" + url.QueryEscape(slug) + "?granularity=" + url.QueryEscape(timeframe) +
-		"&t=" + url.QueryEscape(barTime.UTC().Format(time.RFC3339))
+	link := PageLink(base, "/instruments/"+url.QueryEscape(slug)+"?granularity="+url.QueryEscape(timeframe)+
+		"&t="+url.QueryEscape(barTime.UTC().Format(time.RFC3339)))
 	if kind != "" && kind != "supertrend-flip" {
 		link += "&kind=" + url.QueryEscape(kind)
 	}
 	return link
+}
+
+// PageLink joins base, the consoleUrl setting, and the path of a console page. A blank base is DefaultConsole.
+func PageLink(base, path string) string {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if base == "" {
+		base = DefaultConsole
+	}
+	return base + path
 }

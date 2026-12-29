@@ -1,20 +1,23 @@
 'use client';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api, money, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
 import { AgentsPanel } from '@/components/AgentsPanel';
-import { ChatPanel } from '@/components/ChatPanel';
+import { useCopilot } from '@/components/Copilot';
 import { PredictionPanel } from '@/components/PredictionPanel';
 import { Card, Loading } from '@/components/ui';
 import { SaveNote } from '@/components/MoreSettings';
 import { Watches } from '@/components/Watches';
 import Markdown from 'react-markdown';
 import { useWatchers } from '@/lib/alerts';
-import { withPrice, type PollRange } from '@/lib/forming-bar';
+import { barMs, withPrice, type PollRange } from '@/lib/forming-bar';
+import { leaving, pageChange } from '@/lib/page-change';
+import { alertAt, fmtPrice, signalName, verdictLabel } from '@/lib/signal-class';
+import { timeMs, when } from '@/lib/time';
 
 const LIMIT = 10;
 const POLL_MS = 15000;
@@ -23,22 +26,24 @@ const TABS = ['signals', 'trades'] as const;
 type Price = { mid: number; spread: number; time: string | null };
 type Live ={ candles: Candle[]; supertrend: STPoint[]; signals: InstrumentDetail['signals']; quote?: { last?: number }; fetchedAt: string; granularity?: string };
 type NewsItem = { title: string; titleOriginal?: string; relevant?: boolean; pending?: boolean; summary?: string; source: string; time: string; url: string | null; tone: string | null; escalation: boolean };
-const when = (iso: string) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 
 // Keyed by slug: switching instruments unmounts the old view completely (data, timeframe,
-// tab, chat, pollers), so nothing from the previous instrument shows under the new URL.
+// tab, pollers), so nothing from the previous instrument shows under the new URL.
 export default function InstrumentPage() {
   const { slug } = useParams<{ slug: string }>();
   return <InstrumentView key={slug} />;
 }
 
-function EngineBot({ symbol }: { symbol: string }) {
-  const bots = useActiveBots();
-  return <BotBadge grans={bots?.get(symbol)} />;
+const BOT_SETTINGS = '/settings#bots';
+
+// The bots of the instrument in all timeframes. Each poll of the page reads them again.
+function ActiveBot({ detail }: { detail: InstrumentDetail }) {
+  const grans = useActiveBots(detail)?.get(detail.symbol);
+  return grans && <Link href={BOT_SETTINGS} className="chips"><BotBadge grans={grans} /></Link>;
 }
 
 function ChartBot({ detail }: { detail: InstrumentDetail }) {
-  return detail.botState ? <GoBot detail={detail} bot={detail.botState} /> : <EngineBot symbol={detail.symbol} />;
+  return detail.botState ? <GoBot detail={detail} bot={detail.botState} /> : <ActiveBot detail={detail} />;
 }
 
 function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<InstrumentDetail['botState']> }) {
@@ -48,14 +53,16 @@ function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<Ins
   const position = bot.openPosition;
   // Before the first answer the header shows nothing, so a paused bot never shows as on.
   // After a failed read, a pair that was paused stays with an unknown state.
-  if (!pauses || (!bot.configured && !position && !pauses.last?.has(pair))) return null;
+  if (!pauses) return null;
+  // ActiveBot knows neither a halted account nor a missing one (halted is null), so both would read as on.
+  if (!bot.configured && !position && !pauses.last?.has(pair)) return bot.halted === false ? <ActiveBot detail={detail} /> : null;
   const decisions = detail.botDecisions ?? {};
   const bar = Object.keys(decisions).sort().at(-1);
   const label = bot.halted === null ? 'unavailable' : bot.halted ? (paused ? 'halted and paused' : 'halted')
     : paused ? 'paused' : !pauses.active ?'state unknown' : bot.enabled ? 'on' : 'off';
   return (
     <span role="group" aria-label="Paper bot" className="left small">
-      <span className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</span>
+      <Link href={BOT_SETTINGS} className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</Link>
       {bot.strategyName && <span>{bot.strategyName}</span>}
       {position && <span>{position.side} {money(position.unrealized)}</span>}
       {bar && <span className="muted" title={bar}>Last decision · {decisions[bar].outcome === 'failed' ? 'failed' : decisions[bar].action}</span>}
@@ -63,18 +70,47 @@ function GoBot({ detail, bot }: { detail: InstrumentDetail; bot: NonNullable<Ins
   );
 }
 
+// The alert that a link names, above the chart that marks its bar. Only a kind in the link tells which signal was the cause.
+function AlertLine({ t, kind, alert, now }: { t: string; kind: string | null; alert: ReturnType<typeof alertAt<InstrumentDetail['signals'][number]>>; now?: number }) {
+  const cause = kind && alert?.signals[0];
+  const since = alert && now !== undefined ? now - alert.price : null;
+  return (
+    <div role="note" aria-label="Alert" className="small" style={{ marginBottom: 8, overflowWrap: 'anywhere' }}>
+      <div className="num">
+        <strong>{cause ? signalName(cause) : 'Alert'}</strong> · {when(t)}{!alert ? ' · This bar is not in the chart.' : ` · price then ${fmtPrice(alert.price)}`}
+        {alert && since !== null && ` · ${since >= 0 ? '+' : '−'}${fmtPrice(Math.abs(since), alert.price)} since`}
+      </div>
+      {alert?.signals.map((s, i) => <div key={i}>{!cause && `${signalName(s)} on this bar · `}{verdictLabel(s)}{s.reason && `: ${s.reason}`}</div>)}
+    </div>
+  );
+}
+
 function InstrumentView() {
   const { slug } = useParams<{ slug: string }>();
-  const [gran, setGran] = useState<string>(useSearchParams().get('granularity') ?? '');
+  const query = useSearchParams();
+  const [gran, setGran] = useState<string>(query.get('granularity') ?? '');
+  // the timeframe follows the address, which a timeframe button, a link and the history of the browser change
+  useLayoutEffect(() => setGran(query.get('granularity') ?? ''), [query]);
   const [d, setD] = useState<InstrumentDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [readAt, setReadAt] = useState(0); // the last good read
+  // the copilot follows the title of the page, and a closed page has no chart
+  const { report } = useCopilot();
+  const { symbol, name, granularity } = d ?? {}, unreadable = !d && !!error;
+  useLayoutEffect(() => {
+    report(symbol || unreadable ? { slug, symbol, name, granularity } : null);
+    return () => report(null);
+  }, [report, slug, symbol, name, granularity, unreadable]);
   const { tick, newsTick } = useLive(undefined, slug);
   const [tab, setTab] = useState<(typeof TABS)[number]>('signals');
   const w = useWatchers(true);
+  const { reload } = w, unread = !w.watched;
+  // A page that opened while the api was down holds no settings. Held settings stay, because an edit is based on their revision.
+  useEffect(() => { if (tick > 0 && unread) void reload(); }, [tick, unread, reload]);
   const alerts = useRef<HTMLDivElement>(null);
   const [allSig, setAllSig] = useState(false);
   const [allTr, setAllTr] = useState(false);
-  const [live, setLive] = useState<Live | null>(null);
+  const [liveData, setLive] = useState<Live | null>(null);
   const [liveErr, setLiveErr] = useState<string | null>(null);
   const [price, setPrice] = useState<Price | null>(null);
   const pollRange = useRef<PollRange | null>(null);
@@ -89,19 +125,42 @@ function InstrumentView() {
   const shownNews = onlyEscalation ? relevantNews.filter((n) => n.escalation) : relevantNews;
 
   const latestLoad = useRef(0);
+  const alive = useRef(true);
+  // A closed page must not change the address of the next page: its running reads end here, and load starts no new one.
+  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; latestLoad.current++; }; }, []);
+  const shown = useRef<string | undefined>(undefined); // the timeframe in the title
+  shown.current = d?.granularity;
+  const wentBack = useRef(false);
+  // The address holds only the new timeframe, so a reload keeps it and the alert of the link is gone.
+  const pick = (g: string) => {
+    wentBack.current = false;
+    pageChange.href = ''; // this write cancels a page change that still loads
+    window.history.replaceState(null, '', `?granularity=${encodeURIComponent(g)}`);
+  };
   const load = useCallback(async () => {
+    if (!alive.current) return; // the agents card calls load when its request ends, also after the page is closed
     const key = ++latestLoad.current;
     try {
       const r = await api<InstrumentDetail>(`/instruments/${slug}${gran ? `?granularity=${gran}` : ''}`);
       if (latestLoad.current !== key) return; // a later selection already owns the page
-      setD(r); setError(null);
-      // The server falls back to an imported granularity when the requested one has none; follow it so title, button, filter and live candles agree.
+      setD(r); setError(null); setReadAt(Date.now());
+      // The server answers its default when the address names no valid granularity; follow it so title, button, filter and live candles agree.
       if (r.granularity && r.granularity !== gran) setGran(r.granularity);
-    } catch (e) { if (latestLoad.current === key) setError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) {
+      if (latestLoad.current !== key || leaving()) return;
+      setError(e instanceof Error ? e.message : String(e));
+      // Go back to the shown timeframe, so that no later read changes the timeframe without a new click.
+      // The address of an alert stays, so that the next read tries its timeframe again and marks its bar.
+      if (shown.current && shown.current !== gran && !new URLSearchParams(window.location.search).has('t')) { pick(shown.current); setGran(shown.current); wentBack.current = true; }
+    }
   }, [slug, gran]);
-  useEffect(() => { void load(); }, [load, tick]);
+  useEffect(() => {
+    // no read right after going back: its success would remove the error line at once
+    if (wentBack.current) { wentBack.current = false; return; }
+    void load();
+  }, [load, tick]);
 
-  // Live candles from the engine every 15s while the tab is visible. On failure the chart keeps its last data
+  // Live candles every 15s while the tab is visible. On failure the chart keeps its last data
   // (the last live candles, or the imported history when no live poll has succeeded yet).
   useEffect(() => {
     if (!gran) return;
@@ -163,54 +222,64 @@ function InstrumentView() {
     document.getElementById(`tab-${to}`)?.focus();
   };
 
-  if (error) return <main className="wrap"><Link href="/">← Desk</Link><div className="msg err" role="alert" style={{ marginTop: 12 }}>{error}</div></main>;
+  if (error && !d) return <main className="wrap"><Link href="/">← Desk</Link><div className="msg err" role="alert" style={{ marginTop: 12 }}>{error}</div></main>;
   if (!d) return <main className="wrap"><Loading full /></main>;
 
+  // After a timeframe click, the live candles can arrive before the page of that timeframe. They show only under their own title.
+  const live = liveData?.granularity === d.granularity ? liveData : null;
+  // After a failed read of another timeframe, no live candles of the shown one can arrive, so the card draws the stored candles.
+  const connecting = !live && !liveErr && (!error || gran === d.granularity);
   const won = d.trades.filter((t) => t.realized > 0).length;
   const pnl = d.trades.reduce((s, t) => s + t.realized, 0);
   const candles = live?.candles.length ? withPrice(live.candles, price, live.granularity, pollRange) : d.candles;
-  const signals = live?.signals.length ? live.signals : d.signals;
-  const lastFlip = [...signals].find((s) => s.granularity === d.granularity && candles.some((c) => c.time === s.time));
-  const liveAt = live && new Date(live.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  const signals = (live?.signals.length ? live.signals : d.signals).filter((s) => s.granularity === d.granularity);
+  const lastPrice = price?.mid ?? live?.quote?.last;
+  const kind = query.get('kind'), linked = query.get('t');
+  // the alert belongs to the timeframe of its link, so it waits until the page shows that timeframe
+  const t = linked && gran === d.granularity && !Number.isNaN(timeMs(linked)) ? linked : null;
+  const alert = t ? alertAt(t, kind, signals, candles) : null;
+  const liveAt = live && new Date(live.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  // the market is closed or the provider lags: compared with the time of the answer, because the clock of the browser can be wrong
+  const newest = live?.candles.at(-1);
+  const old = live && newest && timeMs(live.fetchedAt) - timeMs(newest.time) > 3 * (barMs(live.granularity) ?? Infinity);
 
   return (
-    <main className="wrap">
-      <div className="top">
+    <main className="wrap low-top">
+      <div className="top inst-top">
         <div className="left"><Link href="/">← Desk</Link><h1>{d.name}</h1><span className="muted">{d.symbol} · {d.market}</span><ChartBot detail={d} />
           {/* always rendered (disabled until the list arrives), so the header does not change height when it loads */}
           <div ref={alerts} tabIndex={-1} role="group" aria-label="Signal alerts" className="left">
-            <label className="chip" title={`${w.watched && !w.saving ? 'The engine looks for flips on this market and alerts you' : 'This market is checked for flips, and you get an alert'} when the filter passes one. It stays on while the paper bot is on or holds a position here.`}><input type="checkbox" checked={w.watched?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
-            {w.readNote && <SaveNote {...w.readNote} card={alerts} />}
-          </div>
-          {w.err && <span className="msg err" role="alert">{w.err}</span>}</div>
+            <label className="chip" style={{ minHeight: 40 }} title="This market is checked for flips, and you get an alert when the filter passes one. Clear the box to stop the flip and volume impulse alerts. A paper bot that is on or holds a position here keeps working."><input type="checkbox" checked={w.alerting?.has(`${d.symbol}|${d.granularity}`) ?? false} disabled={w.busy || !w.watched || !d.granularity} onChange={(e) => void w.toggle(d.symbol, d.granularity, e.target.checked)} /> Signal alerts {d.granularity}</label>
+            <SaveNote saving={w.saving} reload={w.reload} card={alerts} />
+          </div></div>
         <div className="seg" role="group" aria-label="Granularity">
-          {d.granularities.map((g) => <button key={g.granularity} aria-pressed={g.granularity === d.granularity} onClick={() => setGran(g.granularity)}>{g.granularity}{w.watched?.has(`${d.symbol}|${g.granularity}`) && <span title="Signal alerts on" aria-label="alerts on"> ●</span>}</button>)}
+          {d.granularities.map((g) => <button key={g.granularity} aria-pressed={g.granularity === d.granularity} onClick={() => pick(g.granularity)}>{g.granularity}{w.alerting?.has(`${d.symbol}|${g.granularity}`) && <span title="Signal alerts on" aria-label="alerts on"> ●</span>}</button>)}
         </div>
       </div>
+      {error && <div className="msg err" role="alert" style={{ marginBottom: 16, overflowWrap: 'anywhere' }}>This page shows data from {when(readAt)}, because the last read failed: {error}</div>}
 
       <div className="grid desk">
         <div className="grid">
       <Card title={`Chart · ${d.granularity}`} className="chart-card" aside={
         <span className="muted small chart-aside">
-          {!live && !liveErr ? 'connecting to live data…' : live ? (liveErr
+          {connecting ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
-            ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>engine not answering · last update {liveAt}</span>
-            : `live · updated ${liveAt}${price ? ` · spread ${price.spread}` : ''}`) : `imported history through ${d.candles.length ? when(d.candles[d.candles.length - 1].time) : "n/a"}${liveErr ? " · engine offline" : ""}`}
-          {(live || liveErr) && lastFlip ? ` · ${lastFlip.signal} flip marked` : ''}
+            ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>
+            : `${old ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
         </span>}>
-        {!live && !liveErr ? (
+        {t && !connecting && <AlertLine t={t} kind={kind} alert={alert} now={lastPrice} />}
+        {connecting ? (
           // Draw once, from the source that will stay: imported history first would jump when the live candles arrive.
           <div className="chart-wait" aria-busy="true"><Loading /></div>
         ) : candles.length ? (
-          <CandleChart candles={candles} supertrend={live?.supertrend} lastPrice={price?.mid ?? live?.quote?.last}
-            signals={signals.filter((s) => s.granularity === d.granularity)}
+          // the first live data can end later than the history, so the chart of an alert link sets its view to the alert bar again, also for the next alert
+          <CandleChart key={`${t && live ? 'live' : 'history'} ${t}`} candles={candles} supertrend={live?.supertrend} lastPrice={lastPrice}
+            alertTime={t && alert ? t : undefined} signals={signals}
             trades={d.trades.filter((t) => !t.granularity || t.granularity === d.granularity)}
             news={relevantNews.map((n) => ({ time: n.time, title: n.title, source: n.source, escalation: n.escalation, impact: n.tone }))} />
         ) : <div className="empty">No candles for this granularity.</div>}
-        {liveErr && !live && <p className="small muted" role="status">Live data unavailable: {liveErr}. Showing imported history.</p>}
+        {liveErr && !live && <p className="small muted" role="status">Live data unavailable: {liveErr}.{candles.length > 0 && ' Showing imported history.'}</p>}
       </Card>
-
-          <Watches instrument={d.symbol} />
 
           <Card>
             <div className="tabs" role="tablist" aria-label="History" onKeyDown={onTabKey}>
@@ -220,14 +289,15 @@ function InstrumentView() {
             <div id="pane-history" role="tabpanel" aria-labelledby={`tab-${tab}`}>
             {tab === 'signals' && (<>
             {d.signals.length === 0 ? <div className="empty">No signals.</div> : (
-              <div className="scroll"><table>
-                <thead><tr><th>Time</th><th>Signal</th><th>Verdict</th><th>Reason</th></tr></thead>
+              // the phone layout changes the display of these elements, which removes their built-in table roles
+              <div className="scroll"><table className="signals" role="table">
+                <thead><tr role="row"><th role="columnheader">Time</th><th role="columnheader">Signal</th><th role="columnheader">Verdict</th><th role="columnheader">Reason</th></tr></thead>
                 <tbody>{(allSig ? d.signals : d.signals.slice(0, LIMIT)).map((s) => (
-                  <tr key={s.granularity + s.time + s.kind}>
-                    <td className="num">{when(s.time)}<div className="muted small">{s.granularity} · {s.kind.replace('supertrend-', '')}</div></td>
-                    <td className={s.signal === 'buy' ? 'good-t' : 'bad-t'}>{s.signal}{s.price ? <div className="muted small num">{s.price}</div> : null}</td>
-                    <td>{s.verdict ?? <span className="muted">–</span>}</td>
-                    <td className="small">{s.reason ?? ''}</td>
+                  <tr key={s.granularity + s.time + s.kind} role="row">
+                    <td role="cell" className="num" style={{ whiteSpace: 'nowrap' }}>{when(s.time)}<div className="muted small" style={{ whiteSpace: 'normal' }}>{s.granularity} · {s.kind.replace('supertrend-', '')}</div></td>
+                    <td role="cell" className={s.signal === 'buy' ? 'good-t' : 'bad-t'}>{s.signal}{s.price ? <div className="muted small num">{s.price}</div> : null}</td>
+                    <td role="cell">{verdictLabel(s)}</td>
+                    <td role="cell" className="small">{s.reason ?? ''}</td>
                   </tr>
                 ))}</tbody>
               </table></div>
@@ -238,9 +308,9 @@ function InstrumentView() {
             <p className="small muted" style={{ marginTop: 0 }}>{d.trades.length} closed paper trades, {won} won, realized <span style={{ color: `var(--${pnl >= 0 ? "good" : "bad"})` }}>{money(pnl)}</span>. Older bot versions included.</p>
             {d.trades.length === 0 ? <div className="empty">No trades for this instrument.</div> : (
               <div className="scroll"><table>
-                <thead><tr><th>Closed</th><th>Side</th><th>Entry</th><th>Exit</th><th>P&amp;L</th><th>Why</th></tr></thead>
+                <thead><tr><th>Closed</th><th>Side</th><th className="num">Entry</th><th className="num">Exit</th><th className="num">P&amp;L</th><th>Why</th></tr></thead>
                 <tbody>{(allTr ? d.trades : d.trades.slice(0, LIMIT)).map((t) => (
-                  <tr key={t.positionId}>
+                  <tr key={`${t.positionId}-${t.closeTime}`}>
                     <td className="num">{when(t.closeTime)}<div className="muted small">{t.granularity ?? ''} · #{t.positionId}</div></td>
                     <td>{t.side}</td>
                     <td className="num">{t.entryPrice}</td><td className="num">{t.closePrice}</td>
@@ -254,12 +324,13 @@ function InstrumentView() {
             </>)}
             </div>
           </Card>
+
+          <Watches instrument={d.symbol} />
         </div>
 
         <div className="grid">
-          <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.granularity === d.granularity ? live.candles.at(-1)?.time : undefined} />
-          <AgentsPanel agents={d.agents} onChange={load} />
-          {gran === d.granularity && <ChatPanel key={gran} symbol={d.symbol} granularity={gran} />}
+          <PredictionPanel symbol={d.symbol} granularity={d.granularity} liveCandleTime={live?.candles.at(-1)?.time} />
+          <AgentsPanel symbol={d.symbol} granularity={d.granularity} agents={d.agents} onChange={load} />
           <Card title="News" aside={<span className="muted small">last 72h{!newsErr && ` · ${relevantNews.length}`}{escalations > 0 && ` · ${escalations} escalation${escalations === 1 ? "" : "s"}`}</span>}>
             {newsErr ? <p className="msg err" role="alert">Headlines cannot be loaded: {newsErr}</p> : shownNews.length === 0 ? <div className="empty">{pendingNews > 0 ? `Translating and sorting ${pendingNews} headlines…` : news.length > 0 ? 'No headlines on this market.' : 'No cached headlines.'}</div> : (
               <ul className="news">

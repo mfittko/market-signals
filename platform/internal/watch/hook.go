@@ -26,9 +26,9 @@ const (
 )
 
 // Hook ticks the active watches and passes them the stored impulses of the followed instruments in each M1 cycle. It
-// idles unless Go owns the alerts, because only then Go stores impulses and sent flips. It runs after the flips, whose
-// sent flip of a bar changes the judged alert of that bar. It ends after hookLimit, so the bot keeps most of the cycle
-// deadline.
+// idles unless Go owns the alerts, because only then Go stores impulses and judged flips. It runs after the flips,
+// because a flip that was sent, or that passed the filter while its pair was muted, changes the judged alert of its bar.
+// It ends after hookLimit, so the bot keeps most of the cycle deadline.
 func Hook(d *sql.DB) scheduler.Hook { return hook(d, hookLimit) }
 
 func hook(d *sql.DB, limit time.Duration) scheduler.Hook {
@@ -109,7 +109,8 @@ func tickStored(ctx context.Context, d *sql.DB, inst string, start, hardDeadline
 }
 
 // takeImpulses passes each current impulse without a trigger row to Impulse, by close time and then by the shorter
-// timeframe. The no-trade gate and the fold stop the alert of an impulse and not its watch, so notified is not read.
+// timeframe. The no-trade gate, the fold and a muted pair stop the alert of an impulse and not its watch, so notified is
+// not read.
 func takeImpulses(ctx context.Context, d *sql.DB, inst string, start time.Time) error {
 	// The lower bound keeps old impulses without a trigger row, such as imported ones, out of the result. The exact age
 	// limit per timeframe follows below.

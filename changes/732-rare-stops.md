@@ -1,0 +1,1 @@
+- Platform: a stop of the paper bot at equity 0 or lower sends a message, a bot cannot trade an archived strategy, one failed pair no longer stops the flip alerts of the other pairs, and the drawdown limit must be above 0 and below 100 (#732)

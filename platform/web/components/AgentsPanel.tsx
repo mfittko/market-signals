@@ -1,9 +1,12 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { applyPoll } from '@/lib/check-poll';
-import { api, describe, isModelAgent, type DeskAgent, type Run } from '@/lib/api';
-import { Ago, Card, StatusPill } from '@/components/ui';
+import { api, describe, isModelAgent, slugOf, type DeskAgent, type Run } from '@/lib/api';
+import { activeProvider } from '@/lib/llm-patch';
+import { useSettings } from '@/lib/settings';
+import { useAgentChange } from '@/components/AgentList';
+import { Ago, Card, RunPill } from '@/components/ui';
 
 type Check = { runId?: number; run?: Run; error?: string };
 const finished = (s?: string) => s === 'succeeded' || s === 'failed' || s === 'cancelled' || s === 'expired';
@@ -23,14 +26,52 @@ function verdict(run?: Run): { text: string; tone: 'good' | 'muted' | 'bad'; why
 // Agents for one instrument and, in the same place, a check of each against live data.
 // A check freezes the live state and asks the agent to judge its strategy rules. Nothing is executed.
 // It works even when the agent is off, and costs one model call per agent.
-export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChange: () => void }) {
+export function AgentsPanel({ symbol, granularity, agents, onChange }: { symbol: string; granularity: string; agents: DeskAgent[]; onChange: () => void }) {
   const [checks, setChecks] = useState<Record<string, Check>>({});
   const [busy, setBusy] = useState(false);
+  const { change, refused } = useAgentChange(onChange);
   const live = useRef(checks);
   live.current = checks;
   const [strategies, setStrategies] = useState<string[]>([]);
   useEffect(() => { api<{ strategies: { name: string; archived: boolean }[] }>("/strategies").then((r) => setStrategies(r.strategies.filter((s) => !s.archived).map((s) => s.name))).catch(() => {}); }, []);
   const llm = agents.filter(isModelAgent);
+
+  const { data: settings, loading } = useSettings();
+  const [adding, setAdding] = useState(false);
+  const [added, setAdded] = useState<Record<string, boolean>>({}); // by timeframe; the button stays disabled until the list holds the agent
+  const ids = useRef<Record<string, string>>({}); // the id of the new agent by timeframe
+  const [refusal, setRefusal] = useState<{ granularity: string; text: string } | null>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const refocus = useRef<string>(undefined);
+  // the page can select another timeframe before the api answers, so the newest onChange reads it again
+  const newest = useRef(onChange);
+  newest.current = onChange;
+  // The button loses the focus when it is disabled or goes away, and a mouse click in WebKit focuses the card in its place.
+  // A focus that is elsewhere by then stays there.
+  const unfocused = () => [document.body, card.current, addButton.current].some((el) => el === document.activeElement);
+  useLayoutEffect(() => { if (refusal?.granularity === granularity && unfocused()) addButton.current?.focus(); }, [refusal]);
+  useLayoutEffect(() => {
+    if (!refocus.current || !agents.some((a) => a.id === refocus.current)) return;
+    refocus.current = undefined;
+    if (unfocused()) card.current?.focus({ preventScroll: true });
+  }, [agents]);
+  async function add() {
+    if (!settings) return;
+    setAdding(true);
+    setRefusal(null);
+    // The api overwrites an agent with the same id, so the id holds the time. The api can store the agent and its answer
+    // can be lost, so the next try keeps the id and the page is read again after each outcome.
+    const id = ids.current[granularity] ??= `${slugOf(symbol)}-${granularity}-${Date.now()}`;
+    refocus.current = id;
+    try {
+      await api('/agents', { method: 'POST', body: JSON.stringify({ id, name: `${symbol} ${granularity}`, instrument: symbol, granularity, enabled: false,
+        runtime: activeProvider(settings.settings as Parameters<typeof activeProvider>[0]) === 'claude-code' ? 'claude-code' : 'llm' }) });
+      setAdded((all) => ({ ...all, [granularity]: true }));
+    } catch (e) { setRefusal({ granularity, text: e instanceof Error ? e.message : String(e) }); }
+    newest.current();
+    setAdding(false);
+  }
 
   async function start(list: DeskAgent[]) {
     setBusy(true);
@@ -60,7 +101,7 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
   }, [pending]);
 
   return (
-    <Card title="Agents" aside={<span className="muted small">{agents.filter((a) => a.enabled).length} on</span>}>
+    <div ref={card} tabIndex={-1} role="group" aria-label="Agents"><Card title="Agents" aside={<span className="muted small">{agents.filter((a) => a.enabled).length} on</span>}>
       <p className="small muted" style={{ marginTop: 0 }}>
         A check freezes the live state and asks the agent to judge its strategy rules. It works even when the agent is off. Nothing is executed.
       </p>
@@ -73,15 +114,16 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
             const c = checks[a.id];
             const v = c ? verdict(c.run) : null;
             return (
-              <details className="agent-row" key={a.id} open={!!c || undefined}>
+              <Fragment key={a.id}>
+              <details className="agent-row" open={!!c || undefined} style={refused(a.id) ? { borderBottom: 0 } : undefined}>
                 <summary>
                   <span className="agent-title">
-                    <strong>{a.granularity} · {a.runtime}</strong>
-                    <span className="muted small">{a.strategy || 'no strategy'}</span>
+                    <strong>{a.name}</strong>
+                    <span className="muted small">{a.granularity} · {a.strategy || 'no strategy'}</span>
                   </span>
                   <label className="switch" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" checked={a.enabled} aria-label={`${a.granularity} ${a.runtime} agent on`}
-                      onChange={async (e) => { await api(`/agents/${a.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: e.target.checked }) }); onChange(); }} />
+                    <input type="checkbox" checked={a.enabled} aria-label={`${a.name} ${a.granularity} agent on`}
+                      onChange={(e) => void change(a.id, { enabled: e.target.checked })} />
                     {a.enabled ? 'On' : 'Off'}
                   </label>
                 </summary>
@@ -94,7 +136,7 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
                     <div>
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
                         <span className={v.tone === 'good' ? 'good-t' : v.tone === 'bad' ? 'bad-t' : 'muted'} style={{ fontWeight: 600 }}>{v.text}</span>
-                        {c?.run && <StatusPill status={c.run.status} />}
+                        {c?.run && <RunPill run={c.run} />}
                       </div>
                       {v.why && <div className="muted">{v.why}</div>}
                       {c?.runId && <Link href={`/runs/${c.runId}`}>Open run #{c.runId}</Link>}
@@ -102,25 +144,32 @@ export function AgentsPanel({ agents, onChange }: { agents: DeskAgent[]; onChang
                   )}
                   <label className="small" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                     Strategy
-                    <select value={a.strategy ?? ""} aria-label={`Strategy for ${a.granularity} ${a.runtime} agent`}
-                      onChange={async (e) => { await api(`/agents/${a.id}`, { method: "PATCH", body: JSON.stringify({ strategy: e.target.value }) }); onChange(); }}>
+                    <select value={a.strategy ?? ""} aria-label={`Strategy for ${a.name} ${a.granularity}`}
+                      onChange={(e) => void change(a.id, { strategy: e.target.value })}>
                       <option value="">none</option>
                       {(a.strategy && !strategies.includes(a.strategy) ? [a.strategy, ...strategies] : strategies).map((n) => <option key={n} value={n}>{n}</option>)}
                     </select>
                     {a.strategy && <Link href={`/strategies?name=${encodeURIComponent(a.strategy)}`}>Read and edit</Link>}
                   </label>
-                  <div className="muted">{a.name}{a.legacy ? ' · from the previous bot map' : ''}</div>
+                  <div>Runtime: {a.runtime}{a.legacy ? ' · from the previous bot map' : ''}</div>
                   {a.lastRunId && (
                     <div>
-                      <Link href={`/runs/${a.lastRunId}`}>Last run #{a.lastRunId}</Link> {a.lastStatus && <StatusPill status={a.lastStatus} />} <span className="muted"><Ago iso={a.lastAt} /></span>
+                      <Link href={`/runs/${a.lastRunId}`}>Last run #{a.lastRunId}</Link> {a.lastStatus && <RunPill run={{ status: a.lastStatus, proposal: a.lastProposal, validation: a.lastValidation }} />} <span className="muted"><Ago iso={a.lastAt} /></span>
                     </div>
                   )}
                 </div>
               </details>
+              {refused(a.id)}
+              </Fragment>
             );
           })}
         </>
       )}
-    </Card>
+      {!agents.some((a) => a.granularity === granularity) && <>
+        <button ref={addButton} type="button" className="ghost" style={{ width: '100%', marginTop: 8 }} disabled={!settings || loading > 0 || adding || !!added[granularity]} onClick={() => void add()}>Add agent for {granularity}</button>
+        {refusal?.granularity === granularity && <p className="msg err" role="alert" style={{ overflowWrap: 'anywhere', margin: '8px 0 0' }}>Not added. {refusal.text}</p>}
+        <p className="small muted" style={{ marginBottom: 0 }}>A new agent starts switched off. When it is on, it runs at each decision of the paper bot on this pair. Each run and each check makes model calls.</p>
+      </>}
+    </Card></div>
   );
 }

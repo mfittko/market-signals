@@ -1,7 +1,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { api, describe, engineDecision } from './api.ts';
-import { ContractError, alertRulesSchema, cancelSchema, deskSchema, evaluationSchema, reviewsSchema, runDetailSchema, swingSchema, watchesSchema } from './contract.ts';
+import { ContractError, alertRulesSchema, cancelSchema, deskSchema, evaluationSchema, reviewsSchema, runDetailSchema, shadowSchema, swingSchema, watchesSchema } from './contract.ts';
 import report from '../e2e/fixtures/evaluation.json' with { type: 'json' };
 
 const realFetch = globalThis.fetch;
@@ -63,6 +63,24 @@ test('evaluation preserves unavailable metrics, zero and infinite profit factor'
     stub({ ...report, ...bad });
     await contractError(api('/evaluation', undefined, evaluationSchema));
   }
+});
+
+test('the shadow comparison keeps an agent without a sample, and a malformed field fails closed', async () => {
+  const check = { name: 'Trading days', value: '1', limit: '10', minimum: true, passed: false };
+  const none = {
+    id: 'b', name: 'Moved', instrument: 'XAU/USD', granularity: 'M5', missing: 0, late: 0, pending: 0, otherViolations: 1, otherDuplicates: 0,
+    invalid: 0, recovered: 0, recoveredOk: 0, freshness: null, latency: null, costUsd: 0, checks: [],
+  };
+  const agent = { ...none, from: '2026-12-24T00:05:00Z', freshness: { median: 21, maximum: 40 }, latency: { median: 7.5, maximum: 20 }, costUsd: 0.25, checks: [check] };
+  const read = (body) => { stub({ ok: true, start: '2026-12-24T00:00:00Z', events: 5, agents: [], ...body }); return api('/evaluation/shadow', undefined, shadowSchema); };
+  assert.deepEqual((await read({ agents: [agent, none] })).agents, [agent, none]);
+  for (const [bad, field] of [
+    [{ start: 'soon' }, 'start'], [{ events: null }, 'events'], [{ agents: null }, 'agents'],
+    [{ agents: [{ ...agent, from: null }] }, 'agents.0.from'], [{ agents: [{ ...agent, latency: undefined }] }, 'agents.0.latency'],
+    [{ agents: [{ ...agent, freshness: { median: 1 } }] }, 'agents.0.freshness.maximum'], [{ agents: [{ ...agent, missing: -1 }] }, 'agents.0.missing'],
+    [{ agents: [{ ...agent, checks: null }] }, 'agents.0.checks'], [{ agents: [{ ...agent, checks: [{ ...check, passed: 'false' }] }] }, 'agents.0.checks.0.passed'],
+    [{ agents: [{ ...agent, checks: [{ ...check, minimum: undefined }] }] }, 'agents.0.checks.0.minimum'],
+  ]) assert.equal((await contractError(read(bad))).field, field);
 });
 
 test('strategy reviews keep null numbers and the decision, and a malformed field fails closed', async () => {
@@ -234,6 +252,19 @@ test('a desk response parses and an unknown desk agent status or runtime fails c
   assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, 'instruments.0.agents.0.lastStatus');
 });
 
+test('a desk agent keeps the proposal and the validation of its last run, and null there fails closed', async () => {
+  const last = { lastProposal: { action: 'open', side: 'long', stop: 99, reasoning: 'Trend is up.' }, lastValidation: { valid: false, reasons: ['the price is stale'], freshnessSeconds: 3, priceUsed: 93.02, committed: false } };
+  const agent = { id: 'a1', name: 'WTI scout', granularity: 'M5', runtime: 'llm', enabled: true, legacy: false, lastRunId: 7, lastStatus: 'succeeded', lastAt: '2026-12-03T10:00:00Z', ...last };
+  const row = { symbol: 'WTICO/USD', slug: 'wtico-usd', name: 'WTI', market: 'commodities', granularities: ['M5'], signals: 1, trades: 0, wins: 0, realized: 0, agents: [agent] };
+  stub({ instruments: [row] });
+  const { lastProposal, lastValidation } = (await api('/desk', undefined, deskSchema)).instruments[0].agents[0];
+  assert.deepEqual({ lastProposal, lastValidation }, last);
+  for (const field of Object.keys(last)) {
+    stub({ instruments: [{ ...row, agents: [{ ...agent, [field]: null }] }] });
+    assert.equal((await contractError(api('/desk', undefined, deskSchema))).field, `instruments.0.agents.0.${field}`);
+  }
+});
+
 test('a desk row keeps stale through parsing and a non-boolean stale fails closed', async () => {
   const row = { symbol: 'WTICO/USD', slug: 'wtico-usd', name: 'WTI', market: 'commodities', granularities: ['M5'], live: true, stale: true, signals: 1, trades: 0, wins: 0, realized: 0, agents: [] };
   stub({ instruments: [row] });
@@ -248,7 +279,8 @@ test('an alert rule keeps unknown condition fields, and an unknown state or a mi
     conditions: [{ kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0, later: 'x' }], muted: false, state: 'active', reason: '', lastFire: null,
   };
   const read = (r) => { stub({ ok: true, rules: [r] }); return api('/alert-rules', undefined, alertRulesSchema); };
-  assert.deepEqual((await read(rule)).rules, [rule]);
+  for (const r of [rule, { ...rule, mutedByCopilot: true }]) assert.deepEqual((await read(r)).rules, [r]);
+  assert.equal((await contractError(read({ ...rule, mutedByCopilot: 'yes' }))).field, 'rules.0.mutedByCopilot');
   assert.equal((await contractError(read({ ...rule, state: 'paused' }))).field, 'rules.0.state');
   assert.equal((await contractError(read({ ...rule, conditions: [{ kind: 'rsi' }] }))).field, 'rules.0.conditions.0.threshold');
 });

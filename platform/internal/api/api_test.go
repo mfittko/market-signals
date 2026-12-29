@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/mfittko/market-signals/platform/internal/tools"
 	"io"
 	"log/slog"
 	"math"
@@ -22,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,44 +39,10 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-// enginePriceCalls counts the requests any fake engine gets on /api/price.
-var enginePriceCalls atomic.Int32
-
-// engineNewsCalls counts the requests any fake engine gets on /api/news.
-var engineNewsCalls atomic.Int32
-
-func fakeEngine(t *testing.T) *httptest.Server {
+// noProvider is the URL of a price and candle provider that answers 404, so no test reads the network.
+func noProvider(t *testing.T) string {
 	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/news", func(w http.ResponseWriter, r *http.Request) {
-		engineNewsCalls.Add(1) // news reads the store, so nothing may reach this
-		http.Error(w, "news is read from the store", http.StatusGone)
-	})
-	mux.HandleFunc("/api/price", func(w http.ResponseWriter, r *http.Request) {
-		enginePriceCalls.Add(1) // the price route reads the provider, so nothing may reach this
-		io.WriteString(w, `{"ok":true,"instrument":"WTICO/USD","time":"2026-01-01T10:05:01Z","bid":93.1,"ask":93.13,"mid":93.115,"spread":0.03}`)
-	})
-	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"method":"`+r.Method+`","origin":"`+r.Header.Get("Origin")+`"}`)
-	})
-	mux.HandleFunc("/api/portfolio-secret", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `leak`) })
-	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"ok":true,"feed":[{"instrument":"WTICO/USD","granularity":"M5","lastCandleTime":"2026-01-01T10:05:00.000000000Z"}]}`)
-	})
-	mux.HandleFunc("/api/signals", func(w http.ResponseWriter, r *http.Request) {
-		t.Error("the engine got a signal request")
-	})
-	s := httptest.NewServer(mux)
-	t.Cleanup(s.Close)
-	return s
-}
-
-// noEngine is the URL of an engine stub that fails the test on any request.
-func noEngine(t *testing.T) string {
-	t.Helper()
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("the engine got %s %s", r.Method, r.URL.Path)
-	}))
+	s := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(s.Close)
 	return s.URL
 }
@@ -93,9 +57,8 @@ func setup(t *testing.T) (*httptest.Server, *queue.Store) {
 
 func serve(t *testing.T, st *queue.Store) (*httptest.Server, *queue.Store) {
 	t.Helper()
-	eng := fakeEngine(t)
-	// the providers point at the fake engine, which has no provider routes, so no test reads the network
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: eng.URL, PricingURL: eng.URL + "/no-pricing", CandlesURL: eng.URL + "/no-candles"},
+	down := noProvider(t)
+	srv := New(Config{WorkerToken: "w", IngestToken: "i", PricingURL: down, CandlesURL: down},
 		st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
@@ -273,7 +236,7 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 		io.WriteString(w, `{"prices":[{"bids":[{"price":"71.10"}],"asks":[{"price":"71.14"}]}]}`)
 	}))
 	t.Cleanup(up.Close)
-	s := New(Config{EngineURL: noEngine(t), PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(Config{PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	started := time.Now().UTC().Truncate(time.Second)
 	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
@@ -335,7 +298,7 @@ func TestOperatorSnapshotReadsTheStore(t *testing.T) {
 }
 
 // storeSnapshot stores 300 fresh M5 bars and a paper account, runs the operator snapshot against the pricing fake up
-// and an engine that must get no request, and returns the decoded snapshot and the stored bars.
+// and returns the decoded snapshot and the stored bars.
 func storeSnapshot(t *testing.T, up http.Handler, seed func(st *queue.Store, cs []marketdata.Candle)) (map[string]any, []marketdata.Candle) {
 	t.Helper()
 	ctx := context.Background()
@@ -347,7 +310,7 @@ func storeSnapshot(t *testing.T, up http.Handler, seed func(st *queue.Store, cs 
 	}
 	pr := httptest.NewServer(up)
 	t.Cleanup(pr.Close)
-	s := New(Config{EngineURL: noEngine(t), PricingURL: pr.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(Config{PricingURL: pr.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	out, err := s.operatorSnapshot(ctx, queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"})
 	if err != nil {
 		t.Fatal(err)
@@ -710,6 +673,10 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 	if _, err := time.Parse(time.RFC3339, lastAt); err != nil || ag["lastRunId"] != float64(lastRun) || ag["lastStatus"] != "queued" {
 		t.Fatalf("the agent must carry its newest run %d with an RFC 3339 lastAt: %v", lastRun, ag)
 	}
+	expectLastResult(t, st.DB, lastRun, func() map[string]any {
+		_, body := call(t, "GET", hs.URL+"/api/v1/desk", "", "", nil)
+		return body["instruments"].([]any)[0].(map[string]any)["agents"].([]any)[0].(map[string]any)
+	})
 	// a watched pair's freshness is its newest stored bar and signal
 	if wti["live"] != true || !sameTime(wti["dataThrough"], "2026-01-01T10:05:00Z") || wti["lastSignal"] != "sell" || !sameTime(wti["lastSignalAt"], "2026-01-01T10:00:00Z") {
 		t.Fatalf("wti freshness must come from the store: %v", wti)
@@ -744,10 +711,23 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 		h1["granularity"] != "H1" || h1["candles"] != float64(1) || !sameTime(h1["last"], "2026-01-01T11:00:00Z") {
 		t.Fatalf("gold granularities: %v", gs)
 	}
-	// an alert link can name a granularity that was never imported; the response names the fallback so the page can follow it
-	code, d = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity=M15", "", "", nil)
-	if code != 200 || d["granularity"] != "M5" || len(d["candles"].([]any)) != 2 {
-		t.Fatalf("a granularity with no imported candles must fall back to M5 and say so: %d %v", code, d)
+	// a link can name a granularity that is neither stored nor watched; it opens on its empty state and is listed last
+	for _, g := range []string{"M15", "H1"} {
+		code, d = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity="+g, "", "", nil)
+		gs, _ = d["granularities"].([]any)
+		if code != 200 || d["granularity"] != g || len(d["candles"].([]any)) != 0 || len(gs) != 2 {
+			t.Fatalf("a requested %s without candles must open: %d %v", g, code, d)
+		}
+		if last := gs[1].(map[string]any); last["granularity"] != g || last["candles"] != float64(0) || last["last"] != nil {
+			t.Fatalf("a requested %s without candles must be listed after the stored ones: %v", g, gs)
+		}
+	}
+	// an empty or malformed granularity answers the default, names it so the page can follow it, and is not listed
+	for _, g := range []string{"", "H0"} {
+		code, d = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd?granularity="+g, "", "", nil)
+		if gs, _ = d["granularities"].([]any); code != 200 || d["granularity"] != "M5" || len(d["candles"].([]any)) != 2 || len(gs) != 1 {
+			t.Fatalf("granularity %q must answer M5 and say so: %d %v", g, code, d)
+		}
 	}
 	// an instrument with no candles still names a real timeframe, so the chart does not wait forever
 	if code, d = call(t, "GET", hs.URL+"/api/v1/instruments/xag-usd?granularity=", "", "", nil); code != 200 || d["granularity"] != "M5" {
@@ -829,13 +809,12 @@ func TestNewsForOneInstrument(t *testing.T) {
 		t.Fatal(err)
 	}
 	// without the jobOwner.news setting the route reads the store; an empty store is 200 with no items
-	before := engineNewsCalls.Load()
 	code, news := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news", "", "", nil)
 	if items, ok := news["items"].([]any); code != 200 || !ok || len(items) != 0 {
 		t.Fatalf("an empty store must answer 200 with no items: %d %v", code, news)
 	}
 
-	// dated rows only, in the engine shape, and no engine call
+	// dated rows only, in the engine shape
 	now := time.Now()
 	ms := func(ago time.Duration) string { return now.Add(-ago).UTC().Format("2006-01-02T15:04:05.000Z") }
 	seedNews(t, st.DB, now, []storedRow{
@@ -858,23 +837,17 @@ func TestNewsForOneInstrument(t *testing.T) {
 	if code, news = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news?hours=48", "", "", nil); code != 200 || len(news["items"].([]any)) != 4 {
 		t.Fatalf("48 hours of stored news must add the old story: %d %v", code, news)
 	}
-	if n := engineNewsCalls.Load() - before; n != 0 {
-		t.Fatalf("the engine got %d news calls", n)
-	}
 
 	if code, _ := call(t, "GET", hs.URL+"/api/v1/instruments/nope/live", "", "", nil); code != 404 {
 		t.Fatalf("unknown instrument must be 404, got %d", code)
 	}
 
-	// a failed store read is a 500, never the engine's copy or an empty list
+	// a failed store read is a 500, never an empty list
 	if _, err := st.DB.ExecContext(ctx, `DROP TABLE news`); err != nil {
 		t.Fatal(err)
 	}
 	if code, news = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news", "", "", nil); code != 500 {
 		t.Fatalf("a failed store read must answer 500: %d %v", code, news)
-	}
-	if n := engineNewsCalls.Load() - before; n != 0 {
-		t.Fatalf("a failed store read must not fall back to the engine, got %d news calls", n)
 	}
 }
 
@@ -1041,7 +1014,7 @@ func TestNewsContextMatchesTheEngine(t *testing.T) {
 	}
 }
 
-func TestPriceAnswersFromTheProviderWithoutTheEngine(t *testing.T) {
+func TestPriceAnswersFromTheProvider(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
 	if _, err := st.DB.ExecContext(context.Background(), `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
@@ -1057,19 +1030,15 @@ func TestPriceAnswersFromTheProviderWithoutTheEngine(t *testing.T) {
 			io.WriteString(w, body)
 		}))
 		t.Cleanup(up.Close)
-		srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: fakeEngine(t).URL, PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		srv := New(Config{WorkerToken: "w", IngestToken: "i", PricingURL: up.URL}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		hs := httptest.NewServer(srv.Handler())
 		t.Cleanup(hs.Close)
 		return call(t, "GET", hs.URL+"/api/v1/instruments/"+slug+"/price", "", "", nil)
 	}
-	before := enginePriceCalls.Load()
 	code, p := price("wtico-usd", 200, `{"prices":[{"time":"2026-01-01T10:05:01Z","bids":[{"price":"1.12"}],"asks":[{"price":"1.13"}]}]}`)
 	want := map[string]any{"ok": true, "instrument": "WTICO/USD", "time": "2026-01-01T10:05:01Z", "bid": 1.12, "ask": 1.13, "mid": 1.13, "prevMid": nil, "spread": 0.01}
 	if code != 200 || !reflect.DeepEqual(p, want) {
 		t.Fatalf("price: %d %v, want %v", code, p, want)
-	}
-	if n := enginePriceCalls.Load() - before; n != 0 {
-		t.Errorf("the price route must not call the engine, it made %d calls", n)
 	}
 	if code, p := price("wtico-usd", 200, `{"prices":[{"bids":[{"price":"2"}],"asks":[{"price":"2"}]}]}`); code != 200 || !reflect.DeepEqual(p,
 		map[string]any{"ok": true, "instrument": "WTICO/USD", "time": nil, "bid": 2.0, "ask": 2.0, "mid": 2.0, "prevMid": nil, "spread": 0.0}) {
@@ -1089,42 +1058,6 @@ func TestPriceAnswersFromTheProviderWithoutTheEngine(t *testing.T) {
 	} {
 		if code, body := price("wtico-usd", c.status, c.body); code != 502 || !reflect.DeepEqual(body, map[string]any{"error": c.err}) {
 			t.Errorf("%d %s: want 502 with %q, got %d %v", c.status, c.body, c.err, code, body)
-		}
-	}
-}
-
-func TestEngineProxyAllowlist(t *testing.T) {
-	ts, _ := setup(t)
-	get := func(method, path string) (int, string) {
-		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader("{}"))
-		req.Header.Set("Origin", ts.URL)
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		b, _ := io.ReadAll(res.Body)
-		return res.StatusCode, string(b)
-	}
-	for _, p := range []string{"/api/v1/engine/portfolio-secret", "/api/v1/engine/health", "/api/v1/engine/../x"} {
-		if code, _ := get("GET", p); code != 404 {
-			t.Fatalf("%s should be refused, got %d", p, code)
-		}
-	}
-	// standing rules the bot reads are not a console surface
-	for _, m := range []string{"GET", "POST"} {
-		if code, _ := get(m, "/api/v1/engine/memories"); code != 404 {
-			t.Fatalf("%s memories should be refused, got %d", m, code)
-		}
-	}
-	if code, _ := get("DELETE", "/api/v1/engine/settings"); code != 405 {
-		t.Fatalf("DELETE settings should be refused, got %d", code)
-	}
-	for _, route := range []string{"/api/v1/engine/predict", "/api/v1/engine/predictions"} {
-		for _, method := range []string{"GET", "POST"} {
-			if code, _ := get(method, route); code != 404 {
-				t.Fatalf("%s %s should be refused, got %d", method, route, code)
-			}
 		}
 	}
 }
@@ -1462,6 +1395,21 @@ func strategyNamesAreUniqueIgnoringCaseAndHaveNoTrailingSpace(t *testing.T, setu
 	var n int
 	if err := st.DB.QueryRowContext(context.Background(), `SELECT count(DISTINCT name) FROM strategies`).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("strategies %d %v", n, err)
+	}
+}
+
+func TestBotAcceptsTheStrategyNamesOfTheStrategyRoute(t *testing.T) {
+	hs, st := setup(t)
+	for name, ok := range map[string]bool{
+		"Oil breakout M5": true, "trend-2": true, "a": true, "9.a_B-": true, "a  b": true, strings.Repeat("x", 64): true,
+		strings.Repeat("y", 65): false, " a": false, "a ": false, "-a": false, "a/b": false, "a,b": false, "Öl": false, "a\n": false,
+	} {
+		code, _ := call(t, "POST", hs.URL+"/api/v1/strategies/"+url.PathEscape(name)+"/versions", "", `{"prompt":"rules"}`, nil)
+		_, _, err := settings.Write(t.Context(), st.DB, settings.FromAPI, map[string]any{
+			"bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"strategyName": name}}}}, nil)
+		if (code == 200) != ok || (err == nil) != ok {
+			t.Errorf("%q: the strategy route answered %d and the settings %v, want accepted %t", name, code, err, ok)
+		}
 	}
 }
 
@@ -1825,11 +1773,117 @@ func TestAnEnabledBotKeepsItsStrategyInUse(t *testing.T) {
 		t.Errorf("archive after the bot is off: %d %s", c, msg)
 	}
 	enable(true)
-	expect("traded", 2, true)
+	// An enabled bot does not trade an archived strategy, so the list counts no bot for it until the restore.
+	expect("traded", 0, true)
 	if c, msg := archive("traded", false); c != 200 {
 		t.Errorf("restore while the bot is on: %d %s", c, msg)
 	}
 	expect("traded", 2, false)
+}
+
+func TestDeskAndInstrumentReadImportedAndLedgerTrades(t *testing.T) {
+	hs, st := setup(t)
+	// Both tables hold the position ids 1 to 30. Imported trade n closes at minute 2n and ledger trade n one minute later.
+	// Imported trade 100 and ledger trade 101 close together with ledger trade 30.
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.DB.ExecContext(t.Context(), q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	imported := func(id, minute int) {
+		t.Helper()
+		exec(`INSERT INTO trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason,strategy_hash)
+			VALUES ('t'||$1,$1,'WTICO/USD','long',100,1,1,$2,2,$3,20,2,'target','h')`, id, db.TS(base), db.TS(base.Add(time.Duration(minute)*time.Minute)))
+	}
+	booked := func(id int, instrument string, minute int) {
+		t.Helper()
+		exec(`INSERT INTO ledger_positions (id,instrument,side,notional,units,entry_price,entry_time,leverage,margin,stop,last_mark,last_mark_at,closed_at)
+			VALUES ($1,$2,'long',100,1,1,$3,20,5,0.5,1,$3,$4)`, id, instrument, db.TS(base), db.TS(base.Add(time.Duration(minute)*time.Minute)))
+	}
+	exec(`INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities'), ('XAU/USD','Gold','commodities')`)
+	for id := 1; id <= 30; id++ {
+		imported(id, 2*id)
+		booked(id, "WTICO/USD", 2*id+1)
+	}
+	imported(100, 61)
+	booked(101, "WTICO/USD", 61)
+	booked(200, "XAU/USD", 61)
+	exec(`INSERT INTO ledger_trades (position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason)
+		SELECT id,instrument,side,notional,units,entry_price,entry_time,2,closed_at,leverage,iif(id%2,0.5,-1),'stop' FROM ledger_positions`)
+	_, body := call(t, "GET", hs.URL+"/api/v1/desk", "", "", nil)
+	got := map[string][3]any{}
+	for _, r := range body["instruments"].([]any) {
+		d := r.(map[string]any)
+		got[d["symbol"].(string)] = [3]any{d["trades"], d["wins"], d["realized"]}
+	}
+	// 31 imported wins of 2, 16 ledger wins of 0.5 and 15 ledger losses of 1
+	if got["WTICO/USD"] != [3]any{62.0, 47.0, 55.0} || got["XAU/USD"] != [3]any{1.0, 0.0, -1.0} {
+		t.Fatalf("desk trades, wins and realized: %v", got)
+	}
+	want := []string{"101 <nil>", "100 h"}
+	for id := 30; len(want) < 40; id-- {
+		want = append(want, fmt.Sprintf("%d <nil>", id), fmt.Sprintf("%d h", id))
+	}
+	_, body = call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd", "", "", nil)
+	var list []string
+	for _, r := range body["trades"].([]any) {
+		d := r.(map[string]any)
+		list = append(list, fmt.Sprintf("%v %v", d["positionId"], d["strategyHash"]))
+	}
+	if !slices.Equal(list, want) {
+		t.Fatalf("newest trades:\n%v\nwant\n%v", list, want)
+	}
+	if first := body["trades"].([]any)[0].(map[string]any); !sameTime(first["entryTime"], "2026-01-01T00:00:00Z") || !sameTime(first["closeTime"], "2026-01-01T01:01:00Z") {
+		t.Fatalf("times of a ledger trade: %v", first)
+	}
+}
+
+func TestGrillRecordHoldsTheLedgerTradesOfTheStrategy(t *testing.T) {
+	st := queue.NewDB(testutil.DB(t))
+	seedAccount(t, st)
+	ctx, at := t.Context(), time.Now()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := st.DB.ExecContext(ctx, `INSERT INTO trades (source_key,position_id,instrument,side,notional,units,entry_price,entry_time,close_price,close_time,leverage,realized,close_reason,strategy_name)
+		VALUES ('g1',1,'WTICO/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',2,'2026-01-01T01:00:00.000000Z',20,5,'target','Trend'),
+		('g2',2,'WTICO/USD','long',100,1,1,'2026-01-01T00:00:00.000000Z',1,'2026-01-01T02:00:00.000000Z',20,-50,'stop','Other')`)
+	must(err)
+	_, err = st.DB.ExecContext(ctx, `INSERT INTO snapshots (idem_key,instrument,granularity,event,source,payload,digest) VALUES
+		('v1','WTICO/USD','M5','bar','engine','{"engineStrategy":{"name":"Trend","dbVersion":1}}','d'),
+		('v2','WTICO/USD','M5','bar','engine','{"engineStrategy":{"name":"Trend","dbVersion":2}}','d'),
+		('other','WTICO/USD','M5','bar','engine','{"engineStrategy":{"name":"Other","dbVersion":1}}','d'),
+		('nameless','WTICO/USD','M5','bar','engine','{}','d')`)
+	must(err)
+	open := func(key, side string, stop float64) int64 {
+		t.Helper()
+		id, err := ledger.Open(ctx, st.DB, key+":open", ledger.OpenInput{Instrument: "WTICO/USD", Side: side, Notional: 100, Price: 100, Leverage: 1, Stop: stop}, at)
+		must(err)
+		return id
+	}
+	id := open("v1", "long", 80)
+	_, err = ledger.ClosePartial(ctx, st.DB, "part", id, 0.25, 110, "target", at)
+	must(err)
+	must(ledger.Close(ctx, st.DB, "rest", id, 96, "stop", at))
+	must(ledger.ResetBalance(ctx, st.DB, "reset", at)) // the coach keeps the trades before a reset
+	must(ledger.Close(ctx, st.DB, "second", open("v2", "short", 120), 98, "target", at))
+	must(ledger.Close(ctx, st.DB, "foreign", open("other", "long", 80), 90, "stop", at))
+	must(ledger.Close(ctx, st.DB, "unnamed", open("nameless", "long", 80), 120, "target", at))
+
+	got := (&Server{st: st}).grillContext(ctx, "Trend", "refine", "", "")
+	if want := `Paper-trade record: 4 closed trades, 3 wins, net 6.50, best 5.00, worst -3.00.
+Breakdown (instrument, side, close reason, trades, net):
+- WTICO/USD long target: 2 trades, 7.50
+- WTICO/USD long stop: 1 trades, -3.00
+- WTICO/USD short target: 1 trades, 2.00
+`; !strings.HasSuffix(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
 }
 
 func TestGrillGroundsTheModelInTheTradeRecordAndRefusesBadInput(t *testing.T) {
@@ -2232,7 +2286,7 @@ func TestConsoleOriginOnOtherPortNeedsAnAllowlistEntry(t *testing.T) {
 func TestAgentListCarriesTheNewestRun(t *testing.T) { agentListCarriesTheNewestRun(t, setup) }
 
 func agentListCarriesTheNewestRun(t *testing.T, setup setupFunc) {
-	hs, _ := setup(t)
+	hs, st := setup(t)
 	agents := func() []any {
 		c, out := call(t, "GET", hs.URL+"/api/v1/agents", "", "", nil)
 		if c != 200 {
@@ -2254,6 +2308,28 @@ func agentListCarriesTheNewestRun(t *testing.T, setup setupFunc) {
 	a := agents()[0].(map[string]any)
 	if a["lastRunId"] != newest || a["lastStatus"] != "queued" || a["lastAt"] == nil || a["name"] != "a1" {
 		t.Fatalf("newest run %v, agent %v", newest, a)
+	}
+	expectLastResult(t, st.DB, int64(newest), func() map[string]any { return agents()[0].(map[string]any) })
+}
+
+// expectLastResult checks that an agent read omits the proposal and the validation of a last run without them, because the
+// console refuses null there, and returns them after the run stored them.
+func expectLastResult(t *testing.T, d *sql.DB, run int64, agent func() map[string]any) {
+	t.Helper()
+	a := agent()
+	for _, k := range []string{"lastProposal", "lastValidation"} {
+		if v, ok := a[k]; ok {
+			t.Fatalf("%s of a run without a result is %v, want no field", k, v)
+		}
+	}
+	if _, err := d.Exec(`UPDATE runs SET proposal='{"action":"open","side":"long"}', validation='{"valid":false,"reasons":["too late"]}' WHERE id=?`, run); err != nil {
+		t.Fatal(err)
+	}
+	a = agent()
+	p, _ := a["lastProposal"].(map[string]any)
+	v, _ := a["lastValidation"].(map[string]any)
+	if p["action"] != "open" || p["side"] != "long" || v["valid"] != false || len(v["reasons"].([]any)) != 1 {
+		t.Fatalf("the agent must carry the result of its last run: %v", a)
 	}
 }
 
@@ -2322,7 +2398,7 @@ func TestStreamPushesSignalChangesForTheWatchedInstrumentOnly(t *testing.T) {
 	now := time.Now()
 	seedNews(t, st.DB, now, []storedRow{{"WTICO/USD", "gdelt", "gdelt", "Tanker hit", time.Hour, "https://n.example/a", nil, 0}})
 	storeSignal(t, st.DB, "M5", time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC), "sell")
-	srv := New(Config{WorkerToken: "w", IngestToken: "i", EngineURL: noEngine(t)}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := New(Config{WorkerToken: "w", IngestToken: "i"}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	srv.hub.every = 100 * time.Millisecond
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
@@ -2477,89 +2553,19 @@ func TestHealthReportsTheNewestMarkedBackup(t *testing.T) {
 	}
 }
 
-// The counter is process-wide, so the test compares the counts before and after.
-func TestHealthCountsEveryEngineRequest(t *testing.T) {
-	ctx := t.Context()
-	st := queue.NewDB(testutil.DB(t))
-	// the newest bar opens in the current minute, so the monitor feed is fresh and holds nothing back
-	bars := make([]marketdata.Candle, 130)
-	newest := time.Now().UTC().Truncate(time.Minute)
-	for i := range bars {
-		bars[i] = marketdata.Candle{Time: newest.Add(-time.Duration(len(bars)-1-i) * time.Minute), Open: 70, High: 71, Low: 69, Close: 70, Volume: 10, Complete: true}
-	}
-	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M1", bars); err != nil {
-		t.Fatal(err)
-	}
-	eng := fakeEngine(t)
-	const dead = "http://127.0.0.1:1" // refuses every connection
-	start := func(engine string) string {
-		hs := httptest.NewServer(New(Config{EngineURL: engine}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
-		t.Cleanup(hs.Close)
-		return hs.URL
-	}
-	up, down, unset := start(eng.URL), start(dead), start("")
-	read := func(base string) map[string]any {
-		t.Helper()
-		code, out := call(t, "GET", base+"/api/v1/health", "", "", nil)
-		counts, ok := out["engine"].(map[string]any)["requests"].(map[string]any)
-		if code != 200 || !ok {
-			t.Fatalf("health: %d %v", code, out["engine"])
-		}
-		return counts
-	}
-	send := func(want int, method, target, body string) {
-		t.Helper()
-		code, out := call(t, method, target, "", body, map[string]string{"X-Test": "secret-header"})
-		if code != want {
-			t.Fatalf("%s %s: got %d, want %d: %v", method, target, code, want, out)
-		}
-	}
-
-	before := read(unset)
-	var out any
-	if err := tools.NewEngine(eng.URL).Get(ctx, "/api/settings", url.Values{"instrument": {"secret-query"}}, &out); err != nil {
-		t.Fatal(err)
-	}
-	if err := tools.NewEngine(dead).Get(ctx, "/api/settings", nil, &out); err == nil {
-		t.Fatal("the dead engine answered")
-	}
-	// refused before any request is sent
-	send(404, "GET", up+"/api/v1/engine/health", "")
-	send(404, "GET", up+"/api/v1/engine/signals", "")
-	send(404, "GET", down+"/api/v1/engine/signals", "")
-	send(404, "POST", up+"/api/v1/engine/settings", `{"watchers":"SECRET/BODY|M5"}`)
-	send(502, "GET", unset+"/api/v1/engine/signals", "")
-	// the signal feed and the monitor ask the engine for nothing
-	send(200, "GET", up+"/api/v1/signals?instrument=secret-query", "")
-	seedAccount(t, st)
-	if m, err := (monitor.EngineFeed{DB: st.DB}).Market(ctx, "WTICO/USD", "M1"); err != nil || m.Stale {
-		t.Fatal(m.Stale, err)
-	}
-
-	got := map[string]float64{}
-	for route, n := range read(up) { // this read asks the engine for its health and counts that request
-		was, _ := before[route].(float64)
-		if d := n.(float64) - was; d != 0 {
-			got[route] = d
-		}
-	}
-	want := map[string]float64{"GET /api/settings": 2, "GET /api/health": 1}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("engine requests:\n got %v\nwant %v", got, want)
-	}
-}
-
 func TestHealthReportsTheBuild(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
-	// port 1 refuses the engine probe, so the health answer is degraded and must still be 200 and ok
-	hs := httptest.NewServer(New(Config{EngineURL: "http://127.0.0.1:1"}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	hs := httptest.NewServer(New(Config{}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
 	defer hs.Close()
 	code, out := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil)
 	if code != 200 || out["ok"] != true {
 		t.Fatalf("health: %d %v", code, out["ok"])
 	}
-	if d, _ := out["degraded"].([]any); len(d) == 0 || d[0].(map[string]any)["name"] != "engine_unreachable" {
+	if d, ok := out["degraded"].([]any); !ok || len(d) != 0 {
 		t.Fatalf("degraded: %v", out["degraded"])
+	}
+	if engine, ok := out["engine"]; ok {
+		t.Fatalf("health still reports an engine: %v", engine)
 	}
 	capReached := func(out map[string]any) bool {
 		d, _ := out["degraded"].([]any)

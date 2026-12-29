@@ -80,6 +80,20 @@ export const evaluationSchema = z.object({
 });
 export type Evaluation = z.output<typeof evaluationSchema>;
 
+// The paper bot against each agent. An agent without from has no sample on its pair yet, so its checks are empty. Durations are in seconds.
+const spread = z.object({ median: z.number(), maximum: z.number() }).nullable();
+export const shadowSchema = z.object({
+  ok: z.literal(true), start: z.iso.datetime(), events: count,
+  agents: z.array(z.object({
+    id: z.string(), name: z.string(), instrument: z.string(), granularity: z.string(), from: z.iso.datetime().optional(),
+    missing: count, late: count, pending: count, otherViolations: count, otherDuplicates: count,
+    invalid: count, recovered: count, recoveredOk: count, freshness: spread, latency: spread, costUsd: z.number(),
+    // more time can still pass a minimum
+    checks: z.array(z.object({ name: z.string(), value: z.string(), limit: z.string(), minimum: z.boolean(), passed: z.boolean() })),
+  })),
+});
+export type ShadowComparison = z.output<typeof shadowSchema>;
+
 // The weekly strategy reviews, newest first. decision holds the numbers that gave the verdict, the other numbers are of the review time.
 export const reviewsSchema = z.object({
   ok: z.literal(true),
@@ -134,7 +148,7 @@ export const runSchema = z.object({
   validation: validationSchema.optional(),
   // display only: a stored engine reply with a malformed field shows as no engine decision, never a ContractError
   legacyDecision: legacyDecisionSchema.nullish().catch(undefined),
-  // the console strategy frozen at enqueue; absent when the engine's governs
+  // the console strategy frozen at enqueue; absent when the paper bot's strategy governs
   strategy: z.object({ name: z.string(), version: z.number() }).optional(),
   comparison: z.string(),
   usage: z.record(z.string(), z.number()),
@@ -179,6 +193,7 @@ export const runDetailSchema = z.object({
 const deskAgentSchema = z.object({
   id: z.string(), name: z.string(), granularity: z.string(), runtime: runtimeSchema, strategy: z.string().optional(),
   enabled: z.boolean(), legacy: z.boolean(), lastRunId: z.number().optional(), lastStatus: statusSchema.optional(), lastAt: z.string().optional(),
+  lastProposal: decisionSchema.optional(), lastValidation: validationSchema.optional(),
 });
 
 const deskRowSchema = z.object({
@@ -198,6 +213,7 @@ export const alertRulesSchema = z.object({
       comparator: z.string().optional(), threshold: z.number(), filter: z.string().optional(),
     })),
     cooldownBars: z.number(), expiresAt: z.string(), mode: z.enum(['once', 'repeat']), muted: z.boolean(),
+    mutedByCopilot: z.boolean().optional(), // the api sends it only when it is true
     state: z.enum(['active', 'muted', 'expired', 'fired']), reason: z.string(),
     lastFire: z.object({ barTime: z.string(), close: z.number(), delivery: z.string() }).nullable(),
   })),

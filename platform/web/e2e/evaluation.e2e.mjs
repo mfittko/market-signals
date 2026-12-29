@@ -1,30 +1,48 @@
 // With the local console running, use E2E_BASE_URL as for smoke.e2e.mjs.
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { webkit } from 'playwright';
 import report from './fixtures/evaluation.json' with { type: 'json' };
 
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 try {
   for (const width of [1440, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     let response;
     const methods = [];
-    await page.route('**/api/v1/evaluation', route => {
+    await page.route(/\/api\/v1\/evaluation(\?|$)/, route => {
       methods.push(route.request().method());
       return route.fulfill(response);
     });
+    const checks = (...values) => [['Trading days', '10', true], ['Complete events', '30', true], ['Safety violations', '0', false], ['Duplicate effects', '0', false], ['Missing and late events', '1%', false]]
+      .map(([name, limit, minimum], i) => ({ name, limit, minimum, value: values[i][0], passed: values[i][1] }));
+    const good = { id: 'good', name: 'Scout', instrument: 'WTICO/USD', granularity: 'M5', from: '2026-12-24T00:05:00Z', missing: 1, late: 0, pending: 2, otherViolations: 0, otherDuplicates: 0,
+      invalid: 1, recovered: 3, recoveredOk: 2, freshness: { median: 15.5, maximum: 30 }, latency: { median: 31, maximum: 60 }, costUsd: 1.25,
+      checks: checks(['12', true], ['199', true], ['0', true], ['0', true], ['1 of 200', true]) };
+    const bad = { ...good, id: 'bad', name: 'Rookie', freshness: null, otherViolations: 1, otherDuplicates: 2,
+      checks: checks(['1', false], ['2', false], ['3', false], ['4', false], ['5 of 7', false]) };
+    const moved = { ...good, id: 'moved', name: 'Moved', from: undefined, otherViolations: 1, checks: [] };
+    const shadow = { ok: true, start: '2026-12-24T00:00:00Z', events: 200, agents: [good, bad, moved] };
+    let shadowAnswer = { json: shadow };
+    const shadowQueries = [];
+    await page.route(/\/api\/v1\/evaluation\/shadow(\?|$)/, route => {
+      shadowQueries.push(new URL(route.request().url()).search);
+      return route.fulfill({ headers: { 'X-MS-Contract': '1' }, ...shadowAnswer });
+    });
+    await page.route('**/api/v1/settings', route => route.fulfill({ json: { revision: 1, settings: { bot: { bots: { 'WTICO/USD|M5': { enabled: true }, 'NAS100/USD|M5': { enabled: true } } } } } }));
     const show = async (json, status = 200) => {
-      methods.length = 0;
+      methods.length = shadowQueries.length = 0;
       response = { json, status, headers: { 'X-MS-Contract': '1' } };
       await page.goto((process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000') + '/evaluation');
-      await page.locator('main h2, main [role=alert]').first().waitFor();
+      // the last card of the pair, or the alert in its place
+      await page.locator('main > [role=alert], main h2:text-is("Result by market condition")').waitFor();
+      await page.locator('main [role=status]').waitFor({ state: 'detached' });
       assert.deepEqual(methods, ['GET']);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       return page.locator('main').innerText();
     };
     const full = await show(report);
     assert.deepEqual(await page.locator('main h2').allTextContents(),
-      ['Scoreboard', 'Baselines', 'Gate disagreement', 'Axis expectancy', 'Decision audit']);
+      ['Scoreboard', 'Agents against the paper bots', 'Baselines', 'Bot decisions', 'Bot against alert filter', 'Result by market condition']);
     for (const value of ['Stale candles', 'Unattributed', '∞', '0%', '—', '-1.5%', '2 of 10', '0.1234%', 'Trend', 'v3', 'open long', 'Confirmed breakout']) {
       assert.ok(full.includes(value), value);
     }
@@ -48,6 +66,50 @@ try {
         assert.match(error, /Evaluation unavailable/);
       }
       assert.doesNotMatch(error, /No trades to score|private/);
+      assert.ok(await page.getByRole('heading', { name: 'Agents against the paper bots', exact: true }).isVisible());
+    }
+
+    // Agents against the paper bots: the comparison does not depend on the chosen pair, and a failure stays in its card.
+    await show(report);
+    await page.getByRole('combobox', { name: 'Instrument and timeframe', exact: true }).selectOption('NAS100/USD|M5');
+    await page.getByText(/^NAS100\/USD M5 · \d+ candles/).waitFor();
+    assert.deepEqual(methods, ['GET', 'GET']);
+    assert.deepEqual(shadowQueries, ['']);
+    const comparison = page.locator('section.card').filter({ has: page.getByRole('heading', { name: 'Agents against the paper bots', exact: true }) });
+    const agent = name => comparison.getByRole('region', { name, exact: true });
+    const lines = name => agent(name).locator('tbody tr').evaluateAll(rows => rows.map(r => [...r.cells].map(c => c.innerText)));
+    await comparison.getByText('This card compares technical behavior only.', { exact: true }).waitFor();
+    assert.deepEqual(await lines('Scout'), [
+      ['Trading days', '12', 'at least 10', 'passed'], ['Complete events', '199', 'at least 30', 'passed'], ['Safety violations', '0', 'at most 0', 'passed'],
+      ['Duplicate effects', '0', 'at most 0', 'passed'], ['Missing and late events', '1 of 200', 'at most 1%', 'passed']]);
+    assert.deepEqual(await lines('Rookie'), [
+      ['Trading days', '1', 'at least 10', 'not reached yet'], ['Complete events', '2', 'at least 30', 'not reached yet'], ['Safety violations', '3', 'at most 0', 'failed'],
+      ['Duplicate effects', '4', 'at most 0', 'failed'], ['Missing and late events', '5 of 7', 'at most 1%', 'failed']]);
+    assert.match(await agent('Scout').innerText(), /^Scout\nWTICO\/USD M5 · sample from .*2026/);
+    assert.doesNotMatch(await agent('Scout').innerText(), /another instrument/);
+    assert.match(await agent('Rookie').innerText(), /On another instrument or timeframe: safety violations 1, duplicate effects 2\. The move does not clear them\./);
+    assert.match(await agent('Moved').innerText(), /no sample yet\s+On another instrument or timeframe: safety violations 1, duplicate effects 0\./);
+    assert.equal(await agent('Moved').locator('table, details').count(), 0);
+    for (const [name, freshness] of [['Scout', 'median 15.5 s, maximum 30.0 s'], ['Rookie', 'no value']]) {
+      const metrics = agent(name).locator('dl');
+      assert.equal(await metrics.isVisible(), false);
+      await agent(name).getByText('Other metrics', { exact: true }).click();
+      assert.deepEqual(await metrics.locator('dt, dd').allInnerTexts(), ['Missing events', '1', 'Late events', '0', 'Pending events', '2', 'Invalid decisions', '1',
+        'Recovery', '3 runs, 2 succeeded', 'Evidence freshness', freshness, 'Latency', 'median 31.0 s, maximum 60.0 s', 'Token cost', '1.250000 USD']);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    for (const [answer, text] of [
+      [{ json: { ...shadow, events: 0, agents: [] } }, 'No paper bot decision since 24 Dec 2026.'],
+      [{ json: { ...shadow, agents: [] } }, 'No agent has a run on these decisions yet.'],
+      [{ json: { error: 'private' }, status: 500 }, 'Comparison unavailable. Check the API connection and reload the page.'],
+      [{ json: { ...shadow, agents: null } }, /^The api answered \/evaluation\/shadow in a form this console does not support/],
+    ]) {
+      shadowAnswer = answer;
+      const all = await show(report);
+      await comparison.getByText(text, typeof text === 'string' ? { exact: true } : undefined).waitFor();
+      assert.doesNotMatch(all, /private/);
+      assert.equal(await page.locator('main h2').count(), 6);
+      assert.match(all, /Confirmed breakout/);
     }
 
     // Strategies page: the scorecard of the selected strategy and the type of each version.
@@ -72,14 +134,14 @@ try {
       row(8, 30, 20, 0.1, [-0.11, 0.5], against(0.2, [-0.01, 0.6], 30))] });
     await card('Paper scorecard').getByRole('table').waitFor();
     assert.deepEqual(await cells('Paper scorecard'), [
-      ['v8', '30', '20', '0.10 (-0.11 to 0.50)', '-0.10', '0.20 (-0.01 to 0.60)'],
-      ['v7', '30', '20', '-0.10 (-0.20 to 0.00)', '-0.10', '0.00 (-0.10 to 0.10)'],
-      ['v6', '30', '20', '-0.05 (-0.15 to 0.05)', '-0.10', '0.05 (-0.05 to 0.15)'],
-      ['v5', '30', '20', '-0.40 (-0.60 to -0.20)', '-0.10', '-0.30 (-0.50 to -0.10)'],
-      ['v4', '30', '20', '0.40 (0.20 to 0.60)', '-0.10', '0.50 (0.30 to 0.70)'],
-      ['v3', '30', '20', '0.40 (0.20 to 0.60)', '—', '—'],
-      ['v2', '1', '1', '—', '—', '—'],
-      ['v1', '3', '2', '-0.26', '—', '—']]);
+      ['v8', '0.20 (-0.01 to 0.60)', '30', '20', '0.10 (-0.11 to 0.50)', '-0.10'],
+      ['v7', '0.00 (-0.10 to 0.10)', '30', '20', '-0.10 (-0.20 to 0.00)', '-0.10'],
+      ['v6', '0.05 (-0.05 to 0.15)', '30', '20', '-0.05 (-0.15 to 0.05)', '-0.10'],
+      ['v5', '-0.30 (-0.50 to -0.10)', '30', '20', '-0.40 (-0.60 to -0.20)', '-0.10'],
+      ['v4', '0.50 (0.30 to 0.70)', '30', '20', '0.40 (0.20 to 0.60)', '-0.10'],
+      ['v3', '—', '30', '20', '0.40 (0.20 to 0.60)', '—'],
+      ['v2', '—', '1', '1', '—', '—'],
+      ['v1', '—', '3', '2', '-0.26', '—']]);
     const heights = await card('Paper scorecard').locator('tbody tr').evaluateAll(rows => rows.map(r => r.offsetHeight));
     assert.ok(Math.max(...heights) - Math.min(...heights) <= 1, `a value and its interval share one line: ${heights}`);
     assert.deepEqual(await card('Paper scorecard').locator('p:has(strong)').allInnerTexts(), [

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted on 2026-12-04 (https://github.com/mfittko/market-signals/issues/467). It supersedes decision 1 of [0001](./0001-one-database-and-shared-agent-surfaces.md).
+Accepted on 2026-12-04 (https://github.com/mfittko/market-signals/issues/467). It supersedes decision 1 of [0001](./0001-one-database-and-shared-agent-surfaces.md). Amended on 2026-12-26 for [a copy in a cluster](#a-copy-in-a-cluster).
 
 ## Context
 
@@ -26,9 +26,15 @@ SQLite is the only backend that ships and runs in CI. The port keeps a later Pos
 - SQL that both engines accept is preferred where it costs nothing: `RETURNING`, `ON CONFLICT`, JSON `->>`, and times passed in from Go;
 - the SQLite-only parts (the write transaction helper, the stack lock and the schema runner) live in `platform/internal/db`. The queue claim runs portable SQL in `platform/internal/queue` through `db.Write`.
 
+### A copy in a cluster
+
+The owner decided on 2026-12-26 (https://github.com/mfittko/market-signals/issues/123): a copy that runs in a Kubernetes cluster keeps SQLite. Each person has one copy, with one api and its own database file on a volume. Postgres comes with the multi-tenant system, in which several people share one system.
+
+The lock of decision 5 works only between processes on one node. In a cluster, one replica, the strategy `Recreate` and a volume for one node keep a second api away. `platform/deploy/README.md` describes the operation.
+
 ### Revisit trigger
 
-Revisit this decision when a server or multi-user deployment has a date. Opt-in Postgres is then one bounded epic of about 3 to 4 lanes.
+Revisit this decision when the multi-tenant system has a date. Postgres is then one bounded epic of about 3 to 4 lanes.
 
 ## Consequences
 

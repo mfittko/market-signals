@@ -70,23 +70,19 @@ In the console:
    that, start more mock runs through the API:
    `curl -XPOST http://127.0.0.1:3000/api/v1/runs -d '{"agentId":"smoke-mock","source":"demo"}'`. The `"source":"demo"` field uses
    the bundled fixture and reads neither the candle store nor the engine. `smoke-mock` has no stored candles, so the same request without `"source":"demo"` returns 503 with the stale-store error. To freeze what the store holds, register a mock agent on a kept instrument first. A run without `"source":"demo"` freezes the stored candles and the Go paper account.
-   A new store has no paper account, so such a run answers 502 with `paper account not seeded` until `go run ./cmd/ledger-import --book <node book SQLite file> --db .dev/dev/ms.db --commit` has created one. Stop the stack for that import. The launcher connects to `127.0.0.1:8787` when it is up, or to `MS_ENGINE_URL`.
-2. The control plane asks the engine only for its health. The agent `get_prediction` tool and the console use
+2. The control plane and the console send no request to the engine. The agent `get_prediction` tool and the console use
    the Go prediction service. `POST /api/v1/predict` requests a paid advisory prediction when the Go settings
    enable it. Each paid attempt checks the opt-in and the key in the Go settings again, so a change on the Settings page
    also stops the retries of a running request.
    With `reuse: true` (always used by the agent), a valid stored run saves that call.
    `GET /api/v1/predictions` reads stored history for one instrument and timeframe.
    Candles, charts, indicators and quotes come from the Go candle store (see Candle
-   keeper), and the paper book comes from the Go paper account. The console reads the book at `GET /api/v1/portfolio` and the signal
-   feed at `GET /api/v1/signals`. Every signal read uses the Go store for each value of `jobOwner.alerts`. The engine proxy
-   forwards no route: a `GET` or `POST` below `/api/v1/engine/` answers 404, or 502 when the api has no engine URL.
-   `engine.requests` in `/api/v1/health` counts each request that the api sent to the engine since it started, also a
-   failed one. The key is the method and the engine path, such as `GET /api/health`. `uptimeSeconds` gives the covered
-   time. Each health read asks the engine for `GET /api/health`, so that count is never 0 while an engine URL is set.
-   `test/engine-inventory.test.mjs` lists the engine calls of the console and the engine paths in Go per file. A change
-   that adds, moves or removes such a call updates the list in the same pull request.
-3. Open a run to see the audit trail: tool calls, model rounds, the proposal, the deterministic checks and the frozen snapshot.
+   keeper). When the store has no fresh bars, the live route of a market page reads them from the price provider.
+   The paper book comes from the Go paper account. The console reads the book at `GET /api/v1/portfolio` and the signal
+   feed at `GET /api/v1/signals`. Every signal read uses the Go store for each value of `jobOwner.alerts`. Each path
+   below `/api/v1/engine/` answers 404. `test/engine-inventory.test.mjs` fails when the console or the Go code gets an
+   engine call.
+3. Open a run to see the audit trail: tool calls, model rounds, the proposal, the safety checks and the market data at the time.
    Each model round names the model and the provider endpoint (without credentials or query) that the gateway resolved for it.
 4. Cancel a run from its page. A queued run stops at once. A running one stops at its next heartbeat.
 
@@ -114,11 +110,81 @@ To open the launchd console over Tailscale and let push links reach it:
 The mock agent schedules a 15 second follow-up when the price comes from a forming candle. Start a mock run through the API without `"source":"demo"` to see
 the run wait, release the worker and resume as a second attempt.
 
+### Start a new copy
+
+[deploy/README.md](deploy/README.md) describes how to run a copy with Docker or in a cluster.
+
+The api starts in `platform/` and fills a database without instruments: it creates a paper account of 10,000 if none
+exists, and adds the instruments of `config/candle-symbols.json`. It never changes a database that has an instrument. If
+the list is missing or invalid, the api logs an error, writes nothing and still starts. Repair the file and restart the api.
+
+A copy that takes over a Node paper book runs
+`go run ./cmd/ledger-import --book <node book SQLite file> --db <new database file> --commit` before the first api start.
+After that start, the account exists and keeps its own balance.
+
+You supply the rest:
+
+1. `MS_WORKER_TOKEN`, `MS_INGEST_TOKEN` and `MS_OPERATOR_TOKEN` in the env file. `dev.sh` creates only the first two.
+2. `MS_LOGIN`, when the api listens on an address that is not loopback (see [Login](#login)).
+3. A model provider with its key, on the Settings page. The provider `claude-code` needs no key. Pushover keys are optional.
+4. The watched pairs, in the card "Signal alerts per market" on the Settings page, which has a box for each instrument and
+   timeframe, and a first strategy on the Strategies page.
+   A new copy watches BCO/USD M5. The Desk shows only markets with a bot or agent until you press "Show all instruments".
+5. The first bot, with "Add bot" in the card "Paper bots" on the Settings page, and an agent, with "Add agent for M5" in
+   the card "Agents" on the page of an instrument. Both start switched off. Before you switch the bot on, choose its
+   strategy and tick its pair under "Signal alerts per market".
+6. The switch for paid bot decisions, "Switch on" beside "Paid decisions" in the card "Paper bots". It is off by default
+   and asks for the operator token.
+7. `bot` and `alerts` set to `go` through `PUT /api/v1/operator/job-owners`. Without them, bots and alerts do nothing.
+
+### Login
+
+`MS_LOGIN=<name>:<password>` makes the api ask for a login. One copy has one login. While `MS_LOGIN` is unset or empty,
+the api asks for none and refuses to start on an address that is not loopback (`MS_API_ADDR`, `-addr`).
+When a session is missing or ends, the console shows only a login page. After the login, the same address opens again.
+The Settings page has a "Log out" button.
+
+`scripts/dev.sh` still passes `MS_LOGIN`, password included, to the worker and the console, so do not set it on a stack
+that `dev.sh` starts yet.
+
+- Create a password with `openssl rand -hex 16`. Add the line `MS_LOGIN=<name>:<password>` to the env file of the stack
+  and restart the api. The name has 1 to 40 characters of `a-z`, `0-9`, `.`, `_` and `-`, and `local` is not allowed. The
+  password has at least 16 characters. The shell reads the env file, so put a value with other characters in single
+  quotes. The api refuses to start with an invalid value.
+- Log in with `POST /api/v1/session`. It returns `{"login": true, "user": "<name>"}`, or 404 while no login is configured.
+  The answer sets the cookie `ms_session`, which is valid for 30 days and survives an api restart. This stores it in the
+  file `ms-cookie` and reads the settings with it. curl reads the body from the terminal, so the password does not reach
+  the shell history. Type `{"user": "<name>", "password": "<password>"}`, press Enter and then Ctrl-D:
+
+  ```sh
+  curl -c ms-cookie -d @- http://127.0.0.1:8081/api/v1/session
+  curl -b ms-cookie http://127.0.0.1:8081/api/v1/settings
+  ```
+
+- `GET /api/v1/session` returns the user name and whether a login is configured: `{"login": true, "user": "<name>"}`.
+  Without a login it returns `{"login": false, "user": "local"}`.
+- `DELETE /api/v1/session` logs out one browser by removing its cookie. It returns `{"ok": true}`.
+- To end all sessions, set a new password and restart the api.
+- To remove the login, delete the line and restart the api. The api must then listen on loopback.
+
+A request without a valid session gets 401 with the code `login_required`, also for an unknown path. A wrong name or
+password gets 401 with `login_failed`, and the api logs one warning without the entered values. The routes with a worker,
+ingest or operator token need that token and no session. `GET /api/v1/health` without a session returns only `ok` and
+`build`. A direct call from the same machine without a proxy header gets the full answer, because the watchdog needs it.
+
+Known limits:
+
+- A logout removes the cookie from one browser only. A copied cookie works until its 30 days end or the password changes.
+- An open event stream continues until it reconnects.
+- The browser also sends the cookie to other programs on the same host name with another port. Give a public copy its own
+  host name.
+- When a session ends while you type in the console, the login loses the text. This can happen once in 30 days.
+- The api does not limit login attempts.
+- `scripts/smoke.sh` does not work on a stack with a login.
+
 ## Feed it real engine events
 
-Start the engine with the hook enabled. Use a copy of `data/` so nothing touches the live database. The copy
-listens on port 4123, so start the stack with `MS_ENGINE_URL=http://127.0.0.1:4123 scripts/dev.sh up` to make
-the health check use the same copy.
+Start the engine with the hook enabled. Use a copy of `data/` so nothing touches the live database.
 
 ```sh
 MS_NO_NOTIFY=1 MS_CONTROL_PLANE_URL=http://127.0.0.1:8081 MS_INGEST_TOKEN=$(grep INGEST platform/.dev/dev/env | cut -d= -f2) \
@@ -158,6 +224,7 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | Tool allowlist and budget are enforced at execution, every denial audited | `queue_test.go`, `api_test.go` |
 | Instrument scope comes from the snapshot and ignores model arguments | `api_test.go` |
 | Forming candles never reach an agent | `api_test.go` |
+| With a login, every registered route except the login, health and the token routes answers 401 without a session | `api/login_test.go` `TestEveryRouteWithoutASessionNeedsALogin` |
 | Failure, malformed output, exhausted attempts and expiry all end in a recorded hold | `queue_test.go`, `runtime_test.go` |
 | An invalid proposal (wrong-side stop, halted, stale, foreign position) is rejected and stays uncommitted | `domain/decision_test.go`, `queue_test.go` |
 | Timed follow-up releases the worker and resumes with a fresh attempt | `queue_test.go` |
@@ -194,13 +261,13 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 | Awaiting approval state | present in the schema, unused because nothing executes |
 | Pi runtime | not built; see the spike findings |
 | Checkpoint and resume | reported as unsupported; an interrupted attempt is recorded and a bounded replacement starts fresh |
-| Auth | loopback only, bearer tokens for worker and engine endpoints, origin guard on browser writes |
+| Auth | loopback only without a [login](#login), one login per copy, bearer tokens for worker, engine and operator endpoints, origin guard on browser writes |
 | Go port of the portfolio engine | the Go paper ledger is built; see [Paper ledger](#paper-ledger) |
 
 ## Console contract
 
 Every `/api/v1` response carries the header `X-MS-Contract: 1`. The console checks the desk, run detail, cancel,
-evaluation, strategy reviews and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
+evaluation, shadow comparison, strategy reviews and alert rule list responses at runtime with the Zod schemas in `web/lib/contract.ts`, and the types of those shapes are
 inferred from the schemas. A successful response with another or no contract version, a body that is not JSON, a missing
 required field, or an unknown run status, agent runtime, `validation.committed`, alert rule `state` or alert rule
 `mode` value shows a compatibility error that names the path. The recovery is to rebuild and restart the
@@ -213,6 +280,39 @@ the path. Endpoints not named in this section are still read unchecked.
 OpenAPI and generated clients are not adopted. The console and the api build and deploy from one commit, so
 hand-written schemas for the checked shapes cost less than a spec file, a generator and a build step. Revisit
 this when a second consumer of the api appears or the checked shapes outgrow `contract.ts`.
+
+## Check a change of the console
+
+Each change of a console page meets this standard, phones that are held sideways included.
+
+1. The layout check in `web/e2e/smoke.e2e.mjs` passes. It measures each page at the widths 320, 390, 559, 768, 901,
+   1001, 1440, 1600 and 2200 px with a height of 900 px, and at 844 by 340 and 667 by 320 px, the sizes of a phone in
+   landscape. It reports a page that scrolls sideways, a name that is cut off, controls that overlap, and a chart that
+   does not fit on the screen together with its toolbar.
+2. A person or an agent looks at images of each changed page from the running console, at 390 by 844, 844 by 340,
+   1440 by 900 and 1728 by 1000 px, in light and dark.
+3. The sizes hold in each design:
+   - No text is smaller than 12 px, also in a chart and in a tooltip. `web/lib/contrast.test.mjs` reads each text size.
+   - Buttons, tabs, selects, text fields and the title lines of folded sections are at least 40 px high. The market and
+     size buttons and the select of the Desk, the tabs of Settings and the links of the menu are at least 44 px high, and
+     the title lines of raw data (`.json`) at least 24 px. The smoke test measures them. Text areas, checkboxes, links in
+     the text, buttons that look like a link and the row buttons in the table of versions have no smallest height. The star
+     keeps its own smallest size of 28 by 28 px.
+   - Something that can be pressed is never a pill. In Standard, the bot link and the label "Signal alerts" on the
+     instrument page have the corner `--radius`. The bot mark inside a Desk tile may be round, because the whole tile is
+     the link.
+   - A design in `web/app/designs.css` may replace these tokens of `web/app/globals.css`: the colours, the type
+     families, `--radius`, `--radius-card`, `--fs-small` and `--menu`. `--menu` always equals the height of the menu in
+     one row, because the copilot beside the page starts there. A design may also set its own text sizes from 12 px up. It
+     sets no height of a control.
+
+A landscape phone is a screen that is at most 500 px high and at least 560 px wide. These places hold the
+limits: the media query for landscape phones near the end of `web/app/globals.css`, the query of the login page (`.login`)
+in the same file, the query of the bot table in the same file (only the height), the query of `.chart-wait` and the
+bot table in the block for wide screens in the same file (only the height), `landscapeHeight` in
+`web/components/EquityChart.tsx`, and the query in `tap` in `web/app/strategies/page.tsx`. The copilot repeats only the
+height: in `beside` in `web/components/Copilot.tsx`, in the two queries for `.copilot` in `web/app/globals.css`, and in the
+query for `.copilot-button` in `web/app/designs.css`.
 
 ## Import the legacy history
 
@@ -261,16 +361,17 @@ has no effect. The command that copied `data/settings.json` into the store exist
   [docs/job-owners.md](../docs/job-owners.md).
   `PUT /api/v1/operator/bot-model-calls` with the same token sets `botModelCalls` (`{"botModelCalls": true}` or
   `false`) and returns the stored value. This Go-only switch gates the paid model calls of the Go bot and reads
-  as off when unset. The console `PATCH` cannot write it.
+  as off when unset. The console `PATCH` cannot write it. The **Paper bots** card offers it as "Paid decisions", and
+  `GET /api/v1/health` shows it in `botModelCalls` for every value of `jobOwner.bot`.
   `POST /api/v1/operator/paper/reset-halt` with the same token clears a halt of the Go paper account and sets its
   peak equity to the current equity. A healthy account stays unchanged. A success answers 200 with `{"ok": true}`,
   also for a healthy account. Without a seeded account it answers 503.
   `POST /api/v1/operator/paper/reset-balance` with the same token closes every open Go paper position and starts the
   account again at its starting balance. The Portfolio page offers it as `Reset paper balance`. The refusals are in
   [Balance reset](../docs/job-owners.md#balance-reset).
-- `GET /api/v1/settings` also returns `owners`, the owner of each job kind. While `owners.bot` is `go`, the **Paper bots**
-  card on the Settings page switches each configured bot on or off through the Go `PATCH` and resumes a paused bot, also
-  without the engine.
+- `GET /api/v1/settings` returns `revision` and `settings`. The **Paper bots** card on the Settings page always switches
+  each configured bot on or off through the Go `PATCH`, sets its strategy and allocation and resumes a paused bot. Its
+  button "Add bot" stores a new bot that is off. A bot trades only while `jobOwner.bot` is `go`.
 - Model calls: every Go model call of the `llm` runtime, grill, autogrill and news triage goes through the gateway in `internal/runtime` (`gateway.go`). It reads the
   provider from the store on each call (`settings.LLM`, the engine's `OPENAI_*`, `provider`, `models` and `model`
   rule), so a store change applies on the next call. The OpenAI calls of the alert filter also use this gateway, but
@@ -355,7 +456,7 @@ also identifies which conditions the existing monitor accepts as tripwires.
 
 | Route | Effect |
 |---|---|
-| `GET /api/v1/alert-rules` | `{"ok": true, "rules": [...]}` in id order. Each rule has `id`, the fields below, `muted`, `state`, `reason` and `lastFire`, which is `null` or `{"barTime", "close", "delivery"}`. |
+| `GET /api/v1/alert-rules` | `{"ok": true, "rules": [...]}` in id order. Each rule has `id`, the fields below, `muted`, `state`, `reason` and `lastFire`, which is `null` or `{"barTime", "close", "delivery"}`. `mutedByCopilot` is `true` for a rule that the [copilot](#alert-rules-that-the-copilot-switches) muted, else it is absent. |
 | `POST /api/v1/alert-rules` | Create a rule. |
 | `PUT /api/v1/alert-rules/{id}` | Replace the conditions, mode, cooldown and expiry. The body is a complete rule with the stored instrument and timeframe. The muted flag stays. |
 | `PATCH /api/v1/alert-rules/{id}` | Set the muted flag with `{"muted": true}` or `{"muted": false}`. |
@@ -381,7 +482,8 @@ also identifies which conditions the existing monitor accepts as tripwires.
 - `reason` is `pair not watched` when the settings watch no such instrument and timeframe. The rule is stored anyway.
   Otherwise the `rules` hook sets it: `waiting for data`, a disabled condition, an invalid stored field, an impulse
   volume window that is longer than the stored history, or empty.
-  Create, replace, mute and unmute clear it. An empty value means that the rule was evaluated, or that no bar has been
+  Create, replace, mute and unmute clear it, but a mute by the copilot sets `muted by the copilot`. Replace keeps this
+  text, and the next mute or unmute that changes the flag clears it. An empty value means that the rule was evaluated, or that no bar has been
   evaluated since that write and the hook found no missing bar.
 - At most 10 active rules per instrument and 50 in total are allowed. Muted, fired and expired rules do not count.
 - Create, replace, mute and unmute set `evaluated_to` to the current time. A rule then applies only to bars that close
@@ -389,13 +491,15 @@ also identifies which conditions the existing monitor accepts as tripwires.
 - A write answers `{"ok": true, "id": <id>}`. A refusal answers `{"error": <text>}`: 400 names the invalid field, 404
   means an unknown id, and 409 names the limit.
 
-The routes need no token. The host and origin guards of the console routes cover them. No chat tool, worker tool or
-engine proxy route reaches them.
+The routes need no token. The host and origin guards and the [login](#login) of the console routes cover them. No worker tool reaches
+them. The copilot changes a rule only through [its own action](#alert-rules-that-the-copilot-switches).
 
-The console chat has one rule tool, `draft_alert_rule`. It only drafts a rule and writes nothing. It takes `conditions` and
-optionally `instrument`, `timeframe`, `mode` and `cooldownBars`. The instrument and timeframe default to the chat view, and
-the mode and cooldown have the defaults above. The tool sets the expiry to seven days after the call. The API and the tool
-share the decoder `domain.ParseRule`.
+The chat tool `draft_alert_rule` only drafts a rule and writes nothing. It takes `conditions` and
+optionally `instrument`, `timeframe`, `mode` and `cooldownBars`. The instrument and timeframe default to the chart
+of the page that sends the question. Another page gives no default, so the tool refuses a call without an instrument. A
+page that `open_page` opens in the same answer replaces this default: an opened chart becomes the default, and another
+opened page leaves none. The mode and cooldown have the defaults above. The tool sets the expiry to seven days after the
+call. The API and the tool share the decoder `domain.ParseRule`.
 
 - A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
   that is not in the `instruments` table and names the known ones. It refuses `news_escalation`, because a rule with that
@@ -405,33 +509,131 @@ share the decoder `domain.ParseRule`.
 - After the reply is stored, the chat stream sends one event per draft before `done`:
   `{"type": "rule", "rule": {...}, "watched": true}`. `watched` tells whether the settings watch the pair. A failed or
   stopped turn sends no draft.
-- The conversation stores only the question and the reply. The tool itself makes no model call.
+- The conversation stores the question with the name of its page and the reply. The tool itself makes no model call.
 - Only an OpenAI or OpenAI-compatible model gets the tool. The Claude Code runtime has no chat tools, so it cannot draft
   a rule.
 
 The console shows each draft as a card below the reply. The card builds its text from the structured draft, holds no text
-of the model, and tells the operator when the pair is not watched. The operator can edit the expiry. Create sends the
+of the model, and tells the operator when the pair is not watched, with a link to its chart. It also shows whether phone
+messages are on, which needs the Pushover switch and both stored keys. The operator can edit the expiry. Create sends the
 draft to `POST /api/v1/alert-rules`, which validates it again, and then shows the rule number. A refusal shows the error
 and keeps the card. When the request gets no usable answer, the card warns that the rule may be stored. Discard sends no
-request. The draft exists only in the open page, so a reload, another conversation or another chart view removes it.
+request. The draft exists only in the open conversation, so a reload or another conversation removes it. A change of the page
+keeps it.
 
 The Alerts page of the console lists the rules above the feed. Each rule shows its conditions in plain words, its state,
 reason, expiry and last fire with its delivery, which reads `not sent` when that fire queued no message. A `fired` rule
-shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. Another instrument,
-timeframe or condition kind needs a new rule from a chat draft or a direct `POST`. The list refreshes every 30 seconds,
-and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
+shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. On a `fired` or
+`expired` rule the button reads "Use again", and an expiry in the past is replaced by one 7 days ahead. Another instrument,
+timeframe or condition kind needs a new rule from a chat draft or a direct `POST`. "Add a rule" opens the chart of a
+watched pair together with the copilot. The card also shows whether phone messages are on. A rule that the
+copilot switched off also shows "Muted by the copilot" until it is switched on again. The list refreshes every 30 seconds
+and after each change by the copilot and its Undo, and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
 lost. The API has no revision check, so a save replaces each change made while the form was open, except the muted flag.
 The save also replaces the expiry that a `once` rule gets when it fires, so it starts that rule again unless it is muted.
 One stored rule that the API cannot read fails the whole list with a 500 and a JSON error. The page then names this
 possible cause. The feed then names "Alert rules" as not loaded and keeps its other rows.
 
 The feed of the Alerts page shows the last fire of each rule. The row names the pair, timeframe, rule number and close,
-links to the instrument at the timeframe, and shows the delivery as `pending`, `sent`, `failed` or `not sent`. It holds no
-condition text and no trade side. A deleted rule leaves the feed. While a console tab is open, a new fire also raises one
-browser notification in each browser that has the signal preference in Settings on. This needs no Pushover message and
+links to the instrument at the timeframe, and shows the delivery as `pending`, `sent`, `failed` or `not sent`. Below them it
+shows the current condition of the rule, which can differ from the one that fired after an edit. A deleted rule leaves the
+feed. While a console tab is open, a new fire also raises one browser notification in each browser that has the signal
+preference in Settings on. The notification holds no condition text and no trade side. This needs no Pushover message and
 does not depend on `jobOwner.alerts`. A fire is new for 30 minutes or three bars after its bar opened, whichever is longer.
 When one cycle stores two fires of a rule, the feed and the browser show only the newest one, and Pushover sends both
 messages.
+
+## Page data of the copilot
+
+`POST /api/v1/chat` takes the name of the page in `page`, which is required. The names are `desk`, `settings`, `instrument`,
+`portfolio`, `evaluation`, `position`, `strategies`, `runs`, `run`, `coverage`, `alerts` and `catalogue`. `id` is the
+number of the run as text on `run`, and optionally the name of the open strategy on `strategies`. `instrument` and
+`granularity` belong to `instrument`, both or neither. Every other name, id, chart or field answers 400 before a
+conversation or a model call starts.
+
+The browser sends no data of the page. `internal/api/chat_page.go` reads it and puts it as `pageData` beside the question:
+
+| Page | Data |
+|---|---|
+| `desk`, `settings` | faults, number of online workers, queued runs, model spend and cap of today, kill switch, state of each bot; on `desk` also the instruments |
+| `portfolio`, `evaluation`, `position` | figures of the paper account, its open positions and newest closed trades, open positions of the agents |
+| `strategies` | each strategy with its active version and its use, and the active text of the open one |
+| `runs`, `coverage` | newest runs with agent, status, proposal and check result |
+| `run` | the same for one run, with at most 1,000 bytes of its proposal text |
+| `alerts` | alert rules with their state and last fire, and the follow-through watches |
+| `instrument` | no `pageData`: the message holds the chart data. Without a chart, a note says that it could not be read |
+| `catalogue` | a note that the page has no data |
+
+- The data of a page is at most 8,000 bytes of JSON. The newest entries stay, and `omitted` counts the others. The end of a
+  long text is cut and marked with `[cut]`.
+- An unknown run or strategy gets the note `not found`, and the copilot still answers.
+- Each function copies named fields. A key, a token, a login, a worker id, a host name, a path, a raw error, a headline, the
+  reason of a signal and every other setting stay out. A new field needs the same check: when its source can hold one of
+  these, leave it out or send a closed code. So a fault of the feed or the cycles has only its name. The `reason` of an
+  alert rule is `pair not watched`, `waiting for data`, `muted by the copilot`, empty, or `cannot fire` for every other
+  stored reason.
+- The proposal text of an open run is the exception. It goes in as untrusted data and can mention a headline or a signal
+  reason, because the operator reads the same text on the page. A fail-safe hold holds a raw error, so its text stays out.
+- A question stores its page in `chat_messages.context`. The history for the model names the page or the chart of each
+  earlier question. A message without a valid page there, such as an imported one, has no name.
+- `web/lib/copilot-pages.ts` maps a path of the console to the page name, the line "Sees ..." and the three questions above
+  the message field. The line promises only what the table above lists, so change both together.
+
+### Map of the pages
+
+`internal/chat/pages.json` is the only list of the pages that the copilot can open. The copilot also knows the page
+`position`, which it cannot open. One sentence in `internal/chat/pages.go` describes that page. For each page of the list, the
+file holds the name, the title, what the page shows, the form of its id, its filters, its forms with their fields and its
+actions. An action is the name of a chat tool that makes a draft or a proposal, or an action of the tool `run_action`. The name of a filter, a form or a field is a
+visible label or the accessible name of the control or of its group. `Tab` and `Strategy text` are plain descriptions. So a
+name can be missing on the screen, and the system text says so. The file holds no live value and no secret.
+
+- Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,000 tokens, also for a model
+  without tools. The text says that only the operator uses the filters and forms.
+- The running console does not read the file. `pnpm test` compares it with the menu and with `web/lib/copilot-pages.ts`, and
+  two Go tests compare its actions with the chat tools and with the actions of `run_action`. Change the file together with a
+  page, its filters or its forms.
+
+### Pages that the copilot opens
+
+The chat tool `open_page` takes the name of a page and an optional id, both as text. Its closed list, its check and its
+recovery come from the map above, and so does the check of `page` in `POST /api/v1/chat`, which also accepts `position`. A
+browser check opens each page of the map.
+
+- The id is an instrument with an optional timeframe (`XAG/USD` or `XAG/USD M5`), the number of a run, or the name of a
+  strategy. Without a timeframe the server takes the default of the instrument page. A number counts as text and `null` as no id.
+- The server checks the name and the id and reads the page data. Then it sends the event
+  `{"type":"open","page":...,"id":...,"label":...}` in the chat stream. An event holds no address. `pageAddress` in
+  `web/lib/copilot-pages.ts` builds it, and an event without a valid one ends the answer with an error.
+- The tool result is the page data. For an instrument it is the chart data without the memories, also at most 8,000 bytes,
+  and the oldest candles go first. The later tools of the answer take the opened chart as their default, or none after
+  another page.
+- A wrong name or id opens nothing. The result names the valid ones, and the model can call again. After one opened page,
+  every further call of the answer is refused.
+- The event acts on the page that is open when it arrives. When the operator typed there, the console asks first. Typing in
+  a field of the page sets one flag. A change of the path clears it, and so does the copilot when it opens another strategy
+  on the Strategies page.
+
+### Alert rules that the copilot switches
+
+The chat tool `run_action` takes the name of an action from the map and its arguments. Its one action is
+`switch_alert_rule` with the arguments `rule`, the number of the rule, and `on`. It runs during the answer and needs no click
+(`internal/api/copilot_actions.go`).
+
+- The change and its row in the table `copilot_actions` are one transaction. A row holds the time, the source `copilot`, the
+  action, the number of the rule, the old and the new value. It stays when the rule is deleted. No page shows the table.
+- After the commit the chat stream sends `{"type":"change","id":...,"label":...,"state":"on" or "off"}`. When the event is
+  lost, the change stays, and the Alerts page shows it.
+- A refusal changes nothing, and the model can call again: a rule that already has the wanted state, a fired or expired rule,
+  the limit of active rules, a wrong argument, or an unknown number, which also returns the known rules. An argument that the
+  tool does not have ends the answer.
+- One answer makes at most one change, draft or proposal. The drafts and `save_memory` count too, and a refused call does not.
+- `POST /api/v1/chat/undo` with `{"id": "<id of the event>"}` reverses the change and adds a row that names the reversed one in
+  `reverses`. That column is unique, so an Undo works once, also after a restart of the api. It answers 409 with the reason
+  when the change is already undone, the rule was switched again, fired, expired or was deleted, or the limit of active rules
+  is reached. An unknown id answers 404.
+- Undo of a switch-on mutes the rule without the mark `muted by the copilot`, because the operator clicked. When the operator
+  mutes such a rule and unmutes it again, Undo still mutes it, because the rule has the state that the copilot set.
 
 ## Follow-through watches
 
@@ -461,8 +663,8 @@ table describes an up watch. A down watch mirrors it. The first matching rule wi
 | `observe` | No other rule matches. | Silent |
 
 The judged alert is the opening impulse until an M1 flip against the watch
-direction was sent (`notified=1`). From the bar of that flip on, the newest such
-flip is judged. The line of the alert is the M1 supertrend value (10, 3) on the
+direction was sent (`notified=1`) or passed the filter while its pair was muted.
+From the bar of that flip on, the newest such flip is judged. The line of the alert is the M1 supertrend value (10, 3) on the
 newest bar whose trend has the direction of the alert, from the bar on which the
 alert closed. ATR is ATR(14), and the volume ratio compares with the 20 bars
 before. A rule without its inputs does not fire.
@@ -523,8 +725,8 @@ Known limits:
 
 ## Alert delivery
 
-`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice and the bot pause
-notice. The pullback recorder, when it is on, enqueues its
+`internal/alert` delivers alert events. The paper ledger enqueues the drawdown halt notice, the notice of the
+stop at equity 0 or lower and the bot pause notice. The pullback recorder, when it is on, enqueues its
 [setup and close messages](../docs/research/experiments/pullback/forward-test.md#messages)
 whatever `jobOwner.alerts` says. The [weekly strategy review](#weekly-strategy-review) enqueues its message while
 `jobOwner.bot` is `go`. The `rules` hook enqueues the new fires of the [alert rules](#alert-rules) while
@@ -535,7 +737,8 @@ flip outside the write lock (`internal/api/flip_judge.go`). Otherwise the flip h
 no row, and the Node engine sends the alerts. Setting `jobOwner.alerts` to `go` therefore also starts the paid filter
 calls, unless the provider settings turn the filter off; `botModelCalls` does not cover them. When the filter is
 off, flips go out unfiltered. [Job owners](../docs/job-owners.md#alerts) lists the provider settings and the check
-before the handover.
+before the handover. A pair in the setting `mutedPairs` still gets its verdict and its stored signals, but the flip hook
+enqueues no flip or impulse alert for it. The other producers do not read `mutedPairs`.
 
 - `alert.Enqueue` writes one `pending` row in `alert_deliveries` per enabled adapter, inside the producer's
   transaction. The only adapter is Pushover, enabled by `PUSHOVER_ENABLED`. It reads `PUSHOVER_TOKEN` and
@@ -558,8 +761,10 @@ before the handover.
   "verdict", "reason", "at", "promptVersion"}`. It answers 400 for a missing field, a `tz` of `Local` or an
   unknown zone, and an impulse signal; 404 when the view has no flip or `?signal=` names none; 409 while
   `jobOwner.alerts` is not `go`; and 502 when the model call fails.
-- Chart links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
-  loopback link, as the Node engine does.
+- Links use the `consoleUrl` setting, or `http://127.0.0.1:3737` when it is unset. Pushover drops a
+  loopback link, as the Node engine does. The bot pause notice links to `/settings#bots`. The drawdown halt notice
+  and the notice of the stop at equity 0 or lower link to `/portfolio`. When `consoleUrl` cannot be read, all three use
+  the default address, so the pause and each halt still take effect.
 - While `jobOwner.alerts` is `go`, `/api/v1/health` lists `filter_failing` in `degraded` when the LLM filter failed for
   every judged flip at the newest three bar close times of all pairs. Flips that close together count once, so one
   short outage does not raise it. Failed flips that the Node engine stored count too, so the condition can appear right
@@ -576,14 +781,16 @@ before the handover.
 `internal/marketdata` keeps the SQLite `candles` table fresh with the Node keep-fresh rules. The api runs it
 every minute, 5 s after the whole minute, so a completed bar is stored within its first minute. It fetches
 whatever the job owner flag `jobOwner.candles` says; no Go code reads that key. Every candle read in the api, the
-agent tools and the position monitor comes from the store. A read the store cannot answer (the pair is not kept,
-the granularity is unknown, the newest bar is too old, or the store read fails) gets the stale-store error
+agent tools and the position monitor comes from the store, except the live route of a market page.
+A read the store cannot answer (the pair is not kept, the granularity is unknown, the newest bar is too old, or the
+store read fails) gets the stale-store error
 `the candle store is stale for <instrument> <granularity>` (`marketdata.ErrStale`).
 
-- Combos are the `watchers` pairs, the `bot.bots` keys, every stored pair, and the M1 and own pair of every open
+- Combos are the `watchers` pairs (or `instrument` and `granularity`, by default BCO/USD M5, when no entry has an
+  instrument), the `bot.bots` keys, every stored pair, and the M1 and own pair of every open
   shadow position. A closed position's pairs stay stored pairs once seeded. A combo whose granularity is not
-  `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers` and `bot.bots` from the Go settings
-  store on each sweep, so a console change reaches it at the next sweep.
+  `M<n>` or `H<n>` (D included) is skipped. The keeper reads `watchers`, `instrument`, `granularity`
+  and `bot.bots` from the Go settings store on each sweep, so a console change reaches it at the next sweep.
 - A combo with no stored bar seeds 500 bars. A combo whose newest bar opened more than 2 bars ago fetches the
   missing bars plus 2, at most 2500, then repairs up to 3 gaps wider than 3 bars in the fetched window. A seed or
   tail fetch with no complete bar backs the combo off for 30 min; a probe or a gap repair sets no backoff.
@@ -637,8 +844,8 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   last clean pass as `monitor.lastPassAgeSeconds`, `null` before the first one. It lists `monitor_overdue` in `degraded`
   when that age is more than 2 minutes; before the first clean pass the age runs from the api start. The limit is above
   a single hold-back of 60 s plus one monitor interval of 15 s. Hold-backs that follow each other, of one or several
-  instruments, can still raise the condition briefly. The Runs page shows the `Monitor pass` stat in red while the
-  condition is listed. The watchdog pushes and clears the condition like its other conditions.
+  instruments, can still raise the condition briefly. The Runs page shows the `Last position check` stat in red
+  while the condition is listed. The watchdog pushes and clears the condition like its other conditions.
 - The indicator levels added to position monitor wakes read the store while the newest stored bar of the
   granularity opened less than 2 bars ago. The indicator levels are then `indicator.Summary` over the newest 300
   stored bars; otherwise a wake has none.
@@ -672,14 +879,22 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
   sentinel block (optional) comes from the Go store.
   Otherwise the run answers 503 with the stale-store error
   and the hint `check the keeper in health`.
-- The Desk freshness of each watched pair (watchers, bot keys, a bare symbol as M5) is the newest stored bar, and
-  the engine health call is not made. A watched pair with no stored bar keeps its imported time.
+- The Desk freshness of each watched pair (watchers or the default pair, bot keys, a bare symbol as M5) is the newest stored bar.
+  A watched pair with no stored bar keeps its imported time.
 - `/api/v1/instruments/{slug}/live` and the run chart answer from the store with `source` `store` while the newest
   stored bar opened less than 3 bars ago. The live route adds the closed bars the
   keeper has not stored yet and the forming bar from one provider read of the newest 3 bars, kept in memory for 8 s
   per instrument and timeframe and never stored. The run chart prefers the snapshot's own candles (5 or more), else
-  it answers the newest 60 stored complete bars and reads no provider. Otherwise both answer 503 with the
+  it answers the newest 60 stored complete bars and reads no provider. Otherwise the run chart answers 503 with the
   stale-store error and the hint `check the keeper in health`.
+- For a pair without fresh stored bars the live route answers with `source` `provider`: one provider read brings 480
+  closed bars and the forming one. The api keeps them in memory for 8 s and never stores them, so the keeper does not
+  sweep a pair because somebody opened its page. A failed read is kept for the same 8 s. Without a closed bar the route
+  answers 503 with `the candles of <instrument> <granularity> could not be loaded`, and with the hint only when the
+  last sweep reports the pair. With `stored=1`, which a Desk tile sends, and for a granularity that is not `M<n>` or
+  `H<n>`, the route reads no window and answers the stale-store error.
+- The page of a market shows `last candle` with its time when the newest bar opened more than 3 bars before the
+  answer, for example on a weekend.
 
 ## News poll
 
@@ -687,7 +902,7 @@ the granularity is unknown, the newest bar is too old, or the store read fails) 
 api ticks it one minute after the previous tick returned.
 
 - Instruments are the instruments of the `watchers` pairs and the `bot.bots` keys that have a query in
-  `config/news-queries.json`, in sorted order. Nothing is polled when nothing is watched.
+  `config/news-queries.json`, in sorted order. Without a `watchers` entry the default pair counts, as for the keeper.
 - An instrument is due when its newest row, poll marker included, was fetched more than 8 minutes ago, or it has no
   row. A tick fetches the first 4 due instruments with one GDELT throttle and a 15 s timeout per source, stores the
   items and upserts the instrument's poll marker (`source` `poll-marker`, no `time`). The marker advances also when
@@ -744,11 +959,12 @@ still miss a cycle. The offset leaves bucket boundaries, cycle deadlines and hea
   `signals` once, with the win rate; a flip of the same signal within 3 bars of one of the pair's newest 10 stored
   flips gets the verdict `duplicate`. A pair without that bar or without 500 bars is skipped until a later cycle. The
   hook sends each new tradeable flip to the LLM filter, unless the
-  [provider settings](../docs/job-owners.md#alerts) turn the filter off. It enqueues the flip alerts that the filter
-  does not suppress, and the impulse alerts. [Alert delivery](#alert-delivery) describes the paid filter calls.
+  [provider settings](../docs/job-owners.md#alerts) turn the filter off. For a pair that is not in
+  `mutedPairs`, it enqueues the flip alerts that the filter does not suppress, and the impulse alerts.
+  [Alert delivery](#alert-delivery) describes the paid filter calls.
 - The `watch` hook feeds the [follow-through watches](#follow-through-watches). It works only in the M1 cycle and idles
   unless `jobOwner.alerts` is `go`. It reads the store only and makes no network call. It runs after `flips`, because a
-  watch judges the sent flips of the bar, and before `bot`, whose slow reply can use up the cycle deadline. Its clock is
+  watch judges the flips of the bar, and before `bot`, whose slow reply can use up the cycle deadline. Its clock is
   the cycle start.
   - First it ticks each active watch with the newest 740 stored M1 bars that closed by the cycle start and by the hard
     deadline of the watch. A watch whose pair left `watchers` is still ticked.
@@ -847,8 +1063,22 @@ Open **Portfolio → Evaluation** (`/evaluation`) for a read-only snapshot from 
 The scoreboard counts recorded paper trades across the whole account, one row per strategy name and version.
 It counts from the newest balance reset, so a trade that closed before or in that reset is left out. A
 trade belongs to the version in the snapshot of the bot decision that opened it. A manual, imported or otherwise
-unlinked trade stays unattributed. Even when the scoreboard is empty, the decision audit can show Go proposals
-alongside halts and resets. The other sections show baselines, gate disagreement and axis expectancy.
+unlinked trade stays unattributed. The select `Instrument and timeframe` picks the instrument and timeframe of the
+cards below it, and the page address keeps the choice. These cards are `Baselines`, `Bot decisions`,
+`Bot against alert filter` and `Result by market condition`. Even when the scoreboard is empty, `Bot decisions` can
+show Go proposals alongside halts and resets.
+
+The card `Agents against the paper bots` shows how each agent compares with the paper bot and which threshold it does
+not meet. It covers all instruments and compares technical behavior only. `GET /api/v1/evaluation/shadow` computes it on
+each read and stores nothing. For a database file, this command prints the same numbers and verdicts:
+
+```sh
+go run ./cmd/shadow-report --db <file>
+```
+
+The command prints `failed` for a number of days or events that is too low. The card shows `not reached yet` there,
+because more time can still pass it. The [decision record](../docs/decisions/0003-shadow-comparison-thresholds.md) holds
+the definitions and the thresholds.
 
 The Strategies page shows the rows of the selected strategy in its `Paper scorecard` card:
 
