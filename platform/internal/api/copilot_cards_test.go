@@ -352,6 +352,47 @@ func TestAChangeOfAnExpiredRuleStartsItForSevenDays(t *testing.T) {
 	}
 }
 
+func TestTheCardSaysThatAChangeStartsAnEndedRuleAgain(t *testing.T) {
+	now := ruleNow
+	t.Cleanup(func() { ruleNow = now })
+	const passed = `UPDATE alert_rules SET expires_at='2026-12-20T10:00:00.000000Z'`
+	for name, tc := range map[string]struct {
+		update string
+		notes  []any
+	}{
+		"fired":                       {passed + `, mode='once', reason='fired'`, []any{"This rule has fired. The change starts it again."}},
+		"expired":                     {passed, []any{"This rule has expired. The change starts it again."}},
+		"muted with a passed expiry":  {passed + `, muted=1`, []any{}},
+		"active until after the card": {"", []any{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ruleNow = now
+			a := newCardServer(t)
+			if tc.update != "" {
+				seedExec(t, a.Server, tc.update)
+			}
+			event, click := a.card(cardCalls["change"])
+			if !reflect.DeepEqual(event["notes"], any(tc.notes)) {
+				t.Errorf("notes %v, want %v", event["notes"], tc.notes)
+			}
+			if tc.update == "" { // the expiry passes before the click
+				ruleNow = func() time.Time { return time.Now().Add(48 * time.Hour) }
+				click = withExpiry(click, time.Now().Add(72*time.Hour))
+			}
+			if code, body := confirm(a.Server, click); code != 200 {
+				t.Fatalf("got %d %s", code, body)
+			}
+			want := "active"
+			if strings.HasPrefix(name, "muted") {
+				want = "muted"
+			}
+			if r := a.state(1); r.State != want || r.Conditions[0].Level != 90 {
+				t.Errorf("rule %+v, want it %s", r, want)
+			}
+		})
+	}
+}
+
 func TestANewExpiryAndAnotherWatchedPairKeepTheCard(t *testing.T) {
 	at := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
 	for name, id := range map[string]int64{"create": 2, "change": 1} {

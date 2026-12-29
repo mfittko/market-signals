@@ -668,7 +668,8 @@ nothing.
   rule draft also has `watched`, which tells whether the settings watch the pair. The card holds nothing from the reply of the
   model. The text of a memory is the checked argument of the tool call. A failed or stopped turn sends no card.
 - The click sends `{"id":...,"threadId":...}` to `POST /api/v1/chat/confirm`, for a rule draft also with `expiresAt`. The
-  transaction of the change builds the card again and compares it with the shown one. It leaves out the new expiry and `watched`.
+  transaction of the change builds the card again and compares it with the shown one. For a rule draft it leaves out the
+  new expiry, `watched` and `notes`.
 - The answer is `{"ok":true,"id":<number of the rule or memory>}`, or one of these errors:
 
 | Status | Meaning | The card |

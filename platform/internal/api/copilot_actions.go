@@ -24,7 +24,7 @@ import (
 )
 
 // copilotCard is what the operator sees before the click. Its values come from the database and the checked arguments, and
-// none of them moves by itself. Old and New are a text or a rule, and Old is nil for a new object.
+// only the notes of a rule draft can move by themselves. Old and New are a text or a rule, and Old is nil for a new object.
 type copilotCard struct {
 	Action  string   `json:"action"`
 	Object  string   `json:"object"`
@@ -35,11 +35,11 @@ type copilotCard struct {
 }
 
 // fixed is the part of the card that must be the same at the click. The operator can edit the new expiry of a rule draft,
-// and whether its pair is watched does not change the rule.
+// whether its pair is watched does not change the rule, and its notes change when the old expiry passes.
 func (c copilotCard) fixed() string {
 	if rule, ok := c.New.(domain.Rule); ok {
 		rule.ExpiresAt = time.Time{}
-		c.New = rule
+		c.New, c.Notes = rule, nil
 	}
 	c.Watched = nil
 	raw, _ := json.Marshal(c)
@@ -272,6 +272,9 @@ func (s *Server) draftAlertRule(ctx context.Context, tx *sql.Tx, args map[string
 		return c, err
 	}
 	c.card.New, c.card.Notes, c.new = rule, []string{}, ruleValue(rule)
+	if !old.Muted && (old.State == "fired" || old.State == "expired") { // a muted rule stays muted
+		c.card.Notes = append(c.card.Notes, fmt.Sprintf("This rule has %s. The change starts it again.", old.State))
+	}
 	c.card.Watched = new(slices.Contains(scheduler.Watched(cfg.Values, rule.Timeframe), rule.Instrument))
 	c.run = func() (int64, error) {
 		if old.ID == 0 {

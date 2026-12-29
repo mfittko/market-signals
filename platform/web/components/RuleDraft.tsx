@@ -16,7 +16,7 @@ const valuesOf = (r: Draft['new']): [string, string][] => [
 ];
 
 // The card of a new or a changed alert rule, with an expiry that the operator can edit.
-export function RuleDraft({ card: { id, object, old, new: rule, watched }, threadId }: { card: Draft; threadId: string | null }) {
+export function RuleDraft({ card: { id, object, old, new: rule, notes, watched }, threadId }: { card: Draft; threadId: string | null }) {
   const [edited, setEdited] = useState<string | null>(null);
   const settings = useStoredSettings();
   // a failed read keeps the last pairs, so the older flag of the card counts only before the first good read
@@ -40,6 +40,7 @@ export function RuleDraft({ card: { id, object, old, new: rule, watched }, threa
             <tr key={name}><th scope="row" style={{ verticalAlign: 'top', paddingBlock: 9, borderBottom: i === next.length - 1 ? 0 : undefined, textTransform: 'none', letterSpacing: 0 }}>{name}</th><td>{now}</td><td>{next[i][1] === now ? now : <strong>{next[i][1]}</strong>}</td></tr>
           ))}</tbody>
         </table>
+        {notes.map((note) => <div key={note} className="muted">{note}</div>)}
       </> : <>
         <div><strong>{object}</strong> {firesWhen(rule)}</div>
         <div>{modeText(rule)}</div>
