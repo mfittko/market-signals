@@ -495,9 +495,10 @@ tool reaches them.
 
 The console chat has one rule tool, `draft_alert_rule`. It only drafts a rule and writes nothing. It takes `conditions` and
 optionally `instrument`, `timeframe`, `mode` and `cooldownBars`. The instrument and timeframe default to the chart
-of the page that sends the question. Another page gives no default, so the tool refuses a call without an instrument. The
-mode and cooldown have the defaults above. The tool sets the expiry to seven days after the call. The API and the tool
-share the decoder `domain.ParseRule`.
+of the page that sends the question. Another page gives no default, so the tool refuses a call without an instrument. A
+page that `open_page` opens in the same answer replaces this default: an opened chart becomes the default, and another
+opened page leaves none. The mode and cooldown have the defaults above. The tool sets the expiry to seven days after the
+call. The API and the tool share the decoder `domain.ParseRule`.
 
 - A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
   that is not in the `instruments` table and names the known ones. It refuses `news_escalation`, because a rule with that
