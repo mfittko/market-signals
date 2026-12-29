@@ -386,7 +386,13 @@ has no effect. The command that copied `data/settings.json` into the store exist
   command otherwise. `sttOpenaiKey` is a dedicated OpenAI key, separate from `OPENAI_API_KEY`. `sttModel` is the OpenAI
   model and defaults to `gpt-4o-mini-transcribe`. `MS_STT_BIN` is an environment variable of the api: the absolute path
   of a local command that gets the audio file as its only argument and prints the transcript. The Settings page has no
-  field for the three keys; `PATCH /api/v1/settings` sets them.
+  field for the three keys; `PATCH /api/v1/settings` sets them. Each transcription that OpenAI answers with HTTP 200,
+  or that is cancelled or times out before an answer, writes one `model_spend` row with the call site `speech`. Its fixed
+  price is 6 USD per million input tokens and 10 USD per million output tokens; `llmModelPrices` does not change it. An
+  answer without tokens is recorded as estimated at 1,000 input tokens per minute, from its seconds or else from the size
+  of the clip (240,000 bytes per minute). A row that cannot be written is logged and the text is kept. When the spend of
+  the current UTC day reaches `llmDailyCapUsd`, the api refuses a paid clip with HTTP 429 before any request. A local
+  transcription writes no row and has no limit.
 - Deadline and breaker: each call has a 120 s deadline; an earlier caller deadline wins. Each provider endpoint
   has an in-memory circuit breaker. It opens after 5 consecutive counted failures (transport error, deadline
   expiry, HTTP 429, HTTP 5xx; other 4xx answers, an unparsable reply and caller cancellation do not count). An

@@ -1,5 +1,5 @@
-// Package spend is the model spend ledger. It prices each model call from the settings price table and is the
-// only writer of the model_spend table. A call with provider ClaudeCode is stored at cost 0 with priced_as
+// Package spend is the model spend ledger. It prices each model call from the settings price table, and speech at a
+// fixed price. It is the only writer of the model_spend table. A call with provider ClaudeCode is stored at cost 0 with priced_as
 // ClaudeCode, so the daily cap ignores it. The daily cap counts spend in the current UTC calendar day.
 package spend
 
@@ -29,6 +29,12 @@ const MaxPriced = "*max*"
 
 // ClaudeCode is the provider, and the priced_as value, of calls through the local Claude Code CLI.
 const ClaudeCode = "claude-code"
+
+// Speech is the call site, and the priced_as value, of paid transcriptions.
+const Speech = "speech"
+
+// speechPrice covers every speech model. It is an estimate and not a setting.
+var speechPrice = map[string]Price{Speech: {InputPerMTok: 6, OutputPerMTok: 10}}
 
 // Cost prices one call. The lookup is an exact, case-sensitive match on the model. An unknown model is priced at
 // the highest input rate and the highest output rate in the table, taken separately, so it never passes as free.
@@ -77,7 +83,7 @@ type Call struct {
 }
 
 // Record prices the call from the stored price table and inserts one row. A call with provider ClaudeCode is
-// stored at cost 0 with priced_as ClaudeCode, so the daily cap ignores it.
+// stored at cost 0 with priced_as ClaudeCode, so the daily cap ignores it. A call with call site Speech has a fixed price.
 func Record(ctx context.Context, d *sql.DB, c Call) error {
 	snap, err := settings.Load(ctx, d)
 	if err != nil {
@@ -86,7 +92,9 @@ func Record(ctx context.Context, d *sql.DB, c Call) error {
 	prices, _ := Config(snap.Values)
 	// claude-code runs on the operator's own subscription, so its rows cost 0 and the cap sum ignores them
 	cost, as := 0.0, ClaudeCode
-	if c.Provider != ClaudeCode {
+	if c.CallSite == Speech {
+		cost, as = Cost(speechPrice, Speech, c.PromptTokens, c.CompletionTokens)
+	} else if c.Provider != ClaudeCode {
 		cost, as = Cost(prices, c.Model, c.PromptTokens, c.CompletionTokens)
 	}
 	// at keeps the database default
