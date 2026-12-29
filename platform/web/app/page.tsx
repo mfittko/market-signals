@@ -12,7 +12,7 @@ import { MiniCandles } from '@/components/MiniCandles';
 const GRANS = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'];
 // Tile size: minimum tile width in the grid and candle strip height.
 const SIZES: Record<string, { min: number; candles: number }> = { S: { min: 220, candles: 32 }, M: { min: 300, candles: 44 }, L: { min: 440, candles: 80 } };
-const GRAN_KEY = 'ms-desk-gran', SIZE_KEY = 'ms-desk-size', FAV_KEY = 'ms-desk-favs';
+const GRAN_KEY = 'ms-desk-gran', SIZE_KEY = 'ms-desk-size', FAV_KEY = 'ms-desk-favs', ACTIVE_KEY = 'ms-desk-active';
 
 // Per-browser Desk preferences. shortcut: localStorage only, so favourites do not follow you to another browser; move to settings if that matters.
 const load = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -97,10 +97,12 @@ export default function Desk() {
     const g = load(GRAN_KEY), s = load(SIZE_KEY);
     if (g && GRANS.includes(g)) setGran(g);
     if (s && SIZES[s]) setSize(s);
+    if (load(ACTIVE_KEY) === 'off') setActive(false);
     try { const f = JSON.parse(load(FAV_KEY) ?? '[]'); if (Array.isArray(f)) setFavs([...new Set(f.filter((x): x is string => typeof x === 'string'))]); } catch { /* bad value: no favourites */ }
   }, []);
   const pickGran = (g: string) => { setGran(g); save(GRAN_KEY, g); };
   const pickSize = (s: string) => { setSize(s); save(SIZE_KEY, s); };
+  const pickActive = (on: boolean) => { setActive(on); save(ACTIVE_KEY, on ? 'on' : 'off'); };
   // Starring moves the tile to the other section and remounts it. A keyboard toggle moves focus to the star's new place;
   // a mouse toggle does not, because focusing scrolls the page away from where the user clicked.
   const refocus = useRef<string | null>(null);
@@ -253,7 +255,7 @@ export default function Desk() {
           <div className="seg" role="group" aria-label="Market" data-copilot="Market">
             {markets.map((m) => <button key={m} value={m} aria-pressed={market === m} onClick={() => setMarket(m)}>{m}</button>)}
           </div>
-          <label className="switch"><input type="checkbox" data-copilot="Only with a bot or agent" checked={active} onChange={(e) => setActive(e.target.checked)} /> Only with a bot or agent ({rows.filter(isActive).length} of {rows.length})</label>
+          <label className="switch"><input type="checkbox" data-copilot="Only with a bot or agent" checked={active} onChange={(e) => pickActive(e.target.checked)} /> Only with a bot or agent ({rows.filter(isActive).length} of {rows.length})</label>
         </div>
         {shown.length === 0 ? (
           <Card><div className="empty">{rows.length === 0 ? 'No instruments yet. The api adds them when it starts. Read the api log, then restart the api.'
@@ -261,7 +263,7 @@ export default function Desk() {
             : active && bots?.size === 0 && !rows.some(isActive) ? <>No bot or agent is on. <Link href="/strategies">Create a strategy</Link>. Then add a bot, or switch one on, under <Link href="/settings#bots">Paper bots in Settings</Link>. You can also add an agent on the page of an instrument.</>
             : `No ${favRows.length ? 'other ' : ''}instruments match these filters.`}
             {rows.length > 0 && (active || market !== 'all') && <p><button type="button" className="show-all" onClick={() => {
-              setMarket('all'); setActive(false);
+              setMarket('all'); pickActive(false);
               document.querySelector<HTMLButtonElement>('.filters button')?.focus(); // this button goes away
             }}>Show all instruments</button></p>}</div></Card>
         ) : (
