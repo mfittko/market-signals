@@ -5,12 +5,12 @@ The Go control plane runs every job that the end-of-life Node engine had.
 to the [Go paper ledger](#paper-ledger).
 
 ```
-Node engine ──snapshot──▶ Go control plane ──claim (lease + fence)──▶ Go worker ──▶ runtime (mock | llm | claude-code)
-     │  ▲                      │  ▲  SQLite                                │
-     │  └──engine decision─────┘  └── run events, tool audit ◀── tool gateway (allowlist, budget, scope)
-     └── deterministic exits, fills, kill switch (unchanged)         │
-                                                                     ▼
-                                     Next.js console ◀── SSE ── durable event log
+Go candle store ──snapshot──▶ Go control plane ──claim (lease + fence)──▶ Go worker ──▶ runtime (mock | llm | claude-code)
+     │                                ▲  SQLite                                │
+     │                                └── run events, tool audit ◀── tool gateway (allowlist, budget, scope)
+     └──bars──▶ Go paper bot ──▶ Go paper ledger                         │
+                deterministic exits, fills, kill switch                  ▼
+                                         Next.js console ◀── SSE ── durable event log
 ```
 
 ## Run it
