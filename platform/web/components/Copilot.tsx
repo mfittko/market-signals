@@ -63,12 +63,13 @@ export function Copilot({ children }: { children: ReactNode }) {
         if (!same) typed.current = false;
         visit(new URL(href, location.origin).searchParams.get('name'), same);
       } else if (!same || leaving() || loading) {
-        push(href); // for the shown page it cancels a change to another page or timeframe that still loads
+        push(href, { scroll: !same }); // for the shown page it cancels a change to another page or timeframe that still loads
       }
       if (!beside().matches && !panel.current!.hidden) toggle(false);
       if (panel.current!.hidden) setStatus(`Opened ${to.label}`);
     };
-    const isShown = ({ page, id, href }: typeof to) => !href && page === here.current.page && (!id || id === here.current.id);
+    // a strategy without an active version has no id, only `selected`
+    const isShown = ({ page, id, href }: typeof to) => !href && page === here.current.page && (!id || id === (here.current.selected ?? here.current.id));
     if (!typed.current || isShown(to)) return go();
     setAsked({ label: to.label, go });
     dialog.current!.showModal();

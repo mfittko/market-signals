@@ -202,9 +202,10 @@ export default function StrategiesPage() {
   }, []);
   // Opens the strategy that the address names. The copilot calls it again for a new address, also while the wizard is open.
   // For the shown strategy it only ends an earlier visit that still loads, so the typed text stays.
+  // It loads a shown strategy again when its text is missing, for example after a failed read.
   const visit = useCallback((want: string | null, shown = false) => {
     const own = ++intent.current;
-    if (shown) return;
+    if (shown && activeText.current != null) return;
     setWizard(false);
     loadList().then((l) => {
       if (intent.current !== own) return;

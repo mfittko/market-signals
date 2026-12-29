@@ -473,12 +473,16 @@ scenario('the copilot opens a chart before the answer ends, and the way back lea
   await expect(copilot(page).locator('.copilot-sees strong')).toHaveText(title, { timeout: WAIT_MS });
   const changes = [[BASE + '/api/v1/instruments/smoke-test?granularity=M5', () => page.getByRole('button', { name: /^M5/ }).click()],
     [new RegExp(`/runs/${id}\\?.*_rsc=`), () => page.evaluate((path) => window.next.router.push(path), `/runs/${id}`)]];
+  await page.setViewportSize({ width: 1440, height: 600 }); // the page scrolls, and the panel stands beside it
   for (const [i, [url, act]] of changes.entries()) {
     const read = await heldBy(page, url, act);
+    const at = await page.evaluate(() => { scrollTo(0, 200); return scrollY; });
+    expect(at, 'the page is scrolled down').toBeGreaterThan(0);
     await askOpen(page, chats, 2 + i, opening('instrument', 'SMOKE/TEST H1', title));
     await expect(line(page)).toHaveText(`Opened ${title}`);
     await read.continue();
     await staysOn(page, chart);
+    expect(await page.evaluate(() => scrollY), 'the scroll position').toBe(at);
     await expect(copilot(page).locator('.copilot-sees strong')).toHaveText(title);
     await finish(page, chats, 2 + i);
   }
@@ -572,6 +576,24 @@ scenario('the copilot opens each page of the fixture, another timeframe and anot
   await backTo(page, 'Strategies').click();
   await isOn(page, `/strategies?name=${two}`);
   await see(heading, 'the archived strategy after the way back', 'api.log');
+  // this shown strategy stays too, without a question about the typed text
+  const search = page.getByRole('textbox', { name: 'Search strategies', exact: true });
+  await search.fill('e2e-open');
+  await askOpen(page, chats, n, opening('strategies', two, `Strategies, ${two}`));
+  await expect(line(page)).toHaveText(`Opened Strategies, ${two}`);
+  await expect(leaves(page)).toBeHidden();
+  await expect(search).toHaveValue('e2e-open');
+  await see(heading, 'the shown archived strategy', 'api.log');
+  await finish(page, chats, n++);
+  // a strategy whose read failed is no shown text, so a second event loads it
+  await page.route(detailOf(one), (route) => route.fulfill({ status: 503, json: { error: 'Strategy unavailable' } }), { times: 1 });
+  await askOpen(page, chats, n, opening('strategies', one, `Strategies, ${one}`));
+  await answer(leaves(page), 'Leave');
+  await see(page.locator('main').getByRole('alert').filter({ hasText: 'Strategy unavailable' }), 'Strategy unavailable', 'console.log');
+  await finish(page, chats, n++);
+  await askOpen(page, chats, n, opening('strategies', one, `Strategies, ${one}`));
+  await holds(promptBox(page), `Text of ${one}.`, 'api.log');
+  await finish(page, chats, n++);
 });
 
 scenario('a strategy that the copilot opens last is the one that opens, also while an earlier one still loads', async (page) => {
