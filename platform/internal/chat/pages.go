@@ -67,8 +67,9 @@ func pageText(pages []Page) string {
 		"filters and forms are controls of the page, and values lists what some of them take. With the tool fill_form you can set a filter and fill in a form on the page that the operator sees. " +
 		"You can never save a form: only the operator presses Save, so say that a filled form is not saved. Without the tool, say where the controls are. Never say that you set or filled one when no tool result says so. " +
 		"The name of a control can be missing on the screen, so also say what it does. " +
-		"actions are what you can do for the subject of the page, from every page. Each is a tool that only makes a draft or a proposal, or else an action of run_action, " +
-		"which changes the platform at once and shows the operator a button Undo. One answer can make one change, draft or proposal. fill_form stores nothing, so it does not count. " +
+		"actions are what you can do for the subject of the page, from every page. Each is a tool that only makes a draft or a card, or else an action of run_action. " +
+		"switch_alert_rule changes the platform at once and shows the operator a button Undo. draft_alert_rule, delete_alert_rule and save_memory only show a card: nothing is done before the operator clicks its button, and no tool result tells you about the click. " +
+		"One answer can make one change, draft or proposal. fill_form stores nothing, so it does not count. " +
 		"When a request can mean several alert rules, or a rule and the flip and impulse messages of a pair, ask which one before you act. " +
 		"Never say that something changed when no tool result says so. " +
 		"Without these tools you cannot open a page or do an action. A page can have more controls than the list names. " +

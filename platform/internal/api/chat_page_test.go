@@ -617,11 +617,11 @@ func TestChatDraftTakesTheOpenedChart(t *testing.T) {
 	seedExec(t, s, `INSERT INTO instruments (symbol,name,market) VALUES ('EUR/USD','Euro','currencies')`)
 	draft := [2]string{"draft_alert_rule", `{"conditions":[` + closeBelow + `]}`}
 	stream, _ := ask(fromPortfolio, openCall(`{"page":"instrument","id":"EUR/USD H1"}`), draft)
-	if !strings.Contains(stream, `"type":"rule"`) || !strings.Contains(stream, `"instrument":"EUR/USD","timeframe":"H1"`) {
+	if !strings.Contains(stream, `"type":"card"`) || !strings.Contains(stream, `"instrument":"EUR/USD","timeframe":"H1"`) {
 		t.Errorf("no draft for the opened chart: %s", stream)
 	}
 	stream, results := ask(`,"page":"instrument","instrument":"EUR/USD","granularity":"M5"`, openCall(`{"page":"runs"}`), draft)
-	if strings.Contains(stream, `"type":"rule"`) || !strings.HasPrefix(results[1], "instrument: ") {
+	if strings.Contains(stream, `"type":"card"`) || !strings.HasPrefix(results[1], "instrument: ") {
 		t.Errorf("after another page: %s in %s", results[1], stream)
 	}
 }

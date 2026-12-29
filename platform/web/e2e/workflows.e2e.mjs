@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the rule draft card of the chat, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new and a deleted alert rule and for a memory, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -853,11 +853,12 @@ scenario('stop keeps the chat draft and late list errors preserve recovery guida
 
 const RULES = BASE + '/api/v1/alert-rules';
 const DAY = 24 * 3600e3;
-const storedRules = async () => (await api('GET', '/alert-rules')).rules;
+const CONFIRM = BASE + '/api/v1/chat/confirm';
+const ruleCard = (rule, fields) => ({ type: 'card', id: 'card:e2e', action: 'draft_alert_rule', object: `${rule.instrument} ${rule.timeframe}`, old: null, new: rule, notes: [], watched: true, ...fields });
 // answers one chat turn with this draft and a reply that contradicts it, and returns the card
 const draftCard = async (page, rule, watched) => {
   const reply = 'I saved a rule that repeats when gold rises above 10.';
-  const frames = [{ type: 'turn', id: 'go:message:e2e' }, { type: 'delta', text: reply }, { type: 'rule', rule, watched }, { type: 'done', reply }];
+  const frames = [{ type: 'turn', id: 'go:message:e2e' }, { type: 'delta', text: reply }, ruleCard(rule, { watched }), { type: 'done', reply }];
   await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
   await openCopilotOn(page, '/instruments/smoke-test');
   await ask(page, 'Tell me when it closes below 91.69');
@@ -879,8 +880,7 @@ const draftRule = (fields) => ({
 });
 const NOT_WATCHED = 'This instrument and timeframe are not watched, so the rule is not evaluated.';
 
-scenario('only Create saves the structured rule draft of the chat', async (page) => {
-  const before = (await storedRules()).map((r) => r.id);
+scenario('Create on a rule draft sends only the number of the card and the expiry', async (page) => {
   const rule = draftRule();
   let watchers = 'SMOKE/TEST|H1'; // null fails the read
   await page.route('**/api/v1/settings', (route) => route.fulfill(watchers ? { json: { revision: 1, settings: { watchers } } } : { status: 500, json: { error: 'read failed' } }));
@@ -909,72 +909,36 @@ scenario('only Create saves the structured rule draft of the chat', async (page)
   const edited = localInput(Date.now() + 3 * DAY);
   await expiry.fill(edited);
 
-  const held = Promise.withResolvers();
-  let posts = 0;
-  await page.route(RULES, async (route) => {
-    if (route.request().method() === 'POST') { posts++; await held.promise; }
-    return route.continue();
-  });
+  const held = Promise.withResolvers(), sent = [];
+  await page.route(RULES, (route) => { if (route.request().method() === 'POST') sent.push('a new rule'); return route.continue(); });
+  await page.route(CONFIRM, async (route) => { sent.push(route.request().postDataJSON()); await held.promise; return route.fulfill({ json: { ok: true, id: 7 } }); });
   const create = card.getByRole('button', { name: 'Create', exact: true });
-  await Promise.all([page.waitForRequest((r) => r.url() === RULES && r.method() === 'POST'), create.click()]);
+  await Promise.all([page.waitForRequest(CONFIRM), create.click()]);
   await create.click();
   await card.getByRole('button', { name: 'Discard', exact: true }).click();
-  const addedRules = async () => (await storedRules()).filter((r) => !before.includes(r.id));
-  try {
-    held.resolve();
-    await see(card.getByText(/^Rule \d+ is created and expires /), 'Rule N is created', 'api.log');
-    await focused(page, 'is created and expires');
-    const added = await addedRules();
-    if (posts !== 1 || added.length !== 1) throw new Error(`${current}: ${posts} requests stored ${added.length} rules, want one`);
-    const { id, instrument, timeframe, mode, cooldownBars, conditions, expiresAt } = added[0];
-    const got = JSON.stringify([instrument, timeframe, mode, cooldownBars, conditions]);
-    const want = JSON.stringify([rule.instrument, rule.timeframe, rule.mode, rule.cooldownBars, rule.conditions]);
-    if (got !== want || Date.parse(expiresAt) !== Date.parse(edited)) throw new Error(`${current}: stored ${got} until ${expiresAt}, want ${want} until ${edited}`);
-    await cardShows(card, [`Rule ${id} is created`], ['not saved']);
-    if (await card.getByRole('button').count()) throw new Error(`${current}: the card keeps buttons after Create`);
-    if (await card.getByRole('link', { name: 'Alerts page', exact: true }).getAttribute('href') !== '/alerts') throw new Error(`${current}: no link to the Alerts page`);
-  } finally {
-    for (const r of await addedRules()) await api('DELETE', `/alert-rules/${r.id}`);
-  }
+  held.resolve();
+  await focused(page, 'Rule 7 is created and expires');
+  expect(sent).toEqual([{ id: 'card:e2e', threadId: null, expiresAt: new Date(edited).toISOString() }]);
+  await cardShows(card, ['Rule 7 is created'], ['not saved']);
+  if (await card.getByRole('button').count()) throw new Error(`${current}: the card keeps buttons after Create`);
+  if (await card.getByRole('link', { name: 'Alerts page', exact: true }).getAttribute('href') !== '/alerts') throw new Error(`${current}: no link to the Alerts page`);
 });
 
-scenario('a refused, unanswered or discarded rule draft stores nothing', async (page) => {
-  const before = JSON.stringify(await storedRules());
+scenario('a refused rule draft works again after the correction, and an unanswered one says that the result is unknown', async (page) => {
   await page.route('**/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { watchers: 'SMOKE/TEST|M5' } } }));
-  const card = await draftCard(page, draftRule({ mode: 'repeat', conditions: [{ kind: 'close_beyond', dir: 'below', level: -1, threshold: 0 }] }), true);
-  await cardShows(card, ['Repeats, silent for 5 bars after a fire'], [NOT_WATCHED]);
-  let posts = 0;
-  let broken = false;
-  await page.route(RULES, (route) => {
-    if (route.request().method() !== 'POST') return route.continue();
-    posts++;
-    return broken ? route.fulfill({ status: 500, body: 'Internal Server Error' }) : route.continue();
-  });
-  const expiry = card.getByLabel(/^Expiry/);
-  let edited = localInput(Date.now() + 2 * DAY);
-  const create = card.getByRole('button', { name: 'Create', exact: true });
-  await expiry.fill(edited);
-  await create.click();
-  await see(card.getByRole('alert').filter({ hasText: 'conditions[0].level: expected positive price' }), 'conditions[0].level: expected positive price', 'api.log');
-  await holds(expiry, edited, 'console.log');
-
-  broken = true;
-  const warning = card.getByRole('alert').filter({ hasText: 'No usable answer arrived, so the rule may be stored. Check the Alerts page before the next Create.' });
-  for (const [width, days] of [[390, 3], [1440, 4]]) {
+  const refusal = 'invalid rule: expiresAt: must be at most 30 days ahead', sent = [];
+  for (const [width, end, said] of [[390, { json: { ok: true, id: 7 } }, 'Rule 7 is created'], [1440, { status: 500, body: 'Internal Server Error' }, 'The result is unknown. Check the Alerts page.']]) {
     await page.setViewportSize({ width, height: 900 });
-    edited = localInput(Date.now() + days * DAY);
-    await expiry.fill(edited);
-    await holds(expiry, edited, 'console.log');
-    // the first pass follows the refusal, the second follows the warning
-    if (posts === 1) {
-      await card.getByRole('alert').waitFor({ state: 'detached', timeout: WAIT_MS })
-        .catch(() => { throw new Error(`${current}: a new expiry keeps the old refusal`); });
-    } else if (!await warning.isVisible()) throw new Error(`${current}: a new expiry removes the warning that the rule may be stored`);
-    // the answer of this request, so that the old warning cannot pass the next check
-    await Promise.all([page.waitForResponse((r) => r.url() === RULES && r.request().method() === 'POST'), create.click()]);
-    await see(warning, 'No usable answer arrived', 'console.log');
-    await see(warning.getByRole('link', { name: 'Alerts page', exact: true }), 'Alerts page', 'console.log');
-    await holds(expiry, edited, 'console.log');
+    const card = await draftCard(page, draftRule({ mode: 'repeat' }), true);
+    await cardShows(card, ['Repeats, silent for 5 bars after a fire'], [NOT_WATCHED]);
+    const answers = [{ status: 409, json: { error: refusal } }, end];
+    await page.route(CONFIRM, (route) => { sent.push(route.request().postDataJSON().expiresAt); return route.fulfill(answers.shift()); });
+    const expiry = card.getByLabel(/^Expiry/), create = card.getByRole('button', { name: 'Create', exact: true });
+    const late = localInput(Date.now() + 31 * DAY), edited = localInput(Date.now() + 3 * DAY);
+    await expiry.fill(late);
+    await create.click();
+    await see(card.getByRole('alert').filter({ hasText: refusal }), refusal, 'console.log');
+    await holds(expiry, late, 'console.log');
     // the message and both buttons lie inside the conversation box and the window
     await page.waitForFunction(() => {
       const log = document.querySelector('[role="log"]'), box = log.getBoundingClientRect();
@@ -983,19 +947,79 @@ scenario('a refused, unanswered or discarded rule draft stores nothing', async (
         return r.top >= Math.max(box.top, 0) && r.bottom <= Math.min(box.bottom, innerHeight);
       });
     }, null, { timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: the message or a button is cut off at ${width} px`); });
+    await expiry.fill(edited);
+    await expect(card.getByRole('alert'), 'the refusal after a new expiry').toHaveCount(0);
+    await create.click();
+    await focused(page, said);
+    await expect(card.getByRole('link', { name: 'Alerts page', exact: true })).toHaveAttribute('href', '/alerts');
+    await expect(card.locator('button, input')).toHaveCount(0);
+    expect(sent.splice(0)).toEqual([late, edited].map((at) => new Date(at).toISOString()));
   }
+});
 
-  await card.getByRole('button', { name: 'Discard', exact: true }).click();
-  await see(page.getByText('Draft discarded', { exact: true }), 'Draft discarded', 'console.log');
-  await focused(page, 'Draft discarded');
-  if (await card.count() || posts !== 3) throw new Error(`${current}: ${posts} requests, want 3, or the card stays after Discard`);
-  if (JSON.stringify(await storedRules()) !== before) throw new Error(`${current}: the stored rules changed`);
+scenario('each card shows the change as the server read it, runs with the keyboard and keeps its result', async (page) => {
+  const chats = await holdChats(page), sent = [];
+  let rules, answer;
+  await listRules(page, () => rules);
+  await page.route(CONFIRM, (route) => { sent.push(route.request().postDataJSON()); if (answer.deletes) rules = []; return route.fulfill(answer.reply); });
+  const old = { ...draftRule(), muted: false, lastFire: null }, object = 'Alert rule 1, SMOKE/TEST M5';
+  const card = { type: 'card', id: 'card:e2e', object, old, notes: [] };
+  const create = ['Alert rule draft', 'Create', ruleCard(draftRule()), ['SMOKE/TEST M5 Fires when the bar closes below 91.69 and volume', 'Fires once']];
+  const remove = ['Delete an alert rule', 'Delete rule', { ...card, action: 'delete_alert_rule', new: 'deleted', notes: ['You cannot undo it. Its recorded fires are deleted too.'] },
+    [object, 'Now: Fires when the bar closes below 91.69 and volume', 'Fires once. Expires', 'New: deleted', 'You cannot undo it. Its recorded fires are deleted too.']];
+  const fired = [...remove.slice(0, 2), { ...remove[2], old: { ...old, lastFire: '2026-12-20T12:00:00Z' } }, ['Fires once. Last fire: bar of Dec 20', '. Expires']];
+  const muted = [...remove.slice(0, 2), { ...remove[2], old: { ...old, muted: true } }, ['Fires once. Muted. Expires']];
+  const memory = ['Save a memory', 'Save memory', { ...card, action: 'save_memory', object: 'Memory, weight 4', old: null, new: 'Wait for the close.' }, ['Memory, weight 4', 'Now: none', 'New: Wait for the close.']];
+  const done = { reply: { json: { ok: true, id: 1 } } }, failed = { reply: { status: 500, json: { error: 'internal error' } } }, lost = { reply: { status: 502, body: 'Bad Gateway' } };
+  const refused = (status, error) => ({ reply: { status, json: { error } } });
+  const changed = 'Not done. The state changed. Ask again.', expired = 'The card expired. Ask again.';
+  for (const [width, height] of [[390, 844], [1440, 900]]) {
+    rules = [listedRule(1)];
+    await page.setViewportSize({ width, height });
+    await openCopilotOn(page, '/alerts');
+    const row = page.locator('main').getByText(/^Rule 1 · /);
+    await expect(row).toHaveCount(1, { timeout: WAIT_MS });
+    const cases = [[create, null, 'Discarded. Nothing changed.'], [create, done, 'Rule 1 is created and expires'], [fired, refused(412, changed), changed], [muted, null, 'Discarded. Nothing changed.'], [remove, refused(404, expired), expired],
+      [remove, failed, 'The result is unknown. Check the Alerts page.'], [memory, null, 'Discarded. Nothing changed.'], [memory, lost, 'The result is unknown. No page lists the memories.'], [memory, done, 'The memory is saved.'], [remove, { ...done, deletes: true }, 'The rule is deleted.']];
+    for (const [n, [[name, button, event, texts], reply, said]] of cases.entries()) {
+      [rules, answer] = [[listedRule(1)], reply];
+      await ask(page, 'Do it');
+      await chats.send(n, ...(n ? [] : [{ type: 'thread', id: 'go:thread:e2e', title: 'Do it' }]), { type: 'turn', id: `go:message:${n}` }, event, { type: 'done', reply: `Answer ${n}: I set the level to 10.` });
+      const shown = conversation(page).getByRole('form').last();
+      await expect(shown).toHaveAccessibleName(name, { timeout: WAIT_MS });
+      await cardShows(shown, texts, ['level to 10', ...(event.old?.muted ? [] : ['Muted.'])]);
+      await shown.getByRole('button', { name: reply ? button : 'Discard', exact: true }).press('Enter');
+      await focused(page, said);
+      await expect(shown.locator('button, input')).toHaveCount(0);
+      await expect(shown.getByRole('link', { name: 'Alerts page', exact: true }), said).toHaveCount(/unknown. Check|expires/.test(said) ? 1 : 0);
+      const body = { id: 'card:e2e', threadId: 'go:thread:e2e' };
+      expect(sent.splice(0), said).toEqual(!reply ? [] : [event.action === 'draft_alert_rule' ? { ...body, expiresAt: event.new.expiresAt } : body]);
+    }
+    await expect(row, 'the deleted rule on the open page').toHaveCount(0);
+    // each card keeps its result behind the list and in a closed panel, and a conversation that is loaded again has no card
+    const results = conversation(page).getByRole('form').getByRole('status'), texts = await results.allTextContents();
+    await reopenCopilot(page);
+    await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads: [{ id: 'go:thread:e2e', title: 'Do it', instrument: null, granularity: null, created_at: '2026-12-20T12:00:00Z', messages: 2, deletable: true }] } }));
+    await page.route(BASE + '/api/v1/chat/threads/*/messages', (route) => route.fulfill({ json: { messages: [{ id: 'm1', role: 'user', content: 'Do it' }, { id: 'm2', role: 'assistant', content: 'The stored answer.' }] } }));
+    const pick = async () => {
+      await copilot(page).getByRole('button', { name: 'History', exact: true }).click();
+      await press(copilot(page).getByRole('button', { name: /^Do it/ }), 'the conversation in the history', 'console.log');
+    };
+    await pick();
+    expect(await results.allTextContents()).toEqual(texts);
+    expect(texts).toHaveLength(cases.length);
+    await expect(conversation(page).locator('form button')).toHaveCount(0);
+    await copilot(page).getByRole('button', { name: 'New conversation', exact: true }).click();
+    await pick();
+    await see(conversation(page).getByText('The stored answer.', { exact: true }), 'the stored answer', 'console.log');
+    await expect(conversation(page).getByRole('form')).toHaveCount(0);
+  }
 });
 
 scenario('the late answer to Create leaves the focus in the page beside the copilot', async (page) => {
   const card = await draftCard(page, draftRule(), true), held = Promise.withResolvers();
-  await page.route(RULES, async (route) => { await held.promise; return route.fulfill({ json: { id: 7 } }); });
-  await Promise.all([page.waitForRequest(RULES), card.getByRole('button', { name: 'Create', exact: true }).click()]);
+  await page.route(CONFIRM, async (route) => { await held.promise; return route.fulfill({ json: { ok: true, id: 7 } }); });
+  await Promise.all([page.waitForRequest(CONFIRM), card.getByRole('button', { name: 'Create', exact: true }).click()]);
   const beside = page.locator('main button:enabled').first();
   await beside.focus();
   await expect(beside).toBeFocused();
