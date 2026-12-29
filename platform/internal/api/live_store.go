@@ -16,7 +16,8 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 )
 
-// tailTTL is how long one provider read serves every poll except the poll of a Desk tile, as the engine's live-tail gate.
+// tailTTL is how long one provider read serves every poll, except for the whole windows that a Desk tile reads through
+// getTile.
 const tailTTL = 8 * time.Second
 
 const (
