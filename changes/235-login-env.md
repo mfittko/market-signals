@@ -1,0 +1,1 @@
+- Platform: `scripts/dev.sh` no longer passes `MS_LOGIN` to the worker and the console. The api still gets it (#235)
