@@ -159,36 +159,33 @@ func (s Store) CreateTx(ctx context.Context, tx *sql.Tx, r domain.Rule) (id int6
 
 // Replace stores the conditions, cooldown, mode and expiry of r in rule id. The muted flag and the mark of the copilot stay.
 func (s Store) Replace(ctx context.Context, id int64, r domain.Rule) error {
-	return db.Write(ctx, s.DB, func(tx *sql.Tx) error { return s.ReplaceTx(ctx, tx, id, r) })
-}
-
-// ReplaceTx is Replace in the transaction of the caller.
-func (s Store) ReplaceTx(ctx context.Context, tx *sql.Tx, id int64, r domain.Rule) error {
-	var instrument, timeframe string
-	err := tx.QueryRowContext(ctx, `SELECT instrument, timeframe FROM alert_rules WHERE id = ?`, id).Scan(&instrument, &timeframe)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	now := s.Now()
-	conditions, err := encode(r, now)
-	if err != nil {
-		return err
-	}
-	if r.Instrument != instrument {
-		return fmt.Errorf("%w: instrument: is %s and cannot change, create a new rule", ErrInvalid, instrument)
-	}
-	if r.Timeframe != timeframe {
-		return fmt.Errorf("%w: timeframe: is %s and cannot change, create a new rule", ErrInvalid, timeframe)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET version = ?, conditions = ?, cooldown_bars = ?, mode = ?,
-		expires_at = ?, evaluated_to = ?, reason = CASE reason WHEN ? THEN reason ELSE '' END WHERE id = ?`, r.Version, conditions,
-		r.CooldownBars, r.Mode, db.TS(r.ExpiresAt), db.TS(now), MutedByCopilot, id); err != nil {
-		return err
-	}
-	return checkLimits(ctx, tx, now, instrument)
+	return db.Write(ctx, s.DB, func(tx *sql.Tx) error {
+		var instrument, timeframe string
+		err := tx.QueryRowContext(ctx, `SELECT instrument, timeframe FROM alert_rules WHERE id = ?`, id).Scan(&instrument, &timeframe)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		now := s.Now()
+		conditions, err := encode(r, now)
+		if err != nil {
+			return err
+		}
+		if r.Instrument != instrument {
+			return fmt.Errorf("%w: instrument: is %s and cannot change, create a new rule", ErrInvalid, instrument)
+		}
+		if r.Timeframe != timeframe {
+			return fmt.Errorf("%w: timeframe: is %s and cannot change, create a new rule", ErrInvalid, timeframe)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE alert_rules SET version = ?, conditions = ?, cooldown_bars = ?, mode = ?,
+			expires_at = ?, evaluated_to = ?, reason = CASE reason WHEN ? THEN reason ELSE '' END WHERE id = ?`, r.Version, conditions,
+			r.CooldownBars, r.Mode, db.TS(r.ExpiresAt), db.TS(now), MutedByCopilot, id); err != nil {
+			return err
+		}
+		return checkLimits(ctx, tx, now, instrument)
+	})
 }
 
 // SetMuted mutes or unmutes rule id. Repeating the stored value changes nothing, so it skips no bar. A fired rule stays

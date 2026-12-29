@@ -2899,12 +2899,12 @@ Object.assign(PAGE_CHECKS, {
     for (const [what, load] of [['the Desk', () => openDesk(page, deskState())], ['Portfolio', () => CHART_PAGES.portfolio(page)], ['Strategies', strategies], ['Runs', goto('/runs')],
       ['Alerts', () => openFeed(page)], ['Settings', () => openSettings(page)], ['Missed decisions', goto('/runs/coverage')], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
       // the answer on the instrument page also opens a page with the longest name, and the way back keeps the line "Opened". It ends with
-      // the card of a changed rule with four conditions.
+      // the card of a rule with four conditions.
       // the answer on the Alerts page switches a rule off, so the page reads its rules again and shows the mark
       const id = 'x'.repeat(64), last = what === 'the instrument page', alerts = what === 'Alerts';
       const rule = { version: 1, instrument: 'SMOKE/TEST', timeframe: 'M5', cooldownBars: 5, mode: 'repeat', expiresAt: new Date(Date.now() + 7 * 86400e3).toISOString(), conditions: [
         { kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0 }, { kind: 'volume_ratio', threshold: 1.5 }, { kind: 'atr_distance', reference: 'ema50', comparator: '<=', threshold: -1.25 }, { kind: 'rsi', comparator: '<=', threshold: 30 }] };
-      const card = { type: 'card', id: 'card:e2e', action: 'draft_alert_rule', object: 'Alert rule 1, SMOKE/TEST M5', old: { ...rule, muted: false, state: 'active' }, new: rule, notes: [], watched: false };
+      const card = { type: 'card', id: 'card:e2e', action: 'draft_alert_rule', object: 'SMOKE/TEST M5', old: null, new: rule, notes: [], watched: false };
       const extra = last ? [{ type: 'open', page: 'strategies', id, label: `Strategies, ${id}` }, card] : alerts ? [{ type: 'change', id: '1', label: 'Alert rule 1, SMOKE/TEST M5', state: 'off' }] : [];
       const events = [...answer.slice(0, 2), ...extra, ...answer.slice(2)];
       await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: events.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
@@ -2929,7 +2929,7 @@ Object.assign(PAGE_CHECKS, {
       for (const size of last ? COPILOT_SIZES : []) {
         // each control of the card can scroll into the window, and the layout holds before and while the card is shown
         const faults = await measureLayout(page, [size]);
-        const seen = await page.getByRole('form', { name: 'Alert rule change', exact: true }).evaluate((form) => [...form.querySelectorAll('input, button')].map((el) => {
+        const seen = await page.getByRole('form', { name: 'Alert rule draft', exact: true }).evaluate((form) => [...form.querySelectorAll('input, button')].map((el) => {
           el.scrollIntoView({ block: 'center' });
           const { left, right, top, bottom } = el.getBoundingClientRect(), at = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
           return { left, right, top, bottom, free: el === at };

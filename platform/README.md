@@ -494,14 +494,13 @@ also identifies which conditions the existing monitor accepts as tripwires.
 The routes need no token. The host and origin guards and the [login](#login) of the console routes cover them. No worker tool reaches
 them. The copilot changes a rule only through [its own actions](#changes-by-the-copilot).
 
-The chat tool `draft_alert_rule` drafts a new rule, or the change of the stored rule with the number `rule`, and shows it on a
-[card](#cards-that-wait-for-a-click). It takes `conditions` and optionally `instrument`, `timeframe`, `mode`, `cooldownBars` and
-`expiresAt`. For a new rule, the instrument and timeframe default to the chart
+The chat tool `draft_alert_rule` drafts a new rule and shows it on a [card](#cards-that-wait-for-a-click). It cannot change a
+stored rule. It takes `conditions` and optionally `instrument`, `timeframe`, `mode`, `cooldownBars` and
+`expiresAt`. The instrument and timeframe default to the chart
 of the page that sends the question. Another page gives no default, so the tool refuses a call without an instrument. A
 page that `open_page` opens in the same answer replaces this default: an opened chart becomes the default, and another
-opened page leaves none. The mode and cooldown have the defaults above, and the expiry is seven days after the call. For a
-change, each missing value stays as it is, and only an expiry in the past becomes seven days ahead. The API and the tool share
-the decoder `domain.ParseRule` and the writes of `rules.Store`.
+opened page leaves none. The mode and cooldown have the defaults above, and the expiry is seven days after the call. The
+API and the tool share the decoder `domain.ParseRule` and the write of `rules.Store`.
 
 - A field error goes back to the model, which can correct the call in the same turn. The tool also refuses an instrument
   that is not in the `instruments` table and names the known ones. It refuses `news_escalation`, because a rule with that
@@ -648,7 +647,7 @@ chat tool `run_action` takes the name of every other action from the map and its
 
 ### Cards that wait for a click
 
-A new, a changed or a deleted alert rule and a new memory need the click of the operator on a card. A written "yes" confirms
+A new alert rule, the deletion of a rule and a new memory need the click of the operator on a card. A written "yes" confirms
 nothing.
 
 - The tool call runs the change in a transaction that is always rolled back. A change that the console would refuse gives no

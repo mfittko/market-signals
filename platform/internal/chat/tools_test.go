@@ -186,7 +186,6 @@ func TestCardToolsPassTheirArgumentsToTheServer(t *testing.T) {
 	}{
 		{chart, draftRule, `{` + conditions + `}`, `draft_alert_rule {` + conditions + `,"instrument":"WTICO/USD","timeframe":"M5"}`},
 		{chart, draftRule, `{` + conditions + `,"instrument":"EUR/USD","timeframe":"H1"}`, `draft_alert_rule {` + conditions + `,"instrument":"EUR/USD","timeframe":"H1"}`},
-		{chart, draftRule, `{` + conditions + `,"rule":3}`, `draft_alert_rule {` + conditions + `,"rule":3}`}, // the rule has its own chart
 		{Thread{}, draftRule, `{` + conditions + `}`, `draft_alert_rule {` + conditions + `}`},
 		{chart, saveMemory, `{"content":"Wait","weight":4}`, `save_memory {"content":"Wait","weight":4}`},
 		{chart, runAction, `{"action":"delete_alert_rule","rule":3}`, `delete_alert_rule {"action":"delete_alert_rule","rule":3}`},

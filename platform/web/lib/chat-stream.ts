@@ -7,7 +7,7 @@ const rule = listed.pick({ version: true, instrument: true, timeframe: true, con
 const stored = rule.extend({ muted: listed.shape.muted, state: listed.shape.state });
 // a card shows one change as the server read it, and an unknown action has no button
 const card = { type: z.literal('card'), id, object: z.string().min(1), notes: z.array(z.string()) };
-const draft = z.strictObject({ ...card, action: z.literal('draft_alert_rule'), old: stored.nullable(), new: rule, watched: z.boolean() });
+const draft = z.strictObject({ ...card, action: z.literal('draft_alert_rule'), old: z.null(), new: rule, watched: z.boolean() });
 const action = z.strictObject({ ...card, action: z.enum(['delete_alert_rule', 'save_memory']), old: z.union([z.string(), stored]).nullable(), new: z.string().min(1) });
 // the label names the form or the filter, and a wrong value finds no control on the page
 const fill = z.strictObject({ type: z.literal('fill'), label: z.string().min(1), fields: z.array(z.strictObject({ field: z.string().min(1), value: z.string() })).min(1) });

@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule and for a memory, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new and a deleted alert rule and for a memory, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -964,8 +964,7 @@ scenario('each card shows the change as the server read it, runs with the keyboa
   await page.route(CONFIRM, (route) => { sent.push(route.request().postDataJSON()); if (answer.deletes) rules = []; return route.fulfill(answer.reply); });
   const old = { ...draftRule(), muted: false, state: 'active' }, object = 'Alert rule 1, SMOKE/TEST M5';
   const card = { type: 'card', id: 'card:e2e', object, old, notes: [] };
-  const change = ['Alert rule change', 'Change rule', ruleCard(draftRule({ conditions: [{ kind: 'close_beyond', dir: 'below', level: 90, threshold: 0 }] }), { object, old }),
-    [object, 'Now (active): Fires when the bar closes below 91.69 and volume', 'New: Fires when the bar closes below 90.']];
+  const create = ['Alert rule draft', 'Create', ruleCard(draftRule()), ['SMOKE/TEST M5 Fires when the bar closes below 91.69 and volume', 'Fires once']];
   const remove = ['Delete an alert rule', 'Delete rule', { ...card, action: 'delete_alert_rule', new: 'deleted', notes: ['You cannot undo it. Its recorded fires are deleted too.'] },
     [object, 'Now: Fires when the bar closes below 91.69 and volume', 'Fires once. Expires', 'New: deleted', 'You cannot undo it. Its recorded fires are deleted too.']];
   const memory = ['Save a memory', 'Save memory', { ...card, action: 'save_memory', object: 'Memory, weight 4', old: null, new: 'Wait for the close.' }, ['Memory, weight 4', 'Now: none', 'New: Wait for the close.']];
@@ -978,7 +977,7 @@ scenario('each card shows the change as the server read it, runs with the keyboa
     await openCopilotOn(page, '/alerts');
     const row = page.locator('main').getByText(/^Rule 1 · /);
     await expect(row).toHaveCount(1, { timeout: WAIT_MS });
-    const cases = [[change, refused(412, changed), changed], [change, done, 'Rule 1 is changed and expires'], [remove, null, 'Discarded. Nothing changed.'], [remove, refused(404, expired), expired],
+    const cases = [[create, null, 'Discarded. Nothing changed.'], [create, done, 'Rule 1 is created and expires'], [remove, refused(412, changed), changed], [remove, null, 'Discarded. Nothing changed.'], [remove, refused(404, expired), expired],
       [remove, failed, 'The result is unknown. Check the Alerts page.'], [memory, null, 'Discarded. Nothing changed.'], [memory, lost, 'The result is unknown. No page lists the memories.'], [memory, done, 'The memory is saved.'], [remove, { ...done, deletes: true }, 'The rule is deleted.']];
     for (const [n, [[name, button, event, texts], reply, said]] of cases.entries()) {
       [rules, answer] = [[listedRule(1)], reply];

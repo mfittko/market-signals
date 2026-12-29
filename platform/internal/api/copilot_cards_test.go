@@ -20,7 +20,6 @@ import (
 // cardCalls holds a valid call for each action with a card. Rule 1 is stored.
 var cardCalls = map[string]string{
 	"create": toolCalls("draft_alert_rule", `{"conditions":[`+closeBelow+`]}`), // on the chart of chatBody
-	"change": toolCalls("draft_alert_rule", `{"rule":1,"conditions":[{"kind":"close_beyond","dir":"below","level":90}]}`),
 	"delete": toolCalls("run_action", `{"action":"delete_alert_rule","rule":1}`),
 	"memory": toolCalls("save_memory", `{"content":" wait   longer ","weight":4}`),
 }
@@ -111,9 +110,6 @@ func jsonMap(v any) (m map[string]any) {
 }
 
 func TestACardShowsWhatTheServerReadAndStoresNothing(t *testing.T) {
-	condition := func(level float64) []any {
-		return []any{map[string]any{"kind": "close_beyond", "dir": "below", "level": level, "threshold": 0.0}}
-	}
 	for name, call := range cardCalls {
 		t.Run(name, func(t *testing.T) {
 			a := newCardServer(t)
@@ -121,9 +117,8 @@ func TestACardShowsWhatTheServerReadAndStoresNothing(t *testing.T) {
 			old["muted"], old["state"] = false, "active"
 			want := map[string]map[string]any{
 				"create": {"action": "draft_alert_rule", "object": "EUR/USD M5", "old": nil, "watched": false, "notes": []any{}, "new": map[string]any{
-					"version": 1.0, "instrument": "EUR/USD", "timeframe": "M5", "conditions": condition(91.69), "cooldownBars": 5.0, "mode": "once"}},
-				"change": {"action": "draft_alert_rule", "object": "Alert rule 1, WTICO/USD M5", "old": old, "watched": true, "notes": []any{}, "new": map[string]any{
-					"version": 1.0, "instrument": "WTICO/USD", "timeframe": "M5", "conditions": condition(90), "cooldownBars": 5.0, "mode": "repeat", "expiresAt": old["expiresAt"]}},
+					"version": 1.0, "instrument": "EUR/USD", "timeframe": "M5", "cooldownBars": 5.0, "mode": "once",
+					"conditions": []any{map[string]any{"kind": "close_beyond", "dir": "below", "level": 91.69, "threshold": 0.0}}}},
 				"delete": {"action": "delete_alert_rule", "object": "Alert rule 1, WTICO/USD M5", "old": old, "new": "deleted",
 					"notes": []any{"You cannot undo it. Its recorded fires are deleted too."}},
 				"memory": {"action": "save_memory", "object": "Memory, weight 4", "old": nil, "new": "wait longer", "notes": []any{}},
@@ -134,7 +129,7 @@ func TestACardShowsWhatTheServerReadAndStoresNothing(t *testing.T) {
 			if len(a.results) != 1 || !strings.Contains(a.results[0], "NOT done") {
 				t.Errorf("the model got %q", a.results)
 			}
-			if rule, ok := event["new"].(map[string]any); ok && name == "create" {
+			if rule, ok := event["new"].(map[string]any); ok {
 				at, err := time.Parse(time.RFC3339, fmt.Sprint(rule["expiresAt"]))
 				if ahead := time.Until(at); err != nil || ahead > ruleDraftExpiry || ahead < ruleDraftExpiry-time.Minute {
 					t.Errorf("expiry %v, %v", at, err)
@@ -181,10 +176,6 @@ func TestTwoClicksRunACardOnceWithOneLogRow(t *testing.T) {
 			switch name {
 			case "create":
 				want = "1 copilot draft_alert_rule 2  " + ruleValue(a.state(2).Rule)
-			case "change":
-				if want = "1 copilot draft_alert_rule 1 " + old + " " + ruleValue(a.state(1).Rule); a.state(1).Conditions[0].Level != 90 {
-					t.Errorf("the rule is %+v", a.state(1))
-				}
 			case "delete":
 				want = "1 copilot delete_alert_rule 1 " + old + " deleted"
 				if list, err := a.rules().List(t.Context()); err != nil || len(list) != 0 {
@@ -243,44 +234,40 @@ func TestACardOfAChangedRuleDoesNothing(t *testing.T) {
 			}
 		},
 	} {
-		for _, name := range []string{"change", "delete"} {
-			t.Run(name+" "+what, func(t *testing.T) {
-				a := newCardServer(t)
-				_, click := a.card(cardCalls[name])
-				change(a)
-				before := a.tables()
-				if code, body := confirm(a.Server, click); code != 412 || !strings.Contains(body, "Not done. The state changed. Ask again.") {
-					t.Errorf("got %d %s", code, body)
-				}
-				if code, body := confirm(a.Server, click); code != 410 {
-					t.Errorf("a second click: %d %s", code, body)
-				}
-				a.unchanged(what, before)
-			})
-		}
+		t.Run(what, func(t *testing.T) {
+			a := newCardServer(t)
+			_, click := a.card(cardCalls["delete"])
+			change(a)
+			before := a.tables()
+			if code, body := confirm(a.Server, click); code != 412 || !strings.Contains(body, "Not done. The state changed. Ask again.") {
+				t.Errorf("got %d %s", code, body)
+			}
+			if code, body := confirm(a.Server, click); code != 410 {
+				t.Errorf("a second click: %d %s", code, body)
+			}
+			a.unchanged(what, before)
+		})
 	}
 }
 
 func TestANewExpiryAndAnotherWatchedPairKeepTheCard(t *testing.T) {
 	at := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
-	for name, id := range map[string]int64{"create": 2, "change": 1} {
-		for pairs, start := range map[string]string{"EUR/USD|M5": "WTICO/USD|M5", "WTICO/USD|M5": "EUR/USD|M5"} { // one of the two pairs starts and one ends
-			t.Run(name+" "+pairs, func(t *testing.T) {
-				a := newCardServer(t)
-				a.watch(start)
-				_, click := a.card(cardCalls[name])
-				a.watch(pairs)
-				if code, body := confirm(a.Server, withExpiry(click, at)); code != 200 || !strings.Contains(body, fmt.Sprintf(`"id":%d`, id)) {
-					t.Fatalf("got %d %s", code, body)
-				}
-				if r := a.state(id); !r.ExpiresAt.Equal(at) {
-					t.Errorf("expiry %v, want %v", r.ExpiresAt, at)
-				}
-				if _, log := a.stored(); !strings.Contains(log, `"expiresAt":"`+at.Format(time.RFC3339)+`"`) {
-					t.Errorf("log %s", log)
-				}
-			})
-		}
+	for pairs, start := range map[string]string{"EUR/USD|M5": "WTICO/USD|M5", "WTICO/USD|M5": "EUR/USD|M5"} { // the pair of the rule starts or ends
+		t.Run(pairs, func(t *testing.T) {
+			a := newCardServer(t)
+			a.watch(start)
+			_, click := a.card(cardCalls["create"])
+			a.watch(pairs)
+			if code, body := confirm(a.Server, withExpiry(click, at)); code != 200 || !strings.Contains(body, `"id":2`) {
+				t.Fatalf("got %d %s", code, body)
+			}
+			if r := a.state(2); !r.ExpiresAt.Equal(at) {
+				t.Errorf("expiry %v, want %v", r.ExpiresAt, at)
+			}
+			if _, log := a.stored(); !strings.Contains(log, `"expiresAt":"`+at.Format(time.RFC3339)+`"`) {
+				t.Errorf("log %s", log)
+			}
+		})
 	}
 }
 
@@ -316,19 +303,16 @@ func TestARefusedClickStoresNothingAndTheCardWorksAgain(t *testing.T) {
 		}
 		a.unchanged(want, before)
 	}
-	for _, name := range []string{"create", "change"} {
-		t.Run(name, func(t *testing.T) {
-			a := newCardServer(t)
-			_, click := a.card(cardCalls[name])
-			refused(a, withExpiry(click, time.Now().Add(-time.Hour)), "expiresAt: must be in the future")
-			refused(a, withExpiry(click, time.Now().Add(31*24*time.Hour)), "expiresAt: must be at most 30 days ahead")
-			if code, body := confirm(a.Server, withExpiry(click, time.Now().Add(time.Hour))); code != 200 {
-				t.Errorf("after the correction: %d %s", code, body)
-			}
-		})
-	}
 	a := newCardServer(t)
 	_, click := a.card(cardCalls["create"])
+	refused(a, withExpiry(click, time.Now().Add(-time.Hour)), "expiresAt: must be in the future")
+	refused(a, withExpiry(click, time.Now().Add(31*24*time.Hour)), "expiresAt: must be at most 30 days ahead")
+	if code, body := confirm(a.Server, withExpiry(click, time.Now().Add(time.Hour))); code != 200 {
+		t.Errorf("after the correction: %d %s", code, body)
+	}
+
+	a = newCardServer(t)
+	_, click = a.card(cardCalls["create"])
 	var last int64
 	for range 10 {
 		last = a.rule("EUR/USD")
@@ -354,13 +338,8 @@ func TestARefusedProposalGivesNoCardAndTheModelReadsTheReason(t *testing.T) {
 	for _, tc := range []struct{ name, call, want string }{
 		{"full list", draft(below), "at most 10 active rules for EUR/USD"},
 		{"31 days", draft(below + expiry(31*24*time.Hour)), "expiresAt: must be at most 30 days ahead"},
-		{"31 days for a change", draft(`"rule":1,` + below + expiry(31*24*time.Hour)), "expiresAt: must be at most 30 days ahead"},
 		{"past expiry", draft(below + expiry(-time.Hour)), "expiresAt: must be in the future"},
 		{"malformed expiry", draft(below + `,"expiresAt":"Friday"`), "expiresAt: expected an RFC 3339 time"},
-		{"another instrument", draft(`"rule":1,"instrument":"EUR/USD",` + below), "instrument: is WTICO/USD and cannot change"},
-		{"another timeframe", draft(`"rule":1,"timeframe":"H1",` + below), "timeframe: is M5 and cannot change"},
-		{"change of an unknown rule", draft(`"rule":99,` + below), `rule: unknown number, expected one of: `},
-		{"rule 0", draft(`"rule":0,` + below), `"rule":1,"state":"active"`},
 		{"delete of an unknown rule", toolCalls("run_action", `{"action":"delete_alert_rule","rule":99}`), `"rule":1,"state":"active"`},
 		{"delete without a number", toolCalls("run_action", `{"action":"delete_alert_rule"}`), `rule: unknown number, expected one of: `},
 		{"unknown instrument", draft(`"instrument":"GBP/USD",` + below), "instrument: unknown GBP/USD, expected one of: EUR/USD, WTICO/USD"},
@@ -395,22 +374,18 @@ func TestARefusedProposalGivesNoCardAndTheModelReadsTheReason(t *testing.T) {
 	}
 }
 
-func TestUndoAndTheMarkAfterACard(t *testing.T) {
+func TestUndoAfterACardDeletedTheRule(t *testing.T) {
 	a := newCardServer(t)
 	if changes := a.ask(switchCall(1, false)); len(changes) != 1 {
 		t.Fatal(changes)
 	}
-	_, click := a.card(cardCalls["change"])
-	if code, body := confirm(a.Server, click); code != 200 || !a.state(1).MutedByCopilot || a.state(1).Conditions[0].Level != 90 {
-		t.Fatalf("%d %s, rule %+v", code, body, a.state(1))
-	}
 	rule := a.state(1).Rule
-	_, click = a.card(cardCalls["delete"])
+	_, click := a.card(cardCalls["delete"])
 	if code, body := confirm(a.Server, click); code != 200 {
 		t.Fatal(code, body)
 	}
 	before := a.tables()
-	for id, want := range map[string]string{"1": "409 The rule was deleted.", "2": "404 This change is unknown.", "3": "404 This change is unknown."} {
+	for id, want := range map[string]string{"1": "409 The rule was deleted.", "2": "404 This change is unknown."} {
 		var answer struct{ Error string }
 		code, body := undo(a.secondServer(), id)
 		if err := json.Unmarshal([]byte(body), &answer); err != nil || fmt.Sprint(code, " ", answer.Error) != want {

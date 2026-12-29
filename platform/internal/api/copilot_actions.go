@@ -207,34 +207,13 @@ func ruleValue(r domain.Rule) string {
 	return string(raw)
 }
 
-// draftAlertRule creates a rule, or changes the rule with the number in args. It keeps each value that it adds in args, so
-// that the click builds the same rule.
+// draftAlertRule creates a rule. It keeps the default expiry in args, so that the click builds the same rule.
 func (s *Server) draftAlertRule(ctx context.Context, tx *sql.Tx, args map[string]any) (c copilotChange, err error) {
-	add := func(key string, value any) {
-		if args[key] == nil {
-			args[key] = value
-		}
+	if args["expiresAt"] == nil {
+		args["expiresAt"] = ruleNow().UTC().Add(ruleDraftExpiry).Truncate(time.Second)
 	}
-	c.card = copilotCard{Action: draftRule, Notes: []string{}}
-	var old rules.Rule
-	if args["rule"] != nil {
-		if old, err = s.findRule(ctx, tx, args["rule"]); err != nil {
-			return c, err
-		}
-		add("instrument", old.Instrument)
-		add("timeframe", old.Timeframe)
-		add("mode", old.Mode)
-		add("cooldownBars", old.CooldownBars)
-		if old.ExpiresAt.After(ruleNow()) {
-			add("expiresAt", old.ExpiresAt)
-		}
-		c.card.Object, c.card.Old, c.old = ruleObject(old), shownRule{old.Rule, old.Muted, old.State}, ruleValue(old.Rule)
-	}
-	add("expiresAt", ruleNow().UTC().Add(ruleDraftExpiry).Truncate(time.Second))
-	add("version", domain.RuleVersion)
-	body := maps.Clone(args)
-	delete(body, "rule")
-	raw, err := json.Marshal(body)
+	args["version"] = domain.RuleVersion
+	raw, err := json.Marshal(args)
 	if err != nil {
 		return c, err
 	}
@@ -242,15 +221,12 @@ func (s *Server) draftAlertRule(ctx context.Context, tx *sql.Tx, args map[string
 	if err != nil {
 		return c, chat.Refuse("%w", err)
 	}
-	if old.ID == 0 {
-		symbols, err := chat.Symbols(ctx, tx)
-		if err != nil {
-			return c, err
-		}
-		if !slices.Contains(strings.Split(symbols, ", "), rule.Instrument) {
-			return c, chat.Refuse("instrument: unknown %s, expected one of: %s", rule.Instrument, symbols)
-		}
-		c.card.Object = rule.Instrument + " " + rule.Timeframe
+	symbols, err := chat.Symbols(ctx, tx)
+	if err != nil {
+		return c, err
+	}
+	if !slices.Contains(strings.Split(symbols, ", "), rule.Instrument) {
+		return c, chat.Refuse("instrument: unknown %s, expected one of: %s", rule.Instrument, symbols)
 	}
 	for i, condition := range rule.Conditions {
 		if domain.ConditionKind(condition.Kind).Disabled {
@@ -261,14 +237,12 @@ func (s *Server) draftAlertRule(ctx context.Context, tx *sql.Tx, args map[string
 	if err != nil {
 		return c, err
 	}
-	c.card.New, c.card.Watched, c.new = rule, new(slices.Contains(scheduler.Watched(cfg.Values, rule.Timeframe), rule.Instrument)), ruleValue(rule)
-	c.run = func() (int64, error) {
-		if old.ID == 0 {
-			return s.rules().CreateTx(ctx, tx, rule)
-		}
-		return old.ID, s.rules().ReplaceTx(ctx, tx, old.ID, rule)
-	}
-	return c, nil
+	return copilotChange{
+		card: copilotCard{Action: draftRule, Object: rule.Instrument + " " + rule.Timeframe, New: rule, Notes: []string{},
+			Watched: new(slices.Contains(scheduler.Watched(cfg.Values, rule.Timeframe), rule.Instrument))},
+		new: ruleValue(rule),
+		run: func() (int64, error) { return s.rules().CreateTx(ctx, tx, rule) },
+	}, nil
 }
 
 func (s *Server) deleteAlertRule(ctx context.Context, tx *sql.Tx, args map[string]any) (c copilotChange, err error) {
