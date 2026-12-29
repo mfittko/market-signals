@@ -179,6 +179,7 @@ func (s *Server) chatConfirm(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 	case err == errExpired:
+		p.used = false // nothing ran, so a later click must not read that the result is unknown
 		fail(http.StatusNotFound, err.Error())
 	case err == errChanged:
 		fail(http.StatusPreconditionFailed, err.Error())
