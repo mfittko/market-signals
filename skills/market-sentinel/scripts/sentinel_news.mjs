@@ -622,8 +622,8 @@ export async function fetchSentinelNews({
     providersAttempted.unshift('newsapi-ai');
     // Validate the query -> keywords locally FIRST. A parse/keyword-limit failure
     // is NOT chargeable (no network, no token) — log a sanitized warning, fall
-    // back to the free stack, and report requestMade:false so the persistence
-    // layer never charges the budget or trips the circuit for a bad query.
+    // back to the free stack, and report requestMade:false so the reader sees
+    // that the bad query cost nothing.
     let keywords = null;
     try {
       keywords = parseSentinelQueryToKeywords(query);
@@ -846,9 +846,9 @@ async function main() {
     if (result.newsApiAi) { meta.primaryProvider = result.newsApiAi.requestMade ? 'newsapi-ai' : null; meta.newsApiAi = result.newsApiAi; }
     if (result.gnews) meta.gnews = result.gnews;
     if (result.providersAttempted) meta.providersAttempted = result.providersAttempted;
-    // Shadow items and the raw provenance list exist for the persistence layer,
-    // NOT for a reader. This payload is returned verbatim by the sentinel_news
-    // chat tool, so leaving them in would put a shadow provider's articles in
+    // Shadow items and the raw provenance list are for callers of
+    // fetchSentinelNews, NOT for a reader of this output. This payload is
+    // returned verbatim by the sentinel_news chat tool, so leaving them in would put a shadow provider's articles in
     // front of a model — the one thing shadow mode promises not to do. Counts stay
     // in `meta` (via result.gnews/newsApiAi) so the mode is still observable.
     const { shadowItems, gnewsShadowItems, observed, ...emitted } = result;

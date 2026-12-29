@@ -72,8 +72,10 @@ flags that the paid provider returned in-window items and is not in shadow mode.
 byte-for-byte the free stack. Never a single point of failure: any error/timeout/quota falls back to the free
 sources, and news stays advisory — it never bypasses the deterministic risk clamps or opens a trade.
 
-Each run with a key and a mode other than `off` makes one paid request (`getArticles`, query-filtered). No budget
-stops these requests.
+A run makes one paid request (`getArticles`, query-filtered) when a key is set, the mode is `auto` or `shadow`, and
+the allowlist is empty or holds the `--instrument` value. A run without `--instrument` ignores the allowlist. A query
+with more than 15 keywords makes no paid request, and `SENTINEL_NEWS_OFFLINE=1` stops all requests. No budget limits
+the paid requests.
 
 The script reads its config from the environment. The chat tool passes the values of the console's settings store:
 

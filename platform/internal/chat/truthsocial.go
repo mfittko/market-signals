@@ -20,7 +20,7 @@ type truthPost struct {
 	Engagement   map[string]float64 `json:"engagement"`
 }
 
-// truthSocialPosts mirrors ingest in scripts/fetch-trump-posts.mjs for archive JSON.
+// truthSocialPosts returns the unique posts of the archive JSON from the last hours, newest first.
 func truthSocialPosts(archive []byte, hours any, now time.Time) ([]truthPost, error) {
 	var raw any
 	if err := json.Unmarshal(archive, &raw); err != nil {
