@@ -15,7 +15,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
-// portfolio serves the Go paper book, for every value of jobOwner.bot.
+// portfolio serves the Go paper book.
 func (s *Server) portfolio(w http.ResponseWriter, r *http.Request) {
 	view, err := ledger.ConsolePortfolio(r.Context(), s.st.DB, time.Now())
 	if err != nil {
@@ -44,24 +44,15 @@ func (s *Server) resetHalt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// resetBalance starts the Go paper account afresh. It refuses while Node owns the bot and without a fresh backup,
-// because a reset has no undo. The age limit is the one of the backup watchdog.
+// resetBalance starts the Go paper account afresh. It refuses without a fresh backup, because a reset has
+// no undo. The age limit is the one of the backup watchdog.
 func (s *Server) resetBalance(w http.ResponseWriter, r *http.Request) {
 	ctx, now := r.Context(), time.Now()
-	snap, err := settings.Load(ctx, s.st.DB)
-	if err != nil {
-		s.fail500(w, err)
-		return
-	}
-	if snap.Values[settings.JobOwnerKey("bot")] != "go" {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "Node owns the paper bot; run the live switch in docs/job-owners.md first"})
-		return
-	}
 	if age, ok := backupStatus(s.cfg.BackupDir, now)["ageSeconds"].(int); !ok || age > 26*60*60 {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "no backup newer than 26 hours in MS_BACKUP_DIR; run platform/scripts/backup.sh scheduled, then retry"})
 		return
 	}
-	err = ledger.ResetBalance(ctx, s.st.DB, "operator:reset-balance:"+now.UTC().Format(time.RFC3339Nano), now)
+	err := ledger.ResetBalance(ctx, s.st.DB, "operator:reset-balance:"+now.UTC().Format(time.RFC3339Nano), now)
 	if errors.Is(err, ledger.ErrNoAccount) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "paper account not seeded"})
 		return
@@ -152,9 +143,6 @@ func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
 		return err
 	}
 	out["botModelCalls"] = snap.Values[settings.BotModelCalls] == true
-	if snap.Values[settings.JobOwnerKey("bot")] != "go" {
-		return nil
-	}
 	var halted *bool
 	if err := s.st.DB.QueryRowContext(ctx, "SELECT (SELECT halted FROM ledger_account WHERE id=1)").Scan(&halted); err != nil {
 		return err

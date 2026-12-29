@@ -29,8 +29,8 @@ func RunReviews(ctx context.Context, d *sql.DB, log *slog.Logger, every time.Dur
 	}
 }
 
-// reviewTick stores the review of the newest due time and queues its message, unless a review for it exists or Go does
-// not own the paper bot. A settings error is no review.
+// reviewTick stores the review of the newest due time and queues its message, unless a review for it exists.
+// A settings error is no review.
 func reviewTick(ctx context.Context, d *sql.DB, now time.Time) error {
 	due := reviewDue(now)
 	r, text, err := newReview(ctx, d, due)
@@ -59,7 +59,7 @@ func newReview(ctx context.Context, d *sql.DB, due time.Time) (*Review, string, 
 	}
 	defer tx.Rollback()
 	snap, err := settings.Load(ctx, tx)
-	if err != nil || snap.Values[settings.JobOwnerKey("bot")] != "go" {
+	if err != nil {
 		return nil, "", err
 	}
 	earlier, newest, err := storedReviews(ctx, tx)

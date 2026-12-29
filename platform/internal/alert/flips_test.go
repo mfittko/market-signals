@@ -49,14 +49,8 @@ func storeSeries(t *testing.T, d *sql.DB, inst string, from, to, jump int) {
 
 func setFlipSettings(t *testing.T, d *sql.DB, patch map[string]any) {
 	t.Helper()
-	for k, v := range patch {
-		o := settings.FromAPI
-		if strings.HasPrefix(k, "jobOwner.") {
-			o = settings.FromOperator // only the operator route writes job owner flags
-		}
-		if _, _, err := settings.Write(context.Background(), d, o, map[string]any{k: v}, nil); err != nil {
-			t.Fatal(err)
-		}
+	if _, _, err := settings.Write(context.Background(), d, settings.FromAPI, patch, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -124,7 +118,7 @@ func TestFlipSeriesHasItsBuyFlipOnTheJumpBar(t *testing.T) {
 
 func TestFlipHookRecordsAFreshFlipOnce(t *testing.T) {
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5,OLD/USD|M5"})
+	setFlipSettings(t, d, map[string]any{"watchers": "A/USD|M5,OLD/USD|M5"})
 	storeSeries(t, d, "A/USD", 0, 499, 499)
 	storeSeries(t, d, "OLD/USD", 0, 499, 497) // two bars back: older than freshBars 1
 	runFlips(t, d, 499)
@@ -145,7 +139,7 @@ func TestFlipHookRecordsAFreshFlipOnce(t *testing.T) {
 
 func TestFlipHookStopsAtCycleCutoff(t *testing.T) {
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5"})
+	setFlipSettings(t, d, map[string]any{"watchers": "A/USD|M5"})
 	storeSeries(t, d, "A/USD", 0, 500, 500)
 	runFlips(t, d, 499)
 	wantRows(t, flipRows(t, d, "A/USD"))
@@ -153,29 +147,9 @@ func TestFlipHookStopsAtCycleCutoff(t *testing.T) {
 	wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:40 supertrend-flip buy 880 100 null null 0")
 }
 
-func TestFlipHookRechecksOwnerBetweenPairs(t *testing.T) {
-	for name, change := range map[string]string{
-		"node":  `UPDATE settings SET value = '"node"' WHERE key = 'jobOwner.alerts'`,
-		"unset": `DELETE FROM settings WHERE key = 'jobOwner.alerts'`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			d := testutil.DB(t)
-			setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5,B/USD|M5"})
-			storeSeries(t, d, "A/USD", 0, 499, 499)
-			storeSeries(t, d, "B/USD", 0, 499, 499)
-			if _, err := d.Exec(`CREATE TRIGGER switch_owner AFTER INSERT ON signals BEGIN ` + change + `; END`); err != nil {
-				t.Fatal(err)
-			}
-			runFlips(t, d, 499)
-			wantRows(t, flipRows(t, d, "A/USD"), "01-06T17:35 supertrend-flip buy 880.25 100 null null 0")
-			wantRows(t, flipRows(t, d, "B/USD"))
-		})
-	}
-}
-
 func TestFlipHookLogsOnlyCommittedInserts(t *testing.T) {
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5"})
+	setFlipSettings(t, d, map[string]any{"watchers": "A/USD|M5"})
 	storeSeries(t, d, "A/USD", 0, 499, 499)
 	if _, err := d.Exec(`INSERT INTO signals (instrument, granularity, time, kind, signal, price)
 		VALUES ('A/USD', 'M5', $1, 'supertrend-flip', 'buy', 1)`, db.TS(m5(498))); err != nil {
@@ -202,7 +176,7 @@ func TestFlipHookLogsOnlyCommittedInserts(t *testing.T) {
 
 func TestFlipHookRunsTheNextPairAfterAnError(t *testing.T) {
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5,B/USD|M5"})
+	setFlipSettings(t, d, map[string]any{"watchers": "A/USD|M5,B/USD|M5"})
 	storeSeries(t, d, "A/USD", 0, 499, 499)
 	storeSeries(t, d, "B/USD", 0, 499, 499)
 	if _, err := d.Exec(`CREATE TRIGGER fail_a BEFORE INSERT ON signals WHEN NEW.instrument='A/USD'
@@ -220,7 +194,7 @@ func TestFlipHookRunsTheNextPairAfterAnError(t *testing.T) {
 // The context ends while the first pair is judged.
 func TestFlipHookStartsNoPairAfterTheContextEnds(t *testing.T) {
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5,B/USD|M5,C/USD|M5"})
+	setFlipSettings(t, d, map[string]any{"watchers": "A/USD|M5,B/USD|M5,C/USD|M5"})
 	for _, inst := range []string{"A/USD", "B/USD", "C/USD"} {
 		storeSeries(t, d, inst, 0, 499, 499)
 	}
@@ -255,7 +229,7 @@ func TestFlipHookReturnsSettingsReadErrors(t *testing.T) {
 func TestFlipRunnerSeesConsecutiveM1BarsStoredAfterKeeperStarts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := testutil.DB(t)
-		setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M1", "freshBars": 0.0})
+		setFlipSettings(t, d, map[string]any{"watchers": "A/USD|M1", "freshBars": 0.0})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		// At the keeper tick the newest stored bar is already two minutes old.
@@ -291,7 +265,7 @@ func TestFlipRunnerSeesConsecutiveM1BarsStoredAfterKeeperStarts(t *testing.T) {
 
 func TestFlipHookMarksARedetectionWithinThreeBars(t *testing.T) {
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "NEAR/USD|M5,FAR/USD|M5,OTHER/USD|M5"})
+	setFlipSettings(t, d, map[string]any{"watchers": "NEAR/USD|M5,FAR/USD|M5,OTHER/USD|M5"})
 	stored := func(inst string, bar int, signal string) {
 		if _, err := d.Exec(`INSERT INTO signals (instrument, granularity, time, kind, signal, price) VALUES ($1, 'M5', $2, 'supertrend-flip', $3, 1)`,
 			inst, db.TS(m5(bar)), signal); err != nil {
@@ -345,7 +319,7 @@ func (c repairConn) Begin() (driver.Tx, error) {
 func TestFlipHookReadsRepairedEarlierBarBeforeDetection(t *testing.T) {
 	const inst = "WTICO/USD"
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": inst + "|M5"})
+	setFlipSettings(t, d, map[string]any{"watchers": inst + "|M5"})
 	storeSeries(t, d, inst, 0, 500, 499)
 	at := db.TS(m5(499))
 	if _, err := d.Exec(`INSERT INTO candle_spreads VALUES (?, 'M5', ?, 1)`, inst, at); err != nil {
@@ -371,7 +345,7 @@ func TestFlipHookReadsRepairedEarlierBarBeforeDetection(t *testing.T) {
 
 func TestFlipHookSkipsAPairWithMissingBars(t *testing.T) {
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "FEW/USD|M5,LATE/USD|M5,OK/USD|M5"})
+	setFlipSettings(t, d, map[string]any{"watchers": "FEW/USD|M5,LATE/USD|M5,OK/USD|M5"})
 	storeSeries(t, d, "FEW/USD", 2, 500, 499)  // 499 bars
 	storeSeries(t, d, "LATE/USD", 0, 499, 499) // bar 500, which closes at the cycle start, is not stored
 	storeSeries(t, d, "OK/USD", 0, 500, 499)
@@ -381,21 +355,10 @@ func TestFlipHookSkipsAPairWithMissingBars(t *testing.T) {
 	wantRows(t, flipRows(t, d, "OK/USD"), "01-06T17:35 supertrend-flip buy 880.25 100 null null 0")
 }
 
-func TestFlipHookIdlesWhileNodeOwnsAlerts(t *testing.T) {
-	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{"watchers": "A/USD|M5"})
-	storeSeries(t, d, "A/USD", 0, 499, 499)
-	runFlips(t, d, 499)
-	wantRows(t, flipRows(t, d, "A/USD"))
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "node"})
-	runFlips(t, d, 499)
-	wantRows(t, flipRows(t, d, "A/USD"))
-}
-
 // A later step that fills the verdict owns the row; a re-run of the bucket leaves it alone.
 func TestFlipHookRerunKeepsALaterVerdict(t *testing.T) {
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": "A/USD|M5"})
+	setFlipSettings(t, d, map[string]any{"watchers": "A/USD|M5"})
 	storeSeries(t, d, "A/USD", 0, 499, 499)
 	runFlips(t, d, 499)
 	if _, err := d.Exec(`UPDATE signals SET verdict = 'pass', reason = 'filter', notified = 1`); err != nil {

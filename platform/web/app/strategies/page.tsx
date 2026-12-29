@@ -51,7 +51,7 @@ const verdictLabel = (v: string) => (v === 'retire' ? 'Retire (proposal)' : v.ch
 function WeeklyReview({ name, reviews, error }: { name: string; reviews: Reviews | null; error: string | null }) {
   if (error) return <p role="alert" className="msg err">{error}</p>;
   if (!reviews) return <Loading />;
-  if (!reviews.length) return <p className="muted">No review yet. The first one comes when Go runs the paper bot.</p>;
+  if (!reviews.length) return <p className="muted">No review yet.</p>;
   const [newest, ...older] = reviews;
   const cur = newest.entries.find((e) => e.name === name);
   const d = cur?.decision;

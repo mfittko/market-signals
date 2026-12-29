@@ -160,9 +160,6 @@ func seedPages(t *testing.T, s *Server, n int, suffix string) {
 	t.Helper()
 	ctx, d := t.Context(), s.st.DB
 	pair := func(enabled bool) map[string]any { return map[string]any{"enabled": enabled} }
-	if _, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{"jobOwner.bot": "go"}, nil); err != nil {
-		t.Fatal(err)
-	}
 	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5,USD/JPY|M5",
 		"bot": map[string]any{"bots": map[string]any{"EUR/USD|M5": pair(true), "GBP/USD|M5": pair(false), "USD/JPY|M5": pair(true)}}}, nil); err != nil {
 		t.Fatal(err)
@@ -266,9 +263,6 @@ func TestChatPageData(t *testing.T) {
 func TestChatPageDataListsAFlatBot(t *testing.T) {
 	s, ask := pageServer(t)
 	ctx, d := t.Context(), s.st.DB
-	if _, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{"jobOwner.bot": "go"}, nil); err != nil {
-		t.Fatal(err)
-	}
 	if _, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5,USD/JPY|M5",
 		"bot": map[string]any{"enabled": true, "watchers": "EUR/USD|M5"}}, nil); err != nil {
 		t.Fatal(err)
@@ -617,11 +611,11 @@ func TestChatDraftTakesTheOpenedChart(t *testing.T) {
 	seedExec(t, s, `INSERT INTO instruments (symbol,name,market) VALUES ('EUR/USD','Euro','currencies')`)
 	draft := [2]string{"draft_alert_rule", `{"conditions":[` + closeBelow + `]}`}
 	stream, _ := ask(fromPortfolio, openCall(`{"page":"instrument","id":"EUR/USD H1"}`), draft)
-	if !strings.Contains(stream, `"type":"rule"`) || !strings.Contains(stream, `"instrument":"EUR/USD","timeframe":"H1"`) {
+	if !strings.Contains(stream, `"type":"card"`) || !strings.Contains(stream, `"instrument":"EUR/USD","timeframe":"H1"`) {
 		t.Errorf("no draft for the opened chart: %s", stream)
 	}
 	stream, results := ask(`,"page":"instrument","instrument":"EUR/USD","granularity":"M5"`, openCall(`{"page":"runs"}`), draft)
-	if strings.Contains(stream, `"type":"rule"`) || !strings.HasPrefix(results[1], "instrument: ") {
+	if strings.Contains(stream, `"type":"card"`) || !strings.HasPrefix(results[1], "instrument: ") {
 		t.Errorf("after another page: %s in %s", results[1], stream)
 	}
 }

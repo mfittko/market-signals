@@ -7,18 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
-	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/prompt"
 	"github.com/mfittko/market-signals/platform/internal/runtime"
-	"github.com/mfittko/market-signals/platform/internal/scheduler"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 // Use a fixed label so even a forged tool name cannot escape the boundary.
@@ -26,44 +22,23 @@ func toolOutput(text string) string {
 	return runtime.Untrusted("Chat tool or news output", text)
 }
 
-// MemoryProposal is for operator review only. Never register Confirm as a tool.
-type MemoryProposal struct {
-	Content string
-	Weight  int
-}
-
-func (p MemoryProposal) Confirm(ctx context.Context, d *sql.DB, thread, user string) (memory.Saved, error) {
-	var saved memory.Saved
-	err := db.Write(ctx, d, func(tx *sql.Tx) error {
-		// Reimport may restore the thread key, but never the original Go question.
-		err := tx.QueryRowContext(ctx, `SELECT source_key FROM chat_messages
-			WHERE source_key=? AND thread_key=? AND role='user'`, user, thread).Scan(&user)
-		if err != nil {
-			return err
-		}
-		saved, err = memory.SaveTx(ctx, tx, p.Content, &p.Weight, nil)
-		return err
-	})
-	return saved, err
-}
-
-// RuleDraft is for operator review only. Chat never creates a rule.
-type RuleDraft struct {
-	Rule    domain.Rule `json:"rule"`
-	Watched bool        `json:"watched"`
-}
-
-const ruleDraftExpiry = 7 * 24 * time.Hour
-
 // refusal is a field error that the model reads and can correct in the same turn.
 type refusal struct{ error }
 
 // Refuse makes a refusal for the functions of a ToolGateway.
 func Refuse(format string, args ...any) error { return refusal{fmt.Errorf(format, args...)} }
 
-// Symbols returns the known instruments, separated by ", ".
-func Symbols(ctx context.Context, d *sql.DB) (symbols string, err error) {
-	err = d.QueryRowContext(ctx, `SELECT COALESCE(group_concat(symbol, ', ' ORDER BY symbol), '') FROM instruments`).Scan(&symbols)
+// IsRefusal tells a refusal from a failure.
+func IsRefusal(err error) bool {
+	_, ok := errors.AsType[refusal](err)
+	return ok
+}
+
+// Symbols returns the known instruments, separated by ", ". q is the database or the transaction of the caller.
+func Symbols(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}) (symbols string, err error) {
+	err = q.QueryRowContext(ctx, `SELECT COALESCE(group_concat(symbol, ', ' ORDER BY symbol), '') FROM instruments`).Scan(&symbols)
 	return symbols, err
 }
 
@@ -71,6 +46,7 @@ func ruleProperties() map[string]any {
 	text, number := map[string]string{"type": "string"}, map[string]string{"type": "number"}
 	enum := func(values ...string) map[string]any { return map[string]any{"type": "string", "enum": values} }
 	return map[string]any{
+		"expiresAt":  map[string]string{"type": "string", "description": "RFC 3339 time, at most 30 days ahead. Default: 7 days ahead."},
 		"instrument": text, "timeframe": text, "mode": enum("once", "repeat"),
 		"cooldownBars": map[string]any{"type": "integer", "minimum": 0, "maximum": domain.MaxCooldownBars, "default": domain.DefaultCooldownBars},
 		"conditions": map[string]any{"type": "array", "minItems": 1, "maxItems": 4,
@@ -94,86 +70,18 @@ Leave out every field that the kind does not name.`,
 	}
 }
 
-// draftRule returns model-facing text separately from the operator draft and writes nothing.
-func draftRule(ctx context.Context, d *sql.DB, view Thread, a map[string]any) (string, *RuleDraft, error) {
-	if a["instrument"] == nil && view.Instrument != nil {
-		a["instrument"] = *view.Instrument
-	}
-	if a["timeframe"] == nil && view.Granularity != nil {
-		a["timeframe"] = *view.Granularity
-	}
-	a["version"], a["expiresAt"] = domain.RuleVersion, time.Now().UTC().Add(ruleDraftExpiry)
-	args, err := json.Marshal(a)
-	if err != nil {
-		return "", nil, err
-	}
-	rule, err := domain.ParseRule(args)
-	if err != nil {
-		return "", nil, refusal{err}
-	}
-	// before Check, so a malformed symbol also gets the known ones
-	symbols, err := Symbols(ctx, d)
-	if err != nil {
-		return "", nil, err
-	}
-	if !slices.Contains(strings.Split(symbols, ", "), rule.Instrument) {
-		return "", nil, refusal{fmt.Errorf("instrument: unknown %s, expected one of: %s", rule.Instrument, symbols)}
-	}
-	if err := rule.Check(); err != nil {
-		return "", nil, refusal{err}
-	}
-	for i, c := range rule.Conditions {
-		if domain.ConditionKind(c.Kind).Disabled {
-			return "", nil, refusal{fmt.Errorf("conditions[%d].kind: %s is disabled, so the rule would never fire", i, c.Kind)}
-		}
-	}
-	cfg, err := settings.Load(ctx, d)
-	if err != nil {
-		return "", nil, err
-	}
-	draft := RuleDraft{rule, slices.Contains(scheduler.Watched(cfg.Values, rule.Timeframe), rule.Instrument)}
-	data, err := json.Marshal(struct {
-		RuleDraft
-		Note string `json:"note"`
-	}{draft, "draft only — NOT saved; only the operator's Create click saves it"})
-	return toolOutput(string(data)), &draft, err
-}
-
-// saveDraft returns model-facing text separately from the operator proposal.
-// All memories require confirmation, even when no earlier news call is known.
-func saveDraft(ctx context.Context, d *sql.DB, view Thread, name string, args []byte) (string, *MemoryProposal, error) {
+// saveDraft stores an inactive draft and returns what the model reads.
+func saveDraft(ctx context.Context, d *sql.DB, view Thread, name string, args []byte) (string, error) {
 	var result any
 	switch name {
-	case "save_memory":
-		var a struct {
-			Content string
-			Weight  any
-		}
-		if err := json.Unmarshal(args, &a); err != nil {
-			return "", nil, err
-		}
-		var weight *int
-		if a.Weight != nil {
-			// Node accepts numeric strings as well as JSON numbers.
-			n := postCount(a.Weight)
-			if n != float64(int(n)) {
-				return "", nil, memory.ErrWeight
-			}
-			weight = new(int(n))
-		}
-		m, err := memory.Prepare(a.Content, weight, nil)
-		if err != nil {
-			return "", nil, err
-		}
-		return toolOutput("memory proposed — NOT saved; requires operator confirmation"), &MemoryProposal{m.Content, m.Weight}, nil
 	case "save_gate_prompt":
 		var a struct{ Gate, Prompt string }
 		if err := json.Unmarshal(args, &a); err != nil {
-			return "", nil, err
+			return "", err
 		}
 		saved, err := prompt.Save(ctx, d, a.Gate, a.Prompt, "chat")
 		if err != nil {
-			return "", nil, err
+			return "", err
 		}
 		result = struct {
 			prompt.Saved
@@ -182,21 +90,21 @@ func saveDraft(ctx context.Context, d *sql.DB, view Thread, name string, args []
 	case "save_strategy":
 		var a strategyDraft
 		if err := json.Unmarshal(args, &a); err != nil {
-			return "", nil, err
+			return "", err
 		}
 		id, version, err := a.save(ctx, d, view)
 		if err != nil {
-			return "", nil, err
+			return "", err
 		}
 		result = map[string]any{
 			"id": id, "name": a.Name, "version": version,
 			"note": "draft saved — NOT active; the operator activates it in the card Versions of the Strategies page and assigns the strategy to a bot in the tab Bots of Settings",
 		}
 	default:
-		return "", nil, errors.New("unknown draft tool")
+		return "", errors.New("unknown draft tool")
 	}
 	data, err := json.Marshal(result)
-	return toolOutput(string(data)), nil, err
+	return string(data), err
 }
 
 type strategyDraft struct {

@@ -29,7 +29,7 @@ export function Watches({ instrument }: { instrument?: string }) {
   return (
     <Card title="Follow-through watches">
       <p className="small muted" style={{ marginTop: 0 }}>
-        A watch follows a move after a volume impulse and tells how it continued. Watches run while Go owns the alerts and the M1 pair of the instrument
+        A watch follows a move after a volume impulse and tells how it continued. Watches run while the M1 pair of the instrument
         is watched. An impulse shows the time at which it reached the watch. Every other step shows the time at which its bar closed.
       </p>
       {error && <p className="msg err" role="alert">The watches cannot be loaded: {error}{!!shown?.length && '. The list shows the last loaded watches.'}</p>}

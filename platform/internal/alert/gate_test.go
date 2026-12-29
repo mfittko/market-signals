@@ -14,7 +14,7 @@ import (
 func TestNoTradeLongImpulseWindow(t *testing.T) {
 	const inst = "WTICO/USD"
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{"jobOwner.alerts": "go", "watchers": inst + "|M5", "impulseVolWindow": 499.0})
+	setFlipSettings(t, d, map[string]any{"watchers": inst + "|M5", "impulseVolWindow": 499.0})
 	storeSeries(t, d, inst, 0, 500, 500)
 	cs, err := marketdata.Recent(t.Context(), d, inst, "M5", 501)
 	if err != nil {
@@ -37,7 +37,7 @@ func TestNoTradeLongImpulseWindow(t *testing.T) {
 func TestNoTradeImpulseWithoutFlip(t *testing.T) {
 	const inst = "WTICO/USD"
 	d := testutil.DB(t)
-	setFlipSettings(t, d, map[string]any{"jobOwner.alerts": "go", "watchers": inst + "|M5", "impulseVolWindow": 1.0})
+	setFlipSettings(t, d, map[string]any{"watchers": inst + "|M5", "impulseVolWindow": 1.0})
 	for _, i := range []int{20, 47, 48} {
 		var cs []marketdata.Candle
 		for n, v := range []float64{1, 3, 3} {
@@ -70,7 +70,7 @@ func TestNoTradeSignals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, d := t.Context(), testutil.DB(t)
-			setFlipSettings(t, d, map[string]any{"jobOwner.alerts": "go", "watchers": inst + "|M5", "PUSHOVER_ENABLED": true})
+			setFlipSettings(t, d, map[string]any{"watchers": inst + "|M5", "PUSHOVER_ENABLED": true})
 			if tc.off {
 				setFlipSettings(t, d, map[string]any{"noTradeGateEnabled": false})
 			}

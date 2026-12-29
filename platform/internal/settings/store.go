@@ -116,13 +116,14 @@ func Load(ctx context.Context, q querier) (Snapshot, error) {
 	return snap, rows.Err()
 }
 
-// Masked is the console view: every secret is replaced by Mask and goOnly keys are left out.
+// Masked is the console view: every secret is replaced by Mask. goOnly keys and stored keys without a schema entry,
+// such as the job owner flags of an older store, are left out.
 func Masked(vals map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range vals {
-		switch {
-		case schema[k].goOnly:
-		case IsSecret(k):
+		switch sp, ok := schema[k]; {
+		case !ok || sp.goOnly:
+		case sp.secret:
 			out[k] = Mask
 		default:
 			out[k] = v

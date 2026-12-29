@@ -105,7 +105,7 @@ const home = await fetch(BASE + '/');
 if (home.status !== 200) throw new Error(`console ${BASE}/ answered ${home.status}`);
 const health = await getJSON('/api/v1/health');
 if (!health.stats?.workers?.some((w) => w.online)) throw new Error('no online worker via the console proxy');
-if (!health.bots || health.halted !== false) throw new Error('Go does not own the paper bot or the paper account is not seeded; run e2e/seed.sh first');
+if (health.halted !== false) throw new Error('the paper account is missing or halted; start the api on a new database and run e2e/seed.sh first');
 console.log(`console ${BASE} answered 200; /api/v1/health reports an online worker and a seeded paper account`);
 
 const targets = Object.fromEntries(await Promise.all(Object.entries(ROUTES).map(async ([k, f]) => [k, await f()])));
@@ -536,13 +536,12 @@ const PAGE_CHECKS = {
     const overdue = [{ name: 'monitor_overdue', detail: 'the position monitor has not judged every open position for over 2 minutes; stops and targets may be missed' }];
     const unseeded = { bots: [], halted: null };
     const seeded = { bots: [], halted: false };
-    const noBots = { bots: undefined, halted: undefined };
     for (const [state, degraded, lastPassAgeSeconds, want] of [
       [unseeded, overdue, 300, 'stat bad|5 min ago|paper account not seeded|monitor overdue'],
-      [noBots, overdue, null, 'stat bad|none yet|open positions not judged|monitor overdue'],
+      [seeded, overdue, null, 'stat bad|none yet|open positions not judged|monitor overdue'],
       [seeded, overdue, 300, 'stat bad|5 min ago|open positions not judged|monitor overdue'],
       [unseeded, [], 5, 'stat|5 s ago|runs every 15 s|All working'],
-      [noBots, [], 45, 'stat|45 s ago|runs every 15 s|All working'],
+      [seeded, [], 45, 'stat|45 s ago|runs every 15 s|All working'],
     ]) {
       answer = { ...state, degraded, monitor: { intervalSeconds: 15, lastPassAgeSeconds } };
       await page.goto(BASE + '/runs', { waitUntil: 'load' });
@@ -2898,10 +2897,14 @@ Object.assign(PAGE_CHECKS, {
     };
     for (const [what, load] of [['the Desk', () => openDesk(page, deskState())], ['Portfolio', () => CHART_PAGES.portfolio(page)], ['Strategies', strategies], ['Runs', goto('/runs')],
       ['Alerts', () => openFeed(page)], ['Settings', () => openSettings(page)], ['Missed decisions', goto('/runs/coverage')], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
-      // the answer on the instrument page also opens a page with the longest name, and the way back keeps the line "Opened"
+      // the answer on the instrument page also opens a page with the longest name, and the way back keeps the line "Opened". It ends with
+      // the card of a rule with four conditions.
       // the answer on the Alerts page switches a rule off, so the page reads its rules again and shows the mark
       const id = 'x'.repeat(64), last = what === 'the instrument page', alerts = what === 'Alerts';
-      const extra = last ? [{ type: 'open', page: 'strategies', id, label: `Strategies, ${id}` }] : alerts ? [{ type: 'change', id: '1', label: 'Alert rule 1, SMOKE/TEST M5', state: 'off' }] : [];
+      const rule = { version: 1, instrument: 'SMOKE/TEST', timeframe: 'M5', cooldownBars: 5, mode: 'repeat', expiresAt: new Date(Date.now() + 7 * 86400e3).toISOString(), conditions: [
+        { kind: 'close_beyond', dir: 'below', level: 91.69, threshold: 0 }, { kind: 'volume_ratio', threshold: 1.5 }, { kind: 'atr_distance', reference: 'ema50', comparator: '<=', threshold: -1.25 }, { kind: 'rsi', comparator: '<=', threshold: 30 }] };
+      const card = { type: 'card', id: 'card:e2e', action: 'draft_alert_rule', object: 'SMOKE/TEST M5', old: null, new: rule, notes: [], watched: false };
+      const extra = last ? [{ type: 'open', page: 'strategies', id, label: `Strategies, ${id}` }, card] : alerts ? [{ type: 'change', id: '1', label: 'Alert rule 1, SMOKE/TEST M5', state: 'off' }] : [];
       const events = [...answer.slice(0, 2), ...extra, ...answer.slice(2)];
       await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: events.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
       await load();
@@ -2922,6 +2925,17 @@ Object.assign(PAGE_CHECKS, {
         expect((await page.locator('.opened').innerText()).startsWith(`Opened Strategies, ${id}`), 'the line "Opened" is missing');
       }
       await measure(what, true, COPILOT_SIZES);
+      for (const size of last ? COPILOT_SIZES : []) {
+        // each control of the card can scroll into the window, and the layout holds before and while the card is shown
+        const faults = await measureLayout(page, [size]);
+        const seen = await page.getByRole('form', { name: 'Alert rule draft', exact: true }).evaluate((form) => [...form.querySelectorAll('input, button')].map((el) => {
+          el.scrollIntoView({ block: 'center' });
+          const { left, right, top, bottom } = el.getBoundingClientRect(), at = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+          return { left, right, top, bottom, free: el === at };
+        }));
+        faults.push(...await page.evaluate(layoutFaults));
+        expect(!faults.length && seen.length === 3 && seen.every((b) => b.free && b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height), `the card at ${size.width} by ${size.height} px: ${JSON.stringify(seen)} ${faults.join('; ')}`);
+      }
       const unnamed = await page.evaluate(unnamedControls), low = await page.evaluate(lowControls);
       expect(!unnamed.length && !low.length, `${what}: controls without a name or too low: ${[...unnamed, ...low].join('; ')}`);
       if (what === 'Strategies') await filledText(what);

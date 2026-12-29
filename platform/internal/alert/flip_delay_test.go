@@ -10,7 +10,6 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -19,7 +18,7 @@ import (
 func TestFlipRecordDelayAtTheCycleOffset(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := testutil.DB(t)
-		setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "freshBars": 1.0,
+		setFlipSettings(t, d, map[string]any{"freshBars": 1.0,
 			"watchers": "READY/USD|M1,LAST/USD|M1,SLOW/USD|M1"})
 		start := time.Now() // a whole minute: the close of bar 0
 		store := func(inst string, bar int, price float64) {

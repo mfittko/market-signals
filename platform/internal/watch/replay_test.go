@@ -220,10 +220,10 @@ func TestWTIReplay(t *testing.T) {
 
 func TestWTIReplayQueuesOneMessagePerDecisionWithAText(t *testing.T) {
 	bars, signals := wtiBars(t), wtiSignals(t)
-	run := func(owner string, pushover, gate bool) ([][]Entry, map[string]string, map[string]alert.Event) {
+	run := func(pushover, gate bool) ([][]Entry, map[string]string, map[string]alert.Event) {
 		t.Helper()
 		d := testutil.DB(t)
-		configure(t, d, owner, map[string]any{"PUSHOVER_ENABLED": pushover, "noTradeGateEnabled": gate, "consoleUrl": "https://console.example/"})
+		configure(t, d, map[string]any{"PUSHOVER_ENABLED": pushover, "noTradeGateEnabled": gate, "consoleUrl": "https://console.example/"})
 		replayWTI(t, d, bars, signals, windowStart, windowEnd)
 		ws, audits := stored(t, d)
 		texts := map[string]string{} // by alert id
@@ -237,7 +237,7 @@ func TestWTIReplayQueuesOneMessagePerDecisionWithAText(t *testing.T) {
 		return audits, texts, queued(t, d)
 	}
 
-	open, texts, events := run("go", true, false)
+	open, texts, events := run(true, false)
 	if len(texts) != 5 || len(events) != len(texts) {
 		t.Fatalf("%d texts, %d messages", len(texts), len(events))
 	}
@@ -252,7 +252,7 @@ func TestWTIReplayQueuesOneMessagePerDecisionWithAText(t *testing.T) {
 		t.Errorf("reversal %+v, want %+v", events[reversalID], want)
 	}
 
-	gated, _, events := run("go", true, true)
+	gated, _, events := run(true, true)
 	var muted []string
 	for _, audit := range gated {
 		for i := range audit {
@@ -269,19 +269,14 @@ func TestWTIReplayQueuesOneMessagePerDecisionWithAText(t *testing.T) {
 		t.Errorf("messages with the gate on: %+v", events)
 	}
 
-	for _, tc := range []struct {
-		owner    string
-		pushover bool
-	}{{"go", false}, {"node", true}} {
-		if audits, _, events := run(tc.owner, tc.pushover, false); len(events) != 0 || !reflect.DeepEqual(audits, open) {
-			t.Errorf("%+v: messages %+v", tc, events)
-		}
+	if audits, _, events := run(false, false); len(events) != 0 || !reflect.DeepEqual(audits, open) {
+		t.Errorf("messages with Pushover off: %+v", events)
 	}
 }
 
 func TestListReturnsTheEventsOfTheNewestWatches(t *testing.T) {
 	d := testutil.DB(t)
-	configure(t, d, "go", map[string]any{"PUSHOVER_ENABLED": true, "noTradeGateEnabled": true})
+	configure(t, d, map[string]any{"PUSHOVER_ENABLED": true, "noTradeGateEnabled": true})
 	replayWTI(t, d, wtiBars(t), wtiSignals(t), windowStart, windowEnd)
 	for bar, status := range map[string]string{"06:08": "sent", "07:14": "failed"} {
 		r, err := d.Exec(`UPDATE alert_deliveries SET status=? WHERE alert_id LIKE ?`, status, "%T"+bar+":00Z|%")
@@ -337,7 +332,7 @@ func TestListReturnsTheEventsOfTheNewestWatches(t *testing.T) {
 func TestSpreadMutesAMessage(t *testing.T) {
 	d := testutil.DB(t)
 	storeWTI(t, d)
-	configure(t, d, "go", map[string]any{"PUSHOVER_ENABLED": true})
+	configure(t, d, map[string]any{"PUSHOVER_ENABLED": true})
 	_, err := d.Exec(`INSERT INTO candle_spreads VALUES (?, 'M1', ?, 1)`, wti, db.TS(clock(6, 8)))
 	check(t, err)
 	check(t, Impulse(t.Context(), d, clock(5, 40), &wtiSignals(t)[1]))

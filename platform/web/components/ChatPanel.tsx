@@ -2,10 +2,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { RULES_CHANGED } from '@/lib/alerts';
-import { readChat, type Change, type Draft, type Fill, type Memory, type Target } from '@/lib/chat-stream';
+import { readChat, type Action, type Change, type Draft, type Fill, type Target } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, askLogin, type ApiError } from '@/lib/api';
+import { ActionCard } from '@/components/ActionCard';
 import { ConfirmDialog, Loading, returnFocus } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
 import { RuleDraft } from '@/components/RuleDraft';
@@ -18,7 +19,7 @@ export type FillIn = (event: Fill, at: Omit<Target, 'label'>, signal: AbortSigna
 type Msg = {
   fills?: { label: string; done?: boolean }[]; // the forms and filters that the answer filled in, or did not
   id: string; role: 'user' | 'assistant'; content: string; unconfirmed?: boolean;
-  tools?: Tool[]; memories?: (Memory & { outcome?: string })[]; drafts?: Draft[];
+  tools?: Tool[]; card?: Draft | Action; // the one change that waits for a click
   opened?: { label: string; done?: boolean; back?: Place }; // the page that the answer opened, or did not open
   change?: Change; // the one stored change that the answer made
 };
@@ -75,7 +76,6 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
   const [doomed, setDoomed] = useState<Thread | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [history, setHistory] = useState<'ready' | 'loading' | 'failed'>('ready');
-  const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
@@ -103,7 +103,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
 
   const open = async (id: string | null) => {
     abort.current?.abort();
-    setThreadId(id); setBusy(false); setSaving(false); setError(null);
+    setThreadId(id); setBusy(false); setError(null);
     setMsgs([]); setHistory(id === null ? 'ready' : 'loading');
     if (threadId !== id) setText('');
     if (id === null) return;
@@ -127,7 +127,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
     historyButton.current?.focus();
   };
 
-  const occupied = busy || saving || deleting || history === 'loading'; // a request of the shown conversation runs
+  const occupied = busy || deleting || history === 'loading'; // a request of the shown conversation runs
   const blocked = occupied || waiting || history !== 'ready' || !text.trim() || text.length > 4000; // no question can leave
   const remove = async ({ id }: Thread) => {
     if (occupied) return;
@@ -193,7 +193,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
       let content = '';
       const tools: Tool[] = [];
       const fills: NonNullable<Msg['fills']> = [];
-      const { reply, memories, drafts } = await readChat(res.body, ctl.signal, ev => {
+      const { reply, card } = await readChat(res.body, ctl.signal, ev => {
         if (ev.type === 'thread') setThreadId(ev.id);
         else if (ev.type === 'turn') {
           setMsgs(ms => ms.map(m => m.id === questionId ? { ...m, id: ev.id, unconfirmed: false } : m));
@@ -218,7 +218,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
         }
       });
       ctl.signal.throwIfAborted();
-      update({ content: reply, memories, drafts });
+      update({ content: reply, card });
     } catch (err) {
       if (ctl.signal.aborted) return;
       ctl.abort();
@@ -233,27 +233,6 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
     abort.current?.abort();
     setBusy(false);
     setMsgs(ms => [...ms.slice(0, -1), { ...ms[ms.length - 1], content: '(stopped)', tools: [] }]);
-  };
-
-  const confirmMemory = async (id: string) => {
-    const ctl = new AbortController();
-    abort.current = ctl;
-    setSaving(true); setError(null);
-    const finish = (outcome: string) => setMsgs(ms => ms.map(m => ({
-      ...m, memories: m.memories?.map(p => p.id === id ? { ...p, outcome } : p),
-    })));
-    try {
-      await api('/chat/confirm', {
-        method: 'POST', signal: ctl.signal,
-        body: JSON.stringify({ id, threadId }),
-      });
-      ctl.signal.throwIfAborted();
-      finish('Memory saved');
-    } catch (e) {
-      if (ctl.signal.aborted) return;
-      if ((e as ApiError).status === 404) finish('Proposal expired or already used');
-      else setError(failure(e));
-    } finally { if (!ctl.signal.aborted) setSaving(false); }
   };
 
   return (
@@ -286,7 +265,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
       <ConfirmDialog ref={dialog} title="Delete this conversation?" confirmLabel="Delete" onConfirm={() => { if (doomed) void remove(doomed); }}>
         This removes “{doomed?.title}” and its messages. Importing the legacy source again can restore imported history.
       </ConfirmDialog>
-      {/* only hidden behind the list, because a rule draft keeps its state in its card */}
+      {/* only hidden behind the list, because a card keeps its own state */}
       <div className="copilot-body" hidden={listed}>
         <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
           {history === 'loading' && <p role="status">Loading conversation…</p>}
@@ -316,15 +295,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
               {m.role === 'assistant' && m.content
                 ? <div className="bubble-t md"><Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']} components={{ a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" /> }}>{m.content}</Markdown></div>
                 : m.content ? <div className="bubble-t">{m.content}</div> : null}
-              {m.memories?.map(p => (
-                <div key={p.id} className="bubble-t">
-                  <p>Proposed memory (weight {p.weight})</p>
-                  <p>{p.content}</p>
-                  {p.outcome ? <span role="status">{p.outcome}</span> :
-                    <button disabled={saving || busy || deleting} onClick={() => void confirmMemory(p.id)}>Confirm memory</button>}
-                </div>
-              ))}
-              {m.drafts?.map((d, index) => <RuleDraft key={index} draft={d} />)}
+              {m.card && (m.card.action === 'draft_alert_rule' ? <RuleDraft card={m.card} threadId={threadId} /> : <ActionCard card={m.card} threadId={threadId} />)}
             </div>
           ))}
         </div>

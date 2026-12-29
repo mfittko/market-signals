@@ -202,7 +202,7 @@ func TestGetPredictionReusesSnapshotPairWithCopilotFields(t *testing.T) {
 	}
 }
 
-// get_portfolio answers the Go paper account for every bot owner. A missing or unreadable account and a gateway
+// get_portfolio answers the Go paper account. A missing or unreadable account and a gateway
 // without a store return an error.
 func TestPortfolioReadsTheGoAccount(t *testing.T) {
 	ctx := t.Context()
@@ -218,14 +218,6 @@ func TestPortfolioReadsTheGoAccount(t *testing.T) {
 		t.Helper()
 		_, err := st.DB.Exec(q)
 		check(err)
-	}
-	eachOwner := func(do func()) {
-		t.Helper()
-		for _, v := range []any{nil, "node", "go"} { // nil leaves the flag unset
-			_, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): v}, nil)
-			check(err)
-			do()
-		}
 	}
 	get := func() (string, error) {
 		return (&Gateway{Store: st}).Exec(ctx, 0, 0, &queue.ToolContext{}, "get_portfolio", nil)
@@ -251,9 +243,9 @@ func TestPortfolioReadsTheGoAccount(t *testing.T) {
 	if out, err := (&Gateway{}).Exec(ctx, 0, 0, &queue.ToolContext{}, "get_portfolio", nil); err == nil {
 		t.Fatalf("a gateway without a store answered %s", out)
 	}
-	eachOwner(func() { fails("paper account not seeded") })
+	fails("paper account not seeded")
 	check(ledger.Seed(ctx, st.DB, 1000, at))
-	eachOwner(func() { answers(`{"equity":1000,"cash":1000,"halted":false,"unrealized":0,"positions":[]}`) })
+	answers(`{"equity":1000,"cash":1000,"halted":false,"unrealized":0,"positions":[]}`)
 	m5, target := "M5", 40.0
 	_, err := ledger.Open(ctx, st.DB, "long", ledger.OpenInput{Instrument: "WTI", Side: "long", Notional: 1000, Price: 100, Leverage: 10, Stop: 95, Granularity: &m5}, at)
 	check(err)
@@ -264,13 +256,11 @@ func TestPortfolioReadsTheGoAccount(t *testing.T) {
 	const book = `{"equity":1008,"cash":850,"halted":true,"unrealized":8,"positions":[
 		{"id":1,"instrument":"WTI","side":"long","notional":1000,"entry_price":100,"stop":95,"target":null,"last_mark":102,"unrealized":20,"granularity":"M5"},
 		{"id":2,"instrument":"ABC","side":"short","notional":200,"entry_price":50,"stop":55,"target":40,"last_mark":53,"unrealized":-12,"granularity":null}]}`
-	eachOwner(func() {
-		answers(book)
-		exec("ALTER TABLE ledger_account RENAME TO away")
-		fails("ledger_account")
-		exec("ALTER TABLE away RENAME TO ledger_account")
-		answers(book)
-	})
+	answers(book)
+	exec("ALTER TABLE ledger_account RENAME TO away")
+	fails("ledger_account")
+	exec("ALTER TABLE away RENAME TO ledger_account")
+	answers(book)
 }
 
 // get_recent_signals answers the stored rows with their outcomes. A failed read and a gateway without a store return

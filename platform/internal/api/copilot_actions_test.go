@@ -25,9 +25,14 @@ import (
 )
 
 func TestTheMapNamesEachActionOfTheServer(t *testing.T) {
-	want, got := slices.Sorted(maps.Keys(copilotActions)), chat.RunActions(chat.Pages)
+	want := append(slices.Sorted(maps.Keys(copilotActions)), "save_gate_prompt", "save_strategy") // these two only store an inactive draft
+	var got []string
+	for _, p := range chat.Pages {
+		got = append(got, p.Actions...)
+	}
 	slices.Sort(got)
-	if !slices.Equal(got, want) {
+	slices.Sort(want)
+	if got = slices.Compact(got); !slices.Equal(got, want) {
 		t.Errorf("the map has the actions %v, the server has %v", got, want)
 	}
 }
@@ -355,13 +360,14 @@ func TestOneAnswerMakesOneChange(t *testing.T) {
 	calls := map[string][2]string{
 		"switch":   {"run_action", switchArgs(1, false)},
 		"other":    {"run_action", switchArgs(2, false)},
+		"delete":   {"run_action", `{"action":"delete_alert_rule","rule":2}`},
 		"memory":   {"save_memory", `{"content":"wait"}`},
 		"rule":     {"draft_alert_rule", `{"conditions":[{"kind":"volume_ratio","threshold":2}]}`},
 		"strategy": {"save_strategy", `{"name":"trend","prompt":"Wait for a confirmed breakout"}`},
 		"gate":     {"save_gate_prompt", `{"gate":"filter","prompt":"Wait"}`},
 	}
 	for _, pair := range [][2]string{{"switch", "other"}, {"switch", "memory"}, {"switch", "rule"}, {"switch", "strategy"}, {"switch", "gate"},
-		{"memory", "switch"}, {"rule", "switch"}, {"strategy", "switch"}, {"gate", "switch"}, {"rule", "memory"}} {
+		{"memory", "switch"}, {"rule", "switch"}, {"strategy", "switch"}, {"gate", "switch"}, {"rule", "memory"}, {"switch", "delete"}, {"delete", "switch"}, {"memory", "delete"}} {
 		one, two := calls[pair[0]], calls[pair[1]]
 		for shape, script := range map[string][]string{
 			"one message":  {toolCalls(one[0], one[1], two[0], two[1])},
@@ -378,7 +384,7 @@ func TestOneAnswerMakesOneChange(t *testing.T) {
 				if err := a.st.DB.QueryRow(`SELECT (SELECT count(*) FROM copilot_actions) + (SELECT count(*) FROM strategies) + (SELECT count(*) FROM prompt_versions)`).Scan(&rows); err != nil {
 					t.Fatal(err)
 				}
-				if n := rows + strings.Count(events, `"type":"memory"`) + strings.Count(events, `"type":"rule"`); n != 1 {
+				if n := rows + strings.Count(events, `"type":"card"`); n != 1 {
 					t.Errorf("%d changes: %s", n, events)
 				}
 				const recovery = "ask for the next change in a new message"

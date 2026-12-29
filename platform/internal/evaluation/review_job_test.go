@@ -21,12 +21,11 @@ import (
 // saturday is a due time.
 var saturday = time.Date(2026, 1, 10, 6, 0, 0, 0, time.UTC)
 
-// goBot stores settings with which the job runs and sends messages. The settings check refuses the pairs of the test
+// goBot stores settings with which the job sends messages. The settings check refuses the pairs of the test
 // trades, so vals go straight into the table.
 func goBot(t *testing.T, d *sql.DB, vals map[string]any) {
 	t.Helper()
-	set(t, d, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": true})
-	set(t, d, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): "go"})
+	set(t, d, map[string]any{"PUSHOVER_ENABLED": true})
 	for k, v := range vals {
 		raw, err := json.Marshal(v)
 		if err != nil {
@@ -36,9 +35,9 @@ func goBot(t *testing.T, d *sql.DB, vals map[string]any) {
 	}
 }
 
-func set(t *testing.T, d *sql.DB, o settings.Origin, patch map[string]any) {
+func set(t *testing.T, d *sql.DB, patch map[string]any) {
 	t.Helper()
-	if _, _, err := settings.Write(t.Context(), d, o, patch, nil); err != nil {
+	if _, _, err := settings.Write(t.Context(), d, settings.FromAPI, patch, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -138,31 +137,19 @@ func TestFailedQueueWriteLeavesNoReview(t *testing.T) {
 	}
 }
 
-func TestReviewNeedsTheGoBotAndTheMessageNeedsPushover(t *testing.T) {
+func TestReviewNeedsTheSettingsAndTheMessageNeedsPushover(t *testing.T) {
 	d := seeded(t)
-	none := func(name string) {
-		t.Helper()
-		if r, m := dues(t, d), messages(t, d); len(r) != 0 || len(m) != 0 {
-			t.Fatalf("%s: reviews %v, messages %q", name, r, m)
-		}
-	}
-	set(t, d, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": true})
-	tick(t, d, saturday)
-	none("no owner")
-	set(t, d, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): "node"})
-	tick(t, d, saturday)
-	none("node")
-	set(t, d, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): "go"})
 	exec(t, d, "ALTER TABLE settings RENAME TO hidden")
 	if err := reviewTick(t.Context(), d, saturday); err == nil {
 		t.Error("no error without the settings")
 	}
-	none("failed settings read")
+	if r, m := dues(t, d), messages(t, d); len(r) != 0 || len(m) != 0 {
+		t.Fatalf("failed settings read: reviews %v, messages %q", r, m)
+	}
 	exec(t, d, "ALTER TABLE hidden RENAME TO settings")
 
-	set(t, d, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": false})
-	tick(t, d, saturday)
-	set(t, d, settings.FromAPI, map[string]any{"PUSHOVER_ENABLED": true})
+	tick(t, d, saturday) // Pushover is unset
+	set(t, d, map[string]any{"PUSHOVER_ENABLED": true})
 	tick(t, d, saturday.Add(time.Hour)) // a stored review gets no message later
 	if r, m := dues(t, d), messages(t, d); len(r) != 1 || len(m) != 0 {
 		t.Errorf("Pushover off: reviews %v, messages %q", r, m)

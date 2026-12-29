@@ -101,7 +101,7 @@ func TestRefusedWriteChangesNothing(t *testing.T) {
 		{"port": "9000"},                       // wrong type
 		{"port": float64(9000), "piBin": "pi"}, // path key over HTTP
 		{"model": "/usr/local/bin/model"},      // path value over HTTP
-		{"jobOwner.bot": "go"},                 // operator-only key
+		{"botModelCalls": true},                // operator-only key
 	} {
 		if _, _, err := settings.Write(ctx, pool, settings.FromAPI, patch, nil); !errors.Is(err, settings.ErrInvalid) {
 			t.Fatalf("%v: got %v, want ErrInvalid", patch, err)

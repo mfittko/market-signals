@@ -24,23 +24,17 @@ type Origin string
 const (
 	FromImport   Origin = "import"   // checks a stored value, which may hold file paths; only tests write with it
 	FromAPI      Origin = "api"      // the console route; refuses paths and goOnly keys
-	FromOperator Origin = "operator" // the operator routes; goOnly keys only
+	FromOperator Origin = "operator" // the operator route; goOnly keys only
 )
 
 // Mask replaces each stored secret on read. A write that sends Mask keeps the stored secret.
 const Mask = "•••"
 
-// JobKinds each have exactly one owner, "node" or "go". The flags exist only in the settings store.
-var JobKinds = []string{"candles", "alerts", "bot", "news"}
-
-// JobOwnerKey is the settings key of one job kind's owner flag.
-func JobOwnerKey(kind string) string { return "jobOwner." + kind }
-
 type spec struct {
 	check  func(any) error
 	secret bool // masked on read
 	path   bool // an executable or file path: accepted only from FromImport
-	goOnly bool // a job owner flag or BotModelCalls: accepted only from the operator routes
+	goOnly bool // BotModelCalls: accepted only from the operator route
 }
 
 var providers = []string{"pi", "claude-code", "none", "anthropic", "openai", "openai-compatible"}
@@ -103,9 +97,6 @@ var schema = func() map[string]spec {
 	for _, k := range []string{"notesFile", "piBin", "claudeBin", "notifierBin", "sttBin"} {
 		s[k] = spec{check: text, path: true}
 	}
-	for _, k := range JobKinds {
-		s[JobOwnerKey(k)] = spec{check: oneOf("node", "go"), goOnly: true}
-	}
 	return s
 }()
 
@@ -128,7 +119,7 @@ func Check(o Origin, key string, v any) error {
 		if sp.goOnly {
 			return fmt.Errorf("%s: writable only through the operator route", key)
 		}
-		return fmt.Errorf("%s: the operator routes write only job owner flags and %s", key, BotModelCalls)
+		return fmt.Errorf("%s: the operator route writes only %s", key, BotModelCalls)
 	case sp.path && o != FromImport:
 		return fmt.Errorf("%s: a file or executable path is not accepted over HTTP", key)
 	case Cleared(key, v):

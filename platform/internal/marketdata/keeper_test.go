@@ -195,21 +195,6 @@ func TestFetchMatchesNodeRequest(t *testing.T) {
 	}
 }
 
-func TestKeeperSweepsWhateverTheCandleOwnerFlag(t *testing.T) {
-	for _, owner := range []string{"", "node", "go"} {
-		st := newStore(map[string]any{"watchers": "WTICO_USD|M5"})
-		if owner != "" {
-			st.vals["jobOwner.candles"] = owner
-		}
-		clock := now
-		k, p, _ := newKeeper(t, st, &clock, empty)
-		tick(t, k)
-		if n := len(p.queries()); n != 1 {
-			t.Errorf("owner %q: %d requests, want 1", owner, n)
-		}
-	}
-}
-
 func TestKeeperSizesTheTailLikeNode(t *testing.T) {
 	st := newStore(map[string]any{"watchers": "SEED|M5"})
 	st.bars["STALE|M5"] = []time.Time{bar(-10)}

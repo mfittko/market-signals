@@ -26,3 +26,15 @@ func DB(t testing.TB) *sql.DB {
 	}
 	return d
 }
+
+// StoreOldOwnerFlags stores the four job owner flags of an older store as one settings revision. The settings schema
+// no longer holds these keys, so settings.Write refuses them.
+func StoreOldOwnerFlags(t testing.TB, d *sql.DB, owner string) {
+	t.Helper()
+	if _, err := d.Exec(`INSERT INTO settings_revisions (source, keys)
+			VALUES ('operator', '["jobOwner.alerts","jobOwner.bot","jobOwner.candles","jobOwner.news"]');
+		INSERT INTO settings (key, value, revision) SELECT k.value, json_quote(?), (SELECT max(revision) FROM settings_revisions)
+			FROM json_each('["jobOwner.alerts","jobOwner.bot","jobOwner.candles","jobOwner.news"]') k`, owner); err != nil {
+		t.Fatal(err)
+	}
+}

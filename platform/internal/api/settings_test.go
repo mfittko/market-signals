@@ -70,7 +70,7 @@ func TestSettingsRouteKeepsThePairOfAnOpenPosition(t *testing.T) {
 	}
 }
 
-func TestSettingsRouteRefusesNULAndStoresNothing(t *testing.T) {
+func TestSettingsRouteRefusesAnInvalidFieldAndStoresNothing(t *testing.T) {
 	api := settingsServer(t)
 	if code, out := call(t, "PATCH", api+"/settings", "", `{"port":8787,"model":"m1"}`, nil); code != http.StatusOK {
 		t.Fatal(code, out)
@@ -80,6 +80,7 @@ func TestSettingsRouteRefusesNULAndStoresNothing(t *testing.T) {
 		`"model":"a\u0000b"`,
 		`"models":{"openai":"a\u0000"}`,
 		`"llmModelPrices":{"a\u0000":{"inputPerMTok":1,"outputPerMTok":2}}`,
+		`"jobOwner.bot":"go"`, // an old owner flag refuses the whole patch too
 	} {
 		code, out := call(t, "PATCH", api+"/settings", "", `{"baseRevision":1,"port":9000,`+field+`}`, nil)
 		if code != http.StatusBadRequest || out["code"] != "invalid_setting" {
@@ -91,32 +92,41 @@ func TestSettingsRouteRefusesNULAndStoresNothing(t *testing.T) {
 	}
 }
 
-func TestJobOwnerFlagsOnlyThroughTheOperatorRoute(t *testing.T) {
-	api := settingsServer(t)
-	if code, out := call(t, "PATCH", api+"/settings", "", `{"jobOwner.bot":"go"}`, nil); code != http.StatusBadRequest {
-		t.Fatal("settings route wrote a job owner flag:", code, out)
-	}
-	if code, _ := call(t, "PUT", api+"/operator/job-owners", "", `{"bot":"go"}`, nil); code != http.StatusUnauthorized {
-		t.Fatal("operator route without token:", code)
-	}
-	if code, _ := call(t, "GET", api+"/operator/job-owners", "wrong", "", nil); code != http.StatusUnauthorized {
-		t.Fatal("operator read with a wrong token:", code)
-	}
-	if code, out := call(t, "PUT", api+"/operator/job-owners", "op", `{"weather":"go"}`, nil); code != http.StatusBadRequest {
-		t.Fatal("unknown job kind:", code, out)
-	}
-	code, out := call(t, "PUT", api+"/operator/job-owners", "op", `{"bot":"go"}`, nil)
-	owners, _ := out["owners"].(map[string]any)
-	if code != http.StatusOK || owners["bot"] != "go" || owners["news"] != "node" {
-		t.Fatal(code, out)
-	}
-	code, out = call(t, "GET", api+"/operator/job-owners", "op", "", nil)
-	if owners, _ = out["owners"].(map[string]any); code != http.StatusOK || owners["bot"] != "go" {
-		t.Fatal(code, out)
-	}
-	_, out = call(t, "GET", api+"/settings", "", "", nil)
-	if s, _ := out["settings"].(map[string]any); len(s) != 0 {
-		t.Fatal("job owner flag visible on the settings route:", out)
+// An older store can hold the four job owner flags. No route returns, writes or clears them.
+func TestOldOwnerFlagsAreIgnoredAndHidden(t *testing.T) {
+	for _, owner := range []string{"go", "node"} {
+		t.Run(owner, func(t *testing.T) {
+			d := testutil.DB(t)
+			testutil.StoreOldOwnerFlags(t, d, owner)
+			hs := httptest.NewServer(New(Config{OperatorToken: "op"}, queue.NewDB(d), slog.New(slog.DiscardHandler)).Handler())
+			t.Cleanup(hs.Close)
+			api := hs.URL + "/api/v1"
+			want := map[string]any{"revision": float64(1), "settings": map[string]any{}}
+			if code, out := call(t, "GET", api+"/settings", "", "", nil); code != http.StatusOK || !reflect.DeepEqual(out, want) {
+				t.Fatalf("got %d %v, want %v", code, out, want)
+			}
+			code, out := call(t, "PATCH", api+"/settings", "", `{"baseRevision":1,"port":8787}`, nil)
+			if code != http.StatusOK || !reflect.DeepEqual(out["settings"], map[string]any{"port": float64(8787)}) {
+				t.Fatal(code, out)
+			}
+			for _, kind := range []string{"candles", "alerts", "bot", "news"} {
+				for _, value := range []string{`"go"`, `"node"`, `null`} {
+					body := `{"baseRevision":2,"jobOwner.` + kind + `":` + value + `}`
+					if code, out := call(t, "PATCH", api+"/settings", "", body, nil); code != http.StatusBadRequest || out["code"] != "invalid_setting" {
+						t.Fatal(body, code, out)
+					}
+				}
+			}
+			for _, method := range []string{"GET", "PUT"} {
+				if code, _ := call(t, method, api+"/operator/job-owners", "op", `{"bot":"go"}`, nil); code != http.StatusNotFound {
+					t.Fatalf("%s of the old owner route: %d, want 404", method, code)
+				}
+			}
+			// The health route shows the bots, whatever the flag says.
+			if code, out := call(t, "GET", api+"/health", "", "", nil); code != http.StatusOK || out["bots"] == nil || out["botModelCalls"] != false {
+				t.Fatal(code, out)
+			}
+		})
 	}
 }
 
@@ -136,9 +146,6 @@ func TestBotModelCallsOnlyThroughTheOperatorRoute(t *testing.T) {
 	}
 	if code, out := call(t, "PATCH", hs.URL+"/api/v1/settings", "", `{"botModelCalls":true}`, nil); code != http.StatusBadRequest || out["code"] != "invalid_setting" {
 		t.Fatal("settings route wrote botModelCalls:", code, out)
-	}
-	if code, out := call(t, "PUT", hs.URL+"/api/v1/operator/job-owners", "op", `{"botModelCalls":true}`, nil); code != http.StatusBadRequest {
-		t.Fatal("job-owners route wrote botModelCalls:", code, out)
 	}
 	for _, token := range []string{"", "wrong"} {
 		if code, _ := call(t, "PUT", url, token, `{"botModelCalls":true}`, nil); code != http.StatusUnauthorized {
@@ -170,7 +177,7 @@ func TestBotModelCallsOnlyThroughTheOperatorRoute(t *testing.T) {
 
 func TestSettingsRouteReturnsOnlyRevisionAndSettings(t *testing.T) {
 	api := settingsServer(t)
-	call(t, "PUT", api+"/operator/job-owners", "op", `{"bot":"go"}`, nil)
+	call(t, "PUT", api+"/operator/bot-model-calls", "op", `{"botModelCalls":true}`, nil)
 	want := map[string]any{"revision": float64(1), "settings": map[string]any{}}
 	if code, out := call(t, "GET", api+"/settings", "", "", nil); code != http.StatusOK || !reflect.DeepEqual(out, want) {
 		t.Fatalf("got %d %v, want %v", code, out, want)
@@ -210,8 +217,8 @@ func TestSettingsWriteNeedsTheCurrentBaseRevision(t *testing.T) {
 	if code, out := call(t, "PATCH", api+"/settings", "", `{"baseRevision":2,"port":9000}`, nil); code != http.StatusOK || out["revision"] != float64(3) {
 		t.Fatal(code, out)
 	}
-	// The operator job-owner route writes without a base above revision 0 and still raises the revision.
-	if code, out := call(t, "PUT", api+"/operator/job-owners", "op", `{"bot":"go"}`, nil); code != http.StatusOK || out["revision"] != float64(4) {
+	// The operator route writes without a base above revision 0 and still raises the revision.
+	if code, out := call(t, "PUT", api+"/operator/bot-model-calls", "op", `{"botModelCalls":true}`, nil); code != http.StatusOK || out["revision"] != float64(4) {
 		t.Fatal(code, out)
 	}
 	code, out := call(t, "PATCH", api+"/settings", "", `{"baseRevision":3,"port":9001}`, nil)

@@ -263,12 +263,12 @@ func TestAHandlerReadsTheUserName(t *testing.T) {
 func TestASessionAndATokenDoNotReplaceEachOther(t *testing.T) {
 	s := loginServer(t, queue.NewDB(testutil.DB(t)), testLogin, io.Discard)
 	cookie := logInAs(t, s)
-	for _, r := range [][2]string{{"GET", "/api/v1/operator/job-owners"}, {"POST", "/api/v1/events"}, {"GET", "/api/v1/runtime/tools"}} {
+	for _, r := range [][2]string{{"PUT", "/api/v1/operator/bot-model-calls"}, {"POST", "/api/v1/events"}, {"GET", "/api/v1/runtime/tools"}} {
 		if got := answer(send(s, r[0], r[1], "{}", "Cookie", cookie)); got != "401" {
 			t.Errorf("%s with only a session answers %q", r[1], got)
 		}
 	}
-	if w := send(s, "GET", "/api/v1/operator/job-owners", "", "Authorization", "Bearer op"); w.Code != 200 {
+	if w := send(s, "PUT", "/api/v1/operator/bot-model-calls", `{"botModelCalls":false}`, "Authorization", "Bearer op"); w.Code != 200 {
 		t.Errorf("the operator token alone answers %d on its own route", w.Code)
 	}
 	for _, token := range []string{"w", "i", "op"} {
@@ -380,7 +380,7 @@ func TestNoLogLineAndNoAnswerHoldsThePasswordOrTheCookie(t *testing.T) {
 		seen.WriteString(send(s, "POST", "/api/v1/session", body).Body.String())
 	}
 	for _, r := range [][2]string{{"GET", "/api/v1/session"}, {"GET", "/api/v1/settings"}, {"GET", "/api/v1/health"}, {"GET", "/api/v1/unknown"},
-		{"GET", "/api/v1/operator/job-owners"}, {"DELETE", "/api/v1/session"}} {
+		{"PUT", "/api/v1/operator/bot-model-calls"}, {"DELETE", "/api/v1/session"}} {
 		seen.WriteString(send(s, r[0], r[1], "", "Cookie", cookie).Body.String())
 		seen.WriteString(send(s, r[0], r[1], "", "Cookie", cookie+"0").Body.String())
 	}
