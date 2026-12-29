@@ -2947,7 +2947,7 @@ Object.assign(PAGE_CHECKS, {
           return { left, right, top, bottom, free: el === at };
         }));
         faults.push(...await page.evaluate(layoutFaults));
-        expect(!faults.length && seen.length === controls && seen.every((b) => b.free && b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height), `the card "${name}" at${size.width} by ${size.height} px: ${JSON.stringify(seen)} ${faults.join('; ')}`);
+        expect(!faults.length && seen.length === controls && seen.every((b) => b.free && b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height), `the card "${name}" at ${size.width} by ${size.height} px: ${JSON.stringify(seen)} ${faults.join('; ')}`);
       }
       const unnamed = await page.evaluate(unnamedControls), low = await page.evaluate(lowControls);
       expect(!unnamed.length && !low.length, `${what}: controls without a name or too low: ${[...unnamed, ...low].join('; ')}`);

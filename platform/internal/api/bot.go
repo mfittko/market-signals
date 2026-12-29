@@ -137,14 +137,20 @@ func (s *Server) chartBot(ctx context.Context, values map[string]any, symbol, gr
 	return rows.Err()
 }
 
+// storedHalt reads the halt of the paper account. It is nil without an account, which means not halted.
+func storedHalt(ctx context.Context, q strategy.Querier) (halted *bool, err error) {
+	err = q.QueryRowContext(ctx, "SELECT (SELECT halted FROM ledger_account WHERE id=1)").Scan(&halted)
+	return halted, err
+}
+
 func (s *Server) botHealth(ctx context.Context, out map[string]any) error {
 	snap, err := settings.Load(ctx, s.st.DB)
 	if err != nil {
 		return err
 	}
 	out["botModelCalls"] = snap.Values[settings.BotModelCalls] == true
-	var halted *bool
-	if err := s.st.DB.QueryRowContext(ctx, "SELECT (SELECT halted FROM ledger_account WHERE id=1)").Scan(&halted); err != nil {
+	halted, err := storedHalt(ctx, s.st.DB)
+	if err != nil {
 		return err
 	}
 	pauses, err := ledger.Pauses(ctx, s.st.DB)

@@ -117,8 +117,7 @@ func (s *Server) act(ctx context.Context, tx *sql.Tx, action string, args map[st
 // refusedWrite tells a refusal of the stores, which the operator can correct, from a failure.
 func refusedWrite(err error) bool {
 	_, unwatched := errors.AsType[settings.PairError](err)
-	_, held := errors.AsType[settings.PositionError](err)
-	return unwatched || held || errors.Is(err, settings.ErrInvalid) || errors.Is(err, rules.ErrInvalid) || errors.Is(err, rules.ErrLimit)
+	return unwatched || errors.Is(err, settings.ErrInvalid) || errors.Is(err, rules.ErrInvalid) || errors.Is(err, rules.ErrLimit)
 }
 
 // runAction makes a change at once and shows it to the operator. A change that needs a click runs only as a trial, which is
@@ -381,11 +380,16 @@ func onArg(args map[string]any) (bool, error) {
 	return on, nil
 }
 
-// pairArg reads a pair that the model wrote as "XAG/USD M5" or as "XAG/USD|M5".
+// pairArg reads a pair that the model wrote as "XAG/USD M5" or as "XAG/USD|M5". Without a timeframe it is empty, because
+// NormPair would add M5 and the card could name a pair that the operator did not mean.
 func pairArg(args map[string]any) string {
 	text, _ := args["pair"].(string)
 	text = strings.TrimSpace(text)
-	if i := strings.LastIndex(text, " "); i > 0 && !strings.Contains(text, "|") {
+	if !strings.Contains(text, "|") {
+		i := strings.LastIndex(text, " ")
+		if i < 0 {
+			return ""
+		}
 		text = text[:i] + "|" + text[i+1:]
 	}
 	return settings.NormPair(text)
@@ -471,10 +475,11 @@ func botNotes(ctx context.Context, tx *sql.Tx, values map[string]any, pair strin
 	if err != nil {
 		return nil, nil, err
 	}
-	var halted bool
-	if err := tx.QueryRowContext(ctx, `SELECT halted FROM ledger_account WHERE id=1`).Scan(&halted); err != nil {
+	halt, err := storedHalt(ctx, tx)
+	if err != nil {
 		return nil, nil, err
 	}
+	halted := halt != nil && *halt
 	open, err := openBotPositions(ctx, tx, instrument, granularity)
 	if err != nil {
 		return nil, nil, err

@@ -154,6 +154,21 @@ func TestASwitchedOnBotOpensAPositionWhenNothingBlocksIt(t *testing.T) {
 	}
 }
 
+// A new store has no account, which means not halted.
+func TestABotIsSwitchedOnWithoutAPaperAccount(t *testing.T) {
+	b := newBotChat(t)
+	b.entry(map[string]any{"enabled": false, "strategyName": "trend"})
+	b.exec("DELETE FROM ledger_account")
+	event, click := b.chat.card(switchPair("switch_bot", "WTICO/USD M5", true))
+	if notes := fmt.Sprint(event["notes"]); !strings.HasPrefix(notes, "[The bot can open paper positions from the next completed bar.") {
+		t.Errorf("notes %s", notes)
+	}
+	b.clicked(click)
+	if log := b.logRows(); log != "1 copilot switch_bot WTICO/USD M5 off on" {
+		t.Errorf("log %s", log)
+	}
+}
+
 func TestTheCardNamesEachReasonWhyASwitchedOnBotOpensNothing(t *testing.T) {
 	halt := func(b *botChat) { b.exec("UPDATE ledger_account SET halted=true") }
 	scope := func(b *botChat) { b.strategy("WTICO/USD|M1, EUR/USD|M5") }
@@ -266,6 +281,7 @@ func TestARefusedSwitchOfAPairGivesNoCard(t *testing.T) {
 	}{
 		"without its watched pair":      {func(b *botChat) { b.write(settings.FromAPI, map[string]any{"watchers": "EUR/USD|M5"}) }, bot("WTICO/USD M5", true), "an enabled bot needs its pair in the watcher list: WTICO/USD|M5"},
 		"another timeframe":             {nil, bot("WTICO/USD H1", true), "pair: no bot has it, expected one of: " + known},
+		"no timeframe":                  {nil, bot("WTICO/USD", true), "pair: no bot has it, expected one of: " + known},
 		"no pair":                       {nil, toolCalls("run_action", `{"action":"switch_bot","on":true}`), "pair: no bot has it, expected one of: " + known},
 		"a pair of a wrong type":        {nil, toolCalls("run_action", `{"action":"switch_bot","pair":7,"on":true}`), "pair: no bot has it, expected one of: " + known},
 		"no direction":                  {nil, toolCalls("run_action", `{"action":"switch_bot","pair":"WTICO/USD M5"}`), "on: expected true or false"},
@@ -273,6 +289,7 @@ func TestARefusedSwitchOfAPairGivesNoCard(t *testing.T) {
 		"a flat bot block":              {flat, bot("WTICO/USD M5", false), "add the bot in Settings"},
 		"no bot":                        {func(b *botChat) { b.entry(nil) }, bot("WTICO/USD M5", true), "add the bot in Settings"},
 		"messages of an unwatched pair": {nil, messages("EUR/USD M5", false), "pair: not watched, expected one of: WTICO/USD M5 on. For another pair, tell the operator: watch the pair in Settings"},
+		"messages without a timeframe":  {nil, messages("WTICO/USD", false), "pair: not watched, expected one of: WTICO/USD M5 on. For another pair, tell the operator: watch the pair in Settings"},
 		"messages without a direction":  {nil, toolCalls("run_action", `{"action":"switch_pair_messages","pair":"WTICO/USD M5"}`), "on: expected true or false"},
 		"messages that are on":          {nil, messages("WTICO/USD M5", true), "the messages of WTICO/USD M5 are already on, so nothing changed"},
 	} {

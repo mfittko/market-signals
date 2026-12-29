@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
-	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
@@ -34,9 +33,6 @@ func newCardServer(t *testing.T) *actionServer {
 	t.Helper()
 	a := newActionServer(t)
 	seedExec(t, a.Server, `INSERT INTO instruments (symbol,name,market) VALUES ('EUR/USD','Euro','currencies'), ('WTICO/USD','WTI','commodities')`)
-	if err := ledger.Seed(t.Context(), a.st.DB, 1000, time.Now()); err != nil {
-		t.Fatal(err)
-	}
 	a.save(map[string]any{"watchers": "WTICO/USD|M5", "bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": false}}}})
 	a.rule("WTICO/USD")
 	return a

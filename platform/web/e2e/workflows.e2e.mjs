@@ -1096,7 +1096,7 @@ scenario('an open Settings page shows a bot and the messages of a pair as the cl
   expect(saves).toEqual([{ mutedPairs: '' }]);
 });
 
-scenario('the late answer to Create leaves the focus in the page beside the copilot',async (page) => {
+scenario('the late answer to Create leaves the focus in the page beside the copilot', async (page) => {
   const card = await draftCard(page, draftRule(), true), held = Promise.withResolvers();
   await page.route(CONFIRM, async (route) => { await held.promise; return route.fulfill({ json: { ok: true, id: 7 } }); });
   await Promise.all([page.waitForRequest(CONFIRM), card.getByRole('button', { name: 'Create', exact: true }).click()]);
