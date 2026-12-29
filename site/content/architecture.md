@@ -9,7 +9,7 @@ description: Four layers with one job each. A deterministic engine, an agent con
 
 <div class="layers">
 <div class="layer engine"><b>Engine (Node, SQLite)</b><span>Read candles, detected trend flips and volume impulses, filtered alerts and ran the paper bots. It is end of life and stopped. The Go control plane runs all these jobs now, and no setting gives one back.</span></div>
-<div class="flow">sends a frozen snapshot at every decision point</div>
+<div class="flow">the control plane freezes a snapshot at every decision point</div>
 <div class="layer"><b>Control plane (Go, SQLite)</b><span>Queues work, leases each run to one worker with a fencing token and records every step. Workers may call a short allowlist of read tools, scoped to one instrument. Every paid model call the control plane makes goes through one gateway with a deadline, a circuit breaker and a daily spend cap. The health route names degraded parts, and a watchdog sends a notice when one lasts ten minutes.</span></div>
 <div class="flow">agents return a proposal with reasons</div>
 <div class="layer guard"><b>Position monitor (rules only)</b><span>Manages each advisory position on completed bars with stops, targets, trailing stops, time limits and the kill switch. It wakes the agent when a tripwire fires, and the agent may then hold, close or tighten the stop.</span></div>
@@ -35,7 +35,7 @@ A model call takes seconds, costs money and sometimes fails. The monitor checks 
 
 ## One run, from flip to position
 
-1. A trend flips on WTI M5. The engine records the signal and sends a snapshot with candles, indicators, news, the bot state and the active strategy.
+1. A trend flips on WTI M5. The control plane records the signal and freezes a snapshot with candles, indicators, news, the bot state and the active strategy.
 2. The control plane stores the snapshot and queues one run for each agent that watches the market.
 3. A worker leases a run. A model agent reads the snapshot through the tool gateway and may request more context within one budget for the whole run. A Claude Code agent gets a summary of the snapshot and decides in one round, without tools.
 4. The agent proposes to hold, or to open with an exit plan. Deterministic checks validate the proposal, and an invalid one becomes a hold.
