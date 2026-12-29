@@ -526,8 +526,9 @@ reason, expiry and last fire with its delivery, which reads `not sent` when that
 shows the time at which it ended. Edit changes the price levels, thresholds, mode, cooldown and expiry. On a `fired` or
 `expired` rule the button reads "Use again", and an expiry in the past is replaced by one 7 days ahead. Another instrument,
 timeframe or condition kind needs a new rule from a chat draft or a direct `POST`. "Add a rule" opens the chart of a
-watched pair together with the copilot. The card also shows whether phone messages are on. The list refreshes every 30 seconds,
-and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
+watched pair together with the copilot. The card also shows whether phone messages are on. A rule that the
+copilot switched off also shows "Muted by the copilot" until it is switched on again. The list refreshes every 30 seconds
+and after each change by the copilot and its Undo, and an open edit form keeps its values. When a refresh no longer holds the rule, its open form and the entered values are
 lost. The API has no revision check, so a save replaces each change made while the form was open, except the muted flag.
 The save also replaces the expiry that a `once` rule gets when it fires, so it starts that rule again unless it is muted.
 One stored rule that the API cannot read fails the whole list with a 500 and a JSON error. The page then names this

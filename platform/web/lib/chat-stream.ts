@@ -27,7 +27,7 @@ const frame = z.union([
 export type Memory = z.infer<typeof memory>;
 export type Draft = z.infer<typeof draft>;
 export type Change = z.infer<typeof change>;
-export type Target= Omit<z.infer<typeof open>, 'type'>;
+export type Target = Omit<z.infer<typeof open>, 'type'>;
 
 // Go flushes one JSON data line per event. Proposals and drafts become usable only after done.
 export async function readChat(body: ReadableStream<Uint8Array>, signal: AbortSignal, update: (event: z.infer<typeof progress>) => void) {

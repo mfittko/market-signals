@@ -61,10 +61,15 @@ func (s *Server) switchAlertRule(ctx context.Context, tx *sql.Tx, args map[strin
 	number, _ := args["rule"].(float64) // a missing or wrong one is 0, which no rule has
 	i := slices.IndexFunc(list, func(r rules.Rule) bool { return float64(r.ID) == number })
 	if i < 0 {
-		known := []map[string]any{}
+		var known, ended []map[string]any
 		for _, r := range slices.Backward(list) {
-			known = append(known, map[string]any{"rule": r.ID, "instrument": r.Instrument, "timeframe": r.Timeframe, "conditions": r.Conditions, "state": r.State})
+			to := &known
+			if r.State == "fired" || r.State == "expired" {
+				to = &ended
+			}
+			*to = append(*to, map[string]any{"rule": r.ID, "instrument": r.Instrument, "timeframe": r.Timeframe, "conditions": r.Conditions, "state": r.State})
 		}
+		known = append(known, ended...) // fitPage cuts from the end, and an ended rule cannot be switched
 		data, err := fitPage(map[string]any{}, map[string]pageList{"rules": {known, len(known)}})
 		if err != nil {
 			return c, err

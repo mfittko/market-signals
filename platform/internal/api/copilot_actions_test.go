@@ -317,7 +317,8 @@ func TestARefusedSwitchChangesNothingAndTheModelCanCorrectIt(t *testing.T) {
 		{"over the limit", switchCall(2, true), "at most 10 active rules for WTICO/USD"},
 		{"fired", switchCall(3, false), "rule 3 has fired"},
 		{"expired", switchCall(4, true), "rule 4 has expired"},
-		{"unknown number", switchCall(99, false), `{"conditions":[{"kind":"close_beyond","dir":"below","level":91.69,"threshold":0}],"instrument":"EUR/USD","rule":4,"state":"expired","timeframe":"M5"}`},
+		// the rules that can be switched come first
+		{"unknown number", switchCall(99, false), `"rule":1,"state":"active","timeframe":"M5"},{"conditions":[{"kind":"close_beyond","dir":"below","level":91.69,"threshold":0}],"instrument":"EUR/USD","rule":4,"state":"expired","timeframe":"M5"}`},
 		{"number as text", args(`"rule":"1","on":false`), "rule: unknown number, expected one of: "},
 		{"fraction", args(`"rule":1.5,"on":false`), "rule: unknown number, expected one of: "},
 		{"no number", args(`"on":false`), "rule: unknown number, expected one of: "},
