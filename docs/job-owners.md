@@ -1,62 +1,54 @@
 # Job owners
 
-Each job kind (`candles`, `alerts`, `bot`, `news`) has one owner, `node` or `go`. This runbook lists, per kind, how to
-switch the owner, what runs twice while both stacks run and how to verify the switch. No step changes Node code.
+Go runs every job kind: `candles`, `alerts`, `bot` and `news`. No setting and no route gives a job to another owner. This
+runbook lists, per kind, what the job does and how to verify it.
 
-On the live setup, Go owns every kind since 2026-12-23 and the Node engine is stopped. The switch steps of the job kinds
-stay as the record and for another store that holds a Node history. The [settings handoff](#settings-handoff) is a record
-only, because its import commands are removed. There is no rollback to Node. [Way back](#way-back) says how to undo a
-faulty change.
+On the live setup, Go owns every kind since 2026-12-23 and the Node engine is stopped. The [Alert handover](#alert-handover)
+and the [live switch](#live-switch) stay as the record. Their steps name the [old flags](#old-job-owner-flags), which are
+removed. The [settings handoff](#settings-handoff) is a record too, because its import commands are removed. There is no
+rollback to Node. [Way back](#way-back) says how to undo a faulty change.
 
-## How the flags work
+## A restored or copied store
 
-- The flag of a job kind is the settings key `jobOwner.<kind>`. The flags live in the Go settings store only. Only the
-  operator route writes them (`platform/internal/settings/schema.go`).
-- An unset flag reads as `node`, so a Go alerts or bot job ships disabled
-  (`jobOwners` in `platform/internal/api/settings.go`). Candles and news ignore the flag; see [candles](#candles) and
-  [news](#news).
-- `GET` and `PUT /api/v1/operator/job-owners` read and set the flags. Both routes need the operator token
-  (`platform/internal/api/server.go`). Read the current owners:
+A restored store with Pushover keys, watched pairs and a model provider sends messages and pays for the alert filter as
+soon as the api starts. Its enabled bots also trade, and they pay for decisions while `botModelCalls` is on. To prevent
+this, run this command on the store file before the api starts. It switches off Pushover, the paid bot decisions and the
+model provider:
 
-  ```sh
-  curl -s -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/job-owners
-  ```
+```sh
+sqlite3 <store file> "UPDATE settings SET value = 'false' WHERE key IN ('PUSHOVER_ENABLED', 'botModelCalls');
+  INSERT INTO settings (key, value, revision) SELECT 'provider', '\"none\"', max(revision) FROM settings_revisions WHERE true
+    ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+```
 
-  The response is `{"revision": <n>, "owners": {"candles": "node", "alerts": "node", "bot": "node", "news": "node"}}`.
-  The `PUT` response also carries `owners`.
+A new store has no Pushover keys, no model provider and no `botModelCalls`, so it sends nothing and pays for nothing.
 
-  Set one owner. The body names the job kind and its new owner. An unknown kind or a value other than `node` or
-  `go` is refused. `null` or an empty string clears the flag, which then reads as `node`:
+## Old job owner flags
 
-  ```sh
-  curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: application/json" \
-    -d '{"alerts": "go"}' http://<api-host>/api/v1/operator/job-owners
-  ```
+Until the removal, the settings key `jobOwner.<kind>` named the owner of a job, `node` or `go`, and the route
+`/api/v1/operator/job-owners` read and set it. The route now answers 404. An older store can still hold the keys. The
+api ignores them, and no settings route returns or writes them.
+
+## One api per store
 
 - One Go api runs per database file. At start the api takes a file lock next to the database, and a second api on
   the same file refuses to start (`platform/cmd/api/main.go`, `platform/internal/db/stacklock.go`). This
   lock is the single-instance guarantee for every Go job. No job kind needs its own lease.
-- A new Go alerts or bot job must read its `jobOwner.<kind>` flag and idle unless the flag is `go`. The Go flip
-  hook does this: it records flips only when `jobOwner.alerts` is `go` (`platform/internal/alert/flips.go`). The rules
-  hook evaluates alert rules under both owners, because Node has none, and reads the flag only to queue a message.
 - The Node and Go stores are separate SQLite files. Two stacks that run the same job write no shared row.
 - Stopping the engine LaunchAgent stops every Node job at once. Alerts and news have no Node off switch, so their Node
-  jobs stop only with the engine. Alerts move to Go with the engine stop of the [Alert handover](#alert-handover).
+  jobs stop only with the engine.
 
 ## candles
 
 Go reader: none. Go owns candles in every stack: the candle keeper always runs, and every Go candle, chart,
 indicator and quote read uses the Go store, with the stale-store error when the store cannot answer. One read
-differs: the live route of a market page reads the price provider when the store has no fresh bars. The
-`jobOwner.candles` key stays in the schema until the flag plumbing goes with the Node retirement in
-https://github.com/mfittko/market-signals/issues/366.
+differs: the live route of a market page reads the price provider when the store has no fresh bars.
 
-1. Go flag: none needed. A `PUT` of `{"candles": ...}` is still accepted and changes no behavior.
-2. Node switch: set `keepFresh` to `false` in the Node settings. This stops the Node keep-fresh sweep
+1. Node switch: set `keepFresh` to `false` in the Node settings. This stops the Node keep-fresh sweep
    (`scripts/keep-fresh.mjs:279`).
-3. Shadow overlap: the Node HTF refresh and the Node watcher cycle's own candle fetches still run. Both stacks may
+2. Shadow overlap: the Node HTF refresh and the Node watcher cycle's own candle fetches still run. Both stacks may
    fetch the same candles upstream. The stores are separate, so the duplicate reads are accepted.
-4. Verify: wait two minutes after the api start, so the keeper finishes one sweep. It ticks 5 s after each whole
+3. Verify: wait two minutes after the api start, so the keeper finishes one sweep. It ticks 5 s after each whole
    minute. Before that sweep the health route ignores the keeper. Then read `GET http://<api-host>/api/v1/health`.
    The `degraded` list shows `feed_unreachable` when the keeper cannot fetch or store a combo, or when it has not
    finished a sweep for over 5 minutes. It shows `feed_age` when stored candles are more than 3 bars behind. A list
@@ -64,14 +56,14 @@ https://github.com/mfittko/market-signals/issues/366.
 
 ## alerts
 
-Go reader: the Go signal reads. For every value of the flag, `/live`, the Desk row, the instrument page
+Go reader: the Go signal reads. `/live`, the Desk row, the instrument page
 (`GET /api/v1/instruments/{slug}`), the operator snapshot's flip, the event stream, the agent tool
 `get_recent_signals` and the console signal feed (`GET /api/v1/signals`) read the Go `signals` table and never ask
 the engine (`platform/internal/alert/signals.go`). The Alerts page and the browser notifications of the console
 use this feed. The old path `GET /api/v1/engine/signals` answers 404, so reload a
 console tab that still uses it. The feed takes the watched pairs from the Go settings.
 
-Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). With the flag `go`, it takes each
+Go job: the flip hook of the api's cycle runner (`platform/internal/alert/flips.go`). It takes each
 fresh supertrend flip of the watched pairs from the Go candle store and judges it with the LLM filter
 (`platform/internal/api/flip_judge.go`). One transaction then commits the flip with its verdict, its snapshot, the
 impulse and their delivery rows. The Go Pushover dispatcher delivers these rows. `PUSHOVER_ENABLED` decides at enqueue
@@ -79,17 +71,14 @@ time whether a row gets a Pushover delivery (`platform/internal/alert/store.go:3
 pair in the setting `mutedPairs` get no delivery row. When one pair fails, the other pairs of the timeframe still run,
 and the cycle reports the error with the name of the pair.
 
-The flag `go` also enables Pushover messages for new fires of the [alert rules](../platform/README.md#alert-rules)
-(`platform/internal/rules/evaluate.go`). These messages need no model call. A fire that was stored while the flag was
-`node` or unset is never sent later. A message that is already queued when the flag returns to `node` is still sent.
+While Pushover is on, new fires of the [alert rules](../platform/README.md#alert-rules)
+(`platform/internal/rules/evaluate.go`) also queue messages. These messages need no model call.
 
-The flag `go` also starts the [follow-through watches](../platform/README.md#follow-through-watches) and their Pushover
-messages (`platform/internal/watch/hook.go`). They need a watched M1 pair and no model call. While the flag is not `go`,
-no watch opens, no bar is decided and no watch message is queued.
+The [follow-through watches](../platform/README.md#follow-through-watches) and their Pushover messages
+(`platform/internal/watch/hook.go`) need a watched M1 pair and no model call.
 
-**Setting `jobOwner.alerts` to `go` also starts the paid filter calls, unless the table below turns the filter off.**
-`botModelCalls` does not cover these calls. While the flag is not `go`, the flip hook makes no model call and writes
-no row. With the flag `go` and the filter on, one new tradeable flip makes one filter decision, with at most one
+**The flip hook makes paid filter calls for the watched pairs, unless the table below turns the filter off.**
+`botModelCalls` does not cover these calls. With the filter on, one new tradeable flip makes one filter decision, with at most one
 fallback call. If the flip changes during the decision, the hook decides once more. Each billed call writes one `model_spend` row
 with the call site `alert_filter`. When the spend of the day reaches `llmDailyCapUsd`, Go makes no OpenAI call.
 `claude-code` calls cost 0, so the cap does not stop them. If a configured `claude-code` provider answers, its answer
@@ -110,21 +99,16 @@ and fetches none. The payload and the alert messages use the machine zone from `
 link. If `TZ` is set and names no known zone, the api logs a warning with the zone that it uses instead. Without a zone
 name the api logs a warning and uses UTC.
 
-The Go recheck route `POST /api/v1/recheck` (`platform/internal/api/recheck.go`) stores a new `rechecks` row only
-with the flag `go`. Unless the flag is `go`, including when it is unset, it answers 409 and writes nothing, so the
-engine's `POST /api/recheck` stays the one writer of recheck history. No console page calls the Go route yet, and the api start wires no recheck model,
+The Go recheck route `POST /api/v1/recheck` (`platform/internal/api/recheck.go`) stores a new `rechecks` row. No console page calls the Go route yet, and the api start wires no recheck model,
 so the route answers `no LLM provider configured`.
 
-1. Set the Go flag: `PUT` the body `{"alerts": "go"}`. This starts the alerts, the rule messages and the
-   follow-through watches with their messages. It also starts the paid filter calls, unless the provider settings turn
-   the filter off. Set it only as step 5 of the [Alert handover](#alert-handover).
-2. Node switch: none. Do not empty the Node watcher list to stop Node alerts. An empty list falls back to the default
-   combo. Node alerts stop with the engine stop.
-3. Shadow overlap: none while the flag is `node`, because the flip hook idles. With the flag `go`, a running engine
-   sends every alert a second time. Stop the engine before you set the flag.
-4. Verify: `GET` the job owners and check that `owners.alerts` is `go`.
+A running engine sends every alert a second time, so keep it stopped. Do not empty the Node watcher list to stop Node
+alerts, because an empty list falls back to the default combo.
 
 ### Alert handover
+
+This section is the record of the handover on 2026-12-23. Do not run its steps. They set and read the removed flag, and
+Go now sends alerts as soon as the api starts.
 
 Run the offline rehearsal from `platform/`, with Node supporting `node:sqlite`:
 
@@ -159,7 +143,7 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   git rev-parse HEAD
   ```
 
-- The operator token works. `GET` the [job owners](#how-the-flags-work) and check that `owners.alerts` is `node`. An
+- The operator token works. `GET` the [job owners](#old-job-owner-flags) and check that `owners.alerts` is `node`. An
   `unauthorized` answer means that the token is wrong or that the api has none, and step 5 would fail.
 - Pushover is on in the Go settings store, where Go reads it. The query prints no values. It must print three rows that
   end in `1`:
@@ -210,7 +194,7 @@ Run the live commands from `platform/` of the main checkout. Check these points 
   `filter error:` reason. Correct the values on the console Settings page or with `PATCH /api/v1/settings`.
 - The Go paper bot runs. This check is required, because the engine stop in step 2 also stops the Node paper bot. Move
   the paper bot first with the [live switch](#live-switch) steps of the `bot` section, including its verification.
-  Then `GET` the [job owners](#how-the-flags-work) and check that `owners.bot` is `go`. Keep every Node combo disabled
+  Then `GET` the [job owners](#old-job-owner-flags) and check that `owners.bot` is `go`. Keep every Node combo disabled
   while `owners.bot` is `go`.
 - The Node paper book is flat. This check is required, because the import refuses to commit with an open position and
   has no signals-only mode. A disabled Node combo no longer closes its position, so let each position close before you
@@ -258,7 +242,7 @@ recorded, and its delivery ends `failed` with `stale`.
 6. `GET` the job owners and check that `owners.alerts` is `go`. The `curl` commands above exit with 0 on an error
    answer, so the `PUT` alone proves nothing. If it is not `go`, follow the failure steps below.
 
-Keep the engine stopped while the flag is `go`. The next login loads its LaunchAgent again, which adds a second sender.
+Keep the engine stopped. The next login loads its LaunchAgent again, which adds a second sender.
 `launchctl disable gui/$(id -u)/com.market-signals.signal-server` blocks that. Then
 [remove the LaunchAgent](launch-agents.md#remove-the-old-launchagents).
 
@@ -267,7 +251,7 @@ count too. While only such flips count, the condition says nothing about the fil
 provider with the two provider queries of the preparation list above. The condition clears when Go gets a verdict for a
 new flip; the [alert delivery section](../platform/README.md#alert-delivery) lists the other cases.
 
-`switch-launchd.sh up` deploys the api, the worker and the console for each value of the flag. It never starts, stops or
+`switch-launchd.sh up` deploys the api, the worker and the console. It never starts, stops or
 changes the engine job.
 
 A failed check in the dry run prints `FAIL`. The import exits with code 3, but `go run` prints `exit status 3` and gives
@@ -387,26 +371,21 @@ bar and the pair records no flip.
 
 ## bot
 
-Go reader: the Go paper ledger. These reads use the Go paper account for every value of the flag and never ask Node:
+Go reader: the Go paper ledger. These reads use the Go paper account and never ask Node:
 the Portfolio page and the alert feed (`GET /api/v1/portfolio`), the halt state of the position monitor, operator runs
 and the agent tool `get_portfolio`. The indicators of monitor wakes and engine events come from the Go candle store
 only. When the Go paper account is not seeded, the portfolio route returns 503 with `paper account not seeded`, and the
 monitor judgments, the operator runs and the tool fail.
 
-With the flag `go`, two more reads use the Go store (`platform/internal/api/bot.go`). The instrument route
-(`GET /api/v1/instruments/{slug}`) adds the chart bot header as `botState` and `botDecisions`. The health route adds
-`bots`, `halted` and `llm`. Without a seeded account they show an empty book. Keep the flag `node` until the Node book
-is imported into the Go ledger.
-
-After the [live switch](#live-switch), do not set the flag back to `node`. The Go bot then settles no open position and
-makes no decision, and no other stack does it.
+Two more reads use the Go store (`platform/internal/api/bot.go`). The instrument route
+(`GET /api/v1/instruments/{slug}`) holds the chart bot header as `botState` and `botDecisions`. The health route holds
+`bots`, `halted` and `llm`. Without a seeded account they show an empty book.
 
 Go job: the `bot` hook of the api's cycle runner, which runs after the flip hook (`platform/internal/api/paper.go`,
-`platform/cmd/api/main.go`). Node stays the writer of its own book until the owner runs the [live switch](#live-switch).
-Removing the Node bot code belongs to https://github.com/mfittko/market-signals/issues/366.
+`platform/cmd/api/main.go`). Removing the Node bot code belongs to
+https://github.com/mfittko/market-signals/issues/366.
 
-The hook reads `jobOwner.bot` at every cycle and returns at once unless it is `go`. It also returns at once for a
-catch-up bucket after an outage; the replay of the current bucket then judges every missed bar. Per watched pair of
+The hook returns at once for a catch-up bucket after an outage; the replay of the current bucket then judges every missed bar. Per watched pair of
 the cycle granularity, it handles the last completed bar in this order:
 
 1. The Go `bot.bots` entry of the combo is enabled, or the combo has an open position in the Go ledger.
@@ -430,17 +409,16 @@ whose strategy is archived or missing also logs `no strategy assigned to this bo
 open position keeps its stop and target. A failed pair logs `bot pair failed`, and the health route
 then lists `cycle_hook_error` with the hook name `bot`.
 
-Two switches control the Go bot:
+Two settings control the Go bot:
 
-- `jobOwner.bot`, set with `PUT /api/v1/operator/job-owners`, adds the chart header and the health fields above.
-  It also lets the hook settle bars,
-  write ledger rows and book stored decisions. The `bot.bots` entries of the Go store select the Go combos.
-  While it is `go`, the api also makes the [weekly strategy review](../platform/README.md#weekly-strategy-review). After
-  the change to `go`, the next hourly check makes the first review, also when no Go combo is enabled yet. That review is
-  then empty, and the next one is due on the following Saturday at 06:00 UTC.
+- The `bot.bots` entries of the Go store select the Go combos. A combo trades only while its entry is enabled and its pair
+  is watched.
 - `botModelCalls`, set with `PUT /api/v1/operator/bot-model-calls`, allows the paid model calls. It reads as off when
-  unset. With it off, an event bar writes no snapshot, no decision and no queue run. The flag `go` alone allows no
-  paid call.
+  unset. With it off, an event bar writes no snapshot, no decision and no queue run.
+
+The api also makes the [weekly strategy review](../platform/README.md#weekly-strategy-review). The first api start makes
+the first review, also when no combo is enabled yet. That review is then empty, and the next one is due on the following
+Saturday at 06:00 UTC.
 
 ```sh
 curl -s -X PUT -H "Authorization: Bearer $MS_OPERATOR_TOKEN" -H "Content-Type: application/json" \
@@ -511,8 +489,7 @@ A reset has no undo, and each call is a new reset.
 
 On the Portfolio page, press `Reset paper balance`. The dialog shows the number of open positions and the starting
 balance and asks for the operator token. The console sends the token once and does not keep it. The button shows
-whenever the Go paper account exists. While `jobOwner.bot` is not `go`, the reset is refused with 409. The same reset
-as a command:
+whenever the Go paper account exists. The same reset as a command:
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $MS_OPERATOR_TOKEN" http://<api-host>/api/v1/operator/paper/reset-balance
@@ -523,7 +500,6 @@ A success answers 200 with `{"ok": true}`. A refusal changes nothing:
 | Answer | Cause | Recovery |
 |---|---|---|
 | 401 `unauthorized` | The token is wrong, or the api has none. | Send the `MS_OPERATOR_TOKEN` of the api. If the api has no token, add the line `MS_OPERATOR_TOKEN=<token>` to `platform/.dev/env` of the main checkout and restart the api. |
-| 409 that names the live switch | `jobOwner.bot` is not `go`. | Complete the [live switch](#live-switch). |
 | 409 that names `platform/scripts/backup.sh` | `MS_BACKUP_DIR` holds no marked backup of the last 26 hours. | Run `platform/scripts/backup.sh scheduled` in the main checkout, then repeat the reset. |
 | 503 `paper account not seeded` | The Go store has no paper account. | For a new copy without instruments, read the api log, repair `config/candle-symbols.json` and restart the api. For a copy that takes over a Node book, import that book with step 2 of the [live switch](#live-switch). |
 
@@ -532,6 +508,10 @@ changed since then, set it and run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launch
 backup in the default folder of a manual `backup.sh` run does not count.
 
 ### Live switch
+
+This section is the record of the switch on 2026-12-23. For another copy that takes over a Node book, steps 1, 2, 4, 5
+and 6 still apply. In step 3, leave out the `PUT` and the `GET` of the removed flag. Before step 2, set `enabled` to
+`false` in each `bot.bots` entry with the `PATCH` of step 4, because the Go bot trades as soon as the api starts.
 
 These are owner steps. No writer runs during the transfer, and only the selected Go combos write after it. The
 switch starts from a flat Node book: a disabled Node combo never closes its positions, and the
@@ -562,7 +542,7 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
    earlier import or from the first api start of a new copy, and these steps do not change an existing account.
 3. Start the api: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.market-signals.platform-api.plist`.
    Read the Go settings as in step 4. If a `bot.bots` entry has `enabled` set to `true`, disable it with the `PATCH` of
-   step 4, so no Go combo writes yet. Then `PUT` the body `{"bot": "go"}` to the [job owners](#how-the-flags-work) and
+   step 4, so no Go combo writes yet. Then `PUT` the body `{"bot": "go"}` to the [job owners](#old-job-owner-flags) and
    `GET` them. `owners.bot` must be `go`.
 4. Enable the Go combos with `PATCH /api/v1/settings`. Read the current `revision` and `bot` block with
    `GET http://<api-host>/api/v1/settings`. Set `enabled` to `true` in the `bot.bots` entries of the selected combos
@@ -592,16 +572,14 @@ switch starts from a flat Node book: a disabled Node combo never closes its posi
 ## news
 
 Go reader: none. Go owns news in every stack: the news poller always runs, and the instrument news route, the news
-notice and the operator run's `sentinel` block read the Go store. The `jobOwner.news` key stays in the schema until
-the flag plumbing goes with the Node retirement in https://github.com/mfittko/market-signals/issues/366. Import the
+notice and the operator run's `sentinel` block read the Go store. Import the
 Node news into a new store first, as the platform README describes under "News poll".
 
-1. Go flag: none needed. A `PUT` of `{"news": ...}` is still accepted and changes no behavior.
-2. Node switch: none for the whole job. `NEWSAPI_AI_BACKGROUND` and `GNEWS_BACKGROUND`, both off by default, gate
+1. Node switch: none for the whole job. `NEWSAPI_AI_BACKGROUND` and `GNEWS_BACKGROUND`, both off by default, gate
    only the background polls of the two metered providers (`scripts/news.mjs:299`, `:308-318`). The free sources
    still poll each cycle, and the decision-point refresh stays on. Node news stops with the engine stop.
-3. Shadow overlap: both stacks poll the free sources until the engine stops. The stores are separate.
-4. Verify: read `GET http://<api-host>/api/v1/instruments/<slug>/news` and check that it lists recent headlines.
+2. Shadow overlap: both stacks poll the free sources until the engine stops. The stores are separate.
+3. Verify: read `GET http://<api-host>/api/v1/instruments/<slug>/news` and check that it lists recent headlines.
 
 ## Settings, strategies and memories
 
@@ -641,8 +619,9 @@ Do not revert the handoff change, and do not deploy a commit from before it. The
 
 ## Way back
 
-Go keeps every job kind. For `alerts` and `bot`, the flag value `node` stops the Go job, and no other stack takes the job
-over. Candles and news ignore the flag.
+Go keeps every job kind, and no setting gives a job to another stack. A revert to a commit that still reads the
+[old flags](#old-job-owner-flags) stops the Go alerts and the Go bot, unless the store still holds `jobOwner.alerts` and
+`jobOwner.bot` with the value `go`.
 
 To undo a faulty change, revert its commit on `main` in a pull request and merge it. Pull `main` in the main checkout.
 Then run `MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up` from `platform/`. The api, the worker and the console

@@ -310,7 +310,7 @@ func TestMutedImpulseIsStoredWithoutAMessageAndHoldsBackNoOtherTimeframe(t *test
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := testutil.DB(t)
-			setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "watchers": inst + "|M1," + inst + "|M5",
+			setFlipSettings(t, d, map[string]any{"watchers": inst + "|M1," + inst + "|M5",
 				"impulseVolWindow": 1.0, settings.NoTradeGate: false})
 			enablePushover(t, d, true)
 			if c.value != "" {

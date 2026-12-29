@@ -110,7 +110,7 @@ When Go resolves the active bot strategy for an operator snapshot, it records `e
 
 ## Operator portfolio and trader memories
 
-An operator snapshot takes `portfolio` from the Go paper account, with the fields of the Go paper decision above, and `traderMemories` from `memory.Context`, for every value of `jobOwner.bot`. An account that is not seeded or cannot be read fails the run, and no snapshot is stored. A failed memories read omits only `traderMemories`.
+An operator snapshot takes `portfolio` from the Go paper account, with the fields of the Go paper decision above, and `traderMemories` from `memory.Context`. An account that is not seeded or cannot be read fails the run, and no snapshot is stored. A failed memories read omits only `traderMemories`.
 
 ## Rows stored before version 1
 

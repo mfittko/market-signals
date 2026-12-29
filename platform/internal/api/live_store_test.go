@@ -791,9 +791,9 @@ func TestConsoleSignalFeedReadsTheStore(t *testing.T) {
 	}
 }
 
-// For every alerts owner the signal feed, /live, the instrument page, the Desk, an operator run, the event stream digest
+// The signal feed, /live, the instrument page, the Desk, an operator run, the event stream digest
 // and get_recent_signals read the stored rows, and the old feed path is gone.
-func TestSignalReadsUseTheStoreForEveryAlertsOwner(t *testing.T) {
+func TestSignalReadsUseTheStore(t *testing.T) {
 	e := newStoreEnv(t)
 	ctx := t.Context()
 	stored := e.bars(t, "M5", 5*time.Minute, 300, testNow().Add(-5*time.Minute))
@@ -821,43 +821,39 @@ func TestSignalReadsUseTheStoreForEveryAlertsOwner(t *testing.T) {
 	agent := queue.Agent{ID: "a1", Instrument: "WTICO/USD", Granularity: "M5"}
 	storeSignal(t, e.st.DB, "H1", stored[298].Time, "from H1")
 	digest := ""
-	for i, owner := range []any{nil, "node", "go"} {
-		if _, _, err := settings.Write(ctx, e.st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): owner}, nil); err != nil {
-			t.Fatal(err)
-		}
-		// each owner gets a new newest flip
+	for i := range 3 { // each round stores a new newest flip
 		want, at := fmt.Sprintf("flip %d", i), stored[290+i].Time
 		storeSignal(t, e.st.DB, "M5", at, want)
 
 		if got := first(get("signals?instrument=WTICO%2FUSD&granularity=M5", 200)["signals"]); got != want {
-			t.Errorf("owner %v: the feed shows %v, want %s", owner, got, want)
+			t.Errorf("round %d: the feed shows %v, want %s", i, got, want)
 		}
 		get("engine/signals?instrument=WTICO%2FUSD&granularity=M5", 404)
 		if a := e.live(t, "M5"); len(a.Signals) != i+1 || a.Signals[0].Signal != want {
-			t.Errorf("owner %v: /live shows %+v, want %s", owner, a.Signals, want)
+			t.Errorf("round %d: /live shows %+v, want %s", i, a.Signals, want)
 		}
 		if page := get("instruments/wtico-usd", 200)["signals"].([]any); len(page) != i+2 || page[1].(map[string]any)["signal"] != want {
-			t.Errorf("owner %v: the instrument page shows %v, want %s after the H1 signal", owner, page, want)
+			t.Errorf("round %d: the instrument page shows %v, want %s after the H1 signal", i, page, want)
 		}
 		// the Desk shows the signal of the watched timeframe, also when another timeframe has a newer one
 		row := get("desk", 200)["instruments"].([]any)[0].(map[string]any)
 		if row["lastSignal"] != want || !sameTime(row["lastSignalAt"], at.Format(time.RFC3339)) {
-			t.Errorf("owner %v: the Desk shows %v at %v, want %s", owner, row["lastSignal"], row["lastSignalAt"], want)
+			t.Errorf("round %d: the Desk shows %v at %v, want %s", i, row["lastSignal"], row["lastSignalAt"], want)
 		}
 		snap, err := e.srv.operatorSnapshot(ctx, agent)
 		var p struct{ Flip map[string]any }
 		if err != nil || json.Unmarshal(snap, &p) != nil || p.Flip["signal"] != want {
-			t.Errorf("owner %v: the operator run has the flip %v, want %s: %v", owner, p.Flip, want, err)
+			t.Errorf("round %d: the operator run has the flip %v, want %s: %v", i, p.Flip, want, err)
 		}
 		d, ok := e.srv.signalDigest(ctx, "WTICO/USD")
 		if !ok || d == digest {
-			t.Errorf("owner %v: a new stored row changes the digest: %s %v", owner, d, ok)
+			t.Errorf("round %d: a new stored row changes the digest: %s %v", i, d, ok)
 		}
 		digest = d
 		out, err := e.srv.gw.Exec(ctx, 0, 0, tc, "get_recent_signals", nil)
 		var tool struct{ Signals []any }
 		if err != nil || json.Unmarshal([]byte(out), &tool) != nil || first(tool.Signals) != want {
-			t.Errorf("owner %v: get_recent_signals answers %s, want %s: %v", owner, out, want, err)
+			t.Errorf("round %d: get_recent_signals answers %s, want %s: %v", i, out, want, err)
 		}
 	}
 

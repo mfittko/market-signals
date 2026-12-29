@@ -24,12 +24,9 @@ import (
 
 var noon = time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)
 
-// configure sets who owns the alerts, "" for the unset flag, and the given settings.
-func configure(t *testing.T, d *sql.DB, owner string, values map[string]any) {
+func configure(t *testing.T, d *sql.DB, values map[string]any) {
 	t.Helper()
-	_, _, err := settings.Write(t.Context(), d, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): owner}, nil)
-	check(t, err)
-	_, _, err = settings.Write(t.Context(), d, settings.FromAPI, values, nil)
+	_, _, err := settings.Write(t.Context(), d, settings.FromAPI, values, nil)
 	check(t, err)
 }
 
@@ -64,10 +61,10 @@ func storeWTI(t *testing.T, d *sql.DB) {
 	}
 }
 
-func liveWTI(t *testing.T, d *sql.DB, owner string) {
+func liveWTI(t *testing.T, d *sql.DB) {
 	t.Helper()
 	storeWTI(t, d)
-	configure(t, d, owner, map[string]any{"watchers": wti + "|M1," + wti + "|M5", "PUSHOVER_ENABLED": true})
+	configure(t, d, map[string]any{"watchers": wti + "|M1," + wti + "|M5", "PUSHOVER_ENABLED": true})
 }
 
 // queued returns the event of each delivery row by alert id.
@@ -99,12 +96,12 @@ const reversalID = wti + "|M1|2026-10-01T06:08:00Z|watch-1"
 
 func TestHookFollowsStoredBarsLikeTheReplay(t *testing.T) {
 	replay := testutil.DB(t)
-	configure(t, replay, "go", map[string]any{"PUSHOVER_ENABLED": true}) // the watches name the delivery of each event
+	configure(t, replay, map[string]any{"PUSHOVER_ENABLED": true}) // the watches name the delivery of each event
 	replayWTI(t, replay, wtiBars(t), wtiSignals(t), windowStart, windowEnd)
 	wantWs, wantAudits := stored(t, replay)
 
 	d := testutil.DB(t)
-	liveWTI(t, d, "go")
+	liveWTI(t, d)
 	runHooks(t, d, windowStart, clock(5, 40))
 	if ws, audits := stored(t, d); len(ws) != 1 || ws[0].OpenedAt != db.TS(clock(5, 40)) || len(audits[0]) != 0 {
 		t.Fatalf("at the opening: %+v %+v", ws, audits)
@@ -151,7 +148,7 @@ func TestHookOpensWatchesOnlyFromCurrentImpulsesOfFollowedInstruments(t *testing
 	for _, inst := range []string{"FOLD/USD", "LIMIT/USD", "LIMIT5/USD", "MUTED/USD", "NEXT/USD", "ODD/USD", "OLD/USD", "OLD5/USD", "ORDER/USD"} {
 		watchers = append(watchers, inst+"|M1")
 	}
-	configure(t, d, "go", map[string]any{"watchers": strings.Join(watchers, ",")})
+	configure(t, d, map[string]any{"watchers": strings.Join(watchers, ",")})
 	for _, s := range []struct {
 		inst, gran string
 		minutes    int // the age of the bar open at noon
@@ -178,7 +175,7 @@ func TestHookOpensWatchesOnlyFromCurrentImpulsesOfFollowedInstruments(t *testing
 
 func TestHookTakesAnM5ImpulseThatIsStoredAfterTheM1Cycle(t *testing.T) {
 	d := testutil.DB(t)
-	configure(t, d, "go", map[string]any{"watchers": "A/USD|M1,B/USD|M1"})
+	configure(t, d, map[string]any{"watchers": "A/USD|M1,B/USD|M1"})
 	runHook(t, d, noon)
 	storeImpulse(t, d, "A/USD", "M5", 5*time.Minute)
 	m5 := m1Cycle(noon)
@@ -192,7 +189,7 @@ func TestHookTakesAnM5ImpulseThatIsStoredAfterTheM1Cycle(t *testing.T) {
 		t.Fatalf("watches %q", got)
 	}
 	// An active watch is still ticked when its pair leaves the watchers, and a new impulse does not join it.
-	configure(t, d, "go", map[string]any{"watchers": "B/USD|M1"})
+	configure(t, d, map[string]any{"watchers": "B/USD|M1"})
 	storeImpulse(t, d, "A/USD", "M1", -time.Minute)
 	runHook(t, d, noon.Add(2*time.Minute))
 	ws, err := List(t.Context(), d)
@@ -202,31 +199,16 @@ func TestHookTakesAnM5ImpulseThatIsStoredAfterTheM1Cycle(t *testing.T) {
 	}
 }
 
-func TestHookIdlesUnlessGoOwnsTheAlerts(t *testing.T) {
+func TestHookWritesNoModelOrLedgerRow(t *testing.T) {
 	d := testutil.DB(t)
-	const written = "(SELECT 1 FROM watches UNION ALL SELECT 1 FROM watch_triggers UNION ALL SELECT 1 FROM watch_audit UNION ALL SELECT 1 FROM alert_deliveries)"
-	liveWTI(t, d, "")
-	configure(t, d, "", map[string]any{"noTradeGateEnabled": false})
-	for _, owner := range []string{"", "node"} {
-		configure(t, d, owner, map[string]any{})
-		runHooks(t, d, clock(5, 39), clock(5, 45))
-		if n := count(t, d, written); n != 0 {
-			t.Fatalf("owner %q wrote %d rows", owner, n)
-		}
-	}
-	configure(t, d, "go", map[string]any{})
+	liveWTI(t, d)
+	configure(t, d, map[string]any{"noTradeGateEnabled": false})
 	runHooks(t, d, clock(5, 39), clock(5, 45))
 	if a, q := count(t, d, "watch_audit"), len(queued(t, d)); a != 5 || q != 2 {
-		t.Fatalf("owner go: %d decisions, %d messages", a, q)
+		t.Fatalf("%d decisions, %d messages", a, q)
 	}
 	if n := count(t, d, "(SELECT 1 FROM model_spend UNION ALL SELECT 1 FROM ledger_journal)"); n != 0 {
 		t.Fatalf("%d model or ledger rows", n)
-	}
-	before, _ := stored(t, d)
-	configure(t, d, "node", map[string]any{})
-	runHooks(t, d, clock(5, 45), clock(6, 30))
-	if after, audits := stored(t, d); !reflect.DeepEqual(after, before) || len(audits[0]) != 5 || len(queued(t, d)) != 2 {
-		t.Fatalf("after the return to node: %+v %+v", after, audits)
 	}
 }
 
@@ -241,8 +223,7 @@ func TestHookEndsAWatchAfterAReturnPastItsHardDeadline(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := testutil.DB(t)
-			values := map[string]any{"watchers": "A/USD|M1", "PUSHOVER_ENABLED": true}
-			configure(t, d, "go", values)
+			configure(t, d, map[string]any{"watchers": "A/USD|M1", "PUSHOVER_ENABLED": true})
 			var cs []marketdata.Candle
 			for i := range tc.bars {
 				cs = append(cs, marketdata.Candle{Time: noon.Add(time.Duration(i-11*60) * time.Minute), Open: 100, High: 102, Low: 99, Close: 101, Volume: 10, Complete: true})
@@ -251,9 +232,6 @@ func TestHookEndsAWatchAfterAReturnPastItsHardDeadline(t *testing.T) {
 			check(t, err)
 			storeImpulse(t, d, "A/USD", "M1", time.Minute)
 			runHook(t, d, noon)
-			configure(t, d, "node", values)
-			runHook(t, d, noon.Add(time.Minute))
-			configure(t, d, "go", values)
 			runHook(t, d, noon.Add(20*time.Hour)) // the newest 740 bars all close after the hard deadline
 			ws, audits := stored(t, d)
 			if len(ws) != 1 || ws[0].State != "discarded" || ws[0].Outcome != tc.outcome || len(audits[0]) != tc.decisions || len(queued(t, d)) != 0 {
@@ -265,7 +243,7 @@ func TestHookEndsAWatchAfterAReturnPastItsHardDeadline(t *testing.T) {
 
 func TestHookEndsAWatchBeforeAnImpulseOfTheSameBarOpensTheNext(t *testing.T) {
 	d := testutil.DB(t)
-	configure(t, d, "go", map[string]any{"watchers": "A/USD|M1"})
+	configure(t, d, map[string]any{"watchers": "A/USD|M1"})
 	storeImpulse(t, d, "A/USD", "M1", time.Minute)
 	runHook(t, d, noon)
 	storeImpulse(t, d, "A/USD", "M1", time.Minute-4*time.Hour) // its bar closes at the hard deadline of the watch
@@ -281,7 +259,7 @@ func TestHookEndsAWatchBeforeAnImpulseOfTheSameBarOpensTheNext(t *testing.T) {
 func TestDecisionAndMessageCommitTogetherAndOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "watch.db")
 	d := reopen(t, path)
-	liveWTI(t, d, "go")
+	liveWTI(t, d)
 	runHooks(t, d, windowStart, clock(6, 8))
 	rows := func(want int) {
 		t.Helper()
@@ -318,11 +296,11 @@ func (f *fakePushover) Send(_ context.Context, ev alert.Event) error {
 
 func TestLateDecisionIsStoredAndNotSent(t *testing.T) {
 	whole := testutil.DB(t)
-	liveWTI(t, whole, "go")
+	liveWTI(t, whole)
 	runHooks(t, whole, windowStart, clock(6, 9))
 	_, want := stored(t, whole)
 	late := testutil.DB(t)
-	liveWTI(t, late, "go")
+	liveWTI(t, late)
 	runHooks(t, late, windowStart, clock(5, 41))
 	runHook(t, late, windowEnd)
 	if _, got := stored(t, late); len(got) != 1 || !reflect.DeepEqual(got[0], want[0]) {
@@ -352,8 +330,8 @@ func TestLateDecisionIsStoredAndNotSent(t *testing.T) {
 
 func TestFailedMessageDoesNotStopTheWatch(t *testing.T) {
 	d := testutil.DB(t)
-	liveWTI(t, d, "go")
-	configure(t, d, "go", map[string]any{"noTradeGateEnabled": false})
+	liveWTI(t, d)
+	configure(t, d, map[string]any{"noTradeGateEnabled": false})
 	runHooks(t, d, windowStart, clock(5, 41))
 	_, err := d.Exec(`UPDATE alert_deliveries SET status = 'failed'`)
 	check(t, err)
@@ -368,7 +346,7 @@ func TestFailedMessageDoesNotStopTheWatch(t *testing.T) {
 
 func TestHookErrorDoesNotStopTheOtherImpulsesAndInstruments(t *testing.T) {
 	d := testutil.DB(t)
-	configure(t, d, "go", map[string]any{"watchers": "A/USD|M1,B/USD|M1"})
+	configure(t, d, map[string]any{"watchers": "A/USD|M1,B/USD|M1"})
 	storeImpulse(t, d, "A/USD", "M1", time.Minute)
 	storeImpulse(t, d, "B/USD", "M1", 2*time.Minute)
 	storeImpulse(t, d, "B/USD", "M1", time.Minute)
@@ -385,7 +363,7 @@ func TestHookErrorDoesNotStopTheOtherImpulsesAndInstruments(t *testing.T) {
 
 func TestBlockedHookEndsAtItsLimitAndWritesNothing(t *testing.T) {
 	d := testutil.DB(t)
-	configure(t, d, "go", map[string]any{"watchers": "A/USD|M1,B/USD|M1"})
+	configure(t, d, map[string]any{"watchers": "A/USD|M1,B/USD|M1"})
 	storeImpulse(t, d, "A/USD", "M1", time.Minute)
 	storeImpulse(t, d, "B/USD", "M1", time.Minute)
 	held, free, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)

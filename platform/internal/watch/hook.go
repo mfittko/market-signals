@@ -26,9 +26,8 @@ const (
 )
 
 // Hook ticks the active watches and passes them the stored impulses of the followed instruments in each M1 cycle. It
-// idles unless Go owns the alerts, because only then Go stores impulses and judged flips. It runs after the flips,
-// because a flip that was sent, or that passed the filter while its pair was muted, changes the judged alert of its bar.
-// It ends after hookLimit, so the bot keeps most of the cycle deadline.
+// runs after the flips, because a flip that was sent, or that passed the filter while its pair was muted, changes the
+// judged alert of its bar. It ends after hookLimit, so the bot keeps most of the cycle deadline.
 func Hook(d *sql.DB) scheduler.Hook { return hook(d, hookLimit) }
 
 func hook(d *sql.DB, limit time.Duration) scheduler.Hook {
@@ -39,7 +38,7 @@ func hook(d *sql.DB, limit time.Duration) scheduler.Hook {
 		ctx, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
 		cfg, err := settings.Load(ctx, d)
-		if err != nil || cfg.Values[settings.JobOwnerKey("alerts")] != "go" {
+		if err != nil {
 			return err
 		}
 		deadlines, err := hardDeadlines(ctx, d)

@@ -105,7 +105,7 @@ const home = await fetch(BASE + '/');
 if (home.status !== 200) throw new Error(`console ${BASE}/ answered ${home.status}`);
 const health = await getJSON('/api/v1/health');
 if (!health.stats?.workers?.some((w) => w.online)) throw new Error('no online worker via the console proxy');
-if (!health.bots || health.halted !== false) throw new Error('Go does not own the paper bot or the paper account is not seeded; run e2e/seed.sh first');
+if (!health.bots || health.halted !== false) throw new Error('the paper account is missing or halted; start the api on a new database and run e2e/seed.sh first');
 console.log(`console ${BASE} answered 200; /api/v1/health reports an online worker and a seeded paper account`);
 
 const targets = Object.fromEntries(await Promise.all(Object.entries(ROUTES).map(async ([k, f]) => [k, await f()])));

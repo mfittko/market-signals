@@ -45,7 +45,7 @@ const snapshotTooLargeHint = "the snapshot, alone or with the agent's strategy p
 type Config struct {
 	WorkerToken string
 	IngestToken string
-	// OperatorToken guards the operator routes (job owner flags, bot model calls, paper halt and balance resets). Empty disables them.
+	// OperatorToken guards the operator routes (bot model calls, paper halt and balance resets). Empty disables them.
 	OperatorToken  string
 	STTBin         string // absolute path to the local transcription wrapper, set only at startup
 	PricingURL     string // the live price provider; "" means marketdata.PricingEndpoint, tests point it at a fake
@@ -283,8 +283,6 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/recheck", s.recheck)
 	m.HandleFunc("POST /api/v1/bot-pauses/{id}/resume", s.resumeBot)
 	// operator routes (bearer MS_OPERATOR_TOKEN)
-	m.Handle("GET /api/v1/operator/job-owners", s.bearer(s.cfg.OperatorToken, s.getJobOwners))
-	m.Handle("PUT /api/v1/operator/job-owners", s.bearer(s.cfg.OperatorToken, s.putJobOwners))
 	m.Handle("PUT /api/v1/operator/bot-model-calls", s.bearer(s.cfg.OperatorToken, s.putBotModelCalls))
 	m.Handle("POST /api/v1/operator/paper/reset-halt", s.bearer(s.cfg.OperatorToken, s.resetHalt))
 	m.Handle("POST /api/v1/operator/paper/reset-balance", s.bearer(s.cfg.OperatorToken, s.resetBalance))
@@ -450,16 +448,14 @@ func (s *Server) systemState(ctx context.Context) (map[string]any, error) {
 		monitorAge = time.Since(s.boot)
 	}
 	degraded := degradedConditions(stats.Workers, agents, spent, capUSD, feed, feedAge, monitorAge, cycles, time.Now())
-	if alert.GoOwnsAlerts(ctx, s.st.DB) {
-		// a failed read reports no filter condition instead of failing the whole health answer
-		failing, err := alert.FilterFailing(ctx, s.st.DB, time.Now())
-		if err != nil {
-			s.log.Error("alert filter health read failed", "err", err)
-		}
-		if failing {
-			degraded = append(degraded, degradedCondition{"filter_failing",
-				"the alert filter got no usable model answer for the newest flips; alerts go out unfiltered"})
-		}
+	// a failed read reports no filter condition instead of failing the whole health answer
+	failing, err := alert.FilterFailing(ctx, s.st.DB, time.Now())
+	if err != nil {
+		s.log.Error("alert filter health read failed", "err", err)
+	}
+	if failing {
+		degraded = append(degraded, degradedCondition{"filter_failing",
+			"the alert filter got no usable model answer for the newest flips; alerts go out unfiltered"})
 	}
 	out := map[string]any{"ok": true, "uptimeSeconds": int(time.Since(s.boot).Seconds()), "stats": stats, "mode": "shadow", "backup": backupStatus(s.cfg.BackupDir, time.Now()), "build": s.bld, "degraded": degraded,
 		"monitor": map[string]any{"intervalSeconds": monitor.Interval.Seconds(), "lastPassAgeSeconds": pass},

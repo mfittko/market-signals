@@ -17,7 +17,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/queue"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -198,16 +197,16 @@ func TestHaltedEngineClosesAtTheBarClose(t *testing.T) {
 	}
 }
 
-// For either bot owner, a tick skips while the paper account is missing, and the next tick after the seed judges the
+// A tick skips while the paper account is missing, and the next tick after the seed judges the
 // stop, or closes at the bar close when the account is halted.
 func TestTickJudgesThePositionWithTheGoAccount(t *testing.T) {
 	for _, tc := range []struct {
-		name, owner, reason string
-		halted              bool
-		low, exit           float64
+		name, reason string
+		halted       bool
+		low, exit    float64
 	}{
-		{"healthy account fills the stop", "node", "stop", false, 97, 98},
-		{"halted account closes the position", "go", "kill_switch", true, 99.8, 100},
+		{"healthy account fills the stop", "stop", false, 97, 98},
+		{"halted account closes the position", "kill_switch", true, 99.8, 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, &domain.Plan{})
@@ -227,9 +226,6 @@ func TestTickJudgesThePositionWithTheGoAccount(t *testing.T) {
 				}
 			}
 			if _, err := r.st.DB.Exec("UPDATE shadow_positions SET entry_time=?", db.TS(end.Add(-2*time.Minute))); err != nil {
-				t.Fatal(err)
-			}
-			if _, _, err := settings.Write(r.ctx, r.st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("bot"): tc.owner}, nil); err != nil {
 				t.Fatal(err)
 			}
 

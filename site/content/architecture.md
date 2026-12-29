@@ -8,7 +8,7 @@ description: Four layers with one job each. A deterministic engine, an agent con
 <p class="lede">Each layer has one job, and each kind of state has exactly one component that may change it.</p>
 
 <div class="layers">
-<div class="layer engine"><b>Engine (Node, SQLite)</b><span>Reads candles, detects trend flips and volume impulses, and filters alerts. It owns signals and the spend of its own model calls. It also runs the paper bots and writes the live paper book until the owner switches the bots to Go. It is end of life, and Go takes over its jobs one by one.</span></div>
+<div class="layer engine"><b>Engine (Node, SQLite)</b><span>Read candles, detected trend flips and volume impulses, filtered alerts and ran the paper bots. It is end of life and stopped. The Go control plane runs all these jobs now, and no setting gives one back.</span></div>
 <div class="flow">sends a frozen snapshot at every decision point</div>
 <div class="layer"><b>Control plane (Go, SQLite)</b><span>Queues work, leases each run to one worker with a fencing token and records every step. Workers may call a short allowlist of read tools, scoped to one instrument. Every paid model call the control plane makes goes through one gateway with a deadline, a circuit breaker and a daily spend cap. The health route names degraded parts, and a watchdog sends a notice when one lasts ten minutes.</span></div>
 <div class="flow">agents return a proposal with reasons</div>
@@ -17,9 +17,9 @@ description: Four layers with one job each. A deterministic engine, an agent con
 <div class="layer ui"><b>Console (Next.js)</b><span>Shows the desk, instrument charts, the paper portfolio, runs with their audit trail and queue health, positions, strategies, alerts and settings, and updates them live.</span></div>
 </div>
 
-## The engine keeps the money
+## One ledger keeps the money
 
-The engine writes the live paper book until the owner runs the live switch. The Go bot then writes the Go paper ledger, which already exists on SQLite. Each write runs in one transaction with an idempotency key, and a replay judges every completed bar once. The live switch is part of v0.10.0. It imports the Node book and changes the writer only after the import reconciles.
+The Go bot writes the live paper book in the Go paper ledger on SQLite. Each write runs in one transaction with an idempotency key, and a replay judges every completed bar once. The live switch of v0.10.0 imported the Node book and changed the writer only after the import reconciled.
 
 ## Every run sees frozen data
 

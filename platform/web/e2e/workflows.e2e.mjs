@@ -2585,7 +2585,7 @@ scenario('the Strategies page shows the weekly review and its empty cases', asyn
   for (const t of ['Too early', '0 on 0 entry days', 'the first trade']) await shows(t);
   if (await weekly.getByText('Decided at').count()) throw new Error(`${current}: a verdict without a decision shows a checkpoint`);
   await show({ json: { ok: true, reviews: [] } });
-  await shows('No review yet. The first one comes when Go runs the paper bot.');
+  await shows('No review yet.');
   await show({ status: 500, json: { error: 'private' } });
   await see(weekly.getByRole('alert').getByText('Weekly review unavailable. Check the API connection and reload the page.', { exact: true }), 'Weekly review unavailable.', 'console.log');
   await see(card('Paper scorecard').getByRole('table'), 'the scorecard next to a failed review', 'console.log');

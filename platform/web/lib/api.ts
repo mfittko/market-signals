@@ -38,7 +38,7 @@ export type Health = {
   spend: { todayUsd: number; capUsd: number };
   degraded: { name: string; detail: string }[];
   botModelCalls: boolean; // the switch for the paid decisions of the paper bots
-  // Present only while Go owns the paper bot. Null halt means an unseeded account.
+  // A null halt means an unseeded account.
   bots?: { combo: string; lastDecisionAt: string | null; ageMin: number | null; pause: BotPause | null }[];
   halted?: boolean | null;
   llm?: { lastOkAt: string | null };

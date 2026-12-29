@@ -808,7 +808,7 @@ func TestNewsForOneInstrument(t *testing.T) {
 	if _, err := st.DB.ExecContext(ctx, `INSERT INTO instruments (symbol,name,market) VALUES ('WTICO/USD','WTI Oil','commodities')`); err != nil {
 		t.Fatal(err)
 	}
-	// without the jobOwner.news setting the route reads the store; an empty store is 200 with no items
+	// an empty store is 200 with no items
 	code, news := call(t, "GET", hs.URL+"/api/v1/instruments/wtico-usd/news", "", "", nil)
 	if items, ok := news["items"].([]any); code != 200 || !ok || len(items) != 0 {
 		t.Fatalf("an empty store must answer 200 with no items: %d %v", code, news)
@@ -902,7 +902,6 @@ func seedNews(t *testing.T, d *sql.DB, now time.Time, rows []storedRow) {
 
 func ptrF(v float64) *float64 { return &v }
 
-// The digest reads the store without the jobOwner.news setting and without an engine.
 func TestNewsDigestFollowsTheStore(t *testing.T) {
 	st := queue.NewDB(testutil.DB(t))
 	ctx := context.Background()
@@ -1112,7 +1111,7 @@ func TestEngineEventIndicatorsArePointInTimeFromTheStore(t *testing.T) {
 	if err := st.UpsertAgent(ctx, queue.Agent{ID: "a1", Name: "a1", Instrument: "WTICO/USD", Granularity: "M5", Runtime: "mock", AllowedTools: []string{"get_snapshot"}, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	// jobOwner.candles stays unset: a full window ending at asOf is correct whoever stored it
+	// a full window ending at asOf is correct whoever stored it
 	last := time.Date(2026, 3, 2, 14, 0, 0, 0, time.UTC)
 	cs, bars := m5Bars(last, 300, 0)
 	if _, err := marketdata.Upsert(ctx, st.DB, "WTICO/USD", "M5", cs); err != nil {
@@ -2678,17 +2677,11 @@ func TestHealthReportsAFailingCandleKeeper(t *testing.T) {
 	}
 }
 
-func TestHealthReportsAFailingAlertFilterOnlyWhileGoOwnsAlerts(t *testing.T) {
+func TestHealthReportsAFailingAlertFilter(t *testing.T) {
 	ctx := context.Background()
 	st := queue.NewDB(testutil.DB(t))
 	hs := httptest.NewServer(New(Config{}, st, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
 	defer hs.Close()
-	owner := func(v string) {
-		t.Helper()
-		if _, _, err := settings.Write(ctx, st.DB, settings.FromOperator, map[string]any{settings.JobOwnerKey("alerts"): v}, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
 	start := time.Now().Add(-time.Hour)
 	flip := func(bar int, verdict, reason string) {
 		t.Helper()
@@ -2705,16 +2698,11 @@ func TestHealthReportsAFailingAlertFilterOnlyWhileGoOwnsAlerts(t *testing.T) {
 		}
 	}
 	failing := []any{map[string]any{"name": "filter_failing", "detail": "the alert filter got no usable model answer for the newest flips; alerts go out unfiltered"}}
-	owner("go")
 	flip(0, "alert", "filter error: openai HTTP 401")
 	flip(1, "alert", "filter error: openai HTTP 401")
 	check("two failed close times", []any{})
 	flip(2, "alert", "filter error: openai HTTP 401")
 	check("three failed close times", failing)
-	owner("node")
-	check("node owns the alerts", []any{})
-	owner("go")
-	check("go owns the alerts again", failing)
 	flip(3, "suppress", "chop")
 	check("a newer verdict", []any{})
 	if _, err := st.DB.ExecContext(ctx, `ALTER TABLE signals RENAME COLUMN reason TO gone`); err != nil {

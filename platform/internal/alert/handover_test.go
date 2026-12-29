@@ -19,7 +19,6 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/legacy"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
-	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
@@ -158,6 +157,7 @@ func TestAlertHandoverKeepsOneSender(t *testing.T) {
 			clk := &clock{}
 			phone := &fakeAdapter{clk: clk}
 			judge := &notifyJudge{}
+			var hooks []scheduler.Hook // empty while Node owns the alerts
 			// tick stores the bars through bar, as the keeper does, then runs the cycle and the dispatcher.
 			tick := func(bar int, offset time.Duration) {
 				t.Helper()
@@ -165,7 +165,7 @@ func TestAlertHandoverKeepsOneSender(t *testing.T) {
 					t.Fatal(err)
 				}
 				clk.t = m5(bar + 1).Add(offset)
-				r := &scheduler.Runner{DB: d, Hooks: []scheduler.Hook{notifyHook(d, discard, judge)}, Log: discard, Now: clk.now}
+				r := &scheduler.Runner{DB: d, Hooks: hooks, Log: discard, Now: clk.now}
 				if err := r.Tick(t.Context(), clk.now()); err != nil {
 					t.Fatal(err)
 				}
@@ -200,12 +200,12 @@ func TestAlertHandoverKeepsOneSender(t *testing.T) {
 			}
 
 			// The api starts with Go as the owner and keeps it until Node returns.
-			setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go"})
+			hooks = []scheduler.Hook{notifyHook(d, discard, judge)}
 			tick(c.first, c.offset)
 			for bar := c.first + 1; bar <= c.back; bar++ {
 				tick(bar, inPhase)
 			}
-			setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "node"})
+			hooks = nil
 			node.cycles(t, c.back, lastBar)
 			for bar := c.back + 1; bar <= lastBar; bar++ {
 				tick(bar, inPhase)
@@ -236,7 +236,7 @@ func TestAlertHandoverKeepsOneSender(t *testing.T) {
 func TestFlipRecordDelayAtTheCycleOffset(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := testutil.DB(t)
-		setFlipSettings(t, d, map[string]any{settings.JobOwnerKey("alerts"): "go", "freshBars": 1.0,
+		setFlipSettings(t, d, map[string]any{"freshBars": 1.0,
 			"watchers": "READY/USD|M1,LAST/USD|M1,SLOW/USD|M1"})
 		start := time.Now() // a whole minute: the close of bar 0
 		store := func(inst string, bar int, price float64) {

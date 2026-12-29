@@ -264,8 +264,8 @@ func TestMutedFlipChangesTheWatchLikeASentOne(t *testing.T) {
 	run := func(verdict string, notified int, mutedPairs string) ([]Watch, [][]Entry, map[string]alert.Event) {
 		t.Helper()
 		d := testutil.DB(t)
-		liveWTI(t, d, "go")
-		configure(t, d, "go", map[string]any{"mutedPairs": mutedPairs})
+		liveWTI(t, d)
+		configure(t, d, map[string]any{"mutedPairs": mutedPairs})
 		_, err := d.Exec(`UPDATE signals SET verdict=?, notified=? WHERE granularity='M1' AND kind='supertrend-flip' AND notified=1`, verdict, notified)
 		check(t, err)
 		runHooks(t, d, windowStart, windowEnd)

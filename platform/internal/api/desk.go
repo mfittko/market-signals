@@ -398,11 +398,9 @@ func (s *Server) instrument(w http.ResponseWriter, r *http.Request) {
 		"granularities": gs, "granularity": chosen, "candles": candles,
 		"signals": sigs, "trades": trades, "agents": agents,
 	}
-	if snap.Values[settings.JobOwnerKey("bot")] == "go" {
-		if err := s.chartBot(ctx, snap.Values, symbol, chosen, out); err != nil {
-			s.fail500(w, err)
-			return
-		}
+	if err := s.chartBot(ctx, snap.Values, symbol, chosen, out); err != nil {
+		s.fail500(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
