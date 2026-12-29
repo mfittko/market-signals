@@ -11,12 +11,12 @@ The research epic https://github.com/mfittko/market-signals/issues/230 needs one
 https://github.com/mfittko/market-signals/issues/343 moved the paper ledger and the bar fill rules from the Node engine to Go. The result is:
 
 - `fill.Check` in [`platform/internal/fill/fill.go`](../../platform/internal/fill/fill.go) decides the exit price and reason of one bar. [`docs/fill-spec.md`](../fill-spec.md) is its spec. The Go ledger, the position monitor and the Go backtest all call it.
-- The Go ledger in [`platform/internal/ledger/ledger.go`](../../platform/internal/ledger/ledger.go) books positions, trades, cash, margin and the halt in Postgres. Each keyed operation runs in one transaction with an idempotency key.
+- The Go ledger in [`platform/internal/ledger/ledger.go`](../../platform/internal/ledger/ledger.go) books positions, trades, cash, margin and the halt in SQLite since 2026-12 ([decision 0002](../decisions/0002-go-platform-on-sqlite.md)). Each keyed operation runs in one transaction with an idempotency key.
 - The Go backtest in [`platform/internal/backtest/backtest.go`](../../platform/internal/backtest/backtest.go) replays Supertrend flips in R units with a chronological train and test split. It applies no spread, financing or margin, so its results are an authoring diagnostic.
 
 The research evaluator in [`registry/evaluator/engine/fills.py`](registry/evaluator/engine/fills.py) resolves fills on bid and ask bars for research campaigns. It is a separate research tool.
 
-The Go ledger is the authority by decision. Its runtime cutover is still open: the live paper trades are still booked by the Node ledger in [`scripts/portfolio.mjs`](../../scripts/portfolio.mjs), and the switch belongs to the cutover epic https://github.com/mfittko/market-signals/issues/345.
+The Go ledger is the authority by decision. On 2026-11-23 its runtime cutover was still open, and the Node ledger in [`scripts/portfolio.mjs`](https://github.com/mfittko/market-signals/blob/b5cbd5547b155e22cced9f5a227c911bc30ab5bf/scripts/portfolio.mjs) booked the live paper trades. The switch belonged to the cutover epic https://github.com/mfittko/market-signals/issues/345. Go has booked the live paper trades since 2026-12-23 (see [Job owners](../job-owners.md)).
 
 ## Decision
 

@@ -2,7 +2,7 @@
 
 The live stack runs as user LaunchAgents on macOS. `platform/scripts/switch-launchd.sh up` writes their plists to
 `~/Library/LaunchAgents/` and loads them. The jobs run from the main checkout and only while you are logged in. The
-[README](../README.md#3-install-under-launchd) describes `up` and its checks.
+[README](../README.md#2-install-under-launchd) describes `up` and its checks.
 
 | Job | Runs |
 |---|---|

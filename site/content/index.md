@@ -21,7 +21,7 @@ We saw this on a real morning in October 2026. Oil rose three dollars in two hou
 
 ## A watch with an ending
 
-Market Signals will treat a signal as the start of a watch. The watch will report when the move continues and when it reverses or fades, and then it will close with one clear message. This is the goal of v0.14.0, after the Go alert cycle takes over from the Node engine.
+Market Signals will treat a signal as the start of a watch. The watch will report when the move continues and when it reverses or fades, and then it will close with one clear message. This is the goal of v0.14.0.
 
 <div class="cards">
 <div class="card"><strong>Agents advise</strong><p>An agent reads the chart, the indicators, the news and your written strategy, then proposes a trade with its reasons. You decide.</p></div>
@@ -32,7 +32,7 @@ Market Signals will treat a signal as the start of a watch. The watch will repor
 
 ## News, filtered for your market
 
-Market Signals collects breaking headlines for each market with a news query and keeps only those that can move that market. A free stack reads Google News, GDELT, Al Jazeera, OilPrice.com and Yahoo Finance and needs no key. With a [NewsAPI.ai](https://newsapi.ai) key, fresher articles with their publisher and sentiment join the same feed. The engine fetches them when it filters a signal or a bot decides, within a request budget you can adjust. Extra news lookups by the chat or a bot are not counted in this budget and continue after it is used up.
+Market Signals collects breaking headlines for each market with a news query and keeps only those that can move that market. A free stack reads Google News, GDELT, Al Jazeera, OilPrice.com and Yahoo Finance and needs no key. With a [NewsAPI.ai](https://newsapi.ai) key, the copilot chat also fetches fresher articles with their publisher when you ask about the news.
 
 The model translates each headline, judges whether it matters for this market, summarizes the article and flags escalations. The alert filter and the agents read these headlines as context only (rule 5 below). On the chart, a ◆ marks the candles with news, and hovering one shows its headlines. The copilot chat can pull the same feed when you ask about the news.
 
@@ -49,7 +49,7 @@ The model translates each headline, judges whether it matters for this market, s
 
 ## Road to 1.0
 
-A working prototype runs every day in advisory mode. Version numbers stay below 1.0 until the system is stable. In November 2026 we decided to retire the Node engine and move every job to the Go control plane, so the plan below puts that move first.
+A working prototype runs every day in advisory mode. Version numbers stay below 1.0 until the system is stable. The first milestones moved every job from the earlier Node engine to the Go control plane.
 
 | Version | Goal |
 |---|---|

@@ -84,7 +84,7 @@ The console reads and saves every setting through this route. When the first rea
 
 Go uses the flat `model` value for the active provider when `models` has no entry for it. The model card shows that value. A save that changes the model or the provider moves the value into `models` and clears `model`. While no provider is active, such a save deletes the value, because no provider owns it. The card sends a typed key only when the provider of that key is selected. A key that was not sent stays in its field. The card lists `pi` or `anthropic` only while that provider is active, because Go cannot run them.
 
-The legacy dashboard saves through the Node engine route `POST /api/settings`. The running engine refuses these saves with `409` and changes nothing (see [Read-only settings, strategies and memories](../../docs/engine.md#read-only-settings-strategies-and-memories)). No Go route forwards a save to the engine, and Go does not read `data/settings.json`. `bot.resetHalt` is a Node engine action with no Go settings key, and the running engine refuses it with `409` too. The Go paper account has its own reset route, `POST /api/v1/operator/paper/reset-halt` (see [Job owners](../../docs/job-owners.md#bot)).
+Go does not read `data/settings.json`. The settings route has no key that resets a halt. The paper account has its own reset route, `POST /api/v1/operator/paper/reset-halt` (see [Job owners](../../docs/job-owners.md#bot)).
 
 ## Console
 

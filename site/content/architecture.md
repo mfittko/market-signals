@@ -1,16 +1,14 @@
 ---
 title: Architecture · Market Signals
-description: Four layers with one job each. A deterministic engine, an agent control plane, a rule-based position monitor and a live console.
+description: Three layers with one job each. A control plane for signals, paper bots and agents, a rule-based position monitor and a live console.
 ---
 
-# Four layers, one writer each
+# Three layers, one writer each
 
 <p class="lede">Each layer has one job, and each kind of state has exactly one component that may change it.</p>
 
 <div class="layers">
-<div class="layer engine"><b>Engine (Node, SQLite)</b><span>Read candles, detected trend flips and volume impulses, filtered alerts and ran the paper bots. It is end of life and stopped. The Go control plane runs all these jobs now, and no setting gives one back.</span></div>
-<div class="flow">the control plane freezes a snapshot at every decision point</div>
-<div class="layer"><b>Control plane (Go, SQLite)</b><span>Queues work, leases each run to one worker with a fencing token and records every step. Workers may call a short allowlist of read tools, scoped to one instrument. Every paid model call the control plane makes goes through one gateway with a deadline, a circuit breaker and a daily spend cap. The health route names degraded parts, and a watchdog sends a notice when one lasts ten minutes.</span></div>
+<div class="layer"><b>Control plane (Go, SQLite)</b><span>Reads candles, detects trend flips and volume impulses, filters alerts and runs the paper bots. It freezes a snapshot at every decision point, queues work, leases each run to one worker with a fencing token and records every step. Workers may call a short allowlist of read tools, scoped to one instrument. Every paid model call the control plane makes goes through one gateway with a deadline, a circuit breaker and a daily spend cap. The health route names degraded parts, and a watchdog sends a notice when one lasts ten minutes.</span></div>
 <div class="flow">agents return a proposal with reasons</div>
 <div class="layer guard"><b>Position monitor (rules only)</b><span>Manages each advisory position on completed bars with stops, targets, trailing stops, time limits and the kill switch. It wakes the agent when a tripwire fires, and the agent may then hold, close or tighten the stop.</span></div>
 <div class="flow">streams durable events to the browser</div>
@@ -35,7 +33,7 @@ A model call takes seconds, costs money and sometimes fails. The monitor checks 
 
 ## One run, from flip to position
 
-1. A trend flips on WTI M5. The control plane records the signal and freezes a snapshot with candles, indicators, news, the bot state and the active strategy.
+1. A trend flips on WTI M5. The control plane records the signal. When the paper bot of this market decides, the control plane freezes a snapshot with candles, indicators, news, the paper account and the active strategy.
 2. The control plane stores the snapshot and queues one run for each agent that watches the market.
 3. A worker leases a run. A model agent reads the snapshot through the tool gateway and may request more context within one budget for the whole run. A Claude Code agent gets a summary of the snapshot and decides in one round, without tools.
 4. The agent proposes to hold, or to open with an exit plan. Deterministic checks validate the proposal, and an invalid one becomes a hold.
@@ -51,10 +49,10 @@ A model call takes seconds, costs money and sometimes fails. The monitor checks 
 | Live updates | Server-sent events from a durable event log | A reconnect resumes from the last event |
 | Agents | A bounded tool loop with any OpenAI-compatible model, or the local Claude Code CLI without tools | Each call has a deadline and a circuit breaker, and paid calls stop at a daily spend cap |
 | Console | Next.js with plain CSS | One set of design tokens for light and dark |
-| Storage | One SQLite file for the platform, the engine's own SQLite files until cutover | Each domain has one writer during every step of the move |
+| Storage | One SQLite file | Each kind of state has one writer, and a backup is one file |
 
 Serial SQLite write transactions and leases run the queue, so the system needs no Redis and no message broker at this scale.
 
 ## Moving the domain to Go
 
-In November 2026 we decided to retire the Node engine. The Go control plane has taken over every job, and the engine is stopped. Go writes the paper book, the settings, the strategies and the memories. After the cutover in v0.12.0, agents earn authority on the Go side. The [Node cutover epic](https://github.com/mfittko/market-signals/issues/345) holds the plan, under the [stack migration epic](https://github.com/mfittko/market-signals/issues/229).
+In November 2026 we decided to retire the Node engine. The Go control plane has taken over every job, and the engine code is removed. Go writes the paper book, the settings, the strategies and the memories. After the cutover in v0.12.0, agents earn authority on the Go side. The [Node cutover epic](https://github.com/mfittko/market-signals/issues/345) holds the plan, under the [stack migration epic](https://github.com/mfittko/market-signals/issues/229).

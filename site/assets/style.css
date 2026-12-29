@@ -57,7 +57,6 @@ a:hover { text-decoration: underline; }
 /* Architecture layers */
 .layers { display: grid; gap: 10px; margin: 20px 0; }
 .layer { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 10px; padding: 12px 16px; }
-.layer.engine { border-left-color: var(--good); }
 .layer.guard { border-left-color: var(--bad); }
 .layer.ui { border-left-color: var(--warn); }
 .layer b { display: block; }
