@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"unsafe"
 
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/spend"
 )
 
 var audioExtensions = map[string]string{
@@ -69,6 +71,15 @@ func (s *Server) transcribe(w http.ResponseWriter, r *http.Request) {
 	} else {
 		if mode != "" && mode != "openai" || key == "" {
 			refuse(400, "Configure OpenAI transcription with a dedicated key.")
+			return
+		}
+		spent, limit, spendErr := spend.Today(ctx, s.st.DB, time.Now())
+		if spendErr != nil {
+			s.fail500(w, spendErr)
+			return
+		}
+		if spend.CapReached(spent, limit) {
+			refuse(http.StatusTooManyRequests, "The daily limit of the model calls is reached. Speak again after 00:00 UTC, or raise the daily limit (setting llmDailyCapUsd).")
 			return
 		}
 		text, err = s.openAITranscript(ctx, key, model, audio, media, ext)
@@ -147,6 +158,40 @@ func (b *transcriptBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+const transcriptionURL = "https://api.openai.com/v1/audio/transcriptions"
+
+// speechTokens counts one minute as 1,000 input tokens when the answer reports no usable tokens. Without a usable
+// duration, each started 240,000 bytes of the clip are one minute, which is a rate of 32 kbit/s.
+func speechTokens(usage json.RawMessage, clipBytes int) (input, output int64, estimated bool) {
+	var u struct {
+		Input   *int64 `json:"input_tokens"`
+		Output  *int64 `json:"output_tokens"`
+		Seconds float64
+	}
+	if json.Unmarshal(usage, &u) == nil {
+		if u.Input != nil && u.Output != nil && min(*u.Input, *u.Output) >= 0 && max(*u.Input, *u.Output) > 0 {
+			return *u.Input, *u.Output, false
+		}
+		// no clip of 25 MiB lasts a day, and a larger number could overflow
+		if u.Seconds > 0 && u.Seconds <= 24*60*60 {
+			return int64(math.Ceil(u.Seconds * 1000 / 60)), 0, true
+		}
+	}
+	return int64((clipBytes+239_999)/240_000) * 1000, 0, true
+}
+
+// recordSpeech stores the row on a context that the caller cannot cancel. A failure is only logged, because a lost
+// text makes the operator speak and pay again.
+func (s *Server) recordSpeech(ctx context.Context, model string, usage json.RawMessage, clipBytes int) {
+	input, output, estimated := speechTokens(usage, clipBytes)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := spend.Record(ctx, s.st.DB, spend.Call{CallSite: spend.Speech, Provider: transcriptionURL, Model: model,
+		PromptTokens: input, CompletionTokens: output, Estimated: estimated}); err != nil {
+		s.log.Error("speech spend unrecorded", "model", model, "err", err)
+	}
+}
+
 func (s *Server) openAITranscript(ctx context.Context, key, model string, audio []byte, media, ext string) (string, error) {
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
@@ -169,7 +214,7 @@ func (s *Server) openAITranscript(ctx context.Context, key, model string, audio 
 	if err := form.Close(); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", "https://api.openai.com/v1/audio/transcriptions", &body)
+	req, err := http.NewRequestWithContext(ctx, "POST", transcriptionURL, &body)
 	if err != nil {
 		return "", err
 	}
@@ -181,6 +226,10 @@ func (s *Server) openAITranscript(ctx context.Context, key, model string, audio 
 	}
 	res, err := client.Do(req)
 	if err != nil {
+		// OpenAI may still bill a request that ended without an answer.
+		if ctx.Err() != nil {
+			s.recordSpeech(ctx, model, nil, len(audio))
+		}
 		return "", err
 	}
 	defer res.Body.Close()
@@ -188,11 +237,17 @@ func (s *Server) openAITranscript(ctx context.Context, key, model string, audio 
 		return "", errors.New("transcription request failed")
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, transcriptLimit+1))
+	var result struct {
+		Text  *string
+		Usage json.RawMessage
+	}
+	parseErr := json.Unmarshal(data, &result)
+	// OpenAI bills the answer also when its body is not usable.
+	s.recordSpeech(ctx, model, result.Usage, len(audio))
 	if err != nil {
 		return "", err
 	}
-	var result struct{ Text *string }
-	if len(data) > transcriptLimit || json.Unmarshal(data, &result) != nil || result.Text == nil {
+	if len(data) > transcriptLimit || parseErr != nil || result.Text == nil {
 		return "", errors.New("invalid transcription response")
 	}
 	return *result.Text, nil

@@ -1,0 +1,1 @@
+- Platform: a paid transcription of the microphone counts in the model spend of the day, with the call site `speech` and one estimated price for every speech model. When the daily limit is reached, the console refuses the recording and says how to go on: speak again after 00:00 UTC, or raise the daily limit. Local transcription costs nothing and still works at the limit (#817)
