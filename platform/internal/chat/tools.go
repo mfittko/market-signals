@@ -106,7 +106,7 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 		def("truthsocial_posts", "Recent Trump Truth Social posts.", map[string]any{"hours": limit(336, 24)}),
 		def("live_rates", "FXEmpire rates for comma-separated instrument slugs in one market.",
 			map[string]any{"market": map[string]any{"type": "string", "enum": rateMarkets()}, "slugs": text}, "market", "slugs"),
-		def(priceDistance, "The distance from one price to another: to minus from, and the same in percent of from. Use it for each distance between two prices, and calculate none yourself.",
+		def(priceDistance, "The distance from one price to another: to minus from, and the same in percent of from. Use it for each distance between two prices, and calculate none yourself. Send at most 4 tool calls in one reply.",
 			map[string]any{"from": map[string]string{"type": "number"}, "to": map[string]string{"type": "number"}}, "from", "to"),
 		def("save_strategy", "Draft an inactive strategy with a kebab-case name and a 20-4000 character prompt.",
 			draftProperties("save_strategy"), "name", "prompt"),
