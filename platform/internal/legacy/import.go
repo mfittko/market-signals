@@ -441,59 +441,6 @@ func (im *importer) signalSnapshots() error {
 	return im.finish("signal_snapshots", `SELECT count(*) FROM signal_snapshots`, n)
 }
 
-// EngineStrategy is one row of the engine's strategies table. ID is the engine row id.
-type EngineStrategy struct {
-	ID                                         int64
-	Name, Prompt, CreatedBy                    string
-	Version                                    int
-	CreatedAt                                  time.Time
-	Active, Archived, Dedicated                bool
-	Spec, Instruments, Instrument, Granularity any // nil when unset
-}
-
-// StrategyInsert stores one EngineStrategy (Args order) with its engine id and skips a stored (name, version).
-const StrategyInsert = `INSERT INTO strategies (engine_id,name,version,prompt,spec,instruments,created_by,created_at,active,archived,instrument,granularity,dedicated)
-	VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING`
-
-func (s EngineStrategy) Args() []any {
-	return []any{s.ID, s.Name, s.Version, s.Prompt, s.Spec, s.Instruments, s.CreatedBy, db.TS(s.CreatedAt), s.Active, s.Archived, s.Instrument, s.Granularity, s.Dedicated}
-}
-
-// ReadStrategies reads every engine strategy from a snapshot of the SQLite file at path.
-func ReadStrategies(ctx context.Context, path string) ([]EngineStrategy, error) {
-	src, cleanup, err := OpenCopy(path)
-	if err != nil {
-		return nil, err
-	}
-	defer cleanup()
-	return readStrategies(ctx, src)
-}
-
-func readStrategies(ctx context.Context, src *sql.DB) ([]EngineStrategy, error) {
-	rows, err := src.QueryContext(ctx, `SELECT id, name, version, prompt, spec, instruments, created_by, created_at, active, archived, instrument, granularity, dedicated FROM strategies ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []EngineStrategy
-	for rows.Next() {
-		var s EngineStrategy
-		var created string
-		var active, archived, dedicated int
-		var spec, insts, inst, gran sql.NullString
-		if err := rows.Scan(&s.ID, &s.Name, &s.Version, &s.Prompt, &spec, &insts, &s.CreatedBy, &created, &active, &archived, &inst, &gran, &dedicated); err != nil {
-			return nil, err
-		}
-		if s.CreatedAt, err = ParseTime(created); err != nil {
-			return nil, fmt.Errorf("strategy:%d: %w", s.ID, err)
-		}
-		s.Active, s.Archived, s.Dedicated = active != 0, archived != 0, dedicated != 0
-		s.Spec, s.Instruments, s.Instrument, s.Granularity = nullJSON(spec), ns(insts), ns(inst), ns(gran)
-		out = append(out, s)
-	}
-	return out, rows.Err()
-}
-
 // trades also links each trade to the strategy version recorded when its
 // position opened (the journal's open entry carries a strategyVersion hash)
 // and to the strategy name (the bot's decision entry carries strategyName and

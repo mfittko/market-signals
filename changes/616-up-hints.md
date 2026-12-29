@@ -1,1 +1,0 @@
-- Platform: while Go owns alerts, a failed `switch-launchd.sh up` says to fix the cause and run `up` again, because `rollback` refuses then. When the engine gives no portfolio reading, `up` says that it did not compare the portfolio (#616)
