@@ -80,6 +80,24 @@ func positive(v any) *float64 {
 	return nil
 }
 
+// BotEntry finds the entry of combo, "<instrument>|<granularity>", in the bots map of the settings, with its stored key.
+// The entry is nil when the combo has none.
+func BotEntry(bots map[string]any, combo string) (string, map[string]any) {
+	if entry, ok := object(bots[combo]); ok || bots[combo] != nil {
+		return combo, entry
+	}
+	// shortcut: Go maps have no key order, so among keys that normalize alike the
+	// first sorted key wins where the engine takes the first written; the write path normalizes keys.
+	for _, k := range slices.Sorted(maps.Keys(bots)) {
+		if normCombo(k) == combo {
+			if entry, ok := object(bots[k]); ok {
+				return k, entry
+			}
+		}
+	}
+	return "", nil
+}
+
 // ResolveBotFor ports resolveBotFor in scripts/bot.mjs. settings is the decoded settings.json.
 func ResolveBotFor(ctx context.Context, settings map[string]any, instrument, granularity string, lk Lookup) (BotFor, error) {
 	bot, _ := settings["bot"].(map[string]any)
@@ -87,19 +105,7 @@ func ResolveBotFor(ctx context.Context, settings map[string]any, instrument, gra
 	var entry map[string]any
 	if bots, ok := object(bot["bots"]); ok {
 		// once a bots map exists, the legacy flat branch is dead
-		var found bool
-		if entry, found = object(bots[key]); !found && bots[key] == nil {
-			// shortcut: Go maps have no key order, so among keys that normalize alike the
-			// first sorted key wins where the engine takes the first written; the write path normalizes keys.
-			for _, k := range slices.Sorted(maps.Keys(bots)) {
-				if normCombo(k) == key {
-					if e, ok := object(bots[k]); ok {
-						entry = e
-						break
-					}
-				}
-			}
-		}
+		_, entry = BotEntry(bots, key)
 	} else if bot["enabled"] == true {
 		// legacy flat config: the watchers CSV (or every combo when unset) binds the globally active strategy
 		csv, _ := bot["watchers"].(string)

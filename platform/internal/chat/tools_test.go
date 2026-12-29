@@ -190,6 +190,7 @@ func TestCardToolsPassTheirArgumentsToTheServer(t *testing.T) {
 		{Thread{}, draftRule, `{` + conditions + `}`, `draft_alert_rule {` + conditions + `}`},
 		{chart, saveMemory, `{"content":"Wait","weight":4}`, `save_memory {"content":"Wait","weight":4}`},
 		{chart, runAction, `{"action":"delete_alert_rule","rule":3}`, `delete_alert_rule {"action":"delete_alert_rule","rule":3}`},
+		{chart, runAction, `{"action":"switch_bot","pair":"XAG/USD M5","on":false}`, `switch_bot {"action":"switch_bot","on":false,"pair":"XAG/USD M5"}`},
 	} {
 		g.View = tc.view
 		if out, failed := call(tc.name, tc.args); failed || out != toolOutput("shown") || got != tc.want {

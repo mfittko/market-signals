@@ -80,6 +80,6 @@
         "fields": ["Fresh flip window", "Impulse volume multiple", "Impulse volume window", "Impulse cooldown", "Show source footnotes on breaking news"]
       }
     ],
-    "actions": ["save_gate_prompt"]
+    "actions": ["save_gate_prompt", "switch_bot", "switch_pair_messages"]
   }
 ]

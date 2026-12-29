@@ -198,6 +198,36 @@ func (b botCombo) skip(reason string) error {
 	return nil
 }
 
+// paidDecisions tells whether the operator allowed the paid model calls of the bots.
+func paidDecisions(values map[string]any) bool { return values[settings.BotModelCalls] == true }
+
+type botPosition struct {
+	ID          int64
+	Side        string
+	Entry, Stop float64
+	Target      *float64
+}
+
+// openBotPositions lists the open positions of a combo. There can be several, and one without a timeframe belongs to no combo.
+func openBotPositions(ctx context.Context, q interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, instrument, granularity string) (open []botPosition, err error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, side, entry_price, stop, target FROM ledger_positions
+		WHERE instrument=? AND granularity=? AND closed_at IS NULL ORDER BY id`, instrument, granularity)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p botPosition
+		if err := rows.Scan(&p.ID, &p.Side, &p.Entry, &p.Stop, &p.Target); err != nil {
+			return nil, err
+		}
+		open = append(open, p)
+	}
+	return open, rows.Err()
+}
+
 func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Duration) error {
 	lk := strategy.Store{Q: b.st.DB}
 	bot, err := strategy.ResolveBotFor(ctx, b.values, b.instrument, b.granularity, lk)
@@ -206,12 +236,11 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 	}
 	if !bot.Enabled {
 		// An open position of the combo keeps its stop and target while the combo is disabled.
-		var open bool
-		if err := b.st.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM ledger_positions
-			WHERE instrument=? AND granularity=? AND closed_at IS NULL)`, b.instrument, b.granularity).Scan(&open); err != nil {
+		open, err := openBotPositions(ctx, b.st.DB, b.instrument, b.granularity)
+		if err != nil {
 			return err
 		}
-		if !open {
+		if len(open) == 0 {
 			return b.skip("disabled")
 		}
 	}
@@ -268,7 +297,7 @@ func (b botCombo) run(ctx context.Context, spreadsPath string, timeout time.Dura
 			return b.skip("no strategy assigned to this bot")
 		case !act.InScope(b.instrument, b.granularity):
 			return b.skip("combo not in active strategy scope")
-		case b.values[settings.BotModelCalls] != true:
+		case !paidDecisions(b.values):
 			return b.skip("paid model calls are off")
 		}
 		e.Feed, e.Strategy, e.AvailableAt, e.ResolvedAt = "oanda", act, b.now, b.now

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -181,6 +182,34 @@ func TestBotWithoutWatcherPairIsRefusedInTheTransaction(t *testing.T) {
 	}
 	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5"}, nil); !errors.As(err, &pe) {
 		t.Fatalf("removing the pair: got %v", err)
+	}
+}
+
+func TestWriteTxBelongsToTheTransactionOfTheCaller(t *testing.T) {
+	pool := testutil.DB(t)
+	ctx := context.Background()
+	if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"watchers": "WTICO/USD|M5"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, undone := load(t, pool), errors.New("undone")
+	enable := map[string]any{"bot": map[string]any{"bots": map[string]any{"XAU/USD|H1": map[string]any{"enabled": true}}}}
+	for _, tc := range []struct {
+		patch map[string]any
+		want  error
+	}{{map[string]any{"mutedPairs": "WTICO/USD|M5"}, nil}, {enable, settings.PairError{Pairs: []string{"XAU/USD|H1"}}}, {map[string]any{"port": "x"}, settings.ErrInvalid}} {
+		var got error
+		if err := db.Write(ctx, pool, func(tx *sql.Tx) error {
+			_, _, got = settings.WriteTx(ctx, tx, settings.FromAPI, tc.patch, nil)
+			return undone
+		}); err != undone {
+			t.Fatal(err)
+		}
+		if !errors.Is(got, tc.want) && !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%v: got %v, want %v", tc.patch, got, tc.want)
+		}
+		if after := load(t, pool); !reflect.DeepEqual(after, before) {
+			t.Errorf("%v: stored %+v, was %+v", tc.patch, after, before)
+		}
 	}
 }
 

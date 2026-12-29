@@ -9,11 +9,13 @@ const stored = rule.extend({ muted: listed.shape.muted, lastFire: z.string().min
 const card = { type: z.literal('card'), id, object: z.string().min(1), notes: z.array(z.string()) };
 const draft = z.strictObject({ ...card, action: z.literal('draft_alert_rule'), old: stored.nullable(), new: rule, watched: z.boolean() });
 const action = z.strictObject({ ...card, action: z.enum(['delete_alert_rule', 'save_memory']), old: z.union([z.string(), stored]).nullable(), new: z.string().min(1) });
+const state = z.enum(['on', 'off']);
+const toggle = z.strictObject({ ...card, action: z.enum(['switch_bot', 'switch_pair_messages']), old: state, new: state });
 // the label names the form or the filter, and a wrong value finds no control on the page
 const fill = z.strictObject({ type: z.literal('fill'), label: z.string().min(1), fields: z.array(z.strictObject({ field: z.string().min(1), value: z.string() })).min(1) });
 const open = z.object({ type: z.literal('open'), page: z.string(), id: z.string(), label: z.string().min(1) })
   .refine((e) => pageAddress(e.page, e.id)); // an unknown page or a malformed id is an invalid event
-const change = z.strictObject({ type: z.literal('change'), id, label: z.string().min(1), state: z.enum(['on', 'off']) });
+const change = z.strictObject({ type: z.literal('change'), id, label: z.string().min(1), state });
 const progress = z.discriminatedUnion('type', [
   fill,
   z.object({ type: z.literal('thread'), id, title: z.string() }),
@@ -23,14 +25,14 @@ const progress = z.discriminatedUnion('type', [
   open, change,
 ]);
 const frame = z.union([
-  progress, draft, action,
+  progress, draft, action, toggle,
   z.object({ type: z.literal('done'), reply: z.string().min(1) }),
   z.object({ type: z.literal('error'), error: z.string() }),
 ]);
 
 export type Fill = z.infer<typeof fill>;
 export type Draft = z.infer<typeof draft>;
-export type Action = z.infer<typeof action>;
+export type Action = z.infer<typeof action> | z.infer<typeof toggle>;
 export type Change = z.infer<typeof change>;
 export type Target = Omit<z.infer<typeof open>, 'type'>;
 

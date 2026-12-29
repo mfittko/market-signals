@@ -138,89 +138,94 @@ func Masked(vals map[string]any) map[string]any {
 // A non-nil base must equal the current revision, else the write stores nothing and returns
 // StaleError. It returns the state after the write and the changed keys. db.Write makes the
 // writes serial, so the revision check and the bot and position pair rules see one state.
-func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base *int64) (Snapshot, []string, error) {
-	if err := CheckAll(o, patch); err != nil {
-		return Snapshot{}, nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
-	}
-	var out Snapshot
-	var changed []string
-	err := db.Write(ctx, d, func(tx *sql.Tx) error {
-		cur, err := Load(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if base != nil && *base != cur.Revision {
-			return StaleError{cur.Revision}
-		}
-		next := maps.Clone(cur.Values)
-		changed = []string{} // an empty list, never JSON null
-		for k, v := range patch {
-			old, had := cur.Values[k]
-			switch {
-			case IsSecret(k) && v == Mask:
-			case Cleared(k, v):
-				if had {
-					delete(next, k)
-					changed = append(changed, k)
-				}
-			case !had || !sameJSON(old, v):
-				next[k] = v
-				changed = append(changed, k)
-			}
-		}
-		out = Snapshot{Revision: cur.Revision, Values: next}
-		if len(changed) == 0 {
-			return nil
-		}
-		sort.Strings(changed)
-		// instrument and granularity count because they define the watched pair when no watchers entry has an instrument.
-		if slices.ContainsFunc(changed, func(k string) bool {
-			return k == "watchers" || k == "bot" || k == "instrument" || k == "granularity"
-		}) {
-			// The position rule comes first: disabling the bot, the recovery of the bot rule, does not free the pair
-			// while the position is open.
-			removed := RemovedPairs(cur.Values, next)
-			held, err := HeldPairs(ctx, tx, removed)
-			if err != nil {
-				return err
-			}
-			if len(held) > 0 {
-				return PositionError{held}
-			}
-			if pairs := flatBotPairs(next, removed); len(pairs) > 0 {
-				return PairError{pairs}
-			}
-			if err := out.CheckBotPairs(); err != nil {
-				return err
-			}
-		}
-		keys, err := json.Marshal(changed)
-		if err != nil {
-			return err
-		}
-		if err := tx.QueryRowContext(ctx, `INSERT INTO settings_revisions (source, keys) VALUES ($1, $2) RETURNING revision`,
-			string(o), string(keys)).Scan(&out.Revision); err != nil {
-			return err
-		}
-		for _, k := range changed {
-			if v, ok := next[k]; ok {
-				// JSON is bound as a string, because the value column's CHECK refuses a BLOB.
-				var raw []byte
-				if raw, err = json.Marshal(v); err == nil {
-					_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value, revision) VALUES ($1, $2, $3)
-						ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, revision = EXCLUDED.revision`, k, string(raw), out.Revision)
-				}
-			} else {
-				_, err = tx.ExecContext(ctx, `DELETE FROM settings WHERE key = $1`, k)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		return nil
+func Write(ctx context.Context, d *sql.DB, o Origin, patch map[string]any, base *int64) (out Snapshot, changed []string, err error) {
+	err = db.Write(ctx, d, func(tx *sql.Tx) (err error) {
+		out, changed, err = WriteTx(ctx, tx, o, patch, base)
+		return err
 	})
 	if err != nil {
 		return Snapshot{}, nil, err
+	}
+	return out, changed, nil
+}
+
+// WriteTx is Write in a transaction of the caller, who must roll it back after an error.
+func WriteTx(ctx context.Context, tx *sql.Tx, o Origin, patch map[string]any, base *int64) (Snapshot, []string, error) {
+	fail := func(err error) (Snapshot, []string, error) { return Snapshot{}, nil, err }
+	if err := CheckAll(o, patch); err != nil {
+		return fail(fmt.Errorf("%w: %s", ErrInvalid, err.Error()))
+	}
+	cur, err := Load(ctx, tx)
+	if err != nil {
+		return fail(err)
+	}
+	if base != nil && *base != cur.Revision {
+		return fail(StaleError{cur.Revision})
+	}
+	next := maps.Clone(cur.Values)
+	changed := []string{} // an empty list, never JSON null
+	for k, v := range patch {
+		old, had := cur.Values[k]
+		switch {
+		case IsSecret(k) && v == Mask:
+		case Cleared(k, v):
+			if had {
+				delete(next, k)
+				changed = append(changed, k)
+			}
+		case !had || !sameJSON(old, v):
+			next[k] = v
+			changed = append(changed, k)
+		}
+	}
+	out := Snapshot{Revision: cur.Revision, Values: next}
+	if len(changed) == 0 {
+		return out, changed, nil
+	}
+	sort.Strings(changed)
+	// instrument and granularity count because they define the watched pair when no watchers entry has an instrument.
+	if slices.ContainsFunc(changed, func(k string) bool {
+		return k == "watchers" || k == "bot" || k == "instrument" || k == "granularity"
+	}) {
+		// The position rule comes first: disabling the bot, the recovery of the bot rule, does not free the pair
+		// while the position is open.
+		removed := RemovedPairs(cur.Values, next)
+		held, err := HeldPairs(ctx, tx, removed)
+		if err != nil {
+			return fail(err)
+		}
+		if len(held) > 0 {
+			return fail(PositionError{held})
+		}
+		if pairs := flatBotPairs(next, removed); len(pairs) > 0 {
+			return fail(PairError{pairs})
+		}
+		if err := out.CheckBotPairs(); err != nil {
+			return fail(err)
+		}
+	}
+	keys, err := json.Marshal(changed)
+	if err != nil {
+		return fail(err)
+	}
+	if err := tx.QueryRowContext(ctx, `INSERT INTO settings_revisions (source, keys) VALUES ($1, $2) RETURNING revision`,
+		string(o), string(keys)).Scan(&out.Revision); err != nil {
+		return fail(err)
+	}
+	for _, k := range changed {
+		if v, ok := next[k]; ok {
+			// JSON is bound as a string, because the value column's CHECK refuses a BLOB.
+			var raw []byte
+			if raw, err = json.Marshal(v); err == nil {
+				_, err = tx.ExecContext(ctx, `INSERT INTO settings (key, value, revision) VALUES ($1, $2, $3)
+					ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, revision = EXCLUDED.revision`, k, string(raw), out.Revision)
+			}
+		} else {
+			_, err = tx.ExecContext(ctx, `DELETE FROM settings WHERE key = $1`, k)
+		}
+		if err != nil {
+			return fail(err)
+		}
 	}
 	return out, changed, nil
 }
