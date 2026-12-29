@@ -113,7 +113,7 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 			draftProperties("save_gate_prompt"), "gate", "prompt"),
 		def(draftRule, "Draft a new alert rule on completed bars, or the change of a stored one with its number as rule. It is not saved. Only the operator's click on the card saves it. The instrument and timeframe of a new rule default to the current chart. Without a chart, name both. "+
 			"For a change, conditions replaces all stored conditions, so repeat each one that stays. Every other missing value stays as it is, and the instrument and timeframe cannot change. "+
-			"An unknown number, such as 0, changes nothing and returns the known rules with their conditions.",
+			"An unknown number, such as 0, changes nothing and returns the known rules with their conditions. If the list omits the rule, ask the operator for its conditions.",
 			ruleProperties(), "conditions"),
 	}
 	if g.Run != nil {
