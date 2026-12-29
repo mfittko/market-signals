@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -1395,11 +1395,23 @@ scenario('an unwatched market shows its chart, and candles older than 3 bars sho
     }
   }
   if (!asked.length || asked.some((q) => q !== '?granularity=M5')) throw new Error(`${current}: the page asked for ${asked}`);
-  // a tile asks for stored candles only
+  // a tile names itself, because the api reads the provider less often for it
   asked.length = 0;
   await page.goto(BASE + '/', { waitUntil: 'load' });
   await see(page.getByRole('img', { name: /^M\d+ candles, last / }), 'the candles of a tile', 'console.log');
-  if (!asked.length || asked.some((q) => !q.endsWith('&stored=1'))) throw new Error(`${current}: the tiles asked for ${asked}`);
+  if (!asked.length || asked.some((q) => !q.endsWith('&tile=1'))) throw new Error(`${current}: the tiles asked for ${asked}`);
+});
+
+scenario('a tile says that its candles could not be loaded, and a later poll shows them', async (page) => {
+  await page.clock.install();
+  await page.route(LIVE, (route) => route.fulfill({ status: 503, json: { error: 'the candles of SMOKE/TEST M5 could not be loaded' } }));
+  await page.goto(BASE + '/', { waitUntil: 'load' });
+  const failed = page.locator('.tile').getByText('M5 candles could not be loaded', { exact: true });
+  await see(failed, 'M5 candles could not be loaded', 'console.log');
+  await page.unroute(LIVE);
+  await page.clock.fastForward(31000); // jumps over the 30 s interval
+  await see(page.getByRole('img', { name: /^M5 candles, last / }), 'the candles of a tile', 'console.log');
+  await expect(failed).toHaveCount(0, { timeout: WAIT_MS });
 });
 
 // Replaces the browser notifications of the page. The returned function waits for the first poll after a load and gives

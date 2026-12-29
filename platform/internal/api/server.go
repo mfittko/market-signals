@@ -96,7 +96,7 @@ type Server struct {
 	sttTransport http.RoundTripper
 	// tails holds the live route's forming bars; one cache per server, shared by every viewer.
 	tails tailCache
-	// windows holds the live route's whole windows of pairs without fresh stored bars.
+	// windows holds the live route's whole windows of pairs without fresh stored bars, for the market pages and the tiles.
 	windows tailCache
 	// streamsDone closes once at shutdown and ends every open event stream; other requests keep their context.
 	streamsDone chan struct{}
@@ -112,6 +112,7 @@ func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
 	s.proposalNow, s.sessionNow = time.Now, time.Now
 	s.tails.url, s.tails.count = cfg.CandlesURL, 3
 	s.windows.url, s.windows.count = cfg.CandlesURL, liveWindow+1 // the complete bars and the forming one
+	s.windows.places, s.windows.wait = make(chan struct{}, tileReads), tileWait
 	s.gw.Predictions.LoadCandles = s.predictionCandles
 	bi, _ := debug.ReadBuildInfo()
 	s.bld = buildFields(bi, executableTime())
