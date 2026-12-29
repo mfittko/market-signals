@@ -966,7 +966,8 @@ scenario('each card shows the change as the server read it, runs with the keyboa
   const card = { type: 'card', id: 'card:e2e', object, old, notes: [] };
   const create = ['Alert rule draft', 'Create', ruleCard(draftRule()), ['SMOKE/TEST M5 Fires when the bar closes below 91.69 and volume', 'Fires once']];
   const later = (days) => new Date(Date.now() + days * DAY).toISOString(), below = (level) => ({ conditions: [{ kind: 'close_beyond', dir: 'below', level, threshold: 0 }] });
-  const change = ['Alert rule change', 'Change rule', ruleCard(draftRule({ ...below(90), cooldownBars: 1 }), { object, old: { ...old, ...below(95), lastFire: '2026-12-20T12:00:00Z', expiresAt: later(5) } }), [object, 'Last fire: bar of Dec 20']];
+  const change = ['Alert rule change', 'Change rule', ruleCard(draftRule({ ...below(90), cooldownBars: 1 }), { object, old: { ...old, ...below(95), lastFire: '2026-12-20T12:00:00Z', expiresAt: later(5) }, notes: ['This rule has fired. The change starts it again.'] }),
+    [object, 'Last fire: bar of Dec 20', 'This rule has fired. The change starts it again.']];
   const remove = ['Delete an alert rule', 'Delete rule', { ...card, action: 'delete_alert_rule', new: 'deleted', notes: ['You cannot undo it. Its recorded fires are deleted too.'] },
     [object, 'Now: Fires when the bar closes below 91.69 and volume', 'Fires once. Expires', 'New: deleted', 'You cannot undo it. Its recorded fires are deleted too.']];
   const fired = [...remove.slice(0, 2), { ...remove[2], old: { ...old, lastFire: '2026-12-20T12:00:00Z' } }, ['Fires once. Last fire: bar of Dec 20', '. Expires']];
