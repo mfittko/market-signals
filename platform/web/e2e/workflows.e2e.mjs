@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule and for a memory, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot and for the messages of a pair, stream recovery, a failed live poll, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -1032,7 +1032,71 @@ scenario('each card shows the change as the server read it, runs with the keyboa
   }
 });
 
-scenario('the late answer to Create leaves the focus in the page beside the copilot', async (page) => {
+scenario('an open Settings page shows a bot and the messages of a pair as the click on a card left them, and its next save works', async (page) => {
+  const chats = await holdChats(page), pair = 'SMOKE/TEST|M5', object = 'SMOKE/TEST M5', saves = [], sent = [];
+  let revision = 4, answer;
+  const settings = { watchers: pair, bot: { reviewTriggerPct: 2, bots: { [pair]: { enabled: true, allocationPct: 20 }, 'WTICO/USD|M5': { enabled: false } } } };
+  await page.route(BASE + '/api/v1/settings', (route) => {
+    if (route.request().method() === 'PATCH') {
+      const { baseRevision, ...patch } = route.request().postDataJSON();
+      if (baseRevision !== revision) return route.fulfill({ status: 409, json: { error: 'stale', code: 'stale_base_revision', currentRevision: revision } });
+      saves.push(patch);
+      Object.assign(settings, patch);
+      revision++;
+    }
+    return route.fulfill({ json: { ok: true, revision, settings } });
+  });
+  // each answer comes with a change that the page does not know yet, of the click or of another tab
+  await page.route(CONFIRM, (route) => { sent.push(route.request().postDataJSON()); answer.change(); revision++; return route.fulfill(answer.reply); });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openCopilotOn(page, '/settings');
+  const main = page.locator('main'), box = main.getByRole('checkbox', { name: `${object} paper bot`, exact: true }), alerts = main.getByRole('checkbox', { name: `${object} alerts`, exact: true });
+  const share = main.getByRole('spinbutton', { name: `${object} allocation %`, exact: true });
+  await expect(box).toBeChecked({ timeout: WAIT_MS });
+  await share.fill('35');
+  const done = { json: { ok: true } }, refused = { status: 412, json: { error: 'Not done. The state changed. Ask again.' } };
+  const bot = (next, reply, said, notes) => ({ action: 'switch_bot', next, reply, said, notes, name: `Switch a bot ${next}`, title: `Switch this bot ${next}?`, change: () => { settings.bot.bots[pair].enabled = next === 'on'; } });
+  const messages = (next, reply, said) => ({ action: 'switch_pair_messages', next, reply, said, notes: ['The pair stays watched. Its bot and its alert rules do not change.'], name: `Switch flip and impulse messages ${next}`,
+    title: `Switch the flip and impulse messages of this pair ${next}?`, change: () => { settings.mutedPairs = next === 'on' ? '' : pair; } });
+  const stays = 'The open long position stays open. Entry 63.20, stop 62.80, target 64.10. Its stop and target are still checked at each completed bar. The bot makes no decision about it any more, so only its stop, its target or a safety limit closes it.';
+  const run = async (n, tab, control, step) => {
+    const old = step.next === 'on' ? 'off' : 'on';
+    await main.getByRole('tab', { name: tab, exact: true }).click();
+    await expect(control).toBeChecked({ checked: old === 'on' });
+    answer = step;
+    await askOpen(page, chats, n, { type: 'card', id: `card:${n}`, action: step.action, object, old, new: step.next, notes: step.notes });
+    await finish(page, chats, n);
+    const card = conversation(page).getByRole('form').last();
+    await expect(card).toHaveAccessibleName(step.name);
+    await cardShows(card, [step.title, object, `Now: ${old}`, `New: ${step.next}`, ...step.notes], []);
+    await card.getByRole('button', { name: `Switch ${step.next}`, exact: true }).press('Enter');
+    await focused(page, step.said);
+    await expect(control, `${tab} after "${step.said}"`).toBeChecked({ checked: step.next === 'on', timeout: WAIT_MS });
+    expect(sent.splice(0)).toEqual([{ id: `card:${n}`, threadId: null }]);
+    return card;
+  };
+  await run(0, 'Bots', box, bot('off', done, 'The bot is off.', [stays, stays]));
+  // typed text stays, and its save uses the new revision and the new state of the bot
+  await expect(share).toHaveValue('35');
+  await main.getByRole('button', { name: `Save ${object} allocation`, exact: true }).click();
+  await see(main.getByText(`Saved. The allocation of the ${object} paper bot is 35%.`, { exact: true }), 'Saved. The allocation', 'console.log');
+  expect(saves.splice(0)).toEqual([{ bot: { reviewTriggerPct: 2, bots: { [pair]: { enabled: false, allocationPct: 35 }, 'WTICO/USD|M5': { enabled: false } } } }]);
+  // the page also reads the settings again when the click did nothing and when its result is unknown
+  await run(1, 'Bots', box, bot('on', refused, 'Not done. The state changed. Ask again.', ['The bot will be on, but it opens nothing: the paper account is halted.']));
+  for (const [n, tab, control, step] of [[2, 'Bots', box, bot('off', { status: 500, json: { error: 'internal error' } }, 'The result is unknown. Check the Settings page.', ['The bot has no open position.'])],
+    [3, 'Alerts', alerts, messages('off', { status: 502, body: 'Bad Gateway' }, 'The result is unknown. Check the Settings page.')]]) {
+    const card = await run(n, tab, control, step), link = card.getByRole('link', { name: 'Settings page', exact: true });
+    await expect(link).toHaveAttribute('href', `/settings#${tab.toLowerCase()}`);
+    await expect(link).toHaveAttribute('target', '_blank');
+  }
+  await run(4, 'Alerts', alerts, messages('on', done, 'The flip and impulse messages are on.'));
+  await run(5, 'Alerts', alerts, messages('off', done, 'The flip and impulse messages are off.'));
+  await alerts.click();
+  await see(main.getByText(`Saved. Signal alerts for ${object} are on.`, { exact: true }), 'Saved. Signal alerts', 'console.log');
+  expect(saves).toEqual([{ mutedPairs: '' }]);
+});
+
+scenario('the late answer to Create leaves the focus in the page beside the copilot',async (page) => {
   const card = await draftCard(page, draftRule(), true), held = Promise.withResolvers();
   await page.route(CONFIRM, async (route) => { await held.promise; return route.fulfill({ json: { ok: true, id: 7 } }); });
   await Promise.all([page.waitForRequest(CONFIRM), card.getByRole('button', { name: 'Create', exact: true }).click()]);

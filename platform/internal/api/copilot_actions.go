@@ -17,10 +17,13 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/chat"
 	"github.com/mfittko/market-signals/platform/internal/db"
 	"github.com/mfittko/market-signals/platform/internal/domain"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/rules"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/spend"
+	"github.com/mfittko/market-signals/platform/internal/strategy"
 )
 
 // copilotCard is what the operator sees before the click. Its values come from the database and the checked arguments, and
@@ -32,6 +35,7 @@ type copilotCard struct {
 	New     any      `json:"new"`
 	Notes   []string `json:"notes"`
 	Watched *bool    `json:"watched,omitempty"` // only for a rule draft
+	state   string   // what the text of a bot card depends on. Only fixed reads it, so neither the browser nor the model gets it.
 }
 
 // fixed is the part of the card that must be the same at the click. The operator can edit the new expiry of a rule draft,
@@ -43,7 +47,7 @@ func (c copilotCard) fixed() string {
 	}
 	c.Watched = nil
 	raw, _ := json.Marshal(c)
-	return string(raw)
+	return string(raw) + c.state
 }
 
 // copilotChange is a change that did not run yet. old and new are the values of its log row.
@@ -51,15 +55,17 @@ type copilotChange struct {
 	card     copilotCard
 	atOnce   bool // without a click, but with an Undo
 	old, new string
-	run      func() (object int64, err error)
+	run      func() (object int64, err error) // object is 0 for a pair, which has no number
 }
 
 // copilotActions builds the change of each action. A builder reads the state in the given transaction and writes nothing.
 var copilotActions = map[string]func(*Server, context.Context, *sql.Tx, map[string]any) (copilotChange, error){
-	"switch_alert_rule": (*Server).switchAlertRule,
-	draftRule:           (*Server).draftAlertRule,
-	"delete_alert_rule": (*Server).deleteAlertRule,
-	"save_memory":       (*Server).saveMemory,
+	"switch_alert_rule":    (*Server).switchAlertRule,
+	draftRule:              (*Server).draftAlertRule,
+	"delete_alert_rule":    (*Server).deleteAlertRule,
+	"save_memory":          (*Server).saveMemory,
+	"switch_bot":           (*Server).switchBot,
+	"switch_pair_messages": (*Server).switchPairMessages,
 }
 
 const (
@@ -93,15 +99,26 @@ func (s *Server) act(ctx context.Context, tx *sql.Tx, action string, args map[st
 	if err != nil {
 		return c, 0, 0, err
 	}
-	if object, err = c.run(); errors.Is(err, rules.ErrInvalid) || errors.Is(err, rules.ErrLimit) {
+	if object, err = c.run(); refusedWrite(err) {
 		err = chat.Refuse("%w", err)
 	}
 	if err != nil {
 		return c, 0, 0, err
 	}
+	logged := c.card.Object
+	if object != 0 {
+		logged = strconv.FormatInt(object, 10)
+	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO copilot_actions (at, source, action, object, old_value, new_value)
-		VALUES (?, 'copilot', ?, ?, ?, ?) RETURNING id`, db.TS(ruleNow()), action, strconv.FormatInt(object, 10), c.old, c.new).Scan(&row)
+		VALUES (?, 'copilot', ?, ?, ?, ?) RETURNING id`, db.TS(ruleNow()), action, logged, c.old, c.new).Scan(&row)
 	return c, object, row, err
+}
+
+// refusedWrite tells a refusal of the stores, which the operator can correct, from a failure.
+func refusedWrite(err error) bool {
+	_, unwatched := errors.AsType[settings.PairError](err)
+	_, held := errors.AsType[settings.PositionError](err)
+	return unwatched || held || errors.Is(err, settings.ErrInvalid) || errors.Is(err, rules.ErrInvalid) || errors.Is(err, rules.ErrLimit)
 }
 
 // runAction makes a change at once and shows it to the operator. A change that needs a click runs only as a trial, which is
@@ -178,7 +195,11 @@ func (s *Server) chatConfirm(w http.ResponseWriter, r *http.Request) {
 	})
 	switch {
 	case err == nil:
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+		answer := map[string]any{"ok": true}
+		if id != 0 {
+			answer["id"] = id
+		}
+		writeJSON(w, http.StatusOK, answer)
 	case err == errExpired:
 		p.used = false // nothing ran, so a later click must not read that the result is unknown
 		fail(http.StatusNotFound, err.Error())
@@ -352,10 +373,187 @@ func onOff(on bool) string {
 	return "off"
 }
 
-func (s *Server) switchAlertRule(ctx context.Context, tx *sql.Tx, args map[string]any) (c copilotChange, err error) {
+func onArg(args map[string]any) (bool, error) {
 	on, ok := args["on"].(bool)
 	if !ok {
-		return c, chat.Refuse("on: expected true or false")
+		return false, chat.Refuse("on: expected true or false")
+	}
+	return on, nil
+}
+
+// pairArg reads a pair that the model wrote as "XAG/USD M5" or as "XAG/USD|M5".
+func pairArg(args map[string]any) string {
+	text, _ := args["pair"].(string)
+	text = strings.TrimSpace(text)
+	if i := strings.LastIndex(text, " "); i > 0 && !strings.Contains(text, "|") {
+		text = text[:i] + "|" + text[i+1:]
+	}
+	return settings.NormPair(text)
+}
+
+func shownPair(pair string) string { return strings.Replace(pair, "|", " ", 1) }
+
+// shownPrice writes a price with 2 to 5 decimals, so that no rounding error of a float shows.
+func shownPrice(v float64) string {
+	s := strconv.FormatFloat(v, 'f', 5, 64)
+	return s[:len(s)-3] + strings.TrimRight(s[len(s)-3:], "0")
+}
+
+// pairSwitch is the change of a setting that switches something of pair on or off.
+func pairSwitch(ctx context.Context, tx *sql.Tx, pair string, on bool, patch map[string]any, notes ...string) copilotChange {
+	return copilotChange{
+		card: copilotCard{Object: shownPair(pair), Old: onOff(!on), New: onOff(on), Notes: notes},
+		old:  onOff(!on), new: onOff(on),
+		run: func() (int64, error) {
+			_, _, err := settings.WriteTx(ctx, tx, settings.FromAPI, patch, nil)
+			return 0, err
+		},
+	}
+}
+
+// switchBot changes only the switch of one bot. The pauses, the halt, the switch for paid decisions and the other bots stay.
+func (s *Server) switchBot(ctx context.Context, tx *sql.Tx, args map[string]any) (c copilotChange, err error) {
+	on, err := onArg(args)
+	if err != nil {
+		return c, err
+	}
+	cfg, err := settings.Load(ctx, tx)
+	if err != nil {
+		return c, err
+	}
+	block, _ := cfg.Values["bot"].(map[string]any)
+	bots, _ := block["bots"].(map[string]any)
+	if len(bots) == 0 { // also a flat bot block of an older store
+		return c, chat.Refuse("the settings hold no bot that can be switched. Tell the operator: add the bot in Settings")
+	}
+	pair := pairArg(args)
+	key, entry := strategy.BotEntry(bots, pair)
+	if entry == nil {
+		var known []string
+		for _, k := range slices.Sorted(maps.Keys(bots)) {
+			e, _ := bots[k].(map[string]any)
+			known = append(known, shownPair(settings.NormPair(k))+" "+onOff(e["enabled"] == true))
+		}
+		return c, chat.Refuse("pair: no bot has it, expected one of: %s", strings.Join(known, ", "))
+	}
+	if (entry["enabled"] == true) == on {
+		return c, chat.Refuse("the bot of %s is already %s, so nothing changed", shownPair(pair), onOff(on))
+	}
+	notes, state, err := botNotes(ctx, tx, cfg.Values, pair, on)
+	if err != nil {
+		return c, err
+	}
+	raw, err := json.Marshal([]any{entry, state})
+	if err != nil {
+		return c, err
+	}
+	block, bots, entry = maps.Clone(block), maps.Clone(bots), maps.Clone(entry)
+	entry["enabled"], bots[key], block["bots"] = on, entry, bots
+	c = pairSwitch(ctx, tx, pair, on, map[string]any{"bot": block}, notes...)
+	c.card.state = string(raw)
+	return c, nil
+}
+
+// botNotes says what the bot of pair does after the switch. state holds what the bot reads for that and no value that moves
+// by itself, so that a change of it ends the card also when the notes stay the same.
+func botNotes(ctx context.Context, tx *sql.Tx, values map[string]any, pair string, on bool) (notes []string, state []any, err error) {
+	instrument, granularity, _ := strings.Cut(pair, "|")
+	lookup := strategy.Store{Q: tx}
+	bot, err := strategy.ResolveBotFor(ctx, values, instrument, granularity, lookup)
+	if err != nil {
+		return nil, nil, err
+	}
+	active, found, err := strategy.ResolvedStrategy(ctx, lookup, bot)
+	if err != nil {
+		return nil, nil, err
+	}
+	pauses, err := ledger.Pauses(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var halted bool
+	if err := tx.QueryRowContext(ctx, `SELECT halted FROM ledger_account WHERE id=1`).Scan(&halted); err != nil {
+		return nil, nil, err
+	}
+	open, err := openBotPositions(ctx, tx, instrument, granularity)
+	if err != nil {
+		return nil, nil, err
+	}
+	state = []any{active.Name, active.Version, active.Instruments, pauses[pair], halted, paidDecisions(values), open}
+	if !on {
+		for _, p := range open {
+			target, checked, ends := "no target", "stop is", "stop"
+			if p.Target != nil {
+				target, checked, ends = "target "+shownPrice(*p.Target), "stop and target are", "stop, its target"
+			}
+			notes = append(notes, fmt.Sprintf("The open %s position stays open. Entry %s, stop %s, %s. Its %s still checked at each completed bar. "+
+				"The bot makes no decision about it any more, so only its %s or a safety limit closes it.", p.Side, shownPrice(p.Entry), shownPrice(p.Stop), target, checked, ends))
+		}
+		if len(open) == 0 {
+			notes = []string{"The bot has no open position."}
+		}
+		return notes, state, nil
+	}
+	var reasons []string // in the order of botCombo.run, which stops at the first one
+	if halted {
+		reasons = append(reasons, "the paper account is halted")
+	}
+	if pauses[pair] != nil {
+		reasons = append(reasons, "the bot is paused after its loss limit, and this change does not end the pause")
+	}
+	if !found {
+		reasons = append(reasons, "the bot has no strategy with an active version")
+	} else if !active.InScope(instrument, granularity) {
+		reasons = append(reasons, "the strategy "+active.Name+" does not cover this pair")
+	}
+	if !paidDecisions(values) {
+		reasons = append(reasons, "paid decisions are off, and only you can switch them on in Settings")
+	}
+	if len(reasons) > 0 {
+		return []string{"The bot will be on, but it opens nothing: " + strings.Join(reasons, "; ") + "."}, state, nil
+	}
+	_, limit := spend.Config(values)
+	return []string{fmt.Sprintf("The bot can open paper positions from the next completed bar. Strategy: %s v%d. Each event of the pair makes at most one paid model call. "+
+		"Calls stop at the daily limit of $%s.", active.Name, active.Version, strconv.FormatFloat(limit, 'f', -1, 64))}, state, nil
+}
+
+// switchPairMessages changes only the entry of one watched pair in mutedPairs.
+func (s *Server) switchPairMessages(ctx context.Context, tx *sql.Tx, args map[string]any) (c copilotChange, err error) {
+	on, err := onArg(args)
+	if err != nil {
+		return c, err
+	}
+	cfg, err := settings.Load(ctx, tx)
+	if err != nil {
+		return c, err
+	}
+	list, _ := cfg.Values["mutedPairs"].(string)
+	muted, watched := settings.PairSet(list), settings.WatchedPairs(cfg.Values)
+	pair := pairArg(args)
+	if !watched[pair] {
+		var known []string
+		for _, p := range slices.Sorted(maps.Keys(watched)) {
+			known = append(known, shownPair(p)+" "+onOff(!muted[p]))
+		}
+		return c, chat.Refuse("pair: not watched, expected one of: %s. For another pair, tell the operator: watch the pair in Settings", strings.Join(known, ", "))
+	}
+	if muted[pair] != on {
+		return c, chat.Refuse("the messages of %s are already %s, so nothing changed", shownPair(pair), onOff(on))
+	}
+	entries := slices.DeleteFunc(strings.Split(list, ","), func(p string) bool {
+		return strings.TrimSpace(p) == "" || settings.NormPair(p) == pair
+	})
+	if !on {
+		entries = append(entries, pair)
+	}
+	return pairSwitch(ctx, tx, pair, on, map[string]any{"mutedPairs": strings.Join(entries, ",")},
+		"The pair stays watched. Its bot and its alert rules do not change."), nil
+}
+
+func (s *Server) switchAlertRule(ctx context.Context, tx *sql.Tx, args map[string]any) (c copilotChange, err error) {
+	on, err := onArg(args)
+	if err != nil {
+		return c, err
 	}
 	r, err := s.findRule(ctx, tx, args["rule"])
 	if err != nil {

@@ -2860,7 +2860,7 @@ Object.assign(PAGE_CHECKS, {
           // the top of the questions with the conversation at its start and at its end
           const boxes = document.querySelectorAll('.copilot-body, .copilot-body .chat-log');
           const asks = [0, 1e6].map((y) => { boxes.forEach((el) => el.scrollTo(0, y)); return box('.copilot-body > .chips').top; });
-          return { asks, panel: box('.copilot'), page: box('.page'), menu: box('.nav').bottom, parts: [box('.copilot textarea'), box('.copilot [type=submit]')], chart: document.querySelector('.chart-card')?.getBoundingClientRect().width ?? (location.pathname.startsWith('/instruments/') ? 0 : null) };
+          return { asks, panel: box('.copilot'), page: box('.page'), menu: box('.nav').bottom, parts: [box('.copilot textarea'), box('.chat-form [type=submit]')], chart: document.querySelector('.chart-card')?.getBoundingClientRect().width ?? (location.pathname.startsWith('/instruments/') ? 0 : null) };
         });
         const said = `${at}: ${JSON.stringify(now)}`, { panel } = now;
         expect(now.parts.every((b) => b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height && b.bottom - b.top >= 40), said);
@@ -2898,7 +2898,7 @@ Object.assign(PAGE_CHECKS, {
     for (const [what, load] of [['the Desk', () => openDesk(page, deskState())], ['Portfolio', () => CHART_PAGES.portfolio(page)], ['Strategies', strategies], ['Runs', goto('/runs')],
       ['Alerts', () => openFeed(page)], ['Settings', () => openSettings(page)], ['Missed decisions', goto('/runs/coverage')], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
       // the answer on the instrument page also opens a page with the longest name, and the way back keeps the line "Opened". It ends with
-      // the card of a changed rule with four conditions.
+      // the card of a changed rule with four conditions, and the next answer has the card of a bot with an open position.
       // the answer on the Alerts page switches a rule off, so the page reads its rules again and shows the mark
       const id = 'x'.repeat(64), last = what === 'the instrument page', alerts = what === 'Alerts';
       const rule = { version: 1, instrument: 'SMOKE/TEST', timeframe: 'M5', cooldownBars: 5, mode: 'repeat', expiresAt: new Date(Date.now() + 7 * 86400e3).toISOString(), conditions: [
@@ -2925,22 +2925,29 @@ Object.assign(PAGE_CHECKS, {
         await page.getByRole('button', { name: /^Back to / }).click();
         await alertChart(page).waitFor({ timeout: SETTLE_CAP_MS });
         expect((await page.locator('.opened').innerText()).startsWith(`Opened Strategies, ${id}`), 'the line "Opened" is missing');
+        const off = { type: 'card', id: 'card:bot', action: 'switch_bot', object: 'SMOKE/TEST M5', old: 'on', new: 'off', notes: ['The open long position stays open. Entry 63.20, stop 62.80, target 64.10. '
+          + 'Its stop and target are still checked at each completed bar. The bot makes no decision about it any more, so only its stop, its target or a safety limit closes it.'] };
+        const second = [{ type: 'turn', id: 'go:message:e2e-bot' }, off, { type: 'done', reply: 'The card shows the change.' }];
+        await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: second.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
+        await field.fill('Switch the bot off');
+        await page.getByRole('button', { name: 'Send', exact: true }).click();
+        await page.getByRole('form', { name: 'Switch a bot off', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
       }
       await measure(what, true, COPILOT_SIZES);
-      for (const size of last ? COPILOT_SIZES : []) {
+      for (const size of last ? COPILOT_SIZES : []) for (const [name, controls] of [['Alert rule change', 3], ['Switch a bot off', 2]]) {
         // each control of the card can scroll into the window, and the layout holds before and while the card is shown
         const faults = await measureLayout(page, [size]);
-        const form = page.getByRole('form', { name: 'Alert rule change', exact: true });
-        // the table is as wide as its card, and each text fits in its cell
-        const wide = await form.evaluate((el) => [el, ...el.querySelectorAll('th, td')].filter((box) => box.scrollWidth > box.clientWidth).map((box) => box.textContent));
-        expect(!wide.length, `the card at ${size.width} by ${size.height} px is too narrow for: ${wide.join('; ')}`);
+        const form = page.getByRole('form', { name, exact: true });
+        // a table is as wide as its card, and each text fits in its cell or line
+        const wide = await form.evaluate((el) => [el, ...el.querySelectorAll('th, td, div')].filter((box) => box.scrollWidth > box.clientWidth).map((box) => box.textContent));
+        expect(!wide.length, `the card "${name}" at ${size.width} by ${size.height} px is too narrow for: ${wide.join('; ')}`);
         const seen = await form.evaluate((el) => [...el.querySelectorAll('input, button')].map((el) => {
           el.scrollIntoView({ block: 'center' });
           const { left, right, top, bottom } = el.getBoundingClientRect(), at = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
           return { left, right, top, bottom, free: el === at };
         }));
         faults.push(...await page.evaluate(layoutFaults));
-        expect(!faults.length && seen.length === 3 && seen.every((b) => b.free && b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height), `the card at ${size.width} by ${size.height} px: ${JSON.stringify(seen)} ${faults.join('; ')}`);
+        expect(!faults.length && seen.length === controls && seen.every((b) => b.free && b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height), `the card "${name}" at${size.width} by ${size.height} px: ${JSON.stringify(seen)} ${faults.join('; ')}`);
       }
       const unnamed = await page.evaluate(unnamedControls), low = await page.evaluate(lowControls);
       expect(!unnamed.length && !low.length, `${what}: controls without a name or too low: ${[...unnamed, ...low].join('; ')}`);

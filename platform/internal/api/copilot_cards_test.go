@@ -14,33 +14,44 @@ import (
 	"time"
 
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/ledger"
 	"github.com/mfittko/market-signals/platform/internal/memory"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 )
 
 // cardCalls holds a valid call for each action with a card. Rule 1 is stored.
 var cardCalls = map[string]string{
-	"create": toolCalls("draft_alert_rule", `{"conditions":[`+closeBelow+`]}`), // on the chart of chatBody
-	"change": toolCalls("draft_alert_rule", `{"rule":1,"conditions":[{"kind":"close_beyond","dir":"below","level":90}]}`),
-	"delete": toolCalls("run_action", `{"action":"delete_alert_rule","rule":1}`),
-	"memory": toolCalls("save_memory", `{"content":" wait   longer ","weight":4}`),
+	"create":   toolCalls("draft_alert_rule", `{"conditions":[`+closeBelow+`]}`), // on the chart of chatBody
+	"change":   toolCalls("draft_alert_rule", `{"rule":1,"conditions":[{"kind":"close_beyond","dir":"below","level":90}]}`),
+	"delete":   toolCalls("run_action", `{"action":"delete_alert_rule","rule":1}`),
+	"memory":   toolCalls("save_memory", `{"content":" wait   longer ","weight":4}`),
+	"bot":      switchPair("switch_bot", "WTICO/USD M5", true),
+	"messages": switchPair("switch_pair_messages", "WTICO/USD M5", false),
 }
 
-// newCardServer stores rule 1 for WTICO/USD and watches only its pair.
+// newCardServer stores rule 1 for WTICO/USD and watches only its pair, whose bot is off.
 func newCardServer(t *testing.T) *actionServer {
 	t.Helper()
 	a := newActionServer(t)
 	seedExec(t, a.Server, `INSERT INTO instruments (symbol,name,market) VALUES ('EUR/USD','Euro','currencies'), ('WTICO/USD','WTI','commodities')`)
-	a.watch("WTICO/USD|M5")
+	if err := ledger.Seed(t.Context(), a.st.DB, 1000, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	a.save(map[string]any{"watchers": "WTICO/USD|M5", "bot": map[string]any{"bots": map[string]any{"WTICO/USD|M5": map[string]any{"enabled": false}}}})
 	a.rule("WTICO/USD")
 	return a
 }
 
-func (a *actionServer) watch(pairs string) {
+func (a *actionServer) save(patch map[string]any) {
 	a.t.Helper()
-	if _, _, err := settings.Write(a.t.Context(), a.st.DB, settings.FromAPI, map[string]any{"watchers": pairs}, nil); err != nil {
+	if _, _, err := settings.Write(a.t.Context(), a.st.DB, settings.FromAPI, patch, nil); err != nil {
 		a.t.Fatal(err)
 	}
+}
+
+func (a *actionServer) watch(pairs string) {
+	a.t.Helper()
+	a.save(map[string]any{"watchers": pairs})
 }
 
 // fire stores a fire of rule 1 on the bar that opened at bar, as the evaluation does for a repeat rule.
@@ -99,7 +110,8 @@ func (a *actionServer) tables() (all string) {
 		(SELECT json_group_array(json_array(id, version, instrument, timeframe, conditions, cooldown_bars, mode, CAST(expires_at AS TEXT), muted, CAST(evaluated_to AS TEXT), reason)) FROM alert_rules),
 		(SELECT json_group_array(json_array(id, action, object, old_value, new_value)) FROM copilot_actions),
 		(SELECT json_group_array(json_array(id, content, weight)) FROM standing_rules),
-		(SELECT json_group_array(json_array(name, seq)) FROM sqlite_sequence WHERE name IN ('alert_rules', 'copilot_actions')))`).Scan(&all); err != nil {
+		(SELECT json_group_array(json_array(key, value, revision)) FROM settings),
+		(SELECT json_group_array(json_array(name, seq)) FROM sqlite_sequence WHERE name IN ('alert_rules', 'copilot_actions', 'settings_revisions')))`).Scan(&all); err != nil {
 		a.t.Fatal(err)
 	}
 	return all
@@ -136,6 +148,10 @@ func TestACardShowsWhatTheServerReadAndStoresNothing(t *testing.T) {
 				"delete": {"action": "delete_alert_rule", "object": "Alert rule 1, WTICO/USD M5", "old": old, "new": "deleted",
 					"notes": []any{"You cannot undo it. Its recorded fires are deleted too."}},
 				"memory": {"action": "save_memory", "object": "Memory, weight 4", "old": nil, "new": "wait longer", "notes": []any{}},
+				"bot": {"action": "switch_bot", "object": "WTICO/USD M5", "old": "off", "new": "on", "notes": []any{
+					"The bot will be on, but it opens nothing: the bot has no strategy with an active version; paid decisions are off, and only you can switch them on in Settings."}},
+				"messages": {"action": "switch_pair_messages", "object": "WTICO/USD M5", "old": "on", "new": "off",
+					"notes": []any{"The pair stays watched. Its bot and its alert rules do not change."}},
 			}[name]
 			before := a.tables()
 			event, click := a.card(call, `{"role":"assistant","content":"Done. I set the level to 10 on XAG/USD and saved it."}`)
@@ -204,6 +220,10 @@ func TestTwoClicksRunACardOnceWithOneLogRow(t *testing.T) {
 				if list, err := memory.List(t.Context(), a.st.DB); err != nil || len(list.Active) != 1 || list.Active[0].Content != "wait longer" || list.Active[0].Weight != 4 || list.Active[0].Source != "chat" {
 					t.Errorf("memories %+v, %v", list, err)
 				}
+			case "bot":
+				want = "1 copilot switch_bot WTICO/USD M5 off on"
+			case "messages":
+				want = "1 copilot switch_pair_messages WTICO/USD M5 on off"
 			}
 			if _, log := a.stored(); log != want {
 				t.Errorf("log %s, want %s", log, want)
@@ -586,7 +606,7 @@ func TestConfirmRouteRefusals(t *testing.T) {
 			_, click := a.card(call)
 			before := a.tables()
 			bodies := []string{strings.TrimSuffix(click, "}") + `,"level":10}`, strings.TrimSuffix(click, "}") + `,"expiresAt":"Friday"}`, click + "{}", "{"}
-			if name == "delete" || name == "memory" {
+			if name != "create" && name != "change" {
 				bodies = append(bodies, withExpiry(click, time.Now().Add(time.Hour)))
 			}
 			for _, body := range bodies {
