@@ -1,0 +1,77 @@
+[
+  {
+    "name": "desk",
+    "title": "Desk",
+    "shows": "The state of the system and a tile for each instrument with its live price, last signal, bots, agents and open paper positions.",
+    "filters": ["Market", "Only with a bot or agent"]
+  },
+  {
+    "name": "instrument",
+    "title": "Instrument",
+    "shows": "The chart of one instrument in one timeframe with its signals, paper trades, news, prediction and agents. The operator starts agent checks here.",
+    "id": "the instrument with an optional timeframe, as XAG/USD or XAG/USD M5",
+    "actions": ["draft_alert_rule", "save_memory"]
+  },
+  {
+    "name": "portfolio",
+    "title": "Portfolio",
+    "shows": "The equity, the open positions and the closed trades of the paper account."
+  },
+  {
+    "name": "evaluation",
+    "title": "Evaluation",
+    "shows": "A scoreboard of the strategies, and the bot decisions of one pair against baselines and against the alert filter.",
+    "filters": ["Instrument and timeframe"]
+  },
+  {
+    "name": "strategies",
+    "title": "Strategies",
+    "shows": "All strategies, and the text, the versions, the weekly review and the paper scorecard of the open one.",
+    "id": "the name of one strategy, or none",
+    "filters": ["Filter strategies"],
+    "forms": [{ "name": "Strategy text", "fields": ["Strategy prompt"] }],
+    "actions": ["save_strategy"]
+  },
+  {
+    "name": "runs",
+    "title": "Runs",
+    "shows": "The newest agent runs with status, proposal and result, the agents and the pipeline health.",
+    "filters": ["Instrument", "Only failed or rejected"]
+  },
+  {
+    "name": "run",
+    "title": "Run",
+    "shows": "One agent run with its proposal, tool calls, model rounds and check result.",
+    "id": "the number of the run, as 12"
+  },
+  {
+    "name": "coverage",
+    "title": "Missed decisions",
+    "shows": "The bars of a cycle schedule that have a decision and the bars that missed it."
+  },
+  {
+    "name": "alerts",
+    "title": "Alerts",
+    "shows": "The alert rules, which the operator can edit, mute and delete, the recent alerts with their delivery, and the follow-through watches.",
+    "filters": ["Kind", "hide filtered-out signals"],
+    "actions": ["draft_alert_rule"]
+  },
+  {
+    "name": "catalogue",
+    "title": "Catalogue",
+    "shows": "Examples of the buttons, fields, tables and messages of the console."
+  },
+  {
+    "name": "settings",
+    "title": "Settings",
+    "shows": "The paper bots, the watched markets with their notifications, the models, the signal filter and the theme, in the tabs Bots, Alerts, Models, Filter and Theme.",
+    "filters": ["Tab"],
+    "forms": [
+      {
+        "name": "Signal filter and news",
+        "fields": ["Fresh flip window", "Impulse volume multiple", "Impulse volume window", "Impulse cooldown", "Show source footnotes on breaking news"]
+      }
+    ],
+    "actions": ["save_gate_prompt"]
+  }
+]

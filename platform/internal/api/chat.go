@@ -268,7 +268,7 @@ func (s *Server) chatTurn(w http.ResponseWriter, r *http.Request) {
 	tools.Progress = func(name, state string) error {
 		return send(map[string]string{"type": "tool", "name": name, "state": state})
 	}
-	tools.View = scope
+	tools.View, tools.Pages = scope, chat.Pages
 	tools.Open = func(ctx context.Context, page chat.Page, id string) (json.RawMessage, chat.Thread, error) {
 		return s.openPage(ctx, page, id, zone, send)
 	}

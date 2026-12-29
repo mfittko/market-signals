@@ -1,6 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copilotPage, pageAddress } from './copilot-pages.ts';
+import { readFileSync } from 'node:fs';
+import { copilotPage, pageAddress, PAGES } from './copilot-pages.ts';
+
+const map = JSON.parse(readFileSync(new URL('../../internal/chat/pages.json', import.meta.url), 'utf8'));
+
+test('the page map of the api and the pages of the console are the same', () => {
+  const run = copilotPage('/runs/12'); // it has no path of its own in PAGES
+  const known = [...Object.values(PAGES), { ...run, title: 'Run' }].filter(({ page }) => page !== 'position');
+  const list = (pages) => pages.map(([name, title]) => `${name}: ${title}`).sort();
+  assert.deepEqual(list(map.map((p) => [p.name, p.title])), list(known.map((p) => [p.page, p.title])));
+  const ids = { instrument: 'XAG/USD M5', run: '12' };
+  for (const { name } of map) {
+    const address = pageAddress(name, ids[name]);
+    assert.equal(address && copilotPage(address.split('?')[0]).page, name, `${name} opens ${address}`);
+  }
+});
+
+test('each link of the menu is a page of the map with the same title', () => {
+  const [, links] = /const LINKS.*= \[\n([\s\S]*?)\n\];/.exec(readFileSync(new URL('../components/MainNav.tsx', import.meta.url), 'utf8'));
+  for (const link of links.split('\n')) {
+    const [, address, label] = /^ {2}\['([^']+)', '([^']+)', /.exec(link) ?? assert.fail(`unread link: ${link}`);
+    assert.equal(map.find(({ name }) => pageAddress(name) === address)?.title, label, address);
+  }
+});
 
 test('an opened page gets an address only for a known name and an id of its form', () => {
   for (const [page, id, address] of [
