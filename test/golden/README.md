@@ -1,6 +1,6 @@
 # Golden fixtures
 
-Recorded inputs and expected outputs of the [removed Node engine](../../docs/engine.md) and, for the monitor area, of the Go platform. The Go tests replay the inputs and compare with the expected values. The files of the engine are frozen data, because its recorder is removed with it. The function and file names of the engine below belong to its last commit.
+Recorded inputs and expected outputs of the [removed Node engine](../../docs/engine.md) and, for the monitor area, of the Go platform. The Go tests replay the inputs and compare with the expected values. The files of the engine are frozen data, because its recorder is removed with it. The function and file names of the engine below belong to the commit that `docs/engine.md` names.
 
 ## Files
 

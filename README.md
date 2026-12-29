@@ -6,7 +6,7 @@ Project site: https://market-signals.io (vision, architecture and a usage guide)
 
 Version 0.1.0. No release is tagged yet. Stage: advisory prototype. Agents propose and the trader decides. Version numbers stay below 1.0 until the system is stable. The [Roadmap](#roadmap) lists the milestones.
 
-The Go control plane on SQLite does all the work of the earlier Node engine, and the engine code is removed. [docs/engine.md](docs/engine.md) names its last commit and the Node scripts that stay.
+The Go control plane on SQLite does all the work of the earlier Node engine, and the engine code is removed. [docs/engine.md](docs/engine.md) names the Node scripts that stay and a commit on `main` that holds the complete engine.
 
 ## Architecture
 

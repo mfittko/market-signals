@@ -11,7 +11,7 @@ The research epic https://github.com/mfittko/market-signals/issues/230 needs one
 https://github.com/mfittko/market-signals/issues/343 moved the paper ledger and the bar fill rules from the Node engine to Go. The result is:
 
 - `fill.Check` in [`platform/internal/fill/fill.go`](../../platform/internal/fill/fill.go) decides the exit price and reason of one bar. [`docs/fill-spec.md`](../fill-spec.md) is its spec. The Go ledger, the position monitor and the Go backtest all call it.
-- The Go ledger in [`platform/internal/ledger/ledger.go`](../../platform/internal/ledger/ledger.go) books positions, trades, cash, margin and the halt in Postgres. Each keyed operation runs in one transaction with an idempotency key.
+- The Go ledger in [`platform/internal/ledger/ledger.go`](../../platform/internal/ledger/ledger.go) books positions, trades, cash, margin and the halt in SQLite since 2026-12 ([decision 0002](../decisions/0002-go-platform-on-sqlite.md)). Each keyed operation runs in one transaction with an idempotency key.
 - The Go backtest in [`platform/internal/backtest/backtest.go`](../../platform/internal/backtest/backtest.go) replays Supertrend flips in R units with a chronological train and test split. It applies no spread, financing or margin, so its results are an authoring diagnostic.
 
 The research evaluator in [`registry/evaluator/engine/fills.py`](registry/evaluator/engine/fills.py) resolves fills on bid and ask bars for research campaigns. It is a separate research tool.
