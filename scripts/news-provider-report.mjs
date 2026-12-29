@@ -14,7 +14,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withDb, FLIP_KIND_PREDICATE } from './supertrend.mjs';
-import { sentinelConfigForInstrument } from './lib/instruments.mjs';
+import { sentinelConfigForInstrument } from '../skills/market-sentinel/scripts/lib/instruments.mjs';
 import { parseSentinelQueryToKeywords, normTitle } from '../skills/market-sentinel/scripts/sentinel_news.mjs';
 
 const NAI = 'newsapi-ai';

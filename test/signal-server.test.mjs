@@ -2922,7 +2922,7 @@ test('NewsAPI.ai modes: dropped primary; client uses NEWSAPI_AI_MODE_VALUES, not
     // primary is gone from the mode UI
     assert.ok(!/NEWSAPI_AI_MODE'.*primary/.test(page), 'primary mode dropped from the select');
   });
-  const { NEWSAPI_AI_MODES } = await import('../scripts/lib/newsapi-ai-source.mjs');
+  const { NEWSAPI_AI_MODES } = await import('../skills/market-sentinel/scripts/lib/newsapi-ai-source.mjs');
   assert.deepEqual(NEWSAPI_AI_MODES, ['auto', 'shadow', 'off'], 'server/skill modes list has no primary');
 });
 
@@ -3018,7 +3018,7 @@ test('viewing a combo lazily backfills historical volume impulses with kind + ba
 // each other: a mode added on one side and forgotten on the other would render a
 // select whose options the server rejects (or hide one it accepts).
 test('GNews modes: the served page\'s client-side list matches the server\'s GNEWS_MODES exactly', async () => {
-  const { GNEWS_MODES } = await import('../scripts/lib/gnews-source.mjs');
+  const { GNEWS_MODES } = await import('../skills/market-sentinel/scripts/lib/gnews-source.mjs');
   await withServer(mkdtempSync(join(tmpdir(), 'ss-')), async ({ base }) => {
     const page = await (await fetch(base + '/')).text();
     const m = /const\s+GNEWS_MODE_VALUES\s*=\s*\[([^\]]*)\]/.exec(page);

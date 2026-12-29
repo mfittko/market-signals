@@ -52,7 +52,7 @@ func (f *fakeModel) messages(t *testing.T, i int) (string, string) {
 	return body.Messages[0].Content, body.Messages[1].Content
 }
 
-// nodeContext is the context case of the recorded Node filter calls.
+// nodeContext is one case of the recorded Node filter or recheck calls.
 type nodeContext struct {
 	Name  string
 	Input struct {

@@ -4,7 +4,7 @@
 // construction (buildPushoverPayload) and transport (sendPushover) are
 // deliberately separate functions for the same reason.
 import { execFileSync } from 'node:child_process';
-import { isSettingOn } from './settings-util.mjs';
+import { isSettingOn } from '../../skills/market-sentinel/scripts/lib/settings-util.mjs';
 
 export const PUSHOVER_SETTING_KEYS = ['PUSHOVER_ENABLED', 'PUSHOVER_TOKEN', 'PUSHOVER_USER'];
 

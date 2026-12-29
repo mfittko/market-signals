@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ESCALATION_LEXICON, GDELT_TONE_ESCALATION_THRESHOLD, computeEscalation,
@@ -12,7 +14,7 @@ import {
   buildGnewsQuery, GNEWS_MAX_QUERY_LEN, normalizeGnewsArticle, markGnewsDuplicates,
   fetchGnewsArticles, resolveGnewsConfig, resolveGnewsSource, TOTAL_CAP,
 } from '../skills/market-sentinel/scripts/sentinel_news.mjs';
-import { loadInstrumentsConfig } from '../scripts/lib/instruments.mjs';
+import { loadInstrumentsConfig } from '../skills/market-sentinel/scripts/lib/instruments.mjs';
 
 // A fetch double: returns `body` (object => JSON) with status 200, or a chosen
 // status. Records the requested url + parsed request body for assertions.
@@ -264,6 +266,22 @@ test('sentinel_news --json (offline escape hatch) emits the documented shape wit
   assert.equal(out.escalation, false);
   assert.ok(typeof out.asOf === 'string');
   assert.equal(out.meta.instrument, 'WTICO/USD');
+});
+
+test('the news tool runs, and the briefing and the article script load, from a copy of skills/ and config/ alone', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-skill-'));
+  try {
+    for (const d of ['skills', 'config']) cpSync(fileURLToPath(new URL(`../${d}`, import.meta.url)), join(dir, d), { recursive: true });
+    const node = (...args) => spawnSync('node', args, { cwd: dir, encoding: 'utf8', timeout: 20000, env: { ...process.env, SENTINEL_NEWS_OFFLINE: '1' } });
+    const news = node('skills/market-sentinel/scripts/sentinel_news.mjs', '--instrument', 'WTICO/USD', '--json');
+    assert.equal(news.status, 0, news.stderr);
+    assert.equal(JSON.parse(news.stdout).meta.instrument, 'WTICO/USD');
+    const load = node('--input-type=module', '-e', `await import('./skills/market-sentinel/scripts/sentinel_briefing.mjs');
+      await import('./skills/fxempire-analysis/scripts/fxempire_articles.mjs');`);
+    assert.equal(load.status, 0, load.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('sentinel_news --instrument with no committed config fails loud, no network attempted', () => {

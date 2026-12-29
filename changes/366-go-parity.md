@@ -1,0 +1,1 @@
+- Platform: the recorders of the Node test data and the offline rehearsal of the alert handover (`TestAlertHandoverKeepsOneSender`) are removed. The recorded JSON files stay as frozen data. `docs/job-owners.md` records the rollback drill of 2026-12-24 and the days without the engine from 2026-12-27 to 2026-12-29 (#366)
