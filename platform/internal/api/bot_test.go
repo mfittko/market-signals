@@ -431,6 +431,8 @@ func TestHealthHoldsThePaidSwitch(t *testing.T) {
 		}
 		if code, h := call(t, "GET", hs.URL+"/api/v1/health", "", "", nil); code != 200 || h["botModelCalls"] != (on == true) {
 			t.Errorf("stored %v: %d %v", on, code, h["botModelCalls"])
+		} else if bots, ok := h["bots"].([]any); !ok || len(bots) != 0 {
+			t.Errorf("without an account and a bot the list must be empty and not null: %v", h["bots"])
 		}
 	}
 }
@@ -474,6 +476,12 @@ func TestSwitchedBotReads(t *testing.T) {
 	const chart = "instruments/wtico-usd"
 	if get(chart, 200)["botState"].(map[string]any)["halted"] != nil || get("health", 200)["halted"] != nil {
 		t.Fatal("unseeded account reported a halt state")
+	}
+	if bots, ok := get("health", 200)["bots"].([]any); !ok || len(bots) != 2 {
+		t.Fatal("an unseeded account must list both bots:", bots)
+	}
+	if decisions, ok := get(chart, 200)["botDecisions"].(map[string]any); !ok || len(decisions) != 0 {
+		t.Fatal("an unseeded account must have an empty decision map:", decisions)
 	}
 	check(ledger.Seed(ctx, st.DB, 1000, e.ResolvedAt))
 	in := ledger.OpenInput{Instrument: e.Instrument, Granularity: &e.Granularity, Side: "long", Notional: 200, Price: 100, Leverage: 2, Stop: 95}
@@ -530,4 +538,7 @@ func TestSwitchedBotReads(t *testing.T) {
 	if failed["llm"].(map[string]any)["lastOkAt"] != nil || latest["lastDecisionAt"] != last || latest["ageMin"] == nil {
 		t.Fatal("failed hold must count for the bot only", failed)
 	}
+	_, err = st.DB.Exec("ALTER TABLE ledger_journal RENAME TO away")
+	check(err)
+	get(chart, 500) // a failed read of the decisions is an error, never a page without them
 }

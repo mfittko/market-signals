@@ -700,6 +700,11 @@ func deskSummarisesInstrumentsAndServesDetailBySlug(t *testing.T, setup setupFun
 	if code != 200 || len(d["candles"].([]any)) != 2 || len(d["trades"].([]any)) != 2 {
 		t.Fatalf("detail: %d %v", code, d)
 	}
+	// without an account and a bot, the page still gets both bot fields
+	state, _ := d["botState"].(map[string]any)
+	if decisions, ok := d["botDecisions"].(map[string]any); !ok || len(decisions) != 0 || state["configured"] != false {
+		t.Fatalf("bot fields: %v %v", d["botState"], d["botDecisions"])
+	}
 	// each granularity names its candle count and newest bar, the larger count first
 	code, d = call(t, "GET", hs.URL+"/api/v1/instruments/xau-usd", "", "", nil)
 	gs, _ := d["granularities"].([]any)
