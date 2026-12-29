@@ -23,8 +23,9 @@ type chatRequest struct {
 	Messages []map[string]any
 	Tools    []struct {
 		Function struct {
-			Name       string
-			Parameters struct {
+			Name        string
+			Description string
+			Parameters  struct {
 				Properties struct{ Page struct{ Enum []string } }
 			}
 		}
@@ -83,7 +84,7 @@ func TestModelSteps(t *testing.T) {
 			names = append(names, def.Function.Name)
 		}
 		m := req.Messages
-		if req.Model != "test" || req.MaxTokens != 8192 || len(names) != 9 || !slices.Contains(names, "sentinel_news") ||
+		if req.Model != "test" || req.MaxTokens != 8192 || len(names) != 10 || !slices.Contains(names, "sentinel_news") ||
 			!slices.Contains(names, "fxempire_articles") || !strings.Contains(m[0]["content"].(string), "untrusted") ||
 			m[0]["role"] != "system" || m[1]["role"] != "user" || m[1]["content"] != "price?" {
 			t.Fatalf("request: %+v", req)
@@ -325,6 +326,65 @@ func TestModelStepsRunAction(t *testing.T) {
 				if !strings.HasPrefix(results[i], strings.TrimSuffix(toolOutput(want), "\n"+runtime.UntrustedClose)) {
 					t.Errorf("result %d is %s, want %s", i, results[i], want)
 				}
+			}
+		})
+	}
+}
+
+func TestModelStepsPriceDistance(t *testing.T) {
+	const done = `{"distance":0.0374,"percent":3.52}`
+	const from, to = "from: expected a price above 0 and at most 1000000000, as 1.0626", "to: expected a price above 0 and at most 1000000000, as 1.0626"
+	for args, want := range map[string]string{ // no result means that the call ends the answer
+		`{"from":1.0626,"to":1.1}`:          done,
+		`{"from":"1.0626","to":"1.1000"}`:   done,
+		`{"from":1,"to":2}`:                 `{"distance":1,"percent":100}`,
+		`{"to":1.1}`:                        from,
+		`{"from":1.0626}`:                   to,
+		`{"from":null,"to":1.1}`:            from,
+		`{"from":true,"to":1.1}`:            from,
+		`{"from":1.0626,"to":[1.1]}`:        to,
+		`{"from":{"price":1},"to":1.1}`:     from,
+		`{"from":0,"to":1.1}`:               from,
+		`{"from":1.0626,"to":-1.1}`:         to,
+		`{"from":1.0626,"to":1000000000.5}`: to,
+		`{"from":"","to":1.1}`:              from,
+		`{"from":"NaN","to":1.1}`:           from,
+		`{"from":1.0626,"to":"1,100"}`:      to,
+		`{"from":1.0626,"to":1.1,"size":2}`: "",
+	} {
+		t.Run(args, func(t *testing.T) {
+			var result string
+			model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, any) {
+				described := false
+				for _, tool := range req.Tools {
+					described = described || tool.Function.Name == priceDistance &&
+						strings.Contains(tool.Function.Description, "Use it for each distance between two prices, and calculate none yourself.")
+				}
+				if !described {
+					t.Errorf("tools: %+v", req.Tools)
+				}
+				if last := req.Messages[len(req.Messages)-1]; last["role"] == "tool" {
+					result = last["content"].(string)
+					return map[string]any{"role": "assistant", "content": "Done"}, "stop"
+				}
+				return map[string]any{"role": "assistant", "tool_calls": []any{toolRequest("1", priceDistance, args)}}, "tool_calls"
+			})
+			var answer string
+			var err error
+			for step := range ModelSteps(model, &ToolGateway{}, "", "") {
+				for text, e := range step(t.Context()) {
+					answer, err = answer+text, errors.Join(err, e)
+				}
+				if err != nil {
+					break
+				}
+			}
+			if want == "" {
+				if err == nil || answer != "" || result != "" {
+					t.Fatalf("answer %q, result %q", answer, result)
+				}
+			} else if err != nil || answer != "Done" || result != toolOutput(want) {
+				t.Fatalf("answer %q, result %q, err %v, want %s", answer, result, err, want)
 			}
 		})
 	}

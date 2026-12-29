@@ -1,0 +1,1 @@
+- Console: the server now calculates the distance between two prices for the copilot, for example from the price to a stop, with the difference in percent. Before, the model subtracted the prices itself and could give a wrong number. A model that gets no tools from the chat, such as Claude Code, still calculates itself (#844)

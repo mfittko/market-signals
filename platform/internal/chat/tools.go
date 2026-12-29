@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
 	"regexp"
 	"slices"
@@ -105,6 +106,8 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 		def("truthsocial_posts", "Recent Trump Truth Social posts.", map[string]any{"hours": limit(336, 24)}),
 		def("live_rates", "FXEmpire rates for comma-separated instrument slugs in one market.",
 			map[string]any{"market": map[string]any{"type": "string", "enum": rateMarkets()}, "slugs": text}, "market", "slugs"),
+		def(priceDistance, "The distance from one price to another: to minus from, and the same in percent of from. Use it for each distance between two prices, and calculate none yourself.",
+			map[string]any{"from": map[string]string{"type": "number"}, "to": map[string]string{"type": "number"}}, "from", "to"),
 		def("save_strategy", "Draft an inactive strategy with a kebab-case name and a 20-4000 character prompt.",
 			draftProperties("save_strategy"), "name", "prompt"),
 		def(saveMemory, "Propose a trader memory. It is not saved. Only the operator's click on the card saves it.",
@@ -301,6 +304,17 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 		market, _ := a["market"].(string)
 		slugs, _ := a["slugs"].(string)
 		return g.liveRates(ctx, market, slugs)
+	case priceDistance:
+		from, err := priceArg(a, "from")
+		if err != nil {
+			return "", err
+		}
+		to, err := priceArg(a, "to")
+		if err != nil {
+			return "", err
+		}
+		// Adding 0 turns a rounded -0 into 0.
+		result = map[string]float64{"distance": math.Round((to-from)*1e5)/1e5 + 0, "percent": math.Round((to-from)/from*1e4)/100 + 0}
 	case fillForm:
 		return g.fillForm(ctx, a)
 	case openPage:
@@ -333,13 +347,23 @@ func (g *ToolGateway) read(ctx context.Context, name string, a map[string]any) (
 }
 
 const (
-	openPage   = "open_page"
-	runAction  = "run_action"
-	draftRule  = "draft_alert_rule"
-	saveMemory = "save_memory"
+	openPage      = "open_page"
+	runAction     = "run_action"
+	draftRule     = "draft_alert_rule"
+	saveMemory    = "save_memory"
+	priceDistance = "price_distance"
 )
 
-// argText reads an argument of open_page. A model can send a run number as a number and no id as null.
+func priceArg(a map[string]any, key string) (float64, error) {
+	text, _ := argText(a[key])
+	price, err := strconv.ParseFloat(text, 64)
+	if err != nil || !(price > 0 && price <= 1e9) { // this form also refuses NaN
+		return 0, Refuse("%s: expected a price above 0 and at most 1000000000, as 1.0626", key)
+	}
+	return price, nil
+}
+
+// argText reads an argument that can be a number or text. A model can send a run number as a number and no id as null.
 func argText(value any) (string, bool) {
 	switch v := value.(type) {
 	case nil:

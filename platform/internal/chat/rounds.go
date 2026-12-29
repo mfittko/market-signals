@@ -128,11 +128,11 @@ func validateReply(msg map[string]any, allowed map[string]map[string]any, round 
 	return calls, nil
 }
 
-// Defs advertises closed objects with primitive and array fields. Reject unknown shapes. Only open_page, run_action and fill_form
+// Defs advertises closed objects with primitive and array fields. Reject unknown shapes. Only open_page, run_action, price_distance and fill_form
 // check the values of their arguments themselves, so that a wrong one gets a recovery and does not end the answer. fill_form also
 // checks the names of its arguments, so it skips the schema check.
 func validToolArgs(name string, schema map[string]any, args string) bool {
-	checksItself := name == openPage || name == runAction
+	checksItself := name == openPage || name == runAction || name == priceDistance
 	var object map[string]any
 	if schema == nil || json.Unmarshal([]byte(args), &object) != nil || object == nil {
 		return false

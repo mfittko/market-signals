@@ -148,12 +148,28 @@ func TestToolAllowlist(t *testing.T) {
 			t.Fatal(def)
 		}
 	}
-	if strings.Join(names, ",") != "fxempire_articles,sentinel_news,truthsocial_posts,live_rates,save_strategy,save_memory,save_gate_prompt,draft_alert_rule" {
+	if strings.Join(names, ",") != "fxempire_articles,sentinel_news,truthsocial_posts,live_rates,price_distance,save_strategy,save_memory,save_gate_prompt,draft_alert_rule" {
 		t.Fatal(names)
 	}
 	for _, name := range append(names, "market_prediction", "trade", "place_order", "save_bot_settings", "activate_strategy", "confirm_memory", "schedule_followup", "create_alert_rule") {
 		if out, failed, err := g.Call(t.Context(), name, []byte("{}")); !failed || err != nil || !strings.Contains(out, runtime.UntrustedOpen) {
 			t.Fatalf("%s: %s %v", name, out, err)
+		}
+	}
+}
+
+func TestToolPriceDistance(t *testing.T) {
+	for args, want := range map[string]string{
+		`{"from":1.0626,"to":1.1000}`:   `{"distance":0.0374,"percent":3.52}`,
+		`{"from":1.1,"to":1.0626}`:      `{"distance":-0.0374,"percent":-3.4}`,
+		`{"from":70,"to":70}`:           `{"distance":0,"percent":0}`,
+		`{"from":1.000001,"to":1}`:      `{"distance":0,"percent":0}`,
+		`{"from":3,"to":4.000006}`:      `{"distance":1.00001,"percent":33.33}`,
+		`{"from":1,"to":1000000000}`:    `{"distance":999999999,"percent":99999999900}`,
+		`{"from":"24010.5","to":24000}`: `{"distance":-10.5,"percent":-0.04}`,
+	} {
+		if out, failed, err := (&ToolGateway{}).Call(t.Context(), priceDistance, []byte(args)); err != nil || failed || out != toolOutput(want) {
+			t.Errorf("%s: %s %v, want %s", args, out, err, want)
 		}
 	}
 }
