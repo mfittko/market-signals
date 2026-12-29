@@ -646,19 +646,20 @@ browser check opens each page of the map.
 reads the state in the given transaction and returns the card, the values of the log row and the change to run. The server
 decides whether an action runs at once or needs a click. `draft_alert_rule` and `save_memory` are chat tools of their own. The
 chat tool `run_action` takes the name of every other action from the map and its arguments: `switch_alert_rule` and
-`delete_alert_rule`, both with `rule`, the number of the rule.
+`delete_alert_rule`, both with `rule`, the number of the rule, and `switch_bot` and `switch_pair_messages`, both with `pair`, such as `XAG/USD M5`, and `on`.
 
 - The change and its row in the table `copilot_actions` are one transaction. A row holds the time, the source `copilot`, the
-  action, the number of the rule or of the memory, the old and the new value. The new value of a created or changed rule and
+  action, the number of the rule or of the memory or else the pair, the old and the new value. The new value of a created or changed rule and
   the old value of a changed or deleted rule are the whole rule as JSON, so the row stays readable when the rule is deleted. The new value of a
   deletion is `deleted`. A switch and its Undo store `on` and `off`. No page shows the table.
 - One answer makes at most one change, draft or card. A refused call and `fill_form` do not count.
-- A refusal changes nothing and shows no card, and the model can call again. An unknown number returns the known rules.
+- A refusal changes nothing and shows no card, and the model can call again. An unknown number returns the known rules,
+  and an unknown pair the bots or the watched pairs, each with its state.
 
 ### Cards that wait for a click
 
-A new or an edited alert rule, the deletion of a rule and a new memory need the click of the operator on a card. A written "yes" confirms
-nothing.
+A new or an edited alert rule, the deletion of a rule, a new memory and the switch of a paper bot or of the flip and impulse messages of
+a watched pair need the click of the operator on a card. A written "yes" confirms nothing.
 
 - The tool call runs the change in a transaction that is always rolled back. A change that the console would refuse gives no
   card, and the model reads the reason.
@@ -668,8 +669,9 @@ nothing.
   model. The text of a memory is the checked argument of the tool call. A failed or stopped turn sends no card.
 - The click sends `{"id":...,"threadId":...}` to `POST /api/v1/chat/confirm`, for a rule draft also with `expiresAt`. The
   transaction of the change builds the card again and compares it with the shown one. For a rule draft it leaves out the
-  new expiry, `watched` and `notes`.
-- The answer is `{"ok":true,"id":<number of the rule or memory>}`, or one of these errors:
+  new expiry, `watched` and `notes`. For a bot it also compares what the notes depend on: the entry of the bot, its active strategy
+  version with the scope, the pause, the halt, the switch for paid decisions and the open positions.
+- The answer is `{"ok":true,"id":<number of the rule or memory>}`, for a pair without `id`, or one of these errors:
 
 | Status | Meaning | The card |
 |---|---|---|
@@ -682,7 +684,11 @@ nothing.
 
 - The api keeps the cards in its memory and runs each at most once. Discard sends no request. A reload or another conversation
   removes the card, and a change of the page keeps it.
-- An open Alerts page reads its rules again after each click (`web/components/ActionCard.tsx`).
+- An open Alerts page reads its rules again after a click for a rule or a memory, and after a click for a pair the tab reads
+  its settings again (`web/components/ActionCard.tsx`).
+- `switch_bot` changes only `enabled` of one entry of `bot.bots`. Its card names each open position of the bot, or each reason why a bot
+  that is switched on opens nothing. The reasons come from the functions that the bot itself uses. `switch_pair_messages` changes
+  only `mutedPairs`.
 
 ### Alert rules that the copilot switches
 
