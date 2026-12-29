@@ -9,9 +9,10 @@ version: 1
 # 127.0.0.1:4123. The recipe reads no env file, uses no data/ file and starts no
 # worker. The api gets a clean environment without provider keys, and its new
 # store names no model provider, so it makes no paid call and sends no message.
-# It reads public prices and headlines, so the charts have candles. The recipe
-# needs go, pnpm and curl. The drive needs WebKit and @playwright/test in the
-# worktree.
+# It reads public prices and headlines, so the instrument chart has candles. The
+# api starts without -seed: a seeded agent puts a Desk tile on a pair without
+# stored candles, and its 503 fails the drive. The recipe needs go, pnpm and
+# curl. The drive needs WebKit and @playwright/test in the worktree.
 uiReview:
   run:
     command: |
@@ -27,7 +28,7 @@ uiReview:
       CI=true pnpm install --frozen-lockfile
       pnpm build
       (cd .. && exec env -i PATH=/usr/bin:/bin HOME="$run" MS_DB_PATH="$run/ms.db" MS_API_ADDR=127.0.0.1:4124 \
-        MS_ALLOWED_ORIGINS=127.0.0.1:4123 MS_WORKER_TOKEN=ui-review MS_INGEST_TOKEN=ui-review "$run/api" -seed) &
+        MS_ALLOWED_ORIGINS=127.0.0.1:4123 MS_WORKER_TOKEN=ui-review MS_INGEST_TOKEN=ui-review "$run/api") &
       exec pnpm exec next start -p 4123 -H 127.0.0.1
     # the console forwards this path to the api, so an answer proves that both run
     readyUrl: "http://127.0.0.1:4123/api/v1/health"
