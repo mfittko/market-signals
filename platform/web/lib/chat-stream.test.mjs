@@ -38,6 +38,16 @@ test('missing done, server errors and malformed frames never expose pending prop
   }
 });
 
+test('a fill event holds a label and fields with a text, and one with another part is refused', async () => {
+  const fill = { type: 'fill', label: 'Strategy text', fields: [{ field: 'Strategy prompt', value: '' }] }, done = frame({ type: 'done', reply: 'ok' });
+  const seen = [];
+  await readChat(new Response(frame(fill) + done).body, new AbortController().signal, e => seen.push(e));
+  assert.deepEqual(seen, [fill]);
+  for (const wrong of [{ save: true }, { label: '' }, { fields: [] }, { fields: undefined }, ...[{ value: 5 }, { value: undefined }, { field: '' }, { selector: 'input' }].map((part) => ({ fields: [{ ...fill.fields[0], ...part }] }))]) {
+    await assert.rejects(readChat(new Response(frame({ ...fill, ...wrong }) + done).body, new AbortController().signal, assert.fail), /invalid/i, JSON.stringify(wrong));
+  }
+});
+
 test('an open event with an unknown page or a malformed id is refused', async () => {
   for (const event of [{ page: 'orders' }, { page: 'https://example.com' }, { page: 'run', id: '../settings' }, { page: 'instrument', id: 'XAG/USD' }, { page: 'runs', label: '' }]) {
     const body = new Response(frame({ type: 'open', id: '', label: 'Page', ...event }) + frame({ type: 'done', reply: 'ok' })).body;

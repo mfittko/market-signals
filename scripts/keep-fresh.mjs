@@ -17,7 +17,7 @@ import {
   applyWatcherSettings, refreshHtfCache,
 } from './supertrend.mjs';
 import { normCombo } from './bot.mjs';
-import { isSettingOn } from './lib/settings-util.mjs';
+import { isSettingOn } from '../skills/market-sentinel/scripts/lib/settings-util.mjs';
 
 // Default ON like sentinelSourceFootnotes: unset/'1'/true is on, '0'/false is off.
 const isKeepFreshOn = (v) => (v === undefined ? true : isSettingOn(v));

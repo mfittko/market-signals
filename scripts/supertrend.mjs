@@ -1244,7 +1244,7 @@ export async function buildFilterPayload({ dbPath, instrument, granularity, sig,
   const { memoriesContext } = await import('./memories.mjs');
   // lazy import: avoids a static cycle (news.mjs imports withDb from here)
   const { sentinelDecisionContext } = await import('./news.mjs');
-  const { isSentinelFootnotesOn } = await import('./lib/newsapi-ai-source.mjs');
+  const { isSentinelFootnotesOn } = await import('../skills/market-sentinel/scripts/lib/newsapi-ai-source.mjs');
   const { resolveNewsProviderEnv } = await import('./lib/news-provider-env.mjs');
   // On-demand paid-provider pull at this decision point (issue #104): fresh news
   // fetched at the moment the flip is judged (fail-open, no-op without a key).
@@ -1978,7 +1978,7 @@ export async function refreshHtfCache(dbPath, combos, cfg, { fetcher = fetchCand
 export async function buildBotContext(dbPath, instrument, { supertrend, trend, backtest, axisGate, settings = {} } = {}) {
   const { memoriesContext } = await import('./memories.mjs');
   const { sentinelDecisionContext } = await import('./news.mjs');
-  const { isSentinelFootnotesOn } = await import('./lib/newsapi-ai-source.mjs');
+  const { isSentinelFootnotesOn } = await import('../skills/market-sentinel/scripts/lib/newsapi-ai-source.mjs');
   const { resolveNewsProviderEnv } = await import('./lib/news-provider-env.mjs');
   return {
     supertrend, trend, backtest, axisGate,

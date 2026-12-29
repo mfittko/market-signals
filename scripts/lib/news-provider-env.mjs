@@ -6,8 +6,8 @@
 // ends up doing nothing on the watcher path, with no error to notice. Callers use
 // this instead of a per-provider resolver, so adding the next provider is one
 // edit here rather than a hunt through every call site.
-import { resolveNewsApiAiSource } from './newsapi-ai-source.mjs';
-import { resolveGnewsSource } from './gnews-source.mjs';
+import { resolveNewsApiAiSource } from '../../skills/market-sentinel/scripts/lib/newsapi-ai-source.mjs';
+import { resolveGnewsSource } from '../../skills/market-sentinel/scripts/lib/gnews-source.mjs';
 
 export function resolveNewsProviderEnv(settings = {}, env = process.env) {
   return { ...resolveNewsApiAiSource(settings, env), ...resolveGnewsSource(settings, env) };

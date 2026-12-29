@@ -88,6 +88,14 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 svg:focus-visible { outline-offset: -2px; } /* the buttons above the chart touch it, and an outer ring would cross them */
 .form { display: grid; gap: 10px; }
 .form label { display: grid; gap: 3px; font-size: var(--fs-small); color: var(--muted); }
+/* A field that the copilot filled in, until the operator edits or saves it. The text is copilot-fill.ts FILLED; the empty alternative
+   keeps it out of the name of the field, which has it as its description. */
+.page [data-filled] { border: 2px dashed var(--warn); }
+.form label:has([data-filled])::after { content: 'Filled in by the copilot, not saved' / ''; display: block; color: var(--warn); }
+form.filter-form:has([data-filled]) { align-items: start; } /* the description of one field does not move the field beside it */
+.form label:has([type=checkbox][data-filled]) { justify-self: start; border: 2px dashed var(--warn); padding: 4px 6px; }
+.save-filled { display: flex; align-items: center; gap: 8px; } .save-filled button { flex: none; } .save-filled span { display: none; color: var(--warn); font-size: 13px; }
+form:has([data-filled]) .save-filled span { display: inline; }
 ::placeholder { color: var(--muted); opacity: 1; }
 select.unread { background: var(--surface-2); color: var(--muted); border-color: var(--border); opacity: 1; cursor: not-allowed; } /* :disabled would flash on each load and save */
 /* the strategy over the full width, then the allocation with its button */

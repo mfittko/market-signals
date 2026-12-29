@@ -63,6 +63,13 @@ second control plane on the same file exits with code 1 before it binds a port, 
 the holder. The OS releases the lock when the holder exits, also after `kill -9`. The lock is per file, so the two
 stacks do not block each other.
 
+At its start the control plane also compares `PRAGMA user_version` of the file with the number of its own migrations. A
+failed deploy restores the old programs and leaves the database as it is, so the file can be newer than the program. The
+control plane then starts, logs one warning and lists `schema_newer` in `degraded` of `/api/v1/health`. The console
+shows its text, the watchdog pushes it after 10 minutes, and the copilot gets it with the data of the page. The condition
+is gone after a control plane with the same or a newer schema version starts. Deploy the newer version again, or restore a
+backup from before the deploy.
+
 In the console:
 
 1. Start a run. The "New research run" picker lists only LLM agents that have a strategy, so it stays empty
@@ -589,11 +596,35 @@ actions. An action is the name of a chat tool that makes a draft or a proposal, 
 visible label or the accessible name of the control or of its group. `Tab` and `Strategy text` are plain descriptions. So a
 name can be missing on the screen, and the system text says so. The file holds no live value and no secret.
 
-- Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,000 tokens, also for a model
-  without tools. The text says that only the operator uses the filters and forms.
+- Go embeds the file as `chat.Pages`. The system text of each chat request holds it, about 1,200 tokens, also for a model
+  without tools. The text says that only the operator saves a form.
 - The running console does not read the file. `pnpm test` compares it with the menu and with `web/lib/copilot-pages.ts`, and
   two Go tests compare its actions with the chat tools and with the actions of `run_action`. Change the file together with a
   page, its filters or its forms.
+
+### Filters and forms that the copilot fills in
+
+The chat tool `fill_form` takes the name of a form and a list of fields with their values. The form `filters` stands for the
+filters of the page. The tool stores nothing, and no code presses Save (`internal/chat/fill.go`, `web/lib/copilot-fill.ts`).
+
+- `values` in the map holds the closed lists that never change. The markets, the instruments of the Runs page and the pairs
+  of the Evaluation page come from the database. A number passes the check of its setting. The strategy text has at most
+  32,768 bytes. `filterMaxCompletionTokens`, `NEWSAPI_AI_MODE` and `GNEWS_MODE` stay out of the map, because they change paid calls.
+- The server checks all fields before it sends one event, `{"type":"fill","label":...,"fields":[{"field":...,"value":...}]}`.
+  A refusal names the valid names or values, or the page to open first, and the model can call again. The tool result does
+  not tell whether the console filled in the fields.
+- The console finds each control by its attribute `data-copilot`, which holds the name of the map. It sets the value and sends
+  the event of a user, so the page keeps the only state. It refuses a password field, a locked field and a value that the
+  control does not offer. A field of a new form needs the attribute, a `<form>` with a submit button and the box
+  `.save-filled` around that button.
+- The fields belong to the page that the copilot saw at the question, or to the page that it opened later in the answer. When
+  this page and all the fields are not there within 5 seconds, nothing is filled in, and the conversation shows "Not filled in".
+  A question sees no open strategy while the wizard is open, while the strategy loads and when it has no active version. Its
+  answer can fill in a strategy text only after it opened that strategy by name.
+- A filled field of a form has a dashed frame and the text "Filled in by the copilot, not saved", which also stands beside
+  Save. An edit of the field, a press of Save and a new text of the page end the mark. A filter has no mark.
+- When the operator typed on the page and a field of the form has no mark, the console asks first. Text of the copilot alone
+  asks nothing here, but it counts as typed text when the copilot leaves the page.
 
 ### Pages that the copilot opens
 
@@ -628,7 +659,7 @@ The chat tool `run_action` takes the name of an action from the map and its argu
 - A refusal changes nothing, and the model can call again: a rule that already has the wanted state, a fired or expired rule,
   the limit of active rules, a wrong argument, or an unknown number, which also returns the known rules. An argument that the
   tool does not have ends the answer.
-- One answer makes at most one change, draft or proposal. The drafts and `save_memory` count too, and a refused call does not.
+- One answer makes at most one change, draft or proposal. The drafts and `save_memory` count too. A refused call and `fill_form` do not.
 - `POST /api/v1/chat/undo` with `{"id": "<id of the event>"}` reverses the change and adds a row that names the reversed one in
   `reverses`. That column is unique, so an Undo works once, also after a restart of the api. It answers 409 with the reason
   when the change is already undone, the rule was switched again, fired, expired or was deleted, or the limit of active rules

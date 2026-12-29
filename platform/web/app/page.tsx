@@ -250,10 +250,10 @@ export default function Desk() {
           <div className="inst-grid" style={gridStyle}>{favRows.map(tile)}</div>
         </section>}
         <div className="filters">
-          <div className="seg" role="group" aria-label="Market">
-            {markets.map((m) => <button key={m} aria-pressed={market === m} onClick={() => setMarket(m)}>{m}</button>)}
+          <div className="seg" role="group" aria-label="Market" data-copilot="Market">
+            {markets.map((m) => <button key={m} value={m} aria-pressed={market === m} onClick={() => setMarket(m)}>{m}</button>)}
           </div>
-          <label className="switch"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Only with a bot or agent ({rows.filter(isActive).length} of {rows.length})</label>
+          <label className="switch"><input type="checkbox" data-copilot="Only with a bot or agent" checked={active} onChange={(e) => setActive(e.target.checked)} /> Only with a bot or agent ({rows.filter(isActive).length} of {rows.length})</label>
         </div>
         {shown.length === 0 ? (
           <Card><div className="empty">{rows.length === 0 ? 'No instruments yet. The api adds them when it starts. Read the api log, then restart the api.'

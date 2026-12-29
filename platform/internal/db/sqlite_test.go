@@ -226,6 +226,11 @@ func TestSQLiteSchemaAppliesOnceAndCompletely(t *testing.T) {
 	if version != 13 {
 		t.Fatalf("user_version = %d, want 13", version)
 	}
+	for files, want := range map[int]bool{12: true, 13: false} {
+		if newer, err := db.SchemaNewer(ctx, d, migrationsThrough(t, files)); err != nil || newer != want {
+			t.Errorf("a program with %d migrations: newer = %v, want %v (%v)", files, newer, want, err)
+		}
+	}
 }
 
 // migrationsThrough is the first n migrations.

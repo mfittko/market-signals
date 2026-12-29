@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { fetchSentinelNews, DEFAULT_HOURS as NEWS_DEFAULT_HOURS } from './sentinel_news.mjs';
 import {
   sentinelConfigForInstrument, findInstrumentBySlug, loadInstrumentsConfig, SYMBOL_TO_SLUG,
-} from '../../../scripts/lib/instruments.mjs';
+} from './lib/instruments.mjs';
 
 export const DEFAULT_HOURS = NEWS_DEFAULT_HOURS;
 export const MAX_HEADLINES_PER_INSTRUMENT = 5;
@@ -110,7 +110,7 @@ export function loadFixtureInstruments(fixturePath) {
 }
 
 // Committed instruments = every candle symbol with a sentinel query in
-// config/instruments.yaml (scripts/lib/instruments.mjs's SYMBOL_TO_SLUG
+// config/instruments.yaml (lib/instruments.mjs's SYMBOL_TO_SLUG
 // bridge) — never guess a query for anything not committed there.
 export function defaultInstruments() {
   return Object.keys(SYMBOL_TO_SLUG);

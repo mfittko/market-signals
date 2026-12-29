@@ -10,7 +10,7 @@
 // imports news.mjs at call sites instead, the same lazy-import convention it
 // already uses for bot.mjs/memories.mjs/signal-server.mjs to dodge cycles).
 import { withDb, trackedInstruments } from './supertrend.mjs';
-import { sentinelConfigForInstrument, loadInstrumentsConfig } from './lib/instruments.mjs';
+import { sentinelConfigForInstrument, loadInstrumentsConfig } from '../skills/market-sentinel/scripts/lib/instruments.mjs';
 import {
   fetchSentinelNews, createGdeltThrottle, resolveNewsApiAiConfig, resolveGnewsConfig, normTitle,
 } from '../skills/market-sentinel/scripts/sentinel_news.mjs';

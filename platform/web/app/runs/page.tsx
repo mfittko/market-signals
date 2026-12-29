@@ -91,12 +91,12 @@ export default function Home() {
 
       <div className="filters" style={{ alignItems: 'center' }}>
         <label className="small muted">Instrument{' '}
-          <select value={inst} onChange={(e) => changeFilter({ ...filter, inst: e.target.value })} aria-label="Filter by instrument">
+          <select value={inst} onChange={(e) => changeFilter({ ...filter, inst: e.target.value })} aria-label="Filter by instrument" data-copilot="Instrument">
             <option value="all">All instruments</option>
             {instruments.map((i) => <option key={i} value={i}>{i}</option>)}
           </select>
         </label>
-        <label className="small tap"><input type="checkbox" checked={filter.problems} onChange={(e) => changeFilter({ ...filter, problems: e.target.checked })} /> Only failed or rejected</label>
+        <label className="small tap"><input type="checkbox" data-copilot="Only failed or rejected" checked={filter.problems} onChange={(e) => changeFilter({ ...filter, problems: e.target.checked })} /> Only failed or rejected</label>
       </div>
 
       {fault && healthCard}

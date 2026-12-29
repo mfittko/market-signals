@@ -5,6 +5,7 @@
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
 // but 127.0.0.1 fails its scenario, so E2E_BASE_URL must use 127.0.0.1.
+// The scenarios of the filters and forms that the copilot fills in read the names and values in internal/chat/pages.json.
 //   E2E_BASE_URL         console origin (default http://127.0.0.1:13000)
 //   E2E_OUT              failure artifacts: one screenshot per failing scenario and lines appended
 //                        to failures.jsonl; nothing there is deleted, so the smoke's artifacts stay
@@ -734,6 +735,9 @@ scenario('on a phone the copilot closes when it opens a page, and its answer con
   await expect(copilotButton(page)).toBeFocused();
   await expect(status).toHaveCount(1);
   await staysOn(page, '/portfolio');
+  // the line about a filled field stands in the closed panel, so the status announces it
+  await chats.send(1, opening('settings', '', 'Settings'), filling('Tab: Theme', { Tab: 'Theme' }));
+  await expect(page.getByRole('status').filter({ hasText: 'Filled in Tab: Theme' })).toHaveCount(1, { timeout: WAIT_MS });
 });
 
 const switched = (rule, state) => ({ type: 'change', id: String(rule + 4), label: `Alert rule ${rule}, SMOKE/TEST M5`, state });
@@ -3127,6 +3131,280 @@ scenario('the Evaluation page shows the bot decisions of the selected pair', asy
     await see(reason('DEFAULT/PAIR'), 'Reason for DEFAULT/PAIR', 'console.log');
     want(await select.count() === 0, 'the page shows a select without configured bots');
     requested('');
+  }
+});
+
+const TEXT_FORM = 'Strategy text', SETTINGS_FORM = 'Signal filter and news';
+const filling = (label, values) => ({ type: 'fill', label, fields: Object.entries(values).map(([field, value]) => ({ field, value })) });
+const writing = (text) => filling(TEXT_FORM, { 'Strategy prompt': text });
+const COPILOT_SETTINGS = { 'Fresh flip window': '3', 'Impulse volume multiple': '2.5', 'Impulse volume window': '30', 'Impulse cooldown': '4', 'Show source footnotes on breaking news': 'off' };
+const control = (page, field) => page.locator(`main [data-copilot="${field}"]`);
+const besideSave = (page, form) => control(page, form === TEXT_FORM ? 'Strategy prompt' : 'Fresh flip window').locator('xpath=ancestor::form').getByText('Filled in by the copilot, not saved', { exact: true });
+const isFilled = async (page, form, fields) => {
+  for (const field of fields) {
+    await expect(control(page, field), field).toHaveAttribute('data-filled', '');
+    await expect(control(page, field), field).toHaveAccessibleDescription('Filled in by the copilot, not saved');
+    // the dashed frame of a checkbox stands around its label
+    expect(await control(page, field).evaluate((el) => getComputedStyle(el.type === 'checkbox' ? el.closest('label') : el).borderStyle), field).toBe('dashed');
+  }
+  await expect(besideSave(page, form)).toBeVisible();
+};
+const isUnmarked = async (page, form) => {
+  await expect(page.locator('main [data-filled]')).toHaveCount(0);
+  await expect(besideSave(page, form)).toBeHidden();
+};
+const replaces = (page) => page.getByRole('dialog', { name: 'Replace your text?', exact: true });
+// the requests of the page that can store something
+const writesOf = (page) => {
+  const sent = [];
+  page.on('request', (r) => { if (r.method() !== 'GET' && r.url().startsWith(BASE + '/api/v1/')) sent.push(r); });
+  return sent;
+};
+const shown = (page) => page.evaluate(() => [...document.querySelectorAll('main form [data-copilot]')].map((el) => (el.type === 'checkbox' ? el.checked ? 'on' : 'off' : el.value)));
+
+scenario('the copilot fills in the strategy text, and only Save sends the shown text', async (page) => {
+  const name = 'e2e-fill', stored = 'Stored text.', text = 'Text of the copilot.\nClose after 20 bars.';
+  await createStrategy(name, stored);
+  const chats = await holdChats(page), writes = writesOf(page);
+  await openCopilotOn(page, `/strategies?name=${name}`);
+  await holds(promptBox(page), stored, 'api.log');
+  await askOpen(page, chats, 0, writing('First text.'));
+  await holds(promptBox(page), 'First text.', 'console.log');
+  await isFilled(page, TEXT_FORM, ['Strategy prompt']);
+  await expect(line(page)).toHaveText('Filled in Strategy text');
+  // a marked field is replaced without a question
+  await chats.send(0, writing(text));
+  await holds(promptBox(page), text, 'console.log');
+  await expect(replaces(page)).toBeHidden();
+  await isFilled(page, TEXT_FORM, ['Strategy prompt']);
+  expect(await chats.running(0), 'the answer runs').toBe(true);
+  await finish(page, chats, 0);
+  // Discard takes the text of the copilot away, and so does an edit of the operator with its mark
+  await button(page, 'Discard changes').click();
+  await holds(promptBox(page), stored, 'console.log');
+  await isUnmarked(page, TEXT_FORM);
+  await askOpen(page, chats, 1, writing(text));
+  await isFilled(page, TEXT_FORM, ['Strategy prompt']);
+  await promptBox(page).press('End');
+  await promptBox(page).pressSequentially('!');
+  await isUnmarked(page, TEXT_FORM);
+  await chats.send(1, writing(text));
+  await answer(replaces(page), 'Replace');
+  await holds(promptBox(page), text, 'console.log');
+  await isFilled(page, TEXT_FORM, ['Strategy prompt']);
+  await finish(page, chats, 1);
+  expect(writes.map((r) => r.url()), 'writes before Save').toEqual([]);
+  await page.route(`${detailOf(name)}/versions`, (route) => route.fulfill({ status: 500, json: { error: 'Not stored' } }));
+  await button(page, 'Save as v2').click();
+  await see(page.locator('main').getByRole('alert').filter({ hasText: 'Not stored' }), 'Not stored', 'console.log');
+  await isUnmarked(page, TEXT_FORM);
+  await holds(promptBox(page), text, 'console.log');
+  expect(writes.map((r) => r.postDataJSON())).toEqual([{ prompt: text, baseVersion: 1, editedVersion: 1 }]);
+});
+
+scenario('the copilot fills in the settings of the signal filter, and only Save sends the shown values', async (page) => {
+  const chats = await holdChats(page), writes = writesOf(page), fields = Object.keys(COPILOT_SETTINGS);
+  const { revision } = await api('GET', '/settings');
+  await page.route(BASE + '/api/v1/settings', (route) => (route.request().method() === 'GET' ? route.continue() : route.fulfill({ status: 500, json: { error: 'Not stored' } })));
+  await openCopilotOn(page, '/settings');
+  await askOpen(page, chats, 0, filling(SETTINGS_FORM, COPILOT_SETTINGS));
+  // the form stands in another tab
+  await expect(page.getByRole('tab', { name: 'Filter', exact: true })).toHaveAttribute('aria-selected', 'true', { timeout: WAIT_MS });
+  await isFilled(page, SETTINGS_FORM, fields);
+  expect(await shown(page)).toEqual(Object.values(COPILOT_SETTINGS));
+  await expect(page.getByRole('textbox', { name: 'Fresh flip window (bars)', exact: true })).toHaveValue('3'); // the description is no part of the name
+  // an edit ends the mark of its field only, and the other fields still take a value without a question
+  await control(page, 'Fresh flip window').fill('5');
+  await expect(page.locator('main [data-filled]')).toHaveCount(4);
+  await chats.send(0, filling(SETTINGS_FORM, { 'Impulse cooldown': '6' }));
+  await expect(control(page, 'Impulse cooldown')).toHaveValue('6');
+  await expect(replaces(page)).toBeHidden();
+  await finish(page, chats, 0);
+  expect(writes.map((r) => r.url()), 'writes before Save').toEqual([]);
+  await button(page, 'Save').filter({ visible: true }).click();
+  await see(page.locator('main').getByRole('alert').filter({ hasText: 'Not stored' }), 'Not stored', 'console.log');
+  await isUnmarked(page, SETTINGS_FORM);
+  expect(writes.map((r) => r.postDataJSON())).toEqual([{ freshBars: 5, impulseVolMult: 2.5, impulseVolWindow: 30, impulseCooldownBars: 6, sentinelSourceFootnotes: '0', baseRevision: revision }]);
+});
+
+scenario('each filter and form field of the map has its control, and the copilot sets each filter', async (page) => {
+  const map = JSON.parse(readFileSync(join(here, '../../internal/chat/pages.json'), 'utf8'));
+  await createStrategy('e2e-filter', 'Text.');
+  const { agents: [seeded] } = await api('GET', '/agents'), { runs: [stored] } = await api('GET', '/runs?limit=1');
+  const run = (id, more) => ({ ...stored, id, status: 'succeeded', instrument: 'SMOKE/TEST', agentName: `Agent ${id}`, proposal: { action: 'open', side: 'long', reasoning: 'x' }, validation: { valid: true, reasons: [] }, ...more });
+  await page.route(/\/api\/v1\/runs\?limit=(40|50)$/, (route) => route.fulfill({ json: { runs: [run(9001), run(9002, { status: 'failed' }), run(9003, { instrument: 'OTHER/TEST' })] } }));
+  const signal = { instrument: 'SMOKE/TEST', granularity: 'M5', time: '2026-12-20T12:00:00Z', kind: 'supertrend-flip', signal: 'buy', price: 70, verdict: null, reason: null, notified: 0 };
+  await page.route('**/api/v1/signals?*', (route) => route.fulfill({ json: { signals: [signal] } }));
+  const settings = await api('GET', '/settings');
+  settings.settings.bot = { bots: { 'WTICO/USD|M5': { enabled: true }, 'NAS100/USD | H1': { enabled: false } } };
+  await page.route('**/api/v1/settings', (route) => route.fulfill({ json: settings }));
+  const main = page.locator('main'), tiles = page.locator('.tile'), total = (await api('GET', '/desk')).instruments.length;
+  const has = (text, yes = true) => () => expect(main.getByText(text)).toHaveCount(yes ? 1 : 0, { timeout: WAIT_MS });
+  // the steps of each filter: a value and what the page shows after it
+  const steps = {
+    desk: [['Only with a bot or agent', 'off', () => expect(tiles).toHaveCount(total)], ['Market', 'test', () => expect(tiles).toHaveCount(1)], ['Market', 'all', () => expect(tiles).toHaveCount(total)], ['Only with a bot or agent', 'on', () => expect(tiles).not.toHaveCount(total)]],
+    evaluation: [['Instrument and timeframe', 'NAS100/USD H1', () => page.waitForURL(/instrument=NAS100%2FUSD&granularity=H1$/)]],
+    strategies: [['Filter strategies', 'Archived', () => expect(listRow(page, 'e2e-filter')).toHaveCount(0)], ['Filter strategies', 'All', () => expect(listRow(page, 'e2e-filter')).toHaveCount(1)]],
+    runs: [['Instrument', 'SMOKE/TEST', has('#9003', false)], ['Only failed or rejected', 'on', has('#9001', false)], ['Instrument', 'All instruments', has('#9002')]],
+    alerts: [['hide filtered-out signals', 'off', has('Buy flip SMOKE/TEST M5 at 70')], ['Kind', 'Agent proposals', has('Buy flip SMOKE/TEST M5 at 70', false)], ['Kind', 'Signals', has('Agent 9001 proposes to open long', false)]],
+    settings: [['Tab', 'Theme', () => expect(main.getByRole('group', { name: 'Colours', exact: true })).toBeVisible()], ['Tab', 'Bots', () => expect(main.getByRole('group', { name: 'Colours', exact: true })).toBeHidden()]],
+  };
+  const chats = await holdChats(page), writes = writesOf(page);
+  for (const { name, title, filters = [], forms = [], values = {} } of map.filter((p) => p.filters || p.forms)) {
+    if (name === 'runs') await page.route(BASE + '/api/v1/agents', (route) => route.fulfill({ json: { agents: ['SMOKE/TEST', 'OTHER/TEST'].map((instrument, i) => ({ ...seeded, id: `a${i}`, instrument, runtime: 'llm', strategyName: 'Trend' })) } }));
+    await openCopilotOn(page, name === 'desk' ? '/' : name === 'strategies' ? '/strategies?name=e2e-filter' : `/${name}`);
+    const fields = [...filters, ...forms.flatMap((f) => f.fields)];
+    await expect(page.locator('main [data-copilot]'), title).toHaveCount(fields.length, { timeout: WAIT_MS });
+    for (const field of fields) {
+      await expect(control(page, field), `${title}: ${field}`).toHaveCount(1);
+      const { type, offers } = await control(page, field).evaluate((el) => ({ type: el.type, offers: el.type === 'checkbox' ? ['on', 'off'] : el.options ? [...el.options].map((o) => o.text) : el.matches('div') ? [...el.querySelectorAll('button')].map((b) => b.value) : undefined }));
+      expect(type, field).not.toBe('password');
+      if (values[field]) expect(offers, `${title}: the values of ${field}`).toEqual(values[field]);
+    }
+    expect([...new Set(steps[name].map(([field]) => field))].sort(), `the checked filters of ${title}`).toEqual([...filters].sort());
+    await ask(page, 'Question 0');
+    for (const [field, value, check] of steps[name]) {
+      await chats.send(0, filling(`${field}: ${value}`, { [field]: value }));
+      await expect(line(page)).toHaveText(`Filled in ${field}: ${value}`, { timeout: WAIT_MS });
+      await check();
+    }
+    await expect(page.locator('main [data-filled]')).toHaveCount(0);
+  }
+  expect(writes.map((r) => r.url())).toEqual([]);
+});
+
+scenario('with typed text the copilot asks before it fills in a form, and it asks before it leaves its own text', async (page) => {
+  const name = 'e2e-fill-asks';
+  await createStrategy(name, 'Stored text.');
+  const chats = await holdChats(page), writes = writesOf(page);
+  const forms = [[TEXT_FORM, `/strategies?name=${name}`, 'Strategy prompt', 'Typed text.', 'Text of the copilot.'], [SETTINGS_FORM, '/settings#filter', 'Impulse cooldown', '9', '4']];
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    for (const [form, path, name, typed, text] of forms) {
+      await page.goto('about:blank'); // a change of the hash alone loads no page
+      await page.goto(BASE + path, { waitUntil: 'load' });
+      const field = control(page, name);
+      await expect(field, `${form} at ${width} px`).toBeVisible({ timeout: WAIT_MS });
+      await field.fill(typed);
+      await openCopilot(page);
+      await askOpen(page, chats, 0, filling(form, { [name]: text }));
+      await see(replaces(page).getByText(`“${form}”`), 'the question with the name of the form', 'console.log');
+      await answer(replaces(page), 'Cancel');
+      await expect(line(page)).toHaveText(`Not filled in: ${form}`);
+      await expect(field).toHaveValue(typed);
+      await isUnmarked(page, form);
+      await chats.send(0, filling(form, { [name]: text }));
+      await answer(replaces(page), 'Replace');
+      await expect(line(page)).toHaveText(`Filled in ${form}`);
+      await expect(field).toHaveValue(text);
+      await expect(field).toHaveAttribute('data-filled', '');
+      if (form === SETTINGS_FORM) { // one press of Replace fills in several fields
+        const two = { 'Fresh flip window': '3', 'Impulse volume multiple': '2.5' };
+        await copilot(page).getByRole('button', { name: 'Close', exact: true }).click(); // on a phone the open panel covers the page
+        await field.fill(typed);
+        await openCopilot(page);
+        await chats.send(0, filling(form, two));
+        await answer(replaces(page), 'Replace');
+        for (const [other, value] of Object.entries(two)) await expect(control(page, other), other).toHaveValue(value);
+        await isFilled(page, form, Object.keys(two));
+        await expect(field).toHaveValue(typed);
+      }
+      // text of the copilot alone counts as text of the page too
+      await page.reload({ waitUntil: 'load' });
+      await openCopilot(page);
+      await askOpen(page, chats, 0, filling(form, { [name]: text }));
+      await expect(line(page)).toHaveText(`Filled in ${form}`, { timeout: WAIT_MS });
+      await chats.send(0, SMOKE);
+      await answer(leaves(page), 'Cancel');
+      await expect(field).toHaveValue(text);
+      await expect(field).toHaveAttribute('data-filled', '');
+    }
+  }
+  expect(writes.map((r) => r.url())).toEqual([]);
+});
+
+scenario('one answer opens a strategy and fills in its text, and a page or a field that is missing after 5 seconds changes nothing', async (page) => {
+  const [one, two] = ['e2e-fill-one', 'e2e-fill-two'];
+  for (const name of [one, two]) await createStrategy(name, `Text of ${name}.`);
+  const chats = await holdChats(page);
+  await page.clock.install();
+  await openCopilotOn(page, '/portfolio');
+  const read = await heldBy(page, detailOf(one), () => askOpen(page, chats, 0, opening('strategies', one, `Strategies, ${one}`)));
+  await chats.send(0, writing('With a time stop.'));
+  await read.continue();
+  await holds(promptBox(page), 'With a time stop.', 'api.log');
+  await isFilled(page, TEXT_FORM, ['Strategy prompt']);
+  await expect(line(page)).toHaveText('Filled in Strategy text');
+  // a broken connection keeps the line and the text
+  await chats.fail(0);
+  await see(copilot(page).getByRole('alert').filter({ hasText: 'Load failed' }), 'Load failed', 'console.log');
+  await expect(line(page)).toHaveText('Filled in Strategy text');
+  await isFilled(page, TEXT_FORM, ['Strategy prompt']);
+  // the strategy behind the open wizard takes the text only after its read ends
+  await openCopilotOn(page, `/strategies?name=${one}`);
+  await holds(promptBox(page), `Text of ${one}.`, 'api.log');
+  await button(page, 'New strategy').click();
+  const again = await heldBy(page, detailOf(one), () => askOpen(page, chats, 0, opening('strategies', one, `Strategies, ${one}`)));
+  await chats.send(0, writing('With a time stop.'));
+  await expect(line(page)).toContainText(`Opened Strategies, ${one}`);
+  await page.waitForTimeout(500); // a wrong fill would follow within this time
+  await expect(promptBox(page)).toHaveCount(0);
+  await expect(line(page)).toContainText(`Opened Strategies, ${one}`);
+  await again.continue();
+  await holds(promptBox(page), 'With a time stop.', 'api.log');
+  await isFilled(page, TEXT_FORM, ['Strategy prompt']);
+  await expect(line(page)).toHaveText('Filled in Strategy text');
+  await finish(page, chats, 0);
+  const late = async (n, event) => {
+    await chats.send(n, event);
+    await page.clock.runFor(4000);
+    await expect(conversation(page).locator('.bubble').last()).not.toContainText('illed in');
+    await page.clock.runFor(2000);
+    await expect(line(page)).toHaveText(`Not filled in: ${event.label}`);
+    await finish(page, chats, n);
+  };
+  // the operator opened another strategy during the answer, also after a question in the wizard, and later another page
+  for (const wizard of [false, true]) {
+    await openCopilotOn(page, `/strategies?name=${one}`);
+    await holds(promptBox(page), `Text of ${one}.`, 'api.log');
+    if (wizard) await button(page, 'New strategy').click();
+    await askOpen(page, chats, 0, { type: 'tool', name: 'fill_form', state: 'running' });
+    await listRow(page, two).click();
+    await holds(promptBox(page), `Text of ${two}.`, 'api.log');
+    await late(0, writing('For the first strategy.'));
+    await holds(promptBox(page), `Text of ${two}.`, 'console.log');
+  }
+  await askOpen(page, chats, 1, opening('strategies', two, `Strategies, ${two}`));
+  await expect(line(page)).toContainText(`Opened Strategies, ${two}`);
+  await goTo(page, '/runs');
+  await late(1, writing('For the second strategy.'));
+  // a field without its value, a password field and an address find no control
+  await openCopilotOn(page, '/settings#models');
+  await page.getByLabel(/key/i).filter({ visible: true }).first().evaluate((el) => { el.dataset.copilot = 'Key'; });
+  await askOpen(page, chats, 0, opening('settings', '', 'Settings'));
+  await late(0, filling('Key', { Key: 'x' }));
+  expect(await control(page, 'Key').evaluate((el) => [el.type, el.value])).toEqual(['password', '']);
+  // a connection that breaks while the fields are awaited keeps the line too
+  await askOpen(page, chats, 1, filling('Tab: https://example.com/', { Tab: 'https://example.com/' }));
+  await chats.fail(1);
+  await expect(line(page)).toHaveText('Not filled in: Tab: https://example.com/');
+  await staysOn(page, '/settings#models');
+});
+
+scenario('the description stands beside Save of the signal filter whenever Save is in view', async (page) => {
+  const chats = await holdChats(page);
+  for (const [width, height] of [[390, 844], [844, 340]]) {
+    await page.setViewportSize({ width, height });
+    await openCopilotOn(page, '/settings#filter');
+    await askOpen(page, chats, 0, filling(SETTINGS_FORM, COPILOT_SETTINGS));
+    await expect(line(page)).toHaveText(`Filled in ${SETTINGS_FORM}`, { timeout: WAIT_MS });
+    await copilot(page).getByRole('button', { name: 'Close', exact: true }).click();
+    const save = button(page, 'Save').filter({ visible: true }), text = besideSave(page, SETTINGS_FORM);
+    await save.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await expect(save).toBeInViewport({ ratio: 0.99 });
+    await expect(text, `the description at ${width} px`).toBeInViewport({ ratio: 0.99 });
+    const [a, b] = [await save.boundingBox(), await text.boundingBox()];
+    expect(b.x >= a.x + a.width && b.y < a.y + a.height && b.y + b.height > a.y, `${width} px: ${JSON.stringify([a, b])}`).toBe(true);
   }
 });
 

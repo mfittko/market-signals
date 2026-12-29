@@ -2873,6 +2873,28 @@ Object.assign(PAGE_CHECKS, {
     };
     const goto = (path) => async () => { await stubFeed(page); await page.goto(BASE + path, { waitUntil: 'load' }); };
     const strategies = async () => { const { dialog } = await openStrategies(page, {}); await dialog.getByRole('button', { name: 'Cancel' }).click(); };
+    // the next answer fills in the strategy text, with the panel beside the page or over it, and then without the panel
+    const filledText = async (what) => {
+      const fill = { type: 'fill', label: 'Strategy text', fields: [{ field: 'Strategy prompt', value: `Prompt of the copilot.\n${'A longer line of the text. '.repeat(20)}` }] };
+      await page.route(BASE + '/api/v1/chat', (route) => route.fulfill({ contentType: 'text/event-stream', body: [answer[0], fill, ...answer.slice(2)].map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') }));
+      await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Add a time stop');
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+      await page.locator('.opened').getByText('Filled in Strategy text', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      for (const open of [true, false]) {
+        if (!open) await page.getByRole('button', { name: 'Close', exact: true }).click();
+        await measure(`${what} with a filled text`, open, COPILOT_SIZES);
+        for (const size of COPILOT_SIZES) {
+          await page.setViewportSize(size);
+          const seen = await page.evaluate(() => {
+            const [save, text] = document.querySelector('form:has([data-filled]) .save-filled').children;
+            save.scrollIntoView({ block: 'center' });
+            return [save, text].map((el) => { const { left, right, top, bottom } = el.getBoundingClientRect(); return { left, right, top, bottom }; });
+          });
+          expect(seen.every((b) => b.right > b.left && b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height) && seen[1].left >= seen[0].right,
+            `the description beside Save at ${size.width} by ${size.height} px: ${JSON.stringify(seen)}`);
+        }
+      }
+    };
     for (const [what, load] of [['the Desk', () => openDesk(page, deskState())], ['Portfolio', () => CHART_PAGES.portfolio(page)], ['Strategies', strategies], ['Runs', goto('/runs')],
       ['Alerts', () => openFeed(page)], ['Settings', () => openSettings(page)], ['Missed decisions', goto('/runs/coverage')], ['the instrument page', () => CHART_PAGES.instrument(page)]]) {
       // the answer on the instrument page also opens a page with the longest name, and the way back keeps the line "Opened"
@@ -2901,6 +2923,7 @@ Object.assign(PAGE_CHECKS, {
       await measure(what, true, COPILOT_SIZES);
       const unnamed = await page.evaluate(unnamedControls), low = await page.evaluate(lowControls);
       expect(!unnamed.length && !low.length, `${what}: controls without a name or too low: ${[...unnamed, ...low].join('; ')}`);
+      if (what === 'Strategies') await filledText(what);
       if (!last) await page.unrouteAll();
     }
     // the instrument page stays open for the other designs

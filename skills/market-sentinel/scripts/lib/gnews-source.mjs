@@ -1,5 +1,5 @@
 // The GNEWS_* config keys, read from settings.json first, then the
-// process env. Mirrors scripts/lib/newsapi-ai-source.mjs: a tiny standalone lib
+// process env. Mirrors newsapi-ai-source.mjs: a tiny standalone lib
 // (no heavy deps) so the signal-server can resolve the key without a hard
 // startup dependency on the market-sentinel skill CLI module.
 export const GNEWS_SETTING_KEYS = ['GNEWS_KEY', 'GNEWS_MODE', 'GNEWS_INSTRUMENTS', 'GNEWS_REQUEST_BUDGET', 'GNEWS_BACKGROUND'];

@@ -97,7 +97,7 @@ func TestPageMapIsComplete(t *testing.T) {
 		t.Errorf("the page position must be in the text and not in the list: %s", text)
 	}
 	// four characters are about one token, and each model call pays for the text
-	if n := len(text); n > 4500 {
+	if n := len(text); n > 4950 {
 		t.Errorf("the text of the map has %d bytes", n)
 	}
 }

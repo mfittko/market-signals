@@ -74,6 +74,8 @@ type Config struct {
 	FeedHealth *marketdata.FeedHealth
 	// Cycles is true when this process runs the cycle runner; only then does health report cycle conditions.
 	Cycles bool
+	// SchemaNewer is true when a newer version of the program migrated the database; health then reports it.
+	SchemaNewer bool
 	// Swing holds the open trades of the index pullback forward test. The swing route answers no trade while it
 	// is nil or empty, which is the case while the recorder is off.
 	Swing *research.OpenTrades
@@ -448,6 +450,10 @@ func (s *Server) systemState(ctx context.Context) (map[string]any, error) {
 		monitorAge = time.Since(s.boot)
 	}
 	degraded := degradedConditions(stats.Workers, agents, spent, capUSD, feed, feedAge, monitorAge, cycles, time.Now())
+	if s.cfg.SchemaNewer {
+		degraded = append(degraded, degradedCondition{"schema_newer",
+			"a newer version of the program changed the database; this older version can fail until the newer one runs again"})
+	}
 	// a failed read reports no filter condition instead of failing the whole health answer
 	failing, err := alert.FilterFailing(ctx, s.st.DB, time.Now())
 	if err != nil {

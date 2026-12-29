@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { api } from '@/lib/api';
+import { FILLED } from '@/lib/copilot-fill';
 import { LABELS, useGoSave, useSettings } from '@/lib/settings';
 import { changedPatch } from '@/lib/settings-merge';
 import { setLook, shownLook, type Look } from '@/lib/theme';
@@ -202,7 +203,7 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
   });
   // numeric fields refuse non-numbers natively: Number("abc") would send NaN, which JSON turns into a silent reset
   const field = (k: keyof typeof f, hint?: string) => (
-    <label>{LABELS[k]}{hint && <span className="muted small"> ({hint})</span>}<input value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} inputMode="decimal" pattern="\s*\d*(\.\d+)?\s*" title="a number, or blank for the default" /></label>
+    <label>{LABELS[k]}{hint && <span className="muted small"> ({hint})</span>}<input data-copilot={k === 'filterMaxCompletionTokens' ? undefined : LABELS[k]} value={f[k]} onChange={(e) => { const { value } = e.target; setF((old) => ({ ...old, [k]: value })); }} inputMode="decimal" pattern="\s*\d*(\.\d+)?\s*" title="a number, or blank for the default" /></label>
   );
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -220,10 +221,10 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
         {field('impulseVolWindow', 'bars')}
         {field('impulseCooldownBars', 'bars')}
         {field('filterMaxCompletionTokens')}
-        <label><span><input type="checkbox" checked={foot} onChange={(e) => setFoot(e.target.checked)} /> Show source footnotes on breaking news</span></label>
+        <label><span><input type="checkbox" data-copilot="Show source footnotes on breaking news" checked={foot} onChange={(e) => setFoot(e.target.checked)} /> Show source footnotes on breaking news</span></label>
         <label>NewsAPI.ai mode<select value={news} onChange={(e) => setNews(e.target.value)}>{['auto', 'shadow', 'off'].map((m) => <option key={m}>{m}</option>)}</select></label>
         <label>GNews mode<select value={gnews} onChange={(e) => setGnews(e.target.value)}>{['off', 'shadow', 'auto'].map((m) => <option key={m}>{m}</option>)}</select></label>
-        <div><button type="submit" disabled={busy}>Save</button></div>
+        <div className="save-filled"><button type="submit" disabled={busy}>Save</button><span>{FILLED}</span></div>
       </form>
     </Card>
   );

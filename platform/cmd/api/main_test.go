@@ -828,6 +828,71 @@ func TestStartFillsAnEmptyDatabaseAndStartsWithoutAList(t *testing.T) {
 	}
 }
 
+// The three starts use one file: a new one, the same after a newer program changed it, and the same with an equal version.
+func TestStartReportsANewerSchemaUntilTheVersionsAreEqual(t *testing.T) {
+	for _, k := range []string{"MS_PULLBACK_JOURNAL", "MS_PULLBACK_START", "MS_LOGIN"} {
+		t.Setenv(k, "")
+	}
+	local := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	network := http.DefaultTransport
+	http.DefaultTransport = offline{}
+	defer func() { http.DefaultTransport = network }()
+	path := filepath.Join(t.TempDir(), "ms.db")
+	for i, step := range []int{0, 1, -1} {
+		if step != 0 {
+			d, err := db.Open(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var version int
+			err = d.QueryRow(`PRAGMA user_version`).Scan(&version)
+			if err == nil {
+				_, err = d.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version+step))
+			}
+			d.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out strings.Builder // read after start has returned
+		ctx, cancel := context.WithCancel(t.Context())
+		addr, done := freeAddr(t), make(chan error, 1)
+		go func() {
+			done <- start(ctx, slog.New(slog.NewTextHandler(&out, nil)), addr, path, false, "w", "i")
+		}()
+		var h struct {
+			OK       bool
+			Degraded []struct{ Name, Detail string }
+		}
+		for deadline := time.Now().Add(10 * time.Second); !h.OK && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if resp, err := local.Get("http://" + addr + "/api/v1/health"); err == nil {
+				err = json.NewDecoder(resp.Body).Decode(&h)
+				resp.Body.Close()
+				if err != nil {
+					t.Error(err)
+					break
+				}
+			}
+		}
+		cancel()
+		if err := <-done; err != nil || !h.OK {
+			t.Fatalf("start %d: health %+v, the start ends with %v", i, h, err)
+		}
+		want, conditions := 0, 0
+		if step == 1 {
+			want = 1
+		}
+		for _, c := range h.Degraded {
+			if c.Name == "schema_newer" && strings.HasPrefix(c.Detail, "a newer version of the program changed the database; ") {
+				conditions++
+			}
+		}
+		if warnings := strings.Count(out.String(), `level=WARN msg="a newer version of the program changed the database`); conditions != want || warnings != want {
+			t.Errorf("start %d: %d conditions and %d warnings, want %d of each: %+v", i, conditions, warnings, want, h.Degraded)
+		}
+	}
+}
+
 func TestFirstContentKeepsADatabaseWithAnInstrument(t *testing.T) {
 	const instrument = `INSERT INTO instruments (symbol,name,market) VALUES ('SMOKE/TEST','Smoke test','test');`
 	for name, setup := range map[string]string{

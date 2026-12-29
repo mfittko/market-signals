@@ -8,10 +8,13 @@ const draft = z.object({
   type: z.literal('rule'), watched: z.boolean(),
   rule: alertRulesSchema.shape.rules.element.pick({ version: true, instrument: true, timeframe: true, conditions: true, cooldownBars: true, expiresAt: true, mode: true }),
 });
+// the label names the form or the filter, and a wrong value finds no control on the page
+const fill = z.strictObject({ type: z.literal('fill'), label: z.string().min(1), fields: z.array(z.strictObject({ field: z.string().min(1), value: z.string() })).min(1) });
 const open = z.object({ type: z.literal('open'), page: z.string(), id: z.string(), label: z.string().min(1) })
   .refine((e) => pageAddress(e.page, e.id)); // an unknown page or a malformed id is an invalid event
 const change = z.strictObject({ type: z.literal('change'), id, label: z.string().min(1), state: z.enum(['on', 'off']) });
 const progress = z.discriminatedUnion('type', [
+  fill,
   z.object({ type: z.literal('thread'), id, title: z.string() }),
   z.object({ type: z.literal('turn'), id }),
   z.object({ type: z.literal('tool'), name: z.string(), state: z.enum(['running', 'done']) }),
@@ -24,6 +27,7 @@ const frame = z.union([
   z.object({ type: z.literal('error'), error: z.string() }),
 ]);
 
+export type Fill = z.infer<typeof fill>;
 export type Memory = z.infer<typeof memory>;
 export type Draft = z.infer<typeof draft>;
 export type Change = z.infer<typeof change>;

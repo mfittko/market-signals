@@ -6,7 +6,7 @@ FROM golang:1.26.3-trixie AS source
 WORKDIR /src
 COPY .git .git
 # /app gets the committed files that the processes and backup.sh read at run time
-RUN git reset --hard && mkdir /app && cp -r --parents config skills scripts/lib \
+RUN git reset --hard && mkdir /app && cp -r --parents config skills \
   docs/research/experiments/pullback/spec.json platform/go.mod platform/scripts platform/deploy/entry.sh /app/
 
 FROM source AS go

@@ -126,14 +126,6 @@ alerts, because an empty list falls back to the default combo.
 This section is the record of the handover on 2026-12-23. Do not run its steps. They set and read the removed flag, and
 Go now sends alerts as soon as the api starts.
 
-Run the offline rehearsal from `platform/`, with Node supporting `node:sqlite`:
-
-```sh
-go test -count=1 -v -run '^(TestAlertHandoverKeepsOneSender|TestFlipRecordDelayAtTheCycleOffset)$' ./internal/alert
-```
-
-It runs the order below on synthetic bars with disposable stores, a fake notifier, a fake judge and a fake adapter.
-
 Run the live commands from `platform/` of the main checkout. Check these points before the start:
 
 - This checkout contains https://github.com/mfittko/market-signals/issues/609. An api without that change records flips
@@ -660,3 +652,56 @@ Never go back past the handoff change. [Settings handoff](#settings-handoff) giv
 After the [old LaunchAgents are removed](launch-agents.md#remove-the-old-launchagents), do not revert the change that made
 `up` independent of the engine plist, and do not deploy a commit from before it. The older `up` refuses to run without
 that plist.
+
+## History
+
+These two records are history only. There is no way back to Node. Do not run the commands of the drill.
+
+### Rollback drill of 2026-12-24
+
+The drill passed on 2026-12-24, from 08:58 to 09:02. It ran on copies of a fresh backup, changed no live store and used
+no live job or port. `engine-export` was built from `62ce36d`. The engine ran from a clone at `ce1e98b`, the last commit
+whose engine accepted settings writes.
+
+The owner made the backup with `platform/scripts/backup.sh <folder>` and ran a script on it. The script worked in a
+temporary folder `<work>` and deleted it at the end:
+
+1. It copied `ms.db`, `candles.db` and `settings.json` from the backup to `<work>`.
+2. It added four Go-only edits to the copy of `ms.db`: a setting, an active strategy, a memory and an active `filter`
+   prompt.
+3. It exported the Go data with
+   `engine-export --db <work>/ms.db --sqlite <work>/candles.db --settings <work>/settings.json --out <work>/export`.
+4. It removed the API keys, the notification settings and the provider URLs from the exported `settings.json`, set
+   `provider` to `none` and set each cycle to one minute.
+5. It started the engine as a temporary LaunchAgent with `MS_NO_NOTIFY=1` and the command
+   `node scripts/signal-server.mjs --port 18787 --db <work>/export/candles.db --settings <work>/export/settings.json`.
+
+| Check | Result |
+|---|---|
+| Go strategies, active versions, memories and gate prompts against the export | No row was missing or different |
+| Go settings against the export, without the keys that only Go reads and the `bot` block | No key differed |
+| Enabled Node bots in the export | 0 |
+| The four Go-only edits, read from the running engine | All were present, the strategy and the prompt were active |
+| Strategy versions that the engine served | 34, the number of unarchived versions in the export |
+| API keys in the running engine | None |
+| Paper cash that the engine served | Equal to the export |
+| Signal cycle | One complete cycle ran without an error |
+| Paper trades after the cycle | 125, the same number as before the engine start |
+
+### Days without the engine, 2026-12-27 to 2026-12-29
+
+The api ran without a restart from 2026-12-27 02:35:28 on commit `d4a142b`. The owner's check passed on 2026-12-29 at
+09:33:34. The files and tables of Node were unchanged, and no request went to Node.
+
+The owner made five kinds of saves in this window, and Go stored them:
+
+- chart footnotes off and on
+- the NATGAS M5 alerts off and on
+- the silver paper bot off
+- one strategy draft through the chat
+- one memory through the chat
+
+The revision of the Go settings went from 14 to 23.
+
+The owner then [confirmed](https://github.com/mfittko/market-signals/issues/366#issuecomment-8179733442) that no job kind
+returns to Node.
