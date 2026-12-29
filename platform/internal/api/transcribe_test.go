@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,7 +26,174 @@ type speechStub func(*http.Request) *http.Response
 
 func (f speechStub) RoundTrip(r *http.Request) (*http.Response, error) {
 	defer r.Body.Close()
-	return f(r), nil
+	return f(r), r.Context().Err()
+}
+
+func TestSpeechTokens(t *testing.T) {
+	for _, c := range []struct {
+		name, usage   string
+		clip          int
+		input, output int64
+		estimated     bool
+	}{
+		{"tokens", `{"type":"tokens","input_tokens":200,"output_tokens":100}`, 1, 200, 100, false},
+		{"seconds", `{"type":"duration","seconds":90}`, 1, 1500, 0, true},
+		{"part of a token", `{"seconds":1}`, 1, 17, 0, true},
+		{"a day", `{"seconds":86400}`, 1, 1_440_000, 0, true},
+		{"no usage, one full minute", "", 240_000, 1000, 0, true},
+		{"no usage, a started minute", "", 240_001, 2000, 0, true},
+		{"null", "null", 1, 1000, 0, true},
+		{"empty", "{}", 1, 1000, 0, true},
+		{"wrong type", `"many"`, 1, 1000, 0, true},
+		{"negative input", `{"input_tokens":-1,"output_tokens":5}`, 1, 1000, 0, true},
+		{"negative output", `{"input_tokens":5,"output_tokens":-1}`, 1, 1000, 0, true},
+		{"no output", `{"input_tokens":5}`, 1, 1000, 0, true},
+		{"no input", `{"output_tokens":5}`, 1, 1000, 0, true},
+		{"zero tokens", `{"input_tokens":0,"output_tokens":0}`, 1, 1000, 0, true},
+		{"zero seconds", `{"seconds":0}`, 1, 1000, 0, true},
+		{"negative seconds", `{"seconds":-5}`, 1, 1000, 0, true},
+		{"huge seconds", `{"seconds":1e300}`, 1, 1000, 0, true},
+	} {
+		input, output, estimated := speechTokens(json.RawMessage(c.usage), c.clip)
+		if input != c.input || output != c.output || estimated != c.estimated {
+			t.Errorf("%s: got %d %d %v", c.name, input, output, estimated)
+		}
+	}
+}
+
+func TestTranscribeSpend(t *testing.T) {
+	db := testutil.DB(t)
+	var log bytes.Buffer
+	s := New(Config{STTBin: filepath.Join(t.TempDir(), "wrapper")}, queue.NewDB(db), slog.New(slog.NewTextHandler(&log, nil)))
+	if err := os.WriteFile(s.cfg.STTBin, []byte("#!/bin/sh\necho hello\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	configure := func(patch map[string]any) {
+		t.Helper()
+		if _, _, err := settings.Write(t.Context(), db, settings.FromAPI, patch, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := func(query string) {
+		t.Helper()
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls, status, reply := 0, 200, ""
+	stop := func() {}
+	s.sttTransport = speechStub(func(*http.Request) *http.Response {
+		calls++
+		stop()
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(reply))}
+	})
+	send := func(ctx context.Context, clip, want int) string {
+		t.Helper()
+		r := httptest.NewRequestWithContext(ctx, "POST", "http://localhost/api/v1/transcribe", strings.NewReader(strings.Repeat("x", clip)))
+		r.Header.Set("Content-Type", "audio/webm")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != want || (want == 200 && !strings.Contains(w.Body.String(), `"hello"`)) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	type row struct {
+		site, provider, model, as string
+		input, output             int64
+		estimated                 bool
+	}
+	// check reads the rows since the last check and removes them.
+	check := func(name string, want *row, cost float64) {
+		t.Helper()
+		rows, err := db.Query(`SELECT call_site, provider, model, priced_as, prompt_tokens, completion_tokens, estimated, cost_usd FROM model_spend`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var got []row
+		var paid float64
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.site, &r.provider, &r.model, &r.as, &r.input, &r.output, &r.estimated, &paid); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, r)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if want == nil && len(got) != 0 || want != nil && (len(got) != 1 || got[0] != *want || math.Abs(paid-cost) > 1e-9) {
+			t.Fatalf("%s: got %+v at %v, want %+v at %v", name, got, paid, want, cost)
+		}
+		exec("DELETE FROM model_spend")
+	}
+	speech := func(input, output int64, estimated bool) *row {
+		return &row{"speech", "https://api.openai.com/v1/audio/transcriptions", "gpt-4o-mini-transcribe", "speech", input, output, estimated}
+	}
+	configure(map[string]any{"sttOpenaiKey": "speech-secret"})
+
+	for _, c := range []struct {
+		name, reply        string
+		status, clip, code int
+		want               *row
+		cost               float64
+	}{
+		{"tokens", `{"text":"hello","usage":{"type":"tokens","input_tokens":200,"output_tokens":100}}`, 200, 1, 200, speech(200, 100, false), 0.0022},
+		{"seconds", `{"text":"hello","usage":{"type":"duration","seconds":90}}`, 200, 1, 200, speech(1500, 0, true), 0.009},
+		{"no usage", `{"text":"hello"}`, 200, 240_001, 200, speech(2000, 0, true), 0.012},
+		{"negative tokens", `{"text":"hello","usage":{"input_tokens":-1,"output_tokens":-1}}`, 200, 1, 200, speech(1000, 0, true), 0.006},
+		{"malformed body", `{"text":`, 200, 1, 502, speech(1000, 0, true), 0.006},
+		{"no text but usage", `{"usage":{"input_tokens":200,"output_tokens":100}}`, 200, 1, 502, speech(200, 100, false), 0.0022},
+		{"other status", `{"text":"hello","usage":{"input_tokens":200,"output_tokens":100}}`, 500, 1, 502, nil, 0},
+	} {
+		status, reply = c.status, c.reply
+		send(t.Context(), c.clip, c.code)
+		check(c.name, c.want, c.cost)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stop = cancel
+	send(ctx, 1, 502)
+	stop = func() {}
+	check("cancelled by the caller", speech(1000, 0, true), 0.006)
+
+	expired, cancelExpired := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer cancelExpired()
+	if _, err := s.openAITranscript(expired, "speech-secret", "", []byte("x"), "audio/webm", "webm"); err == nil {
+		t.Fatal("an expired request returned a text")
+	}
+	check("timed out", speech(1000, 0, true), 0.006)
+
+	status, reply = 200, `{"text":"hello"}`
+	exec("CREATE TRIGGER refuse_spend BEFORE INSERT ON model_spend BEGIN SELECT RAISE(ABORT, 'store refused'); END")
+	send(t.Context(), 1, 200)
+	exec("DROP TRIGGER refuse_spend")
+	check("row not stored", nil, 0)
+	if !strings.Contains(log.String(), "speech spend unrecorded") || !strings.Contains(log.String(), "store refused") || strings.Contains(log.String(), "speech-secret") {
+		t.Fatal("the failed row is not logged", log.String())
+	}
+
+	exec(`INSERT INTO model_spend (call_site, provider, model, priced_as, prompt_tokens, completion_tokens, cost_usd)
+		VALUES ('agent', 'p', 'm', 'm', 0, 0, 5)`)
+	calls = 0
+	refusal := send(t.Context(), 1, 429)
+	if calls != 0 || !strings.Contains(refusal, "after 00:00 UTC") || !strings.Contains(refusal, "raise the daily limit") {
+		t.Fatal("the limit did not stop the clip", calls, refusal)
+	}
+	exec("ALTER TABLE model_spend RENAME TO hidden")
+	send(t.Context(), 1, 500)
+	exec("ALTER TABLE hidden RENAME TO model_spend")
+	if calls != 0 {
+		t.Fatal("a clip was sent although the spend of the day is unknown")
+	}
+	configure(map[string]any{"sttMode": "local"})
+	send(t.Context(), 1, 200)
+	if calls != 0 {
+		t.Fatal("local mode reached cloud")
+	}
+	check("limit and local", &row{"agent", "p", "m", "m", 0, 0, false}, 5)
 }
 
 func TestTranscribe(t *testing.T) {
