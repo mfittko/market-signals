@@ -881,16 +881,18 @@ test('a job that does not load or unload, or whose plist cannot be written, stop
     // the write fails in the restore alone, then in the deploy as well
     [{ STUB_GO_FAIL: '1' }, 'worker', 'could not write', []],
     [{}, 'worker', 'could not write', []],
+    // only the deploy writes the plist of a timed job
+    [{}, 'watchdog', 'could not write .*/com\\.market-signals\\.platform-watchdog\\.plist', []],
   ]) {
     inInstalled(({ la, up, missing, builds }) => {
       const plist = join(la, `com.market-signals.platform-${job}.plist`), before = readFileSync(plist, 'utf8');
       const plists = readdirSync(la);
       // a folder with the temporary name makes the write fail
-      if (error === 'could not write') mkdirSync(`${plist}.tmp`);
+      if (error.startsWith('could not write')) mkdirSync(`${plist}.tmp`);
       const r = up({ STUB_BUILD: 'v2', ...env });
       assert.equal(r.status, 1, r.stderr);
       // the deploy and the restore can each name the job; the restore does it after its own message
-      const restore = r.stderr.slice(r.stderr.indexOf('restoring the previous build'));
+      const restore = job === 'watchdog' ? r.stderr : r.stderr.slice(r.stderr.indexOf('restoring the previous build'));
       assert.match(restore, new RegExp(`error: .*${error}`));
       assert.ok(restore.includes(`platform-${job}`), restore);
       assert.deepEqual([missing(), builds()], [gone, ['v1', 'v1']], JSON.stringify(env));

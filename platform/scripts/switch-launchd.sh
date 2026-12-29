@@ -57,7 +57,7 @@ xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>
 put_plist() {
   local file; file="$LA/$(plabel "$1").plist"
   cat >"$file.tmp" && command mv -f "$file.tmp" "$file" ||
-    { command rm -f "$file.tmp"; echo "error: could not write $file" >&2; return 1; }
+    { command rm -f "$file.tmp" || true; echo "error: could not write $file" >&2; return 1; }
 }
 
 write_plist() { # name
