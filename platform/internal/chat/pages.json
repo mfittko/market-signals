@@ -20,7 +20,7 @@
   {
     "name": "evaluation",
     "title": "Evaluation",
-    "shows": "A scoreboard of the strategies, and the bot decisions of one pair against baselines and against the alert filter.",
+    "shows": "A scoreboard of the strategies, the agents against the paper bots, and for one pair the baselines, the bot decisions, the bot against the alert filter and the result by market condition.",
     "filters": ["Instrument and timeframe"]
   },
   {
@@ -35,7 +35,7 @@
   {
     "name": "runs",
     "title": "Runs",
-    "shows": "The newest agent runs with status, proposal and result, the agents and the pipeline health.",
+    "shows": "The newest agent runs with status, proposal and result, the agents and the pipeline health. The operator starts a research run here.",
     "filters": ["Instrument", "Only failed or rejected"]
   },
   {

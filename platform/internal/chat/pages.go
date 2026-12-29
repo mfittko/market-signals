@@ -6,7 +6,8 @@ import (
 	"encoding/json"
 )
 
-// Page is a page of the console, with the title and the labels of the controls that the operator reads.
+// Page is a page of the console. The name of a filter, form or field is a visible label, the accessible name of the
+// control or of its group, or a plain description, so it can be missing on the screen.
 type Page struct {
 	Name    string   `json:"name"`
 	Title   string   `json:"title"`
@@ -48,6 +49,7 @@ func pageText(pages []Page) string {
 	list, _ := json.Marshal(pages)
 	return "\nThe pages of the console follow as JSON. id is the form of the id that open_page takes, and a page without it takes none. " +
 		"filters and forms are controls that only the operator can use. Say where they are, and never say that you set or filled one. " +
+		"The name of a control can be missing on the screen, so also say what it does. " +
 		"actions are your tools for the subject of the page. They work from every page and only make a draft or a proposal. " +
 		"Without these tools you cannot open a page or do an action. A page can have more controls than the list names.\n" + string(list)
 }
