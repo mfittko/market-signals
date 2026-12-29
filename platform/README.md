@@ -688,7 +688,7 @@ a watched pair, the activation of a strategy version and the start of an agent c
 
 - The api keeps the cards in its memory and runs each at most once. Discard sends no request. A reload or another conversation
   removes the card, and a change of the page keeps it.
-- An open Alerts page reads its rules again after a click for a rule or a memory, and after a click for a pair the tab reads
+- An open Alerts page reads its rules again after a click for a rule, a memory or a check, and after a click for a pair the tab reads
   its settings again (`web/components/ActionCard.tsx`). After a click for a strategy, an open Strategies page reads the list again,
   and also the open strategy when no text is typed there.
 - `activate_strategy` follows the rules of the activate route and uses the same function.

@@ -2412,6 +2412,27 @@ scenario('an open Strategies page shows the version that a card activated, and t
   await opened(2, 'Typed while the page reads.');
   await button(page, 'Discard changes').click();
 
+  // the list answers both the copilot that opens another strategy and the page that reads again, before the page renders the new strategy
+  const other = 'E2E copilot neighbor';
+  await createStrategy(other, 'Stored text of the neighbor.');
+  await page.evaluate(() => {
+    const load = window.fetch;
+    window.lists = [];
+    window.fetch = (url, init) => (url === '/api/v1/strategies' ? new Promise((ok) => window.lists.push(ok)) : load(url, init));
+    window.answerLists = async () => {
+      window.fetch = load;
+      const body = await (await load('/api/v1/strategies')).json();
+      for (const ok of window.lists) ok({ ok: true, status: 200, headers: new Headers(), json: async () => body });
+    };
+  });
+  await askOpen(page, chats, n, opening('strategies', other));
+  await answer(leaves(page), 'Leave');
+  await finish(page, chats, n++);
+  await page.waitForFunction(() => window.lists.length === 1, null, { timeout: WAIT_MS });
+  await page.evaluate(() => { dispatchEvent(new Event('ms-strategies-changed')); return window.answerLists(); });
+  await holds(editor, 'Stored text of the neighbor.', 'console.log');
+  await switchTo(page, name, texts[2]);
+
   // an open wizard keeps its answers
   await button(page, 'New strategy').click();
   const wizard = page.getByRole('textbox', { name: 'Name', exact: true });

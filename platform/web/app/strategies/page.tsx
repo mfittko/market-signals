@@ -207,6 +207,7 @@ export default function StrategiesPage() {
   const reread = useCallback(async () => {
     const typed = () => {
       const { versions, draft } = held.current, field = editor.current;
+      if (!versions.length) return false; // another strategy that open still loads
       // a key press can stand in the field before its onChange runs
       return versions.every((v) => v.prompt !== draft) || (field != null && field.value !== draft.replace(/\r\n?/g, '\n'));
     };
@@ -220,7 +221,7 @@ export default function StrategiesPage() {
       const r = await readStrategy(name);
       if (latest.current !== request || typed()) return;
       // rendered at once, so no key press comes between the check and the new text; a loaded older version stays in the editor
-      const replace = held.current.draft === activeText.current;
+      const replace = activeText.current == null || held.current.draft === activeText.current;
       flushSync(() => { setVersions(r.versions); setScopes(r.scopes ?? []); if (replace) setDraft(activeOf(r.versions).prompt); });
     } catch (e) { setMsg((m) => m ?? { ok: false, text: errorText(e) }); }
   }, [loadList, open]);
