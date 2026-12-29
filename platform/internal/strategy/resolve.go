@@ -188,12 +188,27 @@ func found[T any](v T, err error) (T, bool, error) {
 	return v, err == nil, err
 }
 
+const firstRow = ` ORDER BY CASE WHEN engine_id>0 THEN engine_id END NULLS LAST, name, version LIMIT 1`
+
 // ActiveName picks the first active row in engine id order, as the engine's unordered SQLite read does. Rows the
 // engine does not hold, with a missing or negative engine id, follow in name and version order.
 func (s Store) ActiveName(ctx context.Context) (string, bool, error) {
 	var n string
-	err := s.Q.QueryRowContext(ctx, `SELECT name FROM strategies WHERE active
-		ORDER BY CASE WHEN engine_id>0 THEN engine_id END NULLS LAST, name, version LIMIT 1`).Scan(&n)
+	err := s.Q.QueryRowContext(ctx, `SELECT name FROM strategies WHERE active`+firstRow).Scan(&n)
+	return found(n, err)
+}
+
+// Activated is the Store whose ActiveName answers as it will after the activation of Version of the strategy Name.
+type Activated struct {
+	Store
+	Name    string
+	Version int
+}
+
+func (a Activated) ActiveName(ctx context.Context) (string, bool, error) {
+	var n string
+	err := a.Q.QueryRowContext(ctx, `SELECT name FROM strategies WHERE CASE WHEN name=$1 THEN version=$2 ELSE active END`+firstRow,
+		a.Name, a.Version).Scan(&n)
 	return found(n, err)
 }
 

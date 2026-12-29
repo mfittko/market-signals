@@ -316,16 +316,48 @@ func TestTheCardOfAVersionNamesTheBotsThatItStartsAndStops(t *testing.T) {
 	}
 }
 
-func TestABotSwitchedOnAfterTheCardStopsTheActivation(t *testing.T) {
-	for name, change := range map[string]string{
-		"no active version":                   `UPDATE strategies SET active=0`,
-		"an active version without this pair": `UPDATE strategies SET instruments='EUR/USD|M5' WHERE version=2`,
+// flatBot switches on a bot block without a bots object. It trades each watched pair with the first active strategy.
+func (a *actionServer) flatBot() {
+	a.t.Helper()
+	a.save(map[string]any{"bot": map[string]any{"enabled": true}})
+}
+
+func TestTheCardOfAVersionNamesAFlatBotThatGetsTheStrategy(t *testing.T) {
+	const other = `UPDATE strategies SET active=0; INSERT INTO strategies (name,version,prompt,created_by,created_at,active,archived,dedicated)
+		VALUES ('%s',1,'x','test','2026-01-01T00:00:00.000000Z',1,0,0)`
+	const named = "Bots that are on and have this strategy: WTICO/USD M5."
+	for name, tc := range map[string]struct{ change, note string }{
+		"no active strategy":                 {`UPDATE strategies SET active=0`, named},
+		"another active strategy comes last": {fmt.Sprintf(other, "zebra"), named},
+		"another active strategy is first":   {fmt.Sprintf(other, "alpha"), "No agent and no bot that is on uses it now."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newCardServer(t)
-			seedExec(t, a.Server, change)
+			seedExec(t, a.Server, `UPDATE agents SET strategy_name=NULL`)
+			seedExec(t, a.Server, tc.change)
+			a.flatBot()
+			if event, _ := a.card(activateCall("trend", 3)); !reflect.DeepEqual(event["notes"], any([]any{tc.note})) {
+				t.Errorf("notes %v, want %s", event["notes"], tc.note)
+			}
+		})
+	}
+}
+
+func TestABotSwitchedOnAfterTheCardStopsTheActivation(t *testing.T) {
+	trendBot := func(a *actionServer) { a.trendBots("WTICO/USD|M5") }
+	for name, tc := range map[string]struct {
+		change   string
+		switchOn func(*actionServer)
+	}{
+		"no active version":                   {`UPDATE strategies SET active=0`, trendBot},
+		"an active version without this pair": {`UPDATE strategies SET instruments='EUR/USD|M5' WHERE version=2`, trendBot},
+		"a flat bot":                          {`UPDATE strategies SET active=0`, (*actionServer).flatBot},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newCardServer(t)
+			seedExec(t, a.Server, tc.change)
 			_, click := a.card(activateCall("trend", 3))
-			a.trendBots("WTICO/USD|M5")
+			tc.switchOn(a)
 			before := a.tables()
 			if code, body := confirm(a.Server, click); code != 412 || !strings.Contains(body, "Not done. The state changed. Ask again.") {
 				t.Errorf("got %d %s", code, body)

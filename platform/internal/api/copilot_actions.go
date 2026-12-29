@@ -632,10 +632,12 @@ func (s *Server) activateStrategy(ctx context.Context, tx *sql.Tx, args map[stri
 			users = append(users, a.Name)
 		}
 	}
-	// botPairs leaves out a bot that the active version does not cover, but the new version can start it
+	// botPairs leaves out a bot that the active version does not cover, but the new version can start it.
+	// A flat bot has no strategy of its own, so the activation can give it this one.
+	after := strategy.Activated{Store: strategy.Store{Q: tx}, Name: name, Version: version}
 	for _, pair := range slices.Sorted(maps.Keys(settings.WatchedPairs(cfg.Values))) {
 		instrument, granularity, _ := strings.Cut(pair, "|")
-		bot, err := strategy.ResolveBotFor(ctx, cfg.Values, instrument, granularity, strategy.Store{Q: tx})
+		bot, err := strategy.ResolveBotFor(ctx, cfg.Values, instrument, granularity, after)
 		if err != nil {
 			return c, err
 		}
