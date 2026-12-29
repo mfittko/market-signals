@@ -40,9 +40,9 @@ unload() {
   done
 }
 load() {
-  local n=0
-  until launchctl bootstrap "gui/$UID_" "$LA/$1.plist" 2>/dev/null; do
-    n=$((n + 1)); [ "$n" -ge 5 ] && die "$1 did not load; fix the cause, then run up again"
+  local n=0 err
+  until err="$(launchctl bootstrap "gui/$UID_" "$LA/$1.plist" 2>&1)"; do
+    n=$((n + 1)); [ "$n" -ge 5 ] && die "$1 did not load; fix the cause, then run up again (launchctl: $err)"
     sleep 1
   done
 }
@@ -142,6 +142,8 @@ restore_build() { # reason
   trap - EXIT # a second failure inside reload_jobs must not restore again
   trap '' INT TERM # a second Ctrl-C must not stop the restore between the delete and the copy
   echo "error: $1; restoring the previous build" >&2
+  # printed before the restore, so it also stands when the restore itself fails
+  echo "On a first install, or when this restore fails, api, worker or web can be stopped. Fix the cause, then run: MS_ALLOW_LIVE_SWITCH=1 $WT/platform/scripts/switch-launchd.sh up" >&2
   local d
   for d in "$PLAT/.dev/bin" "$PLAT/web/.next"; do
     [ -d "$d.prev" ] && { command rm -rf "$d"; command cp -Rp "$d.prev" "$d"; }

@@ -625,15 +625,15 @@ const deployFixture = (dir) => {
   stub(join(bin, 'pnpm'), '[ -z "$STUB_PNPM_TERM" ] || { echo half >.next/BUILD; kill -TERM "$DEPLOY_PID"; exit 1; }; [ -z "$STUB_PNPM_FAIL" ] || { echo half >.next/BUILD; exit 1; }; echo new >.next/BUILD');
   stub(join(bin, 'launchctl'), `case "$1" in
   print) [ -f "$DIR/loaded-\${2##*/}" ] ;;
-  bootstrap) [ -z "$STUB_BOOTSTRAP_FAIL" ] || exit 1; echo "bootstrap \${3##*/}" >>"$DIR/launchctl.log" ;;
+  bootstrap) [ -z "$STUB_BOOTSTRAP_FAIL" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 1; }; echo "bootstrap \${3##*/}" >>"$DIR/launchctl.log" ;;
   bootout) echo "$*" >>"$DIR/launchctl.log"; rm -f "$DIR/loaded-\${2##*/}" ;;
   *) echo "$*" >>"$DIR/launchctl.log" ;;
 esac`);
   stub(join(bin, 'curl'), 'echo "$*" >>"$DIR/curl.log"; echo "{\\"build\\":{\\"commit\\":\\"$STUB_SERVED\\"}}"');
   stub(join(bin, 'git'), 'case "$*" in *"rev-parse HEAD") echo want ;; *) exec /usr/bin/git "$@" ;; esac');
   stub(join(bin, 'sleep'), 'exit 0');
-  // STUB_CP_TERM sends TERM while restore_build copies a .prev folder back
-  stub(join(bin, 'cp'), 'case "$2" in *.prev) [ -z "$STUB_CP_TERM" ] || kill -TERM "$DEPLOY_PID" ;; esac; exec /bin/cp "$@"');
+  // while restore_build copies a .prev folder back, STUB_CP_TERM sends TERM and STUB_CP_FAIL fails the copy
+  stub(join(bin, 'cp'), 'case "$2" in *.prev) [ -z "$STUB_CP_FAIL" ] || { echo "cp: No space left on device" >&2; exit 1; }; [ -z "$STUB_CP_TERM" ] || kill -TERM "$DEPLOY_PID" ;; esac; exec /bin/cp "$@"');
   const read = (...p) => readFileSync(join(plat, ...p), 'utf8').trim();
   const deploy = (extra) => sh('export DEPLOY_PID=$$; source platform/scripts/switch-launchd.sh; PLAT="$DIR/plat"; LA="$DIR/la"; install_console', { DIR: dir, PATH: `${bin}:${process.env.PATH}`, STUB_SERVED: 'want', ...extra });
   return { read, deploy, log: () => readFileSync(join(dir, 'launchctl.log'), 'utf8') };
@@ -792,6 +792,29 @@ test('up says to run up again when a job does not load, and warns when backupDir
     assert.match(r.stderr, /warning: backupDir is not set/);
     assert.match(r.stderr, /platform-api did not load; fix the cause, then run up again/);
     assert.doesNotMatch(r.stdout + r.stderr, /rollback/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a failed up names the cause and the next command on a first install, when the restore copy fails and when no job loads', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-up-next-'));
+  try {
+    const cases = [
+      [true, { STUB_GO_FAIL: '1' }, /the Go build failed/],
+      [false, { STUB_PNPM_FAIL: '1', STUB_CP_FAIL: '1' }, /the console build failed[\s\S]*No space left on device/],
+      [false, { STUB_BOOTSTRAP_FAIL: '1' }, /platform-api did not load; .*Bootstrap failed: 5: Input\/output error/],
+    ];
+    for (const [i, [firstInstall, env, cause]] of cases.entries()) {
+      const caseDir = join(dir, String(i));
+      const { settings, run } = launcherFixture(caseDir);
+      writeFileSync(settings, '{"backupDir":"/x"}');
+      if (firstInstall) for (const d of ['.dev/bin', 'web/.next']) rmSync(join(caseDir, 'plat', d), { recursive: true });
+      const r = run('up -y', env);
+      assert.equal(r.status, 1, `${i}: ${r.stderr}`);
+      assert.match(r.stderr, cause);
+      assert.ok(r.stderr.includes(`run: MS_ALLOW_LIVE_SWITCH=1 ${caseDir}/platform/scripts/switch-launchd.sh up`), `${i}: ${r.stderr}`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
