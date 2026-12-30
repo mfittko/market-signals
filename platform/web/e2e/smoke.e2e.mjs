@@ -3213,6 +3213,8 @@ try {
 
   for (const [i, [label, check]] of Object.entries(PAGE_CHECKS).entries()) {
     const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
+    // without a model the copilot keeps its fixed questions
+    await context.route(BASE + '/api/v1/chat/suggestions', (route) => route.fulfill({ status: 503, json: { error: 'no suggestions' } }));
     const page = await context.newPage();
     try {
       await check(page);

@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, a voice conversation with its interruptions, its ends, its strip and its pause, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, suggestions of the model, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, a voice conversation with its interruptions, its ends, its strip and its pause, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -327,6 +327,180 @@ scenario('on a small phone and on one in landscape a tapped suggestion scrolls i
     await fits(['Voice', 'Transcribing…', 'Send']);
   }
   clip.resolve();
+});
+
+// Answers the requests for suggestions inside the page, also after the console stopped waiting. `aborted` tells whether it did.
+const holdSuggestions = async (page) => {
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.asks = [];
+    window.fetch = (url, init) => {
+      if (url !== '/api/v1/chat/suggestions') return real(url, init);
+      return new Promise((answer) => { window.asks.push({ request: JSON.parse(init.body), signal: init.signal, answer }); });
+    };
+  });
+  const requests = () => page.evaluate(() => window.asks.map((a) => a.request)), aborted = (n) => page.evaluate((i) => window.asks[i].signal.aborted, n);
+  return {
+    // waits for request n, counted from 0
+    request: async (n, want) => {
+      await expect.poll(async () => (await requests()).length, { message: `requests, for ${JSON.stringify(want)}`, timeout: WAIT_MS }).toBe(n + 1);
+      const { tz, ...rest } = (await requests())[n];
+      expect(tz).toBeTruthy();
+      expect(rest).toEqual(want);
+    },
+    // a request would leave after 1 second
+    none: async (total, when) => { await page.waitForTimeout(1500); expect((await requests()).length, `requests ${when}`).toBe(total); },
+    aborted,
+    stopped: (n, what) => expect.poll(() => aborted(n), { message: `${what} stops the request`, timeout: WAIT_MS }).toBe(true),
+    reply: (n, suggestions, status = 200) => page.evaluate(([i, body, status]) => window.asks[i].answer(new Response(JSON.stringify(body), { status })), [n, status === 200 ? { suggestions } : { error: 'private' }, status]),
+  };
+};
+const threeOf = (name) => [1, 2, 3].map((n) => `${name} ${n}?`);
+
+scenario('the copilot shows its fixed questions first, then the suggestions of the model for the page and for the last answer', async (page) => {
+  await replaceRecorder(page);
+  const chats = await holdChats(page), asks = await holdSuggestions(page);
+  await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads: [{ id: 'go:thread:other', title: 'Other', instrument: null, granularity: null, created_at: '2026-12-20T12:00:00Z', messages: 2, deletable: true }] } }));
+  await page.route(BASE + '/api/v1/chat/threads/*/messages', (route) => route.fulfill({ json: { messages: [{ id: 'm1', role: 'user', content: 'Earlier' }, { id: 'm2', role: 'assistant', content: 'The stored answer.' }] } }));
+  const shows = (texts, when) => expect(suggestions(page), when).toHaveText(texts, { timeout: WAIT_MS });
+  const keeps = async (texts, when) => { await page.waitForTimeout(300); await shows(texts, when); await expect(copilot(page).getByRole('alert'), when).toHaveCount(0); };
+  const fixed = { portfolio: ['How did the last trades go?', 'Worst bot in the last trades?', 'Explain the last trade'], alerts: ['Which rules can still fire?', 'Which rule fired last?', 'How did the last watch end?'],
+    runs: ['What did the last runs propose?', 'Which runs were rejected?', 'Did any run fail?'] };
+  await openCopilotOn(page, '/portfolio');
+  await shows(fixed.portfolio, 'after the opening');
+  await asks.request(0, { page: 'portfolio', threadId: null });
+  await copilot(page).getByRole('button', { name: 'Close', exact: true }).click();
+  await asks.stopped(0, 'the closed panel');
+  await asks.reply(0, threeOf('Late'));
+  await asks.none(1, 'with a closed panel');
+  await openCopilot(page);
+  await asks.request(1, { page: 'portfolio', threadId: null });
+  await shows(fixed.portfolio, 'while the request runs');
+  await asks.reply(1, threeOf('Portfolio'));
+  await shows(threeOf('Portfolio'), 'after the reply');
+
+  // a reply for the page before is dropped, and an error or a reply of another form changes nothing
+  await goTo(page, '/alerts');
+  await shows(fixed.alerts, 'on another page');
+  await asks.request(2, { page: 'alerts', threadId: null });
+  await goTo(page, '/runs');
+  await shows(fixed.runs, 'on the third page');
+  await asks.stopped(2, 'the page change');
+  await asks.reply(2, threeOf('Late'));
+  await keeps(fixed.runs, 'after a late reply');
+  await asks.request(3, { page: 'runs', threadId: null });
+  await asks.reply(3, null, 503);
+  await keeps(fixed.runs, 'after an error');
+  await goTo(page, '/portfolio');
+  await shows(threeOf('Portfolio'), 'on the way back');
+  await asks.none(4, 'for a page that has its suggestions and after an error');
+  await goTo(page, '/alerts');
+  await asks.request(4, { page: 'alerts', threadId: null });
+  await asks.reply(4, ['One?', 2, 'Three?']);
+  await keeps(fixed.alerts, 'after a reply of another form');
+
+  // a running answer keeps the present ones, and its end asks once, also when it gives the conversation its id
+  await goTo(page, '/portfolio');
+  await suggestions(page).first().click();
+  expect((await chats.requests()).map((r) => r.message), 'a suggestion of the model is sent as a question').toEqual(['Portfolio 1?']);
+  await chats.send(0, ...FIRST_ANSWER);
+  await see(conversation(page).getByText('Part one', { exact: true }), 'Part one', 'console.log');
+  await asks.none(5, 'while an answer runs');
+  await shows(threeOf('Portfolio'), 'while the answer runs');
+  await chats.send(0, { type: 'done', reply: 'Part one and two.' });
+  await asks.request(5, { page: 'portfolio', threadId: 'go:thread:e2e' });
+  await shows(threeOf('Portfolio'), 'until the ones of the answer arrive');
+  await suggestions(page).nth(1).focus();
+  await asks.reply(5, threeOf('Unwanted'));
+  await keeps(threeOf('Portfolio'), 'while the focus is on one');
+  await expect(suggestions(page).nth(1)).toBeFocused();
+  await messageField(page).focus();
+  await asks.none(6, 'after a dropped reply');
+  await ask(page, 'Next');
+  await chats.send(1, { type: 'turn', id: 'go:message:2' }, { type: 'done', reply: 'Second answer.' });
+  await asks.request(6, { page: 'portfolio', threadId: 'go:thread:e2e' });
+  await asks.reply(6, threeOf('Answer'));
+  await shows(threeOf('Answer'), 'after the answer');
+
+  // a stopped and a failed answer
+  await ask(page, 'Stop this');
+  await chats.send(2, { type: 'turn', id: 'go:message:3' }, { type: 'delta', text: 'Half' });
+  await see(conversation(page).getByText('Half', { exact: true }), 'Half', 'console.log');
+  await copilot(page).getByRole('button', { name: 'Stop', exact: true }).click();
+  await see(conversation(page).getByText('(stopped)', { exact: true }), '(stopped)', 'console.log');
+  await asks.none(7, 'after a stopped answer');
+  await ask(page, 'This fails');
+  await chats.send(3, { type: 'turn', id: 'go:message:4' }, { type: 'delta', text: 'Broken' });
+  await chats.fail(3);
+  await see(copilot(page).getByRole('alert').filter({ hasText: 'Load failed' }), 'Load failed', 'console.log');
+  await asks.none(7, 'after a failed answer');
+  await shows(threeOf('Answer'), 'after a stopped and a failed answer');
+
+  // an answer that opens a page causes one request, and a reply for the conversation before is dropped
+  await askOpen(page, chats, 4, opening('runs', '', 'Runs'));
+  await isOn(page, '/runs');
+  await shows(fixed.runs, 'on the opened page');
+  await asks.none(7, 'on the opened page before the answer ends');
+  await finish(page, chats, 4);
+  await asks.request(7, { page: 'runs', threadId: 'go:thread:e2e' });
+  await copilot(page).getByRole('button', { name: 'New conversation', exact: true }).click();
+  await asks.stopped(7, 'another conversation');
+  await asks.reply(7, threeOf('Late'));
+  await keeps(fixed.runs, 'in a new conversation');
+  await asks.none(8, 'for the same page without a message');
+  await copilot(page).getByRole('button', { name: 'History', exact: true }).click();
+  await copilot(page).getByRole('button', { name: /^Other/ }).click();
+  await see(conversation(page).getByText('The stored answer.', { exact: true }), 'The stored answer.', 'console.log');
+  await asks.request(8, { page: 'runs', threadId: 'go:thread:other' });
+
+  // a dictation neither stops a request nor causes one
+  await press(copilot(page).getByRole('button', { name: 'Start recording', exact: true }), 'Start recording', 'console.log');
+  await see(copilot(page).getByRole('button', { name: 'Stop recording', exact: true }), 'Stop recording', 'console.log');
+  expect(await asks.aborted(8), 'a dictation stops the request').toBe(false);
+  await asks.reply(8, threeOf('Other'));
+  await shows(threeOf('Other'), 'after the opening of another conversation');
+  await asks.none(9, 'during a dictation');
+});
+
+scenario('voice and a loading chart cause no suggestions until they end', async (page) => {
+  const asks = await holdSuggestions(page), voice = await replaceVoice(page), smoke = { page: 'instrument', instrument: 'SMOKE/TEST', granularity: 'M5' };
+  await page.goto(BASE + '/catalogue', { waitUntil: 'load' });
+  const read = await heldBy(page, BASE + '/api/v1/instruments/smoke-test?granularity=M5', () => goTo(page, '/instruments/smoke-test?granularity=M5'));
+  await openCopilot(page);
+  await asks.none(0, 'while the chart loads');
+  await read.fallback();
+  await asks.request(0, { ...smoke, threadId: null });
+  await voice.start();
+  await voiceIs(page, 'Listening');
+  await asks.stopped(0, 'voice');
+  await asks.reply(0, threeOf('Late'));
+  await voice.get(question('How is gold?', 'instrument', 'SMOKE/TEST M5'), { type: 'thread', id: 'go:thread:e2e', title: 'Gold' }, { type: 'turn', id: 'go:message:1' }, { type: 'done', reply: 'Gold is up.' });
+  await see(conversation(page).getByText('Gold is up.', { exact: true }), 'the spoken answer', 'console.log');
+  await asks.none(1, 'during voice');
+  await expect(suggestions(page)).toHaveCount(0);
+  await inVoice(page, 'Stop voice').click();
+  await asks.request(1, { ...smoke, threadId: 'go:thread:e2e' });
+  await expect(suggestions(page)).toHaveText(['What is the setup here?', 'Explain the last signal', 'What would change this view?']);
+  await asks.reply(1, threeOf('Gold'));
+  await expect(suggestions(page)).toHaveText(threeOf('Gold'));
+});
+
+scenario('three suggestions of 40 characters fit on a small phone and on one in landscape', async (page) => {
+  const long = ['How far is the gold price from the stop?', 'Which of my bots lost the most this week', 'W'.repeat(40)];
+  expect(long.map((q) => q.length)).toEqual([40, 40, 40]);
+  await page.route(BASE + '/api/v1/chat/suggestions', (route) => route.fulfill({ json: { suggestions: long } }));
+  for (const [width, height] of [[320, 568], [844, 340]]) {
+    await page.setViewportSize({ width, height });
+    await openCopilotOn(page, '/portfolio');
+    await expect(suggestions(page)).toHaveText(long, { timeout: WAIT_MS });
+    for (const q of await suggestions(page).all()) {
+      await q.scrollIntoViewIfNeeded();
+      await expect(q).toBeInViewport({ ratio: 1 });
+    }
+    const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.copilot, .copilot *')].filter((el) => !el.matches('.sr-only') && el.clientWidth && el.scrollWidth > el.clientWidth).map((el) => el.outerHTML.slice(0, 100)));
+    expect(wide, `wider than its box at ${width} by ${height} px`).toEqual([]);
+    for (const b of [messageField(page), sendButton(page)]) await expect(b).toBeInViewport({ ratio: 1 });
+  }
 });
 
 scenario('a voice recording continues over a page change and ends with the panel', async (page) => {
@@ -4264,6 +4438,8 @@ try {
       }
       return route.fulfill({ status: 200, json: fixture[key] });
     });
+    // without a model the fixed questions stay, and a scenario that needs other ones answers itself
+    await context.route(BASE + '/api/v1/chat/suggestions', (route) => route.fulfill({ status: 503, json: { error: 'no suggestions' } }));
     const page = await context.newPage();
     try {
       await fn(page, problems);

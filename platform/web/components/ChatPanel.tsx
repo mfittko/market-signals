@@ -25,6 +25,8 @@ type Msg = {
   change?: Change; // the one stored change that the answer made
 };
 
+const STOPPED = '(stopped)'; // in place of an answer that the operator ended
+
 const failure = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 const short = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
@@ -61,7 +63,7 @@ function ChangeLine({ change: { id, label, state } }: { change: Change }) {
 type Props = {
   open: boolean; // a closed panel stays mounted
   view: { page: string; id?: string; instrument?: string; granularity?: string }; // of the page, sent with each question
-  questions: string[]; // a tap sends one
+  questions: string[]; // of the page, until the model gives better ones; a tap sends one
   waiting: boolean; // the page has not reported its chart yet
   voice: Voice;
   onClose: () => void;
@@ -78,6 +80,8 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const [listError, setListError] = useState<string | null>(null);
   const [doomed, setDoomed] = useState<Thread | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
+  const [start, setStart] = useState<string | null>(null); // the conversation as it was opened; the id that its first question gives does not change it
+  const [found, setFound] = useState<Record<string, string[]>>({}); // the suggestions of the model, by the page and the last answer
   const [history, setHistory] = useState<'ready' | 'loading' | 'failed'>('ready');
   const [deleting, setDeleting] = useState(false);
   const [msgs, setMsgs] = useState<Msg[]>([]);
@@ -112,7 +116,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const open = async (id: string | null) => {
     voice.end();
     abort.current?.abort();
-    setThreadId(id); setBusy(false); setError(null);
+    setThreadId(id); setStart(id); setBusy(false); setError(null);
     setMsgs([]); setHistory(id === null ? 'ready' : 'loading');
     if (threadId !== id) setText('');
     if (id === null) return;
@@ -151,7 +155,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
       });
       ctl.signal.throwIfAborted();
       if (result.ok !== true) throw new Error('Deletion was not confirmed. Reload to check the conversation.');
-      if (id === threadId) { setThreadId(null); setMsgs([]); setText(''); setHistory('ready'); }
+      if (id === threadId) { setThreadId(null); setStart(null); setMsgs([]); setText(''); setHistory('ready'); }
     } catch (e) {
       if (ctl.signal.aborted) return;
       setError(failure(e));
@@ -159,6 +163,32 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     flushSync(() => setDeleting(false)); // a disabled button takes no focus
     returnFocus(historyButton.current); // the new read of the list removes the clicked row, also after a failure
   };
+
+  // The suggestions belong to the page and to the last complete answer, or to the start of the conversation. The newest known
+  // ones of this conversation on this page are shown. A stopped or a failed answer gives no new point, so it causes no request.
+  const points = [start, ...msgs.filter((m) => m.role === 'assistant' && m.content && m.content !== STOPPED).map((m) => m.id)]
+    .map((id) => JSON.stringify([view, id])).reverse();
+  const [point] = points;
+  const suggestions = points.map((p) => found[p]).find(Boolean) ?? questions;
+  const answered = useRef(new Set<string>()); // each point is asked once, also after an error
+  const group = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!shown || held || answered.current.has(point)) return;
+    const ctl = new AbortController();
+    const wait = setTimeout(async () => { // so that quick page changes cost one call
+      try {
+        const { suggestions: next } = await api<{ suggestions: unknown }>('/chat/suggestions', {
+          method: 'POST', signal: ctl.signal, body: JSON.stringify({ ...view, threadId, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+        });
+        // the keyboard keeps the suggestion that it stands on
+        if (!ctl.signal.aborted && Array.isArray(next) && next.length === 3 && next.every((q) => typeof q === 'string') && !group.current?.contains(document.activeElement)) {
+          setFound((all) => ({ ...all, [point]: next }));
+        }
+      } catch { /* the operator did not ask for it, so the present ones stay without a message */ }
+      if (!ctl.signal.aborted) answered.current.add(point);
+    }, 1000);
+    return () => { clearTimeout(wait); ctl.abort(); };
+  }, [shown, held, point]);
 
   // A hidden conversation cannot scroll, so it scrolls again when it shows. In a low panel its parent scrolls, up to the end of
   // the last answer, and the questions follow below it.
@@ -226,7 +256,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
       else answer?.show(ev);
     }, (reason) => {
       ctl.abort();
-      answer?.update({ content: '(stopped)', tools: [] });
+      answer?.update({ content: STOPPED, tools: [] });
       if (reason) { setError(reason); onSay('Voice ended. Open the copilot for the reason.'); }
     });
   };
@@ -269,7 +299,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     e.preventDefault(); // React can reuse this button for Send before the click finishes.
     abort.current?.abort();
     setBusy(false);
-    setMsgs(ms => [...ms.slice(0, -1), { ...ms[ms.length - 1], content: '(stopped)', tools: [] }]);
+    setMsgs(ms => [...ms.slice(0, -1), { ...ms[ms.length - 1], content: STOPPED, tools: [] }]);
   };
 
   return (
@@ -338,9 +368,9 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
             </div>
           ))}
         </div>
-        {!voice.state && <div className="chips" role="group" aria-label="Questions about this page">
+        {!voice.state && <div className="chips" ref={group} role="group" aria-label="Questions about this page">
           {/* the focus leaves the button, which is disabled next, and opens no keyboard of a phone */}
-          {questions.map((q) => <button key={q} type="button" className="ghost" disabled={held || dictating} onClick={() => { log.current!.focus({ preventScroll: true }); void send(q); }}>{q}</button>)}
+          {suggestions.map((q) => <button key={q} type="button" className="ghost" disabled={held || dictating} onClick={() => { log.current!.focus({ preventScroll: true }); void send(q); }}>{q}</button>)}
         </div>}
       </div>
       {shown && voice.state && <VoiceBar voice={voice} onGone={() => returnFocus(voiceButton.current)} />}
