@@ -23,7 +23,7 @@ import (
 
 const (
 	voiceURL      = "wss://api.inworld.ai/api/v1/realtime/session"
-	voiceProvider = "inworld"
+	VoiceProvider = "inworld"
 	voiceModel    = "gpt-5.4-mini" // the price name; the provider calls it openai/gpt-5.4-mini
 	voiceTokens   = 1024
 	voiceSilence  = 10 * time.Second // the longest wait for a message of the provider
@@ -140,6 +140,9 @@ func (s *VoiceSession) Close() {
 	s.conn.CloseNow()
 	<-s.ended
 }
+
+// Ended is closed when the connection to the provider has ended.
+func (s *VoiceSession) Ended() <-chan struct{} { return s.ended }
 
 // Append sends a piece of the sound of the microphone.
 func (s *VoiceSession) Append(ctx context.Context, pcm []byte) error {
@@ -285,7 +288,8 @@ func (a *VoiceAnswer) Stop(ctx context.Context) error {
 	return err
 }
 
-func (a *VoiceAnswer) isStopped() bool {
+// Stopped reports whether the operator interrupted the answer.
+func (a *VoiceAnswer) Stopped() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.stopped
@@ -294,12 +298,12 @@ func (a *VoiceAnswer) isStopped() bool {
 // Chat runs one response.
 func (a *VoiceAnswer) Chat(ctx context.Context, req map[string]any) (map[string]any, usage, error) {
 	msg, err := a.respond(ctx, req)
-	return msg, usage{Model: voiceModel, Provider: voiceProvider}, err
+	return msg, usage{Model: voiceModel, Provider: VoiceProvider}, err
 }
 
 func (a *VoiceAnswer) respond(ctx context.Context, req map[string]any) (map[string]any, error) {
 	s := a.Session
-	if a.isStopped() {
+	if a.Stopped() {
 		return a.reply(interrupted), nil
 	}
 	if reached, err := s.CapReached(ctx); err != nil {
@@ -466,7 +470,7 @@ func (a *VoiceAnswer) play(ctx context.Context, r *voiceResponse) (end voiceEnd,
 			}
 			switch m.Type {
 			case "response.output_audio.delta":
-				if sound, err := base64.StdEncoding.DecodeString(m.Delta); err == nil && !a.isStopped() { // a broken piece is skipped
+				if sound, err := base64.StdEncoding.DecodeString(m.Delta); err == nil && !a.Stopped() { // a broken piece is skipped
 					a.Sound(sound)
 				}
 			case "response.output_audio_transcript.delta":
@@ -490,11 +494,11 @@ func (a *VoiceAnswer) play(ctx context.Context, r *voiceResponse) (end voiceEnd,
 func (a *VoiceAnswer) record(ctx context.Context, end voiceEnd, limit int64) error {
 	possible := func(n float64) bool { return n >= 0 && n <= 1e6 } // more than the model can read or say
 	in, out := end.usage.Input, end.usage.Output
-	model := SpendCall{CallSite: spend.Voice, Provider: voiceProvider, Model: voiceModel, PromptTokens: int64(in), CompletionTokens: int64(out)}
+	model := SpendCall{CallSite: spend.Voice, Provider: VoiceProvider, Model: voiceModel, PromptTokens: int64(in), CompletionTokens: int64(out)}
 	if in+out < 1 || !possible(in) || !possible(out) {
 		model.PromptTokens, model.CompletionTokens, model.Estimated = int64(a.size/2), limit, true
 	}
-	speech := SpendCall{CallSite: spend.Voice, Provider: voiceProvider, Model: spend.VoiceSpeaking}
+	speech := SpendCall{CallSite: spend.Voice, Provider: VoiceProvider, Model: spend.VoiceSpeaking}
 	if tts := end.usage.TTS; tts != nil && possible(tts.Characters) && (tts.Characters >= 1 || end.text == "") {
 		speech.PromptTokens = int64(tts.Characters)
 	} else {

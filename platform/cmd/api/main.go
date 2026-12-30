@@ -131,7 +131,7 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	cfg.SchemaNewer = newer
 	cfg.Swing = &research.OpenTrades{}
 	srv := api.New(cfg, st, log)
-	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, close: release}
+	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, waitSession: srv.WaitVoice, close: release}
 	// after the stack lock, so one dispatcher sends per database
 	d := &alert.Dispatcher{DB: st.DB, Adapters: []alert.Adapter{alert.NewPushover(st.DB)}, Log: log}
 	p.deliver = func(ctx context.Context) { d.Run(ctx, 2*time.Second) }
@@ -172,13 +172,15 @@ type plane struct {
 	reviews  func(context.Context) // the weekly strategy review; blocks until its context ends
 	// stopStreams ends the long-lived event streams when shutdown starts; nil when the handler has none.
 	stopStreams func()
+	// waitSession blocks until the voice session has stored its last row or its context ends; nil when the handler has none.
+	waitSession func(context.Context)
 	close       func()       // runs after the loops returned
 	event       func(string) // records listen, reaper, deliver, candles, news, cycles, monitor, pullback, reviews and serve in order; nil outside tests
 }
 
 // run binds first, so a taken port fails before any reaper, alert dispatcher, candle keeper, news poller, cycle runner, monitor, pullback or strategy review pass. It then starts the loops and
-// serves until ctx ends or serving fails. Shutdown ends the event streams, stops accepting, lets in-flight
-// requests finish within the grace period, waits for the loops, then calls close.
+// serves until ctx ends or serving fails. Shutdown ends the event streams and the voice session, stops accepting, lets
+// in-flight requests and that session finish within the grace period, waits for the loops, then calls close.
 func run(ctx context.Context, p plane) error {
 	note := func(e string) {
 		if p.event != nil {
@@ -228,6 +230,9 @@ func run(ctx context.Context, p plane) error {
 	if hs.Shutdown(sc) != nil {
 		// Timed out: drop the connections that handlers still hold.
 		hs.Close()
+	}
+	if p.waitSession != nil {
+		p.waitSession(sc)
 	}
 	c()
 	if !serveReturned {
