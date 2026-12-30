@@ -160,18 +160,19 @@ func TestAlpacaReachesOnlyTheDataAddress(t *testing.T) {
 		return alpacaAnswer(302, "", "Location", "https://elsewhere.test/v2/orders"), nil
 	}}
 	c := alpacaClient(f)
-	for _, ticker := range []string{"SPY", "../../v2/orders", "SPY&feed=otc#", "@elsewhere.test"} {
-		if _, err := c.Price(context.Background(), "iex", ticker); err == nil || err.Error() != "bad_answer" {
-			t.Errorf("%s: %v", ticker, err)
-		}
+	_, err := c.Price(context.Background(), "iex", "SPY")
+	wantAlpacaReason(t, err, "bad_answer")
+	if len(f.seen) != 1 || f.seen[0].URL.String() != "https://data.alpaca.markets/v2/stocks/snapshots?feed=iex&symbols=SPY" {
+		t.Errorf("requests %v, want one to the data address", f.seen)
 	}
-	for _, r := range f.seen {
-		if r.URL.Scheme+"://"+r.URL.Host+r.URL.Path != "https://data.alpaca.markets/v2/stocks/snapshots" {
-			t.Errorf("request to %s", r.URL)
-		}
+	for _, ticker := range []string{"", "spy", "AAPL", "SPY,QQQ", "../../v2/orders", "SPY&feed=otc#", "@elsewhere.test"} {
+		_, err := c.Price(context.Background(), "iex", ticker)
+		wantAlpaca(t, err, "bad_answer", 0)
+		_, err = c.Bars(context.Background(), "iex", ticker, "M1", now, now)
+		wantAlpaca(t, err, "bad_answer", 0)
 	}
-	if len(f.seen) != 4 {
-		t.Errorf("%d requests, want 4", len(f.seen))
+	if len(f.seen) != 1 {
+		t.Errorf("%d requests, want none for a ticker outside the list", len(f.seen)-1)
 	}
 
 	t.Setenv("HTTPS_PROXY", "http://proxy.test:1")
@@ -326,22 +327,23 @@ func TestAlpacaKeepsOneRequestLimit(t *testing.T) {
 		})
 	}
 	// The rest is also kept between two pages and for callers that already wait.
-	f := &alpacaFake{answer: func(int, *http.Request) (*http.Response, error) {
-		return alpacaAnswer(200, `{"bars":{},"next_page_token":"more"}`, "X-RateLimit-Remaining", "0"), nil
-	}}
-	client := alpacaClient(f)
-	var wg sync.WaitGroup
-	for range 20 {
-		wg.Go(func() {
-			if _, err := client.Bars(context.Background(), "iex", "SPY", "M1", now, now); err == nil || err.Error() != "limit_reached" {
-				t.Errorf("error %v", err)
-			}
-		})
-	}
-	wg.Wait()
-	if f.count() != 1 {
-		t.Errorf("%d requests with a rest of 0", f.count())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := &alpacaFake{answer: func(int, *http.Request) (*http.Response, error) {
+			return alpacaAnswer(200, `{"bars":{},"next_page_token":"more"}`, "X-RateLimit-Remaining", "0"), nil
+		}}
+		client := alpacaClient(f)
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				_, err := client.Bars(t.Context(), "iex", "SPY", "M1", now, now)
+				wantAlpaca(t, err, "limit_reached", time.Minute)
+			})
+		}
+		wg.Wait()
+		if f.count() != 1 {
+			t.Errorf("%d requests with a rest of 0", f.count())
+		}
+	})
 }
 
 type alpacaBrokenBody struct{}
@@ -397,9 +399,16 @@ func TestAlpacaFaultsHoldOnlyTheirReason(t *testing.T) {
 			})
 		})
 	}
-	for _, body := range []string{alpacaMark, `{"bars":{"SPY":[{"t":"` + alpacaMark + `"}]}}`, `{"bars":{"SPY":[{"t":"2026-12-29T15:00:00Z","o":1,"h":1,"l":1}]}}`} {
+	for body, good := range map[string]bool{
+		alpacaMark: false, `null`: false, `{}`: false, `{"next_page_token":null}`: false, `{"bars":[]}`: false,
+		`{"bars":null}`: true, `{"bars":{}}`: true,
+		`{"bars":{"SPY":[{"t":"` + alpacaMark + `"}]}}`:                                  false,
+		`{"bars":{"SPY":[{"t":"2026-12-29T15:00:00Z","o":1,"h":1,"l":1}]}}`:              false,
+		`{"bars":{"SPY":[{"t":"2026-12-29T15:00:00Z","o":1,"h":1,"l":1,"c":1,"v":-1}]}}`: false,
+	} {
 		f := &alpacaFake{answer: func(int, *http.Request) (*http.Response, error) { return alpacaAnswer(200, body), nil }}
-		if cs, err := alpacaClient(f).Bars(context.Background(), "iex", "SPY", "M1", now, now); cs != nil || err == nil || err.Error() != "bad_answer" {
+		cs, err := alpacaClient(f).Bars(context.Background(), "iex", "SPY", "M1", now, now)
+		if cs != nil || good != (err == nil) || err != nil && err.Error() != "bad_answer" {
 			t.Errorf("%s: %v, %v", body, cs, err)
 		}
 	}
@@ -497,22 +506,64 @@ func TestAlpacaCallerThatGivesUpStartsNoPause(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &alpacaFake{}
 		c := alpacaClient(f)
-		short, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		var wg sync.WaitGroup
-		for range 2 { // one sends, the other waits for it
-			wg.Go(func() {
-				_, err := c.Price(short, "iex", "SPY")
-				wantAlpaca(t, err, "timeout", 0)
-			})
+		giveUp := func() {
+			t.Helper()
+			short, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			begin := time.Now()
+			_, err := c.Price(short, "iex", "SPY")
+			wantAlpaca(t, err, "timeout", 0)
+			if waited := time.Since(begin); waited != time.Second {
+				t.Errorf("gave up after %v, want 1s", waited)
+			}
 		}
-		wg.Wait()
-		sent := f.count()
+		giveUp() // while its own request is on its way
 		f.answer = alpacaOK
-		if _, err := c.Price(t.Context(), "iex", "SPY"); err != nil || f.count() != sent+1 {
+		if _, err := c.Price(t.Context(), "iex", "SPY"); err != nil || f.count() != 2 {
 			t.Fatalf("next caller: %v, %d requests", err, f.count())
 		}
+
+		f = &alpacaFake{}
+		c = alpacaClient(f)
+		go c.Price(t.Context(), "iex", "SPY")
+		synctest.Wait()
+		giveUp() // while it waits for the request of the other caller
+		if f.count() != 1 {
+			t.Fatalf("%d requests, want 1", f.count())
+		}
 	})
+}
+
+func TestAlpacaKeyReadThatNeverEndsIsATimeoutWithoutAPause(t *testing.T) {
+	for _, hangs := range []int{1, 2} { // the read before the wait for the slot, and the one before the request
+		synctest.Test(t, func(t *testing.T) {
+			f, reads := &alpacaFake{answer: alpacaOK}, 0
+			c := alpacaClient(f)
+			c.keys = func(ctx context.Context) (string, string) {
+				if reads++; reads == hangs {
+					<-ctx.Done()
+					return "", ""
+				}
+				return "fake-id", "fake-secret"
+			}
+			ctx, want := t.Context(), 10*time.Second // the limit of the client
+			if hangs == 1 {
+				want = time.Second // the limit of the caller
+				short, cancel := context.WithTimeout(ctx, want)
+				defer cancel()
+				ctx = short
+			}
+			begin := time.Now()
+			_, err := c.Price(ctx, "iex", "SPY")
+			wantAlpaca(t, err, "timeout", 0)
+			if waited := time.Since(begin); waited != want || f.count() != 0 {
+				t.Errorf("read %d: %d requests in %v, want none in %v", hangs, f.count(), waited, want)
+			}
+			if _, err := c.Price(t.Context(), "iex", "SPY"); err != nil || f.count() != 1 {
+				t.Errorf("read %d, next caller: %v, %d requests", hangs, err, f.count())
+			}
+		})
+	}
 }
 
 func TestAlpacaKeyChange(t *testing.T) {

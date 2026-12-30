@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -35,6 +36,8 @@ const (
 )
 
 var alpacaPaths = map[string]string{"bars": "/v2/stocks/bars", "price": "/v2/stocks/snapshots"}
+
+var alpacaTickers = []string{"SPY", "QQQ", "GLD", "USO"}
 
 var alpacaTimeframes = map[string]string{"M1": "1Min", "M5": "5Min", "M15": "15Min", "M30": "30Min"}
 
@@ -85,8 +88,9 @@ func NewAlpacaClient(keys func(context.Context) (id, secret string), transport h
 	return &AlpacaClient{keys: keys, transport: transport, log: log, slot: make(chan struct{}, 1), faults: map[alpacaRequest]AlpacaError{}}
 }
 
-// Bars returns all bars that start from start to end, both inclusive, also those outside the session. The caller
-// sets Complete, because only the caller knows the delay of its feed. When ctx ends first, no pause starts.
+// Bars returns all bars that start from start to end, both inclusive, also those outside the session. Both
+// times are sent in full seconds, without their fraction. The caller sets Complete, because only the caller knows
+// the delay of its feed. When ctx ends first, no pause starts.
 func (c *AlpacaClient) Bars(ctx context.Context, feed, ticker, timeframe string, start, end time.Time) ([]Candle, error) {
 	frame, ok := alpacaTimeframes[timeframe]
 	if !ok {
@@ -98,17 +102,18 @@ func (c *AlpacaClient) Bars(ctx context.Context, feed, ticker, timeframe string,
 		"limit": {"10000"}, "sort": {"asc"}, "adjustment": {"split"},
 	}, func(body []byte) (token, reason string) {
 		var p struct {
-			Bars map[string][]struct {
-				T             time.Time
-				O, H, L, C, V float64
-			}
-			Next string `json:"next_page_token"`
+			Bars json.RawMessage // a missing key stays empty, which is no valid JSON, unlike null
+			Next string          `json:"next_page_token"`
 		}
-		if json.Unmarshal(body, &p) != nil {
+		var bars map[string][]struct {
+			T             time.Time
+			O, H, L, C, V float64
+		}
+		if json.Unmarshal(body, &p) != nil || json.Unmarshal(p.Bars, &bars) != nil {
 			return "", alpacaBadAnswer
 		}
-		for _, b := range p.Bars[ticker] {
-			if b.T.IsZero() || min(b.O, b.H, b.L, b.C) <= 0 {
+		for _, b := range bars[ticker] {
+			if b.T.IsZero() || min(b.O, b.H, b.L, b.C) <= 0 || b.V < 0 {
 				return "", alpacaBadAnswer
 			}
 			out = append(out, Candle{Time: b.T.UTC(), Open: b.O, High: b.H, Low: b.L, Close: b.C, Volume: b.V})
@@ -157,7 +162,7 @@ func (c *AlpacaClient) Price(ctx context.Context, feed, ticker string) (AlpacaPr
 
 // get sends r and its further pages. read takes one body and returns the token of the next page, or a reason.
 func (c *AlpacaClient) get(ctx context.Context, r alpacaRequest, q url.Values, read func([]byte) (token, reason string)) error {
-	if r.feed != "iex" {
+	if r.feed != "iex" || !slices.Contains(alpacaTickers, r.ticker) {
 		return AlpacaError{Reason: alpacaBadAnswer}
 	}
 	q.Set("feed", r.feed)
@@ -175,7 +180,7 @@ func (c *AlpacaClient) get(ctx context.Context, r alpacaRequest, q url.Values, r
 	limited, cancel := context.WithTimeout(ctx, alpacaTimeout)
 	defer cancel()
 	for page := 1; ; page++ {
-		key, err := c.ready(ctx, r)
+		key, err := c.ready(limited, r)
 		if err != nil {
 			return err
 		}
@@ -208,6 +213,9 @@ func (c *AlpacaClient) get(ctx context.Context, r alpacaRequest, q url.Values, r
 func (c *AlpacaClient) ready(ctx context.Context, r alpacaRequest) (alpacaKey, error) {
 	id, secret := c.keys(ctx)
 	if id == "" || secret == "" {
+		if ctx.Err() != nil { // the read of the key was cut off, which does not mean that no key exists
+			return alpacaKey{}, AlpacaError{Reason: alpacaTimedOut}
+		}
 		return alpacaKey{}, AlpacaError{Reason: alpacaNoKey}
 	}
 	key := alpacaKey{id, secret}
