@@ -67,11 +67,12 @@ type Props = {
   onClose: () => void;
   onLeave: Leave;
   onFill: FillIn;
+  onSay: (text: string) => void; // to a screen reader while the panel is closed; an empty text lets it hear the same text again
   children: ReactNode; // what the copilot sees of the page
 };
 
 // The content of the panel: the title with its buttons, one conversation or the list of all, and the message field.
-export function ChatPanel({ open: shown, view, questions, waiting, voice, onClose, onLeave, onFill, children }: Props) {
+export function ChatPanel({ open: shown, view, questions, waiting, voice, onClose, onLeave, onFill, onSay, children }: Props) {
   const [listed, setListed] = useState(false); // the list stands in place of the conversation
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -90,7 +91,6 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const dialog = useRef<HTMLDialogElement>(null);
   const voiceButton = useRef<HTMLButtonElement>(null);
   const asked = useRef(0); // the number of questions, for the ids of the new messages
-  const [waits, setWaits] = useState(false); // a card of the last spoken answer waits for its click
 
   useEffect(() => () => abort.current?.abort(), []);
   const place = { ...view, loading: waiting };
@@ -216,16 +216,16 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const talk = () => {
     const ctl = new AbortController(); // for the fields that an answer still waits to fill in
     let answer: ReturnType<typeof begin> | undefined, card: Msg['card'];
-    setError(null); setWaits(false); setListed(false);
+    setError(null); voice.setWaits(false); setListed(false);
     voice.start(place, threadId, (ev) => {
-      if (ev.type === 'question') { answer = begin(ev.text, ev, ctl.signal); card = undefined; setWaits(false); }
+      if (ev.type === 'question') { answer = begin(ev.text, ev, ctl.signal); card = undefined; voice.setWaits(false); onSay(''); }
       else if (ev.type === 'card') card = ev;
-      else if (ev.type === 'done') { answer?.update({ content: ev.reply, card }); answer = undefined; setWaits(!!card); }
+      else if (ev.type === 'done') { answer?.update({ content: ev.reply, card }); answer = undefined; voice.setWaits(!!card); }
       else answer?.show(ev);
     }, (reason) => {
       ctl.abort();
       answer?.update({ content: '(stopped)', tools: [] });
-      if (reason) setError(reason);
+      if (reason) { setError(reason); onSay('Voice ended. Open the copilot for the reason.'); }
     });
   };
 
@@ -298,12 +298,14 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
       </ConfirmDialog>
       {/* only hidden behind the list, because a card keeps its own state */}
       <div className="copilot-body" hidden={listed}>
+        {/* while voice is on, the conversation announces nothing, because the answer is spoken */}
         <div className="chat-log" ref={log} role="log" aria-live={voice.state ? 'off' : 'polite'} aria-label="Conversation">
           {history === 'loading' && <p role="status">Loading conversation…</p>}
           {history === 'failed' && <button onClick={() => pick(threadId!)}>Retry conversation</button>}
           {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask a question. The copilot cannot place trades.</p>}
           {msgs.map((m, i) => (
-            <div key={m.id} className={`bubble ${m.role}`}>
+            // shortcut: a click that the card refuses counts too, until a card can report its result
+            <div key={m.id} className={`bubble ${m.role}`} onClick={(e) => { if (i === msgs.length - 1 && (e.target as Element).closest('form button')) voice.setWaits(false); }}>
               <div className="small muted">{m.role === 'user' ? 'You' : 'Copilot'}{m.unconfirmed && ' · Delivery unconfirmed'}</div>
               {m.tools && m.tools.length > 0 && (
                 <ul className="tools" aria-label="Tools used">
@@ -334,9 +336,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
           {questions.map((q) => <button key={q} type="button" className="ghost" disabled={deleting} onClick={() => { add(q); input.current?.focus(); }}>{q}</button>)}
         </div>
       </div>
-      {voice.state && <VoiceBar voice={voice} onGone={() => returnFocus(voiceButton.current)} />}
-      {/* while voice is on, the conversation announces nothing, because the answer is spoken */}
-      <p role="status" className="sr-only">{voice.state && waits && 'A card needs your click.'}</p>
+      {shown && voice.state && <VoiceBar voice={voice} onGone={() => returnFocus(voiceButton.current)} />}
       {error && <div className="msg err" role="alert">{error}</div>}
       {text.length > 4000 && <div className="msg err" role="alert">Shorten the message to 4000 characters before sending.</div>}
       <form onSubmit={send} className="chat-form">
