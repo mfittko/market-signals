@@ -10,7 +10,9 @@ type Ended = (reason?: string) => void;
 type Call = { stop: () => void; move: (place: Place) => void; end: Ended };
 
 const ANSWER_RATE = 24_000; // samples in each second of an answer
+const MAX_RATE = 48_000; // the api refuses more samples in each second of the microphone
 const AGAIN = ', then start voice again.';
+const LOST = `The connection to the platform ended. Check the network${AGAIN}`;
 const LEFT = 'Voice ended because you left the console. Start voice again.';
 
 // Gives the sound of the microphone in pieces of 100 ms, 16-bit mono. It has no file, so it loads from a blob address.
@@ -36,7 +38,8 @@ const refusal = (e: unknown) => {
 // One voice conversation. The microphone is on only between its start and `end`, and only while no modal dialog is open.
 function call(place: Place, threadId: string | null, show: (state: State) => void, heard: Heard, ended: Ended): Call {
   const over = new AbortController(), { signal } = over; // its abort removes each listener
-  const context = new AudioContext();
+  let context = new AudioContext();
+  if (context.sampleRate > MAX_RATE) { void context.close(); context = new AudioContext({ sampleRate: MAX_RATE }); }
   const playing = new Set<AudioBufferSourceNode>();
   let microphone: MediaStream | undefined, input: MediaStreamAudioSourceNode | undefined, socket: WebSocket | undefined;
   let asking = false, paused = false, ready = false, answering = false, silent = false;
@@ -108,14 +111,18 @@ function call(place: Place, threadId: string | null, show: (state: State) => voi
       changed();
     }, { signal });
     connection.addEventListener('close', () => {
-      end(opened ? `The connection to the platform ended. Check the network${AGAIN}` : `The platform refused the voice connection. Check the network and the login${AGAIN}`);
+      end(opened ? LOST : `The platform refused the voice connection. Check the network and the login${AGAIN}`);
       if (!opened) void api('/session').catch(() => {}); // a missing login shows the login page
     }, { signal });
   };
 
   const capture = context.audioWorklet.addModule(URL.createObjectURL(new Blob([CAPTURE], { type: 'text/javascript' }))).then(() => {
     const node = new AudioWorkletNode(context, 'capture');
-    node.port.onmessage = ({ data }) => { if (ready && microphone && socket?.readyState === WebSocket.OPEN) socket.send(data); };
+    node.port.onmessage = ({ data }) => {
+      if (!ready || !microphone || socket?.readyState !== WebSocket.OPEN) return;
+      if (socket.bufferedAmount > 20 * context.sampleRate) return end(LOST); // 10 seconds of sound wait: a dead connection can stay open without a close event
+      socket.send(data);
+    };
     node.connect(context.destination); // it gives no sound, but a browser can skip a node without a destination
     return node;
   });

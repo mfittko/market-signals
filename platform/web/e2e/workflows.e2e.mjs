@@ -851,6 +851,7 @@ scenario('each end of voice turns the microphone and the sound off, and a typed 
     ['a page that opens over the panel of a phone', 'talk', () => voice.get(opening('portfolio', '', 'Portfolio')), 'Voice ended because the copilot closed to show the opened page. Start voice again.', 390],
     ['an error of the route', 'talk', () => voice.get({ type: 'error', error: 'Voice ended after 10 minutes. Start voice again.' }), 'Voice ended after 10 minutes. Start voice again.'],
     ['a lost connection', 'talk', run(() => window.voice.drop()), 'The connection to the platform ended. Check the network, then start voice again.'],
+    ['a dead connection without a close event', 'talk', run(() => { window.voice.socket.bufferedAmount = 960_001; window.voice.speak(); }), 'The connection to the platform ended. Check the network, then start voice again.'],
     ['an unknown message', 'talk', () => voice.get({ type: 'other' }), 'The platform sent no valid voice message. Reload the console, then start voice again.'],
     ['a microphone that ends by itself', 'talk', run(() => window.voice.tracks[0].dispatchEvent(new Event('ended'))), 'The microphone stopped. Check it, then start voice again.'],
     ['a refused connection', 'dial', run(() => window.voice.drop()), 'The platform refused the voice connection. Check the network and the login, then start voice again.'],
@@ -931,8 +932,8 @@ scenario('an open dialog stops the microphone, and a question can wait for the c
   await expect.poll(last).toMatchObject({ type: 'page', page: 'instrument', instrument: 'SMOKE/TEST', granularity: 'M5', loading: false });
   await inVoice(page, 'Stop voice').click();
 
-  // a dialog during the start: the connection waits for the microphone
-  await page.evaluate(() => { window.voice.permission = Promise.withResolvers(); window.voice.module = Promise.withResolvers(); window.voice.socket = null; });
+  // a dialog during the start: the connection waits for the microphone. The output device has a rate that the api refuses.
+  await page.evaluate(() => { window.voice.rate = 96000; window.voice.permission = Promise.withResolvers(); window.voice.module = Promise.withResolvers(); window.voice.socket = null; });
   await voiceButton(page).click();
   await page.evaluate(() => { document.querySelector('.copilot dialog').showModal(); window.voice.permission.resolve(); });
   await expect.poll(microphone).toEqual([4, 0]);
@@ -949,6 +950,9 @@ scenario('an open dialog stops the microphone, and a question can wait for the c
   await voiceIs(page, 'Starting');
   await page.waitForFunction(() => window.voice.socket);
   expect(await microphone()).toEqual([6, 1]);
+  await page.evaluate(() => window.voice.open());
+  expect(await last()).toMatchObject({ type: 'start', sampleRate: 48000 });
+  expect(await page.evaluate(() => window.voice.contexts.map((c) => c.open)), 'the unused audio context is closed').toEqual([false, false, true]);
 });
 
 const switched = (rule, state) => ({ type: 'change', id: String(rule + 4), label: `Alert rule ${rule}, SMOKE/TEST M5`, state });

@@ -2,7 +2,7 @@
 // `window.voice` keeps what the console did, and its fields let a check hold or refuse a permission.
 export async function replaceVoice(page) {
   await page.addInitScript(() => {
-    const voice = window.voice = { asked: [], tracks: [], played: [], sent: [], contexts: [], socket: null, node: null, permission: null, module: null, broken: false };
+    const voice = window.voice = { asked: [], tracks: [], played: [], sent: [], contexts: [], socket: null, node: null, permission: null, module: null, broken: false, rate: 48000 };
     class Track extends EventTarget { on = true; stop() { this.on = false; } }
     const getUserMedia = async (wanted) => {
       voice.asked.push(wanted);
@@ -14,9 +14,9 @@ export async function replaceVoice(page) {
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
     const part = () => ({ connect() {}, disconnect() {} });
     window.AudioContext = class {
-      sampleRate = 48000; destination = {}; open = true;
+      destination = {}; open = true;
       audioWorklet = { addModule: async () => { await voice.module?.promise; } };
-      constructor() { voice.contexts.push(this); }
+      constructor({ sampleRate = voice.rate } = {}) { this.sampleRate = sampleRate; voice.contexts.push(this); }
       get currentTime() { return performance.now() / 1000; }
       async resume() {}
       async close() { this.open = false; }
@@ -35,7 +35,7 @@ export async function replaceVoice(page) {
     const Real = window.WebSocket;
     window.WebSocket = class extends EventTarget {
       static OPEN = 1;
-      readyState = 0;
+      readyState = 0; bufferedAmount = 0;
       constructor(url, ...rest) { super(); if (!url.endsWith('/api/v1/voice')) return new Real(url, ...rest); voice.socket = this; }
       send(data) { voice.sent.push(typeof data === 'string' ? JSON.parse(data) : data.byteLength); }
       close() { this.readyState = 3; }
