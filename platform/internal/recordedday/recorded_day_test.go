@@ -155,8 +155,8 @@ func (f fakeModel) RoundTrip(r *http.Request) (*http.Response, error) {
 type dayKeeper func(t *testing.T, d *sql.DB, url string, now func() time.Time, log *slog.Logger, health *marketdata.FeedHealth) *marketdata.Keeper
 
 func oandaKeeper(_ *testing.T, d *sql.DB, url string, now func() time.Time, log *slog.Logger, health *marketdata.FeedHealth) *marketdata.Keeper {
-	return &marketdata.Keeper{Store: marketdata.PGStore{DB: d}, Client: &http.Client{Timeout: 25 * time.Second}, Log: log,
-		BaseURL: url, Now: now, Pause: time.Nanosecond, Health: health}
+	return &marketdata.Keeper{Store: marketdata.PGStore{DB: d}, Log: log, Now: now, Pause: time.Nanosecond, Health: health,
+		Feeds: marketdata.NewFeeds(d, marketdata.Oanda{Client: &http.Client{Timeout: 25 * time.Second}, CandlesURL: url})}
 }
 
 // recordedDay runs the keeper of create, the flip step and the paper bot over the day and returns the result, one row

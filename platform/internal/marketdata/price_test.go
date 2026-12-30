@@ -35,6 +35,11 @@ func fixedClock() (*time.Time, func() time.Time) {
 	return &t, func() time.Time { return t }
 }
 
+// priceAt is a price source whose oanda is at url. A nil now is the machine clock.
+func priceAt(url string, now func() time.Time) *PriceSource {
+	return &PriceSource{Feeds: NewFeeds(nil, Oanda{Client: http.DefaultClient, PricingURL: url}), Now: now}
+}
+
 func TestPriceMatchesNode(t *testing.T) {
 	var got *http.Request
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +47,7 @@ func TestPriceMatchesNode(t *testing.T) {
 		fmt.Fprint(w, quoteBody(`"1.12"`, `"1.13"`))
 	}))
 	defer srv.Close()
-	src := &PriceSource{URL: srv.URL + "/oanda/pricing"}
+	src := priceAt(srv.URL+"/oanda/pricing", nil)
 	p, err := src.Price(context.Background(), "WTICO/USD")
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +76,7 @@ func TestPriceMatchesNode(t *testing.T) {
 		{`{"prices":[{"bids":[{"price":"1.12"},5],"asks":[{"price":"1.13"}]}]}`, 1.13, 0.01, 1.12, 1.13, true},
 	} {
 		srv, _ := pricingUpstream(t, func(int32) string { return c.body })
-		p, err := (&PriceSource{URL: srv.URL}).Price(context.Background(), "X")
+		p, err := priceAt(srv.URL, nil).Price(context.Background(), "X")
 		if err != nil || p.Mid != c.mid || p.Spread != c.spread || p.Bid != c.bid || p.Ask != c.ask || p.PrevMid != nil {
 			t.Errorf("%s: got %+v, %v", c.body, p, err)
 		}
@@ -99,17 +104,17 @@ func TestPriceRefusesAQuoteWithoutBidOrAsk(t *testing.T) {
 		`[]`,
 	} {
 		srv, _ := pricingUpstream(t, func(int32) string { return body })
-		if _, err := (&PriceSource{URL: srv.URL}).Price(context.Background(), "X"); err == nil || err.Error() != "pricing returned no bid/ask" {
+		if _, err := priceAt(srv.URL, nil).Price(context.Background(), "X"); err == nil || err.Error() != "pricing returned no bid/ask" {
 			t.Errorf("%s: want the no bid/ask error, got %v", body, err)
 		}
 	}
 	srvBad, _ := pricingUpstream(t, func(int32) string { return `{"prices":` })
-	if _, err := (&PriceSource{URL: srvBad.URL}).Price(context.Background(), "X"); err == nil || !strings.HasPrefix(err.Error(), "pricing payload: ") {
+	if _, err := priceAt(srvBad.URL, nil).Price(context.Background(), "X"); err == nil || !strings.HasPrefix(err.Error(), "pricing payload: ") {
 		t.Errorf("malformed JSON must stay a payload error, got %v", err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
 	defer srv.Close()
-	if _, err := (&PriceSource{URL: srv.URL}).Price(context.Background(), "X"); err == nil || err.Error() != "pricing HTTP 500" {
+	if _, err := priceAt(srv.URL, nil).Price(context.Background(), "X"); err == nil || err.Error() != "pricing HTTP 500" {
 		t.Errorf("want pricing HTTP 500, got %v", err)
 	}
 }
@@ -118,7 +123,7 @@ func TestPricePrevMidIsTheLastDifferentMid(t *testing.T) {
 	mids := []string{"1", "1", "2", "2", "3"}
 	srv, _ := pricingUpstream(t, func(n int32) string { m := `"` + mids[n-1] + `"`; return quoteBody(m, m) })
 	clock, now := fixedClock()
-	src := &PriceSource{URL: srv.URL, Now: now}
+	src := priceAt(srv.URL, now)
 	var got []any
 	for range mids {
 		p, err := src.Price(context.Background(), "X")
@@ -145,7 +150,7 @@ func TestPriceCachesOneSecondFromTheResultAndRetriesAFailure(t *testing.T) {
 		return quoteBody(`"1"`, `"1"`)
 	})
 	clock, now := fixedClock()
-	src := &PriceSource{URL: srv.URL, Now: now}
+	src := priceAt(srv.URL, now)
 	get := func() error { _, err := src.Price(context.Background(), "X"); return err }
 	if get() != nil || get() != nil || n.Load() != 1 {
 		t.Fatalf("two calls within 1 s must make one request, made %d", n.Load())
@@ -195,7 +200,7 @@ func TestPriceSharesOneLoadAndACancelledCallerFailsAlone(t *testing.T) {
 	}))
 	defer srv.Close()
 	_, now := fixedClock()
-	src := &PriceSource{URL: srv.URL, Now: now}
+	src := priceAt(srv.URL, now)
 	ctx, cancel := context.WithCancel(context.Background())
 	first := make(chan error, 1)
 	go func() { _, err := src.Price(ctx, "X"); first <- err }() // starts the load
@@ -225,14 +230,14 @@ func TestPriceFreshSourceStartsWithoutHistory(t *testing.T) {
 	mids := []string{"1", "2", "2"}
 	srv, _ := pricingUpstream(t, func(n int32) string { m := `"` + mids[n-1] + `"`; return quoteBody(m, m) })
 	clock, now := fixedClock()
-	old := &PriceSource{URL: srv.URL, Now: now}
+	old := priceAt(srv.URL, now)
 	for range 2 {
 		if _, err := old.Price(context.Background(), "X"); err != nil {
 			t.Fatal(err)
 		}
 		*clock = clock.Add(time.Second)
 	}
-	p, err := (&PriceSource{URL: srv.URL, Now: now}).Price(context.Background(), "X")
+	p, err := priceAt(srv.URL, now).Price(context.Background(), "X")
 	if err != nil || p.Mid != 2 || p.PrevMid != nil {
 		t.Errorf("a fresh source must answer prevMid null for mid 2, got %+v, %v", p, err)
 	}

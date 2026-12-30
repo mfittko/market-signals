@@ -925,6 +925,32 @@ enqueues no flip or impulse alert for it. The other producers do not read `muted
   counted flip closed for a day; the filter can still be broken. A failed read of the signals is logged and raises
   nothing.
 
+## Price sources
+
+Each instrument belongs to one source, and the bars of two sources never mix. `internal/marketdata/source.go` holds the
+rules. Today the program has one source, `oanda`.
+
+- A source is a `marketdata.Source` with `Info`, `Bars` and `Quote`. `marketdata.Feeds` holds the sources of one key owner
+  and chooses the source of each instrument. `cmd/api` creates one `Feeds` and gives it to the keeper, both caches of the
+  chart and the live price. The recorder of the daily research and the chat rates keep their own requests.
+- The row in `instruments` holds `source` (default `oanda`), `provider_symbol` (the name at the source, NULL means the same
+  as `symbol`) and `kind` (`cfd`, `etf`, `stock` or `crypto`, default `cfd`). A trigger refuses a change of `source`: add a
+  new instrument. `provider_symbol` can change.
+- A new source has a reserved prefix: `alpaca` has `ALP`, `alpaca_all` has `ALA` and `massive` has `MAS`. A new symbol is the
+  prefix, a slash and 1 to 16 characters from `A-Z` and `0-9`. `marketdata.NewSymbol` leaves out the other characters of
+  the ticker, so `BRK.B` becomes `ALP/BRKB`. `marketdata.AddInstrument` stores the row. It refuses a taken symbol and the
+  prefix of another source: choose another symbol.
+- A symbol without a reserved prefix goes to `oanda` when it has no row or when its row cannot be read. The read of the row
+  takes at most 1 s. A symbol with a reserved prefix, in upper or lower case, is refused in both cases and never reaches
+  `oanda`. An instrument whose source the program does not have is refused as well.
+- After a refusal, the keeper lists the pair as failing. Without a row, the live and price routes answer 404. With an
+  unknown source, the price route answers 502, and the live route answers 503 when no fresh bars are stored. To recover,
+  remove the pair from the watched pairs. The keeper log and the 502 answer say so.
+- The keeper serves the pairs of `oanda` first and then the others. Its switch for new sources, `Keeper.NewSources`, is off
+  in the program: the keeper sends no request for a watched pair of a new source, stores nothing and lists it neither as
+  failing nor as stale. So no bot, prediction, agent check, flip message or filter call starts on it.
+- The `feed` of a bot decision is the source of its instrument.
+
 ## Candle keeper
 
 `internal/marketdata` keeps the SQLite `candles` table fresh with the rules below. The api runs it

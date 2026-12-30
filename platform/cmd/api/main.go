@@ -130,14 +130,15 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	cfg.Cycles = true // health reports the cycle runner below
 	cfg.SchemaNewer = newer
 	cfg.Swing = &research.OpenTrades{}
+	client := &http.Client{Timeout: 25 * time.Second} // the charts and the live price set a shorter limit per request
+	cfg.Feeds = marketdata.NewFeeds(st.DB, marketdata.Oanda{Client: client})
 	srv := api.New(cfg, st, log)
 	p := plane{addr: addr, log: log, handler: srv.Handler(), reaper: func(ctx context.Context) { srv.RunReaper(ctx, 3*time.Second) }, stopStreams: srv.StopStreams, waitSession: srv.WaitVoice, close: release}
 	// after the stack lock, so one dispatcher sends per database
 	d := &alert.Dispatcher{DB: st.DB, Adapters: []alert.Adapter{alert.NewPushover(st.DB)}, Log: log}
 	p.deliver = func(ctx context.Context) { d.Run(ctx, 2*time.Second) }
 	// after the stack lock, so one keeper fetches per database
-	client := &http.Client{Timeout: 25 * time.Second}
-	p.candles = (&marketdata.Keeper{Store: marketdata.PGStore{DB: st.DB}, Client: client, Log: log, Health: cfg.FeedHealth}).Run
+	p.candles = candleKeeper(st.DB, cfg, log).Run
 	// after the stack lock, so one poller writes news per database
 	if queries, err := news.LoadQueries(newsQueries); err != nil {
 		log.Error("news poll off: the queries file does not load", "err", err)
@@ -154,6 +155,11 @@ func start(ctx context.Context, log *slog.Logger, addr, dbPath string, seed bool
 	p.reviews = func(ctx context.Context) { evaluation.RunReviews(ctx, st.DB, log, time.Hour) }
 	log.Info("control plane starting", "addr", addr)
 	return run(ctx, p)
+}
+
+// candleKeeper is the keeper of the program. It fetches no pair of a new source.
+func candleKeeper(d *sql.DB, cfg api.Config, log *slog.Logger) *marketdata.Keeper {
+	return &marketdata.Keeper{Store: marketdata.PGStore{DB: d}, Feeds: cfg.Feeds, Log: log, Health: cfg.FeedHealth}
 }
 
 // plane is what run starts once the database is ready. Tests inject the loops and hooks.

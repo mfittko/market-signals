@@ -1,0 +1,1 @@
+- Platform: each instrument now names the source of its prices, and the keeper, the charts and the live price reach a provider only through that source. The markets of today keep the source `oanda`, their names and their requests. A symbol that starts with `ALP/`, `ALA/` or `MAS/` belongs to a new source and never reaches `oanda`. No new source is connected yet (#791)
