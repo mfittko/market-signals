@@ -774,6 +774,7 @@ Messages of the api:
 - The session ends after 20 seconds without speech while it listens, after 10 seconds without sound of the microphone, after 10
   minutes, when more sound arrives than the time since `ready` plus 5 seconds allows, when the browser reads too slowly, and when an
   answer to a ping is missing. A ping goes out each 15 seconds. After `pause`, the 20 and the 10 seconds do not count.
+- A question with more than 4,000 characters, or a question while 8 are open, also ends the session.
 - Speech that the provider cannot turn into text gets no answer. Voice goes on, with the same limits.
 - An answer that ends with an error ends the session, because late messages of the provider could end the next answer. A provider
   that reads nothing for 10 seconds ends it too.

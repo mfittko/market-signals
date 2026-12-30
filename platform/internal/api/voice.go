@@ -422,11 +422,12 @@ func (c *voiceCall) hear(ctx context.Context, kind, transcript string) error {
 	answer := &runtime.VoiceAnswer{Session: c.provider, Voice: c.language.voice, Language: c.language.name}
 	t := &voiceTurn{chatQuestion{c.place, text, voiceSystem, answer, answer.Stopped}, answer, c.spokenAt, time.Time{}}
 	answer.Sound = func(pcm []byte) {
+		now := time.Now()
 		if t.playsTo.IsZero() {
-			t.playsTo = time.Now()
-			c.log.Info("voice answer", "firstSoundMs", t.playsTo.Sub(t.spokenAt).Milliseconds())
+			c.log.Info("voice answer", "firstSoundMs", now.Sub(t.spokenAt).Milliseconds())
 		}
-		t.playsTo = t.playsTo.Add(time.Duration(len(pcm)) * time.Second / voicePlayRate)
+		// a tool can make a gap in the sound
+		t.playsTo = later(t.playsTo, now).Add(time.Duration(len(pcm)) * time.Second / voicePlayRate)
 		c.push(pcm)
 	}
 	c.turns = append(c.turns, t)

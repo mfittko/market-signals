@@ -353,8 +353,14 @@ func TestVoiceLimits(t *testing.T) {
 			r.double.Out <- speechStarted
 			r.double.Out <- speechStopped
 		}, want: errVoiceQuiet, after: 20 * time.Second},
-		"no speech after 30 seconds of an answer": {run: speaks("WTI?"), answers: [][]event{{created, played(strings.Repeat("s", 720_000)), played(strings.Repeat("s", 720_000)), said("Long."), completed}},
-			want: errVoiceQuiet, after: 50 * time.Second, creates: 1},
+		"no speech after 30 seconds of an answer with a gap": {run: func(r *voiceRig, c *voiceConsole) {
+			speaks("WTI?")(r, c)
+			time.AfterFunc(8*time.Second, func() { // the first 5 seconds of sound are over, and 22 seconds follow
+				for _, e := range []event{played(strings.Repeat("s", 528_000)), played(strings.Repeat("s", 528_000)), said("Long."), completed} {
+					r.double.Out <- e
+				}
+			})
+		}, answers: [][]event{{created, played(strings.Repeat("s", 240_000))}}, want: errVoiceQuiet, after: 50 * time.Second, creates: 1},
 		"10 minutes without an end of the speech": {run: func(r *voiceRig, c *voiceConsole) {
 			speaks()(r, c)
 			r.double.Out <- speechStarted
@@ -499,7 +505,7 @@ func interruptVoice(t *testing.T, start func(*testing.T, *testutil.VoiceDouble) 
 				r.double.Out <- speechStopped
 			}
 			close(tool)
-			if tc.at != "done" {
+			if !slices.ContainsFunc(got, func(e event) bool { return e["type"] == "done" }) { // it can come before "speech"
 				got = append(got, c.until("done")...)
 			}
 			sounds, card, reply := "", false, any(nil)
