@@ -158,7 +158,7 @@ const ticked = (locator, on) => locator.and(locator.page().locator(on ? ':checke
 const badge = (page, name) => page.locator('a.card.inst').filter({ hasText: name }).getByText('Bot on · M5', { exact: true });
 // The tabs with their cards. A locator by role finds nothing in a hidden tab, so a check opens the tab of its card first.
 const AREAS = {
-  Bots: ['Paper bots'], Alerts: ['Signal alerts per market', 'Alerts and notifications'], Models: ['Chat and model', 'Prediction model'],
+  Bots: ['Paper bots'], Alerts: ['Signal alerts per market', 'Alerts and notifications'], Models: ['Chat and model', 'Prediction model', 'Voice'],
   Filter: ['Signal filter and news'], Theme: ['Theme'],
 };
 const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
@@ -607,6 +607,33 @@ for (const width of [1280, 390]) {
     await ticked(alerts.getByRole('checkbox', { name: /^Pushover/ }), true);
   }, GO_SETTINGS);
 }
+
+await scenario('the key of the voice provider is stored and cleared, and it is never shown', 390, async ({ stack, open }) => {
+  const page = await open('/settings#models');
+  const card = cardNamed(page, 'Voice'), key = card.getByLabel('Inworld API key');
+  const stored = async () => (await stack.stored()).settings.INWORLD_API_KEY;
+  await card.getByText('Voice sends your speech, the conversation and the page data to Inworld in the USA, and to the language model that Inworld calls. The platform stores the text and no audio. The key needs the right for the Realtime API only.', { exact: true }).waitFor();
+  const sent = patchesOf(page);
+  for (const name of ['Save key', 'Clear key']) await pressed(page, saveIn(card, name));
+  assert.deepEqual(sent, [], 'a button without a key saved');
+  for (const value of ['voice-1', 'voice-1']) { // the same key again after it was cleared
+    await key.fill(` ${value} `);
+    await pressed(page, saveIn(card, 'Save key'));
+    await says(card, 'status', /^Saved\./);
+    assert.deepEqual([sent.at(-1).INWORLD_API_KEY, await stored(), await key.inputValue(), await key.getAttribute('placeholder')], [value, MASK, '', MASK]);
+    await pressed(page, saveIn(card, 'Clear key'));
+    await says(card, 'status', 'Key cleared. Voice does not start without a key.');
+    assert.ok(await focused(saveIn(card, 'Clear key')), 'the button lost the focus');
+    assert.deepEqual([sent.at(-1).INWORLD_API_KEY, await stored(), await key.getAttribute('placeholder')], [null, undefined, '']);
+  }
+  await key.fill('voice-2');
+  await pressed(page, saveIn(card, 'Save key'));
+  await says(card, 'status', /^Saved\./);
+  await page.reload();
+  await card.waitFor();
+  assert.deepEqual([await key.inputValue(), await key.getAttribute('placeholder')], ['', MASK]);
+  assert.doesNotMatch(await page.content(), /voice-2/);
+});
 
 for (const width of [1440, 390]) {
   await scenario('the address opens the notifications card, and Pushover without keys can only be switched off', width, async ({ stack, open, context }) => {

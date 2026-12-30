@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readChat } from './chat-stream.ts';
+import { readChat, readSpoken } from './chat-stream.ts';
 
 const rule = {
   version: 1, instrument: 'WTICO/USD', timeframe: 'M5', cooldownBars: 5, mode: 'once', expiresAt: '2026-12-29T10:00:00Z',
@@ -84,6 +84,16 @@ test('a change event with a missing, wrong or unknown field is refused', async (
     const body = new Response(frame({ ...change, ...wrong }) + frame({ type: 'done', reply: 'ok' })).body;
     await assert.rejects(readChat(body, new AbortController().signal, assert.fail), /invalid/i, JSON.stringify(wrong));
   }
+});
+
+test('voice reads the events of the chat and its own, and refuses each other message', () => {
+  for (const event of [{ type: 'ready' }, { type: 'speech' }, { type: 'question', text: 'WTI?', page: 'desk', id: '' }, change, activation, { type: 'delta', text: 'a' }, { type: 'done', reply: 'ok' }, { type: 'error', error: 'failed' }]) {
+    assert.deepEqual(readSpoken(JSON.stringify(event)), event);
+  }
+  for (const wrong of [{ type: 'question', page: 'desk', id: '' }, { type: 'question', text: '', page: 'desk', id: '' }, { type: 'question', text: 'WTI?', id: '' }, { type: 'question', text: 'WTI?', page: 'desk' }, { type: 'ready', rate: 1 }, { type: 'other' }, { ...bot, new: 'deleted' }, { type: 'done' }]) {
+    assert.throws(() => readSpoken(JSON.stringify(wrong)), JSON.stringify(wrong));
+  }
+  assert.throws(() => readSpoken('{'));
 });
 
 test('an aborted read ignores late frames even when the stream still delivers data', async () => {

@@ -14,6 +14,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { webkit } from 'playwright';
+import { replaceVoice } from './fixtures/voice.mjs';
 
 const OUT = process.env.E2E_OUT ?? join(tmpdir(), 'console-e2e');
 const BIN = process.env.E2E_API_BIN;
@@ -283,6 +284,22 @@ await scenario('the console forwards the voice connection only with a login', `$
   assert.equal(refused?.type, 'error');
   assert.match(refused.error, /Store INWORLD_API_KEY in Settings/);
   assert.deepEqual(more, []);
+});
+
+await scenario('a tap on Voice after the end of the session shows the login page', `${NAME}:${PASSWORD}`, 1440, async ({ page, context, base }) => {
+  await replaceVoice(page, { realSocket: true });
+  await page.goto(`${base}/portfolio`);
+  await logIn(page);
+  await page.getByRole('button', { name: 'Copilot', exact: true }).click();
+  const voice = page.getByRole('button', { name: 'Voice', exact: true });
+  await voice.click();
+  await page.getByRole('alert').getByText(/Store INWORLD_API_KEY in Settings/).waitFor(); // with a login, the route answers
+  // only the read of the session after the refused connection can show the form
+  await page.route('**/api/v1/**', (route) => (route.request().url().endsWith('/session') ? route.fallback() : route.abort()));
+  await context.clearCookies();
+  await voice.click();
+  await onlyLogin(page);
+  assert.deepEqual(await page.evaluate(() => window.voice.tracks.map((t) => t.on)), [false, false], 'the microphone stays on');
 });
 
 await scenario('a logout ends the session of this browser', `${NAME}:${PASSWORD}`, 390, async ({ page, base }) => {

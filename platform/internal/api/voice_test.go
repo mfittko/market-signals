@@ -225,7 +225,7 @@ func TestVoiceConversation(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(700 * time.Millisecond)
 		r.double.Out <- transcript("Wie weit ist es, marked?")
-		if got, want := c.until("done"), []event{{"type": "speech"}, {"type": "question", "text": "Wie weit ist es, marked?"},
+		if got, want := c.until("done"), []event{{"type": "speech"}, {"type": "question", "text": "Wie weit ist es, marked?", "page": "desk", "id": ""},
 			{"type": "tool", "name": "price_distance", "state": "running"}, {"type": "tool", "name": "price_distance", "state": "done"},
 			{"type": "sound", "sound": "marked sound"}, {"type": "done", "reply": "Es ist 1."}}; !reflect.DeepEqual(got, want) {
 			t.Errorf("messages %v, want %v", got, want)
@@ -282,6 +282,94 @@ func TestVoiceConversation(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestVoiceQuestionKeepsItsPage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newVoiceRig(t, &testutil.VoiceDouble{Answers: [][]event{{created, called("1", "fxempire_articles", `{}`), completed}, {created, said("Here."), completed}}}, nil)
+		tool := make(chan struct{})
+		r.tools.Articles = func(context.Context, int, int) (string, error) { <-tool; return "", nil }
+		c := r.dial(strings.Replace(voiceStart, `"desk"`, `"strategies","id":"Trend A"`, 1))
+		c.until("ready")
+		r.speak("WTI?")
+		c.until("tool")
+		r.speak("Rewrite the text.") // it waits for the end of the tool
+		synctest.Wait()
+		c.send(`{"type":"page","page":"strategies","id":"Trend B","tz":"UTC"}`)
+		synctest.Wait()
+		close(tool)
+		got := c.until("question")
+		if want := (event{"type": "question", "text": "Rewrite the text.", "page": "strategies", "id": "Trend A"}); !reflect.DeepEqual(got[len(got)-1], want) {
+			t.Errorf("event %v, want %v", got[len(got)-1], want)
+		}
+		c.reply()
+		c.conn.CloseNow()
+		r.open.Wait()
+		if q := r.asked[1]; q.Page != "strategies" || q.ID != "Trend A" {
+			t.Errorf("asked with %q %q", q.Page, q.ID)
+		}
+	})
+}
+
+func TestVoiceWaitsForAChart(t *testing.T) {
+	const loads, chart = `{"type":"page","page":"instrument","tz":"UTC","loading":true}`, `{"type":"page","page":"instrument","instrument":"EUR/USD","granularity":"M5","tz":"UTC"}`
+	type step struct {
+		after time.Duration // of the question
+		send  string        // by the console; empty is speech
+	}
+	for name, tc := range map[string]struct {
+		start string // the message before the question, or the start itself
+		steps []step
+		page  string // of the answer
+		took  time.Duration
+		reply string
+	}{
+		"the chart arrives":                {start: loads, steps: []step{{2 * time.Second, chart}}, page: "instrument EUR/USD", took: 2 * time.Second, reply: "Here."},
+		"the chart of the start arrives":   {start: strings.Replace(loads, `"page",`, `"start","sampleRate":16000,`, 1), steps: []step{{2 * time.Second, chart}}, page: "instrument EUR/USD", took: 2 * time.Second, reply: "Here."},
+		"no chart":                         {start: loads, page: "instrument ", took: 5 * time.Second, reply: "Here."},
+		"a second page loads":              {start: loads, steps: []step{{3 * time.Second, loads}}, page: "instrument ", took: 5 * time.Second, reply: "Here."},
+		"a page without a chart":           {start: loads, steps: []step{{time.Second, `{"type":"page","page":"desk","tz":"UTC"}`}}, page: "desk ", took: time.Second, reply: "Here."},
+		"Stop":                             {start: loads, steps: []step{{time.Second, `{"type":"stop"}`}}, page: "instrument ", took: time.Second, reply: "(interrupted)"},
+		"speech":                           {start: loads, steps: []step{{time.Second, ""}}, page: "instrument ", took: time.Second, reply: "(interrupted)"},
+		"the chart came before the speech": {start: chart, page: "instrument EUR/USD", reply: "Here."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newVoiceRig(t, &testutil.VoiceDouble{Answers: [][]event{{created, said("Here."), completed}}}, nil)
+				first := tc.start
+				if !strings.Contains(first, `"start"`) {
+					first = voiceStart
+				}
+				c := r.dial(first)
+				c.until("ready")
+				if first != tc.start {
+					c.send(tc.start)
+				}
+				r.speaking.Go(c.microphone)
+				time.Sleep(17 * time.Second) // so that the wait passes the 20 seconds without speech
+				r.speak("WTI?")
+				synctest.Wait()
+				asked := time.Now()
+				for _, s := range tc.steps {
+					time.AfterFunc(s.after, func() {
+						if s.send == "" {
+							r.double.Out <- speechStarted
+						} else {
+							c.send(s.send)
+						}
+					})
+				}
+				reply := c.reply()
+				if took := time.Since(asked); took != tc.took || reply != tc.reply {
+					t.Errorf("reply %q after %v, want %q after %v", reply, took, tc.reply, tc.took)
+				}
+				if q := r.asked[0]; q.Page+" "+q.Instrument != tc.page {
+					t.Errorf("asked with %q, want %q", q.Page+" "+q.Instrument, tc.page)
+				}
+				c.conn.CloseNow()
+			})
+		})
+	}
 }
 
 // Each case ends the session. The end of the bubble proves that both connections are closed and no goroutine stays.

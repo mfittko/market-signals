@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, a voice conversation with its interruptions, its ends and its pause, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { webkit } from 'playwright';
 import { expect } from 'playwright/test';
 import { localInput } from '../lib/rule-text.ts';
+import { replaceVoice } from './fixtures/voice.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000';
@@ -738,6 +739,258 @@ scenario('on a phone the copilot closes when it opens a page, and its answer con
   // the line about a filled field stands in the closed panel, so the status announces it
   await chats.send(1, opening('settings', '', 'Settings'), filling('Tab: Theme', { Tab: 'Theme' }));
   await expect(page.getByRole('status').filter({ hasText: 'Filled in Tab: Theme' })).toHaveCount(1, { timeout: WAIT_MS });
+});
+
+const voiceBar = (page) => copilot(page).getByRole('group', { name: 'Voice', exact: true });
+const voiceButton = (page) => copilot(page).getByRole('button', { name: 'Voice', exact: true });
+const voiceIs = (page, state) => expect(voiceBar(page).locator('span').first(), `the state ${state}`).toHaveText(state, { timeout: WAIT_MS });
+const inVoice = (page, name) => voiceBar(page).getByRole('button', { name, exact: true });
+const question = (text, page = 'runs', id = '') => ({ type: 'question', text, page, id });
+
+scenario('the operator asks two spoken questions after one tap, hears the answers and interrupts them', async (page) => {
+  await page.clock.install();
+  const chats = await holdChats(page), voice = await replaceVoice(page);
+  const speak = () => page.evaluate(() => window.voice.speak()), sounds = () => page.evaluate(() => [window.voice.played.length, window.voice.sounds()]);
+  await openCopilotOn(page, '/runs');
+  await messageField(page).fill('Typed before');
+  await page.evaluate(() => {
+    window.said = [];
+    new MutationObserver((all) => all.forEach(({ target }) => { const text = target.parentElement?.closest('[role=status]')?.textContent ?? target.textContent; if (/^Voice|card/.test(text)) window.said.push(text); }))
+      .observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  await voiceButton(page).click();
+  await voiceIs(page, 'Starting');
+  await expect(inVoice(page, 'Stop voice')).toBeFocused();
+  await page.waitForFunction(() => window.voice.socket);
+  await speak();
+  await page.evaluate(() => window.voice.open());
+  await speak();
+  await voiceIs(page, 'Starting');
+  const tz = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  expect(await voice.sent(), 'sound left before "ready"').toEqual([{ type: 'start', sampleRate: 48000, threadId: null, page: 'runs', loading: false, tz }]);
+  expect(await page.evaluate(() => window.voice.asked)).toEqual([{ audio: { echoCancellation: true } }]);
+  await voice.get({ type: 'ready' });
+  await voiceIs(page, 'Listening');
+  await speak();
+  expect((await voice.sent()).at(-1), 'the bytes of 100 ms').toBe(9600);
+  const cut = await page.evaluate(() => {
+    const { pieces, process, speak, sent } = window.voice, sound = new Float32Array(4800), before = pieces.length, left = sent.length;
+    sound.set([2, -2, 0.5, -0.5]);
+    process([]); // an input without sound has no channel
+    speak(sound.subarray(0, 4799));
+    const early = pieces.length - before;
+    speak(sound.subarray(4799));
+    process([]);
+    return { early, pieces: pieces.slice(before).map((p) => [p.length, ...p.slice(0, 4)]), sent: sent.slice(left) };
+  });
+  expect(cut, 'one full piece of the microphone with its values in 16 bits').toEqual({ early: 0, pieces: [[4800, 32767, -32767, 16383, -16383]], sent: [9600] });
+  // no typed question can leave
+  for (const name of ['Send', 'Start recording', 'Voice']) await expect(copilot(page).getByRole('button', { name, exact: true })).toHaveCount(0);
+  await messageField(page).press('Control+Enter');
+  expect(await chats.requests()).toEqual([]);
+
+  await voice.get({ type: 'speech' }, question('Open the portfolio'), { type: 'thread', id: 'go:thread:e2e', title: 'Open' }, { type: 'turn', id: 'go:message:1' }, opening('portfolio', '', 'Portfolio'));
+  await voiceIs(page, 'Thinking');
+  await isOn(page, '/portfolio');
+  await expect(conversation(page).locator('.bubble.user .bubble-t')).toHaveText('Open the portfolio');
+  await expect.poll(async () => (await voice.sent()).at(-1)).toEqual({ type: 'page', page: 'portfolio', loading: false, tz });
+  await voice.get(2, 3, { type: 'done', reply: 'Here it is.' });
+  await voiceIs(page, 'Speaking'); // the sound still plays after the end of the answer
+  await see(conversation(page).getByText('Here it is.', { exact: true }), 'the first answer', 'console.log');
+  expect(await page.evaluate(() => { const [a, b] = window.voice.played; return Math.abs(b.at - a.at - 2) < 0.001; }), 'the second piece follows the first').toBe(true);
+  await page.clock.fastForward(31_000); // also over the limit for "ready", which arrived
+  await voiceIs(page, 'Listening');
+
+  // speech silences the answer, and what still arrives of it is not played
+  await voice.get(question('And the bots?'), 60, 60);
+  expect(await sounds()).toEqual([4, 2]);
+  await voice.get({ type: 'speech' }, 1);
+  expect(await sounds()).toEqual([4, 0]);
+  await voiceIs(page, 'Listening');
+  await voice.get({ type: 'done', reply: 'One (interrupted)' }, question('And gold?'), 60);
+  await voiceIs(page, 'Speaking');
+  await inVoice(page, 'Stop').press('Enter'); // a click gives a button no focus in WebKit
+  await voice.get(1, { type: 'delta', text: 'Gold' });
+  expect(await sounds()).toEqual([5, 0]);
+  expect((await voice.sent()).at(-1)).toEqual({ type: 'stop' });
+  await voiceIs(page, 'Listening');
+  await expect(inVoice(page, 'Stop')).toHaveCount(0);
+  await expect(inVoice(page, 'Stop voice')).toBeFocused();
+
+  // the list hides the conversation and not the bar; a card is announced, and the spoken answer is not
+  await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads: [] } }));
+  await copilot(page).getByRole('button', { name: 'History', exact: true }).click();
+  await expect(conversation(page)).toBeHidden();
+  await expect(inVoice(page, 'Stop voice')).toBeVisible();
+  await copilot(page).getByRole('button', { name: 'History', exact: true }).click();
+  await expect(conversation(page)).toHaveAttribute('aria-live', 'off');
+  await voice.get({ type: 'done', reply: 'Gold (interrupted)' }, question('Remember it'), { type: 'card', id: 'm', action: 'save_memory', object: 'Memory', old: null, new: 'Wait', notes: [] }, { type: 'done', reply: 'The card shows it.' });
+  await expect(conversation(page).getByRole('form')).toHaveCount(1);
+  const said = (await page.evaluate(() => window.said)).filter((text, i, all) => text !== all[i - 1]);
+  expect(said.slice(0, 5)).toEqual(['Voice: Starting', 'Voice: Listening', 'Voice: Thinking', 'Voice: Speaking', 'Voice: Listening']);
+  expect(said).toContain('A card needs your click.');
+  await inVoice(page, 'Stop voice').press('Enter');
+  await expect(voiceButton(page)).toBeFocused();
+  await expect(conversation(page)).toHaveAttribute('aria-live', 'polite');
+  await holds(messageField(page), 'Typed before', 'console.log');
+
+  // a start from the open list shows the conversation again
+  await copilot(page).getByRole('button', { name: 'History', exact: true }).click();
+  await expect(conversation(page)).toBeHidden();
+  await page.evaluate(() => { window.voice.socket = null; });
+  await voice.start();
+  await voice.get(question('Which rules are on?'));
+  await expect(conversation(page).getByText('Which rules are on?', { exact: true })).toBeVisible();
+  await inVoice(page, 'Stop voice').press('Enter');
+
+  // a connection that dies before "ready" gives no event
+  await page.evaluate(() => { window.voice.socket = null; });
+  await voiceButton(page).click();
+  await page.waitForFunction(() => window.voice.socket);
+  await page.evaluate(() => window.voice.open());
+  await page.clock.fastForward(15_000);
+  await voiceIs(page, 'Starting');
+  await page.clock.fastForward(15_000);
+  await expect(copilot(page).getByRole('alert')).toHaveText('The connection to the platform ended. Check the network, then start voice again.');
+  await expect(voiceBar(page)).toHaveCount(0);
+  expect(await page.evaluate(() => [window.voice.on(), window.voice.socket.readyState, window.voice.contexts.some((c) => c.open)])).toEqual([0, 3, false]);
+});
+
+scenario('each end of voice turns the microphone and the sound off, and a typed question then works', async (page) => {
+  const chats = await holdChats(page), voice = await replaceVoice(page);
+  const thread = (id, title) => ({ id, title, instrument: null, granularity: null, created_at: '2026-12-20T12:00:00Z', deletable: true });
+  await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads: [thread('go:thread:e2e', 'Shown'), thread('go:thread:other', 'Other')] } }));
+  await page.route(BASE + '/api/v1/chat/threads/**', (route) => route.fulfill({ json: route.request().method() === 'DELETE' ? { ok: true } : { messages: [] } }));
+  await page.route(BASE + '/api/v1/session', (route) => route.fulfill({ json: { user: 'local', login: false } }));
+  const click = (name) => copilot(page).getByRole('button', { name, exact: true }).click();
+  const run = (fn, arg) => () => page.evaluate(fn, arg);
+  const refuse = (name) => run((n) => window.voice.permission.reject(new DOMException('no', n)), name);
+  const allow = run(() => window.voice.permission.resolve());
+  const hide = run(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  const loseFocus = run(() => dispatchEvent(new Event('blur')));
+  const LEFT = 'Voice ended because you left the console. Start voice again.';
+  // `from` is the state of the start: "talk" plays an answer, "ask" waits for the permission, "dial" for the connection
+  const ends = [
+    ['Stop voice', 'talk', () => click('Stop voice')],
+    ['Close', 'talk', () => click('Close')],
+    ['Escape', 'talk', () => page.keyboard.press('Escape')],
+    ['the button of the panel', 'talk', () => copilotButton(page).click()],
+    ['a new conversation', 'talk', () => click('New conversation')],
+    ['another conversation', 'talk', async () => { await click('History'); await copilot(page).getByRole('button', { name: /^Other/ }).click(); }],
+    ['the deletion of the shown conversation', 'talk', async () => { await click('History'); await click('Delete Shown'); await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click(); await click('History'); }],
+    ['a hidden page or a locked phone', 'talk', hide, LEFT],
+    ['another window', 'talk', loseFocus, LEFT],
+    ['a page that opens over the panel of a phone', 'talk', () => voice.get(opening('portfolio', '', 'Portfolio')), 'Voice ended because the copilot closed to show the opened page. Start voice again.', 390],
+    ['an error of the route', 'talk', () => voice.get({ type: 'error', error: 'Voice ended after 10 minutes. Start voice again.' }), 'Voice ended after 10 minutes. Start voice again.'],
+    ['a lost connection', 'talk', run(() => window.voice.drop()), 'The connection to the platform ended. Check the network, then start voice again.'],
+    ['a dead connection without a close event', 'talk', run(() => { window.voice.socket.bufferedAmount = 960_001; window.voice.speak(); }), 'The connection to the platform ended. Check the network, then start voice again.'],
+    ['an unknown message', 'talk', () => voice.get({ type: 'other' }), 'The platform sent no valid voice message. Reload the console, then start voice again.'],
+    ['a microphone that ends by itself', 'talk', run(() => window.voice.tracks[0].dispatchEvent(new Event('ended'))), 'The microphone stopped. Check it, then start voice again.'],
+    ['a refused connection', 'dial', run(() => window.voice.drop()), 'The platform refused the voice connection. Check the network and the login, then start voice again.'],
+    ['a refused permission', 'ask', refuse('NotAllowedError'), 'The browser refused the microphone. Allow it for this page in the browser settings, then start voice again.'],
+    ['a missing microphone', 'ask', refuse('NotFoundError'), 'No microphone was found. Connect one, then start voice again.'],
+    ['a microphone in use', 'ask', refuse('NotReadableError'), 'The microphone did not start. Check it, then start voice again.'],
+    ['a sound that cannot be read', 'ask', async () => { await page.evaluate(() => { window.voice.broken = true; }); await allow(); }, 'The browser cannot read the sound of the microphone. Reload the console, then start voice again.'],
+    ['a permission after Stop voice', 'ask', async () => { await click('Stop voice'); await allow(); }],
+    ['a permission after a hidden page', 'ask', async () => { await hide(); await allow(); }, LEFT],
+    ['a permission without the focus', 'ask', async () => { await loseFocus(); await voiceIs(page, 'Starting'); await page.evaluate(() => { document.hasFocus = () => false; }); await allow(); }, LEFT],
+    ['an address without a microphone', 'off', async () => { await page.evaluate(() => Object.defineProperty(navigator, 'mediaDevices', { value: undefined })); await click('Voice'); }, 'This address gives the console no microphone. Open the console with an address that starts with https://, then start voice again.'],
+    ['the end of the login', 'talk', run(() => dispatchEvent(new Event('ms-login-required')))],
+  ];
+  for (const [what, from, end, reason, width = 1440] of ends) {
+    await page.setViewportSize({ width, height: 900 });
+    await openCopilotOn(page, '/runs');
+    if (from === 'talk') {
+      await voice.start();
+      await voice.get(question('How is gold?'), { type: 'thread', id: 'go:thread:e2e', title: 'Shown' }, { type: 'turn', id: 'go:message:1' }, 60);
+      await voiceIs(page, 'Speaking');
+    } else if (from !== 'off') {
+      if (from === 'ask') await page.evaluate(() => { window.voice.permission = Promise.withResolvers(); });
+      await voiceButton(page).click();
+      await voiceIs(page, 'Starting');
+      if (from === 'dial') await page.waitForFunction(() => window.voice.socket);
+    }
+    await end();
+    await expect(page.locator('.voice-bar'), what).toHaveCount(0, { timeout: WAIT_MS });
+    await page.waitForTimeout(100); // a late permission would turn something on within this time
+    expect(await page.evaluate(() => { const { on, sounds, socket, contexts, tracks } = window.voice; return [on(), sounds(), socket?.readyState ?? 3, contexts.some((c) => c.open), tracks.length]; }), what)
+      .toEqual([0, 0, 3, false, /refused permission|missing|in use|address/.test(what) ? 0 : 1]);
+    if (what === 'the end of the login') continue;
+    await openCopilot(page);
+    const alert = copilot(page).getByRole('alert');
+    if (reason) await expect(alert, what).toHaveText(reason);
+    else await expect(alert, what).toHaveCount(0);
+    await ask(page, 'Typed');
+    expect((await chats.requests()).map((r) => r.message), what).toEqual(['Typed']);
+  }
+});
+
+scenario('an open dialog stops the microphone, and a question can wait for the chart of its page', async (page) => {
+  await createStrategy('e2e-voice', 'Stored text.');
+  const voice = await replaceVoice(page);
+  const microphone = () => page.evaluate(() => [window.voice.tracks.length, window.voice.on()]);
+  const last = async () => (await voice.sent()).at(-1);
+  await openStrategy(page, 'e2e-voice', 'Stored text.');
+  await openCopilot(page);
+  await voice.start();
+  // the question waited while the operator opened this strategy, so its answer belongs to the one before
+  await voice.get(question('Rewrite the text', 'strategies', 'e2e-voice-before'), writing('For the one before.'), { type: 'done', reply: 'Rewritten.' });
+  await expect(line(page)).toHaveText('Not filled in: Strategy text', { timeout: WAIT_MS });
+  await holds(promptBox(page), 'Stored text.', 'console.log');
+  await voice.get(question('Rewrite this text', 'strategies', 'e2e-voice'), writing('For this one.'), { type: 'done', reply: 'Rewritten.' });
+  await holds(promptBox(page), 'For this one.', 'console.log');
+  await promptBox(page).fill('Typed text.');
+  await voice.get(question('Open gold', 'strategies', 'e2e-voice'), SMOKE, { type: 'done', reply: 'Opened.' });
+  await see(leaves(page), 'the question about typed text', 'console.log');
+  await voiceIs(page, 'Paused');
+  expect(await microphone()).toEqual([1, 0]);
+  await page.evaluate(() => window.voice.speak());
+  expect(await last()).toEqual({ type: 'pause' });
+  // words that were spoken before the dialog do not answer it
+  await voice.get(question('Yes'), { type: 'done', reply: 'The question needs your click.' });
+  await expect(leaves(page)).toBeVisible();
+  // the dialog closes, and another one opens before the new permission arrives
+  await page.evaluate(() => { window.voice.permission = Promise.withResolvers(); });
+  await answer(leaves(page), 'Cancel');
+  await expect.poll(() => page.evaluate(() => window.voice.asked.length)).toBe(2);
+  await voiceIs(page, 'Paused');
+  await page.evaluate(async () => { const dialog = document.querySelector('.copilot dialog'); dialog.showModal(); window.voice.permission.resolve(); });
+  await expect.poll(microphone).toEqual([2, 0]);
+  await voiceIs(page, 'Paused');
+  await page.evaluate(() => document.querySelector('.copilot dialog').close());
+  await voiceIs(page, 'Listening');
+  expect(await microphone()).toEqual([3, 1]);
+  expect((await voice.sent()).filter((m) => ['pause', 'resume'].includes(m.type))).toEqual([{ type: 'pause' }, { type: 'resume' }]);
+
+  // the api holds a question until the next message about the page
+  const chart = '/instruments/smoke-test?granularity=M5';
+  const read = await heldBy(page, BASE + '/api/v1/instruments/smoke-test?granularity=M5', () => goTo(page, chart));
+  await expect.poll(last).toMatchObject({ type: 'page', page: 'instrument', loading: true });
+  await read.fallback();
+  await expect.poll(last).toMatchObject({ type: 'page', page: 'instrument', instrument: 'SMOKE/TEST', granularity: 'M5', loading: false });
+  await inVoice(page, 'Stop voice').click();
+
+  // a dialog during the start: the connection waits for the microphone. The output device has a rate that the api refuses.
+  await page.evaluate(() => { window.voice.rate = 96000; window.voice.permission = Promise.withResolvers(); window.voice.module = Promise.withResolvers(); window.voice.socket = null; });
+  await voiceButton(page).click();
+  await page.evaluate(() => { document.querySelector('.copilot dialog').showModal(); window.voice.permission.resolve(); });
+  await expect.poll(microphone).toEqual([4, 0]);
+  await voiceIs(page, 'Paused');
+  // it opens again while the new microphone waits for the capture
+  await page.evaluate(() => document.querySelector('.copilot dialog').close());
+  await expect.poll(microphone).toEqual([5, 1]);
+  await page.evaluate(() => document.querySelector('.copilot dialog').showModal());
+  await expect.poll(microphone).toEqual([5, 0]);
+  await page.evaluate(() => window.voice.module.resolve());
+  await voiceIs(page, 'Paused');
+  expect(await page.evaluate(() => window.voice.socket)).toBe(null);
+  await page.evaluate(() => document.querySelector('.copilot dialog').close());
+  await voiceIs(page, 'Starting');
+  await page.waitForFunction(() => window.voice.socket);
+  expect(await microphone()).toEqual([6, 1]);
+  await page.evaluate(() => window.voice.open());
+  expect(await last()).toMatchObject({ type: 'start', sampleRate: 48000 });
+  expect(await page.evaluate(() => window.voice.contexts.map((c) => c.open)), 'the unused audio context is closed').toEqual([false, false, true]);
 });
 
 const switched = (rule, state) => ({ type: 'change', id: String(rule + 4), label: `Alert rule ${rule}, SMOKE/TEST M5`, state });

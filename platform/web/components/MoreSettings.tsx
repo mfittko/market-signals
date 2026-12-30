@@ -14,7 +14,7 @@ export type MoreSettingsData = {
   llmFallbackProvider?: string; impulseVolMult?: number; impulseVolWindow?: number; impulseCooldownBars?: number;
   NEWSAPI_AI_MODE?: string; GNEWS_MODE?: string; sentinelSourceFootnotes?: string | boolean;
   PUSHOVER_ENABLED?: string | boolean; PUSHOVER_USER?: string; PUSHOVER_TOKEN?: string; notifierBin?: string;
-  TYPESAFE_API_KEY?: string; predictionEnabled?: string | boolean;
+  TYPESAFE_API_KEY?: string; predictionEnabled?: string | boolean; INWORLD_API_KEY?: string;
 };
 export type Base = { current: Record<string, unknown> };
 // The patch is built when the save runs, so a queued save sees the baseline that the save before it left.
@@ -226,6 +226,24 @@ export function FilterCard({ s, run, busy }: { s: MoreSettingsData; run: Run; bu
         <label>GNews mode<select value={gnews} onChange={(e) => setGnews(e.target.value)}>{['off', 'shadow', 'auto'].map((m) => <option key={m}>{m}</option>)}</select></label>
         <div className="save-filled"><button type="submit" disabled={busy}>Save</button><span>{FILLED}</span></div>
       </form>
+    </Card>
+  );
+}
+
+export function VoiceCard({ s, run, busy }: { s: MoreSettingsData; run: Run; busy: boolean }) {
+  const [key, setKey] = useState('');
+  const stored = s.INWORLD_API_KEY === MASK;
+  const bl = useRef<Record<string, unknown>>({ INWORLD_API_KEY: s.INWORLD_API_KEY });
+  const save = (value: string | null, text?: string) => run(() => ({ INWORLD_API_KEY: value }), text, bl).then((ok) => { if (ok && value) setKey(unlessEdited(key)); });
+  return (
+    <Card title="Voice">
+      <div className="form">
+        <p className="small muted">Voice sends your speech, the conversation and the page data to Inworld in the USA, and to the language model that Inworld calls. The platform stores the text and no audio. The key needs the right for the Realtime API only.</p>
+        <label>Inworld API key {stored && <span className="muted small">(stored, leave blank to keep)</span>}
+          <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" placeholder={stored ? MASK : ''} /></label>
+        <div className="chips"><KeyButton busy={busy} blank={!key.trim()} onClick={() => void save(key.trim())}>Save key</KeyButton>
+          <KeyButton busy={busy} blank={!stored} onClick={() => void save(null, 'Key cleared. Voice does not start without a key.')}>Clear key</KeyButton></div>
+      </div>
     </Card>
   );
 }
