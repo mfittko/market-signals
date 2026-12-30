@@ -945,7 +945,9 @@ rules. Today the program has one source, `oanda`.
   `oanda`. An instrument whose source the program does not have is refused as well.
 - After a refusal, the keeper lists the pair as failing. Without a row, the live and price routes answer 404. With an
   unknown source, the price route answers 502, and the live route answers 503 when no fresh bars are stored. To recover,
-  remove the pair from the watched pairs. The keeper log and the 502 answer say so.
+  remove the pair from the watched pairs. The keeper log and the 502 answer say so. The pair also stays failing while it
+  has a `bot.bots` entry, stored bars or an open shadow position, so remove the entry and the bars and close the position
+  as well.
 - The keeper serves the pairs of `oanda` first and then the others. Its switch for new sources, `Keeper.NewSources`, is off
   in the program: the keeper sends no request for a watched pair of a new source, stores nothing and lists it neither as
   failing nor as stale. So no bot, prediction, agent check, flip message or filter call starts on it.
@@ -978,11 +980,11 @@ store read fails) gets the stale-store error
 - The backoff, idle and probe error marks live in memory, so a restart clears them. A restart then re-reads the
   newest stored bar per combo.
 - `/api/v1/health` lists `feed_unreachable` in `degraded` when a combo's fetch or store failed or the combo is in
-  backoff in the last sweep, when an idle combo's last probe failed (until a probe succeeds), or when the last
-  finished sweep is more than 5 minutes old. It lists `feed_age` when a combo that is not idle has a newest bar,
-  stored or fetched, that opened more than 3 bars before the tick. A failed gap repair counts for neither. After a
-  restart, health reports neither until the first sweep finishes. The watchdog pushes and clears both like its
-  other conditions.
+  backoff in the last sweep, when a combo has no usable price source ([Price sources](#price-sources)), when an idle
+  combo's last probe failed (until a probe succeeds), or when the last finished sweep is more than 5 minutes old. It lists
+  `feed_age` when a combo that is not idle has a newest bar, stored or fetched, that opened more than 3 bars before the
+  tick. A failed gap repair counts for neither. After a restart, health reports neither until the first sweep finishes.
+  The watchdog pushes and clears both like its other conditions.
 - The position monitor reads its market data from the store while the newest
   stored M1 bar opened within the last 3 minutes (2 for an M1 position), the newest stored bar of the position
   timeframe opened less than 2 bars ago, the store holds at least 120 bars of that timeframe, and the newest M1 bar
