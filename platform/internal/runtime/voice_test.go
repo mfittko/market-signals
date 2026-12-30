@@ -222,9 +222,9 @@ func TestVoiceAnswerWithATool(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		d := &voiceDouble{answers: [][]event{
-			{played("late "), created, said("Let me "), played("one "), said("look."), saidAll("Let me look."), called("call-1"), done("completed", used(9, 9, 9))},
-			{created, played("two "), said("0.0374."), played("three"), saidAll("It is 0.0374."), done("completed", used(9, 9, 9))},
-			{created, said("Yes."), done("completed", used(9, 9, 9))},
+			{played("late "), created, said("Let me "), played("one "), {"type": 5}, said("look."), saidAll("Let me look."), called("call-1"), done("completed", used(9, 9, 9))},
+			{created, played("two "), said("0.0374."), {"type": "response.output_audio.delta", "delta": "YWJj*"}, played("three"), saidAll("It is 0.0374."), done("completed", used(9, 9, 9))},
+			{{"type": "error"}, created, said("Yes."), saidAll(""), done("completed", used(9, 9, 9))}, // the error of a deletion
 		}}
 		s, end, err := d.open(t, nil, nil)
 		defer end()
@@ -297,6 +297,8 @@ var voiceCost = map[string]struct {
 	"complete":   {done("completed", used(12_000, 100, 40)), [2]int64{12_000, 100}, false},
 	"cancelled":  {done("cancelled", used(0, 0, 40)), [2]int64{}, false},
 	"unreported": {done("completed", nil), [2]int64{}, true},
+	"negative":   {done("completed", used(-1, 100, -1)), [2]int64{}, true},
+	"too large":  {done("completed", used(12_000, 1e12, 1e12)), [2]int64{}, true},
 }
 
 func voiceCalls(t *testing.T, end event) (calls []runtime.SpendCall) {
@@ -447,6 +449,7 @@ func TestVoiceResponseWithoutAMessage(t *testing.T) {
 		"with text":               {[]event{created, played("a"), said("So far")}, "So far", nil},
 		"without text":            {[]event{created}, "", runtime.ErrVoiceAnswer},
 		"without a first message": {nil, "", runtime.ErrVoiceAnswer},
+		"refused":                 {[]event{{"type": "error", "error": event{"message": "marked " + fakeKey}}}, "", runtime.ErrVoiceAnswer},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -574,13 +577,11 @@ func TestVoiceRefusedConnection(t *testing.T) {
 
 // Each of these ends the answer with an error. A response that has started stores its rows also when the session has ended.
 func TestVoiceBrokenAnswer(t *testing.T) {
-	refused := event{"type": "error", "error": event{"message": "marked " + fakeKey}}
 	for name, c := range map[string]struct {
 		answer []event
 		record error
 		want   error
 	}{
-		"refused":          {[]event{refused}, nil, runtime.ErrVoiceAnswer},
 		"lost connection":  {[]event{created, said("So"), {"type": "hang up"}}, nil, runtime.ErrVoiceAnswer},
 		"failed":           {[]event{created, done("failed", nil)}, nil, runtime.ErrVoiceAnswer},
 		"empty":            {[]event{created, done("completed", used(9, 9, 0))}, nil, runtime.ErrVoiceAnswer},

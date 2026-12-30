@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -145,7 +146,8 @@ func (s *VoiceSession) read(ctx context.Context) {
 		}
 		r := s.response
 		s.mu.Unlock()
-		if r != nil && (m.Type == "error" || strings.HasPrefix(m.Type, "response.")) {
+		// An error can belong to a deletion or a late cancel, so it ends no answer. A refused response ends after voiceSilence.
+		if r != nil && strings.HasPrefix(m.Type, "response.") {
 			select {
 			case r.messages <- m:
 			case <-r.left:
@@ -220,7 +222,8 @@ type VoiceAnswer struct {
 // CopilotCall is a method of ToolChatter.
 func (a *VoiceAnswer) CopilotCall() (string, int) { return spend.Voice, voiceTokens }
 
-// Stop interrupts the answer. No later sound of it passes, and no further response starts.
+// Stop interrupts the answer. No further response starts. No later sound passes, except one piece that is already on
+// its way to Sound when Stop returns.
 func (a *VoiceAnswer) Stop(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -391,10 +394,7 @@ func (a *VoiceAnswer) play(ctx context.Context, r *voiceResponse) (end voiceEnd,
 			return end, nil
 		case m := <-r.messages:
 			timer.Reset(voiceSilence)
-			if !created { // skips the rest of an earlier response; an error here refuses the input or the response
-				if m.Type == "error" {
-					return end, ErrVoiceAnswer
-				}
+			if !created { // skips the rest of an earlier response
 				created = m.Type == "response.created"
 				continue
 			}
@@ -406,7 +406,7 @@ func (a *VoiceAnswer) play(ctx context.Context, r *voiceResponse) (end voiceEnd,
 			case "response.output_audio_transcript.delta":
 				piece += m.Delta
 			case "response.output_audio_transcript.done":
-				end.text, piece = joinText(end.text, m.Transcript), ""
+				end.text, piece = joinText(end.text, cmp.Or(m.Transcript, piece)), ""
 			case "response.function_call_arguments.done":
 				end.calls = append(end.calls, map[string]any{"id": m.CallID, "type": "function", "function": map[string]any{"name": m.Name, "arguments": m.Arguments}})
 			case "response.done":
@@ -419,15 +419,16 @@ func (a *VoiceAnswer) play(ctx context.Context, r *voiceResponse) (end voiceEnd,
 
 // record stores the cost of the model and of the spoken characters, also when ctx has ended. A cancelled response reports
 // no tokens of the model but its characters. What the provider does not report is estimated: two bytes of input for a
-// token, which is more than the trials needed, and the complete output limit.
+// token, which is more than the trials needed, and the complete output limit. An impossible number is not a report.
 func (a *VoiceAnswer) record(ctx context.Context, end voiceEnd, limit int64) error {
-	model := SpendCall{CallSite: spend.Voice, Provider: voiceProvider, Model: voiceModel,
-		PromptTokens: int64(end.usage.Input), CompletionTokens: int64(end.usage.Output)}
-	if model.PromptTokens == 0 && model.CompletionTokens == 0 {
+	possible := func(n float64) bool { return n >= 0 && n <= 1e6 } // more than the model can read or say
+	in, out := end.usage.Input, end.usage.Output
+	model := SpendCall{CallSite: spend.Voice, Provider: voiceProvider, Model: voiceModel, PromptTokens: int64(in), CompletionTokens: int64(out)}
+	if in+out < 1 || !possible(in) || !possible(out) {
 		model.PromptTokens, model.CompletionTokens, model.Estimated = int64(a.size/2), limit, true
 	}
 	speech := SpendCall{CallSite: spend.Voice, Provider: voiceProvider, Model: spend.VoiceSpeaking}
-	if end.usage.TTS != nil {
+	if end.usage.TTS != nil && possible(end.usage.TTS.Characters) {
 		speech.PromptTokens = int64(end.usage.TTS.Characters)
 	} else {
 		speech.PromptTokens, speech.Estimated = int64(utf8.RuneCountInString(end.text)), true

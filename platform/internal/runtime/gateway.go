@@ -36,6 +36,8 @@ type ConfigSource func(ctx context.Context) (ProviderConfig, error)
 // carries no cost: the control plane prices the call. A call without usage, with empty or all-zero usage, with a
 // 200 reply that does not parse or has no choices, or one that timed out or was cancelled after its request was
 // sent, has zero prompt tokens and the request's completion limit as completion tokens, and is estimated.
+// A voice response has two rows, one for the model and one with its spoken characters as prompt tokens; the record
+// method of VoiceAnswer names their estimates.
 type SpendCall struct {
 	CallSite         string `json:"callSite"`
 	Provider         string `json:"provider"`
