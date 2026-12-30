@@ -3,7 +3,7 @@
 // With `realSocket`, the page keeps its WebSocket, and only the media parts are replaced.
 export async function replaceVoice(page, { realSocket = false } = {}) {
   await page.addInitScript((realSocket) => {
-    const voice = window.voice = { asked: [], tracks: [], played: [], sent: [], contexts: [], socket: null, node: null, permission: null, module: null, broken: false, rate: 48000 };
+    const voice = window.voice = { asked: [], tracks: [], played: [], sent: [], contexts: [], pieces: [], socket: null, permission: null, module: null, broken: false, rate: 48000 };
     class Track extends EventTarget { on = true; stop() { this.on = false; } }
     const getUserMedia = async (wanted) => {
       voice.asked.push(wanted);
@@ -17,7 +17,13 @@ export async function replaceVoice(page, { realSocket = false } = {}) {
     const part = () => ({ connect() {}, disconnect() {} });
     window.AudioContext = class {
       destination = {}; open = true;
-      audioWorklet = { addModule: async () => { await voice.module?.promise; } };
+      processors = {};
+      // runs the text of the console with the names that a browser gives to a worklet
+      audioWorklet = { addModule: async (url) => {
+        await voice.module?.promise;
+        const text = await (await fetch(url)).text();
+        new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', text)(class { port = {}; }, (name, processor) => { this.processors[name] = processor; }, this.sampleRate);
+      } };
       constructor({ sampleRate = voice.rate } = {}) { this.sampleRate = sampleRate; voice.contexts.push(this); }
       get currentTime() { return performance.now() / 1000; }
       async resume() {}
@@ -33,7 +39,16 @@ export async function replaceVoice(page, { realSocket = false } = {}) {
         return source;
       }
     };
-    window.AudioWorkletNode = class { port = {}; constructor() { voice.node = this; } connect() {} };
+    window.AudioWorkletNode = class {
+      port = {};
+      constructor(context, name) {
+        const processor = new context.processors[name]();
+        // a copy, as a browser makes it, because the processor fills the same piece again
+        processor.port.postMessage = (piece) => { voice.pieces.push(piece.slice()); this.port.onmessage({ data: piece.slice() }); };
+        voice.process = (channels) => processor.process([channels]);
+      }
+      connect() {}
+    };
     const Real = window.WebSocket;
     if (!realSocket) window.WebSocket = class extends EventTarget {
       static OPEN = 1;
@@ -44,7 +59,8 @@ export async function replaceVoice(page, { realSocket = false } = {}) {
     };
     voice.on = () => voice.tracks.filter((t) => t.on).length;
     voice.sounds = () => voice.played.filter((s) => s.on).length;
-    voice.speak = () => voice.node.port.onmessage({ data: new Int16Array(4800) }); // 100 ms of the microphone
+    // 100 ms of the microphone, in the blocks of 128 samples that a browser gives
+    voice.speak = (samples = new Float32Array(4800)) => { for (let i = 0; i < samples.length; i += 128) voice.process([samples.subarray(i, i + 128)]); };
     voice.open = () => { voice.socket.readyState = 1; voice.socket.dispatchEvent(new Event('open')); };
     voice.get = (data) => voice.socket.dispatchEvent(new MessageEvent('message', { data }));
     voice.drop = () => { voice.socket.readyState = 3; voice.socket.dispatchEvent(new Event('close')); };

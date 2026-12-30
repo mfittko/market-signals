@@ -219,7 +219,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const talk = () => {
     const ctl = new AbortController(); // for the fields that an answer still waits to fill in
     let answer: ReturnType<typeof begin> | undefined, card: Msg['card'];
-    setError(null); setWaits(false);
+    setError(null); setWaits(false); setListed(false);
     voice.start(place, threadId, (ev) => {
       if (ev.type === 'question') { answer = begin(ev.text, ctl.signal); card = undefined; setWaits(false); }
       else if (ev.type === 'card') card = ev;

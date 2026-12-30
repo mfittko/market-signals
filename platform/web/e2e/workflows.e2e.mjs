@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, a voice conversation with its interruptions, its ends and its pause,the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, a voice conversation with its interruptions, its ends and its pause, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -773,6 +773,17 @@ scenario('the operator asks two spoken questions after one tap, hears the answer
   await voiceIs(page, 'Listening');
   await speak();
   expect((await voice.sent()).at(-1), 'the bytes of 100 ms').toBe(9600);
+  const cut = await page.evaluate(() => {
+    const { pieces, process, speak, sent } = window.voice, sound = new Float32Array(4800), before = pieces.length, left = sent.length;
+    sound.set([2, -2, 0.5, -0.5]);
+    process([]); // an input without sound has no channel
+    speak(sound.subarray(0, 4799));
+    const early = pieces.length - before;
+    speak(sound.subarray(4799));
+    process([]);
+    return { early, pieces: pieces.slice(before).map((p) => [p.length, ...p.slice(0, 4)]), sent: sent.slice(left) };
+  });
+  expect(cut, 'one full piece of the microphone with its values in 16 bits').toEqual({ early: 0, pieces: [[4800, 32767, -32767, 16383, -16383]], sent: [9600] });
   // no typed question can leave
   for (const name of ['Send', 'Start recording', 'Voice']) await expect(copilot(page).getByRole('button', { name, exact: true })).toHaveCount(0);
   await messageField(page).press('Control+Enter');
@@ -822,6 +833,15 @@ scenario('the operator asks two spoken questions after one tap, hears the answer
   await expect(voiceButton(page)).toBeFocused();
   await expect(conversation(page)).toHaveAttribute('aria-live', 'polite');
   await holds(messageField(page), 'Typed before', 'console.log');
+
+  // a start from the open list shows the conversation again
+  await copilot(page).getByRole('button', { name: 'History', exact: true }).click();
+  await expect(conversation(page)).toBeHidden();
+  await page.evaluate(() => { window.voice.socket = null; });
+  await voice.start();
+  await voice.get(question('Which rules are on?'));
+  await expect(conversation(page).getByText('Which rules are on?', { exact: true })).toBeVisible();
+  await inVoice(page, 'Stop voice').press('Enter');
 
   // a connection that dies before "ready" gives no event
   await page.evaluate(() => { window.voice.socket = null; });
