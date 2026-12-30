@@ -7,6 +7,7 @@ import { LABELS, loadSettings, putPaidDecisions, settingsReads, useGoSave, useSe
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { AlertsCard, CardSave, DesignCard, FilterCard, GRANS, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
+import { AlpacaKey } from '@/components/AlpacaKey';
 import { SettingsTabs } from '@/components/SettingsTabs';
 
 type LlmSettings = {
@@ -56,6 +57,7 @@ export default function SettingsPage() {
       <SettingsTabs cards={[
         // these two cards show the held settings, and a new key would drop their message and focus
         ['bots', <GoBotsCard bots={s.bot?.bots ?? {}} loading={loading > 0} reload={reloadAll} epoch={epoch} />],
+        ['providers', <AlpacaKey />],
         ['alerts', <WatchersCard reload={reloadAll} />],
         ['theme', <DesignCard />],
         ['models', <CardSave name="Chat and model" reload={reloadAll}>{(save) => <LlmCard key={epoch} s={s} {...save} />}</CardSave>],

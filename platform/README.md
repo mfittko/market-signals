@@ -237,6 +237,8 @@ answers 409. Position monitor wakes re-ingest their key with a fresh price, so t
 | A settings write with an unknown key, a wrong type or a path is refused and stores nothing; secrets read masked | `settings/store_test.go`, `api/settings_test.go` |
 | An api start and the history import keep the Go settings, strategies and memories | `cmd/api/main_test.go` `TestStartIgnoresALegacySettingsFile`, `legacy/import_test.go` `TestImportKeepsGoStrategiesAndMemories` |
 | An enabled `bot.bots` entry without its watcher pair, and the removal of a watched pair of an enabled flat bot, are refused in the write transaction; `botModelCalls` changes only through its operator route | `settings/store_test.go`, `api/settings_test.go` |
+| No request of the Alpaca client leaves for another address than the test system, also after a redirect, and no tracked file holds the address of real orders | `alpaca/client_test.go` |
+| An Alpaca key is stored only after the test system accepted it and the operator confirmed its account | `api/alpaca_test.go` |
 | A failed ledger operation writes nothing | `ledger/ledger_test.go` `TestInjectedErrorLeavesLedgerUnchanged` |
 | A repeated ledger idempotency key books nothing twice; a key reused for another position is refused | `ledger/ledger_test.go` `TestSameKeyBooksOnce`, `TestKeyBoundToTarget` |
 | A second close of a position is refused by the UNIQUE key and leaves one trade | `ledger/ledger_test.go` `TestSecondCloseRefusedByUniqueKey` |
@@ -424,6 +426,55 @@ has no effect. The command that copied `data/settings.json` into the store exist
   cost 0 and `priced_as` `claude-code`, so the daily cap ignores these rows and never refuses the runtime. A
   reply without CLI usage is recorded as estimated with 0 tokens. A binary that never starts writes no row. A
   row that cannot be written is logged and the reply is kept.
+
+## Alpaca test account
+
+The console can connect one test account of Alpaca, which holds test money only. At present the program reads this account
+only when you check or connect a key. It sends no order. Without a stored key, the program works as before.
+
+To connect the account:
+
+1. Set `MS_OPERATOR_TOKEN` in the env file and restart the api, if the variable is missing.
+2. Create a key in the test account. Use an account without orders and positions.
+3. Open **Settings → Providers**, enter the key ID, the secret and the operator token in the card "Alpaca", and press
+   "Check key". The api reads the account and stores nothing.
+4. Compare the number in the dialog with the Alpaca dashboard and press "Connect". The api reads the account again and
+   stores the key and the account together.
+
+Three locks keep the program away from real money:
+
+| Lock | Rule |
+|---|---|
+| Address | The client has one fixed address, `https://paper-api.alpaca.markets`. A guard in front of the network refuses every other scheme, host and port. The client follows no redirect and uses no proxy. No setting or variable changes the address. |
+| Key | A key is stored only after the test address accepted it in the same request. `PATCH /api/v1/settings` refuses the three values. |
+| Account | You confirm the account once. The api stores it only when the key still belongs to the confirmed account. |
+
+Limits of the test account:
+
+- A key of a real account does not work at the test address, and the api refuses it.
+- One account can be connected at a time. To change it, press "Disconnect" and connect the other one. "Disconnect" removes
+  the key and the account from this program. Orders and positions stay at Alpaca.
+- When you delete the test account at Alpaca and open a new one, the new one needs new keys. Disconnect the old one first.
+- The key is stored as plain text in the database and its backups. For a copied database, see
+  [A restored or copied store](../docs/job-owners.md#a-restored-or-copied-store).
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/alpaca` | `connected`, and in `numberEnd` the last four characters of the account number. `numberEnd` is empty when the number has fewer than five characters. The route sends no request to Alpaca. |
+| `PUT /api/v1/operator/alpaca/key` with `keyId` and `secret` | The `account` with `id`, `number`, `status`, `currency` and `value`. A value that Alpaca did not give is empty. |
+| The same route with `accountId` | Stores the connection and answers `revision` and `changed` |
+| `DELETE /api/v1/operator/alpaca/key` | Removes the connection and answers `revision` and `changed`. Without a connection, `changed` is empty. |
+
+The operator routes need the operator token. A refused request stores nothing:
+
+| Case | Answer | Recovery |
+|---|---|---|
+| The key ID or the secret has another form than 1 to 200 visible ASCII characters, or `accountId` is no UUID | 400 `invalid_setting` | Copy the key again. |
+| The token is wrong or `MS_OPERATOR_TOKEN` is not set | 401 | Correct the token or set the variable. |
+| Alpaca refused the key | 422 `alpaca_key_refused` | Create a key in the test account. |
+| Alpaca gave no usable answer within 10 seconds | 502 `alpaca_unreachable` | Try again later. |
+| The key now belongs to another account | 409 `alpaca_account_changed` | Check the key again. |
+| An account is connected already | 409 `alpaca_connected` | Disconnect first. |
 
 ## Completed-bar market rules
 
