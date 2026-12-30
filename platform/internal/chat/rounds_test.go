@@ -533,6 +533,50 @@ func TestModelStepsLimits(t *testing.T) {
 	}
 }
 
+func TestModelStepsOutputLimit(t *testing.T) {
+	for configured, want := range map[int]int{0: 8192, 100: 2048, 9000: 9000} {
+		var got int
+		model := scriptedModel(t, func(_ context.Context, req chatRequest) (map[string]any, any) {
+			got = req.MaxTokens
+			return map[string]any{"role": "assistant", "content": "Done"}, "stop"
+		})
+		model.MaxCompletionTokens = configured
+		for step := range ModelSteps(model, nil, "", "") {
+			for _, err := range step(t.Context()) {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if got != want {
+			t.Errorf("configured %d: %d, want %d", configured, got, want)
+		}
+	}
+}
+
+func TestModelStepsClaudeGetsNoTools(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '{\"result\":\"Done\"}'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var site string
+	var model runtime.Chatter = runtime.NewClaudeCode(bin, func(_ context.Context, c runtime.SpendCall) error { site = c.CallSite; return nil }, nil)
+	if _, ok := model.(runtime.ToolChatter); ok { // ModelSteps sends tools to no other model
+		t.Error("Claude Code takes tools")
+	}
+	var answer string
+	for step := range ModelSteps(model, &ToolGateway{}, "", "price?") {
+		for text, err := range step(t.Context()) {
+			if answer += text; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if answer != "Done" || site != "chat" {
+		t.Errorf("answer %q, call site %q", answer, site)
+	}
+}
+
 func TestModelStepsClaude(t *testing.T) {
 	d, thread, user := newTurn(t)
 	bin := filepath.Join(t.TempDir(), "claude")

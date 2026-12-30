@@ -36,6 +36,8 @@ type ConfigSource func(ctx context.Context) (ProviderConfig, error)
 // carries no cost: the control plane prices the call. A call without usage, with empty or all-zero usage, with a
 // 200 reply that does not parse or has no choices, or one that timed out or was cancelled after its request was
 // sent, has zero prompt tokens and the request's completion limit as completion tokens, and is estimated.
+// A voice response has two rows, one for the model and one with its spoken characters as prompt tokens; the record
+// method of VoiceAnswer names their estimates.
 type SpendCall struct {
 	CallSite         string `json:"callSite"`
 	Provider         string `json:"provider"`
@@ -268,6 +270,20 @@ func (g *Gateway) Configured(ctx context.Context) (bool, error) {
 	return err == nil, nil
 }
 
+// The call site of a typed question, and its output limit without a configured one, as in the engine.
+const (
+	ChatSite   = "chat"
+	ChatTokens = 8192
+)
+
+// CopilotCall applies the configured output limit, but at least the engine's chat minimum.
+func (g *Gateway) CopilotCall() (string, int) {
+	if g.MaxCompletionTokens > 0 {
+		return ChatSite, max(2048, g.MaxCompletionTokens)
+	}
+	return ChatSite, ChatTokens
+}
+
 // Chat sends one chat completion request. A request without a model gets the configured model.
 // Every return after config resolution names the resolved model and the provider key in the usage.
 func (g *Gateway) Chat(ctx context.Context, req map[string]any) (msg map[string]any, u usage, err error) {
@@ -422,7 +438,7 @@ func (g *Gateway) send(ctx context.Context, full, key, apiKey string, req map[st
 		u.PromptTokens, u.CompletionTokens = body.Usage.Prompt, body.Usage.Completion
 	}
 	choice := body.Choices[0]
-	if site, _ := CallFrom(ctx); site == "chat" && choice.FinishReason != nil {
+	if site, _ := CallFrom(ctx); site == ChatSite && choice.FinishReason != nil {
 		var reason string
 		if err := json.Unmarshal(choice.FinishReason, &reason); err != nil {
 			return nil, u, resp.StatusCode, false, hasUsage, errors.New("invalid chat finish reason")

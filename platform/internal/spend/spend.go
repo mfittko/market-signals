@@ -36,6 +36,19 @@ const Speech = "speech"
 // speechPrice covers every speech model. It is an estimate and not a setting.
 var speechPrice = map[string]Price{Speech: {InputPerMTok: 6, OutputPerMTok: 10}}
 
+// Voice is the call site of a voice conversation.
+const Voice = "voice"
+
+// The speech models of a voice conversation. The rows of VoiceSpeaking hold spoken characters as prompt tokens, and the rows
+// of VoiceListening hold seconds.
+const (
+	VoiceSpeaking  = "inworld-tts-2-flash"
+	VoiceListening = "inworld/inworld-stt-1"
+)
+
+// voicePrice is 15 USD per million characters and 0.10 USD per hour. It is not a setting.
+var voicePrice = map[string]Price{VoiceSpeaking: {InputPerMTok: 15}, VoiceListening: {InputPerMTok: 0.10 / 3600 * 1e6}}
+
 // Cost prices one call. The lookup is an exact, case-sensitive match on the model. An unknown model is priced at
 // the highest input rate and the highest output rate in the table, taken separately, so it never passes as free.
 func Cost(prices map[string]Price, model string, prompt, completion int64) (usd float64, pricedAs string) {
@@ -83,7 +96,8 @@ type Call struct {
 }
 
 // Record prices the call from the stored price table and inserts one row. A call with provider ClaudeCode is
-// stored at cost 0 with priced_as ClaudeCode, so the daily cap ignores it. A call with call site Speech has a fixed price.
+// stored at cost 0 with priced_as ClaudeCode, so the daily cap ignores it. A call with call site Speech,
+// and a call of a speech model with call site Voice, has a fixed price.
 func Record(ctx context.Context, d *sql.DB, c Call) error {
 	snap, err := settings.Load(ctx, d)
 	if err != nil {
@@ -94,6 +108,8 @@ func Record(ctx context.Context, d *sql.DB, c Call) error {
 	cost, as := 0.0, ClaudeCode
 	if c.CallSite == Speech {
 		cost, as = Cost(speechPrice, Speech, c.PromptTokens, c.CompletionTokens)
+	} else if _, fixed := voicePrice[c.Model]; fixed && c.CallSite == Voice {
+		cost, as = Cost(voicePrice, c.Model, c.PromptTokens, c.CompletionTokens)
 	} else if c.Provider != ClaudeCode {
 		cost, as = Cost(prices, c.Model, c.PromptTokens, c.CompletionTokens)
 	}

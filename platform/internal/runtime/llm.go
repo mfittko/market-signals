@@ -19,9 +19,16 @@ type LLMConfig struct {
 	Record    func(context.Context, SpendCall) error // the gateway's spend recorder
 }
 
-// Chatter makes one model call. *Gateway and *ClaudeCode satisfy it.
+// Chatter makes one model call. *Gateway, *ClaudeCode and *VoiceAnswer satisfy it.
 type Chatter interface {
 	Chat(ctx context.Context, req map[string]any) (map[string]any, usage, error)
+}
+
+// ToolChatter is a Chatter that takes the tools of the copilot. *Gateway and *VoiceAnswer satisfy it.
+type ToolChatter interface {
+	Chatter
+	// CopilotCall returns the call site and the output limit of each call for the copilot.
+	CopilotCall() (site string, maxTokens int)
 }
 
 // LLM drives an OpenAI-compatible chat endpoint through a bounded tool loop.
