@@ -70,7 +70,7 @@ func LookupInstrument(ctx context.Context, d *sql.DB, symbol string) (Instrument
 
 // prefixOwner is the source that reserves the prefix of symbol in any case and spacing, else "".
 func prefixOwner(symbol string) string {
-	symbol = strings.ToUpper(strings.ReplaceAll(symbol, " ", ""))
+	symbol = strings.ToUpper(strings.Join(strings.Fields(symbol), ""))
 	for source, prefix := range sourcePrefixes {
 		if strings.HasPrefix(symbol, prefix+"/") {
 			return source

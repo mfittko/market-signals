@@ -241,7 +241,7 @@ func TestBotHookStoresTheSourceAsTheFeed(t *testing.T) {
 	r.exec(`INSERT INTO candles SELECT 'ALP/SPY', granularity, time, open, high, low, close, volume FROM candles`)
 	r.write(settings.FromAPI, map[string]any{"watchers": "ALP/SPY|M5", "bot": map[string]any{"bots": map[string]any{
 		"ALP/SPY|M5": map[string]any{"enabled": true, "strategyName": "trend"}}}})
-	if err := r.run(); err == nil || !strings.Contains(err.Error(), "ALP/SPY") || r.calls.Load() != 0 || r.count("SELECT count(*) FROM snapshots") != 0 {
+	if err := r.run(); err == nil || !strings.Contains(err.Error(), "the instrument ALP/SPY does not exist") || r.calls.Load() != 0 || r.count("SELECT count(*) FROM snapshots") != 0 {
 		t.Fatalf("no row: %v calls=%d", err, r.calls.Load())
 	}
 	addInstrument(t, r.st.DB, spy)

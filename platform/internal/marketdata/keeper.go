@@ -139,17 +139,28 @@ func (k *Keeper) Tick(ctx context.Context) error {
 
 // sweep returns pairs in the order of a tick: the pairs of oanda, then the others, each group in the order of pairs.
 // It leaves out the pairs of new sources while NewSources is off. refused holds the error of each pair without a source.
+// It reads each instrument once, also after a failed read, so slow reads delay the first request as little as possible.
 func (k *Keeper) sweep(ctx context.Context, pairs []string) (order []string, refused map[string]error) {
+	type result struct {
+		source string
+		err    error
+	}
 	refused = map[string]error{}
+	found := map[string]result{}
 	var others []string
 	for _, combo := range pairs {
 		inst, _, _ := strings.Cut(combo, "|")
-		in, _, err := k.Feeds.find(ctx, inst)
+		r, ok := found[inst]
+		if !ok {
+			in, _, err := k.Feeds.find(ctx, inst)
+			r = result{in.Source, err}
+			found[inst] = r
+		}
 		switch {
-		case err != nil:
-			refused[combo] = err
+		case r.err != nil:
+			refused[combo] = r.err
 			others = append(others, combo)
-		case in.Source == SourceOanda:
+		case r.source == SourceOanda:
 			order = append(order, combo)
 		case k.NewSources:
 			others = append(others, combo)

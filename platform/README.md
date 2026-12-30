@@ -934,7 +934,7 @@ rules. Today the program has one source, `oanda`.
   and chooses the source of each instrument. `cmd/api` creates one `Feeds` and gives it to the keeper, both caches of the
   chart and the live price. The recorder of the daily research and the chat rates keep their own requests.
 - The row in `instruments` holds `source` (default `oanda`), `provider_symbol` (the name at the source, NULL means the same
-  as `symbol`) and `kind` (`cfd`, `etf`, `stock` or `crypto`, default `cfd`). A trigger refuses a change of `source`: add a
+  as `symbol`) and `kind` (`cfd`, `etf`, `stock` or `crypto`, default `cfd`). A trigger refuses an update of `source`: add a
   new instrument. `provider_symbol` can change.
 - A new source has a reserved prefix: `alpaca` has `ALP`, `alpaca_all` has `ALA` and `massive` has `MAS`. A new symbol is the
   prefix, a slash and 1 to 16 characters from `A-Z` and `0-9`. `marketdata.NewSymbol` leaves out the other characters of

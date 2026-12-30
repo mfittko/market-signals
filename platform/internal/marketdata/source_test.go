@@ -31,7 +31,7 @@ func TestAFailedReadOfTheInstrumentKeepsOanda(t *testing.T) {
 	broken := sql.OpenDB(brokenDB{})
 	defer broken.Close()
 	for _, d := range []*sql.DB{broken, nil} {
-		st := newStore(map[string]any{"watchers": "ALP/SPY|M5,ala/x|M5, MAS / Q|M5,XAU/USD|M5"})
+		st := newStore(map[string]any{"watchers": "ALP/SPY|M5,ala/x|M5, MAS / Q|M5,MAS\t\n\u00a0/Q|M5,XAU/USD|M5"})
 		clock := now
 		k, p, log := newKeeper(t, st, &clock, func(url.Values) (int, string) { return http.StatusOK, payload(bars(-3, -1), now) })
 		k.Feeds.db, k.Health = d, &FeedHealth{}
@@ -39,7 +39,7 @@ func TestAFailedReadOfTheInstrumentKeepsOanda(t *testing.T) {
 		if q := p.queries(); len(q) != 1 || q[0].Get("instrument") != "XAU/USD" || len(st.bars["XAU/USD|M5"]) != 3 {
 			t.Errorf("requests %v, stored %v", q, st.bars)
 		}
-		if got := k.Health.Load().Failing; !slices.Equal(got, []string{"ALP/SPY|M5", "MAS / Q|M5", "ala/x|M5"}) {
+		if got := k.Health.Load().Failing; !slices.Equal(got, []string{"ALP/SPY|M5", "MAS\t\n\u00a0/Q|M5", "MAS / Q|M5", "ala/x|M5"}) {
 			t.Errorf("failing %q", got)
 		}
 		if !strings.Contains(log.String(), "read the source of ALP/SPY") {
