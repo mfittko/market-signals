@@ -91,6 +91,7 @@ function call(place: Place, threadId: string | null, show: (state: State) => voi
     const connection = socket = new WebSocket(`${location.origin.replace('http', 'ws')}/api/v1/voice`);
     let opened = false;
     connection.binaryType = 'arraybuffer';
+    setTimeout(() => { if (!ready) end(LOST); }, 30_000); // a connection can die without a close event also before "ready"
     connection.addEventListener('open', () => {
       opened = true;
       send({ type: 'start', sampleRate: context.sampleRate, threadId, ...here() });

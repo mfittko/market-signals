@@ -787,7 +787,7 @@ scenario('the operator asks two spoken questions after one tap, hears the answer
   await voiceIs(page, 'Speaking'); // the sound still plays after the end of the answer
   await see(conversation(page).getByText('Here it is.', { exact: true }), 'the first answer', 'console.log');
   expect(await page.evaluate(() => { const [a, b] = window.voice.played; return Math.abs(b.at - a.at - 2) < 0.001; }), 'the second piece follows the first').toBe(true);
-  await page.clock.fastForward(6000);
+  await page.clock.fastForward(31_000); // also over the limit for "ready", which arrived
   await voiceIs(page, 'Listening');
 
   // speech silences the answer, and what still arrives of it is not played
@@ -822,6 +822,18 @@ scenario('the operator asks two spoken questions after one tap, hears the answer
   await expect(voiceButton(page)).toBeFocused();
   await expect(conversation(page)).toHaveAttribute('aria-live', 'polite');
   await holds(messageField(page), 'Typed before', 'console.log');
+
+  // a connection that dies before "ready" gives no event
+  await page.evaluate(() => { window.voice.socket = null; });
+  await voiceButton(page).click();
+  await page.waitForFunction(() => window.voice.socket);
+  await page.evaluate(() => window.voice.open());
+  await page.clock.fastForward(15_000);
+  await voiceIs(page, 'Starting');
+  await page.clock.fastForward(15_000);
+  await expect(copilot(page).getByRole('alert')).toHaveText('The connection to the platform ended. Check the network, then start voice again.');
+  await expect(voiceBar(page)).toHaveCount(0);
+  expect(await page.evaluate(() => [window.voice.on(), window.voice.socket.readyState, window.voice.contexts.some((c) => c.open)])).toEqual([0, 3, false]);
 });
 
 scenario('each end of voice turns the microphone and the sound off, and a typed question then works', async (page) => {

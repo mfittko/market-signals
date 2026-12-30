@@ -14,6 +14,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { webkit } from 'playwright';
+import { replaceVoice } from './fixtures/voice.mjs';
 
 const OUT = process.env.E2E_OUT ?? join(tmpdir(), 'console-e2e');
 const BIN = process.env.E2E_API_BIN;
@@ -286,14 +287,7 @@ await scenario('the console forwards the voice connection only with a login', `$
 });
 
 await scenario('a tap on Voice after the end of the session shows the login page', `${NAME}:${PASSWORD}`, 1440, async ({ page, context, base }) => {
-  await page.addInitScript(() => {
-    window.tracks = [];
-    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => {
-      const { stream } = new AudioContext().createMediaStreamDestination();
-      window.tracks.push(...stream.getTracks());
-      return stream;
-    } } });
-  });
+  await replaceVoice(page, { realSocket: true });
   await page.goto(`${base}/portfolio`);
   await logIn(page);
   await page.getByRole('button', { name: 'Copilot', exact: true }).click();
@@ -305,7 +299,7 @@ await scenario('a tap on Voice after the end of the session shows the login page
   await context.clearCookies();
   await voice.click();
   await onlyLogin(page);
-  assert.deepEqual(await page.evaluate(() => window.tracks.map((t) => t.readyState)), ['ended', 'ended'], 'the microphone stays on');
+  assert.deepEqual(await page.evaluate(() => window.voice.tracks.map((t) => t.on)), [false, false], 'the microphone stays on');
 });
 
 await scenario('a logout ends the session of this browser', `${NAME}:${PASSWORD}`, 390, async ({ page, base }) => {
