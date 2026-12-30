@@ -180,6 +180,7 @@ export type Voice = ReturnType<typeof useVoice>;
 // The voice conversation of the console. `state` is undefined while voice is off.
 export function useVoice() {
   const [state, setState] = useState<State>();
+  const [waits, setWaits] = useState(false); // a card of the last spoken answer waits for its click
   const active = useRef<Call>(null);
   const end = useCallback((reason?: string) => active.current?.end(reason), []);
   useEffect(() => () => end(), [end]);
@@ -190,7 +191,7 @@ export function useVoice() {
   }, []);
   const stop = useCallback(() => active.current?.stop(), []);
   const move = useCallback((place: Place) => active.current?.move(place), []);
-  return useMemo(() => ({ state, start, stop, move, end }), [state, start, stop, move, end]);
+  return useMemo(() => ({ state, waits, setWaits, start, stop, move, end }), [state, waits, start, stop, move, end]);
 }
 
 // moves the focus of a button that goes away to the one behind it

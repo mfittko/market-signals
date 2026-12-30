@@ -4,8 +4,8 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { flushSync } from 'react-dom';
 import { ChatPanel, type FillIn, type Leave, type Place } from '@/components/ChatPanel';
 import { MainNav } from '@/components/MainNav';
-import { ConfirmDialog } from '@/components/ui';
-import { useVoice } from '@/components/Voice';
+import { ConfirmDialog, returnFocus } from '@/components/ui';
+import { useVoice, VoiceBar } from '@/components/Voice';
 import { controlsOf, fillControl, isMarked, reveal, unmark } from '@/lib/copilot-fill';
 import { copilotPage, pageAddress } from '@/lib/copilot-pages';
 import { leaving } from '@/lib/page-change';
@@ -44,13 +44,12 @@ export function Copilot({ children }: { children: ReactNode }) {
   // the title of a panel over the page, so that the keyboard of a phone stays closed
   const inside = () => panel.current!.querySelector<HTMLElement>(beside().matches ? 'textarea' : 'h2')!;
   const voice = useVoice(), { end } = voice;
-  // `reason` tells why the panel closes when the operator did not close it
-  const toggle = useCallback((next: boolean, reason?: string) => {
-    if (!next) end(reason); // a closed panel does not show that voice is on
+  const toggle = useCallback((next: boolean) => {
     if (next) setStatus(''); // so that a second opening of the same page is a new text
     flushSync(() => setOpen(next)); // the target of the focus is neither hidden nor inert after it
     (next ? inside() : button.current!).focus();
-  }, [end]);
+  }, []);
+  const close = () => { end(); toggle(false); }; // by the operator; a page that opens over the panel leaves voice on
   const context = useMemo(() => ({ report: setShown, show: () => toggle(true) }), [toggle]);
 
   // the page of now, with the open strategy also when it has no active version
@@ -80,7 +79,7 @@ export function Copilot({ children }: { children: ReactNode }) {
       } else if (!same || leaving() || loading) {
         push(href, { scroll: !same }); // for the shown page it cancels a change to another page or timeframe that still loads
       }
-      if (!beside().matches && !panel.current!.hidden) toggle(false, 'Voice ended because the copilot closed to show the opened page. Start voice again.');
+      if (!beside().matches && !panel.current!.hidden) toggle(false);
       if (panel.current!.hidden) setStatus(`Opened ${to.label}`);
     };
     const isShown = (at: typeof to) => !at.href && shows(at);
@@ -152,11 +151,11 @@ export function Copilot({ children }: { children: ReactNode }) {
   useLayoutEffect(() => { here.current = { page, id: chart ? `${chart.instrument} ${chart.granularity}` : id ?? '', label, selected: shown?.selected, visit: shown?.visit }; });
   return (
     <CopilotContext value={context}>
-      <MainNav button={button} open={open} covered={covers} onToggle={() => toggle(!open)} />
+      <MainNav button={button} open={open} covered={covers} onToggle={() => (open ? close() : toggle(true))} />
       <div className={open ? 'page beside' : 'page'} inert={covers} onInput={onInput} onClick={onClick}>{children}</div>
       <aside ref={panel} id="copilot" className="copilot" aria-labelledby="copilot-title" hidden={!open} tabIndex={-1}
-        onKeyDown={(e) => { if (e.key === 'Escape' && !(e.target as Element).closest('dialog')) toggle(false); }}>
-        <ChatPanel open={open} view={{ page, id, ...chart }} questions={questions} waiting={waiting} voice={voice} onClose={() => toggle(false)} onLeave={leave} onFill={fill}>
+        onKeyDown={(e) => { if (e.key === 'Escape' && !(e.target as Element).closest('dialog')) close(); }}>
+        <ChatPanel open={open} view={{ page, id, ...chart }} questions={questions} waiting={waiting} voice={voice} onClose={close} onLeave={leave} onFill={fill}>
           {waiting ? 'Reading the chart of this page…'
             : reported && !chart ? 'The chart could not be read. The copilot sees no data of this page.'
               : sees ? <>Sees <strong>{label}</strong>: {sees}</>
@@ -165,6 +164,14 @@ export function Copilot({ children }: { children: ReactNode }) {
       </aside>
       <p role="status" className="sr-only">{status}</p>
       <p role="status" className="sr-only">{voice.state && `Voice: ${voice.state}`}</p>
+      <p role="status" className="sr-only">{voice.state && voice.waits && <>A card needs your click.{!open && ' Open the copilot.'}</>}</p>
+      {/* the bar stands in the open panel or here, so voice is never on without it; an opened panel has taken the focus already */}
+      {!open && voice.state && (
+        <div className="voice-strip">
+          {voice.waits && <p>A card needs your click. Open the copilot.</p>}
+          <VoiceBar voice={voice} onGone={() => { if (panel.current?.hidden) returnFocus(button.current); }} />
+        </div>
+      )}
       <ConfirmDialog ref={dialog} title={asked?.fills ? 'Replace your text?' : 'Leave this page?'} confirmLabel={asked?.fills ? 'Replace' : 'Leave'} onConfirm={() => asked?.go()}>
         {asked?.fills ? <>You typed on this page. If the copilot fills in “{asked.label}”, the present text of its fields is lost.</>
           : <>This page has text that is perhaps not saved. If the copilot opens “{asked?.label}”, that text is lost.</>}
