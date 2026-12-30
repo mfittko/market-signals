@@ -41,6 +41,10 @@ const (
 	voicePlayRate = 2 * runtime.VoiceSoundRate // bytes in a second of the sound of an answer
 )
 
+// voiceWords are the names that the trials misheard. The provider ignores a long list. It allows only letters, digits, spaces and
+// . , ' ( ) : ! ? ; - in a word, and one other character rejects the whole request.
+var voiceWords = []string{"WTI", "Nasdaq"}
+
 // literalOrigin escapes an allowed origin, because the library reads it as a pattern of path.Match.
 var literalOrigin = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 
@@ -133,21 +137,18 @@ func (s *Server) voiceConfig(ctx context.Context) (runtime.VoiceConfig, error) {
 		return err
 	}
 	record := RecordSpend(s.st.DB)
-	cfg := runtime.VoiceConfig{Transport: s.cfg.VoiceTransport, Record: func(ctx context.Context, c runtime.SpendCall) error {
+	cfg := runtime.VoiceConfig{Transport: s.cfg.VoiceTransport, Words: voiceWords, Record: func(ctx context.Context, c runtime.SpendCall) error {
 		return logged(ctx, record(ctx, c))
 	}, CapReached: func(ctx context.Context) (bool, error) {
 		spent, limit, err := spendToday(ctx, s.st.DB, time.Now())
 		return spend.CapReached(spent, limit), logged(ctx, err)
 	}}
-	failed := func(cause error, reason runtime.VoiceError) (runtime.VoiceConfig, error) {
-		if ctx.Err() != context.Canceled { // as in logged
-			s.log.Error("voice start failed", "err", cause)
-		}
-		return cfg, reason
-	}
 	snap, err := settings.Load(ctx, s.st.DB)
 	if err != nil {
-		return failed(err, errVoiceFailed)
+		if ctx.Err() != context.Canceled { // as in logged
+			s.log.Error("voice start failed", "err", err)
+		}
+		return cfg, errVoiceFailed
 	}
 	key, _ := snap.Values[settings.InworldKey].(string)
 	if cfg.Key = strings.TrimSpace(key); cfg.Key == "" {
@@ -158,14 +159,6 @@ func (s *Server) voiceConfig(ctx context.Context) (runtime.VoiceConfig, error) {
 	} else if reached {
 		return cfg, runtime.ErrVoiceLimit
 	}
-	var names []byte
-	if err := s.st.DB.QueryRowContext(ctx, `SELECT json_group_array(name ORDER BY name) FROM instruments`).Scan(&names); err != nil {
-		return failed(err, errVoiceFailed)
-	}
-	if err := json.Unmarshal(names, &cfg.Words); err != nil {
-		return failed(err, errVoiceFailed)
-	}
-	cfg.Words = append(cfg.Words, "WTI", "Nasdaq") // the short names that the trials misheard
 	// The provider bills an open microphone for its complete time, so one row covers the longest session.
 	if err := cfg.Record(ctx, runtime.SpendCall{CallSite: spend.Voice, Provider: runtime.VoiceProvider, Model: spend.VoiceListening,
 		PromptTokens: int64(voiceLength.Seconds()), Estimated: true}); err != nil {
@@ -267,6 +260,7 @@ func (c *voiceCall) run(ctx context.Context) error {
 			c.end(errVoiceFailed)
 		}
 	}
+	cfg.Log = func(event, code string) { c.log.Warn(event, "code", code) }
 	if c.provider, err = cfg.Open(ctx); err != nil {
 		return err
 	}
