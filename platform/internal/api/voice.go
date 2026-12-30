@@ -136,7 +136,9 @@ func (s *Server) voiceConfig(ctx context.Context) (runtime.VoiceConfig, error) {
 		return spend.CapReached(spent, limit), logged(ctx, err)
 	}}
 	failed := func(cause error, reason runtime.VoiceError) (runtime.VoiceConfig, error) {
-		s.log.Error("voice start failed", "err", cause)
+		if ctx.Err() != context.Canceled { // as in logged
+			s.log.Error("voice start failed", "err", cause)
+		}
 		return cfg, reason
 	}
 	snap, err := settings.Load(ctx, s.st.DB)

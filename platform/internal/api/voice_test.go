@@ -804,6 +804,17 @@ func TestVoiceStartIsRefused(t *testing.T) {
 	}
 }
 
+func TestACancelledVoiceStartIsNotLogged(t *testing.T) {
+	s := newActionServer(t).Server
+	var log bytes.Buffer
+	s.log = slog.New(slog.NewTextHandler(&log, nil))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.voiceConfig(ctx); err != errVoiceFailed || log.Len() != 0 {
+		t.Errorf("%v, log %q", err, &log)
+	}
+}
+
 // The browser gets a fixed text, so only the log has the cause.
 func TestVoiceLogsAFailedSpendOfAnAnswer(t *testing.T) {
 	today := spendToday
