@@ -33,6 +33,7 @@ type voiceDouble struct {
 	status         int
 	words          []string
 	heard          func(kind, transcript string)
+	log            func(event, code string)
 	testutil.VoiceDouble
 }
 
@@ -53,7 +54,7 @@ func (d *voiceDouble) open(t *testing.T, record func(context.Context, runtime.Sp
 	if capReached == nil {
 		capReached = func(context.Context) (bool, error) { return false, nil }
 	}
-	s, err := runtime.VoiceConfig{Key: fakeKey, Voice: "Dennis", SampleRate: 16_000, Words: d.words, Heard: d.heard, Record: record, CapReached: capReached, Transport: transport}.Open(t.Context())
+	s, err := runtime.VoiceConfig{Key: fakeKey, Voice: "Dennis", SampleRate: 16_000, Words: d.words, Heard: d.heard, Log: d.log, Record: record, CapReached: capReached, Transport: transport}.Open(t.Context())
 	return s, func() {
 		if s != nil {
 			s.Close()
@@ -565,6 +566,54 @@ func TestVoiceRefusedConnection(t *testing.T) {
 				defer stop()
 				if s != nil || err != runtime.ErrVoiceConnect {
 					t.Fatalf("session %v, err %v", s, err)
+				}
+			})
+		})
+	}
+}
+
+func TestVoiceLogsOnlyTheCodesOfTheProvider(t *testing.T) {
+	const failed, closed = "voice provider error: ", "voice provider closed: "
+	failure := func(code any) event {
+		return event{"type": "error", "error": event{"code": code, "message": "marked " + fakeKey}}
+	}
+	longest := "stt_invalid.argument-1" + strings.Repeat("x", 42)
+	for name, c := range map[string]struct {
+		opening string
+		sent    []event // after the start
+		want    []string
+	}{
+		"error before the start":   {opening: "error", want: []string{failed + "stt_invalid_argument"}},
+		"close before the start":   {opening: "close", want: []string{closed + "1011"}},
+		"silence before the start": {opening: "ping"},
+		"error and close":          {sent: []event{failure("stt_invalid_argument"), {"type": "close"}}, want: []string{failed + "stt_invalid_argument", closed + "1011"}},
+		"longest code":             {sent: []event{failure(longest)}, want: []string{failed + longest}},
+		"too long code":            {sent: []event{failure(longest + "x")}, want: []string{failed + "unknown"}},
+		"code with a space":        {sent: []event{failure("marked words")}, want: []string{failed + "unknown"}},
+		"code with a line break":   {sent: []event{failure("marked\n")}, want: []string{failed + "unknown"}},
+		"code with an umlaut":      {sent: []event{failure("märked")}, want: []string{failed + "unknown"}},
+		"empty code":               {sent: []event{failure("")}, want: []string{failed + "unknown"}},
+		"number as the code":       {sent: []event{failure(5)}, want: []string{failed + "unknown"}},
+		"error without a code":     {sent: []event{{"type": "error", "error": event{"message": "marked"}}}, want: []string{failed + "unknown"}},
+		"text as the error":        {sent: []event{{"type": "error", "error": "marked"}}, want: []string{failed + "unknown"}},
+		"lost connection":          {sent: []event{{"type": "hang up"}}},
+		"end by the api":           {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var got []string
+				d := &voiceDouble{opening: c.opening, log: func(event, code string) { got = append(got, event+": "+code) }}
+				s, end, err := d.open(t, nil, nil)
+				if (s == nil) != (c.opening != "") {
+					t.Errorf("session %v, err %v", s, err)
+				}
+				for _, e := range c.sent {
+					d.Out <- e
+				}
+				synctest.Wait()
+				end()
+				if !slices.Equal(got, c.want) {
+					t.Errorf("log %q, want %q", got, c.want)
 				}
 			})
 		})
