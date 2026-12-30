@@ -109,7 +109,7 @@ func (c VoiceConfig) Open(ctx context.Context) (*VoiceSession, error) {
 	}
 	conn.SetReadLimit(voiceMessage)
 	s := &VoiceSession{VoiceConfig: c, conn: conn, ended: make(chan struct{})}
-	if err := s.configure(opening, "", nil); err != nil {
+	if _, err := s.configure(opening, "", nil); err != nil {
 		conn.CloseNow()
 		return nil, ErrVoiceConnect
 	}
@@ -147,7 +147,7 @@ func (s *VoiceSession) read(ctx context.Context) {
 		r := s.response
 		s.mu.Unlock()
 		// An error can belong to a deletion or a late cancel, so it ends no answer. A refused response ends after voiceSilence.
-		if r != nil && strings.HasPrefix(m.Type, "response.") {
+		if r != nil && (strings.HasPrefix(m.Type, "response.") || m.Type == "session.updated") {
 			select {
 			case r.messages <- m:
 			case <-r.left:
@@ -180,7 +180,8 @@ func (s *VoiceSession) send(ctx context.Context, message any) (int, error) {
 }
 
 // configure sends the complete session, because the trials confirmed no partial change. An unchanged one is not sent again.
-func (s *VoiceSession) configure(ctx context.Context, instructions string, tools []map[string]any) error {
+// It returns whether it sent the session.
+func (s *VoiceSession) configure(ctx context.Context, instructions string, tools []map[string]any) (bool, error) {
 	pcm := func(rate int) map[string]any { return map[string]any{"type": "audio/pcm", "rate": rate} }
 	session := map[string]any{
 		"type": "realtime", "model": "openai/" + voiceModel, "instructions": instructions, "output_modalities": []string{"audio", "text"},
@@ -196,11 +197,31 @@ func (s *VoiceSession) configure(ctx context.Context, instructions string, tools
 	}
 	config, err := json.Marshal(map[string]any{"type": "session.update", "session": session})
 	if err != nil || bytes.Equal(config, s.config) {
-		return err
+		return false, err
 	}
 	s.config = config
 	_, err = s.send(ctx, json.RawMessage(config))
-	return err
+	return true, err
+}
+
+// confirmed waits until the provider accepts the session. An error can belong to a deletion or a late cancel, so it ends
+// no wait.
+func (s *VoiceSession) confirmed(ctx context.Context, r *voiceResponse) error {
+	timeout := time.After(voiceSilence)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.ended:
+			return ErrVoiceAnswer
+		case <-timeout:
+			return ErrVoiceAnswer
+		case m := <-r.messages:
+			if m.Type == "session.updated" {
+				return nil
+			}
+		}
+	}
 }
 
 // VoiceAnswer is the model of one answer that is spoken. Use a fresh one for each question. An answer that the operator
@@ -262,7 +283,7 @@ func (a *VoiceAnswer) respond(ctx context.Context, req map[string]any) (map[stri
 	r := &voiceResponse{left: ctx.Done(), messages: make(chan providerMessage)}
 	s.listen(r)
 	defer s.listen(nil)
-	if err := a.ask(ctx, req); err != nil {
+	if err := a.ask(ctx, req, r); err != nil {
 		return nil, err
 	}
 	if started, err := a.start(ctx, maxTokensOf(req)); err != nil {
@@ -283,6 +304,8 @@ func (a *VoiceAnswer) respond(ctx context.Context, req map[string]any) (map[stri
 		return nil, ErrVoiceSpend
 	case end.status == "cancelled" || stopped && (!completed || len(end.calls) > 0):
 		return a.reply(end.text, interrupted), nil
+	case end.status != "" && !completed: // failed or incomplete; without a status the provider was silent
+		return nil, ErrVoiceAnswer
 	case completed && len(end.calls) > 0:
 		a.spoken = joinText(a.spoken, end.text)
 		return map[string]any{"role": "assistant", "content": end.text, "tool_calls": end.calls}, nil
@@ -309,7 +332,7 @@ func joinText(parts ...string) string {
 
 // ask sends the messages that the provider does not have. The first call replaces the conversation at the provider, which
 // also holds the sound of the present question.
-func (a *VoiceAnswer) ask(ctx context.Context, req map[string]any) error {
+func (a *VoiceAnswer) ask(ctx context.Context, req map[string]any, r *voiceResponse) error {
 	s := a.Session
 	messages, _ := req["messages"].([]map[string]any)
 	if a.sent == 0 {
@@ -321,7 +344,12 @@ func (a *VoiceAnswer) ask(ctx context.Context, req map[string]any) error {
 			maps.Copy(tool, fn)
 			tools = append(tools, tool)
 		}
-		if err := s.configure(ctx, contentOf(messages[0]), tools); err != nil {
+		sent, err := s.configure(ctx, contentOf(messages[0]), tools)
+		if sent && err == nil {
+			err = s.confirmed(ctx, r)
+		}
+		if err != nil {
+			s.config = nil // the next question sends the session again
 			return err
 		}
 		a.sent, a.size = 1, len(s.config)

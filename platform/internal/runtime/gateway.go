@@ -438,7 +438,7 @@ func (g *Gateway) send(ctx context.Context, full, key, apiKey string, req map[st
 		u.PromptTokens, u.CompletionTokens = body.Usage.Prompt, body.Usage.Completion
 	}
 	choice := body.Choices[0]
-	if site, _ := CallFrom(ctx); site == "chat" && choice.FinishReason != nil {
+	if site, _ := CallFrom(ctx); site == ChatSite && choice.FinishReason != nil {
 		var reason string
 		if err := json.Unmarshal(choice.FinishReason, &reason); err != nil {
 			return nil, u, resp.StatusCode, false, hasUsage, errors.New("invalid chat finish reason")

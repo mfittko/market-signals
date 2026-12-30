@@ -35,7 +35,8 @@ type event = map[string]any
 type voiceDouble struct {
 	answers [][]event // the messages of each response.create, in order
 	cancel  []event   // the messages of response.cancel
-	opening string    // the reply to the first session.update, empty is session.updated
+	opening string    // the reply to each session.update, empty is session.updated
+	second  []event   // the reply to the second session.update, nil is as for the others
 	status  int       // refuses the connection
 	out     chan event
 	pipes   chan net.Conn
@@ -100,6 +101,9 @@ func (d *voiceDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply = []event{{"type": "session.updated"}}
 			if d.opening != "" {
 				reply = []event{{"type": d.opening, "error": event{"message": "refused " + fakeKey}}}
+			}
+			if d.second != nil && d.count("session.update") == 2 {
+				reply = d.second
 			}
 		case "conversation.item.create":
 			reply = []event{{"type": "conversation.item.added", "item": event{"id": "item-" + string(rune('a'+n))}}}
@@ -575,6 +579,51 @@ func TestVoiceRefusedConnection(t *testing.T) {
 	}
 }
 
+// Without the confirmation of its instructions and tools an answer does not start, and the next question sends them again.
+func TestVoiceUnconfirmedSession(t *testing.T) {
+	refused := event{"type": "error", "error": event{"message": "refused " + fakeKey}}
+	for name, c := range map[string]struct {
+		second  []event
+		turn    time.Duration // the end of the turn
+		want    error
+		took    time.Duration
+		updates int    // after the next question
+		next    string // its answer, empty when the session has ended
+	}{
+		"refused":             {[]event{refused}, time.Minute, runtime.ErrVoiceAnswer, 10 * time.Second, 3, "Yes."},
+		"end of the turn":     {[]event{refused}, time.Second, context.DeadlineExceeded, time.Second, 3, "Yes."},
+		"lost connection":     {[]event{{"type": "hang up"}}, time.Minute, runtime.ErrVoiceAnswer, 0, 2, ""},
+		"error of a deletion": {[]event{refused, said("late"), {"type": "session.updated"}}, time.Minute, nil, 0, 2, "Yes."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				yes := []event{created, saidAll("Yes."), done("completed", used(9, 9, 9))}
+				d := &voiceDouble{second: c.second, answers: [][]event{yes, yes}}
+				s, stop, err := d.open(t, nil, nil)
+				defer stop()
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := map[string]any{"messages": []map[string]any{{"role": "system", "content": "Oil"}, {"role": "user", "content": "Up?"}}, "max_completion_tokens": 1024}
+				ctx, cancel := context.WithTimeout(t.Context(), c.turn)
+				defer cancel()
+				start := time.Now()
+				msg, _, err := (&runtime.VoiceAnswer{Session: s}).Chat(ctx, req)
+				if took := time.Since(start); err != c.want || (msg == nil) != (c.want != nil) || took != c.took {
+					t.Fatalf("message %v, err %v after %v", msg, err, took)
+				}
+				if c.want != nil && d.count("response.create")+d.count("conversation.item.create") != 0 {
+					t.Errorf("messages: %v", d.messages())
+				}
+				msg, _, err = (&runtime.VoiceAnswer{Session: s}).Chat(t.Context(), req)
+				if answer, _ := msg["content"].(string); answer != c.next || (err == nil) != (c.next != "") || d.count("session.update") != c.updates {
+					t.Errorf("next answer %q, %d updates, err %v", answer, d.count("session.update"), err)
+				}
+			})
+		})
+	}
+}
+
 // Each of these ends the answer with an error. A response that has started stores its rows also when the session has ended.
 func TestVoiceBrokenAnswer(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -584,6 +633,8 @@ func TestVoiceBrokenAnswer(t *testing.T) {
 	}{
 		"lost connection":  {[]event{created, said("So"), {"type": "hang up"}}, nil, runtime.ErrVoiceAnswer},
 		"failed":           {[]event{created, done("failed", nil)}, nil, runtime.ErrVoiceAnswer},
+		"failed with text": {[]event{created, saidAll("I look."), called("1"), done("failed", nil)}, nil, runtime.ErrVoiceAnswer},
+		"incomplete":       {[]event{created, saidAll("The stop is at 1."), done("incomplete", used(9, 1024, 9))}, nil, runtime.ErrVoiceAnswer},
 		"empty":            {[]event{created, done("completed", used(9, 9, 0))}, nil, runtime.ErrVoiceAnswer},
 		"unrecorded spend": {[]event{created, said("Yes."), done("completed", used(9, 9, 9))}, errors.New("disk " + fakeKey), runtime.ErrVoiceSpend},
 		"end of the turn":  {[]event{created, said("So"), played("end")}, nil, context.Canceled},
