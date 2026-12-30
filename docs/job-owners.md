@@ -23,7 +23,7 @@ To prevent this, run this command on the store file before the api and the worke
 ```sh
 sqlite3 <store file> "UPDATE settings SET value = 'false' WHERE key IN ('PUSHOVER_ENABLED', 'botModelCalls');
   DELETE FROM settings WHERE key IN ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'TYPESAFE_API_KEY', 'sttOpenaiKey',
-    'PUSHOVER_TOKEN', 'PUSHOVER_USER');
+    'INWORLD_API_KEY', 'PUSHOVER_TOKEN', 'PUSHOVER_USER');
   INSERT INTO settings (key, value, revision) SELECT 'provider', '\"none\"', max(revision) FROM settings_revisions WHERE true
     ON CONFLICT (key) DO UPDATE SET value = excluded.value"
 ```
