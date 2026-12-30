@@ -345,10 +345,12 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
       <form onSubmit={send} className="chat-form">
         <textarea ref={input} disabled={deleting} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="Ask the copilot"
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send(e); }} />
-        {!voice.state && !busy && <button type="button" className="ghost" ref={voiceButton} disabled={occupied || history !== 'ready'} onClick={talk}>Voice</button>}
-        {/* its removal ends a recording, so no closed panel records */}
-        {shown && !voice.state && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => { add(words); returnFocus(input.current); }} />}
-        {voice.state ? null : busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={blocked}>Send</button>}
+        <div className="chat-buttons">
+          {!voice.state && !busy && <button type="button" className="ghost" ref={voiceButton} disabled={occupied || history !== 'ready'} onClick={talk}>Voice</button>}
+          {/* its removal ends a recording, so no closed panel records */}
+          {shown && !voice.state && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => { add(words); returnFocus(input.current); }} />}
+          {voice.state ? null : busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={blocked}>Send</button>}
+        </div>
       </form>
     </>
   );
