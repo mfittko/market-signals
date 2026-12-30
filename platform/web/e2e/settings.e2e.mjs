@@ -2438,7 +2438,7 @@ for (const width of [390, 1440]) {
       await checkKey(page);
       await connectDialog(page).waitFor();
       assert.deepEqual(await connectDialog(page).locator('dl > div').allInnerTexts().then((all) => all.map((text) => text.replace(/\s+/g, ' '))),
-        ['Number TEST12345', 'Status ACTIVE', 'Currency USD', 'Value 100000.12', `Id ${TEST_ACCOUNT.id}`]);
+        ['Number TEST12345', 'Status ACTIVE', 'Currency USD', 'Value 100000.12', `Account ID ${TEST_ACCOUNT.id}`]);
       await leave();
       await connectDialog(page).waitFor({ state: 'hidden' });
       await page.waitForFunction(() => document.activeElement?.type === 'password'); // the close event empties the fields and moves the focus
@@ -2456,7 +2456,7 @@ for (const width of [390, 1440]) {
     await card.getByText(PLAIN).waitFor();
     assert.equal(await card.locator('form').count(), 0, 'the form stays after the connection');
     assert.equal(await connectDialog(page).count(), 0);
-    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Alpaca');
+    await page.waitForFunction(() => document.activeElement?.textContent === 'Test account connected, number ends with 2345');
     await noSecret(page);
     assert.deepEqual(fake.sent.slice(2), [first, ['PUT', 'Bearer invented-token', { ...KEY_BODY, accountId: TEST_ACCOUNT.id }]]);
     await fits(page);
@@ -2553,6 +2553,45 @@ await scenario('after a lost answer the card Alpaca shows the stored state', 390
   await page.reload();
   await shows(card, 'State unknown. Reload the page to try again.');
   assert.equal(await card.locator('form').count() + await card.getByRole('button', { name: 'Disconnect' }).count(), 0, 'an unknown state offers an action');
+});
+
+await scenario('leaving the tab Providers during a check opens no hidden dialog and empties the secret fields', 390, async ({ open, context }) => {
+  const fake = await prepareAlpaca(context);
+  const page = await open('/settings#providers');
+  const card = alpacaOf(page);
+  const answer = Promise.withResolvers();
+  fake.answers.push(async (route) => { await answer.promise; await found()(route); });
+  await checkKey(page);
+  await card.getByRole('button', { name: 'Checking…', exact: true }).waitFor();
+  await tabNamed(page, 'Theme').click();
+  answer.resolve();
+  await page.locator('[role=alert]').filter({ hasText: 'Nothing is connected, because you left this tab during the check.' }).waitFor({ state: 'attached' });
+  await noSecret(page);
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'a hidden dialog is open');
+  assert.equal(await page.evaluate(() => !!document.activeElement.closest('[aria-label=Alpaca]')), false, 'the hidden card has the focus');
+  await page.getByRole('button', { name: 'Dark', exact: true }).click(); // a modal dialog would block this click
+  await page.getByRole('button', { name: 'Dark', exact: true, pressed: true }).waitFor();
+  await tabNamed(page, 'Providers').click();
+  await says(card, 'alert', 'Enter the secret and the operator token, then check the key again.');
+  fake.answers.push(found());
+  await checkKey(page);
+  await connectDialog(page).waitFor();
+});
+
+await scenario('a state read that hangs keeps no secret and no dialog, and ends as unknown', 390, async ({ open, context }) => {
+  const fake = await prepareAlpaca(context);
+  const page = await open('/settings#providers');
+  const card = alpacaOf(page);
+  await shows(card, 'No test account connected');
+  await context.route('**/api/v1/alpaca', () => {}); // never answers
+  fake.answers.push(found(), (route) => route.abort());
+  await checkKey(page);
+  await pressIn(connectDialog(page), 'Connect');
+  await says(card, 'alert', 'The answer was lost.');
+  await connectDialog(page).waitFor({ state: 'hidden', timeout: 3000 });
+  await noSecret(page);
+  await card.getByRole('button', { name: 'Checking…', exact: true }).waitFor(); // the read still runs
+  await card.getByText('State unknown. Reload the page to try again.').waitFor({ timeout: 15_000 });
 });
 
 await scenario('a change of the Alpaca connection hides no change of another tab', 390, async ({ stack, open, context }) => {

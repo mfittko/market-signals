@@ -45,7 +45,7 @@ const snapshotTooLargeHint = "the snapshot, alone or with the agent's strategy p
 type Config struct {
 	WorkerToken string
 	IngestToken string
-	// OperatorToken guards the operator routes (bot model calls, paper halt and balance resets). Empty disables them.
+	// OperatorToken guards the operator routes (bot model calls, paper halt and balance resets, the Alpaca key). Empty disables them.
 	OperatorToken  string
 	STTBin         string // absolute path to the local transcription wrapper, set only at startup
 	PricingURL     string // the live price provider; "" means marketdata.PricingEndpoint, tests point it at a fake

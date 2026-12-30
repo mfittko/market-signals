@@ -20,17 +20,21 @@ export function AlpacaKey() {
   const [account, setAccount] = useState<Account>(); // the account that the dialog shows
   const [note, setNote] = useState<{ ok: boolean; text: string }>();
   const [busy, setBusy] = useState(false);
-  const card = useRef<HTMLDivElement>(null);
+  const line = useRef<HTMLParagraphElement>(null); // the state, which takes the focus when its control goes away
   const [keyId, secret, token, removeToken] = [useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null)];
   const [confirm, remove] = [useRef<HTMLDialogElement>(null), useRef<HTMLDialogElement>(null)];
 
   const read = useCallback(async () => {
-    const now = await api<State>('/alpaca').catch(() => null);
+    const now = await api<State>('/alpaca', { signal: AbortSignal.timeout(10_000) }).catch(() => null);
     setState(typeof now?.connected === 'boolean' ? now : null);
   }, []);
   useEffect(() => { void read(); }, [read]);
-  // the form and the button go away with the state, so the focus moves to the card
-  useLayoutEffect(() => { if (note && document.activeElement === document.body) card.current?.focus({ preventScroll: true }); }, [note, state]);
+  useLayoutEffect(() => { if (note && document.activeElement === document.body) line.current?.focus({ preventScroll: true }); }, [note, state]);
+  // in a hidden tab, no element takes the focus
+  const clear = () => {
+    for (const field of [secret, token, removeToken]) if (field.current) field.current.value = '';
+    (secret.current ?? line.current)?.focus();
+  };
 
   // proof is the field that only an answer of the api holds. Without an answer, the api may have stored the change.
   const send = async (proof: 'account' | 'changed', method: 'PUT' | 'DELETE', typed: string, body?: object) => {
@@ -41,44 +45,50 @@ export function AlpacaKey() {
       if (!got[proof]) throw new Error(`the answer holds no ${proof}`);
       answer = got;
     } catch (e) { setNote({ ok: false, text: refusal(e as ApiError) }); }
-    if (!answer || proof === 'changed') await read();
+    if (!answer || proof === 'changed') {
+      clear(); // before the read, which can take long
+      if (!answer) for (const dialog of [confirm, remove]) dialog.current?.close();
+      await read();
+    }
     setBusy(false);
     return answer;
   };
   const put = (proof: 'account' | 'changed', accountId?: string) =>
     send(proof, 'PUT', token.current?.value ?? '', { keyId: keyId.current?.value, secret: secret.current?.value, accountId });
-  const clear = () => {
-    for (const field of [secret, token]) if (field.current) field.current.value = '';
-    (secret.current ?? card.current)?.focus();
-  };
   const check = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     const found = (await put('account'))?.account as Account | undefined;
-    if (!found) return clear();
+    if (!found) return;
+    // a dialog of a hidden tab would block the page and show nothing
+    if (!line.current?.checkVisibility()) {
+      clear();
+      return setNote({ ok: false, text: 'Nothing is connected, because you left this tab during the check. Enter the secret and the operator token, then check the key again.' });
+    }
     setAccount(found);
     confirm.current?.showModal();
   };
   const connect = async () => {
-    const done = await put('changed', account?.id);
-    confirm.current?.close(); // clears the fields
-    if (done) setNote({ ok: true, text: 'Saved. The program can now read the test account.' });
+    if (!await put('changed', account?.id)) return;
+    confirm.current?.close();
+    setNote({ ok: true, text: 'Saved. The program can now read the test account.' });
   };
   const disconnect = async () => {
-    const done = await send('changed', 'DELETE', removeToken.current?.value ?? '');
+    if (!await send('changed', 'DELETE', removeToken.current?.value ?? '')) return;
     remove.current?.close();
-    if (done) setNote({ ok: true, text: 'Saved. The key is removed.' });
+    setNote({ ok: true, text: 'Saved. The key is removed.' });
   };
 
-  const facts = account && { Number: account.number, Status: account.status, Currency: account.currency, Value: account.value, Id: account.id };
+  const facts = account && { Number: account.number, Status: account.status, Currency: account.currency, Value: account.value, 'Account ID': account.id };
   return (
-    <div ref={card} tabIndex={-1} role="group" aria-label="Alpaca">
+    <div role="group" aria-label="Alpaca">
       <Card title="Alpaca">
-        <p>{state === undefined ? 'Reading the state…' : state === null ? 'State unknown. Reload the page to try again.' : state.connected ? 'Test account connected' : 'No test account connected'}
+        <p ref={line} tabIndex={-1}>{state === undefined ? 'Reading the state…' : state === null ? 'State unknown. Reload the page to try again.' : state.connected ? 'Test account connected' : 'No test account connected'}
           {state?.connected && state.numberEnd && <span className="muted">, number ends with {state.numberEnd}</span>}</p>
         {state?.connected && <p><button type="button" className="ghost" onClick={(e) => { e.currentTarget.focus(); setNote(undefined); remove.current?.showModal(); }}>Disconnect</button></p>}
         {state?.connected === false && (
           <form className="form" onSubmit={(e) => void check(e)}>
+            <p style={{ margin: 0 }}>Use a key from the test account of Alpaca.</p>
             <label>Key ID<input ref={keyId} required autoComplete="off" autoCapitalize="off" spellCheck={false} /></label>
             <label>Secret<input ref={secret} type="password" required autoComplete="off" /></label>
             <label>Operator token<input ref={token} type="password" required autoComplete="off" /></label>
@@ -91,7 +101,7 @@ export function AlpacaKey() {
       </Card>
       <ConfirmDialog ref={confirm} title="Connect this test account?" confirmLabel="Connect" busy={busy} onConfirm={() => void connect()} onClose={clear}
         fields={<dl className="kv">{Object.entries(facts ?? {}).map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{value || 'not given'}</dd></div>)}</dl>}>
-        Compare the number with the Alpaca dashboard.
+        If a number is given, compare it with the Alpaca dashboard.
       </ConfirmDialog>
       <ConfirmDialog ref={remove} title="Disconnect the test account?" confirmLabel="Disconnect" busy={busy} onConfirm={() => void disconnect()} onClose={() => { if (removeToken.current) removeToken.current.value = ''; }}
         fields={<label className="field"><span>Operator token</span><input ref={removeToken} type="password" autoComplete="off" /></label>}>
