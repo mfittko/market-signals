@@ -238,6 +238,12 @@ func TestVoiceConversation(t *testing.T) {
 		r.double.Out <- speechStarted // the provider sends no end of this speech and no transcript
 		r.speak("Open the alerts page, please.")
 		c.reply()
+		for _, e := range []event{speechStarted, speechStopped, speechStarted, transcript("Gold?")} { // the operator speaks again before the transcript
+			r.double.Out <- e
+		}
+		if reply := c.reply(); reply != "(interrupted)" {
+			t.Errorf("reply %q while the operator speaks", reply)
+		}
 		c.conn.CloseNow()
 		r.open.Wait()
 
@@ -249,7 +255,7 @@ func TestVoiceConversation(t *testing.T) {
 			}
 			asked = append(asked, q.text+" "+q.Page+" "+q.TZ+" "+thread)
 		}
-		if want := []string{"Wie weit ist es, marked? desk Europe/Berlin none", "WTI? portfolio Europe/London thread", "Open the alerts page, please. portfolio Europe/London thread"}; !slices.Equal(asked, want) {
+		if want := []string{"Wie weit ist es, marked? desk Europe/Berlin none", "WTI? portfolio Europe/London thread", "Open the alerts page, please. portfolio Europe/London thread", "Gold? portfolio Europe/London thread"}; !slices.Equal(asked, want) {
 			t.Errorf("questions %q", asked)
 		}
 		for _, m := range r.double.Messages() {
@@ -323,6 +329,7 @@ func TestVoiceLimits(t *testing.T) {
 		after   time.Duration
 		silent  bool // the console does not read, so only the log has the reason
 		creates int
+		cause   string // in the log only
 	}{
 		"no first message": {run: func(*voiceRig, *voiceConsole) {}, want: errVoiceMessage, after: 10 * time.Second},
 		"no start":         {run: starts(`{"type":"stop"}`), want: errVoiceMessage},
@@ -334,6 +341,9 @@ func TestVoiceLimits(t *testing.T) {
 		"later wrong zone": {run: sends(`{"type":"page","page":"desk"}`), want: errVoicePlace},
 		"unknown message":  {run: sends(`{"type":"other"}`), want: errVoiceMessage},
 		"unknown field":    {run: sends(`{"type":"stop","other":1}`), want: errVoiceMessage},
+		"trailing brace":   {run: sends(`{"type":"stop"}}`), want: errVoiceMessage},
+		"trailing bracket": {run: sends(`{"type":"stop"}]`), want: errVoiceMessage},
+		"second object":    {run: sends(`{"type":"stop"}{}`), want: errVoiceMessage},
 		"large message":    {run: sends(strings.Repeat(" ", 64<<10) + "{"), want: errVoiceMessage},
 		"too much sound": {run: func(_ *voiceRig, c *voiceConsole) {
 			ready(c)
@@ -417,7 +427,13 @@ func TestVoiceLimits(t *testing.T) {
 			r.answer = func(context.Context, chatQuestion, func(any) error) (string, error) { return "", errUnknownThread }
 			speaks("WTI?")(r, c)
 		}, want: errVoiceThread},
-		"failed tool call": {run: speaks("WTI?"), answers: [][]event{{created, called("1", "unknown", `{}`), completed}}, want: errVoiceFailed, creates: 1},
+		"question that cannot be stored": {run: func(r *voiceRig, c *voiceConsole) {
+			r.answer = func(context.Context, chatQuestion, func(any) error) (string, error) {
+				return "", errors.New("marked cause")
+			}
+			speaks("WTI?")(r, c)
+		}, want: errVoiceFailed, cause: "marked cause"},
+		"failed tool call": {run: speaks("WTI?"), answers: [][]event{{created, called("1", "unknown", `{}`), completed}}, want: errVoiceFailed, creates: 1, cause: "invalid chat tool call"},
 		"stop of the api": {run: func(r *voiceRig, c *voiceConsole) {
 			speaks("WTI?")(r, c)
 			c.until("question")
@@ -447,6 +463,9 @@ func TestVoiceLimits(t *testing.T) {
 				}
 				if !strings.Contains(r.log.String(), fmt.Sprintf("reason=%q", string(tc.want))) {
 					t.Errorf("log %s", &r.log)
+				}
+				if failed := strings.Contains(r.log.String(), "voice answer failed"); failed != (tc.cause != "") || !strings.Contains(r.log.String(), tc.cause) {
+					t.Errorf("want the cause %q in the log %s", tc.cause, &r.log)
 				}
 				if got := r.double.Count("response.create"); got != tc.creates {
 					t.Errorf("%d responses, want %d", got, tc.creates)

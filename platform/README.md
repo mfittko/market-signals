@@ -187,6 +187,8 @@ Known limits:
 
 - A logout removes the cookie from one browser only. A copied cookie works until its 30 days end or the password changes.
 - An open event stream continues until it reconnects.
+- An open [voice session](#voice-conversation) continues after a logout or an expired login until it ends, at most 10 minutes
+  after its start. In that time it still answers questions and can switch an alert rule.
 - The browser also sends the cookie to other programs on the same host name with another port. Give a public copy its own
   host name.
 - When a session ends while you type in the console, the login loses the text. This can happen once in 30 days.
@@ -738,8 +740,8 @@ it would need ten requests in each second. No page of the console opens this rou
 The provider turns the speech into text. `answerQuestion` then stores and answers this text as it does for a typed question, with
 the same input, tools, cards and events. The system text for voice has one more part, which asks for a short spoken answer.
 
-- The route needs the [login](#login) and an origin of the console or of `MS_ALLOWED_ORIGINS`. After these two checks each failure
-  is an event `error`, because browser code cannot read a refused WebSocket.
+- The route needs the [login](#login) and an origin of the console or of `MS_ALLOWED_ORIGINS`. It checks both only when the
+  WebSocket opens. After these two checks each failure is an event `error`, because browser code cannot read a refused WebSocket.
 - The key is `INWORLD_API_KEY` in the settings. `PATCH /api/v1/settings` stores it, and reads show only a mask.
 - One session runs in each api process. A new start ends the older one.
 
@@ -751,7 +753,7 @@ Messages of the browser. A message has at most 64 KiB, and one with an unknown f
 | binary | sound of the microphone, 16-bit mono, in pieces of 100 ms, only after `ready` |
 | `{"type":"page","tz":...,"page":...}` | the page changed. The next question carries it |
 | `{"type":"pause"}`, `{"type":"resume"}` | the microphone stops for a dialog, and starts again |
-| `{"type":"stop"}` | ends the present answer. Voice goes on |
+| `{"type":"stop"}` | ends the present answer and the questions that wait. Each is stored with `(interrupted)`. Voice goes on |
 
 To end voice, the browser closes the connection.
 
@@ -767,8 +769,10 @@ Messages of the api:
 | `{"type":"error","error":...}` | the last message: the reason for the end and the recovery. The api closes the connection within 1 second |
 
 - After `speech` and after its own `stop`, the browser drops each sound until the next `question`. One piece can still be on its way.
-- Speech or `stop` during an answer ends it. The text so far is stored with `(interrupted)` at its end, and a card that was already
-  made appears. A tool that runs ends first, and the later tool calls of that round do nothing. The next question waits for this end.
+- Speech or `stop` during an answer ends it and the questions that wait. The text so far is stored with `(interrupted)` at its end,
+  and a card that was already made appears. Each waiting question still gets its event `question`, and its stored answer is only
+  `(interrupted)`. A tool that runs ends first, and the later tool calls of that round do nothing. The next question waits for this
+  end.
 - The api finds the language of a question by umlauts and two short lists of words, and it uses the voice Johanna for German and
   Dennis for English. A question without a clear language keeps the language of the answer before. The first one is English.
 - The session ends after 20 seconds without speech while it listens, after 10 seconds without sound of the microphone, after 10
@@ -781,8 +785,8 @@ Messages of the api:
 - The start stores one row for 600 seconds of listening in `model_spend`. Each response of the provider adds two rows, for the
   language model and for the spoken characters. At the daily limit, or when the spend cannot be read or stored, voice ends.
 - When the api stops, it ends the session and waits until the rows of the open response are stored, within its 5 seconds.
-- The log has the time from the end of speech to the first sound of each answer (`firstSoundMs`) and the reason for each end. It holds
-  no sound, no transcript and no key.
+- The log has the time from the end of speech to the first sound of each answer (`firstSoundMs`), the cause of an answer that failed
+  in the platform, and the reason for each end. It holds no sound, no transcript and no key.
 
 ## Follow-through watches
 

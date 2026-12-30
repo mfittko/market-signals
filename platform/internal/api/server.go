@@ -100,7 +100,7 @@ type Server struct {
 	tails tailCache
 	// windows holds the live route's whole windows of pairs without fresh stored bars, for the market pages and the tiles.
 	windows tailCache
-	// streamsDone closes once at shutdown and ends every open event stream; other requests keep their context.
+	// streamsDone closes once at shutdown and ends every open event stream and the voice session; other requests keep their context.
 	streamsDone chan struct{}
 	stopOnce    sync.Once
 	voice       *voiceRoute

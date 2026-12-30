@@ -170,7 +170,7 @@ type plane struct {
 	// pullback blocks until its context ends; nil unless MS_PULLBACK_JOURNAL and MS_PULLBACK_START are set
 	pullback func(context.Context)
 	reviews  func(context.Context) // the weekly strategy review; blocks until its context ends
-	// stopStreams ends the long-lived event streams when shutdown starts; nil when the handler has none.
+	// stopStreams ends the long-lived event streams and the voice session when shutdown starts; nil when the handler has none.
 	stopStreams func()
 	// waitSession blocks until the voice session has stored its last row or its context ends; nil when the handler has none.
 	waitSession func(context.Context)
@@ -211,7 +211,7 @@ func run(ctx context.Context, p plane) error {
 		note(l.name)
 	}
 	// Request contexts do not derive from ctx: a worker completion in flight at SIGTERM must finish its
-	// database work. Only the event streams end at once, through stopStreams.
+	// database work. Only the event streams and the voice session end at once, through stopStreams.
 	hs := &http.Server{Handler: p.handler, ReadHeaderTimeout: 10 * time.Second}
 	if p.stopStreams != nil {
 		hs.RegisterOnShutdown(p.stopStreams)

@@ -336,7 +336,10 @@ func (c *voiceCall) begin(ctx context.Context, t *voiceTurn) {
 		} else if err == errUnknownThread {
 			err = errVoiceThread
 		} else if err != nil {
-			err = errVoiceFailed // the cause can hold a text of the provider
+			if ctx.Err() == nil { // an answer that the end of the session cancels is no failure
+				c.log.Error("voice answer failed", "err", err) // no text of the speech, of the model or of the provider is in it
+			}
+			err = errVoiceFailed
 		}
 		c.answered <- err
 	}()
@@ -394,7 +397,7 @@ func (c *voiceCall) take(ctx context.Context, m voiceInput) error {
 func (m voiceInput) request() (b voiceRequest, err error) {
 	dec := json.NewDecoder(bytes.NewReader(m.data))
 	dec.DisallowUnknownFields()
-	if m.sound || dec.Decode(&b) != nil || dec.More() {
+	if m.sound || dec.Decode(&b) != nil || dec.Decode(new(any)) != io.EOF {
 		return b, errVoiceMessage
 	}
 	return b, nil
