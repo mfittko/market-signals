@@ -61,7 +61,7 @@ function ChangeLine({ change: { id, label, state } }: { change: Change }) {
 type Props = {
   open: boolean; // a closed panel stays mounted
   view: { page: string; id?: string; instrument?: string; granularity?: string }; // of the page, sent with each question
-  questions: string[]; // a tap puts one into the message field
+  questions: string[]; // a tap sends one
   waiting: boolean; // the page has not reported its chart yet
   voice: Voice;
   onClose: () => void;
@@ -83,6 +83,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [dictating, setDictating] = useState(false); // a tapped suggestion would discard the recording
   const [error, setError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
@@ -136,7 +137,8 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   };
 
   const occupied = busy || deleting || history === 'loading'; // a request of the shown conversation runs
-  const blocked = occupied || waiting || !!voice.state || history !== 'ready' || !text.trim() || text.length > 4000; // no question can leave
+  const held = occupied || waiting || !!voice.state || history !== 'ready'; // no question can leave
+  const blocked = held || !text.trim() || text.length > 4000; // the typed one cannot leave
   const remove = async ({ id }: Thread) => {
     if (occupied) return;
     if (id === threadId) voice.end();
@@ -229,11 +231,15 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     });
   };
 
-  const send = async (e: React.FormEvent) => {
+  const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (blocked) return;
-    const message = text.trim();
-    setText(''); setError(null); setBusy(true); setListed(false);
+    setText('');
+    void send(text.trim());
+  };
+
+  const send = async (message: string) => {
+    setError(null); setBusy(true); setListed(false);
     const ctl = new AbortController();
     abort.current = ctl;
     const { draftId, update, show } = begin(message, { page: view.page, id: view.id ?? '' }, ctl.signal);
@@ -299,7 +305,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
       {/* only hidden behind the list, because a card keeps its own state */}
       <div className="copilot-body" hidden={listed}>
         {/* while voice is on, the conversation announces nothing, because the answer is spoken */}
-        <div className="chat-log" ref={log} role="log" aria-live={voice.state ? 'off' : 'polite'} aria-label="Conversation">
+        <div className="chat-log" ref={log} tabIndex={0} role="log" aria-live={voice.state ? 'off' : 'polite'} aria-label="Conversation">
           {history === 'loading' && <p role="status">Loading conversation…</p>}
           {history === 'failed' && <button onClick={() => pick(threadId!)}>Retry conversation</button>}
           {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask a question. The copilot cannot place trades.</p>}
@@ -332,20 +338,21 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
             </div>
           ))}
         </div>
-        <div className="chips" role="group" aria-label="Questions about this page">
-          {questions.map((q) => <button key={q} type="button" className="ghost" disabled={deleting} onClick={() => { add(q); input.current?.focus(); }}>{q}</button>)}
-        </div>
+        {!voice.state && <div className="chips" role="group" aria-label="Questions about this page">
+          {/* the focus leaves the button, which is disabled next, and opens no keyboard of a phone */}
+          {questions.map((q) => <button key={q} type="button" className="ghost" disabled={held || dictating} onClick={() => { log.current!.focus({ preventScroll: true }); void send(q); }}>{q}</button>)}
+        </div>}
       </div>
       {shown && voice.state && <VoiceBar voice={voice} onGone={() => returnFocus(voiceButton.current)} />}
       {error && <div className="msg err" role="alert">{error}</div>}
       {text.length > 4000 && <div className="msg err" role="alert">Shorten the message to 4000 characters before sending.</div>}
-      <form onSubmit={send} className="chat-form">
+      <form onSubmit={submit} className="chat-form">
         <textarea ref={input} disabled={deleting} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="Ask the copilot"
-          onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send(e); }} />
+          onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit(e); }} />
         <div className="chat-buttons">
           {!voice.state && !busy && <button type="button" className="ghost" ref={voiceButton} disabled={occupied || history !== 'ready'} onClick={talk}>Voice</button>}
           {/* its removal ends a recording, so no closed panel records */}
-          {shown && !voice.state && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => { add(words); returnFocus(input.current); }} />}
+          {shown && !voice.state && !busy && !deleting && <Microphone key={threadId} onActive={setDictating} onError={setError} onText={(words) => { add(words); returnFocus(input.current); }} />}
           {voice.state ? null : busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={blocked}>Send</button>}
         </div>
       </form>

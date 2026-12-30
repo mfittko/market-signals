@@ -2,9 +2,13 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 
-type Props = { onText: (text: string) => void; onError: (message: string | null) => void };
+type Props = {
+  onText: (text: string) => void;
+  onError: (message: string | null) => void;
+  onActive: (active: boolean) => void; // true from the start of a recording until its text arrives or it ends
+};
 
-export function Microphone({ onText, onError }: Props) {
+export function Microphone({ onText, onError, onActive }: Props) {
   const [phase, setPhase] = useState<'hidden' | 'idle' | 'starting' | 'recording' | 'waiting'>('hidden');
   const session = useRef<AbortController | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
@@ -13,6 +17,12 @@ export function Microphone({ onText, onError }: Props) {
     if (typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined') setPhase('idle');
     return () => session.current?.abort();
   }, []);
+
+  const active = phase !== 'hidden' && phase !== 'idle';
+  useLayoutEffect(() => {
+    onActive(active);
+    return () => onActive(false);
+  }, [active, onActive]);
 
   const start = async () => {
     const ctl = new AbortController();
