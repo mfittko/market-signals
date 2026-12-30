@@ -448,18 +448,32 @@ scenario('the copilot shows its fixed questions first, then the suggestions of t
   await asks.reply(7, threeOf('Late'));
   await keeps(fixed.runs, 'in a new conversation');
   await asks.none(8, 'for the same page without a message');
+
+  // a first question that is stopped leaves the suggestions of the start, which know nothing of its conversation
+  await goTo(page, '/catalogue');
+  await ask(page, 'Stop the first');
+  await chats.send(5, { type: 'thread', id: 'go:thread:stopped', title: 'Stop the first' }, { type: 'turn', id: 'go:message:6' }, { type: 'delta', text: 'Begun' });
+  await see(conversation(page).getByText('Begun', { exact: true }), 'Begun', 'console.log');
+  await copilot(page).getByRole('button', { name: 'Stop', exact: true }).click();
+  await asks.request(8, { page: 'catalogue', threadId: null });
+  await asks.reply(8, threeOf('Catalogue'));
+  await shows(threeOf('Catalogue'), 'after a stopped first question');
+  await copilot(page).getByRole('button', { name: 'New conversation', exact: true }).click();
+  await shows(threeOf('Catalogue'),'in a new conversation on the same page');
+  await asks.none(9, 'for the same start');
+
   await copilot(page).getByRole('button', { name: 'History', exact: true }).click();
   await copilot(page).getByRole('button', { name: /^Other/ }).click();
   await see(conversation(page).getByText('The stored answer.', { exact: true }), 'The stored answer.', 'console.log');
-  await asks.request(8, { page: 'runs', threadId: 'go:thread:other' });
+  await asks.request(9, { page: 'catalogue', threadId: 'go:thread:other' });
 
   // a dictation neither stops a request nor causes one
   await press(copilot(page).getByRole('button', { name: 'Start recording', exact: true }), 'Start recording', 'console.log');
   await see(copilot(page).getByRole('button', { name: 'Stop recording', exact: true }), 'Stop recording', 'console.log');
-  expect(await asks.aborted(8), 'a dictation stops the request').toBe(false);
-  await asks.reply(8, threeOf('Other'));
+  expect(await asks.aborted(9), 'a dictation stops the request').toBe(false);
+  await asks.reply(9, threeOf('Other'));
   await shows(threeOf('Other'), 'after the opening of another conversation');
-  await asks.none(9, 'during a dictation');
+  await asks.none(10, 'during a dictation');
 });
 
 scenario('voice and a loading chart cause no suggestions until they end', async (page) => {

@@ -178,7 +178,8 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     const wait = setTimeout(async () => { // so that quick page changes cost one call
       try {
         const { suggestions: next } = await api<{ suggestions: unknown }>('/chat/suggestions', {
-          method: 'POST', signal: ctl.signal, body: JSON.stringify({ ...view, threadId, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+          // without a complete answer the reply belongs to the start, so it must not see a stopped first question
+          method: 'POST', signal: ctl.signal, body: JSON.stringify({ ...view, threadId: points.length > 1 ? threadId : start, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
         });
         // the keyboard keeps the suggestion that it stands on
         if (!ctl.signal.aborted && Array.isArray(next) && next.length === 3 && next.every((q) => typeof q === 'string') && !group.current?.contains(document.activeElement)) {

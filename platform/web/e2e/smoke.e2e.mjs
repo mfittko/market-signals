@@ -915,6 +915,8 @@ const openFeed = async (page, viewport) => {
 };
 const feedRow = (page, title) => page.locator('.feed tbody tr').filter({ has: page.getByRole('link', { name: title, exact: true }) });
 const copilotButton = (page) => page.getByRole('button', { name: 'Copilot', exact: true });
+// without a model the copilot keeps its fixed questions
+const noSuggestions = (context) => context.route(BASE + '/api/v1/chat/suggestions', (route) => route.fulfill({ status: 503, json: { error: 'no suggestions' } }));
 // The button works only after hydration, so the click repeats until it shows the panel.
 const openCopilot = async (page) => {
   const field = page.getByLabel('Message', { exact: true });
@@ -1150,6 +1152,7 @@ Object.assign(PAGE_CHECKS, {
   'every field has a font of at least 16 px on a touch device': async (desktop) => {
     const context = await desktop.context().browser().newContext({ viewport: VIEWPORTS.phone, hasTouch: true, isMobile: true });
     try {
+      await noSuggestions(context);
       const page = await context.newPage();
       await stubMarket(page);
       const measure = async (what) => {
@@ -3213,8 +3216,7 @@ try {
 
   for (const [i, [label, check]] of Object.entries(PAGE_CHECKS).entries()) {
     const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
-    // without a model the copilot keeps its fixed questions
-    await context.route(BASE + '/api/v1/chat/suggestions', (route) => route.fulfill({ status: 503, json: { error: 'no suggestions' } }));
+    await noSuggestions(context);
     const page = await context.newPage();
     try {
       await check(page);

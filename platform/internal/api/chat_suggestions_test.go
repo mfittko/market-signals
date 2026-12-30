@@ -40,7 +40,8 @@ func TestParseSuggestions(t *testing.T) {
 	}
 	for _, reply := range []string{"", "null", "{}", `"a"`, `["a","b"]`, `["a","b","c","d"]`, `["a","b",3]`, `["a","b",null]`, `["a","b",["c"]]`,
 		"Here you are: " + suggested, suggested + " Enjoy", suggested + suggested, `{"suggestions":` + suggested + `}`, suggested[:len(suggested)-1],
-		of(""), of(" \t "), of("b"), of(" b "), of(strings.Repeat("ü", 41)), of("a\nd"), of("a\td"), of("a\u0000d"), of("a\u0085d"), of("a\u2028d"), of("a\u2029d")} {
+		of(""), of(" \t "), of("b"), of(" b "), of(strings.Repeat("ü", 41)), of("a\nd"), of("a\td"), of("a\u0000d"), of("a\u0085d"), of("a\u2028d"), of("a\u2029d"),
+		of("a\u200bd"), of("a\u202ed")} {
 		if got := parseSuggestions(reply); got != nil {
 			t.Errorf("%q: got %q, want none", reply, got)
 		}
@@ -172,18 +173,26 @@ func TestChatSuggestionsFail(t *testing.T) {
 		}
 	}
 
-	// a request that the browser stopped is no failure
+	// a request that the browser stopped is no failure: a sent model call ends, and a later request sends none
 	var log bytes.Buffer
 	s.log = slog.New(slog.NewTextHandler(&log, nil))
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
 	s.cfg.Complete = func(got context.Context, _ []map[string]any) (string, error) {
+		calls++
 		cancel()
-		return "", got.Err()
+		if got.Err() != nil {
+			t.Error("the browser stopped the model call")
+		}
+		return suggested, nil
 	}
-	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequestWithContext(ctx, "POST", "http://localhost/api/v1/chat/suggestions", strings.NewReader(suggestBody(`,"page":"catalogue"`))))
-	if ctx.Err() == nil || w.Body.Len() != 0 || log.Len() != 0 {
-		t.Errorf("a stopped request: %v, %s, %s", ctx.Err(), w.Body, log.String())
+	for _, when := range []string{"during the model call", "before the model call"} {
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequestWithContext(ctx, "POST", "http://localhost/api/v1/chat/suggestions", strings.NewReader(suggestBody(`,"page":"catalogue"`))))
+		if ctx.Err() == nil || calls != 1 || w.Body.Len() != 0 || log.Len() != 0 {
+			t.Errorf("a request stopped %s: %v, %d calls, %s, %s", when, ctx.Err(), calls, w.Body, log.String())
+		}
 	}
 
 	// a failed read calls no model and names no table
