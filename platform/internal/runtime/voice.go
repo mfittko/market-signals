@@ -253,7 +253,8 @@ func (s *VoiceSession) confirmed(ctx context.Context, r *voiceResponse) error {
 }
 
 // VoiceAnswer is the model of one answer that is spoken. Use a fresh one for each question. An answer that the operator
-// interrupts is a complete reply with the text so far.
+// interrupts is a complete reply with the text so far. If the response of an interrupted answer ends without a status
+// and without text, Chat returns ErrVoiceAnswer.
 type VoiceAnswer struct {
 	Session  *VoiceSession
 	Voice    string           // the name of the voice, as Dennis
