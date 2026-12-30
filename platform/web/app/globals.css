@@ -233,6 +233,13 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .copilot-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .copilot-list li { display: flex; align-items: center; gap: 8px; } .copilot-list .choice { flex: 1; } .copilot-list [aria-current] { border-color: var(--accent); }
 .voice-bar { display: flex; align-items: center; gap: 8px; border: 1px solid var(--accent); border-radius: var(--radius); padding: 6px 6px 6px 10px; } .voice-bar > span { flex: 1; }
+/* The bar while the panel is closed. It has its own place behind the end of the page and stays at the lower edge of the window, beside the bubble. */
+.voice-strip { position: sticky; z-index: 6; bottom: calc(12px + max(env(safe-area-inset-bottom, 0px), var(--keyboard, 0px))); align-self: flex-end; width: 480px; max-width: calc(100% - 84px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)); margin: auto calc(72px + env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) 0; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--surface); box-shadow: 0 2px 10px rgba(0,0,0,.45); }
+.voice-strip > p { margin: 8px 10px 0; } .voice-strip > .voice-bar { border: 0; }
+/* The strip stands at the lower edge also on a short page. The rule holds without the strip too, because WebKit scrolls to the top when the display of the body changes. */
+body:has(> .page) { display: flex; flex-direction: column; min-height: 100dvh; }
+html:has(.voice-strip) { scroll-padding-bottom: 148px; } .voice-strip button { scroll-margin-block: 148px -148px; } /* the strip covers no focused item, and its own buttons are in view */
+@media (max-width: 359px) { .voice-strip > .voice-bar { flex-wrap: wrap; justify-content: flex-end; } .voice-strip > .voice-bar > span { flex-basis: 100%; } }
 .copilot .chat-form { margin: 0; flex-wrap: wrap; justify-content: flex-end; } .copilot .chat-form textarea { flex-basis: 120px; }
 .chat-buttons { flex: none; display: flex; gap: 8px; white-space: nowrap; } .chat-buttons:empty { display: none; } /* all buttons stand beside the field or all below it */
 .copilot textarea { max-height: 30dvh; } /* a field that is dragged higher leaves Send in the window */
@@ -244,6 +251,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
   .copilot { top: var(--menu); bottom: 0; width: var(--panel); height: auto; border-left: 1px solid var(--line, var(--border)); }
   .copilot-button { position: static; width: auto; height: auto; margin: 2px 8px 2px auto; padding: 0 14px; border-radius: var(--radius); box-shadow: none; }
   .copilot-button span { display: inline; } .copilot-button svg { display: none; }
+  .voice-strip { margin-right: 12px; }
 }
 .chat-log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px; }
 .bubble { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }

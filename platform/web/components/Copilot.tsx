@@ -4,8 +4,8 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { flushSync } from 'react-dom';
 import { ChatPanel, type FillIn, type Leave, type Place } from '@/components/ChatPanel';
 import { MainNav } from '@/components/MainNav';
-import { ConfirmDialog } from '@/components/ui';
-import { useVoice } from '@/components/Voice';
+import { ConfirmDialog, returnFocus } from '@/components/ui';
+import { useVoice, VoiceBar } from '@/components/Voice';
 import { controlsOf, fillControl, isMarked, reveal, unmark } from '@/lib/copilot-fill';
 import { copilotPage, pageAddress } from '@/lib/copilot-pages';
 import { leaving } from '@/lib/page-change';
@@ -44,13 +44,13 @@ export function Copilot({ children }: { children: ReactNode }) {
   // the title of a panel over the page, so that the keyboard of a phone stays closed
   const inside = () => panel.current!.querySelector<HTMLElement>(beside().matches ? 'textarea' : 'h2')!;
   const voice = useVoice(), { end } = voice;
-  // `reason` tells why the panel closes when the operator did not close it
-  const toggle = useCallback((next: boolean, reason?: string) => {
-    if (!next) end(reason); // a closed panel does not show that voice is on
+  const toggle = useCallback((next: boolean) => {
     if (next) setStatus(''); // so that a second opening of the same page is a new text
     flushSync(() => setOpen(next)); // the target of the focus is neither hidden nor inert after it
     (next ? inside() : button.current!).focus();
-  }, [end]);
+  }, []);
+  const say = (text: string) => { if (panel.current!.hidden) setStatus(text); }; // an open panel shows it itself
+  const close = () => { end(); toggle(false); }; // by the operator; a page that opens over the panel leaves voice on
   const context = useMemo(() => ({ report: setShown, show: () => toggle(true) }), [toggle]);
 
   // the page of now, with the open strategy also when it has no active version
@@ -80,8 +80,8 @@ export function Copilot({ children }: { children: ReactNode }) {
       } else if (!same || leaving() || loading) {
         push(href, { scroll: !same }); // for the shown page it cancels a change to another page or timeframe that still loads
       }
-      if (!beside().matches && !panel.current!.hidden) toggle(false, 'Voice ended because the copilot closed to show the opened page. Start voice again.');
-      if (panel.current!.hidden) setStatus(`Opened ${to.label}`);
+      if (!beside().matches && !panel.current!.hidden) toggle(false);
+      say(`Opened ${to.label}`);
     };
     const isShown = (at: typeof to) => !at.href && shows(at);
     if (!typed.current || isShown(to)) return go();
@@ -100,7 +100,7 @@ export function Copilot({ children }: { children: ReactNode }) {
       controls.forEach((el, i) => fillControl(el, fields[i].value));
       typed.current = before || (controls.some((el) => el.form) ? 'copilot' : '');
       reveal(controls[0]);
-      if (panel.current!.hidden) setStatus(`Filled in ${label}`);
+      say(`Filled in ${label}`);
       done(true);
     };
     fills.current = fills.current.then(async () => {
@@ -132,16 +132,22 @@ export function Copilot({ children }: { children: ReactNode }) {
   // a window that became smaller made the focused part of the page inert
   useEffect(() => { if (covers && !panel.current!.contains(document.activeElement)) inside().focus(); }, [covers]);
 
-  // the keyboard of a phone makes only the visual viewport lower
+  // the keyboard of a phone makes only the visual viewport lower, and the panel and the strip stay inside it
+  const strip = !open && !!voice.state, fits = covers || strip;
   useLayoutEffect(() => {
     const view = window.visualViewport;
-    if (!covers || !view) return;
-    const fit = () => { panel.current!.style.cssText = `--view-top: ${view.offsetTop}px; --view-height: ${view.height}px`; };
+    if (!fits || !view) return;
+    const { style } = document.documentElement;
+    const fit = () => {
+      style.setProperty('--view-top', `${view.offsetTop}px`);
+      style.setProperty('--view-height', `${view.height}px`);
+      style.setProperty('--keyboard', `${innerHeight - view.offsetTop - view.height}px`); // not from the two in CSS, because 100dvh changes before the event of a turned window
+    };
     fit();
     view.addEventListener('resize', fit);
     view.addEventListener('scroll', fit);
     return () => { view.removeEventListener('resize', fit); view.removeEventListener('scroll', fit); };
-  }, [covers]);
+  }, [fits]);
 
   // the chart of an earlier page never counts for the page of this address
   const reported = section === 'instruments' && shown?.slug === slug ? shown : null;
@@ -152,11 +158,11 @@ export function Copilot({ children }: { children: ReactNode }) {
   useLayoutEffect(() => { here.current = { page, id: chart ? `${chart.instrument} ${chart.granularity}` : id ?? '', label, selected: shown?.selected, visit: shown?.visit }; });
   return (
     <CopilotContext value={context}>
-      <MainNav button={button} open={open} covered={covers} onToggle={() => toggle(!open)} />
+      <MainNav button={button} open={open} covered={covers} onToggle={() => (open ? close() : toggle(true))} />
       <div className={open ? 'page beside' : 'page'} inert={covers} onInput={onInput} onClick={onClick}>{children}</div>
       <aside ref={panel} id="copilot" className="copilot" aria-labelledby="copilot-title" hidden={!open} tabIndex={-1}
-        onKeyDown={(e) => { if (e.key === 'Escape' && !(e.target as Element).closest('dialog')) toggle(false); }}>
-        <ChatPanel open={open} view={{ page, id, ...chart }} questions={questions} waiting={waiting} voice={voice} onClose={() => toggle(false)} onLeave={leave} onFill={fill}>
+        onKeyDown={(e) => { if (e.key === 'Escape' && !(e.target as Element).closest('dialog')) close(); }}>
+        <ChatPanel open={open} view={{ page, id, ...chart }} questions={questions} waiting={waiting} voice={voice} onClose={close} onLeave={leave} onFill={fill} onSay={say}>
           {waiting ? 'Reading the chart of this page…'
             : reported && !chart ? 'The chart could not be read. The copilot sees no data of this page.'
               : sees ? <>Sees <strong>{label}</strong>: {sees}</>
@@ -165,6 +171,14 @@ export function Copilot({ children }: { children: ReactNode }) {
       </aside>
       <p role="status" className="sr-only">{status}</p>
       <p role="status" className="sr-only">{voice.state && `Voice: ${voice.state}`}</p>
+      <p role="status" className="sr-only">{voice.state && voice.waits && <>A card needs your click.{!open && ' Open the copilot.'}</>}</p>
+      {/* the bar stands in the open panel or here, so voice is never on without it; an opened panel has taken the focus already */}
+      {strip && (
+        <div className="voice-strip">
+          {voice.waits && <p>A card needs your click. Open the copilot.</p>}
+          <VoiceBar voice={voice} onGone={() => { if (panel.current?.hidden) returnFocus(button.current); }} />
+        </div>
+      )}
       <ConfirmDialog ref={dialog} title={asked?.fills ? 'Replace your text?' : 'Leave this page?'} confirmLabel={asked?.fills ? 'Replace' : 'Leave'} onConfirm={() => asked?.go()}>
         {asked?.fills ? <>You typed on this page. If the copilot fills in “{asked.label}”, the present text of its fields is lost.</>
           : <>This page has text that is perhaps not saved. If the copilot opens “{asked?.label}”, that text is lost.</>}
