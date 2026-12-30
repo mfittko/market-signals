@@ -3012,7 +3012,7 @@ Object.assign(PAGE_CHECKS, {
     await openCopilot(page);
     await measure('Voice, Mic and Send', '.chat-form button', 3);
     await voice.start();
-    await voice.get({ type: 'question', text: 'What is the setup here? '.repeat(20) }, 600, { type: 'done', reply: 'A sentence of the answer. '.repeat(40) });
+    await voice.get({ type: 'question', text: 'What is the setup here? '.repeat(20), page: 'instrument', id: '' }, 600, { type: 'done', reply: 'A sentence of the answer. '.repeat(40) });
     await page.locator('.voice-bar').getByText('Speaking', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     await measure('the bar', '.voice-bar button', 2);
     await measure('the frame of the bar', '.voice-bar', 1);

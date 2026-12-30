@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { RULES_CHANGED } from '@/lib/alerts';
 import { readChat, type Action, type Change, type Draft, type Fill, type Progress, type Target } from '@/lib/chat-stream';
@@ -93,8 +93,6 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const [waits, setWaits] = useState(false); // a card of the last spoken answer waits for its click
 
   useEffect(() => () => abort.current?.abort(), []);
-  const now = useRef(view); // the page of now, for a spoken question that arrives later
-  useLayoutEffect(() => { now.current = view; });
   const place = { ...view, loading: waiting };
   useEffect(() => voice.move(place), [voice.move, JSON.stringify(place)]);
   // each opening of the list reads it again, but a read during a deletion could bring the deleted row back
@@ -180,9 +178,8 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     return () => clearInterval(t);
   }, [busy]);
 
-  // Adds a question, typed or spoken, with its empty answer. `show` applies an event of the answer.
-  const begin = (message: string, signal: AbortSignal) => {
-    let at: Omit<Target, 'label'> = { page: now.current.page, id: now.current.id ?? '' }; // the page that the copilot sees
+  // Adds a question, typed or spoken, with its empty answer. `at` is the page that the copilot sees. `show` applies an event of the answer.
+  const begin = (message: string, at: Omit<Target, 'label'>, signal: AbortSignal) => {
     const n = ++asked.current, draftId = `draft:${n}`, questionId = `question:${n}`;
     const update = (patch: Partial<Msg>) => setMsgs(ms => ms.map(m => m.id === draftId ? { ...m, ...patch } : m));
     setMsgs(m => [...m, { id: questionId, role: 'user', content: message, unconfirmed: true }, { id: draftId, role: 'assistant', content: '' }]);
@@ -221,7 +218,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     let answer: ReturnType<typeof begin> | undefined, card: Msg['card'];
     setError(null); setWaits(false); setListed(false);
     voice.start(place, threadId, (ev) => {
-      if (ev.type === 'question') { answer = begin(ev.text, ctl.signal); card = undefined; setWaits(false); }
+      if (ev.type === 'question') { answer = begin(ev.text, ev, ctl.signal); card = undefined; setWaits(false); }
       else if (ev.type === 'card') card = ev;
       else if (ev.type === 'done') { answer?.update({ content: ev.reply, card }); answer = undefined; setWaits(!!card); }
       else answer?.show(ev);
@@ -239,7 +236,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     setText(''); setError(null); setBusy(true); setListed(false);
     const ctl = new AbortController();
     abort.current = ctl;
-    const { draftId, update, show } = begin(message, ctl.signal);
+    const { draftId, update, show } = begin(message, { page: view.page, id: view.id ?? '' }, ctl.signal);
     try {
       const res = await fetch('/api/v1/chat', {
         method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' },

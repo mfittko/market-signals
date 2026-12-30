@@ -350,7 +350,7 @@ func (c *voiceCall) begin(ctx context.Context, t *voiceTurn) {
 	c.busy = true
 	t.chartTo = time.Time{}       // a later page changes only the questions that still wait
 	t.ThreadID = c.place.ThreadID // the first question starts the conversation of the later ones
-	c.push(map[string]string{"type": "question", "text": t.text})
+	c.push(map[string]string{"type": "question", "text": t.text, "page": t.Page, "id": t.ID})
 	go func() {
 		conversation, err := c.answer(ctx, t.chatQuestion, c.push)
 		t.ThreadID = &conversation // finish reads it

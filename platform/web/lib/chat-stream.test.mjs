@@ -87,10 +87,10 @@ test('a change event with a missing, wrong or unknown field is refused', async (
 });
 
 test('voice reads the events of the chat and its own, and refuses each other message', () => {
-  for (const event of [{ type: 'ready' }, { type: 'speech' }, { type: 'question', text: 'WTI?' }, change, activation, { type: 'delta', text: 'a' }, { type: 'done', reply: 'ok' }, { type: 'error', error: 'failed' }]) {
+  for (const event of [{ type: 'ready' }, { type: 'speech' }, { type: 'question', text: 'WTI?', page: 'desk', id: '' }, change, activation, { type: 'delta', text: 'a' }, { type: 'done', reply: 'ok' }, { type: 'error', error: 'failed' }]) {
     assert.deepEqual(readSpoken(JSON.stringify(event)), event);
   }
-  for (const wrong of [{ type: 'question' }, { type: 'question', text: '' }, { type: 'ready', rate: 1 }, { type: 'other' }, { ...bot, new: 'deleted' }, { type: 'done' }]) {
+  for (const wrong of [{ type: 'question', page: 'desk', id: '' }, { type: 'question', text: '', page: 'desk', id: '' }, { type: 'question', text: 'WTI?', id: '' }, { type: 'question', text: 'WTI?', page: 'desk' }, { type: 'ready', rate: 1 }, { type: 'other' }, { ...bot, new: 'deleted' }, { type: 'done' }]) {
     assert.throws(() => readSpoken(JSON.stringify(wrong)), JSON.stringify(wrong));
   }
   assert.throws(() => readSpoken('{'));

@@ -763,7 +763,7 @@ Messages of the api:
 |---|---|
 | `{"type":"ready"}` | the provider is ready for sound |
 | `{"type":"speech"}` | the operator began to speak. The browser drops the sound that it has not played |
-| `{"type":"question","text":...}` | the transcript of a question. Its answer starts now |
+| `{"type":"question","text":...,"page":...,"id":...}` | the transcript of a question and the page that its answer uses. The operator can see another page by now. `id` is empty when the page has none. The answer starts now |
 | binary | sound of the answer, 16-bit mono with 24,000 samples in each second |
 | `thread`, `turn`, `tool`, `open`, `fill`, `change`, `delta`, `card`, `done` | the events of `POST /api/v1/chat` |
 | `{"type":"error","error":...}` | the last message: the reason for the end and the recovery. The api closes the connection within 1 second |

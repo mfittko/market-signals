@@ -745,7 +745,7 @@ const voiceBar = (page) => copilot(page).getByRole('group', { name: 'Voice', exa
 const voiceButton = (page) => copilot(page).getByRole('button', { name: 'Voice', exact: true });
 const voiceIs = (page, state) => expect(voiceBar(page).locator('span').first(), `the state ${state}`).toHaveText(state, { timeout: WAIT_MS });
 const inVoice = (page, name) => voiceBar(page).getByRole('button', { name, exact: true });
-const question = (text) => ({ type: 'question', text });
+const question = (text, page = 'runs', id = '') => ({ type: 'question', text, page, id });
 
 scenario('the operator asks two spoken questions after one tap, hears the answers and interrupts them', async (page) => {
   await page.clock.install();
@@ -931,10 +931,16 @@ scenario('an open dialog stops the microphone, and a question can wait for the c
   const microphone = () => page.evaluate(() => [window.voice.tracks.length, window.voice.on()]);
   const last = async () => (await voice.sent()).at(-1);
   await openStrategy(page, 'e2e-voice', 'Stored text.');
-  await promptBox(page).fill('Typed text.');
   await openCopilot(page);
   await voice.start();
-  await voice.get(question('Open gold'), SMOKE, { type: 'done', reply: 'Opened.' });
+  // the question waited while the operator opened this strategy, so its answer belongs to the one before
+  await voice.get(question('Rewrite the text', 'strategies', 'e2e-voice-before'), writing('For the one before.'), { type: 'done', reply: 'Rewritten.' });
+  await expect(line(page)).toHaveText('Not filled in: Strategy text', { timeout: WAIT_MS });
+  await holds(promptBox(page), 'Stored text.', 'console.log');
+  await voice.get(question('Rewrite this text', 'strategies', 'e2e-voice'), writing('For this one.'), { type: 'done', reply: 'Rewritten.' });
+  await holds(promptBox(page), 'For this one.', 'console.log');
+  await promptBox(page).fill('Typed text.');
+  await voice.get(question('Open gold', 'strategies', 'e2e-voice'), SMOKE, { type: 'done', reply: 'Opened.' });
   await see(leaves(page), 'the question about typed text', 'console.log');
   await voiceIs(page, 'Paused');
   expect(await microphone()).toEqual([1, 0]);

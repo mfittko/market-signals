@@ -225,7 +225,7 @@ func TestVoiceConversation(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(700 * time.Millisecond)
 		r.double.Out <- transcript("Wie weit ist es, marked?")
-		if got, want := c.until("done"), []event{{"type": "speech"}, {"type": "question", "text": "Wie weit ist es, marked?"},
+		if got, want := c.until("done"), []event{{"type": "speech"}, {"type": "question", "text": "Wie weit ist es, marked?", "page": "desk", "id": ""},
 			{"type": "tool", "name": "price_distance", "state": "running"}, {"type": "tool", "name": "price_distance", "state": "done"},
 			{"type": "sound", "sound": "marked sound"}, {"type": "done", "reply": "Es ist 1."}}; !reflect.DeepEqual(got, want) {
 			t.Errorf("messages %v, want %v", got, want)
@@ -280,6 +280,33 @@ func TestVoiceConversation(t *testing.T) {
 			if strings.Contains(log, private) {
 				t.Errorf("the log holds %q: %s", private, log)
 			}
+		}
+	})
+}
+
+func TestVoiceQuestionKeepsItsPage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newVoiceRig(t, &testutil.VoiceDouble{Answers: [][]event{{created, called("1", "fxempire_articles", `{}`), completed}, {created, said("Here."), completed}}}, nil)
+		tool := make(chan struct{})
+		r.tools.Articles = func(context.Context, int, int) (string, error) { <-tool; return "", nil }
+		c := r.dial(strings.Replace(voiceStart, `"desk"`, `"strategies","id":"Trend A"`, 1))
+		c.until("ready")
+		r.speak("WTI?")
+		c.until("tool")
+		r.speak("Rewrite the text.") // it waits for the end of the tool
+		synctest.Wait()
+		c.send(`{"type":"page","page":"strategies","id":"Trend B","tz":"UTC"}`)
+		synctest.Wait()
+		close(tool)
+		got := c.until("question")
+		if want := (event{"type": "question", "text": "Rewrite the text.", "page": "strategies", "id": "Trend A"}); !reflect.DeepEqual(got[len(got)-1], want) {
+			t.Errorf("event %v, want %v", got[len(got)-1], want)
+		}
+		c.reply()
+		c.conn.CloseNow()
+		r.open.Wait()
+		if q := r.asked[1]; q.Page != "strategies" || q.ID != "Trend A" {
+			t.Errorf("asked with %q %q", q.Page, q.ID)
 		}
 	})
 }

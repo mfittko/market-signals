@@ -37,7 +37,7 @@ const spoken = z.union([
   frame,
   z.strictObject({ type: z.literal('ready') }),
   z.strictObject({ type: z.literal('speech') }),
-  z.strictObject({ type: z.literal('question'), text: z.string().min(1) }),
+  z.strictObject({ type: z.literal('question'), text: z.string().min(1), page: z.string(), id: z.string() }),
 ]);
 
 export type Progress = z.infer<typeof progress>;
