@@ -787,7 +787,11 @@ func TestVoiceStartIsRefused(t *testing.T) {
 				t.Errorf("%v with %d connections", got, *connections)
 			}
 			r.open.Wait()
-			if !strings.Contains(log.String(), tc.cause) || (tc.cause == "") != (log.Len() == 0) {
+			lines := 0
+			if tc.cause != "" {
+				lines = 1
+			}
+			if !strings.Contains(log.String(), tc.cause) || strings.Count(log.String(), "\n") != lines {
 				t.Errorf("log %q", &log)
 			}
 			if tc.connect == 1 {
@@ -795,6 +799,53 @@ func TestVoiceStartIsRefused(t *testing.T) {
 				if err := s.st.DB.QueryRow(`SELECT concat_ws(' ', call_site, provider, model, prompt_tokens, estimated) FROM model_spend`).Scan(&row); err != nil || row != "voice inworld "+spend.VoiceListening+" 600 1" {
 					t.Errorf("row %q, %v", row, err)
 				}
+			}
+		})
+	}
+}
+
+// The browser gets a fixed text, so only the log has the cause.
+func TestVoiceLogsAFailedSpendOfAnAnswer(t *testing.T) {
+	today := spendToday
+	t.Cleanup(func() { spendToday = today })
+	for name, tc := range map[string]struct {
+		change string // after the start; without it, the end of the session cancels the read
+		cause  string
+		lines  int
+	}{
+		"failed read":    {`DROP TABLE model_spend`, "no such table: model_spend", 1},
+		"failed insert":  {`DROP TABLE model_spend; CREATE TABLE model_spend (at, cost_usd)`, "call_site", 2}, // the model and the spoken characters
+		"cancelled read": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spendToday = today
+			s := newActionServer(t).Server
+			r := newVoiceRig(t, &testutil.VoiceDouble{Answers: [][]event{{created, said("Marked answer."), completed}}}, s)
+			var log bytes.Buffer
+			s.log = slog.New(slog.NewTextHandler(&log, nil))
+			c := r.dial(strings.Replace(voiceStart, "desk", "alerts", 1))
+			c.until("ready")
+			if tc.change != "" {
+				seedExec(t, s, tc.change)
+				r.speak("Marked question?")
+				if got := c.reason(); got != string(runtime.ErrVoiceSpend) {
+					t.Errorf("reason %q", got)
+				}
+			} else {
+				reading := make(chan struct{})
+				spendToday = func(ctx context.Context, _ *sql.DB, _ time.Time) (float64, float64, error) {
+					close(reading)
+					<-ctx.Done()
+					return 0, 0, ctx.Err()
+				}
+				r.speak("Marked question?")
+				<-reading
+				c.conn.CloseNow()
+			}
+			r.open.Wait()
+			if got := log.String(); strings.Count(got, "voice spend failed") != tc.lines || !strings.Contains(got, tc.cause) ||
+				strings.Contains(got, "Marked") || strings.Contains(got, testutil.VoiceKey) {
+				t.Errorf("log %q", got)
 			}
 		})
 	}

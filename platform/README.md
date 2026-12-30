@@ -188,7 +188,7 @@ Known limits:
 - A logout removes the cookie from one browser only. A copied cookie works until its 30 days end or the password changes.
 - An open event stream continues until it reconnects.
 - An open [voice session](#voice-conversation) continues after a logout or an expired login until it ends, at most 10 minutes
-  after its start. In that time it still answers questions and can switch an alert rule.
+  after its start. In that time it still answers questions and can switch an alert rule or store an inactive draft.
 - The browser also sends the cookie to other programs on the same host name with another port. Give a public copy its own
   host name.
 - When a session ends while you type in the console, the login loses the text. This can happen once in 30 days.

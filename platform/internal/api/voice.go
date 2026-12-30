@@ -121,9 +121,19 @@ type voiceTurn struct {
 }
 
 func (s *Server) voiceConfig(ctx context.Context) (runtime.VoiceConfig, error) {
-	cfg := runtime.VoiceConfig{Transport: s.cfg.VoiceTransport, Record: RecordSpend(s.st.DB), CapReached: func(ctx context.Context) (bool, error) {
+	// The browser gets the fixed ErrVoiceSpend, so these two log the cause themselves, at the start and during an answer.
+	logged := func(ctx context.Context, err error) error {
+		if err != nil && ctx.Err() != context.Canceled { // a read that the end of the session cancels is no failure
+			s.log.Error("voice spend failed", "err", err)
+		}
+		return err
+	}
+	record := RecordSpend(s.st.DB)
+	cfg := runtime.VoiceConfig{Transport: s.cfg.VoiceTransport, Record: func(ctx context.Context, c runtime.SpendCall) error {
+		return logged(ctx, record(ctx, c))
+	}, CapReached: func(ctx context.Context) (bool, error) {
 		spent, limit, err := spendToday(ctx, s.st.DB, time.Now())
-		return spend.CapReached(spent, limit), err
+		return spend.CapReached(spent, limit), logged(ctx, err)
 	}}
 	failed := func(cause error, reason runtime.VoiceError) (runtime.VoiceConfig, error) {
 		s.log.Error("voice start failed", "err", cause)
@@ -138,7 +148,7 @@ func (s *Server) voiceConfig(ctx context.Context) (runtime.VoiceConfig, error) {
 		return cfg, errVoiceKey
 	}
 	if reached, err := cfg.CapReached(ctx); err != nil {
-		return failed(err, runtime.ErrVoiceSpend)
+		return cfg, runtime.ErrVoiceSpend
 	} else if reached {
 		return cfg, runtime.ErrVoiceLimit
 	}
@@ -153,7 +163,7 @@ func (s *Server) voiceConfig(ctx context.Context) (runtime.VoiceConfig, error) {
 	// The provider bills an open microphone for its complete time, so one row covers the longest session.
 	if err := cfg.Record(ctx, runtime.SpendCall{CallSite: spend.Voice, Provider: runtime.VoiceProvider, Model: spend.VoiceListening,
 		PromptTokens: int64(voiceLength.Seconds()), Estimated: true}); err != nil {
-		return failed(err, runtime.ErrVoiceSpend)
+		return cfg, runtime.ErrVoiceSpend
 	}
 	return cfg, nil
 }
