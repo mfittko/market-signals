@@ -356,6 +356,10 @@ func TestChatPageDataHoldsNoExcludedValue(t *testing.T) {
 	if _, _, err := settings.Write(ctx, d, settings.FromImport, map[string]any{"piBin": "/" + mark("file")}, nil); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := settings.Write(ctx, d, settings.FromOperator, map[string]any{settings.AlpacaKeyID: mark("alpaca-key-id"), settings.AlpacaSecret: mark("alpaca-secret"),
+		settings.AlpacaAccount: map[string]any{"id": mark("alpaca-account"), "number": mark("alpaca-number")}}, nil); err != nil {
+		t.Fatal(err)
+	}
 	s.cfg.Login = Login{mark("login"), mark("password")}
 	s.cfg.OperatorToken, s.cfg.WorkerToken, s.cfg.IngestToken = mark("operator-token"), mark("worker-token"), mark("ingest-token")
 	s.cfg.BackupDir = "/" + mark("folder")

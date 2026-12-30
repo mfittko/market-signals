@@ -45,7 +45,7 @@ const snapshotTooLargeHint = "the snapshot, alone or with the agent's strategy p
 type Config struct {
 	WorkerToken string
 	IngestToken string
-	// OperatorToken guards the operator routes (bot model calls, paper halt and balance resets). Empty disables them.
+	// OperatorToken guards the operator routes (bot model calls, paper halt and balance resets, the Alpaca key). Empty disables them.
 	OperatorToken  string
 	STTBin         string // absolute path to the local transcription wrapper, set only at startup
 	PricingURL     string // the live price provider; "" means marketdata.PricingEndpoint, tests point it at a fake
@@ -96,6 +96,8 @@ type Server struct {
 	// prices answers the price route; one source per server, so every viewer shares its cache.
 	prices       *marketdata.PriceSource
 	sttTransport http.RoundTripper
+	// alpacaNetwork replaces the network behind the address guard of the Alpaca client in tests; nil is the real one.
+	alpacaNetwork http.RoundTripper
 	// tails holds the live route's forming bars; one cache per server, shared by every viewer.
 	tails tailCache
 	// windows holds the live route's whole windows of pairs without fresh stored bars, for the market pages and the tiles.
@@ -288,10 +290,13 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/settings", s.getSettings)
 	m.HandleFunc("PATCH /api/v1/settings", s.patchSettings)
 	m.HandleFunc("GET /api/v1/alert-deliveries", s.alertDeliveries)
+	m.HandleFunc("GET /api/v1/alpaca", s.getAlpaca)
 	m.HandleFunc("POST /api/v1/recheck", s.recheck)
 	m.HandleFunc("POST /api/v1/bot-pauses/{id}/resume", s.resumeBot)
 	// operator routes (bearer MS_OPERATOR_TOKEN)
 	m.Handle("PUT /api/v1/operator/bot-model-calls", s.bearer(s.cfg.OperatorToken, s.putBotModelCalls))
+	m.Handle("PUT /api/v1/operator/alpaca/key", s.bearer(s.cfg.OperatorToken, s.putAlpacaKey))
+	m.Handle("DELETE /api/v1/operator/alpaca/key", s.bearer(s.cfg.OperatorToken, s.deleteAlpacaKey))
 	m.Handle("POST /api/v1/operator/paper/reset-halt", s.bearer(s.cfg.OperatorToken, s.resetHalt))
 	m.Handle("POST /api/v1/operator/paper/reset-balance", s.bearer(s.cfg.OperatorToken, s.resetBalance))
 	m.HandleFunc("GET /api/v1/stream", s.stream)

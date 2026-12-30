@@ -131,6 +131,10 @@ async function scenario(name, width, run, goSettings = GO_SETTINGS, device = {})
     if (pathname === '/api/v1/stream') return route.abort();
     return route.fetch({ url: stack.url + pathname.slice('/api/v1'.length) + search }).then((response) => route.fulfill({ response })).catch(() => {});
   });
+  // The card Alpaca gets only prepared answers. A key request without one fails the scenario and never reaches the api.
+  const unprepared = [];
+  await context.route('**/api/v1/alpaca', (route) => route.fulfill({ json: { connected: false, numberEnd: '' } }));
+  await context.route('**/api/v1/operator/alpaca/key', (route) => { unprepared.push(route.request().method()); return route.abort(); });
   const engineCalls = [];
   context.on('request', (r) => { if (r.url().includes('/api/v1/engine')) engineCalls.push(`${r.method()} ${r.url()}`); });
   const pages = [];
@@ -138,6 +142,7 @@ async function scenario(name, width, run, goSettings = GO_SETTINGS, device = {})
   try {
     await run({ stack, open, context });
     assert.deepEqual(engineCalls, [], 'the page asked the engine');
+    assert.deepEqual(unprepared, [], 'a key request has no prepared answer');
     console.log(`ok   ${name} (${width} px)`);
   } catch (e) {
     failed++;
@@ -159,7 +164,7 @@ const badge = (page, name) => page.locator('a.card.inst').filter({ hasText: name
 // The tabs with their cards. A locator by role finds nothing in a hidden tab, so a check opens the tab of its card first.
 const AREAS = {
   Bots: ['Paper bots'], Alerts: ['Signal alerts per market', 'Alerts and notifications'], Models: ['Chat and model', 'Prediction model', 'Voice'],
-  Filter: ['Signal filter and news'], Theme: ['Theme'],
+  Providers: ['Alpaca'], Filter: ['Signal filter and news'], Theme: ['Theme'],
 };
 const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
 // the tab is the only selected one and the only one in the tab order, and the page shows exactly its cards
@@ -2086,7 +2091,7 @@ await scenario('the keyboard moves between the tabs and never reaches a hidden a
   page.on('pageerror', (e) => errors.push(String(e)));
   await allocationOf(page, 'SMOKE/TEST M5').fill('33');
   await tabNamed(page, 'Bots').focus();
-  for (let i = 0; i < 124; i++) await page.keyboard.down('ArrowRight'); // the first is the press; one step for each would end at Theme
+  for (let i = 0; i < 125; i++) await page.keyboard.down('ArrowRight'); // the first is the press; one step for each would end at Theme
   await showsArea(page, 'Alerts');
   assert.ok(await focused(tabNamed(page, 'Alerts')), 'a held key moves the focus on');
   assert.equal(await hashOf(page), '#alerts');
@@ -2379,6 +2384,267 @@ await scenario('a failed change of the paid decisions names its reason, and an o
   await shows(card, 'Paid decisions: state unknown');
   assert.equal(await card.getByRole('button', { name: /paid decisions/ }).count(), 0);
 }, BOTS_OFF);
+
+const alpacaOf = (page) => page.getByRole('group', { name: 'Alpaca', exact: true });
+const connectDialog = (page) => page.getByRole('dialog', { name: 'Connect this test account?', exact: true });
+const removeDialog = (page) => page.getByRole('dialog', { name: 'Disconnect the test account?', exact: true });
+const TEST_ACCOUNT = { id: '11111111-2222-3333-4444-555555555555', number: 'TEST12345', status: 'ACTIVE', currency: 'USD', value: '100000.12' };
+const [CONNECTED, DISCONNECTED] = [{ connected: true, numberEnd: '2345' }, { connected: false, numberEnd: '' }];
+const PLAIN = /The key is stored as plain text in the database and its backups\./;
+// The prepared answers of the card. state is the answer of the read, and undefined lets it fail. Each key request takes the
+// next entry of answers, and one without an entry fails the scenario.
+const prepareAlpaca = async (context, state = DISCONNECTED) => {
+  const fake = { state, answers: [], sent: [] };
+  await context.route('**/api/v1/alpaca', (route) => route.fulfill(fake.state ? { json: fake.state } : { status: 500, json: { error: 'store down' } }));
+  await context.route('**/api/v1/operator/alpaca/key', (route) => {
+    const request = route.request();
+    fake.sent.push([request.method(), request.headers().authorization, request.postDataJSON()]);
+    const next = fake.answers.shift();
+    return next ? next(route) : route.fallback();
+  });
+  return fake;
+};
+const found = (account = TEST_ACCOUNT) => (route) => route.fulfill({ json: { account } });
+const refuses = (status, code, error) => (route) => route.fulfill({ status, json: code ? { error, code } : { error } });
+// stores as the api does: the change raises the revision of the real store, after `others` changes of another tab
+const stores = (stack, fake, state, others = 0) => async (route) => {
+  let revision;
+  for (let i = 0; i <= others; i++) ({ revision } = await stack.call('PATCH', '/settings', { freshBars: 20 + i + (await stack.stored()).revision, baseRevision: (await stack.stored()).revision }));
+  fake.state = state;
+  await route.fulfill({ json: { ok: true, revision, changed: ['ALPACA_PAPER_ACCOUNT', 'ALPACA_PAPER_KEY_ID', 'ALPACA_PAPER_SECRET'] } });
+};
+const fillKey = async (page) => {
+  for (const [label, value] of [['Key ID', 'invented-key-id'], ['Secret', 'invented-secret'], ['Operator token', 'invented-token']]) await alpacaOf(page).locator('form').getByLabel(label, { exact: true }).fill(value);
+};
+const checkKey = async (page) => { await fillKey(page); await alpacaOf(page).getByRole('button', { name: 'Check key', exact: true }).click(); };
+const pressIn = (dialog, name) => dialog.getByRole('button', { name, exact: true }).click();
+// every password field of the card and its dialogs is empty
+const noSecret = async (page) => assert.equal(await page.locator('[role=group][aria-label=Alpaca] input[type=password]').evaluateAll((all) => all.map((el) => el.value).join('')), '', 'a secret or token is kept');
+const KEY_BODY = { keyId: 'invented-key-id', secret: 'invented-secret' };
+
+for (const width of [390, 1440]) {
+  await scenario('the operator checks a key, confirms the test account and disconnects it', width, async ({ stack, open, context }) => {
+    const fake = await prepareAlpaca(context);
+    const page = await open('/settings#providers');
+    const card = alpacaOf(page);
+    await shows(card, 'No test account connected');
+    await card.getByText(PLAIN).waitFor();
+    assert.equal(await card.locator('[data-copilot]').count(), 0, 'the copilot can fill a field of the card');
+    assert.deepEqual(await card.locator('form input').evaluateAll((all) => all.map((el) => [el.type, el.autocomplete])), [['text', 'off'], ['password', 'off'], ['password', 'off']]);
+
+    // neither Cancel nor Escape sends a second request
+    for (const leave of [() => pressIn(connectDialog(page), 'Cancel'), () => page.keyboard.press('Escape')]) {
+      fake.answers.push(found());
+      await checkKey(page);
+      await connectDialog(page).waitFor();
+      assert.deepEqual(await connectDialog(page).locator('dl > div').allInnerTexts().then((all) => all.map((text) => text.replace(/\s+/g, ' '))),
+        ['Number TEST12345', 'Status ACTIVE', 'Currency USD', 'Value 100000.12', `Account ID ${TEST_ACCOUNT.id}`]);
+      await leave();
+      await connectDialog(page).waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => document.activeElement?.type === 'password'); // the close event empties the fields and moves the focus
+      await noSecret(page);
+      assert.equal(await card.getByLabel('Key ID', { exact: true }).inputValue(), 'invented-key-id');
+    }
+    const first = ['PUT', 'Bearer invented-token', KEY_BODY];
+    assert.deepEqual(fake.sent, [first, first]);
+
+    fake.answers.push(found(), stores(stack, fake, CONNECTED));
+    await checkKey(page);
+    await pressIn(connectDialog(page), 'Connect');
+    await says(card, 'status', 'Saved. The program can now read the test account.');
+    await card.getByText('Test account connected, number ends with 2345', { exact: true }).waitFor();
+    await card.getByText(PLAIN).waitFor();
+    assert.equal(await card.locator('form').count(), 0, 'the form stays after the connection');
+    assert.equal(await connectDialog(page).count(), 0);
+    await page.waitForFunction(() => document.activeElement?.textContent === 'Test account connected, number ends with 2345');
+    await noSecret(page);
+    assert.deepEqual(fake.sent.slice(2), [first, ['PUT', 'Bearer invented-token', { ...KEY_BODY, accountId: TEST_ACCOUNT.id }]]);
+    await fits(page);
+    // the revision of this tab follows, so the next save on another card works
+    await tabNamed(page, 'Bots').click();
+    await botBox(page, 'WTICO/USD M5').click();
+    await says(cardOf(page), 'status', 'Saved. The WTICO/USD M5 paper bot is on.');
+
+    await tabNamed(page, 'Providers').click();
+    await card.getByRole('button', { name: 'Disconnect', exact: true }).click();
+    await shows(removeDialog(page), 'Orders and positions stay at Alpaca, and the record stays here. This program no longer watches them.');
+    await removeDialog(page).getByLabel('Operator token').fill('invented-token');
+    await pressIn(removeDialog(page), 'Cancel');
+    await card.getByRole('button', { name: 'Disconnect', exact: true }).click();
+    await emptyToken(removeDialog(page));
+    assert.equal(fake.sent.length, 4, 'Cancel sent a request');
+    fake.answers.push(stores(stack, fake, DISCONNECTED));
+    await removeDialog(page).getByLabel('Operator token').fill('invented-token');
+    await pressIn(removeDialog(page), 'Disconnect');
+    await says(card, 'status', 'Saved. The key is removed.');
+    await shows(card, 'No test account connected');
+    await noSecret(page);
+    assert.deepEqual(fake.sent[4], ['DELETE', 'Bearer invented-token', null]);
+    await tabNamed(page, 'Bots').click();
+    await botBox(page, 'WTICO/USD M5').click();
+    await says(cardOf(page), 'status', 'Saved. The WTICO/USD M5 paper bot is off.');
+  }, BOTS_OFF);
+}
+
+await scenario('a refused Alpaca key names its reason and empties the secret fields', 390, async ({ open, context }) => {
+  const fake = await prepareAlpaca(context);
+  const page = await open('/settings#providers');
+  const card = alpacaOf(page);
+  const cases = [
+    [refuses(422, 'alpaca_key_refused', 'Alpaca refused the key. Create a key in the test account.'), 'Alpaca refused the key. Create a key in the test account.'],
+    [refuses(502, 'alpaca_unreachable', 'Alpaca gave no usable answer. Try again later.'), 'Alpaca gave no usable answer. Try again later.'],
+    [refuses(400, 'invalid_setting', 'The key has a wrong form. Copy the key again.'), 'The key has a wrong form. Copy the key again.'],
+    [refuses(401, undefined, 'unauthorized'), 'The api did not accept the operator token. The token is wrong, or MS_OPERATOR_TOKEN is not set.'],
+  ];
+  const changed = 'The key now belongs to another account. Check the key again.';
+  for (const [refusal, text] of cases) {
+    fake.answers.push(refusal);
+    await checkKey(page);
+    await says(card, 'alert', text);
+    await page.waitForFunction(() => document.activeElement?.type === 'password');
+    await noSecret(page);
+    assert.equal(await connectDialog(page).count(), 0, 'a refused key opens the dialog');
+  }
+  for (const [refusal, text] of [...cases, [refuses(409, 'alpaca_account_changed', changed), changed]]) {
+    fake.answers.push(found({ id: TEST_ACCOUNT.id, number: '', status: 'PAPER_ONLY', currency: '', value: '' }), refusal);
+    await checkKey(page);
+    await connectDialog(page).getByText('not given', { exact: true }).nth(2).waitFor(); // number, currency and value
+    await pressIn(connectDialog(page), 'Connect');
+    await says(card, 'alert', text);
+    await connectDialog(page).waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.activeElement?.type === 'password');
+    await noSecret(page);
+    await shows(card, 'No test account connected');
+  }
+  // another tab connected its account first
+  fake.answers.push((route) => { fake.state = CONNECTED; return refuses(409, 'alpaca_connected', 'An Alpaca account is connected already. Disconnect first.')(route); });
+  await checkKey(page);
+  await says(card, 'alert', 'An Alpaca account is connected already. Disconnect first.');
+  await card.getByText('Test account connected, number ends with 2345', { exact: true }).waitFor();
+  fake.answers.push(refuses(401, undefined, 'unauthorized'));
+  await card.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await pressIn(removeDialog(page), 'Disconnect');
+  await says(card, 'alert', 'The api did not accept the operator token.');
+  await card.getByText('Test account connected, number ends with 2345', { exact: true }).waitFor();
+});
+
+await scenario('after a lost answer the card Alpaca shows the stored state', 390, async ({ open, context }) => {
+  const LOST = 'The answer was lost. Check the state shown on this card.';
+  const fake = await prepareAlpaca(context);
+  const page = await open('/settings#providers');
+  const card = alpacaOf(page);
+  for (const lose of [(route) => route.abort(), (route) => route.fulfill({ contentType: 'text/html', body: '<p>proxy</p>' })]) {
+    fake.answers.push(lose);
+    await checkKey(page);
+    await says(card, 'alert', LOST);
+    await shows(card, 'No test account connected');
+    await page.waitForFunction(() => document.activeElement?.type === 'password');
+    await noSecret(page);
+  }
+  // the api stores the connection, and only its answer is lost; a number of 4 characters is not shown
+  fake.answers.push(found(), (route) => { fake.state = { connected: true, numberEnd: '' }; return route.abort(); });
+  await checkKey(page);
+  await pressIn(connectDialog(page), 'Connect');
+  await says(card, 'alert', LOST);
+  await shows(card, 'Test account connected');
+  await noSecret(page);
+
+  fake.state = undefined;
+  await page.reload();
+  await shows(card, 'State unknown. Reload the page to try again.');
+  assert.equal(await card.locator('form').count() + await card.getByRole('button', { name: 'Disconnect' }).count(), 0, 'an unknown state offers an action');
+});
+
+await scenario('leaving the tab Providers during a check opens no hidden dialog and empties the secret fields', 390, async ({ open, context }) => {
+  const fake = await prepareAlpaca(context);
+  const page = await open('/settings#providers');
+  const card = alpacaOf(page);
+  const answer = Promise.withResolvers();
+  fake.answers.push(async (route) => { await answer.promise; await found()(route); });
+  await checkKey(page);
+  await card.getByRole('button', { name: 'Checking…', exact: true }).waitFor();
+  await tabNamed(page, 'Theme').click();
+  answer.resolve();
+  await page.locator('[role=alert]').filter({ hasText: 'Nothing is connected, because you left this tab during the check.' }).waitFor({ state: 'attached' });
+  await noSecret(page);
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'a hidden dialog is open');
+  assert.equal(await page.evaluate(() => !!document.activeElement.closest('[aria-label=Alpaca]')), false, 'the hidden card has the focus');
+  await page.getByRole('button', { name: 'Dark', exact: true }).click(); // a modal dialog would block this click
+  await page.getByRole('button', { name: 'Dark', exact: true, pressed: true }).waitFor();
+  await tabNamed(page, 'Providers').click();
+  await says(card, 'alert', 'Enter the secret and the operator token, then check the key again.');
+  fake.answers.push(found());
+  await checkKey(page);
+  await connectDialog(page).waitFor();
+});
+
+await scenario('a state read that hangs keeps no secret and no dialog, and ends as unknown', 390, async ({ open, context }) => {
+  const fake = await prepareAlpaca(context);
+  const page = await open('/settings#providers');
+  const card = alpacaOf(page);
+  await shows(card, 'No test account connected');
+  await context.route('**/api/v1/alpaca', () => {}); // never answers
+  fake.answers.push(found(), (route) => route.abort());
+  await checkKey(page);
+  await pressIn(connectDialog(page), 'Connect');
+  await says(card, 'alert', 'The answer was lost.');
+  await connectDialog(page).waitFor({ state: 'hidden', timeout: 3000 });
+  await noSecret(page);
+  await card.getByRole('button', { name: 'Checking…', exact: true }).waitFor(); // the read still runs
+  await card.getByText('State unknown. Reload the page to try again.').waitFor({ timeout: 15_000 });
+});
+
+await scenario('a change of the Alpaca connection hides no change of another tab', 390, async ({ stack, open, context }) => {
+  const fake = await prepareAlpaca(context);
+  const page = await open('/settings#providers');
+  fake.answers.push(found(), stores(stack, fake, CONNECTED, 1));
+  await checkKey(page);
+  await pressIn(connectDialog(page), 'Connect');
+  await says(alpacaOf(page), 'status', 'Saved.');
+  await tabNamed(page, 'Bots').click();
+  await botBox(page, 'WTICO/USD M5').click();
+  await says(cardOf(page), 'alert', 'Not saved. Another tab or client changed the settings.');
+}, BOTS_OFF);
+
+for (const [width, height] of [[390, 844], [844, 340], [1440, 900], [320, 568]]) {
+  await scenario(`the tabs, the card Alpaca and its dialogs fit at a height of ${height} px`, width, async ({ open, context }) => {
+    const fake = await prepareAlpaca(context);
+    const page = await open('/settings#theme');
+    await page.setViewportSize({ width, height });
+    for (const name of Object.keys(AREAS)) {
+      await tabNamed(page, name).click();
+      await showsArea(page, name);
+      const cut = await tabNamed(page, name).evaluate((el) => { const r = el.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth || el.scrollWidth > el.clientWidth || r.height < 44; });
+      assert.ok(!cut, `the tab ${name} is cut or too low`);
+      await fits(page);
+    }
+    const seen = async (dialog, part) => {
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        if (dialog) {
+          const box = await dialog.boundingBox();
+          assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height, `the dialog stands at ${JSON.stringify(box)}`);
+          assert.ok(await dialog.evaluate((el) => el.scrollHeight <= el.clientHeight), 'the dialog scrolls');
+        }
+        await fits(page);
+        await page.screenshot({ path: join(OUT, `settings-alpaca-${part}-${width}-${colorScheme}.png`) });
+      }
+    };
+    await page.goto(`${BASE}/settings#providers`);
+    await page.reload();
+    await shows(alpacaOf(page), 'No test account connected');
+    await seen(null, 'form');
+    fake.answers.push(found(), (route) => { fake.state = CONNECTED; return route.fulfill({ json: { ok: true, revision: 99, changed: ['ALPACA_PAPER_SECRET'] } }); });
+    await checkKey(page);
+    await connectDialog(page).waitFor();
+    await seen(connectDialog(page), 'confirm');
+    await pressIn(connectDialog(page), 'Connect');
+    await says(alpacaOf(page), 'status', 'Saved.');
+    await seen(null, 'connected');
+    await alpacaOf(page).getByRole('button', { name: 'Disconnect', exact: true }).click();
+    await seen(removeDialog(page), 'disconnect');
+  });
+}
 
 const CHOICE = { light: 'Light', dark: 'Dark' };
 const otherOf = (mode) => (mode === 'light' ? 'dark' : 'light');

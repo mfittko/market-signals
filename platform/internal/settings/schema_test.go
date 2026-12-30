@@ -80,7 +80,17 @@ func TestCheck(t *testing.T) {
 		{FromAPI, "jobOwner.bot", "go", "unknown settings key"},
 		{FromImport, "jobOwner.bot", "go", "unknown settings key"},
 		{FromOperator, "jobOwner.bot", "go", "unknown settings key"},
-		{FromOperator, "port", float64(1), "operator route writes only botModelCalls"},
+		{FromOperator, "port", float64(1), "port: no operator route writes this key"},
+		// the connection of the Alpaca test account: operator route only
+		{FromAPI, "ALPACA_PAPER_KEY_ID", "invented-key-id", "only through its operator route"},
+		{FromAPI, "ALPACA_PAPER_SECRET", nil, "only through its operator route"},
+		{FromAPI, "ALPACA_PAPER_ACCOUNT", map[string]any{"id": "a", "number": ""}, "only through its operator route"},
+		{FromImport, "ALPACA_PAPER_SECRET", "invented-secret", "only through its operator route"},
+		{FromOperator, "ALPACA_PAPER_KEY_ID", "invented-key-id", ""},
+		{FromOperator, "ALPACA_PAPER_SECRET", float64(1), "must be a string"},
+		{FromOperator, "ALPACA_PAPER_ACCOUNT", map[string]any{"id": "a", "number": ""}, ""},
+		{FromOperator, "ALPACA_PAPER_ACCOUNT", map[string]any{"id": "a", "status": "x"}, "unknown key status"},
+		{FromOperator, "ALPACA_PAPER_ACCOUNT", "a", "must be an object"},
 		// the paid-call switch of the Go bot: operator route only, a boolean
 		{FromAPI, "botModelCalls", true, "operator route"},
 		{FromImport, "botModelCalls", true, "operator route"},
@@ -179,9 +189,18 @@ func TestCheckAllListsEveryRefusal(t *testing.T) {
 
 func TestMaskedHidesSecretsAndLeavesOutOperatorAndUnknownKeys(t *testing.T) {
 	out := Masked(map[string]any{"OPENAI_API_KEY": "sk-fake", "PUSHOVER_USER": "u-fake", "INWORLD_API_KEY": "i-fake", "port": float64(1), "botModelCalls": true,
+		AlpacaKeyID: "invented-key-id", AlpacaSecret: "invented-secret", AlpacaAccount: map[string]any{"id": "a", "number": "1"},
 		"jobOwner.candles": "go", "jobOwner.alerts": "go", "jobOwner.bot": "node", "jobOwner.news": "node"})
 	if want := map[string]any{"OPENAI_API_KEY": Mask, "PUSHOVER_USER": Mask, "INWORLD_API_KEY": Mask, "port": float64(1)}; !maps.Equal(out, want) {
 		t.Fatalf("got %v, want %v", out, want)
+	}
+}
+
+func TestTheAlpacaConnectionIsSecret(t *testing.T) {
+	for _, key := range []string{AlpacaKeyID, AlpacaSecret, AlpacaAccount} {
+		if !IsSecret(key) {
+			t.Error(key, "is no secret")
+		}
 	}
 }
 
