@@ -238,7 +238,7 @@ func (s *Server) answerQuestion(ctx context.Context, b chatQuestion, send func(a
 		return err
 	})
 	if err != nil {
-		return key, err
+		return "", err // a new conversation was rolled back
 	}
 
 	if b.ThreadID == nil {

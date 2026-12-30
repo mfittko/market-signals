@@ -12,6 +12,7 @@ func TestLanguageOf(t *testing.T) {
 		"How far is the euro from one point one zero?":                         {english, english},
 		"Open the alerts page, please.":                                        {english, english},
 		"Stop. What is the price of gold?":                                     {english, english},
+		"Was gold higher yesterday?":                                           {english, german},
 		"WTI?":                                                                 {english, german},
 		"Stop":                                                                 {english, german},
 	} {

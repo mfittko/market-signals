@@ -14,7 +14,7 @@ var (
 	german  = voiceLanguage{"German", "Johanna"}
 
 	englishWords = strings.Fields("the is are and how what where when which please yes no open show switch from of to for my me you it can do does")
-	germanWords  = strings.Fields("der die das den dem und ist sind wie was wo wann welche bitte ja nein aus ein eine einen mir ich nicht von mit auf bis steht zeig zeige schalte mach")
+	germanWords  = strings.Fields("der die das den dem und ist sind wie wo wann welche bitte ja nein aus ein eine einen mir ich nicht von mit auf bis steht zeig zeige schalte mach")
 )
 
 // languageOf returns the language of a question, or the one before when the text does not show it.
