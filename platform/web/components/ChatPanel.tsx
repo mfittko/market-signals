@@ -303,7 +303,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
       </ConfirmDialog>
       {/* only hidden behind the list, because a card keeps its own state */}
       <div className="copilot-body" hidden={listed}>
-        <div className="chat-log" ref={log} tabIndex={-1} role="log" aria-live={voice.state ? 'off' : 'polite'} aria-label="Conversation">
+        <div className="chat-log" ref={log} tabIndex={0} role="log" aria-live={voice.state ? 'off' : 'polite'} aria-label="Conversation">
           {history === 'loading' && <p role="status">Loading conversation…</p>}
           {history === 'failed' && <button onClick={() => pick(threadId!)}>Retry conversation</button>}
           {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask a question. The copilot cannot place trades.</p>}

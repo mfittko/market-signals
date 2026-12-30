@@ -451,6 +451,7 @@ scenario('the keyboard opens and closes the copilot, and in a small window it st
     for (let i = 0; width === 390 && i < 12; i++) {
       await page.keyboard.press(process.platform === 'darwin' ? 'Alt+Tab' : 'Tab');
       if (i === 2) await expect(copilot(page).getByRole('button', { name: 'Close', exact: true })).toBeFocused(); // after New and History
+      if (i === 3) await expect(log).toBeFocused(); // so that the keyboard can scroll a long answer
       const at = await outside();
       if (at) throw new Error(`${current}: Tab ${i + 1} reaches ${at} behind the panel`);
     }

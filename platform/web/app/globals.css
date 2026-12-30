@@ -84,7 +84,7 @@ button.ghost { background: transparent; color: var(--text); border: 1px solid va
 button.danger { background: var(--bad); color: var(--on-bad); }
 select { background: var(--surface); color: var(--text); border: 1px solid var(--field); border-radius: var(--radius); padding: var(--pad-field); min-width: 0; height: 40px; max-width: 100%; } /* the height of a text input; WebKit on macOS ignores the padding and min-height of a select */
 summary { line-height: 40px; }
-button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible, summary:focus-visible, svg:focus-visible, td [role="group"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible, summary:focus-visible, svg:focus-visible, td [role="group"]:focus-visible, [role="log"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 svg:focus-visible { outline-offset: -2px; } /* the buttons above the chart touch it, and an outer ring would cross them */
 .form { display: grid; gap: 10px; }
 .form label { display: grid; gap: 3px; font-size: var(--fs-small); color: var(--muted); }
