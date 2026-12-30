@@ -82,6 +82,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [dictating, setDictating] = useState(false); // a tapped suggestion would discard the recording
   const [error, setError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
@@ -337,7 +338,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
         </div>
         {!voice.state && <div className="chips" role="group" aria-label="Questions about this page">
           {/* the focus leaves the button, which is disabled next, and opens no keyboard of a phone */}
-          {questions.map((q) => <button key={q} type="button" className="ghost" disabled={held} onClick={() => { log.current!.focus({ preventScroll: true }); void send(q); }}>{q}</button>)}
+          {questions.map((q) => <button key={q} type="button" className="ghost" disabled={held || dictating} onClick={() => { log.current!.focus({ preventScroll: true }); void send(q); }}>{q}</button>)}
         </div>}
       </div>
       {voice.state && <VoiceBar voice={voice} onGone={() => returnFocus(voiceButton.current)} />}
@@ -351,7 +352,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
         <div className="chat-buttons">
           {!voice.state && !busy && <button type="button" className="ghost" ref={voiceButton} disabled={occupied || history !== 'ready'} onClick={talk}>Voice</button>}
           {/* its removal ends a recording, so no closed panel records */}
-          {shown && !voice.state && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => { add(words); returnFocus(input.current); }} />}
+          {shown && !voice.state && !busy && !deleting && <Microphone key={threadId} onActive={setDictating} onError={setError} onText={(words) => { add(words); returnFocus(input.current); }} />}
           {voice.state ? null : busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={blocked}>Send</button>}
         </div>
       </form>

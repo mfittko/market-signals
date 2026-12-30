@@ -336,10 +336,18 @@ scenario('a voice recording continues over a page change and ends with the panel
   await openCopilotOn(page, '/portfolio');
   const mic = (name) => copilot(page).getByRole('button', { name, exact: true });
   const filter = page.getByRole('combobox', { name: 'Filter by instrument', exact: true });
-  const record = async () => { await press(mic('Start recording'), 'Start recording', 'console.log'); await see(mic('Stop recording'), 'Stop recording', 'console.log'); };
+  const questions = (state, when) => expect(suggestions(page).and(page.locator(`:${state}`)), `${state} suggestions ${when}`).toHaveCount(3);
+  const record = async () => {
+    await questions('enabled', 'before a recording');
+    await press(mic('Start recording'), 'Start recording', 'console.log');
+    await see(mic('Stop recording'), 'Stop recording', 'console.log');
+    await questions('disabled', 'during a recording');
+  };
   await record();
   await goTo(page, '/runs');
   await press(mic('Stop recording'), 'Stop recording after the page change', 'console.log');
+  await see(mic('Transcribing…'), 'Transcribing…', 'console.log');
+  await questions('disabled', 'during the transcription');
   await filter.focus().then(answer.resolve); // the text arrives while the operator uses the page
   await holds(messageField(page), 'spoken words', 'console.log');
   await expect(filter).toBeFocused();
@@ -353,6 +361,7 @@ scenario('a voice recording continues over a page change and ends with the panel
   await press(mic('Stop recording'), 'Stop recording in the opened panel', 'console.log');
   await holds(messageField(page), 'spoken words spoken words', 'console.log');
   await expect(messageField(page)).toBeFocused();
+  await questions('enabled', 'after the text arrived');
   if (clips !== 2) throw new Error(`${current}: ${clips} clips were sent, want two`);
 });
 
