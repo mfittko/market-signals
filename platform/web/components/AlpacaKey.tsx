@@ -2,16 +2,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { api, type ApiError } from '@/lib/api';
-import { operatorWrite } from '@/lib/settings';
+import { operatorFailure, operatorWrite } from '@/lib/settings';
 import { Card, ConfirmDialog } from '@/components/ui';
 
 type State = { connected: boolean; numberEnd: string };
 type Account = { id: string; number: string; status: string; currency: string; value: string };
 
-function refusal({ status, code, message, body }: ApiError): string {
-  if (status === 401 && !code) return 'The api did not accept the operator token. The token is wrong, or MS_OPERATOR_TOKEN is not set.';
-  // without an answer of the api, the message comes from the browser and can hold the token
-  return body?.error ? message : 'The answer was lost. Check the state shown on this card.';
+function refusal(e: ApiError): string {
+  const { badToken, text } = operatorFailure(e);
+  if (badToken) return 'The api did not accept the operator token. The token is wrong, or MS_OPERATOR_TOKEN is not set.';
+  return text ?? 'The answer was lost. Check the state shown on this card.';
 }
 
 // The connection of the Alpaca test account. The first request only checks the key, and the operator then confirms the

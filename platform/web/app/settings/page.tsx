@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { api, slugOf, type ApiError, type BotPause, type Health } from '@/lib/api';
 import { pairOf, pausesOf } from '@/lib/bots';
-import { LABELS, loadSettings, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
+import { LABELS, loadSettings, operatorFailure, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
 import { AlertsCard, CardSave, DesignCard, FilterCard, GRANS, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
@@ -260,11 +260,10 @@ function PaidDecisions({ health, opened, changed }: { health?: Health; opened: (
       dialog.current?.close();
       changed(stored);
     } catch (e) {
-      const { status, code, message, body } = e as ApiError;
-      // without an answer of the api, the message comes from the browser and can hold the token
-      setRefusal(status === 401 && !code ? 'Not changed. The api did not accept the operator token.' : body?.error ? `Not changed. ${message}.` : 'The change was not confirmed. Check the state shown on the card.');
+      const { badToken, text } = operatorFailure(e as ApiError);
+      setRefusal(badToken ? 'Not changed. The api did not accept the operator token.' : text !== undefined ? `Not changed. ${text}.` : 'The change was not confirmed. Check the state shown on the card.');
       token.current?.focus();
-      if (!body?.error) changed(); // the api may have stored the change
+      if (text === undefined) changed(); // the api may have stored the change
     }
     setBusy(false);
   };
