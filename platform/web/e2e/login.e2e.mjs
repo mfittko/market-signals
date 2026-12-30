@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,6 +32,19 @@ async function freePort() {
   return port;
 }
 
+const WEB = fileURLToPath(new URL('..', import.meta.url));
+
+// The browser cannot send a WebSocket to another api, so this copy of the built console forwards to the api of its scenario.
+function consoleFor(api, dir) {
+  const app = join(dir, 'console'), manifest = join(app, '.next/routes-manifest.json');
+  cpSync(join(WEB, '.next'), join(app, '.next'), { recursive: true, filter: (path) => path !== join(WEB, '.next/cache') });
+  for (const name of ['node_modules', 'package.json', 'next.config.ts']) symlinkSync(join(WEB, name), join(app, name));
+  const text = readFileSync(manifest, 'utf8'), forward = /http:\/\/[^/"]+(?=\/api\/v1\/)/;
+  assert.match(text, forward);
+  writeFileSync(manifest, text.replace(forward, api));
+  return app;
+}
+
 const running = (child) => child.exitCode === null && child.signalCode === null; // a signal leaves exitCode null
 
 async function startStack(login) {
@@ -46,8 +59,8 @@ async function startStack(login) {
   };
   let log = '';
   const children = [];
-  const start = (bin, args, extra) => {
-    const child = spawn(bin, args, { env: { ...env, ...extra }, cwd: fileURLToPath(new URL('..', import.meta.url)), stdio: ['ignore', 'pipe', 'pipe'] });
+  const start = (bin, args, extra, cwd = WEB) => {
+    const child = spawn(bin, args, { env: { ...env, ...extra }, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     for (const out of [child.stdout, child.stderr]) out.on('data', (d) => { log += d; });
     children.push(child);
     return child;
@@ -76,7 +89,7 @@ async function startStack(login) {
       INSERT INTO chat_threads (source_key, title, created_at) VALUES ('go:thread:e2e', 'Earlier question', '2026-01-02T12:00:00.000000Z');
       INSERT INTO chat_messages (source_key, thread_key, role, content, created_at) VALUES ('go:message:e2e', 'go:thread:e2e', 'user', 'What did I ask?', '2026-01-02T12:00:00.000000Z')`);
     store.close();
-    await answers(start(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(webPort), '-H', '127.0.0.1']), base);
+    await answers(start(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(webPort), '-H', '127.0.0.1'], {}, consoleFor(api, dir)), base);
   } catch (e) { await stack.stop(); throw e; }
   return stack;
 }
@@ -252,6 +265,24 @@ await scenario('with a session only an answer that asks for a login opens the fo
   assert.equal(await form(page).count(), 0);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await form(page).waitFor();
+});
+
+await scenario('the console forwards the voice connection only with a login', `${NAME}:${PASSWORD}`, 1440, async ({ page, base }) => {
+  // the api of this scenario has no key of the voice provider, so an open connection gets that error
+  const voice = () => page.evaluate(() => new Promise((done) => {
+    const socket = new WebSocket(`ws://${location.host}/api/v1/voice`), got = [];
+    socket.onopen = () => socket.send(JSON.stringify({ type: 'start', sampleRate: 48000, page: 'portfolio', tz: 'Europe/Berlin' }));
+    socket.onmessage = (e) => { got.push(JSON.parse(e.data)); socket.close(); };
+    socket.onclose = () => done(got);
+  }));
+  await page.goto(`${base}/portfolio`);
+  await form(page).waitFor();
+  assert.deepEqual(await voice(), [], 'a connection without a login got a message');
+  await logIn(page);
+  const [refused, ...more] = await voice();
+  assert.equal(refused?.type, 'error');
+  assert.match(refused.error, /Store INWORLD_API_KEY in Settings/);
+  assert.deepEqual(more, []);
 });
 
 await scenario('a logout ends the session of this browser', `${NAME}:${PASSWORD}`, 390, async ({ page, base }) => {

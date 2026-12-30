@@ -46,13 +46,19 @@ func (p pipes) Addr() net.Addr { return &net.IPAddr{} }
 // Start returns the transport to the double, and a func that ends all goroutines when no connection is open.
 func (d *VoiceDouble) Start() (http.RoundTripper, func()) {
 	d.Out = make(chan VoiceEvent, 100)
-	p, srv := make(pipes, 5), &http.Server{Handler: d}
+	return Serve(d)
+}
+
+// Serve runs h on pipes in memory and returns the transport to it, and a func that ends it.
+func Serve(h http.Handler) (http.RoundTripper, func()) {
+	p, srv := make(pipes, 5), &http.Server{Handler: h}
 	go srv.Serve(p)
-	transport := &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+	dial := func(context.Context, string, string) (net.Conn, error) {
 		client, server := net.Pipe()
 		p <- server
 		return client, nil
-	}}
+	}
+	transport := &http.Transport{DialContext: dial, DialTLSContext: dial}
 	return transport, func() {
 		transport.CloseIdleConnections()
 		srv.Close()
@@ -75,7 +81,9 @@ func (d *VoiceDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.CloseNow()
+	ended := make(chan struct{})
 	go func() { // a writer of its own, as the network between the two sides
+		defer close(ended)
 		for {
 			select {
 			case <-r.Context().Done():
@@ -121,8 +129,12 @@ func (d *VoiceDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, e := range reply {
 			if e["type"] == "stop reading" {
 				time.Sleep(time.Minute)
-			} else {
-				d.Out <- e
+				continue
+			}
+			select {
+			case d.Out <- e:
+			case <-ended: // nobody sends it any more
+				return
 			}
 		}
 	}

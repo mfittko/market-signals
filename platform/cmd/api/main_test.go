@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/api"
 	"github.com/mfittko/market-signals/platform/internal/db"
@@ -33,6 +35,7 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/runtime"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
+	"github.com/mfittko/market-signals/platform/internal/spend"
 	"github.com/mfittko/market-signals/platform/internal/strategy"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
@@ -1037,6 +1040,65 @@ func TestShutdownEndsAnOpenStreamBeforeThePoolCloses(t *testing.T) {
 	ev := rec.list()
 	if s, c := slices.Index(ev, "stream returned"), slices.Index(ev, "pool closed"); s < 0 || c < s {
 		t.Fatalf("the stream handler must return before the pool closes: %q", ev)
+	}
+}
+
+func TestShutdownStoresTheCostOfAnOpenVoiceAnswer(t *testing.T) {
+	double := &testutil.VoiceDouble{Answers: [][]testutil.VoiceEvent{{testutil.Created, testutil.Said("Oil")}}}
+	provider, stopProvider := double.Start()
+	defer stopProvider()
+	store := testutil.DB(t)
+	if _, _, err := settings.Write(t.Context(), store, settings.FromAPI, map[string]any{settings.InworldKey: testutil.VoiceKey}, nil); err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.DiscardHandler)
+	cfg := api.Config{VoiceTransport: provider}
+	configureChat(&cfg, store, "", log)
+	srv := api.New(cfg, queue.NewDB(store), log)
+	var rec recorder
+	var passes atomic.Int32
+	served, done := make(chan struct{}), make(chan error, 1)
+	p := testPlane(freeAddr(t), &rec, &passes, served)
+	p.handler, p.stopStreams, p.waitSession = srv.Handler(), srv.StopStreams, srv.WaitVoice
+	var rows string
+	p.close = func() {
+		if err := store.QueryRow(`SELECT group_concat(concat_ws(' ', model, estimated), ', ' ORDER BY id) FROM model_spend`).Scan(&rows); err != nil {
+			t.Error(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { done <- run(ctx, p) }()
+	awaitServe(t, served, done)
+
+	conn, _, err := websocket.Dial(t.Context(), "ws://"+p.addr+"/api/v1/voice", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	if err := conn.Write(t.Context(), websocket.MessageText, []byte(`{"type":"start","sampleRate":16000,"page":"desk","tz":"UTC"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ready, err := conn.Read(t.Context()); err != nil || string(ready) != `{"type":"ready"}` {
+		t.Fatalf("%s, %v", ready, err)
+	}
+	double.Out <- testutil.VoiceEvent{"type": runtime.Transcript, "transcript": "Is oil up?"}
+	for i := 0; double.Count("response.create") == 0; i++ {
+		if i == 1000 {
+			t.Fatal("no response started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	stopped := time.Now()
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(stopped); took > 5*time.Second {
+		t.Errorf("the stop took %v", took)
+	}
+	if want := spend.VoiceListening + " 1, gpt-5.4-mini 1, " + spend.VoiceSpeaking + " 1"; rows != want {
+		t.Errorf("rows before the database closes: %s, want %s", rows, want)
 	}
 }
 

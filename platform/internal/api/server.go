@@ -58,6 +58,8 @@ type Config struct {
 	// Native chat requires both a model and a template of tool providers.
 	ChatModel func(context.Context) (runtime.Chatter, error)
 	ChatTools *chat.ToolGateway
+	// VoiceTransport connects to the voice provider; nil means the default transport, tests connect a double.
+	VoiceTransport http.RoundTripper
 	// Complete answers one plain chat turn for strategy coaching and news triage. The api always sets it; an
 	// unconfigured model returns a not_configured runtime.ModelError, which the callers treat like nil.
 	Complete func(ctx context.Context, messages []map[string]any) (string, error)
@@ -98,9 +100,10 @@ type Server struct {
 	tails tailCache
 	// windows holds the live route's whole windows of pairs without fresh stored bars, for the market pages and the tiles.
 	windows tailCache
-	// streamsDone closes once at shutdown and ends every open event stream; other requests keep their context.
+	// streamsDone closes once at shutdown and ends every open event stream and the voice session; other requests keep their context.
 	streamsDone chan struct{}
 	stopOnce    sync.Once
+	voice       *voiceRoute
 	proposals   sync.Map // confirmation key -> pendingProposal
 	proposalNow func() time.Time
 	sessionNow  func() time.Time
@@ -116,11 +119,12 @@ func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
 	s.gw.Predictions.LoadCandles = s.predictionCandles
 	bi, _ := debug.ReadBuildInfo()
 	s.bld = buildFields(bi, executableTime())
+	s.voice = &voiceRoute{log: log, origins: cfg.AllowedOrigins, stop: s.streamsDone, prepare: s.voiceConfig, answer: s.answerQuestion}
 	s.routes()
 	return s
 }
 
-// StopStreams ends every open event stream, so a graceful shutdown does not wait on them. Safe to call twice.
+// StopStreams ends every open event stream and the voice session, so a graceful shutdown does not wait on them. Safe to call twice.
 func (s *Server) StopStreams() { s.stopOnce.Do(func() { close(s.streamsDone) }) }
 
 // buildFields reports the commit from the Go VCS stamp. A binary built without VCS info (go test) reports "unknown".
@@ -242,6 +246,7 @@ func (s *Server) routes() {
 		m.HandleFunc("DELETE /api/v1/chat/threads/{thread}", s.chatDelete)
 		m.HandleFunc("POST /api/v1/chat/confirm", s.chatConfirm)
 		m.HandleFunc("POST /api/v1/chat/undo", s.chatUndo)
+		m.Handle("GET /api/v1/voice", s.voice)
 	}
 	m.HandleFunc("GET /api/v1/agents", s.listAgents)
 	m.HandleFunc("GET /api/v1/desk", s.desk)

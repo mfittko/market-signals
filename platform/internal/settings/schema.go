@@ -44,6 +44,9 @@ const NoTradeGate = "noTradeGateEnabled"
 // BotModelCalls allows the paid model calls of the Go bot. An unset key reads as off.
 const BotModelCalls = "botModelCalls"
 
+// InworldKey is the key of the voice provider.
+const InworldKey = "INWORLD_API_KEY"
+
 var schema = func() map[string]spec {
 	s := map[string]spec{
 		NoTradeGate:                 {check: boolean},
@@ -91,7 +94,7 @@ var schema = func() map[string]spec {
 		"llmDailyCapUsd":            {check: dailyCap},
 		"llmModelPrices":            {check: modelPrices},
 	}
-	for _, k := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "NEWSAPI_AI_KEY", "GNEWS_KEY", "PUSHOVER_TOKEN", "PUSHOVER_USER", "sttOpenaiKey", "TYPESAFE_API_KEY", "INWORLD_API_KEY"} {
+	for _, k := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "NEWSAPI_AI_KEY", "GNEWS_KEY", "PUSHOVER_TOKEN", "PUSHOVER_USER", "sttOpenaiKey", "TYPESAFE_API_KEY", InworldKey} {
 		s[k] = spec{check: text, secret: true}
 	}
 	for _, k := range []string{"notesFile", "piBin", "claudeBin", "notifierBin", "sttBin"} {

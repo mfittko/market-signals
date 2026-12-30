@@ -187,6 +187,8 @@ Known limits:
 
 - A logout removes the cookie from one browser only. A copied cookie works until its 30 days end or the password changes.
 - An open event stream continues until it reconnects.
+- An open [voice session](#voice-conversation) continues after a logout or an expired login until it ends, at most 10 minutes
+  after its start. In that time it still answers questions and can switch an alert rule or store an inactive draft.
 - The browser also sends the cookie to other programs on the same host name with another port. Give a public copy its own
   host name.
 - When a session ends while you type in the console, the login loses the text. This can happen once in 30 days.
@@ -258,7 +260,7 @@ through `-db` or `MS_DB_PATH`, and `scripts/dev.sh` passes `MS_DB_PATH` to the a
 | Epic text | Prototype |
 |---|---|
 | Chi, pgx, sqlc | stdlib `net/http`, `database/sql` with `modernc.org/sqlite`, hand-written SQL |
-| WebSocket | Server-Sent Events over the durable event log, resumable with `Last-Event-ID` |
+| WebSocket | Server-Sent Events over the durable event log, resumable with `Last-Event-ID`. Only the [voice conversation](#voice-conversation) uses a WebSocket |
 | Tailwind, shadcn, TanStack Query | plain CSS and `fetch` |
 | Awaiting approval state | present in the schema, unused because nothing executes |
 | Pi runtime | not built; see the spike findings |
@@ -727,6 +729,64 @@ a watched pair, the activation of a strategy version and the start of an agent c
   is reached. An unknown id answers 404.
 - Undo of a switch-on mutes the rule without the mark `muted by the copilot`, because the operator clicked. When the operator
   mutes such a rule and unmutes it again, Undo still mutes it, because the rule has the state that the copilot set.
+
+### Voice conversation
+
+`GET /api/v1/voice` opens a WebSocket between the browser and the api (`internal/api/voice.go`). The api opens a second one to
+the voice provider Inworld (`internal/runtime/voice.go`). The key, the tools and the limits stay on the server. It is a
+WebSocket because the sound of the microphone goes up while the sound of an answer comes down. With POST and Server-Sent Events
+it would need ten requests in each second. No page of the console opens this route yet.
+
+The provider turns the speech into text. `answerQuestion` then stores and answers this text as it does for a typed question, with
+the same input, tools, cards and events. The system text for voice has one more part, which asks for a short spoken answer.
+
+- The route needs the [login](#login) and an origin of the console or of `MS_ALLOWED_ORIGINS`. It checks both only when the
+  WebSocket opens. After these two checks each failure is an event `error`, because browser code cannot read a refused WebSocket.
+- The key is `INWORLD_API_KEY` in the settings. `PATCH /api/v1/settings` stores it, and reads show only a mask.
+- One session runs in each api process. A new start ends the older one.
+
+Messages of the browser. A message has at most 64 KiB, and one with an unknown field or type ends the session:
+
+| Message | Meaning |
+|---|---|
+| `{"type":"start","sampleRate":48000,"tz":...,"page":...,"threadId":...}` | the first message, within 10 seconds. `sampleRate` is from 8,000 to 48,000. `tz` and the fields of the page are those of `POST /api/v1/chat`. Without `threadId`, the first question starts a conversation |
+| binary | sound of the microphone, 16-bit mono, in pieces of 100 ms, only after `ready` |
+| `{"type":"page","tz":...,"page":...}` | the page changed. The next question carries it |
+| `{"type":"pause"}`, `{"type":"resume"}` | the microphone stops for a dialog, and starts again |
+| `{"type":"stop"}` | ends the present answer and the questions that wait. Each is stored with `(interrupted)`. Voice goes on |
+
+To end voice, the browser closes the connection.
+
+Messages of the api:
+
+| Message | Meaning |
+|---|---|
+| `{"type":"ready"}` | the provider is ready for sound |
+| `{"type":"speech"}` | the operator began to speak. The browser drops the sound that it has not played |
+| `{"type":"question","text":...}` | the transcript of a question. Its answer starts now |
+| binary | sound of the answer, 16-bit mono with 24,000 samples in each second |
+| `thread`, `turn`, `tool`, `open`, `fill`, `change`, `delta`, `card`, `done` | the events of `POST /api/v1/chat` |
+| `{"type":"error","error":...}` | the last message: the reason for the end and the recovery. The api closes the connection within 1 second |
+
+- After `speech` and after its own `stop`, the browser drops each sound until the next `question`. One piece can still be on its way.
+- Speech or `stop` during an answer ends it and the questions that wait. The text so far is stored with `(interrupted)` at its end,
+  and a card that was already made appears. Each waiting question still gets its event `question`, and its stored answer is only
+  `(interrupted)`. A tool that runs ends first, and the later tool calls of that round do nothing. The next question waits for this
+  end.
+- The api finds the language of a question by umlauts and two short lists of words, and it uses the voice Johanna for German and
+  Dennis for English. A question without a clear language keeps the language of the answer before. The first one is English.
+- The session ends after 20 seconds without speech while it listens, after 10 seconds without sound of the microphone, after 10
+  minutes, when more sound arrives than the time since `ready` plus 5 seconds allows, when the browser reads too slowly, and when an
+  answer to a ping is missing. A ping goes out each 15 seconds. After `pause`, the 20 and the 10 seconds do not count.
+- A question with more than 4,000 characters, or a question while 8 are open, also ends the session.
+- Speech that the provider cannot turn into text gets no answer. Voice goes on, with the same limits.
+- An answer that ends with an error ends the session, because late messages of the provider could end the next answer. A provider
+  that reads nothing for 10 seconds ends it too.
+- The start stores one row for 600 seconds of listening in `model_spend`. Each response of the provider adds two rows, for the
+  language model and for the spoken characters. At the daily limit, or when the spend cannot be read or stored, voice ends.
+- When the api stops, it ends the session and waits until the rows of the open response are stored, within its 5 seconds.
+- The log has the time from the end of speech to the first sound of each answer (`firstSoundMs`), the cause of an answer that failed
+  in the platform, and the reason for each end. It holds no sound, no transcript and no key.
 
 ## Follow-through watches
 
