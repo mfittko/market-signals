@@ -740,6 +740,7 @@ func TestVoiceStartIsRefused(t *testing.T) {
 		change  func(*Server)
 		status  int
 		want    runtime.VoiceError
+		cause   string // in the log
 		connect int
 	}{
 		"no key": {change: func(s *Server) {
@@ -748,8 +749,9 @@ func TestVoiceStartIsRefused(t *testing.T) {
 			}
 		}, want: errVoiceKey},
 		"at the daily limit":  {change: spent(5, nil), want: runtime.ErrVoiceLimit},
-		"unknown spend":       {change: spent(0, errors.New("disk")), want: runtime.ErrVoiceSpend},
-		"no row of listening": {change: func(s *Server) { seedExec(t, s, `DROP TABLE model_spend; CREATE TABLE model_spend (at, cost_usd)`) }, want: runtime.ErrVoiceSpend},
+		"unknown spend":       {change: spent(0, errors.New("disk")), want: runtime.ErrVoiceSpend, cause: "disk"},
+		"unread instruments":  {change: func(s *Server) { seedExec(t, s, `ALTER TABLE instruments RENAME TO gone`) }, want: errVoiceFailed, cause: "instruments"},
+		"no row of listening": {change: func(s *Server) { seedExec(t, s, `DROP TABLE model_spend; CREATE TABLE model_spend (at, cost_usd)`) }, want: runtime.ErrVoiceSpend, cause: "call_site"},
 		"refused by the provider": {change: func(*Server) {}, status: http.StatusUnauthorized,
 			want: runtime.ErrVoiceConnect, connect: 1},
 	} {
@@ -759,11 +761,16 @@ func TestVoiceStartIsRefused(t *testing.T) {
 			r := newVoiceRig(t, &testutil.VoiceDouble{Status: tc.status}, s)
 			connections := countConnections(s)
 			tc.change(s)
+			var log bytes.Buffer
+			s.log = slog.New(slog.NewTextHandler(&log, nil))
 			got := r.dial(voiceStart).until("error")
 			if !reflect.DeepEqual(got, []event{{"type": "error", "error": string(tc.want)}}) || *connections != tc.connect {
 				t.Errorf("%v with %d connections", got, *connections)
 			}
 			r.open.Wait()
+			if !strings.Contains(log.String(), tc.cause) || (tc.cause == "") != (log.Len() == 0) {
+				t.Errorf("log %q", &log)
+			}
 			if tc.connect == 1 {
 				var row string
 				if err := s.st.DB.QueryRow(`SELECT concat_ws(' ', call_site, provider, model, prompt_tokens, estimated) FROM model_spend`).Scan(&row); err != nil || row != "voice inworld "+spend.VoiceListening+" 600 1" {
@@ -819,4 +826,33 @@ func TestVoiceNeedsALoginAndAnAllowedOrigin(t *testing.T) {
 	c.send(voiceStart)
 	c.until("ready")
 	conn.CloseNow()
+}
+
+func TestVoiceComparesAnAllowedOriginAsText(t *testing.T) {
+	r := newVoiceRig(t, &testutil.VoiceDouble{}, nil)
+	for _, tc := range []struct {
+		allowed, origin string
+		status          int
+	}{
+		{"[::1]:3737", "http://[::1]:3737", http.StatusSwitchingProtocols},
+		{"console.test", "https://console.test", http.StatusSwitchingProtocols},
+		{"console.test", "https://other.test", http.StatusForbidden},
+		{"*", "https://other.test", http.StatusForbidden},
+		{"othe?.test", "https://other.test", http.StatusForbidden},
+		{`\other.test`, "https://other.test", http.StatusForbidden},
+	} {
+		r.origins = []string{tc.allowed}
+		conn, res, err := websocket.Dial(t.Context(), "ws://localhost/api/v1/voice", &websocket.DialOptions{HTTPClient: &http.Client{Transport: r.console},
+			HTTPHeader: http.Header{"Origin": {tc.origin}}})
+		if res == nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != tc.status {
+			t.Errorf("%s from %s: %d", tc.allowed, tc.origin, res.StatusCode)
+		}
+		if conn != nil {
+			conn.CloseNow()
+		}
+		r.open.Wait()
+	}
 }

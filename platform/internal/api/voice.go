@@ -36,8 +36,12 @@ const (
 	voiceMaxInput = 128         // messages of the browser that wait, more than voiceWait has with pieces of 100 ms
 	voiceMaxQueue = 1024        // messages that wait for the browser
 	voiceMaxTurns = 8           // the present answer and the questions that wait for it
-	voicePlayRate = 2 * 24_000  // bytes in a second of the sound of an answer
+
+	voicePlayRate = 2 * runtime.VoiceSoundRate // bytes in a second of the sound of an answer
 )
+
+// literalOrigin escapes an allowed origin, because the library reads it as a pattern of path.Match.
+var literalOrigin = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 
 // The reasons for the end of a session. The console shows them.
 const (
@@ -121,28 +125,35 @@ func (s *Server) voiceConfig(ctx context.Context) (runtime.VoiceConfig, error) {
 		spent, limit, err := spendToday(ctx, s.st.DB, time.Now())
 		return spend.CapReached(spent, limit), err
 	}}
+	failed := func(cause error, reason runtime.VoiceError) (runtime.VoiceConfig, error) {
+		s.log.Error("voice start failed", "err", cause)
+		return cfg, reason
+	}
 	snap, err := settings.Load(ctx, s.st.DB)
 	if err != nil {
-		return cfg, errVoiceFailed
+		return failed(err, errVoiceFailed)
 	}
 	key, _ := snap.Values[settings.InworldKey].(string)
 	if cfg.Key = strings.TrimSpace(key); cfg.Key == "" {
 		return cfg, errVoiceKey
 	}
 	if reached, err := cfg.CapReached(ctx); err != nil {
-		return cfg, runtime.ErrVoiceSpend
+		return failed(err, runtime.ErrVoiceSpend)
 	} else if reached {
 		return cfg, runtime.ErrVoiceLimit
 	}
 	var names []byte
-	if err := s.st.DB.QueryRowContext(ctx, `SELECT json_group_array(name ORDER BY name) FROM instruments`).Scan(&names); err != nil || json.Unmarshal(names, &cfg.Words) != nil {
-		return cfg, errVoiceFailed
+	if err := s.st.DB.QueryRowContext(ctx, `SELECT json_group_array(name ORDER BY name) FROM instruments`).Scan(&names); err != nil {
+		return failed(err, errVoiceFailed)
+	}
+	if err := json.Unmarshal(names, &cfg.Words); err != nil {
+		return failed(err, errVoiceFailed)
 	}
 	cfg.Words = append(cfg.Words, "WTI", "Nasdaq") // the short names that the trials misheard
 	// The provider bills an open microphone for its complete time, so one row covers the longest session.
-	if cfg.Record(ctx, runtime.SpendCall{CallSite: spend.Voice, Provider: runtime.VoiceProvider, Model: spend.VoiceListening,
-		PromptTokens: int64(voiceLength.Seconds()), Estimated: true}) != nil {
-		return cfg, runtime.ErrVoiceSpend
+	if err := cfg.Record(ctx, runtime.SpendCall{CallSite: spend.Voice, Provider: runtime.VoiceProvider, Model: spend.VoiceListening,
+		PromptTokens: int64(voiceLength.Seconds()), Estimated: true}); err != nil {
+		return failed(err, runtime.ErrVoiceSpend)
 	}
 	return cfg, nil
 }
@@ -164,7 +175,11 @@ func (s *Server) WaitVoice(ctx context.Context) {
 func (v *voiceRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	v.open.Add(1)
 	defer v.open.Done()
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: v.origins})
+	var origins []string
+	for _, o := range v.origins {
+		origins = append(origins, literalOrigin.Replace(o))
+	}
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: origins})
 	if err != nil {
 		return // Accept has answered
 	}

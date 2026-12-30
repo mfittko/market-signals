@@ -29,6 +29,8 @@ const (
 	voiceSilence  = 10 * time.Second // the longest wait for a message of the provider
 	voiceMessage  = 1 << 20          // bytes
 	interrupted   = "(interrupted)"
+
+	VoiceSoundRate = 24_000 // samples in a second of the sound of an answer
 )
 
 // VoiceError is the reason of a failed voice call. Its text is fixed, so it never holds a key, a transcript or a text of
@@ -220,7 +222,7 @@ func (s *VoiceSession) configure(ctx context.Context, instructions string, tools
 		"audio": map[string]any{
 			"input": map[string]any{"format": pcm(s.SampleRate), "transcription": transcription,
 				"turn_detection": map[string]any{"type": "semantic_vad", "eagerness": "high", "create_response": false, "interrupt_response": true}},
-			"output": map[string]any{"format": pcm(24_000), "voice": s.Voice, "model": spend.VoiceSpeaking},
+			"output": map[string]any{"format": pcm(VoiceSoundRate), "voice": s.Voice, "model": spend.VoiceSpeaking},
 		},
 	}
 	if len(tools) > 0 {
@@ -262,7 +264,7 @@ type VoiceAnswer struct {
 	Session  *VoiceSession
 	Voice    string           // the name of the voice, as Dennis
 	Language string           // the English name of the language, as German
-	Sound    func(pcm []byte) // gets the sound in order, 16-bit mono with 24,000 samples in each second; it must not block
+	Sound    func(pcm []byte) // gets the sound in order, 16-bit mono with VoiceSoundRate samples in each second; it must not block
 
 	sent   int    // the messages of the request that the provider has
 	size   int    // the bytes of the input at the provider
