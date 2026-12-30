@@ -2863,7 +2863,7 @@ Object.assign(PAGE_CHECKS, {
     expect(texts.includes('15.5'), 'the texts of the page were not recorded');
     expect(!texts.includes('7777.5') && !texts.includes(READ_ERROR), 'an older read replaced the result of a newer one');
   },
-  'at every size the copilot stands beside the page or covers it, with the message field and Send in the window, and its bubble covers no control at the end of a page': async (page) => {
+  'at every size the copilot stands beside the page or covers it, with a wide message field and its buttons in the window, and its bubble covers no control at the end of a page': async (page) => {
     const reply = `The setup:\n\n- a_word_without_a_place_for_a_break_${'x'.repeat(80)}\n\n| ${'A wide column | '.repeat(8)}\n|${'---|'.repeat(8)}\n| ${'value | '.repeat(8)}\n\n${'A sentence of the answer. '.repeat(40)}`;
     const answer = [{ type: 'turn', id: 'go:message:e2e' }, { type: 'tool', name: 'sentinel_news', state: 'done' }, { type: 'delta', text: reply }, { type: 'done', reply }];
     const measure = async (what, open, sizes) => {
@@ -2886,14 +2886,18 @@ Object.assign(PAGE_CHECKS, {
           continue;
         }
         const now = await page.evaluate(() => {
-          const box = (selector) => { const { left, right, top, bottom } = document.querySelector(selector).getBoundingClientRect(); return { left, right, top, bottom }; };
+          const edges = (el) => { const { left, right, top, bottom } = el.getBoundingClientRect(); return { left, right, top, bottom }; }, box = (selector) => edges(document.querySelector(selector));
+          const panel = document.querySelector('.copilot'), { paddingLeft, paddingRight } = getComputedStyle(panel);
           // the top of the questions with the conversation at its start and at its end
           const boxes = document.querySelectorAll('.copilot-body, .copilot-body .chat-log');
           const asks = [0, 1e6].map((y) => { boxes.forEach((el) => el.scrollTo(0, y)); return box('.copilot-body > .chips').top; });
-          return { asks, panel: box('.copilot'), page: box('.page'), menu: box('.nav').bottom, parts: [box('.copilot textarea'), box('.chat-form [type=submit]')], chart: document.querySelector('.chart-card')?.getBoundingClientRect().width ?? (location.pathname.startsWith('/instruments/') ? 0 : null) };
+          return { asks, panel: box('.copilot'), page: box('.page'), menu: box('.nav').bottom, inner: panel.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight), parts: [box('.copilot textarea'), ...[...document.querySelectorAll('.chat-form button')].map(edges)], chart: document.querySelector('.chart-card')?.getBoundingClientRect().width ?? (location.pathname.startsWith('/instruments/') ? 0 : null) };
         });
         const said = `${at}: ${JSON.stringify(now)}`, { panel } = now;
         expect(now.parts.every((b) => b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height && b.bottom - b.top >= 40), said);
+        // the buttons stand in one line, and a panel without the place for them beside 400 px gives the field its full inner width
+        const [field, ...buttons] = now.parts, width = field.right - field.left;
+        expect(buttons.length > 1 && buttons.every((b) => b.top === buttons[0].top) && (now.inner < 500 ? Math.abs(width - now.inner) <= 0.5 : width >= 400), said);
         expect(panel.right === size.width && panel.bottom === size.height, said);
         // a panel of at least 560 px keeps the questions above the field, and in a lower one they scroll with the conversation
         expect(panel.bottom - panel.top >= 560 ? now.asks[0] === now.asks[1] && now.asks[1] < now.parts[0].top : now.asks[0] > now.asks[1], said);

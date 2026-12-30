@@ -193,12 +193,20 @@ scenario('an answer continues over two quick page changes, and each question car
   expect(sent).toEqual(want);
 });
 
-scenario('the copilot names the data of each page, and its questions only fill the message field', async (page) => {
+const suggestions = (page) => copilot(page).getByRole('group', { name: 'Questions about this page', exact: true }).getByRole('button');
+
+scenario('the copilot names the data of each page, and a tap or a double click on a suggestion sends it once and keeps the typed text', async (page) => {
   const name = 'e2e-copilot';
   await createStrategy(name, 'Text of the copilot check.');
   const chats = await holdChats(page), sees = copilot(page).locator('.copilot-sees'), want = [];
-  const questions = copilot(page).getByRole('group', { name: 'Questions about this page', exact: true }).getByRole('button');
+  const questions = suggestions(page), answer = () => chats.send(want.length - 1, { type: 'turn', id: `go:message:${want.length}` }, { type: 'done', reply: `Answer ${want.length}` });
+  const sent = async (what) => {
+    await expect(messageField(page), what).toHaveValue('Typed.');
+    expect((await chats.requests()).map(({ tz, ...rest }) => rest), `requests after ${what}`).toEqual(want);
+  };
+  const disabled = async (when) => { for (const q of await questions.all()) await expect(q, when).toBeDisabled(); };
   await openCopilotOn(page, '/');
+  await messageField(page).fill('Typed.');
   for (const [path, line, view, question] of [
     ['/', 'Sees Desk: system state, bots and instrument names', { page: 'desk' }, 'Which bots are on?'],
     ['/instruments/smoke-test?granularity=M5', 'Sees Smoke test, M5: candles, signals and your standing rules', { page: 'instrument', instrument: 'SMOKE/TEST', granularity: 'M5' }, 'Explain the last signal'],
@@ -214,17 +222,28 @@ scenario('the copilot names the data of each page, and its questions only fill t
     await goTo(page, path);
     await expect(sees).toHaveText(line, { timeout: WAIT_MS });
     await expect(questions).toHaveCount(3);
-    // a tap keeps the typed text and sends nothing, also while the answer of the page before is held
-    await messageField(page).fill('Typed.');
+    if (want.length) {
+      await disabled(`a suggestion on ${path} while the answer of the page before runs`);
+      await answer();
+    }
+    await messageField(page).focus();
     await questions.nth(1).click();
-    await expect(messageField(page)).toHaveValue(`Typed. ${question}`);
-    await expect(messageField(page)).toBeFocused();
-    expect(await chats.requests(), `requests after the tap on ${path}`).toHaveLength(want.length);
-    if (want.length) await chats.send(want.length - 1, { type: 'turn', id: `go:message:${want.length}` }, { type: 'done', reply: `Answer ${want.length}` });
-    await sendButton(page).click();
-    want.push({ message: `Typed. ${question}`, ...view, threadId: null });
+    want.push({ message: question, ...view, threadId: null });
+    await expect(conversation(page)).toBeFocused();
+    await sent(`the tap on ${path}`);
   }
-  expect((await chats.requests()).map(({ tz, ...rest }) => rest)).toEqual(want);
+  await answer();
+  await questions.first().dblclick();
+  want.push({ message: 'What is a volume impulse?', page: 'catalogue', threadId: null });
+  await expect(messageField(page)).not.toBeFocused(); // the second press meets a disabled button, so the browser focuses the panel
+  await sent('the double click');
+  await answer();
+  await expect(questions.first()).toBeEnabled();
+  const read = await heldBy(page, BASE + '/api/v1/instruments/smoke-test?granularity=M5', () => goTo(page, '/instruments/smoke-test?granularity=M5'));
+  await see(copilot(page).getByText('Reading the chart of this page…', { exact: true }), 'Reading the chart', 'console.log');
+  await disabled('a suggestion while the chart loads');
+  await read.fallback();
+  await expect(questions.first()).toBeEnabled({ timeout: WAIT_MS });
   // a new strategy has no text to see
   await goTo(page, `/strategies?name=${name}`);
   await expect(sees).toContainText(`Strategies, ${name}`, { timeout: WAIT_MS });
@@ -272,12 +291,46 @@ scenario('typed text stays when the page changes, the panel closes and the windo
   await kept('1100 px');
 });
 
+const replaceRecorder = (page) => page.addInitScript(() => {
+  window.released = 0;
+  Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => ({ getTracks: () => [{ stop() { window.released++; } }] }) } });
+  window.MediaRecorder = class { mimeType = 'audio/webm'; start() {} stop() { this.ondataavailable({ data: new Blob(['x']) }); void this.onstop(); } };
+});
+
+scenario('on a small phone and on one in landscape a tapped suggestion scrolls into view, and the message field stays wide with "Stop" and with "Transcribing…"', async (page) => {
+  const chats = await holdChats(page), clip = Promise.withResolvers();
+  await replaceRecorder(page);
+  await page.route('**/api/v1/transcribe', async (route) => { await clip.promise; return route.fulfill({ json: { text: 'spoken' } }); });
+  for (const [width, height] of [[320, 568], [844, 340]]) {
+    const fits = async (names) => {
+      const { inner, field, buttons } = await page.evaluate(() => {
+        const panel = document.querySelector('.copilot'), { paddingLeft, paddingRight } = getComputedStyle(panel);
+        const box = (el) => { const { left, right, top, bottom } = el.getBoundingClientRect(); return { name: el.textContent, left, right, top, bottom }; };
+        return { inner: panel.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight), field: box(panel.querySelector('textarea')), buttons: [...panel.querySelectorAll('.chat-form button')].map(box) };
+      });
+      const said = `${width} by ${height} px: ${JSON.stringify({ inner, field, buttons })}`;
+      expect(buttons.map((b) => b.name), said).toEqual(names);
+      expect(field.right - field.left, said).toBeGreaterThanOrEqual(Math.min(inner, 400));
+      expect([field, ...buttons].every((b) => b.left >= 0 && b.top >= 0 && b.right <= width && b.bottom <= height), said).toBe(true);
+      expect(buttons.every((b, i) => b.top === buttons[0].top && (!i || b.left - buttons[i - 1].right >= 8)), said).toBe(true);
+    };
+    await page.setViewportSize({ width, height });
+    await openCopilotOn(page, '/portfolio');
+    await suggestions(page).first().click();
+    await chats.send(0, { type: 'turn', id: 'go:message:1' }, { type: 'done', reply: 'A sentence of the answer. '.repeat(40) });
+    await suggestions(page).nth(1).click();
+    await expect(conversation(page).getByText('Worst bot in the last trades?', { exact: true })).toBeInViewport({ ratio: 1 });
+    await fits(['Stop']);
+    await chats.send(1, { type: 'turn', id: 'go:message:2' }, { type: 'done', reply: 'Next.' });
+    for (const name of ['Start recording', 'Stop recording']) await press(copilot(page).getByRole('button', { name, exact: true }), name, 'console.log');
+    await see(copilot(page).getByRole('button', { name: 'Transcribing…', exact: true }), 'Transcribing…', 'console.log');
+    await fits(['Voice', 'Transcribing…', 'Send']);
+  }
+  clip.resolve();
+});
+
 scenario('a voice recording continues over a page change and ends with the panel', async (page) => {
-  await page.addInitScript(() => {
-    window.released = 0;
-    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => ({ getTracks: () => [{ stop() { window.released++; } }] }) } });
-    window.MediaRecorder = class { mimeType = 'audio/webm'; start() {} stop() { this.ondataavailable({ data: new Blob(['x']) }); void this.onstop(); } };
-  });
+  await replaceRecorder(page);
   let clips = 0, answer = Promise.withResolvers();
   await page.route('**/api/v1/transcribe', async (route) => { clips++; await answer.promise; return route.fulfill({ json: { text: 'spoken words' } }); });
   await openCopilotOn(page, '/portfolio');
@@ -786,6 +839,7 @@ scenario('the operator asks two spoken questions after one tap, hears the answer
   expect(cut, 'one full piece of the microphone with its values in 16 bits').toEqual({ early: 0, pieces: [[4800, 32767, -32767, 16383, -16383]], sent: [9600] });
   // no typed question can leave
   for (const name of ['Send', 'Start recording', 'Voice']) await expect(copilot(page).getByRole('button', { name, exact: true })).toHaveCount(0);
+  await expect(suggestions(page)).toHaveCount(0);
   await messageField(page).press('Control+Enter');
   expect(await chats.requests()).toEqual([]);
 
@@ -831,6 +885,7 @@ scenario('the operator asks two spoken questions after one tap, hears the answer
   expect(said).toContain('A card needs your click.');
   await inVoice(page, 'Stop voice').press('Enter');
   await expect(voiceButton(page)).toBeFocused();
+  await expect(suggestions(page)).toHaveCount(3);
   await expect(conversation(page)).toHaveAttribute('aria-live', 'polite');
   await holds(messageField(page), 'Typed before', 'console.log');
 
