@@ -598,9 +598,10 @@ route stores no message. Its model call has the call site `suggestions` in the s
 - The route uses the provider of news triage and strategy coaching (`settings.LLM`): the stored `OPENAI_API_KEY` with OpenAI
   or with the OpenAI-compatible endpoint, also when the copilot runs on the Claude Code login. Without such a key the fixed
   questions stay.
-- Without a configured model and at the daily cap it answers 503. A failed call and a reply of another form answer 502. The
-  answer and the log line of the route hold no text of the provider. The gateway logs a clipped error text, as for each
-  model call.
+- Without a configured model and at the daily cap it answers 503. It also answers 503, without a model call, when the
+  selected provider cannot run the copilot (`none`, `anthropic` or `pi`), also with a stored `OPENAI_API_KEY`. A failed call
+  and a reply of another form answer 502. The answer and the log line of the route hold no text of the provider. The gateway
+  logs a clipped error text, as for each model call.
 - The console asks 1 second after the panel opens, the page changes, an answer is complete or another conversation opens. It
   asks once for the same page and the same last answer, also after an error. A closed panel, a running answer, a loading
   chart and voice stop the request. A model call that was already sent still ends, so the spend ledger gets its real usage.

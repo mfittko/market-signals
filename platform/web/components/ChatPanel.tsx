@@ -166,7 +166,8 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
 
   // The suggestions belong to the page and to the last complete answer, or to the start of the conversation. The newest known
   // ones of this conversation on this page are shown. A stopped or a failed answer gives no new point, so it causes no request.
-  const points = [start, ...msgs.filter((m) => m.role === 'assistant' && m.content && m.content !== STOPPED).map((m) => m.id)]
+  // An answer has the id of its question, because its own id differs after the conversation is loaded again.
+  const points = [start, ...msgs.flatMap((m, i) => m.role === 'assistant' && m.content && m.content !== STOPPED ? [(msgs[i - 1]?.role === 'user' ? msgs[i - 1] : m).id] : [])]
     .map((id) => JSON.stringify([view, id])).reverse();
   const [point] = points;
   const suggestions = points.map((p) => found[p]).find(Boolean) ?? questions;

@@ -146,22 +146,29 @@ func TestChatSuggestionsFail(t *testing.T) {
 	fails := func(err error) func(context.Context, []map[string]any) (string, error) {
 		return func(context.Context, []map[string]any) (string, error) { return private, err }
 	}
+	uncalled := func(context.Context, []map[string]any) (string, error) {
+		t.Error("unexpected model call")
+		return suggested, nil
+	}
 	s := chatServer(t, func(*http.Request) string { t.Error("unexpected chat call"); return chatAnswer })
 	for _, tc := range []struct {
 		name     string
+		provider error // of the selected provider
 		complete func(context.Context, []map[string]any) (string, error)
 		code     int
 		log      string
 	}{
-		{"no model", nil, 503, ""},
-		{"a model that is not configured", unconfigured(), 503, ""},
-		{"the daily limit", fails(&runtime.ModelError{Reason: runtime.ReasonCapReached}), 503, ""},
-		{"a failed call", fails(&runtime.ModelError{Reason: runtime.ReasonProvider, Provider: private, Err: errors.New(private)}), 502, "reason=provider"},
-		{"another error", fails(errors.New(private)), 502, `reason="model call"`},
-		{"a wrong reply", fails(nil), 502, `reason="invalid reply"`},
+		{"no model", nil, nil, 503, ""},
+		{"a provider that cannot run the copilot", errors.New(private), uncalled, 503, ""},
+		{"a model that is not configured", nil, unconfigured(), 503, ""},
+		{"the daily limit", nil, fails(&runtime.ModelError{Reason: runtime.ReasonCapReached}), 503, ""},
+		{"a failed call", nil, fails(&runtime.ModelError{Reason: runtime.ReasonProvider, Provider: private, Err: errors.New(private)}), 502, "reason=provider"},
+		{"another error", nil, fails(errors.New(private)), 502, `reason="model call"`},
+		{"a wrong reply", nil, fails(nil), 502, `reason="invalid reply"`},
 	} {
 		var log bytes.Buffer
 		s.log = slog.New(slog.NewTextHandler(&log, nil))
+		s.cfg.ChatModel = func(context.Context) (runtime.Chatter, error) { return nil, tc.provider }
 		s.cfg.Complete = tc.complete
 		w := suggestPost(s, suggestBody(`,"page":"catalogue"`))
 		var body map[string]string
@@ -187,7 +194,10 @@ func TestChatSuggestionsFail(t *testing.T) {
 		}
 		return suggested, nil
 	}
-	for _, when := range []string{"during the model call", "before the model call"} {
+	for _, when := range []string{"during the model call", "before the model call", "during the check of the provider"} {
+		if when == "during the check of the provider" {
+			s.cfg.ChatModel = func(ctx context.Context) (runtime.Chatter, error) { return nil, ctx.Err() }
+		}
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, httptest.NewRequestWithContext(ctx, "POST", "http://localhost/api/v1/chat/suggestions", strings.NewReader(suggestBody(`,"page":"catalogue"`))))
 		if ctx.Err() == nil || calls != 1 || w.Body.Len() != 0 || log.Len() != 0 {
@@ -196,10 +206,7 @@ func TestChatSuggestionsFail(t *testing.T) {
 	}
 
 	// a failed read calls no model and names no table
-	s.cfg.Complete = func(context.Context, []map[string]any) (string, error) {
-		t.Error("unexpected model call")
-		return suggested, nil
-	}
+	s.cfg.Complete = uncalled
 	seedExec(t, s, "DROP TABLE alert_rules")
 	if w := suggestPost(s, suggestBody(`,"page":"alerts"`)); w.Code != 500 || strings.Contains(w.Body.String(), "alert_rules") {
 		t.Errorf("a failed read: %d %s", w.Code, w.Body)

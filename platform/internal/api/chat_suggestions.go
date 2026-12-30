@@ -40,6 +40,13 @@ func (s *Server) chatSuggestions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	// Complete also pays when the selected provider cannot run the copilot, for example `none`
+	if _, err := s.cfg.ChatModel(ctx); err != nil {
+		if ctx.Err() == nil {
+			unavailable()
+		}
+		return
+	}
 	input, err := s.suggestionInput(ctx, p)
 	switch {
 	case ctx.Err() != nil: // the browser stopped the request

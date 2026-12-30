@@ -360,8 +360,10 @@ const threeOf = (name) => [1, 2, 3].map((n) => `${name} ${n}?`);
 scenario('the copilot shows its fixed questions first, then the suggestions of the model for the page and for the last answer', async (page) => {
   await replaceRecorder(page);
   const chats = await holdChats(page), asks = await holdSuggestions(page);
-  await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads: [{ id: 'go:thread:other', title: 'Other', instrument: null, granularity: null, created_at: '2026-12-20T12:00:00Z', messages: 2, deletable: true }] } }));
-  await page.route(BASE + '/api/v1/chat/threads/*/messages', (route) => route.fulfill({ json: { messages: [{ id: 'm1', role: 'user', content: 'Earlier' }, { id: 'm2', role: 'assistant', content: 'The stored answer.' }] } }));
+  await page.route(BASE + '/api/v1/chat/threads', (route) => route.fulfill({ json: { threads: ['Other', 'Live'].map((title) => ({ id: `go:thread:${title.toLowerCase()}`, title, instrument: null, granularity: null, created_at: '2026-12-20T12:00:00Z', messages: 2, deletable: true })) } }));
+  const stored = (...texts) => texts.map(([id, content], i) => ({ id, role: i % 2 ? 'assistant' : 'user', content }));
+  await page.route(BASE + '/api/v1/chat/threads/*/messages', (route) => route.fulfill({ json: { messages: route.request().url().includes('live')
+    ? stored(['go:message:7', 'Live 1'], ['go:message:8', 'Same answer.'], ['go:message:9', 'Live 2'], ['go:message:10', 'Same answer.']) : stored(['m1', 'Earlier'], ['m2', 'The stored answer.']) } }));
   const shows = (texts, when) => expect(suggestions(page), when).toHaveText(texts, { timeout: WAIT_MS });
   const keeps = async (texts, when) => { await page.waitForTimeout(300); await shows(texts, when); await expect(copilot(page).getByRole('alert'), when).toHaveCount(0); };
   const fixed = { portfolio: ['How did the last trades go?', 'Worst bot in the last trades?', 'Explain the last trade'], alerts: ['Which rules can still fire?', 'Which rule fired last?', 'How did the last watch end?'],
@@ -474,6 +476,23 @@ scenario('the copilot shows its fixed questions first, then the suggestions of t
   await asks.reply(9, threeOf('Other'));
   await shows(threeOf('Other'), 'after the opening of another conversation');
   await asks.none(10, 'during a dictation');
+
+  // each answer asks, also with the text of the one before, and the way back through the history asks for none of them again
+  await copilot(page).getByRole('button', { name: 'New conversation', exact: true }).click();
+  for (const n of [1, 2]) {
+    await ask(page, `Live ${n}`);
+    await chats.send(5 + n, ...(n === 1 ? [{ type: 'thread', id: 'go:thread:live', title: 'Live' }] : []), { type: 'turn', id: `go:message:${5 + 2 * n}` }, { type: 'done', reply: 'Same answer.' });
+    await asks.request(9 + n, { page: 'catalogue', threadId: 'go:thread:live' });
+    await asks.reply(9 + n, threeOf(`Live ${n}`));
+    await shows(threeOf(`Live ${n}`), `after answer ${n} of the live conversation`);
+  }
+  for (const [title, answer, want] of [['Other', 'The stored answer.', 'Other'], ['Live', 'Same answer.', 'Live 2']]) {
+    await copilot(page).getByRole('button', { name: 'History', exact: true }).click();
+    await copilot(page).getByRole('button', { name: new RegExp(`^${title}`) }).click();
+    await see(conversation(page).getByText(answer, { exact: true }), answer, 'console.log');
+    await shows(threeOf(want), `after the return to ${title}`);
+  }
+  await asks.none(12, 'after the return to a conversation');
 });
 
 scenario('voice and a loading chart cause no suggestions until they end', async (page) => {
