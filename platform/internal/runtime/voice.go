@@ -168,6 +168,9 @@ func (s *VoiceSession) send(ctx context.Context, message any) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if ctx.Err() != nil { // with an ended ctx, the write would sometimes close the connection
+		return 0, ctx.Err()
+	}
 	writing, cancel := context.WithTimeout(ctx, voiceSilence)
 	defer cancel()
 	if s.conn.Write(writing, websocket.MessageText, data) != nil {
@@ -357,8 +360,11 @@ func (a *VoiceAnswer) ask(ctx context.Context, req map[string]any, r *voiceRespo
 		old := s.items
 		s.items = nil
 		s.mu.Unlock()
-		for _, id := range old {
+		for i, id := range old {
 			if _, err := s.send(ctx, map[string]any{"type": "conversation.item.delete", "item_id": id}); err != nil {
+				s.mu.Lock()
+				s.items = append(old[i:], s.items...) // the next question deletes them
+				s.mu.Unlock()
 				return err
 			}
 		}
@@ -414,6 +420,7 @@ func (a *VoiceAnswer) play(ctx context.Context, r *voiceResponse) (end voiceEnd,
 	for {
 		select {
 		case <-ctx.Done():
+			_, _ = s.send(context.WithoutCancel(ctx), map[string]any{"type": "response.cancel"}) // the session goes on without this response
 			return end, ctx.Err()
 		case <-s.ended:
 			return end, ErrVoiceAnswer
@@ -447,7 +454,8 @@ func (a *VoiceAnswer) play(ctx context.Context, r *voiceResponse) (end voiceEnd,
 
 // record stores the cost of the model and of the spoken characters, also when ctx has ended. A cancelled response reports
 // no tokens of the model but its characters. What the provider does not report is estimated: two bytes of input for a
-// token, which is more than the trials needed, and the complete output limit. An impossible number is not a report.
+// token, which is more than the trials needed, and the complete output limit. An impossible number is not a report,
+// and 0 characters for an answer with text are none either.
 func (a *VoiceAnswer) record(ctx context.Context, end voiceEnd, limit int64) error {
 	possible := func(n float64) bool { return n >= 0 && n <= 1e6 } // more than the model can read or say
 	in, out := end.usage.Input, end.usage.Output
@@ -456,8 +464,8 @@ func (a *VoiceAnswer) record(ctx context.Context, end voiceEnd, limit int64) err
 		model.PromptTokens, model.CompletionTokens, model.Estimated = int64(a.size/2), limit, true
 	}
 	speech := SpendCall{CallSite: spend.Voice, Provider: voiceProvider, Model: spend.VoiceSpeaking}
-	if end.usage.TTS != nil && possible(end.usage.TTS.Characters) {
-		speech.PromptTokens = int64(end.usage.TTS.Characters)
+	if tts := end.usage.TTS; tts != nil && possible(tts.Characters) && (tts.Characters >= 1 || end.text == "") {
+		speech.PromptTokens = int64(tts.Characters)
 	} else {
 		speech.PromptTokens, speech.Estimated = int64(utf8.RuneCountInString(end.text)), true
 	}

@@ -298,11 +298,12 @@ var voiceCost = map[string]struct {
 	model     [2]int64 // input and output tokens, 0 is an estimate
 	estimated bool     // the characters
 }{
-	"complete":   {done("completed", used(12_000, 100, 40)), [2]int64{12_000, 100}, false},
-	"cancelled":  {done("cancelled", used(0, 0, 40)), [2]int64{}, false},
-	"unreported": {done("completed", nil), [2]int64{}, true},
-	"negative":   {done("completed", used(-1, 100, -1)), [2]int64{}, true},
-	"too large":  {done("completed", used(12_000, 1e12, 1e12)), [2]int64{}, true},
+	"complete":      {done("completed", used(12_000, 100, 40)), [2]int64{12_000, 100}, false},
+	"cancelled":     {done("cancelled", used(0, 0, 40)), [2]int64{}, false},
+	"unreported":    {done("completed", nil), [2]int64{}, true},
+	"no characters": {done("completed", event{"input_tokens": 12_000, "output_tokens": 100, "tts": event{}}), [2]int64{12_000, 100}, true},
+	"negative":      {done("completed", used(-1, 100, -1)), [2]int64{}, true},
+	"too large":     {done("completed", used(12_000, 1e12, 1e12)), [2]int64{}, true},
 }
 
 func voiceCalls(t *testing.T, end event) (calls []runtime.SpendCall) {
@@ -563,6 +564,35 @@ func TestVoiceStopDuringATool(t *testing.T) {
 	})
 }
 
+func TestVoiceStopBeforeTheResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &voiceDouble{second: []event{}} // holds the confirmation of the session
+		s, end, err := d.open(t, nil, nil)
+		defer end()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &runtime.VoiceAnswer{Session: s}
+		var answer string
+		asked := make(chan error)
+		go func() {
+			var err error
+			answer, _, err = ask(t, a, nil, "")
+			asked <- err
+		}()
+		synctest.Wait()
+		if err := a.Stop(t.Context()); err != nil {
+			t.Error(err)
+		}
+		d.out <- event{"type": "session.updated"}
+		err = <-asked
+		synctest.Wait()
+		if err != nil || answer != "(interrupted)" || d.count("response.create") != 0 || d.count("response.cancel") != 0 {
+			t.Fatalf("answer %q, %d responses, %d cancels, err %v", answer, d.count("response.create"), d.count("response.cancel"), err)
+		}
+	})
+}
+
 func TestVoiceRefusedConnection(t *testing.T) {
 	for name, d := range map[string]*voiceDouble{
 		"key": {status: http.StatusUnauthorized}, "redirect": {status: http.StatusTemporaryRedirect}, "session": {opening: "error"}, "silence": {opening: "ping"},
@@ -658,7 +688,55 @@ func TestVoiceBrokenAnswer(t *testing.T) {
 				if len(rec.all()) != 2 || rec.ctxErrs[0] != nil {
 					t.Errorf("rows %+v %v", rec.all(), rec.ctxErrs)
 				}
+				synctest.Wait()
+				cancels := 0
+				if c.want == context.Canceled { // the response still runs at the provider
+					cancels = 1
+				}
+				if got := d.count("response.cancel"); got != cancels {
+					t.Errorf("%d cancels, want %d", got, cancels)
+				}
 			})
 		})
 	}
+}
+
+// A question whose turn has ended deletes nothing, so the next one deletes the items of the earlier answer.
+func TestVoiceDeletesEarlierItemsAfterAnEndedTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		yes := []event{created, saidAll("Yes."), done("completed", used(9, 9, 9))}
+		d := &voiceDouble{answers: [][]event{yes, yes}}
+		s, stop, err := d.open(t, nil, nil)
+		defer stop()
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := map[string]any{"messages": []map[string]any{{"role": "system", "content": "Oil"}, {"role": "user", "content": "Up?"}}, "max_completion_tokens": 1024}
+		chat := func(ctx context.Context) (string, error) {
+			msg, _, err := (&runtime.VoiceAnswer{Session: s}).Chat(ctx, req)
+			synctest.Wait()
+			answer, _ := msg["content"].(string)
+			return answer, err
+		}
+		if answer, err := chat(t.Context()); err != nil || answer != "Yes." {
+			t.Fatalf("first answer %q, err %v", answer, err)
+		}
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := chat(ended); err != context.Canceled || d.count("conversation.item.delete") != 0 {
+			t.Fatalf("%d deletions, err %v", d.count("conversation.item.delete"), err)
+		}
+		if answer, err := chat(t.Context()); err != nil || answer != "Yes." {
+			t.Fatalf("third answer %q, err %v", answer, err)
+		}
+		var deleted []any
+		for _, m := range d.messages() {
+			if m["type"] == "conversation.item.delete" {
+				deleted = append(deleted, m["item_id"])
+			}
+		}
+		if want := []any{"item-d", "item-e"}; !slices.Equal(deleted, want) { // the question and the language
+			t.Errorf("deleted %v, want %v", deleted, want)
+		}
+	})
 }
