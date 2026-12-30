@@ -43,6 +43,8 @@ type ToolGateway struct {
 	// The server decides whether it runs at once or shows the operator a card. A refusal changed nothing.
 	Run     func(ctx context.Context, action string, args map[string]any) (json.RawMessage, error)
 	changed bool // this answer already made its one change, draft or proposal
+	// Stopped reports that the operator interrupted the answer. Each later call then does nothing. It can be nil.
+	Stopped func() bool
 }
 
 var rateSlugs = regexp.MustCompile(`^[a-z0-9,-]{2,120}$`)
@@ -149,6 +151,9 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 
 // Call implements runtime.ToolCaller. Keep provider and database errors out of prompts.
 func (g *ToolGateway) Call(ctx context.Context, name string, args json.RawMessage) (string, bool, error) {
+	if g.Stopped != nil && g.Stopped() {
+		return toolOutput("the operator interrupted the answer, so nothing was done"), true, nil
+	}
 	if g.Progress == nil {
 		return g.call(ctx, name, args)
 	}
