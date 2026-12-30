@@ -67,11 +67,12 @@ type Props = {
   onClose: () => void;
   onLeave: Leave;
   onFill: FillIn;
+  onSay: (text: string) => void; // to a screen reader while the panel is closed; an empty text lets it hear the same text again
   children: ReactNode; // what the copilot sees of the page
 };
 
 // The content of the panel: the title with its buttons, one conversation or the list of all, and the message field.
-export function ChatPanel({ open: shown, view, questions, waiting, voice, onClose, onLeave, onFill, children }: Props) {
+export function ChatPanel({ open: shown, view, questions, waiting, voice, onClose, onLeave, onFill, onSay, children }: Props) {
   const [listed, setListed] = useState(false); // the list stands in place of the conversation
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -217,14 +218,14 @@ export function ChatPanel({ open: shown, view, questions, waiting, voice, onClos
     let answer: ReturnType<typeof begin> | undefined, card: Msg['card'];
     setError(null); voice.setWaits(false); setListed(false);
     voice.start(place, threadId, (ev) => {
-      if (ev.type === 'question') { answer = begin(ev.text, ev, ctl.signal); card = undefined; voice.setWaits(false); }
+      if (ev.type === 'question') { answer = begin(ev.text, ev, ctl.signal); card = undefined; voice.setWaits(false); onSay(''); }
       else if (ev.type === 'card') card = ev;
       else if (ev.type === 'done') { answer?.update({ content: ev.reply, card }); answer = undefined; voice.setWaits(!!card); }
       else answer?.show(ev);
     }, (reason) => {
       ctl.abort();
       answer?.update({ content: '(stopped)', tools: [] });
-      if (reason) setError(reason);
+      if (reason) { setError(reason); onSay('Voice ended. Open the copilot for the reason.'); }
     });
   };
 
