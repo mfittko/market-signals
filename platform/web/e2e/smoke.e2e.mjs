@@ -27,7 +27,7 @@
 // measures the Desk and the instrument page in every design. One check compares the headings of number columns with their
 // figures in the design Ledger, and one reads the sizes of headings and footnote marks in a Markdown answer. The checks of failed reads
 // read what the Desk, the instrument page and the position page keep and say. The copilot checks measure its panel and its button
-// at twelve sizes on eight pages, and the bar of a voice conversation on one, and compare the layout of a page beside it with the one of a narrower window.
+// at twelve sizes on eight pages, and the bar and the strip of a voice conversation on two, and compare the layout of a page beside it with the one of a narrower window.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -148,7 +148,7 @@ const tabTo = async (page, locator) => {
 // its box, a control that a parent with hidden overflow cuts off, two controls that overlap, and a chart that is higher than
 // the screen together with its toolbar, which stands above it in the same box. A box that can scroll, and an ellipsis
 // from left to right, only limit what is visible. One pixel is for the rounding of the positions. The bubble of the copilot
-// stands over the page on purpose. A copilot that covers the page leaves only its own controls, and it never scrolls sideways.
+// and the strip of a voice conversation stand over the page on purpose. A copilot that covers the page leaves only its own controls, and it never scrolls sideways.
 const layoutFaults = async () => {
   for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); // the charts follow a new width one frame later
   const faults = new Set();
@@ -196,7 +196,7 @@ const layoutFaults = async () => {
       .filter((b) => b.right - b.left > 1 && b.bottom - b.top > 1);
   });
   controls.forEach((a, i) => controls.slice(i + 1).forEach((b, j) => {
-    if (a.contains(b)) return;
+    if (a.contains(b) || !a.closest('.voice-strip') !== !b.closest('.voice-strip')) return;
     const over = boxes[i].some((p) => boxes[i + 1 + j].some((q) => Math.min(p.right, q.right) - Math.max(p.left, q.left) > 1 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 1));
     if (over) faults.add(`${name(a)} and ${name(b)} overlap`);
   }));
@@ -2998,7 +2998,7 @@ Object.assign(PAGE_CHECKS, {
       await copilotButton(page).click();
     }
   },
-  'at every size the buttons of the message field stay apart, and the bar of a voice conversation with its answer stands in the window': async (page) => {
+  'at every size the buttons of the message field stay apart, and the bar and the strip of a voice conversation stand in the window': async (page) => {
     const voice = await replaceVoice(page);
     const measure = async (what, selector, count) => {
       for (const size of COPILOT_SIZES) {
@@ -3020,6 +3020,32 @@ Object.assign(PAGE_CHECKS, {
     await page.locator('.voice-bar').getByText('Speaking', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
     await measure('the bar', '.voice-bar button', 2);
     await measure('the frame of the bar', '.voice-bar', 1);
+    // the page that the answer opens closes the panel, and the strip has its widest state: "Speaking" with Stop and a card
+    await page.setViewportSize(VIEWPORTS.phone);
+    await voice.get({ type: 'question', text: 'Remember it', page: 'instrument', id: '' }, { type: 'open', page: 'instrument', id: 'SMOKE/TEST M5', label: 'Smoke test, M5' },
+      { type: 'card', id: 'm', action: 'save_memory', object: 'Memory', old: null, new: 'Wait', notes: [] }, 600, { type: 'done', reply: 'The card shows it.' });
+    await page.locator('.voice-strip').getByText('A card needs your click. Open the copilot.', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await measure('the strip', '.voice-strip button', 2);
+    await measure('the frame of the strip', '.voice-strip', 1);
+    for (const path of ['/instruments/smoke-test?granularity=M5', '/catalogue']) {
+      await page.evaluate((to) => window.next.router.push(to), path);
+      await page.waitForURL(BASE + path, { timeout: SETTLE_CAP_MS });
+      for (const size of COPILOT_SIZES) {
+        await page.setViewportSize(size);
+        const at = await page.evaluate(() => {
+          const box = (el) => el.getBoundingClientRect(), strip = document.querySelector('.voice-strip'), bubble = box(document.querySelector('.copilot-button'));
+          const top = innerHeight - box(strip).bottom;
+          scrollTo(0, document.documentElement.scrollHeight);
+          const { left, right, bottom } = box(strip), end = Math.max(...[...document.querySelectorAll('main > *')].map((el) => box(el).bottom));
+          const wide = [strip, ...strip.querySelectorAll('*')].some((el) => el.scrollWidth > el.clientWidth + 1 && el.clientWidth);
+          const covers = right > bubble.left && left < bubble.right && box(strip).top < bubble.bottom && bottom > bubble.top;
+          const free = box(strip).top - end;
+          scrollTo(0, 0);
+          return { top, bottom: innerHeight - bottom, free, wide, covers };
+        });
+        expect(Math.abs(at.top - 12) <= 0.5 && Math.abs(at.bottom - 12) <= 0.5 && at.free >= 0 && !at.wide && !at.covers, `the strip on ${path} at ${size.width} by ${size.height} px: ${JSON.stringify(at)}`);
+      }
+    }
   },
   'beside the copilot a page has the layout of a window that is as wide as the page': async (page) => {
     await CHART_PAGES.instrument(page);

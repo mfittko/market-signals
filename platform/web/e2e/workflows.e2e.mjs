@@ -1,6 +1,6 @@
 // Operator workflow checks of the built console, run after the route smoke against the same
 // isolated Go stack: a console run request that fails at its model call, a queued run that
-// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, a voice conversation with its interruptions, its ends and its pause, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
+// cancels, chat cancellation and errors, the copilot across page changes with its page data, questions, text, recording, history, focus and keyboard, the pages that it opens with the way back and the question about typed text, a voice conversation with its interruptions, its ends, its strip and its pause, the switch of an alert rule by the copilot with its Undo and its mark, the cards of the chat for a new, a changed and a deleted alert rule, for a memory, for the switch of a paper bot, for the messages of a pair, for a strategy version and for a check, stream recovery, a failed live poll, a Desk tile without candles, a failed portfolio poll, failed reads of the alerts, advisory positions and headlines, an alert rule notification, the phone message state, the reuse of an ended rule, the links of the rules card, a signal notification, notifications and a Runs row that change the page without a reload, a rejected proposal without a notification, the follow-through watches with their notification and link,
 // strategy creation, coach replies and edit conflicts, the version comparison, unsaved strategy text and the scrolling of the Strategies page, the weekly strategy review, the agent choice of a new run, the filters of the runs list, a refused change of an agent, the reasons and totals of the paper trades, the pair of the Evaluation page, a new agent for the shown timeframe, and worker offline. The live and price routes are answered from
 // fixtures/market-data.json inside the browser, the signal feed is empty, and the strategy scenarios stub each coach reply. The CI worker has no provider key and no claude
 // binary, so an llm run fails and a claude-code run stays queued. A browser request to any host
@@ -476,16 +476,22 @@ scenario('the keyboard opens and closes the copilot, and in a small window it st
   await expect(copilot(page)).toBeVisible();
 });
 
-scenario('the message field and Send stay above the keyboard of a phone', async (page) => {
-  await page.addInitScript(() => {
-    const view = Object.assign(new EventTarget(), { width: 390, height: 844, offsetTop: 0, offsetLeft: 0, scale: 1 });
+// Replaces the visual viewport, which the keyboard of a phone makes lower. The result changes it and sends `event`.
+const replaceView = async (page, width, height) => {
+  await page.addInitScript((size) => {
+    const view = Object.assign(new EventTarget(), { ...size, offsetTop: 0, offsetLeft: 0, scale: 1 });
     Object.defineProperty(window, 'visualViewport', { value: view });
-  });
-  await page.setViewportSize({ width: 390, height: 844 });
+  }, { width, height });
+  await page.setViewportSize({ width, height });
+  return (change, event = 'resize') => page.evaluate(([to, name]) => { Object.assign(window.visualViewport, to); window.visualViewport.dispatchEvent(new Event(name)); }, [change, event]);
+};
+
+scenario('the message field and Send stay above the keyboard of a phone', async (page) => {
+  const view = await replaceView(page, 390, 844);
   await openCopilotOn(page, '/portfolio');
   const parts = async () => [await messageField(page).boundingBox(), await sendButton(page).boundingBox()];
   const before = await parts();
-  await page.evaluate(() => { Object.assign(window.visualViewport, { height: 420, offsetTop: 60 }); window.visualViewport.dispatchEvent(new Event('resize')); });
+  await view({ height: 420, offsetTop: 60 });
   const after = await parts(), said = JSON.stringify({ before, after });
   if (!before.every((b) => b.y > 480)) throw new Error(`${current}: without the keyboard the parts are not at the lower edge, so this proves nothing: ${said}`);
   if (!after.every((b) => b.y >= 60 && b.y + b.height <= 480 && b.height >= 40)) throw new Error(`${current}: ${said}`);
@@ -804,7 +810,7 @@ scenario('on a phone the copilot closes when it opens a page, and its answer con
   await expect(page.getByRole('status').filter({ hasText: 'Filled in Tab: Theme' })).toHaveCount(1, { timeout: WAIT_MS });
 });
 
-const voiceBar = (page) => copilot(page).getByRole('group', { name: 'Voice', exact: true });
+const voiceBar = (page) => page.getByRole('group', { name: 'Voice', exact: true }); // in the open panel or in the strip
 const voiceButton = (page) => copilot(page).getByRole('button', { name: 'Voice', exact: true });
 const voiceIs = (page, state) => expect(voiceBar(page).locator('span').first(), `the state ${state}`).toHaveText(state, { timeout: WAIT_MS });
 const inVoice = (page, name) => voiceBar(page).getByRole('button', { name, exact: true });
@@ -945,7 +951,11 @@ scenario('each end of voice turns the microphone and the sound off, and a typed 
     ['the deletion of the shown conversation', 'talk', async () => { await click('History'); await click('Delete Shown'); await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click(); await click('History'); }],
     ['a hidden page or a locked phone', 'talk', hide, LEFT],
     ['another window', 'talk', loseFocus, LEFT],
-    ['a page that opens over the panel of a phone', 'talk', () => voice.get(opening('portfolio', '', 'Portfolio')), 'Voice ended because the copilot closed to show the opened page. Start voice again.', 390],
+    ['Close on a phone', 'talk', () => click('Close'), undefined, 390],
+    ['Escape on a phone', 'talk', () => page.keyboard.press('Escape'), undefined, 390],
+    ['Stop voice in the strip of a phone', 'talk', async () => { await voice.get(opening('portfolio', '', 'Portfolio')); await expect(copilot(page)).toBeHidden(); await inVoice(page, 'Stop voice').press('Enter'); await expect(copilotButton(page)).toBeFocused(); }, undefined, 390],
+    ['a hidden page while the strip shows', 'talk', async () => { await voice.get(opening('portfolio', '', 'Portfolio')); await expect(copilot(page)).toBeHidden(); await hide(); }, LEFT, 390],
+    ['the end of the login while the strip shows', 'talk', async () => { await voice.get(opening('portfolio', '', 'Portfolio')); await expect(copilot(page)).toBeHidden(); await run(() => dispatchEvent(new Event('ms-login-required')))(); }, undefined, 390],
     ['an error of the route', 'talk', () => voice.get({ type: 'error', error: 'Voice ended after 10 minutes. Start voice again.' }), 'Voice ended after 10 minutes. Start voice again.'],
     ['a lost connection', 'talk', run(() => window.voice.drop()), 'The connection to the platform ended. Check the network, then start voice again.'],
     ['a dead connection without a close event', 'talk', run(() => { window.voice.socket.bufferedAmount = 960_001; window.voice.speak(); }), 'The connection to the platform ended. Check the network, then start voice again.'],
@@ -980,14 +990,142 @@ scenario('each end of voice turns the microphone and the sound off, and a typed 
     await page.waitForTimeout(100); // a late permission would turn something on within this time
     expect(await page.evaluate(() => { const { on, sounds, socket, contexts, tracks } = window.voice; return [on(), sounds(), socket?.readyState ?? 3, contexts.some((c) => c.open), tracks.length]; }), what)
       .toEqual([0, 0, 3, false, /refused permission|missing|in use|address/.test(what) ? 0 : 1]);
-    if (what === 'the end of the login') continue;
+    if (what.startsWith('the end of the login')) continue;
+    // the reason stands in the closed panel, so a status says where to find it
+    const ended = page.getByRole('status').filter({ hasText: 'Voice ended. Open the copilot for the reason.' });
+    await expect(ended, what).toHaveCount(reason && what.includes('strip') ? 1 : 0);
     await openCopilot(page);
+    await expect(ended, what).toHaveCount(0);
     const alert = copilot(page).getByRole('alert');
     if (reason) await expect(alert, what).toHaveText(reason);
     else await expect(alert, what).toHaveCount(0);
     await ask(page, 'Typed');
     expect((await chats.requests()).map((r) => r.message), what).toEqual(['Typed']);
   }
+});
+
+for (const [width, height] of [[390, 844], [844, 340]]) scenario(`voice goes on in a strip when the copilot opens a page at ${width} by ${height} px`, async (page) => {
+  await page.setViewportSize({ width, height });
+  const voice = await replaceVoice(page), strip = page.locator('.voice-strip');
+  const NEEDS = 'A card needs your click. Open the copilot.';
+  // the microphone is on, and exactly one visible bar shows it, in the panel or in the strip
+  const shows = async (where) => {
+    await expect(voiceBar(page), where).toHaveCount(1);
+    await expect((where === 'strip' ? strip : copilot(page)).getByRole('button', { name: 'Stop voice', exact: true })).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => window.voice.on())).toBe(1);
+  };
+  const openPanel = async () => { await copilotButton(page).click(); await expect(copilot(page)).toBeVisible(); };
+  const card = { type: 'card', id: 'm', action: 'save_memory', object: 'Memory', old: null, new: 'Wait', notes: [] };
+  const announced = page.getByRole('status').filter({ hasText: 'A card needs your click.' });
+  await openCopilotOn(page, '/runs');
+  await voice.start();
+  await shows('panel');
+  await voice.get(question('Open the portfolio'), { type: 'thread', id: 'go:thread:e2e', title: 'Open' }, { type: 'turn', id: 'go:message:1' }, opening('portfolio', '', 'Portfolio'), 60);
+  await isOn(page, '/portfolio');
+  await expect(copilot(page)).toBeHidden();
+  await expect(copilotButton(page)).toBeFocused();
+  await voiceIs(page, 'Speaking');
+  await shows('strip');
+  await expect(strip.getByText(NEEDS)).toHaveCount(0);
+  // Stop works as in the bar, and the focus stays in the strip
+  await inVoice(page, 'Stop').press('Enter');
+  expect((await voice.sent()).at(-1)).toEqual({ type: 'stop' });
+  await voiceIs(page, 'Listening');
+  await expect(inVoice(page, 'Stop voice')).toBeFocused();
+  await voice.get({ type: 'done', reply: 'Here it is. (interrupted)' });
+
+  // the next question sees the new page, and its card shows in the strip
+  expect((await voice.sent()).filter((m) => m.type === 'page').at(-1)).toMatchObject({ page: 'portfolio', loading: false });
+  const opened = page.getByRole('status').filter({ hasText: 'Opened Portfolio' });
+  await expect(opened).toHaveCount(1);
+  await voice.get(question('Remember it', 'portfolio'), { type: 'turn', id: 'go:message:2' }, card, { type: 'done', reply: 'The card shows it.' });
+  await expect(opened, 'a new question empties the status, so a second opening of the page is announced too').toHaveCount(0);
+  await expect(strip.getByText(NEEDS)).toBeVisible();
+  await expect(announced).toHaveText([NEEDS]);
+  await shows('strip');
+
+  // the strip gives way to the bar of the panel
+  await openPanel();
+  await shows('panel');
+  await expect(strip).toHaveCount(0);
+  await expect(copilot(page).getByRole('heading', { name: 'Copilot', exact: true })).toBeFocused();
+  await expect(announced).toHaveText(['A card needs your click.']);
+  await voiceIs(page, 'Listening');
+  // a card without its click still counts after the way back to a page, and a discarded one does not
+  const back = backTo(page, 'Runs');
+  await back.click();
+  await isOn(page, '/runs');
+  await expect(strip.getByText(NEEDS)).toBeVisible();
+  await openPanel();
+  await copilot(page).getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(announced).toHaveCount(0);
+  await back.click();
+  await shows('strip');
+  await expect(strip.getByText(NEEDS)).toHaveCount(0);
+
+  // a window that passes the limit between beside and covers, in both directions, closed and open
+  for (const size of [{ width: 1440, height: 900 }, { width: height, height: width }, { width, height }]) { await page.setViewportSize(size); await shows('strip'); }
+  await openPanel();
+  for (const size of [{ width: 1440, height: 900 }, { width: height, height: width }, { width, height }]) { await page.setViewportSize(size); await shows('panel'); }
+  await voice.get(question('Open gold'), SMOKE);
+  await isOn(page, '/instruments/smoke-test?granularity=M5');
+  await shows('strip');
+  await voice.get({ type: 'done', reply: 'Opened.' });
+
+  // the page keeps its scroll position when the strip goes away, appears again and takes the focus
+  const scrolled = async (to) => { await page.evaluate((y) => scrollTo(0, y), to); await expect.poll(() => page.evaluate(() => scrollY)).toBe(to); };
+  const keeps = async (what) => { await page.waitForTimeout(300); expect(await page.evaluate(() => scrollY), what).toBe(100); }; // WebKit scrolls to a focused control a moment later
+  await see(page.locator('.chart-card svg[role="img"]'), 'the chart', 'console.log');
+  await scrolled(100);
+  await openPanel();
+  await keeps('the strip goes away');
+  await voice.get(question('Open it again', 'instrument', 'SMOKE/TEST M5'), SMOKE, 60);
+  await shows('strip');
+  await keeps('the strip appears');
+  await inVoice(page, 'Stop').focus();
+  await keeps('the focus moves into the strip');
+  await page.keyboard.press('Enter');
+  await expect(inVoice(page, 'Stop voice')).toBeFocused();
+  await keeps('Stop passes the focus on');
+  await voice.get({ type: 'done', reply: 'Opened. (interrupted)' });
+  await scrolled(0);
+
+  // an open dialog turns the microphone off, and the strip still shows it
+  await page.evaluate(() => document.querySelector('.copilot ~ dialog').showModal());
+  await voiceIs(page, 'Paused');
+  expect(await page.evaluate(() => window.voice.on())).toBe(0);
+  await expect(strip).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => document.querySelector('.copilot ~ dialog').close());
+  await voiceIs(page, 'Listening');
+  await shows('strip');
+
+  // beside the page the panel opens with the focus in the message field, also from the focused strip
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await inVoice(page, 'Stop voice').focus();
+  await openPanel();
+  await expect(messageField(page)).toBeFocused();
+  await shows('panel');
+});
+
+for (const [width, height, low] of [[390, 844, 420], [844, 340, 150]]) scenario(`the strip of a voice conversation stays above the keyboard at ${width} by ${height} px`, async (page) => {
+  const view = await replaceView(page, width, height), voice = await replaceVoice(page);
+  await openCopilotOn(page, '/runs');
+  await voice.start();
+  await voice.get(question('Open the portfolio'), opening('portfolio', '', 'Portfolio'), { type: 'card', id: 'm', action: 'save_memory', object: 'Memory', old: null, new: 'Wait', notes: [] }, 60, { type: 'done', reply: 'The card shows it.' });
+  await isOn(page, '/portfolio');
+  await expect(copilot(page)).toBeHidden();
+  await voiceIs(page, 'Speaking');
+  const stands = async (top, bottom) => {
+    const box = await page.locator('.voice-strip').boundingBox();
+    expect(Math.abs(box.y + box.height - (bottom - 12)) <= 1 && box.y >= top, `the strip between ${top} and ${bottom}: ${JSON.stringify(box)}`).toBe(true);
+  };
+  await stands(0, height);
+  await view({ height: low });
+  await stands(0, low);
+  await view({ offsetTop: 40 }, 'scroll');
+  await stands(40, low + 40);
+  await view({ height, offsetTop: 0 });
+  await stands(0, height);
 });
 
 scenario('an open dialog stops the microphone, and a question can wait for the chart of its page', async (page) => {
