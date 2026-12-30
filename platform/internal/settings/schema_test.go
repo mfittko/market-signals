@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
 func TestCheck(t *testing.T) {
@@ -176,10 +178,21 @@ func TestCheckAllListsEveryRefusal(t *testing.T) {
 }
 
 func TestMaskedHidesSecretsAndLeavesOutOperatorAndUnknownKeys(t *testing.T) {
-	out := Masked(map[string]any{"OPENAI_API_KEY": "sk-fake", "PUSHOVER_USER": "u-fake", "port": float64(1), "botModelCalls": true,
+	out := Masked(map[string]any{"OPENAI_API_KEY": "sk-fake", "PUSHOVER_USER": "u-fake", "INWORLD_API_KEY": "i-fake", "port": float64(1), "botModelCalls": true,
 		"jobOwner.candles": "go", "jobOwner.alerts": "go", "jobOwner.bot": "node", "jobOwner.news": "node"})
-	if want := map[string]any{"OPENAI_API_KEY": Mask, "PUSHOVER_USER": Mask, "port": float64(1)}; !maps.Equal(out, want) {
+	if want := map[string]any{"OPENAI_API_KEY": Mask, "PUSHOVER_USER": Mask, "INWORLD_API_KEY": Mask, "port": float64(1)}; !maps.Equal(out, want) {
 		t.Fatalf("got %v, want %v", out, want)
+	}
+}
+
+func TestTheKeyOfTheVoiceProviderIsStoredAndMasked(t *testing.T) {
+	d := testutil.DB(t)
+	if _, _, err := Write(t.Context(), d, FromAPI, map[string]any{"INWORLD_API_KEY": "i-fake"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := Load(t.Context(), d)
+	if err != nil || snap.Values["INWORLD_API_KEY"] != "i-fake" || Masked(snap.Values)["INWORLD_API_KEY"] != Mask {
+		t.Fatalf("stored %v, read %v, err %v", snap.Values, Masked(snap.Values), err)
 	}
 }
 

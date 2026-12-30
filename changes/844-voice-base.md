@@ -1,0 +1,1 @@
+- Platform: the api prepares the voice conversation with the copilot. Nothing in the console uses it yet, so nothing changes for the operator, and the text chat works as before. The key of the voice provider Inworld can be stored with `PATCH /api/v1/settings` as `INWORLD_API_KEY`, and a read shows only a mask. The platform sends the key nowhere yet (#844)

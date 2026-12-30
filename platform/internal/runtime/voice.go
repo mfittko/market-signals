@@ -44,11 +44,20 @@ const (
 	ErrVoiceSpend   VoiceError = "The model spend of today cannot be read or stored, so the daily limit cannot be checked. Start voice again. If the limit is reached, wait until 00:00 UTC, or raise the daily limit (setting llmDailyCapUsd)."
 )
 
+// The messages about the speech of the operator. Only Transcript has a text.
+const (
+	SpeechStarted = "input_audio_buffer.speech_started"
+	SpeechStopped = "input_audio_buffer.speech_stopped"
+	Transcript    = "conversation.item.input_audio_transcription.completed"
+)
+
 // VoiceConfig holds what a voice session needs from its caller.
 type VoiceConfig struct {
 	Key        string
 	Voice      string                                 // of the session; each answer names its own
 	SampleRate int                                    // of the microphone, 16-bit mono
+	Words      []string                               // names that the speech input expects; it can be nil
+	Heard      func(kind, transcript string)          // gets each SpeechStarted, SpeechStopped and Transcript in order; it must not block and can be nil
 	Record     func(context.Context, SpendCall) error // stores one row of the spend
 	CapReached func(context.Context) (bool, error)    // reads the spend of today
 	Transport  http.RoundTripper                      // nil is the default transport
@@ -132,6 +141,12 @@ func (s *VoiceSession) Close() {
 	<-s.ended
 }
 
+// Append sends a piece of the sound of the microphone.
+func (s *VoiceSession) Append(ctx context.Context, pcm []byte) error {
+	_, err := s.send(ctx, map[string]any{"type": "input_audio_buffer.append", "audio": pcm}) // JSON holds bytes as base64
+	return err
+}
+
 func (s *VoiceSession) read(ctx context.Context) {
 	defer close(s.ended)
 	defer s.conn.CloseNow()
@@ -139,6 +154,12 @@ func (s *VoiceSession) read(ctx context.Context) {
 		m, err := s.receive(ctx)
 		if err != nil {
 			return
+		}
+		switch m.Type {
+		case SpeechStarted, SpeechStopped, Transcript:
+			if s.Heard != nil {
+				s.Heard(m.Type, m.Transcript)
+			}
 		}
 		s.mu.Lock()
 		if m.Type == "conversation.item.added" && m.Item.ID != "" {
@@ -186,11 +207,15 @@ func (s *VoiceSession) send(ctx context.Context, message any) (int, error) {
 // It returns whether it sent the session.
 func (s *VoiceSession) configure(ctx context.Context, instructions string, tools []map[string]any) (bool, error) {
 	pcm := func(rate int) map[string]any { return map[string]any{"type": "audio/pcm", "rate": rate} }
+	transcription := map[string]any{"model": spend.VoiceListening}
+	if len(s.Words) > 0 {
+		transcription["prompts"] = s.Words
+	}
 	session := map[string]any{
 		"type": "realtime", "model": "openai/" + voiceModel, "instructions": instructions, "output_modalities": []string{"audio", "text"},
 		"providerData": map[string]any{"auto_tool_response": false},
 		"audio": map[string]any{
-			"input": map[string]any{"format": pcm(s.SampleRate), "transcription": map[string]any{"model": spend.VoiceListening},
+			"input": map[string]any{"format": pcm(s.SampleRate), "transcription": transcription,
 				"turn_detection": map[string]any{"type": "semantic_vad", "eagerness": "high", "create_response": false, "interrupt_response": true}},
 			"output": map[string]any{"format": pcm(24_000), "voice": s.Voice, "model": spend.VoiceSpeaking},
 		},
@@ -305,6 +330,8 @@ func (a *VoiceAnswer) respond(ctx context.Context, req map[string]any) (map[stri
 		return nil, err
 	case recorded != nil:
 		return nil, ErrVoiceSpend
+	case end.status == "" && end.text == "": // also after Stop, because a late start of this response could end the next answer
+		return nil, ErrVoiceAnswer
 	case end.status == "cancelled" || stopped && (!completed || len(end.calls) > 0):
 		return a.reply(end.text, interrupted), nil
 	case end.status != "" && !completed: // failed or incomplete; without a status the provider was silent
@@ -420,7 +447,10 @@ func (a *VoiceAnswer) play(ctx context.Context, r *voiceResponse) (end voiceEnd,
 	for {
 		select {
 		case <-ctx.Done():
-			_, _ = s.send(context.WithoutCancel(ctx), map[string]any{"type": "response.cancel"}) // the session goes on without this response
+			// The caller ends the session, so a provider that does not read must not hold up the row of the cost.
+			late, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_, _ = s.send(late, map[string]any{"type": "response.cancel"})
 			return end, ctx.Err()
 		case <-s.ended:
 			return end, ErrVoiceAnswer

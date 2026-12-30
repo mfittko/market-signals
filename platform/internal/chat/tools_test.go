@@ -174,6 +174,31 @@ func TestToolPriceDistance(t *testing.T) {
 	}
 }
 
+func TestToolCallsAfterAnInterruptionDoNothing(t *testing.T) {
+	stopped := false
+	var did []string
+	g := &ToolGateway{DB: new(sql.DB), Pages: Pages, Stopped: func() bool { return stopped }, // a card needs a DB, and nothing reads it
+		Progress: func(name, state string) error { did = append(did, name+" "+state); return nil },
+		Run: func(_ context.Context, action string, _ map[string]any) (json.RawMessage, error) {
+			did = append(did, "run "+action)
+			stopped = true // during the first call of a round
+			return json.RawMessage("shown"), nil
+		}}
+	const memory, refused = `{"content":"Wait"}`, "the operator interrupted the answer, so nothing was done"
+	if out, failed, err := g.Call(t.Context(), saveMemory, []byte(memory)); err != nil || failed || out != toolOutput("shown") {
+		t.Fatalf("the interrupted call: %s %v", out, err)
+	}
+	g.changed = false // otherwise the limit of one change would refuse the next memory
+	for _, name := range []string{saveMemory, priceDistance} {
+		if out, failed, err := g.Call(t.Context(), name, []byte(memory)); err != nil || !failed || out != toolOutput(refused) {
+			t.Errorf("%s: %s %v", name, out, err)
+		}
+	}
+	if want := []string{"save_memory running", "run save_memory", "save_memory done"}; !reflect.DeepEqual(did, want) {
+		t.Errorf("did %v, want %v", did, want)
+	}
+}
+
 func TestCardToolsPassTheirArgumentsToTheServer(t *testing.T) {
 	const conditions = `"conditions":[{"kind":"volume_ratio","threshold":1.5}]`
 	var got string

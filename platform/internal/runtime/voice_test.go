@@ -3,23 +3,17 @@ package runtime_test
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 
 	"github.com/mfittko/market-signals/platform/internal/api"
 	copilot "github.com/mfittko/market-signals/platform/internal/chat"
@@ -29,135 +23,42 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/testutil"
 )
 
-type event = map[string]any
+type event = testutil.VoiceEvent
 
-// voiceDouble is the provider: a WebSocket server on a pipe in memory, so a test can run on the clock of synctest.
+// voiceDouble is the provider and the part of the caller that a test sets.
 type voiceDouble struct {
-	answers [][]event // the messages of each response.create, in order
-	cancel  []event   // the messages of response.cancel
-	opening string    // the reply to each session.update, empty is session.updated
-	second  []event   // the reply to the second session.update, nil is as for the others
-	status  int       // refuses the connection
-	out     chan event
-	pipes   chan net.Conn
-
-	mu   sync.Mutex
-	sent []event
+	answers        [][]event
+	cancel, second []event
+	opening        string
+	status         int
+	words          []string
+	heard          func(kind, transcript string)
+	testutil.VoiceDouble
 }
 
-func (d *voiceDouble) Accept() (net.Conn, error) {
-	if c, ok := <-d.pipes; ok {
-		return c, nil
-	}
-	return nil, net.ErrClosed
-}
-func (d *voiceDouble) Close() error   { close(d.pipes); return nil }
-func (d *voiceDouble) Addr() net.Addr { return &net.IPAddr{} }
+var created, played, said, saidAll, done, used = testutil.Created, testutil.Played, testutil.Said, testutil.SaidAll, testutil.Done, testutil.Used
 
-func (d *voiceDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if d.status != 0 {
-		w.Header().Set("Location", "https://other.invalid/")
-		http.Error(w, "refused "+r.Header.Get("Authorization"), d.status)
-		return
-	}
-	q := r.URL.Query()
-	if r.Host != "api.inworld.ai" || r.URL.Path != "/api/v1/realtime/session" || r.Header.Get("Authorization") != "Basic "+fakeKey || len(q.Get("key")) != 36 || q.Get("protocol") != "realtime" {
-		http.Error(w, "wrong request", http.StatusBadRequest)
-		return
-	}
-	conn, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer conn.CloseNow()
-	go func() { // a writer of its own, as the network between the two sides
-		for {
-			select {
-			case <-r.Context().Done():
-				return
-			case e := <-d.out:
-				if e["type"] == "hang up" {
-					conn.CloseNow()
-				} else if wsjson.Write(r.Context(), conn, e) != nil {
-					return
-				}
-			}
-		}
-	}()
-	conn.SetReadLimit(1 << 20)
-	responses := 0
-	for {
-		var m event
-		if wsjson.Read(r.Context(), conn, &m) != nil {
-			return
-		}
-		d.mu.Lock()
-		d.sent = append(d.sent, m)
-		n := len(d.sent)
-		d.mu.Unlock()
-		var reply []event
-		switch m["type"] {
-		case "session.update":
-			reply = []event{{"type": "session.updated"}}
-			if d.opening != "" {
-				reply = []event{{"type": d.opening, "error": event{"message": "refused " + fakeKey}}}
-			}
-			if d.second != nil && d.count("session.update") == 2 {
-				reply = d.second
-			}
-		case "conversation.item.create":
-			reply = []event{{"type": "conversation.item.added", "item": event{"id": "item-" + string(rune('a'+n))}}}
-		case "response.create":
-			reply = d.answers[responses]
-			responses++
-		case "response.cancel":
-			reply = d.cancel
-		}
-		for _, e := range reply {
-			d.out <- e
-		}
-	}
-}
-
-func (d *voiceDouble) messages() []event {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.sent)
-}
-
-func (d *voiceDouble) count(kind string) (n int) {
-	for _, m := range d.messages() {
-		if m["type"] == kind {
-			n++
-		}
-	}
-	return n
+func called(id string) event {
+	return testutil.Called(id, "price_distance", `{"from":1.0626,"to":1.1}`)
 }
 
 // open connects a session. record and capReached may be nil. The returned func ends all goroutines.
 func (d *voiceDouble) open(t *testing.T, record func(context.Context, runtime.SpendCall) error, capReached func(context.Context) (bool, error)) (*runtime.VoiceSession, func(), error) {
 	t.Helper()
-	d.out, d.pipes = make(chan event, 100), make(chan net.Conn, 5)
-	srv := &http.Server{Handler: d}
-	go srv.Serve(d)
-	transport := &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
-		client, server := net.Pipe()
-		d.pipes <- server
-		return client, nil
-	}}
+	d.Answers, d.Cancel, d.Second, d.Opening, d.Status = d.answers, d.cancel, d.second, d.opening, d.status
+	transport, stop := d.Start()
 	if record == nil {
 		record = func(context.Context, runtime.SpendCall) error { return nil }
 	}
 	if capReached == nil {
 		capReached = func(context.Context) (bool, error) { return false, nil }
 	}
-	s, err := runtime.VoiceConfig{Key: fakeKey, Voice: "Dennis", SampleRate: 16_000, Record: record, CapReached: capReached, Transport: transport}.Open(t.Context())
+	s, err := runtime.VoiceConfig{Key: fakeKey, Voice: "Dennis", SampleRate: 16_000, Words: d.words, Heard: d.heard, Record: record, CapReached: capReached, Transport: transport}.Open(t.Context())
 	return s, func() {
 		if s != nil {
 			s.Close()
 		}
-		transport.CloseIdleConnections()
-		srv.Close()
+		stop()
 	}, err
 }
 
@@ -182,25 +83,50 @@ func ask(t *testing.T, a *runtime.VoiceAnswer, g *copilot.ToolGateway, question 
 	return answer, sound, nil
 }
 
-var created = event{"type": "response.created"}
+func TestVoiceSpeechOfTheOperator(t *testing.T) {
+	for _, words := range [][]string{nil, {"WTI", "Nasdaq"}} {
+		synctest.Test(t, func(t *testing.T) {
+			var heard [][2]string
+			d := &voiceDouble{words: words}
+			if words != nil { // without words and without a listener, a session works too
+				d.heard = func(kind, transcript string) { heard = append(heard, [2]string{kind, transcript}) }
+			}
+			s, end, err := d.open(t, nil, nil)
+			defer end()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Append(t.Context(), []byte("sound")); err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range []event{{"type": runtime.SpeechStarted}, {"type": "input_audio_buffer.committed"}, {"type": runtime.SpeechStopped}, {"type": runtime.Transcript, "transcript": "WTI?"}} {
+				d.Out <- e
+			}
+			synctest.Wait()
 
-func played(sound string) event {
-	return event{"type": "response.output_audio.delta", "delta": base64.StdEncoding.EncodeToString([]byte(sound))}
-}
-func said(text string) event {
-	return event{"type": "response.output_audio_transcript.delta", "delta": text}
-}
-func saidAll(text string) event {
-	return event{"type": "response.output_audio_transcript.done", "transcript": text}
-}
-func called(id string) event {
-	return event{"type": "response.function_call_arguments.done", "call_id": id, "name": "price_distance", "arguments": `{"from":1.0626,"to":1.1}`}
-}
-func done(status string, usage event) event {
-	return event{"type": "response.done", "response": event{"status": status, "usage": usage}}
-}
-func used(in, out, characters int) event {
-	return event{"input_tokens": in, "output_tokens": out, "tts": event{"characters": characters}}
+			var want [][2]string
+			transcription := event{"model": spend.VoiceListening}
+			if words != nil {
+				want = [][2]string{{runtime.SpeechStarted, ""}, {runtime.SpeechStopped, ""}, {runtime.Transcript, "WTI?"}}
+				transcription["prompts"] = []any{"WTI", "Nasdaq"}
+			}
+			if !slices.Equal(heard, want) {
+				t.Errorf("heard %v, want %v", heard, want)
+			}
+			sent := d.Messages()
+			if len(sent) != 2 || !reflect.DeepEqual(sent[1], event{"type": "input_audio_buffer.append", "audio": "c291bmQ="}) {
+				t.Fatalf("messages: %v", sent)
+			}
+			input := sent[0]["session"].(event)["audio"].(event)["input"].(event)
+			if !reflect.DeepEqual(input["transcription"], transcription) || !reflect.DeepEqual(input["format"], event{"type": "audio/pcm", "rate": 16_000.0}) {
+				t.Errorf("input: %v", input)
+			}
+			end()
+			if err := s.Append(t.Context(), []byte("late")); err != runtime.ErrVoiceAnswer {
+				t.Errorf("after the end: %v", err)
+			}
+		})
+	}
 }
 
 func TestVoiceAnswerWithATool(t *testing.T) {
@@ -235,7 +161,7 @@ func TestVoiceAnswerWithATool(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d.out <- event{"type": "conversation.item.added", "item": event{"id": "sound of the question"}}
+		d.Out <- event{"type": "conversation.item.added", "item": event{"id": "sound of the question"}}
 		synctest.Wait()
 
 		answer, sound, err := ask(t, &runtime.VoiceAnswer{Session: s}, g, "How far?")
@@ -247,7 +173,7 @@ func TestVoiceAnswerWithATool(t *testing.T) {
 			t.Fatalf("second answer %q, err %v", answer, err)
 		}
 
-		sent := d.messages()
+		sent := d.Messages()
 		session := sent[1]["session"].(event)
 		if tools, _ := json.Marshal(session["tools"]); len(gatewayTools) < 5 || !jsonEqual(tools, gatewayTools) {
 			t.Errorf("tools %s, want %v", tools, gatewayTools)
@@ -409,8 +335,8 @@ func TestVoiceStartsNoResponseWithoutTheLimit(t *testing.T) {
 					t.Fatal(err)
 				}
 				answer, _, err := ask(t, &runtime.VoiceAnswer{Session: s}, &copilot.ToolGateway{}, "")
-				if err != c.want || answer != "" || d.count("response.create") != c.allowed {
-					t.Fatalf("answer %q, %d responses, err %v", answer, d.count("response.create"), err)
+				if err != c.want || answer != "" || d.Count("response.create") != c.allowed {
+					t.Fatalf("answer %q, %d responses, err %v", answer, d.Count("response.create"), err)
 				}
 				if text := err.Error(); !strings.Contains(strings.ToLower(text), "wait until 00:00 utc, or raise the daily limit") {
 					t.Errorf("no recovery: %s", text)
@@ -433,8 +359,8 @@ func TestVoiceStopsAtTheStoredLimitBetweenTwoRounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ask(t, &runtime.VoiceAnswer{Session: s}, &copilot.ToolGateway{}, ""); err != runtime.ErrVoiceLimit || d.count("response.create") != 1 {
-		t.Fatalf("%d responses, err %v", d.count("response.create"), err)
+	if _, _, err := ask(t, &runtime.VoiceAnswer{Session: s}, &copilot.ToolGateway{}, ""); err != runtime.ErrVoiceLimit || d.Count("response.create") != 1 {
+		t.Fatalf("%d responses, err %v", d.Count("response.create"), err)
 	}
 }
 
@@ -494,9 +420,9 @@ func TestVoiceMessagesKeepAResponseAlive(t *testing.T) {
 		go func() {
 			for range 3 {
 				time.Sleep(9 * time.Second)
-				d.out <- said("on ")
+				d.Out <- said("on ")
 			}
-			d.out <- done("completed", used(9, 9, 9))
+			d.Out <- done("completed", used(9, 9, 9))
 		}()
 		if answer, _, err := ask(t, &runtime.VoiceAnswer{Session: s}, nil, ""); err != nil || answer != "on on on" {
 			t.Fatalf("answer %q, err %v", answer, err)
@@ -540,8 +466,8 @@ func TestVoiceInterrupted(t *testing.T) {
 					}
 				}
 				answer, sound, err := ask(t, a, &copilot.ToolGateway{}, "")
-				if err != nil || answer != c.answer || sound != c.sound || d.count("response.create") != c.creates || d.count("response.cancel") != c.cancels {
-					t.Fatalf("answer %q, sound %q, %d responses, %d cancels, err %v", answer, sound, d.count("response.create"), d.count("response.cancel"), err)
+				if err != nil || answer != c.answer || sound != c.sound || d.Count("response.create") != c.creates || d.Count("response.cancel") != c.cancels {
+					t.Fatalf("answer %q, sound %q, %d responses, %d cancels, err %v", answer, sound, d.Count("response.create"), d.Count("response.cancel"), err)
 				}
 			})
 		})
@@ -558,8 +484,8 @@ func TestVoiceStopDuringATool(t *testing.T) {
 		}
 		a := &runtime.VoiceAnswer{Session: s}
 		g := &copilot.ToolGateway{Progress: func(string, string) error { return a.Stop(t.Context()) }}
-		if answer, _, err := ask(t, a, g, ""); err != nil || answer != "I look. (interrupted)" || d.count("response.create") != 1 || d.count("response.cancel") != 0 {
-			t.Fatalf("answer %q, %d responses, err %v", answer, d.count("response.create"), err)
+		if answer, _, err := ask(t, a, g, ""); err != nil || answer != "I look. (interrupted)" || d.Count("response.create") != 1 || d.Count("response.cancel") != 0 {
+			t.Fatalf("answer %q, %d responses, err %v", answer, d.Count("response.create"), err)
 		}
 	})
 }
@@ -584,12 +510,48 @@ func TestVoiceStopBeforeTheResponse(t *testing.T) {
 		if err := a.Stop(t.Context()); err != nil {
 			t.Error(err)
 		}
-		d.out <- event{"type": "session.updated"}
+		d.Out <- event{"type": "session.updated"}
 		err = <-asked
 		synctest.Wait()
-		if err != nil || answer != "(interrupted)" || d.count("response.create") != 0 || d.count("response.cancel") != 0 {
-			t.Fatalf("answer %q, %d responses, %d cancels, err %v", answer, d.count("response.create"), d.count("response.cancel"), err)
+		if err != nil || answer != "(interrupted)" || d.Count("response.create") != 0 || d.Count("response.cancel") != 0 {
+			t.Fatalf("answer %q, %d responses, %d cancels, err %v", answer, d.Count("response.create"), d.Count("response.cancel"), err)
 		}
+	})
+}
+
+// The start of this response could still arrive and end the next answer, so the caller gets an error.
+func TestVoiceStopWithoutAStartOfTheResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &voiceDouble{answers: [][]event{nil}}
+		s, end, err := d.open(t, nil, nil)
+		defer end()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &runtime.VoiceAnswer{Session: s}
+		time.AfterFunc(time.Second, func() { _ = a.Stop(t.Context()) })
+		if answer, _, err := ask(t, a, nil, ""); err != runtime.ErrVoiceAnswer || answer != "" || d.Count("response.create") != 1 {
+			t.Fatalf("answer %q, %d responses, err %v", answer, d.Count("response.create"), err)
+		}
+	})
+}
+
+func TestVoiceEndOfTheTurnWhenTheProviderReadsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := &recorder{}
+		d := &voiceDouble{answers: [][]event{{created, played("end"), {"type": "stop reading"}}}}
+		s, end, err := d.open(t, rec.record, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		start := time.Now()
+		_, _, err = (&runtime.VoiceAnswer{Session: s, Sound: func([]byte) { cancel() }}).Chat(ctx, map[string]any{"messages": []map[string]any{{"role": "system", "content": "Oil"}}})
+		if took := time.Since(start); err != context.Canceled || took != time.Second || len(rec.all()) != 2 {
+			t.Errorf("%d rows, err %v after %v", len(rec.all()), err, took)
+		}
+		end()
+		time.Sleep(time.Minute) // the double ends
 	})
 }
 
@@ -642,12 +604,12 @@ func TestVoiceUnconfirmedSession(t *testing.T) {
 				if took := time.Since(start); err != c.want || (msg == nil) != (c.want != nil) || took != c.took {
 					t.Fatalf("message %v, err %v after %v", msg, err, took)
 				}
-				if c.want != nil && d.count("response.create")+d.count("conversation.item.create") != 0 {
-					t.Errorf("messages: %v", d.messages())
+				if c.want != nil && d.Count("response.create")+d.Count("conversation.item.create") != 0 {
+					t.Errorf("messages: %v", d.Messages())
 				}
 				msg, _, err = (&runtime.VoiceAnswer{Session: s}).Chat(t.Context(), req)
-				if answer, _ := msg["content"].(string); answer != c.next || (err == nil) != (c.next != "") || d.count("session.update") != c.updates {
-					t.Errorf("next answer %q, %d updates, err %v", answer, d.count("session.update"), err)
+				if answer, _ := msg["content"].(string); answer != c.next || (err == nil) != (c.next != "") || d.Count("session.update") != c.updates {
+					t.Errorf("next answer %q, %d updates, err %v", answer, d.Count("session.update"), err)
 				}
 			})
 		})
@@ -693,7 +655,7 @@ func TestVoiceBrokenAnswer(t *testing.T) {
 				if c.want == context.Canceled { // the response still runs at the provider
 					cancels = 1
 				}
-				if got := d.count("response.cancel"); got != cancels {
+				if got := d.Count("response.cancel"); got != cancels {
 					t.Errorf("%d cancels, want %d", got, cancels)
 				}
 			})
@@ -723,14 +685,14 @@ func TestVoiceDeletesEarlierItemsAfterAnEndedTurn(t *testing.T) {
 		}
 		ended, cancel := context.WithCancel(t.Context())
 		cancel()
-		if _, err := chat(ended); err != context.Canceled || d.count("conversation.item.delete") != 0 {
-			t.Fatalf("%d deletions, err %v", d.count("conversation.item.delete"), err)
+		if _, err := chat(ended); err != context.Canceled || d.Count("conversation.item.delete") != 0 {
+			t.Fatalf("%d deletions, err %v", d.Count("conversation.item.delete"), err)
 		}
 		if answer, err := chat(t.Context()); err != nil || answer != "Yes." {
 			t.Fatalf("third answer %q, err %v", answer, err)
 		}
 		var deleted []any
-		for _, m := range d.messages() {
+		for _, m := range d.Messages() {
 			if m["type"] == "conversation.item.delete" {
 				deleted = append(deleted, m["item_id"])
 			}

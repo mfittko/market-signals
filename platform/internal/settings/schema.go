@@ -91,7 +91,7 @@ var schema = func() map[string]spec {
 		"llmDailyCapUsd":            {check: dailyCap},
 		"llmModelPrices":            {check: modelPrices},
 	}
-	for _, k := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "NEWSAPI_AI_KEY", "GNEWS_KEY", "PUSHOVER_TOKEN", "PUSHOVER_USER", "sttOpenaiKey", "TYPESAFE_API_KEY"} {
+	for _, k := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "NEWSAPI_AI_KEY", "GNEWS_KEY", "PUSHOVER_TOKEN", "PUSHOVER_USER", "sttOpenaiKey", "TYPESAFE_API_KEY", "INWORLD_API_KEY"} {
 		s[k] = spec{check: text, secret: true}
 	}
 	for _, k := range []string{"notesFile", "piBin", "claudeBin", "notifierBin", "sttBin"} {
