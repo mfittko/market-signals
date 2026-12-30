@@ -27,7 +27,7 @@
 // measures the Desk and the instrument page in every design. One check compares the headings of number columns with their
 // figures in the design Ledger, and one reads the sizes of headings and footnote marks in a Markdown answer. The checks of failed reads
 // read what the Desk, the instrument page and the position page keep and say. The copilot checks measure its panel and its button
-// at twelve sizes on eight pages, and compare the layout of a page beside it with the one of a narrower window.
+// at twelve sizes on eight pages, and the bar of a voice conversation on one, and compare the layout of a page beside it with the one of a narrower window.
 //   E2E_BASE_URL  console origin (default http://127.0.0.1:13000)
 //   E2E_OUT       failure artifacts: one screenshot per failing page and failures.jsonl; each run
 //                 deletes the failures.jsonl and *.png files there and nothing else
@@ -39,6 +39,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { webkit } from 'playwright';
 import { LOOKS } from '../lib/theme.ts';
+import { replaceVoice } from './fixtures/voice.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BASE = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:13000';
@@ -2992,6 +2993,29 @@ Object.assign(PAGE_CHECKS, {
       await measure(design, false, sizes);
       await copilotButton(page).click();
     }
+  },
+  'at every size the buttons of the message field stay apart, and the bar of a voice conversation with its answer stands in the window': async (page) => {
+    const voice = await replaceVoice(page);
+    const measure = async (what, selector, count) => {
+      for (const size of COPILOT_SIZES) {
+        const faults = await measureLayout(page, [size]);
+        const parts = await page.evaluate((s) => [...document.querySelectorAll(s)].map((el) => {
+          const { left, right, top, bottom } = el.getBoundingClientRect();
+          return { left, right, top, bottom, free: el.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2)) };
+        }), selector);
+        expect(!faults.length && parts.length === count && parts.every((b, i) => b.free && b.left >= 0 && b.top >= 0 && b.right <= size.width && b.bottom <= size.height
+          && b.bottom - b.top >= 40 && (!i || b.left - parts[i - 1].right >= 8 && b.top === parts[i - 1].top && b.bottom === parts[i - 1].bottom)),
+        `${what} at ${size.width} by ${size.height} px: ${JSON.stringify(parts)} ${faults.join('; ')}`);
+      }
+    };
+    await CHART_PAGES.instrument(page);
+    await openCopilot(page);
+    await measure('Voice, Mic and Send', '.chat-form button', 3);
+    await voice.start();
+    await voice.get({ type: 'question', text: 'What is the setup here? '.repeat(20) }, 600, { type: 'done', reply: 'A sentence of the answer. '.repeat(40) });
+    await page.locator('.voice-bar').getByText('Speaking', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    await measure('the bar', '.voice-bar button', 2);
+    await measure('the frame of the bar', '.voice-bar', 1);
   },
   'beside the copilot a page has the layout of a window that is as wide as the page': async (page) => {
     await CHART_PAGES.instrument(page);

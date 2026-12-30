@@ -6,7 +6,7 @@ import { pairOf, pausesOf } from '@/lib/bots';
 import { LABELS, loadSettings, putPaidDecisions, settingsReads, useGoSave, useSettings, type BotEntry, type Bots } from '@/lib/settings';
 import { activeProvider, llmPatch, withFlatModel } from '@/lib/llm-patch';
 import { Card, ConfirmDialog, Loading } from '@/components/ui';
-import { AlertsCard, CardSave, DesignCard, FilterCard, GRANS, PredictionCard, SaveNote, unlessEdited, WatchersCard, type Run } from '@/components/MoreSettings';
+import { AlertsCard, CardSave, DesignCard, FilterCard, GRANS, PredictionCard, SaveNote, unlessEdited, VoiceCard, WatchersCard, type Run } from '@/components/MoreSettings';
 import { SettingsTabs } from '@/components/SettingsTabs';
 
 type LlmSettings = {
@@ -62,6 +62,7 @@ export default function SettingsPage() {
         ['alerts', <CardSave name="Alerts and notifications" reload={reloadAll}>{(save) => <AlertsCard s={s} {...save} epoch={epoch} reload={reloadAll} />}</CardSave>],
         ['filter', <CardSave name="Signal filter and news" reload={reloadAll}>{(save) => <FilterCard key={epoch} s={s} {...save} />}</CardSave>],
         ['models', <CardSave name="Prediction model" reload={reloadAll}>{(save) => <PredictionCard key={epoch} s={s} {...save} />}</CardSave>],
+        ['models', <CardSave name="Voice" reload={reloadAll}>{(save) => <VoiceCard key={epoch} s={s} {...save} />}</CardSave>],
       ]} />
     </main>
   );

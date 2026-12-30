@@ -31,11 +31,12 @@ const (
 	voiceAhead    = 5 * time.Second  // the sound that can arrive before its time
 	voiceWait     = 10 * time.Second // for the first message, and for one write to the browser or to the provider
 	voicePing     = 15 * time.Second
-	voiceGoodbye  = time.Second // for the browser to read the reason and to close
-	voiceMaxSize  = 64 << 10    // bytes in a message of the browser
-	voiceMaxInput = 128         // messages of the browser that wait, more than voiceWait has with pieces of 100 ms
-	voiceMaxQueue = 1024        // messages that wait for the browser
-	voiceMaxTurns = 8           // the present answer and the questions that wait for it
+	voiceChart    = 5 * time.Second // the longest wait of a question for the chart of its page
+	voiceGoodbye  = time.Second     // for the browser to read the reason and to close
+	voiceMaxSize  = 64 << 10        // bytes in a message of the browser
+	voiceMaxInput = 128             // messages of the browser that wait, more than voiceWait has with pieces of 100 ms
+	voiceMaxQueue = 1024            // messages that wait for the browser
+	voiceMaxTurns = 8               // the present answer and the questions that wait for it
 
 	voicePlayRate = 2 * runtime.VoiceSoundRate // bytes in a second of the sound of an answer
 )
@@ -88,6 +89,7 @@ type voiceCall struct {
 	provider         *runtime.VoiceSession
 	rate             int
 	place            chatPlace
+	loading          bool // the chart of the page still loads
 	language         voiceLanguage
 	turns            []*voiceTurn // the first one is answered when busy is true
 	busy             bool
@@ -110,6 +112,7 @@ type voiceInput struct {
 type voiceRequest struct {
 	Type       string
 	SampleRate int
+	Loading    bool
 	chatPlace
 }
 
@@ -118,6 +121,7 @@ type voiceTurn struct {
 	answer   *runtime.VoiceAnswer
 	spokenAt time.Time
 	playsTo  time.Time // the end of its sound in the browser
+	chartTo  time.Time // the end of its wait for a chart, zero without one
 }
 
 func (s *Server) voiceConfig(ctx context.Context) (runtime.VoiceConfig, error) {
@@ -240,7 +244,7 @@ func (c *voiceCall) run(ctx context.Context) error {
 	if !b.valid() {
 		return errVoicePlace
 	}
-	c.rate, c.place = b.SampleRate, b.chatPlace
+	c.rate, c.place, c.loading = b.SampleRate, b.chatPlace, b.Loading
 
 	c.mu.Lock()
 	older := c.newest
@@ -287,11 +291,17 @@ func (c *voiceCall) talk(ctx context.Context) (err error) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		var chart <-chan time.Time
 		if !c.busy && len(c.turns) > 0 {
-			c.begin(ctx, c.turns[0])
+			if t := c.turns[0]; time.Now().Before(t.chartTo) && !t.answer.Stopped() {
+				chart = time.After(time.Until(t.chartTo))
+			} else {
+				c.begin(ctx, t)
+			}
 		}
 		select {
 		case <-ctx.Done():
+		case <-chart:
 		case <-c.provider.Ended():
 			err = runtime.ErrVoiceAnswer
 		case m := <-c.in:
@@ -338,6 +348,7 @@ func (c *voiceCall) toProvider(send func() error) error {
 
 func (c *voiceCall) begin(ctx context.Context, t *voiceTurn) {
 	c.busy = true
+	t.chartTo = time.Time{}       // a later page changes only the questions that still wait
 	t.ThreadID = c.place.ThreadID // the first question starts the conversation of the later ones
 	c.push(map[string]string{"type": "question", "text": t.text})
 	go func() {
@@ -393,7 +404,16 @@ func (c *voiceCall) take(ctx context.Context, m voiceInput) error {
 		if !b.valid() {
 			return errVoicePlace
 		}
-		c.place.chatPage, c.place.TZ = b.chatPage, b.TZ
+		c.place.chatPage, c.place.TZ, c.loading = b.chatPage, b.TZ, b.Loading
+		for _, t := range c.turns {
+			if t.chartTo.IsZero() {
+				continue
+			}
+			t.chatPage, t.TZ = b.chatPage, b.TZ
+			if !b.Loading {
+				t.chartTo = time.Time{}
+			}
+		}
 	case "pause":
 		c.paused = true
 	case "resume":
@@ -450,7 +470,10 @@ func (c *voiceCall) hear(ctx context.Context, kind, transcript string) error {
 	}
 	c.language = languageOf(text, c.language)
 	answer := &runtime.VoiceAnswer{Session: c.provider, Voice: c.language.voice, Language: c.language.name}
-	t := &voiceTurn{chatQuestion{c.place, text, voiceSystem, answer, answer.Stopped}, answer, c.spokenAt, time.Time{}}
+	t := &voiceTurn{chatQuestion: chatQuestion{c.place, text, voiceSystem, answer, answer.Stopped}, answer: answer, spokenAt: c.spokenAt}
+	if c.loading {
+		t.chartTo = time.Now().Add(voiceChart)
+	}
 	answer.Sound = func(pcm []byte) {
 		now := time.Now()
 		if t.playsTo.IsZero() {

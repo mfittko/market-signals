@@ -1,8 +1,8 @@
 'use client';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { RULES_CHANGED } from '@/lib/alerts';
-import { readChat, type Action, type Change, type Draft, type Fill, type Target } from '@/lib/chat-stream';
+import { readChat, type Action, type Change, type Draft, type Fill, type Progress, type Target } from '@/lib/chat-stream';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, askLogin, type ApiError } from '@/lib/api';
@@ -10,6 +10,7 @@ import { ActionCard } from '@/components/ActionCard';
 import { ConfirmDialog, Loading, returnFocus } from '@/components/ui';
 import { Microphone } from '@/components/Microphone';
 import { RuleDraft } from '@/components/RuleDraft';
+import { VoiceBar, type Voice } from '@/components/Voice';
 
 type Thread = { id: string; title: string; instrument: string | null; granularity: string | null; created_at: string; deletable: boolean };
 type Tool = { name: string; state: 'running' | 'done' };
@@ -62,6 +63,7 @@ type Props = {
   view: { page: string; id?: string; instrument?: string; granularity?: string }; // of the page, sent with each question
   questions: string[]; // a tap puts one into the message field
   waiting: boolean; // the page has not reported its chart yet
+  voice: Voice;
   onClose: () => void;
   onLeave: Leave;
   onFill: FillIn;
@@ -69,7 +71,7 @@ type Props = {
 };
 
 // The content of the panel: the title with its buttons, one conversation or the list of all, and the message field.
-export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLeave, onFill, children }: Props) {
+export function ChatPanel({ open: shown, view, questions, waiting, voice, onClose, onLeave, onFill, children }: Props) {
   const [listed, setListed] = useState(false); // the list stands in place of the conversation
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -86,8 +88,15 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
   const input = useRef<HTMLTextAreaElement>(null);
   const historyButton = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const voiceButton = useRef<HTMLButtonElement>(null);
+  const asked = useRef(0); // the number of questions, for the ids of the new messages
+  const [waits, setWaits] = useState(false); // a card of the last spoken answer waits for its click
 
   useEffect(() => () => abort.current?.abort(), []);
+  const now = useRef(view); // the page of now, for a spoken question that arrives later
+  useLayoutEffect(() => { now.current = view; });
+  const place = { ...view, loading: waiting };
+  useEffect(() => voice.move(place), [voice.move, JSON.stringify(place)]);
   // each opening of the list reads it again, but a read during a deletion could bring the deleted row back
   useEffect(() => {
     if (!shown || !listed || deleting) return;
@@ -102,6 +111,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
   }, [shown, listed, deleting]);
 
   const open = async (id: string | null) => {
+    voice.end();
     abort.current?.abort();
     setThreadId(id); setBusy(false); setError(null);
     setMsgs([]); setHistory(id === null ? 'ready' : 'loading');
@@ -128,9 +138,10 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
   };
 
   const occupied = busy || deleting || history === 'loading'; // a request of the shown conversation runs
-  const blocked = occupied || waiting || history !== 'ready' || !text.trim() || text.length > 4000; // no question can leave
+  const blocked = occupied || waiting || !!voice.state || history !== 'ready' || !text.trim() || text.length > 4000; // no question can leave
   const remove = async ({ id }: Thread) => {
     if (occupied) return;
+    if (id === threadId) voice.end();
     const ctl = new AbortController();
     abort.current = ctl;
     setDeleting(true); setError(null);
@@ -169,6 +180,58 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
     return () => clearInterval(t);
   }, [busy]);
 
+  // Adds a question, typed or spoken, with its empty answer. `show` applies an event of the answer.
+  const begin = (message: string, signal: AbortSignal) => {
+    let at: Omit<Target, 'label'> = { page: now.current.page, id: now.current.id ?? '' }; // the page that the copilot sees
+    const n = ++asked.current, draftId = `draft:${n}`, questionId = `question:${n}`;
+    const update = (patch: Partial<Msg>) => setMsgs(ms => ms.map(m => m.id === draftId ? { ...m, ...patch } : m));
+    setMsgs(m => [...m, { id: questionId, role: 'user', content: message, unconfirmed: true }, { id: draftId, role: 'assistant', content: '' }]);
+    let content = '';
+    const tools: Tool[] = [];
+    const fills: NonNullable<Msg['fills']> = [];
+    const show = (ev: Progress) => {
+      if (ev.type === 'thread') setThreadId(ev.id);
+      else if (ev.type === 'turn') {
+        setMsgs(ms => ms.map(m => m.id === questionId ? { ...m, id: ev.id, unconfirmed: false } : m));
+      } else if (ev.type === 'fill') {
+        const line = { label: ev.label }, i = fills.push(line) - 1;
+        update({ fills: [...fills] }); // so that a broken connection keeps the message
+        onFill(ev, at, signal, (done) => { fills[i] = { ...line, done }; update({ fills: [...fills] }); });
+      } else if (ev.type === 'tool') {
+        if (ev.state === 'running') tools.push(ev);
+        else tools[tools.length - 1] = ev;
+        update({ tools: [...tools] });
+      } else if (ev.type === 'delta') {
+        content += ev.text;
+        update({ content });
+      } else if (ev.type === 'change') {
+        update({ change: ev });
+        dispatchEvent(new Event(RULES_CHANGED));
+      } else {
+        at = ev; // the later fields of the answer belong to the opened page
+        update({ opened: { label: ev.label } }); // until the operator agrees to leave the page
+        onLeave(ev, (back) => update({ opened: { label: ev.label, done: true, back } }));
+      }
+    };
+    return { draftId, update, show };
+  };
+
+  const talk = () => {
+    const ctl = new AbortController(); // for the fields that an answer still waits to fill in
+    let answer: ReturnType<typeof begin> | undefined, card: Msg['card'];
+    setError(null); setWaits(false);
+    voice.start(place, threadId, (ev) => {
+      if (ev.type === 'question') { answer = begin(ev.text, ctl.signal); card = undefined; setWaits(false); }
+      else if (ev.type === 'card') card = ev;
+      else if (ev.type === 'done') { answer?.update({ content: ev.reply, card }); answer = undefined; setWaits(!!card); }
+      else answer?.show(ev);
+    }, (reason) => {
+      ctl.abort();
+      answer?.update({ content: '(stopped)', tools: [] });
+      if (reason) setError(reason);
+    });
+  };
+
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     if (blocked) return;
@@ -176,10 +239,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
     setText(''); setError(null); setBusy(true); setListed(false);
     const ctl = new AbortController();
     abort.current = ctl;
-    let at: Omit<Target, 'label'> = { page: view.page, id: view.id ?? '' }; // the page that the copilot sees
-    const draftId = `draft:${msgs.length}`, questionId = `question:${msgs.length}`;
-    const update = (patch: Partial<Msg>) => setMsgs(ms => ms.map(m => m.id === draftId ? { ...m, ...patch } : m));
-    setMsgs(m => [...m, { id: questionId, role: 'user', content: message, unconfirmed: true }, { id: draftId, role: 'assistant', content: '' }]);
+    const { draftId, update, show } = begin(message, ctl.signal);
     try {
       const res = await fetch('/api/v1/chat', {
         method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' },
@@ -190,33 +250,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
         askLogin(b.code);
         throw new Error(b.error || `chat failed (${res.status})`);
       }
-      let content = '';
-      const tools: Tool[] = [];
-      const fills: NonNullable<Msg['fills']> = [];
-      const { reply, card } = await readChat(res.body, ctl.signal, ev => {
-        if (ev.type === 'thread') setThreadId(ev.id);
-        else if (ev.type === 'turn') {
-          setMsgs(ms => ms.map(m => m.id === questionId ? { ...m, id: ev.id, unconfirmed: false } : m));
-        } else if (ev.type === 'fill') {
-          const line = { label: ev.label }, n = fills.push(line) - 1;
-          update({ fills: [...fills] }); // so that a broken connection keeps the message
-          onFill(ev, at, ctl.signal, (done) => { fills[n] = { ...line, done }; update({ fills: [...fills] }); });
-        } else if (ev.type === 'tool') {
-          if (ev.state === 'running') tools.push(ev);
-          else tools[tools.length - 1] = ev;
-          update({ tools: [...tools] });
-        } else if (ev.type === 'delta') {
-          content += ev.text;
-          update({ content });
-        } else if (ev.type === 'change') {
-          update({ change: ev });
-          dispatchEvent(new Event(RULES_CHANGED));
-        } else {
-          at = ev; // the later fields of the answer belong to the opened page
-          update({ opened: { label: ev.label } }); // until the operator agrees to leave the page
-          onLeave(ev, (back) => update({ opened: { label: ev.label, done: true, back } }));
-        }
-      });
+      const { reply, card } = await readChat(res.body, ctl.signal, show);
       ctl.signal.throwIfAborted();
       update({ content: reply, card });
     } catch (err) {
@@ -267,7 +301,7 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
       </ConfirmDialog>
       {/* only hidden behind the list, because a card keeps its own state */}
       <div className="copilot-body" hidden={listed}>
-        <div className="chat-log" ref={log} role="log" aria-live="polite" aria-label="Conversation">
+        <div className="chat-log" ref={log} role="log" aria-live={voice.state ? 'off' : 'polite'} aria-label="Conversation">
           {history === 'loading' && <p role="status">Loading conversation…</p>}
           {history === 'failed' && <button onClick={() => pick(threadId!)}>Retry conversation</button>}
           {history === 'ready' && msgs.length === 0 && <p className="muted small">Ask a question. The copilot cannot place trades.</p>}
@@ -303,14 +337,18 @@ export function ChatPanel({ open: shown, view, questions, waiting, onClose, onLe
           {questions.map((q) => <button key={q} type="button" className="ghost" disabled={deleting} onClick={() => { add(q); input.current?.focus(); }}>{q}</button>)}
         </div>
       </div>
+      {voice.state && <VoiceBar voice={voice} onGone={() => returnFocus(voiceButton.current)} />}
+      {/* while voice is on, the conversation announces nothing, because the answer is spoken */}
+      <p role="status" className="sr-only">{voice.state && waits && 'A card needs your click.'}</p>
       {error && <div className="msg err" role="alert">{error}</div>}
       {text.length > 4000 && <div className="msg err" role="alert">Shorten the message to 4000 characters before sending.</div>}
       <form onSubmit={send} className="chat-form">
         <textarea ref={input} disabled={deleting} value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={4000} aria-label="Message" placeholder="Ask the copilot"
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send(e); }} />
+        {!voice.state && !busy && <button type="button" className="ghost" ref={voiceButton} disabled={occupied || history !== 'ready'} onClick={talk}>Voice</button>}
         {/* its removal ends a recording, so no closed panel records */}
-        {shown && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => { add(words); returnFocus(input.current); }} />}
-        {busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={blocked}>Send</button>}
+        {shown && !voice.state && !busy && !deleting && <Microphone key={threadId} onError={setError} onText={(words) => { add(words); returnFocus(input.current); }} />}
+        {voice.state ? null : busy ? <button type="button" className="ghost" onClick={stop}>Stop</button> : <button type="submit" disabled={blocked}>Send</button>}
       </form>
     </>
   );

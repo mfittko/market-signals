@@ -285,6 +285,29 @@ await scenario('the console forwards the voice connection only with a login', `$
   assert.deepEqual(more, []);
 });
 
+await scenario('a tap on Voice after the end of the session shows the login page', `${NAME}:${PASSWORD}`, 1440, async ({ page, context, base }) => {
+  await page.addInitScript(() => {
+    window.tracks = [];
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => {
+      const { stream } = new AudioContext().createMediaStreamDestination();
+      window.tracks.push(...stream.getTracks());
+      return stream;
+    } } });
+  });
+  await page.goto(`${base}/portfolio`);
+  await logIn(page);
+  await page.getByRole('button', { name: 'Copilot', exact: true }).click();
+  const voice = page.getByRole('button', { name: 'Voice', exact: true });
+  await voice.click();
+  await page.getByRole('alert').getByText(/Store INWORLD_API_KEY in Settings/).waitFor(); // with a login, the route answers
+  // only the read of the session after the refused connection can show the form
+  await page.route('**/api/v1/**', (route) => (route.request().url().endsWith('/session') ? route.fallback() : route.abort()));
+  await context.clearCookies();
+  await voice.click();
+  await onlyLogin(page);
+  assert.deepEqual(await page.evaluate(() => window.tracks.map((t) => t.readyState)), ['ended', 'ended'], 'the microphone stays on');
+});
+
 await scenario('a logout ends the session of this browser', `${NAME}:${PASSWORD}`, 390, async ({ page, base }) => {
   await page.goto(`${base}/settings`);
   await form(page).waitFor();

@@ -33,6 +33,18 @@ const frame = z.union([
   z.object({ type: z.literal('error'), error: z.string() }),
 ]);
 
+const spoken = z.union([
+  frame,
+  z.strictObject({ type: z.literal('ready') }),
+  z.strictObject({ type: z.literal('speech') }),
+  z.strictObject({ type: z.literal('question'), text: z.string().min(1) }),
+]);
+
+export type Progress = z.infer<typeof progress>;
+export type Spoken = z.infer<typeof spoken>;
+// One JSON message of the voice route. It throws for an invalid one.
+export const readSpoken = (text: string) => spoken.parse(JSON.parse(text));
+
 export type Fill = z.infer<typeof fill>;
 export type Draft = z.infer<typeof draft>;
 export type Action = z.infer<typeof action> | z.infer<typeof toggle> | z.infer<typeof activation> | z.infer<typeof check>;
@@ -40,7 +52,7 @@ export type Change = z.infer<typeof change>;
 export type Target = Omit<z.infer<typeof open>, 'type'>;
 
 // Go flushes one JSON data line per event. A card becomes usable only after done, and an answer has at most one.
-export async function readChat(body: ReadableStream<Uint8Array>, signal: AbortSignal, update: (event: z.infer<typeof progress>) => void) {
+export async function readChat(body: ReadableStream<Uint8Array>, signal: AbortSignal, update: (event: Progress) => void) {
   const reader = body.getReader(), decoder = new TextDecoder();
   let buffer = '', card: Draft | Action | undefined;
   for (;;) {

@@ -735,7 +735,7 @@ a watched pair, the activation of a strategy version and the start of an agent c
 `GET /api/v1/voice` opens a WebSocket between the browser and the api (`internal/api/voice.go`). The api opens a second one to
 the voice provider Inworld (`internal/runtime/voice.go`). The key, the tools and the limits stay on the server. It is a
 WebSocket because the sound of the microphone goes up while the sound of an answer comes down. With POST and Server-Sent Events
-it would need ten requests in each second. No page of the console opens this route yet.
+it would need ten requests in each second. The button "Voice" of the copilot opens this route (`web/components/Voice.tsx`).
 
 The provider turns the speech into text. `answerQuestion` then stores and answers this text as it does for a typed question, with
 the same input, tools, cards and events. The system text for voice has one more part, which asks for a short spoken answer.
@@ -751,7 +751,7 @@ Messages of the browser. A message has at most 64 KiB, and one with an unknown f
 |---|---|
 | `{"type":"start","sampleRate":48000,"tz":...,"page":...,"threadId":...}` | the first message, within 10 seconds. `sampleRate` is from 8,000 to 48,000. `tz` and the fields of the page are those of `POST /api/v1/chat`. Without `threadId`, the first question starts a conversation |
 | binary | sound of the microphone, 16-bit mono, in pieces of 100 ms, only after `ready` |
-| `{"type":"page","tz":...,"page":...}` | the page changed. The next question carries it |
+| `{"type":"page","tz":...,"page":...}` | the page changed. The next question carries it. With `"loading":true`, also in `start`, its chart still loads: a question then waits for the next such message without it, for at most 5 seconds, and goes on with the page that is known |
 | `{"type":"pause"}`, `{"type":"resume"}` | the microphone stops for a dialog, and starts again |
 | `{"type":"stop"}` | ends the present answer and the questions that wait. Each is stored with `(interrupted)`. Voice goes on |
 
