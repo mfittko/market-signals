@@ -46,7 +46,7 @@ func TestModelGetsThePageMap(t *testing.T) {
 		}
 		return map[string]any{"role": "assistant", "tool_calls": []any{toolRequest("1", openPage, calls[requests-1])}}, "tool_calls"
 	})
-	// the wrapped model is no *runtime.Gateway, so it gets no tools, as Claude Code
+	// the wrapped model is no runtime.ToolChatter, so it gets no tools, as Claude Code
 	for _, m := range []runtime.Chatter{model, struct{ runtime.Chatter }{model}} {
 		for step := range ModelSteps(m, g, "Oil", "") {
 			for _, err := range step(t.Context()) {

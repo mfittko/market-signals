@@ -121,7 +121,8 @@ func TestTheStoredTableChangesEveryPriceButSpeech(t *testing.T) {
 		agent float64
 	}{
 		{"without a stored table", nil, 5.25},
-		{"with a stored table", map[string]any{"gpt-5.4-mini": stored, "gpt-4o-mini-transcribe": stored, spend.Speech: stored}, 200},
+		{"with a stored table", map[string]any{"gpt-5.4-mini": stored, "gpt-4o-mini-transcribe": stored, spend.Speech: stored,
+			spend.VoiceSpeaking: stored, spend.VoiceListening: stored}, 200},
 	} {
 		if c.table != nil {
 			if _, _, err := settings.Write(ctx, pool, settings.FromAPI, map[string]any{"llmModelPrices": c.table}, nil); err != nil {
@@ -134,6 +135,9 @@ func TestTheStoredTableChangesEveryPriceButSpeech(t *testing.T) {
 		}{
 			{spend.Speech, "gpt-4o-mini-transcribe", spend.Speech, 16},
 			{"agent", "gpt-5.4-mini", "gpt-5.4-mini", c.agent},
+			{spend.Voice, "gpt-5.4-mini", "gpt-5.4-mini", c.agent},
+			{spend.Voice, spend.VoiceSpeaking, spend.VoiceSpeaking, 15},
+			{spend.Voice, spend.VoiceListening, spend.VoiceListening, 1000.0 / 36},
 		} {
 			if err := spend.Record(ctx, pool, spend.Call{CallSite: call.site, Provider: "p", Model: call.model, PromptTokens: 1_000_000, CompletionTokens: 1_000_000}); err != nil {
 				t.Fatal(err)
@@ -148,7 +152,7 @@ func TestTheStoredTableChangesEveryPriceButSpeech(t *testing.T) {
 			}
 		}
 	}
-	if spent, _, err := spend.Today(ctx, pool, time.Now()); err != nil || math.Abs(spent-237.25) > 1e-9 {
+	if spent, _, err := spend.Today(ctx, pool, time.Now()); err != nil || math.Abs(spent-(237.25+205.25+30+2000.0/36)) > 1e-9 {
 		t.Fatalf("speech must count in the spend of the day: %v %v", spent, err)
 	}
 }

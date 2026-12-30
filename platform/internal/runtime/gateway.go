@@ -268,6 +268,20 @@ func (g *Gateway) Configured(ctx context.Context) (bool, error) {
 	return err == nil, nil
 }
 
+// The call site of a typed question, and its output limit without a configured one, as in the engine.
+const (
+	ChatSite   = "chat"
+	ChatTokens = 8192
+)
+
+// CopilotCall applies the configured output limit, but at least the engine's chat minimum.
+func (g *Gateway) CopilotCall() (string, int) {
+	if g.MaxCompletionTokens > 0 {
+		return ChatSite, max(2048, g.MaxCompletionTokens)
+	}
+	return ChatSite, ChatTokens
+}
+
 // Chat sends one chat completion request. A request without a model gets the configured model.
 // Every return after config resolution names the resolved model and the provider key in the usage.
 func (g *Gateway) Chat(ctx context.Context, req map[string]any) (msg map[string]any, u usage, err error) {
