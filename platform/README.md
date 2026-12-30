@@ -786,7 +786,9 @@ Messages of the api:
   language model and for the spoken characters. At the daily limit, or when the spend cannot be read or stored, voice ends.
 - When the api stops, it ends the session and waits until the rows of the open response are stored, within its 5 seconds.
 - The log has the time from the end of speech to the first sound of each answer (`firstSoundMs`), the cause of an answer that failed
-  in the platform, and the reason for each end. It holds no sound, no transcript and no key.
+  in the platform, the code of each error message of the provider, the close code when the provider closes the connection, and the
+  reason for each end. An error code of an unexpected form is logged as `unknown`. The log holds no sound, no transcript, no key and
+  no message text of the provider.
 
 ## Follow-through watches
 

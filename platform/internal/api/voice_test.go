@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -372,6 +373,34 @@ func TestVoiceWaitsForAChart(t *testing.T) {
 	}
 }
 
+// One other character rejects the whole request at the provider.
+func TestVoiceWordsHaveOnlyAllowedCharacters(t *testing.T) {
+	for _, word := range voiceWords {
+		if !regexp.MustCompile(`^[\pL\pN .,'():!?;-]+$`).MatchString(word) {
+			t.Errorf("the provider refuses %q", word)
+		}
+	}
+}
+
+func TestVoiceLogsTheCodesOfTheProvider(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newVoiceRig(t, &testutil.VoiceDouble{}, nil)
+		c := r.dial(voiceStart)
+		c.until("ready")
+		r.double.Out <- event{"type": "error", "error": event{"code": "stt_invalid_argument", "message": "refused " + testutil.VoiceKey}}
+		r.double.Out <- event{"type": "close"}
+		if got := c.reason(); got != string(runtime.ErrVoiceAnswer) {
+			t.Errorf("reason %q", got)
+		}
+		r.open.Wait()
+		log := r.log.String()
+		if strings.Count(log, `msg="voice provider error" code=stt_invalid_argument`) != 1 || strings.Count(log, `msg="voice provider closed" code=1011`) != 1 ||
+			strings.Contains(log, "refused") || strings.Contains(log, testutil.VoiceKey) {
+			t.Errorf("log %s", log)
+		}
+	})
+}
+
 // Each case ends the session. The end of the bubble proves that both connections are closed and no goroutine stays.
 func TestVoiceLimits(t *testing.T) {
 	ready := func(c *voiceConsole) {
@@ -684,7 +713,7 @@ func TestASpokenQuestionIsAnsweredLikeATypedOne(t *testing.T) {
 	seed := func(t *testing.T) *actionServer {
 		a := newActionServer(t)
 		a.rule("EUR/USD")
-		seedExec(t, a.Server, `INSERT INTO instruments (symbol,name,market) VALUES ('EUR/USD','Euro','currencies'), ('WTICO/USD','WTI Crude','commodities')`)
+		seedExec(t, a.Server, `INSERT INTO instruments (symbol,name,market) VALUES ('EUR/USD','Euro','currencies'), ('WTICO/USD','WTI Crude','commodities'), ('SPX500/USD','S&P 500','indices')`)
 		return a
 	}
 	same := func(raw string) event { // the input without the present time
@@ -804,12 +833,14 @@ func TestASpokenQuestionIsAnsweredLikeATypedOne(t *testing.T) {
 	r.open.Wait()
 	finish(a, &spoken)
 	for _, m := range d.Messages() {
-		if session, ok := m["session"].(event); ok && session["tools"] != nil {
-			list, _ := json.Marshal(session["tools"])
-			spoken.System, spoken.Tools = session["instructions"].(string), string(list)
+		if session, ok := m["session"].(event); ok {
 			words := session["audio"].(event)["input"].(event)["transcription"].(event)["prompts"]
-			if want := []any{"Euro", "WTI Crude", "WTI", "Nasdaq"}; !reflect.DeepEqual(words, want) {
+			if want := []any{"WTI", "Nasdaq"}; !reflect.DeepEqual(words, want) {
 				t.Errorf("expected words %v", words)
+			}
+			if session["tools"] != nil {
+				list, _ := json.Marshal(session["tools"])
+				spoken.System, spoken.Tools = session["instructions"].(string), string(list)
 			}
 		}
 		if item, ok := m["item"].(event); ok && item["role"] == "user" {
@@ -857,7 +888,7 @@ func TestVoiceStartIsRefused(t *testing.T) {
 		}, want: errVoiceKey},
 		"at the daily limit":  {change: spent(5, nil), want: runtime.ErrVoiceLimit},
 		"unknown spend":       {change: spent(0, errors.New("disk")), want: runtime.ErrVoiceSpend, cause: "disk"},
-		"unread instruments":  {change: func(s *Server) { seedExec(t, s, `ALTER TABLE instruments RENAME TO gone`) }, want: errVoiceFailed, cause: "instruments"},
+		"unread settings":     {change: func(s *Server) { seedExec(t, s, `ALTER TABLE settings RENAME TO gone`) }, want: errVoiceFailed, cause: "no such table: settings"},
 		"no row of listening": {change: func(s *Server) { seedExec(t, s, `DROP TABLE model_spend; CREATE TABLE model_spend (at, cost_usd)`) }, want: runtime.ErrVoiceSpend, cause: "call_site"},
 		"refused by the provider": {change: func(*Server) {}, status: http.StatusUnauthorized,
 			want: runtime.ErrVoiceConnect, connect: 1},

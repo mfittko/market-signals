@@ -26,7 +26,7 @@ type VoiceDouble struct {
 	Opening string          // the reply to each session.update, empty is session.updated
 	Second  []VoiceEvent    // the reply to the second session.update, nil is as for the others
 	Status  int             // refuses the connection
-	Out     chan VoiceEvent // sends a message, or ends the connection with the type "hang up"
+	Out     chan VoiceEvent // sends a message, or ends the connection with the type "hang up", or with a close frame with the type "close"
 
 	mu   sync.Mutex
 	sent []VoiceEvent
@@ -91,6 +91,8 @@ func (d *VoiceDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case e := <-d.Out:
 				if e["type"] == "hang up" {
 					conn.CloseNow()
+				} else if e["type"] == "close" {
+					conn.Close(websocket.StatusInternalError, "refused "+VoiceKey)
 				} else if wsjson.Write(r.Context(), conn, e) != nil {
 					return
 				}
@@ -113,7 +115,7 @@ func (d *VoiceDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "session.update":
 			reply = []VoiceEvent{{"type": "session.updated"}}
 			if d.Opening != "" {
-				reply = []VoiceEvent{{"type": d.Opening, "error": VoiceEvent{"message": "refused " + VoiceKey}}}
+				reply = []VoiceEvent{{"type": d.Opening, "error": VoiceEvent{"code": "stt_invalid_argument", "message": "refused " + VoiceKey}}}
 			}
 			if d.Second != nil && d.Count("session.update") == 2 {
 				reply = d.Second

@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +34,8 @@ const (
 
 	VoiceSoundRate = 24_000 // samples in a second of the sound of an answer
 )
+
+var voiceCode = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
 // VoiceError is the reason of a failed voice call. Its text is fixed, so it never holds a key, a transcript or a text of
 // the provider.
@@ -60,6 +64,7 @@ type VoiceConfig struct {
 	SampleRate int                                    // of the microphone, 16-bit mono
 	Words      []string                               // names that the speech input expects; it can be nil
 	Heard      func(kind, transcript string)          // gets each SpeechStarted, SpeechStopped and Transcript in order; it must not block and can be nil
+	Log        func(event, code string)               // gets the code of each error message and of a close frame of the provider, never a text; it can be nil
 	Record     func(context.Context, SpendCall) error // stores one row of the spend
 	CapReached func(context.Context) (bool, error)    // reads the spend of today
 	Transport  http.RoundTripper                      // nil is the default transport
@@ -90,6 +95,7 @@ type providerMessage struct {
 	CallID     string `json:"call_id"`
 	Arguments  string
 	Item       struct{ ID string }
+	Error      struct{ Code string }
 	Response   struct {
 		Status string
 		Usage  voiceUsage
@@ -184,7 +190,19 @@ func (s *VoiceSession) read(ctx context.Context) {
 
 func (s *VoiceSession) receive(ctx context.Context) (m providerMessage, err error) {
 	_, data, err := s.conn.Read(ctx)
-	_ = json.Unmarshal(data, &m) // a message with an unknown form has no known type, and nobody reads it
+	_ = json.Unmarshal(data, &m) // a message with an unknown form has no known type, and nobody reads it; a field of a wrong type stays empty
+	if s.Log == nil {
+		return m, err
+	}
+	if status := websocket.CloseStatus(err); status != -1 {
+		s.Log("voice provider closed", strconv.Itoa(int(status)))
+	} else if m.Type == "error" {
+		code := m.Error.Code
+		if !voiceCode.MatchString(code) { // it can hold any text
+			code = "unknown"
+		}
+		s.Log("voice provider error", code)
+	}
 	return m, err
 }
 
