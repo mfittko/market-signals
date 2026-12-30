@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { api, type ApiError } from '@/lib/api';
 import { operatorWrite } from '@/lib/settings';
 import { Card, ConfirmDialog } from '@/components/ui';
@@ -65,7 +66,7 @@ export function AlpacaKey() {
       clear();
       return setNote({ ok: false, text: 'Nothing is connected, because you left this tab during the check. Enter the secret and the operator token, then check the key again.' });
     }
-    setAccount(found);
+    flushSync(() => setAccount(found)); // the dialog never opens empty or with the account of the check before
     confirm.current?.showModal();
   };
   const connect = async () => {

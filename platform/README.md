@@ -438,8 +438,8 @@ To connect the account:
 2. Create a key in the test account. Use an account without orders and positions.
 3. Open **Settings → Providers**, enter the key ID, the secret and the operator token in the card "Alpaca", and press
    "Check key". The api reads the account and stores nothing.
-4. Compare the number in the dialog with the Alpaca dashboard and press "Connect". The api reads the account again and
-   stores the key and the account together.
+4. If the dialog gives a number, compare it with the Alpaca dashboard. Press "Connect". The api reads the account again
+   and stores the key and the account together.
 
 Three locks keep the program away from real money:
 
