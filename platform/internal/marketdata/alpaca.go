@@ -292,11 +292,12 @@ func (c *AlpacaClient) fault(r alpacaRequest, key alpacaKey, reason string) erro
 	if reason == alpacaLimitReached {
 		return c.limit
 	}
-	e := AlpacaError{reason, time.Now().Add(alpacaPause)}
+	e := AlpacaError{Reason: reason}
 	if reason == alpacaTimedOut || reason == alpacaUnreachable || reason == alpacaServerError {
 		r = alpacaRequest{}
 	}
 	if key == c.key {
+		e.RetryAt = time.Now().Add(alpacaPause)
 		c.faults[r] = e
 	}
 	return e

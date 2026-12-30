@@ -525,6 +525,25 @@ func TestAlpacaCallerThatGivesUpStartsNoPause(t *testing.T) {
 
 		f = &alpacaFake{}
 		c = alpacaClient(f)
+		canceled, cancel := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, err := c.Price(canceled, "iex", "SPY")
+			wantAlpaca(t, err, "timeout", 0)
+		})
+		synctest.Wait()
+		if f.count() != 1 {
+			t.Errorf("%d requests before the cancel, want 1", f.count())
+		}
+		cancel() // without a deadline, the request ends with another error
+		wg.Wait()
+		f.answer = alpacaOK
+		if _, err := c.Price(t.Context(), "iex", "SPY"); err != nil || f.count() != 2 {
+			t.Fatalf("next caller after a cancel: %v, %d requests", err, f.count())
+		}
+
+		f = &alpacaFake{}
+		c = alpacaClient(f)
 		go c.Price(t.Context(), "iex", "SPY")
 		synctest.Wait()
 		giveUp() // while it waits for the request of the other caller
@@ -611,11 +630,16 @@ func TestAlpacaLateFaultOfTheOldKeyDoesNotPauseTheNewKey(t *testing.T) {
 		}}
 		c := alpacaClient(f)
 		c.keys = func(context.Context) (string, string) { return id, "s" }
-		go c.Price(t.Context(), "iex", "SPY")
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, err := c.Price(t.Context(), "iex", "SPY")
+			wantAlpaca(t, err, "server_error", 0)
+		})
 		synctest.Wait()
 		id = "new"
 		if _, err := c.Price(t.Context(), "iex", "SPY"); err != nil {
-			t.Fatalf("new key: %v", err)
+			t.Errorf("new key: %v", err)
 		}
+		wg.Wait()
 	})
 }
