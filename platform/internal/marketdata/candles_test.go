@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -259,5 +260,85 @@ func TestThroughReturnsTheNewestBarsAtOrBeforeAsOf(t *testing.T) {
 	}
 	if got, err := Through(ctx, pool, testInstrument, testGranularity, at(0).Add(-time.Second), 3); err != nil || len(got) != 0 {
 		t.Errorf("before the first bar: %+v %v, want none", got, err)
+	}
+}
+
+func TestNewestReturnsTheSpreadOfEachBar(t *testing.T) {
+	pool := testutil.DB(t)
+	ctx := context.Background()
+	at := func(m int) time.Time { return time.Date(2026, 9, 30, 10, m, 0, 0, time.UTC) }
+	bars := []Candle{
+		{Time: at(0), Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10, Complete: true, Spread: 0.25},
+		{Time: at(5), Open: 1.5, High: 2, Low: 1, Close: 1.8, Volume: 11, Complete: true},
+		{Time: at(10), Open: 1.8, High: 2, Low: 1, Close: 1.9, Volume: 12, Complete: true, Spread: 0.5},
+	}
+	upsert(t, pool, bars)
+	check := func(what string, got []Candle, err error, want []Candle) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameCandles(t, what, got, want)
+		for i := range want {
+			if got[i].Spread != want[i].Spread {
+				t.Errorf("%s row %d: spread %v, want %v", what, i, got[i].Spread, want[i].Spread)
+			}
+		}
+	}
+	got, err := Recent(ctx, pool, testInstrument, testGranularity, 2)
+	check("recent", got, err, bars[1:])
+	got, err = Through(ctx, pool, testInstrument, testGranularity, at(5), 3)
+	check("through", got, err, bars[:2])
+}
+
+// queryRecorder keeps the last query that a candle read sends.
+type queryRecorder struct {
+	*sql.DB
+	query string
+	args  []any
+}
+
+func (r *queryRecorder) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	r.query, r.args = query, args
+	return r.DB.QueryContext(ctx, query, args...)
+}
+
+func TestNewestUsesTheWholeKeyOfTheSpreads(t *testing.T) {
+	ctx := context.Background()
+	rec := &queryRecorder{DB: testutil.DB(t)}
+	for name, read := range map[string]func() ([]Candle, error){
+		"recent": func() ([]Candle, error) { return Recent(ctx, rec, testInstrument, testGranularity, 2) },
+		"through": func() ([]Candle, error) {
+			return Through(ctx, rec, testInstrument, testGranularity, time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC), 2)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := read(); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := rec.DB.QueryContext(ctx, "EXPLAIN QUERY PLAN "+rec.query, rec.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var plan []string
+			candles, spreads := false, false
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+					t.Fatal(err)
+				}
+				plan = append(plan, detail)
+				candles = candles || strings.Contains(detail, "SEARCH candles USING")
+				spreads = spreads || strings.Contains(detail, "candle_spreads") && strings.Contains(detail, "time=?")
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if !candles || !spreads {
+				t.Errorf("want a key search of candles and the whole key of candle_spreads, got plan %q", plan)
+			}
+		})
 	}
 }

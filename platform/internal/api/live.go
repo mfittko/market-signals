@@ -82,14 +82,24 @@ func (s *Server) failRead(w http.ResponseWriter, err error) {
 const staleHint = "check the keeper in health"
 
 // price answers the near-live bid/ask for one instrument from the price provider, with no engine call. The
-// console polls it while the Desk or the instrument page is visible.
+// console polls it while the Desk or the instrument page is visible. A closed market of a new source answers 502.
 func (s *Server) price(w http.ResponseWriter, r *http.Request) {
 	symbol, ok := s.lookupSymbol(r)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown instrument"})
 		return
 	}
-	p, err := s.prices.Price(r.Context(), symbol)
+	ctx := r.Context()
+	newSource := marketdata.IsNewSource(symbol)
+	if newSource {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, newSourceWait) // the load goes on, and the next poll gets its result
+		defer cancel()
+	}
+	p, err := s.prices.Price(ctx, symbol)
+	if newSource && errors.Is(err, context.DeadlineExceeded) {
+		err = marketdata.SourceError{Reason: "timeout"}
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return

@@ -209,13 +209,15 @@ func Through(ctx context.Context, d candleReader, instrument, granularity string
 // newest is the one query behind Recent and Through; a nil asOf leaves the time unbounded. Stored times are
 // fixed-width text, so the text bound is a time bound.
 func newest(ctx context.Context, d candleReader, instrument, granularity string, asOf *time.Time, n int) ([]Candle, error) {
-	q, args := `SELECT time, open, high, low, close, COALESCE(volume, 0), COALESCE(spread, 0)
-		FROM candles LEFT JOIN candle_spreads USING (instrument, granularity, time)
-		WHERE instrument = $1 AND granularity = $2`, []any{instrument, granularity}
+	// The two time columns have different affinities; without the cast SQLite reads every spread of the pair for each bar.
+	q, args := `SELECT candles.time, open, high, low, close, COALESCE(volume, 0), COALESCE(spread, 0)
+		FROM candles LEFT JOIN candle_spreads ON candle_spreads.instrument = candles.instrument
+			AND candle_spreads.granularity = candles.granularity AND candle_spreads.time = CAST(candles.time AS TEXT)
+		WHERE candles.instrument = $1 AND candles.granularity = $2`, []any{instrument, granularity}
 	if asOf != nil {
-		q, args = q+` AND time <= $3`, append(args, db.TS(*asOf))
+		q, args = q+` AND candles.time <= $3`, append(args, db.TS(*asOf))
 	}
-	rows, err := d.QueryContext(ctx, q+fmt.Sprintf(` ORDER BY time DESC LIMIT $%d`, len(args)+1), append(args, n)...)
+	rows, err := d.QueryContext(ctx, q+fmt.Sprintf(` ORDER BY candles.time DESC LIMIT $%d`, len(args)+1), append(args, n)...)
 	if err != nil {
 		return nil, err
 	}

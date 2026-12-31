@@ -122,6 +122,7 @@ func New(cfg Config, st *queue.Store, log *slog.Logger) *Server {
 	s.tails.feeds, s.tails.count = cfg.Feeds, 3
 	s.windows.feeds, s.windows.count = cfg.Feeds, liveWindow+1 // the complete bars and the forming one
 	s.windows.places, s.windows.wait = make(chan struct{}, tileReads), tileWait
+	s.windows.others = make(chan struct{}, newSourceReads)
 	s.gw.Predictions.LoadCandles = s.predictionCandles
 	bi, _ := debug.ReadBuildInfo()
 	s.bld = buildFields(bi, executableTime())
