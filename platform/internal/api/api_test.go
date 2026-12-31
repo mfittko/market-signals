@@ -2736,21 +2736,64 @@ func TestHealthReportsAFailingAlertFilter(t *testing.T) {
 			t.Fatalf("%s: health %d %v, want degraded %v", name, code, out, want)
 		}
 	}
-	failing := []any{map[string]any{"name": "filter_failing", "detail": "the alert filter got no usable model answer for the newest flips; alerts go out unfiltered"}}
+	failing := func(sentence string) []any {
+		return []any{map[string]any{"name": "filter_failing", "detail": "The alert filter gets no usable answer. " + sentence +
+			` Alerts go out unfiltered. The card "Model of the alert filter" in Settings, tab Models, shows and changes its model.`}}
+	}
 	flip(0, "alert", "filter error: openai HTTP 401")
 	flip(1, "alert", "filter error: openai HTTP 401")
 	check("two failed close times", []any{})
 	flip(2, "alert", "filter error: openai HTTP 401")
-	check("three failed close times", failing)
-	flip(3, "suppress", "chop")
+	check("three failed close times", failing("The model provider refuses the API key."))
+	flip(3, "alert", "filter error: both failed (claude-code+openai) [overloaded]")
+	check("another newest reason", failing("Both providers failed. The second one: The model provider is overloaded."))
+	flip(4, "alert", "filter error: marked text at https://marked.example")
+	check("an unknown newest reason", failing("The model call failed."))
+	flip(5, "suppress", "chop")
 	check("a newer verdict", []any{})
 	if _, err := st.DB.ExecContext(ctx, `ALTER TABLE signals RENAME COLUMN reason TO gone`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := alert.FilterFailing(ctx, st.DB, time.Now()); err == nil {
+	if _, _, err := alert.FilterFailing(ctx, st.DB, time.Now()); err == nil {
 		t.Fatal("the signals read must fail")
 	}
 	check("a failed signals read", []any{})
+}
+
+func TestFilterFaultWordsEachStoredReason(t *testing.T) {
+	const failed = "The model call failed."
+	cut := func(s string) string { return s[:min(len(s), 90)] } // as the filter stores it
+	for _, tc := range []struct{ one, second, want string }{    // the stored text after one failed provider, and after the second one
+		{"openai HTTP 529", "[overloaded]", "The model provider is overloaded."},
+		{"openai HTTP 429", "[other]: openai HTTP 429", "The model provider accepts no more requests for now."},
+		{"openai HTTP 401", "[other]: openai HTTP 401", "The model provider refuses the API key."},
+		{"openai HTTP 403", "[other]: openai HTTP 403", "The model provider refuses the API key."},
+		{"openai HTTP 503", "[server error]", "The model provider has a fault."},
+		{"openai HTTP 404", "[other]: openai HTTP 404", "The model provider refuses the request with HTTP 404."},
+		{"The operation was aborted due to timeout", "[timeout]", "The model did not answer in time."},
+		{"no verdict JSON in provider output", "[no answer]", "The model answered without a verdict."},
+		{"model gateway: not_configured", "[other]: model gateway: not_confi", "The provider of the filter is not set up."},
+		{"model gateway: breaker_open (https://timeout.example/v1/chat/completions)", "[other]: model gateway: breaker_o",
+			"The program pauses the calls for up to one minute after five failures in a row."},
+		{"model gateway: spend_unrecorded (https://models.example)", "[other]: model gateway: spend_unr", failed},
+		{"fetch failed", "[other]: fetch failed", failed},
+		{"marked text", "[other]: marked text", failed},
+		{"openai HTTP 40", "[other]: openai HTTP 4", failed}, // a status without its last digits names no cause
+		{"openai HTTP 4015", "[other]: openai HTTP ", failed},
+	} {
+		if got := filterFault(cut("filter error: " + tc.one)); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.one, got, tc.want)
+		}
+		// the longest pair of names, so the limit cuts the gateway texts
+		if got, want := filterFault(cut("filter error: both failed (claude-code+openai-compatible) "+tc.second)), "Both providers failed. The second one: "+tc.want; got != want {
+			t.Errorf("%s: got %q, want %q", tc.second, got, want)
+		}
+	}
+	for _, reason := range []string{"", "filter error: both fai"} {
+		if got := filterFault(reason); got != failed {
+			t.Errorf("%q: got %q", reason, got)
+		}
+	}
 }
 
 func TestHealthReportsAFailingCycleHookOnlyWhileCyclesRun(t *testing.T) {

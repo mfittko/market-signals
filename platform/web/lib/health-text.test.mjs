@@ -23,13 +23,14 @@ test('each known fault reads as one plain sentence', () => {
     ['cycle_deadline', 'H1, M5: the last cycle passed its deadline', 'The last market check took too long for H1, M5.'],
     ['cycle_hook_error', 'M5: a cycle hook failed (alerts)', 'A step of the last market check failed for M5.'],
     ['cycle_overdue', 'M5: no cycle started or finished on time', 'The market check is late for M5.'],
-    ['filter_failing', 'the alert filter got no usable model answer', 'The alert filter gets no answer from its model, so alerts arrive unfiltered.'],
     ['calendar_ends', 'the trading calendar of US funds and stocks ends on 2029-12-31; install a version with the next dates', 'The trading calendar of US funds and stocks needs its next dates, so install a newer version.'],
   ]) assert.deepEqual(lines([fault(name, detail)]), [want], name);
   assert.deepEqual(lines([], true), ['Paper trading is halted, so the bots open no new trades.']);
 });
 
-test('an unknown fault shows the detail of the api', () => {
+test('a failing alert filter and an unknown fault show the detail of the api', () => {
+  const filter = 'The alert filter gets no usable answer. The model provider is overloaded. Alerts go out unfiltered. The card "Model of the alert filter" in Settings, tab Models, shows and changes its model.';
+  assert.deepEqual(lines([fault('filter_failing', filter)]), [filter]);
   assert.deepEqual(lines([fault('disk_full', 'the disk is full')]), ['the disk is full']);
   assert.deepEqual(lines([fault('constructor', 'an inherited name')]), ['an inherited name']);
 });

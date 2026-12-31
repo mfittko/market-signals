@@ -157,6 +157,10 @@ function LlmCard({ s, run, busy }: { s: LlmSettings; run: Run; busy: boolean }) 
           </label>
         )}
         {provider === 'claude-code' && <p className="small muted">Uses your local Claude Code login. No key is stored.</p>}
+        {provider === 'claude-code' && <p className="small muted">Only the chat, and the alert filter without its own model, use Claude Code. The other parts need a stored API key.</p>}
+        {(provider === 'openai' || provider === 'openai-compatible') && (
+          <p className="small muted">The chat, the paper bots, agents with the runtime llm, the strategy coach and the news use this model. The alert filter uses it too, unless it has its own.</p>
+        )}
         <label>{LABELS.maxCompletionTokens}<input value={tokens} onChange={(e) => setTokens(e.target.value.replace(/\D/g, ''))} inputMode="numeric" /></label>
         <div><button type="submit" disabled={busy}>Save</button></div>
       </form>
