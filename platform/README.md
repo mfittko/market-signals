@@ -1254,7 +1254,8 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
   without a trade therefore costs at most one extra read.
 - In a price, `bid`, `ask` and `spread` are `null` when the source does not send them, and `mid` is then the last trade. The
   page then shows no spread. A quote without a time is refused. A price, also a failed one, is asked again only after
-  `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. While the market
+  `SourceInfo.QuoteEvery`, at least 3 s. The console polls every 2 s, so the next poll gets a slow answer. On the Desk, only
+  an instrument whose price is on the screen or at most 200 px above or below it asks for its price. While the market
   is closed, no request leaves, and the price route answers 502 with the code `market_closed`. The page then shows "market
   closed" with the time of the last candle, and the Desk tile shows "Market closed" in the place of the price.
 - The live and price routes wait at most 0.9 s for a source. After this wait, the price route answers 502 with `timeout`,
@@ -1455,10 +1456,11 @@ store read fails) gets the stale-store error
   Without a closed bar the route answers 503 with `the candles of <instrument> <granularity> could not be loaded`, and
   with the hint only when the last sweep reports the pair. For a granularity that is not `M<n>` or `H<n>`, the route
   reads no window and answers the stale-store error.
-- A Desk tile sends `tile=1` and uses the same bars in memory by its own rule. After a successful read, also an empty
-  one, the bars serve the tiles until 5 s after the next bar starts, and for a bar longer than 5 minutes until 5 s after
-  the next full 5 minutes. So 18 visible unwatched markets cost 18 reads per minute in M1 and 18 reads per 5 minutes in
-  M5 to H4, for all open Desks together. A failed read serves the tiles for 2 minutes.
+- A Desk tile sends `tile=1` and uses the same bars in memory by its own rule. It asks only while its price is on the
+  screen or at most 200 px above or below it. After a successful read, also an empty one, the bars serve the tiles until
+  5 s after the next bar starts, and for a bar longer than 5 minutes until 5 s after the next full 5 minutes. So 18
+  unwatched instruments near the screen cost 18 reads per minute in M1 and 18 reads per 5 minutes in M5 to H4, for all
+  open Desks together. A failed read serves the tiles for 2 minutes.
 - At most 4 provider reads for tiles run at the same time. A tile waits at most 10 s for one of these 4 places.
   Without a place it gets the `could not be loaded` answer, nothing is kept, and its next poll tries again. The market
   pages and the keeper do not count in this limit.
