@@ -825,10 +825,11 @@ const ASSUMED = '1.00 USD input, 4.50 USD output per million tokens (assumed, be
 // Fixed answers for some names, because the list changes each day. The api answers the others.
 const answerPrices = async (page, answers) => {
   const asked = [];
+  const nameOf = (request) => new URL(request.url()).searchParams.get('model');
+  page.on('request', (r) => { if (r.url().includes('/api/v1/model-price?')) asked.push({ name: nameOf(r), at: Date.now() }); });
   await page.route('**/api/v1/model-price?*', async (route) => {
-    const name = new URL(route.request().url()).searchParams.get('model');
-    asked.push({ name, at: Date.now() });
-    return answers[name] ? route.fulfill(await answers[name]) : route.fallback();
+    const answer = await answers[nameOf(route.request())];
+    return answer ? route.fulfill(answer) : route.fallback();
   });
   return asked;
 };
