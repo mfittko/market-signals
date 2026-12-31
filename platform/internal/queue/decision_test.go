@@ -210,6 +210,7 @@ func TestPaperDecisionWithoutAgent(t *testing.T) {
 				must(t, s.UpsertAgent(ctx, agent("bot")))
 			}
 			must(t, ledger.Seed(ctx, s.DB, 1000, bookingStart))
+			watch(t, s, "WTICO/USD|M5")
 			at := recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful)
 			must(t, book(t, s, at))
 			var raw []byte

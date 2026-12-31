@@ -1,0 +1,1 @@
+- Platform: the paper bot opens no position when its pair is not watched any more at the booking, for example after a long model call. The ledger journals one skip with the reason, so no position stays without a check of its stop and target. A close still works (#878)

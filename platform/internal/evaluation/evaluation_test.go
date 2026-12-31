@@ -319,6 +319,7 @@ func TestPaperJournal(t *testing.T) {
 func bookBar(t *testing.T, d *sql.DB, i int, price float64, version int, p domain.Decision) {
 	t.Helper()
 	ctx, s := t.Context(), queue.NewDB(d)
+	testutil.StoreSettings(t, d, map[string]any{"watchers": "X|M5"})
 	exec(t, d, "INSERT INTO candles VALUES('X','M5',?1,?2,?2,?2,?2,0)", db.TS(bar(i)), price)
 	raw := fmt.Sprintf(`{"instrument":"X","granularity":"M5","event":"bar","envelopeVersion":1,"contextStatus":"missing","asOf":%q,"close":%v,
 		"engineStrategy":{"name":"A","dbVersion":%d,"version":"abcd1234"}}`, stamp(i), price, version)
