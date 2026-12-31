@@ -132,6 +132,9 @@ func (k *Keeper) Tick(ctx context.Context) error {
 		default:
 			behind, err = k.keepSession(ctx, f, gran, bar, now)
 		}
+		if k.left(combo, err) {
+			continue
+		}
 		if err != nil && ctx.Err() == nil {
 			k.Log.Error("candle keep failed", "combo", combo, "err", err)
 		}
@@ -145,8 +148,26 @@ func (k *Keeper) Tick(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	// The operator can switch the prices of a combo off after its own step, so the reported ones are read again.
+	off := func(combo string) bool {
+		inst, _, _ := strings.Cut(combo, "|")
+		return k.left(combo, k.Feeds.Allowed(ctx, inst))
+	}
+	failing, stale = slices.DeleteFunc(failing, off), slices.DeleteFunc(stale, off)
 	k.Health.Store(FeedSnapshot{At: k.now(), Failing: failing, Stale: stale})
 	return nil
+}
+
+// left reports whether err says that the prices of combo are off. The sweep then leaves the combo out and clears its marks,
+// so the first sweep after the return asks at once.
+func (k *Keeper) left(combo string, err error) bool {
+	if !IsPricesOff(err) {
+		return false
+	}
+	delete(k.idle, combo)
+	delete(k.backoff, combo)
+	delete(k.probeError, combo)
+	return true
 }
 
 // sweep returns pairs in the order of a tick: the pairs of oanda, then the others, each group in the order of pairs.

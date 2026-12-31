@@ -134,11 +134,16 @@ type Use struct {
 	Recovery string `json:"recovery"`
 }
 
+const (
+	waitClosed = "Wait until its stop or target closes it."
+	botUnwatch = "Switch the bot off, then stop watching the pair."
+)
+
 // useKinds names each kind of use, in the order of the answer.
 var useKinds = [...]struct{ name, recovery string }{
-	{"Open paper position", "Wait until its stop or target closes it."},
-	{"Open agent position", "Wait until its stop or target closes it."},
-	{"Paper bot", "Switch the bot off, then stop watching the pair."},
+	{"Open paper position", waitClosed},
+	{"Open agent position", waitClosed},
+	{"Paper bot", botUnwatch},
 	{"Watched pair", "Stop watching the pair."},
 	{"Default pair", "Watch another pair first."},
 	{"Alert rule", "Delete the rule or wait until it expires."},
@@ -221,11 +226,90 @@ func Hidden(ctx context.Context, q querier, vals map[string]any) ([]string, erro
 	return slices.DeleteFunc(list, func(s string) bool { return len(uses[s]) > 0 }), err
 }
 
-// UseError refuses a write that hides an instrument in use.
-type UseError struct{ Uses []Use }
+// Off reports whether the operator switched OANDA off. A stored value of another type counts as not stored.
+func Off(vals map[string]any) bool { return vals[OandaOff] == true }
+
+// Holding lists the uses that forbid to switch OANDA off, by symbol: the open positions and the bots that are on. The pair of
+// a bot can stay watched, so its recovery is shorter here.
+func Holding(uses map[string][]Use) (held []Use) {
+	for _, symbol := range slices.Sorted(maps.Keys(uses)) {
+		for _, u := range uses[symbol] {
+			if u.Recovery == botUnwatch {
+				u.Recovery = "Switch the bot off."
+			} else if u.Recovery != waitClosed {
+				continue
+			}
+			if !NoSignals(symbol) {
+				held = append(held, u)
+			}
+		}
+	}
+	return held
+}
+
+// Blocked names the setting that stops the prices of an instrument of OANDA, OandaOff or OandaHidden, or "" when it gets
+// prices. An open position or a bot that is on always gets them. It reads the uses only when a setting names the instrument.
+func Blocked(ctx context.Context, q querier, symbol string) (string, error) {
+	choice, err := read(ctx, q, `SELECT key, value, NULL FROM settings WHERE key IN ('`+OandaHidden+`', '`+OandaOff+`')`)
+	if err != nil {
+		return "", err
+	}
+	off, hidden := Off(choice.Values), slices.Contains(hiddenList(choice.Values), symbol)
+	if !off && !hidden {
+		return "", nil
+	}
+	all, err := Load(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	uses, err := Uses(ctx, q, all.Values)
+	switch used := uses[symbol]; {
+	case err != nil:
+		return "", err
+	case off && len(Holding(map[string][]Use{symbol: used})) == 0:
+		return OandaOff, nil
+	case hidden && len(used) == 0:
+		return OandaHidden, nil
+	}
+	return "", nil
+}
+
+// checkOff refuses a write that switches OANDA off while something holds it on, and one that switches a bot on while it is
+// off. A conflict that the store holds already stays possible, so a write can remove one of several.
+func checkOff(ctx context.Context, q querier, before, after map[string]any) error {
+	if !Off(after) {
+		return nil
+	}
+	uses, err := Uses(ctx, q, after)
+	if err != nil {
+		return err
+	}
+	held, reason := Holding(uses), "OANDA cannot be switched off now."
+	if Off(before) {
+		if uses, err = Uses(ctx, q, before); err != nil {
+			return err
+		}
+		known := Holding(uses)
+		held = slices.DeleteFunc(held, func(u Use) bool { return slices.Contains(known, u) })
+		for i := range held {
+			held[i].Recovery = "Switch OANDA on first."
+		}
+		reason = "OANDA is switched off, so the bot would get no prices."
+	}
+	if len(held) > 0 {
+		return UseError{Reason: reason, Uses: held}
+	}
+	return nil
+}
+
+// UseError refuses a write that takes the prices or the place in the console from something that needs them.
+type UseError struct {
+	Reason string
+	Uses   []Use
+}
 
 func (e UseError) Error() string {
-	text := "An instrument in use cannot be hidden."
+	text := e.Reason
 	for _, u := range e.Uses {
 		text += fmt.Sprintf(" %s, %s: %s", u.Symbol, u.Use, u.Recovery)
 	}
@@ -260,10 +344,14 @@ type querier interface {
 // Load reads every stored key and the current revision in one statement, which is one snapshot on SQLite,
 // so a write that commits during the read cannot pair the old revision with the new values.
 func Load(ctx context.Context, q querier) (Snapshot, error) {
-	snap := Snapshot{Values: map[string]any{}}
-	// The row with a NULL key carries the revision; every other row is one stored key.
-	rows, err := q.QueryContext(ctx, `SELECT NULL, NULL, COALESCE(max(revision), 0) FROM settings_revisions
+	return read(ctx, q, `SELECT NULL, NULL, COALESCE(max(revision), 0) FROM settings_revisions
 		UNION ALL SELECT key, value, NULL FROM settings`)
+}
+
+// read scans the rows of query: a row with a NULL key carries the revision, and every other row is one stored key.
+func read(ctx context.Context, q querier, query string) (Snapshot, error) {
+	snap := Snapshot{Values: map[string]any{}}
+	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return snap, err
 	}
@@ -393,8 +481,11 @@ func WriteTx(ctx context.Context, tx *sql.Tx, o Origin, patch map[string]any, ba
 			}
 		}
 		if len(held) > 0 {
-			return fail(UseError{held})
+			return fail(UseError{"An instrument in use cannot be hidden.", held})
 		}
+	}
+	if err := checkOff(ctx, tx, cur.Values, next); err != nil {
+		return fail(err)
 	}
 	if own, _ := next[FilterModel].(map[string]any); own["provider"] == "openai" && Cleared("OPENAI_API_KEY", next["OPENAI_API_KEY"]) {
 		if slices.Contains(changed, FilterModel) {

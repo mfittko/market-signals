@@ -535,6 +535,45 @@ func TestBookPaperDecisionClosesOnAnUnwatchedPair(t *testing.T) {
 	}
 }
 
+func TestAnOpenAndTheSwitchOfOandaAtTheSameTimeLeaveNoPositionWithoutPrices(t *testing.T) {
+	ctx, s := t.Context(), bookingStore(t)
+	off := func(on bool) error {
+		_, _, err := settings.Write(ctx, s.DB, settings.FromAPI, map[string]any{"oandaOff": on}, nil)
+		return err
+	}
+	for i := range 20 {
+		must(t, off(false))
+		m5 := "M5"
+		in := ledger.OpenInput{Instrument: "WTICO/USD", Granularity: &m5, Price: 100, Side: "long", Notional: 100, Leverage: 10, Stop: 95,
+			WatchedPair: "WTICO/USD|M5"}
+		var id int64
+		var openErr, offErr error
+		var wg sync.WaitGroup
+		wg.Go(func() { id, openErr = ledger.Open(ctx, s.DB, fmt.Sprint("open", i), in, bookingStart) })
+		wg.Go(func() { offErr = off(true) })
+		wg.Wait()
+		must(t, openErr)
+		var held settings.UseError
+		if offErr != nil && !errors.As(offErr, &held) {
+			t.Fatalf("round %d: %v", i, offErr)
+		}
+		if by, err := settings.Blocked(ctx, s.DB, "WTICO/USD"); err != nil || by != "" {
+			t.Fatalf("round %d: the open position gets no prices: %q %v", i, by, err)
+		}
+		must(t, ledger.Close(ctx, s.DB, fmt.Sprint("close", i), id, 100, "test", bookingStart))
+		if by, err := settings.Blocked(ctx, s.DB, "WTICO/USD"); err != nil || (by == settings.OandaOff) != (offErr == nil) {
+			t.Fatalf("round %d: after the close %q %v, switch %v", i, by, err, offErr)
+		}
+	}
+	// a decision that was in progress at the switch
+	s = bookingStore(t)
+	must(t, off(true))
+	must(t, book(t, s, recordBar(t, s, 0, 100, 99, bookingOpen, ledger.DecisionSuccessful)))
+	if by, err := settings.Blocked(ctx, s.DB, "WTICO/USD"); err != nil || by != "" || count(t, s, "SELECT count(*) FROM ledger_positions WHERE closed_at IS NULL") != 1 {
+		t.Fatalf("a position after the switch gets no prices: %q %v", by, err)
+	}
+}
+
 func TestOpenAndUnwatchAtTheSameTime(t *testing.T) {
 	ctx, s := t.Context(), bookingStore(t)
 	for i := range 20 {

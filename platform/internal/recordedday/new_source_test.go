@@ -122,6 +122,39 @@ func TestRecordedDayWithAWatchedFund(t *testing.T) {
 	}
 }
 
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A hidden instrument with stored bars gets no request and changes nothing for the others.
+func TestRecordedDayWithAHiddenInstrument(t *testing.T) {
+	t.Parallel()
+	const silver = "XAG/USD"
+	var asked atomic.Int32
+	var store *sql.DB
+	checkRecordedDay(t, func(t *testing.T, d *sql.DB, url string, now func() time.Time, log *slog.Logger, health *marketdata.FeedHealth) *marketdata.Keeper {
+		store = d
+		if _, err := d.ExecContext(t.Context(), `INSERT INTO instruments (symbol, name, market) VALUES (?,'Silver','metals')`, silver); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := marketdata.Upsert(t.Context(), d, silver, "M5", []marketdata.Candle{{Time: dayStart.Add(-time.Hour), Open: 1, High: 1, Low: 1, Close: 1, Complete: true}}); err != nil {
+			t.Fatal(err)
+		}
+		write(t, d, settings.FromAPI, map[string]any{settings.OandaHidden: []any{silver}})
+		k := oandaKeeper(t, d, url, now, log, health)
+		k.Feeds = marketdata.NewFeeds(d, marketdata.Oanda{CandlesURL: url, Client: &http.Client{Timeout: 25 * time.Second, Transport: transport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Query().Get("instrument") == silver {
+				asked.Add(1)
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})}})
+		return k
+	})
+	if n := count(t, store, `SELECT count(*) FROM candles WHERE instrument=?`, silver); n != 1 || asked.Load() != 0 {
+		t.Errorf("%d requests and %d stored bars of the hidden instrument, want 0 and 1", asked.Load(), n)
+	}
+}
+
 // Without the switch of the keeper, a watched fund with a bot causes nothing at all.
 func TestAWatchedFundCausesNothingWhileTheKeeperSkipsNewSources(t *testing.T) {
 	t.Parallel()

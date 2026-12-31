@@ -23,6 +23,7 @@ export function MiniCandles({ slug, gran, near, height: H = 44, price = null }: 
   const range = useRef<PollRange | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const [missing, setMissing] = useState<string | null>(null); // the key whose resolution the market never has
+  const [off, setOff] = useState<string | null>(null); // why the instrument gets no prices, while the operator has them off
   useEffect(() => {
     setCs(cache.get(key)?.cs ?? null); // also what arrived after the card left
     if (!near || missing === key) return;
@@ -37,12 +38,13 @@ export function MiniCandles({ slug, gran, near, height: H = 44, price = null }: 
         // `at` is the request start: a slower response from an older request (an unmounted effect or another card)
         // never overwrites candles from a request that started later.
         if ((cache.get(key)?.at ?? -1) <= started) cache.set(key, { at: started, cs: r.candles.slice(-BARS) });
-        if (!dead) setCs(cache.get(key)!.cs);
+        if (!dead) { setCs(cache.get(key)!.cs); setOff(null); }
       } catch (e) {
         if (dead) return;
         const { code } = e as ApiError;
         if (code === 'candles_loading') { clearTimeout(soon); soon = setTimeout(again, LOADING_RETRY_MS); return; } // the tile stays as it is
         if (code === 'no_timeframe') { setMissing(key); return; } // this ends the effect
+        setOff(code === 'prices_off' ? (e as ApiError).message : null);
         setCs(cache.get(key)?.cs ?? []); // a failed request shows whatever is cached, which another request may have filled
       }
     };
@@ -55,6 +57,7 @@ export function MiniCandles({ slug, gran, near, height: H = 44, price = null }: 
 
   // only a fund or a stock misses a resolution of the Desk
   if (missing === key) return <div className="small muted" style={{ minHeight: H }}>This market has no {gran} candles. M1 to M30 work.</div>;
+  if (off) return <div className="small muted" style={{ minHeight: H }}>{off}.</div>;
   const cs = raw && withPrice(raw, price, gran, range);
   if (!cs) return <div className="mini-spin" style={{ height: H }} role="status" aria-label={`Loading ${gran} candles`}><span /></div>;
   if (cs.length === 0) return <div className="small muted" style={{ height: H }}>{gran} candles could not be loaded</div>;

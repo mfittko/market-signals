@@ -16,7 +16,9 @@ import (
 
 	"github.com/mfittko/market-signals/platform/internal/alert"
 	"github.com/mfittko/market-signals/platform/internal/db"
+	"github.com/mfittko/market-signals/platform/internal/domain"
 	"github.com/mfittko/market-signals/platform/internal/marketdata"
+	"github.com/mfittko/market-signals/platform/internal/rules"
 	"github.com/mfittko/market-signals/platform/internal/scheduler"
 	"github.com/mfittko/market-signals/platform/internal/settings"
 	"github.com/mfittko/market-signals/platform/internal/testutil"
@@ -325,6 +327,41 @@ func TestLateDecisionIsStoredAndNotSent(t *testing.T) {
 		if len(rows) != 1 || rows[0].Status != tc.status || rows[0].LastError != tc.err || !slices.Equal(push.sent, tc.sent) {
 			t.Fatalf("cycle %s: %+v, sent %q", tc.start, rows, push.sent)
 		}
+	}
+}
+
+// The bars of a pause arrive together after it. The fixture has no pause of two hours after the opening of a watch, so this one
+// takes 95 minutes.
+func TestAfterAPauseOnlyMessagesOfTheLastThreeBarsAreSent(t *testing.T) {
+	d, log := testutil.DB(t), slog.New(slog.DiscardHandler)
+	liveWTI(t, d)
+	store := rules.Store{DB: d, Now: func() time.Time { return windowStart }}
+	_, err := store.Create(t.Context(), domain.Rule{Version: 1, Instrument: wti, Timeframe: "M1", Mode: "repeat", ExpiresAt: windowStart.Add(24 * time.Hour),
+		Conditions: []domain.Condition{{Kind: "close_beyond", Dir: "above", Level: 1}}}) // true on each bar
+	check(t, err)
+	runHooks(t, d, windowStart, clock(5, 41))
+
+	start := clock(7, 16)
+	judge := func(_ context.Context, inst, gran string, closed []marketdata.Candle) (alert.FlipDecision, error) {
+		return alert.FlipDecision{Event: &alert.Event{Kind: "supertrend-flip", Instrument: inst, Timeframe: gran, BarTime: closed[len(closed)-1].Time}}, nil
+	}
+	for _, h := range []scheduler.Hook{alert.FlipHook(d, log, &alert.Notify{Judge: judge, Location: time.UTC}), rules.Hook(d), Hook(d)} {
+		check(t, h.Run(t.Context(), m1Cycle(start)))
+	}
+	_, err = d.Exec(`UPDATE alert_deliveries SET next_attempt_at = ?`, db.TS(start)) // the insert took the wall clock
+	check(t, err)
+	push, now := &fakePushover{}, start.Add(52*time.Second)
+	check(t, (&alert.Dispatcher{DB: d, Adapters: []alert.Adapter{push}, Log: log, Now: func() time.Time { return now }}).Tick(t.Context()))
+	late, ruled := false, false
+	for id, ev := range queued(t, d) {
+		old := now.Sub(ev.BarTime) > 3*time.Minute
+		late, ruled = late || id == reversalID && old, ruled || strings.Contains(id, "|rule-") && !old
+		if slices.Contains(push.sent, id) == old {
+			t.Errorf("the message %s: sent %v, want %v", id, old, !old)
+		}
+	}
+	if !late || !ruled {
+		t.Errorf("the pause proves nothing: %v", queued(t, d))
 	}
 }
 

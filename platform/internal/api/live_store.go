@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -128,6 +129,9 @@ func (c *tailCache) read(ctx context.Context, e *tailEntry, instrument, granular
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	bars, err := c.feeds.Bars(fctx, start, instrument, granularity, c.count, time.Time{})
+	if marketdata.IsPricesOff(err) {
+		return nil // not kept, so the first poll after the return asks the provider
+	}
 	e.at = c.clock()
 	if err != nil {
 		bars, e.tile = nil, e.at.Add(tileFailTTL)
@@ -293,7 +297,7 @@ func (s *Server) liveFromStore(ctx context.Context, symbol, gran string, tile bo
 			return nil, err
 		}
 		if stored, forming = splitBars(bars, time.Time{}); stored == nil {
-			return nil, notLoaded(symbol, gran)
+			return nil, cmp.Or(s.cfg.Feeds.Allowed(ctx, symbol), notLoaded(symbol, gran))
 		}
 	}
 	done := append(slices.Clip(stored), merged...)

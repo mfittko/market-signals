@@ -556,6 +556,21 @@ func TestAnInstrumentInUseCannotBeHidden(t *testing.T) {
 			if tc.add != nil {
 				tc.add(t, d)
 			}
+			var holding []settings.Use // what also forbids to switch OANDA off
+			for _, u := range tc.want {
+				if u[1] == wait {
+					holding = append(holding, settings.Use{Symbol: gold, Use: u[0], Recovery: wait})
+				} else if u[1] == botOff {
+					holding = append(holding, settings.Use{Symbol: gold, Use: u[0], Recovery: "Switch the bot off."})
+				}
+			}
+			var held settings.UseError
+			_, _, offErr := settings.Write(ctx, d, settings.FromAPI, map[string]any{"oandaOff": true}, nil)
+			refused := errors.As(offErr, &held)
+			ofGold := slices.DeleteFunc(slices.Clone(held.Uses), func(u settings.Use) bool { return u.Symbol != gold }) // a flat bot also trades WTI
+			if refused != (len(holding) > 0) || !refused && offErr != nil || !slices.Equal(ofGold, holding) || settings.Off(load(t, d).Values) == refused {
+				t.Fatalf("switched off: %v, want %v", offErr, holding)
+			}
 			before := load(t, d)
 			_, _, err := settings.Write(ctx, d, settings.FromAPI, map[string]any{"port": float64(9000), "oandaHidden": []any{gold}}, nil)
 			if len(tc.want) == 0 {
@@ -576,6 +591,47 @@ func TestAnInstrumentInUseCannotBeHidden(t *testing.T) {
 				t.Fatalf("a refused write changed the store: %+v, was %+v", after, before)
 			}
 		})
+	}
+}
+
+func TestWhileOandaIsOffNoBotIsSwitchedOn(t *testing.T) {
+	ctx, d := t.Context(), testutil.DB(t)
+	bots := func(gold, silver bool) map[string]any {
+		return map[string]any{"bots": map[string]any{"XAU/USD|M5": map[string]any{"enabled": gold}, "XAG/USD|M5": map[string]any{"enabled": silver}}}
+	}
+	// only a direct change of the store gives two bots that are on while OANDA is off
+	testutil.StoreSettings(t, d, map[string]any{"watchers": "XAU/USD|M5,XAG/USD|M5", "bot": bots(true, true), "oandaOff": true})
+	for _, tc := range []struct {
+		name    string
+		patch   map[string]any
+		refused string // the symbol of the bot that is refused
+	}{
+		{"another setting", map[string]any{"port": float64(9000)}, ""},
+		{"one of two bots is switched off", map[string]any{"bot": bots(true, false)}, ""},
+		{"it is switched on again", map[string]any{"bot": bots(true, true)}, "XAG/USD"},
+		{"the last bot is switched off", map[string]any{"bot": bots(false, false)}, ""},
+		{"a flat bot is switched on", map[string]any{"bot": map[string]any{"enabled": true, "watchers": "XAU/USD|M5"}}, "XAU/USD"},
+		{"OANDA and a bot are switched on in one write", map[string]any{"bot": bots(true, false), "oandaOff": false}, ""},
+		{"OANDA is switched off with a bot on", map[string]any{"oandaOff": true}, "XAU/USD"},
+		{"OANDA and the bot are switched off in one write", map[string]any{"bot": bots(false, false), "oandaOff": true}, ""},
+	} {
+		before := load(t, d)
+		_, _, err := settings.Write(ctx, d, settings.FromAPI, tc.patch, nil)
+		if tc.refused == "" {
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		recovery := "Switch OANDA on first."
+		if !settings.Off(before.Values) {
+			recovery = "Switch the bot off."
+		}
+		var used settings.UseError
+		if want := []settings.Use{{Symbol: tc.refused, Use: "Paper bot M5", Recovery: recovery}}; !errors.As(err, &used) || !slices.Equal(used.Uses, want) ||
+			!strings.Contains(err.Error(), recovery) || !reflect.DeepEqual(load(t, d), before) {
+			t.Fatalf("%s: %v, want %v and an unchanged store", tc.name, err, want)
+		}
 	}
 }
 
