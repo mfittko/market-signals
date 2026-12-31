@@ -1,13 +1,16 @@
-// Package alpaca reads the test account of Alpaca. Its client reaches only the address of the test system.
+// Package alpaca reads the test account of Alpaca and places our stored order there. Its client reaches only the address
+// of the test system.
 package alpaca
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -39,6 +42,15 @@ type Account struct {
 	Currency string `json:"currency"`
 	Value    string `json:"equity"`
 	Cash     string `json:"cash"`
+
+	Blocked        bool `json:"account_blocked"`
+	TradingBlocked bool `json:"trading_blocked"`
+	Suspended      bool `json:"trade_suspended_by_user"`
+}
+
+// takesOrders tells whether Alpaca lets the account place orders.
+func (a Account) takesOrders() bool {
+	return (a.Status == "ACTIVE" || a.Status == "PAPER_ONLY") && !a.Blocked && !a.TradingBlocked && !a.Suspended
 }
 
 // decimal is a plain number with every digit that Alpaca sent. A missing one is empty, and another form breaks the answer.
@@ -118,21 +130,41 @@ func newClient(network http.RoundTripper) *http.Client {
 	}
 }
 
-// read sends one GET request and decodes the answer into out, a pointer to an Account or a list. It returns one of the
-// fixed errors. An answer above limit bytes, or with the key ID or the secret in a field of out, is not usable.
-func read(ctx context.Context, key Key, network http.RoundTripper, path string, limit int64, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address+path, nil)
+// request sends one request, with body as JSON when there is one, and returns the status and the body of the answer.
+// status is 0 without an answer. data is nil when the body is broken or above limit bytes.
+func request(ctx context.Context, key Key, network http.RoundTripper, method, path string, body []byte, limit int64) (status int, data []byte) {
+	req, err := http.NewRequestWithContext(ctx, method, address+path, bytes.NewReader(body))
 	if err != nil {
-		return ErrUnreachable
+		return 0, nil
 	}
 	req.Header.Set("APCA-API-KEY-ID", key.ID)
 	req.Header.Set("APCA-API-SECRET-KEY", key.Secret)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+		req.GetBody = nil // without a second copy of the body, the network of Go cannot repeat an order that it began to send
+	}
 	res, err := newClient(network).Do(req)
 	if err != nil {
-		return ErrUnreachable
+		return 0, nil
 	}
 	defer res.Body.Close()
-	switch res.StatusCode {
+	data, err = io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		data = nil
+	}
+	return res.StatusCode, data
+}
+
+// read sends one GET request and decodes the answer into out, a pointer to an Account or a list. It returns one of the
+// fixed errors. An answer above limit bytes, or with the key ID or the secret in a field of out, is not usable.
+func read(ctx context.Context, key Key, network http.RoundTripper, path string, limit int64, out any) error {
+	status, data := request(ctx, key, network, http.MethodGet, path, nil, limit)
+	return decode(key, status, data, out)
+}
+
+// decode is read for an answer that is there already.
+func decode(key Key, status int, data []byte, out any) error {
+	switch status {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return ErrKeyRefused
@@ -141,8 +173,7 @@ func read(ctx context.Context, key Key, network http.RoundTripper, path string, 
 	default:
 		return ErrUnreachable
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || int64(len(data)) > limit || json.Unmarshal(data, out) != nil {
+	if json.Unmarshal(data, out) != nil {
 		return ErrUnreachable
 	}
 	// a key can have the form of a number or a status, so only the comparison finds it
@@ -173,6 +204,71 @@ func readOrders(ctx context.Context, key Key, network http.RoundTripper) ([]orde
 		err = ErrUnreachable
 	}
 	return list, err
+}
+
+// problem is the body of a refusal. Its code begins with the HTTP status.
+type problem struct {
+	Code    json.Number `json:"code"`
+	Message string      `json:"message"`
+}
+
+// findOrder asks for the order with our ID. It returns nil without an error only when Alpaca itself says that it does
+// not know the ID. Another 404, for example of a wrong path, is no usable answer: it would make a sent order look unsent.
+func findOrder(ctx context.Context, key Key, network http.RoundTripper, id string) (*order, error) {
+	status, data := request(ctx, key, network, http.MethodGet, "/v2/orders:by_client_order_id?client_order_id="+url.QueryEscape(id), nil, maxBody)
+	var p problem
+	if status == http.StatusNotFound && json.Unmarshal(data, &p) == nil && strings.HasPrefix(p.Code.String(), "404") {
+		return nil, nil
+	}
+	var o order
+	if err := decode(key, status, data, &o); err != nil {
+		return nil, err
+	}
+	if o.ClientID != id {
+		return nil, ErrUnreachable
+	}
+	return &o, nil
+}
+
+// placeOrder sends r once. It returns the order that Alpaca accepted, or the text of a refusal, or an error when the
+// answer does not tell whether the order exists.
+func placeOrder(ctx context.Context, key Key, network http.RoundTripper, r *Record) (placed *order, refusal string, err error) {
+	body, err := json.Marshal(map[string]string{"symbol": r.Symbol, "qty": r.Qty, "side": r.Side, "type": r.Type, "time_in_force": r.TimeInForce, "client_order_id": r.ID})
+	if err != nil {
+		return nil, "", err
+	}
+	status, data := request(ctx, key, network, http.MethodPost, "/v2/orders", body, maxBody)
+	switch {
+	case status == http.StatusUnauthorized, status == http.StatusRequestTimeout, status == http.StatusTooManyRequests:
+	case status >= 400 && status < 500: // 403 refuses the order here, and not the key
+		if data == nil {
+			return nil, "", ErrUnreachable
+		}
+		return nil, refusalText(key, data), nil
+	}
+	var o order
+	if err := decode(key, status, data, &o); err != nil {
+		return nil, "", err
+	}
+	if o.ClientID != r.ID || !r.sameContent(o) || !o.usable() {
+		return nil, "", ErrUnreachable
+	}
+	return &o, "", nil
+}
+
+// refusalText returns the message of a refusal without the key and with at most 300 characters.
+func refusalText(key Key, data []byte) string {
+	var p problem
+	_ = json.Unmarshal(data, &p) // a broken body leaves no message
+	// a fixed word stands for the key, because the rest without it could form the key again
+	text := strings.ReplaceAll(strings.ReplaceAll(p.Message, key.Secret, "[key]"), key.ID, "[key]")
+	if strings.TrimSpace(text) == "" || strings.Contains(text, key.Secret) || strings.Contains(text, key.ID) {
+		return "Alpaca refused the order and gave no readable reason."
+	}
+	if runes := []rune(text); len(runes) > 300 {
+		text = string(runes[:300])
+	}
+	return text
 }
 
 func readPositions(ctx context.Context, key Key, network http.RoundTripper) ([]Position, error) {

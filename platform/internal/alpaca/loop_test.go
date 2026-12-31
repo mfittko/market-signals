@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,7 +64,7 @@ func change(t *testing.T, d *sql.DB, query string) {
 
 func look(t *testing.T, l *Loop) {
 	t.Helper()
-	if err := l.look(t.Context()); err != nil {
+	if err := l.look(t.Context()); err != nil && !errors.Is(err, errDisconnected) {
 		t.Fatal(err)
 	}
 }
@@ -247,17 +249,23 @@ func TestThePaceOfTheRounds(t *testing.T) {
 		if len(s.calls) != 6 || at[3].Sub(at[0]) != time.Minute {
 			t.Fatalf("without an order: %v at %v", s.calls, at)
 		}
-		for _, state := range []string{"known", "waiting"} {
+		s.post = func(func() *http.Response) (*http.Response, error) { return reply(500, "", nil), nil }
+		blocked := strings.Replace(s.account, "ACTIVE", "ACCOUNT_CLOSED", 1)
+		for _, c := range []struct {
+			state, orders, account string
+			want                   int
+		}{
+			{"known", `[` + noFill + `]`, s.account, 36},
+			{"waiting", `[]`, s.account, 12*4 + 2*2}, // two tries with an unclear answer, each with a second look at the account
+			{"waiting", `[]`, blocked, 12 * 5},
+		} {
 			change(t, d, `DELETE FROM alpaca_orders`)
-			storeOrder(t, d, state)
-			if s.orders = `[]`; state == "known" {
-				s.orders = `[` + noFill + `]`
-			}
-			s.calls = nil
+			storeOrder(t, d, c.state)
+			s.orders, s.account, s.calls = c.orders, c.account, nil
 			l, _ = newLoop(d, s)
 			watch(l, 59*time.Second)
-			if len(s.calls) != 36 {
-				t.Fatalf("%d requests in a minute with a %s order", len(s.calls), state)
+			if len(s.calls) != c.want || c.want > 120 {
+				t.Fatalf("%d requests in a minute with a %s order, want %d", len(s.calls), c.state, c.want)
 			}
 		}
 		s.status, s.calls, at = 429, nil, nil

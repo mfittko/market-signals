@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -52,7 +53,8 @@ type Record struct {
 	Type         string     `json:"type"`
 	TimeInForce  string     `json:"timeInForce"`
 	State        string     `json:"state"`
-	SentAt       *time.Time `json:"sentAt"`
+	SentAt       *time.Time `json:"sentAt"` // the last try, nil before the first one
+	SendUntil    time.Time  `json:"-"`      // a waiting order does not leave after this time
 	Status       string     `json:"status"`
 	FilledQty    string     `json:"filledQty"`
 	AveragePrice string     `json:"averagePrice"`
@@ -69,9 +71,9 @@ type Stop struct {
 // Stored returns the test order and the open stop of an account. Each one is nil when the account has none.
 func Stored(ctx context.Context, d *sql.DB, account string) (*Record, *Stop, error) {
 	r, s := &Record{}, &Stop{}
-	err := d.QueryRowContext(ctx, `SELECT id, alpaca_id, symbol, side, quantity, type, time_in_force, state, sent_at, status, filled_quantity,
+	err := d.QueryRowContext(ctx, `SELECT id, alpaca_id, symbol, side, quantity, type, time_in_force, state, sent_at, send_until, status, filled_quantity,
 		average_price, filled_at, reason FROM alpaca_orders WHERE account_id = $1 AND kind = 'test'`, account).
-		Scan(&r.ID, &r.AlpacaID, &r.Symbol, &r.Side, &r.Qty, &r.Type, &r.TimeInForce, &r.State, &r.SentAt, &r.Status, &r.FilledQty,
+		Scan(&r.ID, &r.AlpacaID, &r.Symbol, &r.Side, &r.Qty, &r.Type, &r.TimeInForce, &r.State, &r.SentAt, &r.SendUntil, &r.Status, &r.FilledQty,
 			&r.AveragePrice, &r.FilledAt, &r.Reason)
 	if errors.Is(err, sql.ErrNoRows) {
 		r = nil
@@ -117,8 +119,9 @@ func (l *Latest) change(fn func(*Latest)) {
 	fn(l)
 }
 
-// Loop reads the connected account and compares it with our record. It only reads at Alpaca. After a difference it stores
-// one stop and one message. Without a connected account it reads only the settings.
+// Loop reads the connected account and compares it with our record. After a difference it stores one stop and one message.
+// It is the only sender of an order, and it sends only a waiting one. Without a connected account it reads only the
+// settings.
 type Loop struct {
 	DB      *sql.DB
 	Log     *slog.Logger
@@ -135,7 +138,8 @@ type Loop struct {
 // Run looks every 5 seconds until ctx ends.
 func (l *Loop) Run(ctx context.Context) {
 	for {
-		if err := l.look(ctx); err != nil && ctx.Err() == nil {
+		// after a changed connection, the next look starts with the new state
+		if err := l.look(ctx); err != nil && !errors.Is(err, errDisconnected) && ctx.Err() == nil {
 			l.Log.Error("the look at the Alpaca test account failed", "err", err)
 		}
 		select {
@@ -159,7 +163,7 @@ var failures = map[error]string{
 	errOtherAccount:    "The key now belongs to another account. Disconnect, and connect the account again.",
 }
 
-// look runs a round when one is due. Its error is one of the database.
+// look runs a round when one is due. Its error is one of the database, or errDisconnected.
 func (l *Loop) look(ctx context.Context) error {
 	snap, err := settings.Load(ctx, l.DB)
 	if err != nil {
@@ -182,23 +186,29 @@ func (l *Loop) look(ctx context.Context) error {
 		return nil
 	}
 	l.tried = time.Now()
-	account, positions, match, difference, err := l.round(ctx, ours)
+	waiting := ours != nil && ours.State == "waiting"
+	expected, found, err := l.ask(ctx, ours)
+	unknown := waiting && err == nil && found == nil
+	var account Account
+	var positions []Position
+	var match *order
+	var difference string
+	if err == nil {
+		account, positions, match, difference, err = l.round(ctx, expected, found)
+	}
 	now := time.Now().UTC()
 	if err != nil {
-		if errors.Is(err, ErrTooManyRequests) {
-			l.pauseUntil = now.Add(pause)
+		failure := l.failure(err)
+		l.Latest.change(func(s *Latest) { s.seen.Failure = failure })
+		if waiting {
+			return l.deliver(ctx, ours, unknown && account.ID == conn.Account, failure)
 		}
-		l.Latest.change(func(s *Latest) { s.seen.Failure = failures[err] })
 		return nil
 	}
 	// a fill between two reads shows a difference once, so only the second sight counts
 	counts := stop == nil && difference != "" && difference == l.first && now.Sub(l.firstAt) >= lookEvery
 	if match != nil || counts {
-		err := l.store(ctx, now, ours, match, difference, counts)
-		if errors.Is(err, errDisconnected) {
-			return nil // the next look starts with the new state
-		}
-		if err != nil {
+		if err := l.store(ctx, now, ours, match, difference, counts); err != nil {
 			return err
 		}
 	}
@@ -210,11 +220,21 @@ func (l *Loop) look(ctx context.Context) error {
 	l.Latest.change(func(s *Latest) {
 		s.seen = Seen{Value: account.Value, Cash: account.Cash, Positions: positions, LastRound: &now}
 	})
-	return nil
+	if !waiting || match != nil {
+		return nil
+	}
+	cause := ""
+	if stop != nil || counts {
+		cause = reasonStop
+	} else if difference != "" {
+		cause = reasonDifference
+	}
+	return l.deliver(ctx, ours, unknown, cause)
 }
 
-// round reads the account, the orders and then the positions, and compares them with ours.
-func (l *Loop) round(ctx context.Context, ours *Record) (account Account, positions []Position, match *order, difference string, err error) {
+// round reads the account, the orders and then the positions, and compares them with ours. found is the answer of ask. It
+// belongs to the account also when the order list does not show it yet.
+func (l *Loop) round(ctx context.Context, ours *Record, found *order) (account Account, positions []Position, match *order, difference string, err error) {
 	if account, err = ReadAccount(ctx, l.conn.Key, l.Network); err != nil {
 		return
 	}
@@ -229,6 +249,9 @@ func (l *Loop) round(ctx context.Context, ours *Record) (account Account, positi
 	if positions, err = readPositions(ctx, l.conn.Key, l.Network); err != nil {
 		return
 	}
+	if found != nil && !slices.ContainsFunc(orders, func(o order) bool { return o.ID == found.ID }) {
+		orders = append(orders, *found)
+	}
 	match, difference, err = compare(ours, orders, positions)
 	for i, p := range positions { // the answer of the api shows them
 		positions[i].Symbol, positions[i].Side = shown(symbolForm, p.Symbol, "symbol"), shown(wordForm, p.Side, "side")
@@ -236,24 +259,17 @@ func (l *Loop) round(ctx context.Context, ours *Record) (account Account, positi
 	return
 }
 
-// store writes the state of our order, and a stop with its message when the difference counts, in one transaction. It
-// writes nothing when the connection changed since the look began.
+// store writes the state of our order, and a stop with its message when the difference counts, in one transaction. A
+// waiting order becomes known and loses the reason of its waiting.
 func (l *Loop) store(ctx context.Context, now time.Time, ours *Record, match *order, difference string, counts bool) error {
-	return db.Write(ctx, l.DB, func(tx *sql.Tx) error {
-		snap, err := settings.Load(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if Connected(snap.Values) != l.conn {
-			return errDisconnected
-		}
+	return l.write(ctx, func(tx *sql.Tx, snap settings.Snapshot) error {
 		if match != nil {
 			var filledAt any
 			if !match.FilledAt.IsZero() {
 				filledAt = db.TS(match.FilledAt)
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE alpaca_orders SET alpaca_id = $2, status = $3, filled_quantity = $4, average_price = $5, filled_at = $6
-				WHERE id = $1`, ours.ID, match.ID, match.Status, string(match.FilledQty), string(match.AveragePrice), filledAt); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE alpaca_orders SET alpaca_id = $2, status = $3, filled_quantity = $4, average_price = $5, filled_at = $6,
+				reason = CASE state WHEN 'known' THEN reason ELSE '' END, state = 'known' WHERE id = $1`, ours.ID, match.ID, match.Status, string(match.FilledQty), string(match.AveragePrice), filledAt); err != nil {
 				return err
 			}
 		}
