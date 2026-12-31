@@ -102,6 +102,7 @@ select.unread { background: var(--surface-2); color: var(--muted); border-color:
 .bot-fields { grid-template-columns: minmax(0, 1fr) auto; align-items: end; } .bot-fields > :first-child { grid-column: 1 / -1; }
 .bot-control { display: flex; flex-wrap: wrap; align-items: start; gap: 8px; }
 .bot-head td { border-bottom: 0; padding-bottom: 0; } .bot-head a { white-space: nowrap; }
+.bot-links { display: flex; gap: 12px; } .bot-links a { line-height: 44px; }
 .msg { padding: 8px 10px; border-radius: var(--radius); font-size: 13px; }
 .msg.err { background: var(--bad-bg); color: var(--bad); } .msg.ok { background: var(--good-bg); color: var(--good); }
 dialog { width: min(440px, calc(100vw - 32px)); background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 16px; overflow-wrap: anywhere; }
@@ -204,6 +205,9 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .line { grid-column: 2 / 7; display: grid; grid-template-columns: subgrid; align-items: center; min-height: 44px; padding: 6px 0; color: inherit; } .line:hover { text-decoration: none; }
 .line > * { min-width: 0; } .line > strong { overflow-wrap: anywhere; } .line strong { font-weight: 600; } .line .signal strong { color: var(--text); }
 .line .mid { text-align: right; } .line .num { font-weight: 600; } .line .mid.muted { font-size: var(--fs-small); }
+/* an old price: its time stands beside it in a tile and below it in the list, and no row grows */
+.desk-page .tile .inst .price.old { font-size: inherit; line-height: inherit; white-space: nowrap; }
+.line .mid.old { line-height: 1.2; } .line .old .small { display: block; white-space: nowrap; }
 .line .marks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; } .line .marks > * { white-space: normal; }
 .lines .warnings { grid-column: 7; padding-right: 12px; } .lines .warnings:empty { display: none; }
 .notice { display: flex; align-items: center; width: fit-content; min-height: 44px; color: var(--warn); font-weight: 600; }
@@ -212,7 +216,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 @container page (max-width: 700px) {
   .lines li { grid-template-columns: 44px minmax(0, 1fr); column-gap: 4px; }
   .line { grid-column: 2; grid-template: 'name name price' auto 'symbol signal signal' auto 'marks marks marks' auto / auto minmax(0, 1fr) 96px; gap: 2px 12px; padding: 8px 12px 8px 0; }
-  .line > strong { grid-area: name; } .line .symbol { grid-area: symbol; } .line .mid { grid-area: price; align-self: start; } .line .signal { grid-area: signal; } .line .marks { grid-area: marks; } .line .marks:empty { display: none; }
+  .line > strong { grid-area: name; } .line .symbol { grid-area: symbol; } .line .mid { grid-area: price; align-self: start; } .line .mid.old { margin-bottom: -1.2em; } .line .signal { grid-area: signal; } .line .marks { grid-area: marks; } .line .marks:empty { display: none; }
   .lines .fav { align-self: start; } .lines .warnings { grid-column: 2; }
 }
 @media (max-width: 559px) {
@@ -346,7 +350,7 @@ details[open]:has(.source-choice) + div { position: sticky; bottom: 8px; scroll-
    larger fields, they stay two, so that the strategy shows its full name. */
 @media (height > 500px) { @container page (min-width: 721px) {
   .settings-page .bot-table,.settings-page .bot-table :is(thead, tbody, tr) { display: contents; }
-  .settings-page .scroll:has(> .bot-table) { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 2fr); }
+  .settings-page .scroll:has(> .bot-table) { display: grid; grid-template-columns: auto minmax(0, 2fr) minmax(0, 5fr); }
   .settings-page .bot-table th { position: absolute; clip-path: inset(50%); } /* for screen readers only */
   .settings-page .bot-table td { border: 0; border-top: 1px solid var(--border); padding: 9px 8px; } .settings-page .bot-control { flex-wrap: nowrap; }
   .settings-page .bot-table .bot-head td { padding-top: 39px; } /* level with the fields, which stand below their labels */
@@ -438,7 +442,7 @@ textarea { background: var(--surface); color: var(--text); border: 1px solid var
   .settings-area > :has(.bot-table) { grid-column: 1 / -1; }
   @media (height > 500px) { /* higher than a landscape phone; from this height the two table rows of a bot are one */
     .chart-wait { min-height: calc(clamp(380px, 50vh, 640px) + 66px); } /* the chart with its toolbar and its legend */
-    .settings-page .scroll:has(> .bot-table) { grid-template-columns: repeat(2, auto minmax(0, 1fr) minmax(0, 2fr)); } /* two bots share a row */
+    .settings-page .scroll:has(> .bot-table) { grid-template-columns: repeat(2, auto minmax(0, 2fr) minmax(0, 5fr)); } /* two bots share a row */
     .settings-page .bot-table tr:not(.bot-head) > td:nth-child(2) { grid-column: span 2; }
     .settings-page .bot-table tr:not(.bot-head) > td:last-child { margin-right: 48px; }
     .settings-page .bot-table td:not(:only-child) { padding-top: 39px; } /* a pair without fields, level with the bot beside it */

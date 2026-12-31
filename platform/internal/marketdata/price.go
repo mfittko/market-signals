@@ -21,7 +21,7 @@ const PricingEndpoint = "https://p.fxempire.com/oanda/pricing"
 
 // Price is one near-live quote in the Node engine's answer shape. Time is the provider's time as sent, nil when
 // absent. PrevMid is the last mid that differed from Mid, nil before the first change. Bid, Ask and Spread are nil when
-// the source does not deliver them, and Mid is then the last trade.
+// the source does not deliver them. Of an Alpaca instrument, Mid is always the last trade, and Time is its time.
 type Price struct {
 	OK         bool     `json:"ok"`
 	Instrument string   `json:"instrument"`

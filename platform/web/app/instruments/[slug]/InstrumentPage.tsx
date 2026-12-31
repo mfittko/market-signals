@@ -4,7 +4,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api, LOADING_RETRY_MS, money, noSignals, type ApiError, type InstrumentDetail } from '@/lib/api';
 import { useLive } from '@/lib/live';
-import { BotBadge, useActiveBots, usePauses } from '@/lib/bots';
+import { BotBadge, decisionsLink, useActiveBots, usePauses } from '@/lib/bots';
 import { CandleChart, type Candle, type STPoint } from '@/components/CandleChart';
 import { AgentsPanel } from '@/components/AgentsPanel';
 import { useCopilot } from '@/components/Copilot';
@@ -17,7 +17,7 @@ import { useWatchers } from '@/lib/alerts';
 import { barMs, withPrice, type PollRange } from '@/lib/forming-bar';
 import { leaving, pageChange } from '@/lib/page-change';
 import { alertAt, fmtPrice, signalName, verdictLabel } from '@/lib/signal-class';
-import { timeMs, when } from '@/lib/time';
+import { oldTrade, timeMs, when } from '@/lib/time';
 
 const LIMIT = 10;
 const POLL_MS = 15000;
@@ -62,7 +62,8 @@ function GoBot({ detail }: { detail: InstrumentDetail }) {
       <Link href={BOT_SETTINGS} className={label === 'on' ? 'bot-on' : bot.halted ? 'bad-t' : paused ? 'chip warn' : 'muted'}>Bot {label} · {detail.granularity}</Link>
       {bot.strategyName && <span>{bot.strategyName}</span>}
       {position && <span>{position.side} {money(position.unrealized)}</span>}
-      {bar && <span className="muted" title={bar}>Last decision · {decisions[bar].outcome === 'failed' ? 'failed' : decisions[bar].action}</span>}
+      {/* the margin takes back the height that the tap area adds */}
+      <Link href={decisionsLink(pair)} title={bar} style={{ lineHeight: '44px', marginBlock: -10 }}>{bar ? `Last decision · ${decisions[bar].outcome === 'failed' ? 'failed' : decisions[bar].action}` : 'Decisions'}</Link>
     </span>
   );
 }
@@ -250,6 +251,7 @@ function InstrumentView() {
   // the market is closed or the provider lags: compared with the time of the answer, because the clock of the browser can be wrong
   const newest = live?.candles.at(-1);
   const old = live && newest && timeMs(live.fetchedAt) - timeMs(newest.time) > 3 * (barMs(live.granularity) ?? Infinity);
+  const trade = live && oldTrade(d.symbol, price?.time, timeMs(live.fetchedAt));
 
   return (
     <main className="wrap low-top">
@@ -273,7 +275,7 @@ function InstrumentView() {
           {connecting ? 'connecting to live data…' : live ? (liveErr
             // the last poll failed: the chart still shows the last live data, so say so instead of "live"
             ? <span role="status" title={liveErr} style={{ color: 'var(--warn)' }}>live data unavailable · last update {liveAt}</span>
-            : `${closed && newest ? `market closed · last candle ${when(newest.time)}` : newest && (old || off) ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
+            : `${closed && newest ? `market closed · last candle ${when(newest.time)}` : trade ? `last trade ${trade}` : newest && (old || off) ? `last candle ${when(newest.time)}` : `live · updated ${liveAt}`}${price && price.spread !== null ? ` · spread ${price.spread}` : ''}`) : candles.length > 0 && `imported history through ${when(candles[candles.length - 1].time)}`}
         </span>}>
         {t && !connecting && <AlertLine t={t} kind={kind} alert={alert} now={lastPrice} />}
         {connecting ? (

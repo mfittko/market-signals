@@ -1987,6 +1987,20 @@ for (const width of [1440, 390]) {
   }, TUNE_SETTINGS);
 }
 
+await scenario('each bot links to its own decisions, and a bot with a strategy also to that strategy', 390, async ({ open }) => {
+  const page = await open();
+  await cardOf(page).locator('.bot-links').nth(1).waitFor();
+  const links = await cardOf(page).locator('.bot-links a').evaluateAll((all) => all.map((a) => [a.ariaLabel, a.textContent, a.getAttribute('href')]));
+  assert.deepEqual(links, [
+    ['Decisions of SMOKE/TEST M5', 'Decisions', '/evaluation?instrument=SMOKE%2FTEST&granularity=M5#bot-decisions'],
+    ['Read and edit the strategy of SMOKE/TEST M5', 'Read and edit', '/strategies?name=Oil%20breakout%20M5'],
+    ['Decisions of XAU/USD H1', 'Decisions', '/evaluation?instrument=XAU%2FUSD&granularity=H1#bot-decisions'],
+  ]);
+  const low = await cardOf(page).locator('.bot-links a').evaluateAll((all) => all.map((a) => a.getBoundingClientRect().height).filter((h) => h < 44));
+  assert.deepEqual(low, [], 'a link is lower than 44 px');
+  await fits(page);
+}, { ...BOTS_OFF, bot: { bots: { 'SMOKE/TEST | M5': { enabled: false, strategyName: 'Oil breakout M5' }, 'XAU/USD|H1': { enabled: false } } } });
+
 await scenario('openai needs a key and no model', 1280, async ({ stack, open }) => {
   const page = await open('/settings#models');
   const llm = cardNamed(page, 'Chat and model');
@@ -2920,10 +2934,22 @@ await scenario('the Settings page refuses signals and a bot of a fund with the r
   await box.click();
   await says(watchersOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
   await ticked(box, false);
-  await tabNamed(page, 'Bots').click();
-  await addBot(page, 'ALP/SPY', 'M5');
-  await says(cardOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
   assert.deepEqual((await stack.stored()).settings, before);
+
+  // "Add bot" does not offer the fund, and a bot of an older store can only be switched off
+  stack.enableBot('ALP/SPY|M5');
+  await page.goto(BASE + '/settings#bots');
+  await page.reload();
+  await ready(fieldOf(page, 'Instrument'));
+  assert.deepEqual(await fieldOf(page, 'Instrument').locator('option').evaluateAll((all) => all.map((o) => o.value).filter((v) => v.startsWith('ALP/') || v === 'SMOKE/TEST')), ['SMOKE/TEST']);
+  const bot = botBox(page, 'ALP/SPY M5');
+  await ticked(bot, true);
+  await bot.click();
+  await says(cardOf(page), 'status', 'Saved. The ALP/SPY M5 paper bot is off.');
+  await bot.click();
+  await says(cardOf(page), 'alert', `Not saved. ${NO_SIGNALS}`);
+  await ticked(bot, false);
+  assert.equal((await stack.stored()).settings.bot.bots['ALP/SPY|M5'].enabled, false);
   await fits(page);
 }, BOTS_OFF);
 
@@ -2932,7 +2958,7 @@ const FUND_BARS = Array.from({ length: 60 }, (_, i) => {
   const open = 500 + Math.sin(i / 6) * 4;
   return { time: new Date(Date.UTC(2026, 11, 29, 16, 5 * i)).toISOString(), open, high: open + 1, low: open - 1, close: open + (i % 3 ? 0.6 : -0.5), volume: 100, complete: true };
 });
-const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', time: '2026-12-30T16:00:00Z', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
+const FUND_PRICE = { ok: true, instrument: 'ALP/SPY', bid: 501, ask: 501.04, mid: 501.02, prevMid: null, spread: 0.04 };
 const FUND_FRAMES = ['M1', 'M5', 'M15', 'M30'];
 // The routes of a fund at the address of the seeded instrument, because the console server knows only that address.
 const prepareFund = async (context, fund) => {
@@ -2958,7 +2984,7 @@ const prepareCandles = async (context, slug, fund) => {
     if (granularity === 'H1') return refuses(400, 'no_timeframe', 'the kind etf has no timeframe H1; choose M1, M5, M15 or M30')(route);
     return route.fulfill({ json: { source: 'provider', symbol: 'ALP/SPY', granularity, fetchedAt: '2026-12-30T01:00:00Z', candles: FUND_BARS, supertrend: [], signals: [], quote: { last: FUND_BARS.at(-1).close } } });
   });
-  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: FUND_PRICE } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
+  await context.route(`**/api/v1/instruments/${slug}/price`, (route) => route.fulfill(fund.open ? { json: { ...FUND_PRICE, time: new Date().toISOString() } } : { status: 502, json: { error: 'the market is closed', code: 'market_closed' } }));
 };
 const prepareDesk = async (context, funds) => {
   await context.route('**/api/v1/desk', (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: {
