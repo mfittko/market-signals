@@ -204,6 +204,27 @@ test('fetchSentinelNews: every source failing still returns the well-shaped empt
   assert.equal(result.escalation, false);
 });
 
+test('fetchSentinelNews: a hanging GDELT and hanging paid sources together hold up the other items for at most 3.5 seconds', async () => {
+  const now = Date.parse('2026-07-23T12:00:00Z');
+  const hung = [];
+  const fetcher = (url, opts) => /gdeltproject|getArticles|gnews\.io/.test(url)
+    ? new Promise((_, reject) => { hung.push(url); opts.signal.addEventListener('abort', () => reject(opts.signal.reason)); })
+    : stubFetcher()(url);
+  const alive = setInterval(() => {}, 1000); // the timer of AbortSignal.timeout does not keep the process alive
+  const start = performance.now();
+  try {
+    const result = await fetchSentinelNews({
+      query: 'oil', hours: 24, fetcher, now, log: () => {},
+      newsApiAi: { enabled: true, mode: 'auto', apiKey: 'K' }, gnews: { enabled: true, mode: 'auto', apiKey: 'K' },
+    });
+    const took = performance.now() - start;
+    assert.ok(took < 4500, `one limit of 3.5 seconds for all, took ${took} ms`);
+    assert.equal(hung.length, 3);
+    assert.deepEqual([...new Set(result.items.map((i) => i.source))].sort(), ['al-jazeera', 'google-news']);
+    assert.deepEqual([result.newsApiAi.requestMade, result.newsApiAi.ok, result.gnews.requestMade, result.gnews.ok], [true, false, true, false]);
+  } finally { clearInterval(alive); }
+});
+
 test('fetchSentinelNews: totalCap bounds the output regardless of source volume', async () => {
   const now = Date.parse('2026-07-23T12:00:00Z');
   const result = await fetchSentinelNews({ query: 'oil', hours: 24, fetcher: stubFetcher(), now, totalCap: 1, log: () => {} });

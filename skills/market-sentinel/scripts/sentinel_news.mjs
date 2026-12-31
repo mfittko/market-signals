@@ -582,6 +582,7 @@ export const DEFAULT_HOURS = 12;
 export const PER_SOURCE_CAP = 10;
 export const TOTAL_CAP = 30;
 export const FETCH_TIMEOUT_MS = 15000;
+const SLOW_SOURCE_TIMEOUT_MS = 3500; // GDELT and the paid sources, which often answer late or not at all
 
 // The one aggregate entry point: fetches every source in parallel (each
 // failure-isolated), filters to the lookback window, dedups, sorts
@@ -602,9 +603,10 @@ export async function fetchSentinelNews({
 } = {}) {
   if (!query) throw new Error('fetchSentinelNews requires a query');
   const opts = { fetcher, timeoutMs, perSourceCap, hours };
-  const results = await Promise.all([
+  const slowMs = Math.min(timeoutMs, SLOW_SOURCE_TIMEOUT_MS);
+  const free = Promise.all([
     fetchSourceSafe('google-news', () => fetchGoogleNews(query, opts), log),
-    fetchSourceSafe('gdelt', () => fetchGdelt(query, { ...opts, gdeltThrottle }), log),
+    fetchSourceSafe('gdelt', () => fetchGdelt(query, { ...opts, timeoutMs: slowMs, gdeltThrottle }), log),
     fetchSourceSafe('al-jazeera', () => fetchAlJazeera(opts), log),
     fetchSourceSafe('oilprice', () => fetchOilPrice(opts), log),
     yahooSymbol ? fetchSourceSafe('yahoo', () => fetchYahoo(yahooSymbol, opts), log) : Promise.resolve([]),
@@ -618,6 +620,7 @@ export async function fetchSentinelNews({
   let newsApiItems = [];
   let shadowItems = [];
   let newsApiOutcome = null;
+  let newsApiRequest = null; // it runs beside the free sources
   if (newsApiAi?.enabled) {
     if (newsApiAi.warn) log(newsApiAi.warn);
     providersAttempted.unshift('newsapi-ai');
@@ -633,17 +636,15 @@ export async function fetchSentinelNews({
       log(`newsapi-ai query unsupported, using free stack: ${newsApiOutcome.error}`);
     }
     if (keywords) {
-      try {
-        const r = await fetchNewsApiAiArticles({ query, hours, maxItems: perSourceCap, apiKey: newsApiAi.apiKey, fetcher, timeoutMs, now });
+      newsApiRequest = fetchNewsApiAiArticles({ query, hours, maxItems: perSourceCap, apiKey: newsApiAi.apiKey, fetcher, timeoutMs: slowMs, now }).then((r) => {
         newsApiOutcome = { ok: true, requestMade: true, status: 200, items: r.items };
-      } catch (err) {
+        if (newsApiAi.shadow) shadowItems = r.items; else newsApiItems = r.items;
+      }).catch((err) => {
         // A network attempt WAS made (chargeable): requestMade stays true.
         newsApiOutcome = { ok: false, requestMade: true, status: err?.status ?? null, error: err?.message || String(err) };
         log(`newsapi-ai failed: ${newsApiOutcome.error}`);
-      }
+      });
     }
-    const fetched = newsApiOutcome.items || [];
-    if (newsApiAi.shadow) shadowItems = fetched; else newsApiItems = fetched;
   } else if (newsApiAi?.warn) {
     log(newsApiAi.warn);
   }
@@ -655,6 +656,7 @@ export async function fetchSentinelNews({
   let gnewsItems = [];
   let gnewsShadowItems = [];
   let gnewsOutcome = null;
+  let gnewsRequest = null;
   if (gnews?.enabled) {
     providersAttempted.push('gnews');
     let gnewsQuery = null;
@@ -665,18 +667,17 @@ export async function fetchSentinelNews({
       log(`gnews query unsupported, using free stack: ${gnewsOutcome.error}`);
     }
     if (gnewsQuery) {
-      try {
-        const r = await fetchGnewsArticles({ query, hours, maxItems: perSourceCap, apiKey: gnews.apiKey, fetcher, timeoutMs, now });
+      gnewsRequest = fetchGnewsArticles({ query, hours, maxItems: perSourceCap, apiKey: gnews.apiKey, fetcher, timeoutMs: slowMs, now }).then((r) => {
         gnewsOutcome = { ok: true, requestMade: true, status: 200, items: r.items };
-      } catch (err) {
+        if (gnews.shadow) gnewsShadowItems = r.items; else gnewsItems = r.items;
+      }).catch((err) => {
         // A network attempt WAS made (chargeable): requestMade stays true.
         gnewsOutcome = { ok: false, requestMade: true, status: err?.status ?? null, error: err?.message || String(err) };
         log(`gnews failed: ${gnewsOutcome.error}`);
-      }
+      });
     }
-    const fetched = gnewsOutcome.items || [];
-    if (gnews.shadow) gnewsShadowItems = fetched; else gnewsItems = fetched;
   }
+  const [results] = await Promise.all([free, newsApiRequest, gnewsRequest]);
 
   const cutoffMs = now - hours * 3600000;
   const inWin = (it) => !it.timeIso || Date.parse(it.timeIso) >= cutoffMs;

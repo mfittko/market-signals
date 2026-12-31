@@ -323,12 +323,12 @@ func TestToolDeadlines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := &ToolGateway{Archive: func(ctx context.Context) ([]byte, error) {
 			<-ctx.Done()
-			return []byte("[]"), nil
+			return nil, ctx.Err()
 		}}
 		start := time.Now()
-		_, _, err := g.Call(t.Context(), "truthsocial_posts", []byte("{}"))
-		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 45*time.Second {
-			t.Fatalf("elapsed %v, %v", time.Since(start), err)
+		out, failed, err := g.Call(t.Context(), "truthsocial_posts", []byte("{}"))
+		if err != nil || !failed || !strings.Contains(out, "tool unavailable") || time.Since(start) != 45*time.Second {
+			t.Fatalf("elapsed %v, %s, %v", time.Since(start), out, err)
 		}
 	})
 	ctx, cancel := context.WithCancel(t.Context())

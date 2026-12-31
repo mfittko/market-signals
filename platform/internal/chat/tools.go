@@ -1,13 +1,16 @@
 package chat
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"net/url"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,9 +23,11 @@ import (
 	"github.com/mfittko/market-signals/platform/internal/tools"
 )
 
-// ToolGateway belongs to one sequential chat turn. Providers must honor ctx.
+// ToolGateway belongs to one chat turn. Only the goroutine of the turn changes it and sends events. Providers must honor ctx, and
+// those of the reads run at the same time.
 // No tool confirms a card. Only the operator does.
 type ToolGateway struct {
+	Log        *slog.Logger // gets the time of each step; it can be nil
 	DB         *sql.DB
 	View       Thread
 	Prediction *prediction.Service
@@ -149,34 +154,111 @@ func (g *ToolGateway) defs(ctx context.Context) []tools.Def {
 	return defs
 }
 
-// Call implements runtime.ToolCaller. Keep provider and database errors out of prompts.
-func (g *ToolGateway) Call(ctx context.Context, name string, args json.RawMessage) (string, bool, error) {
-	if g.Stopped != nil && g.Stopped() {
-		return toolOutput("the operator interrupted the answer, so nothing was done"), true, nil
-	}
-	if g.Progress == nil {
-		return g.call(ctx, name, args)
-	}
-	if err := g.Progress(name, "running"); err != nil {
-		return "", false, err
-	}
-	result, failed, err := g.call(ctx, name, args)
-	if err == nil {
-		err = g.Progress(name, "done")
-	}
-	return result, failed, err
+// readTools change nothing, so neighboring ones run at the same time. Every other name keeps its order.
+var readTools = []string{"market_prediction", "fxempire_articles", "sentinel_news", "truthsocial_posts", "live_rates", priceDistance}
+
+func isRead(c toolCall) bool { return slices.Contains(readTools, c.name) }
+
+type toolResult struct {
+	text   string
+	failed bool
+	err    error // ends the answer
+	index  int   // of the call
+	took   time.Duration
 }
 
-func (g *ToolGateway) call(ctx context.Context, name string, args json.RawMessage) (string, bool, error) {
+// Call implements runtime.ToolCaller. Keep provider and database errors out of prompts.
+func (g *ToolGateway) Call(ctx context.Context, name string, args json.RawMessage) (string, bool, error) {
+	results, err := g.callAll(ctx, []toolCall{{name: name, args: args}})
+	if err != nil {
+		return "", false, err
+	}
+	return results[0].text, results[0].failed, nil
+}
+
+// callAll runs one call, or several reads at the same time, and returns the results in the order of the calls. Each read has its
+// own goroutine, which only gives back its result. An end of ctx ends the wait at once.
+func (g *ToolGateway) callAll(ctx context.Context, calls []toolCall) ([]toolResult, error) {
+	results, running := make([]toolResult, len(calls)), 0
+	ended := make(chan toolResult, len(calls)) // takes each late result, so no goroutine stays
+	for i, c := range calls {
+		if g.Stopped != nil && g.Stopped() {
+			results[i] = toolResult{text: toolOutput("the operator interrupted the answer, so nothing was done"), failed: true}
+			continue
+		}
+		if err := g.progress(c.name, "running"); err != nil {
+			return nil, err
+		}
+		running++
+		if isRead(c) {
+			go g.run(ctx, i, c, ended)
+		} else {
+			g.run(ctx, i, c, ended)
+		}
+	}
+	for range running {
+		var r toolResult
+		select {
+		case <-ctx.Done():
+		case r = <-ended:
+		}
+		if err := cmp.Or(ctx.Err(), r.err); err != nil {
+			return nil, err
+		}
+		name := calls[r.index].name
+		g.logStep("call", name, r.took, len(r.text))
+		if err := g.progress(name, "done"); err != nil {
+			return nil, err
+		}
+		results[r.index] = r
+	}
+	return results, nil
+}
+
+func (g *ToolGateway) progress(name, state string) error {
+	if g.Progress == nil {
+		return nil
+	}
+	return g.Progress(name, state)
+}
+
+func (g *ToolGateway) logger() *slog.Logger {
+	if g == nil || g.Log == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return g.Log
+}
+
+// logStep writes no text of a question, an argument, a result or an error.
+func (g *ToolGateway) logStep(kind, name string, took time.Duration, size int, more ...any) {
+	g.logger().Info("chat step", append([]any{"kind", kind, "name", name, "ms", took.Milliseconds(), "size", size}, more...)...)
+}
+
+func (g *ToolGateway) run(ctx context.Context, index int, c toolCall, ended chan<- toolResult) {
+	r, start := toolResult{index: index}, time.Now()
+	defer func() {
+		if isRead(c) { // a panic in its goroutine would end the api
+			if p := recover(); p != nil {
+				g.logger().Error("chat tool panic", "name", c.name, "error", p, "stack", string(debug.Stack()))
+				r.text, r.failed = toolOutput(toolUnavailable), true
+			}
+		}
+		r.took = time.Since(start)
+		ended <- r
+	}()
+	r.text, r.failed, r.err = g.call(ctx, c.name, c.args)
+}
+
+func (g *ToolGateway) call(turn context.Context, name string, args json.RawMessage) (string, bool, error) {
 	timeout := 45 * time.Second
 	if name == "live_rates" {
 		timeout = 30 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
+	if err := turn.Err(); err != nil {
 		return "", false, err
 	}
+	ctx, cancel := context.WithTimeout(turn, timeout)
+	defer cancel()
 	var a map[string]any
 	if json.Unmarshal(args, &a) != nil || a == nil {
 		return toolOutput("expected a JSON object"), true, nil
@@ -216,18 +298,22 @@ func (g *ToolGateway) call(ctx context.Context, name string, args json.RawMessag
 			}
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := turn.Err(); err != nil {
 		return "", false, err
 	}
 	if refused, ok := errors.AsType[refusal](err); ok {
 		return toolOutput(refused.Error()), true, nil
 	}
-	if err != nil {
-		return toolOutput("tool unavailable or invalid arguments"), true, nil
+	if changes && (err == nil || ctx.Err() != nil) { // a change that reached its own limit can be stored
+		g.changed = true
 	}
-	g.changed = g.changed || changes
+	if err != nil {
+		return toolOutput(toolUnavailable), true, nil
+	}
 	return toolOutput(result), false, nil
 }
+
+const toolUnavailable = "tool unavailable or invalid arguments"
 
 var errUnavailable = errors.New("unknown or unavailable chat tool")
 
