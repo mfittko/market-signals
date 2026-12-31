@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,8 +44,8 @@ type tailCache struct {
 	others chan struct{}    // as places, for the reads of new sources
 
 	mu sync.Mutex
-	// shortcut: entries are never removed, about 4 MB for the windows of 18 markets in 6 timeframes; evict when the api
-	// serves many more markets
+	// shortcut: only the entries of a removed market go away, about 4 MB for the windows of 18 markets in 6 timeframes;
+	// evict when the api serves many more markets
 	m map[string]*tailEntry
 }
 
@@ -120,6 +122,13 @@ func (c *tailCache) entry(instrument, granularity string) *tailEntry {
 		c.m[key] = e
 	}
 	return e
+}
+
+// forget drops the windows of a removed instrument. A read that still runs fills only its dropped entry.
+func (c *tailCache) forget(instrument string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	maps.DeleteFunc(c.m, func(key string, _ *tailEntry) bool { return strings.HasPrefix(key, instrument+"|") })
 }
 
 // read fills e from the provider. The caller holds e.mu.

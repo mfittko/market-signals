@@ -59,7 +59,7 @@ func (s *Server) getOandaSource(w http.ResponseWriter, r *http.Request) {
 	names, choice := map[string]string{}, []used{}
 	for _, in := range list {
 		names[in.Symbol] = in.Name
-		choice = append(choice, used{in, append([]settings.Use{}, uses[in.Symbol]...)}) // an empty list, never JSON null
+		choice = append(choice, used{in.sourceInstrument, append([]settings.Use{}, uses[in.Symbol]...)}) // an empty list, never JSON null
 	}
 	type pair struct {
 		sourceInstrument

@@ -156,7 +156,7 @@ func TestARuleForAMarketWithoutBarsIsRefused(t *testing.T) {
 	}
 	before := a.rows()
 	a.now = a.now.Add(time.Minute) // a stored write would now change evaluated_to
-	const want = "Alerts for this market are not available yet, because the program does not store its bars. Choose another market."
+	const want = "Alerts for this instrument are not available yet, because the program does not store its bars. Choose another instrument."
 	for _, instrument := range []string{"ALP/SPY", "ALA/SPY"} {
 		for method, suffix := range map[string]string{"POST": "", "PUT": id} {
 			if out := a.send(method, suffix, a.body(instrument, ruleDay, ""), 400); out["error"] != want {

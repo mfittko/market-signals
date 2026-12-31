@@ -22,10 +22,10 @@ import (
 // alpacaFields is the complete list of sent paths, fields and values. Only page_token may be absent.
 var alpacaFields = map[string]map[string]string{
 	"/v2/stocks/bars": {
-		"symbols": `SPY|QQQ|GLD|USO`, "timeframe": `(1|5|15|30)Min`, "start": `\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`, "end": `\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`,
+		"symbols": `[A-Z]{1,5}(\.[A-Z]{1,3})?`, "timeframe": `(1|5|15|30)Min`, "start": `\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`, "end": `\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`,
 		"limit": `10000`, "sort": `asc`, "adjustment": `split`, "feed": `iex`, "page_token": `.+`,
 	},
-	"/v2/stocks/snapshots": {"symbols": `SPY|QQQ|GLD|USO`, "feed": `iex`},
+	"/v2/stocks/snapshots": {"symbols": `[A-Z]{1,5}(\.[A-Z]{1,3})?`, "feed": `iex`},
 }
 
 const (
@@ -119,7 +119,7 @@ func TestAlpacaSendsOnlyListedFieldsAndValues(t *testing.T) {
 	}}
 	c, ctx := alpacaClient(f), context.Background()
 	start := time.Date(2026, 12, 29, 9, 30, 0, 0, time.FixedZone("", -5*3600))
-	for _, ticker := range []string{"SPY", "QQQ", "GLD", "USO"} {
+	for _, ticker := range []string{"SPY", "QQQ", "GLD", "USO", "AAPL", "BRK.B"} {
 		for _, frame := range []string{"M1", "M5", "M15", "M30"} {
 			if cs, err := c.Bars(ctx, "iex", ticker, frame, start, start.Add(time.Hour)); err != nil || len(cs) != 0 {
 				t.Fatalf("%s %s: %v, %v", ticker, frame, cs, err)
@@ -165,14 +165,15 @@ func TestAlpacaReachesOnlyTheDataAddress(t *testing.T) {
 	if len(f.seen) != 1 || f.seen[0].URL.String() != "https://data.alpaca.markets/v2/stocks/snapshots?feed=iex&symbols=SPY" {
 		t.Errorf("requests %v, want one to the data address", f.seen)
 	}
-	for _, ticker := range []string{"", "spy", "AAPL", "SPY,QQQ", "../../v2/orders", "SPY&feed=otc#", "@elsewhere.test"} {
+	for _, ticker := range []string{"", "spy", " SPY", "SPY\n", "SPY,QQQ", "../orders", "../../v2/orders", "BTC/USD", "SPY&feed=sip", "SPY&feed=otc#", "@elsewhere.test",
+		"037833100", "11111111-2222-3333-4444-555555555555", "GOOGLE", "BRK.", ".B", "BRK.ABCD", "BRK.B.C"} {
 		_, err := c.Price(context.Background(), "iex", ticker)
 		wantAlpaca(t, err, "bad_answer", 0)
 		_, err = c.Bars(context.Background(), "iex", ticker, "M1", now, now)
 		wantAlpaca(t, err, "bad_answer", 0)
 	}
 	if len(f.seen) != 1 {
-		t.Errorf("%d requests, want none for a ticker outside the list", len(f.seen)-1)
+		t.Errorf("%d requests, want none for a ticker of another form", len(f.seen)-1)
 	}
 
 	t.Setenv("HTTPS_PROXY", "http://proxy.test:1")
@@ -446,18 +447,21 @@ func TestAlpacaPausesAfterAFault(t *testing.T) {
 			}
 		})
 	}
-	for name, answer := range map[string]func() (*http.Response, error){
-		"unreachable":  func() (*http.Response, error) { return nil, io.EOF },
-		"server_error": func() (*http.Response, error) { return alpacaAnswer(502, ""), nil },
+	for name, c := range map[string]struct {
+		answer func() (*http.Response, error)
+		want   int
+	}{
+		"unreachable":  {func() (*http.Response, error) { return nil, io.EOF }, 1},
+		"server_error": {func() (*http.Response, error) { return alpacaAnswer(502, ""), nil }, 2}, // pauses only its own request
 	} {
-		f := &alpacaFake{answer: func(int, *http.Request) (*http.Response, error) { return answer() }}
-		c := alpacaClient(f)
-		for _, ticker := range []string{"SPY", "QQQ"} {
-			_, err := c.Price(context.Background(), "iex", ticker)
+		f := &alpacaFake{answer: func(int, *http.Request) (*http.Response, error) { return c.answer() }}
+		client := alpacaClient(f)
+		for _, ticker := range []string{"SPY", "QQQ", "SPY", "QQQ"} {
+			_, err := client.Price(context.Background(), "iex", ticker)
 			wantAlpacaReason(t, err, name)
 		}
-		if f.count() != 1 {
-			t.Errorf("%s: %d requests, want 1", name, f.count())
+		if f.count() != c.want {
+			t.Errorf("%s: %d requests, want %d", name, f.count(), c.want)
 		}
 	}
 }
