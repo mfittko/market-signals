@@ -684,7 +684,13 @@ for (const width of [1440, 390]) {
 await scenario('a provider change keeps the old flat model at its provider', 1280, async ({ stack, open }) => {
   const page = await open('/settings#models');
   const llm = cardNamed(page, 'Chat and model');
+  const shared = llm.getByText('The chat, the paper bots, agents with the runtime llm, the strategy coach and the news use this model. The alert filter uses it too, unless it has its own.', { exact: true });
+  const chatOnly = llm.getByText('Only the chat, and the alert filter without its own model, use Claude Code. The other parts need a stored API key.', { exact: true });
+  await shared.waitFor();
+  assert.equal(await chatOnly.count(), 0);
   await llm.getByLabel('Provider').selectOption('claude-code');
+  await chatOnly.waitFor();
+  assert.equal(await shared.count(), 0);
   assert.equal(await llm.getByLabel('Model').inputValue(), '');
   await saveIn(llm).click();
   await says(llm, 'status', 'Saved.');

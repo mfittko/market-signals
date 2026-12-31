@@ -27,16 +27,18 @@ type Signal struct {
 // failed, with the newest close at most 24 hours before now. A flip sent with the filter off counts as judged. A
 // failure whose stored reason names the daily model cap does not count, because health reports the cap itself. The match
 // is "gateway: cap_", because the 90-unit limit cuts the reason of two failed providers inside "cap_reached".
-func FilterFailing(ctx context.Context, d *sql.DB, now time.Time) (bool, error) {
-	var failing bool
-	err := d.QueryRowContext(ctx, `SELECT count(*) = 3 AND min(failed) AND max(closed) * 1000 >= $1 FROM (
+// reason is the stored text at the newest of these close times, the first one in text order when several flips share it.
+// It can hold a part of a provider's answer or an address, so it never leaves the api as it is.
+func FilterFailing(ctx context.Context, d *sql.DB, now time.Time) (failing bool, reason string, err error) {
+	// max() is the only min or max aggregate of the outer select, so SQLite takes first_reason from the row with the newest close
+	err = d.QueryRowContext(ctx, `SELECT total(failed) = 3 AND max(closed) * 1000 >= $1, COALESCE(first_reason, '') FROM (
 		SELECT unixepoch(time) + substr(granularity, 2) * CASE substr(granularity, 1, 1) WHEN 'H' THEN 3600 ELSE 60 END AS closed,
-			min(COALESCE(reason, '') GLOB 'filter error:*') AS failed
+			min(COALESCE(reason, '') GLOB 'filter error:*') AS failed, min(COALESCE(reason, '')) AS first_reason
 		FROM signals
 		WHERE kind = 'supertrend-flip' AND verdict IN ('alert', 'suppress', 'unfiltered')
 			AND instr(COALESCE(reason, ''), 'gateway: cap_') = 0
-		GROUP BY closed ORDER BY closed DESC LIMIT 3)`, now.Add(-24*time.Hour).UnixMilli()).Scan(&failing)
-	return failing, err
+		GROUP BY closed ORDER BY closed DESC LIMIT 3)`, now.Add(-24*time.Hour).UnixMilli()).Scan(&failing, &reason)
+	return failing, reason, err
 }
 
 // RecentSignals returns the newest limit stored signals of every kind for one pair, newest first. On one bar the
