@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Card, Loading, Stat } from '@/components/ui';
+import { useAddressed } from '@/lib/alerts';
 import { api } from '@/lib/api';
 import { pairOf } from '@/lib/bots';
 import { ContractError, evaluationSchema, shadowSchema, type Evaluation, type ShadowComparison } from '@/lib/contract';
@@ -36,11 +37,12 @@ export default function EvaluationPage() {
     const address = `${query.get('instrument') ?? ''}|${query.get('granularity') ?? ''}`;
     const wanted = validPair(address) ? [address] : [];
     api<GoSettings>('/settings').then(({ settings }) => Object.keys(settings.bot?.bots ?? {}).map(pairOf)).catch(() => []).then((bots) => {
-      const all = bots.length ? [...new Set([...bots, ...wanted])] : [];
+      const all = [...new Set([...bots, ...wanted])];
       setPairs(all);
-      setPair(all.length ? wanted[0] ?? all[0] : '');
+      setPair(wanted[0] ?? all[0] ?? '');
     });
   }, []);
+  useAddressed(report ? 'bot-decisions' : '', 'start'); // its search ends after 10 seconds, so it starts with the first report
   useEffect(() => {
     if (pair == null) return;
     let active = true;
@@ -165,7 +167,8 @@ function PairCards({ report, pair }: { report: Evaluation; pair: string }) {
           </div>
         )}
       </Card>
-      <Card title="Bot decisions" aside={<span className="muted">Newest first · Up to 50 entries</span>}>
+      <div id="bot-decisions"><Card title="Bot decisions" aside={<span className="muted">Newest first · Up to 50 entries</span>}>
+        <p className="muted">Bars without a decision are not listed.</p>
         {!audit.length ? <p className="muted">No journal entries.</p> : (
           <ol className="news">{audit.map(entry => (
             <li key={entry.id}>
@@ -178,7 +181,7 @@ function PairCards({ report, pair }: { report: Evaluation; pair: string }) {
             </li>
           ))}</ol>
         )}
-      </Card>
+      </Card></div>
       <Card title="Bot against alert filter">
         {gate ? <p>{gate.disagreements} of {gate.checked} comparable decisions disagreed with the alert filter.</p>
           : <p className="muted">Insufficient history. The comparison needs 10 comparable decisions.</p>}
