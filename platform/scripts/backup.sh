@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Back up everything that would be painful to lose:
 #   - the console's SQLite file platform/.dev/ms.db: agents, strategies, runs, imported history, advisory positions
-#   - the files of the retired Node engine in data/: its SQLite files, its notes and settings.json, which holds backupDir
+#   - data/notes.md, the trader notes of the alert filter, and data/pb1.jsonl, the journal of the pullback forward test;
+#     a journal at another path is not copied
+#   - the files of the retired Node engine in data/: its SQLite files and settings.json, which holds backupDir
 #
 #   scripts/backup.sh [dest-dir]      copy into <dest-dir>/<timestamp>/ (default: <main checkout>/tmp/backups)
 #   (a folder is marked and kept only after its copies verify; a failed run removes its folder)
@@ -9,9 +11,10 @@
 #                                     fails without creating anything when settings.json is missing or not valid JSON,
 #                                     or backupDir is unset, not absolute, holds a single quote, is inside the checkout,
 #                                     missing or not writable, and fails when platform/.dev/ms.db is missing
-#   scripts/backup.sh restore <dir>   restore platform/.dev/ms.db (asks first); checks the backup file first, refuses
+#   scripts/backup.sh restore <dir>   restore platform/.dev/ms.db (asks first), and the notes and the journal when the
+#                                     backup holds them; checks the backup file first, refuses
 #                                     a symlinked ms.db and refuses while the api job is loaded or a process holds
-#                                     ms.db (stop the api job first), and keeps the old file in a
+#                                     ms.db (stop the api job first), and keeps the replaced files in a
 #                                     new platform/.dev/.pre-restore-<timestamp>.XXXXXX/
 #   scripts/backup.sh prune <dest-dir> apply the retention rule below without taking a backup
 #
@@ -24,6 +27,7 @@ WT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$(dirname "${BASH_SOURCE[0]}")/main-root.sh"
 MAIN="$(main_root "$WT")"
 BUSY_TIMEOUT_MS=60000 # how long the copy of one database waits for locks, in total
+DATA_FILES='notes.md pb1.jsonl' # the files in data/ that a restore brings back
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -33,7 +37,7 @@ intact() { [ "$(sqlite3 -init /dev/null -batch -noheader -list "$1" 'pragma inte
 
 API_JOB=com.market-signals.platform-api
 restore() {
-  local dir="${1:-}" dev="$MAIN/platform/.dev" pre holders rc kept=0
+  local dir="${1:-}" dev="$MAIN/platform/.dev" data="$MAIN/data" pre holders rc kept=0 f files='' old
   local stop="stop the api job with launchctl bootout gui/$(id -u)/$API_JOB, run the restore again, then run MS_ALLOW_LIVE_SWITCH=1 scripts/switch-launchd.sh up"
   [ -f "$dir/$MARKER" ] && [ -f "$dir/ms.db" ] || die "usage: $0 restore <backup-dir containing $MARKER and ms.db>"
   command -v sqlite3 >/dev/null || die "sqlite3 is required"
@@ -44,7 +48,9 @@ restore() {
   # an empty file passes the integrity check
   [ "$(sqlite3 -init /dev/null -batch -noheader -list "$dir/ms.db" "select count(*) from sqlite_master where type='table' and name='agents'")" = 1 ] ||
     die "the backup file is empty or holds no agents table: $dir/ms.db; nothing was restored"
+  for f in $DATA_FILES; do [ ! -f "$dir/$f" ] || files="$files $f"; done
   echo "This replaces $dev/ms.db with the copy in $dir."
+  [ -z "$files" ] || echo "This also replaces$files in $data."
   read -r -p "Type 'restore' to continue: " a; [ "$a" = restore ] || die "cancelled"
   # a KeepAlive job that crash-loops can hold no file at the lsof check and restart before the copy
   if launchctl print "gui/$(id -u)/$API_JOB" >/dev/null 2>&1; then die "the api job $API_JOB is loaded; $stop; nothing was restored"; fi
@@ -56,19 +62,24 @@ restore() {
   # the scheduled prune can remove the folder while the prompt waits
   [ -f "$dir/ms.db" ] || die "the backup folder changed after the check ($dir/ms.db is gone); nothing was restored"
   mkdir -p "$dev"
+  [ -z "$files" ] || mkdir -p "$data"
   # a new folder per restore, so a second restore in the same second never shares or replaces an earlier copy
   pre="$(mktemp -d "$dev/.pre-restore-$(date +%Y%m%d-%H%M%S).XXXXXX")" || die "could not create a pre-restore folder in $dev; nothing was restored"
   # no process holds the file, so the file and its WAL are the whole current state; a plain copy also keeps a file
   # that an earlier failed restore left damaged, which sqlite3 could not read
-  for f in ms.db ms.db-wal; do
-    [ -f "$dev/$f" ] || continue
-    command cp -p "$dev/$f" "$pre/$f" || { command rm -rf -- "$pre"; die "the rollback copy failed: $dev/$f; nothing changed"; }
+  for f in ms.db ms.db-wal $files; do
+    case "$f" in ms.db*) old="$dev/$f" ;; *) old="$data/$f" ;; esac
+    [ -f "$old" ] || continue
+    command cp -p "$old" "$pre/$f" || { command rm -rf -- "$pre"; die "the rollback copy failed: $old; nothing changed"; }
     kept=1
   done
   [ "$kept" = 0 ] || echo "the current file is kept in $pre"
   command rm -f "$dev/ms.db-wal" "$dev/ms.db-shm"
   command cp -p "$dir/ms.db" "$dev/ms.db" || die "the copy failed: $dir/ms.db; restore incomplete (old file in $pre)"
   intact "$dev/ms.db" || die "the restored file failed its integrity check: $dev/ms.db (old file in $pre)"
+  for f in $files; do
+    command cp -p "$dir/$f" "$data/$f" || die "the copy failed: $dir/$f; restore incomplete (old file in $pre)"
+  done
   echo "restored."
 }
 
@@ -126,7 +137,7 @@ backup() {
     [ -f "$src" ] || continue
     sqlite3 -cmd ".timeout $BUSY_TIMEOUT_MS" "$src" ".backup '$out/$(basename "$src")'" || die "the SQLite copy failed: $src"
   done
-  for f in settings.json notes.md; do [ -f "$MAIN/data/$f" ] && command cp -p "$MAIN/data/$f" "$out/$f"; done
+  for f in settings.json $DATA_FILES; do [ -f "$MAIN/data/$f" ] && command cp -p "$MAIN/data/$f" "$out/$f"; done
   # an empty folder (no source file at all) has nothing to chmod
   for f in "$out"/*; do [ -e "$f" ] && chmod 600 "$f"; done
   for f in candles.db signals.db ms.db; do

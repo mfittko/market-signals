@@ -84,6 +84,14 @@ The argument `backup` copies the database into a new folder below `/backup` when
 runs beside the api and needs no secret. [backup.sh](../scripts/backup.sh) makes and checks each copy. It keeps the
 copies of the last seven days and always the newest one.
 
+Each copy also holds these two files, when they exist. In a container, the folder `/app/data` is on the volume of the
+database.
+
+- `data/notes.md`: the trader notes, which the alert filter reads
+- `data/pb1.jsonl`: the journal of the [forward test](../../docs/research/experiments/pullback/forward-test.md). The api
+  writes it only when `MS_PULLBACK_START` is set, for example in the env file of the api. The backup does not cover a
+  journal at another path.
+
 - When a copy fails, the process ends with an error, and `--restart on-failure` starts it again. This also happens when
   the backup starts before the api has created the database.
 - Give the api and the backup the same `TZ`. The name of a folder is a local time, and the api calculates the age from
@@ -96,7 +104,8 @@ copies of the last seven days and always the newest one.
 
 ## Restore
 
-A restore replaces the database with one copy. It does not ask before it does this.
+A restore replaces the database with one copy. It also replaces the notes and the journal when the copy holds them.
+Otherwise it leaves them unchanged. It does not ask before it does this.
 
 ```sh
 docker run --rm --network none -v ms-backup:/backup:ro --entrypoint ls market-signals:local /backup
@@ -114,7 +123,7 @@ docker restart ms-worker ms-console
 - The restore is complete when it prints `restored.` and ends without an error.
 - When a restore is killed or fails in the middle, the api and the backup refuse to start on this database. Run the
   restore again with the same folder or with another one.
-- The database from before the restore stays on its volume in `/app/platform/.dev/.pre-restore-<time>.<letters>/`. Each
+- The replaced files stay on the volume of the database in `/app/platform/.dev/.pre-restore-<time>.<letters>/`. Each
   restore adds such a folder, and nothing removes them. Remove them by hand when you do not need them any more.
 - After a power loss of the host during a restore, the database that the restore kept can be incomplete. Keep the backup
   folders until the api runs again.
@@ -164,6 +173,8 @@ You need `kubectl`, `git`, a cluster with an amd64 node and block storage for th
 - A change of the hosts or the time zone in `kustomization.yaml` restarts the copy at the next `kubectl apply -k`. A
   change of the secret needs `kubectl -n <space> rollout restart deployment/market-signals`.
 - The api and the backup read the time zone from the same place, because the age of a backup depends on it.
+- The copy records the forward test only when `kustomization.yaml` sets `MS_PULLBACK_START`. The log of the api then says
+  `pullback journal on`. See [Back up](#back-up) for the file.
 
 ### Open a copy
 

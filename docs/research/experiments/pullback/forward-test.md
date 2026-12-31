@@ -38,7 +38,7 @@ A new trade queues one Pushover message, and so does its close. A `busy` hold qu
 
 ## Switch the recorder on
 
-Only the owner does these steps. Run the commands from `platform/` of the main checkout.
+Only the owner does these steps. Run the commands from `platform/` of the main checkout. A copy in containers has a fixed journal path and needs only the start, see [Run a copy in containers](../../../../platform/deploy/README.md#back-up).
 
 1. Check that the running api contains this page's version of the recorder. Both commands must print the same commit, and the checkout must contain this file:
 
@@ -55,7 +55,7 @@ Only the owner does these steps. Run the commands from `platform/` of the main c
    ```
 
    If a row is missing or ends in `0`, correct the Pushover values under **Alerts and notifications** on the Settings page of the console. The console saves them in the store at once. Then repeat this query.
-3. Choose the journal path. It must be absolute and stable, and its folder must exist. Do not use a temporary folder or a worktree. The daily backup does not cover this file, so include it in your own backup.
+3. Choose the journal path. It must be absolute and stable, and its folder must exist. Do not use a temporary folder or a worktree. Use `data/pb1.jsonl` of the main checkout: `platform/scripts/backup.sh` copies this file, so the daily backup covers it. The backup does not cover a journal at another path, so include such a file in your own backup.
 4. On a Saturday before 16:00 New York, check whether the feed marks the Friday daily bar as complete. This is the request that the recorder sends for one index. It needs no credential:
 
    ```sh
@@ -75,7 +75,7 @@ Only the owner does these steps. Run the commands from `platform/` of the main c
 5. Add both variables to `platform/.dev/env` of the main checkout. Quote a path that contains spaces. The start is an RFC 3339 time. Set it to the time of the switch-on or later, because an earlier start records past setups:
 
    ```sh
-   MS_PULLBACK_JOURNAL="<absolute path>/pb1.jsonl"
+   MS_PULLBACK_JOURNAL="<main checkout>/data/pb1.jsonl"
    MS_PULLBACK_START=<YYYY-MM-DDTHH:MM:SSZ>
    ```
 
@@ -95,7 +95,7 @@ Only the owner does these steps. Run the commands from `platform/` of the main c
 
    A `pullback journal off:` line names the wrong value. If this restart wrote no line, one of the two variables is missing. If an error line `pullback journal` after the `on` line names an index, that index failed and the next hourly check tries it again.
 
-   An error with `journal line` or `the last line has no line end` means that the journal is damaged. No later check repairs it. Restore the file from your backup at the same path. The error text advises a new journal at a new path; do not follow that advice during the test.
+   An error with `journal line` or `the last line has no line end` means that the journal is damaged. No later check repairs it. Copy only this file from your backup to the same path; `backup.sh restore` also replaces the database. The error text advises a new journal at a new path; do not follow that advice during the test.
 
 The journal file appears with the first setup, which can take days or weeks. This query lists the queued messages:
 
