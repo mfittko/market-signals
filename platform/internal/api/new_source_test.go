@@ -158,6 +158,9 @@ func TestAHangingSourceHoldsUpNoMarketOfOanda(t *testing.T) {
 			}
 		}
 		synctest.Wait() // all funds hang now
+		if n := fund.bars.Load(); n != newSourceReads {
+			t.Errorf("%d window reads of a new source at the same time, want %d", n, newSourceReads)
+		}
 		start := time.Now()
 		for i := range 18 {
 			for _, path := range []string{"live?granularity=M5", "live?granularity=M15&tile=1", "price"} {
