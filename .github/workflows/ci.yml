@@ -270,6 +270,10 @@ jobs:
         run: |
           debs="$HOME/webkit-debs"
           mkdir -p "$debs/partial"
+          # temporary validation, removed by the next commit
+          if [ "${{ matrix.part }}" = smoke ]; then rm -f "$debs"/*.deb; fi
+          # temporary validation, removed by the next commit
+          if [ "${{ matrix.part }}" = settings ]; then set -- "$debs"/*.deb; sudo truncate -s 0 "$1"; echo "emptied $1"; fi
           if ls "$debs"/*.deb >/dev/null 2>&1; then
             sudo timeout 2m apt-get install -y --no-install-recommends "$debs"/*.deb &&
               pnpm exec playwright install webkit && exit 0
@@ -279,7 +283,9 @@ jobs:
           fi
           echo "Dir::Cache::archives \"$debs/\";" | sudo tee /etc/apt/apt.conf.d/99webkit
           for try in 1 2 3; do
-            sudo timeout 2m sudo -u "$(id -un)" env "PATH=$PATH" pnpm exec playwright install --with-deps webkit && exit 0
+            # temporary validation, removed by the next commit
+            limit=2m; if [ "$try" = 1 ]; then limit=5s; fi
+            sudo timeout "$limit" sudo -u "$(id -un)" env "PATH=$PATH" pnpm exec playwright install --with-deps webkit && exit 0
             echo "try $try of 3 failed"
             # the first line names the mirror that was too slow; without the file, the next try still runs
             [ "$try" = 1 ] && sudo sed -i 1d /etc/apt/apt-mirrors.txt || true
