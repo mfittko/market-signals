@@ -73,8 +73,9 @@ case "${1:-}" in
   # works beside a running api and without one. Never the argument of a pod, because its log would then hold the code.
   recovery-code)
     name="${2:?usage: entry.sh recovery-code <login name>}"
-    # before use_db, which would create its file on an empty volume
-    [ -s "$db" ] || die "there is no database at $db; start this version once, then create the recovery code again"
+    # Before use_db, which would create its file on an empty volume. With text in that file, use_db reports the restore.
+    [ -s "$db" ] || [ -s "$mark" ] ||
+      die "there is no database at $db; start this version once, then create the recovery code again"
     use_db
     exec /app/bin/api -db "$db" -recovery-code "$name" ;;
   *) echo "usage: entry.sh api|worker|console|backup|restore <backup folder>|recovery-code <login name>" >&2; exit 2 ;;

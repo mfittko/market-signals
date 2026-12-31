@@ -11,7 +11,7 @@ run="ms758-check-$$-$RANDOM"
 names=(no-login empty-login news no-db empty-db no-folder api api-2 api-3 api-4 api-5 api-6 api-7 api-new worker console
   backup backup-2 backup-3 backup-4 backup-killed touch
   restore-new restore-busy restore-unmarked restore-unmarked-2 restore-again restore-killed
-  recovery recovery-no-db recovery-busy recovery-killed)
+  recovery recovery-no-db recovery-busy recovery-killed recovery-new-busy recovery-new-failed)
 api=http://127.0.0.1:8080 console=http://127.0.0.1:3000
 
 password="check-only-password-$RANDOM"
@@ -164,6 +164,11 @@ stop() {
 # These containers share no volume with the copy, so they run beside it.
 start no-db --network none "$image" backup
 start recovery-no-db --network none "$image" recovery-code check
+# a restore to an empty volume: first while it checks the backup, then after its copy failed
+start recovery-new-busy --network none --entrypoint sh "$image" -c 'cd /app/platform/.dev && echo before >ms.db.restore &&
+  exec 8<ms.db.restore && flock -n 8 && exec /app/platform/deploy/entry.sh recovery-code check'
+start recovery-new-failed --network none --entrypoint sh "$image" -c 'cd /app/platform/.dev && echo before >ms.db.restore &&
+  : >ms.db && exec /app/platform/deploy/entry.sh recovery-code check'
 start empty-db --network none --entrypoint sh "$image" -c \
   ': >/app/platform/.dev/ms.db && exec /app/platform/deploy/entry.sh backup'
 start no-login --network none -e MS_WORKER_TOKEN -e MS_INGEST_TOKEN "$image" api
@@ -225,6 +230,9 @@ done
 ended recovery-no-db 1 "start this version once, then create the recovery code again"
 [ -z "$(docker diff "$run-recovery-no-db" | grep -F ms.db || true)" ] || die "the refused command created a file"
 echo "ok   the recovery code needs a database and creates none"
+ended recovery-new-busy 1 "a restore of this database is running"
+ended recovery-new-failed 1 "run restore <folder> again"
+echo "ok   the recovery code names the restore also on a new volume"
 
 for name in no-login empty-login; do
   ended "$name" 1 "set MS_LOGIN=<name>:<password>"

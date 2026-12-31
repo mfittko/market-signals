@@ -311,7 +311,10 @@ The rules of [Restore](#restore) apply here as well.
    kubectl -n <space> delete pod market-signals-restore
    ```
 
-5. When the backup is from before the last setup of the authenticator or the last run of the command `recovery-code`,
+5. Skip this step when you go back to a version that does not ask for a code at the login. That version opens with the
+   name and the password alone, so keep the entry to the console closed.
+
+   When the backup is from before the last setup of the authenticator or the last run of the command `recovery-code`,
    create a recovery code now, before the api starts. The [reason](#create-a-recovery-code) is that the old phone, its
    cookies and the old recovery code would work again. Replace the line `args` in `restore.yaml` with
    `command: [sleep, "900"]` for one run of these commands. Do not write the command for the recovery code into this file,
@@ -326,7 +329,7 @@ The rules of [Restore](#restore) apply here as well.
 
    The expected result is one line with 16 characters and one line with the login name, which must be the name in
    `MS_LOGIN`. A database of an older version has no place for the code, and the command says so. Then do step 6 first and
-   run the command in the container `api`. Until then, every login is refused.
+   run the command in the container `api`. A version that asks for a code refuses every login until then.
 6. Start the copy. This command sets the number of pods back to one. To go back to an older version, set the old commit
    for `ref` and `newTag` first.
 
