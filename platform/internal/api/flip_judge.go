@@ -32,7 +32,7 @@ const (
 // FlipJudge judges fresh flips with the ported LLM filter from the Go store. All fields are required.
 type FlipJudge struct {
 	DB      *sql.DB
-	Gateway *runtime.Gateway    // the api gateway; each OpenAI provider uses a copy with its own Source
+	Gateway *runtime.Gateway    // the gateway of the filter; each OpenAI provider uses a copy with its own Source
 	Claude  *runtime.ClaudeCode // Bin is "" when the host has no claude binary
 	Root    string              // where a relative notesFile starts: the repository root
 	Zone    *time.Location      // a named IANA zone, because the payload reports its name
@@ -92,10 +92,14 @@ func (j *FlipJudge) notes(values map[string]any) string {
 }
 
 // providers is the engine's provider resolution: the primary, then the fallback unless it is unset, none or the
-// primary. It is empty when the filter is off.
+// primary. The stored choice for the filter replaces the primary and its model. It is empty when the filter is off.
 func (j *FlipJudge) providers(values map[string]any) []runtime.FilterProvider {
 	str := func(k string) string { s, _ := values[k].(string); return strings.TrimSpace(s) }
 	primary := str("provider")
+	own, chosen := values[settings.FilterModel].(map[string]any)
+	if chosen {
+		primary, _ = own["provider"].(string)
+	}
 	if primary == "" {
 		switch {
 		case str("ANTHROPIC_API_KEY") != "":
@@ -110,7 +114,17 @@ func (j *FlipJudge) providers(values map[string]any) []runtime.FilterProvider {
 	if primary == "openai" && str("OPENAI_BASE_URL") != "" {
 		primary = "openai-compatible"
 	}
-	out := []runtime.FilterProvider{{Name: primary, Chat: j.backend(primary, values)}}
+	first := values
+	if chosen {
+		// copies, because the caller and the fallback keep the stored values
+		models := map[string]any{}
+		stored, _ := values["models"].(map[string]any)
+		maps.Copy(models, stored)
+		models[primary] = own["model"]
+		first = maps.Clone(values)
+		first["provider"], first["models"] = primary, models
+	}
+	out := []runtime.FilterProvider{{Name: primary, Chat: j.backend(primary, first)}}
 	if fallback := str("llmFallbackProvider"); fallback != "" && fallback != "none" && fallback != primary {
 		v := maps.Clone(values)
 		v["provider"] = fallback
@@ -123,14 +137,20 @@ func (j *FlipJudge) providers(values map[string]any) []runtime.FilterProvider {
 	return out
 }
 
+// claudeUsable reports whether found, the claude program of the api start, can run. As in the chat, a claudeBin that names
+// another program is refused.
+func claudeUsable(found string, values map[string]any) bool {
+	bin, _ := values["claudeBin"].(string)
+	return found != "" && (bin == "" || bin == found)
+}
+
 // backend returns the model of the provider name, which values select as the active provider. A provider that cannot
 // run here fails each call as not configured, and the gateway logs why.
 func (j *FlipJudge) backend(name string, values map[string]any) runtime.Chatter {
 	var unavailable error
 	switch name {
 	case runtime.ClaudeCodeProvider:
-		// As in the chat, a claudeBin other than the binary found at the api start is refused.
-		if bin, _ := values["claudeBin"].(string); j.Claude.Bin != "" && (bin == "" || bin == j.Claude.Bin) {
+		if claudeUsable(j.Claude.Bin, values) {
 			c := *j.Claude
 			models, _ := values["models"].(map[string]any)
 			if c.Model, _ = models[name].(string); c.Model == "" {

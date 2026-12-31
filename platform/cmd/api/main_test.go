@@ -75,21 +75,24 @@ var flipStart = time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
 // flipRig holds the wired hooks on a store whose newest A/USD M5 bar, bar 499, is a fresh buy flip. Every model
 // request reaches one fake provider server, which counts it by the host it was sent to.
 type flipRig struct {
-	d     *sql.DB
-	hooks []scheduler.Hook
-	reply string
-	mu    sync.Mutex
-	hosts []string
-	log   bytes.Buffer // the log of the hooks
+	d      *sql.DB
+	hooks  []scheduler.Hook
+	bot    *runtime.LLM // the model of the bot hook
+	reply  string
+	status int // the HTTP status of the provider
+	mu     sync.Mutex
+	hosts  []string
+	log    bytes.Buffer // the log of the hooks
 }
 
 func newFlipRig(t *testing.T, values map[string]any) *flipRig {
 	t.Helper()
-	r := &flipRig{d: testutil.DB(t), reply: `{"alert": true, "reason": "volume"}`}
+	r := &flipRig{d: testutil.DB(t), reply: `{"alert": true, "reason": "volume"}`, status: http.StatusOK}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.hosts = append(r.hosts, req.Host)
+		w.WriteHeader(r.status)
 		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": r.reply}}},
 			"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5}})
 	}))
@@ -116,8 +119,17 @@ func newFlipRig(t *testing.T, values map[string]any) *flipRig {
 	gw := runtime.NewGateway(storeSource(r.d), log)
 	gw.Record = api.RecordSpend(r.d)
 	gw.HTTP = &http.Client{Transport: toServer(strings.TrimPrefix(srv.URL, "http://"))}
-	r.hooks = cycleHooks(queue.NewDB(r.d), gw, &runtime.LLM{GW: gw}, "", time.UTC, log)
+	r.bot = &runtime.LLM{GW: gw}
+	r.hooks = cycleHooks(queue.NewDB(r.d), gw, r.bot, "", time.UTC, log)
 	return r
+}
+
+// answer sets the HTTP status of the provider and returns the number of requests so far.
+func (r *flipRig) answer(status int) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status = status
+	return len(r.hosts)
 }
 
 // toServer sends every request to the test server at this address and keeps the original host in the Host header.
@@ -266,6 +278,53 @@ func TestCycleHooksKeepTheAlertAtTheDailyCap(t *testing.T) {
 	if err := r.cycle(t, 499); err != nil || !slices.Equal(r.hosts, []string{"compat.example"}) {
 		t.Fatalf("%v %v", r.hosts, err)
 	}
+}
+
+// The bot and the filter use the same address here. The refused sixth call shows that the breaker of the failing side is open.
+func TestCycleHooksKeepTheBreakersOfTheBotAndTheFilterApart(t *testing.T) {
+	const overloaded = 529
+	ask := func(r *flipRig) error {
+		_, err := r.bot.Complete(t.Context(), []map[string]any{{"role": "user", "content": "x"}})
+		return err
+	}
+	judge := func(r *flipRig) {
+		t.Helper()
+		if _, err := r.d.Exec(`DELETE FROM signals`); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.cycle(t, 499); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("the bot fails", func(t *testing.T) {
+		r := newFlipRig(t, map[string]any{"provider": "openai"})
+		r.answer(overloaded)
+		for range 6 {
+			if err := ask(r); err == nil {
+				t.Fatal("a failed bot call returned no error")
+			}
+		}
+		if n := r.answer(http.StatusOK); n != 5 {
+			t.Fatalf("%d requests of the bot, want 5", n)
+		}
+		judge(r)
+		if want := "requests=6 signals=1 snapshots=1 pending=1 deliveries=1 spend=1/1 alert volume 1"; r.state(t) != want {
+			t.Fatalf("got %s, want %s", r.state(t), want)
+		}
+	})
+	t.Run("the filter fails", func(t *testing.T) {
+		r := newFlipRig(t, map[string]any{"provider": "openai"})
+		r.answer(overloaded)
+		for range 6 {
+			judge(r)
+		}
+		if n := r.answer(http.StatusOK); n != 5 {
+			t.Fatalf("%d requests of the filter, want 5", n)
+		}
+		if err := ask(r); err != nil || r.answer(http.StatusOK) != 6 {
+			t.Fatalf("the bot call after the failures of the filter: %v, requests to %v", err, r.hosts)
+		}
+	})
 }
 
 func TestCycleHooksJudgeAFlipAfterAFailedPromptRead(t *testing.T) {

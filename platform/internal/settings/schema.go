@@ -44,6 +44,10 @@ const NoTradeGate = "noTradeGateEnabled"
 // BotModelCalls allows the paid model calls of the Go bot. An unset key reads as off.
 const BotModelCalls = "botModelCalls"
 
+// FilterModel is the own model of the alert filter, an object with provider and model. The provider openai stands for the
+// stored API key and base URL. Unset means the model of the chat.
+const FilterModel = "filterModel"
+
 // InworldKey is the key of the voice provider.
 const InworldKey = "INWORLD_API_KEY"
 
@@ -63,6 +67,7 @@ var schema = func() map[string]spec {
 		"anthropicThinking":         {check: oneOf("adaptive", "disabled")},
 		"model":                     {check: text},
 		"models":                    {check: models},
+		FilterModel:                 {check: filterModel},
 		"port":                      {check: integer(1, 65535)},
 		"instrument":                {check: text},
 		"instruments":               {check: text},
@@ -317,6 +322,18 @@ func models(v any) error {
 		if x != nil && text(x) != nil {
 			return fmt.Errorf("[%s] must be a model id or null", p)
 		}
+	}
+	return nil
+}
+
+func filterModel(v any) error {
+	if err := object(v, map[string]func(any) error{"provider": oneOf("openai", "claude-code"), "model": text}, ""); err != nil {
+		return err
+	}
+	m := v.(map[string]any)
+	// object accepts a null and a missing field
+	if model, _ := m["model"].(string); m["provider"] == nil || strings.TrimSpace(model) == "" {
+		return errors.New("needs a provider and a model name")
 	}
 	return nil
 }

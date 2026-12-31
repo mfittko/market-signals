@@ -172,7 +172,7 @@ const ticked = (locator, on) => locator.and(locator.page().locator(on ? ':checke
 const badge = (page, name) => page.locator('a.card.inst').filter({ hasText: name }).getByText('Bot on · M5', { exact: true });
 // The tabs with their cards. A locator by role finds nothing in a hidden tab, so a check opens the tab of its card first.
 const AREAS = {
-  Bots: ['Paper bots'], Alerts: ['Signal alerts per market', 'Alerts and notifications'], Models: ['Chat and model', 'Prediction model', 'Voice'],
+  Bots: ['Paper bots'], Alerts: ['Signal alerts per market', 'Alerts and notifications'], Models: ['Chat and model', 'Model of the alert filter', 'Prediction model', 'Voice'],
   Providers: ['Alpaca', 'Alpaca prices', 'OANDA prices'], Filter: ['Signal filter and news'], Theme: ['Theme'],
 };
 const tabNamed = (page, name) => page.getByRole('tab', { name, exact: true });
@@ -711,7 +711,7 @@ await scenario('a provider that Go cannot run is named and can be replaced', 128
   await provider.selectOption('none');
   assert.equal(await line.count(), 0);
   await saveIn(llm).click();
-  await says(llm, 'status', 'Saved. Chat, the signal filter and the bot use these settings');
+  await says(llm, 'status', /^Saved\. The next calls use these settings\.$/);
   assert.deepEqual(sent.map(({ baseRevision, ...patch }) => patch), [{ maxCompletionTokens: 64 }, { provider: 'none' }]);
   assert.equal((await stack.stored()).settings.provider, 'none');
   assert.deepEqual(await options(), ['openai-compatible', 'openai', 'claude-code', 'none']);
@@ -730,6 +730,85 @@ await scenario('a provider that Go cannot run is named and can be replaced', 128
   assert.equal(sent.at(-1).OPENAI_API_KEY, 'sk-later');
   await page.waitForFunction((el) => el.value === '', await llm.getByLabel('API key').elementHandle());
 }, { ANTHROPIC_API_KEY: 'sk-a' });
+
+const SHARED = 'Same as Chat and model';
+for (const width of [1280, 390]) {
+  await scenario('the alert filter gets its own model and gives it back', width, async ({ stack, open }) => {
+    const page = await open('/settings#models');
+    const own = cardNamed(page, 'Model of the alert filter');
+    const [provider, model] = [own.getByLabel('Provider'), own.getByLabel('Model name')];
+    const shared = own.getByText('The filter uses openai-compatible with the model old-model.', { exact: true });
+    const before = (await stack.stored()).settings;
+    await shared.waitFor();
+    assert.equal(await provider.inputValue(), '');
+    assert.deepEqual(await provider.locator('option').allInnerTexts(), [SHARED, 'Connection of Chat and model (openai-compatible)', 'claude-code']);
+
+    const sent = patchesOf(page);
+    await provider.selectOption('openai');
+    for (const missing of ['', '  ']) {
+      await model.fill(missing);
+      await pressed(page, saveIn(own));
+      assert.equal(await model.evaluate((el) => el.validity.valid), false, `the model "${missing}" is accepted`);
+    }
+    await model.fill(' own-model ');
+    await pressed(page, saveIn(own));
+    await says(own, 'status', 'Saved. The next flip uses this setting.');
+    assert.ok(await focused(saveIn(own)), 'Save loses the focus');
+    assert.equal(await model.inputValue(), 'own-model');
+    assert.deepEqual((await stack.stored()).settings, { ...before, filterModel: { provider: 'openai', model: 'own-model' } });
+    await page.reload();
+    await model.waitFor();
+    assert.deepEqual([await provider.inputValue(), await model.inputValue()], ['openai', 'own-model'], 'the stored choice is not shown after a reload');
+    assert.equal(await cardNamed(page, 'Chat and model').getByLabel('Model').inputValue(), 'old-model');
+    assert.doesNotMatch(await own.innerText(), /sk-e2e|models\.example/);
+    assert.equal(await own.locator('[data-copilot]').count(), 0, 'the copilot can fill a field of the card');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'the page scrolls sideways');
+
+    // the stored choice comes back with its provider, and another provider starts without a model
+    await provider.selectOption('claude-code');
+    assert.equal(await model.inputValue(), '');
+    await own.getByText('Uses your local Claude Code login. No key is stored.', { exact: true }).waitFor();
+    await provider.selectOption('openai');
+    assert.equal(await model.inputValue(), 'own-model');
+
+    await provider.selectOption(SHARED);
+    await shared.waitFor();
+    await saveIn(own).click();
+    await says(own, 'status', 'Saved. The next flip uses this setting.');
+    assert.deepEqual((await stack.stored()).settings, before);
+    assert.deepEqual(sent.map(({ baseRevision, ...patch }) => patch), [{ filterModel: { provider: 'openai', model: 'own-model' } }, { filterModel: null }]);
+  }, GO_SETTINGS);
+}
+
+await scenario('the alert filter offers the connection only with a stored key', 1280, async ({ open }) => {
+  const page = await open('/settings#models');
+  const [own, llm] = [cardNamed(page, 'Model of the alert filter'), cardNamed(page, 'Chat and model')];
+  const provider = own.getByLabel('Provider');
+  const line = own.getByText('No API key is stored. To use the connection, select openai or openai-compatible under Chat and model and save its key.', { exact: true });
+  await own.getByText('The filter is off, and alerts go out unfiltered.', { exact: true }).waitFor();
+  await line.waitFor();
+  assert.deepEqual(await provider.locator('option').allInnerTexts(), [SHARED, 'claude-code']);
+
+  // a refusal of the api keeps the draft; the answer is prepared, because the test host can have the program
+  const refusal = 'The platform found no usable Claude Code program at its start.';
+  await page.route('**/api/v1/settings', (route) => (route.request().method() === 'PATCH'
+    ? route.fulfill({ status: 409, json: { error: refusal, code: 'filter_model_unusable' } }) : route.fallback()), { times: 1 });
+  await provider.selectOption('claude-code');
+  await own.getByLabel('Model name').fill('sonnet');
+  await saveIn(own).click();
+  await says(own, 'alert', `Not saved. ${refusal}`);
+  assert.deepEqual([await provider.inputValue(), await own.getByLabel('Model name').inputValue()], ['claude-code', 'sonnet']);
+
+  await llm.getByLabel('Provider').selectOption('openai');
+  await llm.getByLabel('API key').fill('sk-marked');
+  await saveIn(llm).click();
+  await says(llm, 'status', 'Saved. The next calls use these settings.');
+  assert.equal(await line.count(), 0);
+  assert.deepEqual(await provider.locator('option').allInnerTexts(), [SHARED, 'Connection of Chat and model (openai)', 'claude-code']);
+  await provider.selectOption(SHARED);
+  await own.getByText('The filter uses openai with the model gpt-5.4-mini.', { exact: true }).waitFor();
+  assert.doesNotMatch(await own.innerText(), /sk-marked/);
+}, { provider: 'none' });
 
 await scenario('a failed first read offers Reload and shows no card', 1280, async ({ open, context }) => {
   let answer = { status: 500, json: { error: 'store down' } };
