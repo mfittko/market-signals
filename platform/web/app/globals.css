@@ -298,7 +298,7 @@ a:is(.bot-on, .chip), a.chips > *, label.chip { border-radius: var(--radius); } 
 .settings-page .bot-fields button:not(.ghost) { border: 1px solid var(--accent); font-weight: 500; } /* the size of the ghost button, so a draft moves nothing */
 .source-funds { margin: 0; padding: 0; list-style: none; } .source-funds li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 0; }
 .source-funds a { display: inline-flex; align-items: center; min-height: 44px; min-width: 0; overflow-wrap: anywhere; } .source-funds button { flex: none; }
-.source-find { grid-template-columns: minmax(0, 200px) auto; justify-content: start; align-items: end; margin-bottom: 12px; }
+.source-find { grid-template-columns: minmax(0, 200px) auto; justify-content: start; align-items: end; margin-bottom: 12px; } .source-find input, .source-funds button { scroll-margin-block: 5px; } /* at the edge of the screen the focus ring of 4 px stays in view, also when the position holds a part of a pixel */
 /* a label and its unit share one line above the field */
 .settings-page .filter-form label { display: block; } .settings-page .filter-form label > :is(input, select) { display: block; width: 100%; margin-top: 3px; }
 @media (min-width: 561px) {

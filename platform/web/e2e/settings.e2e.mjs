@@ -3021,10 +3021,10 @@ const leaveDialog = (page) => page.getByRole('dialog', { name: 'Remove this inst
 const removeOf = (page, ticker) => pricesOf(page).getByRole('button', { name: `Remove ${ticker}`, exact: true });
 const favourites = (page) => page.evaluate(() => localStorage.getItem('ms-desk-favs'));
 const findTicker = async (page, ticker) => { await tickerField(page).fill(ticker); await tickerField(page).press('Enter'); };
-// the part of the page that has the focus is on the screen
+// the part of the page that has the focus is on the screen with its focus ring of 4 px
 const focusShows = async (locator) => {
   await locator.and(locator.page().locator(':focus')).waitFor();
-  assert.ok(await locator.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), 'the focus is outside the screen');
+  assert.ok(await locator.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 4 && r.bottom + 4 <= innerHeight; }), 'the focus is outside the screen');
 };
 
 await scenario('a stock is added by its ticker with the keyboard, shows on the Desk with default filters, and is removed again', 390, async ({ open, context }) => {
@@ -3210,6 +3210,11 @@ for (const [width, height] of [[390, 844], [844, 340], [1440, 900]]) {
     await removeOf(page, 'BRK.B').press('Enter');
     await leaveDialog(page).waitFor();
     await seen('remove', leaveDialog(page));
+    await page.keyboard.press('Escape');
+    await focusShows(removeOf(page, 'BRK.B'));
+    // WebKit scrolls to a focused control in a later task, and here the dialog opens before that
+    await removeOf(page, 'BRK.B').evaluate((el) => { el.blur(); scrollTo(0, 0); el.focus(); el.click(); });
+    await leaveDialog(page).waitFor();
     await page.keyboard.press('Escape');
     await focusShows(removeOf(page, 'BRK.B'));
     // the result of the last row of the list is on the screen

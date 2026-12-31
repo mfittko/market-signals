@@ -38,6 +38,14 @@ function setFavourite(symbol: string, on: boolean): boolean {
   } catch { return false; }
 }
 
+// Opens a dialog. The control gets the focus back when the dialog closes, and the browser does not scroll to it then. The
+// scroll of focus() comes in a later task and is lost behind an open dialog, so the control scrolls into view before.
+function openFrom(control: HTMLElement, dialog: HTMLDialogElement | null) {
+  control.focus({ preventScroll: true });
+  control.scrollIntoView({ block: 'nearest' });
+  dialog?.showModal();
+}
+
 // The prices that the key of the card "Alpaca" gives, and the markets that use them. keyChange is another number after
 // each change of the key, and the card then reads its state again.
 export function AlpacaPrices({ keyChange }: { keyChange: number }) {
@@ -103,10 +111,7 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
     // a dialog of a hidden tab would block the page and show nothing
     if (!field.current?.checkVisibility()) return setNote({ ok: false, text: 'Not added, because you left this tab during the search. Press "Find" again.' });
     flushSync(() => setAsset(found)); // the dialog never opens empty or with the asset of the search before
-    // gets the focus back when the dialog closes, and the browser does not scroll to it then
-    field.current.focus({ preventScroll: true });
-    field.current.scrollIntoView({ block: 'nearest' });
-    confirm.current?.showModal();
+    openFrom(field.current, confirm.current);
   };
 
   // Sends one change and reads the list again, which also tells the result of a lost answer. The Desk of this browser
@@ -158,9 +163,8 @@ export function AlpacaPrices({ keyChange }: { keyChange: number }) {
             <Link href={`/instruments/${slugOf(m.symbol)}`}>{m.name}</Link>
             <button type="button" className="ghost" aria-label={`Remove ${m.ticker}`} onClick={(e) => {
               if (busy) return;
-              e.currentTarget.focus(); // gets the focus back when the dialog closes
               flushSync(() => setLeaving(m));
-              remove.current?.showModal();
+              openFrom(e.currentTarget, remove.current);
             }}>Remove</button>
           </li>))}</ul>}
       </Card>
