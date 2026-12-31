@@ -1535,7 +1535,7 @@ const ALERT_SIGNALS = [barSignal('supertrend-flip', 'sell', 'suppress', 69.7, 'T
 const candle = (i) => ({ time: bar(i), open: 69.5, high: 69.9, low: 69.1, close: i % 2 ? 69.6 : 69.4, volume: 100 + i, complete: true });
 // opens the page with this query; a later push to `live.candles` is a new bar for the next poll
 // with a `history`, the first live read fails and the chart draws the history until the next poll
-const openAlert = async (page, query, signals = ALERT_SIGNALS, { history = [], halted = false, agents = [] } = {}) => {
+const openAlert = async (page, query, signals = ALERT_SIGNALS, { history = [], halted = false, agents = [], botDecisions = {} } = {}) => {
   let liveFails = history.length > 0;
   const live = { source: 'store', symbol: 'SMOKE/TEST', fetchedAt: bar(80), candles: Array.from({ length: 80 }, (_, i) => candle(i)), supertrend: Array.from({ length: 80 }, (_, i) => ({ time: bar(i), value: 66, trend: 'up' })), signals, quote: { last: 93.02 } };
   const detail = await getJSON('/api/v1/instruments/smoke-test');
@@ -1548,7 +1548,7 @@ const openAlert = async (page, query, signals = ALERT_SIGNALS, { history = [], h
   await page.route(/\/api\/v1\/instruments\/smoke-test(?:\?|$)/, (route) => {
     const granularity = new URL(route.request().url()).searchParams.get('granularity') ?? 'M5';
     const on = granularity === 'M5'; // the only pair with a bot
-    return route.fulfill({ json: { ...detail, botState: { configured: on, enabled: on, halted, strategyName: null, strategyRef: null, openPosition: null }, granularity, granularities: ['M1', 'M5'].map((g) => ({ granularity: g, candles: 80, last: null })), candles: history, signals, trades: [], agents } });
+    return route.fulfill({ json: { ...detail, botState: { configured: on, enabled: on, halted, strategyName: null, strategyRef: null, openPosition: null }, granularity, granularities: ['M1', 'M5'].map((g) => ({ granularity: g, candles: 80, last: null })), candles: history, signals, trades: [], agents, botDecisions } });
   });
   await page.goto(`${BASE}/instruments/smoke-test?${query}`, { waitUntil: 'load' });
   await alertChart(page).waitFor({ timeout: SETTLE_CAP_MS });
@@ -1740,7 +1740,7 @@ Object.assign(PAGE_CHECKS, {
         if (viewport === desktop) expect(Math.max(left.y, right.y) < viewport.height, `${names.join(' or ')} starts below the first screen`);
         if (part !== bot) continue;
         const gap = await page.locator('.bot-table td').evaluateAll((cells, name) => { // the cell before the right bot is the last one of the left bot
-          const first = cells.findIndex((cell) => cell.textContent === name);
+          const first = cells.findIndex((cell) => cell.querySelector('a')?.textContent === name);
           return cells[first].getBoundingClientRect().left - cells[first - 1].getBoundingClientRect().right;
         }, names[1]);
         expect(gap >= 40, `${names.join(' and ')} are ${gap} px apart`);
@@ -1851,6 +1851,26 @@ Object.assign(PAGE_CHECKS, {
       await page.waitForTimeout(QUIET_MS); // the settings read of a wrong badge would follow the health read
       expect(await page.locator('.top').getByText(/^Bot /).count() === 0, `${account} shows a bot state on M1`);
     }
+  },
+  'the last decision of the shown pair links to its bot decisions, and a bot of another timeframe has no such link': async (page) => {
+    await page.route(BASE + '/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { bot: { bots: { 'SMOKE/TEST|M5': { enabled: true } } } } } }));
+    await page.route(BASE + '/api/v1/health', (route) => route.fulfill({ json: { ...health, bots: [] } }));
+    await page.route(/\/api\/v1\/evaluation\?/, (route) => route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: evaluation }));
+    const link = page.locator('.top').getByRole('link', { name: /decision/i }), href = '/evaluation?instrument=SMOKE%2FTEST&granularity=M5#bot-decisions';
+    await openAlert(page, 'granularity=M1');
+    await page.locator('.top').getByRole('link', { name: 'Bot on · M5', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    expect(await link.count() === 0, 'M1 has a link to decisions');
+    for (const [botDecisions, name] of [[{}, 'Decisions'], [{ [bar(1)]: { outcome: 'successful', action: 'open' }, [bar(2)]: { outcome: 'successful', action: 'hold' } }, 'Last decision · hold']]) {
+      await openAlert(page, 'granularity=M5', ALERT_SIGNALS, { botDecisions });
+      await link.waitFor({ timeout: SETTLE_CAP_MS });
+      const got = [await link.innerText(), await link.getAttribute('href')];
+      expect(got.join() === [name, href].join(), `the link is ${got}`);
+    }
+    await link.click();
+    await page.waitForURL(BASE + href, { timeout: SETTLE_CAP_MS });
+    await page.locator('#bot-decisions').getByRole('heading', { name: 'Bot decisions', exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+    const picked = await page.getByRole('combobox', { name: 'Instrument and timeframe', exact: true }).inputValue();
+    expect(picked === 'SMOKE/TEST|M5', `the page shows ${picked}`);
   },
   'the bot link and the label Signal alerts of the instrument page have the corner of a button, with a bot that is on and one that is paused': async (page) => {
     await page.route(BASE + '/api/v1/settings', (route) => route.fulfill({ json: { revision: 1, settings: { bot: { bots: { 'SMOKE/TEST|M5': { enabled: true } } } } } }));

@@ -4146,11 +4146,39 @@ scenario('the Evaluation page shows the bot decisions of the selected pair', asy
   requested('?instrument=XAU%2FUSD&granularity=H1');
   for (const none of [{}, null]) {
     bots = none;
-    await page.reload({ waitUntil: 'load' });
+    await page.goto(BASE + '/evaluation?instrument=XAU%2FUSD&granularity=H1', { waitUntil: 'load' });
+    await see(reason('XAU/USD'), 'Reason for XAU/USD without a bot', 'console.log');
+    await holds(select, 'XAU/USD|H1', 'console.log');
+    requested('?instrument=XAU%2FUSD&granularity=H1');
+    await page.goto(BASE + '/evaluation', { waitUntil: 'load' });
     await see(reason('DEFAULT/PAIR'), 'Reason for DEFAULT/PAIR', 'console.log');
     want(await select.count() === 0, 'the page shows a select without configured bots');
     requested('');
   }
+
+  // the address of the card: it is in view after the report, and stays there when a card above it loads later
+  await page.setViewportSize({ width: 390, height: 844 });
+  const later = Promise.withResolvers();
+  await page.route('**/api/v1/evaluation/shadow', async (route) => {
+    await later.promise;
+    const checks = Array.from({ length: 12 }, (_, i) => ({ name: `Check ${i}`, value: '1', minimum: true, limit: '2', passed: false }));
+    const agent = { id: 'a', name: 'Late agent', instrument: 'XAU/USD', granularity: 'H1', from: '2026-01-02T03:00:00Z', missing: 0, late: 0, pending: 0, invalid: 0, recovered: 0, recoveredOk: 0,
+      freshness: null, latency: null, costUsd: 0, otherViolations: 0, otherDuplicates: 0, checks };
+    return route.fulfill({ headers: { 'X-MS-Contract': '1' }, json: { ok: true, start: '2026-01-01T00:00:00Z', events: 1, agents: [agent] } });
+  });
+  const inView = () => page.waitForFunction(() => {
+    const top = document.querySelector('#bot-decisions h2')?.getBoundingClientRect().top;
+    return top >= document.querySelector('.nav').getBoundingClientRect().bottom && top < innerHeight / 2;
+  }, null, { timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: the card Bot decisions is not in view`); });
+  await page.goto(BASE + '/evaluation?instrument=XAU%2FUSD&granularity=H1#bot-decisions', { waitUntil: 'load' });
+  await see(reason('XAU/USD'), 'Reason for XAU/USD below the late card', 'console.log');
+  await inView();
+  await see(decisions.getByText('Bars without a decision are not listed.', { exact: true }), 'Bars without a decision are not listed.', 'console.log');
+  const before = await page.evaluate(() => scrollY);
+  later.resolve();
+  await see(card('Agents against the paper bots').getByText('Late agent', { exact: true }), 'Late agent', 'console.log');
+  await page.waitForFunction((y) => scrollY > y + 200, before, { timeout: WAIT_MS }).catch(() => { throw new Error(`${current}: the late card did not move the page`); });
+  await inView();
 });
 
 const TEXT_FORM = 'Strategy text', SETTINGS_FORM = 'Signal filter and news';
