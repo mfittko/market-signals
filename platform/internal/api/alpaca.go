@@ -19,7 +19,7 @@ var keyForm = regexp.MustCompile(`^[!-~]{1,200}$`)
 
 var errAlpacaConnected = errors.New("An Alpaca account is connected already. Disconnect first.")
 
-// RunAlpaca reads and compares the connected Alpaca account until ctx ends.
+// RunAlpaca reads and compares the connected Alpaca account, and sends its waiting order, until ctx ends.
 func (s *Server) RunAlpaca(ctx context.Context) {
 	(&alpaca.Loop{DB: s.st.DB, Log: s.log, Network: s.alpacaNetwork, Latest: &s.alpacaLatest}).Run(ctx)
 }

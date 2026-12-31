@@ -40,6 +40,11 @@ func (r Record) sameContent(o order) bool {
 	return r.Symbol == o.Symbol && r.Side == o.Side && r.Type == o.Type && r.TimeInForce == o.TimeInForce && sameNumber(r.Qty, string(o.Qty))
 }
 
+// usable tells whether our order as Alpaca sent it can be stored.
+func (o order) usable() bool {
+	return AccountID.MatchString(o.ID) && wordForm.MatchString(o.Status) && o.FilledQty != ""
+}
+
 // compare returns our order as Alpaca has it, or nil, and the difference between our record and the account, or "".
 // The account is expected to hold only our order when it is known at Alpaca, and one long position with its filled
 // quantity. The text does not depend on the order of the lists, so two rounds with the same difference give the same text.
@@ -67,7 +72,7 @@ func compare(ours *Record, orders []order, positions []Position) (match *order, 
 	case !ours.sameContent(*match):
 		add("order", ours.text(), match.text())
 		match = nil
-	case !AccountID.MatchString(match.ID) || !wordForm.MatchString(match.Status) || match.FilledQty == "":
+	case !match.usable():
 		return nil, "", ErrUnreachable
 	default:
 		filled = string(match.FilledQty)
