@@ -23,7 +23,8 @@ To prevent this, run this command on the store file before the api and the worke
 ```sh
 sqlite3 <store file> "UPDATE settings SET value = 'false' WHERE key IN ('PUSHOVER_ENABLED', 'botModelCalls');
   DELETE FROM settings WHERE key IN ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'TYPESAFE_API_KEY', 'sttOpenaiKey',
-    'INWORLD_API_KEY', 'PUSHOVER_TOKEN', 'PUSHOVER_USER');
+    'INWORLD_API_KEY', 'PUSHOVER_TOKEN', 'PUSHOVER_USER',
+    'ALPACA_PAPER_KEY_ID', 'ALPACA_PAPER_SECRET', 'ALPACA_PAPER_ACCOUNT');
   INSERT INTO settings (key, value, revision) SELECT 'provider', '\"none\"', max(revision) FROM settings_revisions WHERE true
     ON CONFLICT (key) DO UPDATE SET value = excluded.value"
 ```
@@ -31,7 +32,8 @@ sqlite3 <store file> "UPDATE settings SET value = 'false' WHERE key IN ('PUSHOVE
 The command switches off new Pushover messages and the paid bot decisions. The provider `none` stops the alert filter and
 the console chat, also when they used `claude-code`, which needs no key. The other callers also run with the provider
 `none`. They stop because their keys are deleted. `PUSHOVER_ENABLED` is read only when a message is queued, so a message
-that was already queued stops only because the Pushover keys are deleted.
+that was already queued stops only because the Pushover keys are deleted. The command also disconnects the copy from the
+[Alpaca test account](../platform/README.md#alpaca-test-account), which otherwise both copies would use.
 
 To use these services in that copy later, enter the keys again, select the provider and switch Pushover and the paid
 decisions on. The command does not stop agents with the runtime `claude-code`. They use the `claude` login of the

@@ -2046,11 +2046,12 @@ const deskState = () => ({
   '/positions': { positions: [agentPosition(7, 'XAG/USD', 'open', true), agentPosition(8, 'XAU/USD', 'open', false), agentPosition(9, 'NAS100/USD', 'closed', true)] },
   '/portfolio': { portfolio: { positions: [{ id: 1, instrument: 'WTICO/USD', side: 'short', unrealized: 49.3 }, { id: 2, instrument: 'XAU/USD', side: 'long', unrealized: -66.63 }] } },
   '/swing-trades': { ok: true, trades: [], error: null },
+  '/alpaca': { connected: false, numberEnd: '' },
 });
 // state[path] is the answer of a route, and a missing one fails
 const stubDesk = async (page, state) => {
   await stubMarket(page);
-  await page.route(/\/api\/v1\/(?:desk|settings|health|positions|portfolio|swing-trades)(?:\?|$)/, (route) => {
+  await page.route(/\/api\/v1\/(?:desk|settings|health|positions|portfolio|swing-trades|alpaca)(?:\?|$)/, (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
     const path = pathname.slice('/api/v1'.length);
     let json = state[path];
@@ -2443,11 +2444,11 @@ Object.assign(PAGE_CHECKS, {
       }
     }
   },
-  'each tab of the Settings page has no layout fault at any size, keeps its space above the title, names each control and gives it its height, and the five tabs share one row at 390 px': async (page) => {
+  'each tab of the Settings page has no layout fault at any size, keeps its space above the title, names each control and gives it its height, and the six tabs take at most two rows at 390 px': async (page) => {
     await openSettings(page);
     const tabs = page.getByRole('tab');
     const names = await tabs.allTextContents();
-    expect(names.join() === 'Bots,Alerts,Models,Filter,Theme', `the tabs are ${names}`);
+    expect(names.join() === 'Bots,Alerts,Models,Providers,Filter,Theme', `the tabs are ${names}`);
     for (const name of names) {
       await page.getByRole('tab', { name, exact: true }).click();
       await page.getByRole('tabpanel', { name, exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
@@ -2466,7 +2467,7 @@ Object.assign(PAGE_CHECKS, {
         expect(!low.length, `${name}, ${viewport.width} px: controls too low: ${low.join('; ')}`);
       }
       const boxes = await tabs.evaluateAll((els) => els.map((el) => { const { top, height } = el.getBoundingClientRect(); return { top, height }; }));
-      expect(boxes.every((b) => b.top === boxes[0].top && b.height >= 44), `${name}: the tabs stand at ${JSON.stringify(boxes)}`);
+      expect(new Set(boxes.map((b) => b.top)).size <= 2 && boxes.every((b) => b.height >= 44),`${name}: the tabs stand at ${JSON.stringify(boxes)}`);
     }
   },
   'in every design the Desk and the instrument page have no layout fault and one row of menu links on a phone, upright and in landscape': async (page) => {
