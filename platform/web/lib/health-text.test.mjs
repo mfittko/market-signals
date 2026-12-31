@@ -28,6 +28,20 @@ test('each known fault reads as one plain sentence', () => {
   assert.deepEqual(lines([], true), ['Paper trading is halted, so the bots open no new trades.']);
 });
 
+test('a changed price basis shows the sentence of the api and stops no other row', () => {
+  const basis = 'The prices of ALP/USO M5 have changed their basis, for example after a split. Remove the instrument in Settings and add it again.';
+  const pair = 'the candle keeper could not fetch or store XAU/USD|M5';
+  const sweep = 'the candle keeper has not finished a sweep for over 5 minutes';
+  for (const [detail, want, stopped] of [
+    [basis, basis, false],
+    [`${pair}; ${basis}`, `Gold gets no new prices since 13:05. ${basis}`, true],
+    [`${sweep}; ${basis}`, `The price feed has stopped for all markets. ${basis}`, true],
+  ]) {
+    assert.deepEqual(lines([fault('feed_unreachable', detail)]), [want]);
+    assert.equal(priceStopped({ symbol: 'XAG/USD', stale: true }, [fault('feed_unreachable', detail)]), stopped, detail);
+  }
+});
+
 test('a failing alert filter and an unknown fault show the detail of the api', () => {
   const filter = 'The alert filter gets no usable answer. The model provider is overloaded. Alerts go out unfiltered. The card "Model of the alert filter" in Settings, tab Models, shows and changes its model.';
   assert.deepEqual(lines([fault('filter_failing', filter)]), [filter]);
