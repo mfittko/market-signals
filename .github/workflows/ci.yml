@@ -51,7 +51,7 @@ jobs:
           node-version: lts/*
       - name: Go vet
         run: go vet ./...
-      # the package internal/api comes close to the 10 minutes that Go allows by default
+      # the limit of 15 minutes for each package leaves room for slower runners
       - name: Go tests (race detector, SQLite only)
         run: go test -race -count=1 -timeout 15m ./...
       - name: Golden replays (named in the log)
@@ -201,7 +201,7 @@ jobs:
           docker push "$TARGET"
 
   console-e2e:
-    # Builds the console and drives every route family in WebKit against an isolated Go stack, then checks the
+    # Builds the console and drives every route family in WebKit against an isolated Go stack, checks the
     # swing trade lines and the scorecards and runs the operator workflow scenarios; the last scenario stops the worker.
     # Only a test database file (/tmp/ms-console-e2e.db), test ports (API 18080, console 13000) and test
     # tokens. No provider key or notification token is set: the smoke and workflow tests stub the market data
