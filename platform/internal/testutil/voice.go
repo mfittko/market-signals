@@ -24,10 +24,12 @@ type VoiceDouble struct {
 	Answers [][]VoiceEvent  // the messages of each response.create, in order; after "stop reading" the double reads nothing for a minute
 	Cancel  []VoiceEvent    // the messages of response.cancel
 	Opening string          // the reply to each session.update, empty is session.updated
+	Tuned   string          // the reply to each session.update with providerData.stt, empty is as for the others
 	Second  []VoiceEvent    // the reply to the second session.update, nil is as for the others
 	Status  int             // refuses the connection
 	Out     chan VoiceEvent // sends a message, or ends the connection with the type "hang up", or with a close frame with the type "close"
 
+	open chan struct{} // holds one value while a connection is open, so the writer of an ended one takes nothing from Out
 	mu   sync.Mutex
 	sent []VoiceEvent
 }
@@ -45,7 +47,7 @@ func (p pipes) Addr() net.Addr { return &net.IPAddr{} }
 
 // Start returns the transport to the double, and a func that ends all goroutines when no connection is open.
 func (d *VoiceDouble) Start() (http.RoundTripper, func()) {
-	d.Out = make(chan VoiceEvent, 100)
+	d.Out, d.open = make(chan VoiceEvent, 100), make(chan struct{}, 1)
 	return Serve(d)
 }
 
@@ -80,13 +82,20 @@ func (d *VoiceDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer conn.CloseNow()
+	d.open <- struct{}{}
+	ctx, cancel := context.WithCancel(r.Context())
 	ended := make(chan struct{})
+	defer func() {
+		cancel()
+		conn.CloseNow()
+		<-ended
+		<-d.open
+	}()
 	go func() { // a writer of its own, as the network between the two sides
 		defer close(ended)
 		for {
 			select {
-			case <-r.Context().Done():
+			case <-ctx.Done():
 				return
 			case e := <-d.Out:
 				if e["type"] == "hang up" {
@@ -114,8 +123,12 @@ func (d *VoiceDouble) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch m["type"] {
 		case "session.update":
 			reply = []VoiceEvent{{"type": "session.updated"}}
-			if d.Opening != "" {
-				reply = []VoiceEvent{{"type": d.Opening, "error": VoiceEvent{"code": "stt_invalid_argument", "message": "refused " + VoiceKey}}}
+			opening := d.Opening
+			if d.Tuned != "" && Tuning(m) != nil {
+				opening = d.Tuned
+			}
+			if opening != "" {
+				reply = []VoiceEvent{{"type": opening, "error": VoiceEvent{"code": "stt_invalid_argument", "message": "refused " + VoiceKey}}}
 			}
 			if d.Second != nil && d.Count("session.update") == 2 {
 				reply = d.Second
@@ -157,6 +170,11 @@ func (d *VoiceDouble) Count(kind string) (n int) {
 		}
 	}
 	return n
+}
+
+// Tuning is the branch providerData.stt of a session.update, or nil.
+func Tuning(update VoiceEvent) any {
+	return update["session"].(VoiceEvent)["providerData"].(VoiceEvent)["stt"]
 }
 
 // Created is the first message of each response.
