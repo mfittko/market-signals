@@ -1652,6 +1652,7 @@ scenario('each card shows the change as the server read it, runs with the keyboa
       await ask(page, 'Do it');
       await chats.send(n, ...(n ? [] : [{ type: 'thread', id: 'go:thread:e2e', title: 'Do it' }]), { type: 'turn', id: `go:message:${n}` }, event, { type: 'done', reply: `Answer ${n}: I set the level to 10.` });
       const shown = conversation(page).getByRole('form').last();
+      await expect(conversation(page).getByRole('form'), 'the previous card can have the same name').toHaveCount(n + 1, { timeout: WAIT_MS });
       await expect(shown).toHaveAccessibleName(name, { timeout: WAIT_MS });
       await cardShows(shown, texts, ['level to 10', ...(event.old?.muted ? [] : ['Muted.'])]);
       let { expiresAt } = event.new;
