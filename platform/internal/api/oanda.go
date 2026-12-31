@@ -12,8 +12,8 @@ import (
 // oandaSweepAge is the age above which a sweep is too old, for getOandaSource and for degradedConditions.
 const oandaSweepAge = 5 * time.Minute
 
-// getOandaSource answers the result of the candle keeper's newest sweep for the markets of OANDA. It sends no request to
-// a provider, so it never waits for one.
+// getOandaSource answers the result of the candle keeper's newest sweep for the instruments of OANDA. It sends no
+// request to a provider, so it never waits for one.
 func (s *Server) getOandaSource(w http.ResponseWriter, r *http.Request) {
 	list, err := s.sourceInstruments(r.Context(), marketdata.SourceOanda)
 	if err != nil {
@@ -50,5 +50,5 @@ func (s *Server) getOandaSource(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": marketdata.SourceOanda, "name": marketdata.Oanda{}.Info().Name,
-		"state": state, "checkedAt": checkedAt, "failing": failing, "stale": stale, "markets": len(list)})
+		"state": state, "checkedAt": checkedAt, "failing": failing, "stale": stale, "instruments": len(list)})
 }

@@ -124,7 +124,7 @@ async function startStack(goSettings) {
   return stack;
 }
 
-const OANDA_OK = { id: 'oanda', name: 'OANDA', state: 'ok', checkedAt: '2026-12-31T14:05:06.123456789Z', failing: [], stale: [], markets: 18 };
+const OANDA_OK = { id: 'oanda', name: 'OANDA', state: 'ok', checkedAt: '2026-12-31T14:05:06.123456789Z', failing: [], stale: [], instruments: 18 };
 
 const browser = await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
 let failed = 0;
@@ -3064,12 +3064,12 @@ const prepareOanda = async (context, change) => {
   return fake;
 };
 
-await scenario('the card OANDA prices names each state and the markets, and reads again every 30 seconds', 390, async ({ stack, open, context }) => {
+await scenario('the card OANDA prices names each state and the number of instruments, and reads again every 30 seconds', 390, async ({ stack, open, context }) => {
   const fake = await prepareOanda(context, { state: 'unknown', checkedAt: null });
   const page = await open('/settings#providers');
   const card = oandaOf(page);
   await shows(card, 'OANDA prices were not checked yet.');
-  await shows(card, 'OANDA has 18 markets.');
+  await shows(card, 'OANDA has 18 instruments.');
   for (const [change, text] of [
     [{}, OANDA_WORKS],
     [{ state: 'fault', failing: [WTI] }, OANDA_FAILS],
@@ -3081,18 +3081,18 @@ await scenario('the card OANDA prices names each state and the markets, and read
     fake.answer = { ...OANDA_OK, ...change };
     await page.clock.fastForward(31_000); // jumps over the 30 s interval
     await shows(card, text);
-    await shows(card, 'OANDA has 18 markets.');
+    await shows(card, 'OANDA has 18 instruments.');
   }
-  fake.answer = { ...OANDA_OK, markets: 1 };
+  fake.answer = { ...OANDA_OK, instruments: 1 };
   await page.clock.fastForward(31_000);
-  await shows(card, 'OANDA has 1 market.');
+  await shows(card, 'OANDA has 1 instrument.');
 
   // the answer of the real api, whose first sweep can end at any time
   const answer = await (await fetch(`${stack.url}/sources/oanda`)).json();
-  assert.ok(answer.markets > 3, `the api counts ${answer.markets} markets`);
+  assert.ok(answer.instruments > 3, `the api counts ${answer.instruments} instruments`);
   fake.answer = answer;
   await page.clock.fastForward(31_000);
-  await shows(card, `OANDA has ${answer.markets} markets.`);
+  await shows(card, `OANDA has ${answer.instruments} instruments.`);
 }, GO_SETTINGS, IN_UTC);
 
 await scenario('after a failed read, the card OANDA prices shows no old state', 390, async ({ open, context }) => {

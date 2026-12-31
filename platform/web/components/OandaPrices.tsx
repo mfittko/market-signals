@@ -5,7 +5,7 @@ import { day, timeMs, when } from '@/lib/time';
 import { Card } from '@/components/ui';
 
 type Pair = { symbol: string; name: string; granularity: string };
-type Source = { state: 'ok' | 'fault' | 'unknown'; checkedAt: string | null; failing: Pair[]; stale: Pair[]; markets: number };
+type Source = { state: 'ok' | 'fault' | 'unknown'; checkedAt: string | null; failing: Pair[]; stale: Pair[]; instruments: number };
 const READ_MS = 30_000;
 
 const named = (pairs: Pair[]) => pairs.map((p) => `${p.name} ${p.granularity}`).join(', ');
@@ -43,7 +43,7 @@ export function OandaPrices() {
     <div role="group" aria-label="OANDA prices">
       <Card title="OANDA prices">
         <p>{source === undefined ? 'Reading the state…' : source === null ? 'State unknown. The page tries again every 30 seconds.' : sentence(source)}</p>
-        {source && <p className="small muted">OANDA has {source.markets} {source.markets === 1 ? 'market' : 'markets'}.</p>}
+        {source && <p className="small muted">OANDA has {source.instruments} {source.instruments === 1 ? 'instrument' : 'instruments'}.</p>}
       </Card>
     </div>
   );

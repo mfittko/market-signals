@@ -1251,12 +1251,12 @@ The rules below hold only for new sources. The requests, bars, prices and waits 
 ### State of OANDA
 
 The box "OANDA prices" under **Settings → Providers** says how the last check of the prices ended, when it ended and how many
-markets OANDA has. A check is one sweep of the [candle keeper](#candle-keeper). The box reads its state every 30 seconds
+instruments OANDA has. A check is one sweep of the [candle keeper](#candle-keeper). The box reads its state every 30 seconds
 while the tab of the browser is visible, and at once when you return to the tab. After a failed read it shows "State unknown".
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/sources/oanda` | `id`, `name`, `state` (`ok`, `fault`, `unknown`), `checkedAt`, `failing`, `stale` and `markets`, the number of markets. `failing` and `stale` are lists of pairs with `symbol`, `name` and `granularity`. `checkedAt` is the end of the newest sweep, or null while no sweep has ended since the start of the program. |
+| `GET /api/v1/sources/oanda` | `id`, `name`, `state` (`ok`, `fault`, `unknown`), `checkedAt`, `failing`, `stale` and `instruments`, the number of instruments. `failing` and `stale` are lists of pairs with `symbol`, `name` and `granularity`. `checkedAt` is the end of the newest sweep, or null while no sweep has ended since the start of the program. |
 
 - The route reads only the newest sweep and the table `instruments`. It sends no request to a provider and does not wait for
   Alpaca. The pairs of other sources are left out.

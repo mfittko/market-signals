@@ -27,7 +27,7 @@ func oandaRoute(t *testing.T, d *sql.DB, health *marketdata.FeedHealth, sources 
 	}
 }
 
-// wtiOnly is a store whose only instrument is a market of OANDA.
+// wtiOnly is a store whose only instrument is WTI of OANDA.
 func wtiOnly(t *testing.T) *sql.DB {
 	t.Helper()
 	d := testutil.RowDB(func(q string, args []driver.NamedValue) []driver.Value {
@@ -69,7 +69,7 @@ func TestTheOandaRouteNamesEachStateOfTheNewestSweep(t *testing.T) {
 			health.Store(marketdata.FeedSnapshot{At: time.Now(), Failing: c.failing, Stale: c.stale})
 			at := time.Now().UTC().Format(time.RFC3339Nano)
 			time.Sleep(c.age)
-			want := `{"checkedAt":"` + at + `","failing":` + c.wantFailing + `,"id":"oanda","markets":1,"name":"OANDA","stale":` + c.wantStale + `,"state":"` + c.state + `"}`
+			want := `{"checkedAt":"` + at + `","failing":` + c.wantFailing + `,"id":"oanda","instruments":1,"name":"OANDA","stale":` + c.wantStale + `,"state":"` + c.state + `"}`
 			if code, body := get(); code != 200 || body != want {
 				t.Errorf("%s: %d %s, want %s", c.name, code, body, want)
 			}
@@ -78,7 +78,7 @@ func TestTheOandaRouteNamesEachStateOfTheNewestSweep(t *testing.T) {
 }
 
 func TestTheOandaStateIsUnknownUntilTheFirstSweepAfterAStart(t *testing.T) {
-	const unknown = `{"checkedAt":null,"failing":[],"id":"oanda","markets":1,"name":"OANDA","stale":[],"state":"unknown"}`
+	const unknown = `{"checkedAt":null,"failing":[],"id":"oanda","instruments":1,"name":"OANDA","stale":[],"state":"unknown"}`
 	health := &marketdata.FeedHealth{}
 	get := oandaRoute(t, wtiOnly(t), health)
 	if code, body := get(); code != 200 || body != unknown {
@@ -125,13 +125,13 @@ func TestTheOandaRouteAnswersAFailedReadWithoutAState(t *testing.T) {
 	}
 }
 
-func TestTheOandaRouteCountsOnlyTheMarketsOfOanda(t *testing.T) {
+func TestTheOandaRouteCountsOnlyTheInstrumentsOfOanda(t *testing.T) {
 	d := testutil.DB(t)
 	if _, err := d.Exec(`INSERT INTO instruments (symbol, name, market, source, provider_symbol, kind) VALUES
 		('WTICO/USD', 'WTI', 'commodities', 'oanda', NULL, 'cfd'), ('XAU/USD', 'Gold', 'metals', 'oanda', NULL, 'cfd'), ('ALP/SPY', 'Fund', 'funds', 'alpaca', 'SPY', 'etf')`); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := oandaRoute(t, d, nil)(); code != 200 || !strings.Contains(body, `"markets":2`) {
+	if code, body := oandaRoute(t, d, nil)(); code != 200 || !strings.Contains(body, `"instruments":2`) {
 		t.Errorf("%d %s", code, body)
 	}
 }
