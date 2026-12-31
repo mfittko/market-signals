@@ -47,7 +47,7 @@ export function DeskSplit(d: Props) {
     };
   }));
   // the positions whose instrument is not in the list, for example because the answer of the api is not complete
-  const lone = <P extends { instrument: string }>(list: P[]) => (d.rows ? list.filter((p) => !rows.some((r) => r.symbol === p.instrument)) : []);
+  const lone = <P extends { instrument: string }>(list: P[]) => (d.loading ? [] : list.filter((p) => !rows.some((r) => r.symbol === p.instrument)));
   const lonePaper = lone(d.paperPositions), loneAgents = lone(attention), loneCount = lonePaper.length + loneAgents.length;
 
   const views = viewsOf(rows), view = views.find((v) => v.id === chosen) ?? views[0];
@@ -86,9 +86,9 @@ export function DeskSplit(d: Props) {
   const folded = list.filter((i) => i.folded).length;
   const needs = (items: Ranked[]) => lines(<>
     {items.filter((i) => i.rank === PAPER).map(item)}
-    {lonePaper.map((p) => <li key={`paper ${p.id}`} className="split-row"><Link href="/portfolio"><strong>{p.instrument}</strong><span className="small">{paperText(p)}</span></Link></li>)}
+    {lonePaper.map((p) => <li key={`paper ${p.id}`} className="split-row"><Link href="/portfolio"><strong>{p.instrument}</strong><span className="split-facts small">{paperText(p)}</span></Link></li>)}
     {items.filter((i) => i.rank === ATTENTION).map(item)}
-    {loneAgents.map((p) => <li key={`agent ${p.id}`} className="split-row"><Link href={`/positions/${p.id}`}><strong>{p.instrument}</strong><span className="notice">Agent position needs attention: open it</span></Link></li>)}
+    {loneAgents.map((p) => <li key={`agent ${p.id}`} className="split-row"><Link href={`/positions/${p.id}`}><strong>{p.instrument}</strong><span className="split-facts notice">Agent position needs attention: open it</span></Link></li>)}
     {folded > 0 && <li className="split-row"><span className="notice">Price data stopped for {folded} instrument{folded > 1 && 's'}</span></li>}
     {items.filter((i) => i.rank > ATTENTION).map(item)}
   </>);
@@ -126,8 +126,8 @@ export function DeskSplit(d: Props) {
       {swing}
       {sections.filter((s) => s !== needy).map((s) => section(s, lines(s.items.map(item))))}
       {!sections.length && list.length > 0 && lines(list.map(item))}
-      {d.rows && !query && !sections.length && !list.length && <div className="empty">{!rows.length ? d.noRows : mine && !all.some(isMine) ? 'You have no favourites and no bots yet.' : 'No instruments match these filters.'}
-        {rows.length > 0 && <p><button type="button" onClick={() => { pick('all'); setMine(false); }}>Show all instruments</button></p>}</div>}
+      {d.rows && !query && !sections.length && !list.length && <div className="empty">{!rows.length ? d.noRows : mine && d.bots?.size === 0 && !all.some(isMine) ? 'You have no favourites and no bots yet.' : 'No instruments match these filters.'}
+        {rows.length > 0 && <p><button type="button" onClick={() => { pick('all'); setMine(false); document.querySelector<HTMLInputElement>('.split-title input')?.focus(); /* this button goes away */ }}>Show all instruments</button></p>}</div>}
     </div>
   </main>;
 }

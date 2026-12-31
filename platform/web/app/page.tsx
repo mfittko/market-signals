@@ -52,22 +52,22 @@ function SwingLine({ t }: { t: SwingTrade }) {
 }
 
 // The positions of a route, read again on each change of refresh. Empty before the first good answer. A failed read keeps
-// the last list, and an answer without a list counts as a failed read. ok is undefined before the first good answer.
+// the last list, and an answer without a list counts as a failed read. ok tells whether the last read was good, and is
+// undefined before the first one ends.
 function usePositions<T>(path: string, pick: (body: any) => T[] | undefined, refresh: string) {
-  const [list, setList] = useState<T[]>([]);
   const [body, setBody] = useState<any>(); // the last good answer
-  const [failed, setFailed] = useState(false);
+  const [ok, setOk] = useState<boolean>();
   useEffect(() => {
     let dead = false;
     api(path).then((body) => {
       const read = pick(body);
       if (dead) return;
-      if (read) { setList(read); setBody(body); }
-      setFailed(!read);
-    }).catch(() => { if (!dead) setFailed(true); });
+      if (read) setBody(body);
+      setOk(!!read);
+    }).catch(() => { if (!dead) setOk(false); });
     return () => { dead = true; };
   }, [path, refresh]);
-  return { list, failed, setFailed, body, ok: failed ? false : body && true };
+  return { list: (body && pick(body)) as T[] | undefined ?? [], body, ok, setOk };
 }
 
 const LOST_AFTER_MS = 5000, READ_LIMIT_MS = 4000; // the limit ends each read before the next one starts
@@ -78,7 +78,7 @@ export default function Desk() {
   const [readAt, setReadAt] = useState(0);
   const [rows, setRows] = useState<DeskRow[] | null>(null);
   const [closed, setClosed] = useState({ realized: 0, trades: 0, wins: 0 });
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(); // of /desk: undefined before the first answer, null after a good one
   const [market, setMarket] = useState('all');
   const [active, setActive] = useState(true);
   const [gran, setGran] = useState('M5');
@@ -157,15 +157,16 @@ export default function Desk() {
       .catch(() => { if (!dead) setSwing({ trades: [], error: 'Swing trades unavailable: the console cannot load them.' }); });
     return () => { dead = true; };
   }, [tick, minute]);
-  const { list: agentPositions, failed: agentsFailed, setFailed: setAgentsFailed, ok: agentsOk } = usePositions<ShadowPosition>('/positions?status=open', (b) => b.positions, `${tick} ${minute}`);
-  const { list: paperPositions, failed: paperFailed, setFailed: setPaperFailed, ok: paperOk, body: book } = usePositions<PaperPosition>('/portfolio', (b) => b.portfolio?.positions, `${tick} ${minute}`);
-  // The failed reads of a lost connection are old when it ends. A layout effect clears them before the page shows them.
+  const { list: agentPositions, ok: agentsOk, setOk: setAgentsOk } = usePositions<ShadowPosition>('/positions?status=open', (b) => b.positions, `${tick} ${minute}`);
+  const { list: paperPositions, ok: paperOk, setOk: setPaperOk, body: book } = usePositions<PaperPosition>('/portfolio', (b) => b.portfolio?.positions, `${tick} ${minute}`);
+  const { bots, ok: botsOk, setOk: setBotsOk } = useActiveBots(minute, tick); // a pause sends no run event
+  // The reads of a lost connection are old when it ends. A layout effect forgets their results before the page shows them.
+  // The tiles keep a good health, but DeskSplit waits for a new one before it says that nothing needs the operator.
   useLayoutEffect(() => {
-    if (!lost) { setError(null); setHealth((h) => h ?? undefined); setSwing((s) => (s?.error ? null : s)); setAgentsFailed(false); setPaperFailed(false); }
+    if (!lost) { setError(undefined); setHealth((h) => (split ? undefined : h ?? undefined)); setSwing((s) => (s?.error ? null : s)); setAgentsOk(undefined); setPaperOk(undefined); setBotsOk(undefined); }
   }, [lost]);
 
   const markets = useMemo(() => ['all', ...Array.from(new Set((rows ?? []).map((r) => r.market)))], [rows]);
-  const { bots, ok: botsOk } = useActiveBots(minute, tick); // a pause sends no run event
   // an open position stays in view after its bot or agent is switched off
   const isActive = (r: DeskRow) => bots?.has(r.symbol) || r.agents.some((a) => a.enabled)
     || agentPositions.some((p) => p.instrument === r.symbol && p.needsAttention) || paperPositions.some((p) => p.instrument === r.symbol);
@@ -247,7 +248,7 @@ export default function Desk() {
     {size !== LIST && <label className="small muted">Candles <select value={gran} onChange={(e) => pickGran(e.target.value)} aria-label="Candle resolution">{GRANS.map((g) => <option key={g}>{g}</option>)}</select></label>}
   </>;
   // one message for one cause: a lost connection explains a failed /desk read, and that explains the other failed reads
-  const status = systemStatus(lost, health, rows, now, agentsFailed || paperFailed);
+  const status = systemStatus(lost, health, rows, now, agentsOk === false || paperOk === false);
 
   // the parts that both layouts show
   const modeChip = (mode || health !== undefined) && <ModeChip mode={mode} />;
@@ -268,7 +269,7 @@ export default function Desk() {
   const noRows = 'No instruments yet. The api adds them when it starts. Read the api log, then restart the api.';
 
   if (split) {
-    const reads: [string, boolean | undefined][] = [['instruments', error ? false : rows ? true : undefined], ['system status', health === null ? false : health && true],
+    const reads: [string, boolean | undefined][] = [['instruments', error === undefined ? error : !error], ['system status', health === null ? false : health && true],
       ['positions', paperOk], ['positions', agentsOk], ['bots', botsOk]];
     return <DeskSplit {...{ rows, favs, bots, isActive, pausedGran, faults: knownFaults, agentPositions, paperPositions, now, lost, reads, href, star, warnings, finder, foundLine, loading, errors, swingLines, noRows, modeChip, realized, readAt }}
       healthy={!!status?.ok} statusText={(lost || !error) && statusText} equity={book?.portfolio.equity} typed={text} query={query} search={(q) => { setText(q); setQuery(q.trim().toLowerCase()); }} />;

@@ -3355,17 +3355,40 @@ Object.assign(PAGE_CHECKS, {
     await page.clock.fastForward(6000);
     await page.locator('.split-top').getByText('No connection to the server.').waitFor({ timeout: SETTLE_CAP_MS });
     await says('', 'the connection is lost');
+    // a new connection forgets the failed reads and the good ones, so each of the five holds the text back
+    for (const path of Object.keys(PARTS)) {
+      Object.assign(state, { down: false, hang: path });
+      await page.evaluate(() => window.stream.onopen());
+      await says(CHECKING, `connected again, ${path} does not answer`);
+      await page.clock.fastForward(1000); // the open reads again after 250 ms
+      await page.waitForTimeout(500);
+      await says(CHECKING, `connected again, ${path} still does not answer`);
+      state.hang = false;
+      await page.clock.fastForward(60_000);
+      await says(CALM, `connected again, ${path} answers`);
+      state.down = true;
+      await page.evaluate(() => window.stream.onerror());
+      await page.clock.fastForward(6000);
+      await says('', 'the connection is lost again');
+    }
   },
   'the Desk "Split" shows a position without its instrument, and more than three stopped prices as one line': async (page) => {
     const state = splitState(), stocks = SPLIT_ROWS.slice(-18);
     state['/portfolio'].portfolio.positions = [paper('XPD/USD')];
     state['/positions'].positions = [agentPosition(12, 'XCU/USD', 'open', true)];
-    await openSplit(page, state);
-    await page.getByText('Needs you 2', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
-    const links = await page.locator('.split-row > a:first-child').evaluateAll((els) => els.map((el) => `${el.textContent} ${el.pathname}`));
-    expect(links.join('|') === 'XPD/USDPaper long +5.00 /portfolio|XCU/USDAgent position needs attention: open it /positions/12', `the lines are ${links}`);
-    await page.unrouteAll();
+    const good = state['/desk'];
+    for (const [desk, viewport] of [[good, VIEWPORTS.desktop], [good, VIEWPORTS.phone], [undefined, VIEWPORTS.phone]]) { // the last one fails
+      state['/desk'] = desk;
+      await openSplit(page, state, { viewport });
+      await page.getByText('Needs you 2', { exact: true }).waitFor({ timeout: SETTLE_CAP_MS });
+      const lines = page.locator('.split-row > a:first-child'), links = await lines.evaluateAll((els) => els.map((el) => `${el.textContent} ${el.pathname}`));
+      expect(links.join('|') === 'XPD/USDPaper long +5.00 /portfolio|XCU/USDAgent position needs attention: open it /positions/12', `the lines are ${links}`);
+      const widths = await lines.evaluateAll((els) => els.map((el) => el.lastChild.getBoundingClientRect().width));
+      expect(widths.every((w) => w > 200), `${viewport.width} px: the texts are ${widths} px wide`);
+      await page.unrouteAll();
+    }
 
+    state['/desk'] = good;
     state['/portfolio'].portfolio.positions = [paper('XAU/USD')];
     state['/positions'].positions = [];
     state['/health'].bots = [{ combo: 'BTC/USD|M15', pause: { id: 1, reason: 'loss' } }];
@@ -3410,6 +3433,9 @@ Object.assign(PAGE_CHECKS, {
     expect(fault.y + fault.height <= (await page.locator('.split-account').boundingBox()).y, 'the fault stands below the account');
     const faults = await measureLayout(page, SPLIT_SIZES);
     expect(!faults.length, faults.join('; '));
+    await page.setViewportSize({ width: 740, height: 900 }); // the facts have the least room beside the name
+    const wide = await page.locator('.split-facts').evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent));
+    expect(!wide.length, `these facts reach the price: ${wide}`);
 
     // the form without and with the copilot beside the page
     const form = async () => `${await page.locator('.split-views').isVisible() ? 'categories' : 'select'}, ${await bitcoin.evaluate((el) => (el.querySelector('.split-facts').getBoundingClientRect().top >= el.querySelector('.split-name').getBoundingClientRect().bottom ? 'two lines' : 'one line'))}`;
@@ -3456,6 +3482,8 @@ Object.assign(PAGE_CHECKS, {
     await finds('silver', '1 match', ['Silver, XAG/USD']);
     await mineBox(page).check();
     expect(await box.inputValue() === '' && await page.getByText('You have no favourites and no bots yet.').isVisible(), '"Mine" keeps the text, or the empty list has another text');
+    await page.getByRole('button', { name: 'Show all instruments', exact: true }).press('Enter');
+    expect((await splitNames(page)).length === 64 && await mineBox(page).evaluate((el) => el === document.activeElement && !el.checked), '"Show all instruments" loses the focus or shows another list');
     await box.press('Enter');
     await box.fill('nothing');
     await box.press('Enter');
@@ -3465,6 +3493,11 @@ Object.assign(PAGE_CHECKS, {
     await box.fill('gold');
     await box.press('Enter');
     await page.waitForURL(`${BASE}/instruments/xau-usd`, { timeout: SETTLE_CAP_MS });
+    await page.unrouteAll();
+    await openSplit(page, { ...splitState(), '/settings': undefined }); // so the bots are not known
+    await seesText(page, 'Bots could not be read. This list can be incomplete.');
+    await mineBox(page).check();
+    await seesText(page, 'No instruments match these filters.');
   },
   'on the Desk "Split" only rows at most 200 px away from the screen ask for the price': async (page) => {
     for (const viewport of [VIEWPORTS.phone, LANDSCAPE['a landscape phone'], VIEWPORTS.desktop, { width: 1728, height: 1000 }]) {

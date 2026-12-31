@@ -30,7 +30,7 @@ export type Grans = Partial<Record<(typeof STATES)[number], string[]>>;
 // Instruments whose paper bot is switched on or paused, with the timeframes of each state. A changed refresh reads again.
 // A changed tick reads again only when a part of the last read failed, because each read also reads the settings and the health.
 // ok tells whether the last read got both, and is undefined before the first one ends.
-export function useActiveBots(refresh?: unknown, tick?: number): { bots: Map<string, Grans> | null; ok?: boolean } {
+export function useActiveBots(refresh?: unknown, tick?: number) {
   const [bots, setBots] = useState<Map<string, Grans> | null>(null);
   const [ok, setOk] = useState<boolean>();
   const last = useRef<Map<string, BotPause>>(new Map()); // the pauses of the last successful health read
@@ -63,7 +63,7 @@ export function useActiveBots(refresh?: unknown, tick?: number): { bots: Map<str
     });
     return () => { dead = true; };
   }, [refresh, retry]);
-  return { bots, ok };
+  return { bots, ok, setOk };
 }
 
 export function BotBadge({ grans }: { grans?: Grans }) {

@@ -200,7 +200,7 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .line { grid-column: 2 / 7; display: grid; grid-template-columns: subgrid; align-items: center; min-height: 44px; padding: 6px 0; color: inherit; } .line:hover { text-decoration: none; }
 .line > * { min-width: 0; } .line > strong { overflow-wrap: anywhere; } .line strong { font-weight: 600; } .line .signal strong { color: var(--text); }
 .line .mid { text-align: right; } .line .num { font-weight: 600; } .line .mid.muted { font-size: var(--fs-small); }
-.line .marks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; } .line .marks > * { white-space: normal; }
+.line .marks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; } :is(.line .marks, .split-facts) > * { white-space: normal; }
 .lines .warnings { grid-column: 7; padding-right: 12px; } .lines .warnings:empty { display: none; }
 .notice { display: flex; align-items: center; width: fit-content; min-height: 44px; color: var(--warn); font-weight: 600; }
 .lines :focus-visible { outline-offset: -2px; } /* the list cuts off everything outside the rows */
@@ -235,13 +235,13 @@ dialog h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var
 .split-list h3 { margin: 16px 0 6px; font-size: 13px; color: var(--muted); } .split-list section:first-of-type h3 { margin-top: 0; }
 .split-lines, .split-swing { list-style: none; margin: 0; padding: 0; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-card); } .split-swing { padding: 8px 12px; }
 .split-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); } .split-row + .split-row { border-top: 1px solid var(--border); } .split-row:hover { background: var(--surface-2); color: var(--text); }
-.split-row .fav { width: 44px; height: 44px; } .split-row :focus-visible { outline-offset: -2px; }
+.split-row .fav { width: 44px; height: 44px; } :is(.split-row, .split-views) :focus-visible { outline-offset: -2px; }
 .split-row > a { display: grid; grid-template: 'name facts price' auto / minmax(0, 280px) minmax(0, 1fr) auto; gap: 2px 16px; align-items: center; min-height: 44px; padding: 4px 12px 4px 0; color: inherit; overflow-wrap: anywhere; } .split-row > a:hover { text-decoration: none; }
 .split-row > :is(a, span):first-child { grid-column: 1 / -1; padding-left: 12px; } /* a line without a star */
 .split-name { grid-area: name; } .split-facts { grid-area: facts; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; } .split-facts:empty { display: none; }
 .split-price { grid-area: price; display: grid; min-width: 86px; line-height: 18px; text-align: right; font-weight: 600; white-space: nowrap; } .split-price.muted { font-weight: 400; } /* the time of an old price has room in the lowest row, so nothing moves */
 .split-row .warnings { grid-column: 2; } .split-row .warnings:empty { display: none; }
-@container page (max-width: 699px) { .split-row > a:not(:first-child) { grid-template: 'name price' auto 'facts facts' auto / minmax(0, 1fr) auto; } }
+@container page (max-width: 699px) { .split-row > a { grid-template: 'name price' auto 'facts facts' auto / minmax(0, 1fr) auto; } }
 @container page (min-width: 1180px) {
   .split-desk { grid-template-columns: 200px minmax(0, 1fr); column-gap: 24px; } .split-top { grid-column: 1 / -1; }
   .split-side { position: sticky; top: var(--menu); align-self: start; max-height: calc(100dvh - var(--menu)); overflow-y: auto; }
